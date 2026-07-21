@@ -1,0 +1,114 @@
+import { forwardRef } from 'react'
+import { Search } from 'lucide-react'
+import { motion } from 'framer-motion'
+import { customerOf, INTENT_META, LIST_UNREAD, TODAY_PENDING, type Conversation, type Intent } from './inbox-data'
+import { CompanyAvatar } from './CompanyAvatar'
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select'
+import { cn } from '@/lib/utils'
+
+const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
+
+interface ConversationListProps {
+  conversations: readonly Conversation[]
+  selectedId: string | null
+  onSelect: (conv: Conversation) => void
+  search: string
+  onSearchChange: (v: string) => void
+  intent: Intent | 'all'
+  onIntentChange: (v: Intent | 'all') => void
+  /** 已读（被打开过）的会话 id */
+  readIds: ReadonlySet<string>
+}
+
+/** 左栏：全渠道会话列表（inbox.md §1，宽 320px，全高滚动） */
+export const ConversationList = forwardRef<HTMLInputElement, ConversationListProps>(function ConversationList(
+  { conversations, selectedId, onSelect, search, onSearchChange, intent, onIntentChange, readIds },
+  searchRef,
+) {
+  return (
+    <aside className="flex w-[300px] shrink-0 flex-col border-r border-sand-200 bg-white xl:w-[320px]">
+      {/* 搜索 + 意图筛选 */}
+      <div className="flex flex-col gap-2 border-b border-sand-200 p-3">
+        <div className="relative">
+          <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sand-400" />
+          <input
+            ref={searchRef}
+            type="text"
+            value={search}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="搜索会话（/ 快速聚焦）"
+            className="h-9 w-full rounded-md border border-sand-300 bg-white pl-8 pr-3 text-body-sm text-sand-800 placeholder:text-sand-400 focus:border-pine-600 focus:ring-2 focus:ring-pine-600/20"
+          />
+        </div>
+        <Select value={intent} onValueChange={(v) => onIntentChange(v as Intent | 'all')}>
+          <SelectTrigger className="h-8 w-full border-sand-300 text-body-sm text-sand-700">
+            <SelectValue placeholder="意图筛选" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部意图</SelectItem>
+            {(['询盘', '要资料', '约会议', '砍价', '一般沟通', '投诉'] as const).map((it) => (
+              <SelectItem key={it} value={it}>{it}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      {/* 会话项 */}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {conversations.length === 0 && (
+          <p className="px-4 py-10 text-center text-caption text-sand-400">没有符合条件的会话</p>
+        )}
+        {conversations.map((conv, i) => {
+          const customer = customerOf(conv)
+          const unread = readIds.has(conv.customerId) ? 0 : conv.unread
+          const active = selectedId === conv.customerId
+          return (
+            <motion.button
+              key={conv.customerId}
+              type="button"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.3, delay: Math.min(i, 9) * 0.04, ease: EASE }}
+              onClick={() => onSelect(conv)}
+              className={cn(
+                'relative flex h-[76px] w-full cursor-pointer items-center gap-2.5 border-b border-sand-200 px-3 py-3 text-left transition-colors duration-fast',
+                active ? 'bg-pine-50' : 'hover:bg-sand-100',
+              )}
+            >
+              {active && <span className="absolute left-0 top-0 h-full w-0.5 bg-pine-600" />}
+              <CompanyAvatar company={customer.company} channel={conv.channel} />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className={cn('truncate text-body-sm', unread > 0 ? 'font-semibold text-sand-900' : 'font-medium text-sand-800')}>
+                  {customer.contact.name} · {customer.company}
+                </span>
+                <span className={cn('truncate text-caption', unread > 0 ? 'text-sand-700' : 'text-sand-500')}>
+                  {conv.preview}
+                </span>
+              </span>
+              <span className="flex shrink-0 flex-col items-end gap-1">
+                <span className="text-caption text-sand-400">{conv.time}</span>
+                <span className="flex items-center gap-1">
+                  <span className={cn('rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none', INTENT_META[conv.intent].chip)}>
+                    {conv.intent}
+                  </span>
+                  {unread > 0 && (
+                    <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[10px] font-semibold text-pine-950">
+                      {unread}
+                    </span>
+                  )}
+                </span>
+              </span>
+            </motion.button>
+          )
+        })}
+      </div>
+
+      {/* 列表 Footer：与侧边栏未读 23 口径对齐 */}
+      <div className="border-t border-sand-200 px-3 py-2 text-caption text-sand-400">
+        已显示 {conversations.length} 个会话 · 另有 {TODAY_PENDING - LIST_UNREAD} 条未读在其他会话
+      </div>
+    </aside>
+  )
+})

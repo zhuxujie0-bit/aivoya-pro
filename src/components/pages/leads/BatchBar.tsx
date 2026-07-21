@@ -1,0 +1,67 @@
+import { FolderPlus, ShieldCheck, Trash2, UserRoundPlus, X } from 'lucide-react'
+import { AnimatePresence, motion } from 'framer-motion'
+import { Button } from '@/components/ui/button'
+
+interface BatchBarProps {
+  count: number
+  verifying: boolean
+  onVerify: () => void
+  onAddToCampaign: () => void
+  onAssign: () => void
+  onExport: () => void
+  onDelete: () => void
+  onClear: () => void
+}
+
+/** 多选行后底部浮起批量条（leads.md §交互补充） */
+export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAssign, onExport, onDelete, onClear }: BatchBarProps) {
+  return (
+    <AnimatePresence>
+      {count > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 24, x: '-50%' }}
+          animate={{ opacity: 1, y: 0, x: '-50%' }}
+          exit={{ opacity: 0, y: 24, x: '-50%' }}
+          transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+          className="fixed bottom-6 left-1/2 z-30 flex items-center gap-2 rounded-xl border border-sand-200 bg-white px-4 py-2.5 shadow-overlay"
+        >
+          <span className="mr-1 text-body-sm font-semibold text-sand-900">
+            已选 <span className="font-mono text-amber-600">{count}</span> 条
+          </span>
+          <Button
+            size="sm"
+            className="bg-pine-800 text-white hover:bg-pine-700"
+            onClick={onVerify}
+            disabled={verifying}
+          >
+            <ShieldCheck size={14} />
+            {verifying ? '验证中…' : '批量验证'}
+          </Button>
+          <Button size="sm" variant="outline" onClick={onAddToCampaign} disabled={verifying}>
+            <FolderPlus size={14} />
+            加入活动
+          </Button>
+          <Button size="sm" variant="outline" onClick={onAssign} disabled={verifying}>
+            <UserRoundPlus size={14} />
+            分配
+          </Button>
+          <Button size="sm" variant="ghost" className="text-sand-600" onClick={onExport} disabled={verifying}>
+            导出
+          </Button>
+          <Button size="sm" variant="ghost" className="text-danger hover:bg-danger-bg" onClick={onDelete} disabled={verifying}>
+            <Trash2 size={14} />
+            删除
+          </Button>
+          <button
+            type="button"
+            onClick={onClear}
+            aria-label="取消选择"
+            className="ml-1 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-400 hover:bg-sand-100 hover:text-sand-700"
+          >
+            <X size={14} />
+          </button>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  )
+}

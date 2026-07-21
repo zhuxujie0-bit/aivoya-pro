@@ -1,0 +1,457 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Outlet, useLocation, useNavigate } from 'react-router'
+import {
+  Bell, Bot, Boxes, ChevronsUpDown, CircleHelp, FolderOpen, Inbox, LayoutDashboard,
+  Menu, PanelLeftClose, PanelLeftOpen, Radar, Search, Send, Settings, ShieldCheck,
+  Target, TrendingUp,
+} from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
+import { ACTIVITY_POOL, AGENT_RUNNING_COUNT, CURRENT_USER, PENDING_REVIEW_COUNT } from '@/data/mock'
+import { cn } from '@/lib/utils'
+import { useIsMobile } from '@/hooks/use-mobile'
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
+  DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { CommandPalette } from './CommandPalette'
+
+/* ============================== 导航结构（design.md §5.1） ============================== */
+
+interface NavItem {
+  to: string
+  label: string
+  icon: LucideIcon
+  badge?: number
+}
+
+interface NavGroup {
+  label: string
+  en: string
+  items: readonly NavItem[]
+}
+
+/** 统一回复未读数（design.md §5.1） */
+const INBOX_UNREAD = 23
+
+const NAV_GROUPS: readonly NavGroup[] = [
+  { label: '总览', en: 'OVERVIEW', items: [{ to: '/', label: '增长工作台', icon: LayoutDashboard }] },
+  {
+    label: '资产', en: 'ASSETS', items: [
+      { to: '/products', label: '产品资料库', icon: Boxes },
+      { to: '/content', label: '内容资产', icon: FolderOpen },
+    ],
+  },
+  {
+    label: '获客', en: 'ACQUIRE', items: [
+      { to: '/search', label: '客户搜索', icon: Radar },
+      { to: '/leads', label: '线索池', icon: Target },
+    ],
+  },
+  {
+    label: '执行', en: 'ENGAGE', items: [
+      { to: '/campaigns', label: '多渠道触达', icon: Send },
+      { to: '/inbox', label: '统一回复', icon: Inbox, badge: INBOX_UNREAD },
+    ],
+  },
+  {
+    label: '洞察', en: 'INSIGHT', items: [
+      { to: '/analytics', label: '效果分析', icon: TrendingUp },
+      { to: '/agents', label: 'AI Agent 中心', icon: Bot },
+    ],
+  },
+  { label: '系统', en: 'SYSTEM', items: [{ to: '/settings', label: '系统设置', icon: Settings }] },
+] as const
+
+/** 顶栏标题 + 面包屑映射 */
+function pageMeta(pathname: string): { title: string; crumbs: string[] } {
+  if (pathname === '/') return { title: '增长工作台', crumbs: ['总览', '增长工作台'] }
+  if (pathname.startsWith('/products/')) return { title: '产品详情', crumbs: ['资产', '产品资料库', '产品详情'] }
+  if (pathname.startsWith('/products')) return { title: '产品资料库', crumbs: ['资产', '产品资料库'] }
+  if (pathname.startsWith('/content')) return { title: '内容资产', crumbs: ['资产', '内容资产'] }
+  if (pathname.startsWith('/search')) return { title: '客户搜索', crumbs: ['获客', '客户搜索'] }
+  if (pathname.startsWith('/leads')) return { title: '线索池', crumbs: ['获客', '线索池'] }
+  if (pathname.startsWith('/campaigns/')) return { title: '活动详情', crumbs: ['执行', '多渠道触达', '活动详情'] }
+  if (pathname.startsWith('/campaigns')) return { title: '多渠道触达', crumbs: ['执行', '多渠道触达'] }
+  if (pathname.startsWith('/inbox')) return { title: '统一回复', crumbs: ['执行', '统一回复'] }
+  if (pathname.startsWith('/analytics')) return { title: '效果分析', crumbs: ['洞察', '效果分析'] }
+  if (pathname.startsWith('/agents')) return { title: 'AI Agent 中心', crumbs: ['洞察', 'AI Agent 中心'] }
+  if (pathname.startsWith('/settings')) return { title: '系统设置', crumbs: ['系统', '系统设置'] }
+  return { title: '增长工作台', crumbs: ['总览'] }
+}
+
+function isItemActive(pathname: string, to: string): boolean {
+  if (to === '/') return pathname === '/'
+  return pathname === to || pathname.startsWith(`${to}/`)
+}
+
+/* ============================== 侧边栏 ============================== */
+
+interface SidebarProps {
+  collapsed: boolean
+  onToggleCollapse?: () => void
+  onNavigate?: () => void
+}
+
+function Sidebar({ collapsed, onToggleCollapse, onNavigate }: SidebarProps) {
+  const location = useLocation()
+  const navigate = useNavigate()
+
+  const go = (to: string) => {
+    navigate(to)
+    onNavigate?.()
+  }
+
+  return (
+    <TooltipProvider delayDuration={200}>
+      <div className="flex h-full flex-col bg-pine-950" style={{ borderRight: '1px solid rgba(255,255,255,0.06)' }}>
+        {/* 顶部品牌区（h-16，与顶栏对齐） */}
+        <button
+          type="button"
+          onClick={() => go('/')}
+          className={cn(
+            'flex h-16 shrink-0 cursor-pointer items-center gap-2.5 border-b border-white/[0.06] px-4',
+            collapsed && 'justify-center px-0',
+          )}
+        >
+          <img src="./logo-light.svg" alt="Aivoya" className="h-7 w-7 shrink-0" />
+          {!collapsed && (
+            <span className="flex min-w-0 flex-col items-start">
+              <span className="font-display text-[17px] font-bold leading-5 text-[#E9F0EA]">Aivoya</span>
+              <span className="text-micro uppercase leading-4 text-pine-300">Growth OS</span>
+            </span>
+          )}
+        </button>
+
+        {/* 导航分组 */}
+        <nav className="flex-1 overflow-y-auto px-3 py-4">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.en} className="mb-4">
+              {!collapsed && (
+                <p className="mb-1.5 px-2 text-micro uppercase text-[#5F7A6D]">
+                  {group.label} {group.en}
+                </p>
+              )}
+              <ul className="flex flex-col gap-0.5">
+                {group.items.map((item) => {
+                  const active = isItemActive(location.pathname, item.to)
+                  const Icon = item.icon
+                  const link = (
+                    <button
+                      type="button"
+                      onClick={() => go(item.to)}
+                      className={cn(
+                        'group relative flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-body-sm transition-colors duration-fast',
+                        collapsed && 'justify-center px-0',
+                        active
+                          ? 'bg-[rgba(217,142,43,0.12)] text-[#F4D5A0]'
+                          : 'text-[#9DB3A6] hover:bg-white/[0.05] hover:text-[#E9F0EA]',
+                      )}
+                    >
+                      {active && <span className="absolute left-0 top-1.5 h-6 w-0.5 rounded-full bg-amber-500" />}
+                      <Icon size={16} className="shrink-0" />
+                      {!collapsed && <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>}
+                      {!collapsed && item.badge !== undefined && (
+                        <span className="rounded-full bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-pine-950">
+                          {item.badge}
+                        </span>
+                      )}
+                      {collapsed && item.badge !== undefined && (
+                        <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-500" />
+                      )}
+                    </button>
+                  )
+                  return (
+                    <li key={item.to}>
+                      {collapsed ? (
+                        <Tooltip>
+                          <TooltipTrigger asChild>{link}</TooltipTrigger>
+                          <TooltipContent side="right" className="bg-pine-950 text-caption text-white">
+                            {item.label}
+                            {item.badge !== undefined && ` · ${item.badge} 未读`}
+                          </TooltipContent>
+                        </Tooltip>
+                      ) : (
+                        link
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          ))}
+        </nav>
+
+        {/* 底部：待审核快捷卡 + 用户卡 + 折叠按钮 */}
+        <div className="shrink-0 border-t border-white/[0.06] p-3">
+          {collapsed ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={() => go('/agents')}
+                  className="relative mb-2 flex h-9 w-full cursor-pointer items-center justify-center rounded-md text-amber-500 hover:bg-white/[0.05]"
+                >
+                  <ShieldCheck size={16} />
+                  <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-amber-500" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right" className="bg-pine-950 text-caption text-white">
+                {PENDING_REVIEW_COUNT} 条内容待人工审核
+              </TooltipContent>
+            </Tooltip>
+          ) : (
+            <button
+              type="button"
+              onClick={() => go('/agents')}
+              className="mb-2 flex w-full cursor-pointer items-center gap-2.5 rounded-lg bg-pine-900 p-3 text-left transition-colors duration-fast hover:bg-pine-800"
+            >
+              <ShieldCheck size={16} className="shrink-0 text-amber-500" />
+              <span className="min-w-0 flex-1 text-caption leading-4 text-[#9DB3A6]">
+                <span className="font-semibold text-amber-400">{PENDING_REVIEW_COUNT}</span> 条内容待人工审核
+              </span>
+            </button>
+          )}
+
+          <div
+            className={cn(
+              'flex items-center gap-2.5 rounded-md px-1.5 py-1.5',
+              collapsed && 'justify-center px-0',
+            )}
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-200 text-body-sm font-semibold text-amber-600">
+              {CURRENT_USER.avatarChar}
+            </span>
+            {!collapsed && (
+              <>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-body-sm font-medium text-[#E9F0EA]">{CURRENT_USER.name}</span>
+                  <span className="truncate text-caption text-pine-300">{CURRENT_USER.title}</span>
+                </span>
+                <ChevronsUpDown size={14} className="shrink-0 text-[#5F7A6D]" />
+              </>
+            )}
+          </div>
+
+          {onToggleCollapse && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              className="mt-1 flex h-8 w-full cursor-pointer items-center justify-center rounded-md text-[#5F7A6D] transition-colors duration-fast hover:bg-white/[0.05] hover:text-[#E9F0EA]"
+              aria-label={collapsed ? '展开侧边栏' : '折叠侧边栏'}
+            >
+              {collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+            </button>
+          )}
+        </div>
+      </div>
+    </TooltipProvider>
+  )
+}
+
+/* ============================== 顶栏 ============================== */
+
+interface TopbarProps {
+  onOpenCommand: () => void
+  onOpenMobileNav: () => void
+}
+
+function Topbar({ onOpenCommand, onOpenMobileNav }: TopbarProps) {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const isMobile = useIsMobile()
+  const meta = pageMeta(location.pathname)
+  const notifications = useMemo(() => ACTIVITY_POOL.slice(0, 5), [])
+
+  return (
+    <header
+      className="sticky top-0 z-20 flex h-16 shrink-0 items-center gap-3 border-b border-sand-200 px-4 backdrop-blur md:gap-4 md:px-6"
+      style={{ backgroundColor: 'rgba(250,248,243,0.85)' }}
+    >
+      {isMobile && (
+        <button
+          type="button"
+          onClick={onOpenMobileNav}
+          className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-sand-600 hover:bg-sand-100"
+          aria-label="打开导航"
+        >
+          <Menu size={18} />
+        </button>
+      )}
+
+      {/* 左：页标题 + 面包屑 */}
+      <div className="flex min-w-0 flex-col">
+        <h1 className="truncate text-h3 text-sand-900">{meta.title}</h1>
+        <p className="truncate text-caption text-sand-500">{meta.crumbs.join(' / ')}</p>
+      </div>
+
+      {/* 中：全局搜索（⌘K） */}
+      <div className="mx-auto hidden lg:block">
+        <button
+          type="button"
+          onClick={onOpenCommand}
+          className="flex h-9 w-[320px] cursor-pointer items-center gap-2 rounded-md border border-sand-200 bg-white px-3 text-body-sm text-sand-400 transition-colors duration-fast hover:border-sand-300"
+        >
+          <Search size={14} />
+          <span className="flex-1 text-left">搜索客户、产品、活动…</span>
+          <kbd className="flex items-center gap-0.5 rounded border border-sand-200 bg-sand-100 px-1.5 py-0.5 font-mono text-[10px] text-sand-500">
+            ⌘K
+          </kbd>
+        </button>
+      </div>
+
+      {/* 右：AI 状态 / 审核 / 通知 / 帮助 / 头像 */}
+      <div className="ml-auto flex items-center gap-1.5 lg:ml-0">
+        <button
+          type="button"
+          onClick={() => navigate('/agents')}
+          className="hidden h-9 cursor-pointer items-center gap-2 rounded-full bg-pine-100 px-3 text-body-sm font-medium text-pine-700 transition-colors duration-fast hover:bg-pine-200 md:flex"
+        >
+          <span className="relative flex h-2 w-2">
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-pine-600 opacity-60" />
+            <span className="relative inline-flex h-2 w-2 rounded-full bg-pine-600" />
+          </span>
+          {AGENT_RUNNING_COUNT} Agent 运行中
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigate('/agents')}
+          className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-sand-600 transition-colors duration-fast hover:bg-sand-100"
+          aria-label={`${PENDING_REVIEW_COUNT} 条内容待人工审核`}
+        >
+          <ShieldCheck size={17} />
+          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[9px] font-semibold text-pine-950">
+            {PENDING_REVIEW_COUNT}
+          </span>
+        </button>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-sand-600 transition-colors duration-fast hover:bg-sand-100"
+              aria-label="通知"
+            >
+              <Bell size={17} />
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-danger" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-[340px] rounded-lg p-0">
+            <DropdownMenuLabel className="border-b border-sand-200 px-4 py-2.5 text-body-sm font-semibold text-sand-900">
+              通知
+            </DropdownMenuLabel>
+            {notifications.map((n) => (
+              <DropdownMenuItem key={n.id} className="flex cursor-pointer flex-col items-start gap-0.5 px-4 py-2.5">
+                <span className="line-clamp-2 text-caption text-sand-700">{n.text}</span>
+                <span className="font-mono text-[10px] text-sand-400">{n.time}</span>
+              </DropdownMenuItem>
+            ))}
+            <DropdownMenuSeparator className="m-0" />
+            <DropdownMenuItem
+              className="cursor-pointer justify-center py-2 text-caption font-medium text-pine-700"
+              onSelect={() => navigate('/agents')}
+            >
+              查看全部动态
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <button
+          type="button"
+          className="hidden h-9 w-9 cursor-pointer items-center justify-center rounded-md text-sand-600 transition-colors duration-fast hover:bg-sand-100 md:flex"
+          aria-label="帮助"
+        >
+          <CircleHelp size={17} />
+        </button>
+
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="ml-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-amber-200 text-body-sm font-semibold text-amber-600 transition-transform duration-fast hover:scale-105"
+              aria-label="用户菜单"
+            >
+              {CURRENT_USER.avatarChar}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-56 rounded-lg">
+            <DropdownMenuLabel className="flex flex-col">
+              <span className="text-body-sm font-semibold text-sand-900">{CURRENT_USER.name} · {CURRENT_USER.title}</span>
+              <span className="font-mono text-[10px] font-normal text-sand-500">{CURRENT_USER.email}</span>
+            </DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem className="cursor-pointer" onSelect={() => navigate('/settings')}>
+              账号与团队设置
+            </DropdownMenuItem>
+            <DropdownMenuItem className="cursor-pointer" onSelect={() => navigate('/agents')}>
+              AI Agent 审核队列
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem className="cursor-pointer text-danger" onSelect={() => navigate('/login')}>
+              退出登录
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </header>
+  )
+}
+
+/* ============================== App Shell ============================== */
+
+export default function AppLayout() {
+  const [collapsed, setCollapsed] = useState(false)
+  const [commandOpen, setCommandOpen] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCommandOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  return (
+    <div className="min-h-[100dvh] bg-sand-50">
+      {/* 桌面侧边栏（232px / 折叠 68px） */}
+      <aside
+        className={cn(
+          'fixed inset-y-0 left-0 z-30 hidden transition-[width] duration-base ease-out-expo md:block',
+          collapsed ? 'md:w-[68px]' : 'md:w-[232px]',
+        )}
+      >
+        <Sidebar collapsed={collapsed} onToggleCollapse={() => setCollapsed((v) => !v)} />
+      </aside>
+
+      {/* 移动端抽屉导航 */}
+      <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
+        <SheetContent side="left" className="w-[260px] gap-0 border-0 bg-pine-950 p-0 text-[#E9F0EA]">
+          <SheetTitle className="sr-only">导航菜单</SheetTitle>
+          <Sidebar collapsed={false} onNavigate={() => setMobileNavOpen(false)} />
+        </SheetContent>
+      </Sheet>
+
+      <div
+        className={cn(
+          'flex min-h-[100dvh] flex-col transition-[padding] duration-base ease-out-expo',
+          collapsed ? 'md:pl-[68px]' : 'md:pl-[232px]',
+        )}
+      >
+        <Topbar onOpenCommand={() => setCommandOpen(true)} onOpenMobileNav={() => setMobileNavOpen(true)} />
+        <main className="flex-1 px-4 py-6 md:px-6 min-[1440px]:px-8">
+          <div className="mx-auto w-full max-w-[1440px]">
+            <Outlet />
+          </div>
+        </main>
+      </div>
+
+      <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} />
+    </div>
+  )
+}

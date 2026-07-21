@@ -1,0 +1,185 @@
+import { motion } from 'framer-motion'
+import {
+  Building2, Clock3, Coins, Database, Euro, Linkedin, MapPin, Radar, Search as SearchIcon, User,
+} from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
+import { toast } from 'sonner'
+import { AgentAvatar, SectionCard } from '@/components/shared'
+import { Button } from '@/components/ui/button'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { SEARCH_SOURCES, type SearchStrategy } from './data'
+
+const SOURCE_ICONS: Record<string, LucideIcon> = {
+  google: SearchIcon,
+  maps: MapPin,
+  linkedin: Linkedin,
+  apollo: Database,
+}
+
+const colVariants = {
+  hidden: { opacity: 0, y: 10 },
+  show: (i: number) => ({
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.4, ease: [0.16, 1, 0.3, 1] as [number, number, number, number], delay: 0.1 * i },
+  }),
+}
+
+interface StrategyCardProps {
+  strategy: SearchStrategy
+  onStart: () => void
+  onAdjust: () => void
+}
+
+/** 搜索策略卡（search.md Section 2：目标画像 / 搜索源 / 关键词矩阵 / 预估） */
+export function StrategyCard({ strategy, onStart, onAdjust }: StrategyCardProps) {
+  const profileRows = [
+    { icon: Building2, label: '行业', value: strategy.industry },
+    { icon: User, label: '角色', value: strategy.role },
+    { icon: Euro, label: '规模', value: strategy.scale },
+    { icon: MapPin, label: '地区', value: strategy.region },
+  ] as const
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 16 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -8, height: 0, overflow: 'hidden' }}
+      transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+    >
+      <SectionCard
+        title={
+          <span className="flex items-center gap-2">
+            搜索策略
+            <span className="text-caption font-normal text-sand-500">由</span>
+            <AgentAvatar agent="lieying" size={20} />
+            <AgentAvatar agent="zhiyin" size={20} />
+            <span className="text-caption font-normal text-sand-500">猎影 / 知音 Agent 生成</span>
+          </span>
+        }
+        actions={
+          <button
+            type="button"
+            onClick={onAdjust}
+            className="cursor-pointer rounded-md px-2 py-1 text-body-sm text-sand-500 transition-colors duration-fast hover:bg-sand-100 hover:text-sand-800"
+          >
+            调整
+          </button>
+        }
+        contentClassName="p-5"
+      >
+        <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-4">
+          {/* 目标画像 */}
+          <motion.div custom={0} variants={colVariants} initial="hidden" animate="show">
+            <p className="mb-2.5 text-caption font-semibold text-sand-700">目标画像</p>
+            <ul className="space-y-2">
+              {profileRows.map((r) => (
+                <li key={r.label} className="flex items-center gap-2 text-caption">
+                  <r.icon size={13} className="shrink-0 text-sand-400" />
+                  <span className="w-8 shrink-0 text-sand-500">{r.label}</span>
+                  <span className="min-w-0 truncate font-medium text-sand-800">{r.value}</span>
+                </li>
+              ))}
+            </ul>
+          </motion.div>
+
+          {/* 搜索源 */}
+          <motion.div custom={1} variants={colVariants} initial="hidden" animate="show">
+            <p className="mb-2.5 text-caption font-semibold text-sand-700">搜索源</p>
+            <div className="grid grid-cols-2 gap-2">
+              {SEARCH_SOURCES.map((s, i) => {
+                const Icon = SOURCE_ICONS[s.key]
+                return (
+                  <div key={s.key} className="flex items-center gap-1.5 rounded-md border border-sand-200 px-2 py-1.5">
+                    <Icon size={13} className="shrink-0 text-sand-500" />
+                    <span className="min-w-0 flex-1 truncate text-caption text-sand-700">{s.label}</span>
+                    <motion.span
+                      initial={{ scale: 0 }}
+                      animate={{ scale: 1 }}
+                      transition={{ delay: 0.5 + 0.15 * i, duration: 0.25, ease: [0.34, 1.56, 0.64, 1] }}
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-success"
+                      title="就绪"
+                    />
+                  </div>
+                )
+              })}
+            </div>
+            <p className="mt-2 text-caption text-success">4 源就绪 · 可并行调度</p>
+          </motion.div>
+
+          {/* 关键词矩阵 */}
+          <motion.div custom={2} variants={colVariants} initial="hidden" animate="show">
+            <p className="mb-2.5 text-caption font-semibold text-sand-700">关键词矩阵</p>
+            <div className="flex flex-wrap gap-1.5">
+              {strategy.keywordsDe.map((k, i) => (
+                <motion.span
+                  key={k}
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: 0.4 + 0.06 * i, duration: 0.2 }}
+                  className="rounded-full bg-pine-50 px-2 py-0.5 text-[11px] text-pine-700"
+                >
+                  {k}
+                </motion.span>
+              ))}
+              {strategy.keywordsEn.map((k, i) => (
+                <motion.span
+                  key={k}
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ delay: 0.4 + 0.06 * (strategy.keywordsDe.length + i), duration: 0.2 }}
+                  className="rounded-full bg-sand-100 px-2 py-0.5 text-[11px] text-sand-700"
+                >
+                  {k}
+                </motion.span>
+              ))}
+            </div>
+            <p className="mt-2 font-mono text-[11px] text-sand-500">{strategy.qualifier}</p>
+          </motion.div>
+
+          {/* 预估 */}
+          <motion.div custom={3} variants={colVariants} initial="hidden" animate="show">
+            <p className="mb-2.5 text-caption font-semibold text-sand-700">预估</p>
+            <ul className="space-y-2 text-caption text-sand-600">
+              <li className="flex items-center gap-2">
+                <Radar size={13} className="shrink-0 text-sand-400" />
+                预计发现 <span className="font-mono font-medium text-sand-800">180-240</span> 家
+              </li>
+              <li className="flex items-center gap-2">
+                <Clock3 size={13} className="shrink-0 text-sand-400" />
+                预计耗时 <span className="font-mono font-medium text-sand-800">3-5</span> 分钟
+              </li>
+              <li className="flex items-center gap-2">
+                <Coins size={13} className="shrink-0 text-sand-400" />
+                消耗额度 <span className="font-mono font-medium text-sand-800">42</span> credits
+              </li>
+            </ul>
+          </motion.div>
+        </div>
+
+        <div className="mt-5 flex items-center gap-3 border-t border-sand-200 pt-4">
+          <TooltipProvider delayDuration={200}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button className="cursor-pointer bg-amber-500 text-pine-950 hover:bg-amber-400" onClick={onStart}>
+                  <Radar size={15} />
+                  开始搜索
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent className="bg-pine-950 text-caption text-white">
+                本次搜索消耗 42 credits，可随时取消
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+          <button
+            type="button"
+            onClick={() => toast.success('已保存为定时任务', { description: '每周一 09:00 自动运行该搜索策略，结果推送至线索池' })}
+            className="cursor-pointer rounded-md px-2 py-1 text-body-sm text-sand-500 transition-colors duration-fast hover:bg-sand-100 hover:text-sand-800"
+          >
+            保存为定时任务
+          </button>
+        </div>
+      </SectionCard>
+    </motion.div>
+  )
+}

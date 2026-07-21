@@ -1,0 +1,252 @@
+import { useMemo, useState } from 'react'
+import { motion } from 'framer-motion'
+import { Check, CheckCircle2, Lightbulb, Plus } from 'lucide-react'
+import { toast } from 'sonner'
+import type { Customer } from '@/data/mock'
+import { FilterBar, useCountUp, scoreColor } from '@/components/shared'
+import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { cn } from '@/lib/utils'
+import { RESULT_PROFILES } from './data'
+
+/* ============================== 结果行 ============================== */
+
+function MatchNumber({ value }: { value: number }) {
+  const { ref, value: v } = useCountUp<HTMLSpanElement>(value, { duration: 600 })
+  return (
+    <span ref={ref} className="font-display text-[20px] font-bold leading-none text-pine-600">
+      {Math.round(v)}
+    </span>
+  )
+}
+
+interface ResultRowProps {
+  customer: Customer
+  index: number
+  added: boolean
+  onAdd: (id: string) => void
+  onDetail: (id: string) => void
+}
+
+function ResultRow({ customer, index, added, onAdd, onDetail }: ResultRowProps) {
+  const profile = RESULT_PROFILES[customer.id]
+  if (!profile) return null
+  const match = customer.scores.credibility
+  const likelihood = customer.scores.maturity
+
+  return (
+    <motion.li
+      layout="position"
+      initial={{ opacity: 0, y: 16 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: 0.09 * index }}
+      className="rounded-lg border border-sand-200 bg-white p-4 transition-shadow duration-fast hover:shadow-raised"
+    >
+      {/* 第一行：公司 + 国家 + 角色 + 匹配度 */}
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onDetail(customer.id)}
+              className="cursor-pointer truncate text-body-sm font-semibold text-sand-900 transition-colors duration-fast hover:text-pine-700"
+            >
+              {customer.company}
+            </button>
+            <span className="shrink-0 rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">
+              {customer.countryIso} · {customer.country}
+            </span>
+          </div>
+          <p className="mt-0.5 text-caption text-sand-500">
+            {customer.role} · 员工 {profile.employees}
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-col items-center">
+          <MatchNumber value={match} />
+          <span className="mt-0.5 text-[10px] text-sand-500">匹配度</span>
+        </div>
+      </div>
+
+      {/* 第二行：匹配理由 */}
+      <div className="mt-2.5 flex flex-wrap gap-1.5">
+        {profile.reasons.map((r, i) => (
+          <motion.span
+            key={r}
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ delay: 0.09 * index + 0.25 + 0.06 * i, duration: 0.25 }}
+            className="inline-flex items-center gap-1 rounded-full bg-pine-50 px-2 py-0.5 text-caption text-pine-700"
+          >
+            <CheckCircle2 size={11} className="shrink-0 text-success" />
+            {r}
+          </motion.span>
+        ))}
+      </div>
+
+      {/* 第三行：采购可能性 + 切入点 + 操作 */}
+      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-sand-200 pt-3">
+        <span className="flex items-center gap-2">
+          <span className="text-caption text-sand-500">采购可能性</span>
+          <span className="h-1.5 w-[120px] overflow-hidden rounded-full bg-sand-200">
+            <motion.span
+              className="block h-full rounded-full"
+              style={{ backgroundColor: scoreColor(likelihood) }}
+              initial={{ width: 0 }}
+              animate={{ width: `${likelihood}%` }}
+              transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1], delay: 0.09 * index + 0.3 }}
+            />
+          </span>
+          <span className="font-mono text-caption font-medium text-sand-700">{likelihood}</span>
+        </span>
+        <span className="flex min-w-0 flex-1 items-center gap-1.5 text-caption text-sand-600">
+          <Lightbulb size={13} className="shrink-0 text-amber-500" />
+          <span className="truncate" title={profile.entryPoint}>{profile.entryPoint}</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2">
+          <Button
+            size="sm"
+            disabled={added}
+            onClick={() => onAdd(customer.id)}
+            className={cn(
+              'h-8 cursor-pointer',
+              added ? 'bg-success text-white hover:bg-success' : 'bg-pine-800 text-white hover:bg-pine-700',
+            )}
+          >
+            {added ? (
+              <>
+                <Check size={13} /> 已加入
+              </>
+            ) : (
+              <>
+                <Plus size={13} /> 加入线索池
+              </>
+            )}
+          </Button>
+          <button
+            type="button"
+            onClick={() => onDetail(customer.id)}
+            className="cursor-pointer rounded-md px-2 py-1 text-body-sm text-sand-500 transition-colors duration-fast hover:bg-sand-100 hover:text-sand-800"
+          >
+            详情
+          </button>
+        </span>
+      </div>
+    </motion.li>
+  )
+}
+
+/* ============================== 结果列表 ============================== */
+
+interface ResultListProps {
+  results: readonly Customer[]
+  onDetail: (id: string) => void
+}
+
+export function ResultList({ results, onDetail }: ResultListProps) {
+  const [searchText, setSearchText] = useState('')
+  const [country, setCountry] = useState('all')
+  const [role, setRole] = useState('all')
+  const [sort, setSort] = useState('match')
+  const [addedIds, setAddedIds] = useState<Record<string, boolean>>({})
+
+  const countries = useMemo(() => [...new Set(results.map((c) => c.country))], [results])
+  const roles = useMemo(() => [...new Set(results.map((c) => c.role))], [results])
+
+  const filtered = useMemo(() => {
+    let list = results.filter((c) => {
+      if (searchText && !c.company.toLowerCase().includes(searchText.toLowerCase())) return false
+      if (country !== 'all' && c.country !== country) return false
+      if (role !== 'all' && c.role !== role) return false
+      return true
+    })
+    list = [...list].sort((a, b) =>
+      sort === 'likelihood' ? b.scores.maturity - a.scores.maturity : b.scores.credibility - a.scores.credibility,
+    )
+    return list
+  }, [results, searchText, country, role, sort])
+
+  const chips = [
+    ...(country !== 'all' ? [{ key: 'country', label: `国家：${country}`, onRemove: () => setCountry('all') }] : []),
+    ...(role !== 'all' ? [{ key: 'role', label: `角色：${role}`, onRemove: () => setRole('all') }] : []),
+  ]
+
+  const onAdd = (id: string) => {
+    const c = results.find((x) => x.id === id)
+    setAddedIds((prev) => ({ ...prev, [id]: true }))
+    toast.success('已加入线索池', {
+      description: `${c?.company ?? ''} 已进入三级可信验证队列`,
+    })
+  }
+
+  const reset = () => {
+    setSearchText('')
+    setCountry('all')
+    setRole('all')
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      <FilterBar
+        searchPlaceholder="搜索公司名…"
+        searchValue={searchText}
+        onSearchChange={setSearchText}
+        chips={chips}
+        onReset={reset}
+        total={filtered.length}
+        filters={
+          <>
+            <Select value={country} onValueChange={setCountry}>
+              <SelectTrigger className="h-9 w-[120px] border-sand-300 text-body-sm">
+                <SelectValue placeholder="国家" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all" className="cursor-pointer">全部国家</SelectItem>
+                {countries.map((c) => (
+                  <SelectItem key={c} value={c} className="cursor-pointer">{c}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={role} onValueChange={setRole}>
+              <SelectTrigger className="h-9 w-[140px] border-sand-300 text-body-sm">
+                <SelectValue placeholder="渠道角色" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all" className="cursor-pointer">全部角色</SelectItem>
+                {roles.map((r) => (
+                  <SelectItem key={r} value={r} className="cursor-pointer">{r}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select value={sort} onValueChange={setSort}>
+              <SelectTrigger className="h-9 w-[130px] border-sand-300 text-body-sm">
+                <SelectValue placeholder="排序" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="match" className="cursor-pointer">匹配度 ↓</SelectItem>
+                <SelectItem value="likelihood" className="cursor-pointer">采购可能性 ↓</SelectItem>
+              </SelectContent>
+            </Select>
+          </>
+        }
+      />
+
+      <ul className="mt-3 flex flex-col gap-3">
+        {filtered.map((c, i) => (
+          <ResultRow
+            key={c.id}
+            customer={c}
+            index={i}
+            added={Boolean(addedIds[c.id])}
+            onAdd={onAdd}
+            onDetail={onDetail}
+          />
+        ))}
+        {filtered.length === 0 && (
+          <li className="rounded-lg border border-dashed border-sand-300 p-8 text-center text-caption text-sand-500">
+            当前筛选无结果，试试放宽国家或角色条件。
+          </li>
+        )}
+      </ul>
+    </div>
+  )
+}

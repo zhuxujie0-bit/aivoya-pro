@@ -1,0 +1,124 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Aivoya 语义变量（映射 design.md §2 色板） */
+    --background: 43 41% 97%;        /* sand-50 #FAF8F3 */
+    --foreground: 38 14% 16%;        /* sand-800 #2E2A23 */
+    --card: 0 0% 100%;
+    --card-foreground: 38 14% 16%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 38 14% 16%;
+    --primary: 164 48% 14%;          /* pine-800 #12332A */
+    --primary-foreground: 43 41% 97%;
+    --secondary: 44 31% 93%;         /* sand-100 #F3F0E8 */
+    --secondary-foreground: 38 14% 16%;
+    --muted: 44 31% 93%;
+    --muted-foreground: 40 12% 38%;  /* sand-600 #6E6656 */
+    --accent: 140 25% 95%;           /* pine-50 #F0F6F2 */
+    --accent-foreground: 164 48% 14%;
+    --destructive: 8 54% 48%;        /* danger #BE4A38 */
+    --destructive-foreground: 43 41% 97%;
+    --border: 43 28% 87%;            /* sand-200 #E8E3D6 */
+    --input: 41 21% 80%;             /* sand-300 #D6CFC0 */
+    --ring: 159 40% 25%;             /* pine-600 #265947 */
+    --radius: 0.75rem;
+    --sidebar-background: 164 58% 6%;        /* pine-950 #071A15 */
+    --sidebar-foreground: 145 13% 66%;       /* #9DB3A6 */
+    --sidebar-primary: 34 70% 51%;           /* amber-500 #D98E2B */
+    --sidebar-primary-foreground: 164 58% 6%;
+    --sidebar-accent: 166 52% 10%;           /* pine-900 #0C2620 */
+    --sidebar-accent-foreground: 140 20% 92%;
+    --sidebar-border: 164 48% 14%;
+    --sidebar-ring: 34 70% 51%;
+    /* 字族变量（design.md §3.1） */
+    --font-display: 'Sora', 'Noto Sans SC', sans-serif;
+    --font-sans: 'Noto Sans SC', 'Sora', sans-serif;
+    --font-mono: 'IBM Plex Mono', monospace;
+  }
+
+  /* 单一主题：不做内容区暗色模式（design.md §1） */
+
+  * {
+    @apply border-border;
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-background text-foreground font-sans text-body;
+  }
+  /* 数字展示统一表格数字（design.md §3.1） */
+  .font-display,
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+  ::selection {
+    background: rgba(217, 142, 43, 0.22);
+  }
+  /* 滚动条样式（design.md §6 配套） */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #d6cfc0;
+    border-radius: 8px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #b5ac99;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  /* 输入框 focus（design.md §4）：pine-600 边 + 2px pine-600/20% 外环 */
+  input:focus-visible,
+  textarea:focus-visible,
+  [data-focus-ring]:focus-visible {
+    outline: none;
+  }
+}
+
+@layer components {
+  /* 骨架屏 shimmer 扫光（design.md §6.2：1.6s 线性循环，-100% → 100%） */
+  .shimmer {
+    @apply relative overflow-hidden bg-sand-100;
+  }
+  .shimmer::after {
+    content: '';
+    @apply absolute inset-0 animate-shimmer;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+  }
+  /* micro 英文眉题（design.md §3.2：11/16 600 +0.08em 大写） */
+  .text-micro-upper {
+    @apply text-micro uppercase;
+  }
+}
+
+@layer base {
+  /* prefers-reduced-motion 降级（design.md §6.2）：关闭位移/循环动画，仅留 150ms 透明度 */
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 150ms !important;
+      scroll-behavior: auto !important;
+    }
+    .animate-shimmer,
+    .animate-dash,
+    .animate-ping,
+    .animate-pulse,
+    .animate-spin {
+      animation: none !important;
+    }
+  }
+}

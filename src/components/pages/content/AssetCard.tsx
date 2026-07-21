@@ -1,0 +1,169 @@
+/**
+ * 资产卡片（content.md §2）：封面按类型区分比例，hover 遮罩操作，多选 checkbox，性能行 + AI 溯源徽章。
+ */
+import { motion } from 'framer-motion'
+import {
+  Archive, BadgeCheck, Clapperboard, Copy, Eye, FileText, Frame, Image as ImageIcon, Pencil, Play, ScanFace,
+} from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
+import { ChannelIcon } from '@/components/shared'
+import { Checkbox } from '@/components/ui/checkbox'
+import { cn } from '@/lib/utils'
+import { AiTraceBadge } from './EvidenceBits'
+import { TYPE_LABEL, type AssetType, type ContentAsset } from './data'
+
+const TYPE_ICON: Record<AssetType, LucideIcon> = {
+  copy: FileText,
+  image: ImageIcon,
+  poster: Frame,
+  video: Clapperboard,
+  dh: ScanFace,
+}
+
+const TYPE_TINT: Record<AssetType, string> = {
+  copy: 'bg-pine-100 text-pine-700',
+  image: 'bg-[#2B6C9C]/10 text-[#2B6C9C]',
+  poster: 'bg-amber-100 text-amber-600',
+  video: 'bg-[#BE4A38]/10 text-[#BE4A38]',
+  dh: 'bg-[#946B2D]/10 text-[#946B2D]',
+}
+
+interface AssetCardProps {
+  asset: ContentAsset
+  index: number
+  selected: boolean
+  onToggleSelect: (id: string) => void
+  onPreview: (asset: ContentAsset) => void
+  onToast: (msg: string) => void
+}
+
+export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, onToast }: AssetCardProps) {
+  const TypeIcon = TYPE_ICON[asset.type]
+
+  return (
+    <motion.article
+      layout="position"
+      initial={{ opacity: 0, y: 16 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ delay: Math.min(index, 11) * 0.05, duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+      onClick={() => onPreview(asset)}
+      className={cn(
+        'group relative cursor-pointer overflow-hidden rounded-lg border bg-white shadow-card transition-all duration-fast',
+        'hover:-translate-y-0.5 hover:shadow-raised',
+        selected ? 'border-pine-600 ring-1 ring-pine-600/30' : 'border-sand-200',
+      )}
+    >
+      {/* ================= 封面区 ================= */}
+      <div className={cn('relative overflow-hidden', asset.type === 'poster' && 'aspect-[4/5]', asset.type === 'video' && 'aspect-video', (asset.type === 'image' || asset.type === 'dh') && 'aspect-square', asset.type === 'copy' && 'h-[132px]')}>
+        {asset.cover ? (
+          <img
+            src={asset.cover}
+            alt={asset.title}
+            className="h-full w-full object-cover transition-transform duration-slow group-hover:scale-[1.04]"
+            loading="lazy"
+          />
+        ) : asset.gradientCover ? (
+          <div className="flex h-full w-full flex-col justify-between bg-gradient-to-br from-pine-800 to-pine-600 p-4 transition-transform duration-slow group-hover:scale-[1.04]">
+            <Frame size={20} className="text-pine-200" />
+            <div>
+              <p className="text-micro uppercase tracking-wider text-pine-300">Poster · VN</p>
+              <p className="mt-1 text-body-sm font-semibold leading-5 text-white">越南制造展<br />邀请函海报</p>
+            </div>
+          </div>
+        ) : (
+          /* 文案卡：正文预览 */
+          <div className="flex h-full flex-col justify-center gap-1.5 bg-sand-50 px-4">
+            {(asset.previewLines ?? []).slice(0, 3).map((l) => (
+              <p key={l} className="truncate font-mono text-[11px] leading-4 text-sand-600">
+                {l}
+              </p>
+            ))}
+          </div>
+        )}
+
+        {/* 视频：播放钮 + 时长 */}
+        {asset.type === 'video' && (
+          <>
+            <span className="absolute inset-0 m-auto flex h-11 w-11 items-center justify-center rounded-full bg-pine-950/60 text-white backdrop-blur-sm transition-transform duration-fast group-hover:scale-110">
+              <Play size={16} className="ml-0.5" />
+            </span>
+            {asset.duration && (
+              <span className="absolute bottom-2 right-2 rounded bg-pine-950/70 px-1.5 py-0.5 font-mono text-[10px] text-white">
+                {asset.duration}
+              </span>
+            )}
+          </>
+        )}
+
+        {/* 左上：多选 checkbox + 类型角标 */}
+        <div className="absolute left-2 top-2 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+          <span
+            className={cn(
+              'flex h-5 w-5 items-center justify-center rounded bg-white/95 shadow-card transition-opacity duration-fast',
+              selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
+            )}
+          >
+            <Checkbox
+              checked={selected}
+              onCheckedChange={() => onToggleSelect(asset.id)}
+              aria-label={`选择 ${asset.title}`}
+              className="h-4 w-4 cursor-pointer border-sand-300 data-[state=checked]:border-pine-600 data-[state=checked]:bg-pine-600"
+            />
+          </span>
+          <span className={cn('flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium', TYPE_TINT[asset.type])}>
+            <TypeIcon size={10} />
+            {TYPE_LABEL[asset.type]}
+          </span>
+        </div>
+
+        {/* 右上：AI 溯源徽章（+ 琥珀表现徽章） */}
+        <div className="absolute right-2 top-2 flex flex-col items-end gap-1">
+          <AiTraceBadge items={asset.evidence} />
+          {asset.topBadge && (
+            <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-semibold text-pine-950">
+              <BadgeCheck size={10} />
+              {asset.topBadge}
+            </span>
+          )}
+        </div>
+
+        {/* hover 遮罩操作（底部升起） */}
+        <div
+          className="absolute inset-x-0 bottom-0 flex translate-y-full items-center justify-center gap-1.5 bg-gradient-to-t from-pine-950/85 to-pine-950/40 py-2.5 transition-transform duration-base ease-out-expo group-hover:translate-y-0"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {[
+            { icon: Eye, label: '预览', act: () => onPreview(asset) },
+            { icon: Pencil, label: '编辑', act: () => onToast(`已打开「${asset.title}」编辑器（演示）`) },
+            { icon: Copy, label: '复制', act: () => onToast(`已复制「${asset.title}」为新草稿`) },
+            { icon: Archive, label: '归档', act: () => onToast(`已归档「${asset.title}」 · 4 秒内可撤销`) },
+          ].map((a) => (
+            <button
+              key={a.label}
+              type="button"
+              onClick={a.act}
+              title={a.label}
+              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md bg-white/15 text-white backdrop-blur-sm transition-colors duration-fast hover:bg-white/30"
+            >
+              <a.icon size={14} />
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* ================= 卡体 ================= */}
+      <div className="p-3.5">
+        <h4 className="truncate text-body-sm font-semibold text-sand-900" title={asset.title}>
+          {asset.title}
+        </h4>
+        <div className="mt-1.5 flex items-center gap-1.5 text-caption text-sand-500">
+          <ChannelIcon channel={asset.channel} size={12} />
+          <span>{asset.market}</span>
+          <span className="text-sand-300">·</span>
+          <span>{asset.language}</span>
+        </div>
+        <p className="mt-2 border-t border-sand-200 pt-2 font-mono text-[11px] text-sand-600">{asset.perf}</p>
+      </div>
+    </motion.article>
+  )
+}
