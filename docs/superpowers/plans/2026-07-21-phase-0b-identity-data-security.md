@@ -27,6 +27,10 @@
 - 敏感业务修改与审计事件必须在同一事务提交；审计写入失败必须回滚业务修改。
 - 本子计划不实现幂等请求、后台测试任务、Outbox、BullMQ 或 SSE；这些由 Phase 0C 负责。
 - 实施每个任务前先运行该任务列出的失败测试；每项任务只在列出的定向测试和相关回归测试全部通过后提交。
+- 所有数据库/API integration 测试统一由 Testcontainers 启动 `postgres:16-alpine`，使用随机宿主端口；测试不得依赖本机 `127.0.0.1:5432`、常驻 Docker Compose 服务或静态 `TEST_DATABASE_*` 环境变量。
+- integration fixture 必须在运行时生成 administrator、migrator 与 app 三种连接 URL，并将它们作为 fixture 对象传入测试；只有 migrator URL 可用于部署迁移，只有 app URL 可用于 RLS/runtime 断言，administrator URL 只可用于创建与清理测试 fixture。
+- 每次 `test:integration` 调用必须取得独立 PostgreSQL 容器和空数据库，完成后停止容器；同一次调用内测试文件串行运行、数据以随机 UUID/slug 隔离，并在 `afterAll` 清理自身 fixture。保留本地 Compose 命名卷，严禁测试或脚本自动执行 `docker compose down -v`。
+- 数据库 runtime singleton 只能由 `DATABASE_URL`（app runtime role）构造；migrator/admin client 只能通过显式的受控工厂或 integration fixture 创建，绝不能成为业务代码的默认 client。
 
 ## File and Dependency Map
 
@@ -44,8 +48,96 @@
 - `packages/database/src/security/security-event.service.ts`：调用受控 security-definer 函数追加全局安全事件。
 - `packages/observability/src/request-context.ts`：AsyncLocalStorage 的可信请求上下文。
 - `apps/api/src/auth/*`：session 解析、Cookie、登录、登出、`/me`、Guard 与 permission decorator。
-- `infra/postgres/init/001-runtime-roles.sh`：本地 PostgreSQL owner/migrator/app/worker 角色初始化；不硬编码密码。
+- `infra/postgres/bootstrap-runtime-roles.sql` 与 `packages/database/src/admin/bootstrap-runtime-roles.ts`：可重复执行的 owner/migrator/app/worker 角色 bootstrap；不硬编码密码，也不依赖首次 initdb。
 - `packages/database/prisma/seed.ts`：只允许 development/test 的可重复开发 seed。
+
+---
+
+### Task 0: Establish the Integration-Test and Runtime Readiness Layer
+
+**Files:**
+- Create: `packages/database/src/testing/postgres16-fixture.ts`
+- Create: `packages/database/src/testing/vitest-global-setup.ts`
+- Create: `packages/database/vitest.integration.config.ts`
+- Create: `apps/api/vitest.integration.config.ts`
+- Create: `infra/postgres/bootstrap-runtime-roles.sql`
+- Create: `packages/database/src/admin/bootstrap-runtime-roles.ts`
+- Modify: `packages/database/src/client.ts`
+- Modify: `packages/database/src/index.ts`
+- Modify: `packages/database/package.json`
+- Modify: `apps/api/package.json`
+- Modify: `apps/api/src/bootstrap.ts`
+- Modify: `package-lock.json`
+- Test: `packages/database/src/testing/postgres16-fixture.integration.test.ts`
+
+**Interfaces:**
+- Produces a single reusable `Postgres16Fixture` test helper with `urls.admin`, `urls.migrator`, and `urls.app`; it starts PostgreSQL 16 through Testcontainers on a random mapped host port, runs the idempotent runtime-role bootstrap, deploys the current migrations through `urls.migrator`, can run Prisma migration generation/deployment child processes with only the ephemeral migrator URL, and stops the container during global teardown.
+- Produces real `vitest.integration.config.ts` files for database and API before any business integration RED is run. Both configs must use the shared global setup, disable file-level parallelism, and make the fixture available through an explicit test helper rather than fixed process environment names.
+- Produces `getPrismaClient(): PrismaClient`, backed only by `DATABASE_URL`, plus a test-only reset/configuration seam. `createDatabaseClient(url)` remains available for explicit administrator, migrator, and fixture clients. Application/runtime code must not accept an arbitrary database URL.
+
+- [ ] **Step 1: Write readiness RED tests before business tests**
+
+Create `packages/database/src/testing/postgres16-fixture.integration.test.ts` to assert that a fixture:
+
+- starts PostgreSQL **16** and exposes a random host port selected by Testcontainers (never assumes host port 5432);
+- returns three distinct URLs (`admin`, `migrator`, `app`) without requiring any `TEST_DATABASE_*` variable;
+- deploys migrations using only the migrator URL;
+- can create fixture data through an administrator client, while a runtime `getPrismaClient()` is configured only with the app URL; and
+- stops/cleans the container on teardown, so a second test invocation starts with an empty database.
+
+Run first:
+
+```bash
+npm run test:integration --workspace @aivoya/database -- src/testing/postgres16-fixture.integration.test.ts
+```
+
+Expected: FAIL because the integration Vitest config/global setup and fixture do not yet exist. Do not begin a Task 2+ business RED until this command reaches the intended test file.
+
+- [ ] **Step 2: Add the missing declared dependencies and HTTP Cookie parsing**
+
+Add `testcontainers` to the database workspace test dependencies, `argon2` to both the database (development seed) and API (development login) runtime dependencies, and `cookie-parser` plus `@types/cookie-parser` to the API workspace. Regenerate the single root `package-lock.json`; do not create nested lockfiles.
+
+Register `cookie-parser` during API bootstrap before any authentication guard runs. The session Cookie extractor in Task 7 may read `request.cookies` only after this middleware is registered; it must never parse a Cookie header ad hoc or trust header-provided identity fields.
+
+- [ ] **Step 3: Implement container, migration and isolation lifecycle**
+
+The fixture must start `postgres:16-alpine` with Testcontainers and a randomly mapped `5432` port. It must construct URLs in memory and pass them through a typed fixture object, not through persistent shell configuration. Its lifecycle is:
+
+1. connect as the container administrator and execute the canonical idempotent role bootstrap;
+2. create `urls.migrator` and `urls.app`, deploy current migrations through `urls.migrator`, and configure only the test runtime singleton with `urls.app`;
+3. expose explicitly created administrator clients only to fixture setup/cleanup code, never to RLS assertions; its migration helper passes the generated migrator URL only to the child Prisma process for that invocation;
+4. serialize files for a given integration invocation; test data uses random IDs and each suite removes its own rows in `afterAll`; and
+5. disconnect all Prisma clients and stop the container in global teardown even after a failing test.
+
+The fixture may set short-lived internal process state for the Vitest invocation, but no business test may read `TEST_DATABASE_ADMIN_URL`, `TEST_DATABASE_MIGRATOR_URL`, or `TEST_DATABASE_APP_URL`. A test must receive its URLs from the fixture helper.
+
+- [ ] **Step 4: Implement repeatable runtime-role bootstrap**
+
+Move the canonical SQL from the old first-init-only approach into `infra/postgres/bootstrap-runtime-roles.sql`. It must be safe to execute repeatedly against an existing database: create missing roles, enforce their intended `LOGIN`/`NOLOGIN`, `NOSUPERUSER`, `NOBYPASSRLS`, membership and password properties on each invocation, and grant the minimum database access. The fixture invokes this SQL through its administrator connection before migrations. `packages/database/src/admin/bootstrap-runtime-roles.ts` provides the corresponding explicit local operator command using the direct/migrator connection.
+
+Local Compose may mount the helper for operator convenience, but correctness must not depend on `/docker-entrypoint-initdb.d`: named volumes are retained and neither Task 0 nor later tasks may delete them automatically. Add an explicit `db:bootstrap-roles` database command; operators run it deliberately after a password/role configuration change.
+
+- [ ] **Step 5: Implement and verify the app-only runtime singleton**
+
+Implement `getPrismaClient()` so it creates/caches only `createDatabaseClient(process.env.DATABASE_URL!)`, validates that URL is present, and offers a test-only reset/configure mechanism used by the fixture. Export the approved runtime and testing surfaces deliberately from `packages/database/src/index.ts`; do not export a singleton configured with a migrator or administrator URL.
+
+Run:
+
+```bash
+npm run test:integration --workspace @aivoya/database -- src/testing/postgres16-fixture.integration.test.ts
+npm run test --workspace @aivoya/api -- src/health/health.controller.test.ts
+npm run typecheck --workspace @aivoya/database
+npm run typecheck --workspace @aivoya/api
+```
+
+Expected: integration configuration exists and the fixture test passes against its own PostgreSQL 16 container; regular API health tests continue to run without a database connection. Only after this GREEN checkpoint may a later task claim its first business integration test is RED.
+
+- [ ] **Step 6: Commit the readiness layer**
+
+```bash
+git add packages/database/src/testing packages/database/src/admin packages/database/src/client.ts packages/database/src/index.ts packages/database/vitest.integration.config.ts apps/api/vitest.integration.config.ts apps/api/src/bootstrap.ts infra/postgres/bootstrap-runtime-roles.sql packages/database/package.json apps/api/package.json package-lock.json
+git commit -m "test(infra): establish isolated postgres integration fixture"
+```
 
 ---
 
@@ -234,7 +326,7 @@ git commit -m "feat(contracts): define identity authorization contracts"
 - Test: `packages/database/src/identity-schema.integration.test.ts`
 
 **Interfaces:**
-- Consumes: the Phase 0A Prisma 7 client factory `createDatabaseClient(databaseUrl: string): PrismaClient` from `packages/database/src/client.ts`.
+- Consumes: the Task 0 PostgreSQL 16 fixture and Prisma 7 client factory `createDatabaseClient(databaseUrl: string): PrismaClient` from `packages/database/src/client.ts`.
 - Produces: Prisma models `User`, `Tenant`, `Membership`, `Session`, `Permission`, `Role`, `RolePermission`, `MembershipRole`; enums `UserStatus`, `TenantStatus`, `MembershipStatus`.
 
 - [ ] **Step 1: Write a failing identity persistence test**
@@ -244,13 +336,20 @@ Create `packages/database/src/identity-schema.integration.test.ts`:
 ```ts
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDatabaseClient, type PrismaClient } from './client.js';
+import {
+  createDatabaseClient,
+  getPostgres16Fixture,
+  type Postgres16Fixture,
+  type PrismaClient,
+} from './index.js';
 
 describe('identity schema', () => {
+  let fixture: Postgres16Fixture;
   let db: PrismaClient;
 
   beforeAll(() => {
-    db = createDatabaseClient(process.env.TEST_DATABASE_ADMIN_URL!);
+    fixture = getPostgres16Fixture();
+    db = createDatabaseClient(fixture.urls.admin);
   });
 
   afterAll(async () => {
@@ -301,11 +400,11 @@ describe('identity schema', () => {
 });
 ```
 
-- [ ] **Step 2: Run the identity test and verify that Prisma delegates are absent**
+- [ ] **Step 2: Run the identity test through the ready fixture and verify that Prisma delegates are absent**
 
 Run: `npm run test:integration --workspace @aivoya/database -- src/identity-schema.integration.test.ts`
 
-Expected: FAIL during compilation or execution because `db.user`, `db.tenant`, or the identity tables do not exist.
+Expected: the already-proven Task 0 integration config starts an isolated PostgreSQL 16 container, then this test FAILS during compilation or execution because `db.user`, `db.tenant`, or the identity tables do not exist. A missing Vitest config, missing container fixture, or localhost connection is a Task 0 regression, not this task's expected RED.
 
 - [ ] **Step 3: Add the exact identity, session and RBAC models**
 
@@ -495,12 +594,11 @@ Run:
 
 ```bash
 npm run db:generate
-npm run db:migrate -- --name identity_tenant_rbac
 npm run test:integration --workspace @aivoya/database -- src/identity-schema.integration.test.ts
 npm run db:validate
 ```
 
-Expected: Prisma client generation succeeds; the migration deploys on a clean PostgreSQL 16 database; the duplicate membership assertion rejects with `P2002`; the cross-tenant role assignment rejects with `P2003`; validation exits 0.
+Generate the migration through the Task 0 fixture's migration helper, which runs `prisma migrate dev --name identity_tenant_rbac` in a child process with only its generated `urls.migrator`; never use a static test URL. The integration global setup deploys the checked-in migration to its fresh container before the test runs, so the test command above is the deployment proof for CI. Expected: Prisma client generation succeeds; the migration deploys on a clean PostgreSQL 16 container; the duplicate membership assertion rejects with `P2002`; the cross-tenant role assignment rejects with `P2003`; validation exits 0.
 
 - [ ] **Step 5: Commit the identity schema**
 
@@ -512,7 +610,8 @@ git commit -m "feat(database): add identity tenant and rbac schema"
 ### Task 3: Initialize Separated Database Roles and Enforce FORCE RLS
 
 **Files:**
-- Create: `infra/postgres/init/001-runtime-roles.sh`
+- Modify: `infra/postgres/bootstrap-runtime-roles.sql`
+- Modify: `packages/database/src/admin/bootstrap-runtime-roles.ts`
 - Create: `packages/database/prisma/migrations/20260721091500_runtime_roles_rls/migration.sql`
 - Create: `packages/database/src/tenant-transaction.ts`
 - Modify: `packages/database/src/index.ts`
@@ -540,24 +639,30 @@ export function withTenantTransaction<T>(
 
 - [ ] **Step 1: Write failing two-tenant and connection-reuse tests**
 
-Create `packages/database/src/tenant-rls.integration.test.ts` with these cases, using a fixture-only Testcontainers administrator and an `aivoya_app` runtime client for assertions:
+Create `packages/database/src/tenant-rls.integration.test.ts` with these cases, using the Task 0 fixture's administrator client only for fixture setup and its `aivoya_app` runtime client for assertions:
 
 ```ts
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDatabaseClient, type PrismaClient } from './client.js';
+import {
+  createDatabaseClient,
+  getPostgres16Fixture,
+  getPrismaClient,
+  type Postgres16Fixture,
+  type PrismaClient,
+} from './index.js';
 import { withTenantTransaction } from './tenant-transaction.js';
 
 describe('tenant FORCE RLS', () => {
+  let fixture: Postgres16Fixture;
   let fixtureAdmin: PrismaClient;
-  let runtime: PrismaClient;
   let actorId: string;
   let firstTenantId: string;
   let secondTenantId: string;
 
   beforeAll(async () => {
-    fixtureAdmin = createDatabaseClient(process.env.TEST_DATABASE_ADMIN_URL!);
-    runtime = createDatabaseClient(process.env.TEST_DATABASE_APP_URL!);
+    fixture = getPostgres16Fixture();
+    fixtureAdmin = createDatabaseClient(fixture.urls.admin);
     const suffix = randomUUID();
     const actor = await fixtureAdmin.user.create({
       data: { emailNormalized: `rls-${suffix}@aivoya.local`, displayName: 'RLS Actor' },
@@ -578,7 +683,7 @@ describe('tenant FORCE RLS', () => {
   });
 
   afterAll(async () => {
-    await Promise.all([fixtureAdmin.$disconnect(), runtime.$disconnect()]);
+    await fixtureAdmin.$disconnect();
   });
 
   it('returns only the active tenant through ORM, relation, aggregate and parameterized raw SQL', async () => {
@@ -609,7 +714,7 @@ describe('tenant FORCE RLS', () => {
       { tenantId: secondTenantId, actorId, requestId: randomUUID() },
       (tx) => tx.membership.count(),
     );
-    const outside = await runtime.membership.count();
+    const outside = await getPrismaClient().membership.count();
 
     expect(first).toBe(1);
     expect(second).toBe(1);
@@ -618,54 +723,38 @@ describe('tenant FORCE RLS', () => {
 });
 ```
 
-The test harness may use `TEST_DATABASE_ADMIN_URL` only to create isolated fixtures and must configure `getPrismaClient()` to use `TEST_DATABASE_APP_URL` for every assertion; do not run RLS assertions through a superuser, table owner, or migrator connection.
+The test receives its URLs from the Task 0 fixture, not `TEST_DATABASE_*` variables. Only its fixture setup may create a client with `fixture.urls.admin`; every RLS assertion uses `getPrismaClient()` configured by Task 0 with `fixture.urls.app`. Do not run RLS assertions through a superuser, table owner, or migrator connection.
 
 - [ ] **Step 2: Run the RLS test and verify cross-tenant rows are visible before enforcement**
 
 Run: `npm run test:integration --workspace @aivoya/database -- src/tenant-rls.integration.test.ts`
 
-Expected: FAIL because the runtime roles, RLS policy, or `withTenantTransaction` is absent; if it reaches the assertion, `count` is `2` or the outside-transaction count is nonzero.
+Expected: Task 0 has already started an isolated container and deployed the preceding migration; this test FAILS because the runtime roles, RLS policy, or `withTenantTransaction` is absent. If it reaches the assertion, `count` is `2` or the outside-transaction count is nonzero.
 
-- [ ] **Step 3: Create non-bypass runtime roles without storing secrets**
+- [ ] **Step 3: Extend the repeatable non-bypass role bootstrap without storing secrets**
 
-Create executable `infra/postgres/init/001-runtime-roles.sh`:
+Task 0 already created the canonical repeatable bootstrap. Extend `infra/postgres/bootstrap-runtime-roles.sql` and its explicit `db:bootstrap-roles` runner with these semantics (the runner supplies passwords through protected process input, never committed SQL):
 
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-
-: "${POSTGRES_USER:?POSTGRES_USER is required}"
-: "${POSTGRES_DB:?POSTGRES_DB is required}"
-: "${AIVOYA_MIGRATOR_PASSWORD:?AIVOYA_MIGRATOR_PASSWORD is required}"
-: "${AIVOYA_APP_PASSWORD:?AIVOYA_APP_PASSWORD is required}"
-: "${AIVOYA_WORKER_PASSWORD:?AIVOYA_WORKER_PASSWORD is required}"
-
-psql --set=ON_ERROR_STOP=1 \
-  --username "$POSTGRES_USER" \
-  --dbname "$POSTGRES_DB" \
-  --set=database_name="$POSTGRES_DB" \
-  --set=migrator_password="$AIVOYA_MIGRATOR_PASSWORD" \
-  --set=app_password="$AIVOYA_APP_PASSWORD" \
-  --set=worker_password="$AIVOYA_WORKER_PASSWORD" <<'SQL'
-DO $$ BEGIN
-  CREATE ROLE aivoya_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-EXCEPTION WHEN duplicate_object THEN NULL;
-END $$;
-DO $$ BEGIN
-  CREATE ROLE aivoya_auth_definer NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS;
-EXCEPTION WHEN duplicate_object THEN NULL;
+```sql
+DO $$
+DECLARE role_name text;
+BEGIN
+  FOREACH role_name IN ARRAY ARRAY['aivoya_owner', 'aivoya_auth_definer', 'aivoya_migrator', 'aivoya_app', 'aivoya_worker']
+  LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+      EXECUTE format('CREATE ROLE %I NOLOGIN', role_name);
+    END IF;
+  END LOOP;
 END $$;
 
-SELECT format('CREATE ROLE aivoya_migrator LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', :'migrator_password')
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aivoya_migrator') \gexec
-SELECT format('CREATE ROLE aivoya_app LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', :'app_password')
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aivoya_app') \gexec
-SELECT format('CREATE ROLE aivoya_worker LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', :'worker_password')
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'aivoya_worker') \gexec
+ALTER ROLE aivoya_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+ALTER ROLE aivoya_auth_definer NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS;
+SELECT format('ALTER ROLE aivoya_migrator LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', :'migrator_password') \gexec
+SELECT format('ALTER ROLE aivoya_app LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', :'app_password') \gexec
+SELECT format('ALTER ROLE aivoya_worker LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS', :'worker_password') \gexec
 
 GRANT aivoya_owner, aivoya_auth_definer TO aivoya_migrator;
 GRANT CONNECT ON DATABASE :"database_name" TO aivoya_migrator, aivoya_app, aivoya_worker;
-SQL
 ```
 
 Append these invalid development-only values to `.env.example`:
@@ -676,18 +765,16 @@ AIVOYA_APP_PASSWORD=dev-only-app
 AIVOYA_WORKER_PASSWORD=dev-only-worker
 ```
 
-Extend the Phase 0A PostgreSQL Compose service with these exact entries while preserving its existing image, volume, port, network, restart, and healthcheck settings:
+Make the creation/alteration branches idempotent: when roles already exist, reconcile their login, superuser, bypass-RLS and password properties rather than silently preserving stale configuration. Extend the Phase 0A PostgreSQL Compose service with these exact environment entries while preserving its existing image, volume, port, network, restart, and healthcheck settings:
 
 ```yaml
 environment:
   AIVOYA_MIGRATOR_PASSWORD: ${AIVOYA_MIGRATOR_PASSWORD:?required}
   AIVOYA_APP_PASSWORD: ${AIVOYA_APP_PASSWORD:?required}
   AIVOYA_WORKER_PASSWORD: ${AIVOYA_WORKER_PASSWORD:?required}
-volumes:
-  - ./infra/postgres/init/001-runtime-roles.sh:/docker-entrypoint-initdb.d/001-runtime-roles.sh:ro
 ```
 
-Merge these mappings with the existing `POSTGRES_*` environment entries and data-volume/init mounts; do not replace them. Execute `chmod +x infra/postgres/init/001-runtime-roles.sh`; this permission bit is part of the commit.
+Merge these mappings with the existing `POSTGRES_*` environment entries; do not replace them. Compose may expose the bootstrap helper for manual operator use, but it must not be mounted as a first-init-only `/docker-entrypoint-initdb.d` dependency. Keep the named volume and never automate `docker compose down -v`; invoke `npm run db:bootstrap-roles --workspace @aivoya/database` deliberately after relevant local configuration changes.
 
 - [ ] **Step 4: Add helper functions, grants and FORCE RLS policies in explicit SQL**
 
@@ -810,25 +897,22 @@ export async function withTenantTransaction<T>(
 
 Add `export * from './tenant-transaction.js';` to `packages/database/src/index.ts`. Do not add an overload that accepts tenant or actor values from an HTTP body.
 
-- [ ] **Step 6: Recreate the test database, then verify RLS and role attributes**
+- [ ] **Step 6: Verify RLS and role attributes in the isolated PostgreSQL 16 fixture**
 
 Run:
 
 ```bash
-npm run infra:down
-npm run infra:up
-npm run db:deploy
 npm run test:integration --workspace @aivoya/database -- src/tenant-rls.integration.test.ts
-psql "$TEST_DATABASE_MIGRATOR_URL" -Atc "SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname IN ('aivoya_app','aivoya_worker') ORDER BY rolname"
-psql "$TEST_DATABASE_MIGRATOR_URL" -Atc "SELECT rolname, rolcanlogin, rolbypassrls FROM pg_roles WHERE rolname = 'aivoya_auth_definer'"
 ```
 
-Expected: both RLS tests PASS; psql prints `aivoya_app|f|f`, `aivoya_worker|f|f`, and `aivoya_auth_definer|f|t`; a query through `aivoya_app` outside `withTenantTransaction` sees zero tenant rows.
+Extend the fixture-backed integration assertions to query role attributes through its ephemeral migrator URL: `aivoya_app` and `aivoya_worker` are non-superuser/non-bypass roles, and `aivoya_auth_definer` is NOLOGIN with `BYPASSRLS`. The test must also prove that a query through `getPrismaClient()` outside `withTenantTransaction` sees zero tenant rows. Do not attempt to inspect a stopped fixture with shell `psql`, and do not use `infra:down`, `infra:up`, or `db:deploy` as a prerequisite for integration tests.
+
+Expected: both RLS tests PASS; role attributes match the constraints above; a query through `aivoya_app` outside a tenant transaction sees zero tenant rows.
 
 - [ ] **Step 7: Commit runtime roles, RLS and tenant transaction helper**
 
 ```bash
-git add infra/postgres/init/001-runtime-roles.sh packages/database/prisma/migrations/20260721091500_runtime_roles_rls packages/database/src/tenant-transaction.ts packages/database/src/tenant-rls.integration.test.ts packages/database/src/index.ts docker-compose.yml .env.example
+git add infra/postgres/bootstrap-runtime-roles.sql packages/database/src/admin/bootstrap-runtime-roles.ts packages/database/prisma/migrations/20260721091500_runtime_roles_rls packages/database/src/tenant-transaction.ts packages/database/src/tenant-rls.integration.test.ts packages/database/src/index.ts docker-compose.yml .env.example
 git commit -m "feat(database): enforce tenant rls with runtime roles"
 ```
 
@@ -1363,12 +1447,11 @@ Create `apps/api/src/auth/auth.module.ts` as a Nest module that provides and exp
 Run:
 
 ```bash
-npm run db:deploy
 npm run test --workspace @aivoya/api -- src/auth/session-token.test.ts
 npm run test:integration --workspace @aivoya/api -- src/auth/session.repository.integration.test.ts
 ```
 
-Expected: all tests PASS; active session resolves with its exact tenant/permissions; revoked and suspended fixtures return `null`; session table contains only a 32-byte digest; the second resolve within five minutes leaves `last_seen_at` unchanged.
+Expected: the Task 0 API integration setup deploys the checked-in migrations to its fresh PostgreSQL 16 fixture; all tests PASS; active session resolves with its exact tenant/permissions; revoked and suspended fixtures return `null`; session table contains only a 32-byte digest; the second resolve within five minutes leaves `last_seen_at` unchanged.
 
 - [ ] **Step 7: Commit opaque session support**
 
@@ -2033,13 +2116,12 @@ Update `MeService.getCurrentUser` to left-join the active subscription's plan en
 Run:
 
 ```bash
-npm run db:deploy
 npm run test:integration --workspace @aivoya/database -- src/quota/quota.service.integration.test.ts
 npm run test:integration --workspace @aivoya/api -- src/auth/auth.controller.e2e.test.ts
 npm run typecheck --workspace @aivoya/database
 ```
 
-Expected: all tests PASS; exactly five of twenty competing reservations succeed; repeated operation keys mutate once; cross-tenant foreign keys fail; published plan/entitlement mutations raise SQLSTATE `55000`; `/me` serializes bigint values as strings.
+Expected: each integration invocation obtains an isolated fixture with current migrations; all tests PASS; exactly five of twenty competing reservations succeed; repeated operation keys mutate once; cross-tenant foreign keys fail; published plan/entitlement mutations raise SQLSTATE `55000`; `/me` serializes bigint values as strings.
 
 - [ ] **Step 8: Commit plan and quota infrastructure**
 
@@ -2249,12 +2331,11 @@ Update dev login to record `LOGIN_FAILED` after uniform authentication failure a
 Run:
 
 ```bash
-npm run db:deploy
 npm run test:integration --workspace @aivoya/database -- src/audit/audit-security.integration.test.ts
 npm run test:integration --workspace @aivoya/api -- src/auth/dev/dev-login.e2e.test.ts src/auth/auth.controller.e2e.test.ts
 ```
 
-Expected: all tests PASS; failed audit rolls back its business mutation; update/delete attempts receive SQLSTATE `55000`; runtime direct security table writes are denied; login/logout security events contain no secrets.
+Expected: each integration invocation obtains an isolated fixture with current migrations; all tests PASS; failed audit rolls back its business mutation; update/delete attempts receive SQLSTATE `55000`; runtime direct security table writes are denied; login/logout security events contain no secrets.
 
 - [ ] **Step 7: Commit audit and security events**
 
@@ -2287,6 +2368,8 @@ Create `packages/database/prisma/seed.integration.test.ts` and assert:
 - admin receives every permission; sales receives product/content/lead/campaign/inbox read/manage permissions, `tenant.read`, `job.create`, and `job.read`; reviewer receives product/content/campaign read plus `audit.read` and `job.read`;
 - running the seed does not create any session, usage ledger, audit event or security event.
 
+The test obtains its fresh PostgreSQL 16 fixture from Task 0 and passes `fixture.urls.migrator` as `DATABASE_DIRECT_URL` in the explicit `env` argument. It never reads a persistent test URL or starts local Compose.
+
 - [ ] **Step 2: Run the seed test and verify the seed entry point is absent**
 
 Run: `npm run test:integration --workspace @aivoya/database -- prisma/seed.integration.test.ts`
@@ -2302,11 +2385,13 @@ export async function seedDevelopmentDatabase(env: NodeJS.ProcessEnv): Promise<v
   if (env.APP_ENV === 'production') throw new Error('DEV_SEED_FORBIDDEN_IN_PRODUCTION');
   const password = env.DEV_SEED_PASSWORD;
   if (!password || password.length < 12) throw new Error('DEV_SEED_PASSWORD_INVALID');
-  await seedWithMigratorTransaction(password);
+  const directDatabaseUrl = env.DATABASE_DIRECT_URL;
+  if (!directDatabaseUrl) throw new Error('DEV_SEED_DATABASE_URL_MISSING');
+  await seedWithMigratorTransaction(password, directDatabaseUrl);
 }
 ```
 
-`seedWithMigratorTransaction(password)` is a private function in the same file containing the single transaction, fixed UUID upserts, role grants, plan, subscription and bucket operations specified in the remainder of this step; it has no exported surface.
+`seedWithMigratorTransaction(password, directDatabaseUrl)` is a private function in the same file containing the single transaction, fixed UUID upserts, role grants, plan, subscription and bucket operations specified in the remainder of this step; it creates an explicit migrator client from that supplied URL and has no exported surface. It must never call the app-only `getPrismaClient()`.
 
 Use these stable development-only UUIDs so the transaction can set a trusted RLS context before querying tenant tables:
 
@@ -2363,10 +2448,6 @@ Add `DEV_SEED_PASSWORD=replace-with-at-least-12-characters` to `.env.example`. T
 Run:
 
 ```bash
-npm run infra:up
-npm run db:deploy
-APP_ENV=development DEV_SEED_PASSWORD='aivoya-local-only-password' npm run db:seed --workspace @aivoya/database
-APP_ENV=development DEV_SEED_PASSWORD='aivoya-local-only-password' npm run db:seed --workspace @aivoya/database
 npm run test:integration --workspace @aivoya/database -- prisma/seed.integration.test.ts src/identity-schema.integration.test.ts src/tenant-rls.integration.test.ts src/quota/quota.service.integration.test.ts src/audit/audit-security.integration.test.ts
 npm run test:integration --workspace @aivoya/api -- src/auth
 npm run typecheck --workspace @aivoya/contracts
@@ -2375,7 +2456,7 @@ npm run typecheck --workspace @aivoya/database
 npm run typecheck --workspace @aivoya/api
 ```
 
-Expected: both seed runs exit 0 with unchanged row counts; all identity, RLS, quota, audit and auth tests PASS; all typechecks exit 0; the three seeded accounts can log in only when development login is enabled.
+The seed integration test calls `seedDevelopmentDatabase` twice with an in-memory environment whose direct/migrator and runtime URLs come from its Task 0 fixture; it must not invoke a shell seed command against local port 5432. Expected: both seed runs exit 0 with unchanged row counts; all identity, RLS, quota, audit and auth tests PASS; all typechecks exit 0; the three seeded accounts can log in only when development login is enabled. The `db:seed` command remains an explicit local-development operator command and is not the integration-test harness.
 
 - [ ] **Step 6: Run explicit negative production and cross-tenant checks**
 
@@ -2384,10 +2465,9 @@ Run:
 ```bash
 APP_ENV=production DEV_LOGIN_ENABLED=true npm run start --workspace @aivoya/api
 APP_ENV=production DEV_SEED_PASSWORD='aivoya-local-only-password' npm run db:seed --workspace @aivoya/database
-psql "$TEST_DATABASE_APP_URL" -Atc "SELECT count(*) FROM memberships"
 ```
 
-Expected: the first command exits nonzero with `DEV_LOGIN_FORBIDDEN_IN_PRODUCTION`; the second exits nonzero with `DEV_SEED_FORBIDDEN_IN_PRODUCTION`; the runtime-role query outside a tenant transaction prints `0`.
+Expected: the first command exits nonzero with `DEV_LOGIN_FORBIDDEN_IN_PRODUCTION`; the second exits nonzero with `DEV_SEED_FORBIDDEN_IN_PRODUCTION`; the Task 3 fixture-backed RLS assertion already proves an app-role query outside a tenant transaction returns zero rows without relying on a static shell URL.
 
 - [ ] **Step 7: Commit the development seed and acceptance coverage**
 
