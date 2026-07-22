@@ -81,12 +81,7 @@ export class EventStore {
     if (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > 100) {
       throw new RangeError('Replay limit must be 1..100')
     }
-    const [trustedContext] = await tx.$queryRaw<Array<{ actorId: string | null }>>`
-      SELECT app_private.current_actor_id()::text AS "actorId"
-    `
-    if (!trustedContext?.actorId || trustedContext.actorId !== query.actorId) {
-      throw new Error('Event replay actor does not match transaction context')
-    }
+    await this.assertTrustedActor(tx, query.actorId)
     const rows = await tx.systemEvent.findMany({
       where: {
         tenantId: query.tenantId,
@@ -106,6 +101,24 @@ export class EventStore {
     }
   }
 
+  async countVisibleAfter(
+    tx: Prisma.TransactionClient,
+    query: { tenantId: string; actorId: string; after: bigint },
+  ): Promise<number> {
+    await this.assertTrustedActor(tx, query.actorId)
+    return tx.systemEvent.count({
+      where: {
+        tenantId: query.tenantId,
+        streamId: { gt: query.after },
+        expiresAt: { gt: new Date() },
+        OR: [
+          { visibility: 'TENANT' },
+          { visibility: 'ACTOR', targetActorId: query.actorId },
+        ],
+      },
+    })
+  }
+
   async bounds(
     tx: Prisma.TransactionClient,
     tenantId: string,
@@ -116,5 +129,17 @@ export class EventStore {
       _max: { streamId: true },
     })
     return { oldest: aggregate._min.streamId, latest: aggregate._max.streamId }
+  }
+
+  private async assertTrustedActor(
+    tx: Prisma.TransactionClient,
+    actorId: string,
+  ): Promise<void> {
+    const [trustedContext] = await tx.$queryRaw<Array<{ actorId: string | null }>>`
+      SELECT app_private.current_actor_id()::text AS "actorId"
+    `
+    if (!trustedContext?.actorId || trustedContext.actorId !== actorId) {
+      throw new Error('Event replay actor does not match transaction context')
+    }
   }
 }

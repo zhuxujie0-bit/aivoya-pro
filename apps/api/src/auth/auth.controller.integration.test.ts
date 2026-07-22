@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { Logger, type INestApplication, RequestMethod } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
-import type { NodeConfig } from '@aivoya/config'
+import { loadNodeConfig, type NodeConfig } from '@aivoya/config'
 import { MeResponseSchema } from '@aivoya/contracts'
 import { createDatabaseClient, SecurityEventService } from '@aivoya/database'
 import { getPostgres16Fixture } from '@aivoya/database/testing'
@@ -15,14 +15,12 @@ import { SessionService } from './session.service.js'
 import { digestSessionToken } from './session-token.js'
 
 function config(): NodeConfig {
-  return {
-    appEnv: 'test', nodeEnv: 'test', serviceName: 'api', port: 3355,
-    appVersion: 'test', databaseUrl: 'postgresql://test:test@127.0.0.1:5432/test',
-    redisUrl: 'redis://127.0.0.1:6379', webOrigin: 'http://127.0.0.1:3344',
-    devLoginEnabled: false, trustProxy: false, logLevel: 'error', readinessRedisRequired: false,
-    s3HealthUrl: undefined, mailpitHealthUrl: undefined,
-    sentry: { dsn: undefined, environment: 'test', release: 'test', tracesSampleRate: 0 },
-  }
+  return loadNodeConfig({
+    NODE_ENV: 'test', APP_ENV: 'test',
+    DATABASE_URL: 'postgresql://test:test@127.0.0.1:5432/test',
+    REDIS_URL: 'redis://127.0.0.1:6379', WEB_ORIGIN: 'http://127.0.0.1:3344',
+    DEV_LOGIN_ENABLED: 'false', LOG_LEVEL: 'error',
+  }, 'api')
 }
 
 describe('authenticated session endpoints', () => {

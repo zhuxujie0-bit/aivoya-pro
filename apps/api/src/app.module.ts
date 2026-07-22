@@ -14,6 +14,7 @@ import { APP_LOGGER, HttpLoggingInterceptor } from './common/http-logging.interc
 import { buildAuthImports } from './auth/auth-module.factory.js'
 import { ErrorReportingExceptionFilter } from './common/error-reporting-exception.filter.js'
 import { SystemTestModule } from './system-test/system-test.module.js'
+import { EventsModule } from './events/events.module.js'
 
 export const ERROR_REPORTER = Symbol('ERROR_REPORTER')
 
@@ -38,6 +39,7 @@ export class AppModule implements NestModule {
       module: AppModule,
       imports: [
         ...buildAuthImports(config),
+        EventsModule.register(config),
         HealthModule.register(healthDependencies, closeHealthResources),
         ...environmentImports,
       ],
