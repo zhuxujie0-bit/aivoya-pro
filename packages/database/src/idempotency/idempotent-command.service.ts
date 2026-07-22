@@ -11,8 +11,17 @@ import {
   IdempotencyKeyReusedError,
 } from './idempotency-errors.js'
 
-// Phase 0C Task 6 will inject this limit from validated reliability configuration.
-const MAX_RESPONSE_BYTES = 65_536
+export type IdempotentCommandConfig = Readonly<{
+  ttlHours: number
+  responseMaxBytes: number
+  waitMs: number
+}>
+
+const DEFAULT_CONFIG: IdempotentCommandConfig = {
+  ttlHours: 168,
+  responseMaxBytes: 65_536,
+  waitMs: 5_000,
+}
 
 export type CommandResponse<T> = {
   statusCode: number
@@ -57,7 +66,19 @@ class NonReplayableCommandResponse extends Error {
 }
 
 export class IdempotentCommandService {
-  constructor(private readonly runTransaction: TransactionRunner = withTenantTransaction) {}
+  private readonly config: IdempotentCommandConfig
+
+  constructor(
+    private readonly runTransaction: TransactionRunner = withTenantTransaction,
+    config: IdempotentCommandConfig = DEFAULT_CONFIG,
+  ) {
+    for (const [key, value] of Object.entries(config)) {
+      if (!Number.isInteger(value) || value <= 0) {
+        throw new RangeError(`Idempotent command ${key} must be a positive integer`)
+      }
+    }
+    this.config = config
+  }
 
   async execute<T>(
     input: IdempotentCommandInput,
@@ -71,7 +92,7 @@ export class IdempotentCommandService {
 
     try {
       return await this.runTransaction(input.context, async (tx) => {
-        await tx.$executeRaw`SET LOCAL lock_timeout = '5s'`
+        await tx.$queryRaw`SELECT set_config('lock_timeout', ${`${this.config.waitMs}ms`}, true)`
         const inserted = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
           INSERT INTO idempotency_requests
             (id, tenant_id, scope, idempotency_key_hash, actor_id, request_hash, state,
@@ -79,7 +100,7 @@ export class IdempotentCommandService {
           VALUES
             (gen_random_uuid(), ${input.context.tenantId}::uuid, ${input.scope}, ${keyHash},
              ${input.context.actorId}::uuid, ${requestHash}, 'IN_PROGRESS',
-             ${input.context.requestId}, now(), now() + interval '7 days')
+             ${input.context.requestId}, now(), now() + make_interval(hours => ${this.config.ttlHours}))
           ON CONFLICT (tenant_id, scope, idempotency_key_hash) DO NOTHING
           RETURNING id
         `)
@@ -115,8 +136,11 @@ export class IdempotentCommandService {
         const [measured] = await tx.$queryRaw<Array<{ size: number }>>(Prisma.sql`
           SELECT pg_column_size(${normalized.encodedBody}::jsonb)::integer AS size
         `)
-        if (measured === undefined || measured.size > MAX_RESPONSE_BYTES) {
-          throw new RangeError('Idempotent response exceeds 64 KiB')
+        if (measured === undefined || measured.size > this.config.responseMaxBytes) {
+          const limit = this.config.responseMaxBytes === 65_536
+            ? '64 KiB'
+            : `${this.config.responseMaxBytes} bytes`
+          throw new RangeError(`Idempotent response exceeds ${limit}`)
         }
 
         const completed = await tx.idempotencyRequest.update({

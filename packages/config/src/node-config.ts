@@ -76,7 +76,7 @@ const EnvironmentInputSchema = z.object({
   RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(60_000),
   JOB_STALE_AFTER_MS: z.coerce.number().int().positive().default(120_000),
   IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().positive().default(168),
-  IDEMPOTENCY_RESPONSE_MAX_BYTES: z.coerce.number().int().positive().default(65_536),
+  IDEMPOTENCY_RESPONSE_MAX_BYTES: z.coerce.number().int().positive().max(65_536).default(65_536),
   IDEMPOTENCY_WAIT_MS: z.coerce.number().int().positive().default(5_000),
   EVENT_RETENTION_DAYS: z.coerce.number().int().positive().default(7),
   EVENT_BATCH_SIZE: z.coerce.number().int().positive().default(100),

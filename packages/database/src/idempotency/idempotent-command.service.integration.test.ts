@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { createDatabaseClient, type PrismaClient } from '../index.js'
+import { createDatabaseClient, type PrismaClient, withTenantTransaction } from '../index.js'
 import { getPostgres16Fixture, type Postgres16Fixture } from '../testing/index.js'
 import type { TenantTransactionContext } from '../tenant-transaction.js'
 import { IdempotentCommandService, type IdempotentCommandInput } from './idempotent-command.service.js'
@@ -208,6 +208,35 @@ describe('IdempotentCommandService', () => {
     await expect(oversized).rejects.toBeInstanceOf(RangeError)
     await expect(service.execute(input, async () => ({ statusCode: 202, body: { retried: true } })))
       .resolves.toMatchObject({ body: { retried: true }, replayed: false })
+  })
+
+  it('uses injected reliability limits for wait timeout, TTL, and response size', async () => {
+    const seeded = await seedTenant()
+    const service = new IdempotentCommandService(withTenantTransaction, {
+      ttlHours: 2,
+      responseMaxBytes: 128,
+      waitMs: 1_234,
+    })
+    const accepted = command(seeded.context, 'configured-limits', {})
+    const response = await service.execute(accepted, async (tx) => {
+      const [setting] = await tx.$queryRawUnsafe<Array<{ lock_timeout: string }>>('SHOW lock_timeout')
+      return { statusCode: 202, body: { lockTimeout: setting!.lock_timeout } }
+    })
+    expect(response.body).toEqual({ lockTimeout: '1234ms' })
+    const stored = await admin.idempotencyRequest.findFirstOrThrow({
+      where: { tenantId: seeded.context.tenantId, scope: accepted.scope },
+    })
+    expect(stored.expiresAt.getTime() - stored.createdAt.getTime()).toBe(2 * 60 * 60 * 1_000)
+
+    const smallResponseService = new IdempotentCommandService(withTenantTransaction, {
+      ttlHours: 2,
+      responseMaxBytes: 32,
+      waitMs: 1_234,
+    })
+    await expect(smallResponseService.execute(
+      command({ ...seeded.context, requestId: randomUUID() }, 'configured-response-size', {}),
+      async () => ({ statusCode: 202, body: 'x'.repeat(100) }),
+    )).rejects.toThrow('Idempotent response exceeds 32 bytes')
   })
 
   function command(

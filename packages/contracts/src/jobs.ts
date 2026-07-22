@@ -36,6 +36,7 @@ export const jobViewSchema = z.object({
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 }).strict()
+export type JobView = z.infer<typeof jobViewSchema>
 
 export const manualRetryResponseSchema = z.object({
   jobId: z.string().uuid(),

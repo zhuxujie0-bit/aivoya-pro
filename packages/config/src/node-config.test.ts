@@ -74,4 +74,11 @@ describe('loadNodeConfig', () => {
     expect(() => loadNodeConfig({ ...base, APP_ENV: 'production', NODE_ENV: 'production', AIVOYA_FAULT_POINT: 'pause_after_queue_add' }, 'worker'))
       .toThrow(/AIVOYA_FAULT_POINT/)
   })
+
+  it('rejects an idempotency response limit above the database storage cap', () => {
+    expect(() => loadNodeConfig({
+      ...base,
+      IDEMPOTENCY_RESPONSE_MAX_BYTES: '65537',
+    }, 'api')).toThrow()
+  })
 })
