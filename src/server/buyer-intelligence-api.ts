@@ -1,5 +1,4 @@
 import type {
-  NormalizedBuyerResult,
   ProviderErrorCategory,
   ProviderUsageRecord,
 } from "../lib/buyer-intelligence/contracts"
@@ -12,6 +11,14 @@ import {
   BUYER_INTELLIGENCE_API_ENDPOINTS,
   classifyBuyerProviderBridge,
 } from "../lib/buyer-intelligence/provider-api-bridge"
+import {
+  buildCachedUsageRecord,
+  buildStoredBuyerSearch,
+  createInMemoryBuyerIntelligenceRepository,
+  summarizeUsageRecords,
+  type BuyerIntelligenceRepository,
+  type StoredBuyerSearch,
+} from "./buyer-intelligence-repository"
 
 export interface BuyerIntelligenceServerEnv extends BuyerProviderEnv {
   IMPORTYETI_DIAGNOSTIC_URL?: string
@@ -27,50 +34,30 @@ export interface BuyerIntelligenceServerContext {
   env: BuyerIntelligenceServerEnv
   fetch?: BuyerIntelligenceFetch
   now: () => string
-  store: BuyerIntelligenceServerStore
+  repository: BuyerIntelligenceRepository
 }
 
-export interface BuyerIntelligenceServerStore {
-  searches: Map<string, StoredBuyerSearch>
-  searchCache: Map<string, string>
-  idempotencyKeys: Map<string, string>
-  usageRecords: ProviderUsageRecord[]
-}
-
-interface StoredBuyerSearch {
-  run: DemoBuyerSearchRun
-  createdAt: string
-  completedAt: string
-  cacheKey: string
-  idempotencyKey: string
-  maxResults: number
-}
+export type BuyerIntelligenceServerStore = BuyerIntelligenceRepository
 
 type CacheState = "miss" | "search_cache_hit" | "idempotency_hit"
 
 const API_PREFIX = "/api/v1/buyer-intelligence"
 const IMPORTYETI_DEFAULT_BASE_URL = "https://data.importyeti.com"
 
-export function createInMemoryBuyerIntelligenceStore(): BuyerIntelligenceServerStore {
-  return {
-    searches: new Map(),
-    searchCache: new Map(),
-    idempotencyKeys: new Map(),
-    usageRecords: [],
-  }
-}
+export const createInMemoryBuyerIntelligenceStore = createInMemoryBuyerIntelligenceRepository
 
 export function createBuyerIntelligenceServerContext(input: {
   env?: BuyerIntelligenceServerEnv
   fetch?: BuyerIntelligenceFetch
   now?: () => string
+  repository?: BuyerIntelligenceRepository
   store?: BuyerIntelligenceServerStore
 } = {}): BuyerIntelligenceServerContext {
   return {
     env: input.env ?? {},
     fetch: input.fetch ?? defaultFetch(),
     now: input.now ?? (() => new Date().toISOString()),
-    store: input.store ?? createInMemoryBuyerIntelligenceStore(),
+    repository: input.repository ?? input.store ?? createInMemoryBuyerIntelligenceRepository(),
   }
 }
 
@@ -92,7 +79,7 @@ export async function handleBuyerIntelligenceApiRequest(
   }
 
   if (path === BUYER_INTELLIGENCE_API_ENDPOINTS.usage) {
-    return requireMethod(request, "GET") ?? jsonResponse(buildUsageResponse(context.store.usageRecords))
+    return requireMethod(request, "GET") ?? handleProviderUsage(context)
   }
 
   if (path === BUYER_INTELLIGENCE_API_ENDPOINTS.importYetiTest) {
@@ -126,6 +113,11 @@ export async function handleBuyerIntelligenceApiRequest(
       retryable: false,
     },
   }, 404)
+}
+
+async function handleProviderUsage(context: BuyerIntelligenceServerContext): Promise<Response> {
+  const records = await context.repository.listUsageRecords()
+  return jsonResponse(buildUsageResponse(records))
 }
 
 function handleProviderStatus(context: BuyerIntelligenceServerContext): Response {
@@ -167,36 +159,40 @@ async function handleCreateBuyerSearch(request: Request, context: BuyerIntellige
 
   const maxResults = clampInt(numberValue(parsedBody.value.maxResults) ?? 20, 1, 100)
   const idempotencyKey = normalizeQuery(request.headers.get("Idempotency-Key") ?? "") || `search:${stableHash(`${query}:${maxResults}`)}`
-  const existingSearchId = context.store.idempotencyKeys.get(idempotencyKey)
+  const existingSearchId = await context.repository.getSearchIdByIdempotencyKey(idempotencyKey)
   if (existingSearchId) {
-    const existing = context.store.searches.get(existingSearchId)
+    const existing = await context.repository.getSearchById(existingSearchId)
     if (existing) return jsonResponse(buildSearchResponse(existing, "idempotency_hit"), 200)
   }
 
   const cacheKey = `buyer-search:${stableHash(`${normalizeQuery(query).toLowerCase()}:${maxResults}`)}`
-  const cachedSearchId = context.store.searchCache.get(cacheKey)
+  const cachedSearchId = await context.repository.getSearchIdByCacheKey(cacheKey)
   if (cachedSearchId) {
-    const cached = context.store.searches.get(cachedSearchId)
+    const cached = await context.repository.getSearchById(cachedSearchId)
     if (cached) {
-      context.store.idempotencyKeys.set(idempotencyKey, cached.run.searchJobId)
-      context.store.usageRecords.push(buildCachedUsageRecord(cached.run, context.now(), idempotencyKey))
+      await context.repository.saveIdempotencyKey(idempotencyKey, cached.run.searchJobId)
+      await context.repository.appendUsageRecord(buildCachedUsageRecord({
+        run: cached.run,
+        recordedAt: context.now(),
+        requestId: idempotencyKey,
+      }))
       return jsonResponse(buildSearchResponse(cached, "search_cache_hit"), 200)
     }
   }
 
   const run = limitRunResults(runDemoBuyerSearch(query), maxResults)
-  const stored: StoredBuyerSearch = {
+  const stored = buildStoredBuyerSearch({
     run,
     createdAt: context.now(),
     completedAt: context.now(),
     cacheKey,
     idempotencyKey,
     maxResults,
-  }
-  context.store.searches.set(run.searchJobId, stored)
-  context.store.searchCache.set(cacheKey, run.searchJobId)
-  context.store.idempotencyKeys.set(idempotencyKey, run.searchJobId)
-  context.store.usageRecords.push({
+  })
+  await context.repository.saveSearch(stored)
+  await context.repository.saveSearchCacheKey(cacheKey, run.searchJobId)
+  await context.repository.saveIdempotencyKey(idempotencyKey, run.searchJobId)
+  await context.repository.appendUsageRecord({
     ...run.usage,
     recordedAt: context.now(),
     requestId: idempotencyKey,
@@ -206,8 +202,8 @@ async function handleCreateBuyerSearch(request: Request, context: BuyerIntellige
   return jsonResponse(buildSearchResponse(stored, "miss"), 201)
 }
 
-function handleSearchResults(searchId: string, context: BuyerIntelligenceServerContext): Response {
-  const search = context.store.searches.get(searchId)
+async function handleSearchResults(searchId: string, context: BuyerIntelligenceServerContext): Promise<Response> {
+  const search = await context.repository.getSearchById(searchId)
   if (!search) {
     return jsonResponse({
       ok: false,
@@ -227,8 +223,8 @@ function handleSearchResults(searchId: string, context: BuyerIntelligenceServerC
   })
 }
 
-function handleBuyerDossier(buyerId: string, context: BuyerIntelligenceServerContext): Response {
-  const match = findBuyer(context.store, buyerId)
+async function handleBuyerDossier(buyerId: string, context: BuyerIntelligenceServerContext): Promise<Response> {
+  const match = await context.repository.findBuyer(buyerId)
   if (!match) {
     return jsonResponse({
       ok: false,
@@ -250,8 +246,8 @@ function handleBuyerDossier(buyerId: string, context: BuyerIntelligenceServerCon
   })
 }
 
-function handleCampaignHandoff(buyerId: string, context: BuyerIntelligenceServerContext): Response {
-  const match = findBuyer(context.store, buyerId)
+async function handleCampaignHandoff(buyerId: string, context: BuyerIntelligenceServerContext): Promise<Response> {
+  const match = await context.repository.findBuyer(buyerId)
   if (!match) {
     return jsonResponse({
       ok: false,
@@ -263,24 +259,45 @@ function handleCampaignHandoff(buyerId: string, context: BuyerIntelligenceServer
     }, 404)
   }
 
+  const resolvedBuyerId = match.buyer.id ?? match.buyer.name
+  const existingHandoff = await context.repository.getCampaignHandoffByBuyerId(resolvedBuyerId)
+  if (existingHandoff) {
+    return jsonResponse({
+      ok: true,
+      handoff: existingHandoff.payload,
+      cacheState: "idempotency_hit",
+    })
+  }
+
   const enrichmentKey = match.buyer.id ?? match.buyer.name
+  const createdAt = context.now()
+  const handoff = {
+    id: `buyer-intel-${match.buyer.id ?? stableHash(match.buyer.name)}`,
+    searchJobId: match.search.run.searchJobId,
+    buyer: match.buyer,
+    evidence: match.buyer.evidence,
+    score: {
+      opportunityScore: match.buyer.opportunityScore,
+      confidence: match.buyer.confidence,
+      reasons: match.buyer.reasons,
+    },
+    enrichment: match.search.run.enrichment[enrichmentKey],
+    providerUsageRecords: await context.repository.listUsageRecords({ searchJobId: match.search.run.searchJobId }),
+    handoffMode: "manual",
+    createdAt,
+  }
+  await context.repository.saveCampaignHandoff({
+    id: `campaign-handoff-${resolvedBuyerId}`,
+    buyerId: resolvedBuyerId,
+    searchJobId: match.search.run.searchJobId,
+    payload: handoff,
+    createdAt,
+  })
+
   return jsonResponse({
     ok: true,
-    handoff: {
-      leadId: `buyer-intel-${match.buyer.id ?? stableHash(match.buyer.name)}`,
-      searchJobId: match.search.run.searchJobId,
-      buyer: match.buyer,
-      evidence: match.buyer.evidence,
-      score: {
-        opportunityScore: match.buyer.opportunityScore,
-        confidence: match.buyer.confidence,
-        reasons: match.buyer.reasons,
-      },
-      enrichment: match.search.run.enrichment[enrichmentKey],
-      providerUsageRecords: context.store.usageRecords.filter((record) => record.searchJobId === match.search.run.searchJobId),
-      handoffMode: "manual",
-      createdAt: context.now(),
-    },
+    handoff,
+    cacheState: "miss",
   })
 }
 
@@ -488,56 +505,11 @@ function summarizeSearch(search: StoredBuyerSearch, cacheState: CacheState) {
 }
 
 function buildUsageResponse(records: ProviderUsageRecord[]) {
-  const summary = records.reduce((total, record) => ({
-    credits: total.credits + record.credits,
-    totalCallCount: total.totalCallCount + record.totalCallCount,
-    cachedCallCount: total.cachedCallCount + record.cachedCallCount,
-    newCallCount: total.newCallCount + record.newCallCount,
-  }), {
-    credits: 0,
-    totalCallCount: 0,
-    cachedCallCount: 0,
-    newCallCount: 0,
-  })
-
   return {
     ok: true,
-    summary,
+    summary: summarizeUsageRecords(records),
     records,
   }
-}
-
-function buildCachedUsageRecord(run: DemoBuyerSearchRun, recordedAt: string, requestId: string): ProviderUsageRecord {
-  return {
-    providerId: run.usage.providerId,
-    operation: run.usage.operation,
-    credits: 0,
-    totalCallCount: 1,
-    cachedCallCount: 1,
-    newCallCount: 0,
-    notes: [`Reused cached buyer search ${run.searchJobId}; no provider credits consumed.`],
-    estimated: false,
-    recordedAt,
-    requestId,
-    searchJobId: run.searchJobId,
-  }
-}
-
-function findBuyer(store: BuyerIntelligenceServerStore, buyerId: string): { search: StoredBuyerSearch; buyer: NormalizedBuyerResult } | null {
-  const normalizedBuyerId = normalizeQuery(buyerId).toLowerCase()
-  for (const search of store.searches.values()) {
-    const buyer = search.run.results.find((candidate) => {
-      const keys = [
-        candidate.id,
-        candidate.name,
-        candidate.domain,
-        ...candidate.legalAliases,
-      ].filter(Boolean).map((value) => normalizeQuery(value).toLowerCase())
-      return keys.includes(normalizedBuyerId)
-    })
-    if (buyer) return { search, buyer }
-  }
-  return null
 }
 
 function limitRunResults(run: DemoBuyerSearchRun, maxResults: number): DemoBuyerSearchRun {

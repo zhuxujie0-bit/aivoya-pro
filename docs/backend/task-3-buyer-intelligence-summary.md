@@ -148,6 +148,14 @@ src/lib/buyer-intelligence/client.ts
 
 Customer Search now runs through this client. Empty `VITE_API_BASE_URL` keeps the current local demo workflow. A configured `VITE_API_BASE_URL` makes the page call the backend API contracts first, then fall back to demo data with a warning if the backend is unavailable.
 
+Wave 11 adds a backend persistence boundary:
+
+```text
+src/server/buyer-intelligence-repository.ts
+```
+
+The API handler now uses `BuyerIntelligenceRepository` for searches, cache/idempotency keys, usage records, buyer lookup, and campaign handoff storage. The default adapter remains in-memory for demos; production should replace it with a tenant-scoped database adapter without changing route logic.
+
 ## Local Demo Storage
 
 Demo continuity uses local storage keys:
@@ -176,8 +184,7 @@ Production should move these records into tenant-scoped backend storage.
 
 - Mount `src/server/buyer-intelligence-api.ts` in the chosen production backend runtime.
 - Replace mock search execution with licensed live ImportYeti search once endpoint access and response contracts are confirmed.
-- Persist searches, buyers, evidence, usage, and campaign handoffs in tenant-scoped backend storage.
-- Promote the in-memory usage ledger/cache to durable tenant-scoped records.
+- Implement a durable `BuyerIntelligenceRepository` adapter for tenant-scoped searches, buyers, evidence, usage, and campaign handoffs.
 - Add live Apollo contact enrichment after key setup.
 - Add approved web research provider if Google automation is required.
 - Add LinkedIn-approved integration only; do not implement unauthorized scraping.

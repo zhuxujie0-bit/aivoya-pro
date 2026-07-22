@@ -107,6 +107,27 @@ Behavior:
 - If the backend returns an error, the client falls back to demo mode and returns an explicit warning so the UI can tell the user what happened.
 - The client still returns the same normalized `DemoBuyerSearchRun` shape used by the current UI, so the Search, Lead Pool, and Campaign pages do not need a rewrite.
 
+## Backend Repository Boundary
+
+Wave 11 adds a persistence boundary at:
+
+```text
+src/server/buyer-intelligence-repository.ts
+```
+
+The backend handler now depends on `BuyerIntelligenceRepository` instead of direct Maps. The default implementation is still in-memory for local demo mode, but the interface is shaped for a production adapter.
+
+Repository responsibilities:
+
+- Store and reload buyer search records.
+- Store idempotency keys and search cache keys.
+- Store provider usage records.
+- Find a buyer across persisted search results.
+- Store campaign handoff payloads generated from buyer intelligence.
+- Summarize usage for the provider usage endpoint.
+
+Production mapping still needs a tenant-scoped database adapter for the same interface. Keep API keys, provider request IDs, cache keys, and usage records server-side only.
+
 ## Apollo, Google, And LinkedIn
 
 Current behavior:

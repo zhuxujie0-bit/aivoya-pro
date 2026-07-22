@@ -27,10 +27,10 @@ describe("buyer intelligence client", () => {
   })
 
   it("uses the backend API bridge when a base URL is configured", async () => {
-    const store = createInMemoryBuyerIntelligenceStore()
+    const repository = createInMemoryBuyerIntelligenceStore()
     const context = createBuyerIntelligenceServerContext({
       env: { TRADE_DATA_PROVIDER: "mock" },
-      store,
+      repository,
       now: () => "2026-07-22T09:00:00.000Z",
     })
     const fetchViaHandler = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -51,8 +51,9 @@ describe("buyer intelligence client", () => {
     expect(result.run.query).toBe("HVAC distributors in Little Rock Arkansas")
     expect(result.run.results.length).toBeGreaterThan(0)
     expect(result.run.enrichment[result.run.results[0].id ?? ""]).toBeDefined()
-    expect(store.usageRecords).toHaveLength(1)
-    expect(store.usageRecords[0].requestId).toBe("client-hvac-search")
+    const records = await repository.listUsageRecords()
+    expect(records).toHaveLength(1)
+    expect(records[0].requestId).toBe("client-hvac-search")
   })
 
   it("falls back to demo data with an explicit warning when the backend search fails", async () => {
