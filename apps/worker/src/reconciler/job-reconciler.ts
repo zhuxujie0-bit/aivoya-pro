@@ -21,45 +21,73 @@ export class JobReconciler {
     const summary = { inspected: 0, rebuilt: 0, stale: 0 }
     for (const tenantId of await this.tenants.listActiveTenantIds()) {
       const context = { tenantId, actorId: SYSTEM_ACTOR_ID, requestId: randomUUID() }
-      const jobs = await withTenantTransaction(context, (tx) => tx.backgroundJob.findMany({
-        where: { status: { in: ['ACCEPTED', 'QUEUED', 'RUNNING'] } },
-        orderBy: { updatedAt: 'asc' },
-        take: 500,
-      }))
+      const scanStartedAt = new Date()
+      let cursor: { createdAt: Date; id: string } | undefined
 
-      for (const job of jobs) {
-        summary.inspected += 1
-        const queueJob = await this.queue.getJob(`${job.id}-${job.generation}`)
-        const heartbeatStale = job.status === 'RUNNING'
-          && (job.heartbeatAt?.getTime() ?? 0) < Date.now() - this.reliability.jobStaleAfterMs
-        if (queueJob !== undefined || (job.status === 'RUNNING' && !heartbeatStale)) continue
+      while (true) {
+        const jobs = await withTenantTransaction(context, (tx) => tx.backgroundJob.findMany({
+          where: {
+            status: { in: ['ACCEPTED', 'QUEUED', 'RUNNING'] },
+            AND: [
+              { createdAt: { lte: scanStartedAt } },
+              ...(cursor === undefined ? [] : [{ OR: [
+                { createdAt: { gt: cursor.createdAt } },
+                { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+              ] }]),
+            ],
+          },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          take: 500,
+        }))
 
-        const repaired = await withTenantTransaction(context, async (tx) => {
-          let stale = 0
-          if (heartbeatStale) {
-            const updated = await tx.backgroundJob.updateMany({
-              where: { id: job.id, generation: job.generation, status: 'RUNNING' },
-              data: {
-                status: 'QUEUED',
-                errorCode: 'WORKER_HEARTBEAT_EXPIRED',
-                heartbeatAt: null,
-                resourceVersion: { increment: 1 },
+        for (const job of jobs) {
+          summary.inspected += 1
+          const queueJob = await this.queue.getJob(`${job.id}-${job.generation}`)
+          const heartbeatStale = job.status === 'RUNNING'
+            && (job.heartbeatAt?.getTime() ?? 0) < Date.now() - this.reliability.jobStaleAfterMs
+          if (queueJob !== undefined || (job.status === 'RUNNING' && !heartbeatStale)) continue
+
+          const repaired = await withTenantTransaction(context, async (tx) => {
+            let stale = 0
+            if (heartbeatStale) {
+              const updated = await tx.backgroundJob.updateMany({
+                where: {
+                  id: job.id,
+                  generation: job.generation,
+                  status: 'RUNNING',
+                  heartbeatAt: job.heartbeatAt,
+                },
+                data: {
+                  status: 'QUEUED',
+                  errorCode: 'WORKER_HEARTBEAT_EXPIRED',
+                  heartbeatAt: null,
+                  resourceVersion: { increment: 1 },
+                },
+              })
+              stale = updated.count
+              if (stale === 0) return { stale: 0, rebuilt: 0 }
+            }
+            const resetAt = new Date()
+            const reset = await tx.outboxEvent.updateMany({
+              where: {
+                backgroundJobId: job.id,
+                dedupeKey: `job:${job.id}:${job.generation}`,
+                OR: [
+                  { status: { in: ['DISPATCHED', 'PENDING'] } },
+                  { status: 'CLAIMED', leaseUntil: { lte: resetAt } },
+                ],
               },
+              data: { status: 'PENDING', availableAt: resetAt, leaseOwner: null, leaseUntil: null },
             })
-            stale = updated.count
-          }
-          const reset = await tx.outboxEvent.updateMany({
-            where: {
-              backgroundJobId: job.id,
-              dedupeKey: `job:${job.id}:${job.generation}`,
-              status: { in: ['DISPATCHED', 'PENDING', 'CLAIMED'] },
-            },
-            data: { status: 'PENDING', availableAt: new Date(), leaseOwner: null, leaseUntil: null },
+            return { stale, rebuilt: reset.count }
           })
-          return { stale, rebuilt: reset.count }
-        })
-        summary.stale += repaired.stale
-        summary.rebuilt += repaired.rebuilt
+          summary.stale += repaired.stale
+          summary.rebuilt += repaired.rebuilt
+        }
+
+        if (jobs.length < 500) break
+        const last = jobs.at(-1)!
+        cursor = { createdAt: last.createdAt, id: last.id }
       }
     }
     return summary

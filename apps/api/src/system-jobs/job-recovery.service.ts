@@ -62,19 +62,51 @@ export class JobRecoveryService {
         contentType: 'application/json',
         body: { reason },
       }, async (tx) => {
+        const locked = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          SELECT id
+          FROM background_jobs
+          WHERE id = ${jobId}::uuid
+          FOR UPDATE
+        `)
+        if (locked.length === 0) throw new NotFoundException({ code: 'JOB_NOT_FOUND' })
         const current = await tx.backgroundJob.findUniqueOrThrow({ where: { id: jobId } })
         if (!['DEAD', 'BLOCKED'].includes(current.status)) {
           throw new ConflictException({ code: 'JOB_NOT_RECOVERABLE' })
         }
         const generation = current.generation + 1
+        const previousQuotaKeys = jobQuotaOperationKeys(jobId, current.generation)
+        const previousReservation = await tx.usageLedger.findUnique({
+          where: {
+            tenantId_operationKey: {
+              tenantId: context.tenantId,
+              operationKey: previousQuotaKeys.reserve,
+            },
+          },
+          select: { action: true },
+        })
+        if (previousReservation?.action === 'RESERVE') {
+          const previousSettlement = await tx.usageLedger.findFirst({
+            where: {
+              tenantId: context.tenantId,
+              reserveOperationKey: previousQuotaKeys.reserve,
+            },
+            select: { id: true },
+          })
+          if (previousSettlement === null) {
+            await this.quota.release(tx, context, {
+              operationKey: previousQuotaKeys.release,
+              reserveOperationKey: previousQuotaKeys.reserve,
+            })
+          }
+        }
         await this.quota.reserve(tx, context, {
           entitlementKey: TEST_JOB_ENTITLEMENT_KEY,
           periodKey: TEST_JOB_PERIOD_KEY,
           amount: TEST_JOB_QUOTA_AMOUNT,
           operationKey: jobQuotaOperationKeys(jobId, generation).reserve,
         })
-        const job = await tx.backgroundJob.update({
-          where: { id: jobId },
+        const updated = await tx.backgroundJob.updateMany({
+          where: { id: jobId, generation: current.generation, status: current.status },
           data: {
             generation,
             status: 'ACCEPTED',
@@ -89,6 +121,10 @@ export class JobRecoveryService {
             resourceVersion: { increment: 1 },
           },
         })
+        if (updated.count !== 1) {
+          throw new ConflictException({ code: 'JOB_NOT_RECOVERABLE' })
+        }
+        const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: jobId } })
         await this.outbox.enqueue(tx, {
           tenantId: job.tenantId,
           backgroundJobId: job.id,

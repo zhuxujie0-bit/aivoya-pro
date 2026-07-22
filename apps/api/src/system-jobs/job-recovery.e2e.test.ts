@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import { type INestApplication, RequestMethod } from '@nestjs/common'
+import { setTimeout as delay } from 'node:timers/promises'
+import { ConflictException, type INestApplication, RequestMethod } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import { loadNodeConfig, type NodeConfig } from '@aivoya/config'
 import {
   createDatabaseClient,
   type DatabaseClient,
+  jobQuotaOperationKeys,
+  QuotaService,
   TEST_JOB_ENTITLEMENT_KEY,
   TEST_JOB_PERIOD_KEY,
+  TEST_JOB_QUOTA_AMOUNT,
+  withTenantTransaction,
 } from '@aivoya/database'
 import { getPostgres16Fixture } from '@aivoya/database/testing'
 import cookieParser from 'cookie-parser'
@@ -14,6 +19,7 @@ import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { AppModule } from '../app.module.js'
 import { SessionService } from '../auth/session.service.js'
+import { JobRecoveryService } from './job-recovery.service.js'
 
 type Identity = Readonly<{ userId: string; tenantId: string; membershipId: string; cookie: string }>
 
@@ -71,6 +77,105 @@ describe('manual job recovery', () => {
     expect(JSON.stringify(audit)).not.toContain('operator verified provider recovery')
   })
 
+  it('releases a BLOCKED generation reservation before reserving its replacement at limit one', async () => {
+    const identity = await seedIdentity(1n)
+    const job = await seedBlockedEchoJob(identity)
+
+    const response = await retry(identity, job.id, 'recover-blocked-limit-one')
+    expect(response.status).toBe(202)
+    expect(response.body).toEqual({ jobId: job.id, generation: 1, status: 'ACCEPTED' })
+    await expect(admin.quotaBucket.findFirstOrThrow({
+      where: { tenantId: identity.tenantId, entitlementKey: TEST_JOB_ENTITLEMENT_KEY },
+      select: { usedValue: true, reservedValue: true },
+    })).resolves.toEqual({ usedValue: 0n, reservedValue: 1n })
+    await expect(admin.usageLedger.findMany({
+      where: { tenantId: identity.tenantId },
+      orderBy: { createdAt: 'asc' },
+      select: { action: true, operationKey: true, reserveOperationKey: true },
+    })).resolves.toEqual([
+      { action: 'RESERVE', operationKey: `job:${job.id}:g0:reserve`, reserveOperationKey: null },
+      { action: 'RELEASE', operationKey: `job:${job.id}:g0:release`, reserveOperationKey: `job:${job.id}:g0:reserve` },
+      { action: 'RESERVE', operationKey: `job:${job.id}:g1:reserve`, reserveOperationKey: null },
+    ])
+  })
+
+  it('does not duplicate an already-recorded DEAD generation release', async () => {
+    const identity = await seedIdentity(1n)
+    const job = await seedDeadEchoJob(identity, { releasedQuota: true })
+
+    const response = await retry(identity, job.id, 'recover-released-dead-job')
+    expect(response.status).toBe(202)
+    await expect(admin.usageLedger.count({
+      where: { tenantId: identity.tenantId, operationKey: `job:${job.id}:g0:release` },
+    })).resolves.toBe(1)
+    await expect(admin.quotaBucket.findFirstOrThrow({
+      where: { tenantId: identity.tenantId, entitlementKey: TEST_JOB_ENTITLEMENT_KEY },
+      select: { usedValue: true, reservedValue: true },
+    })).resolves.toEqual({ usedValue: 0n, reservedValue: 1n })
+  })
+
+  it('serializes concurrent recoveries with different idempotency keys', async () => {
+    const identity = await seedIdentity(10n)
+    const job = await seedDeadEchoJob(identity)
+    const quota = app.get(QuotaService)
+    const recovery = app.get(JobRecoveryService)
+    const originalReserve = quota.reserve.bind(quota)
+    let arrivals = 0
+    let openGate!: () => void
+    const bothAtQuota = new Promise<void>((resolve) => { openGate = resolve })
+    quota.reserve = async (...args: Parameters<QuotaService['reserve']>) => {
+      arrivals += 1
+      if (arrivals === 2) openGate()
+      await Promise.race([bothAtQuota, delay(500)])
+      return originalReserve(...args)
+    }
+
+    let results: PromiseSettledResult<Awaited<ReturnType<JobRecoveryService['retry']>>>[]
+    try {
+      const auth = {
+        actorId: identity.userId,
+        tenantId: identity.tenantId,
+        membershipId: identity.membershipId,
+        sessionId: randomUUID(),
+        permissions: ['job.recover'] as const,
+      }
+      results = await Promise.allSettled([
+        recovery.retry(auth, randomUUID(), 'recover-concurrently-a', job.id, 'operator verified provider recovery'),
+        recovery.retry(auth, randomUUID(), 'recover-concurrently-b', job.id, 'operator verified provider recovery'),
+      ])
+    } finally {
+      quota.reserve = originalReserve
+    }
+
+    const accepted = results.find(({ status }) => status === 'fulfilled')
+    const rejected = results.find(({ status }) => status === 'rejected')
+    expect(accepted).toMatchObject({
+      status: 'fulfilled',
+      value: { body: { jobId: job.id, generation: 1, status: 'ACCEPTED' } },
+    })
+    expect(rejected).toMatchObject({ status: 'rejected' })
+    if (rejected?.status !== 'rejected') throw new Error('Expected one rejected recovery')
+    expect(rejected.reason).toBeInstanceOf(ConflictException)
+    expect((rejected.reason as ConflictException).getResponse()).toMatchObject({ code: 'JOB_NOT_RECOVERABLE' })
+    await expect(admin.backgroundJob.findUniqueOrThrow({
+      where: { id: job.id }, select: { generation: true, status: true },
+    })).resolves.toEqual({ generation: 1, status: 'ACCEPTED' })
+    await expect(admin.outboxEvent.count({
+      where: { tenantId: identity.tenantId, backgroundJobId: job.id },
+    })).resolves.toBe(1)
+    await expect(admin.usageLedger.count({
+      where: { tenantId: identity.tenantId, operationKey: `job:${job.id}:g1:reserve` },
+    })).resolves.toBe(1)
+  })
+
+  function retry(identity: Identity, jobId: string, idempotencyKey: string) {
+    return request(app.getHttpServer())
+      .post(`/api/v1/system/jobs/${jobId}/retry`)
+      .set('Cookie', identity.cookie)
+      .set('Idempotency-Key', idempotencyKey)
+      .send({ reason: 'operator verified provider recovery' })
+  }
+
   async function seedIdentity(limit: bigint): Promise<Identity> {
     const suffix = randomUUID()
     const user = await admin.user.create({ data: { emailNormalized: `recovery-${suffix}@aivoya.local`, displayName: 'Recovery User' } })
@@ -90,7 +195,10 @@ describe('manual job recovery', () => {
     return { userId: user.id, tenantId: tenant.id, membershipId: membership.id, cookie: `aivoya_session=${issued.token}` }
   }
 
-  async function seedDeadEchoJob(identity: Identity): Promise<{ id: string }> {
+  async function seedDeadEchoJob(
+    identity: Identity,
+    options: { releasedQuota?: boolean } = {},
+  ): Promise<{ id: string }> {
     const job = await admin.backgroundJob.create({ data: {
       tenantId: identity.tenantId, type: 'system.test.echo.v1', businessKey: `dead:${randomUUID()}`,
       status: 'DEAD', requestedById: identity.userId, requestId: randomUUID(), input: { text: 'retry me' },
@@ -100,6 +208,36 @@ describe('manual job recovery', () => {
       tenantId: identity.tenantId, backgroundJobId: job.id, generation: 0,
       reasonCode: 'TEST_FAILURE', safeError: { code: 'TEST_FAILURE' },
     } })
+    if (options.releasedQuota) {
+      await seedQuotaReservation(identity, job.id)
+      const keys = jobQuotaOperationKeys(job.id, 0)
+      const context = { tenantId: identity.tenantId, actorId: identity.userId, requestId: randomUUID() }
+      await withTenantTransaction(context, (tx) => new QuotaService().release(
+        tx,
+        context,
+        { operationKey: keys.release, reserveOperationKey: keys.reserve },
+      ))
+    }
     return { id: job.id }
+  }
+
+  async function seedBlockedEchoJob(identity: Identity): Promise<{ id: string }> {
+    const job = await admin.backgroundJob.create({ data: {
+      tenantId: identity.tenantId, type: 'system.test.echo.v1', businessKey: `blocked:${randomUUID()}`,
+      status: 'BLOCKED', requestedById: identity.userId, requestId: randomUUID(), input: { text: 'retry me' },
+      errorCode: 'OUTBOX_DELIVERY_EXHAUSTED', finishedAt: new Date(),
+    } })
+    await seedQuotaReservation(identity, job.id)
+    return { id: job.id }
+  }
+
+  async function seedQuotaReservation(identity: Identity, jobId: string): Promise<void> {
+    const context = { tenantId: identity.tenantId, actorId: identity.userId, requestId: randomUUID() }
+    await withTenantTransaction(context, (tx) => new QuotaService().reserve(tx, context, {
+      entitlementKey: TEST_JOB_ENTITLEMENT_KEY,
+      periodKey: TEST_JOB_PERIOD_KEY,
+      amount: TEST_JOB_QUOTA_AMOUNT,
+      operationKey: jobQuotaOperationKeys(jobId, 0).reserve,
+    }))
   }
 })

@@ -32,7 +32,11 @@ export interface WorkerIntegrationFixture {
   seedAcceptedEchoJob(): Promise<FixtureJob>
   seedQueuedEchoJob(input?: { input?: { text: string }; maxAttempts?: number }): Promise<FixtureJob>
   seedAcceptedEchoJobs(count: number): Promise<FixtureJob[]>
+  seedFreshRunningEchoJobs(count: number): Promise<void>
   seedStaleRunningEchoJob(input: { heartbeatAgeMs: number }): Promise<FixtureJob>
+  refreshHeartbeat(job: FixtureJob): Promise<void>
+  claimOutbox(job: FixtureJob, leaseUntil: Date): Promise<void>
+  readOutbox(job: FixtureJob): Promise<{ status: string; leaseOwner: string | null; leaseUntil: Date | null }>
   bullJob(job: FixtureJob, attemptsMade: number): { data: { jobId: string; tenantId: string; generation: number; type: 'system.test.echo.v1'; schemaVersion: 1 }; attemptsMade: number }
   readJob(job: FixtureJob): Promise<{ status: string; result: unknown; errorCode: string | null; attemptCount: number } | null>
   readEventNames(job: FixtureJob): Promise<string[]>
@@ -185,6 +189,20 @@ export async function createWorkerIntegrationFixture(
       for (let index = 0; index < count; index += 1) seeded.push(await seedAcceptedEchoJob())
       return seeded
     },
+    async seedFreshRunningEchoJobs(count) {
+      await admin.backgroundJob.createMany({
+        data: Array.from({ length: count }, (_, index) => ({
+          tenantId: tenant.id,
+          type: 'system.test.echo.v1',
+          businessKey: `running:${randomUUID()}:${index}`,
+          status: 'RUNNING' as const,
+          requestedById: actor.id,
+          requestId: randomUUID(),
+          input: { text: 'still running' },
+          heartbeatAt: new Date(),
+        })),
+      })
+    },
     async seedStaleRunningEchoJob({ heartbeatAgeMs }) {
       const job = await seedAcceptedEchoJob()
       await admin.backgroundJob.update({
@@ -196,6 +214,22 @@ export async function createWorkerIntegrationFixture(
       })
       return job
     },
+    async refreshHeartbeat(job) {
+      await admin.backgroundJob.update({
+        where: { id: job.id },
+        data: { heartbeatAt: new Date() },
+      })
+    },
+    async claimOutbox(job, leaseUntil) {
+      await admin.outboxEvent.updateMany({
+        where: { backgroundJobId: job.id },
+        data: { status: 'CLAIMED', leaseOwner: 'active-dispatcher', leaseUntil },
+      })
+    },
+    readOutbox: (job) => admin.outboxEvent.findFirstOrThrow({
+      where: { backgroundJobId: job.id },
+      select: { status: true, leaseOwner: true, leaseUntil: true },
+    }),
     readJob: (job) => admin.backgroundJob.findUnique({
       where: { id: job.id },
       select: { status: true, result: true, errorCode: true, attemptCount: true },
