@@ -71,6 +71,112 @@ enum OutboxStatus {
   DEAD
 }
 
+enum ProductStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum FileUploadStatus {
+  INITIATED
+  UPLOADING
+  VERIFYING
+  COMPLETED
+  ABORTED
+  EXPIRED
+  FAILED
+}
+
+enum ProductFileKind {
+  DOCUMENT
+  IMAGE
+  VIDEO
+  ARCHIVE
+  OTHER
+}
+
+enum ProductFileStatus {
+  READY
+  PROCESSING
+  PARSED
+  FAILED
+  DELETED
+}
+
+enum KnowledgeDimension {
+  FACTS
+  ADVANTAGES
+  BENEFITS
+  ROLES
+  SCENARIOS
+  LIMITS
+  CREDIBILITY
+}
+
+enum KnowledgeStatus {
+  ACTIVE
+  DOUBTED
+  DELETED
+}
+
+enum KnowledgeOrigin {
+  AI_EXTRACTED
+  HUMAN_REVISED
+  ROLLBACK
+}
+
+enum EvidenceLocatorType {
+  PAGE
+  TEXT_RANGE
+  TIME_RANGE
+  SHEET_CELL
+  SLIDE
+  WHOLE_FILE
+}
+
+enum AssetFolderStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum AssetKind {
+  COPY
+  IMAGE
+  POSTER
+  VIDEO
+  DIGITAL_HUMAN
+  DOCUMENT
+}
+
+enum AssetStatus {
+  DRAFT
+  PENDING_REVIEW
+  APPROVED
+  ARCHIVED
+}
+
+enum AssetChannel {
+  EMAIL
+  LINKEDIN
+  WHATSAPP
+  LANDING_PAGE
+  GENERAL
+}
+
+enum GenerationPurpose {
+  VALUE_PROPOSITION
+  EMAIL
+  LINKEDIN
+  WHATSAPP
+  PRODUCT_INTRODUCTION
+}
+
+enum GenerationStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
 model User {
   id                String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   emailNormalized   String       @unique @map("email_normalized") @db.VarChar(320)
@@ -89,22 +195,28 @@ model User {
 }
 
 model Tenant {
-  id            String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  slug          String               @unique @db.VarChar(63)
-  name          String               @db.VarChar(160)
-  status        TenantStatus         @default(ACTIVE)
-  timezone      String               @default("Asia/Shanghai") @db.VarChar(64)
-  locale        String               @default("zh-CN") @db.VarChar(16)
-  createdById   String               @map("created_by_id") @db.Uuid
-  createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt     DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
-  version       Int                  @default(1)
-  createdBy     User                 @relation("TenantCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  memberships   Membership[]
-  roles         Role[]
-  sessions      Session[]
-  subscriptions TenantSubscription[]
-  quotaBuckets  QuotaBucket[]
+  id                String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug              String               @unique @db.VarChar(63)
+  name              String               @db.VarChar(160)
+  status            TenantStatus         @default(ACTIVE)
+  timezone          String               @default("Asia/Shanghai") @db.VarChar(64)
+  locale            String               @default("zh-CN") @db.VarChar(16)
+  createdById       String               @map("created_by_id") @db.Uuid
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version           Int                  @default(1)
+  createdBy         User                 @relation("TenantCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  memberships       Membership[]
+  roles             Role[]
+  sessions          Session[]
+  subscriptions     TenantSubscription[]
+  quotaBuckets      QuotaBucket[]
+  products          Product[]
+  fileUploads       FileUpload[]
+  brandProfiles     BrandProfile[]
+  assetFolders      AssetFolder[]
+  contentAssets     ContentAsset[]
+  generationRecords GenerationRecord[]
 
   @@unique([id, createdById])
   @@map("tenants")
@@ -370,33 +482,35 @@ model IdempotencyRequest {
 }
 
 model BackgroundJob {
-  id              String       @id @default(uuid()) @db.Uuid
-  tenantId        String       @map("tenant_id") @db.Uuid
-  type            String       @db.VarChar(120)
-  businessKey     String       @map("business_key") @db.VarChar(255)
-  status          JobStatus    @default(ACCEPTED)
-  generation      Int          @default(0)
-  resourceVersion Int          @default(0) @map("resource_version")
-  requestedById   String       @map("requested_by_id") @db.Uuid
-  requestId       String       @map("request_id") @db.VarChar(64)
-  correlationId   String?      @map("correlation_id") @db.Uuid
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  type            String    @db.VarChar(120)
+  businessKey     String    @map("business_key") @db.VarChar(255)
+  status          JobStatus @default(ACCEPTED)
+  generation      Int       @default(0)
+  resourceVersion Int       @default(0) @map("resource_version")
+  requestedById   String    @map("requested_by_id") @db.Uuid
+  requestId       String    @map("request_id") @db.VarChar(64)
+  correlationId   String?   @map("correlation_id") @db.Uuid
   input           Json
   result          Json?
-  errorCode       String?      @map("error_code") @db.VarChar(100)
-  errorMessage    String?      @map("error_message") @db.VarChar(1000)
-  attemptCount    Int          @default(0) @map("attempt_count")
-  maxAttempts     Int          @default(5) @map("max_attempts")
-  progress        Int          @default(0)
-  heartbeatAt     DateTime?    @map("heartbeat_at") @db.Timestamptz(6)
-  startedAt       DateTime?    @map("started_at") @db.Timestamptz(6)
-  finishedAt      DateTime?    @map("finished_at") @db.Timestamptz(6)
-  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt       DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  errorCode       String?   @map("error_code") @db.VarChar(100)
+  errorMessage    String?   @map("error_message") @db.VarChar(1000)
+  attemptCount    Int       @default(0) @map("attempt_count")
+  maxAttempts     Int       @default(5) @map("max_attempts")
+  progress        Int       @default(0)
+  heartbeatAt     DateTime? @map("heartbeat_at") @db.Timestamptz(6)
+  startedAt       DateTime? @map("started_at") @db.Timestamptz(6)
+  finishedAt      DateTime? @map("finished_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  attempts     JobAttempt[]
-  deadLetters  DeadLetterEntry[]
-  echoResult   EchoJobResult?
-  outboxEvents OutboxEvent[]
+  attempts         JobAttempt[]
+  deadLetters      DeadLetterEntry[]
+  echoResult       EchoJobResult?
+  parseJob         ParseJob?
+  generationRecord GenerationRecord?
+  outboxEvents     OutboxEvent[]
 
   @@unique([tenantId, type, businessKey])
   @@unique([tenantId, id])
@@ -405,19 +519,19 @@ model BackgroundJob {
 }
 
 model JobAttempt {
-  id              String   @id @default(uuid()) @db.Uuid
-  tenantId        String   @map("tenant_id") @db.Uuid
-  backgroundJobId String   @map("background_job_id") @db.Uuid
+  id              String    @id @default(uuid()) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  backgroundJobId String    @map("background_job_id") @db.Uuid
   generation      Int
-  attemptNumber   Int      @map("attempt_number")
-  workerId        String   @map("worker_id") @db.VarChar(120)
-  startedAt       DateTime @map("started_at") @db.Timestamptz(6)
+  attemptNumber   Int       @map("attempt_number")
+  workerId        String    @map("worker_id") @db.VarChar(120)
+  startedAt       DateTime  @map("started_at") @db.Timestamptz(6)
   finishedAt      DateTime? @map("finished_at") @db.Timestamptz(6)
-  outcome         String?  @db.VarChar(40)
-  errorClass      String?  @map("error_class") @db.VarChar(120)
-  errorCode       String?  @map("error_code") @db.VarChar(100)
-  errorMessage    String?  @map("error_message") @db.VarChar(1000)
-  durationMs      Int?     @map("duration_ms")
+  outcome         String?   @db.VarChar(40)
+  errorClass      String?   @map("error_class") @db.VarChar(120)
+  errorCode       String?   @map("error_code") @db.VarChar(100)
+  errorMessage    String?   @map("error_message") @db.VarChar(1000)
+  durationMs      Int?      @map("duration_ms")
 
   backgroundJob BackgroundJob @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id])
 
@@ -510,4 +624,351 @@ model SystemEvent {
   @@index([tenantId, expiresAt])
   @@index([tenantId, targetActorId, streamId])
   @@map("system_events")
+}
+
+model Product {
+  id               String           @id @default(uuid()) @db.Uuid
+  tenantId         String           @map("tenant_id") @db.Uuid
+  name             String           @db.VarChar(160)
+  description      String?          @db.Text
+  status           ProductStatus    @default(ACTIVE)
+  coverAssetId     String?          @map("cover_asset_id") @db.Uuid
+  createdById      String           @map("created_by_id") @db.Uuid
+  updatedById      String           @map("updated_by_id") @db.Uuid
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version          Int              @default(1)
+  tenant           Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  files            ProductFile[]
+  parseJobs        ParseJob[]
+  knowledgeEntries KnowledgeEntry[]
+  contentAssets    ContentAsset[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, updatedAt(sort: Desc)])
+  @@map("products")
+}
+
+model FileUpload {
+  id                  String               @id @default(uuid()) @db.Uuid
+  tenantId            String               @map("tenant_id") @db.Uuid
+  providerKey         String               @map("provider_key") @db.VarChar(64)
+  providerUploadId    String               @map("provider_upload_id") @db.VarChar(512)
+  objectKey           String               @map("object_key") @db.Text
+  originalName        String               @map("original_name") @db.VarChar(255)
+  declaredMimeType    String               @map("declared_mime_type") @db.VarChar(127)
+  declaredSize        BigInt               @map("declared_size")
+  detectedMimeType    String?              @map("detected_mime_type") @db.VarChar(127)
+  verifiedSize        BigInt?              @map("verified_size")
+  sha256              String?              @db.Char(64)
+  status              FileUploadStatus     @default(INITIATED)
+  partSize            BigInt               @map("part_size")
+  partCount           Int                  @map("part_count")
+  expiresAt           DateTime             @map("expires_at") @db.Timestamptz(6)
+  completedAt         DateTime?            @map("completed_at") @db.Timestamptz(6)
+  createdById         String               @map("created_by_id") @db.Uuid
+  createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  productFile         ProductFile?
+  contentAssetVersion ContentAssetVersion?
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, objectKey])
+  @@unique([tenantId, providerUploadId])
+  @@index([tenantId, status, expiresAt])
+  @@map("file_uploads")
+}
+
+model ProductFile {
+  id               String              @id @default(uuid()) @db.Uuid
+  tenantId         String              @map("tenant_id") @db.Uuid
+  productId        String              @map("product_id") @db.Uuid
+  uploadId         String              @map("upload_id") @db.Uuid
+  objectKey        String              @map("object_key") @db.Text
+  originalName     String              @map("original_name") @db.VarChar(255)
+  mimeType         String              @map("mime_type") @db.VarChar(127)
+  size             BigInt
+  sha256           String              @db.Char(64)
+  kind             ProductFileKind
+  status           ProductFileStatus   @default(READY)
+  supersedesFileId String?             @map("supersedes_file_id") @db.Uuid
+  createdById      String              @map("created_by_id") @db.Uuid
+  createdAt        DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt        DateTime?           @map("deleted_at") @db.Timestamptz(6)
+  product          Product             @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  upload           FileUpload          @relation(fields: [tenantId, uploadId], references: [tenantId, id], onDelete: Restrict)
+  supersedes       ProductFile?        @relation("ProductFileSupersession", fields: [tenantId, supersedesFileId], references: [tenantId, id], onDelete: Restrict)
+  supersededBy     ProductFile[]       @relation("ProductFileSupersession")
+  parseJobs        ParseJob[]
+  evidence         KnowledgeEvidence[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, uploadId])
+  @@index([tenantId, productId, status])
+  @@index([tenantId, supersedesFileId])
+  @@map("product_files")
+}
+
+model ParseJob {
+  id                String             @id @default(uuid()) @db.Uuid
+  tenantId          String             @map("tenant_id") @db.Uuid
+  productId         String             @map("product_id") @db.Uuid
+  productFileId     String             @map("product_file_id") @db.Uuid
+  backgroundJobId   String             @map("background_job_id") @db.Uuid
+  pipelineVersion   String             @map("pipeline_version") @db.VarChar(64)
+  requestedById     String             @map("requested_by_id") @db.Uuid
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  product           Product            @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  productFile       ProductFile        @relation(fields: [tenantId, productFileId], references: [tenantId, id], onDelete: Restrict)
+  backgroundJob     BackgroundJob      @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict)
+  knowledgeVersions KnowledgeVersion[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, backgroundJobId])
+  @@unique([tenantId, productFileId, pipelineVersion])
+  @@index([tenantId, productId, createdAt(sort: Desc)])
+  @@map("parse_jobs")
+}
+
+model KnowledgeEntry {
+  id                   String             @id @default(uuid()) @db.Uuid
+  tenantId             String             @map("tenant_id") @db.Uuid
+  productId            String             @map("product_id") @db.Uuid
+  dimension            KnowledgeDimension
+  status               KnowledgeStatus    @default(ACTIVE)
+  currentVersionNumber Int                @default(0) @map("current_version_number")
+  createdById          String             @map("created_by_id") @db.Uuid
+  updatedById          String             @map("updated_by_id") @db.Uuid
+  createdAt            DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt            DateTime?          @map("deleted_at") @db.Timestamptz(6)
+  version              Int                @default(1)
+  product              Product            @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  versions             KnowledgeVersion[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, productId, dimension, status])
+  @@map("knowledge_entries")
+}
+
+model KnowledgeVersion {
+  id                    String              @id @default(uuid()) @db.Uuid
+  tenantId              String              @map("tenant_id") @db.Uuid
+  entryId               String              @map("entry_id") @db.Uuid
+  versionNumber         Int                 @map("version_number")
+  title                 String              @db.VarChar(240)
+  body                  String              @db.Text
+  confidence            Int
+  origin                KnowledgeOrigin
+  sourceParseJobId      String?             @map("source_parse_job_id") @db.Uuid
+  restoredFromVersionId String?             @map("restored_from_version_id") @db.Uuid
+  createdById           String              @map("created_by_id") @db.Uuid
+  createdAt             DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  entry                 KnowledgeEntry      @relation(fields: [tenantId, entryId], references: [tenantId, id], onDelete: Restrict)
+  sourceParseJob        ParseJob?           @relation(fields: [tenantId, sourceParseJobId], references: [tenantId, id], onDelete: Restrict)
+  restoredFrom          KnowledgeVersion?   @relation("KnowledgeVersionRollback", fields: [tenantId, restoredFromVersionId], references: [tenantId, id], onDelete: Restrict)
+  restoredAs            KnowledgeVersion[]  @relation("KnowledgeVersionRollback")
+  evidence              KnowledgeEvidence[]
+  generationInputs      GenerationInput[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, entryId, versionNumber])
+  @@index([tenantId, sourceParseJobId])
+  @@index([tenantId, restoredFromVersionId])
+  @@map("knowledge_versions")
+}
+
+model KnowledgeEvidence {
+  id                 String              @id @default(uuid()) @db.Uuid
+  tenantId           String              @map("tenant_id") @db.Uuid
+  knowledgeVersionId String              @map("knowledge_version_id") @db.Uuid
+  productFileId      String              @map("product_file_id") @db.Uuid
+  locatorType        EvidenceLocatorType @map("locator_type")
+  pageNumber         Int?                @map("page_number")
+  slideNumber        Int?                @map("slide_number")
+  sheetName          String?             @map("sheet_name") @db.VarChar(160)
+  cellRange          String?             @map("cell_range") @db.VarChar(64)
+  startOffset        Int?                @map("start_offset")
+  endOffset          Int?                @map("end_offset")
+  startMs            Int?                @map("start_ms")
+  endMs              Int?                @map("end_ms")
+  excerpt            String              @db.Text
+  excerptSha256      String              @map("excerpt_sha256") @db.Char(64)
+  confidence         Int
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  knowledgeVersion   KnowledgeVersion    @relation(fields: [tenantId, knowledgeVersionId], references: [tenantId, id], onDelete: Restrict)
+  productFile        ProductFile         @relation(fields: [tenantId, productFileId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, knowledgeVersionId])
+  @@index([tenantId, productFileId])
+  @@map("knowledge_evidence")
+}
+
+model BrandProfile {
+  id                   String                @id @default(uuid()) @db.Uuid
+  tenantId             String                @map("tenant_id") @db.Uuid
+  name                 String                @default("Default") @db.VarChar(160)
+  currentVersionNumber Int                   @default(0) @map("current_version_number")
+  createdById          String                @map("created_by_id") @db.Uuid
+  updatedById          String                @map("updated_by_id") @db.Uuid
+  createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version              Int                   @default(1)
+  tenant               Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  versions             BrandProfileVersion[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId])
+  @@map("brand_profiles")
+}
+
+model BrandProfileVersion {
+  id                  String       @id @default(uuid()) @db.Uuid
+  tenantId            String       @map("tenant_id") @db.Uuid
+  profileId           String       @map("profile_id") @db.Uuid
+  versionNumber       Int          @map("version_number")
+  voice               String       @db.Text
+  forbiddenClaims     Json         @map("forbidden_claims")
+  requiredDisclaimers Json         @map("required_disclaimers")
+  companyFacts        Json         @map("company_facts")
+  createdById         String       @map("created_by_id") @db.Uuid
+  createdAt           DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  profile             BrandProfile @relation(fields: [tenantId, profileId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, profileId, versionNumber])
+  @@map("brand_profile_versions")
+}
+
+model AssetFolder {
+  id             String            @id @default(uuid()) @db.Uuid
+  tenantId       String            @map("tenant_id") @db.Uuid
+  parentId       String?           @map("parent_id") @db.Uuid
+  name           String            @db.VarChar(160)
+  normalizedName String            @map("normalized_name") @db.VarChar(160)
+  status         AssetFolderStatus @default(ACTIVE)
+  createdById    String            @map("created_by_id") @db.Uuid
+  updatedById    String            @map("updated_by_id") @db.Uuid
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version        Int               @default(1)
+  tenant         Tenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  parent         AssetFolder?      @relation("AssetFolderTree", fields: [tenantId, parentId], references: [tenantId, id], onDelete: Restrict)
+  children       AssetFolder[]     @relation("AssetFolderTree")
+  assets         ContentAsset[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, parentId, normalizedName])
+  @@index([tenantId, status])
+  @@map("asset_folders")
+}
+
+model ContentAsset {
+  id                   String                @id @default(uuid()) @db.Uuid
+  tenantId             String                @map("tenant_id") @db.Uuid
+  folderId             String?               @map("folder_id") @db.Uuid
+  productId            String?               @map("product_id") @db.Uuid
+  kind                 AssetKind
+  status               AssetStatus           @default(DRAFT)
+  currentVersionNumber Int                   @default(0) @map("current_version_number")
+  createdById          String                @map("created_by_id") @db.Uuid
+  updatedById          String                @map("updated_by_id") @db.Uuid
+  createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version              Int                   @default(1)
+  tenant               Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  folder               AssetFolder?          @relation(fields: [tenantId, folderId], references: [tenantId, id], onDelete: Restrict)
+  product              Product?              @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  versions             ContentAssetVersion[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, folderId, status, updatedAt(sort: Desc)])
+  @@index([tenantId, productId])
+  @@map("content_assets")
+}
+
+model ContentAssetVersion {
+  id                 String            @id @default(uuid()) @db.Uuid
+  tenantId           String            @map("tenant_id") @db.Uuid
+  assetId            String            @map("asset_id") @db.Uuid
+  versionNumber      Int               @map("version_number")
+  uploadId           String?           @map("upload_id") @db.Uuid
+  title              String            @db.VarChar(240)
+  body               String?           @db.Text
+  language           String?           @db.VarChar(16)
+  channel            AssetChannel?
+  market             String?           @db.VarChar(80)
+  targetRole         String?           @map("target_role") @db.VarChar(160)
+  objectKey          String?           @map("object_key") @db.Text
+  mimeType           String?           @map("mime_type") @db.VarChar(127)
+  size               BigInt?
+  sha256             String?           @db.Char(64)
+  durationMs         Int?              @map("duration_ms")
+  width              Int?
+  height             Int?
+  generationRecordId String?           @map("generation_record_id") @db.Uuid
+  changeNote         String?           @map("change_note") @db.VarChar(500)
+  createdById        String            @map("created_by_id") @db.Uuid
+  createdAt          DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  asset              ContentAsset      @relation(fields: [tenantId, assetId], references: [tenantId, id], onDelete: Restrict)
+  upload             FileUpload?       @relation(fields: [tenantId, uploadId], references: [tenantId, id], onDelete: Restrict)
+  generationRecord   GenerationRecord? @relation(fields: [tenantId, generationRecordId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, assetId, versionNumber])
+  @@unique([tenantId, uploadId])
+  @@unique([tenantId, generationRecordId])
+  @@map("content_asset_versions")
+}
+
+model GenerationRecord {
+  id                    String               @id @default(uuid()) @db.Uuid
+  tenantId              String               @map("tenant_id") @db.Uuid
+  backgroundJobId       String               @map("background_job_id") @db.Uuid
+  purpose               GenerationPurpose
+  status                GenerationStatus     @default(PENDING)
+  providerKey           String?              @map("provider_key") @db.VarChar(64)
+  model                 String?              @db.VarChar(160)
+  promptTemplateKey     String               @map("prompt_template_key") @db.VarChar(120)
+  promptTemplateVersion String               @map("prompt_template_version") @db.VarChar(64)
+  requestHash           String               @map("request_hash") @db.Char(64)
+  requestSnapshot       Json                 @map("request_snapshot")
+  responseHash          String?              @map("response_hash") @db.Char(64)
+  responseSnapshot      Json?                @map("response_snapshot")
+  inputTokens           Int?                 @map("input_tokens")
+  outputTokens          Int?                 @map("output_tokens")
+  reservedUnits         BigInt?              @map("reserved_units")
+  settledUnits          BigInt?              @map("settled_units")
+  startedAt             DateTime?            @map("started_at") @db.Timestamptz(6)
+  completedAt           DateTime?            @map("completed_at") @db.Timestamptz(6)
+  errorCode             String?              @map("error_code") @db.VarChar(100)
+  createdById           String               @map("created_by_id") @db.Uuid
+  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant                Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  backgroundJob         BackgroundJob        @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict)
+  inputs                GenerationInput[]
+  assetVersion          ContentAssetVersion?
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, backgroundJobId])
+  @@index([tenantId, status, createdAt(sort: Desc)])
+  @@map("generation_records")
+}
+
+model GenerationInput {
+  tenantId           String           @map("tenant_id") @db.Uuid
+  generationRecordId String           @map("generation_record_id") @db.Uuid
+  knowledgeVersionId String           @map("knowledge_version_id") @db.Uuid
+  ordinal            Int
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  generationRecord   GenerationRecord @relation(fields: [tenantId, generationRecordId], references: [tenantId, id], onDelete: Restrict)
+  knowledgeVersion   KnowledgeVersion @relation(fields: [tenantId, knowledgeVersionId], references: [tenantId, id], onDelete: Restrict)
+
+  @@id([tenantId, generationRecordId, knowledgeVersionId])
+  @@unique([tenantId, generationRecordId, ordinal])
+  @@index([tenantId, knowledgeVersionId])
+  @@map("generation_inputs")
 }
