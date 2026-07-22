@@ -32,6 +32,7 @@ describe('authenticated session endpoints', () => {
   let cookie: string
   let identity: { userId: string; tenantId: string; membershipId: string }
   let context: ReturnType<typeof requestContextStore.require> | undefined
+  let subscriptionId: string
 
   beforeAll(async () => {
     admin = createDatabaseClient(getPostgres16Fixture().urls.admin)
@@ -81,7 +82,7 @@ describe('authenticated session endpoints', () => {
     }
   })
 
-  it('returns a safe current-user projection and server-derived context', async () => {
+  it('returns an empty entitlement summary without a current subscription', async () => {
     const response = await request(app.getHttpServer()).get('/api/v1/me').set('Cookie', cookie).expect(200)
     expect(MeResponseSchema.parse(response.body)).toEqual(response.body)
     expect(response.body).toMatchObject({
@@ -94,6 +95,44 @@ describe('authenticated session endpoints', () => {
       permissions: [],
     })
     expect(context?.sessionId).toEqual(expect.any(String))
+  })
+
+  it('returns feature and quota entitlements without internal identifiers', async () => {
+    const suffix = randomUUID()
+    const featureKey = `phase0.test.feature.${suffix}`
+    const quotaKey = `phase0.test.quota.${suffix}`
+    await admin.entitlementDefinition.createMany({ data: [
+      { key: featureKey, kind: 'FEATURE', description: 'Test feature' },
+      { key: quotaKey, kind: 'QUOTA', description: 'Test quota', unit: 'jobs' },
+    ] })
+    const plan = await admin.plan.create({ data: { key: `plan-${suffix}`, version: 1, name: 'Entitlement plan' } })
+    await admin.planEntitlement.createMany({ data: [
+      { planId: plan.id, planVersion: plan.version, entitlementKey: featureKey, enabled: true },
+      { planId: plan.id, planVersion: plan.version, entitlementKey: quotaKey, enabled: true, limitValue: 10n },
+    ] })
+    const subscription = await admin.tenantSubscription.create({
+      data: { tenantId: identity.tenantId, planId: plan.id, planVersion: plan.version, startsAt: new Date(Date.now() - 60_000) },
+    })
+    subscriptionId = subscription.id
+    await admin.quotaBucket.create({
+      data: { tenantId: identity.tenantId, subscriptionId, entitlementKey: quotaKey, periodKey: '2026-07', limitValue: 10n, usedValue: 2n, reservedValue: 3n },
+    })
+
+    const response = await request(app.getHttpServer()).get('/api/v1/me').set('Cookie', cookie).expect(200)
+    expect(response.body.entitlements).toEqual(expect.arrayContaining([
+      { key: featureKey, kind: 'FEATURE', enabled: true, limit: null, used: null, reserved: null },
+      { key: quotaKey, kind: 'QUOTA', enabled: true, limit: '10', used: '2', reserved: '3' },
+    ]))
+    expect(JSON.stringify(response.body.entitlements)).not.toMatch(/bucketId|subscriptionId|planId|tenantId/i)
+  })
+
+  it('returns no entitlements after the active subscription expires', async () => {
+    await admin.tenantSubscription.update({
+      data: { status: 'EXPIRED', endsAt: new Date(Date.now() - 1_000) },
+      where: { id: subscriptionId },
+    })
+    const response = await request(app.getHttpServer()).get('/api/v1/me').set('Cookie', cookie).expect(200)
+    expect(response.body.entitlements).toEqual([])
   })
 
   it('logs out idempotently, clears both cookie names, and revokes the session', async () => {
