@@ -44,6 +44,20 @@ describe('authenticated session endpoints', () => {
     })
     const membership = await admin.membership.create({ data: { userId: user.id, tenantId: tenant.id } })
     identity = { userId: user.id, tenantId: tenant.id, membershipId: membership.id }
+    const role = await admin.role.create({
+      data: { tenantId: tenant.id, key: 'session_reader', name: 'Session Reader' },
+    })
+    await admin.permission.upsert({
+      where: { key: 'audit.read' },
+      update: {},
+      create: { key: 'audit.read', description: 'Read audit records' },
+    })
+    await admin.rolePermission.create({
+      data: { tenantId: tenant.id, roleId: role.id, permissionKey: 'audit.read' },
+    })
+    await admin.membershipRole.create({
+      data: { tenantId: tenant.id, membershipId: membership.id, roleId: role.id },
+    })
 
     const module = await Test.createTestingModule({ imports: [AppModule.register(config())] })
       .overrideProvider(SessionService)
@@ -65,9 +79,8 @@ describe('authenticated session endpoints', () => {
     const me = module.get(MeService)
     const original = me.getCurrentUser.bind(me)
     vi.spyOn(me, 'getCurrentUser').mockImplementation(async (principal) => {
-      const response = await original(principal)
       context = requestContextStore.require()
-      return response
+      return original(principal)
     })
   })
 
@@ -87,12 +100,12 @@ describe('authenticated session endpoints', () => {
     expect(MeResponseSchema.parse(response.body)).toEqual(response.body)
     expect(response.body).toMatchObject({
       user: { id: identity.userId }, tenant: { id: identity.tenantId }, membership: { id: identity.membershipId },
-      entitlements: [],
+      permissions: ['audit.read'], entitlements: [],
     })
     expect(JSON.stringify(response.body)).not.toMatch(/token|hash|credential|ipHash|userAgentHash/i)
     expect(context).toMatchObject({
       actorId: identity.userId, tenantId: identity.tenantId, membershipId: identity.membershipId,
-      permissions: [],
+      permissions: ['audit.read'],
     })
     expect(context?.sessionId).toEqual(expect.any(String))
   })

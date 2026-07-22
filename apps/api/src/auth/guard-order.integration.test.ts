@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { Controller, Get, type INestApplication, RequestMethod, Req, UseGuards, UseInterceptors } from '@nestjs/common'
+import { Controller, Get, type INestApplication, RequestMethod, Req, UseGuards } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import type { NodeConfig } from '@aivoya/config'
 import { createDatabaseClient } from '@aivoya/database'
@@ -10,8 +10,8 @@ import type { Request } from 'express'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../app.module.js'
-import { AuthenticatedRequestContextInterceptor } from './authenticated-request-context.interceptor.js'
 import { AuthModule } from './auth.module.js'
+import { AuthenticatedRequestContextGuard } from './authenticated-request-context.guard.js'
 import { PermissionGuard } from './permission.guard.js'
 import { requirePermission } from './require-permission.js'
 import { SessionAuthGuard } from './session-auth.guard.js'
@@ -21,8 +21,7 @@ import { SessionService } from './session.service.js'
 import { TenantGuard } from './tenant.guard.js'
 
 @Controller('guard-check')
-@UseGuards(SessionAuthGuard, TenantGuard, PermissionGuard)
-@UseInterceptors(AuthenticatedRequestContextInterceptor)
+@UseGuards(SessionAuthGuard, AuthenticatedRequestContextGuard, TenantGuard, PermissionGuard)
 class GuardCheckController {
   @Get()
   @requirePermission('audit.read')
@@ -83,6 +82,8 @@ describe('tenant and permission guard order', () => {
   })
 
   it('does not grant audit.read merely because a role is named tenant_admin', async () => {
+    expect(principal.roles).toContain('tenant_admin')
+    expect(principal.permissions).not.toContain('audit.read')
     await request(app.getHttpServer()).get('/api/v1/guard-check').set('Cookie', cookie)
       .expect(403).expect({ code: 'PERMISSION_DENIED' })
   })
@@ -97,8 +98,8 @@ describe('tenant and permission guard order', () => {
     expect(response.body.context).toMatchObject({ actorId: identity.userId, tenantId: identity.tenantId, membershipId: identity.membershipId, permissions: ['audit.read'] })
   })
 
-  it('denies a stale authenticated principal whose membership is no longer active before permission checks', async () => {
-    await admin.membership.update({ where: { id: identity.membershipId }, data: { status: 'SUSPENDED' } })
+  it('denies a stale authenticated principal whose membership was deleted before permission checks', async () => {
+    await admin.membership.delete({ where: { id: identity.membershipId } })
     vi.spyOn(sessions, 'authenticate').mockResolvedValue(principal)
     await request(app.getHttpServer()).get('/api/v1/guard-check').set('Cookie', cookie)
       .expect(403).expect({ code: 'TENANT_ACCESS_DENIED' })

@@ -15,18 +15,10 @@ export class SessionAuthGuard implements CanActivate {
     const principal = token ? await this.sessions.authenticate(token) : null
     if (!token || !principal) throw new UnauthorizedException({ code: 'AUTH_REQUIRED' })
 
-    const requestId = requestContextStore.require().requestId
     request.principal = principal
     request.auth = authContextFromPrincipal(principal)
-    request.requestId = requestId
+    request.requestId = requestContextStore.require().requestId
     request.sessionToken = token
-    requestContextStore.assign({
-      actorId: principal.userId,
-      tenantId: principal.tenantId,
-      membershipId: principal.membershipId,
-      sessionId: principal.sessionId,
-      permissions: principal.permissions,
-    })
     return true
   }
 }

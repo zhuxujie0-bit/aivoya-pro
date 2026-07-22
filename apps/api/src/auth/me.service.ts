@@ -7,13 +7,7 @@ import type { SessionPrincipal } from './session-principal.js'
 @Injectable()
 export class MeService {
   async getCurrentUser(principal: SessionPrincipal): Promise<MeResponse> {
-    const context = requestContextStore.assign({
-      actorId: principal.userId,
-      tenantId: principal.tenantId,
-      membershipId: principal.membershipId,
-      sessionId: principal.sessionId,
-      permissions: principal.permissions,
-    })
+    const context = requestContextStore.require()
     const now = new Date()
     const current = await withTenantTransaction(
       { tenantId: principal.tenantId, actorId: principal.userId, requestId: context.requestId },

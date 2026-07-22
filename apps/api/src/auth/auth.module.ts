@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common'
+import { APP_INTERCEPTOR } from '@nestjs/core'
+import { AuthenticatedRequestContextGuard } from './authenticated-request-context.guard.js'
 import { AuthenticatedRequestContextInterceptor } from './authenticated-request-context.interceptor.js'
 import { AuthController } from './auth.controller.js'
 import { MeService } from './me.service.js'
@@ -13,18 +15,23 @@ import { TenantGuard } from './tenant.guard.js'
     SessionRepository,
     SessionService,
     SessionAuthGuard,
+    AuthenticatedRequestContextGuard,
     TenantGuard,
     PermissionGuard,
     AuthenticatedRequestContextInterceptor,
+    {
+      provide: APP_INTERCEPTOR,
+      useExisting: AuthenticatedRequestContextInterceptor,
+    },
     MeService,
   ],
   exports: [
     SessionRepository,
     SessionService,
     SessionAuthGuard,
+    AuthenticatedRequestContextGuard,
     TenantGuard,
     PermissionGuard,
-    AuthenticatedRequestContextInterceptor,
   ],
 })
 export class AuthModule {}
