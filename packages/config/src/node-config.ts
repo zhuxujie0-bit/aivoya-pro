@@ -25,6 +25,20 @@ export interface NodeConfig {
     release: string
     tracesSampleRate: number
   }>
+  readonly reliability: Readonly<{
+    bullmqPrefix: string; workerRoles: readonly ('processors' | 'outbox' | 'reconciler')[];
+    workerConcurrency: number; workerGlobalConcurrency: number; jobAttempts: number;
+    jobTimeoutMs: number; jobLockMs: number; jobHeartbeatMs: number;
+    outboxBatchSize: number; outboxPollMs: number; outboxLeaseMs: number;
+    outboxMaxAttempts: number; outboxMaxAgeHours: number; outboxMaxDelayMs: number;
+    reconcileIntervalMs: number; jobStaleAfterMs: number; idempotencyTtlHours: number;
+    idempotencyResponseMaxBytes: number; idempotencyWaitMs: number; eventRetentionDays: number;
+    eventBatchSize: number; eventMaxReplay: number; sseHeartbeatMs: number;
+    sseMaxLifetimeMs: number; sseUserLimit: number; sseTenantLimit: number;
+    sseInstanceLimit: number; sseSessionRevalidateMs: number; sseSlowClientMs: number;
+    sseMaxBufferedFrames: number; sseMaxBufferedBytes: number; sseIdlePollMs: number;
+    faultPoint: string | undefined;
+  }>
 }
 
 const EnvironmentInputSchema = z.object({
@@ -45,6 +59,39 @@ const EnvironmentInputSchema = z.object({
   READINESS_REDIS_REQUIRED: z.stringbool().default(false),
   S3_ENDPOINT: z.string().url().optional(),
   MAILPIT_HEALTH_URL: z.string().url().optional(),
+  BULLMQ_PREFIX: z.string().min(1).optional(),
+  WORKER_ROLES: z.string().default('processors,outbox,reconciler'),
+  WORKER_CONCURRENCY: z.coerce.number().int().positive().default(4),
+  WORKER_GLOBAL_CONCURRENCY: z.coerce.number().int().positive().default(16),
+  JOB_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  JOB_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  JOB_LOCK_MS: z.coerce.number().int().positive().default(60_000),
+  JOB_HEARTBEAT_MS: z.coerce.number().int().positive().default(10_000),
+  OUTBOX_BATCH_SIZE: z.coerce.number().int().positive().default(100),
+  OUTBOX_POLL_MS: z.coerce.number().int().positive().default(500),
+  OUTBOX_LEASE_MS: z.coerce.number().int().positive().default(30_000),
+  OUTBOX_MAX_ATTEMPTS: z.coerce.number().int().positive().default(20),
+  OUTBOX_MAX_AGE_HOURS: z.coerce.number().int().positive().default(24),
+  OUTBOX_MAX_DELAY_MS: z.coerce.number().int().positive().default(300_000),
+  RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(60_000),
+  JOB_STALE_AFTER_MS: z.coerce.number().int().positive().default(120_000),
+  IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().positive().default(168),
+  IDEMPOTENCY_RESPONSE_MAX_BYTES: z.coerce.number().int().positive().default(65_536),
+  IDEMPOTENCY_WAIT_MS: z.coerce.number().int().positive().default(5_000),
+  EVENT_RETENTION_DAYS: z.coerce.number().int().positive().default(7),
+  EVENT_BATCH_SIZE: z.coerce.number().int().positive().default(100),
+  EVENT_MAX_REPLAY: z.coerce.number().int().positive().default(10_000),
+  SSE_HEARTBEAT_MS: z.coerce.number().int().positive().default(15_000),
+  SSE_MAX_LIFETIME_MS: z.coerce.number().int().positive().default(3_300_000),
+  SSE_USER_LIMIT: z.coerce.number().int().positive().default(5),
+  SSE_TENANT_LIMIT: z.coerce.number().int().positive().default(100),
+  SSE_INSTANCE_LIMIT: z.coerce.number().int().positive().default(500),
+  SSE_SESSION_REVALIDATE_MS: z.coerce.number().int().positive().default(60_000),
+  SSE_SLOW_CLIENT_MS: z.coerce.number().int().positive().default(10_000),
+  SSE_MAX_BUFFERED_FRAMES: z.coerce.number().int().positive().default(256),
+  SSE_MAX_BUFFERED_BYTES: z.coerce.number().int().positive().default(1_048_576),
+  SSE_IDLE_POLL_MS: z.coerce.number().int().positive().default(1_000),
+  AIVOYA_FAULT_POINT: z.string().min(1).optional(),
 }).passthrough()
 
 export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName): NodeConfig {
@@ -53,6 +100,46 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
   if (serviceName === 'api' && port !== 3355) throw new Error('Aivoya API PORT must be 3355')
   if (parsed.APP_ENV === 'production' && parsed.DEV_LOGIN_ENABLED) {
     throw new Error('DEV_LOGIN_ENABLED must be false in production')
+  }
+  const allowedRoles = new Set(['processors', 'outbox', 'reconciler'] as const)
+  const workerRoles = parsed.WORKER_ROLES.split(',').map((role) => role.trim()).filter(Boolean)
+  if (workerRoles.some((role) => !allowedRoles.has(role as never))) throw new Error('WORKER_ROLES contains an unsupported role')
+  if (parsed.APP_ENV === 'production' && parsed.AIVOYA_FAULT_POINT) throw new Error('AIVOYA_FAULT_POINT is forbidden in production')
+
+  const reliability: NodeConfig['reliability'] = {
+    bullmqPrefix: parsed.BULLMQ_PREFIX ?? `aivoya:${parsed.APP_ENV}`,
+    workerRoles: workerRoles as NodeConfig['reliability']['workerRoles'],
+    workerConcurrency: parsed.WORKER_CONCURRENCY,
+    workerGlobalConcurrency: parsed.WORKER_GLOBAL_CONCURRENCY,
+    jobAttempts: parsed.JOB_ATTEMPTS,
+    jobTimeoutMs: parsed.JOB_TIMEOUT_MS,
+    jobLockMs: parsed.JOB_LOCK_MS,
+    jobHeartbeatMs: parsed.JOB_HEARTBEAT_MS,
+    outboxBatchSize: parsed.OUTBOX_BATCH_SIZE,
+    outboxPollMs: parsed.OUTBOX_POLL_MS,
+    outboxLeaseMs: parsed.OUTBOX_LEASE_MS,
+    outboxMaxAttempts: parsed.OUTBOX_MAX_ATTEMPTS,
+    outboxMaxAgeHours: parsed.OUTBOX_MAX_AGE_HOURS,
+    outboxMaxDelayMs: parsed.OUTBOX_MAX_DELAY_MS,
+    reconcileIntervalMs: parsed.RECONCILE_INTERVAL_MS,
+    jobStaleAfterMs: parsed.JOB_STALE_AFTER_MS,
+    idempotencyTtlHours: parsed.IDEMPOTENCY_TTL_HOURS,
+    idempotencyResponseMaxBytes: parsed.IDEMPOTENCY_RESPONSE_MAX_BYTES,
+    idempotencyWaitMs: parsed.IDEMPOTENCY_WAIT_MS,
+    eventRetentionDays: parsed.EVENT_RETENTION_DAYS,
+    eventBatchSize: parsed.EVENT_BATCH_SIZE,
+    eventMaxReplay: parsed.EVENT_MAX_REPLAY,
+    sseHeartbeatMs: parsed.SSE_HEARTBEAT_MS,
+    sseMaxLifetimeMs: parsed.SSE_MAX_LIFETIME_MS,
+    sseUserLimit: parsed.SSE_USER_LIMIT,
+    sseTenantLimit: parsed.SSE_TENANT_LIMIT,
+    sseInstanceLimit: parsed.SSE_INSTANCE_LIMIT,
+    sseSessionRevalidateMs: parsed.SSE_SESSION_REVALIDATE_MS,
+    sseSlowClientMs: parsed.SSE_SLOW_CLIENT_MS,
+    sseMaxBufferedFrames: parsed.SSE_MAX_BUFFERED_FRAMES,
+    sseMaxBufferedBytes: parsed.SSE_MAX_BUFFERED_BYTES,
+    sseIdlePollMs: parsed.SSE_IDLE_POLL_MS,
+    faultPoint: parsed.AIVOYA_FAULT_POINT,
   }
   return {
     nodeEnv: parsed.NODE_ENV,
@@ -75,5 +162,6 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       release: parsed.SENTRY_RELEASE ?? parsed.APP_VERSION,
       tracesSampleRate: parsed.SENTRY_TRACES_SAMPLE_RATE ?? (parsed.APP_ENV === 'production' ? 0.05 : 0),
     },
+    reliability,
   }
 }

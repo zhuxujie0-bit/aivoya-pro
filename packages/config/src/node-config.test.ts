@@ -28,4 +28,50 @@ describe('loadNodeConfig', () => {
     expect(config.trustProxy).toBe(false)
     expect(config.sentry).toEqual({ dsn: undefined, environment: 'development', release: '0.0.0', tracesSampleRate: 0 })
   })
+
+  it('applies the approved reliability defaults', () => {
+    const config = loadNodeConfig(base, 'worker').reliability
+    expect(config).toMatchObject({
+      workerRoles: ['processors', 'outbox', 'reconciler'], workerConcurrency: 4,
+      workerGlobalConcurrency: 16, jobAttempts: 5, jobTimeoutMs: 30_000,
+      jobHeartbeatMs: 10_000, outboxBatchSize: 100, outboxLeaseMs: 30_000,
+      outboxMaxAttempts: 20, outboxMaxDelayMs: 300_000,
+      reconcileIntervalMs: 60_000, jobStaleAfterMs: 120_000,
+      idempotencyTtlHours: 168, eventRetentionDays: 7, eventBatchSize: 100,
+      eventMaxReplay: 10_000, sseHeartbeatMs: 15_000,
+      sseMaxLifetimeMs: 3_300_000, sseUserLimit: 5, sseTenantLimit: 100,
+      sseInstanceLimit: 500, sseSessionRevalidateMs: 60_000,
+      sseSlowClientMs: 10_000, sseMaxBufferedFrames: 256,
+      sseMaxBufferedBytes: 1_048_576, sseIdlePollMs: 1_000,
+    })
+  })
+
+  it('honors reliability overrides instead of retaining defaults', () => {
+    const config = loadNodeConfig({
+      ...base,
+      JOB_ATTEMPTS: '2', JOB_TIMEOUT_MS: '75', JOB_HEARTBEAT_MS: '20',
+      OUTBOX_BATCH_SIZE: '3', OUTBOX_POLL_MS: '9', OUTBOX_LEASE_MS: '40',
+      OUTBOX_MAX_ATTEMPTS: '4', OUTBOX_MAX_AGE_HOURS: '2', OUTBOX_MAX_DELAY_MS: '80',
+      RECONCILE_INTERVAL_MS: '11', JOB_STALE_AFTER_MS: '90',
+      EVENT_BATCH_SIZE: '7', EVENT_MAX_REPLAY: '21', SSE_HEARTBEAT_MS: '12',
+      SSE_MAX_LIFETIME_MS: '120', SSE_USER_LIMIT: '1', SSE_TENANT_LIMIT: '2',
+      SSE_INSTANCE_LIMIT: '3', SSE_SESSION_REVALIDATE_MS: '13', SSE_SLOW_CLIENT_MS: '14',
+      SSE_MAX_BUFFERED_FRAMES: '4', SSE_MAX_BUFFERED_BYTES: '512', SSE_IDLE_POLL_MS: '15',
+    }, 'worker').reliability
+    expect(config).toMatchObject({
+      jobAttempts: 2, jobTimeoutMs: 75, jobHeartbeatMs: 20,
+      outboxBatchSize: 3, outboxPollMs: 9, outboxLeaseMs: 40,
+      outboxMaxAttempts: 4, outboxMaxAgeHours: 2, outboxMaxDelayMs: 80,
+      reconcileIntervalMs: 11, jobStaleAfterMs: 90,
+      eventBatchSize: 7, eventMaxReplay: 21, sseHeartbeatMs: 12,
+      sseMaxLifetimeMs: 120, sseUserLimit: 1, sseTenantLimit: 2,
+      sseInstanceLimit: 3, sseSessionRevalidateMs: 13, sseSlowClientMs: 14,
+      sseMaxBufferedFrames: 4, sseMaxBufferedBytes: 512, sseIdlePollMs: 15,
+    })
+  })
+
+  it('rejects production fault injection', () => {
+    expect(() => loadNodeConfig({ ...base, APP_ENV: 'production', NODE_ENV: 'production', AIVOYA_FAULT_POINT: 'pause_after_queue_add' }, 'worker'))
+      .toThrow(/AIVOYA_FAULT_POINT/)
+  })
 })
