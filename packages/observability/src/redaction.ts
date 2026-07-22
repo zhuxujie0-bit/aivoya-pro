@@ -46,7 +46,11 @@ function sanitizeError(error: Error, seen: WeakSet<object>): Record<string, unkn
 
 function sanitizeValue(value: unknown, seen: WeakSet<object>): unknown {
   if (typeof value === 'string') return sanitizeTelemetryString(value)
-  if (Array.isArray(value)) return value.map((child) => sanitizeValue(child, seen))
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return '[Circular]'
+    seen.add(value)
+    return value.map((child) => sanitizeValue(child, seen))
+  }
   if (value instanceof Error) return sanitizeError(value, seen)
   if (!value || typeof value !== 'object') return value
   if (seen.has(value)) return '[Circular]'

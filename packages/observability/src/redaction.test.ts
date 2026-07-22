@@ -31,4 +31,15 @@ describe('sanitizeForTelemetry', () => {
       /token-value|cookie-value|password-value|provider-value|private-value|database-password|redis-password/,
     )
   })
+
+  it('replaces self-referencing and mutually-referencing arrays with circular markers', () => {
+    const self: unknown[] = []
+    self.push(self)
+    const left: unknown[] = []
+    const right: unknown[] = [left]
+    left.push(right)
+
+    expect(sanitizeForTelemetry(self)).toEqual(['[Circular]'])
+    expect(sanitizeForTelemetry(left)).toEqual([['[Circular]']])
+  })
 })

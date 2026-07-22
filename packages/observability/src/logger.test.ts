@@ -85,4 +85,36 @@ describe('createLogger', () => {
     expect(output).not.toMatch(/cause-password|error-token|error-password|message-token/)
     write.mockRestore()
   })
+
+  it('sanitizes child and chained child bindings before Pino stores them', () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const logger = createLogger({
+      service: 'api',
+      environment: 'test',
+      version: '1.0.0',
+      level: 'info',
+    })
+    const child = logger.child({
+      actorId: 'actor-1',
+      password: 'child-password',
+      authorization: 'Bearer child-token',
+      databaseUrl: 'postgresql://child-user:child-db-password@db.example/aivoya',
+    })
+    const chained = child.child({
+      tenantId: 'tenant-1',
+      cookie: 'session=chained-cookie',
+      password: 'chained-password',
+    })
+
+    child.info('child.event')
+    chained.info('chained-child.event')
+
+    logger.flush()
+    const output = write.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(output).toContain('"actorId":"actor-1"')
+    expect(output).toContain('"tenantId":"tenant-1"')
+    expect(output).not.toMatch(/child-password|child-token|child-db-password/)
+    expect(output).not.toMatch(/chained-cookie|chained-password/)
+    write.mockRestore()
+  })
 })
