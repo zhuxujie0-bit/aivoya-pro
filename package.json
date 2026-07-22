@@ -21,6 +21,7 @@
     "verify:web": "node scripts/verify-web-contract.mjs",
     "preinstall": "npm run verify:runtime",
     "test:runtime": "node --test scripts/verify-runtime.test.mjs",
+    "test:scripts": "node --test scripts/*.test.mjs",
     "dev": "npm run dev:web",
     "dev:web": "npm run dev --workspace @aivoya/web",
     "dev:api": "npm run dev --workspace @aivoya/api",
