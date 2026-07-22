@@ -69,6 +69,9 @@ export function BuyerIntelligenceProviderSection() {
       `POST ${BUYER_INTELLIGENCE_API_ENDPOINTS.searches}`,
       `GET  ${BUYER_INTELLIGENCE_API_ENDPOINTS.searchResults(':searchId')}`,
       `GET  ${BUYER_INTELLIGENCE_API_ENDPOINTS.buyerDossier(':buyerId')}`,
+      `POST ${BUYER_INTELLIGENCE_API_ENDPOINTS.tradeProfile(':buyerId')}`,
+      `POST ${BUYER_INTELLIGENCE_API_ENDPOINTS.enrichmentPack(':buyerId')}`,
+      `POST ${BUYER_INTELLIGENCE_API_ENDPOINTS.outreach(':buyerId')}`,
       `POST ${BUYER_INTELLIGENCE_API_ENDPOINTS.campaignHandoff(':buyerId')}`,
       `GET  ${BUYER_INTELLIGENCE_API_ENDPOINTS.usage}`,
     ].join('\n')

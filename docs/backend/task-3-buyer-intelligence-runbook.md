@@ -158,6 +158,20 @@ The backend can now turn an existing buyer result into the next useful artifacts
 Generated action payloads are cached in the repository by buyer and action type.
 Current Wave 14 behavior does not call external enrichment providers; it reuses normalized search evidence and records zero-credit cached usage.
 
+Wave 15 exposes those backend actions through the frontend API client:
+
+```text
+src/lib/buyer-intelligence/client.ts
+```
+
+The client now has typed calls for:
+
+- `loadBuyerTradeProfile`
+- `generateBuyerEnrichmentPack`
+- `generateBuyerOutreach`
+
+These functions require `VITE_API_BASE_URL` / backend configuration and intentionally do not fabricate local action responses. If no backend API base URL is configured, the current drawer can still use the existing local demo dossier data, but connected buyer actions must go through the server bridge so provider keys and usage records stay server-side.
+
 ## Frontend Client Bridge
 
 Wave 10 adds a frontend buyer-intelligence client at:

@@ -5,6 +5,9 @@ import {
   handleBuyerIntelligenceApiRequest,
 } from "../../server/buyer-intelligence-api"
 import {
+  generateBuyerEnrichmentPack,
+  generateBuyerOutreach,
+  loadBuyerTradeProfile,
   resolveBuyerIntelligenceClientMode,
   runBuyerIntelligenceSearch,
 } from "./client"
@@ -76,5 +79,52 @@ describe("buyer intelligence client", () => {
   it("classifies API base URL configuration without leaking implementation details", () => {
     expect(resolveBuyerIntelligenceClientMode({ apiBaseUrl: "" })).toBe("local_demo")
     expect(resolveBuyerIntelligenceClientMode({ apiBaseUrl: "  https://api.aivoya.test/ " })).toBe("backend_api")
+  })
+
+  it("calls backend buyer action routes for trade profile enrichment and outreach", async () => {
+    const repository = createInMemoryBuyerIntelligenceStore()
+    const context = createBuyerIntelligenceServerContext({
+      env: { TRADE_DATA_PROVIDER: "mock" },
+      repository,
+      now: () => "2026-07-22T09:00:00.000Z",
+    })
+    const fetchViaHandler = (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      return handleBuyerIntelligenceApiRequest(request, context)
+    }
+    const config = {
+      apiBaseUrl: "https://api.aivoya.test",
+      fetch: fetchViaHandler,
+    }
+    const search = await runBuyerIntelligenceSearch({
+      query: "automotive control arm importers in California",
+      maxResults: 5,
+      searchJobId: "client-action-search",
+    }, config)
+    const buyerId = search.run.results[0].id ?? search.run.results[0].name
+
+    const trade = await loadBuyerTradeProfile({ buyerId, idempotencyKey: "trade-profile-1" }, config)
+    const enrichment = await generateBuyerEnrichmentPack({ buyerId, idempotencyKey: "enrichment-1" }, config)
+    const outreach = await generateBuyerOutreach({ buyerId, idempotencyKey: "outreach-1" }, config)
+
+    expect(trade.cacheState).toBe("miss")
+    expect(trade.tradeProfile.buyerId).toBe(buyerId)
+    expect(trade.tradeProfile.evidence.length).toBeGreaterThan(0)
+    expect(enrichment.enrichmentPack.apollo.company.name).toBe(search.run.results[0].name)
+    expect(enrichment.enrichmentPack.google.groups.identity.length).toBeGreaterThan(0)
+    expect(enrichment.enrichmentPack.linkedin.titleQuery.toLowerCase()).toContain("procurement")
+    expect(outreach.outreach.compliance.unsupportedClaimsExcluded).toBe(true)
+    expect(outreach.outreach.firstEmail.body.toLowerCase()).not.toContain("replace your supplier")
+
+    const usageRecords = await repository.listUsageRecords()
+    expect(usageRecords).toHaveLength(6)
+  })
+
+  it("does not fabricate buyer action responses without a backend API base URL", async () => {
+    await expect(loadBuyerTradeProfile({
+      buyerId: "demo-buyer",
+    }, {
+      apiBaseUrl: "",
+    })).rejects.toThrow("Buyer action API base URL is required.")
   })
 })

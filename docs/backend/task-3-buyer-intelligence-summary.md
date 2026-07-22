@@ -184,6 +184,14 @@ src/server/buyer-intelligence-actions.ts
 
 The API can now load a cached trade profile, generate manual Apollo/Google/LinkedIn enrichment packages, and generate evidence-based outreach for a selected buyer. These action payloads are cached by buyer and action type and record zero-credit usage because they reuse existing buyer-intelligence evidence rather than calling live enrichment providers.
 
+Wave 15 wires those actions into the frontend API client:
+
+```text
+src/lib/buyer-intelligence/client.ts
+```
+
+The client now exposes `loadBuyerTradeProfile`, `generateBuyerEnrichmentPack`, and `generateBuyerOutreach`. These calls require a backend API base URL and do not fake connected buyer-action responses in local-only mode.
+
 ## Local Demo Storage
 
 Demo continuity uses local storage keys:
