@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createDatabaseClient, type PrismaClient } from '../index.js'
 import { getPostgres16Fixture, type Postgres16Fixture } from '../testing/index.js'
@@ -124,6 +124,50 @@ describe('IdempotentCommandService', () => {
       .resolves.toMatchObject({ body: { retried: true }, replayed: false })
   })
 
+  it('returns the same JSON-normalized body and headers on first execution and replay', async () => {
+    const seeded = await seedTenant()
+    const service = new IdempotentCommandService()
+    const input = command(seeded.context, 'normalized-round-trip', {})
+    const responseBody = {
+      kept: 'yes',
+      omitted: undefined,
+      numeric: Number.NaN,
+      list: [1, undefined, Number.NaN],
+    }
+    const responseHeaders = {
+      etag: 'normalized-etag',
+      location: undefined,
+    } as unknown as { etag?: string; location?: string }
+
+    const first = await service.execute(input, async () => ({
+      statusCode: 202,
+      body: responseBody,
+      headers: responseHeaders,
+    }))
+    const replay = await service.execute(input, async () => ({ statusCode: 500, body: {} }))
+
+    expect(first.body).toEqual({ kept: 'yes', numeric: null, list: [1, null, null] })
+    expect(Object.hasOwn(first.body as object, 'omitted')).toBe(false)
+    expect(first.headers).toEqual({ etag: 'normalized-etag' })
+    expect(replay).toEqual({ ...first, replayed: true })
+  })
+
+  it('fails closed on non-JSON responses and leaves every command retryable', async () => {
+    const seeded = await seedTenant()
+    const service = new IdempotentCommandService()
+    const cyclic: { self?: unknown } = {}
+    cyclic.self = cyclic
+    const invalidResponses: unknown[] = [undefined, 1n, cyclic]
+
+    for (const [index, invalid] of invalidResponses.entries()) {
+      const input = command(seeded.context, `invalid-json-${index}`, {})
+      await expect(service.execute(input, async () => ({ statusCode: 202, body: invalid })))
+        .rejects.toThrow(TypeError)
+      await expect(service.execute(input, async () => ({ statusCode: 202, body: { retried: true } })))
+        .resolves.toMatchObject({ body: { retried: true }, replayed: false })
+    }
+  })
+
   it('rejects missing or invalid keys with the public typed error', async () => {
     const seeded = await seedTenant()
     const service = new IdempotentCommandService()
@@ -144,6 +188,24 @@ describe('IdempotentCommandService', () => {
 
     await expect(service.execute(input, async () => ({ statusCode: 202, body: oversized })))
       .rejects.toThrow('Idempotent response exceeds 64 KiB')
+    await expect(service.execute(input, async () => ({ statusCode: 202, body: { retried: true } })))
+      .resolves.toMatchObject({ body: { retried: true }, replayed: false })
+  })
+
+  it('uses PostgreSQL jsonb size for a 65536-byte random JSON response', async () => {
+    const seeded = await seedTenant()
+    const service = new IdempotentCommandService()
+    const input = command(seeded.context, 'jsonb-boundary-response', {})
+    const randomResponse = randomBytes(32_767).toString('hex')
+    const encoded = JSON.stringify(randomResponse)
+    expect(Buffer.byteLength(encoded, 'utf8')).toBe(65_536)
+    const [measured] = await admin.$queryRaw<Array<{ size: number }>>`
+      SELECT pg_column_size(${encoded}::jsonb)::integer AS size
+    `
+    expect(measured!.size).toBeGreaterThan(65_536)
+
+    const oversized = service.execute(input, async () => ({ statusCode: 202, body: randomResponse }))
+    await expect(oversized).rejects.toBeInstanceOf(RangeError)
     await expect(service.execute(input, async () => ({ statusCode: 202, body: { retried: true } })))
       .resolves.toMatchObject({ body: { retried: true }, replayed: false })
   })

@@ -11,6 +11,7 @@ import {
   IdempotencyKeyReusedError,
 } from './idempotency-errors.js'
 
+// Phase 0C Task 6 will inject this limit from validated reliability configuration.
 const MAX_RESPONSE_BYTES = 65_536
 
 export type CommandResponse<T> = {
@@ -108,14 +109,17 @@ export class IdempotentCommandService {
           }
         }
 
-        const response = await handler(tx)
+        const normalized = normalizeCommandResponse(await handler(tx))
+        const response = normalized.response
         if (response.statusCode >= 500) throw new NonReplayableCommandResponse(response)
-        const encodedBody = JSON.stringify(response.body)
-        if (encodedBody === undefined || Buffer.byteLength(encodedBody, 'utf8') > MAX_RESPONSE_BYTES) {
+        const [measured] = await tx.$queryRaw<Array<{ size: number }>>(Prisma.sql`
+          SELECT pg_column_size(${normalized.encodedBody}::jsonb)::integer AS size
+        `)
+        if (measured === undefined || measured.size > MAX_RESPONSE_BYTES) {
           throw new RangeError('Idempotent response exceeds 64 KiB')
         }
 
-        await tx.idempotencyRequest.update({
+        const completed = await tx.idempotencyRequest.update({
           where: { id: inserted[0]!.id },
           data: {
             state: 'COMPLETED',
@@ -128,9 +132,14 @@ export class IdempotentCommandService {
               : { responseHeaders: response.headers as Prisma.InputJsonValue }),
             completedAt: new Date(),
           },
+          select: { responseBody: true, responseHeaders: true },
         })
         return {
-          ...response,
+          statusCode: response.statusCode,
+          body: completed.responseBody as T,
+          ...(completed.responseHeaders === null
+            ? {}
+            : { headers: completed.responseHeaders as NonNullable<CommandResponse<T>['headers']> }),
           replayed: false,
           originalRequestId: input.context.requestId,
         }
@@ -147,6 +156,41 @@ export class IdempotentCommandService {
       throw error
     }
   }
+}
+
+type NormalizedCommandResponse<T> = {
+  response: CommandResponse<T>
+  encodedBody: string
+}
+
+function normalizeCommandResponse<T>(response: CommandResponse<T>): NormalizedCommandResponse<T> {
+  const body = normalizeJson(response.body, 'Idempotent response body')
+  if (response.headers === undefined) {
+    return {
+      response: { statusCode: response.statusCode, body: body.value as T },
+      encodedBody: body.encoded,
+    }
+  }
+  const headers = normalizeJson(response.headers, 'Idempotent response headers')
+  return {
+    response: {
+      statusCode: response.statusCode,
+      body: body.value as T,
+      headers: headers.value as NonNullable<CommandResponse<T>['headers']>,
+    },
+    encodedBody: body.encoded,
+  }
+}
+
+function normalizeJson(value: unknown, label: string): { encoded: string; value: Prisma.JsonValue } {
+  let encoded: string | undefined
+  try {
+    encoded = JSON.stringify(value)
+  } catch (cause: unknown) {
+    throw new TypeError(`${label} must be JSON serializable`, { cause })
+  }
+  if (encoded === undefined) throw new TypeError(`${label} must be JSON serializable`)
+  return { encoded, value: JSON.parse(encoded) as Prisma.JsonValue }
 }
 
 function hasPostgresErrorCode(error: unknown, expected: string): boolean {
