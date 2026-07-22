@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest'
+import type { JobProcessor } from './job-processor.js'
 import { createProcessorRegistry } from './processor-registry.js'
 
 describe('createProcessorRegistry', () => {
   it('registers echo only outside production', () => {
     expect(createProcessorRegistry('development').has('system.test.echo.v1')).toBe(true)
     expect(createProcessorRegistry('production').has('system.test.echo.v1')).toBe(false)
+  })
+
+  it('registers the supplied product parse processor in every environment', () => {
+    const productParse = { execute: async () => ({
+      type: 'product.parse.v1' as const,
+      payload: {
+        productId: '00000000-0000-4000-8000-000000000001',
+        productFileId: '00000000-0000-4000-8000-000000000002',
+        knowledgeVersionCount: 1,
+      },
+    }) } satisfies JobProcessor
+
+    const registry = createProcessorRegistry('production', { productParse })
+
+    expect(registry.get('product.parse.v1')).toBe(productParse)
   })
 })

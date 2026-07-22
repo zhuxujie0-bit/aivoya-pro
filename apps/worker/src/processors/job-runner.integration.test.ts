@@ -1,5 +1,11 @@
-import { QuotaService } from '@aivoya/database'
-import { afterEach, describe, expect, it } from 'vitest'
+import { KnowledgeStore, QuotaService, withTenantTransaction } from '@aivoya/database'
+import { getPostgres16Fixture } from '@aivoya/database/testing'
+import type { LlmProvider, ObjectStorageProvider } from '@aivoya/provider-sdk'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DocumentExtractorRegistry } from '../extractors/extractor-registry.js'
+import type { ProcessorContext } from './job-processor.js'
+import { JobRunner } from './job-runner.js'
+import { ProductParseProcessor } from './product-parse.processor.js'
 import { createWorkerIntegrationFixture, type WorkerIntegrationFixture } from '../testing/worker-integration-fixture.js'
 
 function processorThatWaitsForAbort() {
@@ -14,7 +20,10 @@ function processorThatFailsRetryably() {
   return { execute: async () => { throw Object.assign(new Error('provider unavailable'), { status: 503 }) } }
 }
 
-const completed = (echoed: string) => ({ echoed, completedAt: new Date().toISOString() })
+const completed = (echoed: string) => ({
+  type: 'system.test.echo.v1' as const,
+  payload: { echoed, completedAt: new Date().toISOString() },
+})
 
 describe('JobRunner', () => {
   let fixture: WorkerIntegrationFixture | undefined
@@ -40,6 +49,102 @@ describe('JobRunner', () => {
     await expect(fixture.readEventNames(job)).resolves.toEqual([
       'job.accepted', 'job.queued', 'job.running', 'job.progress', 'job.succeeded',
     ])
+    const admin = getPostgres16Fixture().createAdminClient()
+    try {
+      await expect(admin.systemEvent.findFirstOrThrow({
+        where: { tenantId: job.tenantId, aggregateId: job.id, name: 'job.succeeded' },
+        select: { publicPayload: true },
+      })).resolves.toEqual({ publicPayload: { jobId: job.id, status: 'SUCCEEDED' } })
+    } finally {
+      await admin.$disconnect()
+    }
+  })
+
+  it('passes trusted job identity to the processor context', async () => {
+    fixture = await createWorkerIntegrationFixture()
+    let received!: ProcessorContext
+    const runner = fixture.createRunner({
+      async execute(_input, context) {
+        received = context
+        return completed('identity checked')
+      },
+    })
+    const job = await fixture.seedQueuedEchoJob()
+
+    await runner.run(fixture.bullJob(job, 0) as never)
+
+    expect(received).toMatchObject({
+      tenantId: job.tenantId,
+      jobId: job.id,
+      generation: 0,
+      attemptNumber: 1,
+      maxAttempts: 5,
+    })
+  })
+
+  it('persists a product parse result without creating an echo result', async () => {
+    fixture = await createWorkerIntegrationFixture()
+    const job = await fixture.seedQueuedProductParseJob()
+    const productResult = {
+      productId: job.productId,
+      productFileId: job.productFileId,
+      knowledgeVersionCount: 2,
+    }
+    const runner = new JobRunner(
+      new Map([['product.parse.v1', {
+        execute: async () => ({ type: 'product.parse.v1' as const, payload: productResult }),
+      }]]),
+      fixture.reliability,
+      new QuotaService(),
+    )
+
+    await runner.run(productBullJob(job) as never)
+
+    await expect(fixture.readJob(job)).resolves.toMatchObject({ status: 'SUCCEEDED', result: productResult })
+    expect(await fixture.countEchoResults(job)).toBe(0)
+  })
+
+  it('rejects a processor result whose type differs from the persisted job type', async () => {
+    fixture = await createWorkerIntegrationFixture()
+    const job = await fixture.seedQueuedEchoJob({ maxAttempts: 1 })
+    const runner = fixture.createRunner({
+      execute: async () => ({
+        type: 'product.parse.v1' as const,
+        payload: {
+          productId: randomUuidForResult(),
+          productFileId: randomUuidForResult(),
+          knowledgeVersionCount: 1,
+        },
+      }),
+    })
+
+    await expect(runner.run(fixture.bullJob(job, 0) as never))
+      .rejects.toThrow('JOB_RESULT_TYPE_MISMATCH')
+    await expect(fixture.readJob(job)).resolves.toMatchObject({
+      status: 'DEAD', result: null, errorCode: 'JOB_RESULT_TYPE_MISMATCH',
+    })
+    expect(await fixture.countEchoResults(job)).toBe(0)
+  })
+
+  it('rejects a queue envelope whose type differs from the persisted job type', async () => {
+    fixture = await createWorkerIntegrationFixture()
+    const job = await fixture.seedQueuedEchoJob({ maxAttempts: 1 })
+    const execute = vi.fn(async () => completed('must not execute'))
+    const runner = new JobRunner(
+      new Map([['product.parse.v1', { execute }]]),
+      fixture.reliability,
+      new QuotaService(),
+    )
+    const mismatched = {
+      ...fixture.bullJob(job, 0),
+      data: { ...fixture.bullJob(job, 0).data, type: 'product.parse.v1' as const },
+    }
+
+    await expect(runner.run(mismatched as never)).rejects.toThrow('JOB_TYPE_MISMATCH')
+    expect(execute).not.toHaveBeenCalled()
+    await expect(fixture.readJob(job)).resolves.toMatchObject({
+      status: 'DEAD', result: null, errorCode: 'JOB_TYPE_MISMATCH',
+    })
   })
 
   it('records QUEUED before RUNNING when Redis exposes an ACCEPTED job before dispatcher acknowledgement', async () => {
@@ -67,6 +172,144 @@ describe('JobRunner', () => {
     await expect(fixture.readTestJobQuota()).resolves.toEqual({ used: 0n, reserved: 0n })
   })
 
+  it('converges to success when a product knowledge commit wins the timeout lock race', async () => {
+    fixture = await createWorkerIntegrationFixture({
+      reliability: { jobTimeoutMs: 25, jobHeartbeatMs: 5, jobAttempts: 1 },
+    })
+    const job = await fixture.seedQueuedProductParseJob({ maxAttempts: 1 })
+    const store = new KnowledgeStore()
+    const processor = {
+      async execute(_input: unknown, context: ProcessorContext) {
+        await withTenantTransaction({
+          tenantId: job.tenantId,
+          actorId: job.actorId,
+          requestId: job.id,
+        }, async (tx) => {
+          await tx.$queryRaw`SELECT id FROM background_jobs WHERE id = ${job.id}::uuid FOR UPDATE`
+          await tx.productFile.update({ where: { id: job.productFileId }, data: { status: 'PROCESSING' } })
+          await store.commitExtraction(tx, {
+            tenantId: job.tenantId,
+            actorId: job.actorId,
+            requestId: job.id,
+          }, {
+            parseJobId: job.parseJobId,
+            productId: job.productId,
+            productFileId: job.productFileId,
+            entries: [{
+              dimension: 'FACTS',
+              title: 'Committed before timeout',
+              body: 'The durable business transaction won the lock race.',
+              confidence: 95,
+              evidence: [{ locator: { type: 'WHOLE_FILE' }, excerpt: 'Grounded source text', confidence: 95 }],
+            }],
+          })
+        })
+        await abortThenDelay(context.signal, 30)
+        return {
+          type: 'product.parse.v1' as const,
+          payload: {
+            productId: job.productId,
+            productFileId: job.productFileId,
+            knowledgeVersionCount: 1,
+          },
+        }
+      },
+    }
+    const runner = new JobRunner(
+      new Map([['product.parse.v1', processor]]),
+      fixture.reliability,
+      new QuotaService(),
+    )
+
+    await expect(runner.run(productBullJob(job) as never)).resolves.toBeUndefined()
+
+    const admin = getPostgres16Fixture().createAdminClient()
+    try {
+      await expect(admin.backgroundJob.findUniqueOrThrow({ where: { id: job.id } })).resolves.toMatchObject({
+        status: 'SUCCEEDED',
+        progress: 100,
+        result: {
+          productId: job.productId,
+          productFileId: job.productFileId,
+          knowledgeVersionCount: 1,
+        },
+      })
+      await expect(admin.productFile.findUniqueOrThrow({ where: { id: job.productFileId } }))
+        .resolves.toMatchObject({ status: 'PARSED' })
+      await expect(admin.knowledgeVersion.count({ where: { sourceParseJobId: job.parseJobId } })).resolves.toBe(1)
+      await expect(admin.deadLetterEntry.count({ where: { backgroundJobId: job.id } })).resolves.toBe(0)
+    } finally {
+      await admin.$disconnect()
+    }
+    await expect(fixture.readTestJobQuota()).resolves.toEqual({ used: 1n, reserved: 0n })
+  })
+
+  it('atomically marks a product file failed when the final timeout wins before business commit', async () => {
+    fixture = await createWorkerIntegrationFixture({
+      reliability: { jobTimeoutMs: 25, jobHeartbeatMs: 5, jobAttempts: 1 },
+    })
+    const job = await fixture.seedQueuedProductParseJob({ maxAttempts: 1 })
+    let releaseLlm!: () => void
+    let markLlmEntered!: () => void
+    const llmGate = new Promise<void>((resolve) => { releaseLlm = resolve })
+    const llmEntered = new Promise<void>((resolve) => { markLlmEntered = resolve })
+    const llm: LlmProvider = {
+      async completeStructured(input) {
+        markLlmEntered()
+        await llmGate
+        return {
+          value: input.parse({ entries: [{
+            dimension: 'FACTS',
+            title: 'Too late',
+            body: 'This result must never commit.',
+            confidence: 90,
+            evidence: [{ segmentId: 'segment-000001', confidence: 90 }],
+          }] }),
+          usage: { inputTokens: 10, outputTokens: 10 },
+        }
+      },
+    }
+    const storage = {
+      getObject: async () => new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('Grounded source text'))
+          controller.close()
+        },
+      }),
+    } as unknown as ObjectStorageProvider
+    const processor = new ProductParseProcessor({
+      storage,
+      extractors: new DocumentExtractorRegistry(),
+      llm,
+    })
+    const runner = new JobRunner(
+      new Map([['product.parse.v1', processor]]),
+      fixture.reliability,
+      new QuotaService(),
+    )
+
+    const execution = runner.run(productBullJob(job) as never)
+    const timeoutAssertion = expect(execution).rejects.toThrow(/JOB_TIMEOUT after 25ms/)
+    await llmEntered
+    await timeoutAssertion
+
+    const admin = getPostgres16Fixture().createAdminClient()
+    try {
+      await expect(admin.backgroundJob.findUniqueOrThrow({ where: { id: job.id } }))
+        .resolves.toMatchObject({ status: 'DEAD', errorCode: 'JOB_TIMEOUT' })
+      await expect(admin.productFile.findUniqueOrThrow({ where: { id: job.productFileId } }))
+        .resolves.toMatchObject({ status: 'FAILED' })
+      releaseLlm()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      await expect(admin.knowledgeVersion.count({ where: { sourceParseJobId: job.parseJobId } })).resolves.toBe(0)
+      await expect(admin.productFile.findUniqueOrThrow({ where: { id: job.productFileId } }))
+        .resolves.toMatchObject({ status: 'FAILED' })
+    } finally {
+      await admin.$disconnect()
+    }
+    await expect(fixture.readTestJobQuota()).resolves.toEqual({ used: 0n, reserved: 0n })
+  })
+
   it('keeps the reserve during a retryable nonterminal attempt', async () => {
     fixture = await createWorkerIntegrationFixture({ processor: processorThatFailsRetryably() })
     const job = await fixture.seedQueuedEchoJob()
@@ -82,6 +325,38 @@ describe('JobRunner', () => {
     await expect(fixture.runner.run(fixture.bullJob(job, 0) as never)).resolves.toBeUndefined()
     await expect(fixture.readJob(job)).resolves.toMatchObject({ status: 'DEAD', attemptCount: 1 })
     expect(await fixture.countDeadLetters(job)).toBe(1)
+  })
+
+  it('redacts unknown processor messages from durable failure records and BullMQ errors', async () => {
+    const sensitive = 'private product body: launch code violet'
+    fixture = await createWorkerIntegrationFixture({
+      reliability: { jobAttempts: 1 },
+      processor: { execute: async () => { throw new Error(sensitive) } },
+    })
+    const job = await fixture.seedQueuedEchoJob({ maxAttempts: 1 })
+
+    await expect(fixture.runner.run(fixture.bullJob(job, 0) as never))
+      .rejects.toThrow('UNEXPECTED_JOB_ERROR: Job execution failed')
+
+    const admin = getPostgres16Fixture().createAdminClient()
+    try {
+      const [background, attempt, deadLetter] = await Promise.all([
+        admin.backgroundJob.findUniqueOrThrow({
+          where: { id: job.id }, select: { errorMessage: true },
+        }),
+        admin.jobAttempt.findFirstOrThrow({
+          where: { backgroundJobId: job.id }, select: { errorMessage: true },
+        }),
+        admin.deadLetterEntry.findFirstOrThrow({
+          where: { backgroundJobId: job.id }, select: { safeError: true },
+        }),
+      ])
+      const durableFailure = JSON.stringify({ background, attempt, deadLetter })
+      expect(durableFailure).not.toContain(sensitive)
+      expect(durableFailure).toContain('Job execution failed')
+    } finally {
+      await admin.$disconnect()
+    }
   })
 
   it('uses persisted attempts when rebuilt BullMQ deliveries reset attemptsMade to zero', async () => {
@@ -100,18 +375,20 @@ describe('JobRunner', () => {
     ])
   })
 
-  it('fences progress and success from an execution superseded by a newer attempt', async () => {
+  it('terminates an execution when its progress fence is superseded by a newer attempt', async () => {
     fixture = await createWorkerIntegrationFixture()
-    let releaseFirst!: (value: ReturnType<typeof completed>) => void
-    let firstContext!: { reportProgress(progress: number): Promise<void> }
+    let releaseFirst!: () => void
     let markStarted!: () => void
+    let continuedAfterStaleFence = false
     const started = new Promise<void>((resolve) => { markStarted = resolve })
-    const firstResult = new Promise<ReturnType<typeof completed>>((resolve) => { releaseFirst = resolve })
+    const continueFirst = new Promise<void>((resolve) => { releaseFirst = resolve })
     const firstRunner = fixture.createRunner({
       async execute(_input, context) {
-        firstContext = context
         markStarted()
-        return firstResult
+        await continueFirst
+        await context.reportProgress(75)
+        continuedAfterStaleFence = true
+        return completed('stale execution')
       },
     })
     const secondRunner = fixture.createRunner({ execute: async () => completed('new execution') })
@@ -121,10 +398,10 @@ describe('JobRunner', () => {
     await started
     await fixture.forceRequeue(job)
     await secondRunner.run(fixture.bullJob(job, 0) as never)
-    await firstContext.reportProgress(75)
-    releaseFirst(completed('stale execution'))
+    releaseFirst()
     await staleRun
 
+    expect(continuedAfterStaleFence).toBe(false)
     await expect(fixture.readJob(job)).resolves.toMatchObject({
       status: 'SUCCEEDED', progress: 100, result: { echoed: 'new execution' }, attemptCount: 2,
     })
@@ -206,3 +483,27 @@ describe('JobRunner', () => {
     })
   })
 })
+
+function randomUuidForResult(): string {
+  return '00000000-0000-4000-8000-000000000001'
+}
+
+function productBullJob(job: { id: string; tenantId: string }) {
+  return {
+    data: {
+      jobId: job.id,
+      tenantId: job.tenantId,
+      generation: 0,
+      type: 'product.parse.v1' as const,
+      schemaVersion: 1 as const,
+    },
+    attemptsMade: 0,
+  }
+}
+
+async function abortThenDelay(signal: AbortSignal, delayMs: number): Promise<void> {
+  if (!signal.aborted) {
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+  }
+  await new Promise((resolve) => setTimeout(resolve, delayMs))
+}

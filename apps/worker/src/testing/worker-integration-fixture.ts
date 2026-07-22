@@ -22,6 +22,12 @@ import { createProcessorRegistry } from '../processors/processor-registry.js'
 import type { JobProcessor } from '../processors/echo.processor.js'
 
 export type FixtureJob = Readonly<{ id: string; tenantId: string; actorId: string }>
+export type FixtureProductParseJob = FixtureJob & Readonly<{
+  parseJobId: string
+  productId: string
+  productFileId: string
+  objectKey: string
+}>
 
 export interface WorkerIntegrationFixture {
   readonly queue: AivoyaJobQueue
@@ -32,6 +38,7 @@ export interface WorkerIntegrationFixture {
   createRunner(processor: JobProcessor, quota?: QuotaService): JobRunner
   seedAcceptedEchoJob(): Promise<FixtureJob>
   seedQueuedEchoJob(input?: { input?: { text: string }; maxAttempts?: number }): Promise<FixtureJob>
+  seedQueuedProductParseJob(input?: { maxAttempts?: number }): Promise<FixtureProductParseJob>
   seedAcceptedEchoJobs(count: number): Promise<FixtureJob[]>
   seedFreshRunningEchoJobs(count: number): Promise<void>
   seedStaleRunningEchoJob(input: { heartbeatAgeMs: number }): Promise<FixtureJob>
@@ -189,6 +196,91 @@ export async function createWorkerIntegrationFixture(
       const job = await seedAcceptedEchoJob(input)
       await dispatcher.tick()
       return job
+    },
+    async seedQueuedProductParseJob(input = {}) {
+      const jobId = randomUUID()
+      const parseJobId = randomUUID()
+      const productFileId = randomUUID()
+      const objectKey = `tenants/${tenant.id}/uploads/${randomUUID()}/source.txt`
+      const product = await admin.product.create({ data: {
+        tenantId: tenant.id,
+        name: `Worker parse product ${randomUUID()}`,
+        description: 'Worker parse fixture',
+        createdById: actor.id,
+        updatedById: actor.id,
+      } })
+      const upload = await admin.fileUpload.create({ data: {
+        tenantId: tenant.id,
+        providerKey: 's3',
+        providerUploadId: randomUUID(),
+        objectKey,
+        originalName: 'source.txt',
+        declaredMimeType: 'text/plain',
+        declaredSize: 20n,
+        detectedMimeType: 'text/plain',
+        verifiedSize: 20n,
+        sha256: 'a'.repeat(64),
+        status: 'COMPLETED',
+        partSize: 5_242_880n,
+        partCount: 1,
+        expiresAt: new Date(Date.now() + 60_000),
+        completedAt: new Date(),
+        consumedAt: new Date(),
+        consumerType: 'PRODUCT_FILE',
+        consumerId: productFileId,
+        createdById: actor.id,
+      } })
+      await admin.productFile.create({ data: {
+        id: productFileId,
+        tenantId: tenant.id,
+        productId: product.id,
+        uploadId: upload.id,
+        objectKey,
+        originalName: upload.originalName,
+        mimeType: 'text/plain',
+        size: 20n,
+        sha256: 'a'.repeat(64),
+        kind: 'DOCUMENT',
+        status: 'READY',
+        createdById: actor.id,
+      } })
+      await admin.$transaction(async (tx) => {
+        await quota.reserve(tx, context, {
+          entitlementKey: TEST_JOB_ENTITLEMENT_KEY,
+          periodKey: TEST_JOB_PERIOD_KEY,
+          amount: TEST_JOB_QUOTA_AMOUNT,
+          operationKey: jobQuotaOperationKeys(jobId, 0).reserve,
+        })
+        await tx.backgroundJob.create({ data: {
+          id: jobId,
+          tenantId: tenant.id,
+          type: 'product.parse.v1',
+          businessKey: `product-parse:${productFileId}:fixture`,
+          status: 'QUEUED',
+          requestedById: actor.id,
+          requestId: randomUUID(),
+          input: { parseJobId },
+          maxAttempts: input.maxAttempts ?? reliability.jobAttempts,
+        } })
+        await tx.parseJob.create({ data: {
+          id: parseJobId,
+          tenantId: tenant.id,
+          productId: product.id,
+          productFileId,
+          backgroundJobId: jobId,
+          pipelineVersion: 'fixture',
+          requestedById: actor.id,
+        } })
+      })
+      return {
+        id: jobId,
+        tenantId: tenant.id,
+        actorId: actor.id,
+        parseJobId,
+        productId: product.id,
+        productFileId,
+        objectKey,
+      }
     },
     async seedAcceptedEchoJobs(count) {
       const seeded: FixtureJob[] = []

@@ -1,0 +1,389 @@
+import { productParseJobInputSchema } from '@aivoya/contracts'
+import {
+  KnowledgeStore,
+  KnowledgeStoreError,
+  withTenantTransaction,
+  type ExtractionEvidenceInput,
+  type ExtractionKnowledgeInput,
+  type KnowledgeDimension,
+  type Prisma,
+  type TenantTransactionContext,
+} from '@aivoya/database'
+import {
+  LlmProviderError,
+  StorageProviderError,
+  type LlmProvider,
+  type ObjectStorageProvider,
+} from '@aivoya/provider-sdk'
+
+import { DocumentExtractorRegistry } from '../extractors/extractor-registry.js'
+import {
+  DocumentExtractionError,
+  type ExtractedSegment,
+  type SourceLocator,
+} from '../extractors/extractor.types.js'
+import { JobExecutionError } from './job-errors.js'
+import type {
+  JobProcessor,
+  ProcessorContext,
+  ProductParseJobProcessorResult,
+} from './job-processor.js'
+
+const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
+const dimensions = new Set<KnowledgeDimension>([
+  'FACTS', 'ADVANTAGES', 'BENEFITS', 'ROLES', 'SCENARIOS', 'LIMITS', 'CREDIBILITY',
+])
+
+type TransactionRunner = typeof withTenantTransaction
+type Extractor = Pick<DocumentExtractorRegistry, 'extract'>
+type KnowledgeCommitter = Pick<KnowledgeStore, 'commitExtraction'>
+
+type ModelEvidence = Readonly<{ segmentId: string; confidence: number }>
+type ModelEntry = Readonly<{
+  dimension: KnowledgeDimension
+  title: string
+  body: string
+  confidence: number
+  evidence: readonly ModelEvidence[]
+}>
+type ModelExtraction = Readonly<{ entries: readonly ModelEntry[] }>
+
+type ParseSource = Readonly<{
+  id: string
+  tenantId: string
+  productId: string
+  productFileId: string
+  backgroundJobId: string
+  requestedById: string
+  product: Readonly<{ name: string; description: string | null }>
+  productFile: Readonly<{
+    id: string
+    productId: string
+    objectKey: string
+    mimeType: string
+    status: 'READY' | 'PROCESSING' | 'PARSED' | 'FAILED' | 'DELETED'
+    deletedAt: Date | null
+  }>
+}>
+
+export type ProductParseProcessorResult = ProductParseJobProcessorResult
+
+export type ProductParseProcessorDependencies = Readonly<{
+  storage: ObjectStorageProvider
+  extractors: Extractor
+  llm: LlmProvider
+  knowledgeStore?: KnowledgeCommitter
+  runTransaction?: TransactionRunner
+}>
+
+export class ProductParseProcessor implements JobProcessor {
+  private readonly storage: ObjectStorageProvider
+  private readonly extractors: Extractor
+  private readonly llm: LlmProvider
+  private readonly knowledgeStore: KnowledgeCommitter
+  private readonly runTransaction: TransactionRunner
+
+  constructor(dependencies: ProductParseProcessorDependencies) {
+    this.storage = dependencies.storage
+    this.extractors = dependencies.extractors
+    this.llm = dependencies.llm
+    this.knowledgeStore = dependencies.knowledgeStore ?? new KnowledgeStore()
+    this.runTransaction = dependencies.runTransaction ?? withTenantTransaction
+  }
+
+  async execute(rawInput: unknown, context: ProcessorContext): Promise<ProductParseProcessorResult> {
+    const input = productParseJobInputSchema.safeParse(rawInput)
+    if (!input.success) throw new JobExecutionError('JOB_INPUT_INVALID', 'JOB_INPUT_INVALID', false)
+
+    const systemContext = transactionContext(context, SYSTEM_ACTOR_ID)
+    let source: ParseSource | undefined
+    try {
+      source = await this.runTransaction(systemContext, async (tx) => {
+        const found = await tx.parseJob.findUnique({
+          where: { id: input.data.parseJobId },
+          include: {
+            productFile: true,
+            product: { select: { name: true, description: true } },
+          },
+        }) as ParseSource | null
+        validateSource(found, context)
+        await tx.productFile.updateMany({
+          where: { id: found.productFileId, status: { in: ['READY', 'FAILED', 'PROCESSING'] } },
+          data: { status: 'PROCESSING' },
+        })
+        return found
+      })
+
+      context.signal.throwIfAborted()
+      await context.reportProgress(5)
+      const providerContext = {
+        tenantId: context.tenantId,
+        requestId: context.jobId,
+        signal: context.signal,
+      }
+      const stream = await this.storage.getObject({ key: source.productFile.objectKey }, providerContext)
+      await context.reportProgress(25)
+      const document = await this.extractors.extract({
+        verifiedMimeType: source.productFile.mimeType,
+        stream,
+      }, context.signal)
+      if (document.segments.length === 0) invalidEvidence()
+
+      await context.reportProgress(45)
+      const completionInput = structuredCompletionInput(source.product, document.segments)
+      await context.reportProgress(60)
+      const completion = await this.llm.completeStructured(completionInput, providerContext)
+
+      await context.reportProgress(85)
+      const modelExtraction = parseModelExtraction(completion.value)
+      const entries = groundedEntries(modelExtraction, document.segments)
+
+      await context.reportProgress(95)
+      context.signal.throwIfAborted()
+      const actorContext = transactionContext(context, source.requestedById)
+      const committed = await this.runTransaction(actorContext, async (tx) => {
+        context.signal.throwIfAborted()
+        const owned = await lockOwnedExecution(tx, context)
+        context.signal.throwIfAborted()
+        if (!owned) throw new JobExecutionError('JOB_EXECUTION_STALE', 'JOB_EXECUTION_STALE', false)
+        context.signal.throwIfAborted()
+        const result = await this.knowledgeStore.commitExtraction(tx, actorContext, {
+          parseJobId: source!.id,
+          productId: source!.productId,
+          productFileId: source!.productFileId,
+          entries,
+        })
+        context.signal.throwIfAborted()
+        return result
+      })
+      return {
+        type: 'product.parse.v1',
+        payload: {
+          productId: committed.productId,
+          productFileId: committed.productFileId,
+          knowledgeVersionCount: committed.knowledgeVersionCount,
+        },
+      }
+    } catch (caught) {
+      const normalized = normalizeError(caught)
+      if (source && shouldMarkFailed(normalized, context)) {
+        await this.markFailed(transactionContext(context, source.requestedById), source.productFileId, context)
+      }
+      throw normalized
+    }
+  }
+
+  private async markFailed(
+    context: TenantTransactionContext,
+    productFileId: string,
+    execution: ProcessorContext,
+  ): Promise<void> {
+    await this.runTransaction(context, async (tx) => {
+      if (!await lockOwnedExecution(tx, execution)) return
+      await tx.productFile.updateMany({
+        where: { id: productFileId, status: 'PROCESSING' },
+        data: { status: 'FAILED' },
+      })
+    })
+  }
+}
+
+function transactionContext(context: ProcessorContext, actorId: string): TenantTransactionContext {
+  return { tenantId: context.tenantId, actorId, requestId: context.jobId }
+}
+
+async function lockOwnedExecution(tx: Prisma.TransactionClient, context: ProcessorContext): Promise<boolean> {
+  const [owned] = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id
+    FROM background_jobs
+    WHERE tenant_id = ${context.tenantId}::uuid
+      AND id = ${context.jobId}::uuid
+      AND generation = ${context.generation}
+      AND status = 'RUNNING'
+      AND attempt_count = ${context.attemptNumber}
+    FOR UPDATE
+  `
+  return owned !== undefined
+}
+
+function validateSource(source: ParseSource | null, context: ProcessorContext): asserts source is ParseSource {
+  if (!source
+    || source.tenantId !== context.tenantId
+    || source.backgroundJobId !== context.jobId
+    || source.productFile.id !== source.productFileId
+    || source.productFile.productId !== source.productId
+    || source.productFile.status === 'DELETED'
+    || source.productFile.deletedAt !== null) {
+    throw new JobExecutionError('PRODUCT_PARSE_SOURCE_INVALID', 'PRODUCT_PARSE_SOURCE_INVALID', false)
+  }
+}
+
+function structuredCompletionInput(
+  product: ParseSource['product'],
+  segments: readonly ExtractedSegment[],
+) {
+  return {
+    schemaName: 'product_knowledge_extraction_v1',
+    jsonSchema: KNOWLEDGE_EXTRACTION_JSON_SCHEMA,
+    messages: [
+      {
+        role: 'system' as const,
+        content: 'Extract only product knowledge grounded in the supplied segments. Cite every entry with one or more segment IDs.',
+      },
+      {
+        role: 'user' as const,
+        content: JSON.stringify({
+          product: {
+            name: product.name,
+            description: product.description?.slice(0, 4000) ?? null,
+          },
+          segments: segments.map(({ id, text }) => ({ id, text })),
+        }),
+      },
+    ],
+    parse: parseModelExtraction,
+  }
+}
+
+const KNOWLEDGE_EXTRACTION_JSON_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['entries'],
+  properties: {
+    entries: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 1000,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['dimension', 'title', 'body', 'confidence', 'evidence'],
+        properties: {
+          dimension: { type: 'string', enum: [...dimensions] },
+          title: { type: 'string', minLength: 1, maxLength: 240 },
+          body: { type: 'string', minLength: 1, maxLength: 20_000 },
+          confidence: { type: 'integer', minimum: 0, maximum: 100 },
+          evidence: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 1000,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['segmentId', 'confidence'],
+              properties: {
+                segmentId: { type: 'string', pattern: '^segment-[0-9]{6}$' },
+                confidence: { type: 'integer', minimum: 0, maximum: 100 },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+})
+
+function parseModelExtraction(value: unknown): ModelExtraction {
+  if (!isRecord(value) || !hasExactKeys(value, ['entries']) || !Array.isArray(value.entries)
+    || value.entries.length < 1 || value.entries.length > 1000) invalidEvidence()
+  const entries = value.entries.map((candidate): ModelEntry => {
+    if (!isRecord(candidate)) invalidEvidence()
+    const allowed = ['dimension', 'title', 'body', 'confidence', 'evidence']
+    if (!hasExactKeys(candidate, allowed)
+      || typeof candidate.dimension !== 'string' || !dimensions.has(candidate.dimension as KnowledgeDimension)
+      || typeof candidate.title !== 'string' || candidate.title.trim().length < 1 || candidate.title.trim().length > 240
+      || typeof candidate.body !== 'string' || candidate.body.trim().length < 1 || candidate.body.trim().length > 20_000
+      || !validConfidence(candidate.confidence)
+      || !Array.isArray(candidate.evidence) || candidate.evidence.length < 1 || candidate.evidence.length > 1000) {
+      invalidEvidence()
+    }
+    const evidence = candidate.evidence.map((item): ModelEvidence => {
+      if (!isRecord(item) || !hasExactKeys(item, ['segmentId', 'confidence'])
+        || typeof item.segmentId !== 'string' || !validConfidence(item.confidence)) invalidEvidence()
+      return { segmentId: item.segmentId, confidence: item.confidence }
+    })
+    return {
+      dimension: candidate.dimension as KnowledgeDimension,
+      title: candidate.title,
+      body: candidate.body,
+      confidence: candidate.confidence as number,
+      evidence,
+    }
+  })
+  return { entries }
+}
+
+function groundedEntries(
+  extraction: ModelExtraction,
+  segments: readonly ExtractedSegment[],
+): readonly ExtractionKnowledgeInput[] {
+  const byId = new Map(segments.map((segment) => [segment.id, segment]))
+  return extraction.entries.map((entry) => ({
+    dimension: entry.dimension,
+    title: entry.title,
+    body: entry.body,
+    confidence: entry.confidence,
+    evidence: entry.evidence.map(({ segmentId, confidence }) => {
+      const segment = byId.get(segmentId)
+      if (!segment) invalidEvidence()
+      return {
+        locator: evidenceLocator(segment.locator),
+        excerpt: segment.text.slice(0, 4000),
+        confidence,
+      }
+    }),
+  }))
+}
+
+function evidenceLocator(locator: SourceLocator): ExtractionEvidenceInput['locator'] {
+  if (locator.type === 'ARCHIVE_ENTRY') return { type: 'WHOLE_FILE' }
+  switch (locator.type) {
+    case 'PAGE': return { type: 'PAGE', pageNumber: locator.pageNumber }
+    case 'SLIDE': return { type: 'SLIDE', slideNumber: locator.slideNumber }
+    case 'CELL': return { type: 'SHEET_CELL', sheetName: locator.sheetName, cellRange: locator.cell }
+    case 'TEXT':
+    case 'PARAGRAPH':
+    case 'TABLE':
+    case 'ROW':
+    case 'METADATA': return { type: 'WHOLE_FILE' }
+  }
+}
+
+function normalizeError(caught: unknown): unknown {
+  if (caught instanceof JobExecutionError
+    || caught instanceof LlmProviderError
+    || caught instanceof StorageProviderError
+    || caught instanceof KnowledgeStoreError) return caught
+  if (caught instanceof DocumentExtractionError) {
+    return new JobExecutionError(`PARSE_${caught.code}`, `PARSE_${caught.code}`, false)
+  }
+  return caught
+}
+
+function shouldMarkFailed(caught: unknown, context: ProcessorContext): boolean {
+  if (caught instanceof KnowledgeStoreError) return true
+  if (caught instanceof JobExecutionError && caught.code === 'JOB_EXECUTION_STALE') return false
+  if (caught instanceof JobExecutionError
+    || caught instanceof LlmProviderError
+    || caught instanceof StorageProviderError) {
+    return !caught.retryable || context.attemptNumber >= context.maxAttempts
+  }
+  return false
+}
+
+function invalidEvidence(): never {
+  throw new JobExecutionError('PARSE_INVALID_EVIDENCE', 'PARSE_INVALID_EVIDENCE', false)
+}
+
+function validConfidence(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
+  const keys = Object.keys(value)
+  return keys.length === expected.length && expected.every((key) => Object.hasOwn(value, key))
+}

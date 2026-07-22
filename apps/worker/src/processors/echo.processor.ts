@@ -1,14 +1,8 @@
 import { echoJobInputSchema } from '@aivoya/contracts'
 import { JobExecutionError } from './job-errors.js'
+import type { JobProcessor, ProcessorContext } from './job-processor.js'
 
-export type ProcessorContext = {
-  signal: AbortSignal
-  reportProgress(progress: number): Promise<void>
-}
-
-export interface JobProcessor {
-  execute(input: unknown, context: ProcessorContext): Promise<{ echoed: string; completedAt: string }>
-}
+export type { JobProcessor, ProcessorContext } from './job-processor.js'
 
 export class EchoProcessor implements JobProcessor {
   async execute(rawInput: unknown, context: ProcessorContext) {
@@ -17,6 +11,9 @@ export class EchoProcessor implements JobProcessor {
     context.signal.throwIfAborted()
     await context.reportProgress(50)
     context.signal.throwIfAborted()
-    return { echoed: parsed.data.text, completedAt: new Date().toISOString() }
+    return {
+      type: 'system.test.echo.v1' as const,
+      payload: { echoed: parsed.data.text, completedAt: new Date().toISOString() },
+    }
   }
 }

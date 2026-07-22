@@ -1,12 +1,15 @@
-import { loadNodeConfig } from '@aivoya/config'
-import { ActiveTenantCatalog, getPrismaClient, QuotaService } from '@aivoya/database'
+import { S3Client } from '@aws-sdk/client-s3'
+import { loadNodeConfig, type NodeConfig } from '@aivoya/config'
+import { ActiveTenantCatalog, getPrismaClient, KnowledgeStore, QuotaService } from '@aivoya/database'
 import {
   createErrorReporter,
   createProcessErrorBoundary,
   type ProcessErrorBoundary,
 } from '@aivoya/observability'
+import { OpenAiCompatibleLlmProvider, S3ObjectStorageProvider } from '@aivoya/provider-sdk'
 import { randomUUID } from 'node:crypto'
 import { Redis } from 'ioredis'
+import { DocumentExtractorRegistry } from './extractors/extractor-registry.js'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
 import { createWorkerShutdownOptions, installWorkerShutdown } from './lifecycle/graceful-shutdown.js'
 import { runWorkerStartupBoundary } from './lifecycle/startup-boundary.js'
@@ -14,6 +17,7 @@ import { OutboxDispatcher } from './outbox/outbox-dispatcher.js'
 import { JobReconciler } from './reconciler/job-reconciler.js'
 import { JobRunner } from './processors/job-runner.js'
 import { createProcessorRegistry } from './processors/processor-registry.js'
+import { ProductParseProcessor } from './processors/product-parse.processor.js'
 import { closeJobQueue, createJobQueue } from './queues/job-queue.js'
 import {
   createAbortableLoopRole,
@@ -58,8 +62,13 @@ await runWorkerStartupBoundary(async () => {
     config.reliability,
   )
   const reconciler = new JobReconciler(queue, new ActiveTenantCatalog(), config.reliability)
+  const productParseRuntime = config.reliability.workerRoles.includes('processors')
+    ? createProductParseRuntime(config)
+    : undefined
   const runner = new JobRunner(
-    createProcessorRegistry(config.appEnv),
+    createProcessorRegistry(config.appEnv, {
+      ...(productParseRuntime ? { productParse: productParseRuntime.processor } : {}),
+    }),
     config.reliability,
     new QuotaService(),
   )
@@ -90,7 +99,12 @@ await runWorkerStartupBoundary(async () => {
       return reconcilerRole
     },
   })
-  const runtime = createWorkerRuntime([queueResource, dependencies, ...roles])
+  const runtime = createWorkerRuntime([
+    queueResource,
+    dependencies,
+    ...(productParseRuntime ? [productParseRuntime] : []),
+    ...roles,
+  ])
   await runtime.start()
   process.stdout.write('Aivoya worker runtime started\n')
   installWorkerShutdown(createWorkerShutdownOptions({
@@ -109,3 +123,41 @@ await runWorkerStartupBoundary(async () => {
   process.stderr.write('WORKER_STARTUP_FAILURE\n')
   process.exitCode = 1
 })
+
+function createProductParseRuntime(config: NodeConfig) {
+  if (!config.storage.enabled) return undefined
+  const storage = config.storage
+  const llm = config.llm
+  if (!storage.endpoint || !storage.region || !storage.accessKeyId || !storage.secretAccessKey || !storage.bucket) {
+    throw new Error('Phase one worker storage is not fully configured')
+  }
+  if (!llm.enabled || !llm.baseUrl || !llm.apiKey || !llm.model) {
+    throw new Error('Phase one worker LLM is not fully configured')
+  }
+  const client = new S3Client({
+    endpoint: storage.endpoint,
+    region: storage.region,
+    forcePathStyle: storage.forcePathStyle,
+    credentials: {
+      accessKeyId: storage.accessKeyId,
+      secretAccessKey: storage.secretAccessKey,
+    },
+  })
+  return {
+    processor: new ProductParseProcessor({
+      storage: new S3ObjectStorageProvider({ client, bucket: storage.bucket }),
+      extractors: new DocumentExtractorRegistry(),
+      llm: new OpenAiCompatibleLlmProvider({
+        baseUrl: llm.baseUrl,
+        apiKey: llm.apiKey,
+        model: llm.model,
+        timeoutMs: llm.timeoutMs,
+        maxInputCharacters: llm.maxInputCharacters,
+        maxOutputTokens: llm.maxOutputTokens,
+      }),
+      knowledgeStore: new KnowledgeStore(),
+    }),
+    start: async () => undefined,
+    stop: async () => { client.destroy() },
+  }
+}

@@ -1,3 +1,5 @@
+import { LlmProviderError, StorageProviderError } from '@aivoya/provider-sdk'
+
 export type JobErrorClassification = {
   retryable: boolean
   code: string
@@ -18,12 +20,21 @@ export function classifyJobError(caught: unknown): JobErrorClassification {
   if (caught instanceof JobExecutionError) {
     return { retryable: caught.retryable, code: caught.code, safeMessage: caught.message.slice(0, 1_000) }
   }
-  const value = caught as { status?: number; code?: string; message?: string }
+  if (caught instanceof LlmProviderError || caught instanceof StorageProviderError) {
+    return {
+      retryable: caught.retryable,
+      code: caught.code,
+      safeMessage: caught.message.slice(0, 1_000),
+    }
+  }
+  const value = typeof caught === 'object' && caught !== null
+    ? caught as { status?: number; code?: string }
+    : {}
   const retryable = value.status === 429 || (value.status !== undefined && value.status >= 500)
     || ['ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN'].includes(value.code ?? '')
   return {
     retryable,
     code: retryable ? 'PROVIDER_TRANSIENT' : 'UNEXPECTED_JOB_ERROR',
-    safeMessage: (value.message ?? 'Job execution failed').slice(0, 1_000),
+    safeMessage: 'Job execution failed',
   }
 }
