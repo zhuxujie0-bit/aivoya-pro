@@ -90,6 +90,13 @@ describe('EventStore', () => {
     expect(page.hasMore).toBe(false)
     await expect(withTenantTransaction(context, (tx) => store.bounds(tx, context.tenantId)))
       .resolves.toMatchObject({ oldest: page.events[0]!.streamId, latest: expect.any(BigInt) })
+
+    await expect(withTenantTransaction(context, (tx) => store.replay(tx, {
+      tenantId: context.tenantId,
+      actorId: otherActorId,
+      after: 0n,
+      limit: 100,
+    }))).rejects.toThrow('Event replay actor does not match transaction context')
   })
 
   async function seedContext(): Promise<{ context: TenantTransactionContext; otherActorId: string }> {

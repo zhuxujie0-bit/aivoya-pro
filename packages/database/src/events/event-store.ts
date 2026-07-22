@@ -81,6 +81,12 @@ export class EventStore {
     if (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > 100) {
       throw new RangeError('Replay limit must be 1..100')
     }
+    const [trustedContext] = await tx.$queryRaw<Array<{ actorId: string | null }>>`
+      SELECT app_private.current_actor_id()::text AS "actorId"
+    `
+    if (!trustedContext?.actorId || trustedContext.actorId !== query.actorId) {
+      throw new Error('Event replay actor does not match transaction context')
+    }
     const rows = await tx.systemEvent.findMany({
       where: {
         tenantId: query.tenantId,
