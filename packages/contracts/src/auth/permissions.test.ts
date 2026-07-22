@@ -34,4 +34,13 @@ describe('identity contracts', () => {
     expect('tenantId' in result).toBe(false)
     expect('actorId' in result).toBe(false)
   })
+
+  it('rejects client-supplied tenant and actor identity fields', () => {
+    expect(DevLoginRequestSchema.safeParse({
+      email: 'admin@aivoya.local',
+      password: 'correct horse battery staple',
+      tenantId: '00000000-0000-4000-8000-000000000001',
+      actorId: '00000000-0000-4000-8000-000000000101',
+    }).success).toBe(false)
+  })
 })
