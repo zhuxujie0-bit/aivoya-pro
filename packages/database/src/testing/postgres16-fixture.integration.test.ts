@@ -7,7 +7,7 @@ import {
   resetPrismaClientForTesting,
 } from '../client.js'
 import { bootstrapRuntimeRoles, migrateLegacyRuntimeRoles } from '../admin/bootstrap-runtime-roles.js'
-import { getPostgres16Fixture } from '../index.js'
+import { getPostgres16Fixture } from './index.js'
 import {
   executePrismaCommand,
   startPostgres16Fixture,
