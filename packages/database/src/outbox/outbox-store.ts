@@ -43,6 +43,12 @@ export type OutboxFailure = Readonly<{
   now: Date
 }>
 
+export type OutboxClaimIdentity = Readonly<{
+  id: string
+  owner: string
+  now: Date
+}>
+
 export class OutboxStore {
   constructor(private readonly config: OutboxStoreConfig) {}
 
@@ -118,6 +124,22 @@ export class OutboxStore {
     if (changed.count !== 1) {
       throw new Error('Outbox lease was lost before acknowledgement')
     }
+  }
+
+  async ownsActiveClaim(
+    tx: Prisma.TransactionClient,
+    input: OutboxClaimIdentity,
+  ): Promise<boolean> {
+    const row = await tx.outboxEvent.findFirst({
+      where: {
+        id: input.id,
+        status: 'CLAIMED',
+        leaseOwner: input.owner,
+        leaseUntil: { gt: input.now },
+      },
+      select: { id: true },
+    })
+    return row !== null
   }
 
   async recordFailure(

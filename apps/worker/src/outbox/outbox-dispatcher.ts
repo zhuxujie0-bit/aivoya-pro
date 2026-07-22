@@ -55,6 +55,7 @@ export class OutboxDispatcher {
       for (const row of rows) {
         try {
           const envelope = jobEnvelopeSchema.parse(row.internalPayload)
+          assertDispatchBinding(row, tenantId, envelope)
           await this.queue.add(envelope.type, envelope, {
             jobId: `${envelope.jobId}-${envelope.generation}`,
           })
@@ -89,12 +90,24 @@ export class OutboxDispatcher {
           summary.dispatched += 1
         } catch (caught) {
           const error = caught instanceof Error ? caught : new Error(String(caught))
-          await withTenantTransaction(context, (tx) => this.store.recordFailure(tx, {
-            id: row.id,
-            owner: this.owner,
-            error,
-            now: new Date(),
-          }))
+          try {
+            await withTenantTransaction(context, (tx) => this.store.recordFailure(tx, {
+              id: row.id,
+              owner: this.owner,
+              error,
+              now: new Date(),
+            }))
+          } catch (recordingError) {
+            const ownsActiveClaim = await withTenantTransaction(
+              context,
+              (tx) => this.store.ownsActiveClaim(tx, {
+                id: row.id,
+                owner: this.owner,
+                now: new Date(),
+              }),
+            )
+            if (ownsActiveClaim) throw recordingError
+          }
           summary.failed += 1
         }
       }
@@ -110,6 +123,20 @@ export class OutboxDispatcher {
       await this.hook.beforeSleep?.(this.reliability.outboxPollMs)
       await abortableDelay(this.reliability.outboxPollMs, signal)
     }
+  }
+}
+
+function assertDispatchBinding(
+  row: ClaimedOutbox,
+  tenantId: string,
+  envelope: JobEnvelope,
+): void {
+  if (row.tenantId !== tenantId
+    || envelope.tenantId !== tenantId
+    || row.backgroundJobId !== envelope.jobId
+    || row.eventType !== envelope.type
+    || row.schemaVersion !== envelope.schemaVersion) {
+    throw new Error('Outbox dispatch binding mismatch')
   }
 }
 
