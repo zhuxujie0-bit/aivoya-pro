@@ -1,0 +1,72 @@
+import type { NodeConfig } from '@aivoya/config'
+import { describe, expect, it, vi } from 'vitest'
+import { createWorkerRuntime, type DependencyProbe } from './runtime.js'
+import { createAbortableLoopRole, createWorkerRoles } from './roles.js'
+
+function probe(name: string, calls: string[]): DependencyProbe {
+  return {
+    start: vi.fn(async () => { calls.push(`start:${name}`) }),
+    stop: vi.fn(async () => { calls.push(`stop:${name}`) }),
+  }
+}
+
+describe('createWorkerRoles', () => {
+  it('starts only selected roles and applies local and global processor concurrency', async () => {
+    const calls: string[] = []
+    const processors = vi.fn((concurrency: number) => {
+      calls.push(`local:${concurrency}`)
+      return probe('processors', calls)
+    })
+    const outbox = vi.fn(() => probe('outbox', calls))
+    const reconciler = vi.fn(() => probe('reconciler', calls))
+    const queue = {
+      setGlobalConcurrency: vi.fn(async (concurrency: number) => { calls.push(`global:${concurrency}`) }),
+    }
+    const config = {
+      reliability: {
+        workerRoles: ['processors'],
+        workerConcurrency: 2,
+        workerGlobalConcurrency: 3,
+      },
+    } as unknown as NodeConfig
+
+    const runtime = createWorkerRuntime(createWorkerRoles(config, { queue, processors, outbox, reconciler }))
+    await runtime.start()
+
+    expect(processors).toHaveBeenCalledWith(2)
+    expect(outbox).not.toHaveBeenCalled()
+    expect(reconciler).not.toHaveBeenCalled()
+    expect(queue.setGlobalConcurrency).toHaveBeenCalledWith(3)
+    expect(calls.indexOf('global:3')).toBeLessThan(calls.indexOf('start:processors'))
+    await runtime.stop()
+  })
+
+  it('rejects local concurrency above the deployment ceiling', () => {
+    const config = {
+      reliability: {
+        workerRoles: ['processors'],
+        workerConcurrency: 4,
+        workerGlobalConcurrency: 3,
+      },
+    } as unknown as NodeConfig
+    const factory = () => probe('unused', [])
+
+    expect(() => createWorkerRoles(config, {
+      queue: { setGlobalConcurrency: async () => undefined },
+      processors: factory,
+      outbox: factory,
+      reconciler: factory,
+    })).toThrow('WORKER_CONCURRENCY must not exceed WORKER_GLOBAL_CONCURRENCY')
+  })
+
+  it('clears a failed loop during stop so runtime cleanup can be retried', async () => {
+    const role = createAbortableLoopRole(async (signal) => {
+      await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+      throw new Error('dispatcher stopped with a failure')
+    })
+    await role.start()
+
+    await expect(role.stop()).rejects.toThrow('dispatcher stopped with a failure')
+    await expect(role.stop()).resolves.toBeUndefined()
+  })
+})

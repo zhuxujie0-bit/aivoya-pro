@@ -32,8 +32,13 @@ test('exposes the global fixture through an explicit helper', async () => {
   assert.match(process.env.TESTCONTAINERS_RYUK_PORT ?? '', /^\d+$/)
   assert.notEqual(globalFixture.urls.admin, globalFixture.urls.migrator)
   assert.notEqual(globalFixture.urls.migrator, globalFixture.urls.app)
+  assert.notEqual(globalFixture.urls.app, globalFixture.urls.worker)
   const runtimeUser = await getPrismaClient().$queryRawUnsafe<Array<{ current_user: string }>>('SELECT current_user')
   assert.equal(runtimeUser[0]?.current_user, 'aivoya_app')
+  const worker = createDatabaseClient(globalFixture.urls.worker)
+  const workerUser = await worker.$queryRawUnsafe<Array<{ current_user: string }>>('SELECT current_user')
+  assert.equal(workerUser[0]?.current_user, 'aivoya_worker')
+  await worker.$disconnect()
 })
 
 test('starts an isolated PostgreSQL 16 fixture with explicit runtime URLs', async () => {
@@ -44,6 +49,7 @@ test('starts an isolated PostgreSQL 16 fixture with explicit runtime URLs', asyn
   assert.match(fixture.urls.admin, new RegExp(`:${fixture.port}/`))
   assert.notEqual(fixture.urls.admin, fixture.urls.migrator)
   assert.notEqual(fixture.urls.migrator, fixture.urls.app)
+  assert.notEqual(fixture.urls.app, fixture.urls.worker)
 
   const admin = fixture.createAdminClient()
   const version = await admin.$queryRawUnsafe<Array<{ server_version: string }>>('SHOW server_version')

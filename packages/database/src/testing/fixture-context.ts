@@ -4,6 +4,7 @@ export interface Postgres16FixtureUrls {
   readonly admin: string
   readonly migrator: string
   readonly app: string
+  readonly worker: string
 }
 
 export interface Postgres16FixtureDescriptor {
@@ -19,8 +20,11 @@ export interface Postgres16Fixture {
 
 let fixture: Postgres16Fixture | undefined
 
-export function installPostgres16FixtureForTesting(descriptor: Postgres16FixtureDescriptor): void {
-  configurePrismaClientForTesting(descriptor.urls.app)
+export function installPostgres16FixtureForTesting(
+  descriptor: Postgres16FixtureDescriptor,
+  role: 'app' | 'worker' = 'app',
+): void {
+  configurePrismaClientForTesting(descriptor.urls[role])
   fixture = {
     port: descriptor.port,
     urls: descriptor.urls,

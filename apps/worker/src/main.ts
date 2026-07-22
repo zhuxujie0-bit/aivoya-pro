@@ -1,10 +1,14 @@
 import { loadNodeConfig } from '@aivoya/config'
-import { createDatabaseClient } from '@aivoya/database'
+import { ActiveTenantCatalog, getPrismaClient } from '@aivoya/database'
 import { createErrorReporter, createProcessErrorBoundary } from '@aivoya/observability'
+import { randomUUID } from 'node:crypto'
 import { Redis } from 'ioredis'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
+import { OutboxDispatcher } from './outbox/outbox-dispatcher.js'
 import { createWorkerRuntime } from './runtime.js'
 import { shutdownWorker } from './observability/worker-shutdown.js'
+import { closeJobQueue, createJobQueue } from './queues/job-queue.js'
+import { createAbortableLoopRole, createWorkerRoles } from './roles.js'
 
 const config = loadNodeConfig(process.env, 'worker')
 const reporter = await createErrorReporter(config.sentry)
@@ -16,7 +20,7 @@ process.once('unhandledRejection', (error) => {
   void terminal.handle(error, { code: 'PROCESS_UNHANDLED_REJECTION' })
 })
 
-const database = createDatabaseClient(config.databaseUrl)
+const database = getPrismaClient()
 const redis = new Redis(config.redisUrl, {
   lazyConnect: true,
   maxRetriesPerRequest: 1,
@@ -30,7 +34,22 @@ const dependencies = createWorkerHealthRuntime({
   },
   redis,
 })
-const runtime = createWorkerRuntime([dependencies])
+const queue = createJobQueue(config.redisUrl, config.reliability)
+const dispatcher = new OutboxDispatcher(
+  queue,
+  new ActiveTenantCatalog(),
+  `worker-${randomUUID()}`,
+  config.reliability,
+)
+const queueResource = {
+  start: async () => undefined,
+  stop: () => closeJobQueue(queue),
+}
+const roles = createWorkerRoles(config, {
+  queue,
+  outbox: () => createAbortableLoopRole((signal) => dispatcher.run(signal)),
+})
+const runtime = createWorkerRuntime([queueResource, dependencies, ...roles])
 try {
   await runtime.start()
   process.stdout.write('Aivoya worker runtime started\n')

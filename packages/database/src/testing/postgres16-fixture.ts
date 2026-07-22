@@ -127,6 +127,7 @@ class Fixture implements StartedPostgres16Fixture {
       admin: databaseUrl(adminUsername, adminPassword, host, port),
       migrator: databaseUrl('aivoya_migrator', migratorPassword, host, port),
       app: databaseUrl('aivoya_app', appPassword, host, port),
+      worker: databaseUrl('aivoya_worker', workerPassword, host, port),
     }
     this.bootstrapPasswords = { migratorPassword, appPassword, workerPassword }
   }

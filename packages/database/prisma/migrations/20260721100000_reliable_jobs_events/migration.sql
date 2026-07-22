@@ -229,3 +229,32 @@ GRANT SELECT, INSERT ON job_attempts, dead_letter_entries, system_events TO aivo
 GRANT USAGE, SELECT ON SEQUENCE system_events_stream_id_seq TO aivoya_app, aivoya_worker;
 
 RESET ROLE;
+
+SET ROLE aivoya_owner;
+
+GRANT USAGE ON SCHEMA public TO aivoya_auth_definer;
+GRANT SELECT ON tenants TO aivoya_auth_definer;
+
+RESET ROLE;
+
+SET ROLE aivoya_auth_definer;
+SET check_function_bodies = off;
+
+CREATE OR REPLACE FUNCTION app_private.list_active_tenant_ids()
+RETURNS TABLE(tenant_id uuid)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  SELECT id
+  FROM public.tenants
+  WHERE status = 'ACTIVE'
+  ORDER BY id
+$$;
+
+REVOKE ALL ON FUNCTION app_private.list_active_tenant_ids() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app_private.list_active_tenant_ids() TO aivoya_worker;
+RESET check_function_bodies;
+
+RESET ROLE;
