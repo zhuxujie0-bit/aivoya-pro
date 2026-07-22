@@ -45,6 +45,7 @@ export class SseStreamService {
     let subscription: PgEventSubscription | undefined
     let writer: SseWriter | undefined
     let streamSignal = input.signal
+    let propagateError = false
     try {
       try {
         release = this.registry.acquire(input.auth.actorId, input.auth.tenantId, {
@@ -108,11 +109,15 @@ export class SseStreamService {
       )
     } catch (error: unknown) {
       if (!(error instanceof SseWriteError && error.code === 'SSE_CLOSED')
-        && !(error instanceof PgEventListenerClosedError)) throw error
+        && !(error instanceof PgEventListenerClosedError)) {
+        propagateError = true
+        throw error
+      }
     } finally {
       release?.()
       await subscription?.close()
-      if (input.response.headersSent && !input.response.writableEnded) input.response.end()
+      if (!input.response.writableEnded
+        && (!propagateError || input.response.headersSent)) input.response.end()
     }
   }
 

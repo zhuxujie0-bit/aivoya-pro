@@ -68,6 +68,41 @@ describe('SseStreamService shutdown races', () => {
     expect(settled).toBe(true)
     expect(response.flushHeaders).not.toHaveBeenCalled()
     expect(close).toHaveBeenCalled()
+    expect(response.writableEnded).toBe(true)
+    expect(response.end).toHaveBeenCalledOnce()
+  })
+
+  it('ends the response when acquire is rejected by a closing registry', async () => {
+    const registry = new SseConnectionRegistry(reliability())
+    await registry.broadcastShutdown()
+    const listener = { open: vi.fn() }
+    const service = new SseStreamService(
+      listener as never,
+      { authenticate: vi.fn() } as never,
+      registry,
+      { reliability: reliability() } as NodeConfig,
+    )
+    const response = new FakeResponse()
+
+    await service.stream({
+      auth: {
+        actorId: 'actor-1',
+        tenantId: 'tenant-1',
+        membershipId: 'membership-1',
+        sessionId: 'session-1',
+        permissions: ['job.read'],
+      },
+      sessionToken: 'session-token',
+      requestId: 'request-1',
+      cursor: 0n,
+      response: response.asResponse(),
+      signal: new AbortController().signal,
+    })
+
+    expect(listener.open).not.toHaveBeenCalled()
+    expect(response.flushHeaders).not.toHaveBeenCalled()
+    expect(response.writableEnded).toBe(true)
+    expect(response.end).toHaveBeenCalledOnce()
   })
 })
 
