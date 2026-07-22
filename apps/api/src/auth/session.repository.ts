@@ -103,10 +103,14 @@ export class SessionRepository {
   async revoke(
     token: string,
     reason: 'LOGOUT' | 'ROTATED' | 'ADMIN',
-  ): Promise<void> {
-    await getPrismaClient().session.updateMany({
+  ): Promise<SessionPrincipal | null> {
+    const principal = await this.resolve(token)
+    if (!principal) return null
+
+    const result = await getPrismaClient().session.updateMany({
       where: { tokenHash: bytes(digestSessionToken(token)), revokedAt: null },
       data: { revokedAt: new Date(), revokedReason: reason },
     })
+    return result.count === 1 ? principal : null
   }
 }

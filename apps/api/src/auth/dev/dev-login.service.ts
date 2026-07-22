@@ -54,23 +54,30 @@ function isActiveMembership(
 @Injectable()
 export class DevLoginService {
   private readonly logger = new Logger(DevLoginService.name)
-  private readonly securityEvents = new SecurityEventService()
 
-  constructor(@Inject(SessionService) private readonly sessions: SessionService) {}
+  constructor(
+    @Inject(SessionService) private readonly sessions: SessionService,
+    @Inject(SecurityEventService) private readonly securityEvents: SecurityEventService,
+  ) {}
 
-  private async reject(metadata: DevLoginMetadata): Promise<never> {
+  private async recordSecurityEvent(
+    input: Parameters<SecurityEventService['record']>[0],
+  ): Promise<void> {
     try {
-      await this.securityEvents.record({
-        type: 'LOGIN_FAILED',
-        outcome: 'DENIED',
-        requestId: metadata.requestId,
-        ...securityHashes(metadata),
-        details: { reason: 'INVALID_CREDENTIALS' },
-      })
+      await this.securityEvents.record(input)
     } catch {
-      // A failed security sink must not distinguish invalid credentials.
       this.logger.error('SECURITY_EVENT_RECORD_FAILED')
     }
+  }
+
+  private async reject(metadata: DevLoginMetadata): Promise<never> {
+    await this.recordSecurityEvent({
+      type: 'LOGIN_FAILED',
+      outcome: 'DENIED',
+      requestId: metadata.requestId,
+      ...securityHashes(metadata),
+      details: { reason: 'INVALID_CREDENTIALS' },
+    })
     throw invalidCredentials()
   }
 
@@ -123,7 +130,7 @@ export class DevLoginService {
       ...(metadata.ipAddress ? { ipAddress: metadata.ipAddress } : {}),
       ...(metadata.userAgent ? { userAgent: metadata.userAgent } : {}),
     })
-    await this.securityEvents.record({
+    await this.recordSecurityEvent({
       type: 'LOGIN_SUCCEEDED',
       outcome: 'SUCCESS',
       actorUserId: identity.user_id,

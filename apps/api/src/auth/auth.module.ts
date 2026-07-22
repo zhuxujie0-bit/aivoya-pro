@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common'
 import { APP_INTERCEPTOR } from '@nestjs/core'
+import { SecurityEventService } from '@aivoya/database'
 import { AuthenticatedRequestContextGuard } from './authenticated-request-context.guard.js'
 import { AuthenticatedRequestContextInterceptor } from './authenticated-request-context.interceptor.js'
 import { AuthController } from './auth.controller.js'
@@ -13,6 +14,7 @@ import { TenantGuard } from './tenant.guard.js'
   controllers: [AuthController],
   providers: [
     SessionRepository,
+    SecurityEventService,
     SessionService,
     SessionAuthGuard,
     AuthenticatedRequestContextGuard,
@@ -27,6 +29,7 @@ import { TenantGuard } from './tenant.guard.js'
   ],
   exports: [
     SessionRepository,
+    SecurityEventService,
     SessionService,
     SessionAuthGuard,
     AuthenticatedRequestContextGuard,

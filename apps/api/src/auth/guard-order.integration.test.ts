@@ -16,7 +16,6 @@ import { PermissionGuard } from './permission.guard.js'
 import { requirePermission } from './require-permission.js'
 import { SessionAuthGuard } from './session-auth.guard.js'
 import type { SessionPrincipal } from './session-principal.js'
-import { SessionRepository } from './session.repository.js'
 import { SessionService } from './session.service.js'
 import { TenantGuard } from './tenant.guard.js'
 
@@ -59,10 +58,7 @@ describe('tenant and permission guard order', () => {
 
     const module = await Test.createTestingModule({
       imports: [AppModule.register(config()), AuthModule], controllers: [GuardCheckController],
-    })
-      .overrideProvider(SessionService)
-      .useFactory({ factory: (repository: SessionRepository) => new SessionService(repository), inject: [SessionRepository] })
-      .compile()
+    }).compile()
     app = module.createNestApplication()
     app.use(cookieParser())
     app.setGlobalPrefix('api/v1', { exclude: [

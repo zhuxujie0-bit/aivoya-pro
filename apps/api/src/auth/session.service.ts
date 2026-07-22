@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common'
+import { Inject, Injectable, Logger } from '@nestjs/common'
 import { requestContextStore } from '@aivoya/observability'
 import { SecurityEventService } from '@aivoya/database'
 import {
@@ -8,9 +8,12 @@ import {
 import type { SessionPrincipal } from './session-principal.js'
 @Injectable()
 export class SessionService {
-  private readonly securityEvents = new SecurityEventService()
+  private readonly logger = new Logger(SessionService.name)
 
-  constructor(private readonly sessions: SessionRepository) {}
+  constructor(
+    @Inject(SessionRepository) private readonly sessions: SessionRepository,
+    @Inject(SecurityEventService) private readonly securityEvents: SecurityEventService,
+  ) {}
   issue(input: IssueSessionInput): Promise<{ token: string; expiresAt: Date }> {
     return this.sessions.issue(input)
   }
@@ -18,16 +21,19 @@ export class SessionService {
     return this.sessions.resolve(token)
   }
   async logout(token: string): Promise<void> {
-    await this.sessions.revoke(token, 'LOGOUT')
-    const context = requestContextStore.get()
-    if (!context) return
-    await this.securityEvents.record({
-      type: 'SESSION_REVOKED',
-      outcome: 'SUCCESS',
-      ...(context.actorId ? { actorUserId: context.actorId } : {}),
-      ...(context.tenantId ? { tenantHint: context.tenantId } : {}),
-      requestId: context.requestId,
-      details: { reason: 'LOGOUT' },
-    })
+    const principal = await this.sessions.revoke(token, 'LOGOUT')
+    if (!principal) return
+    try {
+      await this.securityEvents.record({
+        type: 'SESSION_REVOKED',
+        outcome: 'SUCCESS',
+        actorUserId: principal.userId,
+        tenantHint: principal.tenantId,
+        requestId: requestContextStore.require().requestId,
+        details: { reason: 'LOGOUT' },
+      })
+    } catch {
+      this.logger.error('SECURITY_EVENT_RECORD_FAILED')
+    }
   }
 }

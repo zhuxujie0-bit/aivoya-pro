@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { type INestApplication, RequestMethod } from '@nestjs/common'
+import { Logger, type INestApplication, RequestMethod } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import type { NodeConfig } from '@aivoya/config'
 import { MeResponseSchema } from '@aivoya/contracts'
-import { createDatabaseClient } from '@aivoya/database'
+import { createDatabaseClient, SecurityEventService } from '@aivoya/database'
 import { getPostgres16Fixture } from '@aivoya/database/testing'
 import { requestContextStore } from '@aivoya/observability'
 import cookieParser from 'cookie-parser'
@@ -11,8 +11,8 @@ import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../app.module.js'
 import { MeService } from './me.service.js'
-import { SessionRepository } from './session.repository.js'
 import { SessionService } from './session.service.js'
+import { digestSessionToken } from './session-token.js'
 
 function config(): NodeConfig {
   return {
@@ -28,7 +28,10 @@ function config(): NodeConfig {
 describe('authenticated session endpoints', () => {
   let admin: ReturnType<typeof createDatabaseClient>
   let app: INestApplication
+  let failingSinkApp: INestApplication
   let sessions: SessionService
+  let failingSinkSessions: SessionService
+  const failingSink = { record: vi.fn().mockRejectedValue(new Error('sink unavailable')) }
   let cookie: string
   let identity: { userId: string; tenantId: string; membershipId: string }
   let context: ReturnType<typeof requestContextStore.require> | undefined
@@ -59,13 +62,7 @@ describe('authenticated session endpoints', () => {
       data: { tenantId: tenant.id, membershipId: membership.id, roleId: role.id },
     })
 
-    const module = await Test.createTestingModule({ imports: [AppModule.register(config())] })
-      .overrideProvider(SessionService)
-      .useFactory({
-        factory: (repository: SessionRepository) => new SessionService(repository),
-        inject: [SessionRepository],
-      })
-      .compile()
+    const module = await Test.createTestingModule({ imports: [AppModule.register(config())] }).compile()
     app = module.createNestApplication()
     app.use(cookieParser())
     app.setGlobalPrefix('api/v1', { exclude: [
@@ -74,6 +71,15 @@ describe('authenticated session endpoints', () => {
     ] })
     await app.init()
     sessions = module.get(SessionService)
+    const failingModule = await Test.createTestingModule({ imports: [AppModule.register(config())] })
+      .overrideProvider(SecurityEventService)
+      .useValue(failingSink)
+      .compile()
+    failingSinkApp = failingModule.createNestApplication()
+    failingSinkApp.use(cookieParser())
+    failingSinkApp.setGlobalPrefix('api/v1')
+    await failingSinkApp.init()
+    failingSinkSessions = failingModule.get(SessionService)
     const issued = await sessions.issue({ ...identity, remember: false })
     cookie = `aivoya_session=${issued.token}`
     const me = module.get(MeService)
@@ -84,7 +90,10 @@ describe('authenticated session endpoints', () => {
     })
   })
 
-  afterAll(async () => { await app?.close(); await admin?.$disconnect() })
+  afterAll(async () => {
+    await Promise.all([app?.close(), failingSinkApp?.close()])
+    await admin?.$disconnect()
+  })
 
   it('rejects missing and random cookies with AUTH_REQUIRED', async () => {
     for (const cookieHeader of [undefined, 'aivoya_session=random']) {
@@ -149,11 +158,51 @@ describe('authenticated session endpoints', () => {
   })
 
   it('logs out idempotently, clears both cookie names, and revokes the session', async () => {
-    const first = await request(app.getHttpServer()).post('/api/v1/auth/logout').set('Cookie', cookie).expect(204)
+    const firstRequestId = randomUUID()
+    const duplicateRequestId = randomUUID()
+    const randomRequestId = randomUUID()
+    const token = cookie.slice('aivoya_session='.length)
+    const first = await request(app.getHttpServer()).post('/api/v1/auth/logout')
+      .set('Cookie', cookie).set('X-Request-ID', firstRequestId).expect(204)
     expect(first.headers['set-cookie']).toEqual(expect.arrayContaining([
       expect.stringMatching(/^aivoya_session=;/), expect.stringMatching(/^__Host-aivoya_session=;/),
     ]))
-    await request(app.getHttpServer()).post('/api/v1/auth/logout').set('Cookie', cookie).expect(204)
+    await request(app.getHttpServer()).post('/api/v1/auth/logout')
+      .set('Cookie', cookie).set('X-Request-ID', duplicateRequestId).expect(204)
+    await request(app.getHttpServer()).post('/api/v1/auth/logout')
+      .set('Cookie', `aivoya_session=${randomUUID()}`).set('X-Request-ID', randomRequestId).expect(204)
     await request(app.getHttpServer()).get('/api/v1/me').set('Cookie', cookie).expect(401).expect({ code: 'AUTH_REQUIRED' })
+
+    await expect(admin.securityEvent.findMany({
+      where: { requestId: { in: [firstRequestId, duplicateRequestId, randomRequestId] } },
+    })).resolves.toEqual([expect.objectContaining({
+      type: 'SESSION_REVOKED',
+      outcome: 'SUCCESS',
+      actorUserId: identity.userId,
+      tenantHint: identity.tenantId,
+      requestId: firstRequestId,
+      details: { reason: 'LOGOUT' },
+    })])
+    const stored = await admin.securityEvent.findFirstOrThrow({ where: { requestId: firstRequestId } })
+    expect(JSON.stringify(stored)).not.toContain(token)
+  })
+
+  it('returns 204 and keeps the session revoked when the security sink fails', async () => {
+    const loggerError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
+    failingSink.record.mockClear()
+    const issued = await failingSinkSessions.issue({ ...identity, remember: false })
+    const requestId = randomUUID()
+
+    await request(failingSinkApp.getHttpServer()).post('/api/v1/auth/logout')
+      .set('Cookie', `aivoya_session=${issued.token}`)
+      .set('X-Request-ID', requestId)
+      .expect(204)
+
+    await expect(admin.session.findUniqueOrThrow({
+      where: { tokenHash: digestSessionToken(issued.token) },
+    })).resolves.toMatchObject({ revokedReason: 'LOGOUT', revokedAt: expect.any(Date) })
+    expect(failingSink.record).toHaveBeenCalledOnce()
+    expect(loggerError).toHaveBeenCalledWith('SECURITY_EVENT_RECORD_FAILED')
+    loggerError.mockRestore()
   })
 })

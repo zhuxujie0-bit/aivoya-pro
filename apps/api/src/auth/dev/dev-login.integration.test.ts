@@ -1,16 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import argon2 from 'argon2'
-import { type INestApplication, RequestMethod } from '@nestjs/common'
+import { Logger, type INestApplication, RequestMethod } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import type { NodeConfig } from '@aivoya/config'
-import { createDatabaseClient } from '@aivoya/database'
+import { createDatabaseClient, SecurityEventService } from '@aivoya/database'
 import { getPostgres16Fixture } from '@aivoya/database/testing'
 import cookieParser from 'cookie-parser'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AppModule } from '../../app.module.js'
-import { SessionRepository } from '../session.repository.js'
-import { SessionService } from '../session.service.js'
 import { digestSessionToken } from '../session-token.js'
 
 const password = 'development-login-password'
@@ -43,16 +41,15 @@ function config(appEnv: NodeConfig['appEnv'], devLoginEnabled: boolean): NodeCon
   }
 }
 
-async function createApi(nodeConfig: NodeConfig): Promise<INestApplication> {
-  const module = await Test.createTestingModule({
+async function createApi(
+  nodeConfig: NodeConfig,
+  securityEvents?: { readonly record: ReturnType<typeof vi.fn> },
+): Promise<INestApplication> {
+  const builder = Test.createTestingModule({
     imports: [AppModule.register(nodeConfig)],
   })
-    .overrideProvider(SessionService)
-    .useFactory({
-      factory: (sessions: SessionRepository) => new SessionService(sessions),
-      inject: [SessionRepository],
-    })
-    .compile()
+  if (securityEvents) builder.overrideProvider(SecurityEventService).useValue(securityEvents)
+  const module = await builder.compile()
   const app = module.createNestApplication()
   app.use(cookieParser())
   app.setGlobalPrefix('api/v1', {
@@ -68,18 +65,21 @@ async function createApi(nodeConfig: NodeConfig): Promise<INestApplication> {
 describe('development login', () => {
   let admin: ReturnType<typeof createDatabaseClient>
   let developmentApp: INestApplication
+  let failingSinkApp: INestApplication
   let productionApp: INestApplication
   let credentialHash: string
+  const failingSink = { record: vi.fn().mockRejectedValue(new Error('sink unavailable')) }
 
   beforeAll(async () => {
     admin = createDatabaseClient(getPostgres16Fixture().urls.admin)
     credentialHash = await argon2.hash(password, { type: argon2.argon2id })
     developmentApp = await createApi(config('development', true))
+    failingSinkApp = await createApi(config('development', true), failingSink)
     productionApp = await createApi(config('production', false))
   })
 
   afterAll(async () => {
-    await Promise.all([developmentApp?.close(), productionApp?.close()])
+    await Promise.all([developmentApp?.close(), failingSinkApp?.close(), productionApp?.close()])
     await admin?.$disconnect()
   })
 
@@ -237,5 +237,47 @@ describe('development login', () => {
         tenantHint: selected.tenant.id,
         details: {},
       })
+  })
+
+  it('keeps invalid credentials at 401 when the security sink fails', async () => {
+    const loggerError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
+    failingSink.record.mockClear()
+    const requestId = randomUUID()
+
+    await request(failingSinkApp.getHttpServer())
+      .post('/api/v1/dev/login')
+      .set('X-Request-ID', requestId)
+      .send({ email: 'absent@aivoya.local', password })
+      .expect(401)
+      .expect(invalidCredentials)
+
+    expect(failingSink.record).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'LOGIN_FAILED', outcome: 'DENIED', requestId,
+    }))
+    expect(loggerError).toHaveBeenCalledWith('SECURITY_EVENT_RECORD_FAILED')
+    loggerError.mockRestore()
+  })
+
+  it('keeps a successfully issued login at 204 when the security sink fails', async () => {
+    const loggerError = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined)
+    failingSink.record.mockClear()
+    const identity = await createIdentity()
+    const requestId = randomUUID()
+
+    const response = await request(failingSinkApp.getHttpServer())
+      .post('/api/v1/dev/login')
+      .set('X-Request-ID', requestId)
+      .send({ email: identity.user.emailNormalized, password })
+      .expect(204)
+    const token = response.headers['set-cookie']?.[0]?.match(/^aivoya_session=([^;]+)/)?.[1]
+
+    expect(token).toBeDefined()
+    await expect(admin.session.findUnique({ where: { tokenHash: digestSessionToken(token!) } }))
+      .resolves.toMatchObject({ userId: identity.user.id, revokedAt: null })
+    expect(failingSink.record).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'LOGIN_SUCCEEDED', outcome: 'SUCCESS', requestId,
+    }))
+    expect(loggerError).toHaveBeenCalledWith('SECURITY_EVENT_RECORD_FAILED')
+    loggerError.mockRestore()
   })
 })
