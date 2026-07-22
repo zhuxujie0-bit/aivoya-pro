@@ -666,6 +666,9 @@ model FileUpload {
   partCount           Int                  @map("part_count")
   expiresAt           DateTime             @map("expires_at") @db.Timestamptz(6)
   completedAt         DateTime?            @map("completed_at") @db.Timestamptz(6)
+  consumedAt          DateTime?            @map("consumed_at") @db.Timestamptz(6)
+  consumerType        String?              @map("consumer_type") @db.VarChar(32)
+  consumerId          String?              @map("consumer_id") @db.Uuid
   createdById         String               @map("created_by_id") @db.Uuid
   createdAt           DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt           DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -676,6 +679,7 @@ model FileUpload {
   @@unique([tenantId, id])
   @@unique([tenantId, objectKey])
   @@unique([tenantId, providerUploadId])
+  @@unique([tenantId, consumerType, consumerId])
   @@index([tenantId, status, expiresAt])
   @@map("file_uploads")
 }

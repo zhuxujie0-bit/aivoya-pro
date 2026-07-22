@@ -77,6 +77,9 @@ CREATE TABLE "file_uploads" (
     "part_count" INTEGER NOT NULL,
     "expires_at" TIMESTAMPTZ(6) NOT NULL,
     "completed_at" TIMESTAMPTZ(6),
+    "consumed_at" TIMESTAMPTZ(6),
+    "consumer_type" VARCHAR(32),
+    "consumer_id" UUID,
     "created_by_id" UUID NOT NULL,
     "created_at" TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMPTZ(6) NOT NULL,
@@ -331,6 +334,9 @@ CREATE UNIQUE INDEX "file_uploads_tenant_id_object_key_key" ON "file_uploads"("t
 CREATE UNIQUE INDEX "file_uploads_tenant_id_provider_upload_id_key" ON "file_uploads"("tenant_id", "provider_upload_id");
 
 -- CreateIndex
+CREATE UNIQUE INDEX "file_uploads_tenant_id_consumer_type_consumer_id_key" ON "file_uploads"("tenant_id", "consumer_type", "consumer_id");
+
+-- CreateIndex
 CREATE INDEX "product_files_tenant_id_product_id_status_idx" ON "product_files"("tenant_id", "product_id", "status");
 
 -- CreateIndex
@@ -533,6 +539,12 @@ ALTER TABLE "file_uploads" ADD CONSTRAINT "file_uploads_completed_shape"
   CHECK (
     "status" <> 'COMPLETED'
     OR ("completed_at" IS NOT NULL AND "detected_mime_type" IS NOT NULL AND "verified_size" IS NOT NULL AND "sha256" IS NOT NULL)
+  );
+ALTER TABLE "file_uploads" ADD CONSTRAINT "file_uploads_consumption_shape"
+  CHECK (
+    ("consumed_at" IS NULL AND "consumer_type" IS NULL AND "consumer_id" IS NULL)
+    OR
+    ("status" = 'COMPLETED' AND "consumed_at" IS NOT NULL AND "consumer_type" IN ('PRODUCT_FILE', 'CONTENT_ASSET_VERSION') AND "consumer_id" IS NOT NULL)
   );
 
 ALTER TABLE "product_files" ADD CONSTRAINT "product_files_size_positive" CHECK ("size" > 0);
