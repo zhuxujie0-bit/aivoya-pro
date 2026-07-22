@@ -7,6 +7,14 @@ const docxBytes = Buffer.from(
   'UEsDBBQAAAAIACSZ9lysbhJangAAANwAAAATABwAW0NvbnRlbnRfVHlwZXNdLnhtbFVUCQAD06RgatOkYGp1eAsAAQT1AQAABBQAAABdj7EOwjAQQ3+lyoraqxgYUNuFHRj4gVNybSOaS5QcBf6eBKQOjJbtZ7m7vQOl6uUWTr2aRcIRIOmZHKbGB+LsjD46lCzjBAH1HSeCfdseQHsWYqmlMNTQXVaK0RqqrhjljI56BU8fDRivHy4nm0xT1elXK8u9whAWq1GsZ1jZ/G3Wfhytpq1faCF6TSlZntzSbI5Dy7uCh6GD76nhA1BLAwQKAAAAAAAkmfZcAAAAAAAAAAAAAAAABQAcAHdvcmQvVVQJAAPTpGBq06RganV4CwABBPUBAAAEFAAAAFBLAwQUAAAACAAkmfZckxjdLw8AAAAVAAAAEQAcAHdvcmQvZG9jdW1lbnQueG1sVVQJAAPTpGBq06RganV4CwABBPUBAAAEFAAAALNJyU8uzU3NK7Gz0YczAVBLAQIeAxQAAAAIACSZ9lysbhJangAAANwAAAATABgAAAAAAAEAAACkgQAAAABbQ29udGVudF9UeXBlc10ueG1sVVQFAAPTpGBqdXgLAAEE9QEAAAQUAAAAUEsBAh4DCgAAAAAAJJn2XAAAAAAAAAAAAAAAAAUAGAAAAAAAAAAQAO1B6wAAAHdvcmQvVVQFAAPTpGBqdXgLAAEE9QEAAAQUAAAAUEsBAh4DFAAAAAgAJJn2XJMY3S8PAAAAFQAAABEAGAAAAAAAAQAAAKSBKgEAAHdvcmQvZG9jdW1lbnQueG1sVVQFAAPTpGBqdXgLAAEE9QEAAAQUAAAAUEsFBgAAAAADAAMA+wAAAIQBAAAAAA==',
   'base64',
 )
+const zipBytes = Buffer.from(
+  'UEsDBAoAAAAAAI6a9lzRg9W5EQAAABEAAAAKABwAcmVhZG1lLnR4dFVUCQADfKdganynYGp1eAsAAQT1AQAABBQAAABzYWZlIGFyY2hpdmUgdGV4dFBLAQIeAwoAAAAAAI6a9lzRg9W5EQAAABEAAAAKABgAAAAAAAEAAACkgQAAAAByZWFkbWUudHh0VVQFAAN8p2BqdXgLAAEE9QEAAAQUAAAAUEsFBgAAAAABAAEAUAAAAFUAAAAAAA==',
+  'base64',
+)
+const encryptedZipBytes = Buffer.from(
+  'UEsDBAoACQAAAJCa9lxZkeVAHwAAABMAAAAKABwAc2VjcmV0LnR4dFVUCQADgKdgaoCnYGp1eAsAAQT1AQAABBQAAADKzMVpR/RG+YprrxaaXvX+r5F7LTwhz2y70F49PzvxUEsHCFmR5UAfAAAAEwAAAFBLAQIeAwoACQAAAJCa9lxZkeVAHwAAABMAAAAKABgAAAAAAAEAAACkgQAAAABzZWNyZXQudHh0VVQFAAOAp2BqdXgLAAEE9QEAAAQUAAAAUEsFBgAAAAABAAEAUAAAAHMAAAAAAA==',
+  'base64',
+)
 
 function streamOf(bytes: Uint8Array, chunkSize = 7): ReadableStream<Uint8Array> {
   let offset = 0
@@ -26,6 +34,10 @@ const fixtures = [
   { name: 'image.webp', mimeType: 'image/webp', bytes: encoder.encode('RIFF\u0010\u0000\u0000\u0000WEBPVP8 ') },
   { name: 'clip.mp4', mimeType: 'video/mp4', bytes: Uint8Array.from([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 105, 115, 111, 109]) },
   { name: 'proposal.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytes: docxBytes },
+  { name: 'notes.txt', mimeType: 'text/plain', bytes: encoder.encode('A safe UTF-8 text document.\n第二行。') },
+  { name: 'contacts.csv', mimeType: 'text/csv', bytes: encoder.encode('name,email\nAda,ada@example.com\n') },
+  { name: 'archive.zip', mimeType: 'application/zip', bytes: zipBytes },
+  { name: 'movie.mov', mimeType: 'video/quicktime', bytes: Uint8Array.from([0, 0, 0, 20, 102, 116, 121, 112, 113, 116, 32, 32, 0, 0, 0, 0, 113, 116, 32, 32]) },
 ] as const
 
 describe('inspectObject', () => {
@@ -73,5 +85,13 @@ describe('inspectObject', () => {
       declaredMimeType: 'application/pdf',
     })).rejects.toMatchObject({ code: 'FILE_TOO_LARGE' })
     expect(cancelled).toBe(true)
+  })
+
+  it('rejects password-protected ZIP archives', async () => {
+    await expect(inspectObject(streamOf(encryptedZipBytes), {
+      maxBytes: 4_096,
+      originalName: 'protected.zip',
+      declaredMimeType: 'application/zip',
+    })).rejects.toMatchObject({ code: 'FILE_TYPE_UNSUPPORTED' })
   })
 })

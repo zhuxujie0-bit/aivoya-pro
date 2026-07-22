@@ -80,4 +80,6 @@ export const uploadViewSchema = z.object({
 
 export type UploadStatus = z.infer<typeof uploadStatusSchema>
 export type CreateUploadRequest = z.infer<typeof createUploadRequestSchema>
+export type SignUploadPartsRequest = z.infer<typeof signUploadPartsRequestSchema>
+export type CompleteUploadRequest = z.infer<typeof completeUploadRequestSchema>
 export type UploadView = z.infer<typeof uploadViewSchema>

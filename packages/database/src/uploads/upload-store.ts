@@ -18,6 +18,7 @@ export interface CreateUploadRecord {
   readonly originalName: string
   readonly declaredMimeType: string
   readonly declaredSize: bigint
+  readonly declaredSha256?: string
   readonly partSize: bigint
   readonly partCount: number
   readonly expiresAt: Date
@@ -71,6 +72,11 @@ export class UploadStore {
       status: { in: ['INITIATED', 'UPLOADING', 'VERIFYING'] },
       consumedAt: null,
     }, { status: 'ABORTED' })
+    return this.getRequired(tx, id)
+  }
+
+  async fail(tx: Prisma.TransactionClient, id: string) {
+    await this.transition(tx, id, { status: 'VERIFYING', consumedAt: null }, { status: 'FAILED' })
     return this.getRequired(tx, id)
   }
 

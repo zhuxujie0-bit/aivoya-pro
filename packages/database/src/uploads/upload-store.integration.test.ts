@@ -73,6 +73,17 @@ describe('UploadStore', () => {
       .rejects.toMatchObject({ code: 'UPLOAD_STATE_CONFLICT' })
   })
 
+  it('moves an interrupted verification to a terminal failed state', async () => {
+    const uploadId = randomUUID()
+    await withTenantTransaction(tenantA, (tx) => store.create(tx, uploadInput(uploadId, tenantA.tenantId)))
+    await withTenantTransaction(tenantA, (tx) => store.markVerifying(tx, uploadId, new Date()))
+    await expect(withTenantTransaction(tenantA, (tx) => store.fail(tx, uploadId)))
+      .resolves.toMatchObject({ status: 'FAILED' })
+    await expect(withTenantTransaction(tenantA, (tx) => store.complete(tx, uploadId, {
+      detectedMimeType: 'application/pdf', verifiedSize: 12n, sha256: 'a'.repeat(64), completedAt: new Date(),
+    }))).rejects.toMatchObject({ code: 'UPLOAD_STATE_CONFLICT' })
+  })
+
   function uploadInput(id: string, tenantId: string) {
     return {
       id,

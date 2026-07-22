@@ -44,6 +44,21 @@ export type IdempotentCommandResult<T> = CommandResponse<T> & {
   originalRequestId: string
 }
 
+export type DetachedCommandHandlers<TPrepared, TExternal, TResponse> = Readonly<{
+  prepare: (tx: Prisma.TransactionClient) => Promise<TPrepared>
+  execute: (prepared: TPrepared) => Promise<TExternal>
+  finalize: (
+    tx: Prisma.TransactionClient,
+    prepared: TPrepared,
+    external: TExternal,
+  ) => Promise<CommandResponse<TResponse>>
+  compensate?: (
+    tx: Prisma.TransactionClient,
+    prepared: TPrepared,
+    error: unknown,
+  ) => Promise<void>
+}>
+
 type TransactionRunner = <T>(
   context: TenantTransactionContext,
   callback: (tx: Prisma.TransactionClient) => Promise<T>,
@@ -180,6 +195,138 @@ export class IdempotentCommandService {
       throw error
     }
   }
+
+  async executeDetached<TPrepared, TExternal, TResponse>(
+    input: IdempotentCommandInput,
+    handlers: DetachedCommandHandlers<TPrepared, TExternal, TResponse>,
+  ): Promise<IdempotentCommandResult<TResponse>> {
+    const parsedKey = idempotencyKeySchema.safeParse(input.idempotencyKey)
+    if (!parsedKey.success) throw new IdempotencyKeyRequiredError()
+
+    const keyHash = sha256(parsedKey.data)
+    const requestHash = canonicalRequestHash(input)
+    try {
+      const beginning = await this.runTransaction(input.context, async (tx) => {
+        await tx.$queryRaw`SELECT set_config('lock_timeout', ${`${this.config.waitMs}ms`}, true)`
+        const inserted = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          INSERT INTO idempotency_requests
+            (id, tenant_id, scope, idempotency_key_hash, actor_id, request_hash, state,
+             original_request_id, created_at, expires_at)
+          VALUES
+            (gen_random_uuid(), ${input.context.tenantId}::uuid, ${input.scope}, ${keyHash},
+             ${input.context.actorId}::uuid, ${requestHash}, 'IN_PROGRESS',
+             ${input.context.requestId}, now(), now() + make_interval(hours => ${this.config.ttlHours}))
+          ON CONFLICT (tenant_id, scope, idempotency_key_hash) DO NOTHING
+          RETURNING id
+        `)
+
+        if (inserted.length === 0) {
+          const stored = await tx.idempotencyRequest.findFirstOrThrow({
+            where: {
+              tenantId: input.context.tenantId,
+              scope: input.scope,
+              idempotencyKeyHash: keyHash,
+            },
+          }) as StoredRequest
+          return { kind: 'replay' as const, result: replayStored<TResponse>(stored, input) }
+        }
+
+        return {
+          kind: 'prepared' as const,
+          requestRecordId: inserted[0]!.id,
+          prepared: await handlers.prepare(tx),
+        }
+      })
+
+      if (beginning.kind === 'replay') return beginning.result
+
+      let external: TExternal
+      try {
+        external = await handlers.execute(beginning.prepared)
+      } catch (error) {
+        await this.cleanupDetached(
+          input.context,
+          beginning.requestRecordId,
+          beginning.prepared,
+          error,
+          handlers.compensate,
+        )
+        throw error
+      }
+
+      try {
+        return await this.runTransaction(input.context, async (tx) => {
+          const normalized = normalizeCommandResponse(
+            await handlers.finalize(tx, beginning.prepared, external),
+          )
+          const response = normalized.response
+          if (response.statusCode >= 500) throw new NonReplayableCommandResponse(response)
+          const [measured] = await tx.$queryRaw<Array<{ size: number }>>(Prisma.sql`
+            SELECT pg_column_size(${normalized.encodedBody}::jsonb)::integer AS size
+          `)
+          assertResponseSize(measured?.size, this.config.responseMaxBytes)
+          const completed = await tx.idempotencyRequest.update({
+            where: { id: beginning.requestRecordId },
+            data: {
+              state: 'COMPLETED',
+              statusCode: response.statusCode,
+              responseBody: response.body === null
+                ? Prisma.JsonNull
+                : response.body as Prisma.InputJsonValue,
+              ...(response.headers === undefined
+                ? {}
+                : { responseHeaders: response.headers as Prisma.InputJsonValue }),
+              completedAt: new Date(),
+            },
+            select: { responseBody: true, responseHeaders: true },
+          })
+          return {
+            statusCode: response.statusCode,
+            body: completed.responseBody as TResponse,
+            ...(completed.responseHeaders === null
+              ? {}
+              : { headers: completed.responseHeaders as NonNullable<CommandResponse<TResponse>['headers']> }),
+            replayed: false,
+            originalRequestId: input.context.requestId,
+          }
+        })
+      } catch (error) {
+        await this.cleanupDetached(
+          input.context,
+          beginning.requestRecordId,
+          beginning.prepared,
+          error,
+          handlers.compensate,
+        )
+        if (error instanceof NonReplayableCommandResponse) {
+          return {
+            ...error.response as CommandResponse<TResponse>,
+            replayed: false,
+            originalRequestId: input.context.requestId,
+          }
+        }
+        throw error
+      }
+    } catch (error: unknown) {
+      if (hasPostgresErrorCode(error, '55P03')) throw new IdempotencyInProgressError()
+      throw error
+    }
+  }
+
+  private async cleanupDetached<TPrepared>(
+    context: TenantTransactionContext,
+    requestRecordId: string,
+    prepared: TPrepared,
+    error: unknown,
+    compensate: DetachedCommandHandlers<TPrepared, unknown, unknown>['compensate'],
+  ): Promise<void> {
+    await this.runTransaction(context, async (tx) => {
+      await compensate?.(tx, prepared, error)
+      await tx.idempotencyRequest.deleteMany({
+        where: { id: requestRecordId, state: 'IN_PROGRESS' },
+      })
+    })
+  }
 }
 
 type NormalizedCommandResponse<T> = {
@@ -215,6 +362,33 @@ function normalizeJson(value: unknown, label: string): { encoded: string; value:
   }
   if (encoded === undefined) throw new TypeError(`${label} must be JSON serializable`)
   return { encoded, value: JSON.parse(encoded) as Prisma.JsonValue }
+}
+
+function replayStored<T>(
+  stored: StoredRequest,
+  input: IdempotentCommandInput,
+): IdempotentCommandResult<T> {
+  if (stored.actorId !== input.context.actorId || stored.requestHash !== canonicalRequestHash(input)) {
+    throw new IdempotencyKeyReusedError()
+  }
+  if (stored.state !== 'COMPLETED' || stored.statusCode === null) {
+    throw new IdempotencyInProgressError()
+  }
+  return {
+    statusCode: stored.statusCode,
+    body: stored.responseBody as T,
+    ...(stored.responseHeaders === null
+      ? {}
+      : { headers: stored.responseHeaders as NonNullable<CommandResponse<T>['headers']> }),
+    replayed: true,
+    originalRequestId: stored.originalRequestId,
+  }
+}
+
+function assertResponseSize(size: number | undefined, limitBytes: number): void {
+  if (size !== undefined && size <= limitBytes) return
+  const limit = limitBytes === 65_536 ? '64 KiB' : `${limitBytes} bytes`
+  throw new RangeError(`Idempotent response exceeds ${limit}`)
 }
 
 function hasPostgresErrorCode(error: unknown, expected: string): boolean {

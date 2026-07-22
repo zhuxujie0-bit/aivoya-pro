@@ -9,6 +9,7 @@ export type FileInspectionErrorCode =
   | 'FILE_TYPE_UNSUPPORTED'
   | 'FILE_TYPE_MISMATCH'
   | 'FILE_SIZE_MISMATCH'
+  | 'FILE_HASH_MISMATCH'
 
 export class FileInspectionError extends Error {
   constructor(readonly code: FileInspectionErrorCode) {
@@ -40,6 +41,10 @@ const supportedExtensions = new Map<string, readonly string[]>([
   ['image/jpeg', ['.jpg', '.jpeg']],
   ['image/webp', ['.webp']],
   ['video/mp4', ['.mp4']],
+  ['video/quicktime', ['.mov']],
+  ['text/plain', ['.txt']],
+  ['text/csv', ['.csv']],
+  ['application/zip', ['.zip']],
 ])
 
 export async function inspectObject(
@@ -54,8 +59,13 @@ export async function inspectObject(
   const hash = createHash('sha256')
   const sampleLimit = Math.min(limits.sampleBytes ?? 65_536, limits.maxBytes)
   const samples: Uint8Array[] = []
+  const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
   let sampled = 0
   let size = 0n
+  let utf8Valid = true
+  let forbiddenTextControl = false
+  let encryptedZipEntry = false
+  let archiveScanTail: Uint8Array<ArrayBufferLike> = new Uint8Array()
 
   try {
     while (true) {
@@ -67,6 +77,15 @@ export async function inspectObject(
         throw new FileInspectionError('FILE_TOO_LARGE')
       }
       hash.update(value)
+      if (utf8Valid) {
+        try {
+          forbiddenTextControl ||= hasForbiddenTextControl(utf8Decoder.decode(value, { stream: true }))
+        } catch {
+          utf8Valid = false
+        }
+      }
+      encryptedZipEntry ||= containsEncryptedZipHeader(archiveScanTail, value)
+      archiveScanTail = trailingBytes(value, 7)
       if (sampled < sampleLimit) {
         const slice = value.subarray(0, Math.min(value.byteLength, sampleLimit - sampled))
         samples.push(slice)
@@ -77,22 +96,63 @@ export async function inspectObject(
     reader.releaseLock()
   }
 
+  if (utf8Valid) {
+    try {
+      forbiddenTextControl ||= hasForbiddenTextControl(utf8Decoder.decode())
+    } catch {
+      utf8Valid = false
+    }
+  }
+
   if (size === 0n) throw new FileInspectionError('FILE_EMPTY')
   if (limits.expectedSize !== undefined && size !== limits.expectedSize) {
     throw new FileInspectionError('FILE_SIZE_MISMATCH')
   }
 
   const sample = concatenate(samples, sampled)
-  const mimeType = (await fileTypeFromBuffer(sample))?.mime
+  const detectedMimeType = (await fileTypeFromBuffer(sample))?.mime
+  const declaredMimeType = limits.declaredMimeType.toLowerCase()
+  const mimeType = detectedMimeType
+    ?? (utf8Valid && !forbiddenTextControl && (declaredMimeType === 'text/plain' || declaredMimeType === 'text/csv')
+      ? declaredMimeType
+      : undefined)
   const extensions = mimeType ? supportedExtensions.get(mimeType) : undefined
   if (!mimeType || !extensions) throw new FileInspectionError('FILE_TYPE_UNSUPPORTED')
+  if (mimeType === 'application/zip' && encryptedZipEntry) {
+    throw new FileInspectionError('FILE_TYPE_UNSUPPORTED')
+  }
 
   const extension = extname(limits.originalName).toLowerCase()
-  if (!extensions.includes(extension) || limits.declaredMimeType.toLowerCase() !== mimeType) {
+  if (!extensions.includes(extension) || declaredMimeType !== mimeType) {
     throw new FileInspectionError('FILE_TYPE_MISMATCH')
   }
 
   return { mimeType, size, sha256: hash.digest('hex') }
+}
+
+function hasForbiddenTextControl(value: string): boolean {
+  return [...value].some((character) => {
+    const codePoint = character.codePointAt(0) ?? 0
+    return (codePoint < 32 && codePoint !== 9 && codePoint !== 10 && codePoint !== 13) || codePoint === 127
+  })
+}
+
+function containsEncryptedZipHeader(tail: Uint8Array, chunk: Uint8Array): boolean {
+  const bytes = new Uint8Array(tail.byteLength + chunk.byteLength)
+  bytes.set(tail)
+  bytes.set(chunk, tail.byteLength)
+  for (let offset = 0; offset + 7 < bytes.byteLength; offset += 1) {
+    if (bytes[offset] === 0x50 && bytes[offset + 1] === 0x4b
+      && bytes[offset + 2] === 0x03 && bytes[offset + 3] === 0x04) {
+      const flags = bytes[offset + 6]! | (bytes[offset + 7]! << 8)
+      if ((flags & 1) === 1) return true
+    }
+  }
+  return false
+}
+
+function trailingBytes(value: Uint8Array, length: number): Uint8Array {
+  return value.slice(Math.max(0, value.byteLength - length))
 }
 
 function concatenate(chunks: readonly Uint8Array[], length: number): Uint8Array {

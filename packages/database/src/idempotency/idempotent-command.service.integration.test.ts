@@ -239,6 +239,47 @@ describe('IdempotentCommandService', () => {
     )).rejects.toThrow('Idempotent response exceeds 32 bytes')
   })
 
+  it('commits detached preparation before external work and replays the finalized response', async () => {
+    const seeded = await seedTenant()
+    const service = new IdempotentCommandService()
+    const input = command(seeded.context, 'detached-provider-command', { text: 'outside transaction' })
+    const businessKey = `detached:${randomUUID()}`
+    let externalExecutions = 0
+
+    const execute = () => service.executeDetached(input, {
+      prepare: (tx) => tx.backgroundJob.create({
+        data: {
+          tenantId: seeded.context.tenantId,
+          type: 'system.test.echo.v1',
+          businessKey,
+          requestedById: seeded.context.actorId,
+          requestId: seeded.context.requestId,
+          input: { text: 'outside transaction' },
+        },
+      }),
+      execute: async (prepared) => {
+        externalExecutions += 1
+        const visible = await admin.backgroundJob.findUnique({ where: { id: prepared.id } })
+        expect(visible).not.toBeNull()
+        return { echoed: 'provider-result' }
+      },
+      finalize: async (tx, prepared, external) => {
+        await tx.backgroundJob.update({
+          where: { id: prepared.id },
+          data: { status: 'SUCCEEDED', result: external },
+        })
+        return { statusCode: 200, body: { jobId: prepared.id, ...external } }
+      },
+    })
+
+    const first = await execute()
+    const replay = await execute()
+
+    expect(first).toMatchObject({ replayed: false, body: { echoed: 'provider-result' } })
+    expect(replay).toEqual({ ...first, replayed: true })
+    expect(externalExecutions).toBe(1)
+  })
+
   function command(
     context: TenantTransactionContext,
     idempotencyKey: string | undefined,

@@ -69,6 +69,7 @@ CREATE TABLE "file_uploads" (
     "original_name" VARCHAR(255) NOT NULL,
     "declared_mime_type" VARCHAR(127) NOT NULL,
     "declared_size" BIGINT NOT NULL,
+    "declared_sha256" CHAR(64),
     "detected_mime_type" VARCHAR(127),
     "verified_size" BIGINT,
     "sha256" CHAR(64),
@@ -533,6 +534,8 @@ ALTER TABLE "products" ADD CONSTRAINT "products_version_positive" CHECK ("versio
 
 ALTER TABLE "file_uploads" ADD CONSTRAINT "file_uploads_sizes_positive"
   CHECK ("declared_size" > 0 AND ("verified_size" IS NULL OR "verified_size" > 0) AND "part_size" > 0);
+ALTER TABLE "file_uploads" ADD CONSTRAINT "file_uploads_declared_sha256_shape"
+  CHECK ("declared_sha256" IS NULL OR "declared_sha256" ~ '^[0-9a-f]{64}$');
 ALTER TABLE "file_uploads" ADD CONSTRAINT "file_uploads_part_count_range"
   CHECK ("part_count" BETWEEN 1 AND 10000);
 ALTER TABLE "file_uploads" ADD CONSTRAINT "file_uploads_completed_shape"

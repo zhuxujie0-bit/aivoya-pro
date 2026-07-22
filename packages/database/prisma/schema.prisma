@@ -658,6 +658,7 @@ model FileUpload {
   originalName        String               @map("original_name") @db.VarChar(255)
   declaredMimeType    String               @map("declared_mime_type") @db.VarChar(127)
   declaredSize        BigInt               @map("declared_size")
+  declaredSha256      String?              @map("declared_sha256") @db.Char(64)
   detectedMimeType    String?              @map("detected_mime_type") @db.VarChar(127)
   verifiedSize        BigInt?              @map("verified_size")
   sha256              String?              @db.Char(64)
