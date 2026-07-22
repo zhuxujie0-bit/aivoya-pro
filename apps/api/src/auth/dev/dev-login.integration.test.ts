@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import argon2 from 'argon2'
 import { Logger, type INestApplication, RequestMethod } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
-import type { NodeConfig } from '@aivoya/config'
+import { loadNodeConfig, type NodeConfig } from '@aivoya/config'
 import { createDatabaseClient, SecurityEventService } from '@aivoya/database'
 import { getPostgres16Fixture } from '@aivoya/database/testing'
 import cookieParser from 'cookie-parser'
@@ -17,28 +17,16 @@ const invalidCredentials = {
 }
 
 function config(appEnv: NodeConfig['appEnv'], devLoginEnabled: boolean): NodeConfig {
-  return {
-    appEnv,
-    nodeEnv: 'test',
-    serviceName: 'api',
-    port: 3355,
-    appVersion: 'test',
-    databaseUrl: 'postgresql://test:test@127.0.0.1:5432/test',
-    redisUrl: 'redis://127.0.0.1:6379',
-    webOrigin: 'http://127.0.0.1:3344',
-    devLoginEnabled,
-    trustProxy: false,
-    logLevel: 'error',
-    readinessRedisRequired: false,
-    s3HealthUrl: undefined,
-    mailpitHealthUrl: undefined,
-    sentry: {
-      dsn: undefined,
-      environment: appEnv,
-      release: 'test',
-      tracesSampleRate: 0,
-    },
-  }
+  return loadNodeConfig({
+    NODE_ENV: 'test',
+    APP_ENV: appEnv,
+    APP_VERSION: 'test',
+    DATABASE_URL: 'postgresql://test:test@127.0.0.1:5432/test',
+    REDIS_URL: 'redis://127.0.0.1:6379',
+    WEB_ORIGIN: 'http://127.0.0.1:3344',
+    DEV_LOGIN_ENABLED: String(devLoginEnabled),
+    LOG_LEVEL: 'error',
+  }, 'api')
 }
 
 async function createApi(

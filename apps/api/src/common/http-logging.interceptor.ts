@@ -1,4 +1,4 @@
-import { HttpException, Inject, Injectable, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common'
+import { HttpException, Inject, Injectable, Optional, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common'
 import type { Logger } from '@aivoya/observability'
 import { catchError, finalize, type Observable, throwError } from 'rxjs'
 
@@ -8,6 +8,7 @@ export const APP_LOGGER = Symbol('APP_LOGGER')
 export class HttpLoggingInterceptor implements NestInterceptor {
   constructor(
     @Inject(APP_LOGGER) private readonly logger: Pick<Logger, 'info' | 'error'>,
+    @Optional()
     private readonly now: () => number = () => performance.now(),
   ) {}
 

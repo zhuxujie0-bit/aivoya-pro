@@ -3,16 +3,17 @@ import { HealthService } from './health.service.js'
 import {
   createApiHealthRuntime,
   createHealthDependencies,
+  EXPECTED_DATABASE_MIGRATION,
   type HealthProbeInput,
 } from './dependency-probes.js'
 
 function input(overrides: Partial<HealthProbeInput> = {}): HealthProbeInput {
   return {
-    expectedMigration: '20260721100000_reliable_jobs_events',
+    expectedMigration: EXPECTED_DATABASE_MIGRATION,
     redisRequired: false,
     queryDatabase: vi.fn(async (sql: string) => (
-      sql.includes('_prisma_migrations')
-        ? [{ migration_name: '20260721100000_reliable_jobs_events' }]
+      sql.includes('schema_version')
+        ? [{ migration_name: EXPECTED_DATABASE_MIGRATION }]
         : [{ value: 1 }]
     )),
     pingRedis: vi.fn(async () => 'PONG'),
@@ -32,7 +33,7 @@ describe('createHealthDependencies', () => {
   it('fails migration readiness when the latest migration differs', async () => {
     const dependencies = createHealthDependencies(input({
       queryDatabase: vi.fn(async (sql: string) => (
-        sql.includes('_prisma_migrations') ? [{ migration_name: 'older' }] : [{ value: 1 }]
+        sql.includes('schema_version') ? [{ migration_name: 'older' }] : [{ value: 1 }]
       )),
     }))
 
@@ -71,7 +72,7 @@ describe('createHealthDependencies', () => {
 describe('createApiHealthRuntime', () => {
   it('uses validated config and closes PostgreSQL and a connected Redis client once', async () => {
     const database = {
-      $queryRawUnsafe: vi.fn(async () => [{ migration_name: '20260721100000_reliable_jobs_events' }]),
+      $queryRawUnsafe: vi.fn(async () => [{ migration_name: EXPECTED_DATABASE_MIGRATION }]),
       $disconnect: vi.fn(async () => undefined),
     }
     const redis = {

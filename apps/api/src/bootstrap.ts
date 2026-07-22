@@ -3,7 +3,7 @@ import { NestFactory } from '@nestjs/core'
 import cookieParser from 'cookie-parser'
 import { Redis } from 'ioredis'
 import { loadNodeConfig, type NodeConfig } from '@aivoya/config'
-import { getPrismaClient, type DatabaseClient } from '@aivoya/database'
+import { createDatabaseClient } from '@aivoya/database'
 import { createErrorReporter, createLogger, type ErrorReporter } from '@aivoya/observability'
 import { AppModule } from './app.module.js'
 import { createApiHealthRuntime, type ApiHealthRuntime } from './health/dependency-probes.js'
@@ -19,7 +19,7 @@ export interface BootstrapApiOptions {
 }
 
 function createDefaultHealthRuntime(config: NodeConfig): ApiHealthRuntime {
-  let database: DatabaseClient | undefined
+  const database = createDatabaseClient(config.databaseUrl)
   const redis = new Redis(config.redisUrl, {
     lazyConnect: true,
     maxRetriesPerRequest: 1,
@@ -35,13 +35,8 @@ function createDefaultHealthRuntime(config: NodeConfig): ApiHealthRuntime {
       ...(config.mailpitHealthUrl ? { mailpitHealthUrl: config.mailpitHealthUrl } : {}),
     },
     database: {
-      $queryRawUnsafe: (sql) => {
-        database ??= getPrismaClient()
-        return database.$queryRawUnsafe<readonly Record<string, unknown>[]>(sql)
-      },
-      $disconnect: async () => {
-        if (database) await database.$disconnect()
-      },
+      $queryRawUnsafe: (sql) => database.$queryRawUnsafe<readonly Record<string, unknown>[]>(sql),
+      $disconnect: () => database.$disconnect(),
     },
     redis,
     fetchUrl: (url) => fetch(url, { signal: AbortSignal.timeout(700) }),

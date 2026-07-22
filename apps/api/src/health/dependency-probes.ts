@@ -1,6 +1,6 @@
 import type { HealthDependency } from './health.types.js'
 
-export const EXPECTED_DATABASE_MIGRATION = '20260721100000_reliable_jobs_events'
+export const EXPECTED_DATABASE_MIGRATION = '20260721100500_health_migration_probe'
 
 export interface HealthProbeInput {
   readonly expectedMigration: string
@@ -50,7 +50,7 @@ export function createHealthDependencies(input: HealthProbeInput): HealthDepende
       requiredForApi: true,
       check: async () => {
         const rows = await input.queryDatabase(
-          'SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY finished_at DESC LIMIT 1',
+          'SELECT migration_name FROM app_private.schema_version WHERE singleton = true',
         )
         if (rows[0]?.migration_name !== input.expectedMigration) {
           throw new Error('HEALTH_MIGRATION_MISMATCH')
