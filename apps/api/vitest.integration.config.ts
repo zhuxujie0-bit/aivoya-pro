@@ -1,6 +1,20 @@
 import { defineConfig } from 'vitest/config'
+import { fileURLToPath } from 'node:url'
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      '@aivoya/database/testing': fileURLToPath(
+        new URL(
+          '../../packages/database/src/testing/index.ts',
+          import.meta.url,
+        ),
+      ),
+      '@aivoya/database': fileURLToPath(
+        new URL('../../packages/database/src/index.ts', import.meta.url),
+      ),
+    },
+  },
   test: {
     env: { APP_ENV: 'test' },
     fileParallelism: false,
