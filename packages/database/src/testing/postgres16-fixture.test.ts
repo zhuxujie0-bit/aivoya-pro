@@ -101,6 +101,30 @@ describe('retryHostPortBinding', () => {
     expect(result).toBe('started')
     expect(attempts).toBe(2)
   })
+
+  it.each([
+    'Timed out after 60000ms while waiting for container ports to be bound to the host',
+    'Bind for 0.0.0.0:55101 failed: port is already allocated',
+  ])('does not retry a PG port error in the Ryuk retry path: %s', async (message) => {
+    const error = new Error(message)
+    let generated = 0
+    let started = 0
+
+    await expect(retryRyukPortBinding({
+      excludedPorts: [5432],
+      generatePort: async () => {
+        generated += 1
+        return 55100
+      },
+      start: async () => {
+        started += 1
+        throw error
+      },
+    })).rejects.toBe(error)
+
+    expect(generated).toBe(1)
+    expect(started).toBe(1)
+  })
 })
 
 describe('fixtureHostPortExclusions', () => {

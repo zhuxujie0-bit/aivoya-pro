@@ -76,7 +76,7 @@ function isPostgresHostPortBindingError(error: unknown): boolean {
 
 function isRyukPortBindingError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
-  return isPostgresHostPortBindingError(error) || message === 'Expected Reaper to map exposed port 8080'
+  return message === 'Expected Reaper to map exposed port 8080'
 }
 
 export interface PrismaCommandInvocation {
