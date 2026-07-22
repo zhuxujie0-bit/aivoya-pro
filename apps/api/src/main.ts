@@ -2,7 +2,8 @@ import 'reflect-metadata'
 import { loadNodeConfig } from '@aivoya/config'
 import { createErrorReporter, createProcessErrorBoundary } from '@aivoya/observability'
 import { bootstrapApi } from './bootstrap.js'
-import { shutdownApi } from './observability/api-shutdown.js'
+import { SseConnectionRegistry } from './events/sse-connection-registry.js'
+import { createApiShutdownOptions, installApiShutdown } from './lifecycle/graceful-shutdown.js'
 
 let config
 try {
@@ -25,14 +26,13 @@ process.once('unhandledRejection', (error) => {
 
 try {
   const app = await bootstrapApi({ config, errorReporter: reporter })
-  let closing = false
-  const shutdown = async () => {
-    if (closing) return
-    closing = true
-    await shutdownApi(app, reporter, terminal, (code) => process.exit(code))
-  }
-  process.once('SIGINT', () => void shutdown())
-  process.once('SIGTERM', () => void shutdown())
+  installApiShutdown(createApiShutdownOptions({
+    httpServer: app.getHttpServer() as { close(): unknown },
+    sseConnections: app.get(SseConnectionRegistry),
+    application: app,
+    reporter,
+    forceExit: (code) => process.exit(code),
+  }))
 } catch (error) {
   await terminal.handle(error, { code: 'API_STARTUP_FAILURE' })
 }

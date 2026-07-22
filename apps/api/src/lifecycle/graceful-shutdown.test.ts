@@ -1,18 +1,23 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createApiShutdown } from './graceful-shutdown.js'
+import { createApiShutdown, createApiShutdownOptions } from './graceful-shutdown.js'
 
 describe('createApiShutdown', () => {
   it('closes API resources in dependency-safe order', async () => {
     const calls: string[] = []
-    const shutdown = createApiShutdown({
-      stopAccepting: async () => { calls.push('stopAccepting') },
-      broadcastShutdown: async () => { calls.push('broadcastShutdown') },
-      closeSse: async () => { calls.push('closeSse') },
-      closeDatabase: async () => { calls.push('closeDatabase') },
-      flushErrors: async () => { calls.push('flushErrors') },
-      logFailure: vi.fn(),
-      forceExit: vi.fn(),
-    })
+    const forceExit = vi.fn()
+    const shutdown = createApiShutdown(createApiShutdownOptions({
+      httpServer: { close: () => { calls.push('stopAccepting') } },
+      sseConnections: {
+        broadcastShutdown: async () => { calls.push('broadcastShutdown') },
+        closeAll: async () => { calls.push('closeSse') },
+      },
+      application: { close: async () => { calls.push('closeDatabase') } },
+      reporter: {
+        capture: vi.fn(),
+        flush: async () => { calls.push('flushErrors'); return true },
+      },
+      forceExit,
+    }))
 
     await shutdown()
 
@@ -23,6 +28,7 @@ describe('createApiShutdown', () => {
       'closeDatabase',
       'flushErrors',
     ])
+    expect(forceExit).not.toHaveBeenCalled()
   })
 
   it('forces exit when shutdown is requested twice', async () => {

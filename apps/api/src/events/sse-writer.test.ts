@@ -5,6 +5,17 @@ import { describe, expect, it, vi } from 'vitest'
 import { SseWriter } from './sse-writer.js'
 
 describe('SseWriter', () => {
+  it('writes the server shutdown control event', async () => {
+    const response = new FakeResponse(true)
+    const writer = new SseWriter(response.asResponse(), reliability({}))
+
+    await writer.shutdown()
+
+    expect(response.write).toHaveBeenCalledWith(
+      'event: shutdown\ndata: {"reason":"server_shutdown"}\n\n',
+    )
+  })
+
   it('rejects a frame that exceeds the configured byte budget', async () => {
     const response = new FakeResponse(true)
     const writer = new SseWriter(response.asResponse(), reliability({

@@ -1,3 +1,5 @@
+import { flushErrorReporter, type ErrorReporter } from '@aivoya/observability'
+
 export interface ApiShutdownOptions {
   stopAccepting(): Promise<void>
   broadcastShutdown(): Promise<void>
@@ -6,6 +8,29 @@ export interface ApiShutdownOptions {
   flushErrors(timeoutMs: number): Promise<unknown>
   logFailure(error: unknown): void
   forceExit(code: number): void
+}
+
+export interface ApiShutdownResources {
+  httpServer: { close(): unknown }
+  sseConnections: {
+    broadcastShutdown(): Promise<void>
+    closeAll(): Promise<void>
+  }
+  application: { close(): Promise<void> }
+  reporter: ErrorReporter
+  forceExit(code: number): void
+}
+
+export function createApiShutdownOptions(resources: ApiShutdownResources): ApiShutdownOptions {
+  return {
+    stopAccepting: async () => { resources.httpServer.close() },
+    broadcastShutdown: () => resources.sseConnections.broadcastShutdown(),
+    closeSse: () => resources.sseConnections.closeAll(),
+    closeDatabase: () => resources.application.close(),
+    flushErrors: (timeoutMs) => flushErrorReporter(resources.reporter, timeoutMs),
+    logFailure: (error) => resources.reporter.capture(error, { code: 'API_SHUTDOWN_FAILURE' }),
+    forceExit: resources.forceExit,
+  }
 }
 
 export function createApiShutdown(options: ApiShutdownOptions): () => Promise<void> {

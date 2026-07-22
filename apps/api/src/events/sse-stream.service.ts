@@ -38,9 +38,16 @@ export class SseStreamService {
   async stream(input: StreamInput): Promise<void> {
     let release: (() => void) | undefined
     let subscription: PgEventSubscription | undefined
+    let writer: SseWriter | undefined
     try {
       try {
-        release = this.registry.acquire(input.auth.actorId, input.auth.tenantId)
+        release = this.registry.acquire(input.auth.actorId, input.auth.tenantId, {
+          notifyShutdown: async () => { await writer?.shutdown() },
+          close: async () => {
+            await subscription?.close()
+            if (input.response.headersSent && !input.response.writableEnded) input.response.end()
+          },
+        })
       } catch (error: unknown) {
         if (error instanceof SseConnectionLimitError) {
           throw new HttpException({ code: error.code }, 429)
@@ -71,6 +78,7 @@ export class SseStreamService {
         throw new HttpException({ code: 'EVENT_BACKLOG_TOO_LARGE' }, 409)
       }
 
+      writer = new SseWriter(input.response, this.config.reliability)
       input.response.status(200).set({
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache, no-transform',
@@ -78,7 +86,7 @@ export class SseStreamService {
         'X-Accel-Buffering': 'no',
       }).flushHeaders()
 
-      await this.runStream(input, transactionContext, subscription)
+      await this.runStream(input, transactionContext, subscription, writer)
     } catch (error: unknown) {
       if (!(error instanceof SseWriteError && error.code === 'SSE_CLOSED')
         && !(error instanceof PgEventListenerClosedError)) throw error
@@ -93,9 +101,9 @@ export class SseStreamService {
     input: StreamInput,
     transactionContext: { tenantId: string; actorId: string; requestId: string },
     subscription: PgEventSubscription,
+    writer: SseWriter,
   ): Promise<void> {
     const reliable = this.config.reliability
-    const writer = new SseWriter(input.response, reliable)
     const startedAt = Date.now()
     const lifetimeAt = startedAt + reliable.sseMaxLifetimeMs
     let heartbeatAt = startedAt + reliable.sseHeartbeatMs

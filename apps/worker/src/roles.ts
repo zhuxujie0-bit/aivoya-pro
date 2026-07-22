@@ -16,6 +16,13 @@ export interface WorkerRoleDependencies {
   readonly reconciler?: WorkerLoopFactory
 }
 
+type ProcessorWorker = Pick<Worker<JobEnvelope>, 'waitUntilReady' | 'pause' | 'close'>
+
+export interface ProcessorWorkerRole extends DependencyProbe {
+  pause(): Promise<void>
+  drain(timeoutMs: number): Promise<boolean>
+}
+
 export function createWorkerRoles(
   config: NodeConfig,
   dependencies: WorkerRoleDependencies,
@@ -68,23 +75,53 @@ export function createProcessorWorkerRole(input: {
   redisConnection: Redis
   reliability: NodeConfig['reliability']
   runner: JobRunner
-}): DependencyProbe {
-  let worker: Worker<JobEnvelope> | undefined
+  createWorker?: () => ProcessorWorker
+}): ProcessorWorkerRole {
+  let worker: ProcessorWorker | undefined
+  let pausePromise: Promise<void> | undefined
+
+  const drain = async (timeoutMs: number): Promise<boolean> => {
+    const current = worker
+    if (!current) return true
+    if (!pausePromise) pausePromise = current.pause()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs))
+    })
+    const paused = pausePromise.then(() => true, () => false)
+    const graceful = await Promise.race([paused, deadline])
+    if (timer) clearTimeout(timer)
+    await current.close(!graceful)
+    if (worker === current) worker = undefined
+    pausePromise = undefined
+    return graceful
+  }
+
   return {
     async start() {
-      worker = new Worker<JobEnvelope>(input.queueName, (job) => input.runner.run(job), {
-        connection: input.redisConnection.duplicate(),
-        prefix: input.reliability.bullmqPrefix,
-        concurrency: input.reliability.workerConcurrency,
-        settings: {
-          backoffStrategy: (attemptsMade) => retryDelay(attemptsMade),
+      worker = input.createWorker?.() ?? new Worker<JobEnvelope>(
+        input.queueName,
+        (job) => input.runner.run(job),
+        {
+          connection: input.redisConnection.duplicate(),
+          prefix: input.reliability.bullmqPrefix,
+          concurrency: input.reliability.workerConcurrency,
+          settings: {
+            backoffStrategy: (attemptsMade) => retryDelay(attemptsMade),
+          },
         },
-      })
+      )
       await worker.waitUntilReady()
     },
+    async pause() {
+      if (!worker || pausePromise) return
+      pausePromise = worker.pause()
+      void pausePromise.catch(() => undefined)
+      await Promise.resolve()
+    },
+    drain,
     async stop() {
-      await worker?.close()
-      worker = undefined
+      await drain(30_000)
     },
   }
 }

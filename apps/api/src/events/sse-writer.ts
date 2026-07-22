@@ -30,6 +30,10 @@ export class SseWriter {
     return this.enqueue(`: heartbeat ${Date.now()}\n\n`)
   }
 
+  shutdown(): Promise<void> {
+    return this.enqueue('event: shutdown\ndata: {"reason":"server_shutdown"}\n\n')
+  }
+
   private enqueue(frame: string): Promise<void> {
     if (this.response.writableEnded || this.response.destroyed) {
       return Promise.reject(new SseWriteError('SSE_CLOSED'))

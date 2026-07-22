@@ -1,3 +1,5 @@
+import { flushErrorReporter, type ErrorReporter } from '@aivoya/observability'
+
 export interface WorkerShutdownOptions {
   pauseWorker(): Promise<void>
   stopDispatcher(): Promise<void>
@@ -7,6 +9,28 @@ export interface WorkerShutdownOptions {
   flushErrors(timeoutMs: number): Promise<unknown>
   logFailure(error: unknown): void
   forceExit(code: number): void
+}
+
+export interface WorkerShutdownResources {
+  processor?: { pause(): Promise<void>; drain(timeoutMs: number): Promise<boolean> }
+  dispatcher?: { stop(): Promise<void> }
+  reconciler?: { stop(): Promise<void> }
+  connections: { stop(): Promise<void> }
+  reporter: ErrorReporter
+  forceExit(code: number): void
+}
+
+export function createWorkerShutdownOptions(resources: WorkerShutdownResources): WorkerShutdownOptions {
+  return {
+    pauseWorker: async () => { await resources.processor?.pause() },
+    stopDispatcher: async () => { await resources.dispatcher?.stop() },
+    stopReconciler: async () => { await resources.reconciler?.stop() },
+    drainWorker: async (timeoutMs) => await resources.processor?.drain(timeoutMs) ?? true,
+    closeConnections: () => resources.connections.stop(),
+    flushErrors: (timeoutMs) => flushErrorReporter(resources.reporter, timeoutMs),
+    logFailure: (error) => resources.reporter.capture(error, { code: 'WORKER_SHUTDOWN_FAILURE' }),
+    forceExit: resources.forceExit,
+  }
 }
 
 export function createWorkerShutdown(options: WorkerShutdownOptions): () => Promise<void> {

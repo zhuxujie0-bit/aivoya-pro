@@ -4,12 +4,18 @@ import { createErrorReporter, createProcessErrorBoundary } from '@aivoya/observa
 import { randomUUID } from 'node:crypto'
 import { Redis } from 'ioredis'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
+import { createWorkerShutdownOptions, installWorkerShutdown } from './lifecycle/graceful-shutdown.js'
 import { OutboxDispatcher } from './outbox/outbox-dispatcher.js'
 import { JobReconciler } from './reconciler/job-reconciler.js'
 import { createWorkerRuntime } from './runtime.js'
-import { shutdownWorker } from './observability/worker-shutdown.js'
 import { closeJobQueue, createJobQueue } from './queues/job-queue.js'
-import { createAbortableLoopRole, createProcessorWorkerRole, createWorkerRoles } from './roles.js'
+import {
+  createAbortableLoopRole,
+  createProcessorWorkerRole,
+  createWorkerRoles,
+  type ProcessorWorkerRole,
+} from './roles.js'
+import type { DependencyProbe } from './runtime.js'
 import { JobRunner } from './processors/job-runner.js'
 import { createProcessorRegistry } from './processors/processor-registry.js'
 
@@ -50,31 +56,41 @@ const queueResource = {
   start: async () => undefined,
   stop: () => closeJobQueue(queue),
 }
+let processorRole: ProcessorWorkerRole | undefined
+let dispatcherRole: DependencyProbe | undefined
+let reconcilerRole: DependencyProbe | undefined
 const roles = createWorkerRoles(config, {
   queue,
-  processors: () => createProcessorWorkerRole({
-    queueName: queue.name,
-    redisConnection: queue.redisConnection,
-    reliability: config.reliability,
-    runner,
-  }),
-  outbox: () => createAbortableLoopRole((signal) => dispatcher.run(signal)),
-  reconciler: () => createAbortableLoopRole((signal) => reconciler.run(signal)),
+  processors: () => {
+    processorRole = createProcessorWorkerRole({
+      queueName: queue.name,
+      redisConnection: queue.redisConnection,
+      reliability: config.reliability,
+      runner,
+    })
+    return processorRole
+  },
+  outbox: () => {
+    dispatcherRole = createAbortableLoopRole((signal) => dispatcher.run(signal))
+    return dispatcherRole
+  },
+  reconciler: () => {
+    reconcilerRole = createAbortableLoopRole((signal) => reconciler.run(signal))
+    return reconcilerRole
+  },
 })
 const runtime = createWorkerRuntime([queueResource, dependencies, ...roles])
 try {
   await runtime.start()
   process.stdout.write('Aivoya worker runtime started\n')
+  installWorkerShutdown(createWorkerShutdownOptions({
+    ...(processorRole ? { processor: processorRole } : {}),
+    ...(dispatcherRole ? { dispatcher: dispatcherRole } : {}),
+    ...(reconcilerRole ? { reconciler: reconcilerRole } : {}),
+    connections: runtime,
+    reporter,
+    forceExit: (code) => process.exit(code),
+  }))
 } catch (error) {
   await terminal.handle(error, { code: 'WORKER_STARTUP_FAILURE' })
 }
-
-let closing = false
-async function shutdown() {
-  if (closing) process.exit(1)
-  closing = true
-  await shutdownWorker(runtime, reporter, terminal, (code) => process.exit(code))
-}
-
-process.once('SIGINT', () => void shutdown())
-process.once('SIGTERM', () => void shutdown())

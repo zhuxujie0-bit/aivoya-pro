@@ -1,7 +1,7 @@
 import type { NodeConfig } from '@aivoya/config'
 import { describe, expect, it, vi } from 'vitest'
 import { createWorkerRuntime, type DependencyProbe } from './runtime.js'
-import { createAbortableLoopRole, createWorkerRoles } from './roles.js'
+import { createAbortableLoopRole, createProcessorWorkerRole, createWorkerRoles } from './roles.js'
 
 function probe(name: string, calls: string[]): DependencyProbe {
   return {
@@ -68,5 +68,31 @@ describe('createWorkerRoles', () => {
 
     await expect(role.stop()).rejects.toThrow('dispatcher stopped with a failure')
     await expect(role.stop()).resolves.toBeUndefined()
+  })
+
+  it('pauses immediately and force-closes a processor after the drain deadline', async () => {
+    vi.useFakeTimers()
+    const pause = vi.fn(() => new Promise<void>(() => undefined))
+    const close = vi.fn(async () => undefined)
+    const role = createProcessorWorkerRole({
+      queueName: 'jobs',
+      redisConnection: {} as never,
+      reliability: {
+        bullmqPrefix: 'test',
+        workerConcurrency: 1,
+      } as NodeConfig['reliability'],
+      runner: {} as never,
+      createWorker: () => ({ waitUntilReady: async () => undefined, pause, close }),
+    })
+    await role.start()
+
+    await role.pause()
+    const draining = role.drain(30_000)
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    await expect(draining).resolves.toBe(false)
+    expect(pause).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledWith(true)
+    vi.useRealTimers()
   })
 })
