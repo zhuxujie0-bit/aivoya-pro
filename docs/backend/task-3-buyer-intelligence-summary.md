@@ -82,6 +82,8 @@ The Settings page now includes `买家情报源`, which shows:
 - Demo/live status
 - Local demo usage
 - Backend-only live API rule
+- Future backend API endpoint contracts
+- Redacted diagnostics request shape
 
 ## Live API Activation Later
 
@@ -112,6 +114,24 @@ VITE_APOLLO_CONFIGURED=true
 
 Do not put real API keys in `VITE_` variables.
 
+## API Bridge Contracts
+
+The frontend now has typed route builders for the future backend API:
+
+```text
+GET  /api/v1/buyer-intelligence/providers/status
+POST /api/v1/buyer-intelligence/providers/importyeti/test
+POST /api/v1/buyer-intelligence/providers/apollo/test
+POST /api/v1/buyer-intelligence/searches
+GET  /api/v1/buyer-intelligence/searches/:searchId/results
+GET  /api/v1/buyer-intelligence/buyers/:buyerId
+POST /api/v1/buyer-intelligence/buyers/:buyerId/campaign-handoff
+GET  /api/v1/buyer-intelligence/provider-usage
+```
+
+Write and diagnostic requests include an `Idempotency-Key` header.
+The diagnostics request redacts configured secrets before display or copy.
+
 ## Local Demo Storage
 
 Demo continuity uses local storage keys:
@@ -139,6 +159,7 @@ Production should move these records into tenant-scoped backend storage.
 ## Remaining Work After UI Review
 
 - Replace demo provider execution with backend ImportYeti routes.
+- Implement the backend API bridge routes listed above.
 - Persist searches, buyers, evidence, usage, and campaign handoffs server-side.
 - Add real provider usage ledger and cache records.
 - Add live Apollo contact enrichment after key setup.

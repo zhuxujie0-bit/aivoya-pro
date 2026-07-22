@@ -5,8 +5,11 @@ import { CheckCircle2, Copy, Database, ExternalLink, KeyRound, Linkedin, Search,
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
+  BUYER_INTELLIGENCE_API_ENDPOINTS,
+  buildBuyerProviderDiagnosticRequest,
   buildBuyerProviderReadiness,
   buildBuyerUsageSnapshot,
+  classifyBuyerProviderBridge,
   getBuyerCampaignHandoffs,
   getSavedBuyerLeads,
   type BuyerProviderKey,
@@ -31,6 +34,12 @@ export function BuyerIntelligenceProviderSection() {
     runtime: 'browser',
     env: readBrowserProviderEnv(),
   }), [])
+  const bridgeState = useMemo(() => classifyBuyerProviderBridge({
+    runtime: 'browser',
+    hasBackendBaseUrl: Boolean(readBrowserProviderEnv().API_BASE_URL),
+    tradeDataProvider: readBrowserProviderEnv().TRADE_DATA_PROVIDER,
+    hasImportYetiKey: Boolean(readBrowserProviderEnv().IMPORTYETI_API_KEY),
+  }), [])
   const usage = useMemo(() => buildBuyerUsageSnapshot({
     savedBuyerCount: savedLeads.length,
     campaignDraftCount: handoffs.length,
@@ -51,6 +60,32 @@ export function BuyerIntelligenceProviderSection() {
     navigator.clipboard?.writeText(value)
       .then(() => toast.success('环境变量模板已复制'))
       .catch(() => toast.info('可手动复制环境变量模板', { description: value }))
+  }
+  const copyBackendEndpoints = () => {
+    const value = [
+      `GET  ${BUYER_INTELLIGENCE_API_ENDPOINTS.providerStatus}`,
+      `POST ${BUYER_INTELLIGENCE_API_ENDPOINTS.importYetiTest}`,
+      `POST ${BUYER_INTELLIGENCE_API_ENDPOINTS.apolloTest}`,
+      `POST ${BUYER_INTELLIGENCE_API_ENDPOINTS.searches}`,
+      `GET  ${BUYER_INTELLIGENCE_API_ENDPOINTS.searchResults(':searchId')}`,
+      `GET  ${BUYER_INTELLIGENCE_API_ENDPOINTS.buyerDossier(':buyerId')}`,
+      `POST ${BUYER_INTELLIGENCE_API_ENDPOINTS.campaignHandoff(':buyerId')}`,
+      `GET  ${BUYER_INTELLIGENCE_API_ENDPOINTS.usage}`,
+    ].join('\n')
+    navigator.clipboard?.writeText(value)
+      .then(() => toast.success('后端接口清单已复制'))
+      .catch(() => toast.info('可手动复制接口清单', { description: value }))
+  }
+  const copyImportYetiDiagnostic = () => {
+    const request = buildBuyerProviderDiagnosticRequest({
+      provider: 'importyeti',
+      idempotencyKey: 'diagnostic-importyeti-current-tenant',
+      envPreview: readBrowserProviderEnv(),
+    })
+    const value = JSON.stringify(request, null, 2)
+    navigator.clipboard?.writeText(value)
+      .then(() => toast.success('ImportYeti 诊断请求已复制'))
+      .catch(() => toast.info('可手动复制诊断请求', { description: value.slice(0, 160) }))
   }
 
   return (
@@ -148,13 +183,34 @@ export function BuyerIntelligenceProviderSection() {
       </div>
 
       <div className="mt-4 rounded-lg border border-sand-200 bg-sand-50 p-4">
-        <p className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
-          <ServerCog size={15} />
-          上线连接原则
-        </p>
-        <p className="mt-1 text-caption text-sand-600">
-          API Key 只放在后端环境变量，不进入浏览器包。前端只调用你的 provider route，由后端完成鉴权、缓存、用量记录和错误映射。
-        </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+              <ServerCog size={15} />
+              后端 API 桥接
+            </p>
+            <p className="mt-1 text-caption text-sand-600">
+              {bridgeState.reason} API Key 只放在后端环境变量，不进入浏览器包。前端只调用你的 provider route，由后端完成鉴权、缓存、用量记录和错误映射。
+            </p>
+          </div>
+          <span className={cn(
+            'rounded-full px-2.5 py-1 text-caption font-semibold',
+            bridgeState.canUseLive ? 'bg-success-bg text-success' : 'bg-amber-100 text-amber-700',
+          )}
+          >
+            {bridgeState.label}
+          </span>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" className="cursor-pointer border-sand-300 text-sand-700" onClick={copyBackendEndpoints}>
+            <Copy size={13} />
+            复制后端接口
+          </Button>
+          <Button variant="outline" size="sm" className="cursor-pointer border-sand-300 text-sand-700" onClick={copyImportYetiDiagnostic}>
+            <Copy size={13} />
+            复制诊断请求
+          </Button>
+        </div>
       </div>
     </SettingsSection>
   )
@@ -170,5 +226,6 @@ function readBrowserProviderEnv() {
     IMPORTYETI_API_KEY: env.VITE_IMPORTYETI_CONFIGURED === 'true' ? '[configured server-side]' : '',
     APOLLO_API_KEY: env.VITE_APOLLO_CONFIGURED === 'true' ? '[configured server-side]' : '',
     IMPORTYETI_BASE_URL: env.VITE_IMPORTYETI_BASE_URL ?? '',
+    API_BASE_URL: env.VITE_API_BASE_URL ?? '',
   }
 }

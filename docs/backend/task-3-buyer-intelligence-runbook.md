@@ -45,6 +45,7 @@ Expected flow:
 8. Open `/#/leads` and confirm buyer-intelligence leads appear.
 9. Open `/#/campaigns` and confirm `买家情报待启动活动` appears.
 10. Open `/#/settings`, then `买家情报源`, and confirm provider readiness and demo usage are visible.
+11. In `买家情报源`, copy `后端接口` and `诊断请求` if you are preparing the backend service.
 
 ## Demo Mode
 
@@ -81,6 +82,7 @@ The API key must stay server-side. Do not expose it through `VITE_` variables.
 Frontend-safe status flags can be used only to show configuration state:
 
 ```bash
+VITE_API_BASE_URL=https://your-api.example.com
 VITE_TRADE_DATA_PROVIDER=importyeti
 VITE_IMPORTYETI_CONFIGURED=true
 ```
@@ -116,6 +118,32 @@ Do not mark inferred emails as verified.
 - Cache repeated searches before spending external credits.
 - Shipment details should load only when requested.
 - Errors should use the Task 3 provider error taxonomy from `contracts.ts`.
+
+## Future Backend API Bridge
+
+This repo is currently a Vite single-page frontend. Live provider calls require a separate backend API service.
+
+The frontend now defines these route contracts:
+
+```text
+GET  /api/v1/buyer-intelligence/providers/status
+POST /api/v1/buyer-intelligence/providers/importyeti/test
+POST /api/v1/buyer-intelligence/providers/apollo/test
+POST /api/v1/buyer-intelligence/searches
+GET  /api/v1/buyer-intelligence/searches/:searchId/results
+GET  /api/v1/buyer-intelligence/buyers/:buyerId
+POST /api/v1/buyer-intelligence/buyers/:buyerId/campaign-handoff
+GET  /api/v1/buyer-intelligence/provider-usage
+```
+
+Backend implementation requirements:
+
+- Accept `Idempotency-Key` on write/diagnostic routes.
+- Read live keys only from server environment variables.
+- Redact secrets in logs and API responses.
+- Record provider usage and cache state per tenant/user/search.
+- Return normalized buyer-intelligence contracts, not raw ImportYeti or Apollo response objects.
+- Fall back to demo/mock mode when provider configuration is absent.
 
 ## Current Local Storage Keys
 
