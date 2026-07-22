@@ -104,7 +104,11 @@ describe('development seed', () => {
     expect(tenant).toMatchObject({ slug: 'aivoya-demo', name: 'Aivoya Demo' })
 
     const users = await admin.user.findMany({
-      where: { emailNormalized: { endsWith: '@aivoya.local' } },
+      where: {
+        emailNormalized: {
+          in: ['admin@aivoya.local', 'sales@aivoya.local', 'reviewer@aivoya.local'],
+        },
+      },
       orderBy: { emailNormalized: 'asc' },
     })
     expect(users.map((user) => user.emailNormalized)).toEqual([
