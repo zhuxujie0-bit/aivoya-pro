@@ -23,6 +23,15 @@ const schemaPath = fileURLToPath(new URL('../../prisma/schema.prisma', import.me
 const migrationsPath = fileURLToPath(new URL('../../prisma/migrations', import.meta.url))
 const activeFixtures = new Set<StartedPostgres16Fixture>()
 const randomPortGenerator = new RandomPortGenerator()
+export const MAX_HOST_PORT_START_ATTEMPTS = 3
+
+export type HostPortGenerator = (excludedPorts: readonly number[]) => Promise<number>
+
+export interface HostPortBindingRetryOptions<T> {
+  readonly excludedPorts: readonly number[]
+  readonly generatePort: HostPortGenerator
+  readonly start: (hostPort: number) => Promise<T>
+}
 
 export async function generateRandomHostPort(excludedPorts: readonly number[] = []): Promise<number> {
   let port: number
@@ -30,6 +39,28 @@ export async function generateRandomHostPort(excludedPorts: readonly number[] = 
     port = await randomPortGenerator.generatePort()
   } while (excludedPorts.includes(port))
   return port
+}
+
+export function fixtureHostPortExclusions(environment: NodeJS.ProcessEnv = process.env): number[] {
+  const ryukPort = Number(environment.TESTCONTAINERS_RYUK_PORT)
+  return Number.isSafeInteger(ryukPort) && ryukPort > 0 ? [5432, ryukPort] : [5432]
+}
+
+export async function retryHostPortBinding<T>(options: HostPortBindingRetryOptions<T>): Promise<T> {
+  for (let attempt = 0; attempt < MAX_HOST_PORT_START_ATTEMPTS; attempt += 1) {
+    const hostPort = await options.generatePort(options.excludedPorts)
+    try {
+      return await options.start(hostPort)
+    } catch (error: unknown) {
+      if (!isHostPortBindingError(error) || attempt === MAX_HOST_PORT_START_ATTEMPTS - 1) throw error
+    }
+  }
+  throw new Error('Host port retry loop exhausted unexpectedly')
+}
+
+function isHostPortBindingError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return /port is already allocated|address already in use|bind .*failed|failed to bind|Timed out .*waiting for container ports to be bound to the host|Expected Reaper to map exposed port 8080/i.test(message)
 }
 
 export interface PrismaCommandInvocation {
@@ -225,20 +256,23 @@ async function createTemporaryMigrationWorkspace(): Promise<{ directory: string;
 export async function startPostgres16Fixture(options: Postgres16FixtureOptions = {}): Promise<StartedPostgres16Fixture> {
   const adminUsername = options.adminUsername ?? 'postgres'
   const adminPassword = password()
-  const hostPort = await generateRandomHostPort([5432])
-  const container = await new GenericContainer('postgres:16-alpine')
-    .withEnvironment({
-      POSTGRES_DB: 'aivoya',
-      POSTGRES_USER: adminUsername,
-      POSTGRES_PASSWORD: adminPassword,
-    })
-    .withExposedPorts({ container: 5432, host: hostPort })
-    .withStartupTimeout(60_000)
-    .withWaitStrategy(Wait.forAll([
-      Wait.forListeningPorts(),
-      Wait.forLogMessage(/database system is ready to accept connections/, 2),
-    ]))
-    .start()
+  const container = await retryHostPortBinding({
+    excludedPorts: fixtureHostPortExclusions(),
+    generatePort: generateRandomHostPort,
+    start: (hostPort) => new GenericContainer('postgres:16-alpine')
+      .withEnvironment({
+        POSTGRES_DB: 'aivoya',
+        POSTGRES_USER: adminUsername,
+        POSTGRES_PASSWORD: adminPassword,
+      })
+      .withExposedPorts({ container: 5432, host: hostPort })
+      .withStartupTimeout(60_000)
+      .withWaitStrategy(Wait.forAll([
+        Wait.forListeningPorts(),
+        Wait.forLogMessage(/database system is ready to accept connections/, 2),
+      ]))
+      .start(),
+  })
   const fixture = new Fixture(
     container,
     container.getHost(),
