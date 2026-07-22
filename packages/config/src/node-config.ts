@@ -19,6 +19,19 @@ export interface NodeConfig {
   readonly readinessRedisRequired: boolean
   readonly s3HealthUrl: string | undefined
   readonly mailpitHealthUrl: string | undefined
+  readonly storage: Readonly<{
+    enabled: boolean
+    endpoint: string | undefined
+    region: string | undefined
+    accessKeyId: string | undefined
+    secretAccessKey: string | undefined
+    bucket: string | undefined
+    forcePathStyle: boolean
+    signedUrlTtlSeconds: number
+    uploadTtlSeconds: number
+    maxBytes: number
+    partSizeBytes: number
+  }>
   readonly sentry: Readonly<{
     dsn: string | undefined
     environment: string
@@ -57,7 +70,17 @@ const EnvironmentInputSchema = z.object({
   SENTRY_RELEASE: z.string().min(1).optional(),
   SENTRY_TRACES_SAMPLE_RATE: z.coerce.number().min(0).max(1).optional(),
   READINESS_REDIS_REQUIRED: z.stringbool().default(false),
+  PHASE_ONE_ENABLED: z.stringbool().default(false),
   S3_ENDPOINT: z.string().url().optional(),
+  S3_REGION: z.string().min(1).optional(),
+  S3_ACCESS_KEY_ID: z.string().min(1).optional(),
+  S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  S3_BUCKET: z.string().min(3).max(63).optional(),
+  S3_FORCE_PATH_STYLE: z.stringbool().default(false),
+  S3_SIGNED_URL_TTL_SECONDS: z.coerce.number().int().positive().max(900).default(600),
+  UPLOAD_TTL_SECONDS: z.coerce.number().int().positive().max(86_400).default(86_400),
+  UPLOAD_MAX_BYTES: z.coerce.number().int().positive().max(5_497_558_138_880).default(1_073_741_824),
+  UPLOAD_PART_SIZE_BYTES: z.coerce.number().int().min(5_242_880).max(5_368_709_120).default(8_388_608),
   MAILPIT_HEALTH_URL: z.string().url().optional(),
   BULLMQ_PREFIX: z.string().min(1).optional(),
   WORKER_ROLES: z.string().default('processors,outbox,reconciler'),
@@ -105,6 +128,22 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
   const workerRoles = parsed.WORKER_ROLES.split(',').map((role) => role.trim()).filter(Boolean)
   if (workerRoles.some((role) => !allowedRoles.has(role as never))) throw new Error('WORKER_ROLES contains an unsupported role')
   if (parsed.APP_ENV === 'production' && parsed.AIVOYA_FAULT_POINT) throw new Error('AIVOYA_FAULT_POINT is forbidden in production')
+  if (parsed.PHASE_ONE_ENABLED) {
+    const requiredStorageSettings = [
+      ['S3_ENDPOINT', parsed.S3_ENDPOINT],
+      ['S3_REGION', parsed.S3_REGION],
+      ['S3_ACCESS_KEY_ID', parsed.S3_ACCESS_KEY_ID],
+      ['S3_SECRET_ACCESS_KEY', parsed.S3_SECRET_ACCESS_KEY],
+      ['S3_BUCKET', parsed.S3_BUCKET],
+    ] as const
+    const missing = requiredStorageSettings
+      .filter(([, value]) => !value)
+      .map(([name]) => name)
+    if (missing.length > 0) throw new Error(`${missing.join(', ')} required when PHASE_ONE_ENABLED=true`)
+  }
+  if (Math.ceil(parsed.UPLOAD_MAX_BYTES / parsed.UPLOAD_PART_SIZE_BYTES) > 10_000) {
+    throw new Error('UPLOAD_MAX_BYTES requires more than 10,000 multipart parts')
+  }
 
   const reliability: NodeConfig['reliability'] = {
     bullmqPrefix: parsed.BULLMQ_PREFIX ?? `aivoya:${parsed.APP_ENV}`,
@@ -156,6 +195,19 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
     readinessRedisRequired: parsed.READINESS_REDIS_REQUIRED,
     s3HealthUrl: parsed.S3_ENDPOINT ? new URL('/minio/health/live', parsed.S3_ENDPOINT).toString() : undefined,
     mailpitHealthUrl: parsed.MAILPIT_HEALTH_URL,
+    storage: {
+      enabled: parsed.PHASE_ONE_ENABLED,
+      endpoint: parsed.S3_ENDPOINT,
+      region: parsed.S3_REGION,
+      accessKeyId: parsed.S3_ACCESS_KEY_ID,
+      secretAccessKey: parsed.S3_SECRET_ACCESS_KEY,
+      bucket: parsed.S3_BUCKET,
+      forcePathStyle: parsed.S3_FORCE_PATH_STYLE,
+      signedUrlTtlSeconds: parsed.S3_SIGNED_URL_TTL_SECONDS,
+      uploadTtlSeconds: parsed.UPLOAD_TTL_SECONDS,
+      maxBytes: parsed.UPLOAD_MAX_BYTES,
+      partSizeBytes: parsed.UPLOAD_PART_SIZE_BYTES,
+    },
     sentry: {
       dsn: parsed.SENTRY_DSN,
       environment: parsed.SENTRY_ENVIRONMENT ?? parsed.APP_ENV,

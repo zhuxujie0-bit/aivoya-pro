@@ -81,4 +81,60 @@ describe('loadNodeConfig', () => {
       IDEMPOTENCY_RESPONSE_MAX_BYTES: '65537',
     }, 'api')).toThrow()
   })
+
+  it('fails closed when phase-one storage is enabled without credentials', () => {
+    expect(() => loadNodeConfig({
+      ...base,
+      PHASE_ONE_ENABLED: 'true',
+      S3_BUCKET: 'aivoya',
+    }, 'api')).toThrow(/S3_/)
+  })
+
+  it('loads bounded phase-one storage settings without exposing them in health URLs', () => {
+    const config = loadNodeConfig({
+      ...base,
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'http://127.0.0.1:9000',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya',
+      S3_FORCE_PATH_STYLE: 'true',
+    }, 'api')
+
+    expect(config.storage).toMatchObject({
+      enabled: true,
+      endpoint: 'http://127.0.0.1:9000',
+      region: 'us-east-1',
+      bucket: 'aivoya',
+      forcePathStyle: true,
+      signedUrlTtlSeconds: 600,
+      uploadTtlSeconds: 86_400,
+      maxBytes: 1_073_741_824,
+      partSizeBytes: 8_388_608,
+    })
+    expect(config.s3HealthUrl).not.toContain('access-key')
+    expect(config.s3HealthUrl).not.toContain('secret-key')
+  })
+
+  it('bounds signed URL and multipart settings', () => {
+    const storage = {
+      ...base,
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'http://127.0.0.1:9000',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya',
+    }
+
+    expect(() => loadNodeConfig({ ...storage, S3_SIGNED_URL_TTL_SECONDS: '3600' }, 'api')).toThrow()
+    expect(() => loadNodeConfig({ ...storage, UPLOAD_TTL_SECONDS: '86401' }, 'api')).toThrow()
+    expect(() => loadNodeConfig({ ...storage, UPLOAD_PART_SIZE_BYTES: '5242879' }, 'api')).toThrow()
+    expect(() => loadNodeConfig({
+      ...storage,
+      UPLOAD_MAX_BYTES: String(5_242_880 * 10_001),
+      UPLOAD_PART_SIZE_BYTES: '5242880',
+    }, 'api')).toThrow(/10,000/)
+  })
 })
