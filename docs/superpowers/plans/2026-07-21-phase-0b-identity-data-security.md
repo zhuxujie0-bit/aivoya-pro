@@ -338,10 +338,12 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createDatabaseClient,
-  getPostgres16Fixture,
-  type Postgres16Fixture,
   type PrismaClient,
 } from './index.js';
+import {
+  getPostgres16Fixture,
+  type Postgres16Fixture,
+} from './testing/index.js';
 
 describe('identity schema', () => {
   let fixture: Postgres16Fixture;
@@ -646,11 +648,13 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createDatabaseClient,
-  getPostgres16Fixture,
   getPrismaClient,
-  type Postgres16Fixture,
   type PrismaClient,
 } from './index.js';
+import {
+  getPostgres16Fixture,
+  type Postgres16Fixture,
+} from './testing/index.js';
 import { withTenantTransaction } from './tenant-transaction.js';
 
 describe('tenant FORCE RLS', () => {
