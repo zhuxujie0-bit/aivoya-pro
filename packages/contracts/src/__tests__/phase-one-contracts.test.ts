@@ -173,6 +173,20 @@ describe('phase one public contracts', () => {
       market: 'DE',
       targetRole: 'Procurement',
     }).kind).toBe('COPY')
+    expect(createAssetRequestSchema.parse({
+      kind: 'DOCUMENT',
+      uploadId: FILE_ID,
+      title: 'Product manual',
+    }).kind).toBe('DOCUMENT')
+    expect(() => createAssetRequestSchema.parse({
+      kind: 'COPY', uploadId: FILE_ID, title: 'Invalid copy',
+    })).toThrow()
+    expect(() => createAssetRequestSchema.parse({
+      kind: 'DOCUMENT', body: 'Invalid binary body', title: 'Invalid document',
+    })).toThrow()
+    expect(() => createAssetRequestSchema.parse({
+      kind: 'DOCUMENT', uploadId: FILE_ID, body: 'Mixed payload', title: 'Invalid document',
+    })).toThrow()
     expect(generateTextRequestSchema.parse({
       productId: PRODUCT_ID,
       purpose: 'EMAIL',

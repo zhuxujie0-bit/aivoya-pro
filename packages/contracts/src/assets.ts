@@ -47,8 +47,14 @@ export const createAssetRequestSchema = z.object({
   channel: assetChannelSchema.optional(),
   market: z.string().trim().min(1).max(64).optional(),
   targetRole: z.string().trim().min(1).max(120).optional(),
-}).strict().refine(({ body, uploadId }) => body !== undefined || uploadId !== undefined, {
-  message: 'Asset content or completed upload is required',
+}).strict().superRefine(({ kind, body, uploadId }, context) => {
+  const validSource = kind === 'COPY'
+    ? body !== undefined && uploadId === undefined
+    : uploadId !== undefined && body === undefined
+  if (!validSource) context.addIssue({
+    code: 'custom',
+    message: 'COPY assets require body only; binary assets require a completed upload only',
+  })
 })
 
 export const updateAssetRequestSchema = z.object({
