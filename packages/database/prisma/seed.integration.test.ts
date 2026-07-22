@@ -96,6 +96,7 @@ describe('development seed', () => {
       DEV_SEED_PASSWORD: password,
       DATABASE_DIRECT_URL: getPostgres16Fixture().urls.migrator,
     }
+    const securityEventsBefore = await admin.securityEvent.count()
 
     await seedDevelopmentDatabase(env)
     await seedDevelopmentDatabase(env)
@@ -176,9 +177,9 @@ describe('development seed', () => {
     })
     expect(bucket).toMatchObject({ limitValue: 1000n, usedValue: 0n, reservedValue: 0n })
 
-    expect(await admin.session.count()).toBe(0)
-    expect(await admin.usageLedger.count()).toBe(0)
-    expect(await admin.auditEvent.count()).toBe(0)
-    expect(await admin.securityEvent.count()).toBe(0)
+    expect(await admin.session.count({ where: { tenantId } })).toBe(0)
+    expect(await admin.usageLedger.count({ where: { tenantId } })).toBe(0)
+    expect(await admin.auditEvent.count({ where: { tenantId } })).toBe(0)
+    expect(await admin.securityEvent.count()).toBe(securityEventsBefore)
   })
 })
