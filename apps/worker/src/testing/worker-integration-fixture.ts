@@ -29,6 +29,7 @@ export interface WorkerIntegrationFixture {
   readonly tenants: TenantCatalog
   readonly reliability: NodeConfig['reliability']
   readonly runner: JobRunner
+  createRunner(processor: JobProcessor, quota?: QuotaService): JobRunner
   seedAcceptedEchoJob(): Promise<FixtureJob>
   seedQueuedEchoJob(input?: { input?: { text: string }; maxAttempts?: number }): Promise<FixtureJob>
   seedAcceptedEchoJobs(count: number): Promise<FixtureJob[]>
@@ -38,12 +39,14 @@ export interface WorkerIntegrationFixture {
   claimOutbox(job: FixtureJob, leaseUntil: Date): Promise<void>
   readOutbox(job: FixtureJob): Promise<{ status: string; leaseOwner: string | null; leaseUntil: Date | null }>
   bullJob(job: FixtureJob, attemptsMade: number): { data: { jobId: string; tenantId: string; generation: number; type: 'system.test.echo.v1'; schemaVersion: 1 }; attemptsMade: number }
-  readJob(job: FixtureJob): Promise<{ status: string; result: unknown; errorCode: string | null; attemptCount: number } | null>
+  readJob(job: FixtureJob): Promise<{ status: string; result: unknown; errorCode: string | null; attemptCount: number; progress: number } | null>
+  readAttempts(job: FixtureJob): Promise<Array<{ id: string; attemptNumber: number; outcome: string | null; finishedAt: Date | null }>>
   readEventNames(job: FixtureJob): Promise<string[]>
   countEchoResults(job: FixtureJob): Promise<number>
   countDeadLetters(job: FixtureJob): Promise<number>
   readTestJobQuota(): Promise<{ used: bigint; reserved: bigint }>
   readUsageLedger(job: FixtureJob): Promise<Array<{ action: string; operationKey: string; reserveOperationKey: string | null }>>
+  forceRequeue(job: FixtureJob): Promise<void>
   releaseOutboxLease(job: FixtureJob): Promise<void>
   observedLeaseDurations(): readonly number[]
   observeDispatcherSleeps(): { readonly delays: number[] }
@@ -178,6 +181,9 @@ export async function createWorkerIntegrationFixture(
     tenants,
     reliability,
     runner,
+    createRunner(processor, runnerQuota = new QuotaService()) {
+      return new JobRunner(new Map([['system.test.echo.v1', processor]]), reliability, runnerQuota)
+    },
     seedAcceptedEchoJob,
     async seedQueuedEchoJob(input) {
       const job = await seedAcceptedEchoJob(input)
@@ -232,7 +238,12 @@ export async function createWorkerIntegrationFixture(
     }),
     readJob: (job) => admin.backgroundJob.findUnique({
       where: { id: job.id },
-      select: { status: true, result: true, errorCode: true, attemptCount: true },
+      select: { status: true, result: true, errorCode: true, attemptCount: true, progress: true },
+    }),
+    readAttempts: (job) => admin.jobAttempt.findMany({
+      where: { tenantId: job.tenantId, backgroundJobId: job.id },
+      orderBy: { attemptNumber: 'asc' },
+      select: { id: true, attemptNumber: true, outcome: true, finishedAt: true },
     }),
     bullJob: (job, attemptsMade) => ({
       data: { jobId: job.id, tenantId: job.tenantId, generation: 0, type: 'system.test.echo.v1', schemaVersion: 1 },
@@ -257,6 +268,12 @@ export async function createWorkerIntegrationFixture(
         where: { tenantId: job.tenantId },
         orderBy: { createdAt: 'asc' },
         select: { action: true, operationKey: true, reserveOperationKey: true },
+      })
+    },
+    async forceRequeue(job) {
+      await admin.backgroundJob.update({
+        where: { id: job.id },
+        data: { status: 'QUEUED', heartbeatAt: null, resourceVersion: { increment: 1 } },
       })
     },
     async releaseOutboxLease(job) {

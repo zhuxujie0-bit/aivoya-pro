@@ -11,8 +11,22 @@ import {
 import { UnrecoverableError, type Job } from 'bullmq'
 import type { JobProcessor } from './echo.processor.js'
 import { classifyJobError, JobExecutionError, type JobErrorClassification } from './job-errors.js'
+import { executeProcessorWithTimeout } from './processor-execution.js'
 
 const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
+
+type ExecutionToken = { attemptNumber: number; resourceVersion: number }
+type ClaimedExecution = Readonly<{
+  input: Prisma.JsonValue
+  maxAttempts: number
+  token: ExecutionToken
+}>
+
+class JobInfrastructureError extends Error {
+  constructor(readonly cause: unknown) {
+    super('Job execution infrastructure failed')
+  }
+}
 
 export class JobRunner {
   private readonly events = new EventStore()
@@ -25,14 +39,57 @@ export class JobRunner {
 
   async run(bullJob: Job<JobEnvelope>): Promise<void> {
     const envelope = jobEnvelopeSchema.parse(bullJob.data)
-    const context = { tenantId: envelope.tenantId, actorId: SYSTEM_ACTOR_ID, requestId: randomUUID() }
-    const attemptNumber = bullJob.attemptsMade + 1
-    const persisted = await withTenantTransaction(context, async (tx) => {
+    const context = executionContext(envelope.tenantId)
+    const claimed = await this.claim(envelope, context)
+    if (claimed === null) return
+
+    const processor = this.processors.get(envelope.type)
+    if (!processor) {
+      return this.fail(envelope, claimed.token, claimed.maxAttempts,
+        new JobExecutionError('JOB_TYPE_DISABLED', 'Job type is not enabled in this environment', false))
+    }
+
+    const controller = new AbortController()
+    const heartbeat = setInterval(() => {
+      void this.heartbeat(envelope, claimed.token).catch(() => undefined)
+    }, this.reliability.jobHeartbeatMs)
+    let result: Awaited<ReturnType<JobProcessor['execute']>>
+    try {
+      const processorPromise = processor.execute(claimed.input, {
+        signal: controller.signal,
+        reportProgress: async (progress) => {
+          try {
+            await this.progress(envelope, claimed.token, progress)
+          } catch (caught) {
+            throw new JobInfrastructureError(caught)
+          }
+        },
+      })
+      result = await executeProcessorWithTimeout(
+        processorPromise,
+        controller,
+        this.reliability.jobTimeoutMs,
+      )
+    } catch (caught) {
+      if (caught instanceof JobInfrastructureError) throw caught.cause
+      return this.fail(envelope, claimed.token, claimed.maxAttempts, caught)
+    } finally {
+      clearInterval(heartbeat)
+    }
+
+    await this.succeed(envelope, claimed.token, result)
+  }
+
+  private async claim(
+    envelope: JobEnvelope,
+    context: ReturnType<typeof executionContext>,
+  ): Promise<ClaimedExecution | null> {
+    return withTenantTransaction(context, async (tx) => {
       const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: envelope.jobId } })
-      if (job.generation !== envelope.generation || isTerminal(job.status)) return null
+      if (job.tenantId !== envelope.tenantId || job.generation !== envelope.generation || isTerminal(job.status)) return null
       if (job.status === 'ACCEPTED') {
         const queued = await tx.backgroundJob.updateMany({
-          where: { id: job.id, generation: envelope.generation, status: 'ACCEPTED' },
+          where: { tenantId: envelope.tenantId, id: job.id, generation: envelope.generation, status: 'ACCEPTED' },
           data: { status: 'QUEUED', resourceVersion: { increment: 1 } },
         })
         if (queued.count === 1) {
@@ -43,134 +100,135 @@ export class JobRunner {
           }))
         }
       }
+
+      const startedAt = new Date()
       const transitioned = await tx.backgroundJob.updateMany({
-        where: { id: job.id, generation: envelope.generation, status: 'QUEUED' },
+        where: {
+          tenantId: envelope.tenantId,
+          id: job.id,
+          generation: envelope.generation,
+          status: 'QUEUED',
+          attemptCount: job.attemptCount,
+        },
         data: {
           status: 'RUNNING',
-          startedAt: job.startedAt ?? new Date(),
-          heartbeatAt: new Date(),
+          startedAt: job.startedAt ?? startedAt,
+          heartbeatAt: startedAt,
           progress: 0,
+          attemptCount: { increment: 1 },
           resourceVersion: { increment: 1 },
         },
       })
       if (transitioned.count === 0) return null
+
       const updated = await tx.backgroundJob.findUniqueOrThrow({ where: { id: job.id } })
       await this.events.append(tx, this.eventInput(updated, 'job.running', {
         jobId: updated.id,
         status: updated.status,
-        attempt: attemptNumber,
+        attempt: updated.attemptCount,
       }))
-      return updated
+      return {
+        input: updated.input,
+        maxAttempts: updated.maxAttempts,
+        token: { attemptNumber: updated.attemptCount, resourceVersion: updated.resourceVersion },
+      }
     })
-    if (persisted === null) return
-
-    const processor = this.processors.get(envelope.type)
-    if (!processor) {
-      return this.fail(envelope, attemptNumber, persisted.maxAttempts,
-        new JobExecutionError('JOB_TYPE_DISABLED', 'Job type is not enabled in this environment', false))
-    }
-
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(new JobExecutionError(
-      'JOB_TIMEOUT', `JOB_TIMEOUT after ${this.reliability.jobTimeoutMs}ms`, true,
-    )), this.reliability.jobTimeoutMs)
-    const heartbeat = setInterval(() => {
-      void withTenantTransaction(context, (tx) => tx.backgroundJob.updateMany({
-        where: { id: envelope.jobId, generation: envelope.generation, status: 'RUNNING' },
-        data: { heartbeatAt: new Date() },
-      })).catch(() => undefined)
-    }, this.reliability.jobHeartbeatMs)
-
-    try {
-      const result = await processor.execute(persisted.input, {
-        signal: controller.signal,
-        reportProgress: (progress) => this.progress(envelope, progress),
-      })
-      controller.signal.throwIfAborted()
-      await withTenantTransaction(context, async (tx) => {
-        const keys = jobQuotaOperationKeys(envelope.jobId, envelope.generation)
-        await this.quota.commit(tx, context, { operationKey: keys.commit, reserveOperationKey: keys.reserve })
-        await tx.echoJobResult.upsert({
-          where: { backgroundJobId: envelope.jobId },
-          create: {
-            tenantId: envelope.tenantId,
-            backgroundJobId: envelope.jobId,
-            echoed: result.echoed,
-            completedAt: new Date(result.completedAt),
-          },
-          update: {},
-        })
-        const changed = await tx.backgroundJob.updateMany({
-          where: { id: envelope.jobId, generation: envelope.generation, status: 'RUNNING' },
-          data: {
-            status: 'SUCCEEDED',
-            result,
-            progress: 100,
-            finishedAt: new Date(),
-            heartbeatAt: new Date(),
-            attemptCount: { increment: 1 },
-            resourceVersion: { increment: 1 },
-            errorCode: null,
-            errorMessage: null,
-          },
-        })
-        await this.appendAttempt(tx, envelope, attemptNumber, 'SUCCEEDED', null)
-        if (changed.count === 1) {
-          const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: envelope.jobId } })
-          await this.events.append(tx, this.eventInput(job, 'job.succeeded', { jobId: job.id, status: job.status, result }))
-        }
-      })
-    } catch (caught) {
-      await this.fail(
-        envelope,
-        attemptNumber,
-        persisted.maxAttempts,
-        controller.signal.aborted ? controller.signal.reason : caught,
-      )
-    } finally {
-      clearTimeout(timeout)
-      clearInterval(heartbeat)
-    }
   }
 
-  private async progress(envelope: JobEnvelope, progress: number): Promise<void> {
-    const context = { tenantId: envelope.tenantId, actorId: SYSTEM_ACTOR_ID, requestId: randomUUID() }
-    await withTenantTransaction(context, async (tx) => {
-      const job = await tx.backgroundJob.update({
-        where: { id: envelope.jobId },
+  private async heartbeat(envelope: JobEnvelope, token: ExecutionToken): Promise<void> {
+    const context = executionContext(envelope.tenantId)
+    await withTenantTransaction(context, (tx) => tx.backgroundJob.updateMany({
+        where: this.runningFence(envelope, token),
+        data: { heartbeatAt: new Date() },
+      }))
+  }
+
+  private async progress(envelope: JobEnvelope, token: ExecutionToken, progress: number): Promise<void> {
+    const context = executionContext(envelope.tenantId)
+    const resourceVersion = await withTenantTransaction(context, async (tx) => {
+      const changed = await tx.backgroundJob.updateMany({
+        where: this.runningFence(envelope, token),
         data: { progress, heartbeatAt: new Date(), resourceVersion: { increment: 1 } },
       })
+      if (changed.count === 0) return null
+      const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: envelope.jobId } })
       await this.events.append(tx, this.eventInput(job, 'job.progress', { jobId: job.id, progress }))
+      return job.resourceVersion
+    })
+    if (resourceVersion !== null) token.resourceVersion = resourceVersion
+  }
+
+  private async succeed(
+    envelope: JobEnvelope,
+    token: ExecutionToken,
+    result: Awaited<ReturnType<JobProcessor['execute']>>,
+  ): Promise<void> {
+    const context = executionContext(envelope.tenantId)
+    await withTenantTransaction(context, async (tx) => {
+      const changed = await tx.backgroundJob.updateMany({
+        where: this.runningFence(envelope, token),
+        data: {
+          status: 'SUCCEEDED',
+          result,
+          progress: 100,
+          finishedAt: new Date(),
+          heartbeatAt: new Date(),
+          resourceVersion: { increment: 1 },
+          errorCode: null,
+          errorMessage: null,
+        },
+      })
+      if (changed.count === 0) return
+
+      const keys = jobQuotaOperationKeys(envelope.jobId, envelope.generation)
+      await this.quota.commit(tx, context, { operationKey: keys.commit, reserveOperationKey: keys.reserve })
+      await tx.echoJobResult.upsert({
+        where: { backgroundJobId: envelope.jobId },
+        create: {
+          tenantId: envelope.tenantId,
+          backgroundJobId: envelope.jobId,
+          echoed: result.echoed,
+          completedAt: new Date(result.completedAt),
+        },
+        update: {},
+      })
+      await this.appendAttempt(tx, envelope, token, 'SUCCEEDED', null)
+      const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: envelope.jobId } })
+      await this.events.append(tx, this.eventInput(job, 'job.succeeded', {
+        jobId: job.id,
+        status: job.status,
+        result,
+      }))
     })
   }
 
   private async fail(
     envelope: JobEnvelope,
-    attemptNumber: number,
+    token: ExecutionToken,
     maxAttempts: number,
     caught: unknown,
-  ): Promise<never> {
+  ): Promise<void> {
     const classified = classifyJobError(caught)
-    const terminal = !classified.retryable || attemptNumber >= maxAttempts
-    const context = { tenantId: envelope.tenantId, actorId: SYSTEM_ACTOR_ID, requestId: randomUUID() }
-    await withTenantTransaction(context, async (tx) => {
-      await this.appendAttempt(tx, envelope, attemptNumber, terminal ? 'DEAD' : 'RETRY', classified)
-      if (terminal) {
-        const keys = jobQuotaOperationKeys(envelope.jobId, envelope.generation)
-        await this.quota.release(tx, context, { operationKey: keys.release, reserveOperationKey: keys.reserve })
-      }
-      const job = await tx.backgroundJob.update({
-        where: { id: envelope.jobId },
+    const terminal = !classified.retryable || token.attemptNumber >= maxAttempts
+    const context = executionContext(envelope.tenantId)
+    const changed = await withTenantTransaction(context, async (tx) => {
+      const transitioned = await tx.backgroundJob.updateMany({
+        where: this.runningFence(envelope, token),
         data: {
           status: terminal ? 'DEAD' : 'QUEUED',
-          attemptCount: { increment: 1 },
           errorCode: classified.code,
           errorMessage: classified.safeMessage,
           finishedAt: terminal ? new Date() : null,
+          heartbeatAt: terminal ? new Date() : null,
           resourceVersion: { increment: 1 },
         },
       })
+      if (transitioned.count === 0) return false
+
+      await this.appendAttempt(tx, envelope, token, terminal ? 'DEAD' : 'RETRY', classified, caught)
       if (terminal) {
+        const keys = jobQuotaOperationKeys(envelope.jobId, envelope.generation)
+        await this.quota.release(tx, context, { operationKey: keys.release, reserveOperationKey: keys.reserve })
         await tx.deadLetterEntry.create({
           data: {
             tenantId: envelope.tenantId,
@@ -181,40 +239,55 @@ export class JobRunner {
             safeError: { code: classified.code, message: classified.safeMessage },
           },
         })
+        const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: envelope.jobId } })
         await this.events.append(tx, this.eventInput(job, 'job.failed', {
           jobId: job.id,
           status: job.status,
           errorCode: classified.code,
         }))
       }
+      return true
     })
+
+    if (!changed) return
     if (terminal) throw new UnrecoverableError(`${classified.code}: ${classified.safeMessage}`)
     throw new Error(`${classified.code}: ${classified.safeMessage}`)
+  }
+
+  private runningFence(envelope: JobEnvelope, token: ExecutionToken) {
+    return {
+      tenantId: envelope.tenantId,
+      id: envelope.jobId,
+      generation: envelope.generation,
+      status: 'RUNNING' as const,
+      attemptCount: token.attemptNumber,
+      resourceVersion: token.resourceVersion,
+    }
   }
 
   private appendAttempt(
     tx: Prisma.TransactionClient,
     envelope: JobEnvelope,
-    attempt: number,
+    token: ExecutionToken,
     outcome: string,
     error: JobErrorClassification | null,
+    caught?: unknown,
   ) {
-    return tx.jobAttempt.createMany({
-      data: [{
+    return tx.jobAttempt.create({
+      data: {
         tenantId: envelope.tenantId,
         backgroundJobId: envelope.jobId,
         generation: envelope.generation,
-        attemptNumber: attempt,
+        attemptNumber: token.attemptNumber,
         workerId: process.env.HOSTNAME ?? `worker-${process.pid}`,
         startedAt: new Date(),
         finishedAt: new Date(),
         outcome,
-        errorClass: error ? 'JobExecutionError' : null,
+        errorClass: error === null ? null : caught instanceof Error ? caught.name : 'UnknownError',
         errorCode: error?.code ?? null,
         errorMessage: error?.safeMessage ?? null,
         durationMs: 0,
-      }],
-      skipDuplicates: true,
+      },
     })
   }
 
@@ -237,6 +310,10 @@ export class JobRunner {
       occurredAt: new Date(),
     }
   }
+}
+
+function executionContext(tenantId: string) {
+  return { tenantId, actorId: SYSTEM_ACTOR_ID, requestId: randomUUID() }
 }
 
 function isTerminal(status: string): boolean {
