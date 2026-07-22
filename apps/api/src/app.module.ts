@@ -17,6 +17,7 @@ import { SystemTestModule } from './system-test/system-test.module.js'
 import { EventsModule } from './events/events.module.js'
 import { SystemJobsModule } from './system-jobs/system-jobs.module.js'
 import { UploadsModule } from './uploads/uploads.module.js'
+import { ProductsModule } from './products/products.module.js'
 
 export const ERROR_REPORTER = Symbol('ERROR_REPORTER')
 
@@ -37,7 +38,9 @@ export class AppModule implements NestModule {
     const environmentImports = config.appEnv === 'development'
       ? [SystemTestModule.register(config)]
       : []
-    const phaseOneImports = config.storage.enabled ? [UploadsModule.register(config)] : []
+    const phaseOneImports = config.storage.enabled
+      ? [UploadsModule.register(config), ProductsModule.register(config)]
+      : []
     return {
       module: AppModule,
       imports: [

@@ -318,6 +318,7 @@ CREATE TABLE "generation_inputs" (
 
 -- CreateIndex
 CREATE INDEX "products_tenant_id_status_updated_at_idx" ON "products"("tenant_id", "status", "updated_at" DESC);
+CREATE INDEX "products_tenant_id_created_at_id_idx" ON "products"("tenant_id", "created_at" DESC, "id" DESC);
 
 -- CreateIndex
 CREATE UNIQUE INDEX "products_tenant_id_id_key" ON "products"("tenant_id", "id");
@@ -339,6 +340,7 @@ CREATE UNIQUE INDEX "file_uploads_tenant_id_consumer_type_consumer_id_key" ON "f
 
 -- CreateIndex
 CREATE INDEX "product_files_tenant_id_product_id_status_idx" ON "product_files"("tenant_id", "product_id", "status");
+CREATE INDEX "product_files_tenant_id_product_id_created_at_id_idx" ON "product_files"("tenant_id", "product_id", "created_at" DESC, "id" DESC);
 
 -- CreateIndex
 CREATE INDEX "product_files_tenant_id_supersedes_file_id_idx" ON "product_files"("tenant_id", "supersedes_file_id");

@@ -646,6 +646,7 @@ model Product {
 
   @@unique([tenantId, id])
   @@index([tenantId, status, updatedAt(sort: Desc)])
+  @@index([tenantId, createdAt(sort: Desc), id(sort: Desc)])
   @@map("products")
 }
 
@@ -712,6 +713,7 @@ model ProductFile {
   @@unique([tenantId, id])
   @@unique([tenantId, uploadId])
   @@index([tenantId, productId, status])
+  @@index([tenantId, productId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([tenantId, supersedesFileId])
   @@map("product_files")
 }

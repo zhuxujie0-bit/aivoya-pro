@@ -1,0 +1,68 @@
+import { BadRequestException, Body, Controller, Delete, Get, Headers, Inject, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common'
+import { attachProductFileRequestSchema, createProductRequestSchema, listQuerySchema, updateProductRequestSchema } from '@aivoya/contracts'
+import type { Request, Response } from 'express'
+import type { AuthContext } from '../auth/auth-context.js'
+import { AuthenticatedRequestContextGuard } from '../auth/authenticated-request-context.guard.js'
+import { PermissionGuard } from '../auth/permission.guard.js'
+import { requirePermission } from '../auth/require-permission.js'
+import { SessionAuthGuard } from '../auth/session-auth.guard.js'
+import { TenantGuard } from '../auth/tenant.guard.js'
+import { ProductsService } from './products.service.js'
+
+type AuthRequest = Request & { auth: AuthContext; requestId: string }
+
+@Controller('products')
+@UseGuards(SessionAuthGuard, AuthenticatedRequestContextGuard, TenantGuard, PermissionGuard)
+@requirePermission('product.read')
+export class ProductsController {
+  constructor(@Inject(ProductsService) private readonly service: ProductsService) {}
+
+  @Get() list(@Req() req: AuthRequest, @Query() query: unknown) {
+    return this.service.list(req.auth, req.requestId, parse(listQuerySchema, query))
+  }
+  @Post() @requirePermission('product.manage')
+  async create(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,
+    @Headers('idempotency-key') key: string | undefined, @Body() body: unknown) {
+    const result = await this.service.create(req.auth, req.requestId, key, parse(createProductRequestSchema, body))
+    headers(res, result); return result.body
+  }
+  @Get(':id') get(@Req() req: AuthRequest, @Param('id') id: string) { return this.service.get(req.auth, req.requestId, parseUuid(id)) }
+  @Patch(':id') @requirePermission('product.manage')
+  async update(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,
+    @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Body() body: unknown) {
+    const result = await this.service.update(req.auth, req.requestId, key, parseUuid(id), parse(updateProductRequestSchema, body))
+    headers(res, result); return result.body
+  }
+  @Delete(':id') @requirePermission('product.manage')
+  async archive(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,
+    @Headers('idempotency-key') key: string | undefined, @Param('id') id: string) {
+    const result = await this.service.archive(req.auth, req.requestId, key, parseUuid(id))
+    headers(res, result); return result.body
+  }
+  @Get(':id/files') listFiles(@Req() req: AuthRequest, @Param('id') id: string, @Query() query: unknown) {
+    return this.service.listFiles(req.auth, req.requestId, parseUuid(id), parse(listQuerySchema, query))
+  }
+  @Post(':id/files') @requirePermission('product.manage')
+  async attach(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,
+    @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Body() body: unknown) {
+    const result = await this.service.attach(req.auth, req.requestId, key, parseUuid(id), parse(attachProductFileRequestSchema, body))
+    headers(res, result); return result.body
+  }
+}
+
+function parse<T>(schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } }, value: unknown): T {
+  const result = schema.safeParse(value)
+  if (!result.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+  return result.data
+}
+function headers(response: Response, result: { replayed: boolean; headers?: { location?: string } }) {
+  if (result.replayed) response.setHeader('Idempotency-Replayed', 'true')
+  if (result.headers?.location) response.setHeader('Location', result.headers.location)
+}
+
+function parseUuid(value: string): string {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)) {
+    throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+  }
+  return value
+}
