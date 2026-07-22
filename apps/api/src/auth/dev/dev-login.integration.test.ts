@@ -128,6 +128,17 @@ describe('development login', () => {
       .expect(404)
   })
 
+  it.each([
+    { email: 'not-an-email', password },
+    { email: 'valid@aivoya.local', password: 'too-short' },
+    { email: 'valid@aivoya.local', password, unexpected: true },
+  ])('rejects malformed and extra-field login bodies with 400: %o', async (body) => {
+    await request(developmentApp.getHttpServer())
+      .post('/api/v1/dev/login')
+      .send(body)
+      .expect(400)
+  })
+
   it('returns the same invalid-credential response for an absent user and wrong password', async () => {
     const identity = await createIdentity()
     const absent = await request(developmentApp.getHttpServer())

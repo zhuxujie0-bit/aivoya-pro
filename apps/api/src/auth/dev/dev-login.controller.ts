@@ -1,5 +1,6 @@
 import {
   Body,
+  BadRequestException,
   Controller,
   HttpCode,
   Inject,
@@ -26,7 +27,9 @@ export class DevLoginController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<void> {
-    const input = DevLoginRequestSchema.parse(body)
+    const parsed = DevLoginRequestSchema.safeParse(body)
+    if (!parsed.success) throw new BadRequestException()
+    const input = parsed.data
     const secure = request.secure
     const issued = await this.devLoginService.login(input, {
       ipAddress: request.ip,
