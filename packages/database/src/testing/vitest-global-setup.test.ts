@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { fixtureHostPortExclusions } from './postgres16-fixture.js'
 import { startFixtureWithRyukPortRetry } from './vitest-global-setup.js'
 
 test('retries a newly configured Ryuk port before starting the fixture', async () => {
@@ -25,4 +26,29 @@ test('retries a newly configured Ryuk port before starting the fixture', async (
   expect(fixturePorts).toEqual(['55101', '55102'])
   expect(environment.TESTCONTAINERS_RYUK_PORT).toBe('55102')
   expect(fixturesStarted).toBe(2)
+})
+
+test('rotates a preconfigured Ryuk port after a Ryuk collision and exposes the replacement to PG', async () => {
+  const environment: NodeJS.ProcessEnv = { TESTCONTAINERS_RYUK_PORT: '55101' }
+  const generatedExclusions: number[][] = []
+  const fixturePorts: string[] = []
+  const pgExclusions: number[][] = []
+
+  await startFixtureWithRyukPortRetry({
+    environment,
+    generatePort: async (excludedPorts) => {
+      generatedExclusions.push([...excludedPorts])
+      return 55102
+    },
+    startFixture: async () => {
+      fixturePorts.push(environment.TESTCONTAINERS_RYUK_PORT ?? '')
+      pgExclusions.push(fixtureHostPortExclusions(environment))
+      if (fixturePorts.length === 1) throw new Error('Expected Reaper to map exposed port 8080')
+      return undefined
+    },
+  })
+
+  expect(fixturePorts).toEqual(['55101', '55102'])
+  expect(generatedExclusions).toEqual([[5432, 55101]])
+  expect(pgExclusions).toEqual([[5432, 55101], [5432, 55102]])
 })

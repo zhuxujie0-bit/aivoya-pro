@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   fixtureHostPortExclusions,
   retryHostPortBinding,
+  retryRyukPortBinding,
 } from './postgres16-fixture.js'
 
 describe('retryHostPortBinding', () => {
@@ -48,10 +49,7 @@ describe('retryHostPortBinding', () => {
     expect(started).toBe(1)
   })
 
-  it.each([
-    'Timed out after 60000ms waiting for container ports to be bound to the host',
-    'Expected Reaper to map exposed port 8080',
-  ])('retries Testcontainers host-port failures: %s', async (message) => {
+  it('retries the Testcontainers PG host-port timeout', async () => {
     let attempts = 0
 
     const result = await retryHostPortBinding({
@@ -59,7 +57,43 @@ describe('retryHostPortBinding', () => {
       generatePort: async () => 55100 + attempts,
       start: async () => {
         attempts += 1
-        if (attempts === 1) throw new Error(message)
+        if (attempts === 1) throw new Error('Timed out after 60000ms while waiting for container ports to be bound to the host')
+        return 'started'
+      },
+    })
+
+    expect(result).toBe('started')
+    expect(attempts).toBe(2)
+  })
+
+  it.each([
+    'Expected Reaper to map exposed port 8080',
+    'Failed to bind the PostgreSQL bootstrap socket',
+    'background worker failed to bind to the event stream',
+  ])('does not retry non-PG host-port errors: %s', async (message) => {
+    let attempts = 0
+
+    await expect(retryHostPortBinding({
+      excludedPorts: [5432],
+      generatePort: async () => 55100,
+      start: async () => {
+        attempts += 1
+        throw new Error(message)
+      },
+    })).rejects.toThrow(message)
+
+    expect(attempts).toBe(1)
+  })
+
+  it('retries the Ryuk port-mapping error outside the PG retry path', async () => {
+    let attempts = 0
+
+    const result = await retryRyukPortBinding({
+      excludedPorts: [5432],
+      generatePort: async () => 55100 + attempts,
+      start: async () => {
+        attempts += 1
+        if (attempts === 1) throw new Error('Expected Reaper to map exposed port 8080')
         return 'started'
       },
     })

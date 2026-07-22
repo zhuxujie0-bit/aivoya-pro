@@ -47,20 +47,36 @@ export function fixtureHostPortExclusions(environment: NodeJS.ProcessEnv = proce
 }
 
 export async function retryHostPortBinding<T>(options: HostPortBindingRetryOptions<T>): Promise<T> {
+  return retryPortBinding(options, isPostgresHostPortBindingError)
+}
+
+export async function retryRyukPortBinding<T>(options: HostPortBindingRetryOptions<T>): Promise<T> {
+  return retryPortBinding(options, isRyukPortBindingError)
+}
+
+async function retryPortBinding<T>(
+  options: HostPortBindingRetryOptions<T>,
+  isRetryableError: (error: unknown) => boolean,
+): Promise<T> {
   for (let attempt = 0; attempt < MAX_HOST_PORT_START_ATTEMPTS; attempt += 1) {
     const hostPort = await options.generatePort(options.excludedPorts)
     try {
       return await options.start(hostPort)
     } catch (error: unknown) {
-      if (!isHostPortBindingError(error) || attempt === MAX_HOST_PORT_START_ATTEMPTS - 1) throw error
+      if (!isRetryableError(error) || attempt === MAX_HOST_PORT_START_ATTEMPTS - 1) throw error
     }
   }
   throw new Error('Host port retry loop exhausted unexpectedly')
 }
 
-function isHostPortBindingError(error: unknown): boolean {
+function isPostgresHostPortBindingError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
-  return /port is already allocated|address already in use|bind .*failed|failed to bind|Timed out .*waiting for container ports to be bound to the host|Expected Reaper to map exposed port 8080/i.test(message)
+  return /Bind for (?:0\.0\.0\.0|127\.0\.0\.1|\[::\]):\d+ failed: port is already allocated|Timed out after \d+ms while waiting for container ports to be bound to the host/.test(message)
+}
+
+function isRyukPortBindingError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+  return isPostgresHostPortBindingError(error) || message === 'Expected Reaper to map exposed port 8080'
 }
 
 export interface PrismaCommandInvocation {
