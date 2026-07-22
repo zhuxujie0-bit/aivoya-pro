@@ -1,0 +1,161 @@
+import { describe, expect, it, vi } from "vitest"
+import { BUYER_INTELLIGENCE_API_ENDPOINTS } from "../lib/buyer-intelligence/provider-api-bridge"
+import {
+  createBuyerIntelligenceServerContext,
+  createInMemoryBuyerIntelligenceStore,
+  handleBuyerIntelligenceApiRequest,
+} from "./buyer-intelligence-api"
+
+function apiRequest(path: string, init: RequestInit = {}) {
+  return new Request(`https://aivoya.test${path}`, init)
+}
+
+async function readJson(response: Response) {
+  return response.json() as Promise<Record<string, unknown>>
+}
+
+describe("buyer intelligence server API", () => {
+  it("returns provider status without exposing API keys", async () => {
+    const context = createBuyerIntelligenceServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "iy_live_secret",
+        IMPORTYETI_BASE_URL: "https://data.importyeti.com",
+        CONTACT_DATA_PROVIDER: "apollo",
+        APOLLO_API_KEY: "apollo_live_secret",
+      },
+    })
+
+    const response = await handleBuyerIntelligenceApiRequest(
+      apiRequest(BUYER_INTELLIGENCE_API_ENDPOINTS.providerStatus),
+      context,
+    )
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body.runtime).toBe("server")
+    expect(JSON.stringify(body)).not.toContain("iy_live_secret")
+    expect(JSON.stringify(body)).not.toContain("apollo_live_secret")
+    expect(body.bridge).toMatchObject({ canUseDemo: true, canUseLive: true })
+  })
+
+  it("creates an idempotent mock buyer search, returns results, and records one usage entry", async () => {
+    const store = createInMemoryBuyerIntelligenceStore()
+    const context = createBuyerIntelligenceServerContext({
+      env: { TRADE_DATA_PROVIDER: "mock", CONTACT_DATA_PROVIDER: "manual" },
+      store,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+    const body = JSON.stringify({
+      query: "HVAC distributors in Little Rock Arkansas",
+      maxResults: 20,
+      mode: "provider_or_demo",
+    })
+
+    const first = await handleBuyerIntelligenceApiRequest(apiRequest(BUYER_INTELLIGENCE_API_ENDPOINTS.searches, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "search-hvac-little-rock" },
+      body,
+    }), context)
+    const firstBody = await readJson(first)
+
+    expect(first.status).toBe(201)
+    expect(firstBody.search).toMatchObject({
+      query: "HVAC distributors in Little Rock Arkansas",
+      sourceMode: "mock",
+      cacheState: "miss",
+    })
+    expect(firstBody.search).toHaveProperty("searchJobId")
+    expect(firstBody.search).toHaveProperty("resultCount")
+    expect(Number((firstBody.search as { resultCount: number }).resultCount)).toBeGreaterThan(0)
+
+    const searchId = (firstBody.search as { searchJobId: string }).searchJobId
+    const results = await handleBuyerIntelligenceApiRequest(apiRequest(
+      BUYER_INTELLIGENCE_API_ENDPOINTS.searchResults(searchId),
+    ), context)
+    const resultsBody = await readJson(results)
+
+    expect(results.status).toBe(200)
+    expect(resultsBody.results).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        name: expect.stringContaining("HVAC"),
+        sourceMode: "mock",
+      }),
+    ]))
+
+    const duplicate = await handleBuyerIntelligenceApiRequest(apiRequest(BUYER_INTELLIGENCE_API_ENDPOINTS.searches, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "search-hvac-little-rock" },
+      body,
+    }), context)
+    const duplicateBody = await readJson(duplicate)
+
+    expect(duplicate.status).toBe(200)
+    expect(duplicateBody.search).toMatchObject({
+      searchJobId: searchId,
+      cacheState: "idempotency_hit",
+    })
+
+    const usage = await handleBuyerIntelligenceApiRequest(
+      apiRequest(BUYER_INTELLIGENCE_API_ENDPOINTS.usage),
+      context,
+    )
+    const usageBody = await readJson(usage)
+
+    expect(usage.status).toBe(200)
+    expect(usageBody.records).toHaveLength(1)
+    expect(usageBody.summary).toMatchObject({ totalCallCount: 1, newCallCount: 1, cachedCallCount: 0 })
+  })
+
+  it("keeps ImportYeti diagnostics safe when configuration is missing", async () => {
+    const context = createBuyerIntelligenceServerContext({
+      env: { TRADE_DATA_PROVIDER: "mock" },
+    })
+
+    const response = await handleBuyerIntelligenceApiRequest(apiRequest(
+      BUYER_INTELLIGENCE_API_ENDPOINTS.importYetiTest,
+      { method: "POST", headers: { "Idempotency-Key": "diag-missing" } },
+    ), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body.ok).toBe(false)
+    expect(body.error).toMatchObject({
+      providerId: "importyeti",
+      category: "missing_config",
+      retryable: false,
+    })
+  })
+
+  it("runs live provider diagnostics server-side without returning the key", async () => {
+    const diagnosticFetch = vi.fn(async () => new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json", "x-request-id": "iy-request-1" },
+    }))
+    const context = createBuyerIntelligenceServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "iy_live_secret",
+        IMPORTYETI_BASE_URL: "https://data.importyeti.com",
+        IMPORTYETI_DIAGNOSTIC_URL: "https://data.importyeti.com/v1.0/companies/company-id-example",
+      },
+      fetch: diagnosticFetch,
+    })
+
+    const response = await handleBuyerIntelligenceApiRequest(apiRequest(
+      BUYER_INTELLIGENCE_API_ENDPOINTS.importYetiTest,
+      { method: "POST", headers: { "Idempotency-Key": "diag-live" } },
+    ), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({
+      ok: true,
+      providerId: "importyeti",
+      mode: "live-ready",
+      requestId: "iy-request-1",
+    })
+    expect(diagnosticFetch).toHaveBeenCalledOnce()
+    expect(JSON.stringify(body)).not.toContain("iy_live_secret")
+  })
+})

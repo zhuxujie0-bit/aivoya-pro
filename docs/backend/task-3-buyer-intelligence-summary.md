@@ -132,6 +132,14 @@ GET  /api/v1/buyer-intelligence/provider-usage
 Write and diagnostic requests include an `Idempotency-Key` header.
 The diagnostics request redacts configured secrets before display or copy.
 
+Wave 9 adds a portable backend handler for these routes:
+
+```text
+src/server/buyer-intelligence-api.ts
+```
+
+The handler supports provider status, ImportYeti/Apollo diagnostics, idempotent mock buyer searches, search-result reads, buyer dossier lookup, campaign handoff payloads, and provider-usage summaries. It is intentionally framework-neutral because this repository is still a Vite SPA.
+
 ## Local Demo Storage
 
 Demo continuity uses local storage keys:
@@ -158,10 +166,10 @@ Production should move these records into tenant-scoped backend storage.
 
 ## Remaining Work After UI Review
 
-- Replace demo provider execution with backend ImportYeti routes.
-- Implement the backend API bridge routes listed above.
-- Persist searches, buyers, evidence, usage, and campaign handoffs server-side.
-- Add real provider usage ledger and cache records.
+- Mount `src/server/buyer-intelligence-api.ts` in the chosen production backend runtime.
+- Replace mock search execution with licensed live ImportYeti search once endpoint access and response contracts are confirmed.
+- Persist searches, buyers, evidence, usage, and campaign handoffs in tenant-scoped backend storage.
+- Promote the in-memory usage ledger/cache to durable tenant-scoped records.
 - Add live Apollo contact enrichment after key setup.
 - Add approved web research provider if Google automation is required.
 - Add LinkedIn-approved integration only; do not implement unauthorized scraping.

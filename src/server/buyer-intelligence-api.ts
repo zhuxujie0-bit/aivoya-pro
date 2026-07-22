@@ -1,0 +1,657 @@
+import type {
+  NormalizedBuyerResult,
+  ProviderErrorCategory,
+  ProviderUsageRecord,
+} from "../lib/buyer-intelligence/contracts"
+import {
+  type DemoBuyerSearchRun,
+  runDemoBuyerSearch,
+} from "../lib/buyer-intelligence/demo-workflow"
+import { buildBuyerProviderReadiness, type BuyerProviderEnv } from "../lib/buyer-intelligence/provider-readiness"
+import {
+  BUYER_INTELLIGENCE_API_ENDPOINTS,
+  classifyBuyerProviderBridge,
+} from "../lib/buyer-intelligence/provider-api-bridge"
+
+export interface BuyerIntelligenceServerEnv extends BuyerProviderEnv {
+  IMPORTYETI_DIAGNOSTIC_URL?: string
+  APOLLO_DIAGNOSTIC_URL?: string
+  IMPORTYETI_TIMEOUT_MS?: string
+  IMPORTYETI_SEARCH_CREDIT_COST?: string
+  APOLLO_DIAGNOSTIC_TIMEOUT_MS?: string
+}
+
+export type BuyerIntelligenceFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+
+export interface BuyerIntelligenceServerContext {
+  env: BuyerIntelligenceServerEnv
+  fetch?: BuyerIntelligenceFetch
+  now: () => string
+  store: BuyerIntelligenceServerStore
+}
+
+export interface BuyerIntelligenceServerStore {
+  searches: Map<string, StoredBuyerSearch>
+  searchCache: Map<string, string>
+  idempotencyKeys: Map<string, string>
+  usageRecords: ProviderUsageRecord[]
+}
+
+interface StoredBuyerSearch {
+  run: DemoBuyerSearchRun
+  createdAt: string
+  completedAt: string
+  cacheKey: string
+  idempotencyKey: string
+  maxResults: number
+}
+
+type CacheState = "miss" | "search_cache_hit" | "idempotency_hit"
+
+const API_PREFIX = "/api/v1/buyer-intelligence"
+const IMPORTYETI_DEFAULT_BASE_URL = "https://data.importyeti.com"
+
+export function createInMemoryBuyerIntelligenceStore(): BuyerIntelligenceServerStore {
+  return {
+    searches: new Map(),
+    searchCache: new Map(),
+    idempotencyKeys: new Map(),
+    usageRecords: [],
+  }
+}
+
+export function createBuyerIntelligenceServerContext(input: {
+  env?: BuyerIntelligenceServerEnv
+  fetch?: BuyerIntelligenceFetch
+  now?: () => string
+  store?: BuyerIntelligenceServerStore
+} = {}): BuyerIntelligenceServerContext {
+  return {
+    env: input.env ?? {},
+    fetch: input.fetch ?? defaultFetch(),
+    now: input.now ?? (() => new Date().toISOString()),
+    store: input.store ?? createInMemoryBuyerIntelligenceStore(),
+  }
+}
+
+export async function handleBuyerIntelligenceApiRequest(
+  request: Request,
+  context: BuyerIntelligenceServerContext = createBuyerIntelligenceServerContext(),
+): Promise<Response> {
+  const url = new URL(request.url)
+  const path = url.pathname
+
+  if (request.method === "OPTIONS") return jsonResponse({}, 204)
+
+  if (path === BUYER_INTELLIGENCE_API_ENDPOINTS.providerStatus) {
+    return requireMethod(request, "GET") ?? handleProviderStatus(context)
+  }
+
+  if (path === BUYER_INTELLIGENCE_API_ENDPOINTS.searches) {
+    return requireMethod(request, "POST") ?? handleCreateBuyerSearch(request, context)
+  }
+
+  if (path === BUYER_INTELLIGENCE_API_ENDPOINTS.usage) {
+    return requireMethod(request, "GET") ?? jsonResponse(buildUsageResponse(context.store.usageRecords))
+  }
+
+  if (path === BUYER_INTELLIGENCE_API_ENDPOINTS.importYetiTest) {
+    return requireMethod(request, "POST") ?? handleProviderDiagnostic("importyeti", context)
+  }
+
+  if (path === BUYER_INTELLIGENCE_API_ENDPOINTS.apolloTest) {
+    return requireMethod(request, "POST") ?? handleProviderDiagnostic("apollo", context)
+  }
+
+  const searchResultsMatch = path.match(new RegExp(`^${API_PREFIX}/searches/([^/]+)/results$`))
+  if (searchResultsMatch) {
+    return requireMethod(request, "GET") ?? handleSearchResults(decodeURIComponent(searchResultsMatch[1]), context)
+  }
+
+  const buyerMatch = path.match(new RegExp(`^${API_PREFIX}/buyers/([^/]+)$`))
+  if (buyerMatch) {
+    return requireMethod(request, "GET") ?? handleBuyerDossier(decodeURIComponent(buyerMatch[1]), context)
+  }
+
+  const campaignHandoffMatch = path.match(new RegExp(`^${API_PREFIX}/buyers/([^/]+)/campaign-handoff$`))
+  if (campaignHandoffMatch) {
+    return requireMethod(request, "POST") ?? handleCampaignHandoff(decodeURIComponent(campaignHandoffMatch[1]), context)
+  }
+
+  return jsonResponse({
+    ok: false,
+    error: {
+      category: "record_not_found",
+      message: `No buyer-intelligence route matches ${path}.`,
+      retryable: false,
+    },
+  }, 404)
+}
+
+function handleProviderStatus(context: BuyerIntelligenceServerContext): Response {
+  const tradeDataProvider = normalizeProviderName(context.env.TRADE_DATA_PROVIDER, "mock")
+  const hasImportYetiKey = Boolean(context.env.IMPORTYETI_API_KEY)
+  return jsonResponse({
+    ok: true,
+    runtime: "server",
+    checkedAt: context.now(),
+    bridge: classifyBuyerProviderBridge({
+      runtime: "server",
+      hasBackendBaseUrl: true,
+      tradeDataProvider,
+      hasImportYetiKey,
+    }),
+    providers: buildBuyerProviderReadiness({
+      runtime: "server",
+      env: context.env,
+    }),
+    safeConfig: redactEnv(context.env),
+  })
+}
+
+async function handleCreateBuyerSearch(request: Request, context: BuyerIntelligenceServerContext): Promise<Response> {
+  const parsedBody = await parseJsonBody(request)
+  if (!parsedBody.ok) return jsonResponse(parsedBody.body, parsedBody.status)
+
+  const query = normalizeQuery(stringValue(parsedBody.value.query))
+  if (!query) {
+    return jsonResponse({
+      ok: false,
+      error: {
+        category: "validation_failed",
+        message: "query is required.",
+        retryable: false,
+      },
+    }, 400)
+  }
+
+  const maxResults = clampInt(numberValue(parsedBody.value.maxResults) ?? 20, 1, 100)
+  const idempotencyKey = normalizeQuery(request.headers.get("Idempotency-Key") ?? "") || `search:${stableHash(`${query}:${maxResults}`)}`
+  const existingSearchId = context.store.idempotencyKeys.get(idempotencyKey)
+  if (existingSearchId) {
+    const existing = context.store.searches.get(existingSearchId)
+    if (existing) return jsonResponse(buildSearchResponse(existing, "idempotency_hit"), 200)
+  }
+
+  const cacheKey = `buyer-search:${stableHash(`${normalizeQuery(query).toLowerCase()}:${maxResults}`)}`
+  const cachedSearchId = context.store.searchCache.get(cacheKey)
+  if (cachedSearchId) {
+    const cached = context.store.searches.get(cachedSearchId)
+    if (cached) {
+      context.store.idempotencyKeys.set(idempotencyKey, cached.run.searchJobId)
+      context.store.usageRecords.push(buildCachedUsageRecord(cached.run, context.now(), idempotencyKey))
+      return jsonResponse(buildSearchResponse(cached, "search_cache_hit"), 200)
+    }
+  }
+
+  const run = limitRunResults(runDemoBuyerSearch(query), maxResults)
+  const stored: StoredBuyerSearch = {
+    run,
+    createdAt: context.now(),
+    completedAt: context.now(),
+    cacheKey,
+    idempotencyKey,
+    maxResults,
+  }
+  context.store.searches.set(run.searchJobId, stored)
+  context.store.searchCache.set(cacheKey, run.searchJobId)
+  context.store.idempotencyKeys.set(idempotencyKey, run.searchJobId)
+  context.store.usageRecords.push({
+    ...run.usage,
+    recordedAt: context.now(),
+    requestId: idempotencyKey,
+    searchJobId: run.searchJobId,
+  })
+
+  return jsonResponse(buildSearchResponse(stored, "miss"), 201)
+}
+
+function handleSearchResults(searchId: string, context: BuyerIntelligenceServerContext): Response {
+  const search = context.store.searches.get(searchId)
+  if (!search) {
+    return jsonResponse({
+      ok: false,
+      error: {
+        category: "record_not_found",
+        message: `Search ${searchId} was not found.`,
+        retryable: false,
+      },
+    }, 404)
+  }
+
+  return jsonResponse({
+    ok: true,
+    search: summarizeSearch(search, "miss"),
+    results: search.run.results,
+    enrichment: search.run.enrichment,
+  })
+}
+
+function handleBuyerDossier(buyerId: string, context: BuyerIntelligenceServerContext): Response {
+  const match = findBuyer(context.store, buyerId)
+  if (!match) {
+    return jsonResponse({
+      ok: false,
+      error: {
+        category: "record_not_found",
+        message: `Buyer ${buyerId} was not found in cached searches.`,
+        retryable: false,
+      },
+    }, 404)
+  }
+
+  const enrichmentKey = match.buyer.id ?? match.buyer.name
+  return jsonResponse({
+    ok: true,
+    buyer: match.buyer,
+    evidence: match.buyer.evidence,
+    enrichment: match.search.run.enrichment[enrichmentKey],
+    search: summarizeSearch(match.search, "miss"),
+  })
+}
+
+function handleCampaignHandoff(buyerId: string, context: BuyerIntelligenceServerContext): Response {
+  const match = findBuyer(context.store, buyerId)
+  if (!match) {
+    return jsonResponse({
+      ok: false,
+      error: {
+        category: "record_not_found",
+        message: `Buyer ${buyerId} was not found in cached searches.`,
+        retryable: false,
+      },
+    }, 404)
+  }
+
+  const enrichmentKey = match.buyer.id ?? match.buyer.name
+  return jsonResponse({
+    ok: true,
+    handoff: {
+      leadId: `buyer-intel-${match.buyer.id ?? stableHash(match.buyer.name)}`,
+      searchJobId: match.search.run.searchJobId,
+      buyer: match.buyer,
+      evidence: match.buyer.evidence,
+      score: {
+        opportunityScore: match.buyer.opportunityScore,
+        confidence: match.buyer.confidence,
+        reasons: match.buyer.reasons,
+      },
+      enrichment: match.search.run.enrichment[enrichmentKey],
+      providerUsageRecords: context.store.usageRecords.filter((record) => record.searchJobId === match.search.run.searchJobId),
+      handoffMode: "manual",
+      createdAt: context.now(),
+    },
+  })
+}
+
+async function handleProviderDiagnostic(
+  providerId: "importyeti" | "apollo",
+  context: BuyerIntelligenceServerContext,
+): Promise<Response> {
+  const config = providerId === "importyeti"
+    ? buildImportYetiDiagnosticConfig(context.env)
+    : buildApolloDiagnosticConfig(context.env)
+
+  if (!config.ok) {
+    return jsonResponse({
+      ok: false,
+      providerId,
+      checkedAt: context.now(),
+      error: providerError(providerId, config.category, config.message, false),
+      safeConfig: redactEnv(context.env),
+    })
+  }
+
+  if (!context.fetch) {
+    return jsonResponse({
+      ok: false,
+      providerId,
+      checkedAt: context.now(),
+      error: providerError(providerId, "provider_unavailable", "No server-side fetch implementation is available for diagnostics.", true),
+      safeConfig: redactEnv(context.env),
+    })
+  }
+
+  try {
+    const response = await context.fetch(config.url, {
+      method: "GET",
+      headers: config.headers,
+    })
+    const requestId = response.headers.get("x-request-id") ?? response.headers.get("request-id") ?? undefined
+    if (!response.ok) {
+      return jsonResponse({
+        ok: false,
+        providerId,
+        checkedAt: context.now(),
+        mode: "configured",
+        requestId,
+        error: providerError(
+          providerId,
+          errorCategoryForStatus(response.status),
+          `${providerId} diagnostic returned HTTP ${response.status}.`,
+          isRetryableStatus(response.status),
+          response.status,
+          requestId,
+        ),
+        safeConfig: redactEnv(context.env),
+      })
+    }
+
+    return jsonResponse({
+      ok: true,
+      providerId,
+      mode: "live-ready",
+      checkedAt: context.now(),
+      requestId,
+      safeConfig: redactEnv(context.env),
+    })
+  } catch {
+    return jsonResponse({
+      ok: false,
+      providerId,
+      checkedAt: context.now(),
+      error: providerError(providerId, "provider_unavailable", `${providerId} diagnostic request failed before a response was received.`, true),
+      safeConfig: redactEnv(context.env),
+    })
+  }
+}
+
+function buildImportYetiDiagnosticConfig(env: BuyerIntelligenceServerEnv):
+  | { ok: true; url: string; headers: HeadersInit }
+  | { ok: false; category: ProviderErrorCategory; message: string } {
+  if (normalizeProviderName(env.TRADE_DATA_PROVIDER, "mock") !== "importyeti") {
+    return {
+      ok: false,
+      category: "missing_config",
+      message: "Set TRADE_DATA_PROVIDER=importyeti before testing ImportYeti live connectivity.",
+    }
+  }
+  if (!env.IMPORTYETI_API_KEY) {
+    return {
+      ok: false,
+      category: "missing_config",
+      message: "IMPORTYETI_API_KEY is required for ImportYeti diagnostics.",
+    }
+  }
+
+  const baseUrl = trimTrailingSlash(env.IMPORTYETI_BASE_URL || IMPORTYETI_DEFAULT_BASE_URL)
+  return {
+    ok: true,
+    url: env.IMPORTYETI_DIAGNOSTIC_URL || `${baseUrl}/v1.0/companies/company-id-example`,
+    headers: {
+      "Accept": "application/json",
+      "X-API-KEY": env.IMPORTYETI_API_KEY,
+    },
+  }
+}
+
+function buildApolloDiagnosticConfig(env: BuyerIntelligenceServerEnv):
+  | { ok: true; url: string; headers: HeadersInit }
+  | { ok: false; category: ProviderErrorCategory; message: string } {
+  if (normalizeProviderName(env.CONTACT_DATA_PROVIDER, "manual") !== "apollo") {
+    return {
+      ok: false,
+      category: "missing_config",
+      message: "Set CONTACT_DATA_PROVIDER=apollo before testing Apollo live connectivity.",
+    }
+  }
+  if (!env.APOLLO_API_KEY) {
+    return {
+      ok: false,
+      category: "missing_config",
+      message: "APOLLO_API_KEY is required for Apollo diagnostics.",
+    }
+  }
+  if (!env.APOLLO_DIAGNOSTIC_URL) {
+    return {
+      ok: false,
+      category: "missing_config",
+      message: "APOLLO_DIAGNOSTIC_URL is required so the backend can test Apollo without hardcoding vendor endpoints.",
+    }
+  }
+
+  return {
+    ok: true,
+    url: env.APOLLO_DIAGNOSTIC_URL,
+    headers: {
+      "Accept": "application/json",
+      "Authorization": `Bearer ${env.APOLLO_API_KEY}`,
+    },
+  }
+}
+
+async function parseJsonBody(request: Request): Promise<
+  | { ok: true; value: Record<string, unknown> }
+  | { ok: false; status: number; body: Record<string, unknown> }
+> {
+  try {
+    const raw = await request.text()
+    if (!raw.trim()) return { ok: true, value: {} }
+    const value = JSON.parse(raw)
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return {
+        ok: false,
+        status: 400,
+        body: {
+          ok: false,
+          error: {
+            category: "validation_failed",
+            message: "JSON body must be an object.",
+            retryable: false,
+          },
+        },
+      }
+    }
+    return { ok: true, value: value as Record<string, unknown> }
+  } catch {
+    return {
+      ok: false,
+      status: 400,
+      body: {
+        ok: false,
+        error: {
+          category: "validation_failed",
+          message: "Request body must be valid JSON.",
+          retryable: false,
+        },
+      },
+    }
+  }
+}
+
+function buildSearchResponse(search: StoredBuyerSearch, cacheState: CacheState) {
+  return {
+    ok: true,
+    search: summarizeSearch(search, cacheState),
+    strategy: search.run.strategy,
+    results: search.run.results,
+    usage: {
+      cacheState,
+      records: search.run.usage ? [search.run.usage] : [],
+    },
+  }
+}
+
+function summarizeSearch(search: StoredBuyerSearch, cacheState: CacheState) {
+  return {
+    searchJobId: search.run.searchJobId,
+    query: search.run.query,
+    interpretedProduct: search.run.interpretedProduct,
+    sourceMode: search.run.sourceMode,
+    targetRegion: search.run.targetRegion,
+    resultCount: search.run.results.length,
+    maxResults: search.maxResults,
+    createdAt: search.createdAt,
+    completedAt: search.completedAt,
+    cacheState,
+  }
+}
+
+function buildUsageResponse(records: ProviderUsageRecord[]) {
+  const summary = records.reduce((total, record) => ({
+    credits: total.credits + record.credits,
+    totalCallCount: total.totalCallCount + record.totalCallCount,
+    cachedCallCount: total.cachedCallCount + record.cachedCallCount,
+    newCallCount: total.newCallCount + record.newCallCount,
+  }), {
+    credits: 0,
+    totalCallCount: 0,
+    cachedCallCount: 0,
+    newCallCount: 0,
+  })
+
+  return {
+    ok: true,
+    summary,
+    records,
+  }
+}
+
+function buildCachedUsageRecord(run: DemoBuyerSearchRun, recordedAt: string, requestId: string): ProviderUsageRecord {
+  return {
+    providerId: run.usage.providerId,
+    operation: run.usage.operation,
+    credits: 0,
+    totalCallCount: 1,
+    cachedCallCount: 1,
+    newCallCount: 0,
+    notes: [`Reused cached buyer search ${run.searchJobId}; no provider credits consumed.`],
+    estimated: false,
+    recordedAt,
+    requestId,
+    searchJobId: run.searchJobId,
+  }
+}
+
+function findBuyer(store: BuyerIntelligenceServerStore, buyerId: string): { search: StoredBuyerSearch; buyer: NormalizedBuyerResult } | null {
+  const normalizedBuyerId = normalizeQuery(buyerId).toLowerCase()
+  for (const search of store.searches.values()) {
+    const buyer = search.run.results.find((candidate) => {
+      const keys = [
+        candidate.id,
+        candidate.name,
+        candidate.domain,
+        ...candidate.legalAliases,
+      ].filter(Boolean).map((value) => normalizeQuery(value).toLowerCase())
+      return keys.includes(normalizedBuyerId)
+    })
+    if (buyer) return { search, buyer }
+  }
+  return null
+}
+
+function limitRunResults(run: DemoBuyerSearchRun, maxResults: number): DemoBuyerSearchRun {
+  const results = run.results.slice(0, maxResults)
+  const ids = new Set(results.map((buyer) => buyer.id ?? buyer.name))
+  return {
+    ...run,
+    results,
+    enrichment: Object.fromEntries(Object.entries(run.enrichment).filter(([buyerId]) => ids.has(buyerId))),
+    usage: {
+      ...run.usage,
+      notes: [`Demo mode returned ${results.length} buyer-intelligence records without external credits.`],
+    },
+  }
+}
+
+function requireMethod(request: Request, method: "GET" | "POST"): Response | null {
+  if (request.method === method) return null
+  return jsonResponse({
+    ok: false,
+    error: {
+      category: "validation_failed",
+      message: `Use ${method} for this buyer-intelligence route.`,
+      retryable: false,
+    },
+  }, 405)
+}
+
+function providerError(
+  providerId: string,
+  category: ProviderErrorCategory,
+  message: string,
+  retryable: boolean,
+  statusCode?: number,
+  requestId?: string,
+) {
+  return {
+    providerId,
+    category,
+    message,
+    retryable,
+    ...(statusCode === undefined ? {} : { statusCode }),
+    ...(requestId ? { requestId } : {}),
+  }
+}
+
+function errorCategoryForStatus(status: number): ProviderErrorCategory {
+  if (status === 401) return "authentication_failed"
+  if (status === 403) return "authorization_failed"
+  if (status === 404) return "record_not_found"
+  if (status === 408) return "timeout"
+  if (status === 409) return "duplicate_request"
+  if (status === 422 || status === 400) return "validation_failed"
+  if (status === 429) return "rate_limited"
+  if (status >= 500) return "provider_unavailable"
+  return "unknown_provider_error"
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(status === 204 ? null : JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  })
+}
+
+function redactEnv(env: BuyerIntelligenceServerEnv): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).map(([key, value]) => [
+    key,
+    value ? (isSecretKey(key) ? "[configured]" : String(value)) : "[missing]",
+  ]))
+}
+
+function isSecretKey(key: string): boolean {
+  return /(api[_-]?key|token|secret|password|credential|authorization)/i.test(key)
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined
+}
+
+function numberValue(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value
+  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value)
+  return undefined
+}
+
+function normalizeProviderName(value: string | undefined, fallback: string): string {
+  return value?.trim().toLowerCase() || fallback
+}
+
+function normalizeQuery(value: string | undefined): string {
+  return value?.trim().replace(/\s+/g, " ") ?? ""
+}
+
+function trimTrailingSlash(value: string): string {
+  return value.replace(/\/+$/, "")
+}
+
+function clampInt(value: number, min: number, max: number): number {
+  return Math.min(Math.max(Math.trunc(value), min), max)
+}
+
+function stableHash(value: string): string {
+  let hash = 0
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash * 31 + value.charCodeAt(index)) >>> 0
+  }
+  return hash.toString(36)
+}
+
+function defaultFetch(): BuyerIntelligenceFetch | undefined {
+  return typeof fetch === "function" ? fetch.bind(globalThis) : undefined
+}

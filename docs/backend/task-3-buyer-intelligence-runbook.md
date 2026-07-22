@@ -69,6 +69,7 @@ When a commercial ImportYeti API agreement and key are available, add backend en
 TRADE_DATA_PROVIDER=importyeti
 IMPORTYETI_API_KEY=...
 IMPORTYETI_BASE_URL=...
+IMPORTYETI_DIAGNOSTIC_URL=...
 IMPORTYETI_TIMEOUT_MS=15000
 IMPORTYETI_MAX_RETRIES=2
 IMPORTYETI_CONCURRENCY_LIMIT=3
@@ -102,6 +103,7 @@ Later live configuration should follow the same backend-only rule:
 ```bash
 CONTACT_DATA_PROVIDER=apollo
 APOLLO_API_KEY=...
+APOLLO_DIAGNOSTIC_URL=...
 WEB_RESEARCH_PROVIDER=<approved-provider>
 PROFESSIONAL_NETWORK_PROVIDER=<approved-provider>
 ```
@@ -119,11 +121,17 @@ Do not mark inferred emails as verified.
 - Shipment details should load only when requested.
 - Errors should use the Task 3 provider error taxonomy from `contracts.ts`.
 
-## Future Backend API Bridge
+## Backend API Bridge
 
-This repo is currently a Vite single-page frontend. Live provider calls require a separate backend API service.
+This repo is currently a Vite single-page frontend. Wave 9 adds a portable backend request handler at:
 
-The frontend now defines these route contracts:
+```text
+src/server/buyer-intelligence-api.ts
+```
+
+It can be mounted by a future Node, serverless, or edge runtime without changing the current UI. In demo mode it uses the same buyer-intelligence service and fixtures as the frontend, then records search usage in an in-memory store for local testing.
+
+Implemented route contracts:
 
 ```text
 GET  /api/v1/buyer-intelligence/providers/status
@@ -136,14 +144,18 @@ POST /api/v1/buyer-intelligence/buyers/:buyerId/campaign-handoff
 GET  /api/v1/buyer-intelligence/provider-usage
 ```
 
-Backend implementation requirements:
+Current handler behavior:
 
 - Accept `Idempotency-Key` on write/diagnostic routes.
 - Read live keys only from server environment variables.
 - Redact secrets in logs and API responses.
-- Record provider usage and cache state per tenant/user/search.
+- Record provider usage and cache state for the local handler store.
 - Return normalized buyer-intelligence contracts, not raw ImportYeti or Apollo response objects.
 - Fall back to demo/mock mode when provider configuration is absent.
+- Test ImportYeti connectivity with `IMPORTYETI_DIAGNOSTIC_URL` or the default `https://data.importyeti.com/v1.0/companies/company-id-example`.
+- Test Apollo connectivity only when `CONTACT_DATA_PROVIDER=apollo`, `APOLLO_API_KEY`, and `APOLLO_DIAGNOSTIC_URL` are configured.
+
+Production mounting still needs tenant-scoped persistence, auth middleware, and deployment-specific routing around this handler.
 
 ## Current Local Storage Keys
 
