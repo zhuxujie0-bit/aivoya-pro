@@ -1,6 +1,6 @@
 import { Inject, Injectable, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common'
 import type { Logger } from '@aivoya/observability'
-import { catchError, type Observable, tap, throwError } from 'rxjs'
+import { catchError, finalize, type Observable, throwError } from 'rxjs'
 
 export const APP_LOGGER = Symbol('APP_LOGGER')
 
@@ -13,6 +13,7 @@ export class HttpLoggingInterceptor implements NestInterceptor {
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const startedAt = this.now()
+    let failed = false
     const http = context.switchToHttp()
     const request = http.getRequest<{ method: string; route?: { path?: string } }>()
     const response = http.getResponse<{ statusCode: number }>()
@@ -24,10 +25,13 @@ export class HttpLoggingInterceptor implements NestInterceptor {
     })
 
     return next.handle().pipe(
-      tap(() => this.logger.info(fields(), 'http.request.completed')),
       catchError((error: unknown) => {
+        failed = true
         this.logger.error({ ...fields(), error }, 'http.request.failed')
         return throwError(() => error)
+      }),
+      finalize(() => {
+        if (!failed) this.logger.info(fields(), 'http.request.completed')
       }),
     )
   }

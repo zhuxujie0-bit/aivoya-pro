@@ -23,11 +23,8 @@ export function createLogger(options: LoggerOptions): Logger {
     mixin: () => sanitizeForTelemetry(requestContextStore.get() ?? {}) as Record<string, unknown>,
     hooks: {
       logMethod(args, method) {
-        const [first, ...rest] = args
-        if (first && typeof first === 'object') {
-          return method.apply(this, [sanitizeForTelemetry(first), ...rest])
-        }
-        return method.apply(this, args)
+        const sanitizedArgs = args.map(sanitizeForTelemetry) as typeof args
+        return method.apply(this, sanitizedArgs)
       },
     },
   })

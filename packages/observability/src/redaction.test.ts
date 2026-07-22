@@ -15,4 +15,20 @@ describe('sanitizeForTelemetry', () => {
     expect(JSON.stringify(result)).not.toMatch(/secret|private|raw-key/)
     expect(result).toMatchObject({ requestId: 'req-1', tenantId: 'tenant-1' })
   })
+
+  it('redacts secret substrings and credentialed URLs recursively', () => {
+    const result = sanitizeForTelemetry({
+      message: 'authorization=Bearer token-value cookie=session=cookie-value password=password-value',
+      error: {
+        message: 'apiKey=provider-value body={"prompt":"private-value"}',
+        cause: {
+          message: 'postgresql://user:database-password@db.example/aivoya redis://:redis-password@redis.example/0',
+        },
+      },
+    })
+
+    expect(JSON.stringify(result)).not.toMatch(
+      /token-value|cookie-value|password-value|provider-value|private-value|database-password|redis-password/,
+    )
+  })
 })

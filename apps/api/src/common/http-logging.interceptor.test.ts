@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { firstValueFrom, of, throwError } from 'rxjs'
+import { concat, EMPTY, firstValueFrom, lastValueFrom, of, throwError } from 'rxjs'
 import { HttpLoggingInterceptor } from './http-logging.interceptor.js'
 
 function context(statusCode = 200) {
@@ -33,6 +33,48 @@ describe('HttpLoggingInterceptor', () => {
       context(500),
       { handle: () => throwError(() => failure) },
     ))).rejects.toBe(failure)
+    expect(error).toHaveBeenCalledTimes(1)
+    expect(info).not.toHaveBeenCalled()
+  })
+
+  it('logs one completion record when the handler completes without emitting', async () => {
+    const info = vi.fn()
+    const error = vi.fn()
+    const interceptor = new HttpLoggingInterceptor({ info, error } as never, () => 10)
+
+    await new Promise<void>((resolve, reject) => {
+      interceptor.intercept(context(204), { handle: () => EMPTY }).subscribe({
+        complete: resolve,
+        error: reject,
+      })
+    })
+
+    expect(info).toHaveBeenCalledTimes(1)
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('logs one completion record for a multi-emission handler', async () => {
+    const info = vi.fn()
+    const error = vi.fn()
+    const interceptor = new HttpLoggingInterceptor({ info, error } as never, () => 10)
+
+    await lastValueFrom(interceptor.intercept(context(), { handle: () => of('one', 'two') }))
+
+    expect(info).toHaveBeenCalledTimes(1)
+    expect(error).not.toHaveBeenCalled()
+  })
+
+  it('logs only the boundary error after a partial emission', async () => {
+    const info = vi.fn()
+    const error = vi.fn()
+    const interceptor = new HttpLoggingInterceptor({ info, error } as never, () => 10)
+    const failure = new Error('boom')
+
+    await expect(lastValueFrom(interceptor.intercept(
+      context(500),
+      { handle: () => concat(of('partial'), throwError(() => failure)) },
+    ))).rejects.toBe(failure)
+
     expect(error).toHaveBeenCalledTimes(1)
     expect(info).not.toHaveBeenCalled()
   })

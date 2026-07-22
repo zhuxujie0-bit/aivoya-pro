@@ -31,4 +31,58 @@ describe('createLogger', () => {
     expect(output).not.toMatch(/secret|private/)
     write.mockRestore()
   })
+
+  it('redacts secrets from every log argument and free-form message', () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const logger = createLogger({
+      service: 'worker',
+      environment: 'test',
+      version: '1.0.0',
+      level: 'info',
+    })
+
+    logger.info(
+      { safeCode: 'E_PROVIDER', password: 'object-password' },
+      'authorization=Bearer bearer-secret cookie=session=cookie-secret apiKey=provider-secret ' +
+      'database=postgresql://db-user:db-password@db.example/aivoya ' +
+      'redis=redis://:redis-password@redis.example:6379/0 body={"prompt":"private-body"}',
+    )
+    logger.info('password=%s', 'format-password')
+    logger.info('provider diagnostic %o', { safeCode: 'E_LATE_ARG', apiKey: 'later-object-key' })
+
+    logger.flush()
+    const output = write.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(output).toContain('"safeCode":"E_PROVIDER"')
+    expect(output).toContain('E_LATE_ARG')
+    expect(output).not.toMatch(/object-password|bearer-secret|cookie-secret|provider-secret/)
+    expect(output).not.toMatch(/db-password|redis-password|private-body|format-password|later-object-key/)
+    write.mockRestore()
+  })
+
+  it('serializes native errors before recursively redacting them', () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const logger = createLogger({
+      service: 'api',
+      environment: 'test',
+      version: '1.0.0',
+      level: 'info',
+    })
+    const cause = new Error('redis://:cause-password@redis.example:6379/0')
+    const failure = Object.assign(new Error('Bearer error-token password=error-password'), {
+      code: 'E_PROVIDER',
+      cause,
+    })
+
+    logger.error(failure, 'provider request failed authorization=Bearer message-token')
+
+    logger.flush()
+    const output = write.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(output).toContain('"name":"Error"')
+    expect(output).toContain('"code":"E_PROVIDER"')
+    expect(output).toContain('"message"')
+    expect(output).toContain('"stack"')
+    expect(output).toContain('"cause"')
+    expect(output).not.toMatch(/cause-password|error-token|error-password|message-token/)
+    write.mockRestore()
+  })
 })
