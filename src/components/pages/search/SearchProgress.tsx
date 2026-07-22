@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Check, Database, FileSearch, Gauge, Linkedin, ListFilter, MapPin, Radar, Search as SearchIcon, SquareCode, X } from 'lucide-react'
+import { Check, Database, FileSearch, Gauge, Linkedin, ListFilter, Radar, Search as SearchIcon, SquareCode, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { SEARCH_STATS } from './data'
@@ -21,10 +21,10 @@ const STEPS: readonly StepDef[] = [
 ]
 
 const SOURCE_PULSE: readonly { icon: LucideIcon; label: string }[] = [
+  { icon: Database, label: 'ImportYeti' },
   { icon: SearchIcon, label: 'Google' },
-  { icon: MapPin, label: 'Maps' },
-  { icon: Linkedin, label: 'LinkedIn' },
   { icon: Database, label: 'Apollo' },
+  { icon: Linkedin, label: 'LinkedIn' },
 ]
 
 function fmtRemain(sec: number): string {

@@ -4,9 +4,10 @@
  * 验证明细/时间线/最近活动为页面级演示数据，不与全站 KPI 冲突。
  */
 import { CUSTOMERS, type VerificationStatus, type LeadStage } from '@/data/mock'
+import { getSavedBuyerLeads, type SavedBuyerLead } from '@/lib/buyer-intelligence'
 
 export type LeadStageEx = LeadStage | '成交' | '高风险'
-export type LeadSource = '搜索' | '导入' | '转介绍'
+export type LeadSource = '搜索' | '导入' | '转介绍' | '买家情报'
 
 export interface PhoneCheck {
   number: string
@@ -354,6 +355,55 @@ const EXTRA: readonly Lead[] = [
 
 export const LEADS: readonly Lead[] = [...BASE, ...EXTRA]
 
+export function buyerIntelligenceLeadToLead(saved: SavedBuyerLead): Lead {
+  const buyer = saved.buyer
+  const title = saved.enrichment.apollo.contactFilters.titles[0] ?? '采购负责人'
+  const latestShipmentDate = buyer.latestShipment?.observedAt?.slice(0, 10)
+  return {
+    id: saved.leadId,
+    company: buyer.name,
+    country: buyer.location.country === 'United States' ? '美国' : buyer.location.country,
+    countryIso: buyer.location.country === 'United States' ? 'US' : buyer.location.country.slice(0, 2).toUpperCase(),
+    role: buyerTypeLabel(buyer.buyerType),
+    contact: { name: '待匹配采购负责人', title },
+    verification: ['pending', 'pending', 'pass'],
+    scores: {
+      credibility: buyer.opportunityScore,
+      maturity: Math.round(buyer.confidence * 100),
+      priority: buyer.opportunityScore,
+    },
+    stage: '新发现',
+    source: '买家情报',
+    lastActivity: '买家情报已保存 · 待 Apollo/LinkedIn 补全联系人',
+    phone: null,
+    email: null,
+    customs: {
+      ok: true,
+      shipments: buyer.shipmentFrequency.shipmentCount,
+      hsCode: buyer.topHsCodes[0],
+      hsDesc: buyer.topProducts[0],
+      suppliers: `${buyer.supplierCount} 家供应商`,
+      lastArrival: latestShipmentDate,
+    },
+    nextReview: addDays(saved.savedAt, 7),
+    intentProducts: buyer.topProducts,
+    campaign: '待加入首轮触达活动',
+    timeline: [
+      { date: saved.savedAt.slice(5, 10), text: `来自客户搜索：${saved.query}` },
+      { date: latestShipmentDate?.slice(5, 10) ?? '未知', text: `演示海关情报：近 12 月匹配进口 ${buyer.shipmentFrequency.shipmentCount} 次` },
+      { date: '待处理', text: '下一步：用 Apollo / LinkedIn 查询采购负责人', current: true },
+    ],
+    aiInsight: `${buyer.reasons[0] ?? '该买家与目标产品匹配'}。建议先补全采购负责人，再进入多渠道触达。`,
+    dealProbability: Math.min(45, Math.max(8, Math.round(buyer.opportunityScore * 0.36))),
+  }
+}
+
+export function getLeadsWithSavedBuyerIntelligence(base: readonly Lead[] = LEADS): Lead[] {
+  const savedLeads = getSavedBuyerLeads().map(buyerIntelligenceLeadToLead)
+  const savedIds = new Set(savedLeads.map((lead) => lead.id))
+  return [...savedLeads, ...base.filter((lead) => !savedIds.has(lead.id))]
+}
+
 /* ---------------- 展示元数据 ---------------- */
 
 export const STAGE_META: Record<LeadStageEx, { badge: string }> = {
@@ -367,7 +417,7 @@ export const STAGE_META: Record<LeadStageEx, { badge: string }> = {
 }
 
 export const ALL_STAGES: readonly LeadStageEx[] = ['新发现', '已验证', '已触达', '已回复', '询盘中', '成交', '高风险']
-export const ALL_SOURCES: readonly LeadSource[] = ['搜索', '导入', '转介绍']
+export const ALL_SOURCES: readonly LeadSource[] = ['搜索', '导入', '转介绍', '买家情报']
 export const ALL_COUNTRIES: readonly string[] = [...new Set(LEADS.map((l) => l.country))]
 
 export type ScoreBand = 'all' | 'high' | 'mid' | 'low'
@@ -375,4 +425,27 @@ export const SCORE_BANDS: Record<Exclude<ScoreBand, 'all'>, { label: string; tes
   high: { label: '优先级 ≥80', test: (v) => v >= 80 },
   mid:  { label: '60–79',      test: (v) => v >= 60 && v < 80 },
   low:  { label: '<60',        test: (v) => v < 60 },
+}
+
+function buyerTypeLabel(type: string): string {
+  const labels: Record<string, string> = {
+    brand: '品牌商',
+    distributor: '分销商',
+    retailer: '零售商',
+    wholesaler: '批发商',
+    manufacturer: '制造商',
+    importer: '进口商',
+    ecommerce: '电商卖家',
+    hospitality: '酒店/工程买家',
+    government: '政府采购',
+    unknown: '待分类买家',
+  }
+  return labels[type] ?? '目标买家'
+}
+
+function addDays(dateValue: string, days: number): string {
+  const date = new Date(dateValue)
+  if (Number.isNaN(date.getTime())) return '2026-07-29'
+  date.setDate(date.getDate() + days)
+  return date.toISOString().slice(0, 10)
 }

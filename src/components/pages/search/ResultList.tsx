@@ -7,7 +7,7 @@ import { FilterBar, useCountUp, scoreColor } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
-import { RESULT_PROFILES } from './data'
+import { RESULT_PROFILES, type ResultProfile } from './data'
 
 /* ============================== 结果行 ============================== */
 
@@ -22,14 +22,14 @@ function MatchNumber({ value }: { value: number }) {
 
 interface ResultRowProps {
   customer: Customer
+  profile: ResultProfile | undefined
   index: number
   added: boolean
   onAdd: (id: string) => void
   onDetail: (id: string) => void
 }
 
-function ResultRow({ customer, index, added, onAdd, onDetail }: ResultRowProps) {
-  const profile = RESULT_PROFILES[customer.id]
+function ResultRow({ customer, profile, index, added, onAdd, onDetail }: ResultRowProps) {
   if (!profile) return null
   const match = customer.scores.credibility
   const likelihood = customer.scores.maturity
@@ -114,7 +114,7 @@ function ResultRow({ customer, index, added, onAdd, onDetail }: ResultRowProps) 
           >
             {added ? (
               <>
-                <Check size={13} /> 已加入
+                <Check size={13} /> 已入池
               </>
             ) : (
               <>
@@ -127,7 +127,7 @@ function ResultRow({ customer, index, added, onAdd, onDetail }: ResultRowProps) 
             onClick={() => onDetail(customer.id)}
             className="cursor-pointer rounded-md px-2 py-1 text-body-sm text-sand-500 transition-colors duration-fast hover:bg-sand-100 hover:text-sand-800"
           >
-            详情
+            {added ? '下一步：生成活动' : '详情'}
           </button>
         </span>
       </div>
@@ -140,9 +140,11 @@ function ResultRow({ customer, index, added, onAdd, onDetail }: ResultRowProps) 
 interface ResultListProps {
   results: readonly Customer[]
   onDetail: (id: string) => void
+  profiles?: Record<string, ResultProfile>
+  onAddLead?: (id: string) => void
 }
 
-export function ResultList({ results, onDetail }: ResultListProps) {
+export function ResultList({ results, onDetail, profiles = RESULT_PROFILES, onAddLead }: ResultListProps) {
   const [searchText, setSearchText] = useState('')
   const [country, setCountry] = useState('all')
   const [role, setRole] = useState('all')
@@ -172,10 +174,17 @@ export function ResultList({ results, onDetail }: ResultListProps) {
 
   const onAdd = (id: string) => {
     const c = results.find((x) => x.id === id)
-    setAddedIds((prev) => ({ ...prev, [id]: true }))
-    toast.success('已加入线索池', {
-      description: `${c?.company ?? ''} 已进入三级可信验证队列`,
-    })
+    try {
+      onAddLead?.(id)
+      setAddedIds((prev) => ({ ...prev, [id]: true }))
+      toast.success('已加入线索池', {
+        description: `${c?.company ?? ''} 已保存。下一步点击「生成活动」打开情报包。`,
+      })
+    } catch (error) {
+      toast.error('加入失败', {
+        description: error instanceof Error ? error.message : '请重新尝试',
+      })
+    }
   }
 
   const reset = () => {
@@ -235,6 +244,7 @@ export function ResultList({ results, onDetail }: ResultListProps) {
           <ResultRow
             key={c.id}
             customer={c}
+            profile={profiles[c.id]}
             index={i}
             added={Boolean(addedIds[c.id])}
             onAdd={onAdd}

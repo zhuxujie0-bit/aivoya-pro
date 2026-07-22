@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, MailCheck, Phone, ShieldCheck, Ship, Target, Upload,
+  ChevronDown, ChevronLeft, ChevronRight, MailCheck, Megaphone, Phone, ShieldCheck, Ship, Sparkles, Target, Upload,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
@@ -17,7 +17,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { fmtNum, KPI } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
-  ALL_COUNTRIES, ALL_SOURCES, ALL_STAGES, LEADS, SCORE_BANDS,
+  ALL_COUNTRIES, ALL_SOURCES, ALL_STAGES, SCORE_BANDS, getLeadsWithSavedBuyerIntelligence,
   type Lead, type LeadStageEx, type ScoreBand,
 } from '@/components/pages/leads/leads-data'
 import { LeadsTable, type SortKey, type SortState } from '@/components/pages/leads/LeadsTable'
@@ -65,7 +65,7 @@ function toggleInSet<T>(set: ReadonlySet<T>, v: T): Set<T> {
 
 export default function Leads() {
   const navigate = useNavigate()
-  const [leads, setLeads] = useState<Lead[]>(() => [...LEADS])
+  const [leads, setLeads] = useState<Lead[]>(() => getLeadsWithSavedBuyerIntelligence())
   const [tab, setTab] = useState<TabKey>('pool')
   const [search, setSearch] = useState('')
   const [verifReq, setVerifReq] = useState<ReadonlySet<number>>(new Set())
@@ -183,7 +183,7 @@ export default function Leads() {
       [l.company, l.country, l.role, l.contact.name, l.contact.title, l.stage,
         l.scores.credibility, l.scores.maturity, l.scores.priority].join(','),
     )
-    const blob = new Blob([`﻿${header}\n${rows.join('\n')}\n`], { type: 'text/csv;charset=utf-8' })
+    const blob = new Blob([`\ufeff${header}\n${rows.join('\n')}\n`], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -199,6 +199,7 @@ export default function Leads() {
   }
 
   const selectedLeads = leads.filter((l) => selected.has(l.id))
+  const buyerIntelligenceLeads = leads.filter((lead) => lead.source === '买家情报')
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
@@ -247,6 +248,35 @@ export default function Leads() {
           </>
         }
       />
+
+      {buyerIntelligenceLeads.length > 0 && (
+        <motion.section
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, delay: 0.04, ease: EASE }}
+          className="mb-4 rounded-lg border border-pine-200 bg-white p-4 shadow-card"
+          aria-label="买家情报线索下一步"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-pine-50 text-pine-700">
+              <Sparkles size={18} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-body-sm font-semibold text-sand-900">已保存 {buyerIntelligenceLeads.length} 条买家情报线索</p>
+              <p className="mt-0.5 text-caption text-sand-600">
+                这些线索来自客户搜索，已保留进口证据、推荐角色和触达角度。下一步可补全联系人或进入多渠道触达。
+              </p>
+            </div>
+            <Button variant="outline" className="cursor-pointer border-sand-300 text-sand-700" onClick={() => setSources(new Set(['买家情报']))}>
+              只看买家情报
+            </Button>
+            <Button className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => navigate('/campaigns')}>
+              <Megaphone size={14} />
+              去创建触达
+            </Button>
+          </div>
+        </motion.section>
+      )}
 
       {/* Section 1 — Tabs + 统计条 */}
       <motion.div

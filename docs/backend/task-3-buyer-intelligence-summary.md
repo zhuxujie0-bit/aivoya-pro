@@ -1,0 +1,160 @@
+# Task 3 Buyer Intelligence Implementation Summary
+
+## Built In This Branch
+
+Task 3 adds a demo-ready buyer-intelligence workflow on top of the existing Aivoya UI.
+
+The flow is:
+
+```text
+Customer Search
+-> ImportYeti-style buyer search
+-> AI-style buyer interpretation and scoring
+-> Apollo / Google / LinkedIn manual enrichment packages
+-> Buyer dossier
+-> Save to Lead Pool
+-> Generate campaign draft
+-> Review in Campaigns
+```
+
+The implementation is additive. Existing pages remain in place:
+
+- `/#/search`
+- `/#/leads`
+- `/#/campaigns`
+- `/#/settings`
+
+## Product Behavior
+
+Customer Search now produces buyer-specific results from the user query instead of always falling back to one static industry.
+
+Supported demo scenarios:
+
+- HVAC / air-conditioning distributors
+- Industrial bearings
+- Small household appliances
+- Industrial hardware / fasteners
+- Automotive parts
+
+Each buyer result includes:
+
+- Company name and location
+- Buyer type
+- Opportunity score
+- Confidence score
+- Import evidence
+- Product-fit reasons
+- Apollo contact filter package
+- Google verification query groups
+- LinkedIn / Sales Navigator search package
+- Recommended outreach angle
+
+## Handoff Behavior
+
+When a buyer is saved:
+
+- It is persisted to the local demo lead pool.
+- Lead Pool shows it as a buyer-intelligence lead.
+- Search shows the next step clearly as campaign generation.
+
+When a campaign draft is generated:
+
+- The buyer is also saved to Lead Pool.
+- Campaigns shows a buyer-intelligence draft section.
+- The draft preserves evidence count, score, channels, recommended messaging, and follow-up count.
+
+## Provider Strategy
+
+Current mode is safe demo/manual mode:
+
+- ImportYeti: demo provider data
+- Apollo: manual query package
+- Google: manual query package
+- LinkedIn: manual search instructions
+
+No browser code makes live provider calls.
+No API keys are exposed to the frontend.
+
+The Settings page now includes `买家情报源`, which shows:
+
+- Provider readiness
+- Required environment variables
+- Demo/live status
+- Local demo usage
+- Backend-only live API rule
+
+## Live API Activation Later
+
+Live mode should be activated by backend configuration, not frontend code changes.
+
+ImportYeti:
+
+```bash
+TRADE_DATA_PROVIDER=importyeti
+IMPORTYETI_API_KEY=...
+IMPORTYETI_BASE_URL=...
+```
+
+Apollo:
+
+```bash
+CONTACT_DATA_PROVIDER=apollo
+APOLLO_API_KEY=...
+```
+
+Frontend flags may show readiness only:
+
+```bash
+VITE_TRADE_DATA_PROVIDER=importyeti
+VITE_IMPORTYETI_CONFIGURED=true
+VITE_APOLLO_CONFIGURED=true
+```
+
+Do not put real API keys in `VITE_` variables.
+
+## Local Demo Storage
+
+Demo continuity uses local storage keys:
+
+```text
+aivoya.buyer-intelligence.lead-pool.v1
+aivoya.buyer-intelligence.campaign-handoffs.v1
+```
+
+Production should move these records into tenant-scoped backend storage.
+
+## Manual Review Path
+
+1. Open `http://127.0.0.1:3000/#/search`.
+2. Search: `HVAC distributors in Little Rock Arkansas`.
+3. Click `生成搜索策略`.
+4. Click `开始搜索`.
+5. Click `详情` on a buyer.
+6. Click `加入线索池并验证`.
+7. Click `生成活动草稿`.
+8. Open `/#/leads`.
+9. Open `/#/campaigns`.
+10. Open `/#/settings` and review `买家情报源`.
+
+## Remaining Work After UI Review
+
+- Replace demo provider execution with backend ImportYeti routes.
+- Persist searches, buyers, evidence, usage, and campaign handoffs server-side.
+- Add real provider usage ledger and cache records.
+- Add live Apollo contact enrichment after key setup.
+- Add approved web research provider if Google automation is required.
+- Add LinkedIn-approved integration only; do not implement unauthorized scraping.
+
+## Known Repo-Wide Lint Debt
+
+Repo-wide `npm run lint` currently fails on pre-existing files unrelated to this Task 3 work, including:
+
+- `src/components/pages/agents/AgentGrid.tsx`
+- `src/components/pages/dashboard/GrowthFunnel.tsx`
+- `src/components/pages/inbox/AiSuggestionCard.tsx`
+- `src/components/pages/leads/ImportCsvDialog.tsx`
+- `src/components/pages/products/ValueGeneratorModal.tsx`
+- shared shadcn/ui files
+- `src/pages/Login.tsx`
+
+Focused lint on Task 3 files passes.

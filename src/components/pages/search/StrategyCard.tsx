@@ -10,10 +10,18 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { SEARCH_SOURCES, type SearchStrategy } from './data'
 
 const SOURCE_ICONS: Record<string, LucideIcon> = {
+  importyeti: Database,
   google: SearchIcon,
   maps: MapPin,
   linkedin: Linkedin,
   apollo: Database,
+}
+
+const SOURCE_MODE_LABELS: Record<string, string> = {
+  importyeti: '演示数据',
+  google: '手动包',
+  apollo: '手动包',
+  linkedin: '手动包',
 }
 
 const colVariants = {
@@ -97,14 +105,16 @@ export function StrategyCard({ strategy, onStart, onAdjust }: StrategyCardProps)
                       initial={{ scale: 0 }}
                       animate={{ scale: 1 }}
                       transition={{ delay: 0.5 + 0.15 * i, duration: 0.25, ease: [0.34, 1.56, 0.64, 1] }}
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-success"
-                      title="就绪"
-                    />
+                      className="shrink-0 rounded-full bg-pine-50 px-1.5 py-0.5 text-[10px] text-pine-700"
+                      title={SOURCE_MODE_LABELS[s.key] ?? '可用'}
+                    >
+                      {SOURCE_MODE_LABELS[s.key] ?? '可用'}
+                    </motion.span>
                   </div>
                 )
               })}
             </div>
-            <p className="mt-2 text-caption text-success">4 源就绪 · 可并行调度</p>
+            <p className="mt-2 text-caption text-success">演示不消耗 live credits · 可生成 Apollo / Google / LinkedIn 查询包</p>
           </motion.div>
 
           {/* 关键词矩阵 */}
@@ -151,7 +161,7 @@ export function StrategyCard({ strategy, onStart, onAdjust }: StrategyCardProps)
               </li>
               <li className="flex items-center gap-2">
                 <Coins size={13} className="shrink-0 text-sand-400" />
-                消耗额度 <span className="font-mono font-medium text-sand-800">42</span> credits
+                演示消耗 <span className="font-mono font-medium text-sand-800">0</span> live credits
               </li>
             </ul>
           </motion.div>
@@ -167,7 +177,7 @@ export function StrategyCard({ strategy, onStart, onAdjust }: StrategyCardProps)
                 </Button>
               </TooltipTrigger>
               <TooltipContent className="bg-pine-950 text-caption text-white">
-                本次搜索消耗 42 credits，可随时取消
+                当前使用演示 provider，不消耗外部 credits
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>

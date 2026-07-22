@@ -5,6 +5,14 @@ import { Toaster, toast } from 'sonner'
 import { EmptyState, PageHeader, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { CUSTOMERS } from '@/data/mock'
+import {
+  getBuyerCampaignHandoffs,
+  getSavedBuyerLeads,
+  runDemoBuyerSearch,
+  saveBuyerCampaignHandoff,
+  saveBuyerToLeadPool,
+  type DemoBuyerSearchRun,
+} from '@/lib/buyer-intelligence'
 import { DEFAULT_QUERY, buildStrategy, type SearchStrategy } from '@/components/pages/search/data'
 import { SearchHero } from '@/components/pages/search/SearchHero'
 import { StrategyCard } from '@/components/pages/search/StrategyCard'
@@ -12,6 +20,14 @@ import { SearchProgress } from '@/components/pages/search/SearchProgress'
 import { ResultMap } from '@/components/pages/search/ResultMap'
 import { ResultList } from '@/components/pages/search/ResultList'
 import { CompanyDrawer } from '@/components/pages/search/CompanyDrawer'
+import { BuyerWorkflowStatusStrip } from '@/components/pages/search/BuyerWorkflowStatusStrip'
+import {
+  buyerRunToCustomers,
+  buyerRunToDossiers,
+  buyerRunToResultProfiles,
+  buyerRunToSearchStrategy,
+  buyerRunToWorkflowSteps,
+} from '@/components/pages/search/buyer-workflow-adapter'
 
 type Phase = 'idle' | 'strategy' | 'searching' | 'done'
 
@@ -20,30 +36,68 @@ export default function Search() {
   const [phase, setPhase] = useState<Phase>('idle')
   const [query, setQuery] = useState(DEFAULT_QUERY)
   const [strategy, setStrategy] = useState<SearchStrategy | null>(null)
+  const [workflowRun, setWorkflowRun] = useState<DemoBuyerSearchRun | null>(null)
+  const [savedBuyerIds, setSavedBuyerIds] = useState<ReadonlySet<string>>(new Set())
+  const [campaignDraftBuyerIds, setCampaignDraftBuyerIds] = useState<ReadonlySet<string>>(new Set())
   const [drawerId, setDrawerId] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const results = useMemo(() => {
+    if (workflowRun) return buyerRunToCustomers(workflowRun)
     if (!strategy) return []
     return strategy.resultIds
       .map((id) => CUSTOMERS.find((c) => c.id === id))
       .filter((c): c is (typeof CUSTOMERS)[number] => Boolean(c))
-  }, [strategy])
+  }, [strategy, workflowRun])
+
+  const resultProfiles = useMemo(
+    () => (workflowRun ? buyerRunToResultProfiles(workflowRun) : undefined),
+    [workflowRun],
+  )
+  const buyerDossiers = useMemo(
+    () => (workflowRun ? buyerRunToDossiers(workflowRun) : undefined),
+    [workflowRun],
+  )
+  const workflowSteps = useMemo(
+    () => (workflowRun ? buyerRunToWorkflowSteps({ run: workflowRun, savedBuyerIds, campaignDraftBuyerIds }) : []),
+    [campaignDraftBuyerIds, savedBuyerIds, workflowRun],
+  )
 
   const drawerCustomer = useMemo(
-    () => CUSTOMERS.find((c) => c.id === drawerId) ?? null,
-    [drawerId],
+    () => results.find((c) => c.id === drawerId) ?? CUSTOMERS.find((c) => c.id === drawerId) ?? null,
+    [drawerId, results],
   )
 
   const generate = () => {
     if (query.trim().length === 0) return
-    setStrategy(buildStrategy(query))
+    const run = runDemoBuyerSearch(query)
+    setWorkflowRun(run)
+    setStrategy(buyerRunToSearchStrategy(run) ?? buildStrategy(query))
+    setSavedBuyerIds(getStoredSavedBuyerIds(run))
+    setCampaignDraftBuyerIds(getStoredCampaignDraftBuyerIds(run))
     setPhase('strategy')
   }
   const newSearch = () => {
     setPhase('idle')
     setStrategy(null)
+    setWorkflowRun(null)
+    setSavedBuyerIds(new Set())
+    setCampaignDraftBuyerIds(new Set())
     window.setTimeout(() => inputRef.current?.focus(), 80)
+  }
+
+  const addBuyerToLeadPool = (id: string) => {
+    if (!workflowRun) return
+    saveBuyerToLeadPool({ run: workflowRun, buyerId: id })
+    setSavedBuyerIds((current) => new Set([...current, id]))
+  }
+
+  const createCampaignDraft = (id: string) => {
+    if (!workflowRun) return
+    saveBuyerToLeadPool({ run: workflowRun, buyerId: id })
+    saveBuyerCampaignHandoff({ run: workflowRun, buyerId: id })
+    setSavedBuyerIds((current) => new Set([...current, id]))
+    setCampaignDraftBuyerIds((current) => new Set([...current, id]))
   }
 
   return (
@@ -57,7 +111,7 @@ export default function Search() {
       {/* Section 0 — PageHeader */}
       <PageHeader
         title="客户搜索"
-        description="猎影 Agent 调度 Google Search / Maps / LinkedIn / Apollo 四源发现 · 累计发现 12,847 家"
+        description="猎影 Agent 调度 ImportYeti 买家情报 / Google / Apollo / LinkedIn 四源发现 · 累计发现 12,847 家"
         actions={
           <>
             <Button
@@ -126,37 +180,67 @@ export default function Search() {
 
       {/* Section 4 — 结果区：地图 + 可解释列表（5:7） */}
       {phase === 'done' && strategy && (
-        <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-          className="mt-4 grid items-start gap-4 xl:grid-cols-12"
-        >
-          <SectionCard
-            className="xl:col-span-5"
-            title="结果分布"
-            description={`${strategy.region} · 扫描 218 家 · 命中 ${results.length} 家高匹配`}
-            contentClassName="p-4"
+        <>
+          <BuyerWorkflowStatusStrip steps={workflowSteps} />
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+            className="mt-4 grid items-start gap-4 xl:grid-cols-12"
           >
-            <ResultMap results={results} />
-          </SectionCard>
-          <SectionCard
-            className="xl:col-span-7"
-            title="可解释结果"
-            description="每条结论均可查看匹配理由与证据"
-            contentClassName="p-4"
-          >
-            <ResultList results={results} onDetail={setDrawerId} />
-          </SectionCard>
-        </motion.div>
+            <SectionCard
+              className="xl:col-span-5"
+              title="结果分布"
+              description={`${strategy.region} · ${workflowRun ? 'ImportYeti 演示情报' : '扫描 218 家'} · 命中 ${results.length} 家高匹配`}
+              contentClassName="p-4"
+            >
+              <ResultMap results={results} />
+            </SectionCard>
+            <SectionCard
+              className="xl:col-span-7"
+              title="可解释结果"
+              description="每条结论均可查看匹配理由与证据"
+              contentClassName="p-4"
+            >
+              <ResultList
+                results={results}
+                profiles={resultProfiles}
+                onDetail={setDrawerId}
+                onAddLead={addBuyerToLeadPool}
+              />
+            </SectionCard>
+          </motion.div>
+        </>
       )}
 
       {/* Section 5 — 公司详情 Drawer */}
       <CompanyDrawer
         customer={drawerCustomer}
+        profiles={resultProfiles}
+        dossiers={buyerDossiers}
+        onAddLead={addBuyerToLeadPool}
+        onCreateCampaignDraft={createCampaignDraft}
         open={drawerId !== null}
         onOpenChange={(open) => !open && setDrawerId(null)}
       />
     </motion.div>
+  )
+}
+
+function getStoredSavedBuyerIds(run: DemoBuyerSearchRun): Set<string> {
+  const runIds = new Set(run.results.map((buyer) => buyer.id ?? buyer.name))
+  return new Set(
+    getSavedBuyerLeads()
+      .map((lead) => lead.buyer.id ?? lead.buyer.name)
+      .filter((id) => runIds.has(id)),
+  )
+}
+
+function getStoredCampaignDraftBuyerIds(run: DemoBuyerSearchRun): Set<string> {
+  const runIds = new Set(run.results.map((buyer) => buyer.id ?? buyer.name))
+  return new Set(
+    getBuyerCampaignHandoffs()
+      .map((handoff) => handoff.buyer.id ?? handoff.buyer.name)
+      .filter((id) => runIds.has(id)),
   )
 }

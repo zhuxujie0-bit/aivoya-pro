@@ -124,10 +124,10 @@ export interface SearchSource {
 }
 
 export const SEARCH_SOURCES: readonly SearchSource[] = [
-  { key: 'google', label: 'Google Search' },
-  { key: 'maps', label: 'Google Maps' },
-  { key: 'linkedin', label: 'LinkedIn' },
+  { key: 'importyeti', label: 'ImportYeti' },
+  { key: 'google', label: 'Google' },
   { key: 'apollo', label: 'Apollo' },
+  { key: 'linkedin', label: 'LinkedIn' },
 ] as const
 
 /** 搜索执行统计（进度卡计数终点） */

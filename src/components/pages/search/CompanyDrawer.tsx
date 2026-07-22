@@ -1,13 +1,17 @@
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
-import { Building2, Globe, Lightbulb, Linkedin, Mail, MailCheck, Send, ShieldCheck, Users } from 'lucide-react'
+import {
+  Building2, Clipboard, Database, FileSearch, Globe, Lightbulb, Linkedin, Mail, MailCheck, Search,
+  Send, ShieldCheck, Users,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import type { Customer } from '@/data/mock'
 import { EvidenceChip, SectionCard, VerificationBadge } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
-import { RESULT_PROFILES } from './data'
+import { RESULT_PROFILES, type ResultProfile } from './data'
+import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
 
 const sectionVariants = {
   hidden: { opacity: 0, y: 10 },
@@ -22,12 +26,35 @@ interface CompanyDrawerProps {
   customer: Customer | null
   open: boolean
   onOpenChange: (open: boolean) => void
+  profiles?: Record<string, ResultProfile>
+  dossiers?: Record<string, BuyerDossierViewModel>
+  onAddLead?: (id: string) => void
+  onCreateCampaignDraft?: (id: string) => void
 }
 
 /** 公司详情 Drawer（search.md Section 5：画像 / 联系人 / 信号时间线 / AI 建议） */
-export function CompanyDrawer({ customer, open, onOpenChange }: CompanyDrawerProps) {
+export function CompanyDrawer({
+  customer,
+  open,
+  onOpenChange,
+  profiles = RESULT_PROFILES,
+  dossiers,
+  onAddLead,
+  onCreateCampaignDraft,
+}: CompanyDrawerProps) {
   const navigate = useNavigate()
-  const profile = customer ? RESULT_PROFILES[customer.id] : null
+  const profile = customer ? profiles[customer.id] : null
+  const dossier = customer ? dossiers?.[customer.id] : undefined
+
+  const copyText = (label: string, value: string) => {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(value)
+        .then(() => toast.success(`${label} 已复制`))
+        .catch(() => toast.info(`${label} 可手动复制`, { description: value.slice(0, 120) }))
+      return
+    }
+    toast.info(label, { description: value.slice(0, 120) })
+  }
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -155,8 +182,134 @@ export function CompanyDrawer({ customer, open, onOpenChange }: CompanyDrawerPro
               </SectionCard>
             </motion.div>
 
-            {/* 4. AI 建议 */}
-            <motion.div custom={3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+            {/* 4. 买家情报包 */}
+            {dossier && (
+              <motion.div custom={3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+                <SectionCard
+                  title="买家情报包"
+                  description={`${dossier.sourceBadge} · ${dossier.confidenceLabel} · ${dossier.freshnessLabel}`}
+                  actions={
+                    <button
+                      type="button"
+                      onClick={() => copyText('完整情报包', dossier.exportMarkdown)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700"
+                    >
+                      <Clipboard size={12} />
+                      复制
+                    </button>
+                  }
+                  contentClassName="p-4"
+                >
+                  <div className="grid gap-2 sm:grid-cols-4">
+                    {dossier.tradeMetrics.map((metric) => (
+                      <div key={metric.label} className="rounded-lg border border-sand-200 bg-white p-3">
+                        <p className="text-caption text-sand-500">{metric.label}</p>
+                        <p className="mt-1 font-display text-[20px] font-bold leading-none text-sand-900">{metric.value}</p>
+                        <p className="mt-1 text-[11px] text-sand-500">{metric.note}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mt-3 rounded-lg border border-sand-200 bg-sand-50 p-3">
+                    <div className="mb-2 flex items-center gap-2 text-body-sm font-semibold text-sand-900">
+                      <Database size={14} className="text-pine-700" />
+                      ImportYeti 证据
+                    </div>
+                    <ul className="space-y-1.5">
+                      {dossier.evidence.map((item) => (
+                        <li key={item} className="text-caption text-sand-700">{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="mt-3 grid gap-3 lg:grid-cols-2">
+                    <div className="rounded-lg border border-sand-200 p-3">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+                          <Users size={14} className="text-pine-700" />
+                          Apollo 联系人筛选
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyText('Apollo 筛选条件', dossier.apolloFilters.titles.join(', '))}
+                          className="text-caption text-sand-500 hover:text-pine-700"
+                        >
+                          复制职位
+                        </button>
+                      </div>
+                      <p className="text-caption text-sand-500">职位</p>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {dossier.apolloFilters.titles.map((title) => (
+                          <span key={title} className="rounded-full bg-pine-50 px-2 py-0.5 text-[11px] text-pine-700">{title}</span>
+                        ))}
+                      </div>
+                      <p className="mt-2 text-caption text-sand-500">部门 / 层级</p>
+                      <p className="mt-1 text-caption text-sand-700">
+                        {dossier.apolloFilters.departments.join(', ')} · {dossier.apolloFilters.seniorities.join(', ')}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-sand-200 p-3">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+                          <Linkedin size={14} className="text-[#2B6C9C]" />
+                          LinkedIn / Sales Navigator
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyText('LinkedIn 搜索式', dossier.linkedin.titleQuery)}
+                          className="text-caption text-sand-500 hover:text-pine-700"
+                        >
+                          复制
+                        </button>
+                      </div>
+                      <p className="text-caption text-sand-500">地区</p>
+                      <p className="mt-1 text-caption text-sand-700">{dossier.linkedin.geography}</p>
+                      <p className="mt-2 text-caption text-sand-500">职位 Boolean</p>
+                      <p className="mt-1 rounded-md bg-sand-50 p-2 font-mono text-[11px] leading-relaxed text-sand-700">
+                        {dossier.linkedin.titleQuery}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 rounded-lg border border-sand-200 p-3">
+                    <div className="mb-2 flex items-center gap-2 text-body-sm font-semibold text-sand-900">
+                      <Search size={14} className="text-amber-500" />
+                      Google 核验查询
+                    </div>
+                    <div className="grid gap-2">
+                      {dossier.googleGroups.map((group) => (
+                        <div key={group.key} className="rounded-md bg-white p-2">
+                          <p className="mb-1 text-caption font-medium text-sand-700">{group.label}</p>
+                          {group.queries.map((query) => (
+                            <button
+                              key={query.query}
+                              type="button"
+                              onClick={() => copyText(group.label, query.query)}
+                              className="block w-full cursor-pointer truncate rounded px-1.5 py-1 text-left font-mono text-[11px] text-sand-600 transition-colors duration-fast hover:bg-pine-50 hover:text-pine-700"
+                              title={query.purpose}
+                            >
+                              {query.query}
+                            </button>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                    <div className="mb-1 flex items-center gap-2 text-body-sm font-semibold text-sand-900">
+                      <FileSearch size={14} className="text-amber-600" />
+                      推荐开场角度
+                    </div>
+                    <p className="text-body-sm text-sand-700">{dossier.outreachAngle}</p>
+                  </div>
+                </SectionCard>
+              </motion.div>
+            )}
+
+            {/* 5. AI 建议 */}
+            <motion.div custom={dossier ? 4 : 3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
               <SectionCard title="AI 建议" description="知音 · 价值匹配 Agent 生成" contentClassName="p-4">
                 <div className="flex items-start gap-2.5">
                   <Lightbulb size={16} className="mt-0.5 shrink-0 text-amber-500" />
@@ -187,10 +340,11 @@ export function CompanyDrawer({ customer, open, onOpenChange }: CompanyDrawerPro
             </motion.div>
 
             {/* 底部操作 */}
-            <motion.div custom={4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4 flex gap-2">
+            <motion.div custom={dossier ? 5 : 4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4 flex gap-2">
               <Button
                 className="flex-1 cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
                 onClick={() => {
+                  onAddLead?.(customer.id)
                   toast.success('已加入线索池并启动验证', {
                     description: `${customer.company} 进入三级可信验证队列，完成后推送通知`,
                   })
@@ -204,6 +358,7 @@ export function CompanyDrawer({ customer, open, onOpenChange }: CompanyDrawerPro
                 variant="outline"
                 className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
                 onClick={() => {
+                  onCreateCampaignDraft?.(customer.id)
                   toast.success('触达内容草稿已创建', { description: '已跳转至多渠道触达，可在活动草稿中查看' })
                   onOpenChange(false)
                   navigate('/campaigns')

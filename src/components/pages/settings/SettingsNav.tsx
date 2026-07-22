@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 export const SETTINGS_SECTIONS = [
   { id: 'team', label: '团队与权限' },
   { id: 'api', label: 'API 集成' },
+  { id: 'buyer-intelligence', label: '买家情报源' },
   { id: 'compliance', label: '合规与安全' },
   { id: 'brand', label: '品牌与签名' },
   { id: 'billing', label: '用量与账单' },
