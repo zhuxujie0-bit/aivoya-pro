@@ -7,8 +7,8 @@ import {
 import { APP_FILTER, APP_INTERCEPTOR, HttpAdapterHost } from '@nestjs/core'
 import type { NodeConfig } from '@aivoya/config'
 import { createLogger, NoopErrorReporter, type ErrorReporter, type Logger } from '@aivoya/observability'
-import { HealthController } from './health/health.controller.js'
-import { HealthService } from './health/health.service.js'
+import { HealthModule } from './health/health.module.js'
+import type { HealthDependency } from './health/health.types.js'
 import { RequestContextMiddleware } from './common/request-context.middleware.js'
 import { APP_LOGGER, HttpLoggingInterceptor } from './common/http-logging.interceptor.js'
 import { buildAuthImports } from './auth/auth-module.factory.js'
@@ -17,10 +17,7 @@ import { SystemTestModule } from './system-test/system-test.module.js'
 
 export const ERROR_REPORTER = Symbol('ERROR_REPORTER')
 
-@Module({
-  controllers: [HealthController],
-  providers: [HealthService],
-})
+@Module({})
 export class AppModule implements NestModule {
   static register(
     config: NodeConfig,
@@ -31,13 +28,19 @@ export class AppModule implements NestModule {
       level: config.logLevel,
     }),
     errorReporter: ErrorReporter = new NoopErrorReporter(),
+    healthDependencies: readonly HealthDependency[] = [],
+    closeHealthResources: () => Promise<void> = async () => undefined,
   ): DynamicModule {
     const environmentImports = config.appEnv === 'development'
       ? [SystemTestModule.register(config)]
       : []
     return {
       module: AppModule,
-      imports: [...buildAuthImports(config), ...environmentImports],
+      imports: [
+        ...buildAuthImports(config),
+        HealthModule.register(healthDependencies, closeHealthResources),
+        ...environmentImports,
+      ],
       providers: [
         { provide: APP_LOGGER, useValue: logger },
         { provide: ERROR_REPORTER, useValue: errorReporter },

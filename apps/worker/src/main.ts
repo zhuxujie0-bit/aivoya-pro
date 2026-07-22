@@ -1,5 +1,8 @@
 import { loadNodeConfig } from '@aivoya/config'
+import { createDatabaseClient } from '@aivoya/database'
 import { createErrorReporter, createProcessErrorBoundary } from '@aivoya/observability'
+import { Redis } from 'ioredis'
+import { createWorkerHealthRuntime } from './health/worker-readiness.js'
 import { createWorkerRuntime } from './runtime.js'
 import { shutdownWorker } from './observability/worker-shutdown.js'
 
@@ -13,7 +16,21 @@ process.once('unhandledRejection', (error) => {
   void terminal.handle(error, { code: 'PROCESS_UNHANDLED_REJECTION' })
 })
 
-const runtime = createWorkerRuntime([])
+const database = createDatabaseClient(config.databaseUrl)
+const redis = new Redis(config.redisUrl, {
+  lazyConnect: true,
+  maxRetriesPerRequest: 1,
+  retryStrategy: () => null,
+})
+redis.on('error', () => undefined)
+const dependencies = createWorkerHealthRuntime({
+  database: {
+    $queryRawUnsafe: (sql) => database.$queryRawUnsafe(sql),
+    $disconnect: () => database.$disconnect(),
+  },
+  redis,
+})
+const runtime = createWorkerRuntime([dependencies])
 try {
   await runtime.start()
   process.stdout.write('Aivoya worker runtime started\n')

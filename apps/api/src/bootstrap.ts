@@ -1,15 +1,51 @@
 import { type INestApplication, RequestMethod } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
 import cookieParser from 'cookie-parser'
+import { Redis } from 'ioredis'
 import { loadNodeConfig, type NodeConfig } from '@aivoya/config'
+import { getPrismaClient, type DatabaseClient } from '@aivoya/database'
 import { createErrorReporter, createLogger, type ErrorReporter } from '@aivoya/observability'
 import { AppModule } from './app.module.js'
+import { createApiHealthRuntime, type ApiHealthRuntime } from './health/dependency-probes.js'
+import type { HealthDependency } from './health/health.types.js'
 
 export interface BootstrapApiOptions {
   readonly env?: NodeJS.ProcessEnv
   readonly listen?: boolean
   readonly config?: NodeConfig
   readonly errorReporter?: ErrorReporter
+  readonly healthDependencies?: readonly HealthDependency[]
+  readonly closeHealthResources?: () => Promise<void>
+}
+
+function createDefaultHealthRuntime(config: NodeConfig): ApiHealthRuntime {
+  let database: DatabaseClient | undefined
+  const redis = new Redis(config.redisUrl, {
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+    retryStrategy: () => null,
+  })
+  // Health responses deliberately own the failure state; suppress ioredis' connection event output.
+  redis.on('error', () => undefined)
+
+  return createApiHealthRuntime({
+    config: {
+      readinessRedisRequired: config.readinessRedisRequired,
+      ...(config.s3HealthUrl ? { s3HealthUrl: config.s3HealthUrl } : {}),
+      ...(config.mailpitHealthUrl ? { mailpitHealthUrl: config.mailpitHealthUrl } : {}),
+    },
+    database: {
+      $queryRawUnsafe: (sql) => {
+        database ??= getPrismaClient()
+        return database.$queryRawUnsafe<readonly Record<string, unknown>[]>(sql)
+      },
+      $disconnect: async () => {
+        if (database) await database.$disconnect()
+      },
+    },
+    redis,
+    fetchUrl: (url) => fetch(url, { signal: AbortSignal.timeout(700) }),
+  })
 }
 
 export async function bootstrapApi(options: BootstrapApiOptions = {}): Promise<INestApplication> {
@@ -32,7 +68,25 @@ export async function bootstrapApi(options: BootstrapApiOptions = {}): Promise<I
     version: config.appVersion,
     level: config.logLevel,
   })
-  const app = await NestFactory.create(AppModule.register(config, logger, errorReporter), { logger: false })
+  const healthRuntime = options.healthDependencies
+    ? {
+        dependencies: options.healthDependencies,
+        close: options.closeHealthResources ?? (async () => undefined),
+      }
+    : createDefaultHealthRuntime(config)
+  let app: INestApplication
+  try {
+    app = await NestFactory.create(AppModule.register(
+      config,
+      logger,
+      errorReporter,
+      healthRuntime.dependencies,
+      healthRuntime.close,
+    ), { logger: false })
+  } catch (error) {
+    await healthRuntime.close()
+    throw error
+  }
   const expressApp = app.getHttpAdapter().getInstance() as {
     set(setting: string, value: boolean): void
   }
