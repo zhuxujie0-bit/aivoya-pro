@@ -2,6 +2,7 @@ import { type INestApplication, RequestMethod } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
 import cookieParser from 'cookie-parser'
 import { loadNodeConfig } from '@aivoya/config'
+import { createLogger } from '@aivoya/observability'
 import { AppModule } from './app.module.js'
 
 export interface BootstrapApiOptions {
@@ -20,7 +21,13 @@ export async function bootstrapApi(options: BootstrapApiOptions = {}): Promise<I
     }
     throw error
   }
-  const app = await NestFactory.create(AppModule.register(config), { logger: false })
+  const logger = createLogger({
+    service: config.serviceName,
+    environment: config.appEnv,
+    version: config.appVersion,
+    level: config.logLevel,
+  })
+  const app = await NestFactory.create(AppModule.register(config, logger), { logger: false })
   const expressApp = app.getHttpAdapter().getInstance() as {
     set(setting: string, value: boolean): void
   }
