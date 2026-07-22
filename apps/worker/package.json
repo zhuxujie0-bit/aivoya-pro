@@ -1,0 +1,23 @@
+{
+  "name": "@aivoya/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@aivoya/config": "0.0.0",
+    "@aivoya/contracts": "0.0.0",
+    "@aivoya/database": "0.0.0",
+    "bullmq": "^5.66.0",
+    "ioredis": "^5.8.2"
+  },
+  "devDependencies": { "tsx": "^4.20.0" }
+}
