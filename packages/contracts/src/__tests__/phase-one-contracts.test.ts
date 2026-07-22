@@ -3,6 +3,11 @@ import {
   assetViewSchema,
   completeUploadRequestSchema,
   createAssetRequestSchema,
+  approveAssetRequestSchema,
+  assetFolderPageSchema,
+  assetListQuerySchema,
+  assetVersionPageSchema,
+  signedDownloadResponseSchema,
   createFolderRequestSchema,
   createProductRequestSchema,
   createUploadRequestSchema,
@@ -188,6 +193,15 @@ describe('phase one public contracts', () => {
       tone: 'Professional',
       provider: 'openai',
     })).toThrow()
+    expect(() => generateTextRequestSchema.parse({
+      productId: PRODUCT_ID,
+      purpose: 'EMAIL',
+      channel: 'EMAIL',
+      market: 'DE',
+      language: 'language-tag-over-16',
+      targetRole: 'Procurement',
+      tone: 'Professional',
+    })).toThrow()
   })
 
   it('parses an immutable asset view', () => {
@@ -219,5 +233,24 @@ describe('phase one public contracts', () => {
       createdAt: NOW,
       updatedAt: NOW,
     }).currentVersion.versionNumber).toBe(1)
+  })
+
+  it('defines public asset pagination, approval, filters, and signed download boundaries', () => {
+    expect(approveAssetRequestSchema.parse({ version: 3 })).toEqual({ version: 3 })
+    expect(assetListQuerySchema.parse({
+      limit: '20', folderId: FOLDER_ID, productId: PRODUCT_ID, kind: 'COPY',
+      status: 'DRAFT', channel: 'EMAIL', market: 'DE',
+    })).toMatchObject({ limit: 20, folderId: FOLDER_ID, market: 'DE' })
+    expect(assetListQuerySchema.parse({ folderId: 'null' })).toMatchObject({
+      folderId: null,
+      limit: 50,
+    })
+    expect(assetFolderPageSchema.parse({ items: [], nextCursor: null })).toEqual({ items: [], nextCursor: null })
+    expect(assetVersionPageSchema.parse({ items: [], nextCursor: null })).toEqual({ items: [], nextCursor: null })
+    expect(signedDownloadResponseSchema.parse({
+      url: 'https://storage.example/download?signature=opaque',
+      expiresAt: NOW,
+    })).toEqual({ url: 'https://storage.example/download?signature=opaque', expiresAt: NOW })
+    expect(() => signedDownloadResponseSchema.parse({ url: 'not-a-url', expiresAt: NOW })).toThrow()
   })
 })

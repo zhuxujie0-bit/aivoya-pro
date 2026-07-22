@@ -34,6 +34,8 @@ export const assetFolderViewSchema = z.object({
   updatedAt: dateTimeSchema,
 }).strict()
 
+export const assetFolderPageSchema = cursorPageSchema(assetFolderViewSchema)
+
 export const createAssetRequestSchema = z.object({
   kind: assetKindSchema,
   folderId: z.string().uuid().nullable().optional(),
@@ -41,7 +43,7 @@ export const createAssetRequestSchema = z.object({
   uploadId: z.string().uuid().optional(),
   title: z.string().trim().min(1).max(240),
   body: z.string().trim().min(1).max(100_000).optional(),
-  language: z.string().trim().min(1).max(32).optional(),
+  language: z.string().trim().min(1).max(16).optional(),
   channel: assetChannelSchema.optional(),
   market: z.string().trim().min(1).max(64).optional(),
   targetRole: z.string().trim().min(1).max(120).optional(),
@@ -54,7 +56,7 @@ export const updateAssetRequestSchema = z.object({
   folderId: z.string().uuid().nullable().optional(),
   title: z.string().trim().min(1).max(240).optional(),
   body: z.string().trim().min(1).max(100_000).optional(),
-  language: z.string().trim().min(1).max(32).optional(),
+  language: z.string().trim().min(1).max(16).optional(),
   channel: assetChannelSchema.optional(),
   market: z.string().trim().min(1).max(64).optional(),
   targetRole: z.string().trim().min(1).max(120).optional(),
@@ -66,7 +68,7 @@ export const assetVersionViewSchema = z.object({
   versionNumber: z.number().int().positive(),
   title: z.string().min(1).max(240),
   body: z.string().max(100_000).nullable(),
-  language: z.string().max(32).nullable(),
+  language: z.string().max(16).nullable(),
   channel: assetChannelSchema.nullable(),
   market: z.string().max(64).nullable(),
   targetRole: z.string().max(120).nullable(),
@@ -94,12 +96,37 @@ export const assetViewSchema = z.object({
 
 export const assetPageSchema = cursorPageSchema(assetViewSchema)
 
+export const assetVersionPageSchema = cursorPageSchema(assetVersionViewSchema)
+
+export const assetListQuerySchema = z.object({
+  cursor: z.string().min(1).max(2048).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  folderId: z.preprocess(
+    (value) => value === 'null' ? null : value,
+    z.string().uuid().nullable().optional(),
+  ),
+  productId: z.string().uuid().optional(),
+  kind: assetKindSchema.optional(),
+  status: assetStatusSchema.optional(),
+  channel: assetChannelSchema.optional(),
+  market: z.string().trim().min(1).max(64).optional(),
+}).strict()
+
+export const approveAssetRequestSchema = z.object({
+  version: optimisticVersionSchema,
+}).strict()
+
+export const signedDownloadResponseSchema = z.object({
+  url: z.string().url(),
+  expiresAt: dateTimeSchema,
+}).strict()
+
 export const generateTextRequestSchema = z.object({
   productId: z.string().uuid(),
   purpose: generateTextPurposeSchema,
   channel: assetChannelSchema,
   market: z.string().trim().min(1).max(64),
-  language: z.string().trim().min(1).max(32),
+  language: z.string().trim().min(1).max(16),
   targetRole: z.string().trim().min(1).max(120),
   tone: z.string().trim().min(1).max(120),
   folderId: z.string().uuid().nullable().optional(),
@@ -117,4 +144,5 @@ export const acceptedJobSchema = z.object({
 }).strict()
 
 export type AssetView = z.infer<typeof assetViewSchema>
+export type AssetListQuery = z.infer<typeof assetListQuerySchema>
 export type GenerateTextRequest = z.infer<typeof generateTextRequestSchema>
