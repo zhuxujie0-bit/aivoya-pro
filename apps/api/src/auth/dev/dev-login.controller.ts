@@ -9,6 +9,7 @@ import {
   Res,
 } from '@nestjs/common'
 import { DevLoginRequestSchema } from '@aivoya/contracts'
+import { requestContextStore } from '@aivoya/observability'
 import type { Request, Response } from 'express'
 import { sessionCookieName, sessionCookieOptions } from '../session-cookie.js'
 import { DevLoginService } from './dev-login.service.js'
@@ -32,6 +33,7 @@ export class DevLoginController {
     const input = parsed.data
     const secure = request.secure
     const issued = await this.devLoginService.login(input, {
+      requestId: requestContextStore.require().requestId,
       ipAddress: request.ip,
       userAgent: request.header('user-agent'),
     })

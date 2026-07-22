@@ -3,10 +3,12 @@ import {
   ConflictException,
   Inject,
   Injectable,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common'
 import { DevLoginRequestSchema, type DevLoginRequest } from '@aivoya/contracts'
-import { getPrismaClient } from '@aivoya/database'
+import { getPrismaClient, SecurityEventService } from '@aivoya/database'
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { SessionService } from '../session.service.js'
 
@@ -26,6 +28,7 @@ const DevLoginIdentityRowSchema = z.object({
 type DevLoginIdentityRow = z.infer<typeof DevLoginIdentityRowSchema>
 
 export interface DevLoginMetadata {
+  readonly requestId: string
   readonly ipAddress: string | undefined
   readonly userAgent: string | undefined
 }
@@ -50,7 +53,26 @@ function isActiveMembership(
 
 @Injectable()
 export class DevLoginService {
+  private readonly logger = new Logger(DevLoginService.name)
+  private readonly securityEvents = new SecurityEventService()
+
   constructor(@Inject(SessionService) private readonly sessions: SessionService) {}
+
+  private async reject(metadata: DevLoginMetadata): Promise<never> {
+    try {
+      await this.securityEvents.record({
+        type: 'LOGIN_FAILED',
+        outcome: 'DENIED',
+        requestId: metadata.requestId,
+        ...securityHashes(metadata),
+        details: { reason: 'INVALID_CREDENTIALS' },
+      })
+    } catch {
+      // A failed security sink must not distinguish invalid credentials.
+      this.logger.error('SECURITY_EVENT_RECORD_FAILED')
+    }
+    throw invalidCredentials()
+  }
 
   async login(
     request: DevLoginRequest,
@@ -76,24 +98,24 @@ export class DevLoginService {
     }
 
     if (!identity || !passwordMatches || identity.user_status !== 'ACTIVE') {
-      throw invalidCredentials()
+      return this.reject(metadata)
     }
 
     const memberships = rows.filter(isActiveMembership)
     let membership: (typeof memberships)[number] | undefined
     if (input.tenantSlug) {
       membership = memberships.find((row) => row.tenant_slug === input.tenantSlug)
-      if (!membership) throw invalidCredentials()
+      if (!membership) return this.reject(metadata)
     } else {
-      if (memberships.length === 0) throw invalidCredentials()
+      if (memberships.length === 0) return this.reject(metadata)
       if (memberships.length > 1) {
         throw new ConflictException({ code: 'AUTH_TENANT_REQUIRED' })
       }
       membership = memberships[0]
     }
-    if (!membership) throw invalidCredentials()
+    if (!membership) return this.reject(metadata)
 
-    return this.sessions.issue({
+    const issued = await this.sessions.issue({
       userId: identity.user_id,
       tenantId: membership.tenant_id,
       membershipId: membership.membership_id,
@@ -101,5 +123,33 @@ export class DevLoginService {
       ...(metadata.ipAddress ? { ipAddress: metadata.ipAddress } : {}),
       ...(metadata.userAgent ? { userAgent: metadata.userAgent } : {}),
     })
+    await this.securityEvents.record({
+      type: 'LOGIN_SUCCEEDED',
+      outcome: 'SUCCESS',
+      actorUserId: identity.user_id,
+      tenantHint: membership.tenant_id,
+      requestId: metadata.requestId,
+      ...securityHashes(metadata),
+      details: {},
+    })
+    return issued
+  }
+}
+
+function hash(value: string | undefined): Uint8Array | undefined {
+  return value
+    ? Uint8Array.from(createHash('sha256').update(value, 'utf8').digest())
+    : undefined
+}
+
+function securityHashes(metadata: DevLoginMetadata): {
+  readonly ipHash?: Uint8Array
+  readonly userAgentHash?: Uint8Array
+} {
+  const ipHash = hash(metadata.ipAddress)
+  const userAgentHash = hash(metadata.userAgent)
+  return {
+    ...(ipHash ? { ipHash } : {}),
+    ...(userAgentHash ? { userAgentHash } : {}),
   }
 }

@@ -141,9 +141,13 @@ describe('development login', () => {
 
   it('returns the same invalid-credential response for an absent user and wrong password', async () => {
     const identity = await createIdentity()
+    const requestId = randomUUID()
+    const rawPassword = `wrong-password-${randomUUID()}`
     const absent = await request(developmentApp.getHttpServer())
       .post('/api/v1/dev/login')
-      .send({ email: 'absent@aivoya.local', password })
+      .set('X-Request-ID', requestId)
+      .set('User-Agent', 'audit-security-test')
+      .send({ email: 'absent@aivoya.local', password: rawPassword })
       .expect(401)
     const wrongPassword = await request(developmentApp.getHttpServer())
       .post('/api/v1/dev/login')
@@ -152,6 +156,17 @@ describe('development login', () => {
 
     expect(absent.body).toEqual(invalidCredentials)
     expect(wrongPassword.body).toEqual(absent.body)
+    await expect(admin.securityEvent.findFirst({ where: { requestId } }))
+      .resolves.toMatchObject({
+        type: 'LOGIN_FAILED',
+        outcome: 'DENIED',
+        details: { reason: 'INVALID_CREDENTIALS' },
+        ipHash: expect.any(Uint8Array),
+        userAgentHash: expect.any(Uint8Array),
+      })
+    const event = await admin.securityEvent.findFirstOrThrow({ where: { requestId } })
+    expect(JSON.stringify(event.details)).not.toContain(rawPassword)
+    expect(JSON.stringify(event.details)).not.toContain('absent@aivoya.local')
   })
 
   it('requires a tenant slug when multiple active memberships exist', async () => {
@@ -182,9 +197,11 @@ describe('development login', () => {
   it('issues a digest-only selected-tenant session through the development cookie', async () => {
     const identity = await createIdentity({ memberships: 2 })
     const selected = identity.memberships[1]!
+    const requestId = randomUUID()
 
     const response = await request(developmentApp.getHttpServer())
       .post('/api/v1/dev/login')
+      .set('X-Request-ID', requestId)
       .send({
         email: identity.user.emailNormalized,
         password,
@@ -212,5 +229,13 @@ describe('development login', () => {
     })
     expect(session.tokenHash).toHaveLength(32)
     expect(Buffer.from(session.tokenHash).equals(Buffer.from(token!, 'utf8'))).toBe(false)
+    await expect(admin.securityEvent.findFirst({ where: { requestId } }))
+      .resolves.toMatchObject({
+        type: 'LOGIN_SUCCEEDED',
+        outcome: 'SUCCESS',
+        actorUserId: identity.user.id,
+        tenantHint: selected.tenant.id,
+        details: {},
+      })
   })
 })
