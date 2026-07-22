@@ -1,4 +1,4 @@
-import { Inject, Injectable, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common'
+import { HttpException, Inject, Injectable, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common'
 import type { Logger } from '@aivoya/observability'
 import { catchError, finalize, type Observable, throwError } from 'rxjs'
 
@@ -15,19 +15,38 @@ export class HttpLoggingInterceptor implements NestInterceptor {
     const startedAt = this.now()
     let failed = false
     const http = context.switchToHttp()
-    const request = http.getRequest<{ method: string; route?: { path?: string } }>()
+    const request = http.getRequest<{
+      method: string
+      route?: { path?: string }
+      auth?: {
+        actorId: string
+        tenantId: string
+        membershipId: string
+        sessionId: string
+      }
+    }>()
     const response = http.getResponse<{ statusCode: number }>()
-    const fields = () => ({
+    const authFields = request.auth
+      ? {
+          actorId: request.auth.actorId,
+          tenantId: request.auth.tenantId,
+          membershipId: request.auth.membershipId,
+          sessionId: request.auth.sessionId,
+        }
+      : {}
+    const fields = (statusCode = response.statusCode) => ({
       method: request.method,
       routeTemplate: request.route?.path ?? 'unknown',
-      statusCode: response.statusCode,
+      statusCode,
       durationMs: Math.max(0, this.now() - startedAt),
+      ...authFields,
     })
 
     return next.handle().pipe(
       catchError((error: unknown) => {
         failed = true
-        this.logger.error({ ...fields(), error }, 'http.request.failed')
+        const statusCode = error instanceof HttpException ? error.getStatus() : 500
+        this.logger.error({ ...fields(statusCode), error }, 'http.request.failed')
         return throwError(() => error)
       }),
       finalize(() => {
