@@ -7,10 +7,10 @@ services:
     environment:
       POSTGRES_DB: aivoya
       POSTGRES_USER: aivoya_bootstrap
-      POSTGRES_PASSWORD: ${AIVOYA_BOOTSTRAP_PASSWORD:?required}
-      AIVOYA_MIGRATOR_PASSWORD: ${AIVOYA_MIGRATOR_PASSWORD:?required}
-      AIVOYA_APP_PASSWORD: ${AIVOYA_APP_PASSWORD:?required}
-      AIVOYA_WORKER_PASSWORD: ${AIVOYA_WORKER_PASSWORD:?required}
+      POSTGRES_PASSWORD: ${AIVOYA_BOOTSTRAP_PASSWORD:-dev-only-bootstrap}
+      AIVOYA_MIGRATOR_PASSWORD: ${AIVOYA_MIGRATOR_PASSWORD:-dev-only-migrator}
+      AIVOYA_APP_PASSWORD: ${AIVOYA_APP_PASSWORD:-dev-only-app}
+      AIVOYA_WORKER_PASSWORD: ${AIVOYA_WORKER_PASSWORD:-dev-only-worker}
     ports: ["127.0.0.1:5432:5432"]
     volumes: ["postgres-data:/var/lib/postgresql/data"]
     networks: [backend]

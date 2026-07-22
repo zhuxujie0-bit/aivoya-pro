@@ -1,8 +1,12 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { fileURLToPath } from 'node:url'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers'
+import { Client } from 'pg'
 import { bootstrapRuntimeRoles } from '../admin/bootstrap-runtime-roles.js'
 import {
   createDatabaseClient,
@@ -14,12 +18,34 @@ import type { Postgres16Fixture as Postgres16FixtureView, Postgres16FixtureUrls 
 const run = promisify(execFile)
 const databaseRoot = fileURLToPath(new URL('../../', import.meta.url))
 const prismaCli = fileURLToPath(new URL('../../../../node_modules/prisma/build/index.js', import.meta.url))
+const prismaConfigModule = pathToFileURL(fileURLToPath(new URL('../../../../node_modules/prisma/config.js', import.meta.url))).href
+const schemaPath = fileURLToPath(new URL('../../prisma/schema.prisma', import.meta.url))
+const migrationsPath = fileURLToPath(new URL('../../prisma/migrations', import.meta.url))
 const activeFixtures = new Set<StartedPostgres16Fixture>()
+
+export interface PrismaCommandInvocation {
+  readonly args: readonly string[]
+  readonly cwd: string
+  readonly env: NodeJS.ProcessEnv
+}
+
+export type PrismaCommandRunner = (invocation: PrismaCommandInvocation) => Promise<void>
+
+export interface Postgres16FixtureOptions {
+  readonly adminUsername?: string
+  readonly initialize?: boolean
+  readonly runPrisma?: PrismaCommandRunner
+}
+
+export async function executePrismaCommand(invocation: PrismaCommandInvocation): Promise<void> {
+  await run(process.execPath, [prismaCli, ...invocation.args], invocation)
+}
 
 export interface StartedPostgres16Fixture extends Postgres16FixtureView {
   readonly container: StartedTestContainer
   deployMigrations(): Promise<void>
   migrateDev(name: string): Promise<void>
+  verifyMigrateDevInTemporaryWorkspace(name: string): Promise<void>
   generatePrismaClient(): Promise<void>
   stop(): Promise<void>
 }
@@ -29,13 +55,20 @@ class Fixture implements StartedPostgres16Fixture {
   readonly urls: Postgres16FixtureUrls
   private stopped = false
 
-  constructor(readonly container: StartedTestContainer, host: string, port: number, adminPassword: string) {
+  constructor(
+    readonly container: StartedTestContainer,
+    host: string,
+    port: number,
+    adminUsername: string,
+    adminPassword: string,
+    private readonly prismaCommandRunner: PrismaCommandRunner,
+  ) {
     this.port = port
     const migratorPassword = password()
     const appPassword = password()
     const workerPassword = password()
     this.urls = {
-      admin: databaseUrl('postgres', adminPassword, host, port),
+      admin: databaseUrl(adminUsername, adminPassword, host, port),
       migrator: databaseUrl('aivoya_migrator', migratorPassword, host, port),
       app: databaseUrl('aivoya_app', appPassword, host, port),
     }
@@ -71,7 +104,27 @@ class Fixture implements StartedPostgres16Fixture {
   }
 
   async migrateDev(name: string): Promise<void> {
-    await this.runPrisma(['migrate', 'dev', '--name', name, '--skip-generate'])
+    const shadow = await this.createShadowDatabase()
+    try {
+      await this.runPrisma(['migrate', 'dev', '--name', name], {
+        SHADOW_DATABASE_URL: shadow.url,
+      })
+    } finally {
+      await this.dropDatabase(shadow.name)
+    }
+  }
+
+  async verifyMigrateDevInTemporaryWorkspace(name: string): Promise<void> {
+    const shadow = await this.createShadowDatabase()
+    const workspace = await createTemporaryMigrationWorkspace()
+    try {
+      await this.runPrisma(['migrate', 'dev', '--name', name], {
+        SHADOW_DATABASE_URL: shadow.url,
+      }, workspace.configPath)
+    } finally {
+      await rm(workspace.directory, { recursive: true, force: true })
+      await this.dropDatabase(shadow.name)
+    }
   }
 
   async stop(): Promise<void> {
@@ -82,11 +135,44 @@ class Fixture implements StartedPostgres16Fixture {
     await this.container.stop()
   }
 
-  private async runPrisma(args: readonly string[]): Promise<void> {
-    await run(process.execPath, [prismaCli, ...args, '--config', fileURLToPath(new URL('../../../../prisma.config.ts', import.meta.url))], {
+  private async runPrisma(args: readonly string[], environment: NodeJS.ProcessEnv = {}, configPath = fileURLToPath(new URL('../../../../prisma.config.ts', import.meta.url))): Promise<void> {
+    await this.prismaCommandRunner({
+      args: [...args, '--config', configPath],
       cwd: databaseRoot,
-      env: { DATABASE_URL: this.urls.migrator, PATH: process.env.PATH ?? '' },
+      env: { DATABASE_URL: this.urls.migrator, ...environment, PATH: process.env.PATH ?? '' },
     })
+  }
+
+  private async createShadowDatabase(): Promise<{ name: string; url: string }> {
+    const name = `aivoya_shadow_${randomBytes(8).toString('hex')}`
+    const admin = new Client({ connectionString: this.urls.admin })
+    await admin.connect()
+    try {
+      await admin.query(`CREATE DATABASE ${quoteIdentifier(name)}`)
+      await admin.query(`GRANT CONNECT, TEMPORARY ON DATABASE ${quoteIdentifier(name)} TO aivoya_migrator`)
+    } finally {
+      await admin.end()
+    }
+
+    const url = withDatabaseName(this.urls.migrator, name)
+    const shadow = new Client({ connectionString: url })
+    await shadow.connect()
+    try {
+      await shadow.query('GRANT USAGE, CREATE ON SCHEMA public TO aivoya_migrator')
+    } finally {
+      await shadow.end()
+    }
+    return { name, url }
+  }
+
+  private async dropDatabase(name: string): Promise<void> {
+    const admin = new Client({ connectionString: this.urls.admin })
+    await admin.connect()
+    try {
+      await admin.query(`DROP DATABASE IF EXISTS ${quoteIdentifier(name)} WITH (FORCE)`)
+    } finally {
+      await admin.end()
+    }
   }
 }
 
@@ -98,12 +184,40 @@ function databaseUrl(username: string, userPassword: string, host: string, port:
   return `postgresql://${username}:${encodeURIComponent(userPassword)}@${host}:${port}/aivoya`
 }
 
-export async function startPostgres16Fixture(): Promise<StartedPostgres16Fixture> {
+function withDatabaseName(databaseUrl: string, databaseName: string): string {
+  const url = new URL(databaseUrl)
+  url.pathname = `/${databaseName}`
+  return url.toString()
+}
+
+function quoteIdentifier(identifier: string): string {
+  return `"${identifier.replaceAll('"', '""')}"`
+}
+
+async function createTemporaryMigrationWorkspace(): Promise<{ directory: string; configPath: string }> {
+  const directory = await mkdtemp(join(tmpdir(), 'aivoya-prisma-migrate-dev-'))
+  const temporarySchemaPath = join(directory, 'schema.prisma')
+  const temporaryMigrationsPath = join(directory, 'migrations')
+  const configPath = join(directory, 'prisma.config.ts')
+  try {
+    await cp(migrationsPath, temporaryMigrationsPath, { recursive: true })
+  } catch (error: unknown) {
+    if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error
+    await mkdir(temporaryMigrationsPath, { recursive: true })
+  }
+  const schema = await readFile(schemaPath, 'utf8')
+  await writeFile(temporarySchemaPath, `${schema}\nmodel Task0MigrateDevProof {\n  id Int @id\n}\n`)
+  await writeFile(configPath, `import { defineConfig } from ${JSON.stringify(prismaConfigModule)}\n\nexport default defineConfig({\n  schema: ${JSON.stringify(temporarySchemaPath)},\n  migrations: { path: ${JSON.stringify(temporaryMigrationsPath)} },\n  datasource: { url: process.env.DATABASE_URL, shadowDatabaseUrl: process.env.SHADOW_DATABASE_URL },\n})\n`)
+  return { directory, configPath }
+}
+
+export async function startPostgres16Fixture(options: Postgres16FixtureOptions = {}): Promise<StartedPostgres16Fixture> {
+  const adminUsername = options.adminUsername ?? 'postgres'
   const adminPassword = password()
   const container = await new GenericContainer('postgres:16-alpine')
     .withEnvironment({
       POSTGRES_DB: 'aivoya',
-      POSTGRES_USER: 'postgres',
+      POSTGRES_USER: adminUsername,
       POSTGRES_PASSWORD: adminPassword,
     })
     .withExposedPorts(5432)
@@ -113,10 +227,17 @@ export async function startPostgres16Fixture(): Promise<StartedPostgres16Fixture
       Wait.forLogMessage(/database system is ready to accept connections/, 2),
     ]))
     .start()
-  const fixture = new Fixture(container, container.getHost(), container.getMappedPort(5432), adminPassword)
+  const fixture = new Fixture(
+    container,
+    container.getHost(),
+    container.getMappedPort(5432),
+    adminUsername,
+    adminPassword,
+    options.runPrisma ?? executePrismaCommand,
+  )
   activeFixtures.add(fixture)
   try {
-    await fixture.initialize()
+    if (options.initialize ?? true) await fixture.initialize()
     return fixture
   } catch (error) {
     await fixture.stop()

@@ -9,6 +9,7 @@
     "db:migrate": "prisma migrate dev --config ../../prisma.config.ts",
     "db:deploy": "prisma migrate deploy --config ../../prisma.config.ts",
     "db:bootstrap-roles": "tsx src/admin/bootstrap-runtime-roles.ts",
+    "db:migrate-legacy-roles": "tsx src/admin/migrate-legacy-runtime-roles.ts",
     "db:validate": "prisma validate --config ../../prisma.config.ts",
     "build": "npm run db:generate && tsc -p tsconfig.json",
     "typecheck": "npm run db:generate && tsc -p tsconfig.json --noEmit",
@@ -20,6 +21,7 @@
     "@prisma/adapter-pg": "^7.0.0",
     "@prisma/client": "^7.0.0",
     "argon2": "^0.45.1",
+    "dotenv": "^17.2.3",
     "pg": "^8.16.3"
   },
   "devDependencies": {

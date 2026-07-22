@@ -2,12 +2,18 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import {
   configurePrismaClientForTesting,
+  createDatabaseClient,
   getPrismaClient,
   resetPrismaClientForTesting,
 } from '../client.js'
-import { bootstrapRuntimeRoles } from '../admin/bootstrap-runtime-roles.js'
+import { bootstrapRuntimeRoles, migrateLegacyRuntimeRoles } from '../admin/bootstrap-runtime-roles.js'
 import { getPostgres16Fixture } from '../index.js'
-import { startPostgres16Fixture, type StartedPostgres16Fixture } from './postgres16-fixture.js'
+import {
+  executePrismaCommand,
+  startPostgres16Fixture,
+  type PrismaCommandInvocation,
+  type StartedPostgres16Fixture,
+} from './postgres16-fixture.js'
 
 let fixture: StartedPostgres16Fixture | undefined
 
@@ -98,3 +104,83 @@ test('reconciles runtime role login and bypass-RLS properties on repeated bootst
   assert.equal(ownerCanCreate[0]?.can_create, true)
   await admin.$disconnect()
 })
+
+test('runs the Compose-like bootstrap administrator route idempotently', async () => {
+  fixture = await startPostgres16Fixture({ initialize: false, adminUsername: 'aivoya_bootstrap' })
+  const bootstrap = {
+    databaseUrl: fixture.urls.admin,
+    migratorPassword: 'migrator-password',
+    appPassword: 'application-password',
+    workerPassword: 'worker-password',
+  }
+
+  await bootstrapRuntimeRoles(bootstrap)
+  await bootstrapRuntimeRoles(bootstrap)
+
+  const admin = fixture.createAdminClient()
+  const roles = await admin.$queryRawUnsafe<Array<{ rolname: string; rolsuper: boolean }>>(`
+    SELECT rolname, rolsuper FROM pg_roles WHERE rolname = 'aivoya_migrator'
+  `)
+  assert.deepEqual(roles, [{ rolname: 'aivoya_migrator', rolsuper: false }])
+  await admin.$disconnect()
+})
+
+test('migrates a legacy superuser migrator volume and reruns through the bootstrap route', async () => {
+  fixture = await startPostgres16Fixture({ initialize: false, adminUsername: 'aivoya_migrator' })
+  const bootstrapPassword = 'bootstrap-password'
+  const bootstrapUrl = withCredentials(fixture.urls.admin, 'aivoya_bootstrap', bootstrapPassword)
+  const options = {
+    environment: 'development',
+    legacyDatabaseUrl: fixture.urls.admin,
+    bootstrapDatabaseUrl: bootstrapUrl,
+    bootstrapPassword,
+    migratorPassword: 'migrator-password',
+    appPassword: 'application-password',
+    workerPassword: 'worker-password',
+  } as const
+
+  await migrateLegacyRuntimeRoles(options)
+  await migrateLegacyRuntimeRoles(options)
+
+  const bootstrap = createDatabaseClient(bootstrapUrl)
+  const roles = await bootstrap.$queryRawUnsafe<Array<{ rolname: string; rolsuper: boolean }>>(`
+    SELECT rolname, rolsuper FROM pg_roles WHERE rolname = ANY(ARRAY['aivoya_bootstrap', 'aivoya_migrator']) ORDER BY rolname
+  `)
+  assert.deepEqual(roles, [
+    { rolname: 'aivoya_bootstrap', rolsuper: true },
+    { rolname: 'aivoya_migrator', rolsuper: false },
+  ])
+  const superusers = await bootstrap.$queryRawUnsafe<Array<{ rolname: string }>>(
+    'SELECT rolname FROM pg_roles WHERE rolsuper ORDER BY rolname',
+  )
+  assert.deepEqual(superusers, [{ rolname: 'aivoya_bootstrap' }])
+  await bootstrap.$disconnect()
+})
+
+test('migrateDev gives its child runner only the fixture migrator URL', async () => {
+  const invocations: PrismaCommandInvocation[] = []
+  fixture = await startPostgres16Fixture({
+    runPrisma: async (invocation) => {
+      invocations.push(invocation)
+      await executePrismaCommand(invocation)
+    },
+  })
+
+  await fixture.verifyMigrateDevInTemporaryWorkspace('task0-url-proof')
+
+  const invocation = invocations.find((candidate) => candidate.args[0] === 'migrate' && candidate.args[1] === 'dev')
+  assert.deepEqual(invocation?.args.slice(0, 4), ['migrate', 'dev', '--name', 'task0-url-proof'])
+  assert.equal(invocation?.env.DATABASE_URL, fixture.urls.migrator)
+  assert.deepEqual(Object.keys(invocation?.env ?? {}).sort(), ['DATABASE_URL', 'PATH', 'SHADOW_DATABASE_URL'])
+  assert.notEqual(invocation?.env.DATABASE_URL, fixture.urls.admin)
+  assert.notEqual(invocation?.env.DATABASE_URL, fixture.urls.app)
+  assert.equal(new URL(invocation?.env.SHADOW_DATABASE_URL ?? '').username, 'aivoya_migrator')
+  assert.match(invocation?.args.at(-1) ?? '', /(?:^|\/)aivoya-prisma-migrate-dev-/)
+})
+
+function withCredentials(databaseUrl: string, username: string, password: string): string {
+  const url = new URL(databaseUrl)
+  url.username = username
+  url.password = password
+  return url.toString()
+}

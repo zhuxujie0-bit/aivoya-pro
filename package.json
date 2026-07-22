@@ -37,7 +37,9 @@
     "db:migrate": "npm run db:migrate --workspace @aivoya/database --if-present",
     "db:deploy": "npm run db:deploy --workspace @aivoya/database --if-present",
     "db:validate": "npm run db:validate --workspace @aivoya/database --if-present",
-    "infra:up": "docker compose up -d --wait",
+    "db:bootstrap-roles": "npm run db:bootstrap-roles --workspace @aivoya/database",
+    "db:migrate-legacy-roles": "npm run db:migrate-legacy-roles --workspace @aivoya/database",
+    "infra:up": "docker compose up -d --wait && npm run db:bootstrap-roles",
     "infra:down": "docker compose down",
     "infra:wait": "node scripts/wait-for-infra.mjs"
   },
