@@ -173,7 +173,7 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
           description: 'Phase 0 development test jobs',
           unit: 'job',
         },
-        update: { description: 'Phase 0 development test jobs', unit: 'job' },
+        update: { kind: 'QUOTA', description: 'Phase 0 development test jobs', unit: 'job' },
       })
 
       let plan = await tx.plan.findUnique({
@@ -190,6 +190,10 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
         })
       }
       if (!plan.publishedAt) {
+        plan = await tx.plan.update({
+          where: { id: plan.id },
+          data: { name: 'Phase 0 Development' },
+        })
         await tx.planEntitlement.upsert({
           where: {
             planId_planVersion_entitlementKey: {
@@ -221,7 +225,14 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
             },
           },
         })
-        if (!entitlement) throw new Error('DEV_SEED_PLAN_INVALID')
+        if (
+          plan.name !== 'Phase 0 Development'
+          || !entitlement
+          || !entitlement.enabled
+          || entitlement.limitValue !== 1000n
+        ) {
+          throw new Error('DEV_SEED_PLAN_INVALID')
+        }
       }
 
       await tx.tenantSubscription.upsert({

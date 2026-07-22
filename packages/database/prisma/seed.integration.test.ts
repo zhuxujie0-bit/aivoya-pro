@@ -71,8 +71,24 @@ describe('development seed', () => {
     await admin.role.create({
       data: { id: existingRoleId, tenantId, key: 'sales', name: 'Partial Sales Role' },
     })
+    await admin.entitlementDefinition.create({
+      data: {
+        key: 'phase0.test.jobs',
+        kind: 'FEATURE',
+        description: 'Partial entitlement',
+        unit: null,
+      },
+    })
     await admin.plan.create({
-      data: { id: existingPlanId, key: 'phase0-dev', version: 1, name: 'Partial Plan' },
+      data: {
+        id: existingPlanId,
+        key: 'phase0-dev',
+        version: 1,
+        name: 'Partial Plan',
+        planEntitlements: {
+          create: { entitlementKey: 'phase0.test.jobs', enabled: false, limitValue: 7n },
+        },
+      },
     })
 
     const env = {
@@ -126,8 +142,22 @@ describe('development seed', () => {
       where: { key_version: { key: 'phase0-dev', version: 1 } },
       include: { planEntitlements: true },
     })
-    expect(plan).toMatchObject({ id: existingPlanId, publishedAt: expect.any(Date) })
+    expect(plan).toMatchObject({
+      id: existingPlanId,
+      name: 'Phase 0 Development',
+      publishedAt: expect.any(Date),
+    })
     expect(plan.planEntitlements).toHaveLength(1)
+    expect(plan.planEntitlements[0]).toMatchObject({
+      entitlementKey: 'phase0.test.jobs',
+      enabled: true,
+      limitValue: 1000n,
+    })
+    expect(
+      await admin.entitlementDefinition.findUniqueOrThrow({
+        where: { key: 'phase0.test.jobs' },
+      }),
+    ).toMatchObject({ kind: 'QUOTA', unit: 'job' })
     expect(
       await admin.membership.findUniqueOrThrow({ where: { id: existingMembershipId } }),
     ).toMatchObject({ tenantId, userId: existingSalesId, status: 'ACTIVE' })
