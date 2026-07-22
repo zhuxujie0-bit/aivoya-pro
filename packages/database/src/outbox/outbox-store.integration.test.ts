@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   createDatabaseClient,
@@ -250,6 +251,147 @@ describe('OutboxStore', () => {
     })
   })
 
+  it('rejects acknowledgement and failure at lease expiry and allows immediate reclaim', async () => {
+    const seeded = await seedTenant()
+    const now = new Date()
+    const [ackJob, failureJob] = await Promise.all([
+      createJob(seeded, 'expired-ack'),
+      createJob(seeded, 'expired-failure'),
+    ])
+    const [ackEvent, failureEvent] = await Promise.all([
+      admin.outboxEvent.create({
+        data: eventData(seeded, ackJob.id, 'expired-ack', {
+          status: 'CLAIMED',
+          attempts: 1,
+          leaseOwner: 'dispatcher-expired',
+          leaseUntil: now,
+          availableAt: new Date(now.getTime() - 1_000),
+        }),
+      }),
+      admin.outboxEvent.create({
+        data: eventData(seeded, failureJob.id, 'expired-failure', {
+          status: 'CLAIMED',
+          attempts: 1,
+          leaseOwner: 'dispatcher-expired',
+          leaseUntil: now,
+          availableAt: new Date(now.getTime() - 1_000),
+        }),
+      }),
+    ])
+    const store = new OutboxStore(defaultConfig)
+
+    const expiredOutcomes = await Promise.allSettled([
+      withTenantTransaction(seeded.context, (tx) => store.markDispatched(
+        tx,
+        ackEvent.id,
+        'dispatcher-expired',
+        now,
+      )),
+      withTenantTransaction(seeded.context, (tx) => store.recordFailure(tx, {
+        id: failureEvent.id,
+        owner: 'dispatcher-expired',
+        error: new Error('expired owner'),
+        now,
+      })),
+    ])
+    expect(expiredOutcomes.map((outcome) => outcome.status)).toEqual([
+      'rejected',
+      'rejected',
+    ])
+    expect(expiredOutcomes[0]).toMatchObject({
+      reason: { message: 'Outbox lease was lost before acknowledgement' },
+    })
+    expect(expiredOutcomes[1]).toMatchObject({
+      reason: { message: 'Outbox lease was lost before failure recording' },
+    })
+
+    const reclaimed = await withTenantTransaction(seeded.context, (tx) => store.claimBatch(tx, {
+      owner: 'dispatcher-next',
+      now,
+    }))
+    expect(reclaimed.map((row) => row.id)).toEqual(expect.arrayContaining([
+      ackEvent.id,
+      failureEvent.id,
+    ]))
+  })
+
+  it('does not let a stale failure overwrite a dispatcher takeover', async () => {
+    const seeded = await seedTenant()
+    const now = new Date()
+    const job = await createJob(seeded, 'takeover-race')
+    const event = await admin.outboxEvent.create({
+      data: eventData(seeded, job.id, 'takeover-race', {
+        status: 'CLAIMED',
+        attempts: 1,
+        leaseOwner: 'dispatcher-old',
+        leaseUntil: new Date(now.getTime() + 30_000),
+        availableAt: new Date(now.getTime() - 1_000),
+      }),
+    })
+    const store = new OutboxStore(defaultConfig)
+    let notifyRowLocked!: () => void
+    let allowTakeover!: () => void
+    const rowLocked = new Promise<void>((resolve) => {
+      notifyRowLocked = resolve
+    })
+    const takeoverAllowed = new Promise<void>((resolve) => {
+      allowTakeover = resolve
+    })
+
+    const takeover = admin.$transaction(async (tx) => {
+      await tx.$queryRawUnsafe(
+        'SELECT id FROM outbox_events WHERE id = $1::uuid FOR UPDATE',
+        event.id,
+      )
+      notifyRowLocked()
+      await takeoverAllowed
+      await tx.outboxEvent.update({
+        where: { id: event.id },
+        data: {
+          status: 'CLAIMED',
+          attempts: { increment: 1 },
+          leaseOwner: 'dispatcher-new',
+          leaseUntil: new Date(now.getTime() + 120_000),
+        },
+      })
+    })
+    await rowLocked
+
+    const staleFailure = withTenantTransaction(seeded.context, (tx) => store.recordFailure(tx, {
+      id: event.id,
+      owner: 'dispatcher-old',
+      error: new Error('stale failure'),
+      now,
+    })).then(
+      (value) => ({ outcome: 'fulfilled' as const, value }),
+      (error: unknown) => ({ outcome: 'rejected' as const, error }),
+    )
+
+    try {
+      await waitForRuntimeOutboxUpdateLock()
+    } finally {
+      allowTakeover()
+    }
+    await takeover
+    const staleOutcome = await staleFailure
+
+    expect(staleOutcome.outcome).toBe('rejected')
+    if (staleOutcome.outcome === 'rejected') {
+      expect(staleOutcome.error).toMatchObject({
+        message: 'Outbox lease was lost before failure recording',
+      })
+    }
+    await expect(admin.outboxEvent.findUniqueOrThrow({
+      where: { id: event.id },
+      select: { status: true, attempts: true, leaseOwner: true, leaseUntil: true },
+    })).resolves.toEqual({
+      status: 'CLAIMED',
+      attempts: 2,
+      leaseOwner: 'dispatcher-new',
+      leaseUntil: new Date(now.getTime() + 120_000),
+    })
+  })
+
   it('enqueues and claims only rows belonging to the active tenant', async () => {
     const first = await seedTenant()
     const second = await seedTenant()
@@ -377,6 +519,25 @@ describe('OutboxStore', () => {
       publicPayload: {},
       ...overrides,
     }
+  }
+
+  async function waitForRuntimeOutboxUpdateLock(): Promise<void> {
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline) {
+      const [result] = await admin.$queryRawUnsafe<Array<{ waiting: boolean }>>(`
+        SELECT EXISTS (
+          SELECT 1
+          FROM pg_stat_activity
+          WHERE usename = 'aivoya_app'
+            AND state = 'active'
+            AND wait_event_type = 'Lock'
+            AND query ILIKE '%UPDATE%outbox_events%'
+        ) AS waiting
+      `)
+      if (result?.waiting) return
+      await delay(10)
+    }
+    throw new Error('Timed out waiting for stale outbox UPDATE to block')
   }
 })
 

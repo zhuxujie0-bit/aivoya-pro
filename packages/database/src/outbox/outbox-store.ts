@@ -71,7 +71,7 @@ export class OutboxStore {
         FROM outbox_events
         WHERE status IN ('PENDING', 'CLAIMED')
           AND available_at <= ${lease.now}
-          AND (status = 'PENDING' OR lease_until < ${lease.now})
+          AND (status = 'PENDING' OR lease_until <= ${lease.now})
         ORDER BY available_at, created_at, id
         FOR UPDATE SKIP LOCKED
         LIMIT ${this.config.batchSize}
@@ -101,7 +101,12 @@ export class OutboxStore {
     now = new Date(),
   ): Promise<void> {
     const changed = await tx.outboxEvent.updateMany({
-      where: { id, status: 'CLAIMED', leaseOwner: owner },
+      where: {
+        id,
+        status: 'CLAIMED',
+        leaseOwner: owner,
+        leaseUntil: { gt: now },
+      },
       data: {
         status: 'DISPATCHED',
         dispatchedAt: now,
@@ -119,9 +124,17 @@ export class OutboxStore {
     tx: Prisma.TransactionClient,
     input: OutboxFailure,
   ): Promise<'PENDING' | 'DEAD'> {
-    const row = await tx.outboxEvent.findFirstOrThrow({
-      where: { id: input.id, status: 'CLAIMED', leaseOwner: input.owner },
+    const row = await tx.outboxEvent.findFirst({
+      where: {
+        id: input.id,
+        status: 'CLAIMED',
+        leaseOwner: input.owner,
+        leaseUntil: { gt: input.now },
+      },
     })
+    if (!row?.leaseUntil) {
+      throw new Error('Outbox lease was lost before failure recording')
+    }
     const terminal = row.attempts >= this.config.maxAttempts
       || input.now.getTime() - row.createdAt.getTime() >= this.config.maxAgeMs
     const delayMs = Math.min(
@@ -129,8 +142,14 @@ export class OutboxStore {
       1_000 * 2 ** Math.min(row.attempts - 1, 8),
     )
 
-    await tx.outboxEvent.update({
-      where: { id: row.id },
+    const changed = await tx.outboxEvent.updateMany({
+      where: {
+        id: row.id,
+        status: 'CLAIMED',
+        leaseOwner: input.owner,
+        leaseUntil: { equals: row.leaseUntil, gt: input.now },
+        attempts: row.attempts,
+      },
       data: {
         status: terminal ? 'DEAD' : 'PENDING',
         availableAt: terminal ? row.availableAt : new Date(input.now.getTime() + delayMs),
@@ -139,7 +158,9 @@ export class OutboxStore {
         lastError: `${input.error.name}: ${input.error.message}`.slice(0, 1_000),
       },
     })
-
+    if (changed.count !== 1) {
+      throw new Error('Outbox lease was lost before failure recording')
+    }
     if (terminal && row.backgroundJobId) {
       await tx.backgroundJob.updateMany({
         where: {
