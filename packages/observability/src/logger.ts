@@ -13,19 +13,18 @@ export interface LoggerOptions {
 
 type InternalChildFactory = (bindings: Record<string, unknown>, options?: unknown) => Logger
 
-function enforceSanitizedChildren(logger: Logger): Logger {
-  const createChild = logger.child as unknown as InternalChildFactory
+function enforceSanitizedChildren(logger: Logger, createChild: InternalChildFactory): Logger {
   const safeChild: InternalChildFactory = (bindings, childOptions) => {
     const sanitizedBindings = sanitizeForTelemetry(bindings) as Record<string, unknown>
     const child = createChild.call(logger, sanitizedBindings, childOptions)
-    return enforceSanitizedChildren(child)
+    return enforceSanitizedChildren(child, createChild)
   }
   logger.child = safeChild as unknown as Logger['child']
   return logger
 }
 
 export function createLogger(options: LoggerOptions): Logger {
-  return enforceSanitizedChildren(pino({
+  const logger = pino({
     level: options.level,
     base: { service: options.service, environment: options.environment, version: options.version },
     timestamp: pino.stdTimeFunctions.isoTime,
@@ -40,5 +39,6 @@ export function createLogger(options: LoggerOptions): Logger {
         return method.apply(this, sanitizedArgs)
       },
     },
-  }))
+  })
+  return enforceSanitizedChildren(logger, logger.child as unknown as InternalChildFactory)
 }

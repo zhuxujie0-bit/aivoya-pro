@@ -111,8 +111,9 @@ describe('createLogger', () => {
 
     logger.flush()
     const output = write.mock.calls.map(([chunk]) => String(chunk)).join('')
-    expect(output).toContain('"actorId":"actor-1"')
-    expect(output).toContain('"tenantId":"tenant-1"')
+    const records = output.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
+    const chainedRecord = records.find((record) => record.msg === 'chained-child.event')
+    expect(chainedRecord).toMatchObject({ actorId: 'actor-1', tenantId: 'tenant-1' })
     expect(output).not.toMatch(/child-password|child-token|child-db-password/)
     expect(output).not.toMatch(/chained-cookie|chained-password/)
     write.mockRestore()
