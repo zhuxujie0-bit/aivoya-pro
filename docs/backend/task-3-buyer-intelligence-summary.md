@@ -156,6 +156,14 @@ src/server/buyer-intelligence-repository.ts
 
 The API handler now uses `BuyerIntelligenceRepository` for searches, cache/idempotency keys, usage records, buyer lookup, and campaign handoff storage. The default adapter remains in-memory for demos; production should replace it with a tenant-scoped database adapter without changing route logic.
 
+Wave 12 adds a server-only provider execution layer:
+
+```text
+src/server/buyer-intelligence-provider.ts
+```
+
+The API search route now resolves mock versus ImportYeti live execution through server configuration. Mock mode still works with no external keys. When `TRADE_DATA_PROVIDER=importyeti`, `IMPORTYETI_API_KEY`, and an optional `IMPORTYETI_SEARCH_URL` are configured, the handler performs the live fetch server-side, normalizes the response into buyer-intelligence contracts, preserves provider request IDs and usage credits, and returns safe typed provider errors on upstream failure.
+
 ## Local Demo Storage
 
 Demo continuity uses local storage keys:
@@ -183,7 +191,7 @@ Production should move these records into tenant-scoped backend storage.
 ## Remaining Work After UI Review
 
 - Mount `src/server/buyer-intelligence-api.ts` in the chosen production backend runtime.
-- Replace mock search execution with licensed live ImportYeti search once endpoint access and response contracts are confirmed.
+- Confirm licensed ImportYeti endpoint paths, request fields, response fields, and display rights before public live deployment.
 - Implement a durable `BuyerIntelligenceRepository` adapter for tenant-scoped searches, buyers, evidence, usage, and campaign handoffs.
 - Add live Apollo contact enrichment after key setup.
 - Add approved web research provider if Google automation is required.

@@ -2,15 +2,17 @@ import type {
   ProviderErrorCategory,
   ProviderUsageRecord,
 } from "../lib/buyer-intelligence/contracts"
-import {
-  type DemoBuyerSearchRun,
-  runDemoBuyerSearch,
-} from "../lib/buyer-intelligence/demo-workflow"
+import type { DemoBuyerSearchRun } from "../lib/buyer-intelligence/demo-workflow"
 import { buildBuyerProviderReadiness, type BuyerProviderEnv } from "../lib/buyer-intelligence/provider-readiness"
 import {
   BUYER_INTELLIGENCE_API_ENDPOINTS,
   classifyBuyerProviderBridge,
 } from "../lib/buyer-intelligence/provider-api-bridge"
+import {
+  BuyerProviderSearchError,
+  createBuyerIntelligenceProvider,
+  type BuyerIntelligenceSearchProvider,
+} from "./buyer-intelligence-provider"
 import {
   buildCachedUsageRecord,
   buildStoredBuyerSearch,
@@ -22,6 +24,7 @@ import {
 
 export interface BuyerIntelligenceServerEnv extends BuyerProviderEnv {
   IMPORTYETI_DIAGNOSTIC_URL?: string
+  IMPORTYETI_SEARCH_URL?: string
   APOLLO_DIAGNOSTIC_URL?: string
   IMPORTYETI_TIMEOUT_MS?: string
   IMPORTYETI_SEARCH_CREDIT_COST?: string
@@ -34,6 +37,7 @@ export interface BuyerIntelligenceServerContext {
   env: BuyerIntelligenceServerEnv
   fetch?: BuyerIntelligenceFetch
   now: () => string
+  provider?: BuyerIntelligenceSearchProvider
   repository: BuyerIntelligenceRepository
 }
 
@@ -50,6 +54,7 @@ export function createBuyerIntelligenceServerContext(input: {
   env?: BuyerIntelligenceServerEnv
   fetch?: BuyerIntelligenceFetch
   now?: () => string
+  provider?: BuyerIntelligenceSearchProvider
   repository?: BuyerIntelligenceRepository
   store?: BuyerIntelligenceServerStore
 } = {}): BuyerIntelligenceServerContext {
@@ -57,6 +62,7 @@ export function createBuyerIntelligenceServerContext(input: {
     env: input.env ?? {},
     fetch: input.fetch ?? defaultFetch(),
     now: input.now ?? (() => new Date().toISOString()),
+    provider: input.provider,
     repository: input.repository ?? input.store ?? createInMemoryBuyerIntelligenceRepository(),
   }
 }
@@ -180,7 +186,43 @@ async function handleCreateBuyerSearch(request: Request, context: BuyerIntellige
     }
   }
 
-  const run = limitRunResults(runDemoBuyerSearch(query), maxResults)
+  let run: DemoBuyerSearchRun
+  try {
+    const provider = context.provider ?? createBuyerIntelligenceProvider({
+      env: context.env,
+      fetch: context.fetch,
+      now: context.now,
+    })
+    const result = await provider.search({
+      query,
+      maxResults,
+      requestId: idempotencyKey,
+    })
+    run = result.run
+  } catch (error) {
+    if (error instanceof BuyerProviderSearchError) {
+      return jsonResponse({
+        ok: false,
+        error: providerError(
+          error.providerId,
+          error.category,
+          error.message,
+          error.retryable,
+          error.statusCode,
+          error.requestId,
+        ),
+      }, statusCodeForProviderError(error.category, error.statusCode))
+    }
+    return jsonResponse({
+      ok: false,
+      error: providerError(
+        "buyer-intelligence",
+        "unknown_provider_error",
+        "Buyer search failed before a safe provider response was available.",
+        true,
+      ),
+    }, 502)
+  }
   const stored = buildStoredBuyerSearch({
     run,
     createdAt: context.now(),
@@ -195,7 +237,7 @@ async function handleCreateBuyerSearch(request: Request, context: BuyerIntellige
   await context.repository.appendUsageRecord({
     ...run.usage,
     recordedAt: context.now(),
-    requestId: idempotencyKey,
+    requestId: run.usage.requestId ?? idempotencyKey,
     searchJobId: run.searchJobId,
   })
 
@@ -512,20 +554,6 @@ function buildUsageResponse(records: ProviderUsageRecord[]) {
   }
 }
 
-function limitRunResults(run: DemoBuyerSearchRun, maxResults: number): DemoBuyerSearchRun {
-  const results = run.results.slice(0, maxResults)
-  const ids = new Set(results.map((buyer) => buyer.id ?? buyer.name))
-  return {
-    ...run,
-    results,
-    enrichment: Object.fromEntries(Object.entries(run.enrichment).filter(([buyerId]) => ids.has(buyerId))),
-    usage: {
-      ...run.usage,
-      notes: [`Demo mode returned ${results.length} buyer-intelligence records without external credits.`],
-    },
-  }
-}
-
 function requireMethod(request: Request, method: "GET" | "POST"): Response | null {
   if (request.method === method) return null
   return jsonResponse({
@@ -566,6 +594,20 @@ function errorCategoryForStatus(status: number): ProviderErrorCategory {
   if (status === 429) return "rate_limited"
   if (status >= 500) return "provider_unavailable"
   return "unknown_provider_error"
+}
+
+function statusCodeForProviderError(category: ProviderErrorCategory, statusCode?: number): number {
+  if (statusCode && statusCode >= 400 && statusCode <= 599) return statusCode
+  if (category === "authentication_failed") return 401
+  if (category === "authorization_failed") return 403
+  if (category === "validation_failed") return 400
+  if (category === "credit_exhausted") return 402
+  if (category === "record_not_found") return 404
+  if (category === "duplicate_request") return 409
+  if (category === "timeout") return 504
+  if (category === "rate_limited") return 429
+  if (category === "provider_unavailable") return 503
+  return 502
 }
 
 function isRetryableStatus(status: number): boolean {

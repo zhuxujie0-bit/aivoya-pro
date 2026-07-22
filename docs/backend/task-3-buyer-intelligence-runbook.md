@@ -69,6 +69,7 @@ When a commercial ImportYeti API agreement and key are available, add backend en
 TRADE_DATA_PROVIDER=importyeti
 IMPORTYETI_API_KEY=...
 IMPORTYETI_BASE_URL=...
+IMPORTYETI_SEARCH_URL=...
 IMPORTYETI_DIAGNOSTIC_URL=...
 IMPORTYETI_TIMEOUT_MS=15000
 IMPORTYETI_MAX_RETRIES=2
@@ -89,6 +90,26 @@ VITE_IMPORTYETI_CONFIGURED=true
 ```
 
 Those frontend flags are not secrets and do not enable direct browser calls.
+
+## Server Provider Execution Layer
+
+Wave 12 adds a server-only provider execution layer at:
+
+```text
+src/server/buyer-intelligence-provider.ts
+```
+
+The backend search route now resolves a provider before executing a buyer search:
+
+- `TRADE_DATA_PROVIDER=mock` or a missing `IMPORTYETI_API_KEY` keeps the same demo buyer-intelligence workflow.
+- `TRADE_DATA_PROVIDER=importyeti` plus `IMPORTYETI_API_KEY` uses the live ImportYeti provider path.
+- `IMPORTYETI_SEARCH_URL` can override the live search endpoint while the commercial response contract is finalized.
+- Live ImportYeti responses are normalized into `NormalizedBuyerResult` and `ProviderUsageRecord` before reaching the UI.
+- Provider request IDs and credit usage are preserved in the usage ledger.
+- Authentication, rate limit, timeout, and malformed upstream failures are converted into the Task 3 provider error taxonomy.
+
+No browser code receives the ImportYeti API key or raw upstream response.
+The current UI continues to read the same normalized search-run shape.
 
 ## Frontend Client Bridge
 
@@ -193,7 +214,7 @@ Current handler behavior:
 - Test ImportYeti connectivity with `IMPORTYETI_DIAGNOSTIC_URL` or the default `https://data.importyeti.com/v1.0/companies/company-id-example`.
 - Test Apollo connectivity only when `CONTACT_DATA_PROVIDER=apollo`, `APOLLO_API_KEY`, and `APOLLO_DIAGNOSTIC_URL` are configured.
 
-Production mounting still needs tenant-scoped persistence, auth middleware, and deployment-specific routing around this handler.
+Production mounting still needs tenant-scoped persistence, auth middleware, deployment-specific routing around this handler, and confirmation of licensed ImportYeti endpoint/request-field contracts.
 
 ## Current Local Storage Keys
 

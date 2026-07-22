@@ -158,4 +158,82 @@ describe("buyer intelligence server API", () => {
     expect(diagnosticFetch).toHaveBeenCalledOnce()
     expect(JSON.stringify(body)).not.toContain("iy_live_secret")
   })
+
+  it("executes buyer searches through the live ImportYeti provider when configured", async () => {
+    const store = createInMemoryBuyerIntelligenceStore()
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      requestId: "iy-live-search-body",
+      requestCost: 0.2,
+      results: [{
+        id: "iy-live-company-1",
+        importerName: "Arkansas HVAC Supply Co",
+        domain: "arkansashvac.example",
+        city: "Little Rock",
+        state: "Arkansas",
+        country: "United States",
+        buyerType: "distributor",
+        latestShipmentDate: "2026-06-30",
+        shipmentCount12Months: 9,
+        previousShipmentCount12Months: 5,
+        chinaShipmentCount12Months: 7,
+        supplierCount: 2,
+        topSupplierShare: 0.61,
+        productDescriptions: ["air conditioner replacement parts"],
+        hsCodes: ["841590"],
+      }],
+    }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "x-request-id": "iy-live-search-header",
+      },
+    }))
+    const context = createBuyerIntelligenceServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "iy_live_secret",
+        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery-bol/",
+      },
+      fetch: fetchSpy,
+      store,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+
+    const response = await handleBuyerIntelligenceApiRequest(apiRequest(BUYER_INTELLIGENCE_API_ENDPOINTS.searches, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "live-search-hvac" },
+      body: JSON.stringify({ query: "HVAC distributors in Little Rock Arkansas", maxResults: 5 }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    expect(body.search).toMatchObject({
+      sourceMode: "live",
+      cacheState: "miss",
+      resultCount: 1,
+    })
+    expect(body.results).toEqual([
+      expect.objectContaining({
+        name: "Arkansas HVAC Supply Co",
+        sourceMode: "live",
+        source: expect.objectContaining({ provider: "importyeti" }),
+      }),
+    ])
+    expect(JSON.stringify(body)).not.toContain("iy_live_secret")
+
+    const usage = await handleBuyerIntelligenceApiRequest(
+      apiRequest(BUYER_INTELLIGENCE_API_ENDPOINTS.usage),
+      context,
+    )
+    const usageBody = await readJson(usage)
+
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect(usageBody.records).toEqual([
+      expect.objectContaining({
+        providerId: "importyeti",
+        requestId: "iy-live-search-header",
+        credits: 0.2,
+      }),
+    ])
+  })
 })

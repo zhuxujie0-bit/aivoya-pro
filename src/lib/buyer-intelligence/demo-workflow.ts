@@ -4,6 +4,7 @@ import type {
   NormalizedBuyerResult,
   ProviderUsageRecord,
   SearchStrategy,
+  SourceMode,
   TradeBuyerSearchInput,
 } from "./contracts"
 import {
@@ -31,7 +32,7 @@ export interface BuyerSearchRegion {
 
 export interface BuyerSearchSourcePlan {
   provider: "ImportYeti" | "Google" | "Apollo" | "LinkedIn"
-  mode: "demo" | "manual"
+  mode: "demo" | "manual" | "connected"
   purpose: string
   expectedCalls: number
 }
@@ -72,7 +73,7 @@ export interface DemoBuyerSearchRun {
   results: NormalizedBuyerResult[]
   enrichment: Record<string, BuyerEnrichmentPackage>
   usage: ProviderUsageRecord
-  sourceMode: "mock"
+  sourceMode: SourceMode
 }
 
 export interface SavedBuyerLead {
