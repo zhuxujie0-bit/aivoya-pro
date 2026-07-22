@@ -15,7 +15,7 @@ import { executeProcessorWithTimeout } from './processor-execution.js'
 
 const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
 
-type ExecutionToken = { attemptNumber: number; resourceVersion: number }
+type ExecutionToken = Readonly<{ attemptNumber: number }>
 type ClaimedExecution = Readonly<{
   input: Prisma.JsonValue
   maxAttempts: number
@@ -130,7 +130,7 @@ export class JobRunner {
       return {
         input: updated.input,
         maxAttempts: updated.maxAttempts,
-        token: { attemptNumber: updated.attemptCount, resourceVersion: updated.resourceVersion },
+        token: { attemptNumber: updated.attemptCount },
       }
     })
   }
@@ -145,17 +145,15 @@ export class JobRunner {
 
   private async progress(envelope: JobEnvelope, token: ExecutionToken, progress: number): Promise<void> {
     const context = executionContext(envelope.tenantId)
-    const resourceVersion = await withTenantTransaction(context, async (tx) => {
+    await withTenantTransaction(context, async (tx) => {
       const changed = await tx.backgroundJob.updateMany({
         where: this.runningFence(envelope, token),
         data: { progress, heartbeatAt: new Date(), resourceVersion: { increment: 1 } },
       })
-      if (changed.count === 0) return null
+      if (changed.count === 0) return
       const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: envelope.jobId } })
       await this.events.append(tx, this.eventInput(job, 'job.progress', { jobId: job.id, progress }))
-      return job.resourceVersion
     })
-    if (resourceVersion !== null) token.resourceVersion = resourceVersion
   }
 
   private async succeed(
@@ -261,7 +259,6 @@ export class JobRunner {
       generation: envelope.generation,
       status: 'RUNNING' as const,
       attemptCount: token.attemptNumber,
-      resourceVersion: token.resourceVersion,
     }
   }
 

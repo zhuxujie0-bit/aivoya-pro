@@ -164,4 +164,45 @@ describe('JobRunner', () => {
     await new Promise((resolve) => setTimeout(resolve, 160))
     await expect(fixture.readJob(job)).resolves.toMatchObject({ status: 'DEAD', errorCode: 'JOB_TIMEOUT' })
   })
+
+  it('settles success when processor completion races an unawaited committed progress update', async () => {
+    fixture = await createWorkerIntegrationFixture()
+    let progressDone!: Promise<void>
+    const runner = fixture.createRunner({
+      async execute(_input, context) {
+        progressDone = context.reportProgress(40)
+        return completed('progress raced success')
+      },
+    })
+    const job = await fixture.seedQueuedEchoJob()
+
+    await runner.run(fixture.bullJob(job, 0) as never)
+    await progressDone
+
+    await expect(fixture.readJob(job)).resolves.toMatchObject({
+      status: 'SUCCEEDED', progress: 100, result: { echoed: 'progress raced success' }, attemptCount: 1,
+    })
+  })
+
+  it('settles timeout when it races an unawaited committed progress update', async () => {
+    fixture = await createWorkerIntegrationFixture({
+      reliability: { jobTimeoutMs: 25, jobHeartbeatMs: 5, jobAttempts: 1 },
+    })
+    let progressDone!: Promise<void>
+    const runner = fixture.createRunner({
+      async execute(_input, context) {
+        progressDone = context.reportProgress(40)
+        await new Promise((resolve) => setTimeout(resolve, 150))
+        return completed('too late')
+      },
+    })
+    const job = await fixture.seedQueuedEchoJob({ maxAttempts: 1 })
+
+    await expect(runner.run(fixture.bullJob(job, 0) as never)).rejects.toThrow(/JOB_TIMEOUT after 25ms/)
+    await progressDone
+
+    await expect(fixture.readJob(job)).resolves.toMatchObject({
+      status: 'DEAD', progress: 40, errorCode: 'JOB_TIMEOUT', attemptCount: 1,
+    })
+  })
 })
