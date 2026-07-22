@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { loadNodeConfig, type NodeConfig } from '@aivoya/config'
 import {
-  ActiveTenantCatalog,
   EventStore,
   JobStore,
   OutboxStore,
@@ -12,14 +11,19 @@ import { getPostgres16Fixture } from '@aivoya/database/testing'
 import { inject } from 'vitest'
 import { closeJobQueue, createJobQueue, type AivoyaJobQueue } from '../queues/job-queue.js'
 import { OutboxDispatcher } from '../outbox/outbox-dispatcher.js'
+import type { TenantCatalog } from '../outbox/outbox-dispatcher.js'
 
 export type FixtureJob = Readonly<{ id: string; tenantId: string; actorId: string }>
 
 export interface WorkerIntegrationFixture {
   readonly queue: AivoyaJobQueue
   readonly dispatcher: OutboxDispatcher
+  readonly tenants: TenantCatalog
+  readonly reliability: NodeConfig['reliability']
   seedAcceptedEchoJob(): Promise<FixtureJob>
   seedAcceptedEchoJobs(count: number): Promise<FixtureJob[]>
+  seedQueuedEchoJob(): Promise<FixtureJob>
+  seedStaleRunningEchoJob(input: { heartbeatAgeMs: number }): Promise<FixtureJob>
   readJob(job: FixtureJob): Promise<{ status: string } | null>
   readEventNames(job: FixtureJob): Promise<string[]>
   releaseOutboxLease(job: FixtureJob): Promise<void>
@@ -60,6 +64,9 @@ export async function createWorkerIntegrationFixture(
   const tenant = await admin.tenant.create({
     data: { slug: `worker-${randomUUID()}`, name: 'Worker fixture', createdById: actor.id },
   })
+  const tenants: TenantCatalog = {
+    listActiveTenantIds: async () => [tenant.id],
+  }
   const context = { tenantId: tenant.id, actorId: actor.id, requestId: randomUUID() }
   const outbox = new OutboxStore({
     batchSize: reliability.outboxBatchSize,
@@ -77,7 +84,7 @@ export async function createWorkerIntegrationFixture(
   let runningController: AbortController | undefined
   const dispatcher = new OutboxDispatcher(
     queue,
-    new ActiveTenantCatalog(),
+    tenants,
     `dispatcher-${randomUUID()}`,
     reliability,
     {
@@ -117,11 +124,29 @@ export async function createWorkerIntegrationFixture(
   return {
     queue,
     dispatcher,
+    tenants,
+    reliability,
     seedAcceptedEchoJob,
     async seedAcceptedEchoJobs(count) {
       const seeded: FixtureJob[] = []
       for (let index = 0; index < count; index += 1) seeded.push(await seedAcceptedEchoJob())
       return seeded
+    },
+    async seedQueuedEchoJob() {
+      const job = await seedAcceptedEchoJob()
+      await dispatcher.tick()
+      return job
+    },
+    async seedStaleRunningEchoJob({ heartbeatAgeMs }) {
+      const job = await seedAcceptedEchoJob()
+      await admin.backgroundJob.update({
+        where: { id: job.id },
+        data: {
+          status: 'RUNNING',
+          heartbeatAt: new Date(Date.now() - heartbeatAgeMs),
+        },
+      })
+      return job
     },
     readJob: (job) => admin.backgroundJob.findUnique({
       where: { id: job.id },

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { Redis } from 'ioredis'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
 import { OutboxDispatcher } from './outbox/outbox-dispatcher.js'
+import { JobReconciler } from './reconciler/job-reconciler.js'
 import { createWorkerRuntime } from './runtime.js'
 import { shutdownWorker } from './observability/worker-shutdown.js'
 import { closeJobQueue, createJobQueue } from './queues/job-queue.js'
@@ -41,6 +42,7 @@ const dispatcher = new OutboxDispatcher(
   `worker-${randomUUID()}`,
   config.reliability,
 )
+const reconciler = new JobReconciler(queue, new ActiveTenantCatalog(), config.reliability)
 const queueResource = {
   start: async () => undefined,
   stop: () => closeJobQueue(queue),
@@ -48,6 +50,7 @@ const queueResource = {
 const roles = createWorkerRoles(config, {
   queue,
   outbox: () => createAbortableLoopRole((signal) => dispatcher.run(signal)),
+  reconciler: () => createAbortableLoopRole((signal) => reconciler.run(signal)),
 })
 const runtime = createWorkerRuntime([queueResource, dependencies, ...roles])
 try {
