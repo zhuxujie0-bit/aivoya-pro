@@ -9,44 +9,86 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function assertPositiveFinite(value, name) {
+  if (!Number.isFinite(value) || value <= 0) throw new RangeError(`${name} must be a positive finite number`)
+}
+
+function awaitWithin(operation, timeoutMs, timeoutMessage) {
+  let timeoutId
+  const timeout = new Promise((_, reject) => {
+    timeoutId = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs)
+  })
+
+  return Promise.race([Promise.resolve().then(operation), timeout]).finally(() => clearTimeout(timeoutId))
+}
+
+function infrastructureError(failures) {
+  return new Error(`Infrastructure not ready: ${failures.join(', ')}`)
+}
+
 export async function waitUntilHealthy(checks, { timeoutMs = 30_000, intervalMs = 250 } = {}) {
+  assertPositiveFinite(timeoutMs, 'timeoutMs')
+  assertPositiveFinite(intervalMs, 'intervalMs')
+
   const deadline = Date.now() + timeoutMs
   let failures = []
 
-  while (Date.now() < deadline) {
+  while (true) {
     failures = []
     for (const check of checks) {
+      const remainingMs = deadline - Date.now()
+      if (remainingMs <= 0) {
+        failures.push(check.name)
+        throw infrastructureError(failures)
+      }
       try {
-        await check.run()
+        await awaitWithin(() => check.run(), remainingMs, `${check.name} timed out`)
       } catch {
         failures.push(check.name)
       }
+      if (Date.now() >= deadline) throw infrastructureError(failures)
     }
     if (failures.length === 0) return
-    await delay(intervalMs)
+    const remainingMs = deadline - Date.now()
+    if (remainingMs <= 0) throw infrastructureError(failures)
+    await delay(Math.min(intervalMs, remainingMs))
   }
-
-  throw new Error(`Infrastructure not ready: ${failures.join(', ')}`)
 }
+
+const POSTGRES_TIMEOUT_MS = 750
 
 export function createPostgresHealthCheck({
   databaseUrl = process.env.DATABASE_URL,
-  createClient = (connectionString) => new Client({ connectionString }),
+  cleanupTimeoutMs = POSTGRES_TIMEOUT_MS,
+  createClient = (options) => new Client(options),
 } = {}) {
   return {
     name: 'postgres',
     run: async () => {
       if (!databaseUrl) throw new Error('DATABASE_URL is required for PostgreSQL readiness')
 
-      const client = createClient(databaseUrl)
+      const client = createClient({
+        connectionString: databaseUrl,
+        connectionTimeoutMillis: POSTGRES_TIMEOUT_MS,
+        query_timeout: POSTGRES_TIMEOUT_MS,
+        statement_timeout: POSTGRES_TIMEOUT_MS,
+      })
+      let primaryError
       try {
         await client.connect()
         const result = await client.query('SHOW server_version_num')
         const versionNumber = Number(result.rows[0]?.server_version_num)
         const major = Math.floor(versionNumber / 10_000)
         if (major !== 16) throw new Error(`PostgreSQL 16 is required, found ${major || 'unknown'}`)
+      } catch (error) {
+        primaryError = error
+        throw error
       } finally {
-        await client.end()
+        try {
+          await awaitWithin(() => client.end(), cleanupTimeoutMs, 'PostgreSQL cleanup timed out')
+        } catch (cleanupError) {
+          if (!primaryError) throw cleanupError
+        }
       }
     },
   }
