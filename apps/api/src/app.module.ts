@@ -44,7 +44,7 @@ export class AppModule implements NestModule {
         {
           provide: APP_FILTER,
           useFactory: (reporter: ErrorReporter, adapterHost: HttpAdapterHost) =>
-            new ErrorReportingExceptionFilter(reporter, adapterHost.httpAdapter),
+            new ErrorReportingExceptionFilter(reporter, adapterHost),
           inject: [ERROR_REPORTER, HttpAdapterHost],
         },
         HttpLoggingInterceptor,

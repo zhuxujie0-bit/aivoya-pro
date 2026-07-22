@@ -22,7 +22,7 @@ describe('ErrorReportingExceptionFilter', () => {
   it('does not report expected 4xx responses', () => {
     const reporter: ErrorReporter = { capture: vi.fn(), flush: vi.fn(async () => true) }
     const adapter = { reply: vi.fn(), isHeadersSent: vi.fn(() => false), end: vi.fn() }
-    const filter = new ErrorReportingExceptionFilter(reporter, adapter)
+    const filter = new ErrorReportingExceptionFilter(reporter, { httpAdapter: adapter } as never)
     const { host } = createHost()
 
     filter.catch(new HttpException('missing', 404), host as never)
@@ -34,7 +34,7 @@ describe('ErrorReportingExceptionFilter', () => {
   it('reports unhandled 5xx responses with request context', () => {
     const reporter: ErrorReporter = { capture: vi.fn(), flush: vi.fn(async () => true) }
     const adapter = { reply: vi.fn(), isHeadersSent: vi.fn(() => false), end: vi.fn() }
-    const filter = new ErrorReportingExceptionFilter(reporter, adapter)
+    const filter = new ErrorReportingExceptionFilter(reporter, { httpAdapter: adapter } as never)
     const { host } = createHost()
     const error = new Error('failed')
 
@@ -50,7 +50,7 @@ describe('ErrorReportingExceptionFilter', () => {
       flush: vi.fn(async () => true),
     }
     const adapter = { reply: vi.fn(), isHeadersSent: vi.fn(() => false), end: vi.fn() }
-    const filter = new ErrorReportingExceptionFilter(reporter, adapter)
+    const filter = new ErrorReportingExceptionFilter(reporter, { httpAdapter: adapter } as never)
     const { host } = createHost()
 
     expect(() => filter.catch(new Error('request failed'), host as never)).not.toThrow()

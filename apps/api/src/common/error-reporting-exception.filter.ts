@@ -4,15 +4,15 @@ import {
   HttpStatus,
   type ArgumentsHost,
   type ExceptionFilter,
-  type HttpServer,
 } from '@nestjs/common'
+import { HttpAdapterHost } from '@nestjs/core'
 import { requestContextStore, type ErrorReporter } from '@aivoya/observability'
 
 @Catch()
 export class ErrorReportingExceptionFilter implements ExceptionFilter {
   constructor(
     private readonly reporter: ErrorReporter,
-    private readonly httpAdapter: HttpServer,
+    private readonly adapterHost: Pick<HttpAdapterHost, 'httpAdapter'>,
   ) {}
 
   catch(exception: unknown, host: ArgumentsHost): void {
@@ -29,8 +29,9 @@ export class ErrorReportingExceptionFilter implements ExceptionFilter {
     }
 
     const response = host.switchToHttp().getResponse()
-    if (this.httpAdapter.isHeadersSent(response)) {
-      this.httpAdapter.end(response)
+    const httpAdapter = this.adapterHost.httpAdapter
+    if (httpAdapter.isHeadersSent(response)) {
+      httpAdapter.end(response)
       return
     }
     const exceptionResponse = exception instanceof HttpException ? exception.getResponse() : undefined
@@ -39,6 +40,6 @@ export class ErrorReportingExceptionFilter implements ExceptionFilter {
       : exceptionResponse
         ? { statusCode: status, message: exceptionResponse }
         : { statusCode: HttpStatus.INTERNAL_SERVER_ERROR, message: 'Internal server error' }
-    this.httpAdapter.reply(response, body, status)
+    httpAdapter.reply(response, body, status)
   }
 }
