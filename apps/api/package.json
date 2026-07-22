@@ -16,6 +16,7 @@
     "@aivoya/config": "0.0.0",
     "@aivoya/contracts": "0.0.0",
     "@aivoya/database": "0.0.0",
+    "@aivoya/observability": "0.0.0",
     "@nestjs/common": "^11.1.0",
     "@nestjs/core": "^11.1.0",
     "@nestjs/platform-express": "^11.1.0",
