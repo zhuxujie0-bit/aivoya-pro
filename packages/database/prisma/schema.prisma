@@ -25,17 +25,35 @@ enum MembershipStatus {
   REMOVED
 }
 
+enum EntitlementKind {
+  FEATURE
+  QUOTA
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+enum UsageAction {
+  RESERVE
+  COMMIT
+  RELEASE
+  ADJUST
+}
+
 model User {
-  id                String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  emailNormalized   String     @unique @map("email_normalized") @db.VarChar(320)
-  displayName       String     @map("display_name") @db.VarChar(160)
-  status            UserStatus @default(ACTIVE)
-  devCredentialHash String?    @map("dev_credential_hash") @db.Text
-  locale            String     @default("zh-CN") @db.VarChar(16)
-  createdAt         DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
-  version           Int        @default(1)
-  createdTenants    Tenant[]   @relation("TenantCreator")
+  id                String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  emailNormalized   String       @unique @map("email_normalized") @db.VarChar(320)
+  displayName       String       @map("display_name") @db.VarChar(160)
+  status            UserStatus   @default(ACTIVE)
+  devCredentialHash String?      @map("dev_credential_hash") @db.Text
+  locale            String       @default("zh-CN") @db.VarChar(16)
+  createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version           Int          @default(1)
+  createdTenants    Tenant[]     @relation("TenantCreator")
   memberships       Membership[]
   sessions          Session[]
 
@@ -43,20 +61,22 @@ model User {
 }
 
 model Tenant {
-  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  slug        String       @unique @db.VarChar(63)
-  name        String       @db.VarChar(160)
-  status      TenantStatus @default(ACTIVE)
-  timezone    String       @default("Asia/Shanghai") @db.VarChar(64)
-  locale      String       @default("zh-CN") @db.VarChar(16)
-  createdById String       @map("created_by_id") @db.Uuid
-  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt   DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
-  version     Int          @default(1)
-  createdBy   User         @relation("TenantCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  memberships Membership[]
-  roles       Role[]
-  sessions    Session[]
+  id            String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug          String               @unique @db.VarChar(63)
+  name          String               @db.VarChar(160)
+  status        TenantStatus         @default(ACTIVE)
+  timezone      String               @default("Asia/Shanghai") @db.VarChar(64)
+  locale        String               @default("zh-CN") @db.VarChar(16)
+  createdById   String               @map("created_by_id") @db.Uuid
+  createdAt     DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version       Int                  @default(1)
+  createdBy     User                 @relation("TenantCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  memberships   Membership[]
+  roles         Role[]
+  sessions      Session[]
+  subscriptions TenantSubscription[]
+  quotaBuckets  QuotaBucket[]
 
   @@unique([id, createdById])
   @@map("tenants")
@@ -160,4 +180,106 @@ model MembershipRole {
   @@id([tenantId, membershipId, roleId])
   @@index([tenantId, roleId])
   @@map("membership_roles")
+}
+
+model EntitlementDefinition {
+  key              String            @id @db.VarChar(96)
+  kind             EntitlementKind
+  description      String            @db.VarChar(240)
+  unit             String?           @db.VarChar(32)
+  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  planEntitlements PlanEntitlement[]
+  quotaBuckets     QuotaBucket[]
+
+  @@map("entitlement_definitions")
+}
+
+model Plan {
+  id               String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key              String               @db.VarChar(64)
+  version          Int
+  name             String               @db.VarChar(120)
+  publishedAt      DateTime?            @map("published_at") @db.Timestamptz(6)
+  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  planEntitlements PlanEntitlement[]
+  subscriptions    TenantSubscription[]
+
+  @@unique([key, version])
+  @@unique([id, version])
+  @@map("plans")
+}
+
+model PlanEntitlement {
+  planId         String                @map("plan_id") @db.Uuid
+  planVersion    Int                   @map("plan_version")
+  entitlementKey String                @map("entitlement_key") @db.VarChar(96)
+  enabled        Boolean               @default(true)
+  limitValue     BigInt?               @map("limit_value")
+  plan           Plan                  @relation(fields: [planId, planVersion], references: [id, version], onDelete: Restrict)
+  entitlement    EntitlementDefinition @relation(fields: [entitlementKey], references: [key], onDelete: Restrict)
+
+  @@id([planId, planVersion, entitlementKey])
+  @@map("plan_entitlements")
+}
+
+model TenantSubscription {
+  id           String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String             @map("tenant_id") @db.Uuid
+  planId       String             @map("plan_id") @db.Uuid
+  planVersion  Int                @map("plan_version")
+  status       SubscriptionStatus @default(ACTIVE)
+  startsAt     DateTime           @map("starts_at") @db.Timestamptz(6)
+  endsAt       DateTime?          @map("ends_at") @db.Timestamptz(6)
+  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant       Tenant             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  plan         Plan               @relation(fields: [planId, planVersion], references: [id, version], onDelete: Restrict)
+  quotaBuckets QuotaBucket[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, startsAt, endsAt])
+  @@map("tenant_subscriptions")
+}
+
+model QuotaBucket {
+  id             String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String                @map("tenant_id") @db.Uuid
+  subscriptionId String                @map("subscription_id") @db.Uuid
+  entitlementKey String                @map("entitlement_key") @db.VarChar(96)
+  periodKey      String                @map("period_key") @db.VarChar(64)
+  limitValue     BigInt                @map("limit_value")
+  usedValue      BigInt                @default(0) @map("used_value")
+  reservedValue  BigInt                @default(0) @map("reserved_value")
+  createdAt      DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime              @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant         Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  subscription   TenantSubscription    @relation(fields: [tenantId, subscriptionId], references: [tenantId, id], onDelete: Restrict)
+  entitlement    EntitlementDefinition @relation(fields: [entitlementKey], references: [key], onDelete: Restrict)
+  ledgerEntries  UsageLedger[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, entitlementKey, periodKey])
+  @@index([tenantId, subscriptionId])
+  @@map("quota_buckets")
+}
+
+model UsageLedger {
+  id                   String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId             String      @map("tenant_id") @db.Uuid
+  bucketId             String      @map("bucket_id") @db.Uuid
+  action               UsageAction
+  operationKey         String      @map("operation_key") @db.VarChar(128)
+  reserveOperationKey  String?     @map("reserve_operation_key") @db.VarChar(128)
+  amount               BigInt
+  balanceAfterUsed     BigInt      @map("balance_after_used")
+  balanceAfterReserved BigInt      @map("balance_after_reserved")
+  actorId              String      @map("actor_id") @db.Uuid
+  requestId            String      @map("request_id") @db.Uuid
+  reason               String?     @db.VarChar(240)
+  createdAt            DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  bucket               QuotaBucket @relation(fields: [tenantId, bucketId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, operationKey])
+  @@index([tenantId, bucketId, createdAt])
+  @@index([tenantId, reserveOperationKey])
+  @@map("usage_ledger")
 }
