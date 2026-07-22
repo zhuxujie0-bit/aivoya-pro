@@ -10,8 +10,21 @@ export interface BootstrapApiOptions {
 }
 
 export async function bootstrapApi(options: BootstrapApiOptions = {}): Promise<INestApplication> {
-  const config = loadNodeConfig(options.env ?? process.env, 'api')
-  const app = await NestFactory.create(AppModule, { logger: false })
+  const environment = options.env ?? process.env
+  let config
+  try {
+    config = loadNodeConfig(environment, 'api')
+  } catch (error) {
+    if (environment.APP_ENV === 'production' && environment.DEV_LOGIN_ENABLED === 'true') {
+      throw new Error('DEV_LOGIN_FORBIDDEN_IN_PRODUCTION')
+    }
+    throw error
+  }
+  const app = await NestFactory.create(AppModule.register(config), { logger: false })
+  const expressApp = app.getHttpAdapter().getInstance() as {
+    set(setting: string, value: boolean): void
+  }
+  expressApp.set('trust proxy', config.trustProxy)
   app.use(cookieParser())
   app.enableCors({ origin: config.webOrigin, credentials: true })
   app.setGlobalPrefix('api/v1', {
