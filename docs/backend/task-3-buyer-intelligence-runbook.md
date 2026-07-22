@@ -166,12 +166,15 @@ src/lib/buyer-intelligence/client.ts
 
 The client now has typed calls for:
 
+- `estimateBuyerSearchUsage`
 - `loadBuyerTradeProfile`
 - `generateBuyerEnrichmentPack`
 - `generateBuyerOutreach`
 - `createBuyerCampaignHandoff`
 
 Wave 16 adds the campaign-handoff client method so connected deployments can send selected buyer intelligence into the campaign workflow through the backend route instead of relying only on browser local storage.
+
+Wave 17 adds the search-estimate client method so connected deployments can show credits, policy limits, and cache/usage implications before executing a buyer search.
 
 These functions require `VITE_API_BASE_URL` / backend configuration and intentionally do not fabricate local action responses. If no backend API base URL is configured, the current drawer can still use the existing local demo dossier data, but connected buyer actions must go through the server bridge so provider keys and usage records stay server-side.
 

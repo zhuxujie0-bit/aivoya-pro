@@ -1,9 +1,10 @@
-import type { LeadHandoffPayload, ProviderUsageRecord } from "./contracts"
+import type { LeadHandoffPayload, ProviderUsageEstimate, ProviderUsageRecord } from "./contracts"
 import type {
   BuyerGeneratedEnrichmentPack,
   BuyerGeneratedOutreach,
   BuyerTradeProfile,
 } from "../../server/buyer-intelligence-actions"
+import type { BuyerUsagePolicyDecision } from "../../server/buyer-intelligence-usage-policy"
 import {
   type BuyerEnrichmentPackage,
   type BuyerSearchRegion,
@@ -11,7 +12,11 @@ import {
   type DemoBuyerSearchRun,
   runDemoBuyerSearch,
 } from "./demo-workflow"
-import { buildBuyerSearchApiRequest, BUYER_INTELLIGENCE_API_ENDPOINTS } from "./provider-api-bridge"
+import {
+  buildBuyerSearchApiRequest,
+  buildBuyerSearchEstimateApiRequest,
+  BUYER_INTELLIGENCE_API_ENDPOINTS,
+} from "./provider-api-bridge"
 
 export type BuyerIntelligenceClientMode = "local_demo" | "backend_api"
 export type BuyerIntelligenceSearchExecutionMode = BuyerIntelligenceClientMode | "backend_fallback_demo"
@@ -26,6 +31,11 @@ export interface BuyerIntelligenceSearchResult {
   run: DemoBuyerSearchRun
   executionMode: BuyerIntelligenceSearchExecutionMode
   warning?: string
+}
+
+export interface BuyerSearchUsageEstimateResult {
+  estimate: ProviderUsageEstimate
+  policy: BuyerUsagePolicyDecision
 }
 
 export interface BuyerIntelligenceClientConfig {
@@ -99,6 +109,16 @@ interface BuyerSearchResultsResponse {
   }
 }
 
+interface BuyerSearchEstimateResponse {
+  ok?: boolean
+  estimate?: ProviderUsageEstimate
+  policy?: BuyerUsagePolicyDecision
+  error?: {
+    message?: string
+    category?: string
+  }
+}
+
 interface BuyerActionApiResponse {
   ok?: boolean
   cacheState?: BuyerActionCacheState
@@ -154,6 +174,42 @@ export async function runBuyerIntelligenceSearch(
       executionMode: "backend_fallback_demo",
       warning: error instanceof Error ? error.message : "Backend buyer search failed; using demo data.",
     }
+  }
+}
+
+export async function estimateBuyerSearchUsage(
+  input: BuyerIntelligenceSearchRequest,
+  config: BuyerIntelligenceClientConfig = {},
+): Promise<BuyerSearchUsageEstimateResult> {
+  const query = normalizeQuery(input.query)
+  if (!query) throw new Error("Buyer search query is required.")
+  const apiBaseUrl = normalizeApiBaseUrl(config.apiBaseUrl)
+  if (!apiBaseUrl) throw new Error("Buyer search estimate API base URL is required.")
+  const executeFetch = config.fetch ?? defaultFetch()
+  if (!executeFetch) throw new Error("No fetch implementation is available for buyer intelligence API calls.")
+
+  const searchJobId = input.searchJobId ?? `buyer-search-estimate-${stableHash(`${query}:${input.maxResults ?? 20}`)}`
+  const request = buildBuyerSearchEstimateApiRequest({
+    query,
+    searchJobId,
+    maxResults: input.maxResults ?? 20,
+  })
+
+  const response = await executeFetch(toApiUrl(apiBaseUrl, request.url), {
+    method: request.method,
+    headers: request.headers,
+    body: JSON.stringify(request.body),
+  })
+  const body = await parseApiJson<BuyerSearchEstimateResponse>(response)
+  if (!response.ok || body.ok === false) {
+    throw new Error(body.error?.message ?? `Buyer search estimate API returned HTTP ${response.status}.`)
+  }
+  if (!body.estimate || !body.policy) {
+    throw new Error("Buyer search estimate API response was missing the estimate or policy.")
+  }
+  return {
+    estimate: body.estimate,
+    policy: body.policy,
   }
 }
 

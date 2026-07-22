@@ -6,6 +6,7 @@ import {
 } from "../../server/buyer-intelligence-api"
 import {
   createBuyerCampaignHandoff,
+  estimateBuyerSearchUsage,
   generateBuyerEnrichmentPack,
   generateBuyerOutreach,
   loadBuyerTradeProfile,
@@ -58,6 +59,43 @@ describe("buyer intelligence client", () => {
     const records = await repository.listUsageRecords()
     expect(records).toHaveLength(1)
     expect(records[0].requestId).toBe("client-hvac-search")
+  })
+
+  it("estimates backend buyer search usage without executing the search", async () => {
+    const repository = createInMemoryBuyerIntelligenceStore()
+    const context = createBuyerIntelligenceServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "iy_live_secret",
+        IMPORTYETI_SEARCH_CREDIT_COST: "0.4",
+        BUYER_INTELLIGENCE_DAILY_CREDIT_LIMIT: "3",
+      },
+      repository,
+      fetch: async () => {
+        throw new Error("estimate should not call provider fetch")
+      },
+      now: () => "2026-07-22T09:00:00.000Z",
+    })
+    const fetchViaHandler = (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      return handleBuyerIntelligenceApiRequest(request, context)
+    }
+
+    const result = await estimateBuyerSearchUsage({
+      query: "HVAC distributors in Texas",
+      maxResults: 20,
+      searchJobId: "estimate-client-hvac",
+    }, {
+      apiBaseUrl: "https://api.aivoya.test",
+      fetch: fetchViaHandler,
+    })
+
+    expect(result.estimate.providerId).toBe("importyeti")
+    expect(result.estimate.credits).toBe(0.4)
+    expect(result.policy.canExecute).toBe(true)
+    expect(result.policy.dailyCreditsRemainingAfterEstimate).toBe(2.6)
+    expect(await repository.listUsageRecords()).toHaveLength(0)
+    expect(JSON.stringify(result)).not.toContain("iy_live_secret")
   })
 
   it("falls back to demo data with an explicit warning when the backend search fails", async () => {

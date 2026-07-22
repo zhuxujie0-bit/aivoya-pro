@@ -194,6 +194,8 @@ The client now exposes `loadBuyerTradeProfile`, `generateBuyerEnrichmentPack`, a
 
 Wave 16 extends the same client bridge with `createBuyerCampaignHandoff`, so connected deployments can preserve buyer evidence, score, enrichment package, and usage records when handing selected buyers into Campaigns through the backend route.
 
+Wave 17 adds `estimateBuyerSearchUsage`, allowing connected frontends to preflight provider credits and policy limits before starting a buyer search.
+
 ## Local Demo Storage
 
 Demo continuity uses local storage keys:
