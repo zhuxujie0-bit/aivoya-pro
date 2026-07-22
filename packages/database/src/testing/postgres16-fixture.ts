@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { GenericContainer, Wait, type StartedTestContainer } from 'testcontainers'
+import { GenericContainer, RandomPortGenerator, Wait, type StartedTestContainer } from 'testcontainers'
 import { Client } from 'pg'
 import { bootstrapRuntimeRoles } from '../admin/bootstrap-runtime-roles.js'
 import {
@@ -22,6 +22,15 @@ const prismaConfigModule = pathToFileURL(fileURLToPath(new URL('../../../../node
 const schemaPath = fileURLToPath(new URL('../../prisma/schema.prisma', import.meta.url))
 const migrationsPath = fileURLToPath(new URL('../../prisma/migrations', import.meta.url))
 const activeFixtures = new Set<StartedPostgres16Fixture>()
+const randomPortGenerator = new RandomPortGenerator()
+
+export async function generateRandomHostPort(excludedPorts: readonly number[] = []): Promise<number> {
+  let port: number
+  do {
+    port = await randomPortGenerator.generatePort()
+  } while (excludedPorts.includes(port))
+  return port
+}
 
 export interface PrismaCommandInvocation {
   readonly args: readonly string[]
@@ -216,13 +225,14 @@ async function createTemporaryMigrationWorkspace(): Promise<{ directory: string;
 export async function startPostgres16Fixture(options: Postgres16FixtureOptions = {}): Promise<StartedPostgres16Fixture> {
   const adminUsername = options.adminUsername ?? 'postgres'
   const adminPassword = password()
+  const hostPort = await generateRandomHostPort([5432])
   const container = await new GenericContainer('postgres:16-alpine')
     .withEnvironment({
       POSTGRES_DB: 'aivoya',
       POSTGRES_USER: adminUsername,
       POSTGRES_PASSWORD: adminPassword,
     })
-    .withExposedPorts(5432)
+    .withExposedPorts({ container: 5432, host: hostPort })
     .withStartupTimeout(60_000)
     .withWaitStrategy(Wait.forAll([
       Wait.forListeningPorts(),

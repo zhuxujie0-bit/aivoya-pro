@@ -28,6 +28,8 @@ test('exposes the global fixture through an explicit helper', async () => {
   const globalFixture = getPostgres16Fixture()
 
   assert.ok(globalFixture.port > 0)
+  assert.notEqual(globalFixture.port, 5432)
+  assert.match(process.env.TESTCONTAINERS_RYUK_PORT ?? '', /^\d+$/)
   assert.notEqual(globalFixture.urls.admin, globalFixture.urls.migrator)
   assert.notEqual(globalFixture.urls.migrator, globalFixture.urls.app)
   const runtimeUser = await getPrismaClient().$queryRawUnsafe<Array<{ current_user: string }>>('SELECT current_user')
@@ -38,6 +40,7 @@ test('starts an isolated PostgreSQL 16 fixture with explicit runtime URLs', asyn
   fixture = await startPostgres16Fixture()
 
   assert.ok(fixture.port > 0)
+  assert.notEqual(fixture.port, 5432)
   assert.match(fixture.urls.admin, new RegExp(`:${fixture.port}/`))
   assert.notEqual(fixture.urls.admin, fixture.urls.migrator)
   assert.notEqual(fixture.urls.migrator, fixture.urls.app)
@@ -59,7 +62,12 @@ test('starts an isolated PostgreSQL 16 fixture with explicit runtime URLs', asyn
 })
 
 test('starts a clean database for a subsequent fixture invocation', async () => {
+  const previous = await startPostgres16Fixture()
+  await previous.stop()
+
   fixture = await startPostgres16Fixture()
+  assert.notEqual(fixture.port, 5432)
+  assert.match(fixture.urls.admin, new RegExp(`:${fixture.port}/`))
   const admin = fixture.createAdminClient()
   const table = await admin.$queryRawUnsafe<Array<{ table_name: string | null }>>(
     "SELECT to_regclass('public.task0_fixture_data')::text AS table_name",
