@@ -6,3 +6,4 @@ export {
   probeDatabase,
 } from './client.js'
 export type { DatabaseClient } from './client.js'
+export * from './tenant-transaction.js'

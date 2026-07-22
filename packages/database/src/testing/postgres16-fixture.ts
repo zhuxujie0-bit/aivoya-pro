@@ -150,19 +150,21 @@ class Fixture implements StartedPostgres16Fixture {
     try {
       await admin.query(`CREATE DATABASE ${quoteIdentifier(name)}`)
       await admin.query(`GRANT CONNECT, TEMPORARY ON DATABASE ${quoteIdentifier(name)} TO aivoya_migrator`)
+      await admin.query(`GRANT CREATE ON DATABASE ${quoteIdentifier(name)} TO aivoya_owner`)
     } finally {
       await admin.end()
     }
 
-    const url = withDatabaseName(this.urls.migrator, name)
-    const shadow = new Client({ connectionString: url })
-    await shadow.connect()
+    const shadowAdmin = new Client({ connectionString: withDatabaseName(this.urls.admin, name) })
+    await shadowAdmin.connect()
     try {
-      await shadow.query('GRANT USAGE, CREATE ON SCHEMA public TO aivoya_migrator')
+      await shadowAdmin.query('ALTER SCHEMA public OWNER TO aivoya_owner')
+      await shadowAdmin.query('GRANT USAGE, CREATE ON SCHEMA public TO aivoya_migrator')
     } finally {
-      await shadow.end()
+      await shadowAdmin.end()
     }
-    return { name, url }
+
+    return { name, url: withDatabaseName(this.urls.migrator, name) }
   }
 
   private async dropDatabase(name: string): Promise<void> {

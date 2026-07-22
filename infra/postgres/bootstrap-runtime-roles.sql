@@ -37,6 +37,8 @@ $$;
 
 GRANT aivoya_owner, aivoya_auth_definer TO aivoya_migrator;
 GRANT CONNECT ON DATABASE aivoya TO aivoya_migrator, aivoya_app, aivoya_worker;
+GRANT CREATE ON DATABASE aivoya TO aivoya_owner;
+ALTER SCHEMA public OWNER TO aivoya_owner;
 GRANT USAGE, CREATE ON SCHEMA public TO aivoya_owner;
 GRANT USAGE, CREATE ON SCHEMA public TO aivoya_migrator;
 GRANT USAGE ON SCHEMA public TO aivoya_app, aivoya_worker;

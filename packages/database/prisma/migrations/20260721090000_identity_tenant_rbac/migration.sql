@@ -1,4 +1,6 @@
+GRANT USAGE, CREATE ON SCHEMA public TO aivoya_owner;
 SET ROLE aivoya_owner;
+SET search_path TO public;
 
 -- CreateEnum
 CREATE TYPE "UserStatus" AS ENUM ('ACTIVE', 'SUSPENDED', 'DISABLED');
@@ -211,4 +213,5 @@ INSERT INTO users (
   1
 ) ON CONFLICT (id) DO NOTHING;
 
+RESET search_path;
 RESET ROLE;
