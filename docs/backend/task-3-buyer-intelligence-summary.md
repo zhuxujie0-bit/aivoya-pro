@@ -140,6 +140,14 @@ src/server/buyer-intelligence-api.ts
 
 The handler supports provider status, ImportYeti/Apollo diagnostics, idempotent mock buyer searches, search-result reads, buyer dossier lookup, campaign handoff payloads, and provider-usage summaries. It is intentionally framework-neutral because this repository is still a Vite SPA.
 
+Wave 10 adds a frontend client bridge:
+
+```text
+src/lib/buyer-intelligence/client.ts
+```
+
+Customer Search now runs through this client. Empty `VITE_API_BASE_URL` keeps the current local demo workflow. A configured `VITE_API_BASE_URL` makes the page call the backend API contracts first, then fall back to demo data with a warning if the backend is unavailable.
+
 ## Local Demo Storage
 
 Demo continuity uses local storage keys:

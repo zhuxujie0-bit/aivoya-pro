@@ -8,7 +8,7 @@ import { CUSTOMERS } from '@/data/mock'
 import {
   getBuyerCampaignHandoffs,
   getSavedBuyerLeads,
-  runDemoBuyerSearch,
+  runBuyerIntelligenceSearch,
   saveBuyerCampaignHandoff,
   saveBuyerToLeadPool,
   type DemoBuyerSearchRun,
@@ -40,6 +40,7 @@ export default function Search() {
   const [savedBuyerIds, setSavedBuyerIds] = useState<ReadonlySet<string>>(new Set())
   const [campaignDraftBuyerIds, setCampaignDraftBuyerIds] = useState<ReadonlySet<string>>(new Set())
   const [drawerId, setDrawerId] = useState<string | null>(null)
+  const [isGenerating, setIsGenerating] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const results = useMemo(() => {
@@ -68,14 +69,34 @@ export default function Search() {
     [drawerId, results],
   )
 
-  const generate = () => {
-    if (query.trim().length === 0) return
-    const run = runDemoBuyerSearch(query)
-    setWorkflowRun(run)
-    setStrategy(buyerRunToSearchStrategy(run) ?? buildStrategy(query))
-    setSavedBuyerIds(getStoredSavedBuyerIds(run))
-    setCampaignDraftBuyerIds(getStoredCampaignDraftBuyerIds(run))
-    setPhase('strategy')
+  const generate = async () => {
+    if (query.trim().length === 0 || isGenerating) return
+    setIsGenerating(true)
+    try {
+      const result = await runBuyerIntelligenceSearch({
+        query,
+        maxResults: 20,
+      }, {
+        apiBaseUrl: import.meta.env.VITE_API_BASE_URL,
+      })
+      const run = result.run
+      setWorkflowRun(run)
+      setStrategy(buyerRunToSearchStrategy(run) ?? buildStrategy(query))
+      setSavedBuyerIds(getStoredSavedBuyerIds(run))
+      setCampaignDraftBuyerIds(getStoredCampaignDraftBuyerIds(run))
+      setPhase('strategy')
+      if (result.warning) {
+        toast.warning('已切换到演示情报', {
+          description: result.warning,
+        })
+      }
+    } catch (error) {
+      toast.error('搜索策略生成失败', {
+        description: error instanceof Error ? error.message : '请检查后端连接或稍后重试',
+      })
+    } finally {
+      setIsGenerating(false)
+    }
   }
   const newSearch = () => {
     setPhase('idle')
@@ -137,7 +158,7 @@ export default function Search() {
         onChange={setQuery}
         onGenerate={generate}
         compact={phase !== 'idle'}
-        disabled={phase === 'searching'}
+        disabled={phase === 'searching' || isGenerating}
       />
 
       {/* 空态（未搜索时） */}

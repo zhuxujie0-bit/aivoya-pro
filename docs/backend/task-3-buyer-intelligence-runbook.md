@@ -90,6 +90,23 @@ VITE_IMPORTYETI_CONFIGURED=true
 
 Those frontend flags are not secrets and do not enable direct browser calls.
 
+## Frontend Client Bridge
+
+Wave 10 adds a frontend buyer-intelligence client at:
+
+```text
+src/lib/buyer-intelligence/client.ts
+```
+
+Customer Search now calls this client instead of calling demo fixtures directly.
+
+Behavior:
+
+- If `VITE_API_BASE_URL` is empty, the client runs the local demo workflow.
+- If `VITE_API_BASE_URL` is configured, the client calls the backend search API and then loads results from the results endpoint.
+- If the backend returns an error, the client falls back to demo mode and returns an explicit warning so the UI can tell the user what happened.
+- The client still returns the same normalized `DemoBuyerSearchRun` shape used by the current UI, so the Search, Lead Pool, and Campaign pages do not need a rewrite.
+
 ## Apollo, Google, And LinkedIn
 
 Current behavior:

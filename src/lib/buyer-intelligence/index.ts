@@ -1,4 +1,5 @@
 export * from "./campaign-handoff"
+export * from "./client"
 export * from "./contracts"
 export * from "./dedupe"
 export * from "./demo-workflow"
