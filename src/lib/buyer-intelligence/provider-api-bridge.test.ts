@@ -12,6 +12,9 @@ describe("buyer provider API bridge", () => {
     expect(BUYER_INTELLIGENCE_API_ENDPOINTS.providerStatus).toBe("/api/v1/buyer-intelligence/providers/status")
     expect(BUYER_INTELLIGENCE_API_ENDPOINTS.importYetiTest).toBe("/api/v1/buyer-intelligence/providers/importyeti/test")
     expect(BUYER_INTELLIGENCE_API_ENDPOINTS.searchEstimate).toBe("/api/v1/buyer-intelligence/searches/estimate")
+    expect(BUYER_INTELLIGENCE_API_ENDPOINTS.tradeProfile("buyer 1")).toBe("/api/v1/buyer-intelligence/buyers/buyer%201/load-trade-profile")
+    expect(BUYER_INTELLIGENCE_API_ENDPOINTS.enrichmentPack("buyer 1")).toBe("/api/v1/buyer-intelligence/buyers/buyer%201/generate-enrichment-pack")
+    expect(BUYER_INTELLIGENCE_API_ENDPOINTS.outreach("buyer 1")).toBe("/api/v1/buyer-intelligence/buyers/buyer%201/generate-outreach")
     expect(JSON.stringify(BUYER_INTELLIGENCE_API_ENDPOINTS)).not.toContain("API_KEY")
   })
 

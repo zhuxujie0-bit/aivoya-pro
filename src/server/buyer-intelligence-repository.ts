@@ -21,6 +21,17 @@ export interface StoredCampaignHandoff {
   createdAt: string
 }
 
+export type BuyerActionType = "trade_profile" | "enrichment_pack" | "outreach"
+
+export interface StoredBuyerAction {
+  id: string
+  buyerId: string
+  searchJobId: string
+  actionType: BuyerActionType
+  payload: Record<string, unknown>
+  createdAt: string
+}
+
 export interface BuyerIntelligenceRepository {
   getSearchById(searchJobId: string): Promise<StoredBuyerSearch | null>
   saveSearch(search: StoredBuyerSearch): Promise<void>
@@ -31,6 +42,8 @@ export interface BuyerIntelligenceRepository {
   appendUsageRecord(record: ProviderUsageRecord): Promise<void>
   listUsageRecords(filter?: { searchJobId?: string }): Promise<ProviderUsageRecord[]>
   findBuyer(buyerId: string): Promise<{ search: StoredBuyerSearch; buyer: NormalizedBuyerResult } | null>
+  saveBuyerAction(action: StoredBuyerAction): Promise<void>
+  getBuyerAction(input: { buyerId: string; actionType: BuyerActionType }): Promise<StoredBuyerAction | null>
   saveCampaignHandoff(handoff: StoredCampaignHandoff): Promise<void>
   getCampaignHandoffByBuyerId(buyerId: string): Promise<StoredCampaignHandoff | null>
 }
@@ -40,6 +53,7 @@ export function createInMemoryBuyerIntelligenceRepository(): BuyerIntelligenceRe
   const searchCache = new Map<string, string>()
   const idempotencyKeys = new Map<string, string>()
   const usageRecords: ProviderUsageRecord[] = []
+  const buyerActions = new Map<string, StoredBuyerAction>()
   const campaignHandoffsByBuyerId = new Map<string, StoredCampaignHandoff>()
 
   return {
@@ -75,6 +89,12 @@ export function createInMemoryBuyerIntelligenceRepository(): BuyerIntelligenceRe
         if (buyer) return { search, buyer }
       }
       return null
+    },
+    async saveBuyerAction(action) {
+      buyerActions.set(buyerActionKey(action.buyerId, action.actionType), action)
+    },
+    async getBuyerAction(input) {
+      return buyerActions.get(buyerActionKey(input.buyerId, input.actionType)) ?? null
     },
     async saveCampaignHandoff(handoff) {
       campaignHandoffsByBuyerId.set(normalizeLookupKey(handoff.buyerId), handoff)
@@ -148,4 +168,8 @@ function buyerLookupKeys(buyer: NormalizedBuyerResult): string[] {
 
 function normalizeLookupKey(value: string): string {
   return value.trim().replace(/\s+/g, " ").toLowerCase()
+}
+
+function buyerActionKey(buyerId: string, actionType: BuyerActionType): string {
+  return `${normalizeLookupKey(buyerId)}:${actionType}`
 }

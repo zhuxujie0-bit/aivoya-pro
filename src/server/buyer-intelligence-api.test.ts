@@ -350,4 +350,147 @@ describe("buyer intelligence server API", () => {
     })
     expect(fetchSpy).not.toHaveBeenCalled()
   })
+
+  it("loads a buyer trade profile from cached buyer intelligence without external provider calls", async () => {
+    const store = createInMemoryBuyerIntelligenceStore()
+    const fetchSpy = vi.fn()
+    const context = createBuyerIntelligenceServerContext({
+      env: { TRADE_DATA_PROVIDER: "mock" },
+      fetch: fetchSpy,
+      store,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+    const buyer = await createFirstBuyer(context, "industrial bearing importers in Ohio")
+
+    const response = await handleBuyerIntelligenceApiRequest(apiRequest(
+      BUYER_INTELLIGENCE_API_ENDPOINTS.tradeProfile(buyer.id),
+      { method: "POST", headers: { "Idempotency-Key": "trade-profile-1" } },
+    ), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({
+      ok: true,
+      cacheState: "miss",
+      tradeProfile: {
+        buyerId: buyer.id,
+        buyerName: buyer.name,
+        sourceMode: "mock",
+        tradeActivity: {
+          shipmentCount12Months: expect.any(Number),
+          shipmentTrend: expect.any(String),
+        },
+        products: {
+          topProducts: expect.any(Array),
+          topHsCodes: expect.any(Array),
+        },
+        evidence: expect.arrayContaining([expect.objectContaining({ source: "trade_record" })]),
+      },
+      usageRecord: expect.objectContaining({
+        operation: "company_profile",
+        credits: 0,
+        cachedCallCount: 1,
+      }),
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    const cached = await handleBuyerIntelligenceApiRequest(apiRequest(
+      BUYER_INTELLIGENCE_API_ENDPOINTS.tradeProfile(buyer.id),
+      { method: "POST", headers: { "Idempotency-Key": "trade-profile-2" } },
+    ), context)
+    const cachedBody = await readJson(cached)
+    expect(cachedBody.cacheState).toBe("idempotency_hit")
+  })
+
+  it("generates manual Apollo Google and LinkedIn enrichment packages for a buyer", async () => {
+    const context = createBuyerIntelligenceServerContext({
+      env: { TRADE_DATA_PROVIDER: "mock" },
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+    const buyer = await createFirstBuyer(context, "small household appliance importers in California")
+
+    const response = await handleBuyerIntelligenceApiRequest(apiRequest(
+      BUYER_INTELLIGENCE_API_ENDPOINTS.enrichmentPack(buyer.id),
+      { method: "POST", headers: { "Idempotency-Key": "enrichment-pack-1" } },
+    ), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({
+      ok: true,
+      enrichmentPack: {
+        buyerId: buyer.id,
+        buyerName: buyer.name,
+        mode: "manual",
+        apollo: expect.objectContaining({ provider: "apollo" }),
+        google: expect.objectContaining({ provider: "google" }),
+        linkedin: expect.objectContaining({ mode: "manual" }),
+        evidenceIds: expect.any(Array),
+      },
+      usageRecords: expect.arrayContaining([
+        expect.objectContaining({ operation: "apollo_enrichment", credits: 0 }),
+        expect.objectContaining({ operation: "google_query", credits: 0 }),
+        expect.objectContaining({ operation: "linkedin_query", credits: 0 }),
+      ]),
+    })
+  })
+
+  it("generates evidence-based outreach without unsupported replacement claims", async () => {
+    const context = createBuyerIntelligenceServerContext({
+      env: { TRADE_DATA_PROVIDER: "mock" },
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+    const buyer = await createFirstBuyer(context, "HVAC distributors in Little Rock Arkansas")
+
+    const response = await handleBuyerIntelligenceApiRequest(apiRequest(
+      BUYER_INTELLIGENCE_API_ENDPOINTS.outreach(buyer.id),
+      { method: "POST", headers: { "Idempotency-Key": "outreach-1" } },
+    ), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({
+      ok: true,
+      outreach: {
+        buyerId: buyer.id,
+        buyerName: buyer.name,
+        recommendedAngle: expect.any(String),
+        firstEmail: {
+          subject: expect.any(String),
+          body: expect.stringContaining("recent import activity"),
+        },
+        linkedinInvite: expect.any(String),
+        followUps: expect.arrayContaining([expect.objectContaining({ waitDays: expect.any(Number) })]),
+        confirmedFacts: expect.arrayContaining([expect.objectContaining({ source: "trade_record" })]),
+        compliance: {
+          unsupportedClaimsExcluded: true,
+        },
+      },
+      usageRecord: expect.objectContaining({
+        providerId: "buyer-intelligence-demo",
+        operation: "contact_enrichment",
+        credits: 0,
+      }),
+    })
+    expect(JSON.stringify(body).toLowerCase()).not.toContain("replace your supplier")
+  })
 })
+
+async function createFirstBuyer(
+  context: ReturnType<typeof createBuyerIntelligenceServerContext>,
+  query: string,
+) {
+  const response = await handleBuyerIntelligenceApiRequest(apiRequest(BUYER_INTELLIGENCE_API_ENDPOINTS.searches, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": `seed-${query}`,
+    },
+    body: JSON.stringify({ query, maxResults: 5 }),
+  }), context)
+  const body = await readJson(response)
+  const results = body.results as Array<{ id: string; name: string }>
+  const buyer = results[0]
+  if (!buyer) throw new Error("Expected seeded buyer search to return at least one result.")
+  return buyer
+}

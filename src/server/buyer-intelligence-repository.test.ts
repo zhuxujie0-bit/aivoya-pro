@@ -90,4 +90,33 @@ describe("buyer intelligence repository", () => {
       providerUsageRecords: expect.arrayContaining([expect.objectContaining({ operation: "trade_search" })]),
     })
   })
+
+  it("stores generated buyer action payloads by buyer and action type", async () => {
+    const repository = createInMemoryBuyerIntelligenceRepository()
+
+    await repository.saveBuyerAction({
+      id: "action:trade-profile:buyer-1",
+      buyerId: "buyer-1",
+      searchJobId: "search-1",
+      actionType: "trade_profile",
+      payload: {
+        buyerId: "buyer-1",
+        summary: "cached trade profile",
+      },
+      createdAt: "2026-07-22T11:00:00.000Z",
+    })
+
+    await expect(repository.getBuyerAction({
+      buyerId: "buyer-1",
+      actionType: "trade_profile",
+    })).resolves.toMatchObject({
+      buyerId: "buyer-1",
+      actionType: "trade_profile",
+      payload: { summary: "cached trade profile" },
+    })
+    await expect(repository.getBuyerAction({
+      buyerId: "buyer-1",
+      actionType: "outreach",
+    })).resolves.toBeNull()
+  })
 })

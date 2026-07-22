@@ -126,6 +126,9 @@ POST /api/v1/buyer-intelligence/searches/estimate
 POST /api/v1/buyer-intelligence/searches
 GET  /api/v1/buyer-intelligence/searches/:searchId/results
 GET  /api/v1/buyer-intelligence/buyers/:buyerId
+POST /api/v1/buyer-intelligence/buyers/:buyerId/load-trade-profile
+POST /api/v1/buyer-intelligence/buyers/:buyerId/generate-enrichment-pack
+POST /api/v1/buyer-intelligence/buyers/:buyerId/generate-outreach
 POST /api/v1/buyer-intelligence/buyers/:buyerId/campaign-handoff
 GET  /api/v1/buyer-intelligence/provider-usage
 ```
@@ -172,6 +175,14 @@ src/server/buyer-intelligence-usage-policy.ts
 ```
 
 The backend can now estimate a buyer search through `POST /api/v1/buyer-intelligence/searches/estimate` without calling the provider, then block new provider calls with `BUYER_INTELLIGENCE_PROVIDER_KILL_SWITCH`, `BUYER_INTELLIGENCE_DAILY_CREDIT_LIMIT`, `BUYER_INTELLIGENCE_MONTHLY_CREDIT_LIMIT`, or `BUYER_INTELLIGENCE_SEARCH_CREDIT_LIMIT`.
+
+Wave 14 adds buyer-action generation:
+
+```text
+src/server/buyer-intelligence-actions.ts
+```
+
+The API can now load a cached trade profile, generate manual Apollo/Google/LinkedIn enrichment packages, and generate evidence-based outreach for a selected buyer. These action payloads are cached by buyer and action type and record zero-credit usage because they reuse existing buyer-intelligence evidence rather than calling live enrichment providers.
 
 ## Local Demo Storage
 

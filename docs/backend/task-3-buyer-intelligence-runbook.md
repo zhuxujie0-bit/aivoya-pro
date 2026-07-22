@@ -134,6 +134,30 @@ The backend can now estimate and guard a buyer search before a provider fetch:
 
 Blocked searches return typed provider errors without exposing keys or making upstream calls.
 
+## Buyer Action Endpoints
+
+Wave 14 adds cached buyer-action generation at:
+
+```text
+src/server/buyer-intelligence-actions.ts
+```
+
+The backend can now turn an existing buyer result into the next useful artifacts:
+
+- `POST /api/v1/buyer-intelligence/buyers/:buyerId/load-trade-profile`
+  - Builds a normalized trade profile from cached buyer evidence.
+  - Includes trade activity, products, supplier concentration, recommendation, risks, and evidence.
+- `POST /api/v1/buyer-intelligence/buyers/:buyerId/generate-enrichment-pack`
+  - Returns Apollo, Google, and LinkedIn manual packages already tied to the buyer evidence.
+  - Records zero-credit usage entries for manual package generation.
+- `POST /api/v1/buyer-intelligence/buyers/:buyerId/generate-outreach`
+  - Generates evidence-based email, LinkedIn invite, and follow-ups.
+  - Separates confirmed facts from inferred context.
+  - Explicitly avoids unsupported replacement, budget, or supplier-problem claims.
+
+Generated action payloads are cached in the repository by buyer and action type.
+Current Wave 14 behavior does not call external enrichment providers; it reuses normalized search evidence and records zero-credit cached usage.
+
 ## Frontend Client Bridge
 
 Wave 10 adds a frontend buyer-intelligence client at:
@@ -223,6 +247,9 @@ POST /api/v1/buyer-intelligence/searches/estimate
 POST /api/v1/buyer-intelligence/searches
 GET  /api/v1/buyer-intelligence/searches/:searchId/results
 GET  /api/v1/buyer-intelligence/buyers/:buyerId
+POST /api/v1/buyer-intelligence/buyers/:buyerId/load-trade-profile
+POST /api/v1/buyer-intelligence/buyers/:buyerId/generate-enrichment-pack
+POST /api/v1/buyer-intelligence/buyers/:buyerId/generate-outreach
 POST /api/v1/buyer-intelligence/buyers/:buyerId/campaign-handoff
 GET  /api/v1/buyer-intelligence/provider-usage
 ```
@@ -236,6 +263,7 @@ Current handler behavior:
 - Return normalized buyer-intelligence contracts, not raw ImportYeti or Apollo response objects.
 - Fall back to demo/mock mode when provider configuration is absent.
 - Estimate and enforce configured buyer-intelligence credit limits before new provider calls.
+- Cache generated buyer-action payloads so repeated clicks do not create duplicate usage records.
 - Test ImportYeti connectivity with `IMPORTYETI_DIAGNOSTIC_URL` or the default `https://data.importyeti.com/v1.0/companies/company-id-example`.
 - Test Apollo connectivity only when `CONTACT_DATA_PROVIDER=apollo`, `APOLLO_API_KEY`, and `APOLLO_DIAGNOSTIC_URL` are configured.
 

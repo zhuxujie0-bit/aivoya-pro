@@ -8,6 +8,9 @@ export const BUYER_INTELLIGENCE_API_ENDPOINTS = {
   searchEstimate: "/api/v1/buyer-intelligence/searches/estimate",
   searchResults: (searchId: string) => `/api/v1/buyer-intelligence/searches/${encodeURIComponent(searchId)}/results`,
   buyerDossier: (buyerId: string) => `/api/v1/buyer-intelligence/buyers/${encodeURIComponent(buyerId)}`,
+  tradeProfile: (buyerId: string) => `/api/v1/buyer-intelligence/buyers/${encodeURIComponent(buyerId)}/load-trade-profile`,
+  enrichmentPack: (buyerId: string) => `/api/v1/buyer-intelligence/buyers/${encodeURIComponent(buyerId)}/generate-enrichment-pack`,
+  outreach: (buyerId: string) => `/api/v1/buyer-intelligence/buyers/${encodeURIComponent(buyerId)}/generate-outreach`,
   campaignHandoff: (buyerId: string) => `/api/v1/buyer-intelligence/buyers/${encodeURIComponent(buyerId)}/campaign-handoff`,
   usage: "/api/v1/buyer-intelligence/provider-usage",
 } as const

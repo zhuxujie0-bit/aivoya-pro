@@ -20,6 +20,14 @@ import {
   type BuyerUsagePolicyEnv,
 } from "./buyer-intelligence-usage-policy"
 import {
+  buildBuyerActionUsageRecord,
+  buildBuyerEnrichmentUsageRecords,
+  buildBuyerGeneratedEnrichmentPack,
+  buildBuyerGeneratedOutreach,
+  buildBuyerTradeProfile,
+} from "./buyer-intelligence-actions"
+import {
+  type BuyerActionType,
   buildCachedUsageRecord,
   buildStoredBuyerSearch,
   createInMemoryBuyerIntelligenceRepository,
@@ -114,6 +122,21 @@ export async function handleBuyerIntelligenceApiRequest(
   const buyerMatch = path.match(new RegExp(`^${API_PREFIX}/buyers/([^/]+)$`))
   if (buyerMatch) {
     return requireMethod(request, "GET") ?? handleBuyerDossier(decodeURIComponent(buyerMatch[1]), context)
+  }
+
+  const tradeProfileMatch = path.match(new RegExp(`^${API_PREFIX}/buyers/([^/]+)/load-trade-profile$`))
+  if (tradeProfileMatch) {
+    return requireMethod(request, "POST") ?? handleBuyerAction(decodeURIComponent(tradeProfileMatch[1]), "trade_profile", context, request)
+  }
+
+  const enrichmentPackMatch = path.match(new RegExp(`^${API_PREFIX}/buyers/([^/]+)/generate-enrichment-pack$`))
+  if (enrichmentPackMatch) {
+    return requireMethod(request, "POST") ?? handleBuyerAction(decodeURIComponent(enrichmentPackMatch[1]), "enrichment_pack", context, request)
+  }
+
+  const outreachMatch = path.match(new RegExp(`^${API_PREFIX}/buyers/([^/]+)/generate-outreach$`))
+  if (outreachMatch) {
+    return requireMethod(request, "POST") ?? handleBuyerAction(decodeURIComponent(outreachMatch[1]), "outreach", context, request)
   }
 
   const campaignHandoffMatch = path.match(new RegExp(`^${API_PREFIX}/buyers/([^/]+)/campaign-handoff$`))
@@ -326,6 +349,112 @@ async function handleBuyerDossier(buyerId: string, context: BuyerIntelligenceSer
   })
 }
 
+async function handleBuyerAction(
+  buyerId: string,
+  actionType: BuyerActionType,
+  context: BuyerIntelligenceServerContext,
+  request: Request,
+): Promise<Response> {
+  const match = await context.repository.findBuyer(buyerId)
+  if (!match) {
+    return jsonResponse({
+      ok: false,
+      error: {
+        category: "record_not_found",
+        message: `Buyer ${buyerId} was not found in cached searches.`,
+        retryable: false,
+      },
+    }, 404)
+  }
+
+  const resolvedBuyerId = match.buyer.id ?? match.buyer.name
+  const cached = await context.repository.getBuyerAction({ buyerId: resolvedBuyerId, actionType })
+  if (cached) {
+    return jsonResponse({
+      ok: true,
+      cacheState: "idempotency_hit",
+      ...cached.payload,
+    })
+  }
+
+  const requestId = normalizeQuery(request.headers.get("Idempotency-Key") ?? "") || `${actionType}:${stableHash(resolvedBuyerId)}`
+  const createdAt = context.now()
+
+  if (actionType === "trade_profile") {
+    const tradeProfile = buildBuyerTradeProfile({
+      buyer: match.buyer,
+      run: match.search.run,
+      generatedAt: createdAt,
+    })
+    const usageRecord = buildBuyerActionUsageRecord({
+      buyer: match.buyer,
+      searchJobId: match.search.run.searchJobId,
+      actionType,
+      recordedAt: createdAt,
+      requestId,
+    })
+    await context.repository.appendUsageRecord(usageRecord)
+    const payload = { tradeProfile, usageRecord }
+    await context.repository.saveBuyerAction(buildStoredBuyerAction({
+      buyerId: resolvedBuyerId,
+      searchJobId: match.search.run.searchJobId,
+      actionType,
+      payload,
+      createdAt,
+    }))
+    return jsonResponse({ ok: true, cacheState: "miss", ...payload })
+  }
+
+  if (actionType === "enrichment_pack") {
+    const enrichmentPack = buildBuyerGeneratedEnrichmentPack({
+      buyer: match.buyer,
+      run: match.search.run,
+      generatedAt: createdAt,
+    })
+    const usageRecords = buildBuyerEnrichmentUsageRecords({
+      buyer: match.buyer,
+      searchJobId: match.search.run.searchJobId,
+      recordedAt: createdAt,
+      requestId,
+    })
+    for (const usageRecord of usageRecords) {
+      await context.repository.appendUsageRecord(usageRecord)
+    }
+    const payload = { enrichmentPack, usageRecords }
+    await context.repository.saveBuyerAction(buildStoredBuyerAction({
+      buyerId: resolvedBuyerId,
+      searchJobId: match.search.run.searchJobId,
+      actionType,
+      payload,
+      createdAt,
+    }))
+    return jsonResponse({ ok: true, cacheState: "miss", ...payload })
+  }
+
+  const outreach = buildBuyerGeneratedOutreach({
+    buyer: match.buyer,
+    run: match.search.run,
+    generatedAt: createdAt,
+  })
+  const usageRecord = buildBuyerActionUsageRecord({
+    buyer: match.buyer,
+    searchJobId: match.search.run.searchJobId,
+    actionType,
+    recordedAt: createdAt,
+    requestId,
+  })
+  await context.repository.appendUsageRecord(usageRecord)
+  const payload = { outreach, usageRecord }
+  await context.repository.saveBuyerAction(buildStoredBuyerAction({
+    buyerId: resolvedBuyerId,
+    searchJobId: match.search.run.searchJobId,
+    actionType,
+    payload,
+    createdAt,
+  }))
+  return jsonResponse({ ok: true, cacheState: "miss", ...payload })
+}
+
 async function handleCampaignHandoff(buyerId: string, context: BuyerIntelligenceServerContext): Promise<Response> {
   const match = await context.repository.findBuyer(buyerId)
   if (!match) {
@@ -379,6 +508,23 @@ async function handleCampaignHandoff(buyerId: string, context: BuyerIntelligence
     handoff,
     cacheState: "miss",
   })
+}
+
+function buildStoredBuyerAction(input: {
+  buyerId: string
+  searchJobId: string
+  actionType: BuyerActionType
+  payload: Record<string, unknown>
+  createdAt: string
+}) {
+  return {
+    id: `buyer-action-${input.actionType}-${stableHash(input.buyerId)}`,
+    buyerId: input.buyerId,
+    searchJobId: input.searchJobId,
+    actionType: input.actionType,
+    payload: input.payload,
+    createdAt: input.createdAt,
+  }
 }
 
 async function estimateSearchUsageDecision(input: {
