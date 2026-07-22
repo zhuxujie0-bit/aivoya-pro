@@ -154,8 +154,8 @@ function mapStorageError(error: unknown): StorageProviderError {
   const status = value.$metadata?.httpStatusCode
   if (name === 'AbortError') return new StorageProviderError('STORAGE_ABORTED', false, { cause: error })
   if (/timeout/iu.test(name)) return new StorageProviderError('STORAGE_TIMEOUT', true, { cause: error })
-  if (name === 'NoSuchKey' || status === 404) return new StorageProviderError('STORAGE_NOT_FOUND', false, { cause: error })
   if (name === 'NoSuchUpload') return new StorageProviderError('STORAGE_UPLOAD_NOT_FOUND', false, { cause: error })
+  if (name === 'NoSuchKey' || status === 404) return new StorageProviderError('STORAGE_NOT_FOUND', false, { cause: error })
   if (status === 401 || status === 403 || /credential|signature/iu.test(name)) {
     return new StorageProviderError('STORAGE_AUTHENTICATION_FAILED', false, { cause: error })
   }

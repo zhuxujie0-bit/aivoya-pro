@@ -13,6 +13,12 @@ export default defineConfig({
       '@aivoya/database': fileURLToPath(
         new URL('../../packages/database/src/index.ts', import.meta.url),
       ),
+      '@aivoya/provider-sdk/testing': fileURLToPath(
+        new URL('../../packages/provider-sdk/src/testing/minio-fixture.ts', import.meta.url),
+      ),
+      '@aivoya/provider-sdk': fileURLToPath(
+        new URL('../../packages/provider-sdk/src/index.ts', import.meta.url),
+      ),
     },
   },
   test: {

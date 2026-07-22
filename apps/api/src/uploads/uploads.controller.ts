@@ -95,7 +95,7 @@ export class UploadsController {
 
 function requestSignal(request: Request): AbortSignal {
   const controller = new AbortController()
-  if (request.destroyed) controller.abort()
+  if (request.aborted) controller.abort()
   else request.once('aborted', () => controller.abort())
   return controller.signal
 }

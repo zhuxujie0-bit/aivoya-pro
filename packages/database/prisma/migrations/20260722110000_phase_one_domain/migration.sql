@@ -676,8 +676,9 @@ GRANT SELECT, INSERT ON
   TO aivoya_app;
 
 GRANT SELECT ON
-  "products", "file_uploads", "brand_profiles", "brand_profile_versions", "asset_folders"
+  "products", "brand_profiles", "brand_profile_versions", "asset_folders"
   TO aivoya_worker;
+GRANT SELECT, UPDATE ("status", "updated_at") ON "file_uploads" TO aivoya_worker;
 GRANT SELECT, INSERT, UPDATE ON
   "product_files", "parse_jobs", "knowledge_entries", "content_assets"
   TO aivoya_worker;
