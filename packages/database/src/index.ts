@@ -8,3 +8,5 @@ export {
 export type { DatabaseClient } from './client.js'
 export * from './tenant-transaction.js'
 export * from './quota/quota.service.js'
+export * from './audit/audit.service.js'
+export * from './security/security-event.service.js'

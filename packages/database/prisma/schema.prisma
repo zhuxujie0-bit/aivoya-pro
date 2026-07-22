@@ -283,3 +283,39 @@ model UsageLedger {
   @@index([tenantId, reserveOperationKey])
   @@map("usage_ledger")
 }
+
+model AuditEvent {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  actorId      String   @map("actor_id") @db.Uuid
+  requestId    String   @map("request_id") @db.Uuid
+  action       String   @db.VarChar(96)
+  resourceType String   @map("resource_type") @db.VarChar(96)
+  resourceId   String?  @map("resource_id") @db.VarChar(160)
+  outcome      String   @db.VarChar(16)
+  before       Json?
+  after        Json?
+  metadata     Json?
+  occurredAt   DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  @@index([tenantId, occurredAt(sort: Desc)])
+  @@index([tenantId, resourceType, resourceId])
+  @@map("audit_events")
+}
+
+model SecurityEvent {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  type          String   @db.VarChar(64)
+  outcome       String   @db.VarChar(16)
+  actorUserId   String?  @map("actor_user_id") @db.Uuid
+  tenantHint    String?  @map("tenant_hint") @db.VarChar(160)
+  requestId     String   @map("request_id") @db.Uuid
+  ipHash        Bytes?   @map("ip_hash") @db.ByteA
+  userAgentHash Bytes?   @map("user_agent_hash") @db.ByteA
+  details       Json?
+  occurredAt    DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  @@index([occurredAt(sort: Desc)])
+  @@index([actorUserId, occurredAt(sort: Desc)])
+  @@map("security_events")
+}
