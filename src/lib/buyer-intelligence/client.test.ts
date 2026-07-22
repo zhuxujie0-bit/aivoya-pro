@@ -5,6 +5,7 @@ import {
   handleBuyerIntelligenceApiRequest,
 } from "../../server/buyer-intelligence-api"
 import {
+  createBuyerCampaignHandoff,
   generateBuyerEnrichmentPack,
   generateBuyerOutreach,
   loadBuyerTradeProfile,
@@ -126,5 +127,39 @@ describe("buyer intelligence client", () => {
     }, {
       apiBaseUrl: "",
     })).rejects.toThrow("Buyer action API base URL is required.")
+  })
+
+  it("creates a backend campaign handoff for selected buyer intelligence", async () => {
+    const repository = createInMemoryBuyerIntelligenceStore()
+    const context = createBuyerIntelligenceServerContext({
+      env: { TRADE_DATA_PROVIDER: "mock" },
+      repository,
+      now: () => "2026-07-22T09:00:00.000Z",
+    })
+    const fetchViaHandler = (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      return handleBuyerIntelligenceApiRequest(request, context)
+    }
+    const config = {
+      apiBaseUrl: "https://api.aivoya.test",
+      fetch: fetchViaHandler,
+    }
+    const search = await runBuyerIntelligenceSearch({
+      query: "industrial bearing importers in Ohio",
+      maxResults: 5,
+      searchJobId: "client-campaign-search",
+    }, config)
+    const buyer = search.run.results[0]
+    const buyerId = buyer.id ?? buyer.name
+
+    const first = await createBuyerCampaignHandoff({ buyerId, idempotencyKey: "handoff-1" }, config)
+    const second = await createBuyerCampaignHandoff({ buyerId, idempotencyKey: "handoff-2" }, config)
+
+    expect(first.cacheState).toBe("miss")
+    expect(second.cacheState).toBe("idempotency_hit")
+    expect(first.handoff.buyer.name).toBe(buyer.name)
+    expect(first.handoff.score.opportunityScore).toBe(buyer.opportunityScore)
+    expect(first.handoff.evidence.length).toBeGreaterThan(0)
+    expect(first.handoff.providerUsageRecords.length).toBeGreaterThan(0)
   })
 })

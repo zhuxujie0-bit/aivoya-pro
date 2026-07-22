@@ -192,6 +192,8 @@ src/lib/buyer-intelligence/client.ts
 
 The client now exposes `loadBuyerTradeProfile`, `generateBuyerEnrichmentPack`, and `generateBuyerOutreach`. These calls require a backend API base URL and do not fake connected buyer-action responses in local-only mode.
 
+Wave 16 extends the same client bridge with `createBuyerCampaignHandoff`, so connected deployments can preserve buyer evidence, score, enrichment package, and usage records when handing selected buyers into Campaigns through the backend route.
+
 ## Local Demo Storage
 
 Demo continuity uses local storage keys:

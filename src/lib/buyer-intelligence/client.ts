@@ -1,4 +1,4 @@
-import type { ProviderUsageRecord } from "./contracts"
+import type { LeadHandoffPayload, ProviderUsageRecord } from "./contracts"
 import type {
   BuyerGeneratedEnrichmentPack,
   BuyerGeneratedOutreach,
@@ -59,6 +59,17 @@ export interface BuyerOutreachClientResult {
   usageRecord?: ProviderUsageRecord
 }
 
+export type BuyerCampaignHandoffPayload = LeadHandoffPayload & {
+  id?: string
+  enrichment?: BuyerEnrichmentPackage
+  createdAt?: string
+}
+
+export interface BuyerCampaignHandoffClientResult {
+  cacheState: BuyerActionCacheState
+  handoff: BuyerCampaignHandoffPayload
+}
+
 interface BuyerSearchCreateResponse {
   ok?: boolean
   search?: {
@@ -110,6 +121,10 @@ interface BuyerEnrichmentPackApiResponse extends BuyerActionApiResponse {
 interface BuyerOutreachApiResponse extends BuyerActionApiResponse {
   outreach?: BuyerGeneratedOutreach
   usageRecord?: ProviderUsageRecord
+}
+
+interface BuyerCampaignHandoffApiResponse extends BuyerActionApiResponse {
+  handoff?: BuyerCampaignHandoffPayload
 }
 
 export function resolveBuyerIntelligenceClientMode(input: { apiBaseUrl?: string }): BuyerIntelligenceClientMode {
@@ -193,6 +208,23 @@ export async function generateBuyerOutreach(
     cacheState: body.cacheState ?? "miss",
     outreach: body.outreach,
     usageRecord: body.usageRecord,
+  }
+}
+
+export async function createBuyerCampaignHandoff(
+  input: BuyerActionRequest,
+  config: BuyerIntelligenceClientConfig = {},
+): Promise<BuyerCampaignHandoffClientResult> {
+  const body = await postBuyerAction<BuyerCampaignHandoffApiResponse>({
+    buyerId: input.buyerId,
+    idempotencyKey: input.idempotencyKey,
+    actionName: "campaign handoff",
+    url: BUYER_INTELLIGENCE_API_ENDPOINTS.campaignHandoff(input.buyerId),
+  }, config)
+  if (!body.handoff) throw new Error("Buyer campaign handoff response was missing the handoff payload.")
+  return {
+    cacheState: body.cacheState ?? "miss",
+    handoff: body.handoff,
   }
 }
 
