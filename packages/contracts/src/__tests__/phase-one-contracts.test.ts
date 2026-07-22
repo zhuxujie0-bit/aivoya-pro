@@ -121,6 +121,8 @@ describe('phase one public contracts', () => {
         body: 'Nine fineblanking presses sustain repeatable volume.',
         confidence: 96,
         origin: 'AI_EXTRACTED',
+        actorId: PRODUCT_ID,
+        evidenceCount: 1,
         createdAt: NOW,
         evidence: [{
           id: EVIDENCE_ID,

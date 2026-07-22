@@ -82,7 +82,11 @@ export class JobRecoveryService {
               operationKey: previousQuotaKeys.reserve,
             },
           },
-          select: { action: true },
+          select: {
+            action: true,
+            amount: true,
+            bucket: { select: { entitlementKey: true, periodKey: true } },
+          },
         })
         if (previousReservation?.action === 'RESERVE') {
           const previousSettlement = await tx.usageLedger.findFirst({
@@ -99,10 +103,15 @@ export class JobRecoveryService {
             })
           }
         }
+        const quotaSpec = previousReservation
+          ? {
+              entitlementKey: previousReservation.bucket.entitlementKey,
+              periodKey: previousReservation.bucket.periodKey,
+              amount: previousReservation.amount,
+            }
+          : echoQuotaSpec(current.type)
         await this.quota.reserve(tx, context, {
-          entitlementKey: TEST_JOB_ENTITLEMENT_KEY,
-          periodKey: TEST_JOB_PERIOD_KEY,
-          amount: TEST_JOB_QUOTA_AMOUNT,
+          ...quotaSpec,
           operationKey: jobQuotaOperationKeys(jobId, generation).reserve,
         })
         const updated = await tx.backgroundJob.updateMany({
@@ -176,6 +185,17 @@ export class JobRecoveryService {
       if (hasCode(error, 'P2025')) throw new NotFoundException({ code: 'JOB_NOT_FOUND' })
       throw error
     }
+  }
+}
+
+function echoQuotaSpec(type: string) {
+  if (type !== 'system.test.echo.v1') {
+    throw new ConflictException({ code: 'JOB_QUOTA_RESERVATION_NOT_FOUND' })
+  }
+  return {
+    entitlementKey: TEST_JOB_ENTITLEMENT_KEY,
+    periodKey: TEST_JOB_PERIOD_KEY,
+    amount: TEST_JOB_QUOTA_AMOUNT,
   }
 }
 

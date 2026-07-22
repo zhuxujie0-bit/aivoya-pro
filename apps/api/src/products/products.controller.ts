@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Headers, Inject, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common'
+import { BadRequestException, Body, Controller, Delete, Get, Headers, HttpCode, Inject, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common'
 import { attachProductFileRequestSchema, createProductRequestSchema, listQuerySchema, updateProductRequestSchema } from '@aivoya/contracts'
 import type { Request, Response } from 'express'
 import type { AuthContext } from '../auth/auth-context.js'
@@ -42,10 +42,20 @@ export class ProductsController {
   @Get(':id/files') listFiles(@Req() req: AuthRequest, @Param('id') id: string, @Query() query: unknown) {
     return this.service.listFiles(req.auth, req.requestId, parseUuid(id), parse(listQuerySchema, query))
   }
+  @Get(':id/parse-jobs') listParseJobs(@Req() req: AuthRequest, @Param('id') id: string, @Query() query: unknown) {
+    return this.service.listParseJobs(req.auth, req.requestId, parseUuid(id), parse(listQuerySchema, query))
+  }
   @Post(':id/files') @requirePermission('product.manage')
   async attach(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,
     @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Body() body: unknown) {
     const result = await this.service.attach(req.auth, req.requestId, key, parseUuid(id), parse(attachProductFileRequestSchema, body))
+    headers(res, result); return result.body
+  }
+  @Post(':id/files/:fileId/parse') @requirePermission('product.manage')
+  @HttpCode(202)
+  async parseFile(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,
+    @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Param('fileId') fileId: string) {
+    const result = await this.service.parse(req.auth, req.requestId, key, parseUuid(id), parseUuid(fileId))
     headers(res, result); return result.body
   }
 }

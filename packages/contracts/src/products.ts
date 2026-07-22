@@ -100,6 +100,8 @@ export const knowledgeVersionViewSchema = z.object({
   body: z.string().min(1).max(20_000),
   confidence: z.number().int().min(0).max(100),
   origin: knowledgeOriginSchema,
+  actorId: z.string().uuid(),
+  evidenceCount: z.number().int().nonnegative(),
   restoredFromVersionId: z.string().uuid().nullable().optional(),
   createdAt: dateTimeSchema,
   evidence: z.array(knowledgeEvidenceViewSchema).max(1000),
@@ -118,6 +120,15 @@ export const knowledgeEntryViewSchema = z.object({
 
 export const knowledgeEntryPageSchema = cursorPageSchema(knowledgeEntryViewSchema)
 
+export const knowledgeCommandResponseSchema = z.object({
+  id: z.string().uuid(),
+  productId: z.string().uuid(),
+  status: knowledgeStatusSchema,
+  version: optimisticVersionSchema,
+  currentVersionId: z.string().uuid(),
+  currentVersionNumber: z.number().int().positive(),
+}).strict()
+
 export const reviseKnowledgeRequestSchema = z.object({
   version: optimisticVersionSchema,
   title: z.string().trim().min(1).max(240),
@@ -134,3 +145,4 @@ export const rollbackKnowledgeRequestSchema = z.object({
 export type ProductView = z.infer<typeof productViewSchema>
 export type ProductFileView = z.infer<typeof productFileViewSchema>
 export type KnowledgeEntryView = z.infer<typeof knowledgeEntryViewSchema>
+export type KnowledgeCommandResponse = z.infer<typeof knowledgeCommandResponseSchema>

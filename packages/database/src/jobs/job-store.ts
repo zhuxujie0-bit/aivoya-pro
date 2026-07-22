@@ -14,6 +14,29 @@ export type CreateEchoJobInput = Readonly<{
   maxAttempts: number
 }>
 
+export type CreateProductParseJobInput = Readonly<{
+  jobId: string
+  parseJobId: string
+  tenantId: string
+  actorId: string
+  requestId: string
+  correlationId: string
+  businessKey: string
+  maxAttempts: number
+}>
+
+type CreateJobInput = Readonly<{
+  jobId: string
+  tenantId: string
+  actorId: string
+  requestId: string
+  correlationId: string
+  businessKey: string
+  type: 'system.test.echo.v1' | 'product.parse.v1'
+  input: Prisma.InputJsonObject
+  maxAttempts: number
+}>
+
 export class JobStore {
   constructor(
     private readonly outbox: OutboxStore,
@@ -21,24 +44,40 @@ export class JobStore {
   ) {}
 
   async createEchoJob(tx: Prisma.TransactionClient, input: CreateEchoJobInput) {
+    return this.createJob(tx, {
+      ...input,
+      type: 'system.test.echo.v1',
+      input: { text: input.text },
+    })
+  }
+
+  async createProductParseJob(tx: Prisma.TransactionClient, input: CreateProductParseJobInput) {
+    return this.createJob(tx, {
+      ...input,
+      type: 'product.parse.v1',
+      input: { parseJobId: input.parseJobId },
+    })
+  }
+
+  private async createJob(tx: Prisma.TransactionClient, input: CreateJobInput) {
     const job = await tx.backgroundJob.create({
       data: {
         id: input.jobId,
         tenantId: input.tenantId,
-        type: 'system.test.echo.v1',
+        type: input.type,
         businessKey: input.businessKey,
         status: 'ACCEPTED',
         requestedById: input.actorId,
         requestId: input.requestId,
         correlationId: input.correlationId,
-        input: { text: input.text },
+        input: input.input,
         maxAttempts: input.maxAttempts,
       },
     })
     await this.outbox.enqueue(tx, {
       tenantId: input.tenantId,
       backgroundJobId: job.id,
-      eventType: 'system.test.echo.v1',
+      eventType: input.type,
       schemaVersion: 1,
       aggregateType: 'background_job',
       aggregateId: job.id,
@@ -47,7 +86,7 @@ export class JobStore {
         jobId: job.id,
         tenantId: input.tenantId,
         generation: 0,
-        type: 'system.test.echo.v1',
+        type: input.type,
         schemaVersion: 1,
       },
       publicPayload: {},
