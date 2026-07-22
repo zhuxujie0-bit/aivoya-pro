@@ -52,6 +52,59 @@ describe('SentryErrorReporter', () => {
     expect(event.extra).toMatchObject({ requestId: 'req-1' })
   })
 
+  it('rebuilds nested exception frames from safe coordinates only', () => {
+    createSentryErrorReporter({
+      dsn: 'https://public@example.invalid/1',
+      environment: 'production',
+      release: 'sha',
+    })
+    const options = sentry.init.mock.calls[0]![0]
+
+    const event = options.beforeSend({
+      exception: {
+        values: [{
+          type: 'Error',
+          value: 'authorization=Bearer exception-value-sentinel',
+          mechanism: { type: 'generic', data: { token: 'mechanism-sentinel' } },
+          stacktrace: {
+            frames: [{
+              filename: 'src/safe-file.ts',
+              function: 'safeFunction',
+              lineno: 42,
+              colno: 7,
+              vars: { password: 'frame-vars-sentinel' },
+              context_line: 'const token = "context-line-sentinel"',
+              pre_context: ['pre-context-sentinel'],
+              post_context: ['post-context-sentinel'],
+              abs_path: '/private/abs-path-sentinel',
+              module_metadata: { secret: 'module-metadata-sentinel' },
+              nested: { token: 'unknown-nested-sentinel' },
+            }],
+          },
+          nested: { password: 'exception-nested-sentinel' },
+        }],
+      },
+    })
+
+    expect(event.exception).toEqual({
+      values: [{
+        type: 'Error',
+        value: 'authorization=[REDACTED]',
+        stacktrace: {
+          frames: [{
+            filename: 'src/safe-file.ts',
+            function: 'safeFunction',
+            lineno: 42,
+            colno: 7,
+          }],
+        },
+      }],
+    })
+    expect(JSON.stringify(event)).not.toMatch(
+      /mechanism-sentinel|frame-vars-sentinel|context-line-sentinel|pre-context-sentinel|post-context-sentinel|abs-path-sentinel|module-metadata-sentinel|unknown-nested-sentinel|exception-nested-sentinel|exception-value-sentinel/,
+    )
+  })
+
   it('sanitizes capture context and the captured error', () => {
     const reporter = createSentryErrorReporter({
       dsn: 'https://public@example.invalid/1',

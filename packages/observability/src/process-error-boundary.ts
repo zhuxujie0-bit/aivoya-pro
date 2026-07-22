@@ -1,4 +1,4 @@
-import type { ErrorReporter, ErrorReporterContext } from './error-reporter.js'
+import { flushErrorReporter, type ErrorReporter, type ErrorReporterContext } from './error-reporter.js'
 
 export interface ProcessErrorBoundary {
   handle(error: unknown, context?: ErrorReporterContext): Promise<void>
@@ -21,13 +21,11 @@ export function createProcessErrorBoundary(
       handling = true
       try {
         reporter.capture(error, { ...options.context?.(), ...context })
-      } finally {
-        try {
-          await reporter.flush(2_000)
-        } finally {
-          options.exit(1)
-        }
+      } catch {
+        // A terminal telemetry failure must not start another error cycle.
       }
+      await flushErrorReporter(reporter, 2_000)
+      options.exit(1)
     },
   }
 }

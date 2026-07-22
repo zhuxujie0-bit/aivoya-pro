@@ -2,6 +2,7 @@ import 'reflect-metadata'
 import { loadNodeConfig } from '@aivoya/config'
 import { createErrorReporter, createProcessErrorBoundary } from '@aivoya/observability'
 import { bootstrapApi } from './bootstrap.js'
+import { shutdownApi } from './observability/api-shutdown.js'
 
 let config
 try {
@@ -28,13 +29,7 @@ try {
   const shutdown = async () => {
     if (closing) return
     closing = true
-    try {
-      await app.close()
-      await reporter.flush(2_000)
-      process.exit(0)
-    } catch (error) {
-      await terminal.handle(error, { code: 'API_SHUTDOWN_FAILURE' })
-    }
+    await shutdownApi(app, reporter, terminal, (code) => process.exit(code))
   }
   process.once('SIGINT', () => void shutdown())
   process.once('SIGTERM', () => void shutdown())

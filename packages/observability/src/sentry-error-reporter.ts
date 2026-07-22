@@ -4,6 +4,8 @@ import { sanitizeForTelemetry } from './redaction.js'
 
 type SentryOptions = NonNullable<Parameters<typeof Sentry.init>[0]>
 type SentryEvent = Parameters<NonNullable<SentryOptions['beforeSend']>>[0]
+type SentryException = NonNullable<NonNullable<SentryEvent['exception']>['values']>[number]
+type SentryFrame = NonNullable<NonNullable<SentryException['stacktrace']>['frames']>[number]
 
 function sanitizeString(value: string): string {
   const sanitized = sanitizeForTelemetry({ message: value }) as { message?: unknown }
@@ -24,15 +26,42 @@ function sanitizeCapturedError(error: unknown): unknown {
   return safeError
 }
 
+function safeCoordinate(value: number | undefined): number | undefined {
+  return Number.isSafeInteger(value) && (value ?? -1) >= 0 ? value : undefined
+}
+
+function sanitizeExceptionTree(exception: NonNullable<SentryEvent['exception']>): NonNullable<SentryEvent['exception']> {
+  if (!exception.values) return {}
+  return {
+    values: exception.values.map((value) => {
+      const safeValue: SentryException = {}
+      if (value.type) safeValue.type = sanitizeString(value.type)
+      if (value.value) safeValue.value = sanitizeString(value.value)
+      if (value.stacktrace?.frames) {
+        safeValue.stacktrace = {
+          frames: value.stacktrace.frames.map((frame) => {
+            const safeFrame: SentryFrame = {}
+            if (frame.filename) safeFrame.filename = sanitizeString(frame.filename)
+            if (frame.function) safeFrame.function = sanitizeString(frame.function)
+            const lineno = safeCoordinate(frame.lineno)
+            const colno = safeCoordinate(frame.colno)
+            if (lineno !== undefined) safeFrame.lineno = lineno
+            if (colno !== undefined) safeFrame.colno = colno
+            return safeFrame
+          }),
+        }
+      }
+      return safeValue
+    }),
+  }
+}
+
 function sanitizeEvent(event: SentryEvent): SentryEvent {
   delete event.request
   delete event.user
   if (event.message) event.message = sanitizeString(event.message)
   if (event.extra) event.extra = sanitizeForTelemetry(event.extra) as Record<string, unknown>
-  for (const value of event.exception?.values ?? []) {
-    if (value.value) value.value = sanitizeString(value.value)
-    if (value.type) value.type = sanitizeString(value.type)
-  }
+  if (event.exception) event.exception = sanitizeExceptionTree(event.exception)
   return event
 }
 

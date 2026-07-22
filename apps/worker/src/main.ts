@@ -1,6 +1,7 @@
 import { loadNodeConfig } from '@aivoya/config'
 import { createErrorReporter, createProcessErrorBoundary } from '@aivoya/observability'
 import { createWorkerRuntime } from './runtime.js'
+import { shutdownWorker } from './observability/worker-shutdown.js'
 
 const config = loadNodeConfig(process.env, 'worker')
 const reporter = await createErrorReporter(config.sentry)
@@ -24,13 +25,7 @@ let closing = false
 async function shutdown() {
   if (closing) process.exit(1)
   closing = true
-  try {
-    await runtime.stop()
-    await reporter.flush(2_000)
-    process.exit(0)
-  } catch (error) {
-    await terminal.handle(error, { code: 'WORKER_SHUTDOWN_FAILURE' })
-  }
+  await shutdownWorker(runtime, reporter, terminal, (code) => process.exit(code))
 }
 
 process.once('SIGINT', () => void shutdown())

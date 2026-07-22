@@ -7,6 +7,7 @@ describe('@aivoya/observability package boundary', () => {
       'createErrorReporter',
       'createLogger',
       'createProcessErrorBoundary',
+      'flushErrorReporter',
       'requestContextStore',
       'sanitizeForTelemetry',
     ])

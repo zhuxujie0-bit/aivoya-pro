@@ -27,6 +27,24 @@ export class NoopErrorReporter implements ErrorReporter {
   }
 }
 
+export async function flushErrorReporter(reporter: ErrorReporter, timeoutMs: number): Promise<boolean> {
+  const requestedTimeout = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 2_000
+  const boundedTimeout = Math.min(requestedTimeout, 2_000)
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<boolean>((resolve) => {
+    timeout = setTimeout(() => resolve(false), boundedTimeout)
+  })
+  const flush = Promise.resolve()
+    .then(() => reporter.flush(boundedTimeout))
+    .then((result) => result === true, () => false)
+
+  try {
+    return await Promise.race([flush, deadline])
+  } finally {
+    if (timeout) clearTimeout(timeout)
+  }
+}
+
 type ReporterImporter = () => Promise<{
   createSentryErrorReporter(config: ErrorReporterConfig): ErrorReporter
 }>
@@ -36,5 +54,9 @@ export async function createErrorReporter(
   importer: ReporterImporter = () => import('./sentry-error-reporter.js'),
 ): Promise<ErrorReporter> {
   if (!config.dsn) return new NoopErrorReporter()
-  return (await importer()).createSentryErrorReporter(config)
+  try {
+    return (await importer()).createSentryErrorReporter(config)
+  } catch {
+    return new NoopErrorReporter()
+  }
 }
