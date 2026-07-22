@@ -202,6 +202,14 @@ TRADE_DATA_PROVIDER=mock
 
 The Vite middleware keeps one in-memory repository per dev/preview server process, so create-search, results, buyer actions, usage, and campaign handoff requests can share state during manual testing. Production still needs a durable backend/runtime deployment with a tenant-scoped repository.
 
+Wave 19 wires Customer Search to the connected client path:
+
+- When `VITE_API_BASE_URL` is set, the page estimates usage before search execution.
+- Search results are fetched through the backend API bridge.
+- `加入线索池并验证` loads the trade profile and enrichment package before saving the buyer locally for demo continuity.
+- `生成首轮触达内容` generates outreach and creates a backend campaign handoff before opening Campaigns.
+- When `VITE_API_BASE_URL` is empty, the current local demo behavior remains unchanged.
+
 ## Frontend Client Bridge
 
 Wave 10 adds a frontend buyer-intelligence client at:

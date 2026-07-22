@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
@@ -28,8 +29,8 @@ interface CompanyDrawerProps {
   onOpenChange: (open: boolean) => void
   profiles?: Record<string, ResultProfile>
   dossiers?: Record<string, BuyerDossierViewModel>
-  onAddLead?: (id: string) => void
-  onCreateCampaignDraft?: (id: string) => void
+  onAddLead?: (id: string) => void | Promise<void>
+  onCreateCampaignDraft?: (id: string) => void | Promise<void>
 }
 
 /** 公司详情 Drawer（search.md Section 5：画像 / 联系人 / 信号时间线 / AI 建议） */
@@ -43,6 +44,7 @@ export function CompanyDrawer({
   onCreateCampaignDraft,
 }: CompanyDrawerProps) {
   const navigate = useNavigate()
+  const [busyAction, setBusyAction] = useState<'lead' | 'campaign' | null>(null)
   const profile = customer ? profiles[customer.id] : null
   const dossier = customer ? dossiers?.[customer.id] : undefined
 
@@ -343,29 +345,49 @@ export function CompanyDrawer({
             <motion.div custom={dossier ? 5 : 4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4 flex gap-2">
               <Button
                 className="flex-1 cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
-                onClick={() => {
-                  onAddLead?.(customer.id)
-                  toast.success('已加入线索池并启动验证', {
-                    description: `${customer.company} 进入三级可信验证队列，完成后推送通知`,
-                  })
-                  onOpenChange(false)
+                disabled={busyAction !== null}
+                onClick={async () => {
+                  setBusyAction('lead')
+                  try {
+                    await onAddLead?.(customer.id)
+                    toast.success('已加入线索池并启动验证', {
+                      description: `${customer.company} 已完成情报预处理，进入可信验证队列`,
+                    })
+                    onOpenChange(false)
+                  } catch (error) {
+                    toast.error('加入线索池失败', {
+                      description: error instanceof Error ? error.message : '请检查后端连接后重试',
+                    })
+                  } finally {
+                    setBusyAction(null)
+                  }
                 }}
               >
                 <ShieldCheck size={15} />
-                加入线索池并验证
+                {busyAction === 'lead' ? '处理中...' : '加入线索池并验证'}
               </Button>
               <Button
                 variant="outline"
                 className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
-                onClick={() => {
-                  onCreateCampaignDraft?.(customer.id)
-                  toast.success('触达内容草稿已创建', { description: '已跳转至多渠道触达，可在活动草稿中查看' })
-                  onOpenChange(false)
-                  navigate('/campaigns')
+                disabled={busyAction !== null}
+                onClick={async () => {
+                  setBusyAction('campaign')
+                  try {
+                    await onCreateCampaignDraft?.(customer.id)
+                    toast.success('触达内容草稿已创建', { description: '已跳转至多渠道触达，可在活动草稿中查看' })
+                    onOpenChange(false)
+                    navigate('/campaigns')
+                  } catch (error) {
+                    toast.error('创建活动草稿失败', {
+                      description: error instanceof Error ? error.message : '请检查后端连接后重试',
+                    })
+                  } finally {
+                    setBusyAction(null)
+                  }
                 }}
               >
                 <Send size={15} />
-                生成首轮触达内容
+                {busyAction === 'campaign' ? '生成中...' : '生成首轮触达内容'}
               </Button>
             </motion.div>
           </>

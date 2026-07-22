@@ -8,6 +8,7 @@ import { AgentAvatar, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { SEARCH_SOURCES, type SearchStrategy } from './data'
+import type { BuyerSearchUsageEstimateResult } from './buyer-connected-workflow'
 
 const SOURCE_ICONS: Record<string, LucideIcon> = {
   importyeti: Database,
@@ -35,12 +36,13 @@ const colVariants = {
 
 interface StrategyCardProps {
   strategy: SearchStrategy
+  usageEstimate?: BuyerSearchUsageEstimateResult | null
   onStart: () => void
   onAdjust: () => void
 }
 
 /** 搜索策略卡（search.md Section 2：目标画像 / 搜索源 / 关键词矩阵 / 预估） */
-export function StrategyCard({ strategy, onStart, onAdjust }: StrategyCardProps) {
+export function StrategyCard({ strategy, usageEstimate, onStart, onAdjust }: StrategyCardProps) {
   const profileRows = [
     { icon: Building2, label: '行业', value: strategy.industry },
     { icon: User, label: '角色', value: strategy.role },
@@ -161,9 +163,22 @@ export function StrategyCard({ strategy, onStart, onAdjust }: StrategyCardProps)
               </li>
               <li className="flex items-center gap-2">
                 <Coins size={13} className="shrink-0 text-sand-400" />
-                演示消耗 <span className="font-mono font-medium text-sand-800">0</span> live credits
+                {usageEstimate ? (
+                  <>
+                    预计消耗 <span className="font-mono font-medium text-sand-800">{usageEstimate.estimate.credits}</span> credits
+                  </>
+                ) : (
+                  <>
+                    演示消耗 <span className="font-mono font-medium text-sand-800">0</span> live credits
+                  </>
+                )}
               </li>
             </ul>
+            {usageEstimate && (
+              <p className="mt-2 rounded-md bg-pine-50 px-2 py-1 text-caption text-pine-700">
+                {usageEstimate.estimate.providerId} 已预估 · {usageEstimate.policy.canExecute ? '可执行' : '已被用量策略拦截'}
+              </p>
+            )}
           </motion.div>
         </div>
 

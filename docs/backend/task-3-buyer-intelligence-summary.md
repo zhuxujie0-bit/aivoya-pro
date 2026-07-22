@@ -205,6 +205,8 @@ vite.config.ts
 
 `/api/v1/buyer-intelligence/*` is now mounted during local dev and preview with one shared in-memory repository per server process. Set `VITE_API_BASE_URL=http://localhost:3000` and `TRADE_DATA_PROVIDER=mock` to test the connected API workflow locally without external keys.
 
+Wave 19 wires Customer Search into that connected path. With `VITE_API_BASE_URL` configured, search estimates usage before execution, search runs through the backend API bridge, lead verification loads trade profile plus enrichment package, and campaign generation creates outreach plus backend handoff before preserving the existing local demo state.
+
 ## Local Demo Storage
 
 Demo continuity uses local storage keys:

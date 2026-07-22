@@ -28,6 +28,13 @@ import {
   buyerRunToSearchStrategy,
   buyerRunToWorkflowSteps,
 } from '@/components/pages/search/buyer-workflow-adapter'
+import {
+  estimateSearchBeforeExecution,
+  prepareBuyerCampaignDraft,
+  prepareBuyerLeadVerification,
+  resolveConnectedBuyerApiBaseUrl,
+  type BuyerSearchUsageEstimateResult,
+} from '@/components/pages/search/buyer-connected-workflow'
 
 type Phase = 'idle' | 'strategy' | 'searching' | 'done'
 
@@ -41,7 +48,11 @@ export default function Search() {
   const [campaignDraftBuyerIds, setCampaignDraftBuyerIds] = useState<ReadonlySet<string>>(new Set())
   const [drawerId, setDrawerId] = useState<string | null>(null)
   const [isGenerating, setIsGenerating] = useState(false)
+  const [usageEstimate, setUsageEstimate] = useState<BuyerSearchUsageEstimateResult | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const buyerApiConfig = useMemo(() => ({
+    apiBaseUrl: resolveConnectedBuyerApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
+  }), [])
 
   const results = useMemo(() => {
     if (workflowRun) return buyerRunToCustomers(workflowRun)
@@ -73,11 +84,28 @@ export default function Search() {
     if (query.trim().length === 0 || isGenerating) return
     setIsGenerating(true)
     try {
+      const searchJobId = `buyer-search-ui-${Date.now()}`
+      const estimate = await estimateSearchBeforeExecution({
+        query,
+        maxResults: 20,
+        searchJobId,
+        config: buyerApiConfig,
+      })
+      setUsageEstimate(estimate)
+      if (estimate) {
+        if (!estimate.policy.canExecute) {
+          throw new Error(estimate.policy.message ?? '当前用量策略不允许执行这次搜索')
+        }
+        toast.info('已预估搜索用量', {
+          description: `${estimate.estimate.providerId} · ${estimate.estimate.credits} credits · 正在通过后端桥接预取结果`,
+        })
+      }
       const result = await runBuyerIntelligenceSearch({
         query,
         maxResults: 20,
+        searchJobId,
       }, {
-        apiBaseUrl: import.meta.env.VITE_API_BASE_URL,
+        apiBaseUrl: buyerApiConfig.apiBaseUrl,
       })
       const run = result.run
       setWorkflowRun(run)
@@ -104,21 +132,38 @@ export default function Search() {
     setWorkflowRun(null)
     setSavedBuyerIds(new Set())
     setCampaignDraftBuyerIds(new Set())
+    setUsageEstimate(null)
     window.setTimeout(() => inputRef.current?.focus(), 80)
   }
 
-  const addBuyerToLeadPool = (id: string) => {
+  const saveBuyerLocally = (id: string) => {
     if (!workflowRun) return
     saveBuyerToLeadPool({ run: workflowRun, buyerId: id })
     setSavedBuyerIds((current) => new Set([...current, id]))
   }
 
-  const createCampaignDraft = (id: string) => {
+  const saveCampaignDraftLocally = (id: string) => {
     if (!workflowRun) return
     saveBuyerToLeadPool({ run: workflowRun, buyerId: id })
     saveBuyerCampaignHandoff({ run: workflowRun, buyerId: id })
     setSavedBuyerIds((current) => new Set([...current, id]))
     setCampaignDraftBuyerIds((current) => new Set([...current, id]))
+  }
+
+  const addBuyerToLeadPool = async (id: string) => {
+    await prepareBuyerLeadVerification({
+      buyerId: id,
+      config: buyerApiConfig,
+      onLocalSave: () => saveBuyerLocally(id),
+    })
+  }
+
+  const createCampaignDraft = async (id: string) => {
+    await prepareBuyerCampaignDraft({
+      buyerId: id,
+      config: buyerApiConfig,
+      onLocalSave: () => saveCampaignDraftLocally(id),
+    })
   }
 
   return (
@@ -183,7 +228,12 @@ export default function Search() {
       <AnimatePresence>
         {phase === 'strategy' && strategy && (
           <div className="mt-4" key="strategy">
-            <StrategyCard strategy={strategy} onStart={() => setPhase('searching')} onAdjust={() => setPhase('idle')} />
+            <StrategyCard
+              strategy={strategy}
+              usageEstimate={usageEstimate}
+              onStart={() => setPhase('searching')}
+              onAdjust={() => setPhase('idle')}
+            />
           </div>
         )}
       </AnimatePresence>
