@@ -19,6 +19,7 @@ type Identity = Readonly<{
   userId: string
   tenantId: string
   membershipId: string
+  roleId: string
   cookie: string
 }>
 
@@ -35,6 +36,13 @@ afterEach(async () => {
 })
 
 describe('GET /api/v1/events', () => {
+  it('requires job.read before opening the event stream', async () => {
+    const fixture = await ApiFixture.create()
+    const actor = await fixture.createIdentity(undefined, false)
+
+    await fixture.expectError(actor, {}, 403, 'PERMISSION_DENIED')
+  })
+
   it('replays after Last-Event-ID then receives concurrently committed events once in commit order', async () => {
     const fixture = await ApiFixture.create()
     const actor = await fixture.createIdentity()
@@ -109,6 +117,18 @@ describe('GET /api/v1/events', () => {
     await expect(stream.waitForClose(500)).resolves.toBeUndefined()
   })
 
+  it('closes an open stream when job.read is revoked', async () => {
+    const fixture = await ApiFixture.create({
+      SSE_SESSION_REVALIDATE_MS: '25',
+      SSE_IDLE_POLL_MS: '10',
+    })
+    const actor = await fixture.createIdentity()
+    const stream = await fixture.open(actor, {})
+
+    await fixture.revokeJobRead(actor)
+    await expect(stream.waitForClose(500)).resolves.toBeUndefined()
+  })
+
   it('enforces actor, tenant, and instance connection limits', async () => {
     const fixture = await ApiFixture.create({
       SSE_USER_LIMIT: '1',
@@ -140,8 +160,8 @@ describe('GET /api/v1/events', () => {
       SSE_MAX_LIFETIME_MS: '180',
       SSE_SESSION_REVALIDATE_MS: '13',
       SSE_SLOW_CLIENT_MS: '14',
-      SSE_MAX_BUFFERED_FRAMES: '4',
-      SSE_MAX_BUFFERED_BYTES: '512',
+      SSE_MAX_BUFFERED_FRAMES: '16',
+      SSE_MAX_BUFFERED_BYTES: '65536',
       SSE_IDLE_POLL_MS: '15',
       SSE_USER_LIMIT: '1',
       SSE_TENANT_LIMIT: '2',
@@ -223,7 +243,7 @@ class ApiFixture {
     return this.reporter.errors
   }
 
-  async createIdentity(existingTenantId?: string): Promise<Identity> {
+  async createIdentity(existingTenantId?: string, grantJobRead = true): Promise<Identity> {
     const suffix = randomUUID()
     const user = await this.admin.user.create({
       data: { emailNormalized: `events-${suffix}@aivoya.local`, displayName: 'Events User' },
@@ -234,6 +254,22 @@ class ApiFixture {
     const membership = await this.admin.membership.create({
       data: { tenantId, userId: user.id },
     })
+    const role = await this.admin.role.create({
+      data: { tenantId, key: `events-${suffix}`, name: 'Events Reader' },
+    })
+    await this.admin.membershipRole.create({
+      data: { tenantId, membershipId: membership.id, roleId: role.id },
+    })
+    if (grantJobRead) {
+      await this.admin.permission.upsert({
+        where: { key: 'job.read' },
+        update: {},
+        create: { key: 'job.read', description: 'Read jobs' },
+      })
+      await this.admin.rolePermission.create({
+        data: { tenantId, roleId: role.id, permissionKey: 'job.read' },
+      })
+    }
     const session = await this.app.get(SessionService).issue({
       userId: user.id,
       tenantId,
@@ -244,8 +280,21 @@ class ApiFixture {
       userId: user.id,
       tenantId,
       membershipId: membership.id,
+      roleId: role.id,
       cookie: `aivoya_session=${session.token}`,
     }
+  }
+
+  async revokeJobRead(actor: Identity): Promise<void> {
+    await this.admin.rolePermission.delete({
+      where: {
+        tenantId_roleId_permissionKey: {
+          tenantId: actor.tenantId,
+          roleId: actor.roleId,
+          permissionKey: 'job.read',
+        },
+      },
+    })
   }
 
   append(

@@ -13,6 +13,7 @@ import type { Request, Response } from 'express'
 import type { AuthContext } from '../auth/auth-context.js'
 import { AuthenticatedRequestContextGuard } from '../auth/authenticated-request-context.guard.js'
 import { PermissionGuard } from '../auth/permission.guard.js'
+import { requirePermission } from '../auth/require-permission.js'
 import { SessionAuthGuard } from '../auth/session-auth.guard.js'
 import { TenantGuard } from '../auth/tenant.guard.js'
 import { SseStreamService } from './sse-stream.service.js'
@@ -34,6 +35,7 @@ export class EventsController {
   constructor(@Inject(SseStreamService) private readonly streams: SseStreamService) {}
 
   @Get()
+  @requirePermission('job.read')
   async events(
     @Req() request: EventRequest,
     @Res() response: Response,

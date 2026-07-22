@@ -12,6 +12,8 @@ export class SseWriter {
   private tail: Promise<void> = Promise.resolve()
   private bufferedFrames = 0
   private bufferedBytes = 0
+  private readonly responseBufferedFrameBytes: number[] = []
+  private observedWritableLength = 0
 
   constructor(
     private readonly response: Response,
@@ -32,9 +34,12 @@ export class SseWriter {
     if (this.response.writableEnded || this.response.destroyed) {
       return Promise.reject(new SseWriteError('SSE_CLOSED'))
     }
+    const responseBufferedBytes = this.reconcileResponseBuffer()
     const bytes = Buffer.byteLength(frame)
-    if (this.bufferedFrames + 1 > this.reliability.sseMaxBufferedFrames
-      || this.bufferedBytes + bytes > this.reliability.sseMaxBufferedBytes) {
+    if (this.bufferedFrames + this.responseBufferedFrameBytes.length + 1
+        > this.reliability.sseMaxBufferedFrames
+      || this.bufferedBytes + responseBufferedBytes + bytes
+        > this.reliability.sseMaxBufferedBytes) {
       return Promise.reject(new SseWriteError('SSE_BACKPRESSURE_LIMIT'))
     }
 
@@ -52,7 +57,29 @@ export class SseWriter {
     if (this.response.writableEnded || this.response.destroyed) {
       throw new SseWriteError('SSE_CLOSED')
     }
-    if (!this.response.write(frame)) await this.waitForDrain()
+    const before = this.reconcileResponseBuffer()
+    const writable = this.response.write(frame)
+    const after = Math.max(0, this.response.writableLength)
+    if (after > before) this.responseBufferedFrameBytes.push(after - before)
+    this.observedWritableLength = after
+    if (!writable) await this.waitForDrain()
+  }
+
+  private reconcileResponseBuffer(): number {
+    const current = Math.max(0, this.response.writableLength)
+    let drained = Math.max(0, this.observedWritableLength - current)
+    while (drained > 0 && this.responseBufferedFrameBytes.length > 0) {
+      const first = this.responseBufferedFrameBytes[0]!
+      if (drained < first) {
+        this.responseBufferedFrameBytes[0] = first - drained
+        drained = 0
+      } else {
+        drained -= first
+        this.responseBufferedFrameBytes.shift()
+      }
+    }
+    this.observedWritableLength = current
+    return current
   }
 
   private async waitForDrain(): Promise<void> {

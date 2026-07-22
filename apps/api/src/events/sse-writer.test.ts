@@ -28,6 +28,37 @@ describe('SseWriter', () => {
     await expect(first).resolves.toBeUndefined()
   })
 
+  it('counts bytes retained by the response when writes keep returning true', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(0)
+    const response = new FakeResponse(true, true)
+    const frameBytes = Buffer.byteLength(': heartbeat 0\n\n')
+    const writer = new SseWriter(response.asResponse(), reliability({
+      SSE_MAX_BUFFERED_BYTES: String((frameBytes * 3) - 1),
+    }))
+
+    await expect(writer.heartbeat()).resolves.toBeUndefined()
+    await expect(writer.heartbeat()).resolves.toBeUndefined()
+    await expect(writer.heartbeat()).rejects.toMatchObject({
+      code: 'SSE_BACKPRESSURE_LIMIT',
+    })
+    expect(response.write).toHaveBeenCalledTimes(2)
+    now.mockRestore()
+  })
+
+  it('counts frames retained by the response when writes keep returning true', async () => {
+    const response = new FakeResponse(true, true)
+    const writer = new SseWriter(response.asResponse(), reliability({
+      SSE_MAX_BUFFERED_FRAMES: '2',
+    }))
+
+    await expect(writer.heartbeat()).resolves.toBeUndefined()
+    await expect(writer.heartbeat()).resolves.toBeUndefined()
+    await expect(writer.heartbeat()).rejects.toMatchObject({
+      code: 'SSE_BACKPRESSURE_LIMIT',
+    })
+    expect(response.write).toHaveBeenCalledTimes(2)
+  })
+
   it('stops waiting for a slow client at the configured deadline', async () => {
     const response = new FakeResponse(false)
     const writer = new SseWriter(response.asResponse(), reliability({
@@ -47,9 +78,12 @@ class FakeResponse extends EventEmitter {
   writableLength = 0
   readonly write: ReturnType<typeof vi.fn>
 
-  constructor(writable: boolean) {
+  constructor(writable: boolean, retainWrittenBytes = false) {
     super()
-    this.write = vi.fn(() => writable)
+    this.write = vi.fn((frame: string) => {
+      if (retainWrittenBytes) this.writableLength += Buffer.byteLength(frame)
+      return writable
+    })
   }
 
   asResponse(): Response {

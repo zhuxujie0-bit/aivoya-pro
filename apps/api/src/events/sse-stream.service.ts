@@ -155,6 +155,7 @@ export class SseStreamService {
       && principal.userId === input.auth.actorId
       && principal.tenantId === input.auth.tenantId
       && principal.membershipId === input.auth.membershipId
-      && principal.sessionId === input.auth.sessionId)
+      && principal.sessionId === input.auth.sessionId
+      && principal.permissions.includes('job.read'))
   }
 }
