@@ -1,5 +1,5 @@
 import { loadNodeConfig } from '@aivoya/config'
-import { ActiveTenantCatalog, getPrismaClient } from '@aivoya/database'
+import { ActiveTenantCatalog, getPrismaClient, QuotaService } from '@aivoya/database'
 import { createErrorReporter, createProcessErrorBoundary } from '@aivoya/observability'
 import { randomUUID } from 'node:crypto'
 import { Redis } from 'ioredis'
@@ -9,7 +9,9 @@ import { JobReconciler } from './reconciler/job-reconciler.js'
 import { createWorkerRuntime } from './runtime.js'
 import { shutdownWorker } from './observability/worker-shutdown.js'
 import { closeJobQueue, createJobQueue } from './queues/job-queue.js'
-import { createAbortableLoopRole, createWorkerRoles } from './roles.js'
+import { createAbortableLoopRole, createProcessorWorkerRole, createWorkerRoles } from './roles.js'
+import { JobRunner } from './processors/job-runner.js'
+import { createProcessorRegistry } from './processors/processor-registry.js'
 
 const config = loadNodeConfig(process.env, 'worker')
 const reporter = await createErrorReporter(config.sentry)
@@ -43,12 +45,19 @@ const dispatcher = new OutboxDispatcher(
   config.reliability,
 )
 const reconciler = new JobReconciler(queue, new ActiveTenantCatalog(), config.reliability)
+const runner = new JobRunner(createProcessorRegistry(config.appEnv), config.reliability, new QuotaService())
 const queueResource = {
   start: async () => undefined,
   stop: () => closeJobQueue(queue),
 }
 const roles = createWorkerRoles(config, {
   queue,
+  processors: () => createProcessorWorkerRole({
+    queueName: queue.name,
+    redisConnection: queue.redisConnection,
+    reliability: config.reliability,
+    runner,
+  }),
   outbox: () => createAbortableLoopRole((signal) => dispatcher.run(signal)),
   reconciler: () => createAbortableLoopRole((signal) => reconciler.run(signal)),
 })

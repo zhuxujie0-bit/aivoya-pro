@@ -4,6 +4,11 @@ import {
   EventStore,
   JobStore,
   OutboxStore,
+  QuotaService,
+  TEST_JOB_ENTITLEMENT_KEY,
+  TEST_JOB_PERIOD_KEY,
+  TEST_JOB_QUOTA_AMOUNT,
+  jobQuotaOperationKeys,
   type PrismaClient,
   withTenantTransaction,
 } from '@aivoya/database'
@@ -12,6 +17,9 @@ import { inject } from 'vitest'
 import { closeJobQueue, createJobQueue, type AivoyaJobQueue } from '../queues/job-queue.js'
 import { OutboxDispatcher } from '../outbox/outbox-dispatcher.js'
 import type { TenantCatalog } from '../outbox/outbox-dispatcher.js'
+import { JobRunner } from '../processors/job-runner.js'
+import { createProcessorRegistry } from '../processors/processor-registry.js'
+import type { JobProcessor } from '../processors/echo.processor.js'
 
 export type FixtureJob = Readonly<{ id: string; tenantId: string; actorId: string }>
 
@@ -20,12 +28,18 @@ export interface WorkerIntegrationFixture {
   readonly dispatcher: OutboxDispatcher
   readonly tenants: TenantCatalog
   readonly reliability: NodeConfig['reliability']
+  readonly runner: JobRunner
   seedAcceptedEchoJob(): Promise<FixtureJob>
+  seedQueuedEchoJob(input?: { input?: { text: string }; maxAttempts?: number }): Promise<FixtureJob>
   seedAcceptedEchoJobs(count: number): Promise<FixtureJob[]>
-  seedQueuedEchoJob(): Promise<FixtureJob>
   seedStaleRunningEchoJob(input: { heartbeatAgeMs: number }): Promise<FixtureJob>
-  readJob(job: FixtureJob): Promise<{ status: string } | null>
+  bullJob(job: FixtureJob, attemptsMade: number): { data: { jobId: string; tenantId: string; generation: number; type: 'system.test.echo.v1'; schemaVersion: 1 }; attemptsMade: number }
+  readJob(job: FixtureJob): Promise<{ status: string; result: unknown; errorCode: string | null; attemptCount: number } | null>
   readEventNames(job: FixtureJob): Promise<string[]>
+  countEchoResults(job: FixtureJob): Promise<number>
+  countDeadLetters(job: FixtureJob): Promise<number>
+  readTestJobQuota(): Promise<{ used: bigint; reserved: bigint }>
+  readUsageLedger(job: FixtureJob): Promise<Array<{ action: string; operationKey: string; reserveOperationKey: string | null }>>
   releaseOutboxLease(job: FixtureJob): Promise<void>
   observedLeaseDurations(): readonly number[]
   observeDispatcherSleeps(): { readonly delays: number[] }
@@ -36,6 +50,7 @@ export interface WorkerIntegrationFixture {
 export type WorkerIntegrationFixtureOptions = Readonly<{
   reliability?: Partial<NodeConfig['reliability']>
   throwAfterQueueAddOnce?: boolean
+  processor?: JobProcessor
 }>
 
 export async function createWorkerIntegrationFixture(
@@ -68,6 +83,23 @@ export async function createWorkerIntegrationFixture(
     listActiveTenantIds: async () => [tenant.id],
   }
   const context = { tenantId: tenant.id, actorId: actor.id, requestId: randomUUID() }
+  await admin.entitlementDefinition.upsert({
+    where: { key: TEST_JOB_ENTITLEMENT_KEY },
+    update: {},
+    create: { key: TEST_JOB_ENTITLEMENT_KEY, kind: 'QUOTA', description: 'Worker test jobs', unit: 'job' },
+  })
+  const plan = await admin.plan.create({ data: { key: `worker-jobs-${randomUUID()}`, version: 1, name: 'Worker jobs' } })
+  await admin.planEntitlement.create({ data: {
+    planId: plan.id, planVersion: plan.version, entitlementKey: TEST_JOB_ENTITLEMENT_KEY, limitValue: 10n,
+  } })
+  await admin.plan.update({ where: { id: plan.id }, data: { publishedAt: new Date() } })
+  const subscription = await admin.tenantSubscription.create({ data: {
+    tenantId: tenant.id, planId: plan.id, planVersion: plan.version, startsAt: new Date(0),
+  } })
+  await admin.quotaBucket.create({ data: {
+    tenantId: tenant.id, subscriptionId: subscription.id, entitlementKey: TEST_JOB_ENTITLEMENT_KEY,
+    periodKey: TEST_JOB_PERIOD_KEY, limitValue: 10n,
+  } })
   const outbox = new OutboxStore({
     batchSize: reliability.outboxBatchSize,
     leaseMs: reliability.outboxLeaseMs,
@@ -76,6 +108,12 @@ export async function createWorkerIntegrationFixture(
     maxDelayMs: reliability.outboxMaxDelayMs,
   })
   const jobs = new JobStore(outbox, new EventStore())
+  const quota = new QuotaService()
+  const runner = new JobRunner(
+    options.processor ? new Map([['system.test.echo.v1', options.processor]]) : createProcessorRegistry('test'),
+    reliability,
+    quota,
+  )
   const leaseDurations: number[] = []
   const sleeps: number[] = []
   let throwAfterQueueAdd = options.throwAfterQueueAddOnce ?? false
@@ -106,18 +144,27 @@ export async function createWorkerIntegrationFixture(
     },
   )
 
-  async function seedAcceptedEchoJob(): Promise<FixtureJob> {
+  async function seedAcceptedEchoJob(input: { input?: { text: string }; maxAttempts?: number } = {}): Promise<FixtureJob> {
     const id = randomUUID()
-    await withTenantTransaction({ ...context, requestId: randomUUID() }, (tx) => jobs.createEchoJob(tx, {
-      jobId: id,
-      tenantId: tenant.id,
-      actorId: actor.id,
-      requestId: randomUUID(),
-      correlationId: randomUUID(),
-      businessKey: `echo:${id}`,
-      text: 'hello',
-      maxAttempts: reliability.jobAttempts,
-    }))
+    const requestId = randomUUID()
+    await withTenantTransaction({ ...context, requestId }, async (tx) => {
+      await quota.reserve(tx, { ...context, requestId }, {
+        entitlementKey: TEST_JOB_ENTITLEMENT_KEY,
+        periodKey: TEST_JOB_PERIOD_KEY,
+        amount: TEST_JOB_QUOTA_AMOUNT,
+        operationKey: jobQuotaOperationKeys(id, 0).reserve,
+      })
+      await jobs.createEchoJob(tx, {
+        jobId: id,
+        tenantId: tenant.id,
+        actorId: actor.id,
+        requestId,
+        correlationId: randomUUID(),
+        businessKey: `echo:${id}`,
+        text: input.input?.text ?? 'hello',
+        maxAttempts: input.maxAttempts ?? reliability.jobAttempts,
+      })
+    })
     return { id, tenantId: tenant.id, actorId: actor.id }
   }
 
@@ -126,16 +173,17 @@ export async function createWorkerIntegrationFixture(
     dispatcher,
     tenants,
     reliability,
+    runner,
     seedAcceptedEchoJob,
+    async seedQueuedEchoJob(input) {
+      const job = await seedAcceptedEchoJob(input)
+      await dispatcher.tick()
+      return job
+    },
     async seedAcceptedEchoJobs(count) {
       const seeded: FixtureJob[] = []
       for (let index = 0; index < count; index += 1) seeded.push(await seedAcceptedEchoJob())
       return seeded
-    },
-    async seedQueuedEchoJob() {
-      const job = await seedAcceptedEchoJob()
-      await dispatcher.tick()
-      return job
     },
     async seedStaleRunningEchoJob({ heartbeatAgeMs }) {
       const job = await seedAcceptedEchoJob()
@@ -150,7 +198,11 @@ export async function createWorkerIntegrationFixture(
     },
     readJob: (job) => admin.backgroundJob.findUnique({
       where: { id: job.id },
-      select: { status: true },
+      select: { status: true, result: true, errorCode: true, attemptCount: true },
+    }),
+    bullJob: (job, attemptsMade) => ({
+      data: { jobId: job.id, tenantId: job.tenantId, generation: 0, type: 'system.test.echo.v1', schemaVersion: 1 },
+      attemptsMade,
     }),
     async readEventNames(job) {
       const events = await admin.systemEvent.findMany({
@@ -159,6 +211,19 @@ export async function createWorkerIntegrationFixture(
         select: { name: true },
       })
       return events.map(({ name }) => name)
+    },
+    countEchoResults: (job) => admin.echoJobResult.count({ where: { backgroundJobId: job.id } }),
+    countDeadLetters: (job) => admin.deadLetterEntry.count({ where: { backgroundJobId: job.id } }),
+    async readTestJobQuota() {
+      const bucket = await admin.quotaBucket.findFirstOrThrow({ where: { tenantId: tenant.id, entitlementKey: TEST_JOB_ENTITLEMENT_KEY } })
+      return { used: bucket.usedValue, reserved: bucket.reservedValue }
+    },
+    async readUsageLedger(job) {
+      return admin.usageLedger.findMany({
+        where: { tenantId: job.tenantId },
+        orderBy: { createdAt: 'asc' },
+        select: { action: true, operationKey: true, reserveOperationKey: true },
+      })
     },
     async releaseOutboxLease(job) {
       await admin.outboxEvent.updateMany({

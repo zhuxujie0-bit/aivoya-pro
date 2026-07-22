@@ -64,7 +64,7 @@ export class OutboxDispatcher {
               where: {
                 id: envelope.jobId,
                 generation: envelope.generation,
-                status: { in: ['ACCEPTED', 'QUEUED'] },
+                status: 'ACCEPTED',
               },
               data: { status: 'QUEUED', resourceVersion: { increment: 1 } },
             })

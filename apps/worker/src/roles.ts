@@ -1,4 +1,9 @@
 import type { NodeConfig } from '@aivoya/config'
+import type { JobEnvelope } from '@aivoya/contracts'
+import { Worker } from 'bullmq'
+import type { Redis } from 'ioredis'
+import { retryDelay } from './processors/retry-policy.js'
+import type { JobRunner } from './processors/job-runner.js'
 import type { DependencyProbe } from './runtime.js'
 
 export type WorkerRoleFactory = (concurrency: number) => DependencyProbe
@@ -54,6 +59,32 @@ export function createAbortableLoopRole(run: (signal: AbortSignal) => Promise<vo
         running = undefined
         controller = undefined
       }
+    },
+  }
+}
+
+export function createProcessorWorkerRole(input: {
+  queueName: string
+  redisConnection: Redis
+  reliability: NodeConfig['reliability']
+  runner: JobRunner
+}): DependencyProbe {
+  let worker: Worker<JobEnvelope> | undefined
+  return {
+    async start() {
+      worker = new Worker<JobEnvelope>(input.queueName, (job) => input.runner.run(job), {
+        connection: input.redisConnection.duplicate(),
+        prefix: input.reliability.bullmqPrefix,
+        concurrency: input.reliability.workerConcurrency,
+        settings: {
+          backoffStrategy: (attemptsMade) => retryDelay(attemptsMade),
+        },
+      })
+      await worker.waitUntilReady()
+    },
+    async stop() {
+      await worker?.close()
+      worker = undefined
     },
   }
 }
