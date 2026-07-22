@@ -5,6 +5,7 @@ const STREAM_ADVISORY_LOCK = 7_456_219_041n
 const EVENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000
 
 export type SystemEventName = SystemEventEnvelope['name']
+export type SystemEventAggregateType = SystemEventEnvelope['aggregateType']
 
 export type AppendSystemEventInput = {
   tenantId: string
@@ -12,7 +13,7 @@ export type AppendSystemEventInput = {
   targetActorId?: string
   name: SystemEventName
   schemaVersion: 1
-  aggregateType: 'background_job'
+  aggregateType: SystemEventAggregateType
   aggregateId: string
   resourceVersion: number
   publicPayload: Prisma.InputJsonObject
@@ -29,7 +30,7 @@ export type SystemEventRecord = {
   tenantId: string
   name: SystemEventName
   schemaVersion: number
-  aggregateType: string
+  aggregateType: SystemEventAggregateType
   aggregateId: string
   resourceVersion: number
   publicPayload: Prisma.JsonValue

@@ -4,8 +4,17 @@ import {
   eventCursorSchema,
   idempotencyKeySchema,
   jobEnvelopeSchema,
+  jobViewSchema,
   systemEventEnvelopeSchema,
 } from '../index.js'
+
+const JOB_ID = '018f3df3-5bb0-7c24-a9e8-4d2435c66a10'
+const TENANT_ID = '018f3df3-5bb0-7c24-a9e8-4d2435c66a11'
+const PRODUCT_ID = '018f3df3-5bb0-7c24-a9e8-4d2435c66a12'
+const FILE_ID = '018f3df3-5bb0-7c24-a9e8-4d2435c66a13'
+const ASSET_ID = '018f3df3-5bb0-7c24-a9e8-4d2435c66a14'
+const GENERATION_ID = '018f3df3-5bb0-7c24-a9e8-4d2435c66a15'
+const NOW = '2026-07-21T08:00:00.000Z'
 
 describe('reliable command contracts', () => {
   it('accepts printable ASCII idempotency keys from 1 through 128 bytes', () => {
@@ -16,13 +25,61 @@ describe('reliable command contracts', () => {
 
   it('rejects job envelopes without the exact versioned transport fields', () => {
     expect(jobEnvelopeSchema.parse({
-      jobId: '018f3df3-5bb0-7c24-a9e8-4d2435c66a10',
-      tenantId: '018f3df3-5bb0-7c24-a9e8-4d2435c66a11',
+      jobId: JOB_ID,
+      tenantId: TENANT_ID,
       generation: 0,
       type: 'system.test.echo.v1',
       schemaVersion: 1,
     })).toMatchObject({ generation: 0, schemaVersion: 1 })
     expect(() => jobEnvelopeSchema.parse({ jobId: 'not-a-uuid' })).toThrow()
+  })
+
+  it('accepts phase one transport envelopes without domain payloads', () => {
+    for (const type of ['product.parse.v1', 'content.generate-text.v1']) {
+      expect(jobEnvelopeSchema.parse({
+        jobId: JOB_ID,
+        tenantId: TENANT_ID,
+        generation: 0,
+        type,
+        schemaVersion: 1,
+      })).toEqual({ jobId: JOB_ID, tenantId: TENANT_ID, generation: 0, type, schemaVersion: 1 })
+    }
+    expect(() => jobEnvelopeSchema.parse({
+      jobId: JOB_ID,
+      tenantId: TENANT_ID,
+      generation: 0,
+      type: 'product.parse.v1',
+      schemaVersion: 1,
+      productId: PRODUCT_ID,
+    })).toThrow()
+  })
+
+  it('discriminates parse and text-generation job results', () => {
+    const base = {
+      id: JOB_ID,
+      status: 'SUCCEEDED',
+      generation: 0,
+      attempts: 1,
+      progress: 100,
+      errorCode: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+    }
+    expect(jobViewSchema.parse({
+      ...base,
+      type: 'product.parse.v1',
+      result: { productId: PRODUCT_ID, productFileId: FILE_ID, knowledgeVersionCount: 7 },
+    }).type).toBe('product.parse.v1')
+    expect(jobViewSchema.parse({
+      ...base,
+      type: 'content.generate-text.v1',
+      result: { assetId: ASSET_ID, assetVersionNumber: 1, generationRecordId: GENERATION_ID },
+    }).type).toBe('content.generate-text.v1')
+    expect(() => jobViewSchema.parse({
+      ...base,
+      type: 'product.parse.v1',
+      result: { assetId: ASSET_ID, assetVersionNumber: 1, generationRecordId: GENERATION_ID },
+    })).toThrow()
   })
 
   it('caps echo input and numeric SSE cursors', () => {
@@ -44,5 +101,30 @@ describe('reliable command contracts', () => {
       payload: { status: 'SUCCEEDED' },
       occurredAt: '2026-07-21T08:00:00.000Z',
     }).payload).toEqual({ status: 'SUCCEEDED' })
+  })
+
+  it('allows only explicit phase one domain events and aggregate types', () => {
+    expect(systemEventEnvelopeSchema.parse({
+      streamId: '43',
+      eventId: GENERATION_ID,
+      name: 'asset.created',
+      schemaVersion: 1,
+      aggregateType: 'content_asset',
+      aggregateId: ASSET_ID,
+      resourceVersion: 1,
+      payload: { assetId: ASSET_ID, status: 'DRAFT' },
+      occurredAt: NOW,
+    }).name).toBe('asset.created')
+    expect(() => systemEventEnvelopeSchema.parse({
+      streamId: '44',
+      eventId: GENERATION_ID,
+      name: 'secret.exposed',
+      schemaVersion: 1,
+      aggregateType: 'credential',
+      aggregateId: ASSET_ID,
+      resourceVersion: 1,
+      payload: {},
+      occurredAt: NOW,
+    })).toThrow()
   })
 })
