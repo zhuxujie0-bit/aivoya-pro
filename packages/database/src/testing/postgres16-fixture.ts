@@ -108,7 +108,10 @@ export async function startPostgres16Fixture(): Promise<StartedPostgres16Fixture
     })
     .withExposedPorts(5432)
     .withStartupTimeout(60_000)
-    .withWaitStrategy(Wait.forListeningPorts())
+    .withWaitStrategy(Wait.forAll([
+      Wait.forListeningPorts(),
+      Wait.forLogMessage(/database system is ready to accept connections/, 2),
+    ]))
     .start()
   const fixture = new Fixture(container, container.getHost(), container.getMappedPort(5432), adminPassword)
   activeFixtures.add(fixture)
