@@ -13,10 +13,31 @@ export interface RequestOptions {
   readonly timeoutMs?: number
 }
 
+export type RequestControlOptions = Pick<RequestOptions, 'signal' | 'timeoutMs'>
+export type CommandOptions = RequestControlOptions & Readonly<{ idempotencyKey: string }>
+
+export function appendQuery(path: string, query: object = {}): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) search.append(key, String(value))
+  }
+  const encoded = search.toString()
+  return encoded.length === 0 ? path : `${path}?${encoded}`
+}
+
+export function requestWithBody(body: unknown, options: RequestControlOptions | CommandOptions = {}): RequestOptions {
+  return { ...options, body }
+}
+
 export interface ApiClient {
   get<T>(path: string, schema: ZodType<T>, options?: RequestOptions): Promise<T>
   post<T>(path: string, schema: ZodType<T>, options?: RequestOptions): Promise<T>
+  put<T>(path: string, schema: ZodType<T>, options?: RequestOptions): Promise<T>
+  patch<T>(path: string, schema: ZodType<T>, options?: RequestOptions): Promise<T>
+  delete<T>(path: string, schema: ZodType<T>, options?: RequestOptions): Promise<T>
 }
+
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 function joinUrl(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`
@@ -74,7 +95,7 @@ function requestSignal(options: RequestOptions): {
 
 export function createApiClient({ baseUrl, fetchImpl = fetch }: ApiClientOptions): ApiClient {
   async function request<T>(
-    method: 'GET' | 'POST',
+    method: HttpMethod,
     path: string,
     schema: ZodType<T>,
     options: RequestOptions = {},
@@ -108,5 +129,8 @@ export function createApiClient({ baseUrl, fetchImpl = fetch }: ApiClientOptions
   return {
     get: (path, schema, options) => request('GET', path, schema, options),
     post: (path, schema, options) => request('POST', path, schema, options),
+    put: (path, schema, options) => request('PUT', path, schema, options),
+    patch: (path, schema, options) => request('PATCH', path, schema, options),
+    delete: (path, schema, options) => request('DELETE', path, schema, options),
   }
 }

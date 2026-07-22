@@ -65,6 +65,42 @@ describe('createApiClient', () => {
     await expect(client.post('/logout', z.undefined())).resolves.toBeUndefined()
   })
 
+  it.each([
+    ['patch', 'PATCH'],
+    ['put', 'PUT'],
+    ['delete', 'DELETE'],
+  ] as const)('sends a JSON body with %s requests', async (method, expectedMethod) => {
+    const fetchImpl = vi.fn(async () => Response.json({ version: 2 }))
+    const client = createApiClient({ baseUrl: 'http://127.0.0.1:3355/api/v1', fetchImpl })
+
+    await client[method]('/items/one', z.object({ version: z.number() }), {
+      body: { version: 1 },
+      idempotencyKey: `${method}-item-one`,
+    })
+
+    expect(fetchImpl).toHaveBeenCalledWith('http://127.0.0.1:3355/api/v1/items/one', {
+      method: expectedMethod,
+      credentials: 'include',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': `${method}-item-one`,
+      },
+      body: JSON.stringify({ version: 1 }),
+    })
+  })
+
+  it('supports an empty DELETE response', async () => {
+    const client = createApiClient({
+      baseUrl: 'http://127.0.0.1:3355/api/v1',
+      fetchImpl: async () => new Response(null, { status: 204 }),
+    })
+
+    await expect(client.delete('/uploads/one', z.undefined(), {
+      idempotencyKey: 'abort-upload-one',
+    })).resolves.toBeUndefined()
+  })
+
   it('maps a JSON non-success response to ApiError', async () => {
     const client = createApiClient({
       baseUrl: 'http://127.0.0.1:3355/api/v1',

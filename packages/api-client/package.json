@@ -10,5 +10,8 @@
     "test": "vitest run",
     "lint": "eslint src"
   },
-  "dependencies": { "zod": "^4.3.5" }
+  "dependencies": {
+    "@aivoya/contracts": "0.0.0",
+    "zod": "^4.3.5"
+  }
 }
