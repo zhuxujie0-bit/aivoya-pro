@@ -19,6 +19,7 @@
   "scripts": {
     "verify:runtime": "node scripts/verify-runtime.mjs",
     "verify:web": "node scripts/verify-web-contract.mjs",
+    "verify:phase-zero": "node scripts/verify-phase-zero.mjs",
     "preinstall": "npm run verify:runtime",
     "test:runtime": "node --test scripts/verify-runtime.test.mjs",
     "test:scripts": "node --test scripts/*.test.mjs",
