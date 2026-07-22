@@ -56,14 +56,21 @@ export function createWorkerShutdown(options: WorkerShutdownOptions): () => Prom
       try {
         await step()
       } catch (error) {
-        options.logFailure(error)
+        try { options.logFailure(error) } catch { /* best effort */ }
       }
     }
   }
 }
 
+export function createWorkerShutdownSignalListener(shutdown: () => Promise<void>): () => void {
+  return () => {
+    try { void shutdown().catch(() => undefined) } catch { /* best effort */ }
+  }
+}
+
 export function installWorkerShutdown(options: WorkerShutdownOptions): void {
   const shutdown = createWorkerShutdown(options)
-  process.on('SIGTERM', () => { void shutdown() })
-  process.on('SIGINT', () => { void shutdown() })
+  const listener = createWorkerShutdownSignalListener(shutdown)
+  process.on('SIGTERM', listener)
+  process.on('SIGINT', listener)
 }

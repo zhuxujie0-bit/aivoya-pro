@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createApiShutdown, createApiShutdownOptions } from './graceful-shutdown.js'
+import {
+  createApiShutdown,
+  createApiShutdownOptions,
+  createApiShutdownSignalListener,
+} from './graceful-shutdown.js'
 
 describe('createApiShutdown', () => {
   it('closes API resources in dependency-safe order', async () => {
@@ -50,5 +54,31 @@ describe('createApiShutdown', () => {
     expect(forceExit).toHaveBeenCalledWith(1)
     release()
     await first
+  })
+
+  it('continues all steps when failure logging itself throws', async () => {
+    const calls: string[] = []
+    const shutdown = createApiShutdown({
+      stopAccepting: async () => { throw new Error('stop failed') },
+      broadcastShutdown: async () => { calls.push('broadcastShutdown') },
+      closeSse: async () => { calls.push('closeSse') },
+      closeDatabase: async () => { calls.push('closeDatabase') },
+      flushErrors: async () => { calls.push('flushErrors') },
+      logFailure: () => { throw new Error('logger failed') },
+      forceExit: vi.fn(),
+    })
+
+    await shutdown()
+
+    expect(calls).toEqual(['broadcastShutdown', 'closeSse', 'closeDatabase', 'flushErrors'])
+  })
+
+  it('attaches a rejection handler to signal-triggered shutdown', () => {
+    const caught = vi.fn()
+    const shutdown = vi.fn(() => ({ catch: caught }) as unknown as Promise<void>)
+
+    createApiShutdownSignalListener(shutdown)()
+
+    expect(caught).toHaveBeenCalledOnce()
   })
 })

@@ -55,14 +55,21 @@ export function createApiShutdown(options: ApiShutdownOptions): () => Promise<vo
       try {
         await step()
       } catch (error) {
-        options.logFailure(error)
+        try { options.logFailure(error) } catch { /* best effort */ }
       }
     }
   }
 }
 
+export function createApiShutdownSignalListener(shutdown: () => Promise<void>): () => void {
+  return () => {
+    try { void shutdown().catch(() => undefined) } catch { /* best effort */ }
+  }
+}
+
 export function installApiShutdown(options: ApiShutdownOptions): void {
   const shutdown = createApiShutdown(options)
-  process.on('SIGTERM', () => { void shutdown() })
-  process.on('SIGINT', () => { void shutdown() })
+  const listener = createApiShutdownSignalListener(shutdown)
+  process.on('SIGTERM', listener)
+  process.on('SIGINT', listener)
 }

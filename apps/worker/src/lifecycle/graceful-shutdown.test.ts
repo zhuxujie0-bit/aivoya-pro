@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createWorkerShutdown, createWorkerShutdownOptions } from './graceful-shutdown.js'
+import {
+  createWorkerShutdown,
+  createWorkerShutdownOptions,
+  createWorkerShutdownSignalListener,
+} from './graceful-shutdown.js'
 
 describe('createWorkerShutdown', () => {
   it('drains Worker resources in dependency-safe order', async () => {
@@ -43,7 +47,7 @@ describe('createWorkerShutdown', () => {
       drainWorker: async () => true,
       closeConnections: async () => { calls.push('closeConnections') },
       flushErrors: async () => undefined,
-      logFailure,
+      logFailure: () => { logFailure(); throw new Error('logger failed') },
       forceExit: vi.fn(),
     })
 
@@ -51,5 +55,14 @@ describe('createWorkerShutdown', () => {
 
     expect(logFailure).toHaveBeenCalledTimes(1)
     expect(calls).toEqual(['stopDispatcher', 'stopReconciler', 'closeConnections'])
+  })
+
+  it('attaches a rejection handler to signal-triggered shutdown', () => {
+    const caught = vi.fn()
+    const shutdown = vi.fn(() => ({ catch: caught }) as unknown as Promise<void>)
+
+    createWorkerShutdownSignalListener(shutdown)()
+
+    expect(caught).toHaveBeenCalledOnce()
   })
 })

@@ -10,7 +10,12 @@ import {
   PgEventListenerClosedError,
   type PgEventSubscription,
 } from './pg-event-listener.js'
-import { SseConnectionLimitError, SseConnectionRegistry } from './sse-connection-registry.js'
+import {
+  SseConnectionLimitError,
+  SseConnectionRegistry,
+  SseRegistryClosingError,
+  type SseConnectionLease,
+} from './sse-connection-registry.js'
 import { SseWriteError, SseWriter } from './sse-writer.js'
 
 type StreamInput = Readonly<{
@@ -36,9 +41,10 @@ export class SseStreamService {
   ) {}
 
   async stream(input: StreamInput): Promise<void> {
-    let release: (() => void) | undefined
+    let release: SseConnectionLease | undefined
     let subscription: PgEventSubscription | undefined
     let writer: SseWriter | undefined
+    let streamSignal = input.signal
     try {
       try {
         release = this.registry.acquire(input.auth.actorId, input.auth.tenantId, {
@@ -48,27 +54,32 @@ export class SseStreamService {
             if (input.response.headersSent && !input.response.writableEnded) input.response.end()
           },
         })
+        streamSignal = AbortSignal.any([input.signal, release.signal])
       } catch (error: unknown) {
+        if (error instanceof SseRegistryClosingError) return
         if (error instanceof SseConnectionLimitError) {
           throw new HttpException({ code: error.code }, 429)
         }
         throw error
       }
 
-      subscription = await this.listener.open(input.signal)
+      if (streamSignal.aborted) return
+      subscription = await this.listener.open(streamSignal)
+      if (streamSignal.aborted) return
       const transactionContext = {
         tenantId: input.auth.tenantId,
         actorId: input.auth.actorId,
         requestId: input.requestId,
       }
-      const preflight = await withTenantTransaction(transactionContext, async (tx) => ({
+      const preflight = await untilAborted(withTenantTransaction(transactionContext, async (tx) => ({
         bounds: await this.store.bounds(tx, input.auth.tenantId),
         count: await this.store.countVisibleAfter(tx, {
           tenantId: input.auth.tenantId,
           actorId: input.auth.actorId,
           after: input.cursor,
         }),
-      }))
+      })), streamSignal)
+      if (preflight === ABORTED || streamSignal.aborted) return
       if (input.cursor > 0n
         && preflight.bounds.oldest !== null
         && input.cursor < preflight.bounds.oldest - 1n) {
@@ -78,15 +89,23 @@ export class SseStreamService {
         throw new HttpException({ code: 'EVENT_BACKLOG_TOO_LARGE' }, 409)
       }
 
+      if (streamSignal.aborted) return
       writer = new SseWriter(input.response, this.config.reliability)
+      if (streamSignal.aborted) return
       input.response.status(200).set({
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no',
       }).flushHeaders()
+      if (streamSignal.aborted) return
 
-      await this.runStream(input, transactionContext, subscription, writer)
+      await this.runStream(
+        { ...input, signal: streamSignal },
+        transactionContext,
+        subscription,
+        writer,
+      )
     } catch (error: unknown) {
       if (!(error instanceof SseWriteError && error.code === 'SSE_CLOSED')
         && !(error instanceof PgEventListenerClosedError)) throw error
@@ -165,5 +184,21 @@ export class SseStreamService {
       && principal.membershipId === input.auth.membershipId
       && principal.sessionId === input.auth.sessionId
       && principal.permissions.includes('job.read'))
+  }
+}
+
+const ABORTED = Symbol('SSE_STREAM_ABORTED')
+
+async function untilAborted<T>(operation: Promise<T>, signal: AbortSignal): Promise<T | typeof ABORTED> {
+  if (signal.aborted) return ABORTED
+  let abort!: () => void
+  const aborted = new Promise<typeof ABORTED>((resolve) => {
+    abort = () => resolve(ABORTED)
+    signal.addEventListener('abort', abort, { once: true })
+  })
+  try {
+    return await Promise.race([operation, aborted])
+  } finally {
+    signal.removeEventListener('abort', abort)
   }
 }

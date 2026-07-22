@@ -95,4 +95,63 @@ describe('createWorkerRoles', () => {
     expect(close).toHaveBeenCalledWith(true)
     vi.useRealTimers()
   })
+
+  it('creates and starts a processor only once', async () => {
+    const createWorker = vi.fn(() => ({
+      waitUntilReady: vi.fn(async () => undefined),
+      pause: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    }))
+    const role = createProcessorWorkerRole(processorInput(createWorker))
+
+    await role.start()
+    await role.start()
+
+    expect(createWorker).toHaveBeenCalledOnce()
+    expect(createWorker.mock.results[0]?.value.waitUntilReady).toHaveBeenCalledOnce()
+    await role.stop()
+  })
+
+  it('force-closes a processor that fails readiness and permits a clean retry', async () => {
+    const readyFailure = new Error('redis unavailable')
+    const first = {
+      waitUntilReady: vi.fn(async () => { throw readyFailure }),
+      pause: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    }
+    const second = {
+      waitUntilReady: vi.fn(async () => undefined),
+      pause: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    }
+    const createWorker = vi.fn()
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second)
+    const role = createProcessorWorkerRole(processorInput(createWorker))
+
+    await expect(role.start()).rejects.toBe(readyFailure)
+    await role.start()
+
+    expect(first.close).toHaveBeenCalledWith(true)
+    expect(createWorker).toHaveBeenCalledTimes(2)
+    expect(second.waitUntilReady).toHaveBeenCalledOnce()
+    await role.stop()
+  })
 })
+
+function processorInput(createWorker: () => {
+  waitUntilReady(): Promise<void>
+  pause(): Promise<void>
+  close(force?: boolean): Promise<void>
+}) {
+  return {
+    queueName: 'jobs',
+    redisConnection: {} as never,
+    reliability: {
+      bullmqPrefix: 'test',
+      workerConcurrency: 1,
+    } as NodeConfig['reliability'],
+    runner: {} as never,
+    createWorker,
+  }
+}

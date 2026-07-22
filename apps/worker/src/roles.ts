@@ -79,6 +79,7 @@ export function createProcessorWorkerRole(input: {
 }): ProcessorWorkerRole {
   let worker: ProcessorWorker | undefined
   let pausePromise: Promise<void> | undefined
+  let startPromise: Promise<void> | undefined
 
   const drain = async (timeoutMs: number): Promise<boolean> => {
     const current = worker
@@ -99,7 +100,11 @@ export function createProcessorWorkerRole(input: {
 
   return {
     async start() {
-      worker = input.createWorker?.() ?? new Worker<JobEnvelope>(
+      if (worker) {
+        await startPromise
+        return
+      }
+      const candidate = input.createWorker?.() ?? new Worker<JobEnvelope>(
         input.queueName,
         (job) => input.runner.run(job),
         {
@@ -111,7 +116,18 @@ export function createProcessorWorkerRole(input: {
           },
         },
       )
-      await worker.waitUntilReady()
+      worker = candidate
+      startPromise = candidate.waitUntilReady().then(() => undefined)
+      try {
+        await startPromise
+      } catch (error) {
+        if (worker === candidate) worker = undefined
+        pausePromise = undefined
+        try { await candidate.close(true) } catch { /* preserve readiness failure */ }
+        throw error
+      } finally {
+        startPromise = undefined
+      }
     },
     async pause() {
       if (!worker || pausePromise) return

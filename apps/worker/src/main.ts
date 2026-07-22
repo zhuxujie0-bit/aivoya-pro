@@ -1,13 +1,19 @@
 import { loadNodeConfig } from '@aivoya/config'
 import { ActiveTenantCatalog, getPrismaClient, QuotaService } from '@aivoya/database'
-import { createErrorReporter, createProcessErrorBoundary } from '@aivoya/observability'
+import {
+  createErrorReporter,
+  createProcessErrorBoundary,
+  type ProcessErrorBoundary,
+} from '@aivoya/observability'
 import { randomUUID } from 'node:crypto'
 import { Redis } from 'ioredis'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
 import { createWorkerShutdownOptions, installWorkerShutdown } from './lifecycle/graceful-shutdown.js'
+import { runWorkerStartupBoundary } from './lifecycle/startup-boundary.js'
 import { OutboxDispatcher } from './outbox/outbox-dispatcher.js'
 import { JobReconciler } from './reconciler/job-reconciler.js'
-import { createWorkerRuntime } from './runtime.js'
+import { JobRunner } from './processors/job-runner.js'
+import { createProcessorRegistry } from './processors/processor-registry.js'
 import { closeJobQueue, createJobQueue } from './queues/job-queue.js'
 import {
   createAbortableLoopRole,
@@ -15,72 +21,76 @@ import {
   createWorkerRoles,
   type ProcessorWorkerRole,
 } from './roles.js'
-import type { DependencyProbe } from './runtime.js'
-import { JobRunner } from './processors/job-runner.js'
-import { createProcessorRegistry } from './processors/processor-registry.js'
+import { createWorkerRuntime, type DependencyProbe } from './runtime.js'
 
-const config = loadNodeConfig(process.env, 'worker')
-const reporter = await createErrorReporter(config.sentry)
-const terminal = createProcessErrorBoundary(reporter, { exit: (code) => process.exit(code) })
-process.once('uncaughtException', (error) => {
-  void terminal.handle(error, { code: 'PROCESS_UNCAUGHT_EXCEPTION' })
-})
-process.once('unhandledRejection', (error) => {
-  void terminal.handle(error, { code: 'PROCESS_UNHANDLED_REJECTION' })
-})
+let terminal: ProcessErrorBoundary | undefined
 
-const database = getPrismaClient()
-const redis = new Redis(config.redisUrl, {
-  lazyConnect: true,
-  maxRetriesPerRequest: 1,
-  retryStrategy: () => null,
-})
-redis.on('error', () => undefined)
-const dependencies = createWorkerHealthRuntime({
-  database: {
-    $queryRawUnsafe: (sql) => database.$queryRawUnsafe(sql),
-    $disconnect: () => database.$disconnect(),
-  },
-  redis,
-})
-const queue = createJobQueue(config.redisUrl, config.reliability)
-const dispatcher = new OutboxDispatcher(
-  queue,
-  new ActiveTenantCatalog(),
-  `worker-${randomUUID()}`,
-  config.reliability,
-)
-const reconciler = new JobReconciler(queue, new ActiveTenantCatalog(), config.reliability)
-const runner = new JobRunner(createProcessorRegistry(config.appEnv), config.reliability, new QuotaService())
-const queueResource = {
-  start: async () => undefined,
-  stop: () => closeJobQueue(queue),
-}
-let processorRole: ProcessorWorkerRole | undefined
-let dispatcherRole: DependencyProbe | undefined
-let reconcilerRole: DependencyProbe | undefined
-const roles = createWorkerRoles(config, {
-  queue,
-  processors: () => {
-    processorRole = createProcessorWorkerRole({
-      queueName: queue.name,
-      redisConnection: queue.redisConnection,
-      reliability: config.reliability,
-      runner,
-    })
-    return processorRole
-  },
-  outbox: () => {
-    dispatcherRole = createAbortableLoopRole((signal) => dispatcher.run(signal))
-    return dispatcherRole
-  },
-  reconciler: () => {
-    reconcilerRole = createAbortableLoopRole((signal) => reconciler.run(signal))
-    return reconcilerRole
-  },
-})
-const runtime = createWorkerRuntime([queueResource, dependencies, ...roles])
-try {
+await runWorkerStartupBoundary(async () => {
+  const config = loadNodeConfig(process.env, 'worker')
+  const reporter = await createErrorReporter(config.sentry)
+  terminal = createProcessErrorBoundary(reporter, { exit: (code) => process.exit(code) })
+  process.once('uncaughtException', (error) => {
+    void terminal?.handle(error, { code: 'PROCESS_UNCAUGHT_EXCEPTION' })
+  })
+  process.once('unhandledRejection', (error) => {
+    void terminal?.handle(error, { code: 'PROCESS_UNHANDLED_REJECTION' })
+  })
+
+  const database = getPrismaClient()
+  const redis = new Redis(config.redisUrl, {
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+    retryStrategy: () => null,
+  })
+  redis.on('error', () => undefined)
+  const dependencies = createWorkerHealthRuntime({
+    database: {
+      $queryRawUnsafe: (sql) => database.$queryRawUnsafe(sql),
+      $disconnect: () => database.$disconnect(),
+    },
+    redis,
+  })
+  const queue = createJobQueue(config.redisUrl, config.reliability)
+  const dispatcher = new OutboxDispatcher(
+    queue,
+    new ActiveTenantCatalog(),
+    `worker-${randomUUID()}`,
+    config.reliability,
+  )
+  const reconciler = new JobReconciler(queue, new ActiveTenantCatalog(), config.reliability)
+  const runner = new JobRunner(
+    createProcessorRegistry(config.appEnv),
+    config.reliability,
+    new QuotaService(),
+  )
+  const queueResource = {
+    start: async () => undefined,
+    stop: () => closeJobQueue(queue),
+  }
+  let processorRole: ProcessorWorkerRole | undefined
+  let dispatcherRole: DependencyProbe | undefined
+  let reconcilerRole: DependencyProbe | undefined
+  const roles = createWorkerRoles(config, {
+    queue,
+    processors: () => {
+      processorRole = createProcessorWorkerRole({
+        queueName: queue.name,
+        redisConnection: queue.redisConnection,
+        reliability: config.reliability,
+        runner,
+      })
+      return processorRole
+    },
+    outbox: () => {
+      dispatcherRole = createAbortableLoopRole((signal) => dispatcher.run(signal))
+      return dispatcherRole
+    },
+    reconciler: () => {
+      reconcilerRole = createAbortableLoopRole((signal) => reconciler.run(signal))
+      return reconcilerRole
+    },
+  })
+  const runtime = createWorkerRuntime([queueResource, dependencies, ...roles])
   await runtime.start()
   process.stdout.write('Aivoya worker runtime started\n')
   installWorkerShutdown(createWorkerShutdownOptions({
@@ -91,6 +101,11 @@ try {
     reporter,
     forceExit: (code) => process.exit(code),
   }))
-} catch (error) {
-  await terminal.handle(error, { code: 'WORKER_STARTUP_FAILURE' })
-}
+}, async (error) => {
+  if (terminal) {
+    await terminal.handle(error, { code: 'WORKER_STARTUP_FAILURE' })
+    return
+  }
+  process.stderr.write('WORKER_STARTUP_FAILURE\n')
+  process.exitCode = 1
+})
