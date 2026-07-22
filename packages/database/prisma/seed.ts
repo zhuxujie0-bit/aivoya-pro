@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import argon2 from 'argon2'
 import { PERMISSION_KEYS, SYSTEM_ROLE_KEYS, type PermissionKey } from '@aivoya/contracts'
 import { createDatabaseClient } from '../src/client.js'
+import { loadLocalEnvironment } from '../src/admin/load-local-environment.js'
 
 const ids = {
   tenant: '00000000-0000-4000-8000-000000000001',
@@ -64,14 +65,14 @@ export async function seedDevelopmentDatabase(env: NodeJS.ProcessEnv): Promise<v
 
 async function seedWithMigratorTransaction(password: string, directDatabaseUrl: string): Promise<void> {
   const database = createDatabaseClient(directDatabaseUrl)
-  const credentialHash = await argon2.hash(password, {
-    type: argon2.argon2id,
-    memoryCost: 65_536,
-    timeCost: 3,
-    parallelism: 1,
-  })
 
   try {
+    const credentialHash = await argon2.hash(password, {
+      type: argon2.argon2id,
+      memoryCost: 65_536,
+      timeCost: 3,
+      parallelism: 1,
+    })
     await database.$transaction(async (tx) => {
       await tx.$executeRawUnsafe('SET LOCAL ROLE aivoya_owner')
       const requestId = randomUUID()
@@ -79,9 +80,10 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
       await tx.$queryRaw`SELECT set_config('app.actor_id', ${ids.users.tenant_admin}, true)`
       await tx.$queryRaw`SELECT set_config('app.request_id', ${requestId}, true)`
 
+      const actualUserIds = {} as Record<(typeof SYSTEM_ROLE_KEYS)[number], string>
       for (const roleKey of SYSTEM_ROLE_KEYS) {
         const identity = users[roleKey]
-        await tx.user.upsert({
+        const user = await tx.user.upsert({
           where: { emailNormalized: identity.email },
           create: {
             id: ids.users[roleKey],
@@ -96,6 +98,7 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
             devCredentialHash: credentialHash,
           },
         })
+        actualUserIds[roleKey] = user.id
       }
 
       await tx.tenant.upsert({
@@ -105,7 +108,7 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
           slug: 'aivoya-demo',
           name: 'Aivoya Demo',
           status: 'ACTIVE',
-          createdById: ids.users.tenant_admin,
+          createdById: actualUserIds.tenant_admin,
         },
         update: { name: 'Aivoya Demo', status: 'ACTIVE' },
       })
@@ -119,17 +122,17 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
       }
 
       for (const roleKey of SYSTEM_ROLE_KEYS) {
-        await tx.membership.upsert({
-          where: { tenantId_userId: { tenantId: ids.tenant, userId: ids.users[roleKey] } },
+        const membership = await tx.membership.upsert({
+          where: { tenantId_userId: { tenantId: ids.tenant, userId: actualUserIds[roleKey] } },
           create: {
             id: ids.memberships[roleKey],
             tenantId: ids.tenant,
-            userId: ids.users[roleKey],
+            userId: actualUserIds[roleKey],
             status: 'ACTIVE',
           },
           update: { status: 'ACTIVE', suspendedAt: null, removedAt: null },
         })
-        await tx.role.upsert({
+        const role = await tx.role.upsert({
           where: { tenantId_key: { tenantId: ids.tenant, key: roleKey } },
           create: {
             id: ids.roles[roleKey],
@@ -141,23 +144,23 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
           update: { name: users[roleKey].displayName, systemManaged: true },
         })
         await tx.rolePermission.deleteMany({
-          where: { tenantId: ids.tenant, roleId: ids.roles[roleKey] },
+          where: { tenantId: ids.tenant, roleId: role.id },
         })
         await tx.rolePermission.createMany({
           data: grants[roleKey].map((permissionKey) => ({
             tenantId: ids.tenant,
-            roleId: ids.roles[roleKey],
+            roleId: role.id,
             permissionKey,
           })),
         })
         await tx.membershipRole.deleteMany({
-          where: { tenantId: ids.tenant, membershipId: ids.memberships[roleKey] },
+          where: { tenantId: ids.tenant, membershipId: membership.id },
         })
         await tx.membershipRole.create({
           data: {
             tenantId: ids.tenant,
-            membershipId: ids.memberships[roleKey],
-            roleId: ids.roles[roleKey],
+            membershipId: membership.id,
+            roleId: role.id,
           },
         })
       }
@@ -185,8 +188,18 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
             name: 'Phase 0 Development',
           },
         })
-        await tx.planEntitlement.create({
-          data: {
+      }
+      if (!plan.publishedAt) {
+        await tx.planEntitlement.upsert({
+          where: {
+            planId_planVersion_entitlementKey: {
+              planId: plan.id,
+              planVersion: plan.version,
+              entitlementKey: 'phase0.test.jobs',
+            },
+          },
+          update: { enabled: true, limitValue: 1000n },
+          create: {
             planId: plan.id,
             planVersion: plan.version,
             entitlementKey: 'phase0.test.jobs',
@@ -198,6 +211,17 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
           where: { id: plan.id },
           data: { publishedAt: new Date() },
         })
+      } else {
+        const entitlement = await tx.planEntitlement.findUnique({
+          where: {
+            planId_planVersion_entitlementKey: {
+              planId: plan.id,
+              planVersion: plan.version,
+              entitlementKey: 'phase0.test.jobs',
+            },
+          },
+        })
+        if (!entitlement) throw new Error('DEV_SEED_PLAN_INVALID')
       }
 
       await tx.tenantSubscription.upsert({
@@ -236,6 +260,7 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
 
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : undefined
 if (invokedPath && fileURLToPath(import.meta.url) === invokedPath) {
+  loadLocalEnvironment()
   seedDevelopmentDatabase(process.env).catch((error: unknown) => {
     const message = error instanceof Error && error.message.startsWith('DEV_SEED_')
       ? error.message

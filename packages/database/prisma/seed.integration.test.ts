@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
 import { PERMISSION_KEYS } from '@aivoya/contracts'
 import { getPostgres16Fixture } from '../src/testing/index.js'
 import { seedDevelopmentDatabase } from './seed.js'
@@ -50,6 +51,30 @@ describe('development seed', () => {
   })
 
   it('is repeatable and creates only the deterministic development identity baseline', async () => {
+    const existingAdminId = randomUUID()
+    const existingSalesId = randomUUID()
+    const existingMembershipId = randomUUID()
+    const existingRoleId = randomUUID()
+    const existingPlanId = randomUUID()
+    await admin.user.createMany({
+      data: [
+        { id: existingAdminId, emailNormalized: 'admin@aivoya.local', displayName: 'Partial Admin' },
+        { id: existingSalesId, emailNormalized: 'sales@aivoya.local', displayName: 'Partial Sales' },
+      ],
+    })
+    await admin.tenant.create({
+      data: { id: tenantId, slug: 'aivoya-demo', name: 'Partial Demo', createdById: existingAdminId },
+    })
+    await admin.membership.create({
+      data: { id: existingMembershipId, tenantId, userId: existingSalesId },
+    })
+    await admin.role.create({
+      data: { id: existingRoleId, tenantId, key: 'sales', name: 'Partial Sales Role' },
+    })
+    await admin.plan.create({
+      data: { id: existingPlanId, key: 'phase0-dev', version: 1, name: 'Partial Plan' },
+    })
+
     const env = {
       APP_ENV: 'development',
       DEV_SEED_PASSWORD: password,
@@ -97,6 +122,20 @@ describe('development seed', () => {
     expect(permissionsByRole.reviewer).toEqual(reviewerPermissions)
 
     expect(await admin.plan.count({ where: { key: 'phase0-dev', version: 1 } })).toBe(1)
+    const plan = await admin.plan.findUniqueOrThrow({
+      where: { key_version: { key: 'phase0-dev', version: 1 } },
+      include: { planEntitlements: true },
+    })
+    expect(plan).toMatchObject({ id: existingPlanId, publishedAt: expect.any(Date) })
+    expect(plan.planEntitlements).toHaveLength(1)
+    expect(
+      await admin.membership.findUniqueOrThrow({ where: { id: existingMembershipId } }),
+    ).toMatchObject({ tenantId, userId: existingSalesId, status: 'ACTIVE' })
+    expect(await admin.role.findUniqueOrThrow({ where: { id: existingRoleId } })).toMatchObject({
+      tenantId,
+      key: 'sales',
+      systemManaged: true,
+    })
     expect(await admin.tenantSubscription.count({ where: { tenantId } })).toBe(1)
     const bucket = await admin.quotaBucket.findFirstOrThrow({
       where: { tenantId, entitlementKey: 'phase0.test.jobs', periodKey: 'development' },
