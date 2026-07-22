@@ -6,13 +6,16 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_DB: aivoya
-      POSTGRES_USER: aivoya_migrator
-      POSTGRES_PASSWORD: dev-only-migrator
+      POSTGRES_USER: aivoya_bootstrap
+      POSTGRES_PASSWORD: ${AIVOYA_BOOTSTRAP_PASSWORD:?required}
+      AIVOYA_MIGRATOR_PASSWORD: ${AIVOYA_MIGRATOR_PASSWORD:?required}
+      AIVOYA_APP_PASSWORD: ${AIVOYA_APP_PASSWORD:?required}
+      AIVOYA_WORKER_PASSWORD: ${AIVOYA_WORKER_PASSWORD:?required}
     ports: ["127.0.0.1:5432:5432"]
     volumes: ["postgres-data:/var/lib/postgresql/data"]
     networks: [backend]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U aivoya_migrator -d aivoya"]
+      test: ["CMD-SHELL", "pg_isready -U aivoya_bootstrap -d aivoya"]
       interval: 2s
       timeout: 2s
       retries: 30

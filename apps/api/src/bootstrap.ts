@@ -1,5 +1,6 @@
 import { type INestApplication, RequestMethod } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
+import cookieParser from 'cookie-parser'
 import { loadNodeConfig } from '@aivoya/config'
 import { AppModule } from './app.module.js'
 
@@ -11,6 +12,7 @@ export interface BootstrapApiOptions {
 export async function bootstrapApi(options: BootstrapApiOptions = {}): Promise<INestApplication> {
   const config = loadNodeConfig(options.env ?? process.env, 'api')
   const app = await NestFactory.create(AppModule, { logger: false })
+  app.use(cookieParser())
   app.enableCors({ origin: config.webOrigin, credentials: true })
   app.setGlobalPrefix('api/v1', {
     exclude: [
