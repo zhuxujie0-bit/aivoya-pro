@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Check, CheckCircle2, Lightbulb, Plus } from 'lucide-react'
+import { Check, CheckCircle2, Lightbulb, Loader2, Megaphone, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Customer } from '@/data/mock'
 import { FilterBar, useCountUp, scoreColor } from '@/components/shared'
@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { RESULT_PROFILES, type ResultProfile } from './data'
+import { resolveResultListNextAction } from './result-list-actions'
 
 /* ============================== 结果行 ============================== */
 
@@ -25,14 +26,33 @@ interface ResultRowProps {
   profile: ResultProfile | undefined
   index: number
   added: boolean
-  onAdd: (id: string) => void
+  campaignDrafted: boolean
+  busyAction?: 'lead' | 'campaign'
+  onAdd: (id: string) => void | Promise<void>
   onDetail: (id: string) => void
+  onCampaignDraft?: (id: string) => void | Promise<void>
 }
 
-function ResultRow({ customer, profile, index, added, onAdd, onDetail }: ResultRowProps) {
+function ResultRow({
+  customer,
+  profile,
+  index,
+  added,
+  campaignDrafted,
+  busyAction,
+  onAdd,
+  onDetail,
+  onCampaignDraft,
+}: ResultRowProps) {
   if (!profile) return null
   const match = customer.scores.credibility
   const likelihood = customer.scores.maturity
+  const nextAction = resolveResultListNextAction({
+    companyName: customer.company,
+    isSavedToLeadPool: added,
+    hasCampaignDraft: campaignDrafted,
+    canCreateCampaignDraft: Boolean(onCampaignDraft),
+  })
 
   return (
     <motion.li
@@ -105,14 +125,18 @@ function ResultRow({ customer, profile, index, added, onAdd, onDetail }: ResultR
         <span className="flex shrink-0 items-center gap-2">
           <Button
             size="sm"
-            disabled={added}
-            onClick={() => onAdd(customer.id)}
+            disabled={added || busyAction === 'lead'}
+            onClick={() => void onAdd(customer.id)}
             className={cn(
               'h-8 cursor-pointer',
               added ? 'bg-success text-white hover:bg-success' : 'bg-pine-800 text-white hover:bg-pine-700',
             )}
           >
-            {added ? (
+            {busyAction === 'lead' ? (
+              <>
+                <Loader2 size={13} className="animate-spin" /> 入池中...
+              </>
+            ) : added ? (
               <>
                 <Check size={13} /> 已入池
               </>
@@ -122,13 +146,46 @@ function ResultRow({ customer, profile, index, added, onAdd, onDetail }: ResultR
               </>
             )}
           </Button>
-          <button
-            type="button"
-            onClick={() => onDetail(customer.id)}
-            className="cursor-pointer rounded-md px-2 py-1 text-body-sm text-sand-500 transition-colors duration-fast hover:bg-sand-100 hover:text-sand-800"
-          >
-            {added ? '下一步：生成活动' : '详情'}
-          </button>
+          {nextAction.kind === 'open_details' ? (
+            <button
+              type="button"
+              aria-label={nextAction.ariaLabel}
+              onClick={() => onDetail(customer.id)}
+              className="cursor-pointer rounded-md px-2 py-1 text-body-sm text-sand-500 transition-colors duration-fast hover:bg-sand-100 hover:text-sand-800"
+            >
+              {nextAction.label}
+            </button>
+          ) : (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              aria-label={nextAction.ariaLabel}
+              disabled={nextAction.disabled || busyAction === 'campaign'}
+              onClick={() => void onCampaignDraft?.(customer.id)}
+              className={cn(
+                'h-8 border-sand-300 bg-white text-sand-700 hover:bg-sand-100',
+                nextAction.kind === 'create_campaign_draft' &&
+                  'border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 hover:text-amber-800',
+                nextAction.kind === 'campaign_draft_created' &&
+                  'border-pine-200 bg-pine-50 text-pine-700 hover:bg-pine-50',
+              )}
+            >
+              {busyAction === 'campaign' ? (
+                <>
+                  <Loader2 size={13} className="animate-spin" /> 生成中...
+                </>
+              ) : nextAction.kind === 'campaign_draft_created' ? (
+                <>
+                  <Check size={13} /> {nextAction.label}
+                </>
+              ) : (
+                <>
+                  <Megaphone size={13} /> {nextAction.label}
+                </>
+              )}
+            </Button>
+          )}
         </span>
       </div>
     </motion.li>
@@ -141,15 +198,28 @@ interface ResultListProps {
   results: readonly Customer[]
   onDetail: (id: string) => void
   profiles?: Record<string, ResultProfile>
-  onAddLead?: (id: string) => void
+  savedBuyerIds?: ReadonlySet<string>
+  campaignDraftBuyerIds?: ReadonlySet<string>
+  onAddLead?: (id: string) => void | Promise<void>
+  onCreateCampaignDraft?: (id: string) => void | Promise<void>
 }
 
-export function ResultList({ results, onDetail, profiles = RESULT_PROFILES, onAddLead }: ResultListProps) {
+export function ResultList({
+  results,
+  onDetail,
+  profiles = RESULT_PROFILES,
+  savedBuyerIds,
+  campaignDraftBuyerIds,
+  onAddLead,
+  onCreateCampaignDraft,
+}: ResultListProps) {
   const [searchText, setSearchText] = useState('')
   const [country, setCountry] = useState('all')
   const [role, setRole] = useState('all')
   const [sort, setSort] = useState('match')
   const [addedIds, setAddedIds] = useState<Record<string, boolean>>({})
+  const [draftedIds, setDraftedIds] = useState<Record<string, boolean>>({})
+  const [busyActions, setBusyActions] = useState<Record<string, 'lead' | 'campaign' | undefined>>({})
 
   const countries = useMemo(() => [...new Set(results.map((c) => c.country))], [results])
   const roles = useMemo(() => [...new Set(results.map((c) => c.role))], [results])
@@ -172,10 +242,23 @@ export function ResultList({ results, onDetail, profiles = RESULT_PROFILES, onAd
     ...(role !== 'all' ? [{ key: 'role', label: `角色：${role}`, onRemove: () => setRole('all') }] : []),
   ]
 
-  const onAdd = (id: string) => {
+  const setBusyAction = (id: string, action: 'lead' | 'campaign' | undefined) => {
+    setBusyActions((prev) => {
+      const next = { ...prev }
+      if (action) {
+        next[id] = action
+      } else {
+        delete next[id]
+      }
+      return next
+    })
+  }
+
+  const onAdd = async (id: string) => {
     const c = results.find((x) => x.id === id)
     try {
-      onAddLead?.(id)
+      setBusyAction(id, 'lead')
+      await onAddLead?.(id)
       setAddedIds((prev) => ({ ...prev, [id]: true }))
       toast.success('已加入线索池', {
         description: `${c?.company ?? ''} 已保存。下一步点击「生成活动」打开情报包。`,
@@ -184,6 +267,27 @@ export function ResultList({ results, onDetail, profiles = RESULT_PROFILES, onAd
       toast.error('加入失败', {
         description: error instanceof Error ? error.message : '请重新尝试',
       })
+    } finally {
+      setBusyAction(id, undefined)
+    }
+  }
+
+  const onCampaignDraft = async (id: string) => {
+    const c = results.find((x) => x.id === id)
+    try {
+      setBusyAction(id, 'campaign')
+      await onCreateCampaignDraft?.(id)
+      setAddedIds((prev) => ({ ...prev, [id]: true }))
+      setDraftedIds((prev) => ({ ...prev, [id]: true }))
+      toast.success('活动草稿已生成', {
+        description: `${c?.company ?? ''} 已带入买家证据和触达角度。可到活动页审核。`,
+      })
+    } catch (error) {
+      toast.error('生成活动失败', {
+        description: error instanceof Error ? error.message : '请重新尝试',
+      })
+    } finally {
+      setBusyAction(id, undefined)
     }
   }
 
@@ -240,17 +344,25 @@ export function ResultList({ results, onDetail, profiles = RESULT_PROFILES, onAd
       />
 
       <ul className="mt-3 flex flex-col gap-3">
-        {filtered.map((c, i) => (
+        {filtered.map((c, i) => {
+          const added = Boolean(addedIds[c.id] || savedBuyerIds?.has(c.id))
+          const campaignDrafted = Boolean(draftedIds[c.id] || campaignDraftBuyerIds?.has(c.id))
+
+          return (
           <ResultRow
             key={c.id}
             customer={c}
             profile={profiles[c.id]}
             index={i}
-            added={Boolean(addedIds[c.id])}
+            added={added}
+            campaignDrafted={campaignDrafted}
+            busyAction={busyActions[c.id]}
             onAdd={onAdd}
             onDetail={onDetail}
+            onCampaignDraft={onCreateCampaignDraft ? onCampaignDraft : undefined}
           />
-        ))}
+          )
+        })}
         {filtered.length === 0 && (
           <li className="rounded-lg border border-dashed border-sand-300 p-8 text-center text-caption text-sand-500">
             当前筛选无结果，试试放宽国家或角色条件。

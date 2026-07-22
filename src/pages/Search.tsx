@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { History, Plus, Radar } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
@@ -40,6 +41,7 @@ type Phase = 'idle' | 'strategy' | 'searching' | 'done'
 
 /** 客户搜索（search.md：自然语言 → 策略 → 进度 → 可解释结果 → 详情抽屉） */
 export default function Search() {
+  const navigate = useNavigate()
   const [phase, setPhase] = useState<Phase>('idle')
   const [query, setQuery] = useState(DEFAULT_QUERY)
   const [strategy, setStrategy] = useState<SearchStrategy | null>(null)
@@ -166,6 +168,11 @@ export default function Search() {
     })
   }
 
+  const createCampaignDraftFromList = async (id: string) => {
+    await createCampaignDraft(id)
+    navigate('/campaigns')
+  }
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 12 }}
@@ -277,7 +284,10 @@ export default function Search() {
                 results={results}
                 profiles={resultProfiles}
                 onDetail={setDrawerId}
+                savedBuyerIds={savedBuyerIds}
+                campaignDraftBuyerIds={campaignDraftBuyerIds}
                 onAddLead={addBuyerToLeadPool}
+                onCreateCampaignDraft={createCampaignDraftFromList}
               />
             </SectionCard>
           </motion.div>
