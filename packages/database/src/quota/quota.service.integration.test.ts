@@ -124,6 +124,43 @@ describe('QuotaService', () => {
     })
   })
 
+  it('serializes an operation key across different quota buckets', async () => {
+    const seeded = await seedBucket({ limit: 5n, used: 0n })
+    const secondEntitlementKey = `phase0.test.second.${randomUUID()}`
+    await admin.entitlementDefinition.create({
+      data: { key: secondEntitlementKey, kind: 'QUOTA', description: 'Second test quota', unit: 'jobs' },
+    })
+    await admin.planEntitlement.create({
+      data: { planId: seeded.planId, planVersion: 1, entitlementKey: secondEntitlementKey, limitValue: 5n },
+    })
+    await admin.quotaBucket.create({
+      data: {
+        tenantId: seeded.context.tenantId,
+        subscriptionId: seeded.subscriptionId,
+        entitlementKey: secondEntitlementKey,
+        periodKey: '2026-07',
+        limitValue: 5n,
+      },
+    })
+
+    const results = await Promise.allSettled([
+      withTenantTransaction(seeded.context, (tx) => quotas.reserve(tx, seeded.context, {
+        entitlementKey: seeded.entitlementKey, periodKey: '2026-07', amount: 1n, operationKey: 'cross-bucket-operation',
+      })),
+      withTenantTransaction(seeded.context, (tx) => quotas.reserve(tx, seeded.context, {
+        entitlementKey: secondEntitlementKey, periodKey: '2026-07', amount: 1n, operationKey: 'cross-bucket-operation',
+      })),
+    ])
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect(results.filter((result) => result.status === 'rejected' && (result.reason as { code?: string }).code === 'QUOTA_OPERATION_CONFLICT')).toHaveLength(1)
+    await withTenantTransaction(seeded.context, async (tx) => {
+      const buckets = await tx.quotaBucket.findMany({ where: { subscriptionId: seeded.subscriptionId } })
+      expect(buckets.reduce((reserved, bucket) => reserved + bucket.reservedValue, 0n)).toBe(1n)
+      expect(await tx.usageLedger.count()).toBe(1)
+    })
+  })
+
   it('enforces tenant-leading foreign keys and RLS isolation', async () => {
     const first = await seedBucket({ limit: 5n, used: 0n })
     const second = await seedBucket({ limit: 5n, used: 0n })

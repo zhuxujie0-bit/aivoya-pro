@@ -43,6 +43,7 @@ export class QuotaService {
   ): Promise<QuotaBalance> {
     if (input.amount <= 0n) throw new QuotaError('QUOTA_INVALID_AMOUNT')
 
+    await this.lockOperation(tx, context, input.operationKey)
     const existing = await tx.usageLedger.findUnique({
       where: { tenantId_operationKey: { tenantId: context.tenantId, operationKey: input.operationKey } },
     })
@@ -94,6 +95,7 @@ export class QuotaService {
     input: SettleQuotaInput,
     action: typeof UsageAction.COMMIT | typeof UsageAction.RELEASE,
   ): Promise<QuotaBalance> {
+    await this.lockOperation(tx, context, input.operationKey)
     const existing = await tx.usageLedger.findUnique({
       where: { tenantId_operationKey: { tenantId: context.tenantId, operationKey: input.operationKey } },
     })
@@ -197,6 +199,19 @@ export class QuotaService {
     `
     if (rows.length !== 1) throw new QuotaError('QUOTA_RESERVATION_NOT_FOUND')
     return rows[0]!
+  }
+
+  private async lockOperation(
+    tx: Prisma.TransactionClient,
+    context: TenantTransactionContext,
+    operationKey: string,
+  ): Promise<void> {
+    await tx.$queryRaw<Array<{ locked: number }>>`
+      SELECT 1 AS locked
+      FROM pg_advisory_xact_lock(
+        hashtextextended(${`${context.tenantId}:${operationKey}`}, ${0n})
+      )
+    `
   }
 }
 
