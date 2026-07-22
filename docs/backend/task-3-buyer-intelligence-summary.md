@@ -196,6 +196,15 @@ Wave 16 extends the same client bridge with `createBuyerCampaignHandoff`, so con
 
 Wave 17 adds `estimateBuyerSearchUsage`, allowing connected frontends to preflight provider credits and policy limits before starting a buyer search.
 
+Wave 18 adds a local Vite dev/preview runtime:
+
+```text
+src/server/buyer-intelligence-runtime.ts
+vite.config.ts
+```
+
+`/api/v1/buyer-intelligence/*` is now mounted during local dev and preview with one shared in-memory repository per server process. Set `VITE_API_BASE_URL=http://localhost:3000` and `TRADE_DATA_PROVIDER=mock` to test the connected API workflow locally without external keys.
+
 ## Local Demo Storage
 
 Demo continuity uses local storage keys:

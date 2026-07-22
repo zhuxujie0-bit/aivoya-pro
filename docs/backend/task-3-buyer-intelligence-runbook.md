@@ -178,6 +178,30 @@ Wave 17 adds the search-estimate client method so connected deployments can show
 
 These functions require `VITE_API_BASE_URL` / backend configuration and intentionally do not fabricate local action responses. If no backend API base URL is configured, the current drawer can still use the existing local demo dossier data, but connected buyer actions must go through the server bridge so provider keys and usage records stay server-side.
 
+## Local API Runtime
+
+Wave 18 mounts the backend handler into Vite dev and preview through:
+
+```text
+src/server/buyer-intelligence-runtime.ts
+vite.config.ts
+```
+
+Local routes are available at:
+
+```text
+http://localhost:3000/api/v1/buyer-intelligence/*
+```
+
+For same-origin local testing, set:
+
+```bash
+VITE_API_BASE_URL=http://localhost:3000
+TRADE_DATA_PROVIDER=mock
+```
+
+The Vite middleware keeps one in-memory repository per dev/preview server process, so create-search, results, buyer actions, usage, and campaign handoff requests can share state during manual testing. Production still needs a durable backend/runtime deployment with a tenant-scoped repository.
+
 ## Frontend Client Bridge
 
 Wave 10 adds a frontend buyer-intelligence client at:
