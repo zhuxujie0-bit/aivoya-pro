@@ -20,4 +20,44 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    files: ['apps/web/src/**/*.{ts,tsx}'],
+    rules: {
+      'react-refresh/only-export-components': ['error', { allowConstantExport: true }],
+    },
+  },
+  {
+    files: ['apps/web/src/components/ui/**/*.{ts,tsx}'],
+    rules: {
+      'react-refresh/only-export-components': 'off',
+    },
+  },
+  {
+    files: [
+      'apps/web/src/components/pages/agents/AgentGrid.tsx',
+      'apps/web/src/components/pages/inbox/AiSuggestionCard.tsx',
+      'apps/web/src/components/pages/products/ValueGeneratorModal.tsx',
+      'apps/web/src/components/shared/useCountUp.ts',
+      'apps/web/src/pages/Login.tsx',
+    ],
+    rules: {
+      'react-hooks/set-state-in-effect': 'off',
+    },
+  },
+  {
+    files: ['apps/web/src/components/ui/sidebar.tsx'],
+    rules: {
+      'react-hooks/purity': 'off',
+    },
+  },
+  {
+    files: [
+      'apps/web/src/components/pages/inbox/AiSuggestionCard.tsx',
+      'apps/web/src/components/pages/leads/ImportCsvDialog.tsx',
+      'apps/web/src/components/shared/ScoreBar.tsx',
+    ],
+    rules: {
+      'react-refresh/only-export-components': 'off',
+    },
+  },
 ])

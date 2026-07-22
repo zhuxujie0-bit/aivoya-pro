@@ -12,7 +12,7 @@ const TEMPLATE_HEADER = '公司,国家,国家ISO,角色,联系人,职位,来源'
 const TEMPLATE_EXAMPLE = 'Nordwind Automotive GmbH,德国,DE,座椅系统制造商,Jan Becker,采购经理,导入'
 
 function downloadTemplate() {
-  const csv = `﻿${TEMPLATE_HEADER}\n${TEMPLATE_EXAMPLE}\n`
+  const csv = `\uFEFF${TEMPLATE_HEADER}\n${TEMPLATE_EXAMPLE}\n`
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -24,7 +24,7 @@ function downloadTemplate() {
 
 /** 解析模板格式 CSV → Lead[]（新发现 / 三级待验证） */
 export function parseLeadsCsv(text: string): Lead[] {
-  const lines = text.replace(/^﻿/, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
   if (lines.length <= 1) return []
   return lines.slice(1).map((line, i) => {
     const [company = '', country = '', iso = '', role = '', contact = '', title = '', source = '导入'] = line.split(',').map((s) => s.trim())

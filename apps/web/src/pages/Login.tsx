@@ -447,7 +447,7 @@ export default function Login() {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.5, delay: 0.48 }}
           >
-            © 2025 Aivoya · 宁波智航科技有限公司　浙ICP备2025000000号-1
+            © 2025 Aivoya · 宁波智航科技有限公司{'\u3000'}浙ICP备2025000000号-1
           </motion.p>
         </motion.div>
       </div>

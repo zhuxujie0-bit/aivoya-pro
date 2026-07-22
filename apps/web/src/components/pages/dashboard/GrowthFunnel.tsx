@@ -13,7 +13,7 @@ function stageColor(t: number): string {
 }
 
 /** 上月漏斗值（由 design.md §10 本期值与环比 delta 反推，供「较上月」幻影条演示） */
-export const FUNNEL_PREV: Record<string, number> = {
+const FUNNEL_PREV: Record<string, number> = {
   discovered: 10580,
   verified: 2529,
   reached: 1333,
