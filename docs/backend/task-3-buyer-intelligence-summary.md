@@ -122,6 +122,7 @@ The frontend now has typed route builders for the future backend API:
 GET  /api/v1/buyer-intelligence/providers/status
 POST /api/v1/buyer-intelligence/providers/importyeti/test
 POST /api/v1/buyer-intelligence/providers/apollo/test
+POST /api/v1/buyer-intelligence/searches/estimate
 POST /api/v1/buyer-intelligence/searches
 GET  /api/v1/buyer-intelligence/searches/:searchId/results
 GET  /api/v1/buyer-intelligence/buyers/:buyerId
@@ -163,6 +164,14 @@ src/server/buyer-intelligence-provider.ts
 ```
 
 The API search route now resolves mock versus ImportYeti live execution through server configuration. Mock mode still works with no external keys. When `TRADE_DATA_PROVIDER=importyeti`, `IMPORTYETI_API_KEY`, and an optional `IMPORTYETI_SEARCH_URL` are configured, the handler performs the live fetch server-side, normalizes the response into buyer-intelligence contracts, preserves provider request IDs and usage credits, and returns safe typed provider errors on upstream failure.
+
+Wave 13 adds usage preflight and credit controls:
+
+```text
+src/server/buyer-intelligence-usage-policy.ts
+```
+
+The backend can now estimate a buyer search through `POST /api/v1/buyer-intelligence/searches/estimate` without calling the provider, then block new provider calls with `BUYER_INTELLIGENCE_PROVIDER_KILL_SWITCH`, `BUYER_INTELLIGENCE_DAILY_CREDIT_LIMIT`, `BUYER_INTELLIGENCE_MONTHLY_CREDIT_LIMIT`, or `BUYER_INTELLIGENCE_SEARCH_CREDIT_LIMIT`.
 
 ## Local Demo Storage
 

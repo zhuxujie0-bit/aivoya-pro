@@ -77,6 +77,10 @@ IMPORTYETI_CONCURRENCY_LIMIT=3
 IMPORTYETI_SEARCH_CREDIT_COST=0.2
 IMPORTYETI_PROFILE_CREDIT_COST=1
 IMPORTYETI_SHIPMENT_CREDIT_COST=1
+BUYER_INTELLIGENCE_PROVIDER_KILL_SWITCH=false
+BUYER_INTELLIGENCE_DAILY_CREDIT_LIMIT=
+BUYER_INTELLIGENCE_MONTHLY_CREDIT_LIMIT=
+BUYER_INTELLIGENCE_SEARCH_CREDIT_LIMIT=
 ```
 
 The API key must stay server-side. Do not expose it through `VITE_` variables.
@@ -110,6 +114,25 @@ The backend search route now resolves a provider before executing a buyer search
 
 No browser code receives the ImportYeti API key or raw upstream response.
 The current UI continues to read the same normalized search-run shape.
+
+## Usage Preflight And Limits
+
+Wave 13 adds provider usage preflight controls at:
+
+```text
+src/server/buyer-intelligence-usage-policy.ts
+```
+
+The backend can now estimate and guard a buyer search before a provider fetch:
+
+- `POST /api/v1/buyer-intelligence/searches/estimate` returns estimated provider credits and whether execution is allowed.
+- `BUYER_INTELLIGENCE_PROVIDER_KILL_SWITCH=true` blocks provider execution before any live fetch.
+- `BUYER_INTELLIGENCE_DAILY_CREDIT_LIMIT` blocks new provider calls that would exceed same-day usage.
+- `BUYER_INTELLIGENCE_MONTHLY_CREDIT_LIMIT` blocks new provider calls that would exceed same-month usage.
+- `BUYER_INTELLIGENCE_SEARCH_CREDIT_LIMIT` blocks a single search estimate that is too expensive.
+- Cache hits and idempotency hits still return before policy enforcement because they do not spend provider credits.
+
+Blocked searches return typed provider errors without exposing keys or making upstream calls.
 
 ## Frontend Client Bridge
 
@@ -196,6 +219,7 @@ Implemented route contracts:
 GET  /api/v1/buyer-intelligence/providers/status
 POST /api/v1/buyer-intelligence/providers/importyeti/test
 POST /api/v1/buyer-intelligence/providers/apollo/test
+POST /api/v1/buyer-intelligence/searches/estimate
 POST /api/v1/buyer-intelligence/searches
 GET  /api/v1/buyer-intelligence/searches/:searchId/results
 GET  /api/v1/buyer-intelligence/buyers/:buyerId
@@ -211,6 +235,7 @@ Current handler behavior:
 - Record provider usage and cache state for the local handler store.
 - Return normalized buyer-intelligence contracts, not raw ImportYeti or Apollo response objects.
 - Fall back to demo/mock mode when provider configuration is absent.
+- Estimate and enforce configured buyer-intelligence credit limits before new provider calls.
 - Test ImportYeti connectivity with `IMPORTYETI_DIAGNOSTIC_URL` or the default `https://data.importyeti.com/v1.0/companies/company-id-example`.
 - Test Apollo connectivity only when `CONTACT_DATA_PROVIDER=apollo`, `APOLLO_API_KEY`, and `APOLLO_DIAGNOSTIC_URL` are configured.
 

@@ -236,4 +236,118 @@ describe("buyer intelligence server API", () => {
       }),
     ])
   })
+
+  it("estimates buyer search usage without calling the live provider", async () => {
+    const fetchSpy = vi.fn()
+    const context = createBuyerIntelligenceServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "iy_live_secret",
+        IMPORTYETI_SEARCH_CREDIT_COST: "0.4",
+        BUYER_INTELLIGENCE_DAILY_CREDIT_LIMIT: "3",
+        BUYER_INTELLIGENCE_MONTHLY_CREDIT_LIMIT: "20",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+
+    const response = await handleBuyerIntelligenceApiRequest(apiRequest(
+      BUYER_INTELLIGENCE_API_ENDPOINTS.searchEstimate,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": "estimate-hvac" },
+        body: JSON.stringify({ query: "HVAC distributors in Texas", maxResults: 20 }),
+      },
+    ), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body).toMatchObject({
+      ok: true,
+      estimate: {
+        providerId: "importyeti",
+        credits: 0.4,
+        estimated: true,
+      },
+      policy: {
+        canExecute: true,
+        estimatedCredits: 0.4,
+        dailyCreditsRemainingAfterEstimate: 2.6,
+      },
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(JSON.stringify(body)).not.toContain("iy_live_secret")
+  })
+
+  it("blocks buyer search execution before provider fetch when the kill switch is enabled", async () => {
+    const fetchSpy = vi.fn()
+    const context = createBuyerIntelligenceServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "iy_live_secret",
+        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery-bol/",
+        BUYER_INTELLIGENCE_PROVIDER_KILL_SWITCH: "true",
+      },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleBuyerIntelligenceApiRequest(apiRequest(BUYER_INTELLIGENCE_API_ENDPOINTS.searches, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "blocked-kill-switch" },
+      body: JSON.stringify({ query: "HVAC distributors in Texas", maxResults: 20 }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(503)
+    expect(body.error).toMatchObject({
+      providerId: "buyer-intelligence-usage-policy",
+      category: "provider_unavailable",
+      retryable: true,
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(JSON.stringify(body)).not.toContain("iy_live_secret")
+  })
+
+  it("blocks buyer search execution before provider fetch when daily credit limit would be exceeded", async () => {
+    const store = createInMemoryBuyerIntelligenceStore()
+    await store.appendUsageRecord({
+      providerId: "importyeti",
+      operation: "trade_search",
+      credits: 0.95,
+      totalCallCount: 1,
+      cachedCallCount: 0,
+      newCallCount: 1,
+      notes: [],
+      estimated: false,
+      recordedAt: "2026-07-22T07:30:00.000Z",
+    })
+    const fetchSpy = vi.fn()
+    const context = createBuyerIntelligenceServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "iy_live_secret",
+        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery-bol/",
+        IMPORTYETI_SEARCH_CREDIT_COST: "0.2",
+        BUYER_INTELLIGENCE_DAILY_CREDIT_LIMIT: "1",
+      },
+      fetch: fetchSpy,
+      store,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+
+    const response = await handleBuyerIntelligenceApiRequest(apiRequest(BUYER_INTELLIGENCE_API_ENDPOINTS.searches, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "blocked-daily-limit" },
+      body: JSON.stringify({ query: "HVAC distributors in Texas", maxResults: 20 }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(402)
+    expect(body.error).toMatchObject({
+      providerId: "buyer-intelligence-usage-policy",
+      category: "credit_exhausted",
+      retryable: false,
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
 })

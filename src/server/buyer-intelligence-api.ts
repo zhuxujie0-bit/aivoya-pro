@@ -14,6 +14,12 @@ import {
   type BuyerIntelligenceSearchProvider,
 } from "./buyer-intelligence-provider"
 import {
+  buildBuyerUsagePolicy,
+  evaluateBuyerUsagePolicy,
+  type BuyerUsagePolicyDecision,
+  type BuyerUsagePolicyEnv,
+} from "./buyer-intelligence-usage-policy"
+import {
   buildCachedUsageRecord,
   buildStoredBuyerSearch,
   createInMemoryBuyerIntelligenceRepository,
@@ -22,7 +28,7 @@ import {
   type StoredBuyerSearch,
 } from "./buyer-intelligence-repository"
 
-export interface BuyerIntelligenceServerEnv extends BuyerProviderEnv {
+export interface BuyerIntelligenceServerEnv extends BuyerProviderEnv, BuyerUsagePolicyEnv {
   IMPORTYETI_DIAGNOSTIC_URL?: string
   IMPORTYETI_SEARCH_URL?: string
   APOLLO_DIAGNOSTIC_URL?: string
@@ -82,6 +88,10 @@ export async function handleBuyerIntelligenceApiRequest(
 
   if (path === BUYER_INTELLIGENCE_API_ENDPOINTS.searches) {
     return requireMethod(request, "POST") ?? handleCreateBuyerSearch(request, context)
+  }
+
+  if (path === BUYER_INTELLIGENCE_API_ENDPOINTS.searchEstimate) {
+    return requireMethod(request, "POST") ?? handleBuyerSearchEstimate(request, context)
   }
 
   if (path === BUYER_INTELLIGENCE_API_ENDPOINTS.usage) {
@@ -148,22 +158,10 @@ function handleProviderStatus(context: BuyerIntelligenceServerContext): Response
 }
 
 async function handleCreateBuyerSearch(request: Request, context: BuyerIntelligenceServerContext): Promise<Response> {
-  const parsedBody = await parseJsonBody(request)
-  if (!parsedBody.ok) return jsonResponse(parsedBody.body, parsedBody.status)
+  const parsedInput = await parseSearchInput(request)
+  if (!parsedInput.ok) return jsonResponse(parsedInput.body, parsedInput.status)
 
-  const query = normalizeQuery(stringValue(parsedBody.value.query))
-  if (!query) {
-    return jsonResponse({
-      ok: false,
-      error: {
-        category: "validation_failed",
-        message: "query is required.",
-        retryable: false,
-      },
-    }, 400)
-  }
-
-  const maxResults = clampInt(numberValue(parsedBody.value.maxResults) ?? 20, 1, 100)
+  const { query, maxResults } = parsedInput
   const idempotencyKey = normalizeQuery(request.headers.get("Idempotency-Key") ?? "") || `search:${stableHash(`${query}:${maxResults}`)}`
   const existingSearchId = await context.repository.getSearchIdByIdempotencyKey(idempotencyKey)
   if (existingSearchId) {
@@ -187,12 +185,27 @@ async function handleCreateBuyerSearch(request: Request, context: BuyerIntellige
   }
 
   let run: DemoBuyerSearchRun
+  const provider = context.provider ?? createBuyerIntelligenceProvider({
+    env: context.env,
+    fetch: context.fetch,
+    now: context.now,
+  })
+  const usageDecision = await estimateSearchUsageDecision({ query, maxResults, provider, context })
+  if (!usageDecision.canExecute) {
+    return jsonResponse({
+      ok: false,
+      error: providerError(
+        "buyer-intelligence-usage-policy",
+        usageDecision.category ?? "credit_exhausted",
+        usageDecision.message ?? "Buyer-intelligence usage policy blocked this provider call.",
+        usageDecision.retryable ?? false,
+        usageDecision.statusCode,
+      ),
+      policy: usageDecision,
+    }, usageDecision.statusCode ?? 402)
+  }
+
   try {
-    const provider = context.provider ?? createBuyerIntelligenceProvider({
-      env: context.env,
-      fetch: context.fetch,
-      now: context.now,
-    })
     const result = await provider.search({
       query,
       maxResults,
@@ -242,6 +255,31 @@ async function handleCreateBuyerSearch(request: Request, context: BuyerIntellige
   })
 
   return jsonResponse(buildSearchResponse(stored, "miss"), 201)
+}
+
+async function handleBuyerSearchEstimate(request: Request, context: BuyerIntelligenceServerContext): Promise<Response> {
+  const parsedInput = await parseSearchInput(request)
+  if (!parsedInput.ok) return jsonResponse(parsedInput.body, parsedInput.status)
+
+  const provider = context.provider ?? createBuyerIntelligenceProvider({
+    env: context.env,
+    fetch: context.fetch,
+    now: context.now,
+  })
+  const estimate = provider.estimateUsage(buildTradeSearchEstimateInput(parsedInput.query, parsedInput.maxResults))
+  const records = await context.repository.listUsageRecords()
+  const policy = evaluateBuyerUsagePolicy({
+    policy: buildBuyerUsagePolicy(context.env),
+    estimate,
+    records,
+    now: context.now(),
+  })
+
+  return jsonResponse({
+    ok: true,
+    estimate,
+    policy,
+  })
 }
 
 async function handleSearchResults(searchId: string, context: BuyerIntelligenceServerContext): Promise<Response> {
@@ -341,6 +379,31 @@ async function handleCampaignHandoff(buyerId: string, context: BuyerIntelligence
     handoff,
     cacheState: "miss",
   })
+}
+
+async function estimateSearchUsageDecision(input: {
+  query: string
+  maxResults: number
+  provider: BuyerIntelligenceSearchProvider
+  context: BuyerIntelligenceServerContext
+}): Promise<BuyerUsagePolicyDecision> {
+  const estimate = input.provider.estimateUsage(buildTradeSearchEstimateInput(input.query, input.maxResults))
+  const records = await input.context.repository.listUsageRecords()
+  return evaluateBuyerUsagePolicy({
+    policy: buildBuyerUsagePolicy(input.context.env),
+    estimate,
+    records,
+    now: input.context.now(),
+  })
+}
+
+function buildTradeSearchEstimateInput(query: string, maxResults: number) {
+  return {
+    productKeyword: query,
+    synonyms: [],
+    excludedTerms: [],
+    maxResults,
+  }
 }
 
 async function handleProviderDiagnostic(
@@ -476,6 +539,36 @@ function buildApolloDiagnosticConfig(env: BuyerIntelligenceServerEnv):
       "Accept": "application/json",
       "Authorization": `Bearer ${env.APOLLO_API_KEY}`,
     },
+  }
+}
+
+async function parseSearchInput(request: Request): Promise<
+  | { ok: true; query: string; maxResults: number }
+  | { ok: false; status: number; body: Record<string, unknown> }
+> {
+  const parsedBody = await parseJsonBody(request)
+  if (!parsedBody.ok) return parsedBody
+
+  const query = normalizeQuery(stringValue(parsedBody.value.query))
+  if (!query) {
+    return {
+      ok: false,
+      status: 400,
+      body: {
+        ok: false,
+        error: {
+          category: "validation_failed",
+          message: "query is required.",
+          retryable: false,
+        },
+      },
+    }
+  }
+
+  return {
+    ok: true,
+    query,
+    maxResults: clampInt(numberValue(parsedBody.value.maxResults) ?? 20, 1, 100),
   }
 }
 

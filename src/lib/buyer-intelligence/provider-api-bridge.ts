@@ -5,6 +5,7 @@ export const BUYER_INTELLIGENCE_API_ENDPOINTS = {
   importYetiTest: "/api/v1/buyer-intelligence/providers/importyeti/test",
   apolloTest: "/api/v1/buyer-intelligence/providers/apollo/test",
   searches: "/api/v1/buyer-intelligence/searches",
+  searchEstimate: "/api/v1/buyer-intelligence/searches/estimate",
   searchResults: (searchId: string) => `/api/v1/buyer-intelligence/searches/${encodeURIComponent(searchId)}/results`,
   buyerDossier: (buyerId: string) => `/api/v1/buyer-intelligence/buyers/${encodeURIComponent(buyerId)}`,
   campaignHandoff: (buyerId: string) => `/api/v1/buyer-intelligence/buyers/${encodeURIComponent(buyerId)}/campaign-handoff`,
@@ -47,6 +48,30 @@ export function buildBuyerSearchApiRequest(input: {
       query: normalizeQuery(input.query),
       maxResults: clampInt(input.maxResults, 1, 100),
       mode: "provider_or_demo",
+    },
+  }
+}
+
+export function buildBuyerSearchEstimateApiRequest(input: {
+  query: string
+  searchJobId: string
+  maxResults: number
+}): BuyerApiRequest<{
+  query: string
+  maxResults: number
+  mode: "estimate_only"
+}> {
+  return {
+    method: "POST",
+    url: BUYER_INTELLIGENCE_API_ENDPOINTS.searchEstimate,
+    headers: {
+      "Content-Type": "application/json",
+      "Idempotency-Key": input.searchJobId,
+    },
+    body: {
+      query: normalizeQuery(input.query),
+      maxResults: clampInt(input.maxResults, 1, 100),
+      mode: "estimate_only",
     },
   }
 }
