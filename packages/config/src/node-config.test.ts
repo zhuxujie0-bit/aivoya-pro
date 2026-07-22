@@ -137,4 +137,40 @@ describe('loadNodeConfig', () => {
       UPLOAD_PART_SIZE_BYTES: '5242880',
     }, 'api')).toThrow(/10,000/)
   })
+
+  it('loads bounded server-only LLM configuration', () => {
+    const config = loadNodeConfig({
+      ...base,
+      LLM_BASE_URL: 'https://llm.example/v1',
+      LLM_API_KEY: 'llm-secret',
+      LLM_MODEL: 'structured-model',
+      LLM_TIMEOUT_MS: '45000',
+      LLM_MAX_INPUT_CHARACTERS: '120000',
+      LLM_MAX_OUTPUT_TOKENS: '2048',
+    }, 'worker')
+
+    expect(config.llm).toEqual({
+      enabled: true,
+      baseUrl: 'https://llm.example/v1',
+      apiKey: 'llm-secret',
+      model: 'structured-model',
+      timeoutMs: 45_000,
+      maxInputCharacters: 120_000,
+      maxOutputTokens: 2_048,
+    })
+  })
+
+  it('requires complete LLM configuration in production Phase 1', () => {
+    expect(() => loadNodeConfig({
+      ...base,
+      NODE_ENV: 'production',
+      APP_ENV: 'production',
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'https://storage.example',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya-prod',
+    }, 'worker')).toThrow(/LLM_BASE_URL.*LLM_API_KEY.*LLM_MODEL/)
+  })
 })

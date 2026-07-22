@@ -32,6 +32,15 @@ export interface NodeConfig {
     maxBytes: number
     partSizeBytes: number
   }>
+  readonly llm: Readonly<{
+    enabled: boolean
+    baseUrl: string | undefined
+    apiKey: string | undefined
+    model: string | undefined
+    timeoutMs: number
+    maxInputCharacters: number
+    maxOutputTokens: number
+  }>
   readonly sentry: Readonly<{
     dsn: string | undefined
     environment: string
@@ -81,6 +90,12 @@ const EnvironmentInputSchema = z.object({
   UPLOAD_TTL_SECONDS: z.coerce.number().int().positive().max(86_400).default(86_400),
   UPLOAD_MAX_BYTES: z.coerce.number().int().positive().max(5_497_558_138_880).default(1_073_741_824),
   UPLOAD_PART_SIZE_BYTES: z.coerce.number().int().min(5_242_880).max(5_368_709_120).default(8_388_608),
+  LLM_BASE_URL: z.string().url().optional(),
+  LLM_API_KEY: z.string().min(1).optional(),
+  LLM_MODEL: z.string().min(1).optional(),
+  LLM_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(30_000),
+  LLM_MAX_INPUT_CHARACTERS: z.coerce.number().int().positive().max(1_000_000).default(200_000),
+  LLM_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().max(32_768).default(4_096),
   MAILPIT_HEALTH_URL: z.string().url().optional(),
   BULLMQ_PREFIX: z.string().min(1).optional(),
   WORKER_ROLES: z.string().default('processors,outbox,reconciler'),
@@ -140,6 +155,17 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       .filter(([, value]) => !value)
       .map(([name]) => name)
     if (missing.length > 0) throw new Error(`${missing.join(', ')} required when PHASE_ONE_ENABLED=true`)
+  }
+  const requiredLlmSettings = [
+    ['LLM_BASE_URL', parsed.LLM_BASE_URL],
+    ['LLM_API_KEY', parsed.LLM_API_KEY],
+    ['LLM_MODEL', parsed.LLM_MODEL],
+  ] as const
+  const missingLlmSettings = requiredLlmSettings.filter(([, value]) => !value).map(([name]) => name)
+  const hasAnyLlmSetting = requiredLlmSettings.some(([, value]) => Boolean(value))
+  if ((hasAnyLlmSetting || (parsed.APP_ENV === 'production' && parsed.PHASE_ONE_ENABLED))
+    && missingLlmSettings.length > 0) {
+    throw new Error(`${missingLlmSettings.join(', ')} required for LLM configuration`)
   }
   if (Math.ceil(parsed.UPLOAD_MAX_BYTES / parsed.UPLOAD_PART_SIZE_BYTES) > 10_000) {
     throw new Error('UPLOAD_MAX_BYTES requires more than 10,000 multipart parts')
@@ -207,6 +233,15 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       uploadTtlSeconds: parsed.UPLOAD_TTL_SECONDS,
       maxBytes: parsed.UPLOAD_MAX_BYTES,
       partSizeBytes: parsed.UPLOAD_PART_SIZE_BYTES,
+    },
+    llm: {
+      enabled: missingLlmSettings.length === 0,
+      baseUrl: parsed.LLM_BASE_URL,
+      apiKey: parsed.LLM_API_KEY,
+      model: parsed.LLM_MODEL,
+      timeoutMs: parsed.LLM_TIMEOUT_MS,
+      maxInputCharacters: parsed.LLM_MAX_INPUT_CHARACTERS,
+      maxOutputTokens: parsed.LLM_MAX_OUTPUT_TOKENS,
     },
     sentry: {
       dsn: parsed.SENTRY_DSN,
