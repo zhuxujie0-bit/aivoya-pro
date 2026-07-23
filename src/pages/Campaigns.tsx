@@ -99,7 +99,7 @@ export default function Campaigns() {
                 买家情报待启动活动
               </p>
               <p className="mt-0.5 text-caption text-sand-600">
-                来自客户搜索的 ImportYeti 情报，已带入推荐文案、联系人筛选和证据。
+                来自客户搜索的买家情报，已带入推荐文案、联系人筛选和证据。
               </p>
             </div>
             <span className="rounded-full bg-white px-2.5 py-1 font-mono text-caption text-pine-700">

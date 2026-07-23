@@ -84,7 +84,7 @@ export class BuyerProviderSearchError extends Error {
 }
 
 const IMPORTYETI_DEFAULT_BASE_URL = "https://data.importyeti.com"
-const DEFAULT_IMPORTYETI_SEARCH_CREDIT_COST = 0.2
+const DEFAULT_IMPORTYETI_SEARCH_CREDIT_COST_PER_10_RECORDS = 1
 const AS_OF_DATE = "2026-07-22T00:00:00.000Z"
 
 export function createBuyerIntelligenceProvider(
@@ -170,15 +170,13 @@ function createImportYetiSearchProvider(context: BuyerIntelligenceProviderContex
       }
 
       const searchJobId = `buyer-search-live-${stableHash(`${input.query}:${input.maxResults}:${input.requestId}`)}`
-      const url = resolveImportYetiSearchUrl(context.env)
+      const url = buildImportYetiSearchUrl(context.env, input)
       const response = await context.fetch(url, {
-        method: "POST",
+        method: "GET",
         headers: {
           "Accept": "application/json",
-          "Content-Type": "application/json",
-          "X-API-KEY": context.env.IMPORTYETI_API_KEY ?? "",
+          "IYApiKey": context.env.IMPORTYETI_API_KEY ?? "",
         },
-        body: JSON.stringify(buildLiveSearchRequest(input)),
       })
       const requestId = readRequestId(response) ?? input.requestId
       const responsePayload = await safeReadJson(response)
@@ -207,6 +205,7 @@ function createImportYetiSearchProvider(context: BuyerIntelligenceProviderContex
         requestId,
         recordedAt: context.now(),
         responsePayload,
+        maxResults: input.maxResults,
         searchCreditCost: parseCreditCost(context.env.IMPORTYETI_SEARCH_CREDIT_COST),
       })
       return {
@@ -240,7 +239,7 @@ function createImportYetiSearchProvider(context: BuyerIntelligenceProviderContex
       const estimated = estimateImportYetiUsage({
         maxResults: input.maxResults ?? 20,
       }, {
-        searchCreditCost: parseCreditCost(context.env.IMPORTYETI_SEARCH_CREDIT_COST),
+        searchCreditCost: estimateImportYetiSearchCredits(input.maxResults ?? 20, parseCreditCost(context.env.IMPORTYETI_SEARCH_CREDIT_COST)),
         profileCreditCost: 1,
         shipmentCreditCost: 1,
       })
@@ -268,24 +267,27 @@ function normalizeImportYetiBuyerRecord(
   },
   index: number,
 ): NormalizedBuyerResult | null {
-  const name = firstString(record, ["companyName", "company_name", "importerName", "importer_name", "buyerName", "buyer_name", "name"])
+  const name = firstString(record, ["companyName", "company_name", "importerName", "importer_name", "buyerName", "buyer_name", "name", "key", "title"])
   if (!name) return null
 
-  const id = firstString(record, ["id", "companyId", "company_id", "importerId", "importer_id"]) ?? `importyeti-${stableHash(name)}`
+  const id = normalizeImportYetiExternalId(firstString(record, ["id", "companyId", "company_id", "importerId", "importer_id", "company_link"])) ?? `importyeti-${stableHash(name)}`
   const legalName = firstString(record, ["legalName", "legal_name"])
-  const domain = normalizeDomain(firstString(record, ["domain", "website", "url"]))
+  const domain = normalizeDomain(firstString(record, ["domain", "website", "url", "company_website", "companyWebsite"]))
+  const address = firstString(record, ["address", "company_address", "address_plain"])
   const city = firstString(record, ["city", "headquartersCity", "headquarters_city"])
-  const state = firstString(record, ["state", "region", "province", "headquartersState", "headquarters_state"])
-  const country = firstString(record, ["country", "headquartersCountry", "headquarters_country"]) ?? "United States"
+  const state = firstString(record, ["state", "region", "province", "headquartersState", "headquarters_state"]) || stateFromAddress(address)
+  const country = firstString(record, ["country", "company_country", "headquartersCountry", "headquarters_country"]) ?? "United States"
   const buyerType = normalizeBuyerType(firstString(record, ["buyerType", "buyer_type", "type", "companyType", "company_type"]))
-  const productDescriptions = uniqueStrings(firstArray(record, ["productDescriptions", "product_descriptions", "topProducts", "top_products", "products"]))
-  const hsCodes = uniqueStrings(firstArray(record, ["hsCodes", "hs_codes", "topHsCodes", "top_hs_codes"])).filter(isHsCode)
+  const productDescriptions = uniqueStrings(firstArray(record, ["productDescriptions", "product_descriptions", "product_description", "topProducts", "top_products", "products"]))
+  const hsCodes = uniqueStrings(firstArray(record, ["hsCodes", "hs_codes", "hs_code", "topHsCodes", "top_hs_codes"])).filter(isHsCode)
   const latestDate = normalizeDate(firstString(record, ["latestShipmentDate", "latest_shipment_date", "lastShipmentDate", "last_shipment_date"]))
-  const shipmentCount = firstNumber(record, ["shipmentCount12Months", "shipment_count_12_months", "shipments12m", "shipments_12m", "shipmentCount"]) ?? 0
+  const shipmentCount = firstNumber(record, ["shipmentCount12Months", "shipment_count_12_months", "shipments12m", "shipments_12m", "shipmentCount", "matching_shipments", "doc_count", "company_total_shipments", "total_shipments"]) ?? 0
   const previousShipmentCount = firstNumber(record, ["previousShipmentCount12Months", "previous_shipment_count_12_months", "previousShipments12m", "previous_shipments_12m"]) ?? shipmentCount
   const chinaShipmentCount = firstNumber(record, ["chinaShipmentCount12Months", "china_shipment_count_12_months", "chinaShipments12m", "china_shipments_12m"])
-  const supplierCount = Math.max(0, firstNumber(record, ["supplierCount", "supplier_count", "suppliers"]) ?? 0)
+    ?? bucketCountByKey(firstArray(record, ["supplier_country", "origin_country", "originCountries"]), "China")
+  const supplierCount = Math.max(0, firstNumber(record, ["supplierCount", "supplier_count", "suppliers", "total_suppliers"]) ?? 0)
   const supplierConcentration = normalizeShare(firstNumber(record, ["topSupplierShare", "top_supplier_share", "supplierConcentration", "supplier_concentration"]))
+    || inferTopBucketShare(firstArray(record, ["supplier", "suppliers", "supplier_name"]), shipmentCount)
   const evidenceId = `${id}-trade-summary`
   const observedAt = latestDate ?? context.now
   const evidence: EvidenceClaim[] = [{
@@ -397,20 +399,6 @@ function normalizeImportYetiBuyerRecord(
   }
 }
 
-function buildLiveSearchRequest(input: BuyerProviderSearchInput) {
-  return {
-    query: input.query,
-    q: input.query,
-    limit: input.maxResults,
-    filters: {
-      shipmentDirection: "imports",
-      destinationCountry: "United States",
-    },
-    include: ["company", "shipment_summary", "trade_relationships"],
-    requestId: input.requestId,
-  }
-}
-
 function buildLiveStrategy(
   query: string,
   maxResults: number,
@@ -447,7 +435,7 @@ function buildLiveStrategy(
       sourceMode: "live",
     }],
     providerCallEstimate: 1,
-    creditEstimate: DEFAULT_IMPORTYETI_SEARCH_CREDIT_COST,
+    creditEstimate: estimateImportYetiSearchCredits(maxResults, DEFAULT_IMPORTYETI_SEARCH_CREDIT_COST_PER_10_RECORDS),
     cachedCallCount: 0,
     newCallCount: 1,
   }
@@ -463,14 +451,14 @@ function buildLiveStrategy(
     }),
     providerStrategy,
     sourcePlan: [
-      { provider: "ImportYeti", mode: "connected", purpose: "执行服务端买家进口记录搜索并标准化结果", expectedCalls: 1 },
-      { provider: "Google", mode: "manual", purpose: "生成官网、采购页和近期信号核验查询", expectedCalls: buyerCount },
-      { provider: "Apollo", mode: "manual", purpose: "生成联系人筛选包，后续可接入 Apollo 执行", expectedCalls: buyerCount },
-      { provider: "LinkedIn", mode: "manual", purpose: "生成 Sales Navigator 人工搜索条件，不做未授权抓取", expectedCalls: buyerCount },
+      { provider: "买家信号", mode: "connected", purpose: "执行服务端买家进口记录搜索并标准化结果", expectedCalls: 1 },
+      { provider: "公开网页核验", mode: "manual", purpose: "生成官网、采购页和近期信号核验查询", expectedCalls: buyerCount },
+      { provider: "联系人补全", mode: "manual", purpose: "生成联系人筛选包，后续可接入联系人补全能力执行", expectedCalls: buyerCount },
+      { provider: "职业网络检索", mode: "manual", purpose: "生成职业网络人工搜索条件，不做未授权抓取", expectedCalls: buyerCount },
     ],
     notes: [
-      "ImportYeti live responses are normalized on the server before reaching the UI.",
-      "Apollo, Google and LinkedIn remain manual enrichment packages until approved provider adapters are connected.",
+      "实时买家信号会先在服务端标准化，再返回 UI。",
+      "联系人、公开网页与职业网络能力在合规接入前保持手动包模式。",
     ],
   }
 }
@@ -532,6 +520,7 @@ function buildLiveUsageRecord(input: {
   requestId: string
   recordedAt: string
   responsePayload: unknown
+  maxResults: number
   searchCreditCost: number
 }): ProviderUsageRecord {
   const payload = asRecord(input.responsePayload)
@@ -540,7 +529,7 @@ function buildLiveUsageRecord(input: {
   return {
     providerId: "importyeti",
     operation: "trade_search",
-    credits: requestCost ?? input.searchCreditCost,
+    credits: requestCost ?? estimateImportYetiSearchCredits(input.maxResults, input.searchCreditCost),
     totalCallCount: 1,
     cachedCallCount: 0,
     newCallCount: 1,
@@ -573,10 +562,10 @@ function limitRunResults(run: DemoBuyerSearchRun, maxResults: number): DemoBuyer
 function extractProviderRecords(payload: unknown): Record<string, unknown>[] {
   const record = asRecord(payload)
   const direct = firstArray(record, ["results", "data", "companies", "buyers", "items"])
-  if (direct.length > 0) return direct.map(asRecord).filter(hasKeys)
+  if (direct.length > 0) return flattenProviderRows(direct)
   const nested = asRecord(record.data)
-  const nestedItems = firstArray(nested, ["results", "companies", "buyers", "items"])
-  return nestedItems.map(asRecord).filter(hasKeys)
+  const nestedItems = firstArray(nested, ["results", "data", "companies", "buyers", "items"])
+  return flattenProviderRows(nestedItems)
 }
 
 function deriveSearchRegion(query: string, buyers: readonly NormalizedBuyerResult[]): BuyerSearchRegion {
@@ -591,6 +580,11 @@ function deriveSearchRegion(query: string, buyers: readonly NormalizedBuyerResul
 function detectState(query: string): string | undefined {
   const match = US_STATE_NAMES.find((state) => new RegExp(`\\b${escapeRegExp(state)}\\b`, "i").test(query))
   return match
+}
+
+function stateFromAddress(address: string | undefined): string | undefined {
+  if (!address) return undefined
+  return US_STATE_NAMES.find((state) => new RegExp(`\\b${escapeRegExp(state)}\\b`, "i").test(address))
 }
 
 function roleRecommendationsForBuyerType(buyerType: BuyerType): {
@@ -660,10 +654,18 @@ function freshnessFromDate(value: string | undefined): NormalizedBuyerResult["fr
   return "stale"
 }
 
-function resolveImportYetiSearchUrl(env: BuyerIntelligenceProviderEnv): string {
-  if (env.IMPORTYETI_SEARCH_URL) return env.IMPORTYETI_SEARCH_URL
-  const baseUrl = trimTrailingSlash(env.IMPORTYETI_BASE_URL || IMPORTYETI_DEFAULT_BASE_URL)
-  return `${baseUrl}/v1.0/powerquery-bol/`
+function buildImportYetiSearchUrl(env: BuyerIntelligenceProviderEnv, input: BuyerProviderSearchInput): string {
+  const endpoint = env.IMPORTYETI_SEARCH_URL || `${trimTrailingSlash(env.IMPORTYETI_BASE_URL || IMPORTYETI_DEFAULT_BASE_URL)}/v1.0/powerquery/us-import/companies`
+  const url = new URL(endpoint)
+  setSearchParamIfMissing(url, "page_size", String(Math.max(1, Math.min(100, Math.round(input.maxResults)))))
+  setSearchParamIfMissing(url, "offset", "0")
+  setSearchParamIfMissing(url, "product_description", input.query)
+  setSearchParamIfMissing(url, "supplier_country", "China")
+  return url.toString()
+}
+
+function setSearchParamIfMissing(url: URL, key: string, value: string): void {
+  if (!url.searchParams.has(key)) url.searchParams.set(key, value)
 }
 
 async function safeReadJson(response: Response): Promise<unknown> {
@@ -697,8 +699,8 @@ function isRetryableStatus(status: number): boolean {
 
 function firstString(record: Record<string, unknown>, keys: readonly string[]): string | undefined {
   for (const key of keys) {
-    const value = record[key]
-    if (typeof value === "string" && value.trim()) return value.trim()
+    const value = stringFromProviderValue(record[key])
+    if (value) return value
   }
   return undefined
 }
@@ -721,7 +723,7 @@ function firstArray(record: Record<string, unknown>, keys: readonly string[]): u
 }
 
 function uniqueStrings(values: readonly unknown[]): string[] {
-  return [...new Set(values.filter((value): value is string => typeof value === "string" && value.trim().length > 0).map((value) => value.trim()))]
+  return [...new Set(values.map(stringFromProviderValue).filter((value): value is string => Boolean(value)))]
 }
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -730,6 +732,50 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function hasKeys(record: Record<string, unknown>): boolean {
   return Object.keys(record).length > 0
+}
+
+function flattenProviderRows(values: readonly unknown[]): Record<string, unknown>[] {
+  return values.flatMap((value) => Array.isArray(value) ? value : [value]).map(asRecord).filter(hasKeys)
+}
+
+function stringFromProviderValue(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim()) return value.trim()
+  if (typeof value === "number" && Number.isFinite(value)) return String(value)
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const clean = stringFromProviderValue(item)
+      if (clean) return clean
+    }
+  }
+  if (!value || typeof value !== "object") return undefined
+  const record = asRecord(value)
+  for (const key of ["key", "value", "name", "title", "website", "domain"]) {
+    const clean = stringFromProviderValue(record[key])
+    if (clean) return clean
+  }
+  return undefined
+}
+
+function normalizeImportYetiExternalId(value: string | undefined): string | undefined {
+  if (!value) return undefined
+  const parts = value.split("/").filter(Boolean)
+  return parts[parts.length - 1] ?? value
+}
+
+function bucketCountByKey(values: readonly unknown[], targetKey: string): number | undefined {
+  const target = targetKey.toLowerCase()
+  for (const item of values) {
+    const record = asRecord(item)
+    const key = stringFromProviderValue(record.key)?.toLowerCase()
+    if (key === target) return firstNumber(record, ["doc_count", "count", "total", "value"])
+  }
+  return undefined
+}
+
+function inferTopBucketShare(values: readonly unknown[], total: number): number {
+  if (total <= 0) return 0
+  const topCount = values.map((item) => firstNumber(asRecord(item), ["doc_count", "count", "total"])).filter((value): value is number => value !== undefined).sort((a, b) => b - a)[0]
+  return normalizeShare(topCount === undefined ? undefined : topCount / total)
 }
 
 function normalizeBuyerType(value: string | undefined): BuyerType {
@@ -769,7 +815,11 @@ function isHsCode(value: string): boolean {
 
 function parseCreditCost(value: string | undefined): number {
   const parsed = Number(value)
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_IMPORTYETI_SEARCH_CREDIT_COST
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_IMPORTYETI_SEARCH_CREDIT_COST_PER_10_RECORDS
+}
+
+function estimateImportYetiSearchCredits(maxResults: number, costPer10Records: number): number {
+  return Math.max(1, Math.ceil(Math.max(1, maxResults) / 10)) * costPer10Records
 }
 
 function normalizeProviderName(value: string | undefined, fallback: string): string {

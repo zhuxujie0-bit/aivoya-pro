@@ -57,7 +57,7 @@ export const INITIAL_LOGS: readonly TaskLogEntry[] = [
   { id: 12, time: '10:41:20', agent: 'zhibi',    text: '生成德国活动第 2 批 32 封 Email（版本 A），等待人工授权',      io: '输入：知识档案 ×12 / 输出：邮件草稿 ×32',       status: 'review' },
   { id: 11, time: '10:40:37', agent: 'lieying',  text: '在 LinkedIn 发现 14 家波兰汽配经销商',                       io: '输入：搜索策略 #S-118 / 输出：候选客户 ×14',    status: 'success' },
   { id: 10, time: '10:39:21', agent: 'zhiyin',   text: '为 Bayern Sitzsysteme 生成匹配理由（置信度 92%）',            io: '输入：知识档案 ×12 / 输出：匹配理由 ×3',        status: 'success' },
-  { id: 9,  time: '10:38:44', agent: 'lieying',  text: 'Apollo 接口限流，已自动重试成功',                             io: '输入：联系人补全 ×46 / 输出：补全成功 ×46',     status: 'failed', failReason: 'Apollo API 429 Too Many Requests · 指数退避 2s 后自动重试成功，无数据丢失' },
+  { id: 9,  time: '10:38:44', agent: 'lieying',  text: '联系人补全通道限流，已自动重试成功',                          io: '输入：联系人补全 ×46 / 输出：补全成功 ×46',     status: 'failed', failReason: '外部联系人补全通道限流 · 指数退避 2s 后自动重试成功，无数据丢失' },
   { id: 8,  time: '10:38:06', agent: 'zhibi',    text: '生成 WhatsApp 西语版开场白 ×6',                              io: '输入：价值点 ×8 / 输出：开场白 ×6',            status: 'success' },
   { id: 7,  time: '10:37:30', agent: 'zhibi',    text: '德国活动文案 v2 → 已回滚至人工版本',                          io: '输入：回滚指令 / 输出：人工版本 v1.8 已恢复',   status: 'rolledback' },
   { id: 6,  time: '10:36:44', agent: 'fupan',    text: '完成第 2 次模型迭代：回复率预测 +2.1pt',                     io: '输入：本周回复 ×342 / 输出：模型 v2.2',         status: 'success' },
@@ -71,7 +71,7 @@ export const INITIAL_LOGS: readonly TaskLogEntry[] = [
 /** 新日志文案池（2.5s 模拟新增时循环取用，文案源自 design.md §10 动态池扩写） */
 export const LOG_FEED_POOL: readonly Omit<TaskLogEntry, 'id' | 'time'>[] = [
   { agent: 'feishu',   text: 'LinkedIn 互动任务执行：点赞/浏览 12 位德国采购负责人主页', io: '输入：互动队列 / 输出：完成 ×12', status: 'success' },
-  { agent: 'lieying',  text: '在 Google Maps 发现 8 家阿联酋汽配贸易商',                 io: '输入：区域策略 #S-121 / 输出：候选 ×8', status: 'success' },
+  { agent: 'lieying',  text: '通过地图商家核验发现 8 家阿联酋汽配贸易商',                io: '输入：区域策略 #S-121 / 输出：候选 ×8', status: 'success' },
   { agent: 'zhiyin',   text: '为 Mekong Precision 计算价值匹配（置信度 85%）',           io: '输入：知识档案 ×7 / 输出：匹配理由 ×2', status: 'success' },
   { agent: 'shouheng', text: '预检 Landing Page 阿语版文案：合规通过',                   io: '输入：页面文案 ×1 / 输出：通过 ×1', status: 'success' },
   { agent: 'zhibi',    text: '生成 LinkedIn 私信模板 ×12（美国 Tier1 内饰），等待人工授权', io: '输入：价值点 ×6 / 输出：私信 ×12', status: 'review' },
@@ -188,8 +188,8 @@ export const AGENT_PROFILES: Record<AgentKey, AgentProfile> = {
     prompt: '你是「观澜」，Aivoya 市场研究 Agent。\n目标：输出目标市场的结构化洞察。\n约束：\n1. 数据须标注来源与统计区间\n2. 估算值须给出区间而非单点\n3. 不使用未授权数据源',
   },
   lieying: {
-    dutyDetail: '基于市场洞察与 ICP 画像，在 Google / LinkedIn / Apollo / 海关数据等多源发现目标客户，并进行去重与初筛。',
-    canDo: ['按策略在多源平台发现候选客户', '自动去重与 ICP 初筛打分', '调用 Apollo 补全联系人信息', '触发三级可信验证流程'],
+    dutyDetail: '基于市场洞察与 ICP 画像，在公开网页、职业网络、联系人补全和海关数据等多源发现目标客户，并进行去重与初筛。',
+    canDo: ['按策略在多源平台发现候选客户', '自动去重与 ICP 初筛打分', '补全联系人信息', '触发三级可信验证流程'],
     cannotDo: ['不可绕过接口限流策略', '不可抓取经守衡标记的受限站点'],
     stats: [{ label: '今日任务', value: '142' }, { label: '新发现客户', value: '68' }, { label: '接口失败率', value: '0.9%' }],
     promptVersion: 'v3.5',

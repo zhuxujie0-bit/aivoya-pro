@@ -53,23 +53,23 @@ export function buildBuyerProviderReadiness(input: {
     apolloReadiness(input.runtime, env, contactProvider),
     manualReadiness({
       key: "google",
-      name: "Google 研究包",
+      name: "公开网页研究包",
       role: "官网、采购页、新闻和时机信号核验",
       provider: webProvider,
       liveProvider: "google",
       requiredEnv: ["WEB_RESEARCH_PROVIDER"],
       manualLabel: "手动查询包可用",
-      nextAction: "复制查询包到合规的搜索工具；后续可接入批准的 Web Research Provider。",
+      nextAction: "复制查询包到合规的搜索工具；后续可接入批准的网页研究能力。",
     }),
     manualReadiness({
       key: "linkedin",
-      name: "LinkedIn / Sales Navigator",
+      name: "职业网络检索",
       role: "决策人搜索条件和手动触达入口",
       provider: networkProvider,
       liveProvider: "linkedin",
       requiredEnv: ["PROFESSIONAL_NETWORK_PROVIDER"],
       manualLabel: "手动搜索包可用",
-      nextAction: "手动在 LinkedIn 或 Sales Navigator 执行搜索；不做未授权自动抓取。",
+      nextAction: "手动在职业网络执行搜索；不做未授权自动抓取。",
     }),
   ]
 }
@@ -100,12 +100,12 @@ export function buildBuyerUsageSnapshot(input: {
       {
         label: "缓存复用",
         value: String(input.cacheHitCount),
-        note: "减少重复 provider 调用",
+        note: "减少重复外部调用",
       },
     ],
     notes: [
-      "ImportYeti 用于买家进口记录，Apollo 用于联系人补全，Google/LinkedIn 当前以手动包方式运行。",
-      "添加 live API key 后，后端应记录真实 credits、cache hit/miss 和 provider request id。",
+      "买家信号、联系人补全、公开网页与职业网络能力由后端统一托管。",
+      "添加 live key 后，后端应记录真实 credits、cache hit/miss 和外部 request id。",
     ],
   }
 }
@@ -114,15 +114,15 @@ function importYetiReadiness(runtime: ProviderRuntime, env: BuyerProviderEnv, tr
   if (tradeDataProvider === "mock") {
     return {
       key: "importyeti",
-      name: "ImportYeti 买家情报",
+      name: "买家信号",
       role: "美国进口商、采购活跃度、供应商集中度",
       mode: "demo",
       stateLabel: "演示数据可用",
       tone: "success",
       canRunNow: true,
-      safeConfig: { TRADE_DATA_PROVIDER: "mock", IMPORTYETI_API_KEY: "[not required]" },
-      requiredEnv: ["TRADE_DATA_PROVIDER=mock"],
-      nextAction: "继续用演示数据跑完整工作流；上线前切换 TRADE_DATA_PROVIDER=importyeti。",
+      safeConfig: { mode: "demo" },
+      requiredEnv: ["演示模式"],
+      nextAction: "继续用演示数据跑完整工作流；上线前切换到实时买家信号。",
       notes: ["不会消耗外部 credits。", "演示数据走同一套搜索、评分、线索池和活动草稿流程。"],
     }
   }
@@ -137,19 +137,19 @@ function importYetiReadiness(runtime: ProviderRuntime, env: BuyerProviderEnv, tr
 
   return {
     key: "importyeti",
-    name: "ImportYeti 买家情报",
+    name: "买家信号",
     role: "美国进口商、采购活跃度、供应商集中度",
     mode: configured ? "live-ready" : backendRequired ? "backend-required" : "not-configured",
     stateLabel: configured ? "实时接口已就绪" : backendRequired ? "等待后端代理" : "需要配置",
     tone: configured ? "success" : "warning",
     canRunNow: configured,
     safeConfig: {
-      TRADE_DATA_PROVIDER: tradeDataProvider || "[missing]",
-      IMPORTYETI_API_KEY: env.IMPORTYETI_API_KEY ? "[configured]" : "[missing]",
-      IMPORTYETI_BASE_URL: env.IMPORTYETI_BASE_URL || "[provider default]",
+      mode: tradeDataProvider ? "[configured]" : "[missing]",
+      secret: env.IMPORTYETI_API_KEY ? "[configured]" : "[missing]",
+      endpoint: env.IMPORTYETI_BASE_URL ? "[configured]" : "[default]",
     },
-    requiredEnv: ["TRADE_DATA_PROVIDER=importyeti", "IMPORTYETI_API_KEY", "IMPORTYETI_BASE_URL"],
-    nextAction: backendRequired ? "前端不会直连 ImportYeti；需要后端 provider route 代理并记录用量。" : "添加 ImportYeti API Key 后切换为 live provider。",
+    requiredEnv: ["实时买家信号连接", "服务端密钥", "服务端 endpoint"],
+    nextAction: backendRequired ? "前端不会直连外部数据；需要后端统一代理并记录用量。" : "添加实时连接密钥后切换为 live 模式。",
     notes: adapter.status.reasons,
   }
 }
@@ -158,15 +158,15 @@ function apolloReadiness(runtime: ProviderRuntime, env: BuyerProviderEnv, contac
   if (contactProvider !== "apollo") {
     return {
       key: "apollo",
-      name: "Apollo 联系人补全",
+      name: "联系人补全",
       role: "按公司域名、采购职位和资历查找联系人",
       mode: "manual",
       stateLabel: "手动包可用",
       tone: "success",
       canRunNow: true,
-      safeConfig: { CONTACT_DATA_PROVIDER: contactProvider, APOLLO_API_KEY: "[not required]" },
-      requiredEnv: ["CONTACT_DATA_PROVIDER=manual"],
-      nextAction: "当前生成 Apollo 查询包；添加 key 后可接入联系人补全适配器。",
+      safeConfig: { mode: contactProvider, secret: "[not required]" },
+      requiredEnv: ["手动联系人模式"],
+      nextAction: "当前生成联系人查询包；添加 key 后可接入联系人补全适配器。",
       notes: ["不会把未验证邮箱标记成已验证。"],
     }
   }
@@ -180,18 +180,18 @@ function apolloReadiness(runtime: ProviderRuntime, env: BuyerProviderEnv, contac
   const backendRequired = runtime === "browser" && Boolean(env.APOLLO_API_KEY)
   return {
     key: "apollo",
-    name: "Apollo 联系人补全",
+    name: "联系人补全",
     role: "按公司域名、采购职位和资历查找联系人",
     mode: liveReady ? "live-ready" : backendRequired ? "backend-required" : "not-configured",
     stateLabel: liveReady ? "实时接口已就绪" : backendRequired ? "等待后端代理" : "需要配置",
     tone: liveReady ? "success" : "warning",
     canRunNow: liveReady,
     safeConfig: {
-      CONTACT_DATA_PROVIDER: contactProvider,
-      APOLLO_API_KEY: env.APOLLO_API_KEY ? "[configured]" : "[missing]",
+      mode: contactProvider,
+      secret: env.APOLLO_API_KEY ? "[configured]" : "[missing]",
     },
-    requiredEnv: ["CONTACT_DATA_PROVIDER=apollo", "APOLLO_API_KEY"],
-    nextAction: "用后端 route 调 Apollo，结果再回写线索联系人，不能在浏览器暴露 key。",
+    requiredEnv: ["联系人补全连接", "服务端密钥"],
+    nextAction: "用后端 route 调联系人补全能力，结果再回写线索联系人，不能在浏览器暴露 key。",
     notes: adapter.status.reasons,
   }
 }

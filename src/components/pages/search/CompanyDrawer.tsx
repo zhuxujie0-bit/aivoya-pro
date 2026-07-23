@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
-  Building2, Clipboard, Database, FileSearch, Globe, Lightbulb, Linkedin, Mail, MailCheck, Search,
+  Building2, Clipboard, Database, ExternalLink, FileSearch, Globe, Lightbulb, Link2, Mail, MailCheck, Search,
   Send, ShieldCheck, Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -13,6 +13,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { cn } from '@/lib/utils'
 import { RESULT_PROFILES, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
+import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
 
 const sectionVariants = {
   hidden: { opacity: 0, y: 10 },
@@ -47,6 +48,7 @@ export function CompanyDrawer({
   const [busyAction, setBusyAction] = useState<'lead' | 'campaign' | null>(null)
   const profile = customer ? profiles[customer.id] : null
   const dossier = customer ? dossiers?.[customer.id] : undefined
+  const websiteUrl = profile ? normalizeExternalUrl(profile.website) : null
 
   const copyText = (label: string, value: string) => {
     if (navigator.clipboard) {
@@ -83,7 +85,19 @@ export function CompanyDrawer({
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-caption text-sand-600">
                   <span className="inline-flex items-center gap-1.5">
                     <Globe size={13} className="text-sand-400" />
-                    <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{profile.website}</span>
+                    {websiteUrl ? (
+                      <a
+                        href={websiteUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
+                      >
+                        {profile.website}
+                        <ExternalLink size={10} />
+                      </a>
+                    ) : (
+                      <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{profile.website}</span>
+                    )}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <Building2 size={13} className="text-sand-400" />
@@ -127,12 +141,23 @@ export function CompanyDrawer({
                               <span className="rounded-full bg-sand-100 px-1.5 py-px text-[10px] text-sand-500">未验证</span>
                             )}
                           </>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-[#2B6C9C]/10 px-2 py-0.5 text-[11px] text-[#2B6C9C]">
-                            <Linkedin size={10} />
-                            {ct.value}
-                          </span>
-                        )}
+                        ) : (() => {
+                          const linkedinUrl = normalizeExternalUrl(extractLinkedInUrl(ct.value) ?? '')
+                            ?? linkedinSearchUrl({ name: ct.name, company: customer.company })
+                          return (
+                          <a
+                            href={linkedinUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={`打开 ${ct.name} 的职业网络资料`}
+                            className="inline-flex items-center gap-1 rounded-full bg-[#2B6C9C]/10 px-2 py-0.5 text-[11px] text-[#2B6C9C] transition-colors duration-fast hover:bg-[#2B6C9C]/15 hover:text-[#174D73]"
+                          >
+                            <Link2 size={10} />
+                            <span className="max-w-[220px] truncate">{extractLinkedInUrl(ct.value) ? '打开资料' : '搜索职业网络'}</span>
+                            <ExternalLink size={10} />
+                          </a>
+                          )
+                        })()}
                       </div>
                       {ct.channel === 'email' && !ct.verified && (
                         <button
@@ -215,7 +240,7 @@ export function CompanyDrawer({
                   <div className="mt-3 rounded-lg border border-sand-200 bg-sand-50 p-3">
                     <div className="mb-2 flex items-center gap-2 text-body-sm font-semibold text-sand-900">
                       <Database size={14} className="text-pine-700" />
-                      ImportYeti 证据
+                      买家信号证据
                     </div>
                     <ul className="space-y-1.5">
                       {dossier.evidence.map((item) => (
@@ -229,11 +254,11 @@ export function CompanyDrawer({
                       <div className="mb-2 flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
                           <Users size={14} className="text-pine-700" />
-                          Apollo 联系人筛选
+                          联系人筛选
                         </span>
                         <button
                           type="button"
-                          onClick={() => copyText('Apollo 筛选条件', dossier.apolloFilters.titles.join(', '))}
+                          onClick={() => copyText('联系人筛选条件', dossier.apolloFilters.titles.join(', '))}
                           className="text-caption text-sand-500 hover:text-pine-700"
                         >
                           复制职位
@@ -254,12 +279,12 @@ export function CompanyDrawer({
                     <div className="rounded-lg border border-sand-200 p-3">
                       <div className="mb-2 flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
-                          <Linkedin size={14} className="text-[#2B6C9C]" />
-                          LinkedIn / Sales Navigator
+                          <Link2 size={14} className="text-[#2B6C9C]" />
+                          职业网络检索
                         </span>
                         <button
                           type="button"
-                          onClick={() => copyText('LinkedIn 搜索式', dossier.linkedin.titleQuery)}
+                          onClick={() => copyText('职业网络搜索式', dossier.linkedin.titleQuery)}
                           className="text-caption text-sand-500 hover:text-pine-700"
                         >
                           复制
@@ -277,7 +302,7 @@ export function CompanyDrawer({
                   <div className="mt-3 rounded-lg border border-sand-200 p-3">
                     <div className="mb-2 flex items-center gap-2 text-body-sm font-semibold text-sand-900">
                       <Search size={14} className="text-amber-500" />
-                      Google 核验查询
+                      公开网页核验查询
                     </div>
                     <div className="grid gap-2">
                       {dossier.googleGroups.map((group) => (
@@ -306,6 +331,65 @@ export function CompanyDrawer({
                     </div>
                     <p className="text-body-sm text-sand-700">{dossier.outreachAngle}</p>
                   </div>
+
+                  {dossier.outreachDrafts && (
+                    <div className="mt-3 grid gap-3 lg:grid-cols-3">
+                      <div className="rounded-lg border border-sand-200 bg-white p-3">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+                            <Mail size={14} className="text-pine-700" />
+                            Email 草稿
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyText('Email 草稿', dossier.outreachDrafts?.email ?? '')}
+                            className="text-caption text-sand-500 hover:text-pine-700"
+                          >
+                            复制
+                          </button>
+                        </div>
+                        <p className="line-clamp-5 whitespace-pre-line text-caption leading-relaxed text-sand-700">
+                          {dossier.outreachDrafts.email || '待生成'}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-sand-200 bg-white p-3">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+                            <Link2 size={14} className="text-[#2B6C9C]" />
+                            职业网络草稿
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyText('职业网络草稿', dossier.outreachDrafts?.linkedin ?? '')}
+                            className="text-caption text-sand-500 hover:text-pine-700"
+                          >
+                            复制
+                          </button>
+                        </div>
+                        <p className="line-clamp-5 whitespace-pre-line text-caption leading-relaxed text-sand-700">
+                          {dossier.outreachDrafts.linkedin || '待生成'}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-sand-200 bg-white p-3">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+                            <Send size={14} className="text-amber-600" />
+                            WhatsApp 草稿
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyText('WhatsApp 草稿', dossier.outreachDrafts?.whatsapp ?? '')}
+                            className="text-caption text-sand-500 hover:text-pine-700"
+                          >
+                            复制
+                          </button>
+                        </div>
+                        <p className="line-clamp-5 whitespace-pre-line text-caption leading-relaxed text-sand-700">
+                          {dossier.outreachDrafts.whatsapp || '待生成'}
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </SectionCard>
               </motion.div>
             )}

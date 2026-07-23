@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Check, CheckCircle2, Lightbulb, Loader2, Megaphone, Plus } from 'lucide-react'
+import { Check, CheckCircle2, ChevronLeft, ChevronRight, Lightbulb, Loader2, Megaphone, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Customer } from '@/data/mock'
 import { FilterBar, useCountUp, scoreColor } from '@/components/shared'
@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { cn } from '@/lib/utils'
 import { RESULT_PROFILES, type ResultProfile } from './data'
 import { resolveResultListNextAction } from './result-list-actions'
+import { paginateSearchResults, searchResultPageWindow, unsavedSearchResultIds } from './result-list-pagination'
 
 /* ============================== 结果行 ============================== */
 
@@ -53,6 +54,14 @@ function ResultRow({
     hasCampaignDraft: campaignDrafted,
     canCreateCampaignDraft: Boolean(onCampaignDraft),
   })
+  const primaryEmail = profile.contacts.find((contact) => contact.channel === 'email')
+  const contactKnown = customer.contact.name && !customer.contact.name.includes('待补全')
+  const contactLine = contactKnown
+    ? `${customer.contact.name} · ${customer.contact.title || customer.role}`
+    : `联系人待补全 · ${customer.role}`
+  const emailLine = primaryEmail?.verified && primaryEmail.value && !primaryEmail.value.includes('待补全')
+    ? `邮箱 ${primaryEmail.value}`
+    : '暂未返回可用邮箱'
 
   return (
     <motion.li
@@ -77,8 +86,11 @@ function ResultRow({
               {customer.countryIso} · {customer.country}
             </span>
           </div>
-          <p className="mt-0.5 text-caption text-sand-500">
-            {customer.role} · 员工 {profile.employees}
+          <p className="mt-0.5 truncate text-caption text-sand-500" title={`${contactLine} · ${emailLine}`}>
+            {contactLine} · {emailLine}
+          </p>
+          <p className="mt-0.5 text-caption text-sand-400">
+            {profile.city} · 员工 {profile.employees}
           </p>
         </div>
         <div className="flex shrink-0 flex-col items-center">
@@ -220,6 +232,8 @@ export function ResultList({
   const [addedIds, setAddedIds] = useState<Record<string, boolean>>({})
   const [draftedIds, setDraftedIds] = useState<Record<string, boolean>>({})
   const [busyActions, setBusyActions] = useState<Record<string, 'lead' | 'campaign' | undefined>>({})
+  const [page, setPage] = useState(1)
+  const [bulkAdding, setBulkAdding] = useState(false)
 
   const countries = useMemo(() => [...new Set(results.map((c) => c.country))], [results])
   const roles = useMemo(() => [...new Set(results.map((c) => c.role))], [results])
@@ -236,6 +250,23 @@ export function ResultList({
     )
     return list
   }, [results, searchText, country, role, sort])
+  const paginated = useMemo(() => paginateSearchResults(filtered, page), [filtered, page])
+  const pageNumbers = useMemo(
+    () => searchResultPageWindow(paginated.currentPage, paginated.totalPages),
+    [paginated.currentPage, paginated.totalPages],
+  )
+  const addAllIds = useMemo(
+    () => unsavedSearchResultIds(filtered, savedBuyerIds, addedIds),
+    [addedIds, filtered, savedBuyerIds],
+  )
+
+  useEffect(() => {
+    setPage(1)
+  }, [country, role, searchText, sort])
+
+  useEffect(() => {
+    if (page !== paginated.currentPage) setPage(paginated.currentPage)
+  }, [page, paginated.currentPage])
 
   const chips = [
     ...(country !== 'all' ? [{ key: 'country', label: `国家：${country}`, onRemove: () => setCountry('all') }] : []),
@@ -254,22 +285,52 @@ export function ResultList({
     })
   }
 
-  const onAdd = async (id: string) => {
+  const onAdd = async (id: string, options: { showToast?: boolean } = {}) => {
+    const showToast = options.showToast ?? true
     const c = results.find((x) => x.id === id)
     try {
       setBusyAction(id, 'lead')
       await onAddLead?.(id)
       setAddedIds((prev) => ({ ...prev, [id]: true }))
-      toast.success('已加入线索池', {
-        description: `${c?.company ?? ''} 已保存。下一步点击「生成活动」打开情报包。`,
-      })
+      if (showToast) {
+        toast.success('已加入线索池', {
+          description: `${c?.company ?? ''} 已保存。下一步点击「生成活动」打开情报包。`,
+        })
+      }
     } catch (error) {
-      toast.error('加入失败', {
-        description: error instanceof Error ? error.message : '请重新尝试',
-      })
+      if (showToast) {
+        toast.error('加入失败', {
+          description: error instanceof Error ? error.message : '请重新尝试',
+        })
+      }
+      throw error
     } finally {
       setBusyAction(id, undefined)
     }
+  }
+
+  const onAddAll = async () => {
+    if (addAllIds.length === 0 || bulkAdding) {
+      toast.info('没有新的线索需要入池')
+      return
+    }
+    setBulkAdding(true)
+    let successCount = 0
+    let failureCount = 0
+    for (const id of addAllIds) {
+      try {
+        await onAdd(id, { showToast: false })
+        successCount += 1
+      } catch {
+        failureCount += 1
+      }
+    }
+    setBulkAdding(false)
+    if (failureCount > 0) {
+      toast.warning('部分线索加入失败', { description: `成功 ${successCount} 条，失败 ${failureCount} 条。` })
+      return
+    }
+    toast.success('已全部加入线索池', { description: `本次筛选的 ${successCount} 条线索已保存。` })
   }
 
   const onCampaignDraft = async (id: string) => {
@@ -343,8 +404,23 @@ export function ResultList({
         }
       />
 
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-caption text-sand-500">
+        <span>
+          每页最多 10 条 · 当前 {paginated.startItem}-{paginated.endItem} / 共 {paginated.totalItems} 条
+        </span>
+        <Button
+          size="sm"
+          disabled={!onAddLead || bulkAdding || addAllIds.length === 0}
+          onClick={() => void onAddAll()}
+          className="h-8 bg-pine-800 text-white hover:bg-pine-700 disabled:bg-sand-200 disabled:text-sand-500"
+        >
+          {bulkAdding ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+          {bulkAdding ? '批量入池中...' : `全部加入线索池（${addAllIds.length}）`}
+        </Button>
+      </div>
+
       <ul className="mt-3 flex flex-col gap-3">
-        {filtered.map((c, i) => {
+        {paginated.items.map((c, i) => {
           const added = Boolean(addedIds[c.id] || savedBuyerIds?.has(c.id))
           const campaignDrafted = Boolean(draftedIds[c.id] || campaignDraftBuyerIds?.has(c.id))
 
@@ -369,6 +445,49 @@ export function ResultList({
           </li>
         )}
       </ul>
+
+      {filtered.length > 0 && paginated.totalPages > 1 && (
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-1">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={paginated.currentPage === 1}
+            onClick={() => setPage((current) => Math.max(1, current - 1))}
+            className="h-8 border-sand-300 bg-white text-sand-700 hover:bg-sand-100"
+          >
+            <ChevronLeft size={13} />
+            上一页
+          </Button>
+          {pageNumbers.map((pageNumber) => (
+            <button
+              key={pageNumber}
+              type="button"
+              aria-current={pageNumber === paginated.currentPage ? 'page' : undefined}
+              onClick={() => setPage(pageNumber)}
+              className={cn(
+                'h-8 min-w-8 rounded-md px-2 text-caption transition-colors duration-fast',
+                pageNumber === paginated.currentPage
+                  ? 'bg-pine-800 text-white'
+                  : 'border border-sand-300 bg-white text-sand-700 hover:bg-sand-100',
+              )}
+            >
+              {pageNumber}
+            </button>
+          ))}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={paginated.currentPage === paginated.totalPages}
+            onClick={() => setPage((current) => Math.min(paginated.totalPages, current + 1))}
+            className="h-8 border-sand-300 bg-white text-sand-700 hover:bg-sand-100"
+          >
+            下一页
+            <ChevronRight size={13} />
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

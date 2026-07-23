@@ -176,7 +176,7 @@ function handleProviderStatus(context: BuyerIntelligenceServerContext): Response
       runtime: "server",
       env: context.env,
     }),
-    safeConfig: redactEnv(context.env),
+    safeConfig: redactEnv(context.env, BUYER_INTELLIGENCE_SAFE_ENV_KEYS),
   })
 }
 
@@ -566,7 +566,7 @@ async function handleProviderDiagnostic(
       providerId,
       checkedAt: context.now(),
       error: providerError(providerId, config.category, config.message, false),
-      safeConfig: redactEnv(context.env),
+      safeConfig: providerDiagnosticSafeConfig(providerId, context.env),
     })
   }
 
@@ -576,13 +576,13 @@ async function handleProviderDiagnostic(
       providerId,
       checkedAt: context.now(),
       error: providerError(providerId, "provider_unavailable", "No server-side fetch implementation is available for diagnostics.", true),
-      safeConfig: redactEnv(context.env),
+      safeConfig: providerDiagnosticSafeConfig(providerId, context.env),
     })
   }
 
   try {
     const response = await context.fetch(config.url, {
-      method: "GET",
+      method: config.method,
       headers: config.headers,
     })
     const requestId = response.headers.get("x-request-id") ?? response.headers.get("request-id") ?? undefined
@@ -601,7 +601,7 @@ async function handleProviderDiagnostic(
           response.status,
           requestId,
         ),
-        safeConfig: redactEnv(context.env),
+        safeConfig: providerDiagnosticSafeConfig(providerId, context.env),
       })
     }
 
@@ -611,7 +611,7 @@ async function handleProviderDiagnostic(
       mode: "live-ready",
       checkedAt: context.now(),
       requestId,
-      safeConfig: redactEnv(context.env),
+      safeConfig: providerDiagnosticSafeConfig(providerId, context.env),
     })
   } catch {
     return jsonResponse({
@@ -619,13 +619,13 @@ async function handleProviderDiagnostic(
       providerId,
       checkedAt: context.now(),
       error: providerError(providerId, "provider_unavailable", `${providerId} diagnostic request failed before a response was received.`, true),
-      safeConfig: redactEnv(context.env),
+      safeConfig: providerDiagnosticSafeConfig(providerId, context.env),
     })
   }
 }
 
 function buildImportYetiDiagnosticConfig(env: BuyerIntelligenceServerEnv):
-  | { ok: true; url: string; headers: HeadersInit }
+  | { ok: true; url: string; method: "GET" | "POST"; headers: HeadersInit }
   | { ok: false; category: ProviderErrorCategory; message: string } {
   if (normalizeProviderName(env.TRADE_DATA_PROVIDER, "mock") !== "importyeti") {
     return {
@@ -645,16 +645,17 @@ function buildImportYetiDiagnosticConfig(env: BuyerIntelligenceServerEnv):
   const baseUrl = trimTrailingSlash(env.IMPORTYETI_BASE_URL || IMPORTYETI_DEFAULT_BASE_URL)
   return {
     ok: true,
-    url: env.IMPORTYETI_DIAGNOSTIC_URL || `${baseUrl}/v1.0/companies/company-id-example`,
+    url: env.IMPORTYETI_DIAGNOSTIC_URL || `${baseUrl}/v1.0/company/search?page_size=1&name=walmart`,
+    method: "GET",
     headers: {
       "Accept": "application/json",
-      "X-API-KEY": env.IMPORTYETI_API_KEY,
+      "IYApiKey": env.IMPORTYETI_API_KEY,
     },
   }
 }
 
 function buildApolloDiagnosticConfig(env: BuyerIntelligenceServerEnv):
-  | { ok: true; url: string; headers: HeadersInit }
+  | { ok: true; url: string; method: "GET" | "POST"; headers: HeadersInit }
   | { ok: false; category: ProviderErrorCategory; message: string } {
   if (normalizeProviderName(env.CONTACT_DATA_PROVIDER, "manual") !== "apollo") {
     return {
@@ -670,20 +671,13 @@ function buildApolloDiagnosticConfig(env: BuyerIntelligenceServerEnv):
       message: "APOLLO_API_KEY is required for Apollo diagnostics.",
     }
   }
-  if (!env.APOLLO_DIAGNOSTIC_URL) {
-    return {
-      ok: false,
-      category: "missing_config",
-      message: "APOLLO_DIAGNOSTIC_URL is required so the backend can test Apollo without hardcoding vendor endpoints.",
-    }
-  }
-
   return {
     ok: true,
-    url: env.APOLLO_DIAGNOSTIC_URL,
+    url: env.APOLLO_DIAGNOSTIC_URL || "https://api.apollo.io/api/v1/usage_stats/api_usage_stats",
+    method: "POST",
     headers: {
       "Accept": "application/json",
-      "Authorization": `Bearer ${env.APOLLO_API_KEY}`,
+      "x-api-key": env.APOLLO_API_KEY,
     },
   }
 }
@@ -860,11 +854,38 @@ function jsonResponse(body: unknown, status = 200): Response {
   })
 }
 
-function redactEnv(env: BuyerIntelligenceServerEnv): Record<string, string> {
-  return Object.fromEntries(Object.entries(env).map(([key, value]) => [
+const BUYER_INTELLIGENCE_SAFE_ENV_KEYS = [
+  "TRADE_DATA_PROVIDER",
+  "IMPORTYETI_API_KEY",
+  "IMPORTYETI_BASE_URL",
+  "IMPORTYETI_SEARCH_URL",
+  "IMPORTYETI_DIAGNOSTIC_URL",
+  "CONTACT_DATA_PROVIDER",
+  "APOLLO_API_KEY",
+  "APOLLO_DIAGNOSTIC_URL",
+  "WEB_RESEARCH_PROVIDER",
+  "PROFESSIONAL_NETWORK_PROVIDER",
+] as const
+
+function providerDiagnosticSafeConfig(
+  providerId: "importyeti" | "apollo",
+  env: BuyerIntelligenceServerEnv,
+): Record<string, string> {
+  const keys = providerId === "importyeti"
+    ? ["TRADE_DATA_PROVIDER", "IMPORTYETI_API_KEY", "IMPORTYETI_BASE_URL", "IMPORTYETI_DIAGNOSTIC_URL"]
+    : ["CONTACT_DATA_PROVIDER", "APOLLO_API_KEY", "APOLLO_DIAGNOSTIC_URL"]
+
+  return redactEnv(env, keys)
+}
+
+function redactEnv(env: BuyerIntelligenceServerEnv, keys: readonly string[]): Record<string, string> {
+  return Object.fromEntries(keys.map((key) => {
+    const value = env[key as keyof BuyerIntelligenceServerEnv]
+    return [
     key,
-    value ? (isSecretKey(key) ? "[configured]" : String(value)) : "[missing]",
-  ]))
+      value ? (isSecretKey(key) ? "[configured]" : String(value)) : "[missing]",
+    ]
+  }))
 }
 
 function isSecretKey(key: string): boolean {

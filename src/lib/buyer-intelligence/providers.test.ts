@@ -100,11 +100,11 @@ describe("buyer intelligence provider skeletons", () => {
     expect(normalizeProviderError({
       provider: "apollo",
       operation: "contact_enrichment",
-      error: { status: 401, message: "Authorization: Bearer live_secret" },
+      error: { status: 401, message: "x-api-key: live_secret" },
     })).toMatchObject({
       category: "authentication_failed",
       retryable: false,
-      safeMessage: "Authorization: Bearer [redacted]",
+      safeMessage: "x-api-key: [redacted]",
     })
 
     expect(normalizeProviderError({

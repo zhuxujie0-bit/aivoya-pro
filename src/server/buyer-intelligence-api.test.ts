@@ -39,6 +39,95 @@ describe("buyer intelligence server API", () => {
     expect(body.bridge).toMatchObject({ canUseDemo: true, canUseLive: true })
   })
 
+  it("tests ImportYeti diagnostics with the documented IYApiKey header", async () => {
+    const fetchSpy = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.headers).toMatchObject({
+        "Accept": "application/json",
+        "IYApiKey": "iy_live_secret",
+      })
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "x-request-id": "iy-diagnostic-1" },
+      })
+    })
+    const context = createBuyerIntelligenceServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "iy_live_secret",
+        IMPORTYETI_DIAGNOSTIC_URL: "https://data.importyeti.test/v1.0/company/search?page_size=1&name=walmart",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+
+    const response = await handleBuyerIntelligenceApiRequest(
+      apiRequest(BUYER_INTELLIGENCE_API_ENDPOINTS.importYetiTest, { method: "POST" }),
+      context,
+    )
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect(JSON.stringify(body)).not.toContain("iy_live_secret")
+    expect(body).toMatchObject({
+      ok: true,
+      providerId: "importyeti",
+      requestId: "iy-diagnostic-1",
+      safeConfig: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "[configured]",
+        IMPORTYETI_BASE_URL: "[missing]",
+        IMPORTYETI_DIAGNOSTIC_URL: "https://data.importyeti.test/v1.0/company/search?page_size=1&name=walmart",
+      },
+    })
+    expect(JSON.stringify(body)).not.toContain("PATH")
+  })
+
+  it("tests Apollo diagnostics with the documented API-key header", async () => {
+    const fetchSpy = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      expect(init).toMatchObject({
+        method: "POST",
+        headers: {
+          "Accept": "application/json",
+          "x-api-key": "apollo_live_secret",
+        },
+      })
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "x-request-id": "apollo-diagnostic-1" },
+      })
+    })
+    const context = createBuyerIntelligenceServerContext({
+      env: {
+        CONTACT_DATA_PROVIDER: "apollo",
+        APOLLO_API_KEY: "apollo_live_secret",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+
+    const response = await handleBuyerIntelligenceApiRequest(
+      apiRequest(BUYER_INTELLIGENCE_API_ENDPOINTS.apolloTest, { method: "POST" }),
+      context,
+    )
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect(String(fetchSpy.mock.calls[0][0])).toBe("https://api.apollo.io/api/v1/usage_stats/api_usage_stats")
+    expect(JSON.stringify(body)).not.toContain("apollo_live_secret")
+    expect(body).toMatchObject({
+      ok: true,
+      providerId: "apollo",
+      requestId: "apollo-diagnostic-1",
+      safeConfig: {
+        CONTACT_DATA_PROVIDER: "apollo",
+        APOLLO_API_KEY: "[configured]",
+        APOLLO_DIAGNOSTIC_URL: "[missing]",
+      },
+    })
+  })
+
   it("creates an idempotent mock buyer search, returns results, and records one usage entry", async () => {
     const store = createInMemoryBuyerIntelligenceStore()
     const context = createBuyerIntelligenceServerContext({
@@ -137,7 +226,7 @@ describe("buyer intelligence server API", () => {
         TRADE_DATA_PROVIDER: "importyeti",
         IMPORTYETI_API_KEY: "iy_live_secret",
         IMPORTYETI_BASE_URL: "https://data.importyeti.com",
-        IMPORTYETI_DIAGNOSTIC_URL: "https://data.importyeti.com/v1.0/companies/company-id-example",
+        IMPORTYETI_DIAGNOSTIC_URL: "https://data.importyeti.com/v1.0/company/search?page_size=1&name=walmart",
       },
       fetch: diagnosticFetch,
     })
@@ -192,7 +281,7 @@ describe("buyer intelligence server API", () => {
       env: {
         TRADE_DATA_PROVIDER: "importyeti",
         IMPORTYETI_API_KEY: "iy_live_secret",
-        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery-bol/",
+        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery/us-import/companies",
       },
       fetch: fetchSpy,
       store,
@@ -266,13 +355,13 @@ describe("buyer intelligence server API", () => {
       ok: true,
       estimate: {
         providerId: "importyeti",
-        credits: 0.4,
+        credits: 0.8,
         estimated: true,
       },
       policy: {
         canExecute: true,
-        estimatedCredits: 0.4,
-        dailyCreditsRemainingAfterEstimate: 2.6,
+        estimatedCredits: 0.8,
+        dailyCreditsRemainingAfterEstimate: 2.2,
       },
     })
     expect(fetchSpy).not.toHaveBeenCalled()
@@ -285,7 +374,7 @@ describe("buyer intelligence server API", () => {
       env: {
         TRADE_DATA_PROVIDER: "importyeti",
         IMPORTYETI_API_KEY: "iy_live_secret",
-        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery-bol/",
+        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery/us-import/companies",
         BUYER_INTELLIGENCE_PROVIDER_KILL_SWITCH: "true",
       },
       fetch: fetchSpy,
@@ -326,7 +415,7 @@ describe("buyer intelligence server API", () => {
       env: {
         TRADE_DATA_PROVIDER: "importyeti",
         IMPORTYETI_API_KEY: "iy_live_secret",
-        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery-bol/",
+        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery/us-import/companies",
         IMPORTYETI_SEARCH_CREDIT_COST: "0.2",
         BUYER_INTELLIGENCE_DAILY_CREDIT_LIMIT: "1",
       },

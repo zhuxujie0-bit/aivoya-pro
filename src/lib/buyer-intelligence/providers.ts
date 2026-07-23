@@ -279,6 +279,8 @@ function providerCategory(statusCode: number | undefined, code: string | undefin
 
 function redact(message: string): string {
   return message
+    .replace(/(x-api-key:\s*)[^\s,;]+/gi, "$1[redacted]")
+    .replace(/(x-api-key"\s*:\s*")[^"]+/gi, "$1[redacted]")
     .replace(/(authorization:\s*bearer\s+)[^\s,;]+/gi, "$1[redacted]")
     .replace(/(bearer\s+)[^\s,;]+/gi, "$1[redacted]")
     .replace(/([A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD)[A-Z0-9_]*\s*=\s*)[^\s,;]+/gi, "$1[redacted]")

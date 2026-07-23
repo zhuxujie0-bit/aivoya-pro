@@ -10,7 +10,7 @@ describe('buyer workflow adapter dossiers', () => {
     const dossier = dossiers[firstBuyer.id ?? '']
 
     expect(dossier.buyerName).toBe(firstBuyer.name)
-    expect(dossier.sourceBadge).toBe('ImportYeti 演示情报')
+    expect(dossier.sourceBadge).toBe('演示买家情报')
     expect(dossier.tradeMetrics.map((metric) => metric.label)).toEqual([
       '近 12 月进口',
       '中国来源',
@@ -22,8 +22,11 @@ describe('buyer workflow adapter dossiers', () => {
     expect(dossier.apolloFilters.titles.length).toBeGreaterThan(0)
     expect(dossier.linkedin.titleQuery.toLowerCase()).toContain('procurement')
     expect(dossier.exportMarkdown).toContain(firstBuyer.name)
-    expect(dossier.exportMarkdown).toContain('Apollo')
-    expect(dossier.exportMarkdown).toContain('LinkedIn')
+    expect(dossier.exportMarkdown).toContain('联系人筛选')
+    expect(dossier.exportMarkdown).toContain('职业网络检索')
+    expect(dossier.exportMarkdown).not.toContain('ImportYeti')
+    expect(dossier.exportMarkdown).not.toContain('Apollo')
+    expect(dossier.exportMarkdown).not.toContain('Sales Navigator')
   })
 
   it('describes the buyer search handoff steps without marking future work complete', () => {

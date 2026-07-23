@@ -91,9 +91,9 @@ describe("buyer intelligence client", () => {
     })
 
     expect(result.estimate.providerId).toBe("importyeti")
-    expect(result.estimate.credits).toBe(0.4)
+    expect(result.estimate.credits).toBe(0.8)
     expect(result.policy.canExecute).toBe(true)
-    expect(result.policy.dailyCreditsRemainingAfterEstimate).toBe(2.6)
+    expect(result.policy.dailyCreditsRemainingAfterEstimate).toBe(2.2)
     expect(await repository.listUsageRecords()).toHaveLength(0)
     expect(JSON.stringify(result)).not.toContain("iy_live_secret")
   })

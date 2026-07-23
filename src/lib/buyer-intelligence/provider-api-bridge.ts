@@ -115,7 +115,7 @@ export function classifyBuyerProviderBridge(input: {
       canUseDemo: true,
       canUseLive: false,
       label: "演示模式",
-      reason: "TRADE_DATA_PROVIDER=mock; buyer intelligence will use local demo fixtures.",
+      reason: "Demo mode is enabled; buyer intelligence will use local fixtures.",
     }
   }
   if (!input.hasBackendBaseUrl) {
@@ -139,14 +139,14 @@ export function classifyBuyerProviderBridge(input: {
       canUseDemo: true,
       canUseLive: false,
       label: "缺少配置",
-      reason: "TRADE_DATA_PROVIDER=importyeti and IMPORTYETI_API_KEY are required for live buyer searches.",
+      reason: "Live buyer-search configuration is required for live searches.",
     }
   }
   return {
     canUseDemo: true,
     canUseLive: true,
     label: "实时接口可用",
-    reason: "Backend runtime has provider configuration and may execute live ImportYeti calls.",
+    reason: "Backend runtime has live buyer-search configuration and may execute live calls.",
   }
 }
 

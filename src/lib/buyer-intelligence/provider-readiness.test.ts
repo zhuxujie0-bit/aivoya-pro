@@ -61,6 +61,7 @@ describe("buyer provider readiness", () => {
     })
 
     expect(snapshot.cards.map((card) => card.value)).toEqual(["3", "6", "2", "4"])
-    expect(snapshot.notes.join(" ")).toContain("Apollo")
+    expect(snapshot.notes.join(" ")).toContain("联系人补全")
+    expect(snapshot.notes.join(" ")).not.toContain("Apollo")
   })
 })

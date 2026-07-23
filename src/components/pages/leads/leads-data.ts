@@ -5,9 +5,10 @@
  */
 import { CUSTOMERS, type VerificationStatus, type LeadStage } from '@/data/mock'
 import { getSavedBuyerLeads, type SavedBuyerLead } from '@/lib/buyer-intelligence'
+import { generateVoyaAivoyaLeads } from './voya-lead-library'
 
 export type LeadStageEx = LeadStage | '成交' | '高风险'
-export type LeadSource = '搜索' | '导入' | '转介绍' | '买家情报'
+export type LeadSource = '搜索' | '导入' | '转介绍' | '买家情报' | 'Voya'
 
 export interface PhoneCheck {
   number: string
@@ -353,7 +354,8 @@ const EXTRA: readonly Lead[] = [
   },
 ]
 
-export const LEADS: readonly Lead[] = [...BASE, ...EXTRA]
+export const VOYA_LEADS: readonly Lead[] = generateVoyaAivoyaLeads()
+export const LEADS: readonly Lead[] = [...BASE, ...EXTRA, ...VOYA_LEADS]
 
 export function buyerIntelligenceLeadToLead(saved: SavedBuyerLead): Lead {
   const buyer = saved.buyer
@@ -374,7 +376,7 @@ export function buyerIntelligenceLeadToLead(saved: SavedBuyerLead): Lead {
     },
     stage: '新发现',
     source: '买家情报',
-    lastActivity: '买家情报已保存 · 待 Apollo/LinkedIn 补全联系人',
+    lastActivity: '买家情报已保存 · 待补全采购联系人',
     phone: null,
     email: null,
     customs: {
@@ -391,7 +393,7 @@ export function buyerIntelligenceLeadToLead(saved: SavedBuyerLead): Lead {
     timeline: [
       { date: saved.savedAt.slice(5, 10), text: `来自客户搜索：${saved.query}` },
       { date: latestShipmentDate?.slice(5, 10) ?? '未知', text: `演示海关情报：近 12 月匹配进口 ${buyer.shipmentFrequency.shipmentCount} 次` },
-      { date: '待处理', text: '下一步：用 Apollo / LinkedIn 查询采购负责人', current: true },
+      { date: '待处理', text: '下一步：补全采购负责人', current: true },
     ],
     aiInsight: `${buyer.reasons[0] ?? '该买家与目标产品匹配'}。建议先补全采购负责人，再进入多渠道触达。`,
     dealProbability: Math.min(45, Math.max(8, Math.round(buyer.opportunityScore * 0.36))),
@@ -417,7 +419,7 @@ export const STAGE_META: Record<LeadStageEx, { badge: string }> = {
 }
 
 export const ALL_STAGES: readonly LeadStageEx[] = ['新发现', '已验证', '已触达', '已回复', '询盘中', '成交', '高风险']
-export const ALL_SOURCES: readonly LeadSource[] = ['搜索', '导入', '转介绍', '买家情报']
+export const ALL_SOURCES: readonly LeadSource[] = ['搜索', '导入', '转介绍', '买家情报', 'Voya']
 export const ALL_COUNTRIES: readonly string[] = [...new Set(LEADS.map((l) => l.country))]
 
 export type ScoreBand = 'all' | 'high' | 'mid' | 'low'

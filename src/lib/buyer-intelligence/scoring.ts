@@ -206,18 +206,18 @@ function scoreBuyerType(evidence: BuyerScoringInput["buyerType"], maxScore: numb
 
 function scoreGoogle(evidence: BuyerScoringInput["googleVerification"], maxScore: number): BuyerScoreComponent {
   if (evidence?.identityVerified === undefined && evidence?.domainVerified === undefined && evidence?.activeWebsite === undefined) {
-    return component("googleVerification", 0, maxScore, "unknown", evidence?.evidenceRefs, "No Google verification evidence is available.")
+    return component("googleVerification", 0, maxScore, "unknown", evidence?.evidenceRefs, "No public-web verification evidence is available.")
   }
   const ratio = (evidence.identityVerified ? 0.4 : 0) + (evidence.domainVerified ? 0.4 : 0) + (evidence.activeWebsite ? 0.2 : 0)
-  return component("googleVerification", maxScore * ratio, maxScore, status(ratio), evidence.evidenceRefs, "Google verification evidence is present.")
+  return component("googleVerification", maxScore * ratio, maxScore, status(ratio), evidence.evidenceRefs, "Public-web verification evidence is present.")
 }
 
 function scoreApollo(evidence: BuyerScoringInput["apolloContactability"], maxScore: number): BuyerScoreComponent {
   if (evidence?.decisionMakerContacts === undefined && evidence?.verifiedEmails === undefined) {
-    return component("apolloContactability", 0, maxScore, "unknown", evidence?.evidenceRefs, "No Apollo contactability evidence is available.")
+    return component("apolloContactability", 0, maxScore, "unknown", evidence?.evidenceRefs, "No contactability evidence is available.")
   }
   const ratio = (evidence.verifiedEmails ?? 0) > 0 ? 1 : (evidence.decisionMakerContacts ?? 0) > 0 ? 0.7 : 0
-  return component("apolloContactability", maxScore * ratio, maxScore, ratio === 0 ? "negative" : status(ratio), evidence.evidenceRefs, "Apollo contactability evidence is present.")
+  return component("apolloContactability", maxScore * ratio, maxScore, ratio === 0 ? "negative" : status(ratio), evidence.evidenceRefs, "Contactability evidence is present.")
 }
 
 function component(key: BuyerScoreComponentKey, score: number, maxScore: number, statusValue: BuyerScoreStatus, refs: readonly BuyerEvidenceRef[] = [], explanation: string): BuyerScoreComponent {

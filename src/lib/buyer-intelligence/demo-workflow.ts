@@ -31,7 +31,7 @@ export interface BuyerSearchRegion {
 }
 
 export interface BuyerSearchSourcePlan {
-  provider: "ImportYeti" | "Google" | "Apollo" | "LinkedIn"
+  provider: "买家信号" | "公开网页核验" | "联系人补全" | "职业网络检索"
   mode: "demo" | "manual" | "connected"
   purpose: string
   expectedCalls: number
@@ -279,13 +279,13 @@ function buildStrategy(
       newCallCount,
     },
     sourcePlan: [
-      { provider: "ImportYeti", mode: "demo", purpose: "验证美国买家的进口记录、采购品类和供应商集中度", expectedCalls: 1 },
-      { provider: "Google", mode: "manual", purpose: "生成官网、采购页和近期信号核验查询", expectedCalls: buyerCount },
-      { provider: "Apollo", mode: "manual", purpose: "生成联系人筛选包，后续可接入 Apollo 执行", expectedCalls: buyerCount },
-      { provider: "LinkedIn", mode: "manual", purpose: "生成 Sales Navigator 人工搜索条件，不做未授权抓取", expectedCalls: buyerCount },
+      { provider: "买家信号", mode: "demo", purpose: "验证美国买家的进口记录、采购品类和供应商集中度", expectedCalls: 1 },
+      { provider: "公开网页核验", mode: "manual", purpose: "生成官网、采购页和近期信号核验查询", expectedCalls: buyerCount },
+      { provider: "联系人补全", mode: "manual", purpose: "生成联系人筛选包，后续可接入联系人补全能力执行", expectedCalls: buyerCount },
+      { provider: "职业网络检索", mode: "manual", purpose: "生成职业网络人工搜索条件，不做未授权抓取", expectedCalls: buyerCount },
     ],
     notes: [
-      "演示模式使用同一套买家情报服务；接入 ImportYeti key 后替换数据来源，不需要改前端。",
+      "演示模式使用同一套买家情报服务；接入实时买家信号后替换数据来源，不需要改前端。",
       "当前结果会按产品、地区、进口活动和中国采购证据生成，不会固定回退到汽车行业。",
     ],
   }
@@ -340,7 +340,7 @@ function toBuyerResult(seed: BuyerSeed, scenario: ProductScenario, searchJobId: 
   const evidence: EvidenceClaim[] = [
     {
       id: evidenceId,
-      claim: `Demo ImportYeti-style records show ${seed.shipmentCount12Months} matching shipments in the last 12 months.`,
+      claim: `Demo buyer-signal records show ${seed.shipmentCount12Months} matching shipments in the last 12 months.`,
       source: "trade_record",
       sourceRecordId: `demo-importyeti-${seed.id}`,
       observedAt: latest,
@@ -591,11 +591,11 @@ const SCENARIOS: Record<ProductFamily, ProductScenario> = {
     recommendedFunctions: ["Sourcing", "Product", "Merchandising", "Procurement"],
     recommendedSeniority: ["Manager", "Director", "VP", "Owner"],
     seeds: [
-      buyer("appliance-ca-1", "West Coast Home Goods Import", "Los Angeles", "California", "westcoasthomegoods.com", "home-goods importer", ["small household appliances", "home storage products"], ["Imports matching home goods categories from China", "Retail and private-label buyer profile fits OEM/ODM offers", "Category team can be found through Apollo or LinkedIn"], "Lead with private-label speed, packaging options, and MOQ flexibility.", 92, 19, 13, 18, 5, 0.36),
+      buyer("appliance-ca-1", "West Coast Home Goods Import", "Los Angeles", "California", "westcoasthomegoods.com", "home-goods importer", ["small household appliances", "home storage products"], ["Imports matching home goods categories from China", "Retail and private-label buyer profile fits OEM/ODM offers", "Category team can be found through contact and professional-network enrichment"], "Lead with private-label speed, packaging options, and MOQ flexibility.", 92, 19, 13, 18, 5, 0.36),
       buyer("appliance-ca-2", "Pacific Appliance Supply", "Anaheim", "California", "pacificappliancesupply.com", "appliance distributor", ["kitchen appliance products", "replacement appliance parts"], ["Recent appliance-category shipments are active", "China sourcing is confirmed across multiple product lines", "Distributor likely responds to catalog and pricing comparisons"], "Open with catalog fit and sample-ready SKUs.", 90, 17, 12, 14, 4, 0.47),
       buyer("appliance-ca-3", "CalHome Kitchen Products", "Irvine", "California", "calhomekitchen.com", "kitchen products importer", ["small household appliances", "kitchen appliance products"], ["Product line fits compact appliances and kitchen accessories", "Supplier base is concentrated enough for backup sourcing", "California importer likely evaluates ODM capability"], "Use ODM customization and fast packaging proofing.", 87, 11, 8, 10, 3, 0.63),
       buyer("appliance-ca-4", "Urban Living Imports", "Oakland", "California", "urbanlivingimports.com", "home-goods importer", ["home storage products", "household appliance accessories"], ["Imports household and storage products from China", "Buyer profile fits factories with mixed product catalogues", "Recent shipments indicate current category demand"], "Lead with assortment expansion and factory-direct replenishment.", 84, 9, 6, 8, 3, 0.54),
-      buyer("appliance-tx-1", "Lone Star Home Products", "Dallas", "Texas", "lonestarhomeproducts.com", "home products distributor", ["small household appliances", "home storage products"], ["Texas distributor imports matching household goods", "Procurement titles likely exist in Apollo", "Current import cadence supports near-term outreach"], "Open with replenishment speed and low-MOQ test orders.", 85, 10, 7, 7, 2, 0.58),
+      buyer("appliance-tx-1", "Lone Star Home Products", "Dallas", "Texas", "lonestarhomeproducts.com", "home products distributor", ["small household appliances", "home storage products"], ["Texas distributor imports matching household goods", "Procurement titles likely exist in contact enrichment", "Current import cadence supports near-term outreach"], "Open with replenishment speed and low-MOQ test orders.", 85, 10, 7, 7, 2, 0.58),
     ],
   },
   hardware: {

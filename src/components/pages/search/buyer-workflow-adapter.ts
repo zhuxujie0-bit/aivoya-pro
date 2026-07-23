@@ -1,5 +1,6 @@
 import type { Customer } from '@/data/mock'
 import type { DemoBuyerSearchRun, BuyerEnrichmentPackage } from '@/lib/buyer-intelligence'
+import { redactProviderNames } from '@/lib/user-facing-provider-labels'
 import type { ResultProfile, SearchStrategy } from './data'
 
 export interface BuyerDossierMetric {
@@ -44,6 +45,11 @@ export interface BuyerDossierViewModel {
     keywords: string[]
   }
   outreachAngle: string
+  outreachDrafts?: {
+    email: string
+    linkedin: string
+    whatsapp: string
+  }
   exportMarkdown: string
 }
 
@@ -72,7 +78,7 @@ export function buyerRunToWorkflowSteps(input: {
     {
       key: 'search',
       title: '已完成买家搜索',
-      description: 'ImportYeti 演示情报已转成可解释买家名单。',
+      description: '买家情报已转成可解释买家名单。',
       status: 'completed',
       actionLabel: '查看结果',
       meta: `${input.run.results.length} 家候选买家`,
@@ -80,7 +86,7 @@ export function buyerRunToWorkflowSteps(input: {
     {
       key: 'dossier',
       title: '查看买家情报',
-      description: '打开右侧情报包，核对进口记录、推荐理由和 Apollo/LinkedIn 条件。',
+      description: '打开右侧情报包，核对进口记录、推荐理由和联系人条件。',
       status: savedCount > 0 || draftCount > 0 ? 'completed' : 'next',
       actionLabel: '打开情报包',
       meta: `${input.run.results.length} 份情报包`,
@@ -115,7 +121,7 @@ export function buyerRunToSearchStrategy(run: DemoBuyerSearchRun): SearchStrateg
       run.strategy.input.productKeyword,
       ...run.strategy.input.synonyms,
     ],
-    qualifier: 'ImportYeti demo · China sourcing preferred · exclude logistics',
+    qualifier: '买家信号演示 · 优先中国采购记录 · 排除物流中间商',
     resultIds: run.results.map((buyer) => buyer.id ?? buyer.name),
   }
 }
@@ -130,7 +136,7 @@ export function buyerRunToCustomers(run: DemoBuyerSearchRun): Customer[] {
       countryIso: 'US',
       role: buyerTypeLabel(buyer.buyerType),
       contact: {
-        name: '待 Apollo 匹配',
+        name: '待联系人补全',
         title: enrichment?.apollo.contactFilters.titles[0] ?? '采购负责人',
       },
       verification: ['pending', 'pending', 'pass'],
@@ -155,10 +161,10 @@ export function buyerRunToResultProfiles(run: DemoBuyerSearchRun): Record<string
         reasons,
         entryPoint: enrichment?.outreachAngle ?? reasons[0],
         europeGrid: null,
-        website: buyer.domain ?? '待 Google 核验',
+        website: buyer.domain ?? '待公开网页核验',
         city: [buyer.location.state, buyer.location.city].filter(Boolean).join(' · '),
-        revenue: '待 Apollo/官网确认',
-        intro: `${buyer.name} 是 ${formatLocation(buyer)} 的${buyerTypeLabel(buyer.buyerType)}。演示 ImportYeti 记录显示其近期采购与 ${buyer.productMatch.matchedKeywords[0] ?? '目标产品'} 相关。`,
+        revenue: '待企业资料/官网确认',
+        intro: `${buyer.name} 是 ${formatLocation(buyer)} 的${buyerTypeLabel(buyer.buyerType)}。演示买家信号显示其近期采购与 ${buyer.productMatch.matchedKeywords[0] ?? '目标产品'} 相关。`,
         tags: [
           buyerTypeLabel(buyer.buyerType),
           buyer.topProducts[0] ?? '产品匹配',
@@ -176,15 +182,15 @@ export function buyerRunToResultProfiles(run: DemoBuyerSearchRun): Record<string
           },
           {
             date: '已生成',
-            text: 'Google 官网/采购页核验查询包',
+            text: '公开网页/采购页核验查询包',
           },
           {
             date: '已生成',
-            text: 'Apollo 与 LinkedIn 决策人搜索条件',
+            text: '联系人与职业网络决策人搜索条件',
           },
         ],
         valuePoint: reasons[0],
-        channelAdvice: '先用 Apollo/LinkedIn 找采购负责人，再用 Email + LinkedIn 双触达',
+        channelAdvice: '先补全采购负责人，再用 Email + 职业网络双触达',
       } satisfies ResultProfile,
     ]
   }))
@@ -196,7 +202,7 @@ export function buyerRunToDossiers(run: DemoBuyerSearchRun): Record<string, Buye
     const dossier: BuyerDossierViewModel = {
       buyerId: buyer.id ?? buyer.name,
       buyerName: buyer.name,
-      sourceBadge: buyer.sourceMode === 'mock' ? 'ImportYeti 演示情报' : 'ImportYeti 实时情报',
+      sourceBadge: buyer.sourceMode === 'mock' ? '演示买家情报' : '实时买家情报',
       opportunityScore: buyer.opportunityScore,
       confidenceLabel: confidenceLabel(buyer.confidence),
       freshnessLabel: buyer.freshness.latestObservedAt ? `最近记录 ${shortDate(buyer.freshness.latestObservedAt)}` : '数据时间待确认',
@@ -222,7 +228,7 @@ export function buyerRunToDossiers(run: DemoBuyerSearchRun): Record<string, Buye
           note: '最高供应商占比',
         },
       ],
-      evidence: buyer.evidence.map((claim) => `${claim.assessment === 'confirmed' ? '确认' : '推断'}：${claim.claim}`),
+      evidence: buyer.evidence.map((claim) => redactProviderNames(`${claim.assessment === 'confirmed' ? '确认' : '推断'}：${claim.claim}`)),
       apolloFilters: {
         titles: enrichment.apollo.contactFilters.titles,
         departments: enrichment.apollo.contactFilters.departments,
@@ -264,15 +270,15 @@ function buildContacts(enrichment: BuyerEnrichmentPackage | undefined): ResultPr
   const apolloTitle = enrichment?.apollo.contactFilters.titles[0] ?? 'Procurement Manager'
   return [
     {
-      name: 'Apollo 待匹配',
+      name: '联系人待匹配',
       title: `${apolloTitle} · 手动/接入后执行`,
       channel: 'email',
       value: '未生成邮箱',
       verified: false,
     },
     {
-      name: 'LinkedIn 搜索包',
-      title: 'Sales Navigator 条件已生成',
+      name: '职业网络搜索包',
+      title: '职业网络条件已生成',
       channel: 'linkedin',
       value: enrichment?.linkedin.titleQuery ?? 'manual search package',
       verified: false,
@@ -316,10 +322,11 @@ function shortDate(value: string | undefined): string {
 }
 
 function toReasonTuple(reasons: readonly string[]): ResultProfile['reasons'] {
+  const cleanReasons = reasons.map(redactProviderNames)
   return [
-    reasons[0] ?? '产品进口记录与目标品类匹配',
-    reasons[1] ?? '近期仍有采购活动',
-    reasons[2] ?? '可通过 Apollo/LinkedIn 查找采购负责人',
+    cleanReasons[0] ?? '产品进口记录与目标品类匹配',
+    cleanReasons[1] ?? '近期仍有采购活动',
+    cleanReasons[2] ?? '可继续查找采购负责人',
   ]
 }
 
@@ -368,15 +375,15 @@ function formatDossierMarkdown(dossier: BuyerDossierViewModel): string {
     '## Evidence Notes',
     evidence,
     '',
-    '## Apollo',
+    '## 联系人筛选',
     `Titles: ${dossier.apolloFilters.titles.join(', ')}`,
     `Departments: ${dossier.apolloFilters.departments.join(', ')}`,
     `Seniority: ${dossier.apolloFilters.seniorities.join(', ')}`,
     '',
-    '## Google',
+    '## 公开网页核验',
     google,
     '',
-    '## LinkedIn',
+    '## 职业网络检索',
     `Geography: ${dossier.linkedin.geography}`,
     `Title query: ${dossier.linkedin.titleQuery}`,
     `Keywords: ${dossier.linkedin.keywords.join(', ')}`,

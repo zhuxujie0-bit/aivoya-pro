@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Check, Database, FileSearch, Gauge, Linkedin, ListFilter, Radar, Search as SearchIcon, SquareCode, X } from 'lucide-react'
+import { Check, Database, FileSearch, Gauge, Link2, ListFilter, Radar, Search as SearchIcon, SquareCode, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { SEARCH_STATS } from './data'
@@ -15,16 +15,16 @@ interface StepDef {
 const STEPS: readonly StepDef[] = [
   { label: '解析需求', icon: FileSearch, duration: 700 },
   { label: '生成检索式', icon: SquareCode, duration: 800 },
-  { label: '四源并行搜索', icon: Radar, duration: 2000 },
+  { label: '多源并行检索', icon: Radar, duration: 2000 },
   { label: '去重与画像补全', icon: ListFilter, duration: 900 },
   { label: '匹配评分', icon: Gauge, duration: 1000 },
 ]
 
 const SOURCE_PULSE: readonly { icon: LucideIcon; label: string }[] = [
-  { icon: Database, label: 'ImportYeti' },
-  { icon: SearchIcon, label: 'Google' },
-  { icon: Database, label: 'Apollo' },
-  { icon: Linkedin, label: 'LinkedIn' },
+  { icon: Database, label: '买家信号' },
+  { icon: SearchIcon, label: '公开核验' },
+  { icon: Database, label: '联系人补全' },
+  { icon: Link2, label: '职业网络' },
 ]
 
 function fmtRemain(sec: number): string {
@@ -36,10 +36,12 @@ function fmtRemain(sec: number): string {
 interface SearchProgressProps {
   onComplete: () => void
   onCancel: () => void
+  liveMode?: boolean
+  statusMessage?: string
 }
 
 /** 搜索执行进度（search.md Section 3：5 步横向进度 + 实时计数 + 剩余时间） */
-export function SearchProgress({ onComplete, onCancel }: SearchProgressProps) {
+export function SearchProgress({ onComplete, onCancel, liveMode = false, statusMessage }: SearchProgressProps) {
   const [activeStep, setActiveStep] = useState(0)
   const [found, setFound] = useState(0)
   const [deduped, setDeduped] = useState(0)
@@ -52,18 +54,20 @@ export function SearchProgress({ onComplete, onCancel }: SearchProgressProps) {
     let acc = 0
     STEPS.forEach((s, i) => {
       acc += s.duration
-      timers.push(window.setTimeout(() => setActiveStep(i + 1), acc))
+      timers.push(window.setTimeout(() => setActiveStep(liveMode ? Math.min(i + 1, STEPS.length - 1) : i + 1), acc))
     })
-    timers.push(
-      window.setTimeout(() => {
-        if (!doneRef.current) {
-          doneRef.current = true
-          onComplete()
-        }
-      }, acc + 600),
-    )
+    if (!liveMode) {
+      timers.push(
+        window.setTimeout(() => {
+          if (!doneRef.current) {
+            doneRef.current = true
+            onComplete()
+          }
+        }, acc + 600),
+      )
+    }
     return () => timers.forEach((t) => window.clearTimeout(t))
-  }, [onComplete])
+  }, [liveMode, onComplete])
 
   /* 实时计数（每 400ms 递增）+ 剩余时间（随总进度收敛到 00:00） */
   useEffect(() => {
@@ -119,7 +123,7 @@ export function SearchProgress({ onComplete, onCancel }: SearchProgressProps) {
                   >
                     {step.label}
                   </span>
-                  {/* 四源轮流脉冲（进行中节点下方） */}
+                  {/* 多源能力轮流脉冲（进行中节点下方） */}
                   {active && i === 2 && (
                     <span className="flex items-center gap-1.5">
                       {SOURCE_PULSE.map((s, j) => (
@@ -161,6 +165,11 @@ export function SearchProgress({ onComplete, onCancel }: SearchProgressProps) {
           <p className="font-mono text-caption text-sand-500">
             预计剩余 <span className="text-amber-600">{fmtRemain(remain)}</span>
           </p>
+          {statusMessage && (
+            <p className="max-w-[260px] text-right text-caption text-sand-500">
+              {statusMessage}
+            </p>
+          )}
           <button
             type="button"
             onClick={onCancel}

@@ -109,7 +109,7 @@ describe("buyer intelligence provider execution", () => {
       env: {
         TRADE_DATA_PROVIDER: "importyeti",
         IMPORTYETI_API_KEY: "iy_live_secret",
-        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery-bol/",
+        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery/us-import/companies",
         IMPORTYETI_SEARCH_CREDIT_COST: "0.2",
       },
       fetch: fetchSpy,
@@ -125,15 +125,18 @@ describe("buyer intelligence provider execution", () => {
     expect(provider.mode).toBe("importyeti")
     expect(fetchSpy).toHaveBeenCalledOnce()
     const fetchCall = fetchSpy.mock.calls[0] as unknown as Parameters<BuyerIntelligenceProviderFetch>
-    expect(fetchCall[0]).toBe("https://data.importyeti.test/v1.0/powerquery-bol/")
+    const url = new URL(String(fetchCall[0]))
+    expect(url.origin + url.pathname).toBe("https://data.importyeti.test/v1.0/powerquery/us-import/companies")
+    expect(url.searchParams.get("product_description")).toBe("HVAC distributors in Little Rock Arkansas")
+    expect(url.searchParams.get("page_size")).toBe("10")
     expect(fetchCall[1]).toMatchObject({
-      method: "POST",
+      method: "GET",
       headers: expect.objectContaining({
         "Accept": "application/json",
-        "Content-Type": "application/json",
-        "X-API-KEY": "iy_live_secret",
+        "IYApiKey": "iy_live_secret",
       }),
     })
+    expect(fetchCall[1]?.body).toBeUndefined()
     expect(result.run).toMatchObject({
       query: "HVAC distributors in Little Rock Arkansas",
       sourceMode: "live",
@@ -151,12 +154,77 @@ describe("buyer intelligence provider execution", () => {
     expect(JSON.stringify(result.run)).not.toContain("iy_live_secret")
   })
 
+  it("uses the documented ImportYeti PowerQuery companies endpoint for default live search", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      requestCost: 1,
+      creditsRemaining: 98,
+      data: [{
+        key: "Great Lakes HVAC Supply",
+        company_link: "/company/great-lakes-hvac-supply",
+        company_website: [{ key: "greatlakeshvac.example", doc_count: 7 }],
+        company_country: "United States",
+        company_country_code: "US",
+        doc_count: 14,
+        total_shipments: 38,
+        total_suppliers: 4,
+        product_description: [{ key: "air conditioning replacement parts", doc_count: 9 }],
+        hs_code: [{ key: "841590", doc_count: 5 }],
+        supplier_country: [{ key: "China", doc_count: 11 }],
+      }],
+    }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "x-request-id": "iy-powerquery-request-1",
+      },
+    }))
+    const provider = createBuyerIntelligenceProvider({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "iy_live_secret",
+        IMPORTYETI_BASE_URL: "https://data.importyeti.test",
+      },
+      fetch: fetchSpy,
+      now: () => fixedNow,
+    })
+
+    const result = await provider.search({
+      query: "HVAC distributors in Arkansas",
+      maxResults: 5,
+      requestId: "live-powerquery-search-1",
+    })
+
+    const fetchCall = fetchSpy.mock.calls[0] as unknown as Parameters<BuyerIntelligenceProviderFetch>
+    const url = new URL(String(fetchCall[0]))
+    expect(url.origin + url.pathname).toBe("https://data.importyeti.test/v1.0/powerquery/us-import/companies")
+    expect(url.searchParams.get("page_size")).toBe("5")
+    expect(url.searchParams.get("product_description")).toBe("HVAC distributors in Arkansas")
+    expect(url.searchParams.get("supplier_country")).toBe("China")
+    expect(fetchCall[1]).toMatchObject({
+      method: "GET",
+      headers: expect.objectContaining({
+        "Accept": "application/json",
+        "IYApiKey": "iy_live_secret",
+      }),
+    })
+    expect(fetchCall[1]?.body).toBeUndefined()
+    expect(result.run.results[0]).toMatchObject({
+      id: "great-lakes-hvac-supply",
+      name: "Great Lakes HVAC Supply",
+      domain: "greatlakeshvac.example",
+      topProducts: ["air conditioning replacement parts"],
+      topHsCodes: ["841590"],
+      shipmentFrequency: { shipmentCount: 14 },
+      chinaSourcing: { status: "confirmed", shipmentCount: 11 },
+    })
+  })
+
   it("maps ImportYeti authentication failures to safe provider errors", async () => {
     const provider = createBuyerIntelligenceProvider({
       env: {
         TRADE_DATA_PROVIDER: "importyeti",
         IMPORTYETI_API_KEY: "iy_live_secret",
-        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery-bol/",
+        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery/us-import/companies",
       },
       fetch: vi.fn(async () => new Response(JSON.stringify({ message: "bad key" }), {
         status: 401,

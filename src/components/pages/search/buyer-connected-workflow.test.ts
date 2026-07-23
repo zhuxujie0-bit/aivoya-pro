@@ -110,7 +110,7 @@ describe("buyer connected workflow", () => {
       },
     })
 
-    expect(connected?.estimate.credits).toBe(0.4)
+    expect(connected?.estimate.credits).toBe(0.8)
     expect(connected?.policy.canExecute).toBe(true)
     expect(local).toBeNull()
   })

@@ -74,7 +74,7 @@ IMPORTYETI_DIAGNOSTIC_URL=...
 IMPORTYETI_TIMEOUT_MS=15000
 IMPORTYETI_MAX_RETRIES=2
 IMPORTYETI_CONCURRENCY_LIMIT=3
-IMPORTYETI_SEARCH_CREDIT_COST=0.2
+IMPORTYETI_SEARCH_CREDIT_COST=1
 IMPORTYETI_PROFILE_CREDIT_COST=1
 IMPORTYETI_SHIPMENT_CREDIT_COST=1
 BUYER_INTELLIGENCE_PROVIDER_KILL_SWITCH=false
@@ -316,7 +316,7 @@ Current handler behavior:
 - Fall back to demo/mock mode when provider configuration is absent.
 - Estimate and enforce configured buyer-intelligence credit limits before new provider calls.
 - Cache generated buyer-action payloads so repeated clicks do not create duplicate usage records.
-- Test ImportYeti connectivity with `IMPORTYETI_DIAGNOSTIC_URL` or the default `https://data.importyeti.com/v1.0/companies/company-id-example`.
+- Test ImportYeti connectivity with `IMPORTYETI_DIAGNOSTIC_URL` or the default `https://data.importyeti.com/v1.0/company/search?page_size=1&name=walmart`.
 - Test Apollo connectivity only when `CONTACT_DATA_PROVIDER=apollo`, `APOLLO_API_KEY`, and `APOLLO_DIAGNOSTIC_URL` are configured.
 
 Production mounting still needs tenant-scoped persistence, auth middleware, deployment-specific routing around this handler, and confirmation of licensed ImportYeti endpoint/request-field contracts.

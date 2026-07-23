@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { AgentAvatar, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { publicProviderLabel } from '@/lib/user-facing-provider-labels'
 import { SEARCH_SOURCES, type SearchStrategy } from './data'
 import type { BuyerSearchUsageEstimateResult } from './buyer-connected-workflow'
 
@@ -116,7 +117,7 @@ export function StrategyCard({ strategy, usageEstimate, onStart, onAdjust }: Str
                 )
               })}
             </div>
-            <p className="mt-2 text-caption text-success">演示不消耗 live credits · 可生成 Apollo / Google / LinkedIn 查询包</p>
+            <p className="mt-2 text-caption text-success">演示不消耗 live credits · 可生成联系人、公开网页与职业网络查询包</p>
           </motion.div>
 
           {/* 关键词矩阵 */}
@@ -176,7 +177,7 @@ export function StrategyCard({ strategy, usageEstimate, onStart, onAdjust }: Str
             </ul>
             {usageEstimate && (
               <p className="mt-2 rounded-md bg-pine-50 px-2 py-1 text-caption text-pine-700">
-                {usageEstimate.estimate.providerId} 已预估 · {usageEstimate.policy.canExecute ? '可执行' : '已被用量策略拦截'}
+                {publicProviderLabel(usageEstimate.estimate.providerId)} 已预估 · {usageEstimate.policy.canExecute ? '可执行' : '已被用量策略拦截'}
               </p>
             )}
           </motion.div>
@@ -186,13 +187,13 @@ export function StrategyCard({ strategy, usageEstimate, onStart, onAdjust }: Str
           <TooltipProvider delayDuration={200}>
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button className="cursor-pointer bg-amber-500 text-pine-950 hover:bg-amber-400" onClick={onStart}>
+                <Button className="cursor-pointer bg-amber-500 text-white hover:bg-amber-400" onClick={onStart}>
                   <Radar size={15} />
                   开始搜索
                 </Button>
               </TooltipTrigger>
               <TooltipContent className="bg-pine-950 text-caption text-white">
-                当前使用演示 provider，不消耗外部 credits
+                当前使用演示数据能力，不消耗外部 credits
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
