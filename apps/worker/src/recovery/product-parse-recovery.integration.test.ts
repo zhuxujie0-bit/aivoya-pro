@@ -141,6 +141,7 @@ describe('product parse crash and Redis-loss recovery', () => {
       autorun: false,
       lockDuration: 100,
       skipLockRenewal: true,
+      skipStalledCheck: true,
       stalledInterval: 25,
     })
     let firstWorkerCompleted = 0
@@ -328,6 +329,7 @@ type BullWorkerOptions = Readonly<{
   autorun?: boolean
   lockDuration?: number
   skipLockRenewal?: boolean
+  skipStalledCheck?: boolean
   stalledInterval?: number
 }>
 

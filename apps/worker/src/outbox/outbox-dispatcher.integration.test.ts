@@ -39,11 +39,12 @@ describe('OutboxDispatcher', () => {
   })
 
   it('uses configured queue attempts, dispatch batch, lease, and poll interval', async () => {
+    const outboxLeaseMs = 5_000
     fixture = await createWorkerIntegrationFixture({
       reliability: {
         jobAttempts: 2,
         outboxBatchSize: 1,
-        outboxLeaseMs: 25,
+        outboxLeaseMs,
         outboxPollMs: 5,
         outboxMaxAttempts: 3,
         outboxMaxAgeHours: 2,
@@ -53,7 +54,7 @@ describe('OutboxDispatcher', () => {
     await fixture.seedAcceptedEchoJobs(2)
 
     await expect(fixture.dispatcher.tick()).resolves.toMatchObject({ claimed: 1, dispatched: 1 })
-    expect(fixture.observedLeaseDurations()).toContain(25)
+    expect(fixture.observedLeaseDurations()).toContain(outboxLeaseMs)
     expect(fixture.queue.defaultJobOptions.attempts).toBe(2)
     const sleeper = fixture.observeDispatcherSleeps()
     await fixture.runDispatcherIterations(2)

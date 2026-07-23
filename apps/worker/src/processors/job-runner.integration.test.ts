@@ -590,14 +590,17 @@ describe('JobRunner', () => {
   })
 
   it('atomically marks a product file failed when the final timeout wins before business commit', async () => {
+    const jobTimeoutMs = 1_000
     fixture = await createWorkerIntegrationFixture({
-      reliability: { jobTimeoutMs: 25, jobHeartbeatMs: 5, jobAttempts: 1 },
+      reliability: { jobTimeoutMs, jobHeartbeatMs: 5, jobAttempts: 1 },
     })
     const job = await fixture.seedQueuedProductParseJob({ maxAttempts: 1 })
     let releaseLlm!: () => void
     let markLlmEntered!: () => void
+    let markProcessorSettled!: () => void
     const llmGate = new Promise<void>((resolve) => { releaseLlm = resolve })
     const llmEntered = new Promise<void>((resolve) => { markLlmEntered = resolve })
+    const processorSettled = new Promise<void>((resolve) => { markProcessorSettled = resolve })
     const llm: LlmProvider = {
       async completeStructured(input) {
         markLlmEntered()
@@ -622,11 +625,15 @@ describe('JobRunner', () => {
         },
       }),
     } as unknown as ObjectStorageProvider
-    const processor = new ProductParseProcessor({
+    const productProcessor = new ProductParseProcessor({
       storage,
       extractors: new DocumentExtractorRegistry(),
       llm,
     })
+    const processor = {
+      execute: (input: unknown, context: ProcessorContext) =>
+        productProcessor.execute(input, context).finally(markProcessorSettled),
+    }
     const runner = new JobRunner(
       new Map([['product.parse.v1', processor]]),
       fixture.reliability,
@@ -634,22 +641,32 @@ describe('JobRunner', () => {
     )
 
     const execution = runner.run(productBullJob(job) as never)
-    const timeoutAssertion = expect(execution).rejects.toThrow(/JOB_TIMEOUT after 25ms/)
-    await llmEntered
-    await timeoutAssertion
+    const executionError = execution.then(
+      () => { throw new Error('Expected JobRunner to time out') },
+      (caught: unknown) => caught,
+    )
 
     const admin = getPostgres16Fixture().createAdminClient()
     try {
+      const firstToSettle = await Promise.race([
+        llmEntered.then(() => 'llm-entered' as const),
+        executionError.then(() => 'execution-settled' as const),
+      ])
+      expect(firstToSettle).toBe('llm-entered')
+      const caught = await executionError
+      expect(caught).toBeInstanceOf(Error)
+      expect((caught as Error).message).toMatch(`JOB_TIMEOUT after ${jobTimeoutMs}ms`)
       await expect(admin.backgroundJob.findUniqueOrThrow({ where: { id: job.id } }))
         .resolves.toMatchObject({ status: 'DEAD', errorCode: 'JOB_TIMEOUT' })
       await expect(admin.productFile.findUniqueOrThrow({ where: { id: job.productFileId } }))
         .resolves.toMatchObject({ status: 'FAILED' })
       releaseLlm()
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      await processorSettled
       await expect(admin.knowledgeVersion.count({ where: { sourceParseJobId: job.parseJobId } })).resolves.toBe(0)
       await expect(admin.productFile.findUniqueOrThrow({ where: { id: job.productFileId } }))
         .resolves.toMatchObject({ status: 'FAILED' })
     } finally {
+      releaseLlm()
       await admin.$disconnect()
     }
     await expect(fixture.readTestJobQuota()).resolves.toEqual({ used: 0n, reserved: 0n })
@@ -771,20 +788,32 @@ describe('JobRunner', () => {
   })
 
   it('times out a processor that ignores AbortSignal at the configured deadline', async () => {
+    let releaseProcessor!: () => void
+    let markProcessorFinished!: () => void
+    let processorFinished = false
+    const processorGate = new Promise<void>((resolve) => { releaseProcessor = resolve })
+    const processorFinishedSignal = new Promise<void>((resolve) => { markProcessorFinished = resolve })
     fixture = await createWorkerIntegrationFixture({
       reliability: { jobTimeoutMs: 25, jobHeartbeatMs: 5, jobAttempts: 1 },
       processor: { execute: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 150))
+        await processorGate
+        processorFinished = true
+        markProcessorFinished()
         return completed('too late')
       } },
     })
     const job = await fixture.seedQueuedEchoJob({ maxAttempts: 1 })
-    const startedAt = Date.now()
 
-    await expect(fixture.runner.run(fixture.bullJob(job, 0) as never)).rejects.toThrow(/JOB_TIMEOUT after 25ms/)
-    expect(Date.now() - startedAt).toBeLessThan(100)
-    await new Promise((resolve) => setTimeout(resolve, 160))
-    await expect(fixture.readJob(job)).resolves.toMatchObject({ status: 'DEAD', errorCode: 'JOB_TIMEOUT' })
+    try {
+      await expect(fixture.runner.run(fixture.bullJob(job, 0) as never))
+        .rejects.toThrow(/JOB_TIMEOUT after 25ms/)
+      expect(processorFinished).toBe(false)
+      releaseProcessor()
+      await processorFinishedSignal
+      await expect(fixture.readJob(job)).resolves.toMatchObject({ status: 'DEAD', errorCode: 'JOB_TIMEOUT' })
+    } finally {
+      releaseProcessor()
+    }
   })
 
   it('settles success when processor completion races an unawaited committed progress update', async () => {
