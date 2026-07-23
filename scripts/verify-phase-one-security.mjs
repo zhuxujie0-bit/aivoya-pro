@@ -319,6 +319,10 @@ function scanQueueCalls(filePath, sourceFile, violations) {
     }
     if (
       (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current))
+      && /queue$/iu.test(propertyName(current))
+    ) return key
+    if (
+      (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current))
       && current.expression.kind === ts.SyntaxKind.ThisKeyword
       && /queue$/iu.test(propertyName(current))
     ) return key
@@ -389,6 +393,26 @@ function scanQueueCalls(filePath, sourceFile, violations) {
     )
   }
   function visit(node) {
+    if (
+      filePath.startsWith('apps/api/src/')
+      && (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))
+      && propertyName(node) === 'add'
+      && queueOrigin(propertyReceiver(node))
+    ) {
+      report(node)
+    }
+    if (
+      filePath.startsWith('apps/api/src/')
+      && ts.isVariableDeclaration(node)
+      && ts.isObjectBindingPattern(node.name)
+      && node.initializer
+      && queueOrigin(node.initializer)
+      && node.name.elements.some(
+        (element) => propertyName(element.propertyName ?? element.name) === 'add',
+      )
+    ) {
+      report(node)
+    }
     if (ts.isCallExpression(node)) {
       const callee = unwrap(node.expression)
       const method = propertyName(callee)
@@ -542,7 +566,9 @@ function scanEnvironmentAssignments(filePath, content, violations) {
       ) environmentIndent = undefined
       if (environmentIndent === undefined && /^\s*-\s*/u.test(line)) continue
     }
-    const match = /^\s*(?:-\s*)?([A-Z][A-Z0-9_]*)\s*(?::|=)\s*(.*?)\s*$/u.exec(line)
+    const quotedListEntry = /^\s*-\s*(["'])(.*)\1\s*$/u.exec(line)
+    const assignmentLine = quotedListEntry ? quotedListEntry[2] : line
+    const match = /^\s*(?:-\s*)?([A-Z][A-Z0-9_]*)\s*(?::|=)\s*(.*?)\s*$/u.exec(assignmentLine)
     if (!match || !credentialNameIsSensitive(match[1], match[2])) continue
     const key = match[1]
     let value = match[2].trim()
@@ -966,6 +992,67 @@ function stripSqlComments(sql) {
   return output.join('')
 }
 
+function stripPlpgsqlBodyComments(body) {
+  const output = [...body]
+  let state = 'normal'
+  let blockDepth = 0
+  for (let index = 0; index < body.length; index += 1) {
+    const character = body[index]
+    const next = body[index + 1]
+    if (state === 'line-comment') {
+      if (character === '\n' || character === '\r') state = 'normal'
+      else output[index] = ' '
+    } else if (state === 'block-comment') {
+      if (character === '/' && next === '*') {
+        output[index] = output[index + 1] = ' '
+        blockDepth += 1
+        index += 1
+      } else if (character === '*' && next === '/') {
+        output[index] = output[index + 1] = ' '
+        blockDepth -= 1
+        index += 1
+        if (blockDepth === 0) state = 'normal'
+      } else if (character !== '\n' && character !== '\r') output[index] = ' '
+    } else if (state === 'single') {
+      if (character === "'" && next === "'") index += 1
+      else if (character === "'") state = 'normal'
+    } else if (state === 'double') {
+      if (character === '"' && next === '"') index += 1
+      else if (character === '"') state = 'normal'
+    } else if (character === '-' && next === '-') {
+      output[index] = output[index + 1] = ' '
+      index += 1
+      state = 'line-comment'
+    } else if (character === '/' && next === '*') {
+      output[index] = output[index + 1] = ' '
+      index += 1
+      blockDepth = 1
+      state = 'block-comment'
+    } else if (character === "'") state = 'single'
+    else if (character === '"') state = 'double'
+  }
+  return output.join('')
+}
+
+function stripTriggerProofComments(sql) {
+  const cleaned = stripSqlComments(sql)
+  let result = ''
+  let cursor = 0
+  while (cursor < cleaned.length) {
+    const opening = /\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$/u.exec(cleaned.slice(cursor))
+    if (!opening) return result + cleaned.slice(cursor)
+    const openingIndex = cursor + opening.index
+    const bodyStart = openingIndex + opening[0].length
+    const bodyEnd = cleaned.indexOf(opening[0], bodyStart)
+    if (bodyEnd < 0) return result + cleaned.slice(cursor)
+    result += cleaned.slice(cursor, bodyStart)
+    result += stripPlpgsqlBodyComments(cleaned.slice(bodyStart, bodyEnd))
+    result += opening[0]
+    cursor = bodyEnd + opening[0].length
+  }
+  return result
+}
+
 function immutableSqlMutationIndex(sql) {
   const cleaned = stripSqlComments(sql)
   let earliest = -1
@@ -1126,7 +1213,7 @@ function statementCreatesImmutableTrigger(statement, table) {
 }
 
 function hasImmutableTriggerStructure(content) {
-  const cleaned = stripSqlComments(content)
+  const cleaned = stripTriggerProofComments(content)
   const statements = splitSqlStatements(cleaned)
   const hasFunction = statements.some(functionStatementRejects)
   if (!hasFunction) return false

@@ -175,6 +175,29 @@ test('queue provenance follows typed, inferred, aliased, and allowlisted origins
   assert.equal(rules(setAlias).includes('API_DIRECT_QUEUE_ADD'), false)
 })
 
+test('API queue add capabilities cannot escape through bindings, exports, arguments, or nested queue receivers', () => {
+  for (const content of [
+    `const publish = jobQueue.add; export { publish }`,
+    `const { add: publish } = jobQueue; export { publish }`,
+    `registerPublisher(jobQueue.add)`,
+    `service.jobQueue.add('x', {})`,
+  ]) {
+    assert.ok(rules(scan([{
+      path: 'apps/api/src/products/direct.ts',
+      content,
+    }])).includes('API_DIRECT_QUEUE_ADD'))
+  }
+  for (const content of [
+    `const items = new Set(); const add = items.add; export { add }`,
+    `registerHandler(service.publisher.add)`,
+  ]) {
+    assert.equal(rules(scan([{
+      path: 'apps/api/src/products/collections.ts',
+      content,
+    }])).includes('API_DIRECT_QUEUE_ADD'), false)
+  }
+})
+
 test('dispatcher allowlist requires exactly one this.queue.add call', () => {
   const files = safeFiles()
   const dispatcher = files.find((file) => file.path.endsWith('outbox-dispatcher.ts'))
@@ -237,6 +260,19 @@ test('environment and Compose placeholder exceptions are exact and confined', ()
   assert.ok(rules(scan([{ path: 'docker-compose.yml', content: `POSTGRES_PASSWORD: \${UNLISTED_PASSWORD:-change-local}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'))
   assert.ok(rules(scan([{ path: 'docker-compose.yml', content: `POSTGRES_PASSWORD: \${AIVOYA_APP_PASSWORD:-realishvalue}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'))
   assert.ok(rules(scan([{ path: 'apps/api/src/a.ts', content: `const password = 'change-local'` }])).includes('CREDENTIAL_LIKE_LITERAL'))
+})
+
+test('Compose list-form environment assignments support whole-entry quoting', () => {
+  for (const quote of [`"`, `'`]) {
+    assert.ok(rules(scan([{
+      path: 'docker-compose.yml',
+      content: `services:\n  api:\n    environment:\n      - ${quote}POSTGRES_PASSWORD=literal-production-password${quote}\n`,
+    }])).includes('CREDENTIAL_LIKE_LITERAL'))
+    assert.equal(rules(scan([{
+      path: 'docker-compose.yml',
+      content: `services:\n  api:\n    environment:\n      - ${quote}POSTGRES_PASSWORD=\${AIVOYA_APP_PASSWORD:-change-local}${quote}\n`,
+    }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
+  }
 })
 
 test('sensitive sink arguments resolve nested local aliases and sink aliases', async (t) => {
@@ -441,6 +477,28 @@ test('immutable trigger proof ignores comments and unrelated triggers', () => {
   `
   const violations = scanSecuritySnapshot({ files, changedWebFiles: [] })
   assert.ok(rules(violations).includes('IMMUTABLE_TRIGGER_MISSING'))
+})
+
+test('immutable trigger proof removes comments inside dollar-quoted PL/pgSQL bodies', () => {
+  for (const commentedLoop of [
+    `-- FOREACH table_name IN ARRAY ARRAY['${IMMUTABLE_TABLE_NAMES_FOR_TEST.join(`', '`)}'] LOOP
+     -- EXECUTE format('CREATE TRIGGER %I BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION app_private.reject_immutable_row_change()', table_name, table_name);
+     -- END LOOP`,
+    `/* FOREACH table_name IN ARRAY ARRAY['${IMMUTABLE_TABLE_NAMES_FOR_TEST.join(`', '`)}'] LOOP
+        EXECUTE format('CREATE TRIGGER %I BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION app_private.reject_immutable_row_change()', table_name, table_name);
+        END LOOP */`,
+  ]) {
+    const files = safeFiles()
+    const migration = files.find((file) => file.path.endsWith('phase_one_domain/migration.sql'))
+    migration.content = `
+      CREATE FUNCTION app_private.reject_immutable_row_change() RETURNS trigger
+      AS $$ BEGIN RAISE EXCEPTION 'append-only'; END $$ LANGUAGE plpgsql;
+      DO $$ BEGIN
+        ${commentedLoop}
+      END $$;
+    `
+    assert.ok(rules(scanSecuritySnapshot({ files, changedWebFiles: [] })).includes('IMMUTABLE_TRIGGER_MISSING'))
+  }
 })
 
 test('immutable trigger structure is bound within one executable statement and tracks later state', () => {
