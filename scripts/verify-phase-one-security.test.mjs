@@ -30,6 +30,21 @@ const controllerPaths = [
   'apps/api/src/assets/asset-folders.controller.ts',
   'apps/api/src/content-generation/content-generation.controller.ts',
 ]
+const controllerNames = [
+  'UploadsController',
+  'ProductsController',
+  'KnowledgeController',
+  'AssetsController',
+  'AssetFoldersController',
+  'ContentGenerationController',
+]
+const IMMUTABLE_TABLE_NAMES_FOR_TEST = [
+  'knowledge_versions',
+  'knowledge_evidence',
+  'brand_profile_versions',
+  'content_asset_versions',
+  'generation_inputs',
+]
 
 const classPermissionController = `
   @Controller()
@@ -52,7 +67,8 @@ function safeFiles() {
   return [
     ...controllerPaths.map((filePath, index) => ({
       path: filePath,
-      content: index === 2 ? methodPermissionController : classPermissionController,
+      content: (index === 2 ? methodPermissionController : classPermissionController)
+        .replace('SafeController', controllerNames[index]),
     })),
     {
       path: 'apps/worker/src/outbox/outbox-dispatcher.ts',
@@ -90,7 +106,10 @@ function safeFiles() {
             'knowledge_versions', 'knowledge_evidence', 'brand_profile_versions',
             'content_asset_versions', 'generation_inputs'
           ] LOOP
-            EXECUTE format('CREATE TRIGGER reject_immutable_change BEFORE UPDATE OR DELETE ON %I', immutable_table);
+            EXECUTE format(
+              'CREATE TRIGGER %I BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION app_private.reject_immutable_row_change()',
+              immutable_table || '_append_only', immutable_table
+            );
           END LOOP;
         END $$;
       `,
@@ -122,6 +141,8 @@ test('queue publication recognizes direct, suffixed, bracket, optional, and bind
     `(jobQueue!)['add']('x', {})`,
     `const { add } = jobQueue; add('x', {})`,
     `const add = jobQueue.add; add('x', {})`,
+    `const publish = jobQueue.add; publish('x', {})`,
+    `const { add: publish } = jobQueue; publish('x', {})`,
   ]
   for (const source of cases) {
     await t.test(source, () => {
@@ -133,6 +154,25 @@ test('queue publication recognizes direct, suffixed, bracket, optional, and bind
   assert.ok(rules(worker).includes('UNEXPECTED_QUEUE_ADD'))
   const packageSet = scan([{ path: 'packages/contracts/src/set.ts', content: `const queue = new Set(); queue.add('safe')` }])
   assert.equal(rules(packageSet).includes('UNEXPECTED_QUEUE_ADD'), false)
+})
+
+test('queue provenance follows typed, inferred, aliased, and allowlisted origins without Set false positives', () => {
+  for (const content of [
+    `import { Queue } from 'bullmq'; function send(publisher: Queue<JobEnvelope>) { publisher.add('x', {}) }`,
+    `function send(queue) { const publisher = queue; publisher.add('x', {}) }`,
+    `function send(queue) { const publish = queue.add; publish('x', {}) }`,
+  ]) {
+    assert.ok(rules(scan([{ path: 'apps/api/src/products/direct.ts', content }])).includes('API_DIRECT_QUEUE_ADD'))
+  }
+  const files = safeFiles()
+  const dispatcher = files.find((file) => file.path.endsWith('outbox-dispatcher.ts'))
+  dispatcher.content = `export class Dispatcher { async run() { const publisher = this.queue; await publisher.add('job', {}) } }`
+  assert.equal(rules(scanSecuritySnapshot({ files, changedWebFiles: [] })).includes('QUEUE_ALLOWLIST_DRIFT'), false)
+  const setAlias = scan([{
+    path: 'apps/api/src/products/collections.ts',
+    content: `const items = new Set(); const queue = items; const publisher = queue; publisher.add('safe')`,
+  }])
+  assert.equal(rules(setAlias).includes('API_DIRECT_QUEUE_ADD'), false)
 })
 
 test('dispatcher allowlist requires exactly one this.queue.add call', () => {
@@ -168,11 +208,32 @@ test('credential signatures and named literals fail across backend/tooling scope
   assert.ok(rules(scan([{ path: 'apps/api/src/a.ts', content: `class Client { private clientSecret = 'literal-client-secret'; constructor(private password = 'literal-password') {} }` }])).includes('CREDENTIAL_LIKE_LITERAL'))
   assert.equal(rules(scan([{ path: 'packages/contracts/src/parser.ts', content: `const token = '+'` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
   assert.ok(rules(scan([{ path: 'packages/contracts/src/parser.ts', content: `const token = 'long-token-shaped-secret-value'` }])).includes('CREDENTIAL_LIKE_LITERAL'))
+  assert.equal(rules(scan([{ path: 'packages/contracts/src/parser.ts', content: `const continuationToken = 'long-pagination-cursor-value'` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
+  for (const name of ['apiToken', 'refresh_token', 'serviceToken']) {
+    assert.ok(rules(scan([{ path: 'packages/contracts/src/parser.ts', content: `const ${name} = 'credential-shaped-value-1234'` }])).includes('CREDENTIAL_LIKE_LITERAL'))
+  }
+  assert.ok(rules(scan([{ path: 'packages/contracts/src/parser.ts', content: `const auth = { token: 'credential-shaped-value-1234' }` }])).includes('CREDENTIAL_LIKE_LITERAL'))
+  for (const content of [
+    `const token = 'draft'`,
+    `const tokenCount = '1000000000000000'`,
+    `const tokenUsage = '1000000000000000'`,
+    `const promptTokens = '1000000000000000'`,
+    `const tokenizer = 'wordpiece-token-value'`,
+    `const label = 'the word token is harmless here'`,
+  ]) {
+    assert.equal(rules(scan([{ path: 'packages/contracts/src/parser.ts', content }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
+  }
 })
 
 test('environment and Compose placeholder exceptions are exact and confined', () => {
   assert.equal(rules(scan([{ path: '.env.example', content: `LLM_API_KEY=replace-me\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
-  assert.equal(rules(scan([{ path: 'docker-compose.yml', content: `POSTGRES_PASSWORD: \${AIVOYA_APP_PASSWORD:-change-local}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
+  assert.equal(rules(scan([{ path: 'docker-compose.yml', content: `environment:\n  POSTGRES_PASSWORD: \${AIVOYA_APP_PASSWORD:-change-local}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
+  assert.equal(rules(scan([{ path: 'docker-compose.yml', content: `environment:\n  - POSTGRES_PASSWORD=\${AIVOYA_APP_PASSWORD:-change-local}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
+  assert.equal(rules(scan([{ path: 'docker-compose.yml', content: `environment:\n  POSTGRES_PASSWORD: \${AIVOYA_APP_PASSWORD}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
+  assert.equal(rules(scan([{ path: 'docker-compose.yml', content: `environment:\n  - POSTGRES_PASSWORD=\${AIVOYA_APP_PASSWORD:?required}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
+  assert.equal(rules(scan([{ path: 'docker-compose.yml', content: `command:\n  - POSTGRES_PASSWORD=literal-outside-environment\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
+  assert.ok(rules(scan([{ path: 'docker-compose.yml', content: `environment:\n  - POSTGRES_PASSWORD=literal-production-password\n` }])).includes('CREDENTIAL_LIKE_LITERAL'))
+  assert.ok(rules(scan([{ path: 'docker-compose.yml', content: `environment:\n  - POSTGRES_PASSWORD=\${UNLISTED_PASSWORD:-change-local}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'))
   assert.ok(rules(scan([{ path: 'docker-compose.yml', content: `POSTGRES_PASSWORD: \${UNLISTED_PASSWORD:-change-local}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'))
   assert.ok(rules(scan([{ path: 'docker-compose.yml', content: `POSTGRES_PASSWORD: \${AIVOYA_APP_PASSWORD:-realishvalue}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'))
   assert.ok(rules(scan([{ path: 'apps/api/src/a.ts', content: `const password = 'change-local'` }])).includes('CREDENTIAL_LIKE_LITERAL'))
@@ -188,6 +249,9 @@ test('sensitive sink arguments resolve nested local aliases and sink aliases', a
     `logger.info({ url: signDownload() })`,
     `const payload = { prompt }; logger.info(payload)`,
     `const inner = { content }; const payload = { ...inner }; this.log.warn(payload)`,
+    `domainEvents.append({ prompt })`,
+    `tenantAuditService.record({ content })`,
+    `productEventStore.append({ responseSnapshot })`,
   ]
   for (const source of cases) {
     await t.test(source, () => {
@@ -199,6 +263,14 @@ test('sensitive sink arguments resolve nested local aliases and sink aliases', a
     content: `const payload = { contentType, contentLength, promptTemplateKey, promptTemplateVersion, responseHash, inputTokens, outputTokens }; this.log.info(payload)`,
   }])
   assert.equal(rules(safe).includes('SENSITIVE_SINK_ARGUMENT'), false)
+  for (const content of [
+    `inventory.append({ content })`,
+    `generationEvents.append({ status: 'ok', responseHash, itemCount: 2 })`,
+    `assetAudit.record({ assetId, status: 'ok' })`,
+    `prevent.append({ signedUrl })`,
+  ]) {
+    assert.equal(rules(scan([{ path: 'apps/api/src/products/logging.ts', content }])).includes('SENSITIVE_SINK_ARGUMENT'), false)
+  }
 })
 
 test('console calls are independently rejected in runtime files', () => {
@@ -239,17 +311,86 @@ test('controller manifest fails closed for missing files and scans newly discove
   assert.ok(rules(extra).includes('PHASE_ONE_CONTROLLER_GUARDS'))
 })
 
+test('controller scanning ignores exported helper classes without Controller metadata', () => {
+  const withHelper = `${classPermissionController.replace('SafeController', 'UploadsController')}\nexport class ControllerTestHelper {}`
+  const files = safeFiles().filter((file) => file.path !== controllerPaths[0])
+  files.push({ path: controllerPaths[0], content: withHelper })
+  const violations = scanSecuritySnapshot({ files, changedWebFiles: [] })
+  assert.equal(rules(violations).includes('PHASE_ONE_CONTROLLER_GUARDS'), false)
+})
+
+test('controller manifest binds the expected decorated class and scans every decorated class', () => {
+  const files = safeFiles().filter((file) => file.path !== controllerPaths[0])
+  files.push({
+    path: controllerPaths[0],
+    content: `
+      export class UploadsController {}
+      ${classPermissionController.replace('SafeController', 'GuardedDecoyController')}
+    `,
+  })
+  assert.ok(rules(scanSecuritySnapshot({ files, changedWebFiles: [] })).includes('PHASE_ONE_CONTROLLER_MISSING'))
+
+  const extraFiles = safeFiles().filter((file) => file.path !== controllerPaths[0])
+  extraFiles.push({
+    path: controllerPaths[0],
+    content: `
+      ${classPermissionController.replace('SafeController', 'UploadsController')}
+      @Controller() export class AdditionalController { @Get() list() {} }
+    `,
+  })
+  assert.ok(rules(scanSecuritySnapshot({ files: extraFiles, changedWebFiles: [] })).includes('PHASE_ONE_CONTROLLER_GUARDS'))
+})
+
 test('immutable delegate writes detect every method, bracket access, and local aliases', async (t) => {
   for (const delegate of ['knowledgeVersion', 'knowledgeEvidence', 'brandProfileVersion', 'contentAssetVersion', 'generationInput']) {
     for (const method of ['update', 'updateMany', 'upsert', 'delete', 'deleteMany']) {
       await t.test(`${delegate}.${method}`, () => {
-        const violations = scan([{ path: 'apps/api/src/products/history.ts', content: `await tx.${delegate}.${method}({})` }])
+        const violations = scan([{
+          path: 'apps/api/src/products/history.ts',
+          content: `async function mutate(tx: Prisma.TransactionClient) { await tx.${delegate}.${method}({}) }`,
+        }])
         assert.ok(rules(violations).includes('IMMUTABLE_HISTORY_MUTATION'))
       })
     }
   }
-  assert.ok(rules(scan([{ path: 'apps/api/src/products/history.ts', content: `const versions = tx.knowledgeVersion; await versions.update({})` }])).includes('IMMUTABLE_HISTORY_MUTATION'))
-  assert.ok(rules(scan([{ path: 'apps/api/src/products/history.ts', content: `await tx['generationInput']['delete']({})` }])).includes('IMMUTABLE_HISTORY_MUTATION'))
+  assert.ok(rules(scan([{
+    path: 'apps/api/src/products/history.ts',
+    content: `async function mutate(tx: Prisma.TransactionClient) { const versions = tx.knowledgeVersion; await versions.update({}) }`,
+  }])).includes('IMMUTABLE_HISTORY_MUTATION'))
+  assert.ok(rules(scan([{
+    path: 'apps/api/src/products/history.ts',
+    content: `async function mutate(tx: Prisma.TransactionClient) { await tx['generationInput']['delete']({}) }`,
+  }])).includes('IMMUTABLE_HISTORY_MUTATION'))
+  const ordinaryObjects = scan([{
+    path: 'apps/api/src/products/history.ts',
+    content: `
+      const catalog = { knowledgeVersion: new Map() }
+      catalog.knowledgeVersion.delete('cache-key')
+      const versions = catalog.knowledgeVersion
+      versions.update({})
+    `,
+  }])
+  assert.equal(rules(ordinaryObjects).includes('IMMUTABLE_HISTORY_MUTATION'), false)
+  const typed = scan([{
+    path: 'packages/database/src/history.ts',
+    content: `async function mutate(tx: Prisma.TransactionClient) { await tx.knowledgeVersion.update({}) }`,
+  }])
+  assert.ok(rules(typed).includes('IMMUTABLE_HISTORY_MUTATION'))
+  const inferred = scan([{
+    path: 'packages/database/src/history.ts',
+    content: `await withTenantTransaction(client, async (tenantTx) => { await tenantTx.generationInput.deleteMany({}) })`,
+  }])
+  assert.ok(rules(inferred).includes('IMMUTABLE_HISTORY_MUTATION'))
+  const rootAlias = scan([{
+    path: 'packages/database/src/history.ts',
+    content: `async function mutate(tx: Prisma.TransactionClient) { const db = tx; await db.contentAssetVersion.upsert({}) }`,
+  }])
+  assert.ok(rules(rootAlias).includes('IMMUTABLE_HISTORY_MUTATION'))
+  const fakeTx = scan([{
+    path: 'apps/api/src/products/history.ts',
+    content: `const tx = { knowledgeVersion: { update() {} } }; tx.knowledgeVersion.update({})`,
+  }])
+  assert.equal(rules(fakeTx).includes('IMMUTABLE_HISTORY_MUTATION'), false)
   const allowed = scan([{ path: 'apps/api/src/products/history.ts', content: `await tx.generationRecord.update({}); await tx.productFile.updateMany({}); await tx.generationInput.create({})` }])
   assert.equal(rules(allowed).includes('IMMUTABLE_HISTORY_MUTATION'), false)
   const negativeTest = scan([{ path: 'apps/api/src/products/history.integration.test.ts', content: `await tx.generationInput.delete({})` }])
@@ -285,6 +426,87 @@ test('immutable schema/trigger protections and later migrations fail closed', ()
     path: 'packages/database/prisma/migrations/20260724000000_bad/migration.sql',
     content: `DROP TRIGGER reject_immutable_change ON knowledge_versions;`,
   }])).includes('IMMUTABLE_TRIGGER_REMOVED'))
+})
+
+test('immutable trigger proof ignores comments and unrelated triggers', () => {
+  const files = safeFiles()
+  const migration = files.find((file) => file.path.endsWith('phase_one_domain/migration.sql'))
+  migration.content = `
+    -- CREATE OR REPLACE FUNCTION app_private.reject_immutable_row_change() RETURNS trigger
+    /* knowledge_versions knowledge_evidence brand_profile_versions
+       content_asset_versions generation_inputs */
+    CREATE FUNCTION app_private.unrelated() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql;
+    CREATE TRIGGER unrelated BEFORE UPDATE OR DELETE ON knowledge_versions
+      FOR EACH ROW EXECUTE FUNCTION app_private.unrelated();
+  `
+  const violations = scanSecuritySnapshot({ files, changedWebFiles: [] })
+  assert.ok(rules(violations).includes('IMMUTABLE_TRIGGER_MISSING'))
+})
+
+test('immutable trigger structure is bound within one executable statement and tracks later state', () => {
+  const replaceMigration = (content, later = []) => {
+    const files = safeFiles().filter((file) => !file.path.endsWith('phase_one_domain/migration.sql'))
+    files.push({
+      path: 'packages/database/prisma/migrations/20260722110000_phase_one_domain/migration.sql',
+      content,
+    }, ...later)
+    return scanSecuritySnapshot({ files, changedWebFiles: [] })
+  }
+  const functionSql = `
+    CREATE FUNCTION app_private.reject_immutable_row_change() RETURNS trigger
+    AS $$ BEGIN RAISE EXCEPTION 'append-only'; END $$ LANGUAGE plpgsql;
+  `
+  const tableList = IMMUTABLE_TABLE_NAMES_FOR_TEST.join(`', '`)
+  const unrelated = `${functionSql}
+    GRANT SELECT ON knowledge_versions, knowledge_evidence, brand_profile_versions,
+      content_asset_versions, generation_inputs TO app;
+    CREATE TRIGGER unrelated BEFORE UPDATE OR DELETE ON unrelated_table
+      EXECUTE FUNCTION app_private.reject_immutable_row_change();
+  `
+  assert.ok(rules(replaceMigration(unrelated)).includes('IMMUTABLE_TRIGGER_MISSING'))
+
+  const splitBlocks = `${functionSql}
+    DO $$ BEGIN FOREACH table_name IN ARRAY ARRAY['${tableList}'] LOOP NULL; END LOOP; END $$;
+    DO $$ BEGIN EXECUTE format('CREATE TRIGGER %I BEFORE UPDATE OR DELETE ON %I FOR EACH ROW EXECUTE FUNCTION app_private.reject_immutable_row_change()', table_name, table_name); END $$;
+  `
+  assert.ok(rules(replaceMigration(splitBlocks)).includes('IMMUTABLE_TRIGGER_MISSING'))
+
+  const explicit = `${functionSql}\n${IMMUTABLE_TABLE_NAMES_FOR_TEST.map((table) =>
+    `CREATE TRIGGER ${table}_append_only BEFORE UPDATE OR DELETE ON ${table} FOR EACH ROW EXECUTE FUNCTION app_private.reject_immutable_row_change();`).join('\n')}`
+  assert.equal(rules(replaceMigration(explicit)).includes('IMMUTABLE_TRIGGER_MISSING'), false)
+
+  const misleadingComment = `${safeFiles().find((file) => file.path.endsWith('phase_one_domain/migration.sql')).content}
+    -- DROP TRIGGER knowledge_versions_append_only ON knowledge_versions;
+    /* outer /* DROP FUNCTION app_private.reject_immutable_row_change(); */ still comment */
+  `
+  assert.equal(rules(replaceMigration(misleadingComment)).includes('IMMUTABLE_TRIGGER_REMOVED'), false)
+
+  const recreated = [{
+    path: 'packages/database/prisma/migrations/20260724000000_recreate/migration.sql',
+    content: `
+      DROP TRIGGER knowledge_versions_append_only ON knowledge_versions;
+      CREATE TRIGGER knowledge_versions_append_only BEFORE UPDATE OR DELETE ON knowledge_versions
+        FOR EACH ROW EXECUTE FUNCTION app_private.reject_immutable_row_change();
+    `,
+  }]
+  assert.equal(rules(replaceMigration(explicit, recreated)).includes('IMMUTABLE_TRIGGER_REMOVED'), false)
+
+  const replacedNonRejecting = [{
+    path: 'packages/database/prisma/migrations/20260724000001_replace/migration.sql',
+    content: `CREATE OR REPLACE FUNCTION app_private.reject_immutable_row_change() RETURNS trigger AS $$ BEGIN RETURN NEW; END $$ LANGUAGE plpgsql;`,
+  }]
+  assert.ok(rules(replaceMigration(explicit, replacedNonRejecting)).includes('IMMUTABLE_TRIGGER_REMOVED'))
+})
+
+test('SQL comment lexer preserves line numbers and ignores nested comment decoys', () => {
+  const files = safeFiles()
+  files.push({
+    path: 'packages/database/prisma/migrations/20260724000000_bad/migration.sql',
+    content: `/* first line\n nested /* DROP TRIGGER x ON knowledge_versions; */\n final */\n-- line four\nUPDATE knowledge_versions SET title = 'bad';`,
+  })
+  const violation = scanSecuritySnapshot({ files, changedWebFiles: [] })
+    .find((item) => item.rule === 'IMMUTABLE_HISTORY_SQL' && item.path.includes('20260724000000_bad'))
+  assert.equal(violation?.line, 5)
 })
 
 test('Web diff union rejects changed, renamed, deleted, Windows-normalized, and untracked source paths', () => {

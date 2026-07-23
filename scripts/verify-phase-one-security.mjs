@@ -13,6 +13,14 @@ const CONTROLLER_PATHS = [
   'apps/api/src/assets/asset-folders.controller.ts',
   'apps/api/src/content-generation/content-generation.controller.ts',
 ]
+const EXPECTED_CONTROLLER_NAMES = new Map([
+  ['apps/api/src/uploads/uploads.controller.ts', 'UploadsController'],
+  ['apps/api/src/products/products.controller.ts', 'ProductsController'],
+  ['apps/api/src/knowledge/knowledge.controller.ts', 'KnowledgeController'],
+  ['apps/api/src/assets/assets.controller.ts', 'AssetsController'],
+  ['apps/api/src/assets/asset-folders.controller.ts', 'AssetFoldersController'],
+  ['apps/api/src/content-generation/content-generation.controller.ts', 'ContentGenerationController'],
+])
 const CONTROLLER_DIRECTORIES = ['uploads', 'products', 'knowledge', 'assets', 'content-generation']
 const IMMUTABLE_DELEGATES = new Set([
   'knowledgeVersion',
@@ -163,6 +171,15 @@ function normalizedName(value) {
   return String(value ?? '').replace(/[^A-Za-z0-9]/gu, '').toLowerCase()
 }
 
+function nameSegments(value) {
+  return String(value ?? '')
+    .replace(/([a-z0-9])([A-Z])/gu, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/gu, '$1 $2')
+    .split(/[^A-Za-z0-9]+/u)
+    .filter(Boolean)
+    .map((segment) => segment.toLowerCase())
+}
+
 function isTestPath(filePath) {
   return /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(filePath)
     || /\.(?:integration|e2e)\.test\.[cm]?[jt]sx?$/u.test(filePath)
@@ -221,11 +238,6 @@ function collectConstAliases(sourceFile) {
   return aliases
 }
 
-function receiverEndsInQueue(expression) {
-  const name = propertyName(expression)
-  return typeof name === 'string' && /queue$/iu.test(name)
-}
-
 function isExactThisQueue(expression) {
   const current = unwrap(expression)
   return ts.isPropertyAccessExpression(current)
@@ -240,10 +252,132 @@ function isRecoveryFixtureQueue(expression) {
     && propertyName(current.expression) === 'fixture'
 }
 
+function expressionKey(expression) {
+  const current = unwrap(expression)
+  if (!current) return undefined
+  if (ts.isIdentifier(current)) return current.text
+  if (current.kind === ts.SyntaxKind.ThisKeyword) return 'this'
+  if (ts.isPropertyAccessExpression(current)) {
+    const receiver = expressionKey(current.expression)
+    return receiver ? `${receiver}.${current.name.text}` : undefined
+  }
+  if (ts.isElementAccessExpression(current)) {
+    const receiver = expressionKey(current.expression)
+    const name = propertyName(current)
+    return receiver && name ? `${receiver}.${name}` : undefined
+  }
+  return undefined
+}
+
+function typeNames(typeNode) {
+  if (!typeNode) return []
+  const names = []
+  function visit(node) {
+    if (ts.isTypeReferenceNode(node)) {
+      const typeName = node.typeName
+      names.push(ts.isQualifiedName(typeName) ? typeName.right.text : propertyName(typeName))
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(typeNode)
+  return names.filter(Boolean)
+}
+
 function scanQueueCalls(filePath, sourceFile, violations) {
   if (!filePath.startsWith('apps/api/src/') && !filePath.startsWith('apps/worker/src/')) return
   const dispatcher = filePath === 'apps/worker/src/outbox/outbox-dispatcher.ts'
   const recovery = filePath === 'apps/worker/src/recovery/product-parse-recovery.integration.test.ts'
+  const queueTypeNames = new Set(['Queue', 'AivoyaJobQueue'])
+  const declared = new Set()
+  const bindings = new Map()
+  const methodBindings = new Map()
+  for (const statement of sourceFile.statements) {
+    if (!ts.isImportDeclaration(statement) || statement.moduleSpecifier.text !== 'bullmq') continue
+    const imports = statement.importClause?.namedBindings
+    if (!imports || !ts.isNamedImports(imports)) continue
+    for (const element of imports.elements) {
+      if ((element.propertyName?.text ?? element.name.text) === 'Queue') {
+        queueTypeNames.add(element.name.text)
+      }
+    }
+  }
+  function queueOrigin(expression, visiting = new Set()) {
+    const current = unwrap(expression)
+    const key = expressionKey(current)
+    if (key === 'this.queue') return 'this.queue'
+    if (key === 'fixture.queue') return 'fixture.queue'
+    if (key && bindings.has(key) && !visiting.has(key)) {
+      const next = new Set(visiting)
+      next.add(key)
+      return queueOrigin(bindings.get(key), next)
+    }
+    if (ts.isNewExpression(current) && queueTypeNames.has(propertyName(current.expression))) {
+      return key ?? 'queue-constructor'
+    }
+    if (ts.isCallExpression(current) && propertyName(current.expression) === 'createJobQueue') {
+      return key ?? 'createJobQueue'
+    }
+    if (
+      (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current))
+      && current.expression.kind === ts.SyntaxKind.ThisKeyword
+      && /queue$/iu.test(propertyName(current))
+    ) return key
+    if (ts.isIdentifier(current) && /queue$/iu.test(current.text) && !declared.has(current.text)) {
+      return current.text
+    }
+    return undefined
+  }
+  function collect(node) {
+    if (ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isPropertyDeclaration(node)) {
+      if (ts.isIdentifier(node.name)) {
+        declared.add(node.name.text)
+        if (node.initializer) bindings.set(node.name.text, node.initializer)
+        if (typeNames(node.type).some((name) => queueTypeNames.has(name))) {
+          bindings.set(node.name.text, ts.factory.createIdentifier('__typedQueue'))
+          declared.delete('__typedQueue')
+        } else if (ts.isParameter(node) && /queue$/iu.test(node.name.text)) {
+          bindings.set(node.name.text, ts.factory.createIdentifier('__parameterQueue'))
+          declared.delete('__parameterQueue')
+        }
+      }
+      if (
+        ts.isVariableDeclaration(node)
+        && ts.isObjectBindingPattern(node.name)
+        && node.initializer
+      ) {
+        for (const element of node.name.elements) {
+          if (propertyName(element.propertyName ?? element.name) === 'add' && ts.isIdentifier(element.name)) {
+            methodBindings.set(element.name.text, node.initializer)
+          }
+        }
+      }
+    }
+    if (
+      ts.isBinaryExpression(node)
+      && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      const key = expressionKey(node.left)
+      if (key) bindings.set(key, node.right)
+    }
+    if (
+      ts.isVariableDeclaration(node)
+      && ts.isIdentifier(node.name)
+      && node.initializer
+      && propertyName(node.initializer) === 'add'
+    ) {
+      methodBindings.set(node.name.text, propertyReceiver(node.initializer))
+    }
+    ts.forEachChild(node, collect)
+  }
+  collect(sourceFile)
+  for (const [key, value] of bindings) {
+    if (
+      ts.isIdentifier(value)
+      && value.text === '__typedQueue'
+    ) {
+      bindings.set(key, ts.factory.createIdentifier(`${key}Queue`))
+    }
+  }
   let dispatcherAllowedCount = 0
   let recoveryAllowedCount = 0
   function report(node) {
@@ -259,32 +393,16 @@ function scanQueueCalls(filePath, sourceFile, violations) {
       const callee = unwrap(node.expression)
       const method = propertyName(callee)
       const receiver = propertyReceiver(callee)
-      if (method === 'add' && receiver && receiverEndsInQueue(receiver)) {
-        if (dispatcher && isExactThisQueue(receiver)) dispatcherAllowedCount += 1
-        else if (recovery && isRecoveryFixtureQueue(receiver)) recoveryAllowedCount += 1
+      const origin = method === 'add' && receiver
+        ? queueOrigin(receiver)
+        : ts.isIdentifier(callee) && methodBindings.has(callee.text)
+          ? queueOrigin(methodBindings.get(callee.text))
+          : undefined
+      if (origin) {
+        if (dispatcher && origin === 'this.queue') dispatcherAllowedCount += 1
+        else if (recovery && origin === 'fixture.queue') recoveryAllowedCount += 1
         else report(node)
       }
-    }
-    if (
-      filePath.startsWith('apps/api/src/')
-      && ts.isVariableDeclaration(node)
-      && ts.isObjectBindingPattern(node.name)
-      && node.initializer
-      && receiverEndsInQueue(node.initializer)
-      && node.name.elements.some((element) => propertyName(element.propertyName ?? element.name) === 'add')
-    ) {
-      report(node)
-    }
-    if (
-      filePath.startsWith('apps/api/src/')
-      && ts.isVariableDeclaration(node)
-      && ts.isIdentifier(node.name)
-      && node.name.text === 'add'
-      && node.initializer
-      && propertyName(node.initializer) === 'add'
-      && receiverEndsInQueue(propertyReceiver(node.initializer))
-    ) {
-      report(node)
     }
     ts.forEachChild(node, visit)
   }
@@ -308,11 +426,25 @@ function scanQueueDispatcherPresence(files, violations) {
   }
 }
 
-function credentialNameIsSensitive(name, value) {
+function credentialNameIsSensitive(name, value, authAncestor = false) {
   const normalized = normalizedName(name)
   if (normalized.endsWith('hash') || normalized.endsWith('digest')) return false
-  if (normalized === 'token' || normalized.endsWith('token')) {
-    return typeof value === 'string' && value.length >= 16 && /[A-Za-z0-9]/u.test(value)
+  const segments = nameSegments(name)
+  const tokenIndex = segments.indexOf('token')
+  const tokenQualifiers = new Set([
+    'api', 'access', 'auth', 'authentication', 'bearer', 'client', 'credential',
+    'refresh', 'session', 'secret', 'service',
+  ])
+  if (tokenIndex >= 0) {
+    if (segments.length > 1) {
+      return authAncestor || segments.some((segment) => tokenQualifiers.has(segment))
+    }
+    return authAncestor
+      || (typeof value === 'string'
+        && value.length >= 16
+        && !PLACEHOLDER_PATTERN.test(value)
+        && [/[A-Z]/u, /[a-z]/u, /[0-9]/u, /[^A-Za-z0-9]/u]
+          .filter((pattern) => pattern.test(value)).length >= 2)
   }
   return normalized === 'apikey'
     || normalized.endsWith('apikey')
@@ -347,47 +479,77 @@ function staticTemplateText(expression) {
 }
 
 function scanCredentialAst(filePath, sourceFile, violations) {
-  function check(name, initializer, node) {
+  function check(name, initializer, node, authAncestor = false) {
     const value = literalText(initializer)
-    if (value !== undefined && credentialNameIsSensitive(name, value)) {
+    if (value !== undefined && credentialNameIsSensitive(name, value, authAncestor)) {
       addViolation(violations, 'CREDENTIAL_LIKE_LITERAL', filePath, lineOf(sourceFile, node))
     }
   }
-  function visit(node) {
+  function visit(node, authAncestor = false) {
+    const ownName = ts.isPropertyAssignment(node)
+      || ts.isPropertyDeclaration(node)
+      || ts.isParameter(node)
+      || ts.isVariableDeclaration(node)
+      ? propertyName(node.name)
+      : undefined
+    const nestedAuth = authAncestor || nameSegments(ownName).some(
+      (segment) => new Set(['auth', 'authentication', 'credential', 'credentials', 'secret']).has(segment),
+    )
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      check(node.name.text, node.initializer, node)
+      check(node.name.text, node.initializer, node, authAncestor)
     } else if (
       (ts.isPropertyDeclaration(node) || ts.isParameter(node))
       && ts.isIdentifier(node.name)
       && node.initializer
     ) {
-      check(node.name.text, node.initializer, node)
+      check(node.name.text, node.initializer, node, authAncestor)
     } else if (ts.isPropertyAssignment(node)) {
-      check(propertyName(node.name), node.initializer, node)
+      check(propertyName(node.name), node.initializer, node, authAncestor)
     } else if (
       ts.isBinaryExpression(node)
       && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
     ) {
-      check(propertyName(node.left), node.right, node)
+      check(propertyName(node.left), node.right, node, authAncestor)
     }
-    ts.forEachChild(node, visit)
+    ts.forEachChild(node, (child) => visit(child, nestedAuth))
   }
   visit(sourceFile)
 }
 
 function composeInterpolationIsAllowed(value) {
-  const match = /^\$\{([A-Z0-9_]+)(?::-([^}]+))?\}$/u.exec(value.trim())
+  const match = /^\$\{([A-Z0-9_]+)(?:(-|:-|\?|:\?)([^}]+))?\}$/u.exec(value.trim())
   if (!match || !ALLOWED_ENV_NAMES.has(match[1])) return false
-  return match[2] === undefined || PLACEHOLDER_PATTERN.test(match[2])
+  return match[2] !== '-' && match[2] !== ':-' || PLACEHOLDER_PATTERN.test(match[3])
 }
 
 function scanEnvironmentAssignments(filePath, content, violations) {
   const lines = content.split(/\r?\n/u)
+  let environmentIndent
   for (let index = 0; index < lines.length; index += 1) {
-    const match = /^\s*([A-Z][A-Z0-9_]*)\s*(?::|=)\s*["']?([^"'#]*?)["']?\s*$/u.exec(lines[index])
+    const line = lines[index]
+    const indent = line.match(/^\s*/u)?.[0].length ?? 0
+    if (filePath !== '.env.example') {
+      const header = /^(\s*)environment\s*:\s*(?:#.*)?$/u.exec(line)
+      if (header) {
+        environmentIndent = header[1].length
+        continue
+      }
+      if (
+        environmentIndent !== undefined
+        && line.trim()
+        && !line.trimStart().startsWith('#')
+        && indent <= environmentIndent
+      ) environmentIndent = undefined
+      if (environmentIndent === undefined && /^\s*-\s*/u.test(line)) continue
+    }
+    const match = /^\s*(?:-\s*)?([A-Z][A-Z0-9_]*)\s*(?::|=)\s*(.*?)\s*$/u.exec(line)
     if (!match || !credentialNameIsSensitive(match[1], match[2])) continue
     const key = match[1]
-    const value = match[2].trim()
+    let value = match[2].trim()
+    if (
+      value.length >= 2
+      && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+    ) value = value.slice(1, -1)
     let allowed = false
     if (filePath === '.env.example') {
       allowed = ALLOWED_ENV_NAMES.has(key)
@@ -432,19 +594,37 @@ function sinkKind(callee) {
   if (ts.isIdentifier(current) && current.text === 'reportProgress') return 'reportProgress'
   const method = propertyName(current)
   const receiver = propertyReceiver(current)
-  const receiverName = normalizedName(propertyName(receiver))
-  if (!method || !receiverName) return undefined
-  if (receiverName === 'console') return 'console'
+  const receiverSegments = nameSegments(propertyName(receiver))
+  if (!method || receiverSegments.length === 0) return undefined
+  const suffixIs = (...suffix) =>
+    receiverSegments.length >= suffix.length
+    && suffix.every((segment, index) =>
+      receiverSegments[receiverSegments.length - suffix.length + index] === segment)
+  if (suffixIs('console')) return 'console'
   if (
-    (receiverName === 'log' || receiverName === 'logger' || receiverName.endsWith('logger'))
+    (suffixIs('log') || suffixIs('logger'))
     && new Set(['trace', 'debug', 'info', 'warn', 'error', 'fatal', 'log', 'child']).has(method)
   ) return 'logger'
   if (
-    (receiverName === 'reporter' || receiverName.endsWith('reporter'))
+    (suffixIs('reporter') || suffixIs('error', 'reporter'))
     && new Set(['capture', 'report']).has(method)
   ) return 'reporter'
+  const eventReceiver = [
+    ['event'],
+    ['events'],
+    ['event', 'store'],
+    ['events', 'store'],
+    ['event', 'service'],
+    ['events', 'service'],
+    ['audit'],
+    ['audit', 'store'],
+    ['audit', 'service'],
+    ['security', 'events'],
+    ['security', 'event', 'store'],
+    ['security', 'event', 'service'],
+  ].some((suffix) => suffixIs(...suffix))
   if (
-    new Set(['events', 'eventstore', 'audit', 'auditservice', 'securityevents']).has(receiverName)
+    eventReceiver
     && new Set(['append', 'record']).has(method)
   ) return 'event'
   return undefined
@@ -535,12 +715,12 @@ function hasExportModifier(node) {
 
 function scanController(filePath, sourceFile, violations) {
   const classes = sourceFile.statements.filter(
-    (statement) => ts.isClassDeclaration(statement) && hasExportModifier(statement),
+    (statement) =>
+      ts.isClassDeclaration(statement)
+      && decoratorsOf(statement).some(
+        (decorator) => decoratorParts(decorator).name === 'Controller',
+      ),
   )
-  if (classes.length === 0) {
-    addViolation(violations, 'PHASE_ONE_CONTROLLER_GUARDS', filePath, 1)
-    return
-  }
   for (const classNode of classes) {
     const decorators = decoratorsOf(classNode).map(decoratorParts)
     const controller = decorators.find((decorator) => decorator.name === 'Controller')
@@ -593,38 +773,252 @@ function scanControllerManifest(files, parsed, violations) {
       addViolation(violations, 'PHASE_ONE_CONTROLLER_MISSING', expectedPath, 1)
     }
   }
-  for (const file of discovered) scanController(file.path, parsed.get(file.path), violations)
+  for (const file of discovered) {
+    const sourceFile = parsed.get(file.path)
+    const expectedName = EXPECTED_CONTROLLER_NAMES.get(file.path)
+    if (expectedName) {
+      const expectedClass = sourceFile.statements.find(
+        (statement) =>
+          ts.isClassDeclaration(statement)
+          && statement.name?.text === expectedName,
+      )
+      const expectedIsController = expectedClass
+        && hasExportModifier(expectedClass)
+        && decoratorsOf(expectedClass).some(
+          (decorator) => decoratorParts(decorator).name === 'Controller',
+        )
+      if (!expectedIsController) {
+        addViolation(violations, 'PHASE_ONE_CONTROLLER_MISSING', file.path, 1)
+      }
+    }
+    scanController(file.path, sourceFile, violations)
+  }
 }
 
-function resolveDelegate(expression, aliases, depth = 0, visiting = new Set()) {
+function collectPrismaRoots(sourceFile) {
+  const prismaClientNames = new Set(['PrismaClient'])
+  const prismaTypeNames = new Set(['TransactionClient', 'PrismaClient'])
+  const typeAliases = new Set()
+  const assignments = new Map()
+  const roots = new Set()
+  for (const statement of sourceFile.statements) {
+    if (
+      ts.isImportDeclaration(statement)
+      && /@prisma\/client|generated\/prisma/iu.test(String(statement.moduleSpecifier.text))
+    ) {
+      const imports = statement.importClause?.namedBindings
+      if (imports && ts.isNamedImports(imports)) {
+        for (const element of imports.elements) {
+          const imported = element.propertyName?.text ?? element.name.text
+          if (imported === 'PrismaClient') prismaClientNames.add(element.name.text)
+          if (imported === 'PrismaClient' || imported === 'TransactionClient') {
+            prismaTypeNames.add(element.name.text)
+          }
+        }
+      }
+    }
+    if (
+      ts.isTypeAliasDeclaration(statement)
+      && typeNames(statement.type).some((name) => prismaTypeNames.has(name))
+    ) typeAliases.add(statement.name.text)
+  }
+  function isRootType(typeNode) {
+    return typeNames(typeNode).some((name) => prismaTypeNames.has(name) || typeAliases.has(name))
+  }
+  function markName(node, name) {
+    if (!ts.isIdentifier(name)) return
+    roots.add(name.text)
+    if (ts.isPropertyDeclaration(node)) roots.add(`this.${name.text}`)
+  }
+  function collect(node) {
+    if (
+      (ts.isParameter(node) || ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node))
+      && ts.isIdentifier(node.name)
+    ) {
+      if (isRootType(node.type)) markName(node, node.name)
+      if (node.initializer) assignments.set(node.name.text, node.initializer)
+      const initializer = unwrap(node.initializer)
+      if (
+        initializer
+        && ((ts.isNewExpression(initializer) && prismaClientNames.has(propertyName(initializer.expression)))
+          || (ts.isCallExpression(initializer)
+            && propertyName(initializer.expression) === 'getPrismaClient'))
+      ) markName(node, node.name)
+    }
+    if (
+      ts.isBinaryExpression(node)
+      && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      const key = expressionKey(node.left)
+      if (key) assignments.set(key, node.right)
+    }
+    if (
+      ts.isCallExpression(node)
+      && propertyName(node.expression) === 'withTenantTransaction'
+    ) {
+      for (const argument of node.arguments) {
+        const callback = unwrap(argument)
+        if (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) {
+          for (const parameter of callback.parameters) markName(parameter, parameter.name)
+        }
+      }
+    }
+    ts.forEachChild(node, collect)
+  }
+  collect(sourceFile)
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const [target, expression] of assignments) {
+      const source = expressionKey(expression)
+      if (source && roots.has(source) && !roots.has(target)) {
+        roots.add(target)
+        changed = true
+      }
+    }
+  }
+  return roots
+}
+
+function resolveDelegate(expression, aliases, prismaRoots, depth = 0, visiting = new Set()) {
   if (!expression || depth > 12) return undefined
   const current = unwrap(expression)
   if (ts.isIdentifier(current)) {
-    if (IMMUTABLE_DELEGATES.has(current.text)) return current.text
     if (aliases.has(current.text) && !visiting.has(current.text)) {
       const next = new Set(visiting)
       next.add(current.text)
-      return resolveDelegate(aliases.get(current.text), aliases, depth + 1, next)
+      return resolveDelegate(aliases.get(current.text), aliases, prismaRoots, depth + 1, next)
     }
   }
   const name = propertyName(current)
-  if (IMMUTABLE_DELEGATES.has(name)) return name
+  if (
+    IMMUTABLE_DELEGATES.has(name)
+    && prismaRoots.has(expressionKey(propertyReceiver(current)))
+  ) return name
   return undefined
 }
 
 function stripSqlComments(sql) {
-  return sql.replace(/--[^\n\r]*/gu, '').replace(/\/\*[\s\S]*?\*\//gu, '')
+  const output = [...sql]
+  let state = 'normal'
+  let blockDepth = 0
+  let dollarTag = ''
+  for (let index = 0; index < sql.length; index += 1) {
+    const character = sql[index]
+    const next = sql[index + 1]
+    if (state === 'line-comment') {
+      if (character === '\n' || character === '\r') state = 'normal'
+      else output[index] = ' '
+      continue
+    }
+    if (state === 'block-comment') {
+      if (character === '/' && next === '*') {
+        output[index] = output[index + 1] = ' '
+        blockDepth += 1
+        index += 1
+      } else if (character === '*' && next === '/') {
+        output[index] = output[index + 1] = ' '
+        blockDepth -= 1
+        index += 1
+        if (blockDepth === 0) state = 'normal'
+      } else if (character !== '\n' && character !== '\r') output[index] = ' '
+      continue
+    }
+    if (state === 'single') {
+      if (character === "'" && next === "'") index += 1
+      else if (character === "'") state = 'normal'
+      continue
+    }
+    if (state === 'double') {
+      if (character === '"' && next === '"') index += 1
+      else if (character === '"') state = 'normal'
+      continue
+    }
+    if (state === 'dollar') {
+      if (sql.startsWith(dollarTag, index)) {
+        index += dollarTag.length - 1
+        state = 'normal'
+      }
+      continue
+    }
+    if (character === '-' && next === '-') {
+      output[index] = output[index + 1] = ' '
+      index += 1
+      state = 'line-comment'
+    } else if (character === '/' && next === '*') {
+      output[index] = output[index + 1] = ' '
+      index += 1
+      blockDepth = 1
+      state = 'block-comment'
+    } else if (character === "'") {
+      state = 'single'
+    } else if (character === '"') {
+      state = 'double'
+    } else if (character === '$') {
+      const tag = /^\$[A-Za-z_][A-Za-z0-9_]*\$|^\$\$/u.exec(sql.slice(index))?.[0]
+      if (tag) {
+        dollarTag = tag
+        index += tag.length - 1
+        state = 'dollar'
+      }
+    }
+  }
+  return output.join('')
+}
+
+function immutableSqlMutationIndex(sql) {
+  const cleaned = stripSqlComments(sql)
+  let earliest = -1
+  for (const table of IMMUTABLE_TABLES) {
+    const escaped = table.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+    const match = new RegExp(
+      `\\b(?:UPDATE\\s+|DELETE\\s+FROM\\s+|TRUNCATE\\s+(?:TABLE\\s+)?)"?${escaped}"?\\b`,
+      'iu',
+    ).exec(cleaned)
+    if (match && (earliest < 0 || match.index < earliest)) earliest = match.index
+  }
+  return earliest
 }
 
 function sqlMutatesImmutable(sql) {
-  const cleaned = stripSqlComments(sql)
-  return IMMUTABLE_TABLES.some((table) => {
-    const escaped = table.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
-    return new RegExp(
-      `\\b(?:UPDATE\\s+|DELETE\\s+FROM\\s+|TRUNCATE\\s+(?:TABLE\\s+)?)"?${escaped}"?\\b`,
-      'iu',
-    ).test(cleaned)
-  })
+  return immutableSqlMutationIndex(sql) >= 0
+}
+
+function splitSqlStatements(sql) {
+  const statements = []
+  let start = 0
+  let state = 'normal'
+  let dollarTag = ''
+  for (let index = 0; index < sql.length; index += 1) {
+    const character = sql[index]
+    const next = sql[index + 1]
+    if (state === 'single') {
+      if (character === "'" && next === "'") index += 1
+      else if (character === "'") state = 'normal'
+    } else if (state === 'double') {
+      if (character === '"' && next === '"') index += 1
+      else if (character === '"') state = 'normal'
+    } else if (state === 'dollar') {
+      if (sql.startsWith(dollarTag, index)) {
+        index += dollarTag.length - 1
+        state = 'normal'
+      }
+    } else if (character === "'") state = 'single'
+    else if (character === '"') state = 'double'
+    else if (character === '$') {
+      const tag = /^\$[A-Za-z_][A-Za-z0-9_]*\$|^\$\$/u.exec(sql.slice(index))?.[0]
+      if (tag) {
+        dollarTag = tag
+        index += tag.length - 1
+        state = 'dollar'
+      }
+    } else if (character === ';') {
+      statements.push(sql.slice(start, index + 1))
+      start = index + 1
+    }
+  }
+  if (sql.slice(start).trim()) statements.push(sql.slice(start))
+  return statements
 }
 
 function rawSqlLiteral(node) {
@@ -643,11 +1037,12 @@ function rawSqlLiteral(node) {
 function scanImmutableAst(filePath, sourceFile, violations) {
   if (!isRuntimeAst(filePath)) return
   const aliases = collectConstAliases(sourceFile)
+  const prismaRoots = collectPrismaRoots(sourceFile)
   function visit(node) {
     if (ts.isCallExpression(node)) {
       const method = propertyName(node.expression)
       const receiver = propertyReceiver(node.expression)
-      if (MUTATING_METHODS.has(method) && resolveDelegate(receiver, aliases)) {
+      if (MUTATING_METHODS.has(method) && resolveDelegate(receiver, aliases, prismaRoots)) {
         addViolation(violations, 'IMMUTABLE_HISTORY_MUTATION', filePath, lineOf(sourceFile, node))
       }
     }
@@ -681,35 +1076,91 @@ function scanImmutableSchema(files, violations) {
   }
   const triggerPath = 'packages/database/prisma/migrations/20260722110000_phase_one_domain/migration.sql'
   const trigger = files.find((file) => file.path === triggerPath)
-  if (
-    !trigger
-    || !trigger.content.includes('app_private.reject_immutable_row_change')
-    || !/BEFORE\s+UPDATE\s+OR\s+DELETE/iu.test(trigger.content)
-    || IMMUTABLE_TABLES.some((table) => !trigger.content.includes(table))
-  ) {
+  if (!trigger || !hasImmutableTriggerStructure(trigger.content)) {
     addViolation(violations, 'IMMUTABLE_TRIGGER_MISSING', triggerPath, 1)
   }
-  for (const file of files) {
-    if (
+  const triggerState = new Map(IMMUTABLE_TABLES.map((table) => [table, true]))
+  let functionRejects = true
+  const laterMigrations = files
+    .filter((file) =>
       file.path.includes('/prisma/migrations/')
       && file.path.endsWith('/migration.sql')
-      && file.path !== triggerPath
-    ) {
-      const cleaned = stripSqlComments(file.content)
-      const removesFunction = /\b(?:DROP\s+FUNCTION|CREATE\s+OR\s+REPLACE\s+FUNCTION)\b[\s\S]{0,160}reject_immutable_row_change/iu.test(cleaned)
-      const removesTrigger = /\bDROP\s+TRIGGER\b[\s\S]{0,240}(?:knowledge_versions|knowledge_evidence|brand_profile_versions|content_asset_versions|generation_inputs)/iu.test(cleaned)
-      if (removesFunction || removesTrigger) {
-        addViolation(violations, 'IMMUTABLE_TRIGGER_REMOVED', file.path, 1)
+      && file.path > triggerPath)
+    .sort((left, right) => left.path.localeCompare(right.path))
+  for (const file of laterMigrations) {
+    const cleaned = stripSqlComments(file.content)
+    for (const statement of splitSqlStatements(cleaned)) {
+      if (/\bDROP\s+FUNCTION\b[\s\S]*\breject_immutable_row_change\b/iu.test(statement)) {
+        functionRejects = false
+      }
+      if (/\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+app_private\.reject_immutable_row_change\b/iu.test(statement)) {
+        functionRejects = functionStatementRejects(statement)
+      }
+      for (const table of IMMUTABLE_TABLES) {
+        const escaped = table.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+        if (
+          new RegExp(`\\bDROP\\s+TRIGGER\\b[\\s\\S]*?\\bON\\s+"?${escaped}"?\\b`, 'iu').test(statement)
+          || new RegExp(`\\bALTER\\s+TABLE\\s+"?${escaped}"?[\\s\\S]*?\\bDISABLE\\s+TRIGGER\\b`, 'iu').test(statement)
+        ) triggerState.set(table, false)
+        if (statementCreatesImmutableTrigger(statement, table)) triggerState.set(table, true)
       }
     }
+    if (!functionRejects || [...triggerState.values()].some((active) => !active)) {
+      addViolation(violations, 'IMMUTABLE_TRIGGER_REMOVED', file.path, 1)
+    }
   }
+}
+
+function functionStatementRejects(statement) {
+  return /\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+app_private\.reject_immutable_row_change\s*\([^)]*\)\s+RETURNS\s+trigger\b/iu.test(statement)
+    && (/\bRAISE\s+(?:EXCEPTION|SQLSTATE)\b/iu.test(statement)
+      || /\bRETURN\s+NULL\s*;/iu.test(statement))
+}
+
+function statementCreatesImmutableTrigger(statement, table) {
+  const escaped = table.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  return new RegExp(
+    `\\bCREATE\\s+TRIGGER\\b[\\s\\S]*?\\bBEFORE\\s+UPDATE\\s+OR\\s+DELETE\\s+ON\\s+"?${escaped}"?[\\s\\S]*?\\bEXECUTE\\s+FUNCTION\\s+app_private\\.reject_immutable_row_change\\s*\\(`,
+    'iu',
+  ).test(statement)
+}
+
+function hasImmutableTriggerStructure(content) {
+  const cleaned = stripSqlComments(content)
+  const statements = splitSqlStatements(cleaned)
+  const hasFunction = statements.some(functionStatementRejects)
+  if (!hasFunction) return false
+
+  const explicit = IMMUTABLE_TABLES.every((table) =>
+    statements.some((statement) => statementCreatesImmutableTrigger(statement, table)))
+  if (explicit) return true
+
+  for (const statement of statements) {
+    if (!/^\s*DO\b/iu.test(statement)) continue
+    const loopPattern = /\bFOREACH\s+([A-Za-z_][A-Za-z0-9_]*)\s+IN\s+ARRAY\s+ARRAY\s*\[([\s\S]*?)\]\s+LOOP([\s\S]*?)\bEND\s+LOOP\b/giu
+    for (const match of statement.matchAll(loopPattern)) {
+      const [, variable, tableList, loopBody] = match
+      if (IMMUTABLE_TABLES.some((table) => !new RegExp(`['"]${table}['"]`, 'u').test(tableList))) continue
+      const triggerTemplate = /\bCREATE\s+TRIGGER\b[\s\S]*?\bBEFORE\s+UPDATE\s+OR\s+DELETE\s+ON\s+%I\b[\s\S]*?\bFOR\s+EACH\s+ROW\s+EXECUTE\s+FUNCTION\s+app_private\.reject_immutable_row_change\s*\(\s*\)/iu.test(loopBody)
+      const withoutStrings = loopBody.replace(/'(?:''|[^'])*'/gu, '')
+      const variableFeedsFormat = new RegExp(`\\b${variable}\\b`, 'u').test(withoutStrings)
+      if (triggerTemplate && variableFeedsFormat) return true
+    }
+  }
+  return false
 }
 
 function scanSqlFiles(files, violations) {
   for (const file of files) {
     if (!file.path.endsWith('.sql') || isTestPath(file.path)) continue
-    if (sqlMutatesImmutable(file.content)) {
-      addViolation(violations, 'IMMUTABLE_HISTORY_SQL', file.path, 1)
+    const mutationIndex = immutableSqlMutationIndex(file.content)
+    if (mutationIndex >= 0) {
+      addViolation(
+        violations,
+        'IMMUTABLE_HISTORY_SQL',
+        file.path,
+        file.content.slice(0, mutationIndex).split(/\r?\n/u).length,
+      )
     }
   }
 }
