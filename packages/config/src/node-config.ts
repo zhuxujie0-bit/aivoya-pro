@@ -31,6 +31,8 @@ export interface NodeConfig {
     uploadTtlSeconds: number
     maxBytes: number
     partSizeBytes: number
+    maintenanceIntervalMs: number
+    maintenanceBatchSize: number
   }>
   readonly llm: Readonly<{
     enabled: boolean
@@ -90,6 +92,8 @@ const EnvironmentInputSchema = z.object({
   UPLOAD_TTL_SECONDS: z.coerce.number().int().positive().max(86_400).default(86_400),
   UPLOAD_MAX_BYTES: z.coerce.number().int().positive().max(5_497_558_138_880).default(1_073_741_824),
   UPLOAD_PART_SIZE_BYTES: z.coerce.number().int().min(5_242_880).max(5_368_709_120).default(8_388_608),
+  UPLOAD_MAINTENANCE_INTERVAL_MS: z.coerce.number().int().min(1_000).max(86_400_000).default(60_000),
+  UPLOAD_MAINTENANCE_BATCH_SIZE: z.coerce.number().int().positive().max(1_000).default(100),
   LLM_BASE_URL: z.string().url().optional(),
   LLM_API_KEY: z.string().min(1).optional(),
   LLM_MODEL: z.string().min(1).optional(),
@@ -233,6 +237,8 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       uploadTtlSeconds: parsed.UPLOAD_TTL_SECONDS,
       maxBytes: parsed.UPLOAD_MAX_BYTES,
       partSizeBytes: parsed.UPLOAD_PART_SIZE_BYTES,
+      maintenanceIntervalMs: parsed.UPLOAD_MAINTENANCE_INTERVAL_MS,
+      maintenanceBatchSize: parsed.UPLOAD_MAINTENANCE_BATCH_SIZE,
     },
     llm: {
       enabled: missingLlmSettings.length === 0,

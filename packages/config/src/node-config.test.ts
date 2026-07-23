@@ -112,6 +112,8 @@ describe('loadNodeConfig', () => {
       uploadTtlSeconds: 86_400,
       maxBytes: 1_073_741_824,
       partSizeBytes: 8_388_608,
+      maintenanceIntervalMs: 60_000,
+      maintenanceBatchSize: 100,
     })
     expect(config.s3HealthUrl).not.toContain('access-key')
     expect(config.s3HealthUrl).not.toContain('secret-key')
@@ -131,11 +133,33 @@ describe('loadNodeConfig', () => {
     expect(() => loadNodeConfig({ ...storage, S3_SIGNED_URL_TTL_SECONDS: '3600' }, 'api')).toThrow()
     expect(() => loadNodeConfig({ ...storage, UPLOAD_TTL_SECONDS: '86401' }, 'api')).toThrow()
     expect(() => loadNodeConfig({ ...storage, UPLOAD_PART_SIZE_BYTES: '5242879' }, 'api')).toThrow()
+    expect(() => loadNodeConfig({ ...storage, UPLOAD_MAINTENANCE_INTERVAL_MS: '999' }, 'worker')).toThrow()
+    expect(() => loadNodeConfig({ ...storage, UPLOAD_MAINTENANCE_INTERVAL_MS: '86400001' }, 'worker')).toThrow()
+    expect(() => loadNodeConfig({ ...storage, UPLOAD_MAINTENANCE_BATCH_SIZE: '1001' }, 'worker')).toThrow()
     expect(() => loadNodeConfig({
       ...storage,
       UPLOAD_MAX_BYTES: String(5_242_880 * 10_001),
       UPLOAD_PART_SIZE_BYTES: '5242880',
     }, 'api')).toThrow(/10,000/)
+  })
+
+  it('loads bounded upload maintenance overrides for the Worker runtime', () => {
+    const config = loadNodeConfig({
+      ...base,
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'http://127.0.0.1:9000',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya',
+      UPLOAD_MAINTENANCE_INTERVAL_MS: '5000',
+      UPLOAD_MAINTENANCE_BATCH_SIZE: '17',
+    }, 'worker')
+
+    expect(config.storage).toMatchObject({
+      maintenanceIntervalMs: 5_000,
+      maintenanceBatchSize: 17,
+    })
   })
 
   it('loads bounded server-only LLM configuration', () => {

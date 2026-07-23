@@ -15,15 +15,19 @@ import {
 import {
   createErrorReporter,
   createProcessErrorBoundary,
+  type ErrorReporter,
   type ProcessErrorBoundary,
 } from '@aivoya/observability'
 import { OpenAiCompatibleLlmProvider, S3ObjectStorageProvider } from '@aivoya/provider-sdk'
 import { randomUUID } from 'node:crypto'
 import { Redis } from 'ioredis'
+import { createWorkerBootstrapRuntime } from './bootstrap.js'
 import { DocumentExtractorRegistry } from './extractors/extractor-registry.js'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
 import { createWorkerShutdownOptions, installWorkerShutdown } from './lifecycle/graceful-shutdown.js'
 import { runWorkerStartupBoundary } from './lifecycle/startup-boundary.js'
+import { UploadMaintenance } from './maintenance/upload-maintenance.js'
+import { createUploadMaintenanceRole } from './maintenance/upload-maintenance-role.js'
 import { OutboxDispatcher } from './outbox/outbox-dispatcher.js'
 import { JobReconciler } from './reconciler/job-reconciler.js'
 import { JobRunner } from './processors/job-runner.js'
@@ -37,7 +41,7 @@ import {
   createWorkerRoles,
   type ProcessorWorkerRole,
 } from './roles.js'
-import { createWorkerRuntime, type DependencyProbe } from './runtime.js'
+import type { DependencyProbe } from './runtime.js'
 
 let terminal: ProcessErrorBoundary | undefined
 
@@ -116,12 +120,14 @@ await runWorkerStartupBoundary(async () => {
       return reconcilerRole
     },
   })
-  const runtime = createWorkerRuntime([
-    queueResource,
-    dependencies,
-    ...(productParseRuntime ? [productParseRuntime] : []),
-    ...roles,
-  ])
+  const runtime = createWorkerBootstrapRuntime({
+    config,
+    resources: [queueResource],
+    health: dependencies,
+    workloads: productParseRuntime ? [productParseRuntime] : [],
+    roles,
+    createUploadMaintenanceRole: (storage) => createUploadMaintenanceRuntime(storage, reporter),
+  })
   await runtime.start()
   process.stdout.write('Aivoya worker runtime started\n')
   installWorkerShutdown(createWorkerShutdownOptions({
@@ -168,6 +174,66 @@ function createProductParseRuntime(config: NodeConfig, llm: OpenAiCompatibleLlmP
     }),
     start: async () => undefined,
     stop: async () => { client.destroy() },
+  }
+}
+
+function createUploadMaintenanceRuntime(
+  storage: NodeConfig['storage'],
+  reporter: ErrorReporter,
+): DependencyProbe {
+  const { endpoint, region, accessKeyId, secretAccessKey, bucket } = storage
+  if (!endpoint || !region || !accessKeyId || !secretAccessKey || !bucket) {
+    throw new Error('Phase one worker storage is not fully configured')
+  }
+
+  let client: S3Client | undefined
+  let role: DependencyProbe | undefined
+  return {
+    async start() {
+      if (role) {
+        await role.start()
+        return
+      }
+      const candidate = new S3Client({
+        endpoint,
+        region,
+        forcePathStyle: storage.forcePathStyle,
+        credentials: {
+          accessKeyId,
+          secretAccessKey,
+        },
+      })
+      const candidateRole = createUploadMaintenanceRole({
+        maintenance: new UploadMaintenance(
+          new S3ObjectStorageProvider({ client: candidate, bucket }),
+          new ActiveTenantCatalog(),
+        ),
+        intervalMs: storage.maintenanceIntervalMs,
+        batchSize: storage.maintenanceBatchSize,
+        onError: (error) => reporter.capture(error, { code: 'UPLOAD_MAINTENANCE_FAILURE' }),
+      })
+      client = candidate
+      role = candidateRole
+      try {
+        await candidateRole.start()
+      } catch (error) {
+        role = undefined
+        client = undefined
+        candidate.destroy()
+        throw error
+      }
+    },
+    async stop() {
+      const currentRole = role
+      const currentClient = client
+      try {
+        await currentRole?.stop()
+      } finally {
+        role = undefined
+        client = undefined
+        currentClient?.destroy()
+      }
+    },
   }
 }
 
