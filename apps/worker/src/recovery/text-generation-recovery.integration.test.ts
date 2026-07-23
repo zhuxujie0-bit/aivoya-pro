@@ -168,6 +168,7 @@ describe('text generation crash, retry, and terminal recovery', () => {
       autorun: false,
       lockDuration: 100,
       skipLockRenewal: true,
+      skipStalledCheck: true,
       stalledInterval: 25,
     })
     let firstCompleted = 0
@@ -410,6 +411,7 @@ type BullWorkerOptions = Readonly<{
   autorun?: boolean
   lockDuration?: number
   skipLockRenewal?: boolean
+  skipStalledCheck?: boolean
   stalledInterval?: number
 }>
 
