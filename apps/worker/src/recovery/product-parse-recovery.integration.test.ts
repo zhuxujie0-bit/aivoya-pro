@@ -19,7 +19,7 @@ import {
 } from '@aivoya/database'
 import { getPostgres16Fixture } from '@aivoya/database/testing'
 import type { LlmProvider, ObjectStorageProvider } from '@aivoya/provider-sdk'
-import type { Job, JobsOptions, Queue } from 'bullmq'
+import { Worker, type Job, type JobsOptions, type Queue } from 'bullmq'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { inject } from 'vitest'
 
@@ -62,21 +62,28 @@ describe('product parse crash and Redis-loss recovery', () => {
     const dispatcher = fixture.createDispatcher(redisLossQueue)
 
     await expect(dispatcher.tick()).resolves.toEqual({ claimed: 1, dispatched: 0, failed: 1 })
-    await expect(fixture.readState()).resolves.toMatchObject({
+    const faultState = await fixture.readState()
+    expect(faultState).toMatchObject({
       job: { status: 'ACCEPTED', attemptCount: 0, generation: 0 },
       outbox: { status: 'PENDING', attempts: 1, leaseOwner: null, leaseUntil: null },
       productFile: { status: 'READY' },
       knowledgeEntries: [],
       attempts: [],
       ledger: [{ action: 'RESERVE' }],
+      quotaBucket: { usedValue: 0n, reservedValue: 1n },
+      evidenceCount: 0,
+      extractionAuditCount: 0,
+      deadLetterCount: 0,
     })
+    expectParseBinding(faultState, fixture)
+    expect(faultState.jobEvents.map(({ name }) => name)).toEqual(['job.accepted'])
     await expect(fixture.queue.getJob(fixture.bullJobId)).resolves.toBeUndefined()
 
     await fixture.makeOutboxAvailable()
     await expect(fixture.createDispatcher().tick()).resolves.toEqual({ claimed: 1, dispatched: 1, failed: 0 })
     await fixture.run()
 
-    await fixture.assertRecovered({ attemptCount: 1, outboxAttempts: 2 })
+    await fixture.assertRecovered({ attemptCount: 1, outboxAttempts: 2, eventfulAttempts: 1 })
   })
 
   it('B: recovers a killed attempt after provider result but before the knowledge transaction', async () => {
@@ -92,54 +99,137 @@ describe('product parse crash and Redis-loss recovery', () => {
     await fixture.claimForDirectProcessorCrash()
 
     await expect(fixture.executeProcessorDirectly(1)).rejects.toThrow(InjectedProcessCrash)
-    await expect(fixture.readState()).resolves.toMatchObject({
+    const faultState = await fixture.readState()
+    expect(faultState).toMatchObject({
       job: { status: 'RUNNING', attemptCount: 1, generation: 0 },
+      outbox: { status: 'DISPATCHED', attempts: 1 },
       productFile: { status: 'PROCESSING' },
       knowledgeEntries: [],
       attempts: [],
       ledger: [{ action: 'RESERVE' }],
+      quotaBucket: { usedValue: 0n, reservedValue: 1n },
+      evidenceCount: 0,
+      extractionAuditCount: 0,
+      deadLetterCount: 0,
     })
-    await expect(fixture.countEvidence()).resolves.toBe(0)
-    await expect(fixture.countExtractionAudits()).resolves.toBe(0)
+    expectParseBinding(faultState, fixture)
+    expect(faultState.jobEvents.map(({ name }) => name)).toEqual(['job.accepted', 'job.queued'])
 
     await fixture.reconcileKilledDelivery()
     await fixture.dispatch()
     await fixture.run()
 
-    await fixture.assertRecovered({ attemptCount: 2, outboxAttempts: 2 })
+    await fixture.assertRecovered({ attemptCount: 2, outboxAttempts: 2, eventfulAttempts: 1 })
     expect(fixture.llm.completeStructured).toHaveBeenCalledTimes(2)
   })
 
   it('C: redelivers once after knowledge commit but before JobRunner success settlement', async () => {
-    let crashOnce = true
+    let gateFirstDelivery = true
+    let crashEntered!: () => void
+    let releaseCrash!: () => void
+    const atCrashBoundary = new Promise<void>((resolve) => { crashEntered = resolve })
+    const processKilled = new Promise<void>((resolve) => { releaseCrash = resolve })
     fixture = await createRecoveryFixture({
       afterProcessorResultBeforeSuccess: async () => {
-        if (!crashOnce) return
-        crashOnce = false
-        throw new InjectedProcessCrash('after processor result')
+        if (!gateFirstDelivery) return
+        gateFirstDelivery = false
+        crashEntered()
+        await processKilled
       },
     })
+    const firstWorker = fixture.createBullWorker({
+      autorun: false,
+      lockDuration: 100,
+      skipLockRenewal: true,
+      stalledInterval: 25,
+    })
+    let firstWorkerCompleted = 0
+    firstWorker.worker.on('completed', () => { firstWorkerCompleted += 1 })
+    await firstWorker.worker.waitUntilReady()
+    void firstWorker.worker.run().catch(() => undefined)
     await fixture.dispatch()
 
-    await expect(fixture.run()).rejects.toThrow(InjectedProcessCrash)
-    await expect(fixture.readState()).resolves.toMatchObject({
+    await atCrashBoundary
+    const faultState = await fixture.readState()
+    expect(faultState).toMatchObject({
       job: { status: 'RUNNING', attemptCount: 1, generation: 0 },
+      outbox: { status: 'DISPATCHED', attempts: 1 },
       productFile: { status: 'PARSED' },
+      parseJobs: [{
+        id: fixture.parseJobId,
+        tenantId: fixture.tenantId,
+        productId: fixture.productId,
+        productFileId: fixture.productFileId,
+        backgroundJobId: fixture.jobId,
+        backgroundJob: { id: fixture.jobId, generation: 0 },
+      }],
       knowledgeEntries: [{
         currentVersionNumber: 1,
         versions: [{ origin: 'AI_EXTRACTED', versionNumber: 1, evidence: [{}] }],
       }],
       attempts: [],
       ledger: [{ action: 'RESERVE' }],
+      quotaBucket: { usedValue: 0n, reservedValue: 1n },
+      evidenceCount: 1,
+      extractionAuditCount: 1,
+      deadLetterCount: 0,
     })
-    await expect(fixture.countExtractionAudits()).resolves.toBe(1)
+    const firstDelivery = await fixture.queue.getJob(fixture.bullJobId)
+    expect(firstDelivery).toBeDefined()
+    await expect(firstDelivery!.getState()).resolves.toBe('active')
+    expectParseBinding(faultState, fixture)
+    expect(faultState.jobEvents.map(({ name }) => name))
+      .toEqual(expectedJobEventNames(1).slice(0, -1))
+    expect(terminalJobEvents(faultState)).toEqual([])
+    expect(firstWorkerCompleted).toBe(0)
 
-    await fixture.reconcileKilledDelivery()
-    await fixture.dispatch()
-    await fixture.run()
+    let checker: Worker<JobEnvelope> | undefined
+    let secondWorker: BullWorkerHarness | undefined
+    let secondWorkerCompleted = 0
+    try {
+      await firstWorker.worker.close(true)
+      checker = new Worker<JobEnvelope>(fixture.queue.name, null, {
+        autorun: false,
+        connection: fixture.queue.redisConnection.duplicate(),
+        prefix: fixture.reliability.bullmqPrefix,
+        lockDuration: 100,
+        stalledInterval: 25,
+      })
+      checker.on('error', () => undefined)
+      const stalled = waitForStalled(checker, fixture.bullJobId)
+      await checker.waitUntilReady()
+      await checker.startStalledCheckTimer()
+      await stalled
+      await checker.close(true)
+      checker = undefined
 
-    await fixture.assertRecovered({ attemptCount: 2, outboxAttempts: 2 })
-    expect(fixture.llm.completeStructured).toHaveBeenCalledTimes(2)
+      await fixture.reconcileKilledDelivery()
+      secondWorker = fixture.createBullWorker({ autorun: false })
+      secondWorker.worker.on('completed', () => { secondWorkerCompleted += 1 })
+      const completed = waitForCompleted(secondWorker.worker, fixture.bullJobId)
+      await secondWorker.worker.waitUntilReady()
+      void secondWorker.worker.run().catch(() => undefined)
+      await fixture.dispatch()
+      const completedJob = await completed
+
+      await fixture.assertRecovered({ attemptCount: 2, outboxAttempts: 2, eventfulAttempts: 2 })
+      expect(completedJob.id).toBe(fixture.bullJobId)
+      const acknowledged = await fixture.queue.getJob(fixture.bullJobId)
+      expect(acknowledged).toBeDefined()
+      await expect(acknowledged!.getState()).resolves.toBe('completed')
+      expect(acknowledged!.finishedOn).toEqual(expect.any(Number))
+      expect(firstWorkerCompleted).toBe(0)
+      expect(secondWorkerCompleted).toBe(1)
+      expect(fixture.llm.completeStructured).toHaveBeenCalledTimes(2)
+    } finally {
+      await checker?.close(true)
+      await secondWorker?.worker.close(true)
+      releaseCrash()
+      await withTimeout(firstWorker.runSettled, 2_000, 'first Bull worker did not terminate its processor')
+    }
+    await fixture.assertRecovered({ attemptCount: 2, outboxAttempts: 2, eventfulAttempts: 2 })
+    expect(firstWorkerCompleted).toBe(0)
+    expect(secondWorkerCompleted).toBe(1)
   })
 
   it('D: reuses the Bull job id after dispatcher death between queue add and Outbox acknowledgement', async () => {
@@ -159,11 +249,21 @@ describe('product parse crash and Redis-loss recovery', () => {
 
     try {
       await expect(fixture.queue.getJob(fixture.bullJobId)).resolves.toMatchObject({ id: fixture.bullJobId })
-      await expect(fixture.readState()).resolves.toMatchObject({
+      const faultState = await fixture.readState()
+      expect(faultState).toMatchObject({
         job: { status: 'ACCEPTED', attemptCount: 0, generation: 0 },
         outbox: { status: 'CLAIMED', attempts: 1 },
+        productFile: { status: 'READY' },
+        knowledgeEntries: [],
+        attempts: [],
         ledger: [{ action: 'RESERVE' }],
+        quotaBucket: { usedValue: 0n, reservedValue: 1n },
+        evidenceCount: 0,
+        extractionAuditCount: 0,
+        deadLetterCount: 0,
       })
+      expectParseBinding(faultState, fixture)
+      expect(faultState.jobEvents.map(({ name }) => name)).toEqual(['job.accepted'])
 
       await fixture.expireOutboxLease()
       await expect(fixture.createDispatcher().tick()).resolves.toEqual({ claimed: 1, dispatched: 1, failed: 0 })
@@ -174,7 +274,7 @@ describe('product parse crash and Redis-loss recovery', () => {
     }
 
     await fixture.run()
-    await fixture.assertRecovered({ attemptCount: 1, outboxAttempts: 2 })
+    await fixture.assertRecovered({ attemptCount: 1, outboxAttempts: 2, eventfulAttempts: 1 })
   })
 })
 
@@ -190,6 +290,7 @@ type RecoveryOptions = Readonly<{
 type RecoveredExpectation = Readonly<{
   attemptCount: number
   outboxAttempts: number
+  eventfulAttempts: number
 }>
 
 interface RecoveryFixture {
@@ -203,6 +304,7 @@ interface RecoveryFixture {
   readonly productId: string
   readonly productFileId: string
   readonly bullJobId: string
+  createBullWorker(options?: BullWorkerOptions): BullWorkerHarness
   createDispatcher(queue?: Queue<JobEnvelope>, hook?: ConstructorParameters<typeof OutboxDispatcher>[4]): OutboxDispatcher
   dispatch(): Promise<void>
   run(): Promise<void>
@@ -212,14 +314,22 @@ interface RecoveryFixture {
   makeOutboxAvailable(): Promise<void>
   expireOutboxLease(): Promise<void>
   readState(): Promise<RecoveryState>
-  countEvidence(): Promise<number>
-  countExtractionAudits(): Promise<number>
   allBullJobIds(): Promise<string[]>
   assertRecovered(expected: RecoveredExpectation): Promise<void>
   close(): Promise<void>
 }
 
 type RecoveryState = Awaited<ReturnType<typeof readRecoveryState>>
+type BullWorkerHarness = Readonly<{
+  worker: Worker<JobEnvelope>
+  runSettled: Promise<void>
+}>
+type BullWorkerOptions = Readonly<{
+  autorun?: boolean
+  lockDuration?: number
+  skipLockRenewal?: boolean
+  stalledInterval?: number
+}>
 
 async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<RecoveryFixture> {
   const postgres = getPostgres16Fixture()
@@ -320,6 +430,7 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
   }
   const bullJobId = `${jobId}-0`
   let dispatcherOrdinal = 0
+  const bullWorkers = new Set<Worker<JobEnvelope>>()
 
   const recoveryFixture: RecoveryFixture = {
     queue,
@@ -332,6 +443,29 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
     productId: source.productId,
     productFileId: source.productFileId,
     bullJobId,
+    createBullWorker(options = {}) {
+      let runSettled!: () => void
+      const settled = new Promise<void>((resolve) => { runSettled = resolve })
+      const bullWorker = new Worker<JobEnvelope>(
+        queue.name,
+        async (job) => {
+          try {
+            await runner.run(job)
+          } finally {
+            runSettled()
+          }
+        },
+        {
+          connection: queue.redisConnection.duplicate(),
+          prefix: reliability.bullmqPrefix,
+          concurrency: 1,
+          ...options,
+        },
+      )
+      bullWorker.on('error', () => undefined)
+      bullWorkers.add(bullWorker)
+      return { worker: bullWorker, runSettled: settled }
+    },
     createDispatcher(selectedQueue = queue, hook = {}) {
       dispatcherOrdinal += 1
       return new OutboxDispatcher(
@@ -397,16 +531,6 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
       })
     },
     readState: () => readRecoveryState(admin, tenant.id, jobId, parseJobId, source.productId, source.productFileId),
-    countEvidence: () => admin.knowledgeEvidence.count({
-      where: { knowledgeVersion: { sourceParseJobId: parseJobId } },
-    }),
-    countExtractionAudits: () => admin.auditEvent.count({
-      where: {
-        tenantId: tenant.id,
-        action: 'KNOWLEDGE_EXTRACTION_COMMITTED',
-        resourceId: source.productFileId,
-      },
-    }),
     async allBullJobIds() {
       const jobs = await queue.getJobs(['waiting', 'active', 'completed', 'failed', 'delayed', 'paused'])
       return jobs.map(({ id }) => id).filter((id): id is string => id !== undefined).sort()
@@ -417,6 +541,7 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
         await queue.obliterate({ force: true })
       } finally {
         await Promise.allSettled([
+          ...Array.from(bullWorkers, (bullWorker) => bullWorker.close(true)),
           closeJobQueue(queue),
           admin.$disconnect(),
           app.$disconnect(),
@@ -560,6 +685,54 @@ function deterministicLlm(): LlmProvider {
   }
 }
 
+function waitForCompleted(worker: Worker<JobEnvelope>, jobId: string): Promise<Job<JobEnvelope>> {
+  return withTimeout(new Promise<Job<JobEnvelope>>((resolve, reject) => {
+    const onCompleted = (job: Job<JobEnvelope>) => {
+      if (job.id !== jobId) return
+      cleanup()
+      resolve(job)
+    }
+    const onFailed = (job: Job<JobEnvelope> | undefined, error: Error) => {
+      if (job?.id !== jobId) return
+      cleanup()
+      reject(error)
+    }
+    const cleanup = () => {
+      worker.off('completed', onCompleted)
+      worker.off('failed', onFailed)
+    }
+    worker.on('completed', onCompleted)
+    worker.on('failed', onFailed)
+  }), 5_000, `Bull job ${jobId} was not acknowledged as completed`)
+}
+
+function waitForStalled(worker: Worker<JobEnvelope>, jobId: string): Promise<void> {
+  return withTimeout(new Promise<void>((resolve) => {
+    const onStalled = (stalledJobId: string) => {
+      if (stalledJobId !== jobId) return
+      worker.off('stalled', onStalled)
+      resolve()
+    }
+    worker.on('stalled', onStalled)
+  }), 5_000, `Bull job ${jobId} did not become stalled`)
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+    void promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error: unknown) => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+}
+
 async function readRecoveryState(
   admin: DatabaseClient,
   tenantId: string,
@@ -568,11 +741,37 @@ async function readRecoveryState(
   productId: string,
   productFileId: string,
 ) {
-  const [job, outbox, productFile, parseJobs, knowledgeEntries, attempts, ledger] = await Promise.all([
+  const [
+    job,
+    outbox,
+    productFile,
+    parseJobs,
+    knowledgeEntries,
+    attempts,
+    ledger,
+    quotaBucket,
+    evidenceCount,
+    extractionAuditCount,
+    deadLetterCount,
+    jobEvents,
+  ] = await Promise.all([
     admin.backgroundJob.findUniqueOrThrow({ where: { id: jobId } }),
     admin.outboxEvent.findFirstOrThrow({ where: { tenantId, backgroundJobId: jobId } }),
     admin.productFile.findUniqueOrThrow({ where: { id: productFileId } }),
-    admin.parseJob.findMany({ where: { tenantId, id: parseJobId } }),
+    admin.parseJob.findMany({
+      where: {
+        tenantId,
+        OR: [
+          { productId, productFileId },
+          { backgroundJobId: jobId },
+        ],
+      },
+      include: {
+        backgroundJob: {
+          select: { id: true, tenantId: true, generation: true, type: true },
+        },
+      },
+    }),
     admin.knowledgeEntry.findMany({
       where: { tenantId, productId },
       orderBy: { id: 'asc' },
@@ -594,8 +793,47 @@ async function readRecoveryState(
       },
       orderBy: { createdAt: 'asc' },
     }),
+    admin.quotaBucket.findUniqueOrThrow({
+      where: {
+        tenantId_entitlementKey_periodKey: {
+          tenantId,
+          entitlementKey: PRODUCT_PARSE_ENTITLEMENT_KEY,
+          periodKey: productParsePeriodKey(),
+        },
+      },
+    }),
+    admin.knowledgeEvidence.count({
+      where: { knowledgeVersion: { sourceParseJobId: parseJobId } },
+    }),
+    admin.auditEvent.count({
+      where: {
+        tenantId,
+        action: 'KNOWLEDGE_EXTRACTION_COMMITTED',
+        resourceId: productFileId,
+      },
+    }),
+    admin.deadLetterEntry.count({
+      where: { tenantId, backgroundJobId: jobId },
+    }),
+    admin.systemEvent.findMany({
+      where: { tenantId, aggregateId: jobId },
+      orderBy: { streamId: 'asc' },
+    }),
   ])
-  return { job, outbox, productFile, parseJobs, knowledgeEntries, attempts, ledger }
+  return {
+    job,
+    outbox,
+    productFile,
+    parseJobs,
+    knowledgeEntries,
+    attempts,
+    ledger,
+    quotaBucket,
+    evidenceCount,
+    extractionAuditCount,
+    deadLetterCount,
+    jobEvents,
+  }
 }
 
 async function assertRecovered(
@@ -604,7 +842,7 @@ async function assertRecovered(
   expected: RecoveredExpectation,
 ): Promise<void> {
   const state = await fixture.readState()
-  expect(state.parseJobs).toHaveLength(1)
+  expectParseBinding(state, fixture)
   expect(state.job).toMatchObject({
     status: 'SUCCEEDED',
     generation: 0,
@@ -631,6 +869,9 @@ async function assertRecovered(
   })
   expect(state.knowledgeEntries[0]!.versions).toHaveLength(1)
   expect(state.knowledgeEntries[0]!.versions[0]!.evidence).toHaveLength(1)
+  expect(state.evidenceCount).toBe(1)
+  expect(state.extractionAuditCount).toBe(1)
+  expect(state.deadLetterCount).toBe(0)
   expect(state.attempts).toHaveLength(1)
   expect(state.attempts[0]).toMatchObject({
     generation: 0,
@@ -653,41 +894,56 @@ async function assertRecovered(
       reserveOperationKey: jobQuotaOperationKeys(fixture.jobId, 0).reserve,
     },
   ])
-  await expect(admin.quotaBucket.findUniqueOrThrow({
-    where: {
-      tenantId_entitlementKey_periodKey: {
-        tenantId: fixture.tenantId,
-        entitlementKey: PRODUCT_PARSE_ENTITLEMENT_KEY,
-        periodKey: productParsePeriodKey(),
-      },
-    },
-  })).resolves.toMatchObject({ usedValue: 1n, reservedValue: 0n })
-  await expect(admin.auditEvent.count({
-    where: {
-      tenantId: fixture.tenantId,
-      action: 'KNOWLEDGE_EXTRACTION_COMMITTED',
-      resourceId: fixture.productFileId,
-    },
-  })).resolves.toBe(1)
+  expect(state.quotaBucket).toMatchObject({ usedValue: 1n, reservedValue: 0n })
   const entryId = state.knowledgeEntries[0]!.id
-  const [knowledgeEvents, jobEvents, deadLetters] = await Promise.all([
-    admin.systemEvent.findMany({
-      where: { tenantId: fixture.tenantId, aggregateId: entryId },
-      orderBy: { streamId: 'asc' },
-    }),
-    admin.systemEvent.findMany({
-      where: { tenantId: fixture.tenantId, aggregateId: fixture.jobId },
-      orderBy: { streamId: 'asc' },
-    }),
-    admin.deadLetterEntry.count({
-      where: { tenantId: fixture.tenantId, backgroundJobId: fixture.jobId },
-    }),
-  ])
+  const knowledgeEvents = await admin.systemEvent.findMany({
+    where: { tenantId: fixture.tenantId, aggregateId: entryId },
+    orderBy: { streamId: 'asc' },
+  })
   expect(knowledgeEvents.map(({ name }) => name)).toEqual(['knowledge.updated'])
-  expect(jobEvents.filter(({ name }) => name === 'job.queued')).toHaveLength(1)
-  expect(jobEvents.filter(({ name }) => name === 'job.succeeded')).toHaveLength(1)
-  expect(deadLetters).toBe(0)
+  expect(state.jobEvents.map(({ name }) => name)).toEqual(expectedJobEventNames(expected.eventfulAttempts))
+  expect(terminalJobEvents(state)).toEqual(['job.succeeded'])
   expect(await fixture.allBullJobIds()).toEqual([fixture.bullJobId])
+}
+
+function expectParseBinding(state: RecoveryState, fixture: RecoveryFixture): void {
+  expect(state.parseJobs).toHaveLength(1)
+  expect(state.parseJobs[0]).toMatchObject({
+    id: fixture.parseJobId,
+    tenantId: fixture.tenantId,
+    productId: fixture.productId,
+    productFileId: fixture.productFileId,
+    backgroundJobId: fixture.jobId,
+    backgroundJob: {
+      id: fixture.jobId,
+      tenantId: fixture.tenantId,
+      generation: 0,
+      type: 'product.parse.v1',
+    },
+  })
+}
+
+function terminalJobEvents(state: RecoveryState): string[] {
+  return state.jobEvents
+    .map(({ name }) => name)
+    .filter((name) => name === 'job.succeeded' || name === 'job.failed')
+}
+
+function expectedJobEventNames(eventfulAttempts: number): string[] {
+  return [
+    'job.accepted',
+    'job.queued',
+    ...Array.from({ length: eventfulAttempts }, () => [
+      'job.running',
+      'job.progress',
+      'job.progress',
+      'job.progress',
+      'job.progress',
+      'job.progress',
+      'job.progress',
+    ]).flat(),
+    'job.succeeded',
+  ]
 }
 
 function runTransaction<T>(
