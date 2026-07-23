@@ -25,6 +25,17 @@ export type CreateProductParseJobInput = Readonly<{
   maxAttempts: number
 }>
 
+export type CreateContentGenerationJobInput = Readonly<{
+  jobId: string
+  generationRecordId: string
+  tenantId: string
+  actorId: string
+  requestId: string
+  correlationId: string
+  businessKey: string
+  maxAttempts: number
+}>
+
 type CreateJobInput = Readonly<{
   jobId: string
   tenantId: string
@@ -32,7 +43,7 @@ type CreateJobInput = Readonly<{
   requestId: string
   correlationId: string
   businessKey: string
-  type: 'system.test.echo.v1' | 'product.parse.v1'
+  type: 'system.test.echo.v1' | 'product.parse.v1' | 'content.generate-text.v1'
   input: Prisma.InputJsonObject
   maxAttempts: number
 }>
@@ -56,6 +67,14 @@ export class JobStore {
       ...input,
       type: 'product.parse.v1',
       input: { parseJobId: input.parseJobId },
+    })
+  }
+
+  async createContentGenerationJob(tx: Prisma.TransactionClient, input: CreateContentGenerationJobInput) {
+    return this.createJob(tx, {
+      ...input,
+      type: 'content.generate-text.v1',
+      input: { generationRecordId: input.generationRecordId },
     })
   }
 
