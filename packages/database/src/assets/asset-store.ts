@@ -67,6 +67,22 @@ export interface ReviseAssetInput {
   readonly changeNote?: string
 }
 
+export interface CommitGeneratedTextInput {
+  readonly tenantId: string
+  readonly actorId: string
+  readonly generationRecordId: string
+  readonly productId: string
+  readonly folderId?: string | null
+  readonly targetAssetId?: string
+  readonly targetAssetVersion?: number
+  readonly title: string
+  readonly body: string
+  readonly language: string
+  readonly channel: AssetChannel
+  readonly market: string
+  readonly targetRole: string
+}
+
 export class AssetStore {
   constructor(private readonly uploads = new UploadStore()) {}
 
@@ -332,6 +348,96 @@ export class AssetStore {
     return this.get(tx, asset.id).then((result) => result ?? invalidAsset())
   }
 
+  async commitGeneratedText(tx: Prisma.TransactionClient, input: CommitGeneratedTextInput) {
+    validateAssetFields(input)
+    const title = cleanRequired(input.title)
+    const body = input.body.trim()
+    if (!body || (input.targetAssetId === undefined) !== (input.targetAssetVersion === undefined)) {
+      throw new AssetStoreError('ASSET_INVALID')
+    }
+
+    const existing = await tx.contentAssetVersion.findUnique({
+      where: { tenantId_generationRecordId: {
+        tenantId: input.tenantId,
+        generationRecordId: input.generationRecordId,
+      } },
+    })
+    if (existing) {
+      const asset = await this.get(tx, existing.assetId)
+      if (!asset || asset.productId !== input.productId || existing.body === null) {
+        throw new AssetStoreError('ASSET_INVALID')
+      }
+      return { created: false as const, asset, version: existing }
+    }
+
+    if (input.targetAssetId !== undefined) {
+      await this.validateGeneratedAssetLinks(tx, undefined, input.productId)
+      const asset = await this.lockAsset(tx, input.targetAssetId)
+      if (!asset || asset.kind !== 'COPY' || asset.status === 'ARCHIVED'
+        || asset.productId !== input.productId) {
+        throw new AssetStoreError('ASSET_NOT_FOUND')
+      }
+      if (asset.version !== input.targetAssetVersion) {
+        throw new AssetStoreError('ASSET_VERSION_CONFLICT')
+      }
+      const nextVersionNumber = asset.currentVersionNumber + 1
+      const version = await tx.contentAssetVersion.create({ data: {
+        tenantId: input.tenantId,
+        assetId: asset.id,
+        versionNumber: nextVersionNumber,
+        title,
+        body,
+        language: cleanOptional(input.language),
+        channel: input.channel,
+        market: cleanOptional(input.market),
+        targetRole: cleanOptional(input.targetRole),
+        generationRecordId: input.generationRecordId,
+        changeNote: 'AI-generated evidence-bound revision',
+        createdById: input.actorId,
+      } })
+      const updated = await tx.contentAsset.updateMany({
+        where: { id: asset.id, version: input.targetAssetVersion, status: { not: 'ARCHIVED' } },
+        data: {
+          currentVersionNumber: nextVersionNumber,
+          ...(asset.status === 'APPROVED' ? { status: 'PENDING_REVIEW' as const } : {}),
+          updatedById: input.actorId,
+          version: { increment: 1 },
+        },
+      })
+      if (updated.count !== 1) throw new AssetStoreError('ASSET_VERSION_CONFLICT')
+      const committed = await this.get(tx, asset.id)
+      if (!committed) throw new AssetStoreError('ASSET_INVALID')
+      return { created: true as const, asset: committed, version }
+    }
+
+    await this.validateGeneratedAssetLinks(tx, input.folderId, input.productId)
+    const asset = await tx.contentAsset.create({ data: {
+      tenantId: input.tenantId,
+      folderId: input.folderId ?? null,
+      productId: input.productId,
+      kind: 'COPY',
+      currentVersionNumber: 1,
+      createdById: input.actorId,
+      updatedById: input.actorId,
+    } })
+    const version = await tx.contentAssetVersion.create({ data: {
+      tenantId: input.tenantId,
+      assetId: asset.id,
+      versionNumber: 1,
+      title,
+      body,
+      language: cleanOptional(input.language),
+      channel: input.channel,
+      market: cleanOptional(input.market),
+      targetRole: cleanOptional(input.targetRole),
+      generationRecordId: input.generationRecordId,
+      createdById: input.actorId,
+    } })
+    const committed = await this.get(tx, asset.id)
+    if (!committed) throw new AssetStoreError('ASSET_INVALID')
+    return { created: true as const, asset: committed, version }
+  }
+
   async get(tx: Prisma.TransactionClient, id: string) {
     const asset = await tx.contentAsset.findUnique({ where: { id } })
     if (!asset || asset.currentVersionNumber < 1) return null
@@ -569,17 +675,35 @@ export class AssetStore {
     folderId: string | null | undefined,
     productId: string | null | undefined,
   ) {
+    if (productId) {
+      const [product] = await tx.$queryRaw<Array<{ id: string; status: 'ACTIVE' | 'ARCHIVED' }>>`
+        SELECT id, status::text AS status FROM products WHERE id = ${productId}::uuid FOR UPDATE
+      `
+      if (!product || product.status !== 'ACTIVE') throw new AssetStoreError('ASSET_PRODUCT_NOT_FOUND')
+    }
     if (folderId) {
       const [folder] = await tx.$queryRaw<Array<{ id: string; status: 'ACTIVE' | 'ARCHIVED' }>>`
         SELECT id, status::text AS status FROM asset_folders WHERE id = ${folderId}::uuid FOR UPDATE
       `
       if (!folder || folder.status !== 'ACTIVE') throw new AssetStoreError('FOLDER_NOT_FOUND')
     }
-    if (productId) {
-      const [product] = await tx.$queryRaw<Array<{ id: string; status: 'ACTIVE' | 'ARCHIVED' }>>`
-        SELECT id, status::text AS status FROM products WHERE id = ${productId}::uuid FOR UPDATE
-      `
-      if (!product || product.status !== 'ACTIVE') throw new AssetStoreError('ASSET_PRODUCT_NOT_FOUND')
+  }
+
+  private async validateGeneratedAssetLinks(
+    tx: Prisma.TransactionClient,
+    folderId: string | null | undefined,
+    productId: string,
+  ) {
+    // The API already locks these resources when accepting the generation.
+    // Worker has intentionally read-only access here; keep product-before-folder
+    // ordering and rely on tenant RLS, FK checks, and the final transaction.
+    const product = await tx.product.findUnique({ where: { id: productId }, select: { id: true, status: true } })
+    if (!product || product.status !== 'ACTIVE') throw new AssetStoreError('ASSET_PRODUCT_NOT_FOUND')
+    if (folderId) {
+      const folder = await tx.assetFolder.findUnique({
+        where: { id: folderId }, select: { id: true, status: true },
+      })
+      if (!folder || folder.status !== 'ACTIVE') throw new AssetStoreError('FOLDER_NOT_FOUND')
     }
   }
 
@@ -660,12 +784,14 @@ export class AssetStore {
     const [asset] = await tx.$queryRaw<Array<{
       id: string
       tenantId: string
+      productId: string | null
       kind: AssetKind
       status: AssetStatus
       version: number
       currentVersionNumber: number
     }>>`
-      SELECT id, tenant_id AS "tenantId", kind::text AS kind, status::text AS status, version,
+      SELECT id, tenant_id AS "tenantId", product_id AS "productId", kind::text AS kind,
+             status::text AS status, version,
              current_version_number AS "currentVersionNumber"
       FROM content_assets WHERE id = ${id}::uuid FOR UPDATE
     `

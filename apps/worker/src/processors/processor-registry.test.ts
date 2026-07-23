@@ -22,4 +22,19 @@ describe('createProcessorRegistry', () => {
 
     expect(registry.get('product.parse.v1')).toBe(productParse)
   })
+
+  it('registers the supplied text generation processor in every environment', () => {
+    const textGeneration = { execute: async () => ({
+      type: 'content.generate-text.v1' as const,
+      payload: {
+        assetId: '00000000-0000-4000-8000-000000000001',
+        assetVersionNumber: 1,
+        generationRecordId: '00000000-0000-4000-8000-000000000002',
+      },
+    }) } satisfies JobProcessor
+
+    const registry = createProcessorRegistry('production', { textGeneration })
+
+    expect(registry.get('content.generate-text.v1')).toBe(textGeneration)
+  })
 })

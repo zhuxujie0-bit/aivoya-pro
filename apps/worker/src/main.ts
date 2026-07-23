@@ -1,6 +1,17 @@
 import { S3Client } from '@aws-sdk/client-s3'
 import { loadNodeConfig, type NodeConfig } from '@aivoya/config'
-import { ActiveTenantCatalog, getPrismaClient, KnowledgeStore, QuotaService } from '@aivoya/database'
+import {
+  ActiveTenantCatalog,
+  AssetStore,
+  AuditService,
+  EventStore,
+  GenerationStore,
+  getPrismaClient,
+  JobStore,
+  KnowledgeStore,
+  OutboxStore,
+  QuotaService,
+} from '@aivoya/database'
 import {
   createErrorReporter,
   createProcessErrorBoundary,
@@ -18,6 +29,7 @@ import { JobReconciler } from './reconciler/job-reconciler.js'
 import { JobRunner } from './processors/job-runner.js'
 import { createProcessorRegistry } from './processors/processor-registry.js'
 import { ProductParseProcessor } from './processors/product-parse.processor.js'
+import { TextGenerationProcessor } from './processors/text-generation.processor.js'
 import { closeJobQueue, createJobQueue } from './queues/job-queue.js'
 import {
   createAbortableLoopRole,
@@ -62,12 +74,17 @@ await runWorkerStartupBoundary(async () => {
     config.reliability,
   )
   const reconciler = new JobReconciler(queue, new ActiveTenantCatalog(), config.reliability)
-  const productParseRuntime = config.reliability.workerRoles.includes('processors')
-    ? createProductParseRuntime(config)
+  const llm = config.reliability.workerRoles.includes('processors')
+    ? createLlmProvider(config)
     : undefined
+  const productParseRuntime = config.reliability.workerRoles.includes('processors')
+    ? createProductParseRuntime(config, llm)
+    : undefined
+  const textGeneration = llm ? createTextGenerationProcessor(config, llm) : undefined
   const runner = new JobRunner(
     createProcessorRegistry(config.appEnv, {
       ...(productParseRuntime ? { productParse: productParseRuntime.processor } : {}),
+      ...(textGeneration ? { textGeneration } : {}),
     }),
     config.reliability,
     new QuotaService(),
@@ -124,14 +141,13 @@ await runWorkerStartupBoundary(async () => {
   process.exitCode = 1
 })
 
-function createProductParseRuntime(config: NodeConfig) {
+function createProductParseRuntime(config: NodeConfig, llm: OpenAiCompatibleLlmProvider | undefined) {
   if (!config.storage.enabled) return undefined
   const storage = config.storage
-  const llm = config.llm
   if (!storage.endpoint || !storage.region || !storage.accessKeyId || !storage.secretAccessKey || !storage.bucket) {
     throw new Error('Phase one worker storage is not fully configured')
   }
-  if (!llm.enabled || !llm.baseUrl || !llm.apiKey || !llm.model) {
+  if (!llm) {
     throw new Error('Phase one worker LLM is not fully configured')
   }
   const client = new S3Client({
@@ -147,17 +163,44 @@ function createProductParseRuntime(config: NodeConfig) {
     processor: new ProductParseProcessor({
       storage: new S3ObjectStorageProvider({ client, bucket: storage.bucket }),
       extractors: new DocumentExtractorRegistry(),
-      llm: new OpenAiCompatibleLlmProvider({
-        baseUrl: llm.baseUrl,
-        apiKey: llm.apiKey,
-        model: llm.model,
-        timeoutMs: llm.timeoutMs,
-        maxInputCharacters: llm.maxInputCharacters,
-        maxOutputTokens: llm.maxOutputTokens,
-      }),
+      llm,
       knowledgeStore: new KnowledgeStore(),
     }),
     start: async () => undefined,
     stop: async () => { client.destroy() },
   }
+}
+
+function createLlmProvider(config: NodeConfig) {
+  const llm = config.llm
+  if (!llm.enabled || !llm.baseUrl || !llm.apiKey || !llm.model) return undefined
+  return new OpenAiCompatibleLlmProvider({
+    baseUrl: llm.baseUrl,
+    apiKey: llm.apiKey,
+    model: llm.model,
+    timeoutMs: llm.timeoutMs,
+    maxInputCharacters: llm.maxInputCharacters,
+    maxOutputTokens: llm.maxOutputTokens,
+  })
+}
+
+function createTextGenerationProcessor(config: NodeConfig, llm: OpenAiCompatibleLlmProvider) {
+  const model = config.llm.model
+  if (!model) throw new Error('Phase one worker LLM model is not configured')
+  const events = new EventStore()
+  return new TextGenerationProcessor({
+    llm,
+    providerKey: 'openai-compatible',
+    model,
+    generations: new GenerationStore(new JobStore(new OutboxStore({
+      batchSize: config.reliability.outboxBatchSize,
+      leaseMs: config.reliability.outboxLeaseMs,
+      maxAttempts: config.reliability.outboxMaxAttempts,
+      maxAgeMs: config.reliability.outboxMaxAgeHours * 60 * 60 * 1_000,
+      maxDelayMs: config.reliability.outboxMaxDelayMs,
+    }), events)),
+    assets: new AssetStore(),
+    audit: new AuditService(),
+    events,
+  })
 }

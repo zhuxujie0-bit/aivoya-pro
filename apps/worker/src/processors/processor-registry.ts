@@ -4,6 +4,7 @@ import type { JobProcessor } from './job-processor.js'
 
 export type ProcessorRegistryOptions = Readonly<{
   productParse?: JobProcessor
+  textGeneration?: JobProcessor
 }>
 
 export function createProcessorRegistry(
@@ -13,5 +14,6 @@ export function createProcessorRegistry(
   const registry = new Map<string, JobProcessor>()
   if (appEnv !== 'production') registry.set('system.test.echo.v1', new EchoProcessor())
   if (options.productParse) registry.set('product.parse.v1', options.productParse)
+  if (options.textGeneration) registry.set('content.generate-text.v1', options.textGeneration)
   return registry
 }

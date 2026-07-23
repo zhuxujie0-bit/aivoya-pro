@@ -360,6 +360,84 @@ describe('brand profile and asset stores', () => {
     })
   })
 
+  it('commits generated COPY provenance exactly once for new and targeted assets', async () => {
+    const product = await seedProduct(tenantId)
+    const firstGeneration = await seedGeneration(product.id)
+    const created = await transaction((tx) => assets.commitGeneratedText(tx, {
+      tenantId,
+      actorId,
+      generationRecordId: firstGeneration.id,
+      productId: product.id,
+      folderId: null,
+      title: 'Generated value proposition',
+      body: 'Evidence-bound generated body',
+      language: 'en',
+      channel: 'GENERAL',
+      market: 'US',
+      targetRole: 'Engineer',
+    }))
+    expect(created).toMatchObject({
+      created: true,
+      asset: { kind: 'COPY', status: 'DRAFT', productId: product.id, currentVersionNumber: 1 },
+      version: { versionNumber: 1, generationRecordId: firstGeneration.id },
+    })
+
+    const replay = await transaction((tx) => assets.commitGeneratedText(tx, {
+      tenantId,
+      actorId,
+      generationRecordId: firstGeneration.id,
+      productId: product.id,
+      folderId: null,
+      title: 'Must not replace the first title',
+      body: 'Must not create another version',
+      language: 'en',
+      channel: 'GENERAL',
+      market: 'US',
+      targetRole: 'Engineer',
+    }))
+    expect(replay).toMatchObject({ created: false, asset: { id: created.asset.id }, version: { versionNumber: 1 } })
+    await expect(admin.contentAssetVersion.count({ where: { generationRecordId: firstGeneration.id } }))
+      .resolves.toBe(1)
+
+    const target = await transaction((tx) => assets.createAsset(tx, {
+      tenantId, actorId, productId: product.id, kind: 'COPY', title: 'Target', body: 'Version one',
+    }))
+    const secondGeneration = await seedGeneration(product.id)
+    const revised = await transaction((tx) => assets.commitGeneratedText(tx, {
+      tenantId,
+      actorId,
+      generationRecordId: secondGeneration.id,
+      productId: product.id,
+      targetAssetId: target.id,
+      targetAssetVersion: target.version,
+      title: 'Ignored for targeted revision',
+      body: 'Generated version two',
+      language: 'en',
+      channel: 'GENERAL',
+      market: 'US',
+      targetRole: 'Engineer',
+    }))
+    expect(revised).toMatchObject({
+      created: true,
+      asset: { id: target.id, currentVersionNumber: 2, version: 2 },
+      version: { versionNumber: 2, generationRecordId: secondGeneration.id, body: 'Generated version two' },
+    })
+    await expect(transaction((tx) => assets.commitGeneratedText(tx, {
+      tenantId,
+      actorId,
+      generationRecordId: randomUUID(),
+      productId: product.id,
+      targetAssetId: target.id,
+      targetAssetVersion: target.version,
+      title: 'Stale',
+      body: 'Stale body',
+      language: 'en',
+      channel: 'GENERAL',
+      market: 'US',
+      targetRole: 'Engineer',
+    }))).rejects.toMatchObject({ code: 'ASSET_VERSION_CONFLICT' })
+  })
+
   it('holds generation knowledge current pointers against concurrent doubt until selection commits', async () => {
     const product = await seedProduct(tenantId)
     const active = await seedKnowledge(product.id, 'FACTS', 'ACTIVE', 'Locked fact', true)
@@ -400,6 +478,41 @@ describe('brand profile and asset stores', () => {
       .resolves.toMatchObject({ status: 'DOUBTED' })
   })
 
+  it('locks product before folder when creating a linked asset', async () => {
+    const product = await seedProduct(tenantId)
+    const folder = await createFolder('Lock order folder')
+    let productLocked!: () => void
+    const productLockedSignal = new Promise<void>((resolve) => { productLocked = resolve })
+    let releaseProduct!: () => void
+    const releaseProductSignal = new Promise<void>((resolve) => { releaseProduct = resolve })
+    const blocker = transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM products WHERE id = ${product.id}::uuid FOR UPDATE`
+      productLocked()
+      await releaseProductSignal
+    })
+    await productLockedSignal
+    const creation = transaction((tx) => assets.createAsset(tx, {
+      tenantId,
+      actorId,
+      productId: product.id,
+      folderId: folder.id,
+      kind: 'COPY',
+      title: 'Lock ordered asset',
+      body: 'Product must be acquired before folder.',
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 75))
+
+    try {
+      await expect(admin.$transaction((tx) => tx.$queryRaw`
+        SELECT id FROM asset_folders WHERE id = ${folder.id}::uuid FOR UPDATE NOWAIT
+      `)).resolves.toHaveLength(1)
+    } finally {
+      releaseProduct()
+      await blocker
+    }
+    await expect(creation).resolves.toMatchObject({ productId: product.id, folderId: folder.id })
+  })
+
   async function createFolder(name: string, parentId: string | null = null) {
     return transaction((tx) => assets.createFolder(tx, { tenantId, actorId, name, parentId }))
   }
@@ -413,6 +526,38 @@ describe('brand profile and asset stores', () => {
   async function seedProduct(forTenantId: string) {
     return admin.product.create({ data: {
       tenantId: forTenantId, name: `Product ${randomUUID()}`, createdById: actorId, updatedById: actorId,
+    } })
+  }
+
+  async function seedGeneration(productId: string) {
+    const job = await admin.backgroundJob.create({ data: {
+      tenantId,
+      type: 'content.generate-text.v1',
+      businessKey: `asset-generation:${randomUUID()}`,
+      status: 'RUNNING',
+      attemptCount: 1,
+      requestedById: actorId,
+      requestId: randomUUID(),
+      input: { generationRecordId: randomUUID() },
+    } })
+    return admin.generationRecord.create({ data: {
+      tenantId,
+      backgroundJobId: job.id,
+      purpose: 'VALUE_PROPOSITION',
+      promptTemplateKey: 'evidence_bound_text_generation',
+      promptTemplateVersion: '1.0.0',
+      requestHash: 'd'.repeat(64),
+      requestSnapshot: {
+        productId,
+        purpose: 'VALUE_PROPOSITION',
+        channel: 'GENERAL',
+        market: 'US',
+        language: 'en',
+        targetRole: 'Engineer',
+        tone: 'Direct',
+      },
+      reservedUnits: 1n,
+      createdById: actorId,
     } })
   }
 

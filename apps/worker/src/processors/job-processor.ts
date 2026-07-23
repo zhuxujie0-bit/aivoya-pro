@@ -25,7 +25,16 @@ export type ProductParseJobProcessorResult = Readonly<{
   }>
 }>
 
-export type JobProcessorResult = EchoJobProcessorResult | ProductParseJobProcessorResult
+export type TextGenerationJobProcessorResult = Readonly<{
+  type: 'content.generate-text.v1'
+  payload: Readonly<{
+    assetId: string
+    assetVersionNumber: number
+    generationRecordId: string
+  }>
+}>
+
+export type JobProcessorResult = EchoJobProcessorResult | ProductParseJobProcessorResult | TextGenerationJobProcessorResult
 
 export interface JobProcessor {
   execute(input: unknown, context: ProcessorContext): Promise<JobProcessorResult>

@@ -1,9 +1,10 @@
-import { KnowledgeStore, QuotaService, withTenantTransaction } from '@aivoya/database'
+import { AssetStore, KnowledgeStore, QuotaService, withTenantTransaction } from '@aivoya/database'
 import { getPostgres16Fixture } from '@aivoya/database/testing'
-import type { LlmProvider, ObjectStorageProvider } from '@aivoya/provider-sdk'
+import { LlmProviderError, type LlmProvider, type ObjectStorageProvider } from '@aivoya/provider-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DocumentExtractorRegistry } from '../extractors/extractor-registry.js'
 import type { ProcessorContext } from './job-processor.js'
+import { JobExecutionError } from './job-errors.js'
 import { JobRunner } from './job-runner.js'
 import { ProductParseProcessor } from './product-parse.processor.js'
 import { createWorkerIntegrationFixture, type WorkerIntegrationFixture } from '../testing/worker-integration-fixture.js'
@@ -242,6 +243,233 @@ describe('JobRunner', () => {
       await admin.$disconnect()
     }
     await expect(fixture.readTestJobQuota()).resolves.toEqual({ used: 1n, reserved: 0n })
+  })
+
+  it('converges generation failure handling to a uniquely linked successful asset', async () => {
+    fixture = await createWorkerIntegrationFixture()
+    const echo = await fixture.seedQueuedEchoJob({ maxAttempts: 1 })
+    const admin = getPostgres16Fixture().createAdminClient()
+    const generationRecordId = randomUUID()
+    const product = await admin.product.create({ data: {
+      tenantId: echo.tenantId, name: 'Convergence product',
+      createdById: echo.actorId, updatedById: echo.actorId,
+    } })
+    await admin.backgroundJob.update({
+      where: { id: echo.id },
+      data: { type: 'content.generate-text.v1', input: { generationRecordId } },
+    })
+    await admin.generationRecord.create({ data: {
+      id: generationRecordId,
+      tenantId: echo.tenantId,
+      backgroundJobId: echo.id,
+      purpose: 'VALUE_PROPOSITION',
+      promptTemplateKey: 'evidence_bound_text_generation',
+      promptTemplateVersion: '1.0.0',
+      requestHash: 'a'.repeat(64),
+      requestSnapshot: { productId: product.id },
+      reservedUnits: 1n,
+      createdById: echo.actorId,
+    } })
+    const processor = {
+      async execute() {
+        await withTenantTransaction({
+          tenantId: echo.tenantId, actorId: echo.actorId, requestId: echo.id,
+        }, async (tx) => {
+          await tx.$queryRaw`SELECT id FROM background_jobs WHERE id = ${echo.id}::uuid FOR UPDATE`
+          const startedAt = new Date()
+          await tx.generationRecord.update({
+            where: { id: generationRecordId },
+            data: { status: 'RUNNING', providerKey: 'openai-compatible', model: 'convergence-model', startedAt },
+          })
+          const committed = await new AssetStore().commitGeneratedText(tx, {
+            tenantId: echo.tenantId,
+            actorId: echo.actorId,
+            generationRecordId,
+            productId: product.id,
+            title: 'Converged generation',
+            body: 'Committed evidence-bound body',
+            language: 'en',
+            channel: 'GENERAL',
+            market: 'US',
+            targetRole: 'Engineer',
+          })
+          await tx.generationRecord.update({
+            where: { id: generationRecordId },
+            data: {
+              status: 'SUCCEEDED',
+              providerKey: 'openai-compatible',
+              model: 'convergence-model',
+              startedAt,
+              responseHash: 'c'.repeat(64),
+              responseSnapshot: { body: 'Committed evidence-bound body', citations: [] },
+              inputTokens: 1,
+              outputTokens: 1,
+              settledUnits: 1n,
+              completedAt: new Date(),
+            },
+          })
+          expect(committed.version.generationRecordId).toBe(generationRecordId)
+        })
+        throw new Error('failure path raced durable generation success')
+      },
+    }
+    const runner = new JobRunner(
+      new Map([['content.generate-text.v1', processor]]),
+      fixture.reliability,
+      new QuotaService(),
+    )
+
+    try {
+      await expect(runner.run(generationBullJob(echo) as never)).resolves.toBeUndefined()
+      const linked = await admin.contentAssetVersion.findUniqueOrThrow({
+        where: { tenantId_generationRecordId: { tenantId: echo.tenantId, generationRecordId } },
+      })
+      await expect(admin.backgroundJob.findUniqueOrThrow({ where: { id: echo.id } })).resolves.toMatchObject({
+        status: 'SUCCEEDED',
+        result: { assetId: linked.assetId, assetVersionNumber: 1, generationRecordId },
+      })
+      await expect(admin.deadLetterEntry.count({ where: { backgroundJobId: echo.id } })).resolves.toBe(0)
+      await expect(fixture.readTestJobQuota()).resolves.toEqual({ used: 1n, reserved: 0n })
+    } finally {
+      await admin.$disconnect()
+    }
+  })
+
+  it('releases quota and leaves no asset for a terminal generation provider timeout', async () => {
+    fixture = await createWorkerIntegrationFixture()
+    const echo = await fixture.seedQueuedEchoJob({ maxAttempts: 1 })
+    const admin = getPostgres16Fixture().createAdminClient()
+    const generationRecordId = randomUUID()
+    await admin.backgroundJob.update({
+      where: { id: echo.id },
+      data: { type: 'content.generate-text.v1', input: { generationRecordId } },
+    })
+    await admin.generationRecord.create({ data: {
+      id: generationRecordId,
+      tenantId: echo.tenantId,
+      backgroundJobId: echo.id,
+      purpose: 'VALUE_PROPOSITION',
+      promptTemplateKey: 'evidence_bound_text_generation',
+      promptTemplateVersion: '1.0.0',
+      requestHash: 'b'.repeat(64),
+      requestSnapshot: { productId: randomUUID() },
+      reservedUnits: 1n,
+      createdById: echo.actorId,
+    } })
+    const processor = {
+      async execute() {
+        await withTenantTransaction({
+          tenantId: echo.tenantId, actorId: echo.actorId, requestId: echo.id,
+        }, (tx) => tx.generationRecord.update({
+          where: { id: generationRecordId },
+          data: { status: 'FAILED', errorCode: 'LLM_TIMEOUT', settledUnits: 0n, completedAt: new Date() },
+        }))
+        throw new LlmProviderError('LLM_TIMEOUT', true)
+      },
+    }
+    const runner = new JobRunner(
+      new Map([['content.generate-text.v1', processor]]), fixture.reliability, new QuotaService(),
+    )
+
+    try {
+      await expect(runner.run(generationBullJob(echo) as never)).rejects.toThrow('LLM_TIMEOUT')
+      await expect(admin.backgroundJob.findUniqueOrThrow({ where: { id: echo.id } }))
+        .resolves.toMatchObject({ status: 'DEAD', errorCode: 'LLM_TIMEOUT' })
+      await expect(admin.contentAssetVersion.count({ where: { generationRecordId } })).resolves.toBe(0)
+      await expect(fixture.readTestJobQuota()).resolves.toEqual({ used: 0n, reserved: 0n })
+    } finally {
+      await admin.$disconnect()
+    }
+  })
+
+  it('marks a RUNNING generation failed when the JobRunner timeout wins the processor race', async () => {
+    fixture = await createWorkerIntegrationFixture({
+      reliability: { jobTimeoutMs: 25, jobHeartbeatMs: 5, jobAttempts: 1 },
+    })
+    const echo = await fixture.seedQueuedEchoJob({ maxAttempts: 1 })
+    const admin = getPostgres16Fixture().createAdminClient()
+    const generationRecordId = randomUUID()
+    await admin.backgroundJob.update({
+      where: { id: echo.id },
+      data: { type: 'content.generate-text.v1', input: { generationRecordId } },
+    })
+    await admin.generationRecord.create({ data: {
+      id: generationRecordId,
+      tenantId: echo.tenantId,
+      backgroundJobId: echo.id,
+      purpose: 'VALUE_PROPOSITION',
+      promptTemplateKey: 'evidence_bound_text_generation',
+      promptTemplateVersion: '1.0.0',
+      requestHash: 'd'.repeat(64),
+      requestSnapshot: { productId: randomUUID() },
+      reservedUnits: 1n,
+      createdById: echo.actorId,
+    } })
+    const processor = {
+      async execute(_input: unknown, context: ProcessorContext) {
+        await withTenantTransaction({
+          tenantId: echo.tenantId, actorId: echo.actorId, requestId: echo.id,
+        }, (tx) => tx.generationRecord.update({
+          where: { id: generationRecordId },
+          data: {
+            status: 'RUNNING', providerKey: 'openai-compatible', model: 'timeout-model', startedAt: new Date(),
+          },
+        }))
+        return processorThatWaitsForAbort().execute(_input, context)
+      },
+    }
+    const runner = new JobRunner(
+      new Map([['content.generate-text.v1', processor]]), fixture.reliability, new QuotaService(),
+    )
+
+    try {
+      await expect(runner.run(generationBullJob(echo) as never)).rejects.toThrow(/JOB_TIMEOUT after 25ms/)
+      await expect(admin.generationRecord.findUniqueOrThrow({ where: { id: generationRecordId } }))
+        .resolves.toMatchObject({ status: 'FAILED', errorCode: 'JOB_TIMEOUT', settledUnits: 0n })
+      await expect(admin.contentAssetVersion.count({ where: { generationRecordId } })).resolves.toBe(0)
+      await expect(fixture.readTestJobQuota()).resolves.toEqual({ used: 0n, reserved: 0n })
+    } finally {
+      await admin.$disconnect()
+    }
+  })
+
+  it('marks a PENDING generation failed when prepare rolls back before beginProcessing', async () => {
+    fixture = await createWorkerIntegrationFixture()
+    const echo = await fixture.seedQueuedEchoJob({ maxAttempts: 1 })
+    const admin = getPostgres16Fixture().createAdminClient()
+    const generationRecordId = randomUUID()
+    await admin.backgroundJob.update({
+      where: { id: echo.id },
+      data: { type: 'content.generate-text.v1', input: { generationRecordId } },
+    })
+    await admin.generationRecord.create({ data: {
+      id: generationRecordId,
+      tenantId: echo.tenantId,
+      backgroundJobId: echo.id,
+      purpose: 'VALUE_PROPOSITION',
+      promptTemplateKey: 'evidence_bound_text_generation',
+      promptTemplateVersion: '1.0.0',
+      requestHash: 'e'.repeat(64),
+      requestSnapshot: { productId: randomUUID() },
+      reservedUnits: 1n,
+      createdById: echo.actorId,
+    } })
+    const runner = new JobRunner(new Map([['content.generate-text.v1', {
+      execute: async () => {
+        throw new JobExecutionError('GENERATION_INPUT_INSUFFICIENT', 'GENERATION_INPUT_INSUFFICIENT', false)
+      },
+    }]]), fixture.reliability, new QuotaService())
+
+    try {
+      await expect(runner.run(generationBullJob(echo) as never)).rejects.toThrow('GENERATION_INPUT_INSUFFICIENT')
+      await expect(admin.generationRecord.findUniqueOrThrow({ where: { id: generationRecordId } }))
+        .resolves.toMatchObject({
+          status: 'FAILED', errorCode: 'GENERATION_INPUT_INSUFFICIENT', settledUnits: 0n,
+        })
+      await expect(admin.contentAssetVersion.count({ where: { generationRecordId } })).resolves.toBe(0)
+    } finally {
+      await admin.$disconnect()
+    }
   })
 
   it('atomically marks a product file failed when the final timeout wins before business commit', async () => {
@@ -501,9 +729,23 @@ function productBullJob(job: { id: string; tenantId: string }) {
   }
 }
 
+function generationBullJob(job: { id: string; tenantId: string }) {
+  return {
+    data: {
+      jobId: job.id,
+      tenantId: job.tenantId,
+      generation: 0,
+      type: 'content.generate-text.v1' as const,
+      schemaVersion: 1 as const,
+    },
+    attemptsMade: 0,
+  }
+}
+
 async function abortThenDelay(signal: AbortSignal, delayMs: number): Promise<void> {
   if (!signal.aborted) {
     await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
   }
   await new Promise((resolve) => setTimeout(resolve, delayMs))
 }
+import { randomUUID } from 'node:crypto'

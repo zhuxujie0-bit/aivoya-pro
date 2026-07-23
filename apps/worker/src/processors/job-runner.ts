@@ -269,6 +269,19 @@ export class JobRunner {
             },
           })
         : null
+      const generation = expectedType === 'content.generate-text.v1'
+        ? await tx.generationRecord.findUnique({
+            where: { tenantId_backgroundJobId: {
+              tenantId: envelope.tenantId,
+              backgroundJobId: envelope.jobId,
+            } },
+            select: {
+              id: true,
+              status: true,
+              assetVersion: { select: { assetId: true, versionNumber: true } },
+            },
+          })
+        : null
 
       if (productParse?.productFile.status === 'PARSED'
         && productParse._count.knowledgeVersions > 0) {
@@ -299,8 +312,65 @@ export class JobRunner {
         return 'BUSINESS_SUCCEEDED' as const
       }
 
-      await this.appendAttempt(tx, envelope, token, terminal ? 'DEAD' : 'RETRY', classified, caught)
-      if (terminal) {
+      if (generation?.status === 'SUCCEEDED' && generation.assetVersion) {
+        await tx.backgroundJob.update({
+          where: { id: envelope.jobId },
+          data: {
+            status: 'SUCCEEDED',
+            result: {
+              assetId: generation.assetVersion.assetId,
+              assetVersionNumber: generation.assetVersion.versionNumber,
+              generationRecordId: generation.id,
+            },
+            progress: 100,
+            finishedAt: new Date(),
+            heartbeatAt: new Date(),
+            errorCode: null,
+            errorMessage: null,
+          },
+        })
+        const keys = jobQuotaOperationKeys(envelope.jobId, envelope.generation)
+        await this.quota.commit(tx, context, { operationKey: keys.commit, reserveOperationKey: keys.reserve })
+        await this.appendAttempt(tx, envelope, token, 'SUCCEEDED', null)
+        const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: envelope.jobId } })
+        await this.events.append(tx, this.eventInput(job, 'job.succeeded', {
+          jobId: job.id,
+          status: job.status,
+        }))
+        return 'BUSINESS_SUCCEEDED' as const
+      }
+
+      const integrityFailure = generation?.status === 'SUCCEEDED' && !generation.assetVersion
+      const effectiveTerminal = terminal || integrityFailure
+      const effectiveError = integrityFailure
+        ? { retryable: false, code: 'GENERATION_INTEGRITY_ERROR', safeMessage: 'GENERATION_INTEGRITY_ERROR' }
+        : classified
+      if (generation && (generation.status === 'PENDING' || generation.status === 'RUNNING')) {
+        await tx.generationRecord.updateMany({
+          where: { id: generation.id, status: { in: ['PENDING', 'RUNNING'] } },
+          data: {
+            status: 'FAILED',
+            errorCode: effectiveError.code,
+            completedAt: new Date(),
+            settledUnits: 0n,
+          },
+        })
+      }
+      if (integrityFailure) {
+        await tx.backgroundJob.update({
+          where: { id: envelope.jobId },
+          data: {
+            status: 'DEAD',
+            errorCode: effectiveError.code,
+            errorMessage: effectiveError.safeMessage,
+            finishedAt: new Date(),
+            heartbeatAt: new Date(),
+          },
+        })
+      }
+
+      await this.appendAttempt(tx, envelope, token, effectiveTerminal ? 'DEAD' : 'RETRY', effectiveError, caught)
+      if (effectiveTerminal) {
         if (productParse) {
           await tx.productFile.updateMany({
             where: { id: productParse.productFileId, status: 'PROCESSING' },
@@ -314,19 +384,19 @@ export class JobRunner {
             tenantId: envelope.tenantId,
             backgroundJobId: envelope.jobId,
             generation: envelope.generation,
-            reasonCode: classified.code,
+            reasonCode: effectiveError.code,
             errorClass: caught instanceof Error ? caught.name : 'UnknownError',
-            safeError: { code: classified.code, message: classified.safeMessage },
+            safeError: { code: effectiveError.code, message: effectiveError.safeMessage },
           },
         })
         const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: envelope.jobId } })
         await this.events.append(tx, this.eventInput(job, 'job.failed', {
           jobId: job.id,
           status: job.status,
-          errorCode: classified.code,
+          errorCode: effectiveError.code,
         }))
       }
-      return terminal ? 'DEAD' as const : 'RETRY' as const
+      return effectiveTerminal ? 'DEAD' as const : 'RETRY' as const
     })
 
     if (settlement === 'UNCHANGED' || settlement === 'BUSINESS_SUCCEEDED') return
