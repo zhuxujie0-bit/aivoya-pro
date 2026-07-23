@@ -74,6 +74,7 @@ export type ProductParseProcessorDependencies = Readonly<{
   llm: LlmProvider
   knowledgeStore?: KnowledgeCommitter
   runTransaction?: TransactionRunner
+  afterProviderResultBeforeCommit?: () => Promise<void>
 }>
 
 export class ProductParseProcessor implements JobProcessor {
@@ -82,6 +83,7 @@ export class ProductParseProcessor implements JobProcessor {
   private readonly llm: LlmProvider
   private readonly knowledgeStore: KnowledgeCommitter
   private readonly runTransaction: TransactionRunner
+  private readonly afterProviderResultBeforeCommit: () => Promise<void>
 
   constructor(dependencies: ProductParseProcessorDependencies) {
     this.storage = dependencies.storage
@@ -89,6 +91,8 @@ export class ProductParseProcessor implements JobProcessor {
     this.llm = dependencies.llm
     this.knowledgeStore = dependencies.knowledgeStore ?? new KnowledgeStore()
     this.runTransaction = dependencies.runTransaction ?? withTenantTransaction
+    this.afterProviderResultBeforeCommit = dependencies.afterProviderResultBeforeCommit
+      ?? (async () => undefined)
   }
 
   async execute(rawInput: unknown, context: ProcessorContext): Promise<ProductParseProcessorResult> {
@@ -138,6 +142,7 @@ export class ProductParseProcessor implements JobProcessor {
       const modelExtraction = parseModelExtraction(completion.value)
       const entries = groundedEntries(modelExtraction, document.segments)
 
+      await this.afterProviderResultBeforeCommit()
       await context.reportProgress(95)
       context.signal.throwIfAborted()
       const actorContext = transactionContext(context, source.requestedById)

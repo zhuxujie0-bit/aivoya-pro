@@ -22,6 +22,9 @@ type ClaimedExecution = Readonly<{
   maxAttempts: number
   token: ExecutionToken
 }>
+export type JobRunnerHook = Readonly<{
+  afterProcessorResultBeforeSuccess?(): Promise<void>
+}>
 
 class JobInfrastructureError extends Error {
   constructor(readonly cause: unknown) {
@@ -36,6 +39,7 @@ export class JobRunner {
     private readonly processors: Map<string, JobProcessor>,
     private readonly reliability: NodeConfig['reliability'],
     private readonly quota: QuotaService,
+    private readonly hook: JobRunnerHook = {},
   ) {}
 
   async run(bullJob: Job<JobEnvelope>): Promise<void> {
@@ -96,6 +100,7 @@ export class JobRunner {
       return this.fail(envelope, claimed.type, claimed.token, claimed.maxAttempts,
         new JobExecutionError('JOB_RESULT_TYPE_MISMATCH', 'JOB_RESULT_TYPE_MISMATCH', false))
     }
+    await this.hook.afterProcessorResultBeforeSuccess?.()
     await this.succeed(envelope, claimed.token, result)
   }
 
