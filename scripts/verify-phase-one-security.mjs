@@ -12,6 +12,7 @@ const CONTROLLER_PATHS = [
   'apps/api/src/assets/assets.controller.ts',
   'apps/api/src/assets/asset-folders.controller.ts',
   'apps/api/src/content-generation/content-generation.controller.ts',
+  'apps/api/src/jobs/jobs.controller.ts',
 ]
 const EXPECTED_CONTROLLER_NAMES = new Map([
   ['apps/api/src/uploads/uploads.controller.ts', 'UploadsController'],
@@ -20,8 +21,9 @@ const EXPECTED_CONTROLLER_NAMES = new Map([
   ['apps/api/src/assets/assets.controller.ts', 'AssetsController'],
   ['apps/api/src/assets/asset-folders.controller.ts', 'AssetFoldersController'],
   ['apps/api/src/content-generation/content-generation.controller.ts', 'ContentGenerationController'],
+  ['apps/api/src/jobs/jobs.controller.ts', 'JobsController'],
 ])
-const CONTROLLER_DIRECTORIES = ['uploads', 'products', 'knowledge', 'assets', 'content-generation']
+const CONTROLLER_DIRECTORIES = ['uploads', 'products', 'knowledge', 'assets', 'content-generation', 'jobs']
 const IMMUTABLE_DELEGATES = new Set([
   'knowledgeVersion',
   'knowledgeEvidence',

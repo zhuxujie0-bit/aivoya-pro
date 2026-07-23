@@ -1,3 +1,5 @@
+SET ROLE aivoya_owner;
+
 -- Generation requests and provenance are immutable, while execution state is
 -- advanced by the tenant-scoped Worker through a deliberately small column set.
 DROP TRIGGER IF EXISTS generation_records_append_only ON generation_records;
@@ -79,3 +81,5 @@ GRANT UPDATE (
   status, provider_key, model, response_hash, response_snapshot,
   input_tokens, output_tokens, settled_units, started_at, completed_at, error_code
 ) ON generation_records TO aivoya_worker;
+
+RESET ROLE;

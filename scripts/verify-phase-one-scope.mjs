@@ -17,7 +17,7 @@ export function assertPhaseOneScope(changedFiles) {
 export function changedFilesSince(baseRef, cwd = process.cwd()) {
   const output = execFileSync(
     'git',
-    ['diff', '--name-only', '--diff-filter=ACMRTUXB', `${baseRef}...HEAD`, '--'],
+    ['diff', '--name-only', '--diff-filter=ACDMRTUXB', `${baseRef}...HEAD`, '--'],
     { cwd, encoding: 'utf8' },
   )
 

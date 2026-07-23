@@ -29,6 +29,7 @@ const controllerPaths = [
   'apps/api/src/assets/assets.controller.ts',
   'apps/api/src/assets/asset-folders.controller.ts',
   'apps/api/src/content-generation/content-generation.controller.ts',
+  'apps/api/src/jobs/jobs.controller.ts',
 ]
 const controllerNames = [
   'UploadsController',
@@ -37,6 +38,7 @@ const controllerNames = [
   'AssetsController',
   'AssetFoldersController',
   'ContentGenerationController',
+  'JobsController',
 ]
 const IMMUTABLE_TABLE_NAMES_FOR_TEST = [
   'knowledge_versions',
@@ -345,6 +347,19 @@ test('controller manifest fails closed for missing files and scans newly discove
   assert.ok(rules(scanSecuritySnapshot({ files: missing, changedWebFiles: [] })).includes('PHASE_ONE_CONTROLLER_MISSING'))
   const extra = scan([{ path: 'apps/api/src/assets/new.controller.ts', content: `@Controller() export class NewController { @Get() list() {} }` }])
   assert.ok(rules(extra).includes('PHASE_ONE_CONTROLLER_GUARDS'))
+})
+
+test('controller manifest requires and scans the jobs controller', () => {
+  const jobsPath = 'apps/api/src/jobs/jobs.controller.ts'
+  const missing = safeFiles().filter((file) => file.path !== jobsPath)
+  assert.ok(rules(scanSecuritySnapshot({ files: missing, changedWebFiles: [] })).includes('PHASE_ONE_CONTROLLER_MISSING'))
+
+  const unsafe = safeFiles().filter((file) => file.path !== jobsPath)
+  unsafe.push({
+    path: jobsPath,
+    content: `@Controller() export class JobsController { @Get() list() {} }`,
+  })
+  assert.ok(rules(scanSecuritySnapshot({ files: unsafe, changedWebFiles: [] })).includes('PHASE_ONE_CONTROLLER_GUARDS'))
 })
 
 test('controller scanning ignores exported helper classes without Controller metadata', () => {
