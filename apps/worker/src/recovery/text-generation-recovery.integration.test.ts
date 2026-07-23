@@ -28,7 +28,9 @@ import { inject } from 'vitest'
 import {
   GENERATION_PROMPT_TEMPLATE_KEY,
   GENERATION_PROMPT_TEMPLATE_VERSION,
+  hashCanonical,
 } from '../generation/prompt-builder.js'
+import { hashGeneratedText } from '../generation/generation-policy.js'
 import { OutboxDispatcher, type TenantCatalog } from '../outbox/outbox-dispatcher.js'
 import { JobRunner } from '../processors/job-runner.js'
 import { TextGenerationProcessor } from '../processors/text-generation.processor.js'
@@ -39,17 +41,31 @@ const PROMPT_SENTINEL = 'PROMPT_TEXT_SENTINEL'
 const NEW_KNOWLEDGE_SENTINEL = 'NEW_KNOWLEDGE_MUST_NOT_DRIFT'
 const OLD_BRAND_SENTINEL = 'OLD_BRAND_SNAPSHOT'
 const NEW_BRAND_SENTINEL = 'NEW_BRAND_MUST_NOT_DRIFT'
+const OLD_FORBIDDEN_SENTINEL = 'OLD_FORBIDDEN_CLAIM'
+const NEW_FORBIDDEN_SENTINEL = 'NEW_FORBIDDEN_MUST_NOT_DRIFT'
+const OLD_DISCLAIMER_SENTINEL = 'OLD_REQUIRED_DISCLAIMER'
+const NEW_DISCLAIMER_SENTINEL = 'NEW_DISCLAIMER_MUST_NOT_DRIFT'
+const OLD_COMPANY_FACT_SENTINEL = 'OLD_COMPANY_FACT'
+const NEW_COMPANY_FACT_SENTINEL = 'NEW_COMPANY_FACT_MUST_NOT_DRIFT'
 const SIGNED_URL_SENTINEL = 'SIGNED_URL_SENTINEL'
 const API_KEY_SENTINEL = 'API_KEY_SENTINEL'
 const OUTPUT_SENTINEL = 'OUTPUT_BODY_SENTINEL'
+const UNKNOWN_PROVIDER_SENTINEL = 'UNKNOWN_PROVIDER_ERROR_SENTINEL'
 const SAFE_PAYLOAD_FORBIDDEN = [
   PROMPT_SENTINEL,
   NEW_KNOWLEDGE_SENTINEL,
   OLD_BRAND_SENTINEL,
   NEW_BRAND_SENTINEL,
+  OLD_FORBIDDEN_SENTINEL,
+  NEW_FORBIDDEN_SENTINEL,
+  OLD_DISCLAIMER_SENTINEL,
+  NEW_DISCLAIMER_SENTINEL,
+  OLD_COMPANY_FACT_SENTINEL,
+  NEW_COMPANY_FACT_SENTINEL,
   SIGNED_URL_SENTINEL,
   API_KEY_SENTINEL,
   OUTPUT_SENTINEL,
+  UNKNOWN_PROVIDER_SENTINEL,
 ] as const
 
 describe('text generation crash, retry, and terminal recovery', () => {
@@ -81,20 +97,30 @@ describe('text generation crash, retry, and terminal recovery', () => {
     const changed = await fixture.publishNewKnowledgeAndBrand(originalStartedAt)
     await fixture.reconcileKilledDelivery()
     await fixture.dispatch()
-    await fixture.run()
+    await fixture.runBullToCompletion()
 
     await fixture.assertSucceeded({ attemptCount: 2, providerCalls: 1 })
     const prompt = fixture.providerPrompts()[0]!
-    expect(prompt).toContain(PROMPT_SENTINEL)
-    expect(prompt).toContain(OLD_BRAND_SENTINEL)
-    expect(prompt).toContain(fixture.knowledgeVersionIds[0]!)
+    for (const knowledgeVersionId of fixture.knowledgeVersionIds) {
+      expect(prompt).toContain(knowledgeVersionId)
+    }
+    for (const body of fixture.knowledgeBodies) expect(prompt).toContain(body)
+    for (const value of Object.values(fixture.brandSnapshot).flat()) {
+      expect(prompt).toContain(value)
+    }
     expect(prompt).not.toContain(changed.knowledgeVersionId)
     expect(prompt).not.toContain(NEW_KNOWLEDGE_SENTINEL)
     expect(prompt).not.toContain(NEW_BRAND_SENTINEL)
+    expect(prompt).not.toContain(NEW_FORBIDDEN_SENTINEL)
+    expect(prompt).not.toContain(NEW_DISCLAIMER_SENTINEL)
+    expect(prompt).not.toContain(NEW_COMPANY_FACT_SENTINEL)
     const recovered = await fixture.readState()
     expect(recovered.generations[0]!.startedAt).toEqual(originalStartedAt)
     expect(recovered.generations[0]!.inputs.map(({ knowledgeVersionId }) => knowledgeVersionId))
       .toEqual(fixture.knowledgeVersionIds)
+    expectGenerationIdentity(recovered, fixture)
+    expectJobEventNames(recovered, successfulJobEvents())
+    await fixture.assertOnlyBullCompleted()
   })
 
   it('B: leaves no partial result after validated provider output and before the asset transaction', async () => {
@@ -116,9 +142,12 @@ describe('text generation crash, retry, and terminal recovery', () => {
 
     await fixture.reconcileKilledDelivery()
     await fixture.dispatch()
-    await fixture.run()
+    await fixture.runBullToCompletion()
 
     await fixture.assertSucceeded({ attemptCount: 2, providerCalls: 2 })
+    const recovered = await fixture.readState()
+    expectJobEventNames(recovered, successfulJobEvents())
+    await fixture.assertOnlyBullCompleted()
   })
 
   it('C: replays the committed generation after a real Bull Worker dies before ACK', async () => {
@@ -144,7 +173,7 @@ describe('text generation crash, retry, and terminal recovery', () => {
     let firstCompleted = 0
     firstWorker.worker.on('completed', () => { firstCompleted += 1 })
     await firstWorker.worker.waitUntilReady()
-    void firstWorker.worker.run().catch(() => undefined)
+    firstWorker.start()
     await fixture.dispatch()
 
     await atBoundary
@@ -166,6 +195,12 @@ describe('text generation crash, retry, and terminal recovery', () => {
     expect(fault.quotaBucket).toMatchObject({ usedValue: 0n, reservedValue: 1n })
     expect(fault.deadLetters).toEqual([])
     expect(terminalJobEvents(fault)).toEqual([])
+    expectJobEventNames(fault, [
+      'job.accepted',
+      'job.queued',
+      'job.running',
+      ...progressEvents(6),
+    ])
     expect(fixture.providerCalls()).toBe(1)
     const firstDelivery = await fixture.queue.getJob(fixture.bullJobId)
     expect(firstDelivery).toBeDefined()
@@ -173,6 +208,7 @@ describe('text generation crash, retry, and terminal recovery', () => {
     expect(firstCompleted).toBe(0)
 
     let checker: Worker<JobEnvelope> | undefined
+    const checkerErrors: Error[] = []
     let secondWorker: BullWorkerHarness | undefined
     let secondCompleted = 0
     try {
@@ -184,7 +220,7 @@ describe('text generation crash, retry, and terminal recovery', () => {
         lockDuration: 100,
         stalledInterval: 25,
       })
-      checker.on('error', () => undefined)
+      checker.on('error', (error) => { checkerErrors.push(error) })
       const stalled = waitForStalled(checker, fixture.bullJobId)
       await checker.waitUntilReady()
       await checker.startStalledCheckTimer()
@@ -197,7 +233,7 @@ describe('text generation crash, retry, and terminal recovery', () => {
       secondWorker.worker.on('completed', () => { secondCompleted += 1 })
       const completed = waitForCompleted(secondWorker.worker, fixture.bullJobId)
       await secondWorker.worker.waitUntilReady()
-      void secondWorker.worker.run().catch(() => undefined)
+      secondWorker.start()
       await fixture.dispatch()
       const acknowledged = await completed
 
@@ -209,6 +245,9 @@ describe('text generation crash, retry, and terminal recovery', () => {
       expect(redisJob!.finishedOn).toEqual(expect.any(Number))
       expect(firstCompleted).toBe(0)
       expect(secondCompleted).toBe(1)
+      expect(firstWorker.errors).toEqual([])
+      expect(secondWorker.errors).toEqual([])
+      expect(checkerErrors).toEqual([])
     } finally {
       await checker?.close(true)
       await secondWorker?.worker.close(true)
@@ -216,6 +255,15 @@ describe('text generation crash, retry, and terminal recovery', () => {
       await withTimeout(firstWorker.runSettled, 2_000, 'first Bull processor did not settle')
     }
     await fixture.assertSucceeded({ attemptCount: 2, providerCalls: 1 })
+    expectJobEventNames(await fixture.readState(), [
+      'job.accepted',
+      'job.queued',
+      'job.running',
+      ...progressEvents(6),
+      'job.running',
+      'job.succeeded',
+    ])
+    await fixture.assertOnlyBullCompleted()
     expect(firstCompleted).toBe(0)
     expect(secondCompleted).toBe(1)
   })
@@ -235,7 +283,7 @@ describe('text generation crash, retry, and terminal recovery', () => {
       name: 'unsupported numeric claim',
       step: {
         value: {
-          body: 'The product is verified for 37% performance and reduces rework.',
+          body: `The product is verified for 37% performance and reduces rework. ${OLD_DISCLAIMER_SENTINEL}`,
           citations: [] as string[],
         },
         useFixtureCitations: true,
@@ -246,6 +294,16 @@ describe('text generation crash, retry, and terminal recovery', () => {
       name: 'terminal provider failure',
       step: { error: new LlmProviderError('LLM_AUTHENTICATION_FAILED', false) },
       code: 'LLM_AUTHENTICATION_FAILED',
+    },
+    {
+      name: 'unknown provider failure with secret-bearing message',
+      step: {
+        error: new Error(
+          `${UNKNOWN_PROVIDER_SENTINEL} ${PROMPT_SENTINEL} ${OUTPUT_SENTINEL} `
+          + 'https://signed.example/object?token=secret sk-generation-recovery-secret',
+        ),
+      },
+      code: 'UNEXPECTED_JOB_ERROR',
     },
   ])('$name creates no asset and releases its reservation exactly once', async ({ step, code }) => {
     fixture = await createRecoveryFixture({
@@ -258,6 +316,11 @@ describe('text generation crash, retry, and terminal recovery', () => {
     await expect(fixture.run()).rejects.toThrow(code)
 
     await fixture.assertTerminal(code)
+    const beforeReplay = terminalCardinality(await fixture.readState())
+    await expect(fixture.run()).resolves.toBeUndefined()
+    await fixture.assertTerminal(code)
+    expect(terminalCardinality(await fixture.readState())).toEqual(beforeReplay)
+    expect(fixture.providerCalls()).toBe(1)
   })
 
   it.each([
@@ -285,6 +348,12 @@ describe('text generation crash, retry, and terminal recovery', () => {
     expect(retry.assetEvents).toEqual([])
     expect(retry.deadLetters).toEqual([])
     expect(terminalJobEvents(retry)).toEqual([])
+    expectJobEventNames(retry, [
+      'job.accepted',
+      'job.queued',
+      'job.running',
+      ...progressEvents(4),
+    ])
     expect(retry.attempts).toEqual([
       expect.objectContaining({ attemptNumber: 1, outcome: 'RETRY', errorCode: code }),
     ])
@@ -294,6 +363,15 @@ describe('text generation crash, retry, and terminal recovery', () => {
     await fixture.run()
 
     await fixture.assertSucceeded({ attemptCount: 2, providerCalls: 2, attempts: ['RETRY', 'SUCCEEDED'] })
+    expectJobEventNames(await fixture.readState(), [
+      'job.accepted',
+      'job.queued',
+      'job.running',
+      ...progressEvents(4),
+      'job.running',
+      ...progressEvents(6),
+      'job.succeeded',
+    ])
   })
 })
 
@@ -317,6 +395,8 @@ type RecoveryOptions = Readonly<{
 type BullWorkerHarness = Readonly<{
   worker: Worker<JobEnvelope>
   runSettled: Promise<void>
+  errors: readonly Error[]
+  start(): void
 }>
 
 type BullWorkerOptions = Readonly<{
@@ -336,17 +416,28 @@ interface RecoveryFixture {
   readonly jobId: string
   readonly generationRecordId: string
   readonly productId: string
+  readonly productFileId: string
   readonly bullJobId: string
   readonly knowledgeVersionIds: readonly string[]
+  readonly knowledgeBodies: readonly string[]
+  readonly requestSnapshot: Readonly<Record<string, unknown>>
+  readonly brandSnapshot: Readonly<{
+    voice: readonly string[]
+    forbiddenClaims: readonly string[]
+    requiredDisclaimers: readonly string[]
+    companyFacts: readonly string[]
+  }>
   createBullWorker(options?: BullWorkerOptions): BullWorkerHarness
   dispatch(): Promise<void>
   run(): Promise<void>
+  runBullToCompletion(): Promise<void>
   executeProcessorDirectly(attemptNumber: number): Promise<void>
   claimForDirectProcessorCrash(): Promise<void>
   reconcileKilledDelivery(): Promise<void>
   publishNewKnowledgeAndBrand(startedAt: Date): Promise<{ knowledgeVersionId: string }>
   providerCalls(): number
   providerPrompts(): readonly string[]
+  assertOnlyBullCompleted(): Promise<void>
   readState(): Promise<RecoveryState>
   assertSucceeded(expected: {
     attemptCount: number
@@ -413,7 +504,7 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
     targetRole: 'engineer',
     tone: 'professional',
   } as const
-  const requestHash = createHash('sha256').update(JSON.stringify(requestSnapshot)).digest('hex')
+  const requestHash = hashCanonical(requestSnapshot)
   const acceptedContext = tenantContext()
   await runTransaction(app, acceptedContext, async (tx) => {
     const accepted = await generations.createPending(tx, {
@@ -504,11 +595,16 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
     jobId,
     generationRecordId,
     productId: source.productId,
+    productFileId: source.productFileId,
     bullJobId,
     knowledgeVersionIds: source.knowledgeVersionIds,
+    knowledgeBodies: source.knowledgeBodies,
+    requestSnapshot,
+    brandSnapshot: source.brandSnapshot,
     createBullWorker(workerOptions = {}) {
       let settled!: () => void
       const runSettled = new Promise<void>((resolve) => { settled = resolve })
+      const errors: Error[] = []
       const bullWorker = new Worker<JobEnvelope>(
         queue.name,
         async (job) => {
@@ -525,9 +621,18 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
           ...workerOptions,
         },
       )
-      bullWorker.on('error', () => undefined)
+      bullWorker.on('error', (error) => { errors.push(error) })
       bullWorkers.add(bullWorker)
-      return { worker: bullWorker, runSettled }
+      return {
+        worker: bullWorker,
+        runSettled,
+        errors,
+        start() {
+          void bullWorker.run().catch((error: unknown) => {
+            errors.push(error instanceof Error ? error : new Error(String(error)))
+          })
+        },
+      }
     },
     async dispatch() {
       dispatcherOrdinal += 1
@@ -541,6 +646,19 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
     },
     async run() {
       await runner.run({ data: envelope, attemptsMade: 0 } as Job<JobEnvelope>)
+    },
+    async runBullToCompletion() {
+      const harness = fixture.createBullWorker({ autorun: false })
+      const completed = waitForCompleted(harness.worker, bullJobId)
+      await harness.worker.waitUntilReady()
+      harness.start()
+      try {
+        const acknowledged = await completed
+        expect(acknowledged.id).toBe(bullJobId)
+      } finally {
+        await harness.worker.close()
+      }
+      expect(harness.errors).toEqual([])
     },
     async executeProcessorDirectly(attemptNumber) {
       await processor.execute({ generationRecordId }, {
@@ -612,9 +730,9 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
         profileId: source.brandProfileId,
         versionNumber: 2,
         voice: NEW_BRAND_SENTINEL,
-        forbiddenClaims: [],
-        requiredDisclaimers: [],
-        companyFacts: [],
+        forbiddenClaims: [NEW_FORBIDDEN_SENTINEL],
+        requiredDisclaimers: [NEW_DISCLAIMER_SENTINEL],
+        companyFacts: [NEW_COMPANY_FACT_SENTINEL],
         createdById: actor.id,
         createdAt: newerAt,
       } })
@@ -626,14 +744,22 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
     },
     providerCalls: () => provider.complete.mock.calls.length,
     providerPrompts: () => provider.prompts,
+    async assertOnlyBullCompleted() {
+      const jobs = await queue.getJobs(['waiting', 'active', 'completed', 'failed', 'delayed', 'paused'])
+      expect(jobs.map(({ id }) => id)).toEqual([bullJobId])
+      await expect(jobs[0]!.getState()).resolves.toBe('completed')
+      expect(jobs[0]!.finishedOn).toEqual(expect.any(Number))
+    },
     readState: () => readRecoveryState(admin, tenant.id, jobId, source.productId),
     async assertSucceeded(expected) {
       const state = await fixture.readState()
+      expectGenerationIdentity(state, fixture)
       expect(state.job).toMatchObject({
         status: 'SUCCEEDED',
         attemptCount: expected.attemptCount,
         progress: 100,
         result: {
+          assetId: state.assets[0]!.id,
           generationRecordId,
           assetVersionNumber: 1,
         },
@@ -647,13 +773,24 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
         outputTokens: 8,
         reservedUnits: 1n,
         settledUnits: 1n,
+        completedAt: expect.any(Date),
         responseSnapshot: {
           body: successfulBody(),
           citations: source.knowledgeVersionIds,
         },
       })
+      expect(state.generations[0]!.requestHash)
+        .toBe(hashCanonical(state.generations[0]!.requestSnapshot))
+      expect(state.generations[0]!.responseHash).toBe(hashGeneratedText({
+        body: successfulBody(),
+        citations: source.knowledgeVersionIds,
+      }))
       expect(state.attempts.map(({ outcome }) => outcome))
         .toEqual(expected.attempts ?? ['SUCCEEDED'])
+      expect(state.attempts.map(({ attemptNumber }) => attemptNumber))
+        .toEqual(expected.attempts === undefined
+          ? [expected.attemptCount]
+          : expected.attempts.map((_outcome, index) => index + 1))
       expect(state.deadLetters).toEqual([])
       expect(terminalJobEvents(state)).toEqual(['job.succeeded'])
       expectLedger(state, fixture, ['RESERVE', 'COMMIT'])
@@ -663,6 +800,7 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
     },
     async assertTerminal(code) {
       const state = await fixture.readState()
+      expectGenerationIdentity(state, fixture)
       expect(state.job).toMatchObject({
         status: 'DEAD',
         attemptCount: 1,
@@ -687,6 +825,13 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
       expect(terminalJobEvents(state)).toEqual(['job.failed'])
       expectLedger(state, fixture, ['RESERVE', 'RELEASE'])
       expect(state.quotaBucket).toMatchObject({ usedValue: 0n, reservedValue: 0n })
+      expectJobEventNames(state, [
+        'job.accepted',
+        'job.queued',
+        'job.running',
+        ...progressEvents(4),
+        'job.failed',
+      ])
       expectSafePayloads(state)
     },
     async close() {
@@ -707,6 +852,7 @@ async function createRecoveryFixture(options: RecoveryOptions = {}): Promise<Rec
 }
 
 function expectFrozenFault(state: RecoveryState, fixture: RecoveryFixture): void {
+  expectGenerationIdentity(state, fixture)
   expect(state.job).toMatchObject({ status: 'RUNNING', attemptCount: 1 })
   expect(state.outbox).toMatchObject({ status: 'DISPATCHED', attempts: 1 })
   expect(state.generations).toHaveLength(1)
@@ -738,6 +884,7 @@ function expectFrozenFault(state: RecoveryState, fixture: RecoveryFixture): void
   expect(state.deadLetters).toEqual([])
   expect(state.acceptedAudits).toHaveLength(1)
   expect(terminalJobEvents(state)).toEqual([])
+  expectJobEventNames(state, ['job.accepted', 'job.queued'])
   expectLedger(state, fixture, ['RESERVE'])
   expect(state.quotaBucket).toMatchObject({ usedValue: 0n, reservedValue: 1n })
   expectSafePayloads(state)
@@ -750,16 +897,72 @@ function terminalJobEvents(state: RecoveryState): string[] {
     .filter((name) => name === 'job.succeeded' || name === 'job.failed')
 }
 
+function expectJobEventNames(state: RecoveryState, expected: readonly string[]): void {
+  expect(state.events
+    .filter(({ aggregateId }) => aggregateId === state.job.id)
+    .map(({ name }) => name)).toEqual(expected)
+}
+
+function progressEvents(count: number): string[] {
+  return Array.from({ length: count }, () => 'job.progress')
+}
+
+function successfulJobEvents(): string[] {
+  return [
+    'job.accepted',
+    'job.queued',
+    'job.running',
+    ...progressEvents(6),
+    'job.succeeded',
+  ]
+}
+
+function terminalCardinality(state: RecoveryState) {
+  return {
+    jobStatus: state.job.status,
+    attemptCount: state.job.attemptCount,
+    attempts: state.attempts.map(({ attemptNumber, outcome, errorCode }) => ({
+      attemptNumber,
+      outcome,
+      errorCode,
+    })),
+    ledger: state.ledger.map(({ action, operationKey }) => ({ action, operationKey })),
+    deadLetters: state.deadLetters.map(({ id, reasonCode }) => ({ id, reasonCode })),
+    terminalEvents: terminalJobEvents(state),
+  }
+}
+
 function expectCommittedDomain(state: RecoveryState, fixture: RecoveryFixture): void {
+  expectGenerationIdentity(state, fixture)
   expect(state.generations).toHaveLength(1)
-  expect(state.generations[0]!.inputs.map(({ knowledgeVersionId }) => knowledgeVersionId))
-    .toEqual(fixture.knowledgeVersionIds)
+  expect(state.generations[0]!.inputs).toHaveLength(fixture.knowledgeVersionIds.length)
+  state.generations[0]!.inputs.forEach((input, ordinal) => {
+    expect(input).toMatchObject({
+      tenantId: fixture.tenantId,
+      generationRecordId: fixture.generationRecordId,
+      knowledgeVersionId: fixture.knowledgeVersionIds[ordinal],
+      ordinal,
+      knowledgeVersion: {
+        id: fixture.knowledgeVersionIds[ordinal],
+        body: fixture.knowledgeBodies[ordinal],
+        entry: { productId: fixture.productId },
+        evidence: [
+          expect.objectContaining({ productFileId: fixture.productFileId }),
+        ],
+      },
+    })
+    expect(input.knowledgeVersion.evidence).toHaveLength(1)
+  })
   expect(state.assets).toHaveLength(1)
   expect(state.assets[0]).toMatchObject({
     tenantId: fixture.tenantId,
     productId: fixture.productId,
     kind: 'COPY',
+    status: 'DRAFT',
+    folderId: null,
     currentVersionNumber: 1,
+    createdById: fixture.actorId,
+    updatedById: fixture.actorId,
   })
   expect(state.assetVersions).toEqual([
     expect.objectContaining({
@@ -768,6 +971,7 @@ function expectCommittedDomain(state: RecoveryState, fixture: RecoveryFixture): 
       versionNumber: 1,
       body: successfulBody(),
       generationRecordId: fixture.generationRecordId,
+      createdById: fixture.actorId,
     }),
   ])
   expect(state.generatedAudits).toHaveLength(1)
@@ -780,6 +984,34 @@ function expectCommittedDomain(state: RecoveryState, fixture: RecoveryFixture): 
   expect(state.assetEvents[0]).toMatchObject({
     name: 'asset.created',
     aggregateId: state.assets[0]!.id,
+  })
+}
+
+function expectGenerationIdentity(state: RecoveryState, fixture: RecoveryFixture): void {
+  expect(state.generations).toHaveLength(1)
+  expect(state.job).toMatchObject({
+    id: fixture.jobId,
+    tenantId: fixture.tenantId,
+    type: 'content.generate-text.v1',
+    generation: 0,
+    requestedById: fixture.actorId,
+    input: { generationRecordId: fixture.generationRecordId },
+  })
+  expect(state.generations[0]).toMatchObject({
+    id: fixture.generationRecordId,
+    tenantId: fixture.tenantId,
+    backgroundJobId: fixture.jobId,
+    purpose: 'VALUE_PROPOSITION',
+    promptTemplateKey: GENERATION_PROMPT_TEMPLATE_KEY,
+    promptTemplateVersion: GENERATION_PROMPT_TEMPLATE_VERSION,
+    requestSnapshot: fixture.requestSnapshot,
+    requestHash: hashCanonical(fixture.requestSnapshot),
+    createdById: fixture.actorId,
+    backgroundJob: {
+      id: fixture.jobId,
+      type: 'content.generate-text.v1',
+      generation: 0,
+    },
   })
 }
 
@@ -809,6 +1041,22 @@ function expectSafePayloads(state: RecoveryState): void {
     audits: [...state.acceptedAudits, ...state.generatedAudits],
     events: state.events,
     deadLetters: state.deadLetters,
+    outbox: {
+      internalPayload: state.outbox.internalPayload,
+      publicPayload: state.outbox.publicPayload,
+      lastError: state.outbox.lastError,
+    },
+    backgroundJob: {
+      input: state.job.input,
+      result: state.job.result,
+      errorCode: state.job.errorCode,
+      errorMessage: state.job.errorMessage,
+    },
+    attempts: state.attempts.map(({ errorClass, errorCode, errorMessage }) => ({
+      errorClass,
+      errorCode,
+      errorMessage,
+    })),
   }, (_key, value: unknown) => typeof value === 'bigint' ? value.toString() : value)
   for (const sentinel of SAFE_PAYLOAD_FORBIDDEN) {
     expect(safePayloads).not.toContain(sentinel)
@@ -865,7 +1113,14 @@ async function seedGenerationSource(
   productId: string
   productFileId: string
   knowledgeVersionIds: readonly string[]
+  knowledgeBodies: readonly string[]
   brandProfileId: string
+  brandSnapshot: Readonly<{
+    voice: readonly string[]
+    forbiddenClaims: readonly string[]
+    requiredDisclaimers: readonly string[]
+    companyFacts: readonly string[]
+  }>
 }> {
   const product = await admin.product.create({ data: {
     tenantId,
@@ -910,6 +1165,10 @@ async function seedGenerationSource(
     status: 'PARSED',
     createdById: actorId,
   } })
+  const factBody = `${PROMPT_SENTINEL} Verified performance is 20%. `
+    + `${SIGNED_URL_SENTINEL}=https://signed.example/object?token=secret `
+    + `${API_KEY_SENTINEL}=sk-generation-recovery-secret`
+  const benefitBody = 'The product reduces rework for engineering teams.'
   const fact = await seedKnowledge(
     admin,
     tenantId,
@@ -917,9 +1176,7 @@ async function seedGenerationSource(
     product.id,
     productFileId,
     'FACTS',
-    `${PROMPT_SENTINEL} Verified performance is 20%. `
-      + `${SIGNED_URL_SENTINEL}=https://signed.example/object?token=secret `
-      + `${API_KEY_SENTINEL}=sk-generation-recovery-secret`,
+    factBody,
   )
   const benefit = await seedKnowledge(
     admin,
@@ -928,7 +1185,7 @@ async function seedGenerationSource(
     product.id,
     productFileId,
     'BENEFITS',
-    'The product reduces rework for engineering teams.',
+    benefitBody,
   )
   const brand = await admin.brandProfile.create({ data: {
     tenantId,
@@ -942,9 +1199,9 @@ async function seedGenerationSource(
     profileId: brand.id,
     versionNumber: 1,
     voice: `${OLD_BRAND_SENTINEL} Clear and factual.`,
-    forbiddenClaims: [],
-    requiredDisclaimers: [],
-    companyFacts: [],
+    forbiddenClaims: [OLD_FORBIDDEN_SENTINEL],
+    requiredDisclaimers: [OLD_DISCLAIMER_SENTINEL],
+    companyFacts: [OLD_COMPANY_FACT_SENTINEL],
     createdById: actorId,
     createdAt: new Date(Date.now() - 60_000),
   } })
@@ -952,7 +1209,14 @@ async function seedGenerationSource(
     productId: product.id,
     productFileId,
     knowledgeVersionIds: [fact, benefit],
+    knowledgeBodies: [factBody, benefitBody],
     brandProfileId: brand.id,
+    brandSnapshot: {
+      voice: [`${OLD_BRAND_SENTINEL} Clear and factual.`],
+      forbiddenClaims: [OLD_FORBIDDEN_SENTINEL],
+      requiredDisclaimers: [OLD_DISCLAIMER_SENTINEL],
+      companyFacts: [OLD_COMPANY_FACT_SENTINEL],
+    },
   }
 }
 
@@ -1024,7 +1288,8 @@ function successfulOutputPlaceholder() {
 }
 
 function successfulBody(): string {
-  return `${OUTPUT_SENTINEL} Verified performance is 20% and the product reduces rework.`
+  return `${OUTPUT_SENTINEL} Verified performance is 20% and the product reduces rework. `
+    + OLD_DISCLAIMER_SENTINEL
 }
 
 async function readRecoveryState(
@@ -1060,7 +1325,17 @@ async function readRecoveryState(
       },
       include: {
         backgroundJob: { select: { id: true, type: true, businessKey: true, generation: true } },
-        inputs: { orderBy: { ordinal: 'asc' } },
+        inputs: {
+          orderBy: { ordinal: 'asc' },
+          include: {
+            knowledgeVersion: {
+              include: {
+                entry: { select: { id: true, productId: true, dimension: true } },
+                evidence: { orderBy: { id: 'asc' } },
+              },
+            },
+          },
+        },
         assetVersion: true,
       },
     }),
@@ -1126,7 +1401,8 @@ async function readRecoveryState(
 }
 
 function waitForCompleted(worker: Worker<JobEnvelope>, jobId: string): Promise<Job<JobEnvelope>> {
-  return withTimeout(new Promise<Job<JobEnvelope>>((resolve, reject) => {
+  let cleanup = () => undefined
+  const completion = new Promise<Job<JobEnvelope>>((resolve, reject) => {
     const onCompleted = (job: Job<JobEnvelope>) => {
       if (job.id !== jobId) return
       cleanup()
@@ -1137,29 +1413,60 @@ function waitForCompleted(worker: Worker<JobEnvelope>, jobId: string): Promise<J
       cleanup()
       reject(error)
     }
-    const cleanup = () => {
+    const onError = (error: Error) => {
+      cleanup()
+      reject(error)
+    }
+    cleanup = () => {
       worker.off('completed', onCompleted)
       worker.off('failed', onFailed)
+      worker.off('error', onError)
     }
     worker.on('completed', onCompleted)
     worker.on('failed', onFailed)
-  }), 5_000, `Bull job ${jobId} was not acknowledged as completed`)
+    worker.on('error', onError)
+  })
+  return withTimeout(
+    completion,
+    5_000,
+    `Bull job ${jobId} was not acknowledged as completed`,
+    cleanup,
+  )
 }
 
 function waitForStalled(worker: Worker<JobEnvelope>, jobId: string): Promise<void> {
-  return withTimeout(new Promise<void>((resolve) => {
+  let cleanup = () => undefined
+  const stalled = new Promise<void>((resolve, reject) => {
     const onStalled = (stalledJobId: string) => {
       if (stalledJobId !== jobId) return
-      worker.off('stalled', onStalled)
+      cleanup()
       resolve()
     }
+    const onError = (error: Error) => {
+      cleanup()
+      reject(error)
+    }
+    cleanup = () => {
+      worker.off('stalled', onStalled)
+      worker.off('error', onError)
+    }
     worker.on('stalled', onStalled)
-  }), 5_000, `Bull job ${jobId} did not become stalled`)
+    worker.on('error', onError)
+  })
+  return withTimeout(stalled, 5_000, `Bull job ${jobId} did not become stalled`, cleanup)
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  message: string,
+  onTimeout: () => void = () => undefined,
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+    const timer = setTimeout(() => {
+      onTimeout()
+      reject(new Error(message))
+    }, timeoutMs)
     void promise.then(
       (value) => {
         clearTimeout(timer)
