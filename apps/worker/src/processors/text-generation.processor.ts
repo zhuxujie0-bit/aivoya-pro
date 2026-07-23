@@ -63,6 +63,8 @@ export type TextGenerationProcessorDependencies = Readonly<{
   assets: AssetOperations
   audit?: AuditAppender
   events?: EventAppender
+  afterInputsFrozenBeforeProvider?: () => Promise<void>
+  afterProviderResultBeforeCommit?: () => Promise<void>
   runTransaction?: TransactionRunner
   now?: () => Date
 }>
@@ -130,6 +132,7 @@ export class TextGenerationProcessor implements JobProcessor {
       throw await this.failPrepared(context, prepared.source, error)
     }
     await checkpoint(context, 40)
+    await this.dependencies.afterInputsFrozenBeforeProvider?.()
 
     let completion: StructuredCompletionResult<GeneratedTextOutput>
     try {
@@ -152,6 +155,7 @@ export class TextGenerationProcessor implements JobProcessor {
     }
     await checkpoint(context, 80)
     await checkpoint(context, 95)
+    await this.dependencies.afterProviderResultBeforeCommit?.()
     try {
       return await this.commit(context, prepared, output, completion.usage)
     } catch (error) {
