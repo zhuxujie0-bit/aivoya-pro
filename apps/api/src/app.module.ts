@@ -42,13 +42,14 @@ export class AppModule implements NestModule {
     const environmentImports = config.appEnv === 'development'
       ? [SystemTestModule.register(config)]
       : []
-    const phaseOneImports = config.storage.enabled
+    const uploadsModule = config.storage.enabled ? UploadsModule.register(config) : undefined
+    const phaseOneImports = uploadsModule
       ? [
-          UploadsModule.register(config),
+          uploadsModule,
           ProductsModule.register(config),
           JobsModule.register(config),
           KnowledgeModule.register(config),
-          AssetsModule.register(config),
+          AssetsModule.register(config, uploadsModule),
           ContentGenerationModule.register(config),
         ]
       : []

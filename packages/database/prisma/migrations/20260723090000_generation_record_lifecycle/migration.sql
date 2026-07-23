@@ -30,7 +30,9 @@ BEGIN
   END IF;
 
   IF NEW.status = 'RUNNING' AND (
-    NEW.started_at IS NULL OR NEW.completed_at IS NOT NULL OR NEW.error_code IS NOT NULL
+    NEW.provider_key IS NULL OR btrim(NEW.provider_key) = ''
+    OR NEW.model IS NULL OR btrim(NEW.model) = ''
+    OR NEW.started_at IS NULL OR NEW.completed_at IS NOT NULL OR NEW.error_code IS NOT NULL
     OR NEW.response_hash IS NOT NULL OR NEW.response_snapshot IS NOT NULL
     OR NEW.input_tokens IS NOT NULL OR NEW.output_tokens IS NOT NULL OR NEW.settled_units IS NOT NULL
   ) THEN

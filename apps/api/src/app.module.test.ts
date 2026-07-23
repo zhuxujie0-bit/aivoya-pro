@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing'
 import { loadNodeConfig } from '@aivoya/config'
 import { AppModule } from './app.module.js'
 import { APP_LOGGER, HttpLoggingInterceptor } from './common/http-logging.interceptor.js'
+import { UploadsModule } from './uploads/uploads.module.js'
 
 describe('AppModule logging', () => {
   it('provides one application logger to the HTTP logging interceptor', async () => {
@@ -35,6 +36,10 @@ describe('AppModule logging', () => {
     const module = await Test.createTestingModule({ imports: [AppModule.register(config)] }).compile()
 
     expect(module).toBeDefined()
+    const modules = (module as unknown as {
+      container: { getModules(): Map<string, { metatype: unknown }> }
+    }).container.getModules()
+    expect([...modules.values()].filter(({ metatype }) => metatype === UploadsModule)).toHaveLength(1)
     await module.close()
   })
 })

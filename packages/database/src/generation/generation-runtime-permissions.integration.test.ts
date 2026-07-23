@@ -56,6 +56,11 @@ describe('generation runtime lifecycle permissions', () => {
     const startedAt = new Date()
     await expect(runtimeTransaction(worker, context, (tx) => tx.generationRecord.update({
       where: { id: generationRecordId },
+      data: { status: 'RUNNING', startedAt },
+    }))).rejects.toThrow(/RUNNING generation shape/i)
+
+    await expect(runtimeTransaction(worker, context, (tx) => tx.generationRecord.update({
+      where: { id: generationRecordId },
       data: { status: 'RUNNING', providerKey: 'test', model: 'test-model', startedAt },
     }))).resolves.toMatchObject({ status: 'RUNNING', providerKey: 'test', model: 'test-model' })
 

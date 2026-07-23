@@ -11,10 +11,13 @@ import { AssetsService } from './assets.service.js'
 
 @Module({})
 export class AssetsModule {
-  static register(config: NodeConfig): DynamicModule {
+  static register(
+    config: NodeConfig,
+    uploadsModule: DynamicModule = UploadsModule.register(config),
+  ): DynamicModule {
     return {
       module: AssetsModule,
-      imports: [AuthModule, UploadsModule.register(config)],
+      imports: [AuthModule, uploadsModule],
       controllers: [AssetFoldersController, AssetsController],
       providers: [
         AuditService,
