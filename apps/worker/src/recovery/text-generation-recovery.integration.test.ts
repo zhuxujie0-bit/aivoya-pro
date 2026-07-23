@@ -183,7 +183,14 @@ describe('text generation crash, retry, and terminal recovery', () => {
     expect(fault.generations).toHaveLength(1)
     expect(fault.generations[0]).toMatchObject({
       status: 'SUCCEEDED',
+      responseHash: hashGeneratedText({
+        body: successfulBody(),
+        citations: fixture.knowledgeVersionIds,
+      }),
+      inputTokens: 21,
+      outputTokens: 8,
       settledUnits: CONTENT_GENERATION_QUOTA_AMOUNT,
+      completedAt: expect.any(Date),
       responseSnapshot: {
         body: successfulBody(),
         citations: fixture.knowledgeVersionIds,
@@ -860,6 +867,8 @@ function expectFrozenFault(state: RecoveryState, fixture: RecoveryFixture): void
     id: fixture.generationRecordId,
     backgroundJobId: fixture.jobId,
     status: 'RUNNING',
+    providerKey: 'deterministic-provider',
+    model: 'generation-recovery-model',
     responseHash: null,
     responseSnapshot: null,
     inputTokens: null,
