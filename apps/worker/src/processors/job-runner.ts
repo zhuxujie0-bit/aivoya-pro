@@ -279,6 +279,7 @@ export class JobRunner {
               id: true,
               status: true,
               assetVersion: { select: { assetId: true, versionNumber: true } },
+              _count: { select: { inputs: true } },
             },
           })
         : null
@@ -312,7 +313,9 @@ export class JobRunner {
         return 'BUSINESS_SUCCEEDED' as const
       }
 
-      if (generation?.status === 'SUCCEEDED' && generation.assetVersion) {
+      if (generation?.status === 'SUCCEEDED'
+        && generation.assetVersion
+        && generation._count.inputs > 0) {
         await tx.backgroundJob.update({
           where: { id: envelope.jobId },
           data: {
@@ -340,7 +343,8 @@ export class JobRunner {
         return 'BUSINESS_SUCCEEDED' as const
       }
 
-      const integrityFailure = generation?.status === 'SUCCEEDED' && !generation.assetVersion
+      const integrityFailure = generation?.status === 'SUCCEEDED'
+        && (!generation.assetVersion || generation._count.inputs === 0)
       const effectiveTerminal = terminal || integrityFailure
       const effectiveError = integrityFailure
         ? { retryable: false, code: 'GENERATION_INTEGRITY_ERROR', safeMessage: 'GENERATION_INTEGRITY_ERROR' }
@@ -396,12 +400,17 @@ export class JobRunner {
           errorCode: effectiveError.code,
         }))
       }
-      return effectiveTerminal ? 'DEAD' as const : 'RETRY' as const
+      return {
+        outcome: effectiveTerminal ? 'DEAD' as const : 'RETRY' as const,
+        error: effectiveError,
+      }
     })
 
     if (settlement === 'UNCHANGED' || settlement === 'BUSINESS_SUCCEEDED') return
-    if (settlement === 'DEAD') throw new UnrecoverableError(`${classified.code}: ${classified.safeMessage}`)
-    throw new Error(`${classified.code}: ${classified.safeMessage}`)
+    if (settlement.outcome === 'DEAD') {
+      throw new UnrecoverableError(`${settlement.error.code}: ${settlement.error.safeMessage}`)
+    }
+    throw new Error(`${settlement.error.code}: ${settlement.error.safeMessage}`)
   }
 
   private runningFence(envelope: JobEnvelope, token: ExecutionToken) {

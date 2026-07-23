@@ -2,13 +2,18 @@ import { randomUUID } from 'node:crypto'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { createDatabaseClient } from '../client.js'
+import type { Prisma } from '../generated/prisma/client.js'
 import { getPostgres16Fixture } from '../testing/index.js'
+import type { TenantTransactionContext } from '../tenant-transaction.js'
 import { withTenantTransaction } from '../tenant-transaction.js'
 import { AssetStore } from './asset-store.js'
 import { BrandProfileStore } from './brand-profile-store.js'
 
 describe('brand profile and asset stores', () => {
-  const admin = getPostgres16Fixture().createAdminClient()
+  const fixture = getPostgres16Fixture()
+  const admin = fixture.createAdminClient()
+  const worker = createDatabaseClient(fixture.urls.worker)
   const assets = new AssetStore()
   const brands = new BrandProfileStore()
   let actorId: string
@@ -28,10 +33,12 @@ describe('brand profile and asset stores', () => {
     otherTenantId = other.id
   })
 
-  afterAll(async () => admin.$disconnect())
+  afterAll(async () => Promise.all([admin.$disconnect(), worker.$disconnect()]))
 
   const transaction = <T>(callback: Parameters<typeof withTenantTransaction<T>>[1]) =>
     withTenantTransaction({ tenantId, actorId, requestId: randomUUID() }, callback)
+  const generationTransaction = <T>(callback: (tx: Prisma.TransactionClient) => Promise<T>) =>
+    workerTransaction({ tenantId, actorId, requestId: randomUUID() }, callback)
 
   it('creates one normalized sibling name and enforces a five-level acyclic folder tree', async () => {
     const root = await transaction((tx) => assets.createFolder(tx, {
@@ -363,7 +370,7 @@ describe('brand profile and asset stores', () => {
   it('commits generated COPY provenance exactly once for new and targeted assets', async () => {
     const product = await seedProduct(tenantId)
     const firstGeneration = await seedGeneration(product.id)
-    const created = await transaction((tx) => assets.commitGeneratedText(tx, {
+    const created = await generationTransaction((tx) => assets.commitGeneratedText(tx, {
       tenantId,
       actorId,
       generationRecordId: firstGeneration.id,
@@ -382,7 +389,7 @@ describe('brand profile and asset stores', () => {
       version: { versionNumber: 1, generationRecordId: firstGeneration.id },
     })
 
-    const replay = await transaction((tx) => assets.commitGeneratedText(tx, {
+    const replay = await generationTransaction((tx) => assets.commitGeneratedText(tx, {
       tenantId,
       actorId,
       generationRecordId: firstGeneration.id,
@@ -403,7 +410,7 @@ describe('brand profile and asset stores', () => {
       tenantId, actorId, productId: product.id, kind: 'COPY', title: 'Target', body: 'Version one',
     }))
     const secondGeneration = await seedGeneration(product.id)
-    const revised = await transaction((tx) => assets.commitGeneratedText(tx, {
+    const revised = await generationTransaction((tx) => assets.commitGeneratedText(tx, {
       tenantId,
       actorId,
       generationRecordId: secondGeneration.id,
@@ -422,10 +429,11 @@ describe('brand profile and asset stores', () => {
       asset: { id: target.id, currentVersionNumber: 2, version: 2 },
       version: { versionNumber: 2, generationRecordId: secondGeneration.id, body: 'Generated version two' },
     })
-    await expect(transaction((tx) => assets.commitGeneratedText(tx, {
+    const staleGeneration = await seedGeneration(product.id)
+    await expect(generationTransaction((tx) => assets.commitGeneratedText(tx, {
       tenantId,
       actorId,
-      generationRecordId: randomUUID(),
+      generationRecordId: staleGeneration.id,
       productId: product.id,
       targetAssetId: target.id,
       targetAssetVersion: target.version,
@@ -436,6 +444,102 @@ describe('brand profile and asset stores', () => {
       market: 'US',
       targetRole: 'Engineer',
     }))).rejects.toMatchObject({ code: 'ASSET_VERSION_CONFLICT' })
+  })
+
+  it('rejects generated assets whose generation has no frozen provenance inputs', async () => {
+    const product = await seedProduct(tenantId)
+    const generation = await seedGeneration(product.id, false)
+
+    await expect(generationTransaction((tx) => assets.commitGeneratedText(tx, {
+      tenantId,
+      actorId,
+      generationRecordId: generation.id,
+      productId: product.id,
+      title: 'Unfrozen generation',
+      body: 'Must not be persisted without provenance.',
+      language: 'en',
+      channel: 'GENERAL',
+      market: 'US',
+      targetRole: 'Engineer',
+    }))).rejects.toMatchObject({ code: 'ASSET_INVALID' })
+    await expect(admin.contentAssetVersion.count({ where: { generationRecordId: generation.id } }))
+      .resolves.toBe(0)
+
+    const otherProduct = await seedProduct(otherTenantId)
+    const otherGeneration = await seedGeneration(otherProduct.id, true, otherTenantId)
+    await expect(generationTransaction((tx) => assets.commitGeneratedText(tx, {
+      tenantId,
+      actorId,
+      generationRecordId: otherGeneration.id,
+      productId: product.id,
+      title: 'Cross-tenant generation',
+      body: 'Must not be persisted for another tenant.',
+      language: 'en',
+      channel: 'GENERAL',
+      market: 'US',
+      targetRole: 'Engineer',
+    }))).rejects.toMatchObject({ code: 'ASSET_INVALID' })
+  })
+
+  it('lets only the worker lock active same-tenant generation links through the definer function', async () => {
+    const product = await seedProduct(tenantId)
+    const folder = await createFolder('Worker locked folder')
+    const otherProduct = await seedProduct(otherTenantId)
+    const otherFolder = await admin.assetFolder.create({ data: {
+      tenantId: otherTenantId,
+      name: 'Other locked folder',
+      normalizedName: 'other locked folder',
+      createdById: actorId,
+      updatedById: actorId,
+    } })
+
+    await expect(workerTransaction({ tenantId, actorId, requestId: randomUUID() }, (tx) => tx.$queryRaw`
+      SELECT * FROM app_private.lock_generation_asset_links(${product.id}::uuid, ${folder.id}::uuid)
+    `)).resolves.toEqual([{ productStatus: 'ACTIVE', folderStatus: 'ACTIVE' }])
+    await expect(workerTransaction({ tenantId, actorId, requestId: randomUUID() }, (tx) => tx.$queryRaw`
+      SELECT * FROM app_private.lock_generation_asset_links(${otherProduct.id}::uuid, ${otherFolder.id}::uuid)
+    `)).resolves.toEqual([{ productStatus: null, folderStatus: null }])
+    await expect(transaction((tx) => tx.$queryRaw`
+      SELECT * FROM app_private.lock_generation_asset_links(${product.id}::uuid, ${folder.id}::uuid)
+    `)).rejects.toThrow(/permission denied/i)
+  })
+
+  it('holds generated-link locks until commit so folder archival revalidates after waiting', async () => {
+    const product = await seedProduct(tenantId)
+    const folder = await createFolder('Generated lock archive folder')
+    let locked!: () => void
+    const lockedSignal = new Promise<void>((resolve) => { locked = resolve })
+    let release!: () => void
+    const releaseSignal = new Promise<void>((resolve) => { release = resolve })
+    let workerLockError: unknown
+    const workerLock = workerTransaction(
+      { tenantId, actorId, requestId: randomUUID() },
+      async (tx) => {
+        await tx.$queryRaw`
+          SELECT * FROM app_private.lock_generation_asset_links(${product.id}::uuid, ${folder.id}::uuid)
+        `
+        locked()
+        await releaseSignal
+      },
+    ).catch((error: unknown) => {
+      workerLockError = error
+      locked()
+    })
+    await lockedSignal
+    if (workerLockError) {
+      throw workerLockError
+    }
+    let archiveFinished = false
+    const archival = transaction(async (tx) => {
+      const archived = await assets.archiveFolder(tx, { id: folder.id, version: folder.version, actorId })
+      archiveFinished = true
+      return archived
+    })
+    await new Promise((resolve) => setTimeout(resolve, 75))
+    expect(archiveFinished).toBe(false)
+    release()
+    await workerLock
+    await expect(archival).resolves.toMatchObject({ status: 'ARCHIVED' })
   })
 
   it('holds generation knowledge current pointers against concurrent doubt until selection commits', async () => {
@@ -513,6 +617,38 @@ describe('brand profile and asset stores', () => {
     await expect(creation).resolves.toMatchObject({ productId: product.id, folderId: folder.id })
   })
 
+  it('locks the destination folder before the asset when revising its folder', async () => {
+    const destination = await createFolder('Revision lock destination')
+    const asset = await createTextAsset('Revision lock asset')
+    let folderLocked!: () => void
+    const folderLockedSignal = new Promise<void>((resolve) => { folderLocked = resolve })
+    let releaseFolder!: () => void
+    const releaseFolderSignal = new Promise<void>((resolve) => { releaseFolder = resolve })
+    const blocker = transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM asset_folders WHERE id = ${destination.id}::uuid FOR UPDATE`
+      folderLocked()
+      await releaseFolderSignal
+    })
+    await folderLockedSignal
+    const revision = transaction((tx) => assets.reviseAsset(tx, {
+      id: asset.id,
+      version: asset.version,
+      actorId,
+      folderId: destination.id,
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 75))
+
+    try {
+      await expect(admin.$transaction((tx) => tx.$queryRaw`
+        SELECT id FROM content_assets WHERE id = ${asset.id}::uuid FOR UPDATE NOWAIT
+      `)).resolves.toHaveLength(1)
+    } finally {
+      releaseFolder()
+      await blocker
+    }
+    await expect(revision).resolves.toMatchObject({ id: asset.id, folderId: destination.id })
+  })
+
   async function createFolder(name: string, parentId: string | null = null) {
     return transaction((tx) => assets.createFolder(tx, { tenantId, actorId, name, parentId }))
   }
@@ -529,9 +665,13 @@ describe('brand profile and asset stores', () => {
     } })
   }
 
-  async function seedGeneration(productId: string) {
+  async function seedGeneration(
+    productId: string,
+    withInputs = true,
+    forTenantId = tenantId,
+  ) {
     const job = await admin.backgroundJob.create({ data: {
-      tenantId,
+      tenantId: forTenantId,
       type: 'content.generate-text.v1',
       businessKey: `asset-generation:${randomUUID()}`,
       status: 'RUNNING',
@@ -540,8 +680,8 @@ describe('brand profile and asset stores', () => {
       requestId: randomUUID(),
       input: { generationRecordId: randomUUID() },
     } })
-    return admin.generationRecord.create({ data: {
-      tenantId,
+    const generation = await admin.generationRecord.create({ data: {
+      tenantId: forTenantId,
       backgroundJobId: job.id,
       purpose: 'VALUE_PROPOSITION',
       promptTemplateKey: 'evidence_bound_text_generation',
@@ -559,6 +699,35 @@ describe('brand profile and asset stores', () => {
       reservedUnits: 1n,
       createdById: actorId,
     } })
+    if (withInputs) {
+      const entry = await admin.knowledgeEntry.create({ data: {
+        tenantId: forTenantId, productId, dimension: 'FACTS', currentVersionNumber: 1,
+        createdById: actorId, updatedById: actorId,
+      } })
+      const version = await admin.knowledgeVersion.create({ data: {
+        tenantId: forTenantId, entryId: entry.id, versionNumber: 1, title: 'Frozen provenance',
+        body: 'Frozen provenance body', confidence: 90, origin: 'HUMAN_REVISED', createdById: actorId,
+      } })
+      await admin.generationInput.create({ data: {
+        tenantId: forTenantId,
+        generationRecordId: generation.id,
+        knowledgeVersionId: version.id,
+        ordinal: 0,
+      } })
+    }
+    return generation
+  }
+
+  function workerTransaction<T>(
+    context: TenantTransactionContext,
+    callback: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return worker.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT set_config('app.tenant_id', ${context.tenantId}, true)`
+      await tx.$queryRaw`SELECT set_config('app.actor_id', ${context.actorId}, true)`
+      await tx.$queryRaw`SELECT set_config('app.request_id', ${context.requestId}, true)`
+      return callback(tx)
+    })
   }
 
   async function seedCompletedUpload(forTenantId: string): Promise<string> {

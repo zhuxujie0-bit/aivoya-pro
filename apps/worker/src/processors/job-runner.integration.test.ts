@@ -270,6 +270,30 @@ describe('JobRunner', () => {
       reservedUnits: 1n,
       createdById: echo.actorId,
     } })
+    const knowledgeEntry = await admin.knowledgeEntry.create({ data: {
+      tenantId: echo.tenantId,
+      productId: product.id,
+      dimension: 'FACTS',
+      currentVersionNumber: 1,
+      createdById: echo.actorId,
+      updatedById: echo.actorId,
+    } })
+    const knowledgeVersion = await admin.knowledgeVersion.create({ data: {
+      tenantId: echo.tenantId,
+      entryId: knowledgeEntry.id,
+      versionNumber: 1,
+      title: 'Convergence provenance',
+      body: 'Frozen evidence for the converged generation.',
+      confidence: 90,
+      origin: 'HUMAN_REVISED',
+      createdById: echo.actorId,
+    } })
+    await admin.generationInput.create({ data: {
+      tenantId: echo.tenantId,
+      generationRecordId,
+      knowledgeVersionId: knowledgeVersion.id,
+      ordinal: 0,
+    } })
     const processor = {
       async execute() {
         await withTenantTransaction({
@@ -330,6 +354,99 @@ describe('JobRunner', () => {
       })
       await expect(admin.deadLetterEntry.count({ where: { backgroundJobId: echo.id } })).resolves.toBe(0)
       await expect(fixture.readTestJobQuota()).resolves.toEqual({ used: 1n, reserved: 0n })
+    } finally {
+      await admin.$disconnect()
+    }
+  })
+
+  it('rejects a linked successful generation that has no frozen provenance inputs', async () => {
+    fixture = await createWorkerIntegrationFixture()
+    const echo = await fixture.seedQueuedEchoJob({ maxAttempts: 1 })
+    const admin = getPostgres16Fixture().createAdminClient()
+    const generationRecordId = randomUUID()
+    const product = await admin.product.create({ data: {
+      tenantId: echo.tenantId,
+      name: 'Corrupted generation product',
+      createdById: echo.actorId,
+      updatedById: echo.actorId,
+    } })
+    await admin.backgroundJob.update({
+      where: { id: echo.id },
+      data: { type: 'content.generate-text.v1', input: { generationRecordId } },
+    })
+    await admin.generationRecord.create({ data: {
+      id: generationRecordId,
+      tenantId: echo.tenantId,
+      backgroundJobId: echo.id,
+      purpose: 'VALUE_PROPOSITION',
+      promptTemplateKey: 'evidence_bound_text_generation',
+      promptTemplateVersion: '1.0.0',
+      requestHash: 'f'.repeat(64),
+      requestSnapshot: { productId: product.id },
+      reservedUnits: 1n,
+      createdById: echo.actorId,
+    } })
+    const processor = {
+      async execute() {
+        const startedAt = new Date()
+        await admin.generationRecord.update({
+          where: { id: generationRecordId },
+          data: {
+            status: 'RUNNING',
+            providerKey: 'openai-compatible',
+            model: 'corruption-model',
+            startedAt,
+          },
+        })
+        const asset = await admin.contentAsset.create({ data: {
+          tenantId: echo.tenantId,
+          productId: product.id,
+          kind: 'COPY',
+          currentVersionNumber: 1,
+          createdById: echo.actorId,
+          updatedById: echo.actorId,
+        } })
+        await admin.contentAssetVersion.create({ data: {
+          tenantId: echo.tenantId,
+          assetId: asset.id,
+          versionNumber: 1,
+          title: 'Corrupted generated asset',
+          body: 'Linked without frozen provenance.',
+          generationRecordId,
+          createdById: echo.actorId,
+        } })
+        await admin.generationRecord.update({
+          where: { id: generationRecordId },
+          data: {
+            status: 'SUCCEEDED',
+            providerKey: 'openai-compatible',
+            model: 'corruption-model',
+            startedAt,
+            responseHash: 'e'.repeat(64),
+            responseSnapshot: { body: 'Linked without frozen provenance.', citations: [] },
+            inputTokens: 1,
+            outputTokens: 1,
+            settledUnits: 1n,
+            completedAt: new Date(),
+          },
+        })
+        throw new LlmProviderError('LLM_TIMEOUT', true)
+      },
+    }
+    const runner = new JobRunner(
+      new Map([['content.generate-text.v1', processor]]),
+      fixture.reliability,
+      new QuotaService(),
+    )
+
+    try {
+      await expect(runner.run(generationBullJob(echo) as never))
+        .rejects.toThrow('GENERATION_INTEGRITY_ERROR')
+      await expect(admin.backgroundJob.findUniqueOrThrow({ where: { id: echo.id } }))
+        .resolves.toMatchObject({ status: 'DEAD', errorCode: 'GENERATION_INTEGRITY_ERROR' })
+      await expect(admin.deadLetterEntry.findFirstOrThrow({ where: { backgroundJobId: echo.id } }))
+        .resolves.toMatchObject({ reasonCode: 'GENERATION_INTEGRITY_ERROR' })
+      await expect(fixture.readTestJobQuota()).resolves.toEqual({ used: 0n, reserved: 0n })
     } finally {
       await admin.$disconnect()
     }

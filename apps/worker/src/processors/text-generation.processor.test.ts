@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
+import { AssetStoreError, GenerationStoreError } from '@aivoya/database'
 import { LlmProviderError, type LlmProvider } from '@aivoya/provider-sdk'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -140,6 +141,41 @@ describe('TextGenerationProcessor', () => {
     expect(fixture.generations.finishProcessing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       outcome: 'FAILED', errorCode: 'GENERATION_POLICY_REJECTED', inputTokens: 5, outputTokens: 4,
     }))
+  })
+
+  it('normalizes a prepare-time provenance conflict before calling the provider', async () => {
+    const fixture = createFixture()
+    fixture.generations.freezeInputs.mockRejectedValue(
+      new GenerationStoreError('GENERATION_INPUT_CONFLICT'),
+    )
+
+    await expect(fixture.processor.execute(
+      { generationRecordId: fixture.generationRecordId }, fixture.context(),
+    )).rejects.toMatchObject({ code: 'GENERATION_INPUT_INSUFFICIENT', retryable: false })
+    expect(fixture.llm.completeStructured).not.toHaveBeenCalled()
+    expect(fixture.assets.commitGeneratedText).not.toHaveBeenCalled()
+  })
+
+  it('normalizes a commit-time target conflict and marks the generation failed', async () => {
+    const fixture = createFixture({ target: true })
+    fixture.assets.commitGeneratedText.mockRejectedValue(
+      new AssetStoreError('ASSET_VERSION_CONFLICT'),
+    )
+
+    await expect(fixture.processor.execute(
+      { generationRecordId: fixture.generationRecordId }, fixture.context(),
+    )).rejects.toMatchObject({ code: 'ASSET_VERSION_CONFLICT', retryable: false })
+    expect(fixture.generations.finishProcessing).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        generationRecordId: fixture.generationRecordId,
+        outcome: 'FAILED',
+        errorCode: 'ASSET_VERSION_CONFLICT',
+        settledUnits: 0n,
+      }),
+    )
+    expect(fixture.audit.append).not.toHaveBeenCalled()
+    expect(fixture.events.append).not.toHaveBeenCalled()
   })
 
   it('reuses frozen inputs, initial startedAt, and the brand version visible at that time on retry', async () => {

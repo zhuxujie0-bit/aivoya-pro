@@ -110,7 +110,12 @@ export class TextGenerationProcessor implements JobProcessor {
     if ('result' in loaded) return loaded.result
     await checkpoint(context, 10)
 
-    const prepared = await this.prepare(context, loaded.source)
+    let prepared: Awaited<ReturnType<TextGenerationProcessor['prepare']>>
+    try {
+      prepared = await this.prepare(context, loaded.source)
+    } catch (error) {
+      throw normalizeGenerationError(error)
+    }
     if ('result' in prepared) return prepared.result
     await checkpoint(context, 25)
 
@@ -147,7 +152,13 @@ export class TextGenerationProcessor implements JobProcessor {
     }
     await checkpoint(context, 80)
     await checkpoint(context, 95)
-    return this.commit(context, prepared, output, completion.usage)
+    try {
+      return await this.commit(context, prepared, output, completion.usage)
+    } catch (error) {
+      const normalized = normalizeGenerationError(error)
+      if (normalized.code === 'JOB_EXECUTION_STALE') throw normalized
+      throw await this.failPrepared(context, prepared.source, normalized, completion.usage)
+    }
   }
 
   private async load(context: ProcessorContext, generationRecordId: string) {

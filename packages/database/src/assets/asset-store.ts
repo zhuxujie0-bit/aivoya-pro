@@ -356,6 +356,20 @@ export class AssetStore {
       throw new AssetStoreError('ASSET_INVALID')
     }
 
+    const generation = await tx.generationRecord.findFirst({
+      where: {
+        id: input.generationRecordId,
+        tenantId: input.tenantId,
+      },
+      select: {
+        id: true,
+        _count: { select: { inputs: true } },
+      },
+    })
+    if (!generation || generation._count.inputs === 0) {
+      throw new AssetStoreError('ASSET_INVALID')
+    }
+
     const existing = await tx.contentAssetVersion.findUnique({
       where: { tenantId_generationRecordId: {
         tenantId: input.tenantId,
@@ -508,13 +522,13 @@ export class AssetStore {
   }
 
   async reviseAsset(tx: Prisma.TransactionClient, input: ReviseAssetInput) {
+    validateAssetFields(input)
+    if (input.folderId !== undefined) await this.validateAssetLinks(tx, input.folderId, undefined)
     const asset = await this.lockAsset(tx, input.id)
     if (!asset) throw new AssetStoreError('ASSET_NOT_FOUND')
     if (asset.status === 'ARCHIVED') throw new AssetStoreError('ASSET_VERSION_CONFLICT')
     if (asset.version !== input.version) throw new AssetStoreError('ASSET_VERSION_CONFLICT')
     if (input.body !== undefined && asset.kind !== 'COPY') throw new AssetStoreError('ASSET_INVALID')
-    validateAssetFields(input)
-    if (input.folderId !== undefined) await this.validateAssetLinks(tx, input.folderId, undefined)
     const current = await tx.contentAssetVersion.findUnique({
       where: { tenantId_assetId_versionNumber: {
         tenantId: asset.tenantId, assetId: asset.id, versionNumber: asset.currentVersionNumber,
@@ -694,16 +708,19 @@ export class AssetStore {
     folderId: string | null | undefined,
     productId: string,
   ) {
-    // The API already locks these resources when accepting the generation.
-    // Worker has intentionally read-only access here; keep product-before-folder
-    // ordering and rely on tenant RLS, FK checks, and the final transaction.
-    const product = await tx.product.findUnique({ where: { id: productId }, select: { id: true, status: true } })
-    if (!product || product.status !== 'ACTIVE') throw new AssetStoreError('ASSET_PRODUCT_NOT_FOUND')
+    const [links] = await tx.$queryRaw<Array<{
+      productStatus: 'ACTIVE' | 'ARCHIVED' | null
+      folderStatus: 'ACTIVE' | 'ARCHIVED' | null
+    }>>`
+      SELECT *
+      FROM app_private.lock_generation_asset_links(
+        ${productId}::uuid,
+        ${folderId ?? null}::uuid
+      )
+    `
+    if (links?.productStatus !== 'ACTIVE') throw new AssetStoreError('ASSET_PRODUCT_NOT_FOUND')
     if (folderId) {
-      const folder = await tx.assetFolder.findUnique({
-        where: { id: folderId }, select: { id: true, status: true },
-      })
-      if (!folder || folder.status !== 'ACTIVE') throw new AssetStoreError('FOLDER_NOT_FOUND')
+      if (links.folderStatus !== 'ACTIVE') throw new AssetStoreError('FOLDER_NOT_FOUND')
     }
   }
 

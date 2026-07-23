@@ -150,6 +150,55 @@ describe('TextGenerationProcessor database integration', () => {
     ])
   })
 
+  it('fails without a partial version when the explicit target changes after prepare', async () => {
+    const product = await seedProduct()
+    const target = await admin.contentAsset.create({ data: {
+      tenantId, productId: product.id, kind: 'COPY', currentVersionNumber: 1,
+      createdById: actorId, updatedById: actorId,
+    } })
+    await admin.contentAssetVersion.create({ data: {
+      tenantId, assetId: target.id, versionNumber: 1, title: 'Concurrent target', body: 'Original body',
+      createdById: actorId,
+    } })
+    const source = await seedSource({
+      product,
+      targetAssetId: target.id,
+      targetAssetVersion: target.version,
+    })
+    const llm: LlmProvider = {
+      completeStructured: vi.fn(async (input) => {
+        await admin.contentAsset.update({
+          where: { id: target.id },
+          data: { version: { increment: 1 }, updatedById: actorId },
+        })
+        return {
+          value: input.parse({
+            body: generatedBody(),
+            citations: source.knowledgeVersionIds,
+          }),
+          usage: { inputTokens: 21, outputTokens: 8 },
+        }
+      }),
+    }
+
+    await expect(processorFor(llm).execute(
+      { generationRecordId: source.generationRecordId },
+      context(source.jobId, 1, []),
+    )).rejects.toMatchObject({ code: 'ASSET_VERSION_CONFLICT', retryable: false })
+    await expect(admin.generationRecord.findUniqueOrThrow({
+      where: { id: source.generationRecordId },
+    })).resolves.toMatchObject({
+      status: 'FAILED',
+      errorCode: 'ASSET_VERSION_CONFLICT',
+      settledUnits: 0n,
+    })
+    await expect(admin.contentAssetVersion.findMany({
+      where: { assetId: target.id },
+    })).resolves.toEqual([
+      expect.objectContaining({ versionNumber: 1, generationRecordId: null }),
+    ])
+  })
+
   function processorFor(llm: LlmProvider) {
     const events = new EventStore()
     return new TextGenerationProcessor({
