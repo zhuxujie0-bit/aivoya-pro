@@ -18,4 +18,23 @@ describe('AppModule logging', () => {
     expect(module.get(HttpLoggingInterceptor)).toBeInstanceOf(HttpLoggingInterceptor)
     await module.close()
   })
+
+  it('registers the complete Phase 1 API graph when storage is enabled', async () => {
+    const config = loadNodeConfig({
+      DATABASE_URL: 'postgresql://localhost/aivoya',
+      REDIS_URL: 'redis://localhost:6379',
+      WEB_ORIGIN: 'http://127.0.0.1:3344',
+      LOG_LEVEL: 'error',
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'http://127.0.0.1:9000',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'test',
+      S3_SECRET_ACCESS_KEY: 'test-secret',
+      S3_BUCKET: 'aivoya-test',
+    }, 'api')
+    const module = await Test.createTestingModule({ imports: [AppModule.register(config)] }).compile()
+
+    expect(module).toBeDefined()
+    await module.close()
+  })
 })

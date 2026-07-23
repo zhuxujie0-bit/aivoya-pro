@@ -20,6 +20,8 @@ import { UploadsModule } from './uploads/uploads.module.js'
 import { ProductsModule } from './products/products.module.js'
 import { JobsModule } from './jobs/jobs.module.js'
 import { KnowledgeModule } from './knowledge/knowledge.module.js'
+import { AssetsModule } from './assets/assets.module.js'
+import { ContentGenerationModule } from './content-generation/content-generation.module.js'
 
 export const ERROR_REPORTER = Symbol('ERROR_REPORTER')
 
@@ -41,7 +43,14 @@ export class AppModule implements NestModule {
       ? [SystemTestModule.register(config)]
       : []
     const phaseOneImports = config.storage.enabled
-      ? [UploadsModule.register(config), ProductsModule.register(config), JobsModule.register(config), KnowledgeModule.register(config)]
+      ? [
+          UploadsModule.register(config),
+          ProductsModule.register(config),
+          JobsModule.register(config),
+          KnowledgeModule.register(config),
+          AssetsModule.register(config),
+          ContentGenerationModule.register(config),
+        ]
       : []
     return {
       module: AppModule,
