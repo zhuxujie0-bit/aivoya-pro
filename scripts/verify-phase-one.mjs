@@ -313,6 +313,7 @@ export function runStep(stepDefinition, {
       }
 
       activeChild.once('error', () => {
+        if (timedOut || interruptedSignal) return
         settle(new PhaseOneStepError(
           stepDefinition.name,
           `could not spawn ${commandDefinition.command}`,

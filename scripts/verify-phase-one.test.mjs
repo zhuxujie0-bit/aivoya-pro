@@ -455,6 +455,32 @@ test('a timed-out child that closes during grace fails without SIGKILL', async (
   assert.equal(clock.size, 0)
 })
 
+test('a child error after timeout preserves timeout teardown through the closure deadline', async () => {
+  const clock = new FakeClock()
+  const child = makeChild()
+  const signals = []
+  const promise = runStep(makeStep(100), {
+    clock,
+    spawnImpl: () => child,
+    killTree(_child, signal) {
+      signals.push(signal)
+    },
+  })
+  const rejected = assert.rejects(
+    promise,
+    /timed out after 0\.1s \(SIGTERM -> SIGKILL; closure not reported\)/u,
+  )
+  clock.tick(100)
+  child.emit('error', new Error('error emitted during timeout teardown'))
+  await Promise.resolve()
+  assert.deepEqual(signals, ['SIGTERM'])
+  clock.tick(TERMINATION_GRACE_MS)
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL'])
+  clock.tick(CLOSURE_DEADLINE_MS)
+  await rejected
+  assert.equal(clock.size, 0)
+})
+
 test('a nonzero close clears the timeout and never sends a later signal', async () => {
   const clock = new FakeClock()
   const child = makeChild()
@@ -555,6 +581,36 @@ test('reports parent SIGTERM as interruption rather than a step timeout', async 
   assert.deepEqual(signals, ['SIGTERM'])
   assert.equal(signalSource.listenerCount('SIGINT'), 0)
   assert.equal(signalSource.listenerCount('SIGTERM'), 0)
+})
+
+test('a child error after parent SIGTERM preserves interruption teardown through closure deadline', async () => {
+  const clock = new FakeClock()
+  const signalSource = new EventEmitter()
+  const child = makeChild()
+  const signals = []
+  const promise = runStep(makeStep(1_000), {
+    clock,
+    signalSource,
+    spawnImpl: () => child,
+    killTree(_child, signal) {
+      signals.push(signal)
+    },
+  })
+  const rejected = assert.rejects(
+    promise,
+    /interrupted by SIGTERM -> SIGKILL; closure not reported/u,
+  )
+  signalSource.emit('SIGTERM')
+  child.emit('error', new Error('error emitted during interruption teardown'))
+  await Promise.resolve()
+  assert.deepEqual(signals, ['SIGTERM'])
+  clock.tick(TERMINATION_GRACE_MS)
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL'])
+  clock.tick(CLOSURE_DEADLINE_MS)
+  await rejected
+  assert.equal(signalSource.listenerCount('SIGINT'), 0)
+  assert.equal(signalSource.listenerCount('SIGTERM'), 0)
+  assert.equal(clock.size, 0)
 })
 
 test('runs subcommands serially and rejects non-empty clean status without leaking paths', async () => {
