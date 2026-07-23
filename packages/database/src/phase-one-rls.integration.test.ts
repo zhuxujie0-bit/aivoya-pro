@@ -140,12 +140,66 @@ describe('phase one runtime-role RLS matrix', () => {
   })
 
   it('rejects cross-tenant composite links through both runtime roles', async () => {
-    await expect(runtimeTransaction(app, tenantA, (tx) => tx.productFile.create({
+    const suffix = randomUUID()
+    const freshUpload = await admin.fileUpload.create({
+      data: {
+        tenantId: tenantA.tenantId,
+        providerKey: 'test',
+        providerUploadId: `provider-composite-${suffix}`,
+        objectKey: `tenants/${tenantA.tenantId}/uploads/${suffix}/fresh.pdf`,
+        originalName: 'fresh.pdf',
+        declaredMimeType: 'application/pdf',
+        declaredSize: 1n,
+        detectedMimeType: 'application/pdf',
+        verifiedSize: 1n,
+        sha256: 'f'.repeat(64),
+        status: 'COMPLETED',
+        partSize: 5_242_880n,
+        partCount: 1,
+        expiresAt: new Date(Date.now() + 60_000),
+        completedAt: new Date(),
+        createdById: tenantA.actorId,
+      },
+    })
+    const freshBackgroundJob = await admin.backgroundJob.create({
+      data: {
+        tenantId: tenantA.tenantId,
+        type: 'content.generate-text.v1',
+        businessKey: `phase-one-rls-composite:${suffix}`,
+        requestedById: tenantA.actorId,
+        requestId: randomUUID(),
+        input: { purpose: 'composite-isolation' },
+        maxAttempts: 5,
+      },
+    })
+    const freshGenerationRecord = await admin.generationRecord.create({
+      data: {
+        tenantId: tenantA.tenantId,
+        backgroundJobId: freshBackgroundJob.id,
+        purpose: 'EMAIL',
+        promptTemplateKey: 'evidence_bound_text_generation',
+        promptTemplateVersion: '1.0.0',
+        requestHash: 'e'.repeat(64),
+        requestSnapshot: { purpose: 'composite-isolation' },
+        reservedUnits: 1n,
+        createdById: tenantA.actorId,
+      },
+    })
+
+    expect(freshUpload.consumedAt).toBeNull()
+    await expect(admin.productFile.count({
+      where: { tenantId: tenantA.tenantId, uploadId: freshUpload.id },
+    })).resolves.toBe(0)
+    await expect(admin.generationInput.count({
+      where: { generationRecordId: freshGenerationRecord.id },
+    })).resolves.toBe(0)
+
+    const appError = await captureRejection(runtimeTransaction(app, tenantA, (tx) => tx.productFile.create({
       data: {
         tenantId: tenantA.tenantId,
         productId: tenantB.productId,
-        uploadId: tenantA.uploadId,
-        objectKey: `tenants/${tenantA.tenantId}/forbidden/${randomUUID()}`,
+        uploadId: freshUpload.id,
+        objectKey: freshUpload.objectKey,
         originalName: 'forbidden.pdf',
         mimeType: 'application/pdf',
         size: 1n,
@@ -153,25 +207,60 @@ describe('phase one runtime-role RLS matrix', () => {
         kind: 'DOCUMENT',
         createdById: tenantA.actorId,
       },
-    }))).rejects.toThrow()
+    })))
+    expect(appError).toMatchObject({
+      code: 'P2003',
+      meta: {
+        driverAdapterError: {
+          cause: {
+            constraint: { index: 'product_files_tenant_id_product_id_fkey' },
+            kind: 'ForeignKeyConstraintViolation',
+            originalCode: '23503',
+          },
+        },
+        modelName: 'ProductFile',
+      },
+    })
 
-    await expect(runtimeTransaction(worker, tenantA, (tx) => tx.generationInput.create({
+    const workerError = await captureRejection(runtimeTransaction(worker, tenantA, (tx) => tx.generationInput.create({
       data: {
         tenantId: tenantA.tenantId,
-        generationRecordId: tenantA.generationRecordId,
+        generationRecordId: freshGenerationRecord.id,
         knowledgeVersionId: tenantB.knowledgeVersionId,
-        ordinal: 1,
+        ordinal: 0,
       },
-    }))).rejects.toThrow()
+    })))
+    expect(workerError).toMatchObject({
+      code: 'P2003',
+      meta: {
+        driverAdapterError: {
+          cause: {
+            constraint: { index: 'generation_inputs_tenant_id_knowledge_version_id_fkey' },
+            kind: 'ForeignKeyConstraintViolation',
+            originalCode: '23503',
+          },
+        },
+        modelName: 'GenerationInput',
+      },
+    })
 
     await expect(admin.productFile.count({
-      where: { tenantId: tenantA.tenantId, objectKey: { contains: '/forbidden/' } },
+      where: { tenantId: tenantA.tenantId, uploadId: freshUpload.id },
     })).resolves.toBe(0)
     await expect(admin.generationInput.count({
-      where: { generationRecordId: tenantA.generationRecordId },
-    })).resolves.toBe(1)
+      where: { generationRecordId: freshGenerationRecord.id },
+    })).resolves.toBe(0)
   })
 })
+
+async function captureRejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise
+  } catch (error) {
+    return error
+  }
+  throw new Error('Expected operation to reject')
+}
 
 async function runtimeTransaction<T>(
   client: DatabaseClient,

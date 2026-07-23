@@ -294,6 +294,10 @@ describe('phase one cross-tenant and permission matrix', () => {
     const reviewer = tenantA.reviewer
     const d = tenantA.domain
     const before = await durableState()
+    expect(before).toHaveProperty(`tenants.${tenantA.tenantId}.rows.products`)
+    expect(before).toHaveProperty(`tenants.${tenantB.tenantId}.rows.products`)
+    expect(before).toHaveProperty(`tenants.${tenantA.tenantId}.quotaBuckets`)
+    expect(before).toHaveProperty(`tenants.${tenantB.tenantId}.outbox`)
     const denied: Array<{
       method: HttpMethod
       path: string
@@ -410,36 +414,113 @@ describe('phase one cross-tenant and permission matrix', () => {
   }
 
   async function durableState() {
-    const [tenantAState, tenantBState] = await Promise.all([
+    const tenantIds = [tenantA.tenantId, tenantB.tenantId]
+    const snapshots = await Promise.all(tenantIds.map(snapshotTenant))
+    return normalizeSnapshot({
+      tenants: Object.fromEntries(snapshots.map((snapshot, index) => [tenantIds[index], snapshot])),
+    })
+  }
+
+  async function snapshotTenant(tenantId: string) {
+    const where = { tenantId }
+    const [
+      products,
+      uploads,
+      productFiles,
+      knowledge,
+      folders,
+      assets,
+      backgroundJobs,
+      generations,
+      quotaBuckets,
+      quotaLedger,
+      audit,
+      outbox,
+      counts,
+    ] = await Promise.all([
+      db.product.findMany({ where, orderBy: { id: 'asc' } }),
+      db.fileUpload.findMany({ where, orderBy: { id: 'asc' } }),
+      db.productFile.findMany({ where, orderBy: { id: 'asc' } }),
+      db.knowledgeEntry.findMany({ where, orderBy: { id: 'asc' } }),
+      db.assetFolder.findMany({ where, orderBy: { id: 'asc' } }),
+      db.contentAsset.findMany({ where, orderBy: { id: 'asc' } }),
+      db.backgroundJob.findMany({ where, orderBy: { id: 'asc' } }),
+      db.generationRecord.findMany({ where, orderBy: { id: 'asc' } }),
+      db.quotaBucket.findMany({
+        where,
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          entitlementKey: true,
+          periodKey: true,
+          limitValue: true,
+          reservedValue: true,
+          usedValue: true,
+          updatedAt: true,
+        },
+      }),
+      db.usageLedger.findMany({ where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
+      db.auditEvent.findMany({ where, orderBy: [{ occurredAt: 'asc' }, { id: 'asc' }] }),
+      db.outboxEvent.findMany({ where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
       Promise.all([
-        db.product.count({ where: { tenantId: tenantA.tenantId } }),
-        db.productFile.count({ where: { tenantId: tenantA.tenantId } }),
-        db.knowledgeVersion.count({ where: { tenantId: tenantA.tenantId } }),
-        db.contentAssetVersion.count({ where: { tenantId: tenantA.tenantId } }),
-        db.generationRecord.count({ where: { tenantId: tenantA.tenantId } }),
-        db.usageLedger.count({ where: { tenantId: tenantA.tenantId } }),
-        db.auditEvent.count({ where: { tenantId: tenantA.tenantId } }),
-      ]),
-      Promise.all([
-        db.product.findUniqueOrThrow({
-          where: { id: tenantB.domain.productId },
-          select: { status: true, version: true },
-        }),
-        db.knowledgeEntry.findUniqueOrThrow({
-          where: { id: tenantB.domain.factEntryId },
-          select: { status: true, version: true, currentVersionNumber: true },
-        }),
-        db.assetFolder.findUniqueOrThrow({
-          where: { id: tenantB.domain.folderId },
-          select: { status: true, version: true },
-        }),
-        db.contentAsset.findUniqueOrThrow({
-          where: { id: tenantB.domain.assetId },
-          select: { status: true, version: true, currentVersionNumber: true },
-        }),
+        db.product.count({ where }),
+        db.fileUpload.count({ where }),
+        db.productFile.count({ where }),
+        db.parseJob.count({ where }),
+        db.knowledgeEntry.count({ where }),
+        db.knowledgeVersion.count({ where }),
+        db.knowledgeEvidence.count({ where }),
+        db.brandProfile.count({ where }),
+        db.brandProfileVersion.count({ where }),
+        db.assetFolder.count({ where }),
+        db.contentAsset.count({ where }),
+        db.contentAssetVersion.count({ where }),
+        db.backgroundJob.count({ where }),
+        db.generationRecord.count({ where }),
+        db.generationInput.count({ where }),
+        db.quotaBucket.count({ where }),
+        db.usageLedger.count({ where }),
+        db.auditEvent.count({ where }),
+        db.outboxEvent.count({ where }),
       ]),
     ])
-    return { tenantAState, tenantBState }
+    return {
+      rows: {
+        products,
+        uploads,
+        productFiles,
+        knowledge,
+        folders,
+        assets,
+        backgroundJobs,
+        generations,
+      },
+      counts: {
+        products: counts[0],
+        uploads: counts[1],
+        productFiles: counts[2],
+        parseJobs: counts[3],
+        knowledgeEntries: counts[4],
+        knowledgeVersions: counts[5],
+        knowledgeEvidence: counts[6],
+        brandProfiles: counts[7],
+        brandProfileVersions: counts[8],
+        folders: counts[9],
+        assets: counts[10],
+        assetVersions: counts[11],
+        backgroundJobs: counts[12],
+        generations: counts[13],
+        generationInputs: counts[14],
+        quotaBuckets: counts[15],
+        quotaLedger: counts[16],
+        audit: counts[17],
+        outbox: counts[18],
+      },
+      quotaBuckets,
+      quotaLedger,
+      audit,
+      outbox,
+    }
   }
 
   async function seedTenant(label: string): Promise<TenantFixture> {
@@ -818,4 +899,18 @@ function config() {
     S3_BUCKET: 'aivoya-test',
     S3_FORCE_PATH_STYLE: 'true',
   }, 'api')
+}
+
+function normalizeSnapshot(value: unknown): unknown {
+  if (typeof value === 'bigint') return value.toString()
+  if (value instanceof Date) return value.toISOString()
+  if (Array.isArray(value)) return value.map(normalizeSnapshot)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, nested]) => [key, normalizeSnapshot(nested)]),
+    )
+  }
+  return value
 }
