@@ -72,6 +72,7 @@ const SENSITIVE_FIELDS = new Set([
 ])
 const SIGNING_METHODS = new Set(['signPart', 'signDownload', 'getSignedUrl'])
 const ALLOWED_ENV_NAMES = new Set([
+  'APOLLO_API_KEY',
   'AIVOYA_BOOTSTRAP_PASSWORD',
   'AIVOYA_MIGRATOR_PASSWORD',
   'AIVOYA_APP_PASSWORD',
@@ -80,11 +81,16 @@ const ALLOWED_ENV_NAMES = new Set([
   'DATABASE_DIRECT_URL',
   'DATABASE_URL',
   'DEV_SEED_PASSWORD',
+  'EMAIL_VERIFIER_API_KEY',
+  'IMPORTYETI_API_KEY',
   'LLM_API_KEY',
   'MINIO_ROOT_PASSWORD',
   'MINIO_ROOT_USER',
+  'OPENAI_API_KEY',
+  'OUTSCRAPER_API_KEY',
   'S3_ACCESS_KEY_ID',
   'S3_SECRET_ACCESS_KEY',
+  'ZEROBOUNCE_API_KEY',
 ])
 const PLACEHOLDER_PATTERN = /(?:change|example|local|dev|test|dummy|invalid|replace|your)/iu
 const CREDENTIAL_SIGNATURES = [

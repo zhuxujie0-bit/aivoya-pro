@@ -18,7 +18,9 @@ export async function verifyWebContract(root) {
 
   const [viteConfig, main, app, manifest] = files
   if (!viteConfig.includes("base: './'")) errors.push("Vite base must remain './'")
-  if (!viteConfig.includes('plugins: [inspectAttr(), react(), viteSingleFile()]')) errors.push('Vite plugin order changed')
+  if (!viteConfig.includes('plugins: [inspectAttr(), react(), viteSingleFile(), buyerIntelligenceApiPlugin(env)]')) {
+    errors.push('Vite plugin order changed')
+  }
   if (!viteConfig.includes('port: 3344')) errors.push('Web port must be 3344')
   if (!viteConfig.includes('strictPort: true')) errors.push('Web strictPort must be enabled')
   if (!main.includes('<HashRouter>')) errors.push('HashRouter is missing')

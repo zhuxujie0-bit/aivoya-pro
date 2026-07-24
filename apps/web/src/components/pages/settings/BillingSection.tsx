@@ -1,8 +1,13 @@
 import { motion } from 'framer-motion'
-import { Bot, Plus } from 'lucide-react'
+import { Bot, Database, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { fmtNum } from '@/data/mock'
 import { Button } from '@/components/ui/button'
+import {
+  buildBuyerUsageSnapshot,
+  getBuyerCampaignHandoffs,
+  getSavedBuyerLeads,
+} from '@/lib/buyer-intelligence'
 import { USAGE_BARS } from './data'
 import { SettingsSection } from './Section'
 import { cn } from '@/lib/utils'
@@ -11,6 +16,15 @@ const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
 /** Section 5 — 用量与账单 */
 export function BillingSection() {
+  const savedBuyerLeads = getSavedBuyerLeads()
+  const buyerCampaignDrafts = getBuyerCampaignHandoffs()
+  const buyerUsage = buildBuyerUsageSnapshot({
+    savedBuyerCount: savedBuyerLeads.length,
+    campaignDraftCount: buyerCampaignDrafts.length,
+    uniqueSearchCount: new Set([...savedBuyerLeads.map((lead) => lead.searchJobId), ...buyerCampaignDrafts.map((handoff) => handoff.searchJobId)]).size,
+    cacheHitCount: Math.max(0, savedBuyerLeads.length + buyerCampaignDrafts.length - new Set(savedBuyerLeads.map((lead) => lead.buyer.id ?? lead.buyer.name)).size),
+  })
+
   return (
     <div className="flex flex-col gap-4">
       {/* 当前计划卡（深底） */}
@@ -68,6 +82,27 @@ export function BillingSection() {
               </div>
             )
           })}
+        </div>
+
+        <div className="mt-5 rounded-md border border-pine-100 bg-pine-50/60 p-4">
+          <div className="mb-3 flex items-center gap-2">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-white text-pine-700">
+              <Database size={15} />
+            </span>
+            <div>
+              <p className="text-body-sm font-semibold text-sand-900">买家情报 demo 用量</p>
+              <p className="text-caption text-sand-600">Search → 线索池 → 活动草稿的本地缓存统计</p>
+            </div>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-4">
+            {buyerUsage.cards.map((card) => (
+              <div key={card.label} className="rounded-md border border-pine-100 bg-white p-3">
+                <p className="text-caption text-sand-500">{card.label}</p>
+                <p className="mt-1 font-mono text-h3 text-pine-800">{card.value}</p>
+                <p className="mt-0.5 text-caption text-sand-500">{card.note}</p>
+              </div>
+            ))}
+          </div>
         </div>
 
         {/* 附加服务 */}

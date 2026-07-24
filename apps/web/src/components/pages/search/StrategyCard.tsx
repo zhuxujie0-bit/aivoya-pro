@@ -7,13 +7,23 @@ import { toast } from 'sonner'
 import { AgentAvatar, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { publicProviderLabel } from '@/lib/user-facing-provider-labels'
 import { SEARCH_SOURCES, type SearchStrategy } from './data'
+import type { BuyerSearchUsageEstimateResult } from './buyer-connected-workflow'
 
 const SOURCE_ICONS: Record<string, LucideIcon> = {
+  importyeti: Database,
   google: SearchIcon,
   maps: MapPin,
   linkedin: Linkedin,
   apollo: Database,
+}
+
+const SOURCE_MODE_LABELS: Record<string, string> = {
+  importyeti: '演示数据',
+  google: '手动包',
+  apollo: '手动包',
+  linkedin: '手动包',
 }
 
 const colVariants = {
@@ -27,12 +37,13 @@ const colVariants = {
 
 interface StrategyCardProps {
   strategy: SearchStrategy
+  usageEstimate?: BuyerSearchUsageEstimateResult | null
   onStart: () => void
   onAdjust: () => void
 }
 
 /** 搜索策略卡（search.md Section 2：目标画像 / 搜索源 / 关键词矩阵 / 预估） */
-export function StrategyCard({ strategy, onStart, onAdjust }: StrategyCardProps) {
+export function StrategyCard({ strategy, usageEstimate, onStart, onAdjust }: StrategyCardProps) {
   const profileRows = [
     { icon: Building2, label: '行业', value: strategy.industry },
     { icon: User, label: '角色', value: strategy.role },
@@ -97,14 +108,16 @@ export function StrategyCard({ strategy, onStart, onAdjust }: StrategyCardProps)
                       initial={{ scale: 0 }}
                       animate={{ scale: 1 }}
                       transition={{ delay: 0.5 + 0.15 * i, duration: 0.25, ease: [0.34, 1.56, 0.64, 1] }}
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-success"
-                      title="就绪"
-                    />
+                      className="shrink-0 rounded-full bg-pine-50 px-1.5 py-0.5 text-[10px] text-pine-700"
+                      title={SOURCE_MODE_LABELS[s.key] ?? '可用'}
+                    >
+                      {SOURCE_MODE_LABELS[s.key] ?? '可用'}
+                    </motion.span>
                   </div>
                 )
               })}
             </div>
-            <p className="mt-2 text-caption text-success">4 源就绪 · 可并行调度</p>
+            <p className="mt-2 text-caption text-success">演示不消耗 live credits · 可生成联系人、公开网页与职业网络查询包</p>
           </motion.div>
 
           {/* 关键词矩阵 */}
@@ -151,9 +164,22 @@ export function StrategyCard({ strategy, onStart, onAdjust }: StrategyCardProps)
               </li>
               <li className="flex items-center gap-2">
                 <Coins size={13} className="shrink-0 text-sand-400" />
-                消耗额度 <span className="font-mono font-medium text-sand-800">42</span> credits
+                {usageEstimate ? (
+                  <>
+                    预计消耗 <span className="font-mono font-medium text-sand-800">{usageEstimate.estimate.credits}</span> credits
+                  </>
+                ) : (
+                  <>
+                    演示消耗 <span className="font-mono font-medium text-sand-800">0</span> live credits
+                  </>
+                )}
               </li>
             </ul>
+            {usageEstimate && (
+              <p className="mt-2 rounded-md bg-pine-50 px-2 py-1 text-caption text-pine-700">
+                {publicProviderLabel(usageEstimate.estimate.providerId)} 已预估 · {usageEstimate.policy.canExecute ? '可执行' : '已被用量策略拦截'}
+              </p>
+            )}
           </motion.div>
         </div>
 
@@ -161,13 +187,13 @@ export function StrategyCard({ strategy, onStart, onAdjust }: StrategyCardProps)
           <TooltipProvider delayDuration={200}>
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button className="cursor-pointer bg-amber-500 text-pine-950 hover:bg-amber-400" onClick={onStart}>
+                <Button className="cursor-pointer bg-amber-500 text-white hover:bg-amber-400" onClick={onStart}>
                   <Radar size={15} />
                   开始搜索
                 </Button>
               </TooltipTrigger>
               <TooltipContent className="bg-pine-950 text-caption text-white">
-                本次搜索消耗 42 credits，可随时取消
+                当前使用演示数据能力，不消耗外部 credits
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>

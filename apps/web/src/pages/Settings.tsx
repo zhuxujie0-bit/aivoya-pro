@@ -4,6 +4,7 @@ import { Toaster } from '@/components/ui/sonner'
 import { SettingsNav, SettingsNavMobile } from '@/components/pages/settings/SettingsNav'
 import { TeamSection } from '@/components/pages/settings/TeamSection'
 import { IntegrationsSection } from '@/components/pages/settings/IntegrationsSection'
+import { BuyerIntelligenceProviderSection } from '@/components/pages/settings/BuyerIntelligenceProviderSection'
 import { ComplianceSection } from '@/components/pages/settings/ComplianceSection'
 import { BrandSection } from '@/components/pages/settings/BrandSection'
 import { BillingSection } from '@/components/pages/settings/BillingSection'
@@ -27,6 +28,7 @@ export default function Settings() {
         <div className="flex w-full max-w-[880px] flex-col gap-4">
           <TeamSection />
           <IntegrationsSection />
+          <BuyerIntelligenceProviderSection />
           <ComplianceSection />
           <BrandSection />
           <BillingSection />

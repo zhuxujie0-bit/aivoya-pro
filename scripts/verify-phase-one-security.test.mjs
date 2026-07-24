@@ -252,6 +252,21 @@ test('credential signatures and named literals fail across backend/tooling scope
 
 test('environment and Compose placeholder exceptions are exact and confined', () => {
   assert.equal(rules(scan([{ path: '.env.example', content: `LLM_API_KEY=replace-me\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
+  for (const key of [
+    'IMPORTYETI_API_KEY',
+    'APOLLO_API_KEY',
+    'OUTSCRAPER_API_KEY',
+    'EMAIL_VERIFIER_API_KEY',
+    'ZEROBOUNCE_API_KEY',
+    'OPENAI_API_KEY',
+  ]) {
+    assert.equal(
+      rules(scan([{ path: '.env.example', content: `${key}=replace-with-provider-api-key\n` }]))
+        .includes('CREDENTIAL_LIKE_LITERAL'),
+      false,
+      `${key} should allow an explicit example placeholder`,
+    )
+  }
   assert.equal(rules(scan([{ path: 'docker-compose.yml', content: `environment:\n  POSTGRES_PASSWORD: \${AIVOYA_APP_PASSWORD:-change-local}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
   assert.equal(rules(scan([{ path: 'docker-compose.yml', content: `environment:\n  - POSTGRES_PASSWORD=\${AIVOYA_APP_PASSWORD:-change-local}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
   assert.equal(rules(scan([{ path: 'docker-compose.yml', content: `environment:\n  POSTGRES_PASSWORD: \${AIVOYA_APP_PASSWORD}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)

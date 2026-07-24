@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, MailCheck, Phone, ShieldCheck, Ship, Target, Upload,
+  ChevronDown, ChevronLeft, ChevronRight, MailCheck, Megaphone, Phone, RefreshCw, ShieldCheck, Ship, Sparkles, Target, Upload,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
@@ -17,7 +17,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { fmtNum, KPI } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
-  ALL_COUNTRIES, ALL_SOURCES, ALL_STAGES, LEADS, SCORE_BANDS,
+  ALL_COUNTRIES, ALL_SOURCES, ALL_STAGES, SCORE_BANDS, getLeadsWithSavedBuyerIntelligence,
   type Lead, type LeadStageEx, type ScoreBand,
 } from '@/components/pages/leads/leads-data'
 import { LeadsTable, type SortKey, type SortState } from '@/components/pages/leads/LeadsTable'
@@ -25,6 +25,12 @@ import { LeadDrawer } from '@/components/pages/leads/LeadDrawer'
 import { BatchBar } from '@/components/pages/leads/BatchBar'
 import { MultiSelect } from '@/components/pages/leads/MultiSelect'
 import { ImportCsvDialog } from '@/components/pages/leads/ImportCsvDialog'
+import { listTask3Leads, normalizeTask3ApiBaseUrl } from '@/lib/search-leads/client'
+import { task3LeadToLead } from '@/components/pages/leads/task3-leads-adapter'
+import { VOYA_IMPORTED_LEAD_TOTAL, VOYA_VISIBLE_LEAD_LIMIT } from '@/components/pages/leads/voya-lead-library'
+import {
+  LEADS_PAGE_SIZE_OPTIONS, paginateItems, paginationWindow, parseLeadPageSize, type LeadsPageSize,
+} from '@/components/pages/leads/pagination'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -65,7 +71,7 @@ function toggleInSet<T>(set: ReadonlySet<T>, v: T): Set<T> {
 
 export default function Leads() {
   const navigate = useNavigate()
-  const [leads, setLeads] = useState<Lead[]>(() => [...LEADS])
+  const [leads, setLeads] = useState<Lead[]>(() => getLeadsWithSavedBuyerIntelligence())
   const [tab, setTab] = useState<TabKey>('pool')
   const [search, setSearch] = useState('')
   const [verifReq, setVerifReq] = useState<ReadonlySet<number>>(new Set())
@@ -81,6 +87,9 @@ export default function Leads() {
   const [verifying, setVerifying] = useState<ReadonlySet<string>>(new Set())
   const [importOpen, setImportOpen] = useState(false)
   const [explainerOpen, setExplainerOpen] = useState(true)
+  const [syncingTask3Leads, setSyncingTask3Leads] = useState(false)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState<LeadsPageSize>(20)
 
   /* ---------- 筛选 + 排序 ---------- */
   const filtered = useMemo(() => {
@@ -104,6 +113,12 @@ export default function Leads() {
     })
     return list
   }, [leads, tab, search, verifReq, scoreBand, countries, stages, sources, sort])
+
+  const paginated = useMemo(() => paginateItems(filtered, page, pageSize), [filtered, page, pageSize])
+  const pageNumbers = useMemo(
+    () => paginationWindow(paginated.currentPage, paginated.totalPages, 5),
+    [paginated.currentPage, paginated.totalPages],
+  )
 
   const chips: FilterChip[] = useMemo(() => {
     const out: FilterChip[] = []
@@ -129,6 +144,7 @@ export default function Leads() {
     setCountries(new Set())
     setStages(new Set())
     setSources(new Set())
+    setPage(1)
   }
 
   /* ---------- 排序 / 选择 ---------- */
@@ -137,9 +153,13 @@ export default function Leads() {
 
   const toggleSelectAll = () => {
     setSelected((prev) => {
-      const allSelected = filtered.length > 0 && filtered.every((l) => prev.has(l.id))
-      if (allSelected) return new Set<string>()
-      return new Set([...prev, ...filtered.map((l) => l.id)])
+      const allSelected = paginated.items.length > 0 && paginated.items.every((l) => prev.has(l.id))
+      if (allSelected) {
+        const next = new Set(prev)
+        paginated.items.forEach((lead) => next.delete(lead.id))
+        return next
+      }
+      return new Set([...prev, ...paginated.items.map((l) => l.id)])
     })
   }
 
@@ -198,7 +218,34 @@ export default function Leads() {
     toast.success(`已删除 ${ids.size} 条线索`, { description: '仅影响当前演示视图，30 天内可在回收站恢复' })
   }
 
+  const syncTask3Leads = async () => {
+    if (syncingTask3Leads) return
+    setSyncingTask3Leads(true)
+    try {
+      const response = await listTask3Leads({
+        apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
+      })
+      if (!response.ok) throw new Error(response.error?.message || '真实数据线索同步失败')
+      const incoming = response.leads.map(task3LeadToLead)
+      setLeads((prev) => {
+        const incomingIds = new Set(incoming.map((lead) => lead.id))
+        return [...incoming, ...prev.filter((lead) => !incomingIds.has(lead.id))]
+      })
+      toast.success(`已同步 ${incoming.length} 条真实数据线索`, {
+        description: incoming.length > 0 ? '可继续运行三级验证或加入触达活动。' : '当前还没有通过 Task 3 入池的线索。',
+      })
+    } catch (error) {
+      toast.error('同步真实数据失败', {
+        description: error instanceof Error ? error.message : '请确认后端服务已启动',
+      })
+    } finally {
+      setSyncingTask3Leads(false)
+    }
+  }
+
   const selectedLeads = leads.filter((l) => selected.has(l.id))
+  const buyerIntelligenceLeads = leads.filter((lead) => lead.source === '买家情报')
+  const voyaLeads = leads.filter((lead) => lead.source === 'Voya')
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
@@ -228,6 +275,10 @@ export default function Leads() {
               <Upload size={14} />
               导入 CSV
             </Button>
+            <Button variant="outline" onClick={() => void syncTask3Leads()} disabled={syncingTask3Leads}>
+              <RefreshCw size={14} className={syncingTask3Leads ? 'animate-spin' : undefined} />
+              同步真实数据
+            </Button>
             <Button
               variant="outline"
               onClick={() => runVerification(new Set(filtered.map((l) => l.id)))}
@@ -248,6 +299,60 @@ export default function Leads() {
         }
       />
 
+      {buyerIntelligenceLeads.length > 0 && (
+        <motion.section
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, delay: 0.04, ease: EASE }}
+          className="mb-4 rounded-lg border border-pine-200 bg-white p-4 shadow-card"
+          aria-label="买家情报线索下一步"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-pine-50 text-pine-700">
+              <Sparkles size={18} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-body-sm font-semibold text-sand-900">已保存 {buyerIntelligenceLeads.length} 条买家情报线索</p>
+              <p className="mt-0.5 text-caption text-sand-600">
+                这些线索来自客户搜索，已保留进口证据、推荐角色和触达角度。下一步可补全联系人或进入多渠道触达。
+              </p>
+            </div>
+            <Button variant="outline" className="cursor-pointer border-sand-300 text-sand-700" onClick={() => setSources(new Set(['买家情报']))}>
+              只看买家情报
+            </Button>
+            <Button className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => navigate('/campaigns')}>
+              <Megaphone size={14} />
+              去创建触达
+            </Button>
+          </div>
+        </motion.section>
+      )}
+
+      {voyaLeads.length > 0 && (
+        <motion.section
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, delay: 0.06, ease: EASE }}
+          className="mb-4 rounded-lg border border-info/20 bg-white p-4 shadow-card"
+          aria-label="Voya 线索库"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-info-bg text-info">
+              <Sparkles size={18} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-body-sm font-semibold text-sand-900">已导入 Voya 线索库</p>
+              <p className="mt-0.5 text-caption text-sand-600">
+                保留 Voya 的公司、联系人、邮箱、国家、行业、职位、来源、验证状态、ICP 分数和阶段字段；当前页面展示前 {fmtNum(VOYA_VISIBLE_LEAD_LIMIT)} 条，完整生成库 {fmtNum(VOYA_IMPORTED_LEAD_TOTAL)} 条可用于后续持久化导入。
+              </p>
+            </div>
+            <Button variant="outline" className="cursor-pointer border-sand-300 text-sand-700" onClick={() => setSources(new Set(['Voya']))}>
+              只看 Voya
+            </Button>
+          </div>
+        </motion.section>
+      )}
+
       {/* Section 1 — Tabs + 统计条 */}
       <motion.div
         initial={{ opacity: 0, y: 12 }}
@@ -265,7 +370,10 @@ export default function Leads() {
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setTab(t.key)}
+                  onClick={() => {
+                    setTab(t.key)
+                    setPage(1)
+                  }}
                   className={cn(
                     'relative cursor-pointer px-3 py-2 text-body-sm transition-colors duration-fast',
                     active ? 'font-medium text-pine-800' : 'text-sand-500 hover:text-sand-800',
@@ -368,7 +476,10 @@ export default function Leads() {
             <FilterBar
               searchPlaceholder="搜索公司 / 联系人"
               searchValue={search}
-              onSearchChange={setSearch}
+              onSearchChange={(value) => {
+                setSearch(value)
+                setPage(1)
+              }}
               chips={chips}
               onReset={hasFilter ? resetFilters : undefined}
               total={filtered.length}
@@ -383,7 +494,10 @@ export default function Leads() {
                             <TooltipTrigger asChild>
                               <button
                                 type="button"
-                                onClick={() => setVerifReq((s) => toggleInSet(s, f.idx))}
+                                onClick={() => {
+                                  setVerifReq((s) => toggleInSet(s, f.idx))
+                                  setPage(1)
+                                }}
                                 aria-pressed={active}
                                 aria-label={`要求${f.label}通过`}
                                 className={cn(
@@ -402,7 +516,13 @@ export default function Leads() {
                       })}
                     </div>
                   </TooltipProvider>
-                  <Select value={scoreBand} onValueChange={(v) => setScoreBand(v as ScoreBand)}>
+                  <Select
+                    value={scoreBand}
+                    onValueChange={(v) => {
+                      setScoreBand(v as ScoreBand)
+                      setPage(1)
+                    }}
+                  >
                     <SelectTrigger className="h-9 border-sand-300 bg-white text-body-sm text-sand-700">
                       <SelectValue placeholder="评分区间" />
                     </SelectTrigger>
@@ -417,19 +537,28 @@ export default function Leads() {
                     label="国家"
                     options={ALL_COUNTRIES}
                     selected={countries}
-                    onToggle={(v) => setCountries((s) => toggleInSet(s, v))}
+                    onToggle={(v) => {
+                      setCountries((s) => toggleInSet(s, v))
+                      setPage(1)
+                    }}
                   />
                   <MultiSelect
                     label="阶段"
                     options={ALL_STAGES}
                     selected={stages}
-                    onToggle={(v) => setStages((s) => toggleInSet(s, v as LeadStageEx))}
+                    onToggle={(v) => {
+                      setStages((s) => toggleInSet(s, v as LeadStageEx))
+                      setPage(1)
+                    }}
                   />
                   <MultiSelect
                     label="来源"
                     options={ALL_SOURCES}
                     selected={sources}
-                    onToggle={(v) => setSources((s) => toggleInSet(s, v))}
+                    onToggle={(v) => {
+                      setSources((s) => toggleInSet(s, v))
+                      setPage(1)
+                    }}
                   />
                 </>
               }
@@ -447,7 +576,7 @@ export default function Leads() {
           ) : (
             <>
               <LeadsTable
-                leads={filtered}
+                leads={paginated.items}
                 selected={selected}
                 onToggleSelect={(id) => setSelected((s) => toggleInSet(s, id))}
                 onToggleSelectAll={toggleSelectAll}
@@ -465,27 +594,63 @@ export default function Leads() {
                 onRowAction={onRowAction}
               />
               {/* 分页 */}
-              <div className="flex items-center justify-between border-t border-sand-200 px-4 py-2.5">
-                <span className="text-caption text-sand-500">
-                  每页 20 条 · 本页 {filtered.length} 条
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sand-200 px-4 py-2.5">
+                <div className="flex flex-wrap items-center gap-2 text-caption text-sand-500">
+                  <span>
+                    共 {fmtNum(filtered.length)} 条 · 显示 {fmtNum(paginated.startItem)}-{fmtNum(paginated.endItem)}
+                  </span>
+                  <Select
+                    value={String(pageSize)}
+                    onValueChange={(value) => {
+                      setPageSize(parseLeadPageSize(value))
+                      setPage(1)
+                    }}
+                  >
+                    <SelectTrigger aria-label="选择每页线索数量" className="h-8 w-[116px] border-sand-300 bg-white text-caption text-sand-700">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {LEADS_PAGE_SIZE_OPTIONS.map((size) => (
+                        <SelectItem key={size} value={String(size)}>
+                          {size} 条/页
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    disabled
+                    disabled={paginated.currentPage <= 1}
+                    onClick={() => setPage(Math.max(1, paginated.currentPage - 1))}
                     aria-label="上一页"
-                    className="flex h-7 w-7 cursor-not-allowed items-center justify-center rounded-md text-sand-300"
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
                   >
                     <ChevronLeft size={14} />
                   </button>
-                  <span className="flex h-7 min-w-7 items-center justify-center rounded-md bg-pine-800 px-2 font-mono text-caption text-white">
-                    1
-                  </span>
+                  {pageNumbers.map((pageNumber) => (
+                    <button
+                      key={pageNumber}
+                      type="button"
+                      onClick={() => setPage(pageNumber)}
+                      aria-label={`第 ${pageNumber} 页`}
+                      aria-current={pageNumber === paginated.currentPage ? 'page' : undefined}
+                      className={cn(
+                        'flex h-8 min-w-8 cursor-pointer items-center justify-center rounded-md px-2 font-mono text-caption transition-colors',
+                        pageNumber === paginated.currentPage
+                          ? 'bg-pine-800 text-white'
+                          : 'text-sand-600 hover:bg-sand-100 hover:text-pine-800',
+                      )}
+                    >
+                      {pageNumber}
+                    </button>
+                  ))}
                   <button
                     type="button"
-                    disabled
+                    disabled={paginated.currentPage >= paginated.totalPages}
+                    onClick={() => setPage(Math.min(paginated.totalPages, paginated.currentPage + 1))}
                     aria-label="下一页"
-                    className="flex h-7 w-7 cursor-not-allowed items-center justify-center rounded-md text-sand-300"
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
                   >
                     <ChevronRight size={14} />
                   </button>
