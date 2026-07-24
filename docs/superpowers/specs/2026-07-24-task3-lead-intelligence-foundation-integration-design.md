@@ -1,6 +1,6 @@
 # Aivoya Task 3 Lead Intelligence Foundation Integration Design
 
-> Status: approved direction; written specification awaiting review
+> Status: approved on 2026-07-24; implementation planning authorized
 >
 > Date: 2026-07-24
 >
@@ -249,7 +249,7 @@ All Task 3 business tables contain `tenant_id`, use composite tenant foreign key
 - `LeadStage`: `NEW`, `VERIFIED`, `QUALIFIED`, `IN_CAMPAIGN`, `DISQUALIFIED`
 - `VerificationStatus`: `VERIFIED`, `RISKY`, `UNDELIVERABLE`, `UNKNOWN`
 - `ProviderCallStatus`: `SUCCEEDED`, `FAILED`, `CACHED`
-- `LeadActionType`: `TRADE_PROFILE`, `ENRICHMENT`, `OUTREACH`
+- `LeadActionType`: `VERIFY`, `TRADE_PROFILE`, `ENRICHMENT`, `OUTREACH`
 - `LeadActionStatus`: `PENDING`, `RUNNING`, `SUCCEEDED`, `FAILED`
 
 ### 5.2 Searches and results
