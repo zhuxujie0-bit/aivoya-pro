@@ -1,3 +1,13 @@
 node_modules
 dist
 .DS_Store
+.env
+.env.*
+!.env.example
+*.local
+coverage
+*.tsbuildinfo
+apps/*/package-lock.json
+packages/*/package-lock.json
+packages/database/src/generated
+.worktrees/

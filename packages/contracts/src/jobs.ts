@@ -1,0 +1,71 @@
+import { z } from 'zod'
+
+export const jobTypeSchema = z.enum([
+  'system.test.echo.v1',
+  'product.parse.v1',
+  'content.generate-text.v1',
+])
+export const jobStatusSchema = z.enum([
+  'ACCEPTED', 'QUEUED', 'RUNNING', 'SUCCEEDED', 'DEAD', 'CANCELLED', 'BLOCKED',
+])
+
+export const jobEnvelopeSchema = z.object({
+  jobId: z.string().uuid(),
+  tenantId: z.string().uuid(),
+  generation: z.number().int().nonnegative(),
+  type: jobTypeSchema,
+  schemaVersion: z.literal(1),
+}).strict()
+export type JobEnvelope = z.infer<typeof jobEnvelopeSchema>
+
+export const echoJobInputSchema = z.object({ text: z.string().min(1).max(4096) }).strict()
+export type EchoJobInput = z.infer<typeof echoJobInputSchema>
+
+export const productParseJobInputSchema = z.object({ parseJobId: z.string().uuid() }).strict()
+export type ProductParseJobInput = z.infer<typeof productParseJobInputSchema>
+
+export const generateTextJobInputSchema = z.object({ generationRecordId: z.string().uuid() }).strict()
+export type GenerateTextJobInput = z.infer<typeof generateTextJobInputSchema>
+
+const dateTimeSchema = z.string().datetime({ offset: true })
+
+export const echoJobResultSchema = z.object({ echoed: z.string(), completedAt: dateTimeSchema }).strict()
+export const productParseJobResultSchema = z.object({
+  productId: z.string().uuid(),
+  productFileId: z.string().uuid(),
+  knowledgeVersionCount: z.number().int().nonnegative(),
+}).strict()
+export const generateTextJobResultSchema = z.object({
+  assetId: z.string().uuid(),
+  assetVersionNumber: z.number().int().positive(),
+  generationRecordId: z.string().uuid(),
+}).strict()
+
+export const createEchoJobResponseSchema = z.object({
+  jobId: z.string().uuid(),
+  status: z.literal('ACCEPTED'),
+}).strict()
+
+const jobViewBase = {
+  id: z.string().uuid(),
+  status: jobStatusSchema,
+  generation: z.number().int().nonnegative(),
+  attempts: z.number().int().nonnegative(),
+  progress: z.number().int().min(0).max(100),
+  errorCode: z.string().nullable(),
+  createdAt: dateTimeSchema,
+  updatedAt: dateTimeSchema,
+} as const
+
+export const jobViewSchema = z.discriminatedUnion('type', [
+  z.object({ ...jobViewBase, type: z.literal('system.test.echo.v1'), result: echoJobResultSchema.nullable() }).strict(),
+  z.object({ ...jobViewBase, type: z.literal('product.parse.v1'), result: productParseJobResultSchema.nullable() }).strict(),
+  z.object({ ...jobViewBase, type: z.literal('content.generate-text.v1'), result: generateTextJobResultSchema.nullable() }).strict(),
+])
+export type JobView = z.infer<typeof jobViewSchema>
+
+export const manualRetryResponseSchema = z.object({
+  jobId: z.string().uuid(),
+  generation: z.number().int().positive(),
+  status: z.literal('ACCEPTED'),
+}).strict()

@@ -1,0 +1,260 @@
+import type { ServiceName } from '@aivoya/contracts'
+import { z } from 'zod'
+
+const EnvironmentSchema = z.enum(['development', 'test', 'production'])
+export type AppEnvironment = z.infer<typeof EnvironmentSchema>
+
+export interface NodeConfig {
+  readonly nodeEnv: AppEnvironment
+  readonly appEnv: AppEnvironment
+  readonly serviceName: ServiceName
+  readonly port: number | undefined
+  readonly appVersion: string
+  readonly databaseUrl: string
+  readonly redisUrl: string
+  readonly webOrigin: string
+  readonly devLoginEnabled: boolean
+  readonly trustProxy: boolean
+  readonly logLevel: string
+  readonly readinessRedisRequired: boolean
+  readonly s3HealthUrl: string | undefined
+  readonly mailpitHealthUrl: string | undefined
+  readonly storage: Readonly<{
+    enabled: boolean
+    endpoint: string | undefined
+    region: string | undefined
+    accessKeyId: string | undefined
+    secretAccessKey: string | undefined
+    bucket: string | undefined
+    forcePathStyle: boolean
+    signedUrlTtlSeconds: number
+    uploadTtlSeconds: number
+    maxBytes: number
+    partSizeBytes: number
+    maintenanceIntervalMs: number
+    maintenanceBatchSize: number
+  }>
+  readonly llm: Readonly<{
+    enabled: boolean
+    baseUrl: string | undefined
+    apiKey: string | undefined
+    model: string | undefined
+    timeoutMs: number
+    maxInputCharacters: number
+    maxOutputTokens: number
+  }>
+  readonly sentry: Readonly<{
+    dsn: string | undefined
+    environment: string
+    release: string
+    tracesSampleRate: number
+  }>
+  readonly reliability: Readonly<{
+    bullmqPrefix: string; workerRoles: readonly ('processors' | 'outbox' | 'reconciler')[];
+    workerConcurrency: number; workerGlobalConcurrency: number; jobAttempts: number;
+    jobTimeoutMs: number; jobLockMs: number; jobHeartbeatMs: number;
+    outboxBatchSize: number; outboxPollMs: number; outboxLeaseMs: number;
+    outboxMaxAttempts: number; outboxMaxAgeHours: number; outboxMaxDelayMs: number;
+    reconcileIntervalMs: number; jobStaleAfterMs: number; idempotencyTtlHours: number;
+    idempotencyResponseMaxBytes: number; idempotencyWaitMs: number; eventRetentionDays: number;
+    eventBatchSize: number; eventMaxReplay: number; sseHeartbeatMs: number;
+    sseMaxLifetimeMs: number; sseUserLimit: number; sseTenantLimit: number;
+    sseInstanceLimit: number; sseSessionRevalidateMs: number; sseSlowClientMs: number;
+    sseMaxBufferedFrames: number; sseMaxBufferedBytes: number; sseIdlePollMs: number;
+    faultPoint: string | undefined;
+  }>
+}
+
+const EnvironmentInputSchema = z.object({
+  NODE_ENV: EnvironmentSchema.default('development'),
+  APP_ENV: EnvironmentSchema.default('development'),
+  PORT: z.coerce.number().int().positive().optional(),
+  APP_VERSION: z.string().min(1).default('0.0.0'),
+  DATABASE_URL: z.string().url(),
+  REDIS_URL: z.string().url(),
+  WEB_ORIGIN: z.string().url(),
+  DEV_LOGIN_ENABLED: z.stringbool().default(false),
+  TRUST_PROXY: z.stringbool().default(false),
+  LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
+  SENTRY_DSN: z.string().url().optional(),
+  SENTRY_ENVIRONMENT: z.string().min(1).optional(),
+  SENTRY_RELEASE: z.string().min(1).optional(),
+  SENTRY_TRACES_SAMPLE_RATE: z.coerce.number().min(0).max(1).optional(),
+  READINESS_REDIS_REQUIRED: z.stringbool().default(false),
+  PHASE_ONE_ENABLED: z.stringbool().default(false),
+  S3_ENDPOINT: z.string().url().optional(),
+  S3_REGION: z.string().min(1).optional(),
+  S3_ACCESS_KEY_ID: z.string().min(1).optional(),
+  S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
+  S3_BUCKET: z.string().min(3).max(63).optional(),
+  S3_FORCE_PATH_STYLE: z.stringbool().default(false),
+  S3_SIGNED_URL_TTL_SECONDS: z.coerce.number().int().positive().max(900).default(600),
+  UPLOAD_TTL_SECONDS: z.coerce.number().int().positive().max(86_400).default(86_400),
+  UPLOAD_MAX_BYTES: z.coerce.number().int().positive().max(5_497_558_138_880).default(1_073_741_824),
+  UPLOAD_PART_SIZE_BYTES: z.coerce.number().int().min(5_242_880).max(5_368_709_120).default(8_388_608),
+  UPLOAD_MAINTENANCE_INTERVAL_MS: z.coerce.number().int().min(1_000).max(86_400_000).default(60_000),
+  UPLOAD_MAINTENANCE_BATCH_SIZE: z.coerce.number().int().positive().max(1_000).default(100),
+  LLM_BASE_URL: z.string().url().optional(),
+  LLM_API_KEY: z.string().min(1).optional(),
+  LLM_MODEL: z.string().min(1).optional(),
+  LLM_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(30_000),
+  LLM_MAX_INPUT_CHARACTERS: z.coerce.number().int().positive().max(1_000_000).default(200_000),
+  LLM_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().max(32_768).default(4_096),
+  MAILPIT_HEALTH_URL: z.string().url().optional(),
+  BULLMQ_PREFIX: z.string().min(1).optional(),
+  WORKER_ROLES: z.string().default('processors,outbox,reconciler'),
+  WORKER_CONCURRENCY: z.coerce.number().int().positive().default(4),
+  WORKER_GLOBAL_CONCURRENCY: z.coerce.number().int().positive().default(16),
+  JOB_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  JOB_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  JOB_LOCK_MS: z.coerce.number().int().positive().default(60_000),
+  JOB_HEARTBEAT_MS: z.coerce.number().int().positive().default(10_000),
+  OUTBOX_BATCH_SIZE: z.coerce.number().int().positive().default(100),
+  OUTBOX_POLL_MS: z.coerce.number().int().positive().default(500),
+  OUTBOX_LEASE_MS: z.coerce.number().int().positive().default(30_000),
+  OUTBOX_MAX_ATTEMPTS: z.coerce.number().int().positive().default(20),
+  OUTBOX_MAX_AGE_HOURS: z.coerce.number().int().positive().default(24),
+  OUTBOX_MAX_DELAY_MS: z.coerce.number().int().positive().default(300_000),
+  RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(60_000),
+  JOB_STALE_AFTER_MS: z.coerce.number().int().positive().default(120_000),
+  IDEMPOTENCY_TTL_HOURS: z.coerce.number().int().positive().default(168),
+  IDEMPOTENCY_RESPONSE_MAX_BYTES: z.coerce.number().int().positive().max(65_536).default(65_536),
+  IDEMPOTENCY_WAIT_MS: z.coerce.number().int().positive().default(5_000),
+  EVENT_RETENTION_DAYS: z.coerce.number().int().positive().default(7),
+  EVENT_BATCH_SIZE: z.coerce.number().int().positive().default(100),
+  EVENT_MAX_REPLAY: z.coerce.number().int().positive().default(10_000),
+  SSE_HEARTBEAT_MS: z.coerce.number().int().positive().default(15_000),
+  SSE_MAX_LIFETIME_MS: z.coerce.number().int().positive().default(3_300_000),
+  SSE_USER_LIMIT: z.coerce.number().int().positive().default(5),
+  SSE_TENANT_LIMIT: z.coerce.number().int().positive().default(100),
+  SSE_INSTANCE_LIMIT: z.coerce.number().int().positive().default(500),
+  SSE_SESSION_REVALIDATE_MS: z.coerce.number().int().positive().default(60_000),
+  SSE_SLOW_CLIENT_MS: z.coerce.number().int().positive().default(10_000),
+  SSE_MAX_BUFFERED_FRAMES: z.coerce.number().int().positive().default(256),
+  SSE_MAX_BUFFERED_BYTES: z.coerce.number().int().positive().default(1_048_576),
+  SSE_IDLE_POLL_MS: z.coerce.number().int().positive().default(1_000),
+  AIVOYA_FAULT_POINT: z.string().min(1).optional(),
+}).passthrough()
+
+export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName): NodeConfig {
+  const parsed = EnvironmentInputSchema.parse(env)
+  const port = serviceName === 'api' ? (parsed.PORT ?? 3355) : undefined
+  if (serviceName === 'api' && port !== 3355) throw new Error('Aivoya API PORT must be 3355')
+  if (parsed.APP_ENV === 'production' && parsed.DEV_LOGIN_ENABLED) {
+    throw new Error('DEV_LOGIN_ENABLED must be false in production')
+  }
+  const allowedRoles = new Set(['processors', 'outbox', 'reconciler'] as const)
+  const workerRoles = parsed.WORKER_ROLES.split(',').map((role) => role.trim()).filter(Boolean)
+  if (workerRoles.some((role) => !allowedRoles.has(role as never))) throw new Error('WORKER_ROLES contains an unsupported role')
+  if (parsed.APP_ENV === 'production' && parsed.AIVOYA_FAULT_POINT) throw new Error('AIVOYA_FAULT_POINT is forbidden in production')
+  if (parsed.PHASE_ONE_ENABLED) {
+    const requiredStorageSettings = [
+      ['S3_ENDPOINT', parsed.S3_ENDPOINT],
+      ['S3_REGION', parsed.S3_REGION],
+      ['S3_ACCESS_KEY_ID', parsed.S3_ACCESS_KEY_ID],
+      ['S3_SECRET_ACCESS_KEY', parsed.S3_SECRET_ACCESS_KEY],
+      ['S3_BUCKET', parsed.S3_BUCKET],
+    ] as const
+    const missing = requiredStorageSettings
+      .filter(([, value]) => !value)
+      .map(([name]) => name)
+    if (missing.length > 0) throw new Error(`${missing.join(', ')} required when PHASE_ONE_ENABLED=true`)
+  }
+  const requiredLlmSettings = [
+    ['LLM_BASE_URL', parsed.LLM_BASE_URL],
+    ['LLM_API_KEY', parsed.LLM_API_KEY],
+    ['LLM_MODEL', parsed.LLM_MODEL],
+  ] as const
+  const missingLlmSettings = requiredLlmSettings.filter(([, value]) => !value).map(([name]) => name)
+  const hasAnyLlmSetting = requiredLlmSettings.some(([, value]) => Boolean(value))
+  if ((hasAnyLlmSetting || (parsed.APP_ENV === 'production' && parsed.PHASE_ONE_ENABLED))
+    && missingLlmSettings.length > 0) {
+    throw new Error(`${missingLlmSettings.join(', ')} required for LLM configuration`)
+  }
+  if (Math.ceil(parsed.UPLOAD_MAX_BYTES / parsed.UPLOAD_PART_SIZE_BYTES) > 10_000) {
+    throw new Error('UPLOAD_MAX_BYTES requires more than 10,000 multipart parts')
+  }
+
+  const reliability: NodeConfig['reliability'] = {
+    bullmqPrefix: parsed.BULLMQ_PREFIX ?? `aivoya:${parsed.APP_ENV}`,
+    workerRoles: workerRoles as NodeConfig['reliability']['workerRoles'],
+    workerConcurrency: parsed.WORKER_CONCURRENCY,
+    workerGlobalConcurrency: parsed.WORKER_GLOBAL_CONCURRENCY,
+    jobAttempts: parsed.JOB_ATTEMPTS,
+    jobTimeoutMs: parsed.JOB_TIMEOUT_MS,
+    jobLockMs: parsed.JOB_LOCK_MS,
+    jobHeartbeatMs: parsed.JOB_HEARTBEAT_MS,
+    outboxBatchSize: parsed.OUTBOX_BATCH_SIZE,
+    outboxPollMs: parsed.OUTBOX_POLL_MS,
+    outboxLeaseMs: parsed.OUTBOX_LEASE_MS,
+    outboxMaxAttempts: parsed.OUTBOX_MAX_ATTEMPTS,
+    outboxMaxAgeHours: parsed.OUTBOX_MAX_AGE_HOURS,
+    outboxMaxDelayMs: parsed.OUTBOX_MAX_DELAY_MS,
+    reconcileIntervalMs: parsed.RECONCILE_INTERVAL_MS,
+    jobStaleAfterMs: parsed.JOB_STALE_AFTER_MS,
+    idempotencyTtlHours: parsed.IDEMPOTENCY_TTL_HOURS,
+    idempotencyResponseMaxBytes: parsed.IDEMPOTENCY_RESPONSE_MAX_BYTES,
+    idempotencyWaitMs: parsed.IDEMPOTENCY_WAIT_MS,
+    eventRetentionDays: parsed.EVENT_RETENTION_DAYS,
+    eventBatchSize: parsed.EVENT_BATCH_SIZE,
+    eventMaxReplay: parsed.EVENT_MAX_REPLAY,
+    sseHeartbeatMs: parsed.SSE_HEARTBEAT_MS,
+    sseMaxLifetimeMs: parsed.SSE_MAX_LIFETIME_MS,
+    sseUserLimit: parsed.SSE_USER_LIMIT,
+    sseTenantLimit: parsed.SSE_TENANT_LIMIT,
+    sseInstanceLimit: parsed.SSE_INSTANCE_LIMIT,
+    sseSessionRevalidateMs: parsed.SSE_SESSION_REVALIDATE_MS,
+    sseSlowClientMs: parsed.SSE_SLOW_CLIENT_MS,
+    sseMaxBufferedFrames: parsed.SSE_MAX_BUFFERED_FRAMES,
+    sseMaxBufferedBytes: parsed.SSE_MAX_BUFFERED_BYTES,
+    sseIdlePollMs: parsed.SSE_IDLE_POLL_MS,
+    faultPoint: parsed.AIVOYA_FAULT_POINT,
+  }
+  return {
+    nodeEnv: parsed.NODE_ENV,
+    appEnv: parsed.APP_ENV,
+    serviceName,
+    port,
+    appVersion: parsed.APP_VERSION,
+    databaseUrl: parsed.DATABASE_URL,
+    redisUrl: parsed.REDIS_URL,
+    webOrigin: parsed.WEB_ORIGIN,
+    devLoginEnabled: parsed.DEV_LOGIN_ENABLED,
+    trustProxy: parsed.TRUST_PROXY,
+    logLevel: parsed.LOG_LEVEL,
+    readinessRedisRequired: parsed.READINESS_REDIS_REQUIRED,
+    s3HealthUrl: parsed.S3_ENDPOINT ? new URL('/minio/health/live', parsed.S3_ENDPOINT).toString() : undefined,
+    mailpitHealthUrl: parsed.MAILPIT_HEALTH_URL,
+    storage: {
+      enabled: parsed.PHASE_ONE_ENABLED,
+      endpoint: parsed.S3_ENDPOINT,
+      region: parsed.S3_REGION,
+      accessKeyId: parsed.S3_ACCESS_KEY_ID,
+      secretAccessKey: parsed.S3_SECRET_ACCESS_KEY,
+      bucket: parsed.S3_BUCKET,
+      forcePathStyle: parsed.S3_FORCE_PATH_STYLE,
+      signedUrlTtlSeconds: parsed.S3_SIGNED_URL_TTL_SECONDS,
+      uploadTtlSeconds: parsed.UPLOAD_TTL_SECONDS,
+      maxBytes: parsed.UPLOAD_MAX_BYTES,
+      partSizeBytes: parsed.UPLOAD_PART_SIZE_BYTES,
+      maintenanceIntervalMs: parsed.UPLOAD_MAINTENANCE_INTERVAL_MS,
+      maintenanceBatchSize: parsed.UPLOAD_MAINTENANCE_BATCH_SIZE,
+    },
+    llm: {
+      enabled: missingLlmSettings.length === 0,
+      baseUrl: parsed.LLM_BASE_URL,
+      apiKey: parsed.LLM_API_KEY,
+      model: parsed.LLM_MODEL,
+      timeoutMs: parsed.LLM_TIMEOUT_MS,
+      maxInputCharacters: parsed.LLM_MAX_INPUT_CHARACTERS,
+      maxOutputTokens: parsed.LLM_MAX_OUTPUT_TOKENS,
+    },
+    sentry: {
+      dsn: parsed.SENTRY_DSN,
+      environment: parsed.SENTRY_ENVIRONMENT ?? parsed.APP_ENV,
+      release: parsed.SENTRY_RELEASE ?? parsed.APP_VERSION,
+      tracesSampleRate: parsed.SENTRY_TRACES_SAMPLE_RATE ?? (parsed.APP_ENV === 'production' ? 0.05 : 0),
+    },
+    reliability,
+  }
+}

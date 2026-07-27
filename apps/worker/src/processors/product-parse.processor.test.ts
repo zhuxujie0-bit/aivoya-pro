@@ -1,0 +1,369 @@
+import { randomUUID } from 'node:crypto'
+
+import { LlmProviderError, type LlmProvider, type ObjectStorageProvider } from '@aivoya/provider-sdk'
+import { describe, expect, it, vi } from 'vitest'
+
+import type { ExtractedDocument } from '../extractors/extractor.types.js'
+import { ProductParseProcessor } from './product-parse.processor.js'
+
+const encoder = new TextEncoder()
+
+describe('ProductParseProcessor', () => {
+  it('extracts grounded knowledge with strict schema and reports every stage', async () => {
+    const fixture = createFixture()
+    const processor = new ProductParseProcessor(fixture.dependencies)
+    const progress: number[] = []
+
+    const result = await processor.execute({ parseJobId: fixture.parseJobId }, {
+      tenantId: fixture.tenantId,
+      jobId: fixture.jobId,
+      generation: 0,
+      attemptNumber: 1,
+      maxAttempts: 3,
+      signal: new AbortController().signal,
+      reportProgress: async (value) => { progress.push(value) },
+    })
+
+    expect(result).toEqual({
+      type: 'product.parse.v1',
+      payload: {
+        productId: fixture.productId,
+        productFileId: fixture.productFileId,
+        knowledgeVersionCount: 1,
+      },
+    })
+    expect(progress).toEqual([5, 25, 45, 60, 85, 95])
+    expect(fixture.statuses).toEqual(['PROCESSING'])
+    expect(fixture.storage.getObject).toHaveBeenCalledWith(
+      { key: fixture.objectKey },
+      expect.objectContaining({ tenantId: fixture.tenantId, requestId: fixture.jobId }),
+    )
+    expect(fixture.extractors.extract).toHaveBeenCalledWith(
+      expect.objectContaining({ verifiedMimeType: 'text/plain' }),
+      expect.any(AbortSignal),
+    )
+    const completion = fixture.llm.completeStructured.mock.calls[0]![0]
+    expect(completion.schemaName).toBe('product_knowledge_extraction_v1')
+    expect(completion.jsonSchema).toMatchObject({
+      type: 'object',
+      additionalProperties: false,
+      properties: { entries: {
+        type: 'array',
+        items: {
+          required: ['dimension', 'title', 'body', 'confidence', 'evidence'],
+        },
+      } },
+    })
+    expect(completion.messages).toHaveLength(2)
+    const prompt = completion.messages[1]!.content
+    expect(prompt).toContain('segment-000001')
+    expect(prompt).toContain('Grounded source text')
+    expect(prompt).toContain('Test product')
+    expect(prompt).toContain('Bounded product description')
+    expect(prompt).not.toContain(fixture.objectKey)
+    expect(prompt).not.toContain('lineStart')
+    expect(fixture.knowledgeStore.commitExtraction).toHaveBeenCalledOnce()
+    expect(fixture.knowledgeStore.commitExtraction).toHaveBeenCalledWith(expect.anything(), {
+      tenantId: fixture.tenantId,
+      actorId: fixture.actorId,
+      requestId: fixture.jobId,
+    }, {
+      parseJobId: fixture.parseJobId,
+      productId: fixture.productId,
+      productFileId: fixture.productFileId,
+      entries: [{
+        dimension: 'FACTS',
+        title: 'Grounded fact',
+        body: 'A fact based on the source.',
+        confidence: 91,
+        evidence: [{
+          locator: { type: 'WHOLE_FILE' },
+          excerpt: 'Grounded source text',
+          confidence: 93,
+        }],
+      }],
+    })
+  })
+
+  it.each([
+    ['unknown citation', [{ segmentId: 'segment-999999', confidence: 90 }]],
+    ['entry without evidence', []],
+  ])('rejects %s without committing and marks the file failed', async (_case, evidence) => {
+    const fixture = createFixture({ evidence })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .rejects.toMatchObject({ code: 'PARSE_INVALID_EVIDENCE', retryable: false })
+    expect(fixture.knowledgeStore.commitExtraction).not.toHaveBeenCalled()
+    expect(fixture.statuses).toEqual(['PROCESSING', 'FAILED'])
+  })
+
+  it('keeps the file processing when a provider timeout is retryable', async () => {
+    const fixture = createFixture()
+    fixture.llm.completeStructured.mockRejectedValue(new LlmProviderError('LLM_TIMEOUT', true))
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .rejects.toMatchObject({ code: 'LLM_TIMEOUT', retryable: true })
+    expect(fixture.statuses).toEqual(['PROCESSING'])
+    expect(fixture.knowledgeStore.commitExtraction).not.toHaveBeenCalled()
+  })
+
+  it('marks the file failed when a retryable provider error exhausts the final attempt', async () => {
+    const fixture = createFixture()
+    fixture.llm.completeStructured.mockRejectedValue(new LlmProviderError('LLM_TIMEOUT', true))
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, {
+      ...context(fixture),
+      attemptNumber: 3,
+      maxAttempts: 3,
+    })).rejects.toMatchObject({ code: 'LLM_TIMEOUT', retryable: true })
+    expect(fixture.statuses).toEqual(['PROCESSING', 'FAILED'])
+    expect(fixture.knowledgeStore.commitExtraction).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['empty entries', { entries: [] }],
+    ['oversized title', { entries: [modelEntry({ title: 't'.repeat(241) })] }],
+    ['oversized body', { entries: [modelEntry({ body: 'b'.repeat(20_001) })] }],
+    ['fractional confidence', { entries: [modelEntry({ confidence: 90.5 })] }],
+    ['out-of-range confidence', { entries: [modelEntry({ confidence: 101 })] }],
+    ['too many entries', { entries: Array.from({ length: 1001 }, () => modelEntry()) }],
+    ['too much evidence', { entries: [modelEntry({
+      evidence: Array.from({ length: 1001 }, () => ({ segmentId: 'segment-000001', confidence: 90 })),
+    })] }],
+  ])('rejects invalid model output before commit: %s', async (_case, value) => {
+    const fixture = createFixture()
+    fixture.llm.completeStructured.mockResolvedValue({ value, usage: { inputTokens: 1, outputTokens: 1 } })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .rejects.toMatchObject({ code: 'PARSE_INVALID_EVIDENCE', retryable: false })
+    expect(fixture.knowledgeStore.commitExtraction).not.toHaveBeenCalled()
+    expect(fixture.statuses).toEqual(['PROCESSING', 'FAILED'])
+  })
+
+  it('truncates evidence excerpts deterministically to the persistence boundary', async () => {
+    const fixture = createFixture({ segmentText: 'x'.repeat(10_000) })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))
+
+    const commit = fixture.knowledgeStore.commitExtraction.mock.calls[0]![2]
+    expect(commit.entries[0].evidence[0].excerpt).toHaveLength(4000)
+  })
+
+  it('maps only lossless source locators and conservatively grounds archive evidence to the whole file', async () => {
+    const fixture = createFixture()
+    fixture.extractors.extract.mockResolvedValue({
+      mimeType: 'application/zip',
+      segments: [
+        { id: 'segment-000001', text: 'page', locator: { type: 'PAGE', pageNumber: 2 } },
+        { id: 'segment-000002', text: 'slide', locator: { type: 'SLIDE', slideNumber: 3 } },
+        { id: 'segment-000003', text: 'cell', locator: { type: 'CELL', sheetName: 'Specs', cell: 'B4' } },
+        {
+          id: 'segment-000004',
+          text: 'archived page',
+          locator: { type: 'ARCHIVE_ENTRY', path: 'nested/source.pdf', locator: { type: 'PAGE', pageNumber: 9 } },
+        },
+      ],
+    })
+    fixture.llm.completeStructured.mockResolvedValue({
+      value: { entries: [modelEntry({
+        evidence: [1, 2, 3, 4].map((number) => ({
+          segmentId: `segment-${String(number).padStart(6, '0')}`,
+          confidence: 90,
+        })),
+      })] },
+      usage: { inputTokens: 1, outputTokens: 1 },
+    })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))
+
+    const locators = fixture.knowledgeStore.commitExtraction.mock.calls[0]![2]
+      .entries[0].evidence.map(({ locator }) => locator)
+    expect(locators).toEqual([
+      { type: 'PAGE', pageNumber: 2 },
+      { type: 'SLIDE', slideNumber: 3 },
+      { type: 'SHEET_CELL', sheetName: 'Specs', cellRange: 'B4' },
+      { type: 'WHOLE_FILE' },
+    ])
+  })
+
+  it('does not regress an already parsed file to processing during replay', async () => {
+    const fixture = createFixture({ fileStatus: 'PARSED' })
+    fixture.knowledgeStore.commitExtraction.mockResolvedValue({
+      productId: fixture.productId,
+      productFileId: fixture.productFileId,
+      knowledgeVersionCount: 1,
+      versionIds: [randomUUID()],
+      replayed: true,
+    })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))).resolves.toMatchObject({
+      payload: { knowledgeVersionCount: 1 },
+    })
+    expect(fixture.statuses).toEqual([])
+  })
+
+  it('does not commit or fail the file when the running attempt fence is stale', async () => {
+    const fixture = createFixture({ fenceOwned: false })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .rejects.toMatchObject({ code: 'JOB_EXECUTION_STALE', retryable: false })
+    expect(fixture.knowledgeStore.commitExtraction).not.toHaveBeenCalled()
+    expect(fixture.statuses).toEqual(['PROCESSING'])
+  })
+
+  it('does not let an obsolete final attempt mark the file failed after a provider error', async () => {
+    const fixture = createFixture({ fenceOwned: false })
+    fixture.llm.completeStructured.mockRejectedValue(new LlmProviderError('LLM_TIMEOUT', true))
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, {
+      ...context(fixture),
+      attemptNumber: 3,
+      maxAttempts: 3,
+    })).rejects.toMatchObject({ code: 'LLM_TIMEOUT', retryable: true })
+    expect(fixture.statuses).toEqual(['PROCESSING'])
+  })
+
+  it('rejects a parse source that does not belong to the claimed background job', async () => {
+    const fixture = createFixture({ backgroundJobId: randomUUID() })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .rejects.toMatchObject({ code: 'PRODUCT_PARSE_SOURCE_INVALID', retryable: false })
+    expect(fixture.storage.getObject).not.toHaveBeenCalled()
+    expect(fixture.statuses).toEqual([])
+  })
+
+})
+
+function context(fixture: ReturnType<typeof createFixture>) {
+  return {
+    tenantId: fixture.tenantId,
+    jobId: fixture.jobId,
+    generation: 0,
+    attemptNumber: 1,
+    maxAttempts: 3,
+    signal: new AbortController().signal,
+    reportProgress: vi.fn(async () => undefined),
+  }
+}
+
+function createFixture(overrides: {
+  evidence?: Array<{ segmentId: string; confidence: number }>
+  backgroundJobId?: string
+  segmentText?: string
+  fileStatus?: 'READY' | 'PROCESSING' | 'PARSED' | 'FAILED' | 'DELETED'
+  fenceOwned?: boolean
+} = {}) {
+  const tenantId = randomUUID()
+  const actorId = randomUUID()
+  const jobId = randomUUID()
+  const parseJobId = randomUUID()
+  const productId = randomUUID()
+  const productFileId = randomUUID()
+  const objectKey = `tenants/${tenantId}/uploads/source.txt`
+  const statuses: string[] = []
+  let fileStatus = overrides.fileStatus ?? 'READY'
+  const extracted: ExtractedDocument = {
+    mimeType: 'text/plain',
+    segments: [{
+      id: 'segment-000001',
+      text: overrides.segmentText ?? 'Grounded source text',
+      locator: { type: 'TEXT', lineStart: 1, lineEnd: 1 },
+    }],
+  }
+  const storage = {
+    getObject: vi.fn(async () => new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('Grounded source text'))
+        controller.close()
+      },
+    })),
+  } as unknown as ObjectStorageProvider & { getObject: ReturnType<typeof vi.fn> }
+  const extractors = { extract: vi.fn(async () => extracted) }
+  const llm = {
+    completeStructured: vi.fn(async () => ({
+      value: {
+        entries: [{
+          dimension: 'FACTS',
+          title: 'Grounded fact',
+          body: 'A fact based on the source.',
+          confidence: 91,
+          evidence: overrides.evidence ?? [{ segmentId: 'segment-000001', confidence: 93 }],
+        }],
+      },
+      usage: { inputTokens: 10, outputTokens: 10 },
+    })),
+  } as unknown as LlmProvider & { completeStructured: ReturnType<typeof vi.fn> }
+  const knowledgeStore = {
+    commitExtraction: vi.fn(async () => ({
+      productId,
+      productFileId,
+      knowledgeVersionCount: 1,
+      versionIds: [randomUUID()],
+      replayed: false,
+    })),
+  }
+  const source = {
+    id: parseJobId,
+    tenantId,
+    productId,
+    productFileId,
+    backgroundJobId: overrides.backgroundJobId ?? jobId,
+    requestedById: actorId,
+    product: { name: 'Test product', description: 'Bounded product description' },
+    productFile: {
+      id: productFileId,
+      productId,
+      objectKey,
+      mimeType: 'text/plain',
+      status: fileStatus,
+      deletedAt: null,
+    },
+  }
+  const tx = {
+    $queryRaw: vi.fn(async () => overrides.fenceOwned === false ? [] : [{ id: jobId }]),
+    parseJob: { findUnique: vi.fn(async () => source) },
+    productFile: {
+      updateMany: vi.fn(async ({ where, data }: { where: { status?: unknown }; data: { status: string } }) => {
+        const matches = typeof where.status === 'string'
+          ? where.status === fileStatus
+          : isStatusFilter(where.status) && where.status.in.includes(fileStatus)
+        if (matches) {
+          fileStatus = data.status as typeof fileStatus
+          statuses.push(data.status)
+        }
+        return { count: matches ? 1 : 0 }
+      }),
+    },
+  }
+  const runTransaction = vi.fn(async (_transactionContext, callback) => callback(tx))
+  return {
+    tenantId, actorId, jobId, parseJobId, productId, productFileId, objectKey,
+    statuses, storage, extractors, llm, knowledgeStore,
+    dependencies: { storage, extractors, llm, knowledgeStore, runTransaction },
+  }
+}
+
+function modelEntry(overrides: Record<string, unknown> = {}) {
+  return {
+    dimension: 'FACTS',
+    title: 'Grounded fact',
+    body: 'A fact based on the source.',
+    confidence: 91,
+    evidence: [{ segmentId: 'segment-000001', confidence: 93 }],
+    ...overrides,
+  }
+}
+
+function isStatusFilter(value: unknown): value is { in: string[] } {
+  return typeof value === 'object' && value !== null && 'in' in value && Array.isArray(value.in)
+}

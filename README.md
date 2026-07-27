@@ -71,3 +71,36 @@ export default defineConfig([
   },
 ])
 ```
+
+## Phase 1 backend verification
+
+The backend acceptance gate requires Node 24 and npm 11 plus a running Docker daemon. Testcontainers pulls PostgreSQL 16, Redis 7, and MinIO images as needed.
+
+```bash
+export PATH=/opt/homebrew/opt/node@24/bin:$PATH
+npm run verify:runtime
+npm run verify:phase-one
+```
+
+`verify:phase-one` runs all backend gates serially and stops at the first failure.
+`verify:phase-one:production` runs immediately after a successful `build`, so
+it always consumes fresh compiled subjects; use the one-command gate instead
+of invoking the production check first.
+
+The final clean-diff gate is read-only. It rejects tracked, staged, and
+untracked non-ignored changes, while leaving ignored `dist`, generated Prisma,
+and TypeScript build artifacts alone. For final handoff, separately confirm a
+clean worktree:
+
+```bash
+git status --short
+```
+
+For focused debugging of the slow Docker-backed boundaries, run:
+
+```bash
+npm run test:integration --workspace @aivoya/database
+npm run test:integration --workspace @aivoya/api
+npm run test:integration --workspace @aivoya/worker
+npm run test:integration --workspace @aivoya/provider-sdk -- --run src/storage/s3-object-storage-provider.integration.test.ts
+```

@@ -1,0 +1,272 @@
+import { S3Client } from '@aws-sdk/client-s3'
+import { loadNodeConfig, type NodeConfig } from '@aivoya/config'
+import {
+  ActiveTenantCatalog,
+  AssetStore,
+  AuditService,
+  EventStore,
+  GenerationStore,
+  getPrismaClient,
+  JobStore,
+  KnowledgeStore,
+  OutboxStore,
+  QuotaService,
+} from '@aivoya/database'
+import {
+  createErrorReporter,
+  createProcessErrorBoundary,
+  type ErrorReporter,
+  type ProcessErrorBoundary,
+} from '@aivoya/observability'
+import { OpenAiCompatibleLlmProvider, S3ObjectStorageProvider } from '@aivoya/provider-sdk'
+import { randomUUID } from 'node:crypto'
+import { Redis } from 'ioredis'
+import { createWorkerBootstrapRuntime } from './bootstrap.js'
+import { DocumentExtractorRegistry } from './extractors/extractor-registry.js'
+import { createWorkerHealthRuntime } from './health/worker-readiness.js'
+import { createWorkerShutdownOptions, installWorkerShutdown } from './lifecycle/graceful-shutdown.js'
+import { runWorkerStartupBoundary } from './lifecycle/startup-boundary.js'
+import { UploadMaintenance } from './maintenance/upload-maintenance.js'
+import { createUploadMaintenanceRole } from './maintenance/upload-maintenance-role.js'
+import { OutboxDispatcher } from './outbox/outbox-dispatcher.js'
+import { JobReconciler } from './reconciler/job-reconciler.js'
+import { JobRunner } from './processors/job-runner.js'
+import { createProcessorRegistry } from './processors/processor-registry.js'
+import { ProductParseProcessor } from './processors/product-parse.processor.js'
+import { TextGenerationProcessor } from './processors/text-generation.processor.js'
+import { closeJobQueue, createJobQueue } from './queues/job-queue.js'
+import {
+  createAbortableLoopRole,
+  createProcessorWorkerRole,
+  createWorkerRoles,
+  type ProcessorWorkerRole,
+} from './roles.js'
+import type { DependencyProbe } from './runtime.js'
+
+let terminal: ProcessErrorBoundary | undefined
+
+await runWorkerStartupBoundary(async () => {
+  const config = loadNodeConfig(process.env, 'worker')
+  const reporter = await createErrorReporter(config.sentry)
+  terminal = createProcessErrorBoundary(reporter, { exit: (code) => process.exit(code) })
+  process.once('uncaughtException', (error) => {
+    void terminal?.handle(error, { code: 'PROCESS_UNCAUGHT_EXCEPTION' })
+  })
+  process.once('unhandledRejection', (error) => {
+    void terminal?.handle(error, { code: 'PROCESS_UNHANDLED_REJECTION' })
+  })
+
+  const database = getPrismaClient()
+  const redis = new Redis(config.redisUrl, {
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+    retryStrategy: () => null,
+  })
+  redis.on('error', () => undefined)
+  const dependencies = createWorkerHealthRuntime({
+    database: {
+      $queryRawUnsafe: (sql) => database.$queryRawUnsafe(sql),
+      $disconnect: () => database.$disconnect(),
+    },
+    redis,
+  })
+  const queue = createJobQueue(config.redisUrl, config.reliability)
+  const dispatcher = new OutboxDispatcher(
+    queue,
+    new ActiveTenantCatalog(),
+    `worker-${randomUUID()}`,
+    config.reliability,
+  )
+  const reconciler = new JobReconciler(queue, new ActiveTenantCatalog(), config.reliability)
+  const llm = config.reliability.workerRoles.includes('processors')
+    ? createLlmProvider(config)
+    : undefined
+  const productParseRuntime = config.reliability.workerRoles.includes('processors')
+    ? createProductParseRuntime(config, llm)
+    : undefined
+  const textGeneration = llm ? createTextGenerationProcessor(config, llm) : undefined
+  const runner = new JobRunner(
+    createProcessorRegistry(config.appEnv, {
+      ...(productParseRuntime ? { productParse: productParseRuntime.processor } : {}),
+      ...(textGeneration ? { textGeneration } : {}),
+    }),
+    config.reliability,
+    new QuotaService(),
+  )
+  const queueResource = {
+    start: async () => undefined,
+    stop: () => closeJobQueue(queue),
+  }
+  let processorRole: ProcessorWorkerRole | undefined
+  let dispatcherRole: DependencyProbe | undefined
+  let reconcilerRole: DependencyProbe | undefined
+  const roles = createWorkerRoles(config, {
+    queue,
+    processors: () => {
+      processorRole = createProcessorWorkerRole({
+        queueName: queue.name,
+        redisConnection: queue.redisConnection,
+        reliability: config.reliability,
+        runner,
+      })
+      return processorRole
+    },
+    outbox: () => {
+      dispatcherRole = createAbortableLoopRole((signal) => dispatcher.run(signal))
+      return dispatcherRole
+    },
+    reconciler: () => {
+      reconcilerRole = createAbortableLoopRole((signal) => reconciler.run(signal))
+      return reconcilerRole
+    },
+  })
+  const runtime = createWorkerBootstrapRuntime({
+    config,
+    resources: [queueResource],
+    health: dependencies,
+    workloads: productParseRuntime ? [productParseRuntime] : [],
+    roles,
+    createUploadMaintenanceRole: (storage) => createUploadMaintenanceRuntime(storage, reporter),
+  })
+  await runtime.start()
+  process.stdout.write('Aivoya worker runtime started\n')
+  installWorkerShutdown(createWorkerShutdownOptions({
+    ...(processorRole ? { processor: processorRole } : {}),
+    ...(dispatcherRole ? { dispatcher: dispatcherRole } : {}),
+    ...(reconcilerRole ? { reconciler: reconcilerRole } : {}),
+    connections: runtime,
+    reporter,
+    forceExit: (code) => process.exit(code),
+  }))
+}, async (error) => {
+  if (terminal) {
+    await terminal.handle(error, { code: 'WORKER_STARTUP_FAILURE' })
+    return
+  }
+  process.stderr.write('WORKER_STARTUP_FAILURE\n')
+  process.exitCode = 1
+})
+
+function createProductParseRuntime(config: NodeConfig, llm: OpenAiCompatibleLlmProvider | undefined) {
+  if (!config.storage.enabled) return undefined
+  const storage = config.storage
+  if (!storage.endpoint || !storage.region || !storage.accessKeyId || !storage.secretAccessKey || !storage.bucket) {
+    throw new Error('Phase one worker storage is not fully configured')
+  }
+  if (!llm) {
+    throw new Error('Phase one worker LLM is not fully configured')
+  }
+  const client = new S3Client({
+    endpoint: storage.endpoint,
+    region: storage.region,
+    forcePathStyle: storage.forcePathStyle,
+    credentials: {
+      accessKeyId: storage.accessKeyId,
+      secretAccessKey: storage.secretAccessKey,
+    },
+  })
+  return {
+    processor: new ProductParseProcessor({
+      storage: new S3ObjectStorageProvider({ client, bucket: storage.bucket }),
+      extractors: new DocumentExtractorRegistry(),
+      llm,
+      knowledgeStore: new KnowledgeStore(),
+    }),
+    start: async () => undefined,
+    stop: async () => { client.destroy() },
+  }
+}
+
+function createUploadMaintenanceRuntime(
+  storage: NodeConfig['storage'],
+  reporter: ErrorReporter,
+): DependencyProbe {
+  const { endpoint, region, accessKeyId, secretAccessKey, bucket } = storage
+  if (!endpoint || !region || !accessKeyId || !secretAccessKey || !bucket) {
+    throw new Error('Phase one worker storage is not fully configured')
+  }
+
+  let client: S3Client | undefined
+  let role: DependencyProbe | undefined
+  return {
+    async start() {
+      if (role) {
+        await role.start()
+        return
+      }
+      const candidate = new S3Client({
+        endpoint,
+        region,
+        forcePathStyle: storage.forcePathStyle,
+        credentials: {
+          accessKeyId,
+          secretAccessKey,
+        },
+      })
+      const candidateRole = createUploadMaintenanceRole({
+        maintenance: new UploadMaintenance(
+          new S3ObjectStorageProvider({ client: candidate, bucket }),
+          new ActiveTenantCatalog(),
+        ),
+        intervalMs: storage.maintenanceIntervalMs,
+        batchSize: storage.maintenanceBatchSize,
+        onError: (error) => reporter.capture(error, { code: 'UPLOAD_MAINTENANCE_FAILURE' }),
+      })
+      client = candidate
+      role = candidateRole
+      try {
+        await candidateRole.start()
+      } catch (error) {
+        role = undefined
+        client = undefined
+        candidate.destroy()
+        throw error
+      }
+    },
+    async stop() {
+      const currentRole = role
+      const currentClient = client
+      try {
+        await currentRole?.stop()
+      } finally {
+        role = undefined
+        client = undefined
+        currentClient?.destroy()
+      }
+    },
+  }
+}
+
+function createLlmProvider(config: NodeConfig) {
+  const llm = config.llm
+  if (!llm.enabled || !llm.baseUrl || !llm.apiKey || !llm.model) return undefined
+  return new OpenAiCompatibleLlmProvider({
+    baseUrl: llm.baseUrl,
+    apiKey: llm.apiKey,
+    model: llm.model,
+    timeoutMs: llm.timeoutMs,
+    maxInputCharacters: llm.maxInputCharacters,
+    maxOutputTokens: llm.maxOutputTokens,
+  })
+}
+
+function createTextGenerationProcessor(config: NodeConfig, llm: OpenAiCompatibleLlmProvider) {
+  const model = config.llm.model
+  if (!model) throw new Error('Phase one worker LLM model is not configured')
+  const events = new EventStore()
+  return new TextGenerationProcessor({
+    llm,
+    providerKey: 'openai-compatible',
+    model,
+    generations: new GenerationStore(new JobStore(new OutboxStore({
+      batchSize: config.reliability.outboxBatchSize,
+      leaseMs: config.reliability.outboxLeaseMs,
+      maxAttempts: config.reliability.outboxMaxAttempts,
+      maxAgeMs: config.reliability.outboxMaxAgeHours * 60 * 60 * 1_000,
+      maxDelayMs: config.reliability.outboxMaxDelayMs,
+    }), events)),
+    assets: new AssetStore(),
+    audit: new AuditService(),
+    events,
+  })
+}

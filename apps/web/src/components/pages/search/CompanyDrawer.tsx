@@ -1,0 +1,482 @@
+import { useState } from 'react'
+import { useNavigate } from 'react-router'
+import { motion } from 'framer-motion'
+import {
+  Building2, Clipboard, Database, ExternalLink, FileSearch, Globe, Lightbulb, Link2, Mail, MailCheck, Search,
+  Send, ShieldCheck, Users,
+} from 'lucide-react'
+import { toast } from 'sonner'
+import type { Customer } from '@/data/mock'
+import { EvidenceChip, SectionCard, VerificationBadge } from '@/components/shared'
+import { Button } from '@/components/ui/button'
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { cn } from '@/lib/utils'
+import { RESULT_PROFILES, type ResultProfile } from './data'
+import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
+import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
+
+const sectionVariants = {
+  hidden: { opacity: 0, y: 10 },
+  show: (i: number) => ({
+    opacity: 1,
+    y: 0,
+    transition: { duration: 0.35, ease: [0.16, 1, 0.3, 1] as [number, number, number, number], delay: 0.07 * i },
+  }),
+}
+
+interface CompanyDrawerProps {
+  customer: Customer | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  profiles?: Record<string, ResultProfile>
+  dossiers?: Record<string, BuyerDossierViewModel>
+  onAddLead?: (id: string) => void | Promise<void>
+  onCreateCampaignDraft?: (id: string) => void | Promise<void>
+}
+
+/** 公司详情 Drawer（search.md Section 5：画像 / 联系人 / 信号时间线 / AI 建议） */
+export function CompanyDrawer({
+  customer,
+  open,
+  onOpenChange,
+  profiles = RESULT_PROFILES,
+  dossiers,
+  onAddLead,
+  onCreateCampaignDraft,
+}: CompanyDrawerProps) {
+  const navigate = useNavigate()
+  const [busyAction, setBusyAction] = useState<'lead' | 'campaign' | null>(null)
+  const profile = customer ? profiles[customer.id] : null
+  const dossier = customer ? dossiers?.[customer.id] : undefined
+  const websiteUrl = profile ? normalizeExternalUrl(profile.website) : null
+
+  const copyText = (label: string, value: string) => {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(value)
+        .then(() => toast.success(`${label} 已复制`))
+        .catch(() => toast.info(`${label} 可手动复制`, { description: value.slice(0, 120) }))
+      return
+    }
+    toast.info(label, { description: value.slice(0, 120) })
+  }
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent className="w-full gap-0 overflow-y-auto bg-sand-50 p-5 sm:max-w-[720px]">
+        {customer && profile && (
+          <>
+            <SheetHeader className="mb-4 p-0">
+              <SheetTitle className="flex items-center gap-2 text-h2 text-sand-900">
+                {customer.company}
+                <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption font-normal text-sand-600">
+                  {customer.countryIso} · {customer.country}
+                </span>
+              </SheetTitle>
+              <div className="flex items-center gap-2">
+                <VerificationBadge verification={customer.verification} />
+                <span className="text-caption text-sand-400">·</span>
+                <span className="text-caption text-sand-500">阶段：{customer.stage}</span>
+              </div>
+            </SheetHeader>
+
+            {/* 1. 公司画像 */}
+            <motion.div custom={0} variants={sectionVariants} initial="hidden" animate="show">
+              <SectionCard title="公司画像" contentClassName="p-4">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-caption text-sand-600">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Globe size={13} className="text-sand-400" />
+                    {websiteUrl ? (
+                      <a
+                        href={websiteUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
+                      >
+                        {profile.website}
+                        <ExternalLink size={10} />
+                      </a>
+                    ) : (
+                      <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{profile.website}</span>
+                    )}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Building2 size={13} className="text-sand-400" />
+                    {profile.city}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Users size={13} className="text-sand-400" />
+                    员工 <span className="font-mono text-sand-800">{profile.employees}</span>
+                  </span>
+                  <span>
+                    年营收 <span className="font-mono text-sand-800">{profile.revenue}</span>
+                  </span>
+                </div>
+                <p className="mt-2.5 text-body text-sand-700">{profile.intro}</p>
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {profile.tags.map((t) => (
+                    <span key={t} className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{t}</span>
+                  ))}
+                </div>
+              </SectionCard>
+            </motion.div>
+
+            {/* 2. 关键联系人 */}
+            <motion.div custom={1} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+              <SectionCard title="关键联系人" contentClassName="p-4">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {profile.contacts.map((ct) => (
+                    <div key={ct.name} className="rounded-lg border border-sand-200 p-3">
+                      <p className="text-body-sm font-semibold text-sand-900">{ct.name}</p>
+                      <p className="mt-0.5 text-caption text-sand-500">{ct.title}</p>
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        {ct.channel === 'email' ? (
+                          <>
+                            <Mail size={12} className="shrink-0 text-sand-400" />
+                            <span className="font-mono text-[11px] text-sand-700">{ct.value}</span>
+                            {ct.verified ? (
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-success-bg px-1.5 py-px text-[10px] text-success">
+                                <MailCheck size={9} /> 已验证
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-sand-100 px-1.5 py-px text-[10px] text-sand-500">未验证</span>
+                            )}
+                          </>
+                        ) : (() => {
+                          const linkedinUrl = normalizeExternalUrl(extractLinkedInUrl(ct.value) ?? '')
+                            ?? linkedinSearchUrl({ name: ct.name, company: customer.company })
+                          return (
+                          <a
+                            href={linkedinUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={`打开 ${ct.name} 的职业网络资料`}
+                            className="inline-flex items-center gap-1 rounded-full bg-[#2B6C9C]/10 px-2 py-0.5 text-[11px] text-[#2B6C9C] transition-colors duration-fast hover:bg-[#2B6C9C]/15 hover:text-[#174D73]"
+                          >
+                            <Link2 size={10} />
+                            <span className="max-w-[220px] truncate">{extractLinkedInUrl(ct.value) ? '打开资料' : '搜索职业网络'}</span>
+                            <ExternalLink size={10} />
+                          </a>
+                          )
+                        })()}
+                      </div>
+                      {ct.channel === 'email' && !ct.verified && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            toast.info('验证任务已下发', { description: `正在核验 ${ct.value} 的可达性，结果约 2 分钟返回` })
+                          }
+                          className="mt-2 cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700"
+                        >
+                          验证触点
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </SectionCard>
+            </motion.div>
+
+            {/* 3. 信号时间线 */}
+            <motion.div custom={2} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+              <SectionCard title="信号时间线" description="猎影 Agent 持续跟踪的采购信号" contentClassName="p-4">
+                <ul>
+                  {profile.signals.map((s, i) => (
+                    <motion.li
+                      key={s.date + s.text}
+                      initial={{ opacity: 0, x: -8 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ delay: 0.3 + 0.08 * i, duration: 0.3 }}
+                      className="relative flex gap-3 pb-4 last:pb-0"
+                    >
+                      {i < profile.signals.length - 1 && (
+                        <span className="absolute left-[7px] top-5 h-[calc(100%-16px)] border-l border-dashed border-sand-300" />
+                      )}
+                      <span
+                        className={cn(
+                          'relative mt-0.5 flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full border-2',
+                          i === 0 ? 'border-amber-500 bg-amber-100' : 'border-sand-300 bg-white',
+                        )}
+                      >
+                        <span className={cn('h-[5px] w-[5px] rounded-full', i === 0 ? 'bg-amber-500' : 'bg-sand-300')} />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-body-sm text-sand-800">{s.text}</p>
+                        <p className="mt-0.5 font-mono text-[11px] text-sand-500">{s.date}</p>
+                      </div>
+                    </motion.li>
+                  ))}
+                </ul>
+              </SectionCard>
+            </motion.div>
+
+            {/* 4. 买家情报包 */}
+            {dossier && (
+              <motion.div custom={3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+                <SectionCard
+                  title="买家情报包"
+                  description={`${dossier.sourceBadge} · ${dossier.confidenceLabel} · ${dossier.freshnessLabel}`}
+                  actions={
+                    <button
+                      type="button"
+                      onClick={() => copyText('完整情报包', dossier.exportMarkdown)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700"
+                    >
+                      <Clipboard size={12} />
+                      复制
+                    </button>
+                  }
+                  contentClassName="p-4"
+                >
+                  <div className="grid gap-2 sm:grid-cols-4">
+                    {dossier.tradeMetrics.map((metric) => (
+                      <div key={metric.label} className="rounded-lg border border-sand-200 bg-white p-3">
+                        <p className="text-caption text-sand-500">{metric.label}</p>
+                        <p className="mt-1 font-display text-[20px] font-bold leading-none text-sand-900">{metric.value}</p>
+                        <p className="mt-1 text-[11px] text-sand-500">{metric.note}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mt-3 rounded-lg border border-sand-200 bg-sand-50 p-3">
+                    <div className="mb-2 flex items-center gap-2 text-body-sm font-semibold text-sand-900">
+                      <Database size={14} className="text-pine-700" />
+                      买家信号证据
+                    </div>
+                    <ul className="space-y-1.5">
+                      {dossier.evidence.map((item) => (
+                        <li key={item} className="text-caption text-sand-700">{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="mt-3 grid gap-3 lg:grid-cols-2">
+                    <div className="rounded-lg border border-sand-200 p-3">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+                          <Users size={14} className="text-pine-700" />
+                          联系人筛选
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyText('联系人筛选条件', dossier.apolloFilters.titles.join(', '))}
+                          className="text-caption text-sand-500 hover:text-pine-700"
+                        >
+                          复制职位
+                        </button>
+                      </div>
+                      <p className="text-caption text-sand-500">职位</p>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {dossier.apolloFilters.titles.map((title) => (
+                          <span key={title} className="rounded-full bg-pine-50 px-2 py-0.5 text-[11px] text-pine-700">{title}</span>
+                        ))}
+                      </div>
+                      <p className="mt-2 text-caption text-sand-500">部门 / 层级</p>
+                      <p className="mt-1 text-caption text-sand-700">
+                        {dossier.apolloFilters.departments.join(', ')} · {dossier.apolloFilters.seniorities.join(', ')}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-sand-200 p-3">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+                          <Link2 size={14} className="text-[#2B6C9C]" />
+                          职业网络检索
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyText('职业网络搜索式', dossier.linkedin.titleQuery)}
+                          className="text-caption text-sand-500 hover:text-pine-700"
+                        >
+                          复制
+                        </button>
+                      </div>
+                      <p className="text-caption text-sand-500">地区</p>
+                      <p className="mt-1 text-caption text-sand-700">{dossier.linkedin.geography}</p>
+                      <p className="mt-2 text-caption text-sand-500">职位 Boolean</p>
+                      <p className="mt-1 rounded-md bg-sand-50 p-2 font-mono text-[11px] leading-relaxed text-sand-700">
+                        {dossier.linkedin.titleQuery}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 rounded-lg border border-sand-200 p-3">
+                    <div className="mb-2 flex items-center gap-2 text-body-sm font-semibold text-sand-900">
+                      <Search size={14} className="text-amber-500" />
+                      公开网页核验查询
+                    </div>
+                    <div className="grid gap-2">
+                      {dossier.googleGroups.map((group) => (
+                        <div key={group.key} className="rounded-md bg-white p-2">
+                          <p className="mb-1 text-caption font-medium text-sand-700">{group.label}</p>
+                          {group.queries.map((query) => (
+                            <button
+                              key={query.query}
+                              type="button"
+                              onClick={() => copyText(group.label, query.query)}
+                              className="block w-full cursor-pointer truncate rounded px-1.5 py-1 text-left font-mono text-[11px] text-sand-600 transition-colors duration-fast hover:bg-pine-50 hover:text-pine-700"
+                              title={query.purpose}
+                            >
+                              {query.query}
+                            </button>
+                          ))}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
+                    <div className="mb-1 flex items-center gap-2 text-body-sm font-semibold text-sand-900">
+                      <FileSearch size={14} className="text-amber-600" />
+                      推荐开场角度
+                    </div>
+                    <p className="text-body-sm text-sand-700">{dossier.outreachAngle}</p>
+                  </div>
+
+                  {dossier.outreachDrafts && (
+                    <div className="mt-3 grid gap-3 lg:grid-cols-3">
+                      <div className="rounded-lg border border-sand-200 bg-white p-3">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+                            <Mail size={14} className="text-pine-700" />
+                            Email 草稿
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyText('Email 草稿', dossier.outreachDrafts?.email ?? '')}
+                            className="text-caption text-sand-500 hover:text-pine-700"
+                          >
+                            复制
+                          </button>
+                        </div>
+                        <p className="line-clamp-5 whitespace-pre-line text-caption leading-relaxed text-sand-700">
+                          {dossier.outreachDrafts.email || '待生成'}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-sand-200 bg-white p-3">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+                            <Link2 size={14} className="text-[#2B6C9C]" />
+                            职业网络草稿
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyText('职业网络草稿', dossier.outreachDrafts?.linkedin ?? '')}
+                            className="text-caption text-sand-500 hover:text-pine-700"
+                          >
+                            复制
+                          </button>
+                        </div>
+                        <p className="line-clamp-5 whitespace-pre-line text-caption leading-relaxed text-sand-700">
+                          {dossier.outreachDrafts.linkedin || '待生成'}
+                        </p>
+                      </div>
+                      <div className="rounded-lg border border-sand-200 bg-white p-3">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+                            <Send size={14} className="text-amber-600" />
+                            WhatsApp 草稿
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyText('WhatsApp 草稿', dossier.outreachDrafts?.whatsapp ?? '')}
+                            className="text-caption text-sand-500 hover:text-pine-700"
+                          >
+                            复制
+                          </button>
+                        </div>
+                        <p className="line-clamp-5 whitespace-pre-line text-caption leading-relaxed text-sand-700">
+                          {dossier.outreachDrafts.whatsapp || '待生成'}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </SectionCard>
+              </motion.div>
+            )}
+
+            {/* 5. AI 建议 */}
+            <motion.div custom={dossier ? 4 : 3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+              <SectionCard title="AI 建议" description="知音 · 价值匹配 Agent 生成" contentClassName="p-4">
+                <div className="flex items-start gap-2.5">
+                  <Lightbulb size={16} className="mt-0.5 shrink-0 text-amber-500" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-body-sm text-sand-800">
+                      切入价值点：<span className="font-semibold">{profile.valuePoint}</span>
+                    </p>
+                    <p className="mt-1 text-caption text-sand-600">
+                      推荐渠道：<span className="font-medium text-pine-700">{profile.channelAdvice}</span>
+                    </p>
+                    <div className="mt-2">
+                      <EvidenceChip
+                        items={[
+                          {
+                            file: '《精冲工艺产品手册.pdf》', type: 'pdf', locator: 'P.12',
+                            summary: 'IT7-IT8 级齿形精度，Ra0.4-0.8 剪切面，免机加工直接装配。', confidence: 96, time: '2025-01-08 14:22',
+                          },
+                          {
+                            file: '《2024 产能与交付白皮书.pdf》', type: 'pdf', locator: 'P.6',
+                            summary: '自有模具车间，48 小时快速打样，打样周期较行业平均缩短 60%。', confidence: 89, time: '2025-01-08 14:27',
+                          },
+                        ]}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </SectionCard>
+            </motion.div>
+
+            {/* 底部操作 */}
+            <motion.div custom={dossier ? 5 : 4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4 flex gap-2">
+              <Button
+                className="flex-1 cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
+                disabled={busyAction !== null}
+                onClick={async () => {
+                  setBusyAction('lead')
+                  try {
+                    await onAddLead?.(customer.id)
+                    toast.success('已加入线索池并启动验证', {
+                      description: `${customer.company} 已完成情报预处理，进入可信验证队列`,
+                    })
+                    onOpenChange(false)
+                  } catch (error) {
+                    toast.error('加入线索池失败', {
+                      description: error instanceof Error ? error.message : '请检查后端连接后重试',
+                    })
+                  } finally {
+                    setBusyAction(null)
+                  }
+                }}
+              >
+                <ShieldCheck size={15} />
+                {busyAction === 'lead' ? '处理中...' : '加入线索池并验证'}
+              </Button>
+              <Button
+                variant="outline"
+                className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
+                disabled={busyAction !== null}
+                onClick={async () => {
+                  setBusyAction('campaign')
+                  try {
+                    await onCreateCampaignDraft?.(customer.id)
+                    toast.success('触达内容草稿已创建', { description: '已跳转至多渠道触达，可在活动草稿中查看' })
+                    onOpenChange(false)
+                    navigate('/campaigns')
+                  } catch (error) {
+                    toast.error('创建活动草稿失败', {
+                      description: error instanceof Error ? error.message : '请检查后端连接后重试',
+                    })
+                  } finally {
+                    setBusyAction(null)
+                  }
+                }}
+              >
+                <Send size={15} />
+                {busyAction === 'campaign' ? '生成中...' : '生成首轮触达内容'}
+              </Button>
+            </motion.div>
+          </>
+        )}
+      </SheetContent>
+    </Sheet>
+  )
+}

@@ -1,0 +1,200 @@
+import { describe, expect, it } from 'vitest'
+import { loadNodeConfig } from './node-config.js'
+
+const base = {
+  NODE_ENV: 'development',
+  APP_ENV: 'development',
+  DATABASE_URL: 'postgresql://aivoya_app:dev-only@127.0.0.1:5432/aivoya',
+  REDIS_URL: 'redis://127.0.0.1:6379',
+  WEB_ORIGIN: 'http://127.0.0.1:3344',
+}
+
+describe('loadNodeConfig', () => {
+  it('selects fixed service ports', () => {
+    expect(loadNodeConfig(base, 'api').port).toBe(3355)
+    expect(loadNodeConfig(base, 'worker').port).toBeUndefined()
+  })
+
+  it('refuses an API port other than 3355', () => {
+    expect(() => loadNodeConfig({ ...base, PORT: '3344' }, 'api')).toThrow(/3355/)
+  })
+
+  it('refuses dangerous production development login', () => {
+    expect(() => loadNodeConfig({ ...base, NODE_ENV: 'production', APP_ENV: 'production', DEV_LOGIN_ENABLED: 'true' }, 'api')).toThrow(/DEV_LOGIN_ENABLED/)
+  })
+
+  it('provides privacy-safe proxy and Sentry defaults', () => {
+    const config = loadNodeConfig(base, 'api')
+    expect(config.trustProxy).toBe(false)
+    expect(config.sentry).toEqual({ dsn: undefined, environment: 'development', release: '0.0.0', tracesSampleRate: 0 })
+  })
+
+  it('applies the approved reliability defaults', () => {
+    const config = loadNodeConfig(base, 'worker').reliability
+    expect(config).toMatchObject({
+      workerRoles: ['processors', 'outbox', 'reconciler'], workerConcurrency: 4,
+      workerGlobalConcurrency: 16, jobAttempts: 5, jobTimeoutMs: 30_000,
+      jobHeartbeatMs: 10_000, outboxBatchSize: 100, outboxLeaseMs: 30_000,
+      outboxMaxAttempts: 20, outboxMaxDelayMs: 300_000,
+      reconcileIntervalMs: 60_000, jobStaleAfterMs: 120_000,
+      idempotencyTtlHours: 168, eventRetentionDays: 7, eventBatchSize: 100,
+      eventMaxReplay: 10_000, sseHeartbeatMs: 15_000,
+      sseMaxLifetimeMs: 3_300_000, sseUserLimit: 5, sseTenantLimit: 100,
+      sseInstanceLimit: 500, sseSessionRevalidateMs: 60_000,
+      sseSlowClientMs: 10_000, sseMaxBufferedFrames: 256,
+      sseMaxBufferedBytes: 1_048_576, sseIdlePollMs: 1_000,
+    })
+  })
+
+  it('honors reliability overrides instead of retaining defaults', () => {
+    const config = loadNodeConfig({
+      ...base,
+      JOB_ATTEMPTS: '2', JOB_TIMEOUT_MS: '75', JOB_HEARTBEAT_MS: '20',
+      OUTBOX_BATCH_SIZE: '3', OUTBOX_POLL_MS: '9', OUTBOX_LEASE_MS: '40',
+      OUTBOX_MAX_ATTEMPTS: '4', OUTBOX_MAX_AGE_HOURS: '2', OUTBOX_MAX_DELAY_MS: '80',
+      RECONCILE_INTERVAL_MS: '11', JOB_STALE_AFTER_MS: '90',
+      EVENT_BATCH_SIZE: '7', EVENT_MAX_REPLAY: '21', SSE_HEARTBEAT_MS: '12',
+      SSE_MAX_LIFETIME_MS: '120', SSE_USER_LIMIT: '1', SSE_TENANT_LIMIT: '2',
+      SSE_INSTANCE_LIMIT: '3', SSE_SESSION_REVALIDATE_MS: '13', SSE_SLOW_CLIENT_MS: '14',
+      SSE_MAX_BUFFERED_FRAMES: '4', SSE_MAX_BUFFERED_BYTES: '512', SSE_IDLE_POLL_MS: '15',
+    }, 'worker').reliability
+    expect(config).toMatchObject({
+      jobAttempts: 2, jobTimeoutMs: 75, jobHeartbeatMs: 20,
+      outboxBatchSize: 3, outboxPollMs: 9, outboxLeaseMs: 40,
+      outboxMaxAttempts: 4, outboxMaxAgeHours: 2, outboxMaxDelayMs: 80,
+      reconcileIntervalMs: 11, jobStaleAfterMs: 90,
+      eventBatchSize: 7, eventMaxReplay: 21, sseHeartbeatMs: 12,
+      sseMaxLifetimeMs: 120, sseUserLimit: 1, sseTenantLimit: 2,
+      sseInstanceLimit: 3, sseSessionRevalidateMs: 13, sseSlowClientMs: 14,
+      sseMaxBufferedFrames: 4, sseMaxBufferedBytes: 512, sseIdlePollMs: 15,
+    })
+  })
+
+  it('rejects production fault injection', () => {
+    expect(() => loadNodeConfig({ ...base, APP_ENV: 'production', NODE_ENV: 'production', AIVOYA_FAULT_POINT: 'pause_after_queue_add' }, 'worker'))
+      .toThrow(/AIVOYA_FAULT_POINT/)
+  })
+
+  it('rejects an idempotency response limit above the database storage cap', () => {
+    expect(() => loadNodeConfig({
+      ...base,
+      IDEMPOTENCY_RESPONSE_MAX_BYTES: '65537',
+    }, 'api')).toThrow()
+  })
+
+  it('fails closed when phase-one storage is enabled without credentials', () => {
+    expect(() => loadNodeConfig({
+      ...base,
+      PHASE_ONE_ENABLED: 'true',
+      S3_BUCKET: 'aivoya',
+    }, 'api')).toThrow(/S3_/)
+  })
+
+  it('loads bounded phase-one storage settings without exposing them in health URLs', () => {
+    const config = loadNodeConfig({
+      ...base,
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'http://127.0.0.1:9000',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya',
+      S3_FORCE_PATH_STYLE: 'true',
+    }, 'api')
+
+    expect(config.storage).toMatchObject({
+      enabled: true,
+      endpoint: 'http://127.0.0.1:9000',
+      region: 'us-east-1',
+      bucket: 'aivoya',
+      forcePathStyle: true,
+      signedUrlTtlSeconds: 600,
+      uploadTtlSeconds: 86_400,
+      maxBytes: 1_073_741_824,
+      partSizeBytes: 8_388_608,
+      maintenanceIntervalMs: 60_000,
+      maintenanceBatchSize: 100,
+    })
+    expect(config.s3HealthUrl).not.toContain('access-key')
+    expect(config.s3HealthUrl).not.toContain('secret-key')
+  })
+
+  it('bounds signed URL and multipart settings', () => {
+    const storage = {
+      ...base,
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'http://127.0.0.1:9000',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya',
+    }
+
+    expect(() => loadNodeConfig({ ...storage, S3_SIGNED_URL_TTL_SECONDS: '3600' }, 'api')).toThrow()
+    expect(() => loadNodeConfig({ ...storage, UPLOAD_TTL_SECONDS: '86401' }, 'api')).toThrow()
+    expect(() => loadNodeConfig({ ...storage, UPLOAD_PART_SIZE_BYTES: '5242879' }, 'api')).toThrow()
+    expect(() => loadNodeConfig({ ...storage, UPLOAD_MAINTENANCE_INTERVAL_MS: '999' }, 'worker')).toThrow()
+    expect(() => loadNodeConfig({ ...storage, UPLOAD_MAINTENANCE_INTERVAL_MS: '86400001' }, 'worker')).toThrow()
+    expect(() => loadNodeConfig({ ...storage, UPLOAD_MAINTENANCE_BATCH_SIZE: '1001' }, 'worker')).toThrow()
+    expect(() => loadNodeConfig({
+      ...storage,
+      UPLOAD_MAX_BYTES: String(5_242_880 * 10_001),
+      UPLOAD_PART_SIZE_BYTES: '5242880',
+    }, 'api')).toThrow(/10,000/)
+  })
+
+  it('loads bounded upload maintenance overrides for the Worker runtime', () => {
+    const config = loadNodeConfig({
+      ...base,
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'http://127.0.0.1:9000',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya',
+      UPLOAD_MAINTENANCE_INTERVAL_MS: '5000',
+      UPLOAD_MAINTENANCE_BATCH_SIZE: '17',
+    }, 'worker')
+
+    expect(config.storage).toMatchObject({
+      maintenanceIntervalMs: 5_000,
+      maintenanceBatchSize: 17,
+    })
+  })
+
+  it('loads bounded server-only LLM configuration', () => {
+    const config = loadNodeConfig({
+      ...base,
+      LLM_BASE_URL: 'https://llm.example/v1',
+      LLM_API_KEY: 'llm-secret',
+      LLM_MODEL: 'structured-model',
+      LLM_TIMEOUT_MS: '45000',
+      LLM_MAX_INPUT_CHARACTERS: '120000',
+      LLM_MAX_OUTPUT_TOKENS: '2048',
+    }, 'worker')
+
+    expect(config.llm).toEqual({
+      enabled: true,
+      baseUrl: 'https://llm.example/v1',
+      apiKey: 'llm-secret',
+      model: 'structured-model',
+      timeoutMs: 45_000,
+      maxInputCharacters: 120_000,
+      maxOutputTokens: 2_048,
+    })
+  })
+
+  it('requires complete LLM configuration in production Phase 1', () => {
+    expect(() => loadNodeConfig({
+      ...base,
+      NODE_ENV: 'production',
+      APP_ENV: 'production',
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'https://storage.example',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya-prod',
+    }, 'worker')).toThrow(/LLM_BASE_URL.*LLM_API_KEY.*LLM_MODEL/)
+  })
+})
