@@ -102,7 +102,7 @@ export default function Footer() {
             © 2026 宁波引擎数智人工智能有限公司 · Ningbo Engintel AI Co., Ltd.
           </p>
           <p className="font-mono text-[11px] tracking-wider text-sage-300/50">GROWTH OS · V3.2</p>
-          <p className="text-[12px] text-sage-300/50">浙ICP备2025000000号-1</p>
+          <p className="text-[12px] text-sage-300/50">浙ICP备2026039734号-2</p>
         </div>
       </div>
     </footer>
