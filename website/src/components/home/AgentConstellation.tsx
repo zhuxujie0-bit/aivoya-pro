@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import SectionHeading from '@/components/SectionHeading';
 import { cn } from '@/lib/utils';
+import { getAgentOrbitPosition } from './agentConstellationGeometry';
 
 const BACK = [0.34, 1.56, 0.64, 1] as [number, number, number, number];
 
@@ -44,87 +45,86 @@ export default function AgentConstellation() {
         />
 
         {/* 星群画布 */}
-        <div className="relative mx-auto aspect-square w-full max-w-[640px]">
-          {/* 轨道圆环 + 连线（慢速旋转） */}
-          <motion.svg
-            viewBox="0 0 640 640"
-            className="absolute inset-0 h-full w-full"
-            initial={{ opacity: 0 }}
-            whileInView={{ opacity: 1 }}
-            viewport={{ once: true, margin: '-15% 0px' }}
-            transition={{ duration: 1.2, delay: 0.5 }}
-          >
-            <motion.circle
-              cx="320"
-              cy="320"
-              r="260"
-              fill="none"
-              stroke="#C98A2D"
-              strokeWidth="1"
-              strokeDasharray="1634"
-              initial={{ strokeDashoffset: 1634 }}
-              whileInView={{ strokeDashoffset: 0 }}
-              viewport={{ once: true, margin: '-15% 0px' }}
-              transition={{ duration: 1.2, ease: 'easeInOut', delay: 0.3 }}
-              opacity="0.5"
-            />
-            {AGENTS.map((_, i) => {
-              const angle = (i / AGENTS.length) * Math.PI * 2 - Math.PI / 2;
-              const x = 320 + Math.cos(angle) * 260;
-              const y = 320 + Math.sin(angle) * 260;
-              return (
-                <line
-                  key={i}
-                  x1="320"
-                  y1="320"
-                  x2={x}
-                  y2={y}
-                  stroke={hovered === i ? '#D97B2B' : 'rgba(12,43,34,0.12)'}
-                  strokeWidth={hovered === i ? 2 : 1}
-                  className="transition-all duration-300"
-                />
-              );
-            })}
-          </motion.svg>
-
-          {/* 旋转层：节点（待机 0.5°/s 极慢旋转，节点反向自转保持水平） */}
+        <div className="relative mx-auto aspect-square w-full max-w-[640px] [container-type:inline-size]">
+          {/* 扇区与节点共用旋转层，节点反向自转保持文字水平 */}
           <div className="absolute inset-0 animate-spin-slower" style={{ animationDuration: '720s' }}>
+            <motion.svg
+              viewBox="0 0 640 640"
+              className="absolute inset-0 h-full w-full"
+              initial={{ opacity: 0 }}
+              whileInView={{ opacity: 1 }}
+              viewport={{ once: true, margin: '-15% 0px' }}
+              transition={{ duration: 1.2, delay: 0.5 }}
+            >
+              <motion.circle
+                cx="320"
+                cy="320"
+                r="260"
+                fill="none"
+                stroke="#C98A2D"
+                strokeWidth="1"
+                strokeDasharray="1634"
+                initial={{ strokeDashoffset: 1634 }}
+                whileInView={{ strokeDashoffset: 0 }}
+                viewport={{ once: true, margin: '-15% 0px' }}
+                transition={{ duration: 1.2, ease: 'easeInOut', delay: 0.3 }}
+                opacity="0.5"
+              />
+              {AGENTS.map((_, i) => {
+                const angle = (i / AGENTS.length) * Math.PI * 2 - Math.PI / 2;
+                const x = 320 + Math.cos(angle) * 260;
+                const y = 320 + Math.sin(angle) * 260;
+                return (
+                  <line
+                    key={i}
+                    x1="320"
+                    y1="320"
+                    x2={x}
+                    y2={y}
+                    stroke={hovered === i ? '#D97B2B' : 'rgba(12,43,34,0.12)'}
+                    strokeWidth={hovered === i ? 2 : 1}
+                    className="transition-all duration-300"
+                  />
+                );
+              })}
+            </motion.svg>
+
             {AGENTS.map((a, i) => {
-              const angle = (i / AGENTS.length) * 360 - 90;
+              const { leftPercent, topPercent } = getAgentOrbitPosition(i, AGENTS.length);
               const Icon = a.icon;
               return (
                 <div
                   key={a.name}
                   className="absolute"
                   style={{
-                    left: '50%',
-                    top: '50%',
-                    transform: `rotate(${angle}deg) translate(260px) rotate(${-angle}deg)`,
-                    transformOrigin: '0 0',
+                    left: `${leftPercent}%`,
+                    top: `${topPercent}%`,
                   }}
                 >
-                  <div
-                    className="animate-spin-slower -translate-x-1/2 -translate-y-1/2"
-                    style={{ animationDuration: '720s', animationDirection: 'reverse' }}
-                  >
-                    <motion.button
-                      type="button"
-                      onClick={() => navigate('/architecture#agents')}
-                      onMouseEnter={() => setHovered(i)}
-                      onMouseLeave={() => setHovered(null)}
-                      className={cn(
-                        'flex h-[86px] w-[86px] flex-col items-center justify-center gap-1.5 rounded-full border bg-white shadow-card transition-all duration-300',
-                        hovered === i ? 'scale-110 border-amber-500/60 shadow-float' : 'border-forest-900/10',
-                      )}
-                      initial={{ scale: 0, opacity: 0 }}
-                      whileInView={{ scale: 1, opacity: 1 }}
-                      viewport={{ once: true, margin: '-15% 0px' }}
-                      transition={{ type: 'tween', duration: 0.55, delay: 0.7 + i * 0.08, ease: BACK }}
-                      aria-label={`${a.name} Agent，查看架构`}
+                  <div className="-translate-x-1/2 -translate-y-1/2">
+                    <div
+                      className="animate-spin-slower"
+                      style={{ animationDuration: '720s', animationDirection: 'reverse' }}
                     >
-                      <Icon size={20} className={hovered === i ? 'text-amber-500' : 'text-forest-800'} />
-                      <span className="text-[11px] font-bold text-ink-900">{a.name}</span>
-                    </motion.button>
+                      <motion.button
+                        type="button"
+                        onClick={() => navigate('/architecture#agents')}
+                        onMouseEnter={() => setHovered(i)}
+                        onMouseLeave={() => setHovered(null)}
+                        className={cn(
+                          'flex h-[clamp(52px,13.4375cqw,86px)] w-[clamp(52px,13.4375cqw,86px)] flex-col items-center justify-center gap-1 sm:gap-1.5 rounded-full border bg-white shadow-card transition-all duration-300',
+                          hovered === i ? 'scale-110 border-amber-500/60 shadow-float' : 'border-forest-900/10',
+                        )}
+                        initial={{ scale: 0, opacity: 0 }}
+                        whileInView={{ scale: 1, opacity: 1 }}
+                        viewport={{ once: true, margin: '-15% 0px' }}
+                        transition={{ type: 'tween', duration: 0.55, delay: 0.7 + i * 0.08, ease: BACK }}
+                        aria-label={`${a.name} Agent，查看架构`}
+                      >
+                        <Icon size={20} className={hovered === i ? 'text-amber-500' : 'text-forest-800'} />
+                        <span className="text-[10px] font-bold text-ink-900 sm:text-[11px]">{a.name}</span>
+                      </motion.button>
+                    </div>
                   </div>
                 </div>
               );
@@ -132,19 +132,21 @@ export default function AgentConstellation() {
           </div>
 
           {/* 核心 */}
-          <motion.div
-            className="absolute left-1/2 top-1/2 flex h-[180px] w-[180px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full bg-forest-900 text-center shadow-float"
-            initial={{ scale: 0 }}
-            whileInView={{ scale: 1 }}
-            viewport={{ once: true, margin: '-15% 0px' }}
-            transition={{ type: 'spring', stiffness: 200, damping: 16, duration: 0.7 }}
-          >
-            <div className="animate-breathe absolute inset-0 rounded-full bg-amber-500/10" aria-hidden />
-            <p className="relative text-[15px] font-bold text-ivory-50">企业知识底座</p>
-            <p className="relative mt-2 px-6 text-[11px] leading-relaxed text-sage-300">
-              产品理解 · 价值图谱 · 证据链
-            </p>
-          </motion.div>
+          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
+            <motion.div
+              className="flex h-[clamp(96px,28.125cqw,180px)] w-[clamp(96px,28.125cqw,180px)] flex-col items-center justify-center rounded-full bg-forest-900 text-center shadow-float"
+              initial={{ scale: 0 }}
+              whileInView={{ scale: 1 }}
+              viewport={{ once: true, margin: '-15% 0px' }}
+              transition={{ type: 'spring', stiffness: 200, damping: 16, duration: 0.7 }}
+            >
+              <div className="animate-breathe absolute inset-0 rounded-full bg-amber-500/10" aria-hidden />
+              <p className="relative text-[12px] font-bold text-ivory-50 sm:text-[15px]">企业知识底座</p>
+              <p className="relative mt-1 px-3 text-[9px] leading-relaxed text-sage-300 sm:mt-2 sm:px-6 sm:text-[11px]">
+                产品理解 · 价值图谱 · 证据链
+              </p>
+            </motion.div>
+          </div>
         </div>
 
         {/* 说明条 */}
