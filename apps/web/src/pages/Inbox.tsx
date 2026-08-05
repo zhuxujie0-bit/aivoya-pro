@@ -13,13 +13,16 @@ import {
 import { CHANNEL_MAP, type ChannelKey } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
-  CONVERSATIONS, customerOf, TODAY_PENDING,
+  customerOf, TODAY_PENDING,
   type ChatMessage, type Conversation, type Intent,
 } from '@/components/pages/inbox/inbox-data'
 import { ConversationList } from '@/components/pages/inbox/ConversationList'
 import { MessageThread } from '@/components/pages/inbox/MessageThread'
 import { CustomerPanel } from '@/components/pages/inbox/CustomerPanel'
 import { SendConfirmDialog } from '@/components/pages/inbox/SendConfirmDialog'
+import { sendConversationEmailReply, sendConversationReply } from '@/lib/email/client'
+import { generateConversationDraft, listLiveConversations } from '@/lib/email/inbox-client'
+import { mapLiveConversation, preserveSelectedConversation } from '@/components/pages/inbox/live-data'
 import type { Tone } from '@/components/pages/inbox/AiSuggestionCard'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
@@ -31,9 +34,14 @@ function nowTime(): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+function replySubject(subject: string): string {
+  return /^\s*re\s*:/i.test(subject) ? subject : `Re: ${subject}`
+}
+
 export default function Inbox() {
   const navigate = useNavigate()
-  const [selectedId, setSelectedId] = useState<string | null>('bayern')
+  const [conversations, setConversations] = useState<Conversation[]>([])
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [intent, setIntent] = useState<Intent | 'all'>('all')
   const [channelFilter, setChannelFilter] = useState<'all' | ChannelKey>('all')
@@ -43,25 +51,42 @@ export default function Inbox() {
   const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(new Set())
   const [showTranslated, setShowTranslated] = useState(false)
   const [aiMode, setAiMode] = useState(true)
-  const [threads, setThreads] = useState<Record<string, ChatMessage[]>>(() =>
-    Object.fromEntries(CONVERSATIONS.map((c) => [c.customerId, [...c.messages]])),
-  )
+  const [threads, setThreads] = useState<Record<string, ChatMessage[]>>({})
   const [sugStates, setSugStates] = useState<Record<string, SugState>>({})
   const [tones, setTones] = useState<Record<string, Tone>>({})
   const [nonces, setNonces] = useState<Record<string, number>>({})
   const [regenerating, setRegenerating] = useState(false)
   const [input, setInput] = useState('')
   const [confirmText, setConfirmText] = useState<string | null>(null)
+  const [sendingReply, setSendingReply] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
 
+  useEffect(() => {
+    let active = true
+    const refresh = async () => {
+      const result = await listLiveConversations()
+      if (!active || !result.ok || !result.conversations) return
+      const live = result.conversations.map(mapLiveConversation)
+      setConversations(live)
+      setThreads(Object.fromEntries(live.map((conversation) => [conversation.customerId, [...conversation.messages]])))
+      setSelectedId((current) => preserveSelectedConversation(current, live))
+    }
+    void refresh()
+    const interval = window.setInterval(() => void refresh(), 15_000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [])
+
   const selectedConv = useMemo(
-    () => CONVERSATIONS.find((c) => c.customerId === selectedId && !hiddenIds.has(c.customerId)) ?? null,
-    [selectedId, hiddenIds],
+    () => conversations.find((c) => c.customerId === selectedId && !hiddenIds.has(c.customerId)) ?? null,
+    [conversations, selectedId, hiddenIds],
   )
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return CONVERSATIONS.filter((c) => {
+    return conversations.filter((c) => {
       if (hiddenIds.has(c.customerId)) return false
       const customer = customerOf(c)
       if (q && !`${customer.contact.name} ${customer.company} ${c.preview}`.toLowerCase().includes(q)) return false
@@ -70,7 +95,7 @@ export default function Inbox() {
       if (unreadOnly && (c.unread === 0 || readIds.has(c.customerId))) return false
       return true
     })
-  }, [search, intent, channelFilter, unreadOnly, readIds, hiddenIds])
+  }, [conversations, search, intent, channelFilter, unreadOnly, readIds, hiddenIds])
 
   /* '/' 聚焦搜索（inbox.md §交互补充） */
   useEffect(() => {
@@ -91,8 +116,55 @@ export default function Inbox() {
   }
 
   /* ---------------- 发送流（AI 辅助开启 → 先人工授权） ---------------- */
-  const doSend = (text: string) => {
+  const doSend = async (text: string) => {
     if (!selectedConv) return
+    if (sendingReply) return
+
+    if (selectedConv.channel === 'email') {
+      const customer = customerOf(selectedConv)
+      const recipientEmail = selectedConv.customerHandle
+      if (!recipientEmail?.includes('@')) {
+        toast.error('无法发送真实邮件', { description: '该会话缺少可发送邮箱，请先在线索池补全邮箱。' })
+        return
+      }
+      setSendingReply(true)
+      const result = await sendConversationEmailReply({
+        conversationId: selectedConv.customerId,
+        subject: replySubject(selectedConv.subject || customer.company),
+        body: text,
+        recipients: [{
+          leadId: selectedConv.customerId,
+          email: recipientEmail,
+          fullName: customer.contact.name,
+          company: customer.company,
+        }],
+      }, {
+        idempotencyKey: `reply-${selectedConv.customerId}-${Date.now()}`,
+      })
+      setSendingReply(false)
+      if (!result.ok || !result.summary || result.summary.sent <= 0) {
+        toast.error('真实邮件未发送', {
+          description: result.error?.message ?? '请先在系统设置中连接可用的企业邮箱。',
+        })
+        return
+      }
+    }
+
+    if (selectedConv.channel === 'linkedin') {
+      setSendingReply(true)
+      const result = await sendConversationReply(
+        { conversationId: selectedConv.customerId, body: text },
+        { idempotencyKey: `li-reply-${selectedConv.customerId}-${Date.now()}` },
+      )
+      setSendingReply(false)
+      if (!result.ok || !result.summary || result.summary.sent <= 0) {
+        toast.error('LinkedIn 消息未发送', {
+          description: result.error?.message ?? '请先在系统设置中连接 LinkedIn 账号。',
+        })
+        return
+      }
+    }
+
     const msg: ChatMessage = { id: `local-${Date.now()}`, from: 'me', time: nowTime(), text }
     setThreads((t) => ({ ...t, [selectedConv.customerId]: [...(t[selectedConv.customerId] ?? []), msg] }))
     setInput('')
@@ -110,21 +182,55 @@ export default function Inbox() {
       return
     }
     if (aiMode) setConfirmText(text)
-    else doSend(text)
+    else void doSend(text)
   }
 
   const sugState: SugState = selectedConv ? (sugStates[selectedConv.customerId] ?? 'visible') : 'collapsed'
   const tone: Tone = selectedConv ? (tones[selectedConv.customerId] ?? '正式') : '正式'
   const nonce = selectedConv ? (nonces[selectedConv.customerId] ?? 0) : 0
 
-  const regenerate = () => {
+  const generateSuggestion = async (force: boolean) => {
     if (!selectedConv || regenerating) return
+    if (!force && selectedConv.draft.paragraphs.length > 0) {
+      setSugStates((states) => ({ ...states, [selectedConv.customerId]: 'visible' }))
+      setNonces((values) => ({ ...values, [selectedConv.customerId]: (values[selectedConv.customerId] ?? 0) + 1 }))
+      return
+    }
+
     setRegenerating(true)
-    window.setTimeout(() => {
-      setRegenerating(false)
-      setNonces((n) => ({ ...n, [selectedConv.customerId]: (n[selectedConv.customerId] ?? 0) + 1 }))
-      toast.info('已重新生成建议回复', { description: '执笔 Agent 基于最新客户画像优化了措辞' })
-    }, 800)
+    const result = await generateConversationDraft(selectedConv.customerId)
+    setRegenerating(false)
+    if (!result.ok || !result.draft) {
+      toast.info('暂时无法生成建议回复', {
+        description: result.error?.message ?? '请稍后重试。',
+      })
+      return
+    }
+
+    const generated = result.draft
+    setConversations((items) => items.map((item) => item.customerId === selectedConv.customerId
+      ? {
+          ...item,
+          intent: generated.intent,
+          language: generated.language,
+          aiNote: generated.aiNote,
+          dealProbability: Math.round(generated.confidence * 100),
+          draft: {
+            basedOn: generated.evidence.length ? '已验证客户与产品证据' : '邮件上下文',
+            paragraphs: generated.paragraphs,
+            evidence: generated.evidence.map((evidence) => ({
+              file: evidence.providerId,
+              type: 'record' as const,
+              summary: evidence.claim,
+              confidence: Math.round(evidence.confidence * 100),
+              time: '刚刚',
+            })),
+          },
+        }
+      : item))
+    setSugStates((states) => ({ ...states, [selectedConv.customerId]: 'visible' }))
+    setNonces((values) => ({ ...values, [selectedConv.customerId]: (values[selectedConv.customerId] ?? 0) + 1 }))
+    toast.success(force ? '已重新生成建议回复' : '已生成建议回复')
   }
 
   return (
@@ -289,12 +395,12 @@ export default function Inbox() {
                 })
               }}
               onView360={() => navigate('/leads')}
-              suggestionVisible={sugState === 'visible'}
+              suggestionVisible={sugState === 'visible' && selectedConv.draft.paragraphs.length > 0}
               tone={tone}
               onToneChange={(t) => setTones((prev) => ({ ...prev, [selectedConv.customerId]: t }))}
               nonce={nonce}
               regenerating={regenerating}
-              onRegenerate={regenerate}
+              onRegenerate={() => void generateSuggestion(true)}
               onAdopt={(text) => requestSend(text)}
               onEditDraft={(text) => {
                 setInput(text)
@@ -303,8 +409,7 @@ export default function Inbox() {
               }}
               onDismissSuggestion={() => setSugStates((s) => ({ ...s, [selectedConv.customerId]: 'collapsed' }))}
               onGenerateSuggestion={() => {
-                setSugStates((s) => ({ ...s, [selectedConv.customerId]: 'visible' }))
-                setNonces((n) => ({ ...n, [selectedConv.customerId]: (n[selectedConv.customerId] ?? 0) + 1 }))
+                void generateSuggestion(false)
               }}
               input={input}
               onInputChange={setInput}
@@ -349,7 +454,7 @@ export default function Inbox() {
         text={confirmText ?? ''}
         open={confirmText !== null}
         onOpenChange={(open) => !open && setConfirmText(null)}
-        onConfirm={() => confirmText && doSend(confirmText)}
+        onConfirm={() => confirmText && void doSend(confirmText)}
       />
     </motion.div>
   )

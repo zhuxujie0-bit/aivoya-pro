@@ -63,13 +63,13 @@ export function buildBuyerProviderReadiness(input: {
     }),
     manualReadiness({
       key: "linkedin",
-      name: "职业网络检索",
+      name: "LinkedIn 检索",
       role: "决策人搜索条件和手动触达入口",
       provider: networkProvider,
       liveProvider: "linkedin",
       requiredEnv: ["PROFESSIONAL_NETWORK_PROVIDER"],
       manualLabel: "手动搜索包可用",
-      nextAction: "手动在职业网络执行搜索；不做未授权自动抓取。",
+      nextAction: "手动在 LinkedIn 执行搜索；不做未授权自动抓取。",
     }),
   ]
 }
@@ -104,7 +104,7 @@ export function buildBuyerUsageSnapshot(input: {
       },
     ],
     notes: [
-      "买家信号、联系人补全、公开网页与职业网络能力由后端统一托管。",
+      "买家信号、联系人补全、公开网页与 LinkedIn 能力由后端统一托管。",
       "添加 live key 后，后端应记录真实 credits、cache hit/miss 和外部 request id。",
     ],
   }

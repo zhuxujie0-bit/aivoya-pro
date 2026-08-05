@@ -13,7 +13,7 @@ const TONES: readonly Tone[] = ['正式', '简洁', '关系']
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
 /** 语气变换后的段落 */
-export function tonedParagraphs(conv: Conversation, tone: Tone): string[] {
+function tonedParagraphs(conv: Conversation, tone: Tone): string[] {
   const base = [...conv.draft.paragraphs]
   if (tone === '简洁' && base.length > 1) return base.slice(0, -1)
   if (tone === '关系') {
@@ -40,17 +40,23 @@ function renderVars(text: string): ReactNode {
 function useTypewriter(text: string, nonce: number) {
   const [n, setN] = useState(0)
   useEffect(() => {
-    setN(0)
-    const timer = window.setInterval(() => {
-      setN((prev) => {
-        if (prev >= text.length) {
-          window.clearInterval(timer)
-          return prev
-        }
-        return Math.min(text.length, prev + 5)
-      })
-    }, 16)
-    return () => window.clearInterval(timer)
+    let timer = 0
+    const resetTimer = window.setTimeout(() => {
+      setN(0)
+      timer = window.setInterval(() => {
+        setN((prev) => {
+          if (prev >= text.length) {
+            window.clearInterval(timer)
+            return prev
+          }
+          return Math.min(text.length, prev + 5)
+        })
+      }, 16)
+    }, 0)
+    return () => {
+      window.clearTimeout(resetTimer)
+      if (timer) window.clearInterval(timer)
+    }
   }, [text, nonce])
   return { typed: text.slice(0, n), done: n >= text.length }
 }

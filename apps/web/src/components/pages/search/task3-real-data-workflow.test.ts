@@ -15,6 +15,7 @@ describe("Task 3 real-data search workflow adapter", () => {
       id: "result-1",
       company: {
         name: "Little Rock HVAC Supply",
+        importYetiSlug: "little-rock-hvac-supply",
         domain: "littlerockhvacsupply.example",
         website: "https://littlerockhvacsupply.example",
         country: "United States",
@@ -52,6 +53,7 @@ describe("Task 3 real-data search workflow adapter", () => {
     expect(row).toMatchObject({
       id: "result-1",
       company: "Little Rock HVAC Supply",
+      importYetiSlug: "little-rock-hvac-supply",
       website: "https://littlerockhvacsupply.example",
       contact: "Morgan Chen",
       title: "Procurement Manager",
@@ -73,6 +75,7 @@ describe("Task 3 real-data search workflow adapter", () => {
     expect(task3DisplayResultToLeadInput(row)).toEqual({
       company: "Little Rock HVAC Supply",
       website: "https://littlerockhvacsupply.example",
+      importYetiSlug: "little-rock-hvac-supply",
       contact: "Morgan Chen",
       email: "morgan.chen@littlerockhvacsupply.example",
       title: "Procurement Manager",
@@ -222,8 +225,8 @@ describe("Task 3 real-data search workflow adapter", () => {
       },
     })
     expect(dossier.evidence).toEqual(expect.arrayContaining([
-      "企业资料核验 verified company profile.",
-      "联系人补全 found a procurement contact.",
+      "企业资料已匹配：公司位置、业务类别或公开联系方式符合搜索条件，触达前建议人工复核。",
+      "联系人线索已补全：已找到采购/负责人相关角色，触达前建议再次确认其职责。",
     ]))
     expect(dossier.exportMarkdown).toContain("主题：HVAC 供应商备选")
     expect(dossier.exportMarkdown).not.toContain("Apollo")
@@ -308,5 +311,8 @@ describe("Task 3 real-data search workflow adapter", () => {
     expect(row.drafts.email).toContain("主题：给 Middleton Heat & Air 的供应商备选方案")
     expect(row.drafts.linkedin).toContain("方便连接后发您一份简短产品资料吗")
     expect(row.drafts.whatsapp).toContain("需要我先发一份简短资料吗")
+    expect(row.evidenceSummary[0]).toContain("联系人线索")
+    expect(row.evidenceSummary[0]).not.toContain("Apollo")
+    expect(row.evidenceSummary[0]).not.toContain("decision maker")
   })
 })

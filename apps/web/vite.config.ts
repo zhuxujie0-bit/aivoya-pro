@@ -6,7 +6,13 @@ import { defineConfig, loadEnv } from "vite"
 import { inspectAttr } from 'plugin-inspect-react-code'
 import { viteSingleFile } from 'vite-plugin-singlefile'
 import { createBuyerIntelligenceRuntime } from "./src/server/buyer-intelligence-runtime"
+import { createEmailRuntime, isEmailApiPath } from "./src/server/email-runtime"
+import { createPrismaInboundEmailRepository } from "./src/server/inbound-email-prisma-repository"
+import { createPrismaEmailRepository } from "./src/server/email-prisma-repository"
 import { createSearchLeadsRuntime, isSearchLeadsApiPath } from "./src/server/search-leads-runtime"
+import { createPrismaSearchLeadsRepository } from "./src/server/search-leads-prisma-repository"
+import { createLinkedInRuntime, isLinkedInApiPath } from "./src/server/linkedin-runtime"
+import { createPrismaLinkedInRepository } from "./src/server/linkedin-prisma-repository"
 
 const BUYER_INTELLIGENCE_API_PREFIX = "/api/v1/buyer-intelligence"
 
@@ -37,7 +43,13 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>): Pl
     env,
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
+  // Persist leads to SQLite when DATABASE_URL is configured; otherwise fall
+  // back to the in-memory repository (used by unit tests).
+  const searchLeadsRepository = env.DATABASE_URL
+    ? createPrismaSearchLeadsRepository()
+    : undefined
   const searchLeadsRuntime = createSearchLeadsRuntime({
+    repository: searchLeadsRepository,
     env: {
       TRADE_DATA_PROVIDER: env.TRADE_DATA_PROVIDER,
       IMPORTYETI_API_KEY: env.IMPORTYETI_API_KEY,
@@ -59,10 +71,37 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>): Pl
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
+  const linkedinRuntime = createLinkedInRuntime({
+    repository: env.DATABASE_URL ? createPrismaLinkedInRepository() : undefined,
+    searchLeadsRepository,
+    env: {
+      LINKEDIN_PROVIDER: env.LINKEDIN_PROVIDER,
+      LINKEDIN_SIDECAR_URL: env.LINKEDIN_SIDECAR_URL,
+      EMAIL_CREDENTIAL_KEY: env.EMAIL_CREDENTIAL_KEY,
+      LINKEDIN_SYNC_INTERVAL_SECONDS: env.LINKEDIN_SYNC_INTERVAL_SECONDS,
+    },
+    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+  })
+  const emailRuntime = createEmailRuntime({
+    repository: env.DATABASE_URL ? createPrismaEmailRepository() : undefined,
+    inboundRepository: env.DATABASE_URL ? createPrismaInboundEmailRepository() : undefined,
+    env: {
+      EMAIL_CREDENTIAL_KEY: env.EMAIL_CREDENTIAL_KEY,
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      OPENAI_MODEL: env.OPENAI_MODEL,
+      OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+      IMAP_SYNC_INTERVAL_SECONDS: env.IMAP_SYNC_INTERVAL_SECONDS,
+    },
+    linkedinReply: (conversationId, request) => linkedinRuntime.handleReply(conversationId, request),
+  })
   const middleware = async (request: IncomingMessage, response: ServerResponse, next: () => void) => {
     const pathname = request.url?.split("?")[0] ?? ""
     const runtime = pathname.startsWith(BUYER_INTELLIGENCE_API_PREFIX)
       ? buyerIntelligenceRuntime
+      : isLinkedInApiPath(pathname)
+        ? linkedinRuntime
+      : isEmailApiPath(pathname)
+        ? emailRuntime
       : isSearchLeadsApiPath(pathname)
         ? searchLeadsRuntime
         : undefined
@@ -93,9 +132,21 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>): Pl
   return {
     name: "aivoya-buyer-intelligence-api",
     configureServer(server) {
+      emailRuntime.start()
+      if (env.DATABASE_URL) linkedinRuntime.start()
+      server.httpServer?.once("close", () => {
+        void emailRuntime.stop()
+        void linkedinRuntime.stop()
+      })
       server.middlewares.use(middleware)
     },
     configurePreviewServer(server) {
+      emailRuntime.start()
+      if (env.DATABASE_URL) linkedinRuntime.start()
+      server.httpServer?.once("close", () => {
+        void emailRuntime.stop()
+        void linkedinRuntime.stop()
+      })
       server.middlewares.use(middleware)
     },
   }

@@ -20,100 +20,159 @@ export interface SearchStrategy {
   resultIds: readonly string[]
 }
 
-const DEFAULT_KEYWORDS_DE = [
-  'Sitzsysteme Hersteller',
-  'Feinschneidteile Zulieferer',
-  'Automotive Sitzverstellung Einkauf',
-  'Tier-1 Sitzkomponenten',
-] as const
-const DEFAULT_KEYWORDS_EN = [
-  'seat recliner stamping parts',
-  'automotive seating supplier',
-  'fineblanking parts supplier',
-] as const
-
-const DEFAULT_STRATEGY: SearchStrategy = {
-  industry: '汽车座椅/内饰系统',
-  role: '采购负责人/供应链总监',
-  scale: '年营收 €50M+',
-  region: '德国、波兰',
-  keywordsDe: DEFAULT_KEYWORDS_DE,
-  keywordsEn: DEFAULT_KEYWORDS_EN,
-  qualifier: '+IATF16949 -aftermarket',
-  resultIds: ['bayern', 'rheinland', 'meridian', 'aurora', 'norteno', 'polauto'],
+export interface Task3SearchIntentInput {
+  query: string
+  limit: number
+  location?: string
+  country?: string
+  buyerType?: string
 }
 
 /** 根据自然语言查询生成搜索策略（默认口径见 search.md Section 2） */
 export function buildStrategy(query: string): SearchStrategy {
-  if (/墨西哥/.test(query)) {
-    return {
-      ...DEFAULT_STRATEGY,
-      industry: '汽配经销网络',
-      role: '总经理/采购决策人',
-      scale: '年营收 $20M+',
-      region: '墨西哥',
-      keywordsDe: [],
-      keywordsEn: [
-        'autopartes distribuidor México',
-        'estampado metálico proveedor',
-        'Mexico auto parts importer China',
-      ],
-      qualifier: '+importador -aftermarket retail',
-      resultIds: ['norteno', 'gulf', 'meridian', 'bayern', 'polauto', 'mekong'],
+  const intent = parseSearchIntent(query)
+  return {
+    industry: intent.product,
+    role: intent.role,
+    scale: intent.scale,
+    region: intent.region,
+    keywordsDe: [],
+    keywordsEn: intent.keywords,
+    qualifier: intent.qualifier,
+    resultIds: [],
+  }
+}
+
+export function buildTask3SearchInput(query: string): Task3SearchIntentInput {
+  const intent = parseSearchIntent(query)
+  return {
+    query: query.trim(),
+    limit: 20,
+    ...(intent.location ? { location: intent.location } : {}),
+    ...(intent.country ? { country: intent.country } : {}),
+    ...(intent.buyerType ? { buyerType: intent.buyerType } : {}),
+  }
+}
+
+function parseSearchIntent(query: string): {
+  product: string
+  role: string
+  scale: string
+  region: string
+  keywords: string[]
+  qualifier: string
+  location?: string
+  country?: string
+  buyerType?: string
+} {
+  const clean = query.trim().replace(/\s+/g, ' ')
+  const normalized = clean.toLowerCase()
+  const country = detectCountry(normalized)
+  const location = detectLocation(normalized)
+  const product = inferProduct(clean, location)
+  const role = inferRole(normalized)
+  const scale = inferScale(normalized)
+  const buyerType = inferBuyerType({ product, role, scale, normalized })
+  return {
+    product,
+    role,
+    scale,
+    region: formatIntentRegion({ country, location }),
+    keywords: uniqueIntentKeywords([product, buyerType, clean]),
+    qualifier: inferQualifier({ role, scale, normalized }),
+    location,
+    country,
+    buyerType,
+  }
+}
+
+function detectCountry(normalized: string): string | undefined {
+  if (/\b(canada|toronto|ontario|vancouver|montreal|calgary|ottawa)\b/.test(normalized)) return 'Canada'
+  if (/\b(united states|usa|u\.s\.|us|little rock|arkansas|california|texas|florida|new york|ohio|michigan|illinois|pennsylvania|dallas|chicago|los angeles|houston)\b/.test(normalized)) return 'United States'
+  if (/\b(mexico|méxico)\b|墨西哥/.test(normalized)) return 'Mexico'
+  if (/阿联酋|海湾|中东|\b(uae|dubai)\b/.test(normalized)) return 'United Arab Emirates'
+  if (/越南|\bvietnam\b/.test(normalized)) return 'Vietnam'
+  if (/德国|\bgermany\b/.test(normalized)) return 'Germany'
+  if (/波兰|\bpoland\b/.test(normalized)) return 'Poland'
+  return undefined
+}
+
+function detectLocation(normalized: string): string | undefined {
+  const knownLocations: Array<[RegExp, string]> = [
+    [/\btoronto\b.*\bontario\b|\bontario\b.*\btoronto\b|\btoronto\b/, 'Toronto, Ontario'],
+    [/\bvancouver\b/, 'Vancouver, British Columbia'],
+    [/\bmontreal\b|\bmontréal\b/, 'Montreal, Quebec'],
+    [/\blittle rock\b.*\barkansas\b|\blittle rock\b/, 'Little Rock, Arkansas'],
+    [/\bdallas\b/, 'Dallas, Texas'],
+    [/\blos angeles\b|\bla\b/, 'Los Angeles, California'],
+    [/\bchicago\b/, 'Chicago, Illinois'],
+    [/\bhouston\b/, 'Houston, Texas'],
+    [/\bmiami\b/, 'Miami, Florida'],
+    [/\bnew york\b/, 'New York, New York'],
+  ]
+  return knownLocations.find(([pattern]) => pattern.test(normalized))?.[1]
+}
+
+function inferProduct(query: string, location: string | undefined): string {
+  let product = query
+    .replace(/\b(need|needs|looking for|find|search for|only|with|who|that|are|is|under|over|less than|more than)\b/gi, ' ')
+    .replace(/\b(owners?|founders?|presidents?|purchasing managers?|procurement managers?|sourcing managers?|buyers?|contacts?)\b/gi, ' ')
+    .replace(/\b\d+\s*(employees?|people|staff)\b/gi, ' ')
+    .replace(/\b(in|near|around|from)\b\s+[a-z\s,]+$/i, ' ')
+    .trim()
+  if (location) {
+    for (const part of location.split(',').map((item) => item.trim()).filter(Boolean)) {
+      product = product.replace(new RegExp(`\\b${escapeRegExp(part)}\\b`, 'gi'), ' ')
     }
   }
-  if (/美国|Tier1|Tier-1/i.test(query)) {
-    return {
-      ...DEFAULT_STRATEGY,
-      industry: 'Tier1 内饰系统',
-      role: '采购总监/高级采购',
-      scale: '年营收 $80M+',
-      region: '美国',
-      keywordsDe: [],
-      keywordsEn: [
-        'Tier-1 automotive interiors sourcing',
-        'seat structure stamping supplier',
-        'IATF16949 fineblanking partner',
-      ],
-      qualifier: '+IATF16949 -broker',
-      resultIds: ['meridian', 'bayern', 'aurora', 'rheinland', 'norteno', 'polauto'],
-    }
-  }
-  if (/阿联酋|海湾|中东/.test(query)) {
-    return {
-      ...DEFAULT_STRATEGY,
-      industry: '汽配贸易/分销',
-      role: '创始人/贸易决策人',
-      scale: '年营收 $10M+',
-      region: '阿联酋',
-      keywordsDe: [],
-      keywordsEn: [
-        'auto parts trader Dubai',
-        'Gulf automotive parts distributor',
-        'China auto parts import UAE',
-      ],
-      qualifier: '+GCC re-export',
-      resultIds: ['gulf', 'norteno', 'polauto', 'bayern', 'meridian', 'mekong'],
-    }
-  }
-  if (/越南|模具外协/.test(query)) {
-    return {
-      ...DEFAULT_STRATEGY,
-      industry: '本土精密制造',
-      role: '工程主管/技术负责人',
-      scale: '年营收 $15M+',
-      region: '越南',
-      keywordsDe: [],
-      keywordsEn: [
-        'Vietnam precision stamping manufacturer',
-        'mold outsourcing Vietnam automotive',
-        'fineblanking die maker Vietnam',
-      ],
-      qualifier: '+mold outsourcing -trading',
-      resultIds: ['mekong', 'rheinland', 'bayern', 'meridian', 'polauto', 'aurora'],
-    }
-  }
-  return DEFAULT_STRATEGY
+  product = product
+    .replace(/\b(canada|ontario|united states|usa|us|arkansas|california|texas|florida|mexico)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return product || query.trim() || '目标客户'
+}
+
+function inferRole(normalized: string): string {
+  if (/\b(owner|owners|founder|founders|president|presidents)\b|老板|创始人/.test(normalized)) return 'Owner / Founder'
+  if (/\b(procurement|purchasing|sourcing|buyer|buyers)\b|采购/.test(normalized)) return 'Purchasing / Procurement'
+  if (/\boperations|operator|manager|managers\b|运营/.test(normalized)) return 'Operations Manager'
+  return 'Decision maker'
+}
+
+function inferScale(normalized: string): string {
+  const underEmployees = normalized.match(/\b(?:under|less than|<)\s*(\d+)\s*(?:employees?|people|staff)\b/)
+  if (underEmployees?.[1]) return `under ${underEmployees[1]} employees`
+  const overEmployees = normalized.match(/\b(?:over|more than|>)\s*(\d+)\s*(?:employees?|people|staff)\b/)
+  if (overEmployees?.[1]) return `over ${overEmployees[1]} employees`
+  return '按用户描述筛选'
+}
+
+function inferBuyerType(input: { product: string; role: string; scale: string; normalized: string }): string {
+  const rolePart = input.role === 'Owner / Founder' ? 'Owner-led' : input.role
+  const scalePart = input.scale === '按用户描述筛选' ? '' : ` ${input.scale}`
+  return `${rolePart} ${input.product}${scalePart}`.trim()
+}
+
+function inferQualifier(input: { role: string; scale: string; normalized: string }): string {
+  if (input.role === 'Owner / Founder' && input.scale.includes('under')) return 'owner-led small business · local buyer search'
+  if (input.normalized.includes('linkedin')) return '联系人优先 · LinkedIn 可复核'
+  return 'real-data search · company and contact verification'
+}
+
+function formatIntentRegion(input: { country?: string; location?: string }): string {
+  const parts = [
+    input.country,
+    ...(input.location ? input.location.split(',').map((item) => item.trim()).reverse() : []),
+  ].filter(Boolean)
+  return Array.from(new Set(parts)).join(' · ') || '目标市场'
+}
+
+function uniqueIntentKeywords(values: readonly string[]): string[] {
+  return Array.from(new Set(values.flatMap((value) => value.split(/[,，]/)).map((value) => value.trim()).filter(Boolean))).slice(0, 5)
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 /* ============================== 搜索源 ============================== */
@@ -127,7 +186,7 @@ export const SEARCH_SOURCES: readonly SearchSource[] = [
   { key: 'importyeti', label: '买家信号' },
   { key: 'google', label: '公开网页' },
   { key: 'apollo', label: '联系人' },
-  { key: 'linkedin', label: '职业网络' },
+  { key: 'linkedin', label: 'LinkedIn' },
 ] as const
 
 /** 搜索执行统计（进度卡计数终点） */

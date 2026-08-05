@@ -188,7 +188,7 @@ export const AGENT_PROFILES: Record<AgentKey, AgentProfile> = {
     prompt: '你是「观澜」，Aivoya 市场研究 Agent。\n目标：输出目标市场的结构化洞察。\n约束：\n1. 数据须标注来源与统计区间\n2. 估算值须给出区间而非单点\n3. 不使用未授权数据源',
   },
   lieying: {
-    dutyDetail: '基于市场洞察与 ICP 画像，在公开网页、职业网络、联系人补全和海关数据等多源发现目标客户，并进行去重与初筛。',
+    dutyDetail: '基于市场洞察与 ICP 画像，在公开网页、LinkedIn、联系人补全和海关数据等多源发现目标客户，并进行去重与初筛。',
     canDo: ['按策略在多源平台发现候选客户', '自动去重与 ICP 初筛打分', '补全联系人信息', '触发三级可信验证流程'],
     cannotDo: ['不可绕过接口限流策略', '不可抓取经守衡标记的受限站点'],
     stats: [{ label: '今日任务', value: '142' }, { label: '新发现客户', value: '68' }, { label: '接口失败率', value: '0.9%' }],

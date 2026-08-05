@@ -7,6 +7,7 @@ import type { BuyerDossierQueryGroup, BuyerDossierViewModel } from "./buyer-work
 export interface Task3DisplayResult {
   id: string
   company: string
+  importYetiSlug: string
   website: string
   domain: string
   contact: string
@@ -51,6 +52,7 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
   return {
     id: stringValue(row.id) || `task3-${companyName}`,
     company: companyName,
+    importYetiSlug: stringValue(company.importYetiSlug),
     website: stringValue(company.website),
     domain: stringValue(company.domain),
     contact: stringValue(contact.fullName) || "待补全联系人",
@@ -74,7 +76,9 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     whyMatches: arrayOfStrings(intelligence.whyMatches).map((item) =>
       ensureChineseText(redactProviderNames(item), `${companyName} 与当前搜索条件存在业务匹配。`),
     ),
-    evidenceSummary: redactProviderNameList(arrayOfStrings(intelligence.evidenceSummary)),
+    evidenceSummary: arrayOfStrings(intelligence.evidenceSummary).map((item) =>
+      localizeEvidenceSummary(redactProviderNames(item), companyName),
+    ),
     whoToContact: stringValue(intelligence.whoToContact),
     outreachAngle: ensureChineseText(
       redactProviderNames(stringValue(intelligence.outreachAngle)),
@@ -93,6 +97,7 @@ export function task3DisplayResultToLeadInput(row: Task3DisplayResult): Task3Lea
   return {
     company: row.company,
     website: row.website || row.domain,
+    importYetiSlug: row.importYetiSlug,
     contact: row.contact,
     email: row.email,
     title: row.title,
@@ -160,7 +165,7 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
             name: row.contact,
             title: row.title || "采购 / 负责人",
             channel: "linkedin",
-            value: row.linkedinUrl || row.drafts.linkedin || "职业网络资料待补全",
+            value: row.linkedinUrl || row.drafts.linkedin || "LinkedIn 资料待补全",
             verified: Boolean(row.linkedinUrl),
           },
         ],
@@ -179,7 +184,7 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
           },
         ].slice(0, 5),
         valuePoint: row.outreachAngle || reasons[0],
-        channelAdvice: [row.email ? "Email" : "", row.drafts.linkedin ? "职业网络" : "", row.drafts.whatsapp ? "WhatsApp" : ""]
+        channelAdvice: [row.email ? "Email" : "", row.drafts.linkedin ? "LinkedIn" : "", row.drafts.whatsapp ? "WhatsApp" : ""]
           .filter(Boolean)
           .join(" + ") || "先补全联系人再触达",
       } satisfies ResultProfile,
@@ -270,7 +275,7 @@ function buildCardReasons(row: Task3DisplayResult): string[] {
   const contactReason = hasKnownContact(row)
     ? `联系人：${row.contact} · ${row.title || "采购相关角色"}`
     : "联系人待补全：暂未返回可用采购联系人"
-  const nextAction = cleanCardSentence(row.outreachAngle) || "先用官网、电话或职业网络补全采购负责人后再触达"
+  const nextAction = cleanCardSentence(row.outreachAngle) || "先用官网、电话或 LinkedIn 补全采购负责人后再触达"
   return [
     `公司匹配：${companyFit}`,
     contactReason,
@@ -363,7 +368,7 @@ function formatTask3DossierMarkdown(dossier: BuyerDossierViewModel, row: Task3Di
     "",
     "## 触达草稿",
     `### Email\n${drafts?.email || "待生成"}`,
-    `### 职业网络\n${drafts?.linkedin || "待生成"}`,
+    `### LinkedIn\n${drafts?.linkedin || "待生成"}`,
     `### WhatsApp\n${drafts?.whatsapp || "待生成"}`,
   ].join("\n")
 }
@@ -396,6 +401,24 @@ function chineseLinkedInDraft(company: string, contactName: string): string {
 function chineseWhatsAppDraft(company: string, contactName: string): string {
   const name = firstName(contactName) || "您好"
   return `${name}，您好。我们可以为 ${company} 提供出口产品目录、样品、MOQ、交期和报价范围，方便您做供应商对比。需要我先发一份简短资料吗？`
+}
+
+function localizeEvidenceSummary(value: string, company: string): string {
+  const clean = value.trim()
+  if (!clean) return `${company} 已匹配当前搜索条件，建议继续核验公司官网、联系人和采购角色。`
+  if (/verified company profile|public business profile|business matching the search|官网|地址|电话|company profile/i.test(clean)) {
+    return "企业资料已匹配：公司位置、业务类别或公开联系方式符合搜索条件，触达前建议人工复核。"
+  }
+  if (/found a procurement contact|found a decision maker|appears as|contact|联系人|采购/i.test(clean)) {
+    return "联系人线索已补全：已找到采购/负责人相关角色，触达前建议再次确认其职责。"
+  }
+  if (/verification status is verified|email.*verified|邮箱.*验证|可达/i.test(clean)) {
+    return "邮箱可达性已验证：该邮箱通过格式和可达性检查，可作为优先触达渠道。"
+  }
+  if (/trade data|trade-data|shipment|observed shipments|buyer discovery|import|买家信号|采购记录/i.test(clean)) {
+    return "买家信号已匹配：该公司存在与搜索品类相关的采购或进口活动线索。"
+  }
+  return ensureChineseText(clean, `${company} 已匹配当前搜索条件，建议继续核验公司官网、联系人和采购角色。`)
 }
 
 function firstName(value: string): string {

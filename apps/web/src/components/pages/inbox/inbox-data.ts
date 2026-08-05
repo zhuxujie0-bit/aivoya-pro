@@ -47,6 +47,10 @@ export interface AiDraft {
 export interface Conversation {
   /** 与 mock.ts CUSTOMERS id 对应 */
   customerId: string
+  customer?: Customer
+  subject?: string
+  customerHandle?: string
+  externalThreadId?: string
   channel: ChannelKey
   intent: Intent
   unread: number
@@ -68,6 +72,7 @@ export interface Conversation {
 }
 
 export function customerOf(conv: Conversation): Customer {
+  if (conv.customer) return conv.customer
   const c = CUSTOMERS.find((x) => x.id === conv.customerId)
   if (!c) throw new Error(`unknown customer ${conv.customerId}`)
   return c

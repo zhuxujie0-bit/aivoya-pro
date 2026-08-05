@@ -17,6 +17,7 @@ export interface Task3SearchLeadJobInput {
 export interface Task3LeadInput {
   company: string
   website?: string
+  importYetiSlug?: string
   contact?: string
   email?: string
   title?: string

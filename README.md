@@ -104,3 +104,12 @@ npm run test:integration --workspace @aivoya/api
 npm run test:integration --workspace @aivoya/worker
 npm run test:integration --workspace @aivoya/provider-sdk -- --run src/storage/s3-object-storage-provider.integration.test.ts
 ```
+
+## LinkedIn 集成
+
+- `LINKEDIN_PROVIDER=live` — without this the platform serves demo data
+- `LINKEDIN_SIDECAR_URL=http://127.0.0.1:8100`
+- `LINKEDIN_SYNC_INTERVAL_SECONDS=300` — Unibox sync interval
+- `DATABASE_URL` — required for account persistence and Unibox sync
+
+See [linkedin-sidecar/README.md](linkedin-sidecar/README.md) for sidecar setup and warnings.

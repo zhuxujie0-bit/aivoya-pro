@@ -3,7 +3,7 @@
  */
 import type { LucideIcon } from 'lucide-react'
 import {
-  Building2, Database, Globe2, Landmark, Link2, Mail, MessageCircle, MessagesSquare,
+  Building2, Database, Globe2, Landmark, Linkedin, Mail, MessageCircle, MessagesSquare,
 } from 'lucide-react'
 
 /* ============================== 团队与权限 ============================== */
@@ -57,7 +57,7 @@ export const INTEGRATIONS: readonly Integration[] = [
     details: ['本月调用 12,040 次', '覆盖 7 个目标市场'],
   },
   {
-    id: 'linkedin', name: '职业网络触达账号', icon: Link2, iconBg: '#E3EDF5', iconFg: '#2B6C9C',
+    id: 'linkedin', name: 'LinkedIn 触达账号', icon: Linkedin, iconBg: '#E3EDF5', iconFg: '#2B6C9C',
     connected: true, purpose: '触达与资料获取',
     details: ['账号 Zhang Rui（宁波精成）', '每日互动上限 40，由 飞书 Agent 自动控制'],
   },
@@ -126,7 +126,7 @@ export const AUDIT_LOG: readonly AuditRow[] = [
   { time: '01-13 15:26', operator: '系统（守衡）', action: '自动拦截', object: '夸大表述内容 ×2', result: '已回滚' },
   { time: '01-13 11:40', operator: '张睿', action: '修改设置', object: '开启「新市场首次触达需合规复核」', result: '成功' },
   { time: '01-12 18:05', operator: 'Sofia Zhang', action: '更新签名', object: 'Email 签名模板 v4', result: '成功' },
-  { time: '01-12 09:31', operator: '系统（飞书）', action: '暂停发送', object: '职业网络互动达日上限 40', result: '已记录' },
+  { time: '01-12 09:31', operator: '系统（飞书）', action: '暂停发送', object: 'LinkedIn 互动达日上限 40', result: '已记录' },
   { time: '01-11 16:47', operator: '李牧', action: '编辑后授权', object: '墨西哥 WhatsApp 开场白 ×24', result: '成功' },
 ] as const
 

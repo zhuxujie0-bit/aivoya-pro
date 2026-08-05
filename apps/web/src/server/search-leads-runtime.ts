@@ -3,6 +3,7 @@ import {
   createSearchLeadsServerContext,
   handleSearchLeadsApiRequest,
   type SearchLeadsFetch,
+  type SearchLeadsRepository,
   type SearchLeadsServerEnv,
 } from "./search-leads-api"
 
@@ -10,6 +11,7 @@ export interface SearchLeadsRuntimeOptions {
   env?: SearchLeadsServerEnv
   fetch?: SearchLeadsFetch
   now?: () => string
+  repository?: SearchLeadsRepository
 }
 
 export interface SearchLeadsRuntime {
@@ -27,7 +29,7 @@ export function isSearchLeadsApiPath(pathname: string): boolean {
 }
 
 export function createSearchLeadsRuntime(options: SearchLeadsRuntimeOptions = {}): SearchLeadsRuntime {
-  const repository = createInMemorySearchLeadsRepository()
+  const repository = options.repository ?? createInMemorySearchLeadsRepository()
 
   return {
     handle(request) {

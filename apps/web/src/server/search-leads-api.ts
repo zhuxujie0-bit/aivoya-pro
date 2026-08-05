@@ -62,6 +62,7 @@ export interface CompanyRecord {
   id: string
   name: string
   normalizedName: string
+  importYetiSlug?: string
   domain?: string
   website?: string
   phone?: string
@@ -2177,20 +2178,20 @@ function emptyCompany(id: string): CompanyRecord {
   }
 }
 
-function companyDedupKey(input: Pick<CompanyRecord, "domain" | "name" | "address" | "phone">): string {
+export function companyDedupKey(input: Pick<CompanyRecord, "domain" | "name" | "address" | "phone">): string {
   if (input.domain) return `domain:${normalizeDomain(input.domain)}`
   if (input.phone) return `phone:${digits(input.phone)}`
   return `name-address:${normalizeName(input.name)}:${normalizeName(input.address ?? "")}`
 }
 
-function contactDedupKey(input: Pick<ContactRecord, "companyId" | "fullName" | "email" | "linkedinUrl" | "phone">): string {
+export function contactDedupKey(input: Pick<ContactRecord, "companyId" | "fullName" | "email" | "linkedinUrl" | "phone">): string {
   if (input.email) return `email:${input.email.toLowerCase()}`
   if (input.linkedinUrl) return `linkedin:${input.linkedinUrl.toLowerCase()}`
   if (input.phone) return `phone:${digits(input.phone)}`
   return `company-name:${input.companyId}:${normalizeName(input.fullName)}`
 }
 
-function leadDedupKey(input: Pick<LeadRecord, "companyId" | "contactId">): string {
+export function leadDedupKey(input: Pick<LeadRecord, "companyId" | "contactId">): string {
   return `${input.companyId}:${input.contactId ?? "company"}`
 }
 
@@ -2333,11 +2334,11 @@ function numberValue(value: unknown): number | undefined {
   return undefined
 }
 
-function uniqueStrings(values: string[]): string[] {
+export function uniqueStrings(values: string[]): string[] {
   return Array.from(new Set(values.map(cleanString).filter(Boolean)))
 }
 
-function withoutEmpty<T extends Record<string, unknown>>(input: T): Partial<T> {
+export function withoutEmpty<T extends Record<string, unknown>>(input: T): Partial<T> {
   return Object.fromEntries(Object.entries(input).filter(([, value]) => {
     if (typeof value === "string") return value.trim().length > 0
     if (Array.isArray(value)) return value.length > 0
@@ -2349,7 +2350,7 @@ function digits(value: string): string {
   return value.replace(/\D/g, "")
 }
 
-function stableHash(value: string): string {
+export function stableHash(value: string): string {
   let hash = 2166136261
   for (let index = 0; index < value.length; index += 1) {
     hash ^= value.charCodeAt(index)
