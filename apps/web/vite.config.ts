@@ -13,6 +13,9 @@ import { createSearchLeadsRuntime, isSearchLeadsApiPath } from "./src/server/sea
 import { createPrismaSearchLeadsRepository } from "./src/server/search-leads-prisma-repository"
 import { createLinkedInRuntime, isLinkedInApiPath } from "./src/server/linkedin-runtime"
 import { createPrismaLinkedInRepository } from "./src/server/linkedin-prisma-repository"
+import { createMediaRuntime, isMediaApiPath } from "./src/server/aivo-media-runtime"
+import { createPrismaMediaRepository } from "./src/server/aivo-media-prisma-repository"
+import { PRODUCTS } from "./src/data/mock"
 
 const BUYER_INTELLIGENCE_API_PREFIX = "/api/v1/buyer-intelligence"
 
@@ -82,6 +85,19 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>): Pl
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
+  const mediaRuntime = createMediaRuntime({
+    repository: env.DATABASE_URL ? createPrismaMediaRepository() : undefined,
+    env: {
+      AIVO_MEDIA_PROVIDER: env.AIVO_MEDIA_PROVIDER,
+      AIVO_API_BASE_URL: env.AIVO_API_BASE_URL,
+      AIVO_SERVICE_TOKEN: env.AIVO_SERVICE_TOKEN,
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      OPENAI_MODEL: env.OPENAI_MODEL,
+      OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+    },
+    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    productName: (productId) => PRODUCTS.find((product) => product.id === productId)?.name ?? productId,
+  })
   const emailRuntime = createEmailRuntime({
     repository: env.DATABASE_URL ? createPrismaEmailRepository() : undefined,
     inboundRepository: env.DATABASE_URL ? createPrismaInboundEmailRepository() : undefined,
@@ -100,6 +116,8 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>): Pl
       ? buyerIntelligenceRuntime
       : isLinkedInApiPath(pathname)
         ? linkedinRuntime
+      : isMediaApiPath(pathname)
+        ? mediaRuntime
       : isEmailApiPath(pathname)
         ? emailRuntime
       : isSearchLeadsApiPath(pathname)

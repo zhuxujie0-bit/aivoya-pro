@@ -113,3 +113,13 @@ npm run test:integration --workspace @aivoya/provider-sdk -- --run src/storage/s
 - `DATABASE_URL` — required for account persistence and Unibox sync
 
 See [linkedin-sidecar/README.md](linkedin-sidecar/README.md) for sidecar setup and warnings.
+
+## AIVO 媒体集成
+
+内容资产页的媒体生成（海报/图片/视频）通过 AIVO 媒体服务代理，由 `/api/v1/media/*` 提供任务提交与轮询。
+
+- `AIVO_MEDIA_PROVIDER=mock`（默认）— mock 模式本地生成演示占位图，不访问外网；设为 `live` 走真实 AIVO 服务
+- `AIVO_API_BASE_URL=https://aivo.szyqai.com` — AIVO 服务地址（仅 live 模式使用）
+- `AIVO_SERVICE_TOKEN=` — AIVO 服务令牌，仅服务端持有，绝不暴露给浏览器
+
+注意：live 模式依赖 AIVO 侧上线 `/api/v1/media/jobs` 等路由。在该服务就绪前，live 模式下界面会如实显示「AIVO 媒体服务未就绪」，不会伪造生成结果。生成文件保存在服务端 `data/assets/`（已 gitignore）。

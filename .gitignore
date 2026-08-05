@@ -12,3 +12,4 @@ packages/*/package-lock.json
 packages/database/src/generated
 .worktrees/
 dev.db
+data/

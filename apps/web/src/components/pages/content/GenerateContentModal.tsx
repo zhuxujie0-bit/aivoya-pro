@@ -1,19 +1,31 @@
 /**
- * AI 生成内容 Modal（content.md 交互补充）：选产品 → 选渠道 → 选市场/角色 → 生成（shimmer 1.2s → 结果卡）。
+ * AI 生成内容 Modal（content.md 交互补充）：选产品 → 选渠道 → 选市场/角色 → 生成（真实任务轮询 → 结果卡）。
  */
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Loader2, RefreshCw, Save, ShieldCheck, Sparkles } from 'lucide-react'
+import { AlertCircle, Loader2, RefreshCw, Save, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { CHANNEL_MAP, PRODUCTS } from '@/data/mock'
-import { ChannelIcon, EvidenceChip } from '@/components/shared'
+import { ChannelIcon } from '@/components/shared'
+import { createMediaJob, getMediaJob, type MediaAssetDto, type MediaJobType } from '@/lib/media/client'
 
 export type GenerateType = '营销文案' | '海报' | '产品图' | '视频脚本' | '数字人视频'
 
+const TYPE_TO_API: Partial<Record<GenerateType, MediaJobType>> = {
+  海报: 'poster',
+  产品图: 'product_image',
+  营销文案: 'copy',
+  视频脚本: 'script',
+}
+
 const MARKETS = ['德国', '美国', '墨西哥', '波兰', '阿联酋', '越南', '巴西'] as const
 const ROLES = ['采购负责人', '工程主管', '企业高管'] as const
+
+const POLL_INTERVAL_MS = 2000
+/** 约 60 秒（图片生成较慢）：30 次 × 2 秒 */
+const POLL_MAX_ATTEMPTS = 30
 
 interface GenerateContentModalProps {
   open: boolean
@@ -27,19 +39,59 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
   const [channel, setChannel] = useState('email')
   const [market, setMarket] = useState('德国')
   const [role, setRole] = useState('采购负责人')
-  const [phase, setPhase] = useState<'idle' | 'loading' | 'done'>('idle')
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
+  const [result, setResult] = useState<MediaAssetDto | null>(null)
+  const [errorMessage, setErrorMessage] = useState('')
+  const runRef = useRef(0)
 
-  const generate = () => {
+  const apiType = TYPE_TO_API[type]
+
+  const reset = () => {
+    runRef.current += 1
+    setPhase('idle')
+    setResult(null)
+    setErrorMessage('')
+  }
+
+  const fail = (message: string) => {
+    setErrorMessage(message)
+    setPhase('error')
+  }
+
+  const poll = async (jobId: string, runId: number, attempt: number) => {
+    const res = await getMediaJob(jobId)
+    if (runId !== runRef.current) return
+    if (!res.ok) return fail(res.error.message)
+    if (res.status === 'done' && res.asset) {
+      setResult(res.asset)
+      setPhase('done')
+      return
+    }
+    if (res.status === 'failed') return fail(res.error ?? '生成失败，请重试。')
+    if (attempt >= POLL_MAX_ATTEMPTS) return fail('生成超时，请稍后重试。')
+    window.setTimeout(() => void poll(jobId, runId, attempt + 1), POLL_INTERVAL_MS)
+  }
+
+  const generate = async () => {
+    if (!apiType) return
+    const runId = ++runRef.current
     setPhase('loading')
-    window.setTimeout(() => setPhase('done'), 1200)
+    setResult(null)
+    setErrorMessage('')
+    const created = await createMediaJob({ type: apiType, productId: product, channel, market, role })
+    if (runId !== runRef.current) return
+    if (!created.ok) return fail(created.error.message)
+    void poll(created.jobId, runId, 1)
   }
 
   const close = (o: boolean) => {
-    if (!o) setPhase('idle')
+    if (!o) reset()
     onOpenChange(o)
   }
 
   const productName = PRODUCTS.find((p) => p.id === product)?.name ?? ''
+  const isImageResult = result?.type === 'poster' || result?.type === 'product_image'
+  const resultParagraphs = result?.textContent?.split('\n').map((l) => l.trim()).filter(Boolean) ?? []
 
   return (
     <Dialog open={open} onOpenChange={close}>
@@ -57,7 +109,7 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
           <div className="space-y-3.5">
             <div>
               <p className="mb-1.5 text-caption text-sand-600">选择产品</p>
-              <Select value={product} onValueChange={(v) => { setProduct(v); setPhase('idle') }}>
+              <Select value={product} onValueChange={(v) => { setProduct(v); reset() }}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {PRODUCTS.map((p) => (
@@ -68,7 +120,7 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
             </div>
             <div>
               <p className="mb-1.5 text-caption text-sand-600">投放渠道</p>
-              <Select value={channel} onValueChange={(v) => { setChannel(v); setPhase('idle') }}>
+              <Select value={channel} onValueChange={(v) => { setChannel(v); reset() }}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {Object.values(CHANNEL_MAP).map((c) => (
@@ -85,7 +137,7 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <p className="mb-1.5 text-caption text-sand-600">目标市场</p>
-                <Select value={market} onValueChange={(v) => { setMarket(v); setPhase('idle') }}>
+                <Select value={market} onValueChange={(v) => { setMarket(v); reset() }}>
                   <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {MARKETS.map((m) => (
@@ -96,7 +148,7 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
               </div>
               <div>
                 <p className="mb-1.5 text-caption text-sand-600">目标角色</p>
-                <Select value={role} onValueChange={(v) => { setRole(v); setPhase('idle') }}>
+                <Select value={role} onValueChange={(v) => { setRole(v); reset() }}>
                   <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {ROLES.map((r) => (
@@ -106,10 +158,17 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
                 </Select>
               </div>
             </div>
-            <Button onClick={generate} disabled={phase === 'loading'} className="w-full cursor-pointer bg-pine-800 text-white hover:bg-pine-700">
+            <Button
+              onClick={() => void generate()}
+              disabled={phase === 'loading' || !apiType}
+              className="w-full cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
+            >
               {phase === 'loading' ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : <Sparkles size={14} className="mr-1.5" />}
               {phase === 'loading' ? '执笔 Agent 生成中…' : '生成'}
             </Button>
+            {!apiType && (
+              <p className="text-caption leading-5 text-amber-600">数字人视频将在第三阶段开放</p>
+            )}
             <p className="text-caption leading-5 text-sand-500">
               生成内容将进入「待审核」状态，人工授权后才会用于外发。
             </p>
@@ -134,22 +193,36 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
                   <div className="pointer-events-none absolute inset-0 -translate-x-full animate-shimmer bg-gradient-to-r from-transparent via-white/70 to-transparent" />
                 </motion.div>
               )}
+              {phase === 'error' && (
+                <motion.div key="error" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+                  <AlertCircle size={28} className="text-danger" />
+                  <p className="text-caption leading-5 text-sand-700">{errorMessage}</p>
+                  <Button size="sm" variant="outline" className="mt-1 cursor-pointer" onClick={() => void generate()}>
+                    <RefreshCw size={13} className="mr-1.5" />
+                    重试
+                  </Button>
+                </motion.div>
+              )}
               {phase === 'done' && (
                 <motion.div key="done" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.3 }} className="flex h-full flex-col p-5">
                   <p className="text-body-sm font-semibold text-sand-900">
                     {market}·{role}·{CHANNEL_MAP[channel as keyof typeof CHANNEL_MAP].label} {type}
                   </p>
                   <p className="mt-0.5 text-caption text-sand-500">价值点来源：{productName}</p>
-                  <div className="mt-3 space-y-2 rounded-md bg-white p-3.5 text-caption leading-5 text-sand-700 ring-1 ring-sand-200">
-                    <p>Sehr geehrte Damen und Herren,</p>
-                    <p>als IATF16949-zertifizierter Hersteller liefern wir montagefertige {productName} – ±0,01&nbsp;mm, ohne Nachbearbeitung…</p>
-                    <p className="text-sand-500">（完整版本含 3 个语气变体与本地化检查报告）</p>
-                  </div>
+                  {isImageResult && result?.fileUrl ? (
+                    <div className="mt-3 rounded-md bg-white p-2 ring-1 ring-sand-200">
+                      <img src={result.fileUrl} alt={result.title} className="w-full rounded-md object-cover" />
+                    </div>
+                  ) : (
+                    <div className="mt-3 max-h-[220px] space-y-2 overflow-y-auto rounded-md bg-white p-3.5 text-caption leading-5 text-sand-700 ring-1 ring-sand-200">
+                      {resultParagraphs.map((line, i) => (
+                        <p key={i}>{line}</p>
+                      ))}
+                    </div>
+                  )}
                   <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <EvidenceChip count={3} />
-                    <span className="inline-flex items-center gap-1 rounded-full bg-success-bg px-2 py-0.5 text-[11px] font-medium text-success">
-                      <ShieldCheck size={10} />
-                      守衡预检通过
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-700">
+                      新近生成 · 待人工审核
                     </span>
                   </div>
                   <div className="mt-auto flex items-center gap-2 pt-4">
@@ -157,7 +230,7 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
                       <Save size={13} className="mr-1.5" />
                       保存到内容资产
                     </Button>
-                    <Button size="sm" variant="outline" className="cursor-pointer" onClick={generate}>
+                    <Button size="sm" variant="outline" className="cursor-pointer" onClick={() => void generate()}>
                       <RefreshCw size={13} className="mr-1.5" />
                       重新生成
                     </Button>
