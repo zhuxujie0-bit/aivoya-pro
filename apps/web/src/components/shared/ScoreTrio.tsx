@@ -3,11 +3,11 @@ import { ScoreBar } from './ScoreBar'
 
 export interface TrioScores {
   /** 线索可信度 */
-  credibility: number
+  credibility: number | null
   /** 采购成熟度 */
-  maturity: number
+  maturity: number | null
   /** 触达优先级 */
-  priority: number
+  priority: number | null
 }
 
 const ITEMS = [

@@ -4,8 +4,9 @@ import {
   createInMemorySearchLeadsRepository,
   createSearchLeadsServerContext,
   handleSearchLeadsApiRequest,
+  ManualCustomerIdentityAmbiguityError,
 } from "./search-leads-api"
-import type { SearchLeadsFetch } from "./search-leads-api"
+import type { SaveManualCustomerInput, SearchLeadsFetch } from "./search-leads-api"
 
 function apiRequest(path: string, init: RequestInit = {}) {
   return new Request(`https://aivoya.test${path}`, init)
@@ -87,6 +88,458 @@ function importYetiCompanyResponse() {
       total_suppliers: 3,
       supplier_country: "China",
     }],
+  }
+}
+
+describe("manual customer creation", () => {
+  const actor = { tenantId: "tenant-a", userId: "sales-a", role: "sales" as const }
+  const now = "2026-08-04T15:00:00.000Z"
+
+  function contextWithManualSave() {
+    const repository = createInMemorySearchLeadsRepository()
+    const saveManualCustomer = vi.fn(async (input: {
+      customer: {
+        company: { name: string; website?: string }
+        contact: { fullName: string; email?: string }
+      }
+      source: { id: string }
+      evidence: { id: string; sourceId: string }
+      createdAt: string
+    }) => ({
+      duplicate: false,
+      lead: {
+        id: "lead-manual-a",
+        companyId: "company-manual-a",
+        contactId: "contact-manual-a",
+        stage: "new" as const,
+        sourceIds: [input.source.id],
+        evidenceIds: [input.evidence.id],
+        scores: { credibility: 58, maturity: 25, priority: 42, reasons: ["Manual customer entry"] },
+        verificationStatus: "unknown" as const,
+        createdByUserId: actor.userId,
+        createdAt: input.createdAt,
+        updatedAt: input.createdAt,
+        company: {
+          id: "company-manual-a",
+          name: input.customer.company.name,
+          normalizedName: "nordwind automotive gmbh",
+          website: input.customer.company.website,
+          sourceIds: [input.source.id],
+          createdAt: input.createdAt,
+          updatedAt: input.createdAt,
+        },
+        contact: {
+          id: "contact-manual-a",
+          companyId: "company-manual-a",
+          fullName: input.customer.contact.fullName,
+          email: input.customer.contact.email,
+          verificationStatus: "unknown" as const,
+          sourceIds: [input.source.id],
+          createdAt: input.createdAt,
+          updatedAt: input.createdAt,
+        },
+        evidence: [{
+          ...input.evidence,
+          leadId: "lead-manual-a",
+          companyId: "company-manual-a",
+          contactId: "contact-manual-a",
+        }],
+      },
+    }))
+    Object.assign(repository, { saveManualCustomer })
+    return {
+      repository,
+      saveManualCustomer,
+      context: createSearchLeadsServerContext({ actor, repository, now: () => now }),
+    }
+  }
+
+  it("accepts an allowlisted structured manual customer and derives audit state on the server", async () => {
+    const { context, saveManualCustomer } = contextWithManualSave()
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        company: {
+          name: "  Nordwind Automotive GmbH  ",
+          website: "https://nordwind.example",
+          ignored: "company-injection",
+        },
+        contact: {
+          fullName: "  Jan Becker  ",
+          email: "JAN@NORDWIND.EXAMPLE",
+          linkedinUrl: "http://linkedin.example/in/jan-becker",
+          ignored: "contact-injection",
+        },
+        tenantId: "tenant-attacker",
+        createdByUserId: "user-attacker",
+        stage: "qualified",
+        scores: { priority: 100 },
+        verificationStatus: "verified",
+        sourceIds: ["source-attacker"],
+        evidenceIds: ["evidence-attacker"],
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    expect(body).toMatchObject({ ok: true, duplicate: false })
+    expect(saveManualCustomer).toHaveBeenCalledWith(expect.objectContaining({
+      actor,
+      customer: {
+        company: { name: "Nordwind Automotive GmbH", website: "https://nordwind.example" },
+        contact: {
+          fullName: "Jan Becker",
+          email: "jan@nordwind.example",
+          linkedinUrl: "http://linkedin.example/in/jan-becker",
+        },
+      },
+      createdAt: now,
+      source: expect.objectContaining({
+        providerId: "manual",
+        operation: "manual_customer_entry",
+        mode: "manual",
+        status: "completed",
+        capturedAt: now,
+      }),
+      evidence: expect.objectContaining({
+        providerId: "manual",
+        confidence: 0.58,
+        capturedAt: now,
+      }),
+    }))
+    expect(JSON.stringify(saveManualCustomer.mock.calls[0]?.[0])).not.toContain("attacker")
+  })
+
+  it("persists only server-derived state for a structured manual customer", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const context = createSearchLeadsServerContext({ actor, repository, now: () => now })
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        company: { name: "Nordwind Automotive GmbH", website: "https://nordwind.example" },
+        contact: { fullName: "Jan Becker", email: "jan@nordwind.example" },
+        tenantId: "tenant-attacker",
+        createdByUserId: "user-attacker",
+        stage: "qualified",
+        scores: { credibility: 100, maturity: 100, priority: 100, reasons: ["attacker"] },
+        verificationStatus: "verified",
+        sourceIds: ["source-attacker"],
+        evidenceIds: ["evidence-attacker"],
+      }),
+    }), context)
+    const body = await readJson(response)
+    const persisted = await repository.listLeads()
+
+    expect(response.status).toBe(201)
+    expect(body).toMatchObject({ ok: true, duplicate: false })
+    expect(persisted).toEqual([
+      expect.objectContaining({
+        stage: "new",
+        verificationStatus: "unknown",
+        createdByUserId: "sales-a",
+        company: expect.objectContaining({ name: "Nordwind Automotive GmbH" }),
+        contact: expect.objectContaining({ fullName: "Jan Becker" }),
+        evidence: [expect.objectContaining({ providerId: "manual", confidence: 0.58 })],
+      }),
+    ])
+    expect(JSON.stringify(persisted)).not.toContain("attacker")
+  })
+
+  it("returns a sanitized conflict when a manual customer email belongs to another company", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const context = createSearchLeadsServerContext({ actor, repository, now: () => now })
+    const create = (company: string, website: string) => handleSearchLeadsApiRequest(apiRequest("/api/v1/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        company: { name: company, website },
+        contact: { fullName: "Jan Becker", email: "secret-collision@nordwind.example" },
+      }),
+    }), context)
+
+    const first = await create("Nordwind Automotive GmbH", "https://nordwind.example")
+    const conflict = await create("Southwind Automotive GmbH", "https://southwind.example")
+    const body = await readJson(conflict)
+    const persisted = await repository.listLeads()
+
+    expect(first.status).toBe(201)
+    expect(conflict.status).toBe(409)
+    expect(body.error).toEqual({
+      providerId: "task3",
+      category: "duplicate_request",
+      message: "Contact email is already assigned to another company.",
+      retryable: false,
+    })
+    expect(JSON.stringify(body)).not.toMatch(/secret-collision|nordwind|southwind|prisma|p2002/i)
+    expect(persisted).toHaveLength(1)
+    expect(persisted[0]).toMatchObject({
+      company: { name: "Nordwind Automotive GmbH" },
+      contact: { fullName: "Jan Becker", sourceIds: expect.any(Array) },
+    })
+    expect(persisted[0]?.contact?.companyId).toBe(persisted[0]?.company.id)
+    expect(persisted[0]?.contact?.sourceIds).toHaveLength(1)
+  })
+
+  it("returns a sanitized conflict when manual identifiers bridge multiple records", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    Object.assign(repository, {
+      saveManualCustomer: vi.fn(async () => {
+        throw new ManualCustomerIdentityAmbiguityError()
+      }),
+    })
+    const context = createSearchLeadsServerContext({ actor, repository, now: () => now })
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        company: { name: "Secret Bridge Company", website: "https://secret-bridge.example" },
+        contact: { fullName: "Secret Person", email: "secret@secret-bridge.example" },
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(409)
+    expect(body.error).toEqual({
+      providerId: "task3",
+      category: "duplicate_request",
+      message: "Manual customer matches multiple existing records.",
+      retryable: false,
+    })
+    expect(JSON.stringify(body)).not.toMatch(/secret|bridge\.example|prisma|p2002/i)
+  })
+
+  it("keeps in-memory manual customer writes atomic when evidence construction throws", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const failedInput = inMemoryManualCustomerInput("source-failed")
+    Object.defineProperty(failedInput.evidence, "id", {
+      enumerable: true,
+      get() {
+        throw new Error("forced evidence failure")
+      },
+    })
+
+    await expect(repository.saveManualCustomer(failedInput)).rejects.toThrow("forced evidence failure")
+    expect(await repository.getSource("source-failed")).toBeNull()
+    expect(await repository.listLeads()).toEqual([])
+
+    const saved = await repository.saveManualCustomer(inMemoryManualCustomerInput("source-success"))
+    expect(saved.duplicate).toBe(false)
+    expect(saved.lead.company.sourceIds).toEqual(["source-success"])
+    expect(saved.lead.contact.sourceIds).toEqual(["source-success"])
+  })
+
+  it("keeps in-memory manual customer state atomic on a cross-company email collision", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const first = await repository.saveManualCustomer(inMemoryManualCustomerInput("source-original"))
+
+    await expect(repository.saveManualCustomer(inMemoryManualCustomerInput("source-collision", {
+      company: { name: "Southwind Automotive GmbH", website: "https://southwind.example" },
+    }))).rejects.toThrow("Contact email is already assigned to another company")
+
+    expect(await repository.getSource("source-collision")).toBeNull()
+    expect(await repository.listLeads()).toEqual([
+      expect.objectContaining({
+        id: first.lead.id,
+        company: expect.objectContaining({
+          id: first.lead.company.id,
+          sourceIds: ["source-original"],
+        }),
+        contact: expect.objectContaining({
+          id: first.lead.contact.id,
+          companyId: first.lead.company.id,
+          sourceIds: ["source-original"],
+        }),
+      }),
+    ])
+  })
+
+  it.each([
+    ["company.name", { company: { name: "   " }, contact: { fullName: "Jan Becker" } }],
+    ["contact.fullName", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "\n\t" } }],
+  ])("requires trimmed %s for a structured manual customer", async (field, body) => {
+    const { context, saveManualCustomer } = contextWithManualSave()
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }), context)
+    const responseBody = await readJson(response)
+
+    expect(response.status).toBe(400)
+    expect(responseBody.error).toMatchObject({ category: "validation_failed" })
+    expect(JSON.stringify(responseBody.error)).toContain(field)
+    expect(JSON.stringify(responseBody)).not.toMatch(/prisma|p2002|outscraper|apollo/i)
+    expect(saveManualCustomer).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["contact.email", "not-an-email", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "Jan Becker", email: "not-an-email" } }],
+    ["contact.email", "jan@localhost", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "Jan Becker", email: "jan@localhost" } }],
+    ["contact.email", "domain path", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "Jan Becker", email: "jan@nordwind.example/path" } }],
+    ["contact.email", "leading hyphen", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "Jan Becker", email: "jan@-nordwind.example" } }],
+    ["contact.email", "trailing hyphen", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "Jan Becker", email: "jan@nordwind-.example" } }],
+    ["contact.email", "underscore", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "Jan Becker", email: "jan@nord_wind.example" } }],
+    ["contact.email", "long DNS label", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "Jan Becker", email: `jan@${"d".repeat(64)}.example` } }],
+    ["company.website", "javascript:", { company: { name: "Nordwind Automotive GmbH", website: "javascript:alert(1)" }, contact: { fullName: "Jan Becker" } }],
+    ["contact.linkedinUrl", "https:", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "Jan Becker", linkedinUrl: "ftp://linkedin.example/jan" } }],
+  ])("rejects unsafe or implausible manual customer %s values using the public validation error (%s)", async (field, _case, body) => {
+    const { context, saveManualCustomer } = contextWithManualSave()
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }), context)
+    const responseBody = await readJson(response)
+
+    expect(response.status).toBe(400)
+    expect(responseBody.error).toMatchObject({ category: "validation_failed" })
+    expect(JSON.stringify(responseBody.error)).toContain(field)
+    expect(JSON.stringify(responseBody)).not.toMatch(/prisma|p2002|outscraper|apollo/i)
+    expect(saveManualCustomer).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["company.name", { company: { name: "C".repeat(161) }, contact: { fullName: "Jan Becker" } }],
+    ["contact.fullName", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "J".repeat(161) } }],
+    ["contact.title", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "Jan Becker", title: "T".repeat(121) } }],
+    ["company.category", { company: { name: "Nordwind Automotive GmbH", category: "C".repeat(121) }, contact: { fullName: "Jan Becker" } }],
+    ["company.country", { company: { name: "Nordwind Automotive GmbH", country: "C".repeat(121) }, contact: { fullName: "Jan Becker" } }],
+    ["company.state", { company: { name: "Nordwind Automotive GmbH", state: "S".repeat(121) }, contact: { fullName: "Jan Becker" } }],
+    ["company.city", { company: { name: "Nordwind Automotive GmbH", city: "C".repeat(121) }, contact: { fullName: "Jan Becker" } }],
+    ["company.phone", { company: { name: "Nordwind Automotive GmbH", phone: "1".repeat(121) }, contact: { fullName: "Jan Becker" } }],
+    ["contact.phone", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "Jan Becker", phone: "1".repeat(121) } }],
+    ["contact.email", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "Jan Becker", email: `${"a".repeat(243)}@example.com` } }],
+    ["company.address", { company: { name: "Nordwind Automotive GmbH", address: "A".repeat(501) }, contact: { fullName: "Jan Becker" } }],
+    ["company.website", { company: { name: "Nordwind Automotive GmbH", website: `https://example.com/${"a".repeat(2029)}` }, contact: { fullName: "Jan Becker" } }],
+    ["contact.linkedinUrl", { company: { name: "Nordwind Automotive GmbH" }, contact: { fullName: "Jan Becker", linkedinUrl: `https://linkedin.example/${"a".repeat(2024)}` } }],
+  ])("enforces the manual customer length limit for %s", async (field, body) => {
+    const { context, saveManualCustomer } = contextWithManualSave()
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }), context)
+    const responseBody = await readJson(response)
+
+    expect(response.status).toBe(400)
+    expect(responseBody.error).toMatchObject({ category: "validation_failed" })
+    expect(JSON.stringify(responseBody.error)).toContain(field)
+    expect(saveManualCustomer).not.toHaveBeenCalled()
+  })
+
+  it("accepts manual customer values exactly at every documented length limit", async () => {
+    const { context, saveManualCustomer } = contextWithManualSave()
+    const websitePrefix = "https://example.com/"
+    const linkedinPrefix = "https://linkedin.example/"
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        company: {
+          name: "C".repeat(160),
+          website: websitePrefix + "w".repeat(2048 - websitePrefix.length),
+          category: "G".repeat(120),
+          country: "C".repeat(120),
+          state: "S".repeat(120),
+          city: "Y".repeat(120),
+          address: "A".repeat(500),
+          phone: "1".repeat(120),
+        },
+        contact: {
+          fullName: "J".repeat(160),
+          title: "T".repeat(120),
+          email: `${"e".repeat(242)}@example.com`,
+          phone: "2".repeat(120),
+          linkedinUrl: linkedinPrefix + "l".repeat(2048 - linkedinPrefix.length),
+        },
+      }),
+    }), context)
+
+    expect(response.status).toBe(201)
+    expect(saveManualCustomer).toHaveBeenCalledOnce()
+  })
+
+  it("keeps the legacy flat manual customer body accepted when contact fields are omitted", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const context = createSearchLeadsServerContext({ actor, repository, now: () => now })
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        company: "Legacy Components Ltd",
+        website: "legacy-components.example",
+        country: "Germany",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    expect(body).toMatchObject({
+      ok: true,
+      duplicate: false,
+      lead: expect.objectContaining({
+        stage: "new",
+        createdByUserId: "sales-a",
+        company: expect.objectContaining({ website: "https://legacy-components.example" }),
+        contact: expect.objectContaining({ fullName: "联系人待确认" }),
+      }),
+    })
+  })
+
+  it("rejects an explicit non-http scheme in a legacy flat manual customer website", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const context = createSearchLeadsServerContext({ actor, repository, now: () => now })
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        company: "Legacy Components Ltd",
+        website: "ftp://legacy-components.example/private",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(400)
+    expect(body.error).toMatchObject({ category: "validation_failed", retryable: false })
+    expect(JSON.stringify(body.error)).toContain("company.website")
+    expect(await repository.listLeads()).toEqual([])
+  })
+})
+
+function inMemoryManualCustomerInput(
+  sourceId: string,
+  overrides: {
+    company?: Partial<SaveManualCustomerInput["customer"]["company"]>
+    contact?: Partial<SaveManualCustomerInput["customer"]["contact"]>
+  } = {},
+): SaveManualCustomerInput {
+  return {
+    actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" },
+    customer: {
+      company: { name: "Nordwind Automotive GmbH", website: "https://nordwind.example", ...overrides.company },
+      contact: { fullName: "Jan Becker", email: "jan@nordwind.example", ...overrides.contact },
+    },
+    source: {
+      id: sourceId,
+      providerId: "manual",
+      operation: "manual_customer_entry",
+      mode: "manual",
+      status: "completed",
+      capturedAt: "2026-08-04T15:00:00.000Z",
+      license: "User provided business contact; tenant is responsible for source permission.",
+    },
+    evidence: {
+      id: `evidence-${sourceId}`,
+      providerId: "manual",
+      sourceId,
+      claim: "Manual customer fixture.",
+      capturedAt: "2026-08-04T15:00:00.000Z",
+      confidence: 0.58,
+      license: "User provided business contact; tenant is responsible for source permission.",
+    },
+    createdAt: "2026-08-04T15:00:00.000Z",
   }
 }
 
@@ -184,6 +637,7 @@ describe("Task 3 search and leads API", () => {
       expect.objectContaining({
         company: expect.objectContaining({
           name: "Great Lakes HVAC Supply",
+          importYetiSlug: "great-lakes-hvac-supply",
           domain: "littlerockhvacsupply.example",
           phone: "+1 501-555-0100",
           city: "Little Rock",
@@ -721,6 +1175,100 @@ describe("Task 3 search and leads API", () => {
     expect(url.searchParams.get("async")).toBe("false")
     expect(url.searchParams.has("location")).toBe(false)
     expect(url.searchParams.has("radius")).toBe(false)
+  })
+
+  it("routes Canadian local-service searches to Outscraper and filters to the requested city and province", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("powerquery/us-import/companies")) {
+        return new Response("ImportYeti should not be used for this local-service search", { status: 500 })
+      }
+      if (url.includes("google-maps-search")) {
+        return new Response(JSON.stringify({
+          id: "outscraper-toronto-laundry",
+          status: "Success",
+          data: [[
+            {
+              place_id: "maps-toronto-1",
+              name: "Toronto Coin Laundry",
+              full_address: "123 Queen St W, Toronto, Ontario, Canada",
+              city: "Toronto",
+              state: "Ontario",
+              country: "Canada",
+              site: "https://torontocoinlaundry.example",
+              phone: "+1 416-555-0100",
+              type: "Laundromat",
+            },
+            {
+              place_id: "maps-vancouver-1",
+              name: "Vancouver Laundry Depot",
+              full_address: "88 Granville St, Vancouver, British Columbia, Canada",
+              city: "Vancouver",
+              state: "British Columbia",
+              country: "Canada",
+              site: "https://vancouverlaundry.example",
+              phone: "+1 604-555-0100",
+              type: "Laundromat",
+            },
+          ]],
+        }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "maps-toronto-1" },
+        })
+      }
+      return new Response(JSON.stringify({ people: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "x-request-id": "apollo-empty" },
+      })
+    })
+    const context = createSearchLeadsServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "outscraper_secret",
+        LEAD_ENRICHMENT_PROVIDER: "apollo",
+        APOLLO_API_KEY: "apollo_secret",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: "laundromats in toronto ontario under 10 employees owners only",
+        limit: 20,
+        location: "Toronto, Ontario",
+        country: "Canada",
+        buyerType: "Owner-led laundromats under 10 employees",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    expect(fetchSpy.mock.calls.map((call) => String(call[0]))).not.toEqual(expect.arrayContaining([
+      expect.stringContaining("powerquery/us-import/companies"),
+    ]))
+    const outscraperCall = fetchSpy.mock.calls.find((call) => String(call[0]).includes("google-maps-search")) as unknown as Parameters<SearchLeadsFetch> | undefined
+    expect(outscraperCall).toBeDefined()
+    const url = new URL(String(outscraperCall?.[0]))
+    expect(url.searchParams.get("region")).toBe("ca")
+    expect(url.searchParams.get("query")).toContain("Toronto, Ontario")
+    expect(url.searchParams.get("query")).toContain("Canada")
+    expect(body.results).toHaveLength(1)
+    expect(body.results).toEqual([
+      expect.objectContaining({
+        company: expect.objectContaining({
+          name: "Toronto Coin Laundry",
+          city: "Toronto",
+          state: "Ontario",
+          country: "Canada",
+        }),
+      }),
+    ])
+    expect(JSON.stringify(body)).not.toContain("Vancouver Laundry Depot")
   })
 
   it("does not treat pending Outscraper jobs as completed empty searches", async () => {

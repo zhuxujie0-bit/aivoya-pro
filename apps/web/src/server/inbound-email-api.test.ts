@@ -5,6 +5,7 @@ import {
   isInboundEmailApiPath,
   type InboundEmailApiContext,
 } from "./inbound-email-api"
+import type { RequestActor } from "./request-actor"
 
 function request(path: string, init: RequestInit = {}) {
   return new Request(`http://aivoya.test${path}`, init)
@@ -16,14 +17,47 @@ describe("inbound email API", () => {
     expect(isInboundEmailApiPath("/api/v1/email-sync/status")).toBe(true)
     expect(isInboundEmailApiPath("/api/v1/conversations")).toBe(true)
     expect(isInboundEmailApiPath("/api/v1/conversations/abc/draft")).toBe(true)
+    expect(isInboundEmailApiPath("/api/v1/attachments/att-1/content")).toBe(true)
     expect(isInboundEmailApiPath("/api/v1/conversations/abc/reply")).toBe(false)
+  })
+
+  it("serves stored attachment bytes with their mime type", async () => {
+    const bytes = new Uint8Array([1, 2, 3, 4])
+    const response = await handleInboundEmailApiRequest(
+      request("/api/v1/attachments/att-1/content"),
+      contextWith({
+        async readAttachment(actor, attachmentId) {
+          expect(actor.tenantId).toBe("default")
+          expect(attachmentId).toBe("att-1")
+          return { fileName: "drawing.jpg", mimeType: "image/jpeg", bytes }
+        },
+      }),
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get("Content-Type")).toBe("image/jpeg")
+    expect(response.headers.get("Content-Disposition")).toContain("drawing.jpg")
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes)
+  })
+
+  it("returns 404 for an unknown attachment", async () => {
+    const response = await handleInboundEmailApiRequest(
+      request("/api/v1/attachments/missing/content"),
+      contextWith({ async readAttachment() { return null } }),
+    )
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { message: "未找到该附件。" },
+    })
   })
 
   it("generates a draft for the selected live conversation", async () => {
     const response = await handleInboundEmailApiRequest(
       request("/api/v1/conversations/conversation-1/draft", { method: "POST" }),
       contextWith({
-        async generateDraft(conversationId) {
+        async generateDraft(_actor, conversationId) {
           expect(conversationId).toBe("conversation-1")
           return {
             status: "generated",
@@ -45,6 +79,24 @@ describe("inbound email API", () => {
       ok: true,
       draft: { intent: "要资料", paragraphs: ["I can help with that."] },
     })
+  })
+
+  it("rejects admin draft generation before invoking the drafting backend", async () => {
+    const generateDraft = vi.fn(async () => ({ status: "unavailable" as const }))
+    const response = await handleInboundEmailApiRequest(
+      request("/api/v1/conversations/conversation-1/draft", { method: "POST" }),
+      contextWith({
+        actor: { tenantId: "tenant-a", userId: "admin-a", role: "admin" },
+        generateDraft,
+      }),
+    )
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { message: "管理员仅可查看邮件会话。" },
+    })
+    expect(generateDraft).not.toHaveBeenCalled()
   })
 
   it("explains that an inbound reply is required before drafting", async () => {
@@ -74,11 +126,19 @@ describe("inbound email API", () => {
   })
 
   it("lists newest live conversations without server secrets", async () => {
+    const actor: RequestActor = { tenantId: "tenant-a", userId: "sales-a", role: "sales" }
     const context = contextWith({
-      listConversations: async () => [{
+      actor,
+      listConversations: async (resolvedActor) => {
+        expect(resolvedActor).toEqual(actor)
+        return [{
         id: "conversation-1",
         externalThreadId: "thread-1",
         channel: "email",
+        status: "open",
+        channelAccountId: "account-1",
+        ownerUserId: null,
+        canReply: true,
         subject: "Catalog",
         customerName: "Postmaster",
         customerCompany: "SZYQAI",
@@ -91,14 +151,24 @@ describe("inbound email API", () => {
         confidence: 0.9,
         lastMessageAt: "2026-07-29T09:00:00.000Z",
         draft: { paragraphs: ["I can share it."], evidence: [] },
-        messages: [{ id: "message-1", direction: "incoming", text: "Please send it.", createdAt: "2026-07-29T09:00:00.000Z" }],
-      }],
+        messages: [{ id: "message-1", direction: "incoming", text: "Please send it.", status: "received", createdAt: "2026-07-29T09:00:00.000Z" }],
+      }]
+      },
     })
     const response = await handleInboundEmailApiRequest(request("/api/v1/conversations"), context)
     const body = await response.json()
 
     expect(response.status).toBe(200)
-    expect(body).toMatchObject({ ok: true, conversations: [{ id: "conversation-1", intent: "要资料" }] })
+    expect(body).toMatchObject({
+      ok: true,
+      conversations: [{
+        id: "conversation-1",
+        channel: "email",
+        status: "open",
+        canReply: true,
+        intent: "要资料",
+      }],
+    })
     expect(JSON.stringify(body)).not.toContain("encryptedSecret")
     expect(JSON.stringify(body)).not.toContain("OPENAI_API_KEY")
   })
@@ -118,7 +188,7 @@ describe("inbound email API", () => {
 
 function contextWith(overrides: Partial<InboundEmailApiContext> = {}): InboundEmailApiContext {
   return {
-    tenantId: "default",
+    actor: { tenantId: "default", userId: "development-user", role: "sales" },
     async syncNow() { return [] },
     getStatus() { return { running: false, lastRunAt: null, summaries: [] } },
     async listConversations() { return [] },

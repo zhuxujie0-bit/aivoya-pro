@@ -2,6 +2,7 @@ export interface Task3ClientConfig {
   apiBaseUrl?: string
   fetch?: typeof fetch
   idempotencyKey?: string
+  signal?: AbortSignal
 }
 
 export interface Task3SearchLeadJobInput {
@@ -26,6 +27,26 @@ export interface Task3LeadInput {
   city?: string
   state?: string
   source?: string
+}
+
+export interface ManualCustomerInput {
+  company: {
+    name: string
+    website?: string
+    category?: string
+    country?: string
+    state?: string
+    city?: string
+    address?: string
+    phone?: string
+  }
+  contact: {
+    fullName: string
+    title?: string
+    email?: string
+    phone?: string
+    linkedinUrl?: string
+  }
 }
 
 export type Task3ApiResponse<T extends Record<string, unknown>> = T & {
@@ -77,6 +98,40 @@ export async function createTask3Lead(
   }, config)
 }
 
+export async function createManualCustomer(
+  input: ManualCustomerInput,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ lead: unknown; duplicate: boolean }>> {
+  const response: unknown = await requestTask3Api<Record<string, unknown>>("/api/v1/leads", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      company: {
+        name: input.company.name,
+        website: input.company.website,
+        category: input.company.category,
+        country: input.company.country,
+        state: input.company.state,
+        city: input.company.city,
+        address: input.company.address,
+        phone: input.company.phone,
+      },
+      contact: {
+        fullName: input.contact.fullName,
+        title: input.contact.title,
+        email: input.contact.email,
+        phone: input.contact.phone,
+        linkedinUrl: input.contact.linkedinUrl,
+      },
+    }),
+  }, config)
+  if (!isRecordValue(response)) return malformedTask3Response()
+  if (response.ok === false) return task3ClientError(response.error as Task3ApiResponse<Record<string, unknown>>["error"])
+  if (response.ok !== true) return malformedTask3Response()
+  if (!isManualCustomerSuccess(response)) return malformedTask3Response()
+  return { ok: true, lead: response.lead, duplicate: response.duplicate }
+}
+
 export async function listTask3Leads(
   config: Task3ClientConfig = {},
 ): Promise<Task3ApiResponse<{ leads: unknown[] }>> {
@@ -102,7 +157,10 @@ async function requestTask3Api<T extends Record<string, unknown>>(
   config: Task3ClientConfig,
 ): Promise<Task3ApiResponse<T>> {
   const requestFetch = config.fetch ?? fetch
-  const response = await requestFetch(`${normalizeTask3ApiBaseUrl(config.apiBaseUrl)}${path}`, init)
+  const response = await requestFetch(`${normalizeTask3ApiBaseUrl(config.apiBaseUrl)}${path}`, {
+    ...init,
+    signal: config.signal ?? init.signal,
+  })
   const body = await response.json().catch(() => ({
     ok: false,
     error: {
@@ -115,6 +173,36 @@ async function requestTask3Api<T extends Record<string, unknown>>(
     return body as Task3ApiResponse<T>
   }
   return body as Task3ApiResponse<T>
+}
+
+function isManualCustomerSuccess(value: Record<string, unknown>): value is Record<string, unknown> & {
+  ok: true
+  lead: unknown
+  duplicate: boolean
+} {
+  return value.ok === true
+    && "lead" in value
+    && isRecordValue(value.lead)
+    && typeof value.duplicate === "boolean"
+}
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function malformedTask3Response(): Task3ApiResponse<{ lead: unknown; duplicate: boolean }> {
+  return task3ClientError({
+    category: "malformed_provider_response",
+    message: "Task 3 API returned a non-JSON response.",
+    retryable: false,
+  })
+}
+
+function task3ClientError(error: Task3ApiResponse<Record<string, unknown>>["error"]): Task3ApiResponse<{ lead: unknown; duplicate: boolean }> {
+  return {
+    ok: false,
+    error,
+  } as Task3ApiResponse<{ lead: unknown; duplicate: boolean }>
 }
 
 function stableHash(value: string): string {

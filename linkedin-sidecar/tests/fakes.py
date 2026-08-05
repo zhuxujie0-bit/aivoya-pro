@@ -89,3 +89,12 @@ class FakeLinkedInClient:
         if not self.is_connected():
             raise NotConnectedError("not connected")
         self.sent_invites.append((profile_ref, message))
+
+    def download_media(self, *, urn: str | None = None, root_url: str | None = None,
+                       artifact: str | None = None) -> tuple[bytes, str]:
+        from app.errors import NotConnectedError, ValidationFailedError
+        if not self.is_connected():
+            raise NotConnectedError("not connected")
+        if not urn and not (root_url and artifact):
+            raise ValidationFailedError("missing media reference")
+        return b"fake-media-bytes", "image/png"

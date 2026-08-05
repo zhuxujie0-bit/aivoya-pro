@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  FileText, Image, Languages, MoreHorizontal, Paperclip, SendHorizontal, Star, UserPlus,
+  FileText, Image, Languages, MoreHorizontal, Paperclip, SendHorizontal, Star, UserPlus, X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { CHANNEL_MAP } from '@/data/mock'
@@ -11,8 +11,12 @@ import {
 import { cn } from '@/lib/utils'
 import { customerOf, type ChatMessage, type Conversation } from './inbox-data'
 import { AiSuggestionCard, SuggestionCollapsed, type Tone } from './AiSuggestionCard'
+import { formatAttachmentSize } from './attachment-selection'
+import type { AttachmentKind } from '@/lib/email/attachment-rules'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
+const DOCUMENT_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.rtf,.csv,.dwg,.dxf,.step,.stp,.iges,.igs,.stl,.obj,.3mf,.zip'
+const IMAGE_ACCEPT = '.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.tif,.tiff,image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/tiff'
 
 /* ---------------- 消息气泡 ---------------- */
 
@@ -45,6 +49,7 @@ function CustomerBubble({
   msg, index, showTranslated, language,
 }: { msg: ChatMessage; index: number; showTranslated: boolean; language: string }) {
   const [expandTr, setExpandTr] = useState(false)
+  const messageAttachments = msg.attachments ?? (msg.attachment ? [msg.attachment] : [])
   return (
     <motion.div
       initial={{ opacity: 0, y: 12 }}
@@ -96,13 +101,13 @@ function CustomerBubble({
             </AnimatePresence>
           </div>
         )}
-        {msg.attachment && (
-          <div className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-sand-200 bg-sand-50 px-2 py-1 text-caption text-sand-700">
+        {messageAttachments.map((attachment) => (
+          <a key={`${attachment.name}-${attachment.size}`} href={attachment.url} target={attachment.url ? '_blank' : undefined} rel="noreferrer" className="mr-1 mt-2 inline-flex items-center gap-1.5 rounded-md border border-sand-200 bg-sand-50 px-2 py-1 text-caption text-sand-700">
             <FileText size={12} className="text-danger" />
-            {msg.attachment.name}
-            <span className="font-mono text-[10px] text-sand-400">{msg.attachment.size}</span>
-          </div>
-        )}
+            {attachment.name}
+            <span className="font-mono text-[10px] text-sand-400">{attachment.size}</span>
+          </a>
+        ))}
         <p className="mt-1 font-mono text-[10px] text-sand-400">{msg.time}</p>
       </div>
     </motion.div>
@@ -111,6 +116,7 @@ function CustomerBubble({
 
 function MeBubble({ msg, index }: { msg: ChatMessage; index: number }) {
   const isNew = msg.id.startsWith('local-')
+  const messageAttachments = msg.attachments ?? (msg.attachment ? [msg.attachment] : [])
   return (
     <motion.div
       initial={isNew ? { opacity: 0, scale: 0.96 } : { opacity: 0, y: 12 }}
@@ -124,7 +130,14 @@ function MeBubble({ msg, index }: { msg: ChatMessage; index: number }) {
     >
       <div className="max-w-[75%]">
         <div className="rounded-lg rounded-tr-sm bg-pine-800 px-3.5 py-2.5">
-          <p className="whitespace-pre-wrap text-body-sm leading-6 text-[#F2F7F4]">{msg.text}</p>
+          {msg.text && <p className="whitespace-pre-wrap text-body-sm leading-6 text-[#F2F7F4]">{msg.text}</p>}
+          {messageAttachments.map((attachment) => (
+            <a key={`${attachment.name}-${attachment.size}`} href={attachment.url} target={attachment.url ? '_blank' : undefined} rel="noreferrer" className="mr-1 mt-2 inline-flex items-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-2 py-1 text-caption text-white">
+              <FileText size={12} />
+              {attachment.name}
+              <span className="font-mono text-[10px] text-white/60">{attachment.size}</span>
+            </a>
+          ))}
         </div>
         <p className="mt-1 text-right font-mono text-[10px] text-sand-400">
           {msg.readAt ? `已读 ${msg.readAt}` : msg.time}
@@ -159,6 +172,9 @@ interface MessageThreadProps {
   onGenerateSuggestion: () => void
   input: string
   onInputChange: (v: string) => void
+  attachments: readonly File[]
+  onAddAttachments: (files: File[], kind: AttachmentKind) => void
+  onRemoveAttachment: (index: number) => void
   onSend: () => void
 }
 
@@ -168,11 +184,15 @@ export function MessageThread(props: MessageThreadProps) {
     starred, onToggleStar, onAssign, onMarkUnread, onArchive, onView360,
     suggestionVisible, tone, onToneChange, nonce, regenerating,
     onRegenerate, onAdopt, onEditDraft, onDismissSuggestion, onGenerateSuggestion,
-    input, onInputChange, onSend,
+    input, onInputChange, attachments, onAddAttachments, onRemoveAttachment, onSend,
   } = props
   const customer = customerOf(conv)
   const channel = CHANNEL_MAP[conv.channel]
+  const canReply = conv.canReply !== false
+  const canAttach = canReply && conv.channel !== 'linkedin'
   const scrollRef = useRef<HTMLDivElement>(null)
+  const documentInputRef = useRef<HTMLInputElement>(null)
+  const imageInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const el = scrollRef.current
@@ -287,23 +307,79 @@ export function MessageThread(props: MessageThreadProps) {
                 onAdopt={onAdopt}
                 onEdit={onEditDraft}
                 onDismiss={onDismissSuggestion}
+                readOnly={!canReply}
               />
             ) : (
-              <SuggestionCollapsed key="collapsed" onGenerate={onGenerateSuggestion} />
+              <SuggestionCollapsed key="collapsed" onGenerate={onGenerateSuggestion} readOnly={!canReply} />
             )}
           </AnimatePresence>
+          {!canReply && (
+            <p className="text-caption text-sand-500">此会话仅管理员可查看，暂不可回复。</p>
+          )}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5" aria-label="已选择附件">
+              {attachments.map((file, index) => (
+                <div
+                  key={`${file.name}-${file.size}-${file.lastModified}`}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-sand-200 bg-sand-50 px-2 py-1 text-caption text-sand-700"
+                >
+                  {file.type.startsWith('image/') ? <Image size={12} /> : <FileText size={12} />}
+                  <span className="max-w-48 truncate" title={file.name}>{file.name}</span>
+                  <span className="shrink-0 font-mono text-[10px] text-sand-400">{formatAttachmentSize(file.size)}</span>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveAttachment(index)}
+                    aria-label={`移除附件 ${file.name}`}
+                    className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-sand-400 hover:bg-sand-200 hover:text-sand-700"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           <div className="flex items-end gap-2">
             <div className="flex gap-0.5 pb-1">
+              <input
+                ref={documentInputRef}
+                type="file"
+                multiple
+                accept={DOCUMENT_ACCEPT}
+                className="hidden"
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? [])
+                  if (files.length) onAddAttachments(files, 'document')
+                  event.currentTarget.value = ''
+                }}
+              />
               <button
                 type="button"
                 aria-label="添加附件"
+                title={canAttach ? '添加附件' : '该渠道暂不支持附件'}
+                disabled={!canAttach}
+                onClick={() => documentInputRef.current?.click()}
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-100"
               >
                 <Paperclip size={15} />
               </button>
+              <input
+                ref={imageInputRef}
+                type="file"
+                multiple
+                accept={IMAGE_ACCEPT}
+                className="hidden"
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? [])
+                  if (files.length) onAddAttachments(files, 'image')
+                  event.currentTarget.value = ''
+                }}
+              />
               <button
                 type="button"
                 aria-label="添加图片"
+                title={canAttach ? '添加图片' : '该渠道暂不支持附件'}
+                disabled={!canAttach}
+                onClick={() => imageInputRef.current?.click()}
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-100"
               >
                 <Image size={15} />
@@ -311,6 +387,7 @@ export function MessageThread(props: MessageThreadProps) {
             </div>
             <textarea
               value={input}
+              disabled={!canReply}
               onChange={(e) => onInputChange(e.target.value)}
               onKeyDown={(e) => {
                 if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
@@ -325,7 +402,7 @@ export function MessageThread(props: MessageThreadProps) {
             <button
               type="button"
               onClick={onSend}
-              disabled={!input.trim()}
+              disabled={!canReply || (!input.trim() && attachments.length === 0)}
               aria-label="发送"
               className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md bg-pine-800 text-white transition-colors duration-fast hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-40"
             >

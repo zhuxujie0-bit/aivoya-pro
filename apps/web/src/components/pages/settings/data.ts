@@ -22,14 +22,6 @@ export interface Member {
   avatarFg: string
 }
 
-export const MEMBERS: readonly Member[] = [
-  { name: '张睿', email: 'zhangrui@jingcheng-auto.com', role: '管理员', scope: '全部权限', lastActive: '当前在线', online: true, avatarBg: '#F7DCB3', avatarFg: '#B96A14' },
-  { name: '陈曦', email: 'chenxi@jingcheng-auto.com', role: '销售', scope: '客户 / 活动 / 会话', lastActive: '5 分钟前', avatarBg: '#DCEAE2', avatarFg: '#265947' },
-  { name: '李牧', email: 'limu@jingcheng-auto.com', role: '销售', scope: '客户 / 会话', lastActive: '2 小时前', avatarBg: '#DCEAE2', avatarFg: '#265947' },
-  { name: '王珂', email: 'wangke@jingcheng-auto.com', role: '审核员', scope: '内容审核 / 授权', lastActive: '昨天', avatarBg: '#F9E7E2', avatarFg: '#BE4A38' },
-  { name: 'Sofia Zhang', email: 'sofia@jingcheng-auto.com', role: '销售', scope: '客户 / 会话 · 海外代表', lastActive: '3 天前', avatarBg: '#E3F0ED', avatarFg: '#3E7C6F' },
-] as const
-
 /* ============================== API 集成 ============================== */
 
 export interface Integration {
@@ -63,8 +55,8 @@ export const INTEGRATIONS: readonly Integration[] = [
   },
   {
     id: 'whatsapp', name: '即时通讯商务账号', icon: MessageCircle, iconBg: '#E4F2EA', iconFg: '#3D9A63',
-    connected: true, purpose: '商务账号已认证 ✓',
-    details: ['模板消息 6 个已批准', '本月发送 216 条'],
+    connected: false, purpose: '连接后可处理实时 WhatsApp 会话',
+    details: ['扫码或配对码连接', '状态与账号配额实时同步'],
   },
   {
     id: 'customs', name: '海关数据（反向核验）', icon: Landmark, iconBg: '#F0F6F2', iconFg: '#265947',

@@ -159,7 +159,7 @@ class TestNormalizeMessages:
     def test_extracts_contract_shape_and_direction(self):
         result = normalize_messages(VOYAGER_EVENTS, session_user_ids=SELF_IDS)
         assert len(result) == 3
-        assert set(result[0]) == {"message_id", "direction", "sender_name", "text", "sent_at"}
+        assert set(result[0]) == {"message_id", "direction", "sender_name", "text", "sent_at", "attachments"}
         outgoing, incoming, broken = result
         assert outgoing["message_id"] == "EVT1"
         assert outgoing["direction"] == "outgoing"
@@ -184,6 +184,104 @@ class TestNormalizeMessages:
     def test_non_dict_input_returns_empty_list(self):
         assert normalize_messages(None) == []
         assert normalize_messages([]) == []
+
+
+VOYAGER_EVENTS_WITH_ATTACHMENTS = {
+    "elements": [
+        {
+            "entityUrn": "urn:li:fs_event:EVT_FILE",
+            "createdAt": 1754203200000,
+            "eventContent": {
+                "com.linkedin.voyager.messaging.event.MessageEvent": {
+                    "attributedBody": {"text": "报价单见附件", "attributes": []},
+                    "attachments": [
+                        {
+                            "urn": "urn:li:msg_externalFile:FILE123",
+                            "name": "quote.pdf",
+                            "byteSize": 20480,
+                            "mediaType": "application/pdf",
+                        }
+                    ],
+                }
+            },
+        },
+        {
+            "entityUrn": "urn:li:fs_event:EVT_IMAGE",
+            "createdAt": 1754203200000,
+            "eventContent": {
+                "com.linkedin.voyager.messaging.event.MessageEvent": {
+                    "attributedBody": {"text": "", "attributes": []},
+                    "attachments": [
+                        {
+                            "media": {
+                                "com.linkedin.common.VectorImage": {
+                                    "rootUrl": "https://media.licdn.com/dms/image/v2/ABC/",
+                                    "artifacts": [
+                                        {"width": 100, "height": 75, "fileIdentifyingUrlPathSegment": "100-small"},
+                                        {"width": 800, "height": 600, "fileIdentifyingUrlPathSegment": "800-large"},
+                                    ],
+                                }
+                            }
+                        }
+                    ],
+                }
+            },
+        },
+        {
+            "entityUrn": "urn:li:fs_event:EVT_WEIRD",
+            "createdAt": 1754203200000,
+            "eventContent": {
+                "com.linkedin.voyager.messaging.event.MessageEvent": {
+                    "attributedBody": {"text": "unknown shapes must not break sync", "attributes": []},
+                    "attachments": [
+                        {"totally": "unknown"},
+                        "not-a-dict",
+                        None,
+                        {"media": {"com.linkedin.common.VectorImage": {"rootUrl": "https://x/", "artifacts": []}}},
+                    ],
+                }
+            },
+        },
+    ]
+}
+
+
+class TestNormalizeAttachments:
+    def test_file_attachment_is_extracted(self):
+        result = normalize_messages(VOYAGER_EVENTS_WITH_ATTACHMENTS, session_user_ids=SELF_IDS)
+        attachments = result[0]["attachments"]
+        assert attachments == [{
+            "type": "file",
+            "urn": "urn:li:msg_externalFile:FILE123",
+            "name": "quote.pdf",
+            "byte_size": 20480,
+            "content_type": "application/pdf",
+            "root_url": None,
+            "artifact": None,
+        }]
+
+    def test_vector_image_picks_largest_artifact(self):
+        result = normalize_messages(VOYAGER_EVENTS_WITH_ATTACHMENTS, session_user_ids=SELF_IDS)
+        attachments = result[1]["attachments"]
+        assert attachments == [{
+            "type": "image",
+            "urn": None,
+            "name": None,
+            "byte_size": None,
+            "content_type": None,
+            "root_url": "https://media.licdn.com/dms/image/v2/ABC/",
+            "artifact": "800-large",
+        }]
+
+    def test_unknown_attachment_shapes_are_skipped_not_fatal(self):
+        result = normalize_messages(VOYAGER_EVENTS_WITH_ATTACHMENTS, session_user_ids=SELF_IDS)
+        weird = result[2]
+        assert weird["text"] == "unknown shapes must not break sync"
+        assert weird["attachments"] == []
+
+    def test_text_only_messages_have_empty_attachments(self):
+        result = normalize_messages(VOYAGER_EVENTS, session_user_ids=SELF_IDS)
+        assert all(message["attachments"] == [] for message in result)
 
 
 class TestIdentifierHelpers:

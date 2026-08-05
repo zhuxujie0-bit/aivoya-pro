@@ -13,8 +13,8 @@ function useTypewriter(text: string, speed = 20, delay = 0) {
   const [len, setLen] = useState(0)
   useEffect(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setLen(text.length)
-      return
+      const t0 = window.setTimeout(() => setLen(text.length), 0)
+      return () => window.clearTimeout(t0)
     }
     let iv = 0
     const t0 = window.setTimeout(() => {

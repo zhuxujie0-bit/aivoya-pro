@@ -1,5 +1,10 @@
 import { simpleParser, type AddressObject } from "mailparser"
 
+import {
+  type InboundClassificationMetadata,
+  type SafeClassificationHeaders,
+} from "./email/sales-mail-types"
+
 export const INBOX_INTENTS = ["询盘", "要资料", "约会议", "砍价", "一般沟通", "投诉"] as const
 export type InboxIntent = typeof INBOX_INTENTS[number]
 
@@ -23,6 +28,7 @@ export interface ParsedInboundEmail {
   toAddress: string
   subject: string
   normalizedSubject: string
+  classificationMetadata: InboundClassificationMetadata
   text: string
   receivedAt: Date
   attachments: Array<{ fileName: string; mimeType: string; size: number }>
@@ -86,19 +92,34 @@ export async function parseInboundEmail(raw: RawInboundEmail): Promise<ParsedInb
   const references = typeof parsed.references === "string"
     ? [parsed.references]
     : parsed.references ?? []
+  const normalizedReferences = references.map((value) => value.trim()).filter(Boolean)
+  const fromAddress = normalizeEmailAddress(from.address ?? "")
+  const toAddress = normalizeEmailAddress(to.address ?? "")
+  const rfcMessageId = parsed.messageId?.trim() ?? ""
+  const inReplyTo = parsed.inReplyTo?.trim() ?? ""
+  const normalizedSubject = normalizeEmailSubject(subject)
 
   return {
     uid: raw.uid,
     uidValidity: raw.uidValidity,
     mailboxName: raw.mailboxName,
-    rfcMessageId: parsed.messageId?.trim() ?? "",
-    inReplyTo: parsed.inReplyTo?.trim() ?? "",
-    references: references.map((value) => value.trim()).filter(Boolean),
+    rfcMessageId,
+    inReplyTo,
+    references: normalizedReferences,
     fromName: from.name.trim(),
-    fromAddress: normalizeEmailAddress(from.address ?? ""),
-    toAddress: normalizeEmailAddress(to.address ?? ""),
+    fromAddress,
+    toAddress,
     subject,
-    normalizedSubject: normalizeEmailSubject(subject),
+    normalizedSubject,
+    classificationMetadata: {
+      senderAddress: fromAddress,
+      subject,
+      normalizedSubject,
+      rfcMessageId,
+      inReplyTo,
+      references: normalizedReferences,
+      headers: classificationHeaders(parsed.headerLines),
+    },
     text: stripQuotedReply(parsed.text ?? htmlToText(parsed.html)),
     receivedAt: parsed.date ?? raw.internalDate,
     attachments: parsed.attachments.map((attachment) => ({
@@ -107,6 +128,55 @@ export async function parseInboundEmail(raw: RawInboundEmail): Promise<ParsedInb
       size: attachment.size,
     })),
   }
+}
+
+function classificationHeaders(headerLines: ReadonlyArray<{ key: string; line: string }>) {
+  const headers: SafeClassificationHeaders = {}
+  if (headerValue(headerLines, "list-id")) headers.listId = true
+  if (headerValue(headerLines, "list-unsubscribe")) headers.listUnsubscribe = true
+
+  const precedence = exactSignal(headerValue(headerLines, "precedence"), ["bulk", "list", "junk"])
+  if (precedence) headers.precedence = precedence
+
+  const autoSubmitted = exactSignal(headerValue(headerLines, "auto-submitted"), [
+    "auto-generated",
+    "auto-notified",
+    "auto-replied",
+  ])
+  if (autoSubmitted) headers.autoSubmitted = autoSubmitted
+
+  const deliveryStatus = containedSignal(headerValue(headerLines, "delivery-status"), [
+    "failed",
+    "delayed",
+    "delivered",
+  ])
+  if (deliveryStatus) headers.deliveryStatus = deliveryStatus
+
+  const campaignId = headerValue(headerLines, "x-campaign-id")
+  if (
+    campaignId
+    && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(campaignId)
+    && !/^bearer(?:[_-]|$)/i.test(campaignId)
+  ) headers.campaignId = campaignId
+  return headers
+}
+
+function headerValue(headerLines: ReadonlyArray<{ key: string; line: string }>, headerName: string): string | undefined {
+  const line = headerLines.find((candidate) => candidate.key === headerName)?.line
+  if (!line) return undefined
+  const separator = line.indexOf(":")
+  const value = separator < 0 ? line : line.slice(separator + 1)
+  return value.trim() || undefined
+}
+
+function exactSignal<const T extends string>(value: string | undefined, allowed: readonly T[]): T | undefined {
+  const normalized = value?.trim().toLowerCase()
+  return allowed.find((candidate) => candidate === normalized)
+}
+
+function containedSignal<const T extends string>(value: string | undefined, allowed: readonly T[]): T | undefined {
+  const normalized = value?.toLowerCase() ?? ""
+  return allowed.find((candidate) => new RegExp(`\\b${candidate}\\b`, "i").test(normalized))
 }
 
 function firstAddress(value: AddressObject | AddressObject[] | undefined) {

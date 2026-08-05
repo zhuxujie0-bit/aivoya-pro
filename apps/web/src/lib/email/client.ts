@@ -1,3 +1,9 @@
+import {
+  attachmentErrorMessage,
+  sanitizeAttachmentName,
+  validateAttachmentSelection,
+} from "./attachment-rules"
+
 export interface EmailClientConfig {
   apiBaseUrl?: string
   fetch?: typeof fetch
@@ -46,6 +52,7 @@ export interface EmailRecipientInput {
 export type EmailApiResponse<T extends Record<string, unknown>> = T & {
   ok: boolean
   error?: {
+    code?: string
     message?: string
   }
 }
@@ -105,6 +112,57 @@ export async function sendCampaignEmailNow(
   }, config)
 }
 
+export interface ConversationReplyInput {
+  conversationId: string
+  subject: string
+  body: string
+  recipients: EmailRecipientInput[]
+  attachments?: File[]
+  /** Compatibility only. The server always uses the persisted conversation account. */
+  channelAccountId?: string
+}
+
+export interface ConversationReplyReceipt {
+  jobId: string
+  jobStatus: string
+  conversationId: string
+  messageId: string
+  messageStatus: string
+}
+
+export async function sendConversationReply(
+  input: ConversationReplyInput,
+  config: EmailClientConfig = {},
+): Promise<EmailApiResponse<{
+  summary?: { sent: number; skipped: number; failed: number; duplicate: boolean }
+  channel?: "email" | "whatsapp"
+  status?: "sent" | "queued" | "processing" | "completed" | "failed" | "manual-review"
+  receipt?: ConversationReplyReceipt
+}>> {
+  const attachments = input.attachments ?? []
+  const validationError = validateAttachmentSelection(attachments)
+  if (validationError) {
+    return {
+      ok: false,
+      error: { message: attachmentErrorMessage(validationError) },
+    }
+  }
+  const payload = {
+    subject: input.subject,
+    body: input.body,
+    recipients: input.recipients,
+  }
+  const body = attachments.length ? multipartReply(payload, attachments) : JSON.stringify(payload)
+  return requestEmailApi(`/api/v1/conversations/${encodeURIComponent(input.conversationId)}/reply`, {
+    method: "POST",
+    headers: {
+      ...(!attachments.length ? { "Content-Type": "application/json" } : {}),
+      ...(config.idempotencyKey ? { "Idempotency-Key": config.idempotencyKey } : {}),
+    },
+    body,
+  }, config)
+}
+
 export async function sendConversationEmailReply(
   input: {
     conversationId: string
@@ -112,36 +170,41 @@ export async function sendConversationEmailReply(
     body: string
     recipients: EmailRecipientInput[]
     channelAccountId?: string
+    attachments?: File[]
   },
   config: EmailClientConfig = {},
 ): Promise<EmailApiResponse<{ summary: { sent: number; skipped: number; failed: number; duplicate: boolean } }>> {
+  const attachments = input.attachments ?? []
+  const validationError = validateAttachmentSelection(attachments)
+  if (validationError) {
+    return {
+      ok: false,
+      error: { message: attachmentErrorMessage(validationError) },
+    } as EmailApiResponse<{ summary: { sent: number; skipped: number; failed: number; duplicate: boolean } }>
+  }
+
+  const payload = {
+    subject: input.subject,
+    body: input.body,
+    recipients: input.recipients,
+    channelAccountId: input.channelAccountId,
+  }
+  const body = attachments.length ? multipartReply(payload, attachments) : JSON.stringify(payload)
   return requestEmailApi(`/api/v1/conversations/${encodeURIComponent(input.conversationId)}/reply`, {
     method: "POST",
     headers: {
-      "Content-Type": "application/json",
+      ...(!attachments.length ? { "Content-Type": "application/json" } : {}),
       ...(config.idempotencyKey ? { "Idempotency-Key": config.idempotencyKey } : {}),
     },
-    body: JSON.stringify({
-      subject: input.subject,
-      body: input.body,
-      recipients: input.recipients,
-      channelAccountId: input.channelAccountId,
-    }),
+    body,
   }, config)
 }
 
-export async function sendConversationReply(
-  input: { conversationId: string; body: string },
-  config: EmailClientConfig = {},
-): Promise<EmailApiResponse<{ summary: { sent: number } }>> {
-  return requestEmailApi(`/api/v1/conversations/${encodeURIComponent(input.conversationId)}/reply`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(config.idempotencyKey ? { "Idempotency-Key": config.idempotencyKey } : {}),
-    },
-    body: JSON.stringify({ body: input.body }),
-  }, config)
+function multipartReply(payload: Record<string, unknown>, attachments: readonly File[]): FormData {
+  const form = new FormData()
+  form.append("payload", JSON.stringify(payload))
+  for (const file of attachments) form.append("attachments", file, sanitizeAttachmentName(file.name))
+  return form
 }
 
 async function requestEmailApi<T extends Record<string, unknown>>(

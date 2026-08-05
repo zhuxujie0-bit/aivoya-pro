@@ -40,12 +40,23 @@ export interface LinkedInConversationSummary {
   unreadCount: number
 }
 
+export interface LinkedInMessageAttachment {
+  type: "file" | "image"
+  urn?: string
+  name?: string
+  byteSize?: number
+  contentType?: string
+  rootUrl?: string
+  artifact?: string
+}
+
 export interface LinkedInMessageItem {
   messageId: string
   direction: "incoming" | "outgoing"
   senderName: string
   text: string
   sentAt: string
+  attachments?: LinkedInMessageAttachment[]
 }
 
 export interface LinkedInSessionStatus {
@@ -75,6 +86,8 @@ export interface LinkedInProvider {
   searchPeople(input: { keywords: string; limit: number }): Promise<LinkedInPersonResult[]>
   listConversations(): Promise<LinkedInConversationSummary[]>
   getConversationMessages(conversationId: string): Promise<LinkedInMessageItem[]>
+  /** Downloads media bytes via the sidecar. Returns null when the media is unavailable. */
+  downloadMedia(attachment: LinkedInMessageAttachment): Promise<{ bytes: Uint8Array; contentType: string } | null>
   sendMessage(input: { profileRef: string; text: string }): Promise<{ messageId: string; sentAt: string }>
   sendInvite(input: { profileRef: string; message?: string }): Promise<void>
 }
@@ -193,8 +206,28 @@ function createLiveProvider(context: LinkedInProviderContext): LinkedInProvider 
             senderName: stringValue(record.sender_name) ?? "",
             text: stringValue(record.text) ?? "",
             sentAt: stringValue(record.sent_at) ?? now(),
+            ...(normalizeAttachments(record.attachments).length ? { attachments: normalizeAttachments(record.attachments) } : {}),
           }
         }))
+    },
+    async downloadMedia(attachment) {
+      if (!context.fetch) return null
+      const params = new URLSearchParams()
+      if (attachment.urn) params.set("urn", attachment.urn)
+      else if (attachment.rootUrl && attachment.artifact) {
+        params.set("root_url", attachment.rootUrl)
+        params.set("artifact", attachment.artifact)
+      } else return null
+      let response: Response
+      try {
+        response = await context.fetch(`${baseUrl}/media/download?${params.toString()}`)
+      } catch {
+        return null
+      }
+      if (!response.ok) return null
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      const contentType = response.headers.get("Content-Type")?.split(";")[0]?.trim() || "application/octet-stream"
+      return { bytes, contentType }
     },
     async sendMessage(input) {
       return call("/messages", { method: "POST", body: JSON.stringify({ profile_ref: input.profileRef, text: input.text }) }, (payload) => {
@@ -254,8 +287,30 @@ function createMockProvider(): LinkedInProvider {
     async sendMessage(input) {
       return { messageId: `mock-msg-${input.profileRef}`, sentAt: "2026-08-03T09:00:00.000Z" }
     },
+    async downloadMedia() {
+      return null
+    },
     async sendInvite() {},
   }
+}
+
+function normalizeAttachments(value: unknown): LinkedInMessageAttachment[] {
+  const result: LinkedInMessageAttachment[] = []
+  for (const item of arrayValue(value)) {
+    const record = asRecord(item)
+    const type = stringValue(record.type)
+    if (type !== "file" && type !== "image") continue
+    const attachment: LinkedInMessageAttachment = { type }
+    if (stringValue(record.urn)) attachment.urn = stringValue(record.urn)
+    if (stringValue(record.name)) attachment.name = stringValue(record.name)
+    if (numberValue(record.byte_size)) attachment.byteSize = numberValue(record.byte_size)
+    if (stringValue(record.content_type)) attachment.contentType = stringValue(record.content_type)
+    if (stringValue(record.root_url)) attachment.rootUrl = stringValue(record.root_url)
+    if (stringValue(record.artifact)) attachment.artifact = stringValue(record.artifact)
+    if (!attachment.urn && !(attachment.rootUrl && attachment.artifact)) continue
+    result.push(attachment)
+  }
+  return result
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

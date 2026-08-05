@@ -21,7 +21,15 @@ describe("live Unibox data adapter", () => {
       },
       messages: [
         { id: "incoming-1", from: "customer", original: "Please send the catalog." },
-        { id: "outgoing-1", from: "me", text: "We will send it." },
+        {
+          id: "outgoing-1",
+          from: "me",
+          text: "We will send it.",
+          attachments: [
+            { name: "quote.pdf", size: "3B", mimeType: "application/pdf" },
+            { name: "photo.png", size: "2B", mimeType: "image/png" },
+          ],
+        },
       ],
       draft: {
         paragraphs: ["I can share the catalog."],
@@ -31,14 +39,97 @@ describe("live Unibox data adapter", () => {
   })
 
   it("creates neutral customer details for an unknown sender", () => {
-    const conversation = mapLiveConversation(dto({ customer: undefined, customerCompany: "", customerName: "" }))
+    const conversation = mapLiveConversation(dto({
+      customer: undefined,
+      customerCompany: "",
+      customerName: "",
+      credibilityScore: null,
+      maturityScore: null,
+      priorityScore: null,
+    }))
 
     expect(conversation.customer).toMatchObject({
       company: "szyqai.com",
       country: "未知",
       contact: { name: "postmaster@szyqai.com", title: "邮箱联系人" },
-      scores: { credibility: 0, maturity: 0, priority: 0 },
+      scores: { credibility: null, maturity: null, priority: null },
     })
+    expect(conversation.dealProbability).toBeNull()
+  })
+
+  it("maps only persisted lead scores and calibrated conversion probability", () => {
+    const conversation = mapLiveConversation(dto({
+      confidence: 0.99,
+      credibilityScore: 81,
+      maturityScore: null,
+      priorityScore: 63,
+      conversionProbability: 0.31,
+      conversionState: "calibrated",
+      customer: {
+        company: "SZYQAI",
+        country: "China",
+        city: "Shenzhen",
+        contactName: "Postmaster",
+        contactTitle: "Administrator",
+        stage: "qualified",
+        scores: { credibility: 1, maturity: 2, priority: 3 },
+      },
+    }))
+
+    expect(conversation.customer?.scores).toEqual({
+      credibility: 81,
+      maturity: null,
+      priority: 63,
+    })
+    expect(conversation.dealProbability).toBe(31)
+  })
+
+  it("keeps uncalibrated conversion empty instead of reusing classifier confidence", () => {
+    const conversation = mapLiveConversation(dto({
+      confidence: 0.99,
+      conversionProbability: 0.99,
+      conversionState: "uncalibrated",
+    }))
+
+    expect(conversation.dealProbability).toBeNull()
+  })
+
+  it("defensively ignores every poisoned CRM projection on uncertain live mail", () => {
+    const conversation = mapLiveConversation(dto({
+      salesCategory: "uncertain",
+      customerName: "Sender Display",
+      customerCompany: "Poisoned Company",
+      leadId: "stale-lead",
+      aiNote: "Poisoned CRM note",
+      credibilityScore: 88,
+      maturityScore: 77,
+      priorityScore: 66,
+      conversionProbability: 0.55,
+      conversionState: "calibrated",
+      scoreUpdatedAt: "2026-07-31T08:00:00.000Z",
+      draft: { paragraphs: ["Poisoned draft"], evidence: [] },
+      customer: {
+        company: "Poisoned Company",
+        country: "Poisoned Country",
+        city: "Poisoned City",
+        contactName: "Poisoned Contact",
+        contactTitle: "Poisoned Title",
+        stage: "qualified",
+        scores: { credibility: 88, maturity: 77, priority: 66 },
+      },
+    }))
+
+    expect(conversation.customer).toMatchObject({
+      company: "Sender Display",
+      country: "未知",
+      contact: { name: "Sender Display", title: "邮箱联系人" },
+      scores: { credibility: null, maturity: null, priority: null },
+      stage: "已回复",
+    })
+    expect(conversation.city).toBe("未知")
+    expect(conversation.aiNote).toBe("")
+    expect(conversation.dealProbability).toBeNull()
+    expect(conversation.draft.paragraphs).toEqual([])
   })
 
   it("preserves a selected live conversation or chooses the newest one", () => {
@@ -51,20 +142,10 @@ describe("live Unibox data adapter", () => {
   })
 })
 
-describe("mapLiveConversation channel", () => {
-  it("maps linkedin conversations to the linkedin channel", () => {
-    expect(mapLiveConversation(dto({ channel: "linkedin" })).channel).toBe("linkedin")
-  })
-  it("keeps email for email conversations", () => {
-    expect(mapLiveConversation(dto({ channel: "email" })).channel).toBe("email")
-  })
-})
-
 function dto(overrides: Partial<LiveConversationDto> = {}): LiveConversationDto {
   return {
     id: "conversation-1",
     externalThreadId: "thread-1",
-    channel: "email",
     subject: "Catalog request",
     customerName: "Postmaster",
     customerCompany: "SZYQAI",
@@ -75,14 +156,32 @@ function dto(overrides: Partial<LiveConversationDto> = {}): LiveConversationDto 
     unread: 1,
     aiNote: "Catalog requested.",
     confidence: 0.9,
+    salesCategory: "qualified_prospect",
+    salesClassificationConfidence: 0.88,
+    leadId: "lead-1",
+    credibilityScore: 80,
+    maturityScore: 70,
+    priorityScore: 90,
+    conversionProbability: null,
+    conversionState: "uncalibrated",
+    scoreUpdatedAt: "2026-07-29T08:30:00.000Z",
     lastMessageAt: "2026-07-29T09:00:00.000Z",
     draft: {
       paragraphs: ["I can share the catalog."],
       evidence: [{ claim: "A catalog exists.", confidence: 0.9, providerId: "knowledge-base" }],
     },
     messages: [
-      { id: "incoming-1", direction: "incoming", text: "Please send the catalog.", createdAt: "2026-07-29T08:00:00.000Z" },
-      { id: "outgoing-1", direction: "outgoing", text: "We will send it.", createdAt: "2026-07-29T08:05:00.000Z" },
+      { id: "incoming-1", direction: "incoming", text: "Please send the catalog.", createdAt: "2026-07-29T08:00:00.000Z", attachments: [] },
+      {
+        id: "outgoing-1",
+        direction: "outgoing",
+        text: "We will send it.",
+        createdAt: "2026-07-29T08:05:00.000Z",
+        attachments: [
+          { name: "quote.pdf", mimeType: "application/pdf", size: 3 },
+          { name: "photo.png", mimeType: "image/png", size: 2 },
+        ],
+      },
     ],
     customer: {
       company: "SZYQAI",

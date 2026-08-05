@@ -1,5 +1,6 @@
 import { encryptEmailSecret, type ChannelAccountRecord } from "./email-service"
-import { LinkedInProviderError, type LinkedInProvider } from "./linkedin-provider"
+import { LinkedInProviderError, type LinkedInMessageAttachment, type LinkedInProvider } from "./linkedin-provider"
+import type { AttachmentStore } from "./attachment-storage"
 import type { ContactRecord, SearchLeadsRepository } from "./search-leads-api"
 
 const TENANT_ID = "default"
@@ -39,6 +40,7 @@ export interface LinkedInRepository {
   updateContactEnrichment(contactId: string, input: { fullName?: string; title?: string }, now: string): Promise<ContactRecord | null>
   upsertLinkedInConversation(input: {
     tenantId: string
+    channelAccountId?: string
     externalThreadId: string
     customerName: string
     customerHandle: string
@@ -56,7 +58,12 @@ export interface LinkedInRepository {
     text: string
     providerMessageId: string
     sentAt: Date
-  }): Promise<boolean>
+  }): Promise<string | null>
+  insertLinkedInAttachments(input: {
+    tenantId: string
+    messageId: string
+    attachments: Array<{ fileName: string; mimeType: string; size: number; storagePath: string }>
+  }): Promise<number>
   createOutreach(input: {
     tenantId: string
     contactName: string
@@ -77,6 +84,7 @@ export interface LinkedInServerContext {
   provider: LinkedInProvider
   repository: LinkedInRepository
   searchLeadsRepository?: SearchLeadsRepository
+  attachmentStore?: AttachmentStore
   now: () => string
 }
 
@@ -85,6 +93,7 @@ export function createLinkedInServerContext(input: {
   provider?: LinkedInProvider
   repository?: LinkedInRepository
   searchLeadsRepository?: SearchLeadsRepository
+  attachmentStore?: AttachmentStore
   now?: () => string
 }): LinkedInServerContext {
   return {
@@ -92,6 +101,7 @@ export function createLinkedInServerContext(input: {
     provider: input.provider ?? (() => { throw new Error("LinkedIn provider is required") })(),
     repository: input.repository ?? createInMemoryLinkedInRepository(),
     ...(input.searchLeadsRepository ? { searchLeadsRepository: input.searchLeadsRepository } : {}),
+    ...(input.attachmentStore ? { attachmentStore: input.attachmentStore } : {}),
     now: input.now ?? (() => new Date().toISOString()),
   }
 }
@@ -381,10 +391,12 @@ function chineseProviderMessage(error: LinkedInProviderError): string {
 
 export async function syncLinkedInConversations(context: LinkedInServerContext): Promise<{ imported: number; conversations: number }> {
   const conversations = await context.provider.listConversations()
+  const account = await context.repository.getAccount(TENANT_ID)
   let imported = 0
   for (const conversation of conversations) {
     const stored = await context.repository.upsertLinkedInConversation({
       tenantId: TENANT_ID,
+      ...(account ? { channelAccountId: account.id } : {}),
       externalThreadId: conversation.conversationId,
       customerName: conversation.counterpartName,
       customerHandle: conversation.counterpartProfileUrl,
@@ -394,7 +406,7 @@ export async function syncLinkedInConversations(context: LinkedInServerContext):
     })
     const messages = await context.provider.getConversationMessages(conversation.conversationId)
     for (const message of messages) {
-      const inserted = await context.repository.insertLinkedInMessageIfNew({
+      const messageId = await context.repository.insertLinkedInMessageIfNew({
         tenantId: TENANT_ID,
         conversationId: stored.id,
         direction: message.direction,
@@ -404,10 +416,50 @@ export async function syncLinkedInConversations(context: LinkedInServerContext):
         providerMessageId: message.messageId,
         sentAt: new Date(message.sentAt),
       })
-      if (inserted) imported += 1
+      if (!messageId) continue
+      imported += 1
+      await syncMessageAttachments(context, messageId, message.attachments)
     }
   }
   return { imported, conversations: conversations.length }
+}
+
+/** Download + persist message media at sync time. Failures skip the attachment, never the message. */
+async function syncMessageAttachments(
+  context: LinkedInServerContext,
+  messageId: string,
+  attachments: LinkedInMessageAttachment[] | undefined,
+): Promise<void> {
+  if (!attachments?.length || !context.attachmentStore) return
+  const stored: Array<{ fileName: string; mimeType: string; size: number; storagePath: string }> = []
+  for (const attachment of attachments) {
+    try {
+      const media = await context.provider.downloadMedia(attachment)
+      if (!media || !media.bytes.length) continue
+      const fileName = attachment.name
+        ?? (attachment.type === "image" ? `linkedin-photo${imageExtension(media.contentType)}` : "linkedin-file")
+      const saved = await context.attachmentStore.save({ fileName, bytes: media.bytes })
+      stored.push({
+        fileName,
+        mimeType: media.contentType || attachment.contentType || "application/octet-stream",
+        size: media.bytes.length,
+        storagePath: saved.storagePath,
+      })
+    } catch (error) {
+      console.warn("[linkedin] attachment download failed, skipping:", error instanceof Error ? error.message : error)
+    }
+  }
+  if (!stored.length) return
+  try {
+    await context.repository.insertLinkedInAttachments({ tenantId: TENANT_ID, messageId, attachments: stored })
+  } catch (error) {
+    console.warn("[linkedin] attachment persistence failed, skipping:", error instanceof Error ? error.message : error)
+  }
+}
+
+function imageExtension(contentType: string): string {
+  const subtype = contentType.split("/")[1]?.toLowerCase()
+  return subtype && /^[a-z0-9]+$/.test(subtype) ? `.${subtype.replace("jpeg", "jpg")}` : ".jpg"
 }
 
 export async function handleLinkedInConversationReply(conversationId: string, request: Request, context: LinkedInServerContext): Promise<Response> {
@@ -440,18 +492,21 @@ export async function handleLinkedInConversationReply(conversationId: string, re
 export function createInMemoryLinkedInRepository(): LinkedInRepository & {
   seedContact(contact: ContactRecord): Promise<void>
   listConversationIds(): Promise<string[]>
+  listStoredAttachments(): Promise<Array<{ tenantId: string; messageId: string; fileName: string; mimeType: string; size: number; storagePath: string }>>
 } {
   let account: ChannelAccountRecord | null = null
   const contacts = new Map<string, ContactRecord>()
   const conversations = new Map<string, { id: string; tenantId: string; channel: string; externalThreadId: string; customerName: string; customerHandle: string; subject: string; preview: string; lastMessageAt: Date }>()
   const messages: Array<LinkedInOutreachItem & { tenantId: string }> = []
-  const syncedMessages = new Map<string, true>()
+  const syncedMessages = new Map<string, string>()
+  const storedAttachments: Array<{ tenantId: string; messageId: string; fileName: string; mimeType: string; size: number; storagePath: string }> = []
   let counter = 0
   const nextId = (prefix: string) => `${prefix}-${++counter}`
 
   return {
     async seedContact(contact) { contacts.set(contact.id, contact) },
     async listConversationIds() { return [...conversations.keys()] },
+    async listStoredAttachments() { return [...storedAttachments] },
     async getAccount(tenantId) { return account && account.tenantId === tenantId ? account : null },
     async saveAccount(tenantId, input) {
       const now = new Date()
@@ -518,11 +573,20 @@ export function createInMemoryLinkedInRepository(): LinkedInRepository & {
       return { id }
     },
     async insertLinkedInMessageIfNew(input) {
-      if (!input.providerMessageId) return true
+      if (!input.providerMessageId) return null
       const key = `${input.tenantId}:${input.conversationId}:${input.providerMessageId}`
-      if (syncedMessages.has(key)) return false
-      syncedMessages.set(key, true)
-      return true
+      if (syncedMessages.has(key)) return null
+      const id = nextId("message")
+      syncedMessages.set(key, id)
+      return id
+    },
+    async insertLinkedInAttachments(input) {
+      const existing = storedAttachments.filter((row) => row.messageId === input.messageId)
+      if (existing.length) return 0
+      for (const attachment of input.attachments) {
+        storedAttachments.push({ tenantId: input.tenantId, messageId: input.messageId, ...attachment })
+      }
+      return input.attachments.length
     },
     async createOutreach(input) {
       const conversation = await this.upsertLinkedInConversation({

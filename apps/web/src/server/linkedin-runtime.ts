@@ -8,11 +8,13 @@ import {
   type LinkedInRepository,
 } from "./linkedin-api"
 import { createLinkedInProvider, LinkedInProviderError, type LinkedInProviderEnv } from "./linkedin-provider"
+import { createFileSystemWhatsAppAttachmentStore, defaultLinkedInAttachmentRoot } from "./attachment-storage"
 import type { SearchLeadsRepository } from "./search-leads-api"
 
 export interface LinkedInRuntimeEnv extends LinkedInProviderEnv {
   EMAIL_CREDENTIAL_KEY?: string
   LINKEDIN_SYNC_INTERVAL_SECONDS?: string
+  LINKEDIN_ATTACHMENT_ROOT?: string
 }
 
 export interface LinkedInRuntimeOptions {
@@ -45,6 +47,7 @@ export function createLinkedInRuntime(options: LinkedInRuntimeOptions = {}): Lin
     env: { EMAIL_CREDENTIAL_KEY: env.EMAIL_CREDENTIAL_KEY },
     provider,
     repository: options.repository ?? createInMemoryLinkedInRepository(),
+    attachmentStore: createFileSystemWhatsAppAttachmentStore(defaultLinkedInAttachmentRoot({ ...env })),
     ...(options.searchLeadsRepository ? { searchLeadsRepository: options.searchLeadsRepository } : {}),
     ...(options.now ? { now: options.now } : {}),
   })

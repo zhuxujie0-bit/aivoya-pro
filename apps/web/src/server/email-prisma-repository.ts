@@ -1,6 +1,9 @@
+import { Prisma } from "@prisma/client"
+
 import { prisma } from "./db"
 import type { PrismaClient } from "@prisma/client"
 import type {
+  EmailSendIdempotencyState,
   EmailRepository,
   RecordSendAttemptInput,
 } from "./email-api"
@@ -108,26 +111,87 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
       return Boolean(row)
     },
     async isDuplicateSend(tenantId, idempotencyKey) {
-      const rows = await client.jobRun.findMany({
-        where: {
-          tenantId,
-          kind: "email-send-idempotency",
-        },
-      })
-      return rows.some((row) => {
-        const payload = row.payload
-        return Boolean(payload && typeof payload === "object" && !Array.isArray(payload) && (payload as Record<string, unknown>).key === idempotencyKey)
-      })
+      return Boolean(await sendIdempotencyRow(client, tenantId, idempotencyKey))
     },
-    async saveSendIdempotency(tenantId, idempotencyKey) {
+    async getSendIdempotencyState(tenantId, idempotencyKey) {
+      const row = await sendIdempotencyRow(client, tenantId, idempotencyKey)
+      return row ? emailSendRecord(row.payload, row.status, row.updatedAt) : null
+    },
+    async reserveSendIdempotency(tenantId, idempotencyKey, requestHash, reservedAt) {
+      try {
+        const row = await client.jobRun.create({
+          data: {
+            tenantId,
+            kind: "email-send-idempotency",
+            idempotencyKey,
+            payload: { key: idempotencyKey, requestHash, state: "pending" },
+            status: "pending",
+            runAt: reservedAt,
+            createdAt: reservedAt,
+            updatedAt: reservedAt,
+          },
+        })
+        return {
+          reserved: true,
+          record: emailSendRecord(row.payload, row.status, row.updatedAt)!,
+        }
+      } catch (error) {
+        if (!isUniqueConstraintError(error)) throw error
+        const winner = await sendIdempotencyRow(client, tenantId, idempotencyKey)
+        if (!winner) throw error
+        return {
+          reserved: false,
+          record: emailSendRecord(winner.payload, winner.status, winner.updatedAt) ?? {
+            state: "manual-review",
+            requestHash: null,
+            updatedAt: winner.updatedAt,
+          },
+        }
+      }
+    },
+    async saveSendIdempotency(tenantId, idempotencyKey, state = "completed", updatedAt) {
+      const existing = await sendIdempotencyRow(client, tenantId, idempotencyKey)
+      if (existing) {
+        const payload = emailSendPayload(existing.payload)
+        await client.jobRun.update({
+          where: { id: existing.id },
+          data: {
+            idempotencyKey,
+            payload: { ...payload, key: idempotencyKey, state },
+            status: journalStatus(state),
+            ...(updatedAt ? { updatedAt } : {}),
+          },
+        })
+        return
+      }
       await client.jobRun.create({
         data: {
           tenantId,
           kind: "email-send-idempotency",
-          payload: { key: idempotencyKey },
-          status: "done",
+          idempotencyKey,
+          payload: { key: idempotencyKey, state },
+          status: journalStatus(state),
+          ...(updatedAt ? { runAt: updatedAt, createdAt: updatedAt, updatedAt } : {}),
         },
       })
+    },
+    async markSendIdempotencyManualReview(tenantId, idempotencyKey, requestHash, updatedAt) {
+      const requestFence = requestHash === null
+        ? Prisma.sql`json_extract("payload", '$.requestHash') IS NULL`
+        : Prisma.sql`json_extract("payload", '$.requestHash') = ${requestHash}`
+      const updated = await client.$executeRaw(Prisma.sql`
+        UPDATE "JobRun"
+        SET "payload" = json_set("payload", '$.state', 'manual-review'),
+            "status" = 'manual-review',
+            "updatedAt" = ${updatedAt}
+        WHERE "tenantId" = ${tenantId}
+          AND "kind" = 'email-send-idempotency'
+          AND "idempotencyKey" = ${idempotencyKey}
+          AND "status" = 'pending'
+          AND json_extract("payload", '$.state') = 'pending'
+          AND ${requestFence}
+      `)
+      return updated === 1
     },
     async recordSendAttempt(input) {
       const sendJob = await upsertSendJob(client, input)
@@ -145,8 +209,18 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
     },
     async recordOutboundMessage(input) {
       const existingConversation = input.conversationId
-        ? await client.conversation.findFirst({ where: { tenantId: input.tenantId, id: input.conversationId } })
+        ? await client.conversation.findFirst({
+            where: {
+              tenantId: input.tenantId,
+              id: input.conversationId,
+              channel: "email",
+              channelAccountId: input.channelAccountId,
+            },
+          })
         : null
+      if (input.conversationId && !existingConversation) {
+        throw new Error("Email conversation does not belong to channel account")
+      }
       const conversation = existingConversation
         ? await client.conversation.update({
             where: { id: existingConversation.id },
@@ -162,9 +236,10 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
           })
         : await client.conversation.upsert({
         where: {
-          tenantId_channel_externalThreadId: {
+          tenantId_channel_channelAccountId_externalThreadId: {
             tenantId: input.tenantId,
             channel: "email",
+            channelAccountId: input.channelAccountId,
             externalThreadId: input.externalThreadId,
           },
         },
@@ -173,6 +248,7 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
           leadId: input.leadId,
           campaignId: input.campaignId,
           channel: "email",
+          channelAccountId: input.channelAccountId,
           externalThreadId: input.externalThreadId,
           customerName: input.customerName,
           customerCompany: input.customerCompany,
@@ -190,22 +266,35 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
           lastMessageAt: input.sentAt,
         },
           })
-      await client.message.create({
-        data: {
-          tenantId: input.tenantId,
-          conversationId: conversation.id,
-          channelAccountId: input.channelAccountId,
-          channel: "email",
-          direction: "outgoing",
-          fromName: "Aivoya",
-          fromHandle: "",
-          toHandle: input.customerHandle,
-          originalText: input.originalText,
-          providerMessageId: input.providerMessageId,
-          rfcMessageId: input.providerMessageId,
-          status: "sent",
-          sentAt: input.sentAt,
-        },
+      await client.$transaction(async (transaction) => {
+        const message = await transaction.message.create({
+          data: {
+            tenantId: input.tenantId,
+            conversationId: conversation.id,
+            channelAccountId: input.channelAccountId,
+            channel: "email",
+            direction: "outgoing",
+            fromName: "Aivoya",
+            fromHandle: "",
+            toHandle: input.customerHandle,
+            originalText: input.originalText,
+            providerMessageId: input.providerMessageId,
+            rfcMessageId: input.providerMessageId,
+            status: "sent",
+            sentAt: input.sentAt,
+          },
+        })
+        if (input.attachments?.length) {
+          await transaction.attachment.createMany({
+            data: input.attachments.map((attachment) => ({
+              tenantId: input.tenantId,
+              messageId: message.id,
+              fileName: attachment.fileName,
+              mimeType: attachment.mimeType,
+              size: attachment.size,
+            })),
+          })
+        }
       })
       if (input.leadId) {
         await client.interactionEvent.create({
@@ -243,6 +332,69 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
       }))
     },
   }
+}
+
+async function sendIdempotencyRow(client: PrismaClient, tenantId: string, idempotencyKey: string) {
+  const indexed = await client.jobRun.findFirst({
+    where: { tenantId, kind: "email-send-idempotency", idempotencyKey },
+  })
+  if (indexed) return indexed
+
+  const rows = await client.jobRun.findMany({
+    where: { tenantId, kind: "email-send-idempotency", idempotencyKey: null },
+    orderBy: { createdAt: "desc" },
+  })
+  return rows.find((row) => {
+    const payload = row.payload
+    return Boolean(payload && typeof payload === "object" && !Array.isArray(payload)
+      && (payload as Record<string, unknown>).key === idempotencyKey)
+  }) ?? null
+}
+
+function emailSendState(payload: unknown, status: string): EmailSendIdempotencyState | null {
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    const state = (payload as Record<string, unknown>).state
+    if (state === "pending"
+      || state === "provider-accepted"
+      || state === "manual-review"
+      || state === "failed"
+      || state === "completed") return state
+  }
+  if (status === "done") return "completed"
+  if (status === "failed") return "failed"
+  return null
+}
+
+function emailSendRecord(
+  payload: unknown,
+  status: string,
+  updatedAt: Date,
+) {
+  const state = emailSendState(payload, status)
+  if (!state) return null
+  const record = emailSendPayload(payload)
+  return {
+    state,
+    requestHash: typeof record.requestHash === "string" ? record.requestHash : null,
+    updatedAt: new Date(updatedAt),
+  }
+}
+
+function emailSendPayload(payload: unknown): Record<string, unknown> {
+  return payload && typeof payload === "object" && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : {}
+}
+
+function journalStatus(state: EmailSendIdempotencyState): string {
+  return state === "completed" ? "done" : state
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return Boolean(error
+    && typeof error === "object"
+    && "code" in error
+    && (error as { code?: unknown }).code === "P2002")
 }
 
 async function upsertSendJob(client: PrismaClient, input: RecordSendAttemptInput) {

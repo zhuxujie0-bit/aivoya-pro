@@ -75,6 +75,69 @@ describe("inbound email message", () => {
     expect(JSON.stringify(parsed)).not.toContain("dGVzdA==")
     expect(JSON.stringify(parsed)).not.toContain("test")
   })
+
+  it("keeps only allow-listed headers in classification metadata", async () => {
+    const parsed = await parseInboundEmail(rawEmail([
+      "From: Buyer < Buyer@Example.com >",
+      "To: Sales <sales@aivoya.example>",
+      "Subject: Re:  Need a quote ",
+      "Message-ID: <buyer-reply@example.com>",
+      "In-Reply-To: <campaign-message@example.com>",
+      "References: <root@example.com> <campaign-message@example.com>",
+      "List-ID: <newsletter.example.com>",
+      "List-Unsubscribe: <mailto:unsubscribe@example.com?token=super-secret>",
+      "Precedence: bulk",
+      "Auto-Submitted: auto-generated",
+      "Delivery-Status: recipient=victim@example.net; failed",
+      "X-Campaign-ID: campaign-42",
+      "X-Campaign-Name: Spring launch",
+      "X-Not-For-Classification: private-value",
+      "",
+      "Please quote 500 units.",
+    ].join("\r\n")))
+
+    expect(parsed.classificationMetadata).toEqual({
+      senderAddress: "buyer@example.com",
+      subject: "Re:  Need a quote",
+      normalizedSubject: "need a quote",
+      rfcMessageId: "<buyer-reply@example.com>",
+      inReplyTo: "<campaign-message@example.com>",
+      references: ["<root@example.com>", "<campaign-message@example.com>"],
+      headers: {
+        listId: true,
+        listUnsubscribe: true,
+        precedence: "bulk",
+        autoSubmitted: "auto-generated",
+        deliveryStatus: "failed",
+        campaignId: "campaign-42",
+      },
+    })
+    const serialized = JSON.stringify(parsed.classificationMetadata)
+    expect(serialized).not.toContain("newsletter.example.com")
+    expect(serialized).not.toContain("unsubscribe@example.com")
+    expect(serialized).not.toContain("super-secret")
+    expect(serialized).not.toContain("victim@example.net")
+    expect(serialized).not.toContain("sales@aivoya.example")
+    expect(serialized).not.toContain("Spring launch")
+    expect(serialized).not.toContain("private-value")
+  })
+
+  it.each([
+    ["bearer-like", "Bearer_secret-token"],
+    ["over 64 characters", "campaign_identifier_that_is_intentionally_longer_than_sixty_four_characters"],
+  ])("drops campaign identifiers that are %s", async (_caseName, campaignId) => {
+    const parsed = await parseInboundEmail(rawEmail([
+      "From: Buyer <buyer@example.com>",
+      "To: Sales <sales@aivoya.example>",
+      "Subject: Quote request",
+      `X-Campaign-ID: ${campaignId}`,
+      "",
+      "Please quote 500 units.",
+    ].join("\r\n")))
+
+    expect(parsed.classificationMetadata.headers.campaignId).toBeUndefined()
+    expect(JSON.stringify(parsed.classificationMetadata)).not.toContain(campaignId)
+  })
 })
 
 function rawEmail(source: string): RawInboundEmail {

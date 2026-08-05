@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { task3LeadToLead } from "./task3-leads-adapter"
+import { ALL_SOURCES } from "./leads-data"
 
 describe("Task 3 leads adapter", () => {
   it("maps a persisted Task 3 lead into the existing lead table model", () => {
@@ -35,6 +36,33 @@ describe("Task 3 leads adapter", () => {
       stage: "新发现",
       source: "搜索",
     })
-    expect(lead.timeline[0].text).toContain("Task 3")
+    expect(lead.timeline[0].text).toBe("Task 3 真实数据搜索入池")
+  })
+
+  it("maps manual evidence into the approved hand-added lead display semantics", () => {
+    const lead = task3LeadToLead({
+      id: "lead-manual-1",
+      stage: "new",
+      verificationStatus: "unknown",
+      scores: { credibility: 58, maturity: 45, priority: 52 },
+      company: { name: "Nordwind Automotive GmbH", country: "Germany" },
+      contact: { fullName: "Jan Becker" },
+      evidence: [
+        { providerId: "search", claim: "A public search result", capturedAt: "2026-08-04T10:00:00.000Z" },
+        { providerId: "manual", claim: "Entered by the sales team", capturedAt: "2026-08-04T10:01:00.000Z" },
+      ],
+    })
+
+    expect(lead).toMatchObject({
+      source: "手动添加",
+      stage: "新发现",
+      verification: ["pending", "pending", "pending"],
+      lastActivity: "手动添加客户 · 刚刚",
+    })
+    expect(lead.timeline[0].text).toBe("手动添加客户入池")
+  })
+
+  it("makes hand-added leads available through the existing source filter", () => {
+    expect(ALL_SOURCES).toEqual(["搜索", "导入", "转介绍", "买家情报", "Voya", "手动添加"])
   })
 })

@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { createEmailRuntime } from "./email-runtime"
+import { createEmailRuntime, isEmailApiPath } from "./email-runtime"
 import type { ChannelAccountRecord } from "./email-service"
-import type { InboundEmailRepository } from "./inbound-email-prisma-repository"
-import type { SyncInboundEmailRepository } from "./inbound-email-sync"
+import type { ConversationDraftRepository } from "./inbound-email-prisma-repository"
+import type { RequestActor } from "./request-actor"
 
 describe("email runtime scheduler", () => {
   afterEach(() => vi.useRealTimers())
@@ -15,7 +15,8 @@ describe("email runtime scheduler", () => {
     const inboundRepository = {
       async listSyncableAccounts() { return [account()] },
       async listLiveConversations() { return [] },
-    } as unknown as SyncInboundEmailRepository
+      async findLiveConversation() { return null },
+    } as unknown as ConversationDraftRepository
     const runtime = createEmailRuntime({
       inboundRepository,
       syncAccount: async (mailbox) => {
@@ -23,6 +24,7 @@ describe("email runtime scheduler", () => {
         return { accountId: mailbox.id, imported: 0, duplicates: 0, failed: 0, drafted: 0 }
       },
       env: { IMAP_SYNC_INTERVAL_SECONDS: "60" },
+      actorResolver: { async resolve() { return { tenantId: "default", userId: "development-user", role: "sales" } } },
     })
 
     runtime.start()
@@ -41,6 +43,123 @@ describe("email runtime scheduler", () => {
     await vi.advanceTimersByTimeAsync(120_000)
     expect(syncAccount).toHaveBeenCalledTimes(2)
   })
+
+  it("resolves the actor once and forwards it to the browser-facing conversation query", async () => {
+    const actor: RequestActor = { tenantId: "tenant-a", userId: "sales-a", role: "sales" }
+    const resolve = vi.fn(async () => actor)
+    const listLiveConversations = vi.fn(async (resolvedActor: RequestActor) => {
+      expect(resolvedActor).toEqual(actor)
+      return []
+    })
+    const runtime = createEmailRuntime({
+      actorResolver: { resolve },
+      inboundRepository: { listLiveConversations, async findLiveConversation() { return null } } as unknown as ConversationDraftRepository,
+    })
+
+    const response = await runtime.handle(new Request("http://aivoya.test/api/v1/conversations"))
+
+    expect(response.status).toBe(200)
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect(listLiveConversations).toHaveBeenCalledWith(actor)
+  })
+
+  it("resolves the actor once and routes a WhatsApp conversation reply through durable acceptance", async () => {
+    const actor: RequestActor = { tenantId: "tenant-a", userId: "sales-a", role: "sales" }
+    const resolve = vi.fn(async () => actor)
+    const findLiveConversation = vi.fn(async (resolvedActor: RequestActor, conversationId: string) => {
+      expect(resolvedActor).toEqual(actor)
+      expect(conversationId).toBe("conversation-1")
+      return {
+        id: conversationId,
+        channel: "whatsapp" as const,
+        status: "open",
+        channelAccountId: "wa-account",
+        ownerUserId: "sales-a",
+        canReply: true,
+        externalThreadId: "15551234567@c.us",
+        customerHandle: "+15551234567",
+        customerName: "Buyer",
+        customerCompany: "Buyer Co",
+        subject: "",
+        intent: "一般沟通" as const,
+        language: "English",
+        preview: "Hello",
+        unread: 1,
+        aiNote: "",
+        confidence: 0,
+        lastMessageAt: "2026-07-31T05:00:00.000Z",
+        draft: null,
+        messages: [],
+      }
+    })
+    const acceptPendingSend = vi.fn(async () => ({
+      jobId: "job-1",
+      jobStatus: "pending" as const,
+      conversationId: "conversation-1",
+      messageId: "message-1",
+      messageStatus: "pending",
+    }))
+    const runtime = createEmailRuntime({
+      actorResolver: { resolve },
+      inboundRepository: {
+        findLiveConversation,
+        async listLiveConversations() { return [] },
+      } as unknown as ConversationDraftRepository,
+      whatsappRepository: {
+        async findOwnedAccount() { return { id: "wa-account" } },
+        acceptPendingSend,
+      },
+      whatsappRuntime: { async handle() { return new Response(null, { status: 404 }) } },
+      now: () => new Date("2026-07-31T05:00:00.000Z"),
+    })
+
+    const response = await runtime.handle(new Request(
+      "http://aivoya.test/api/v1/conversations/conversation-1/reply",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": "reply-1" },
+        body: JSON.stringify({ body: "Queued reply", recipients: [] }),
+      },
+    ))
+
+    expect(response.status).toBe(202)
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect(findLiveConversation).toHaveBeenCalledOnce()
+    expect(acceptPendingSend).toHaveBeenCalledOnce()
+  })
+
+  it("fails during production construction without an authenticated resolver", () => {
+    expect(() => createEmailRuntime({ env: { NODE_ENV: "production" } }))
+      .toThrow("Production requires an authenticated actor resolver")
+  })
+
+  it("composes WhatsApp routes beside email without consuming search or buyer routes", async () => {
+    expect(isEmailApiPath("/api/v1/channel-accounts")).toBe(true)
+    expect(isEmailApiPath("/api/v1/whatsapp/accounts")).toBe(true)
+    expect(isEmailApiPath("/api/v1/search-jobs")).toBe(false)
+    expect(isEmailApiPath("/api/v1/buyer-intelligence/searches")).toBe(false)
+
+    const whatsappHandle = vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      accounts: [],
+    }), {
+      headers: { "Content-Type": "application/json" },
+    }))
+    const runtime = createEmailRuntime({
+      actorResolver: {
+        async resolve() {
+          return { tenantId: "tenant-a", userId: "sales-a", role: "sales" }
+        },
+      },
+      whatsappRuntime: { handle: whatsappHandle },
+    })
+    const request = new Request("http://aivoya.test/api/v1/whatsapp/accounts")
+
+    const response = await runtime.handle(request)
+
+    expect(response.status).toBe(200)
+    expect(whatsappHandle).toHaveBeenCalledWith(request)
+  })
 })
 
 describe("email runtime reply dispatch", () => {
@@ -58,10 +177,14 @@ describe("email runtime reply dispatch", () => {
       headers: { "Content-Type": "application/json" },
     }))
     const inboundRepository = {
-      async getConversationChannel() { return "linkedin" },
+      async findLiveConversation() { return liveConversation("linkedin") },
       async listLiveConversations() { return [] },
-    } as unknown as InboundEmailRepository
-    const runtime = createEmailRuntime({ inboundRepository, linkedinReply })
+    } as unknown as ConversationDraftRepository
+    const runtime = createEmailRuntime({
+      inboundRepository,
+      linkedinReply,
+      actorResolver: { async resolve() { return { tenantId: "default", userId: "development-user", role: "sales" } } },
+    })
 
     const request = replyRequest("conv-1")
     const response = await runtime.handle(request)
@@ -75,16 +198,45 @@ describe("email runtime reply dispatch", () => {
   it("does not delegate email conversation replies", async () => {
     const linkedinReply = vi.fn(async () => new Response(JSON.stringify({ ok: true })))
     const inboundRepository = {
-      async getConversationChannel() { return "email" },
+      async findLiveConversation() { return liveConversation("email") },
       async listLiveConversations() { return [] },
-    } as unknown as InboundEmailRepository
-    const runtime = createEmailRuntime({ inboundRepository, linkedinReply })
+    } as unknown as ConversationDraftRepository
+    const runtime = createEmailRuntime({
+      inboundRepository,
+      linkedinReply,
+      actorResolver: { async resolve() { return { tenantId: "default", userId: "development-user", role: "sales" } } },
+    })
 
     await runtime.handle(replyRequest("conv-2"))
 
     expect(linkedinReply).not.toHaveBeenCalled()
   })
 })
+
+function liveConversation(channel: "email" | "linkedin") {
+  return {
+    id: "conv-1",
+    externalThreadId: "thread-1",
+    channel,
+    status: "open",
+    channelAccountId: channel === "email" ? "email-account" : null,
+    ownerUserId: null,
+    canReply: true,
+    subject: "Hello",
+    customerName: "Buyer",
+    customerCompany: "Buyer Co",
+    customerHandle: channel === "email" ? "buyer@example.com" : "https://linkedin.com/in/buyer",
+    intent: "一般沟通" as const,
+    language: "English",
+    preview: "Hello",
+    unread: 0,
+    aiNote: "",
+    confidence: 0,
+    lastMessageAt: "2026-07-31T05:00:00.000Z",
+    draft: null,
+    messages: [],
+  }
+}
 
 function account(): ChannelAccountRecord {
   const now = new Date("2026-07-29T09:00:00.000Z")

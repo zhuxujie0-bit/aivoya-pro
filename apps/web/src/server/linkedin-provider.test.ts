@@ -96,4 +96,66 @@ describe("live provider", () => {
     expect(result.messageId).toBe("m1")
     expect(JSON.parse(seenBody)).toEqual({ profile_ref: "morgan-chen", text: "您好" })
   })
+
+  it("normalizes message attachments from the sidecar contract", async () => {
+    const provider = liveProvider((url) => {
+      expect(url).toBe("http://127.0.0.1:8100/conversations/CONVO1/messages")
+      return jsonResponse({
+        messages: [{
+          message_id: "EVT1",
+          direction: "incoming",
+          sender_name: "Morgan Chen",
+          text: "请看附件",
+          sent_at: "2026-08-03T01:00:00Z",
+          attachments: [
+            { type: "file", urn: "urn:li:msg_externalFile:F1", name: "quote.pdf", byte_size: 2048, content_type: "application/pdf", root_url: null, artifact: null },
+            { type: "image", urn: null, name: null, byte_size: null, content_type: null, root_url: "https://media.licdn.com/dms/", artifact: "800-large" },
+            { type: "file" }, // no urn or image reference — dropped
+            { type: "carrier-pigeon" }, // unknown type — dropped
+          ],
+        }],
+      })
+    })
+    const messages = await provider.getConversationMessages("CONVO1")
+    expect(messages[0]?.attachments).toEqual([
+      { type: "file", urn: "urn:li:msg_externalFile:F1", name: "quote.pdf", byteSize: 2048, contentType: "application/pdf" },
+      { type: "image", rootUrl: "https://media.licdn.com/dms/", artifact: "800-large" },
+    ])
+  })
+
+  it("omits attachments when the sidecar reports none", async () => {
+    const provider = liveProvider(() => jsonResponse({
+      messages: [{ message_id: "EVT1", direction: "incoming", sender_name: "Morgan Chen", text: "hi", sent_at: "2026-08-03T01:00:00Z", attachments: [] }],
+    }))
+    const messages = await provider.getConversationMessages("CONVO1")
+    expect(messages[0]?.attachments).toBeUndefined()
+  })
+
+  it("downloads media bytes via the sidecar by file urn", async () => {
+    const provider = liveProvider((url) => {
+      expect(url).toBe("http://127.0.0.1:8100/media/download?urn=urn%3Ali%3Amsg_externalFile%3AF1")
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "Content-Type": "application/pdf; charset=binary" } })
+    })
+    const media = await provider.downloadMedia({ type: "file", urn: "urn:li:msg_externalFile:F1" })
+    expect(media?.contentType).toBe("application/pdf")
+    expect([...(media?.bytes ?? [])]).toEqual([1, 2, 3])
+  })
+
+  it("downloads image media by root url and artifact", async () => {
+    const provider = liveProvider((url) => {
+      const parsed = new URL(url)
+      expect(parsed.pathname).toBe("/media/download")
+      expect(parsed.searchParams.get("root_url")).toBe("https://media.licdn.com/dms/")
+      expect(parsed.searchParams.get("artifact")).toBe("800-large")
+      return new Response(new Uint8Array([9]), { status: 200, headers: { "Content-Type": "image/png" } })
+    })
+    const media = await provider.downloadMedia({ type: "image", rootUrl: "https://media.licdn.com/dms/", artifact: "800-large" })
+    expect(media?.contentType).toBe("image/png")
+  })
+
+  it("returns null when media is unavailable or unreferenceable", async () => {
+    const provider = liveProvider(() => new Response("gone", { status: 404 }))
+    await expect(provider.downloadMedia({ type: "file", urn: "urn:li:msg_externalFile:GONE" })).resolves.toBeNull()
+    await expect(provider.downloadMedia({ type: "file" })).resolves.toBeNull()
+  })
 })

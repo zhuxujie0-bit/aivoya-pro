@@ -9,6 +9,7 @@ export function task3LeadToLead(value: unknown): Lead {
   const evidence = arrayValue(row.evidence).map(recordValue)
   const country = stringValue(company.country)
   const capturedAt = stringValue(evidence[0]?.capturedAt)
+  const manuallyAdded = evidence.some((item) => stringValue(item.providerId) === "manual")
 
   return {
     id: stringValue(row.id) || `task3-${stringValue(company.name)}`,
@@ -20,19 +21,21 @@ export function task3LeadToLead(value: unknown): Lead {
       name: stringValue(contact.fullName) || "待补全联系人",
       title: stringValue(contact.title) || "采购 / 负责人",
     },
-    verification: [
-      stringValue(company.phone) || stringValue(contact.phone) ? "pass" : "pending",
-      mapVerificationStatus(stringValue(row.verificationStatus) || stringValue(contact.verificationStatus)),
-      evidence.length > 0 ? "pending" : "pending",
-    ],
+    verification: manuallyAdded
+      ? ["pending", "pending", "pending"]
+      : [
+        stringValue(company.phone) || stringValue(contact.phone) ? "pass" : "pending",
+        mapVerificationStatus(stringValue(row.verificationStatus) || stringValue(contact.verificationStatus)),
+        "pending",
+      ],
     scores: {
       credibility: numberValue(scores.credibility),
       maturity: numberValue(scores.maturity),
       priority: numberValue(scores.priority),
     },
     stage: mapStage(stringValue(row.stage)),
-    source: "搜索",
-    lastActivity: "Task 3 真实数据入池 · 刚刚",
+    source: manuallyAdded ? "手动添加" : "搜索",
+    lastActivity: manuallyAdded ? "手动添加客户 · 刚刚" : "Task 3 真实数据入池 · 刚刚",
     phone: stringValue(company.phone) || stringValue(contact.phone)
       ? {
         number: stringValue(company.phone) || stringValue(contact.phone),
@@ -57,7 +60,11 @@ export function task3LeadToLead(value: unknown): Lead {
     intentProducts: evidence.map((item) => stringValue(item.claim)).filter(Boolean).slice(0, 3),
     campaign: "待加入首轮触达活动",
     timeline: [
-      { date: capturedAt.slice(5, 10) || "今天", text: "Task 3 真实数据搜索入池", current: true },
+      {
+        date: capturedAt.slice(5, 10) || "今天",
+        text: manuallyAdded ? "手动添加客户入池" : "Task 3 真实数据搜索入池",
+        current: true,
+      },
       ...evidence.slice(0, 2).map((item) => ({
         date: stringValue(item.capturedAt).slice(5, 10) || "证据",
         text: stringValue(item.claim),

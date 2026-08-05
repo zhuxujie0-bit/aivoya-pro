@@ -112,17 +112,20 @@ export function createPrismaLinkedInRepository(client: PrismaClient = prisma): L
       return toContactRecord(row)
     },
     async upsertLinkedInConversation(input) {
+      const channelAccountId = input.channelAccountId ?? ""
       const row = await client.conversation.upsert({
         where: {
-          tenantId_channel_externalThreadId: {
+          tenantId_channel_channelAccountId_externalThreadId: {
             tenantId: input.tenantId,
             channel: LINKEDIN_PROVIDER_ID,
+            channelAccountId,
             externalThreadId: input.externalThreadId,
           },
         },
         create: {
           tenantId: input.tenantId,
           channel: LINKEDIN_PROVIDER_ID,
+          channelAccountId,
           externalThreadId: input.externalThreadId,
           customerName: input.customerName,
           customerHandle: input.customerHandle,
@@ -145,9 +148,9 @@ export function createPrismaLinkedInRepository(client: PrismaClient = prisma): L
         const existing = await client.message.findFirst({
           where: { tenantId: input.tenantId, channel: LINKEDIN_PROVIDER_ID, providerMessageId: input.providerMessageId },
         })
-        if (existing) return false
+        if (existing) return null
       }
-      await client.message.create({
+      const row = await client.message.create({
         data: {
           tenantId: input.tenantId,
           conversationId: input.conversationId,
@@ -163,20 +166,40 @@ export function createPrismaLinkedInRepository(client: PrismaClient = prisma): L
           receivedAt: input.direction === "incoming" ? input.sentAt : null,
         },
       })
-      return true
+      return row.id
+    },
+    async insertLinkedInAttachments(input) {
+      if (!input.attachments.length) return 0
+      // Dedupe: a re-sync must never duplicate attachment rows for a message.
+      const existing = await client.attachment.count({ where: { messageId: input.messageId } })
+      if (existing > 0) return 0
+      await client.attachment.createMany({
+        data: input.attachments.map((attachment) => ({
+          tenantId: input.tenantId,
+          messageId: input.messageId,
+          fileName: attachment.fileName,
+          mimeType: attachment.mimeType,
+          size: attachment.size,
+          storagePath: attachment.storagePath,
+        })),
+      })
+      return input.attachments.length
     },
     async createOutreach(input) {
+      const channelAccountId = input.channelAccountId ?? ""
       const conversation = await client.conversation.upsert({
         where: {
-          tenantId_channel_externalThreadId: {
+          tenantId_channel_channelAccountId_externalThreadId: {
             tenantId: input.tenantId,
             channel: LINKEDIN_PROVIDER_ID,
+            channelAccountId,
             externalThreadId: `outreach:${input.profileRef}`,
           },
         },
         create: {
           tenantId: input.tenantId,
           channel: LINKEDIN_PROVIDER_ID,
+          channelAccountId,
           externalThreadId: `outreach:${input.profileRef}`,
           customerName: input.contactName,
           customerHandle: input.profileRef,

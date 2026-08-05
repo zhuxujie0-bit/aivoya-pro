@@ -1,498 +1,946 @@
-import { prisma } from "./db"
-import type { Prisma } from "@prisma/client"
+import { randomUUID } from "node:crypto"
+import { Prisma, type PrismaClient } from "@prisma/client"
+
+import { createPrismaClient, databaseUrlFromEnvironment } from "./db"
 import {
-  companyDedupKey,
-  contactDedupKey,
-  leadDedupKey,
-  stableHash,
-  uniqueStrings,
-  withoutEmpty,
-  type CompanyRecord,
-  type LeadEvidence,
-  type LeadRecord,
-  type ContactRecord,
-  type SearchLeadsRepository,
+  ManualCustomerConflictError,
+  ManualCustomerIdentityAmbiguityError,
+  scoreLeadCandidate,
+} from "./search-leads-api"
+import type {
+  CompanyRecord,
+  ContactRecord,
+  LeadEvidence,
+  LeadRecord,
+  LeadScores,
+  LeadStage,
+  LeadStageHistory,
+  ProviderUsageEntry,
+  SaveManualCustomerInput,
+  SaveManualCustomerResult,
+  SearchJobRecord,
+  SearchLeadResult,
+  SearchLeadsRepository,
+  SearchLeadsRepositoryFactory,
+  SearchSource,
+  VerificationResult,
+  VerificationStatus,
 } from "./search-leads-api"
 
-const TENANT_ID = "default"
+export type { SearchLeadsRepositoryFactory } from "./search-leads-api"
 
-function jsonValue(value: unknown): Prisma.InputJsonValue {
-  return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue
+type LeadRow = Awaited<ReturnType<PrismaClient["lead"]["findFirst"]>>
+
+export function createPrismaSearchLeadsRepositoryFactory(
+  client: PrismaClient = createPrismaClient(databaseUrlFromEnvironment()),
+): SearchLeadsRepositoryFactory {
+  const repositories = new Map<string, SearchLeadsRepository>()
+  return {
+    forTenant(tenantId) {
+      const existing = repositories.get(tenantId)
+      if (existing) return existing
+      const repository = createTenantRepository(client, tenantId)
+      repositories.set(tenantId, repository)
+      return repository
+    },
+  }
 }
 
-function optionalJsonValue(value: unknown): Prisma.InputJsonValue | undefined {
-  return value === undefined || value === null ? undefined : jsonValue(value)
+function createTenantRepository(client: PrismaClient, tenantId: string): SearchLeadsRepository {
+  return {
+    async getJob(id) {
+      const row = oneCompatibleStorageRow(await client.searchJob.findMany({
+        where: { tenantId, id: { in: compatibleStorageIds(tenantId, id) } },
+      }))
+      return row ? toSearchJobRecord(row, tenantId) : null
+    },
+
+    async saveJob(job, results) {
+      const data = searchJobData(tenantId, job, results)
+      const existing = oneCompatibleStorageRow(await client.searchJob.findMany({
+        where: { tenantId, id: { in: compatibleStorageIds(tenantId, job.id) } },
+      }))
+      if (existing) await client.searchJob.updateMany({ where: { tenantId, id: existing.id }, data: { ...data, id: existing.id } })
+      else await client.searchJob.create({ data })
+    },
+
+    async getResults(jobId) {
+      const row = oneCompatibleStorageRow(await client.searchJob.findMany({
+        where: { tenantId, id: { in: compatibleStorageIds(tenantId, jobId) } },
+        select: { id: true, resultsJson: true },
+      }))
+      return row ? parseSearchResults(row.resultsJson) : []
+    },
+
+    async getJobIdByIdempotencyKey(key) {
+      return getJobIdByKey(client, tenantId, "idempotency", key)
+    },
+
+    async saveIdempotencyKey(key, jobId) {
+      await saveJobKey(client, tenantId, "idempotency", key, jobId)
+    },
+
+    async getJobIdByCacheKey(key) {
+      return getJobIdByKey(client, tenantId, "cache", key)
+    },
+
+    async saveCacheKey(key, jobId) {
+      await saveJobKey(client, tenantId, "cache", key, jobId)
+    },
+
+    async appendSource(source) {
+      const data = sourceData(tenantId, source)
+      const existing = oneCompatibleStorageRow(await client.searchSource.findMany({
+        where: { tenantId, id: { in: compatibleStorageIds(tenantId, source.id) } },
+      }))
+      if (existing) await client.searchSource.updateMany({ where: { tenantId, id: existing.id }, data: { ...data, id: existing.id } })
+      else await client.searchSource.create({ data })
+    },
+
+    async getSource(id) {
+      const row = oneCompatibleStorageRow(await client.searchSource.findMany({
+        where: { tenantId, id: { in: compatibleStorageIds(tenantId, id) } },
+      }))
+      return row ? toSearchSource(row, tenantId) : null
+    },
+
+    async upsertCompany(input) {
+      const dedupKey = companyDedupKey(input)
+      const existing = await client.company.findUnique({ where: { tenantId_dedupKey: { tenantId, dedupKey } } })
+      if (existing) {
+        await client.company.updateMany({
+          where: { tenantId, id: existing.id },
+          data: {
+            ...companyData(input),
+            sourceIds: json(uniqueStrings([...stringArray(existing.sourceIds), ...input.sourceIds])),
+          },
+        })
+        const updated = await client.company.findFirstOrThrow({ where: { tenantId, id: existing.id } })
+        return { company: toCompanyRecord(updated), duplicate: true }
+      }
+      const row = await client.company.create({
+        data: { id: `company-${randomUUID()}`, tenantId, dedupKey, ...companyData(input) },
+      })
+      return { company: toCompanyRecord(row), duplicate: false }
+    },
+
+    async upsertContact(input) {
+      const dedupKey = contactDedupKey(input)
+      const existing = await client.contact.findUnique({ where: { tenantId_dedupKey: { tenantId, dedupKey } } })
+      if (existing) {
+        await client.contact.updateMany({
+          where: { tenantId, id: existing.id },
+          data: {
+            ...contactData(input),
+            sourceIds: json(uniqueStrings([...stringArray(existing.sourceIds), ...input.sourceIds])),
+          },
+        })
+        const updated = await client.contact.findFirstOrThrow({ where: { tenantId, id: existing.id } })
+        return { contact: toContactRecord(updated), duplicate: true }
+      }
+      const row = await client.contact.create({
+        data: { id: `contact-${randomUUID()}`, tenantId, dedupKey, ...contactData(input) },
+      })
+      return { contact: toContactRecord(row), duplicate: false }
+    },
+
+    async upsertLead(input) {
+      const dedupKey = leadDedupKey(input)
+      const existing = await client.lead.findUnique({ where: { tenantId_dedupKey: { tenantId, dedupKey } } })
+      if (existing) {
+        await client.lead.updateMany({
+          where: { tenantId, id: existing.id },
+          data: {
+            ...leadData(input),
+            sourceIds: json(uniqueStrings([...stringArray(existing.sourceIds), ...input.sourceIds])),
+            evidenceIds: json(uniqueStrings([...stringArray(existing.evidenceIds), ...input.evidenceIds])),
+          },
+        })
+        const updated = await client.lead.findFirstOrThrow({ where: { tenantId, id: existing.id } })
+        return { lead: toLeadRecord(updated), duplicate: true }
+      }
+      const row = await client.lead.create({
+        data: { id: `lead-${randomUUID()}`, tenantId, dedupKey, ...leadData(input) },
+      })
+      return { lead: toLeadRecord(row), duplicate: false }
+    },
+
+    async getLead(id) {
+      const row = await client.lead.findFirst({ where: { tenantId, id } })
+      return row ? expandLead(client, tenantId, row) : null
+    },
+
+    async listLeads() {
+      const rows = await client.lead.findMany({ where: { tenantId }, orderBy: { createdAt: "asc" } })
+      return Promise.all(rows.map((row) => expandLead(client, tenantId, row)))
+    },
+
+    async appendEvidence(evidence) {
+      const data = evidenceData(tenantId, evidence)
+      const existing = oneCompatibleStorageRow(await client.leadEvidence.findMany({
+        where: { tenantId, id: { in: compatibleStorageIds(tenantId, evidence.id) } },
+      }))
+      if (existing) await client.leadEvidence.updateMany({ where: { tenantId, id: existing.id }, data: { ...data, id: existing.id } })
+      else await client.leadEvidence.create({ data })
+    },
+
+    async appendUsage(entry) {
+      const data = usageData(tenantId, entry)
+      const id = storageId(tenantId, entry.id)
+      const existing = await client.providerUsage.findFirst({ where: { tenantId, id } })
+      if (existing) await client.providerUsage.updateMany({ where: { tenantId, id }, data })
+      else await client.providerUsage.create({ data })
+    },
+
+    async listUsage() {
+      const rows = await client.providerUsage.findMany({ where: { tenantId }, orderBy: { recordedAt: "asc" } })
+      return rows.map((row) => toUsageEntry(row, tenantId))
+    },
+
+    async appendVerification(result) {
+      const data = verificationData(tenantId, result)
+      const id = storageId(tenantId, result.id)
+      const existing = await client.verificationResult.findFirst({ where: { tenantId, id } })
+      if (existing) await client.verificationResult.updateMany({ where: { tenantId, id }, data })
+      else await client.verificationResult.create({ data })
+    },
+
+    async appendStageHistory(entry) {
+      const data = stageHistoryData(tenantId, entry)
+      const id = storageId(tenantId, entry.id)
+      const existing = await client.leadStageHistory.findFirst({ where: { tenantId, id } })
+      if (existing) await client.leadStageHistory.updateMany({ where: { tenantId, id }, data })
+      else await client.leadStageHistory.create({ data })
+    },
+
+    async listStageHistory(leadId) {
+      const rows = await client.leadStageHistory.findMany({
+        where: { tenantId, leadId },
+        orderBy: { changedAt: "asc" },
+      })
+      return rows.map((row) => toStageHistory(row, tenantId))
+    },
+
+    async updateLeadStage(leadId, stage, now) {
+      const updated = await client.lead.updateMany({
+        where: { tenantId, id: leadId },
+        data: { stage, updatedAt: new Date(now) },
+      })
+      if (updated.count !== 1) return null
+      const row = await client.lead.findFirstOrThrow({ where: { tenantId, id: leadId } })
+      return toLeadRecord(row)
+    },
+
+    async saveManualCustomer(input) {
+      if (input.actor.tenantId !== tenantId) {
+        throw new Error("Manual customer actor tenant does not match the repository tenant")
+      }
+      return retryManualCustomerUniqueConflict(
+        client,
+        (transaction) => saveManualCustomerTransaction(transaction, tenantId, input),
+      )
+    },
+  }
 }
 
-function iso(date: Date | null | undefined): string {
-  return date ? date.toISOString() : new Date().toISOString()
+const MANUAL_CUSTOMER_LICENSE = "User provided business contact; tenant is responsible for source permission."
+
+async function retryManualCustomerUniqueConflict(
+  client: PrismaClient,
+  operation: (transaction: Prisma.TransactionClient) => Promise<SaveManualCustomerResult>,
+): Promise<SaveManualCustomerResult> {
+  try {
+    return await client.$transaction(operation)
+  } catch (error) {
+    if (!isPrismaUniqueConflict(error)) throw error
+    return client.$transaction(operation)
+  }
 }
 
-function parseDate(value: string | undefined): Date {
-  return value ? new Date(value) : new Date()
+function isPrismaUniqueConflict(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "code" in error && error.code === "P2002")
 }
 
-function strings(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
+async function saveManualCustomerTransaction(
+  transaction: Prisma.TransactionClient,
+  tenantId: string,
+  input: SaveManualCustomerInput,
+): Promise<SaveManualCustomerResult> {
+  const source = {
+    ...input.source,
+    providerId: "manual",
+    operation: "manual_customer_entry",
+    mode: "manual" as const,
+    status: "completed" as const,
+    license: MANUAL_CUSTOMER_LICENSE,
+  }
+  await transaction.searchSource.create({ data: sourceData(tenantId, source) })
+
+  const companyInput = normalizedManualCompany(input)
+  const companyCandidates = (await transaction.company.findMany({
+    where: {
+      tenantId,
+      OR: [
+        { normalizedName: companyInput.normalizedName },
+        ...(companyInput.domain ? [
+          { domain: companyInput.domain },
+          { dedupKey: `domain:${companyInput.domain}` },
+        ] : []),
+      ],
+    },
+  }))
+    .filter((candidate) => manualCompanyIdentityMatches(candidate, companyInput))
+  const existingCompany = oneManualIdentityCandidate(companyCandidates)
+  const resolvedCompanyInput = {
+    ...companyInput,
+    domain: companyInput.domain ?? existingCompany?.domain ?? undefined,
+    country: companyInput.country ?? existingCompany?.country ?? undefined,
+  }
+  const companyKey = manualCompanyDedupKey(resolvedCompanyInput)
+  const companyRow = existingCompany
+    ? await (async () => {
+        const mutation = await transaction.company.updateMany({
+          where: { tenantId, id: existingCompany.id },
+          data: {
+            ...nonEmptyManualData(companyInput),
+            dedupKey: companyKey,
+            sourceIds: json(uniqueStrings([...stringArray(existingCompany.sourceIds), input.source.id])),
+            updatedAt: new Date(input.createdAt),
+          },
+        })
+        assertOneTenantMutation(mutation.count)
+        return transaction.company.findFirstOrThrow({ where: { tenantId, id: existingCompany.id } })
+      })()
+    : await transaction.company.create({
+        data: {
+          id: `company-${randomUUID()}`,
+          tenantId,
+          dedupKey: companyKey,
+          ...companyInput,
+          sourceIds: json([input.source.id]),
+          createdAt: new Date(input.createdAt),
+          updatedAt: new Date(input.createdAt),
+        },
+      })
+  const company = toCompanyRecord(companyRow)
+
+  const contactInput = normalizedManualContact(input, company.id)
+  const contactCandidates = (await transaction.contact.findMany({
+    where: {
+      tenantId,
+      OR: [
+        { companyId: contactInput.companyId },
+        ...(contactInput.email ? [
+          { email: contactInput.email },
+          { dedupKey: `email:${contactInput.email}` },
+        ] : []),
+      ],
+    },
+  }))
+    .filter((candidate) => manualContactIdentityMatches(candidate, contactInput))
+  const existingContact = oneManualIdentityCandidate(contactCandidates)
+  if (existingContact && contactInput.email && existingContact.companyId !== company.id) {
+    throw new ManualCustomerConflictError()
+  }
+  const resolvedContactInput = {
+    ...contactInput,
+    email: contactInput.email ?? existingContact?.email ?? undefined,
+    phone: contactInput.phone ?? existingContact?.phone ?? undefined,
+  }
+  const contactKey = manualContactDedupKey(resolvedContactInput)
+  const contactRow = existingContact
+    ? await (async () => {
+        const mutation = await transaction.contact.updateMany({
+          where: { tenantId, id: existingContact.id },
+          data: {
+            ...manualContactUpdateData(contactInput),
+            dedupKey: contactKey,
+            verificationStatus: existingContact.verificationStatus,
+            sourceIds: json(uniqueStrings([...stringArray(existingContact.sourceIds), input.source.id])),
+            updatedAt: new Date(input.createdAt),
+          },
+        })
+        assertOneTenantMutation(mutation.count)
+        return transaction.contact.findFirstOrThrow({ where: { tenantId, id: existingContact.id } })
+      })()
+    : await transaction.contact.create({
+        data: {
+          id: `contact-${randomUUID()}`,
+          tenantId,
+          dedupKey: contactKey,
+          ...contactInput,
+          verificationStatus: "unknown",
+          sourceIds: json([input.source.id]),
+          createdAt: new Date(input.createdAt),
+          updatedAt: new Date(input.createdAt),
+        },
+      })
+  const contact = toContactRecord(contactRow)
+
+  const leadKey = `company-contact:${company.id}:${contact.id}`
+  const existingLead = oneManualIdentityCandidate(await transaction.lead.findMany({
+    where: { tenantId, companyId: company.id, contactId: contact.id },
+  }))
+  const leadId = existingLead?.id ?? `lead-${randomUUID()}`
+  const manualEvidence: LeadEvidence = {
+    ...input.evidence,
+    leadId,
+    companyId: company.id,
+    contactId: contact.id,
+    providerId: "manual",
+    sourceId: input.source.id,
+    confidence: 0.58,
+    license: MANUAL_CUSTOMER_LICENSE,
+  }
+  await transaction.leadEvidence.create({ data: evidenceData(tenantId, manualEvidence) })
+
+  const leadRow = existingLead
+    ? await (async () => {
+        const mutation = await transaction.lead.updateMany({
+          where: { tenantId, id: existingLead.id },
+          data: {
+            dedupKey: leadKey,
+            sourceIds: json(uniqueStrings([...stringArray(existingLead.sourceIds), input.source.id])),
+            evidenceIds: json(uniqueStrings([...stringArray(existingLead.evidenceIds), manualEvidence.id])),
+            updatedAt: new Date(input.createdAt),
+          },
+        })
+        assertOneTenantMutation(mutation.count)
+        return transaction.lead.findFirstOrThrow({ where: { tenantId, id: existingLead.id } })
+      })()
+    : await transaction.lead.create({
+        data: {
+          id: leadId,
+          tenantId,
+          dedupKey: leadKey,
+          companyId: company.id,
+          contactId: contact.id,
+          stage: "new",
+          sourceIds: json([input.source.id]),
+          evidenceIds: json([manualEvidence.id]),
+          scores: json(scoreLeadCandidate({ company, contact, evidence: [manualEvidence] })),
+          verificationStatus: "unknown",
+          createdByUserId: input.actor.userId,
+          createdAt: new Date(input.createdAt),
+          updatedAt: new Date(input.createdAt),
+        },
+      })
+  const lead = toLeadRecord(leadRow)
+  const evidenceRows = await transaction.leadEvidence.findMany({
+    where: {
+      tenantId,
+      id: { in: lead.evidenceIds.flatMap((id) => compatibleStorageIds(tenantId, id)) },
+    },
+  })
+
+  return {
+    duplicate: Boolean(existingLead),
+    lead: {
+      ...lead,
+      company,
+      contact,
+      evidence: lead.evidenceIds.flatMap((id) => {
+        const row = oneCompatibleStorageRow(evidenceRows.filter((item) => externalId(tenantId, item.id) === id))
+        return row ? [toLeadEvidence(row, tenantId)] : []
+      }),
+    },
+  }
 }
 
-type CompanyRow = {
-  id: string; tenantId: string; dedupKey: string; name: string; normalizedName: string
-  importYetiSlug: string | null; domain: string | null; website: string | null; phone: string | null
-  address: string | null; country: string | null; state: string | null; city: string | null
-  category: string | null; rating: number | null; reviewCount: number | null
-  sourceIds: unknown; createdAt: Date; updatedAt: Date
+async function getJobIdByKey(client: PrismaClient, tenantId: string, kind: "idempotency" | "cache", key: string): Promise<string | null> {
+  const row = await client.searchJobKey.findUnique({ where: { tenantId_kind_key: { tenantId, kind, key } } })
+  return row?.jobId ?? null
 }
 
-type ContactRow = {
-  id: string; tenantId: string; dedupKey: string; companyId: string; fullName: string
-  title: string | null; email: string | null; phone: string | null; linkedinUrl: string | null
-  verificationStatus: string; sourceIds: unknown; createdAt: Date; updatedAt: Date
+async function saveJobKey(client: PrismaClient, tenantId: string, kind: "idempotency" | "cache", key: string, jobId: string): Promise<void> {
+  await client.searchJobKey.upsert({
+    where: { tenantId_kind_key: { tenantId, kind, key } },
+    create: { tenantId, kind, key, jobId },
+    update: { jobId },
+  })
 }
 
-type LeadRow = {
-  id: string; tenantId: string; dedupKey: string; companyId: string; contactId: string | null
-  stage: string; sourceIds: unknown; evidenceIds: unknown; scores: unknown
-  verificationStatus: string; createdAt: Date; updatedAt: Date
+async function expandLead(client: PrismaClient, tenantId: string, row: NonNullable<LeadRow>) {
+  const [company, contact, evidenceRows] = await Promise.all([
+    client.company.findFirst({ where: { tenantId, id: row.companyId } }),
+    row.contactId ? client.contact.findFirst({ where: { tenantId, id: row.contactId } }) : Promise.resolve(null),
+    client.leadEvidence.findMany({
+      where: { tenantId, id: { in: stringArray(row.evidenceIds).flatMap((id) => compatibleStorageIds(tenantId, id)) } },
+    }),
+  ])
+  return {
+    ...toLeadRecord(row),
+    company: company ? toCompanyRecord(company) : emptyCompany(row.companyId),
+    ...(contact ? { contact: toContactRecord(contact) } : {}),
+    evidence: stringArray(row.evidenceIds).flatMap((id) => {
+      const evidence = oneCompatibleStorageRow(evidenceRows.filter((item) => externalId(tenantId, item.id) === id))
+      return evidence ? [toLeadEvidence(evidence, tenantId)] : []
+    }),
+  }
 }
 
-function toCompanyRecord(row: CompanyRow): CompanyRecord {
+function searchJobData(tenantId: string, job: SearchJobRecord, results: SearchLeadResult[]) {
+  return {
+    id: storageId(tenantId, job.id),
+    tenantId,
+    queryJson: json(job.query),
+    status: job.status,
+    cacheState: job.cacheState,
+    resultCount: job.resultCount,
+    sourceIds: json(job.sourceIds),
+    resultsJson: json(results),
+    error: job.error ? json(job.error) : Prisma.JsonNull,
+    createdAt: new Date(job.createdAt),
+    completedAt: job.completedAt ? new Date(job.completedAt) : null,
+  }
+}
+
+function sourceData(tenantId: string, source: SearchSource) {
+  return {
+    id: storageId(tenantId, source.id),
+    tenantId,
+    providerId: source.providerId,
+    operation: source.operation,
+    mode: source.mode,
+    status: source.status,
+    capturedAt: new Date(source.capturedAt),
+    requestId: source.requestId ?? null,
+    license: source.license,
+    error: source.error ? json(source.error) : Prisma.JsonNull,
+  }
+}
+
+function normalizedManualCompany(input: SaveManualCustomerInput) {
+  const company = input.customer.company
+  const name = cleanManualString(company.name)
+  const website = cleanManualString(company.website) || undefined
+  return {
+    name,
+    normalizedName: normalizeName(name),
+    domain: website ? normalizeDomain(website) : undefined,
+    website,
+    category: cleanManualString(company.category) || undefined,
+    country: cleanManualString(company.country) || undefined,
+    state: cleanManualString(company.state) || undefined,
+    city: cleanManualString(company.city) || undefined,
+    address: cleanManualString(company.address) || undefined,
+    phone: cleanManualString(company.phone) || undefined,
+  }
+}
+
+function normalizedManualContact(input: SaveManualCustomerInput, companyId: string) {
+  const contact = input.customer.contact
+  return {
+    companyId,
+    fullName: cleanManualString(contact.fullName),
+    title: cleanManualString(contact.title) || undefined,
+    email: cleanManualString(contact.email).toLowerCase() || undefined,
+    phone: cleanManualString(contact.phone) || undefined,
+    linkedinUrl: cleanManualString(contact.linkedinUrl) || undefined,
+  }
+}
+
+function manualContactUpdateData(input: ReturnType<typeof normalizedManualContact>) {
+  return nonEmptyManualData({
+    fullName: input.fullName,
+    title: input.title,
+    email: input.email,
+    phone: input.phone,
+    linkedinUrl: input.linkedinUrl,
+  })
+}
+
+function manualCompanyDedupKey(input: ReturnType<typeof normalizedManualCompany>): string {
+  return input.domain
+    ? `domain:${input.domain}`
+    : `name-country:${normalizeName(input.name)}:${normalizeName(input.country ?? "")}`
+}
+
+function manualContactDedupKey(input: ReturnType<typeof normalizedManualContact>): string {
+  return input.email
+    ? `email:${input.email}`
+    : `company-name-phone:${input.companyId}:${normalizeName(input.fullName)}:${normalizePhone(input.phone ?? "")}`
+}
+
+function manualCompanyIdentityMatches(
+  candidate: { domain: string | null; name: string; country: string | null },
+  input: ReturnType<typeof normalizedManualCompany>,
+): boolean {
+  const domainMatches = Boolean(input.domain && candidate.domain?.toLowerCase() === input.domain.toLowerCase())
+  const candidateCountry = normalizeName(candidate.country ?? "")
+  const inputCountry = normalizeName(input.country ?? "")
+  const fallbackMatches = normalizeName(candidate.name) === normalizeName(input.name)
+    && (!candidateCountry || !inputCountry || candidateCountry === inputCountry)
+  return domainMatches || fallbackMatches
+}
+
+function manualContactIdentityMatches(
+  candidate: { companyId: string; fullName: string; email: string | null; phone: string | null },
+  input: ReturnType<typeof normalizedManualContact>,
+): boolean {
+  const emailMatches = Boolean(input.email && candidate.email?.toLowerCase() === input.email.toLowerCase())
+  const candidatePhone = normalizePhone(candidate.phone ?? "")
+  const inputPhone = normalizePhone(input.phone ?? "")
+  const fallbackMatches = candidate.companyId === input.companyId
+    && normalizeName(candidate.fullName) === normalizeName(input.fullName)
+    && (!candidatePhone || !inputPhone || candidatePhone === inputPhone)
+  return emailMatches || fallbackMatches
+}
+
+function oneManualIdentityCandidate<T>(candidates: T[]): T | undefined {
+  if (candidates.length > 1) throw new ManualCustomerIdentityAmbiguityError()
+  return candidates[0]
+}
+
+function assertOneTenantMutation(count: number): void {
+  if (count !== 1) throw new Error("Tenant-scoped manual customer mutation failed")
+}
+
+function cleanManualString(value: unknown): string {
+  return typeof value === "string" ? value.trim().replace(/\s+/g, " ") : ""
+}
+
+function normalizePhone(value: string): string {
+  return value.replace(/\D/g, "")
+}
+
+function nonEmptyManualData<T extends Record<string, unknown>>(input: T): Partial<T> {
+  return Object.fromEntries(Object.entries(input).filter(([, value]) => {
+    if (typeof value === "string") return value.length > 0
+    return value !== undefined && value !== null
+  })) as Partial<T>
+}
+
+function companyData(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt">) {
+  return {
+    name: input.name,
+    normalizedName: input.normalizedName,
+    domain: input.domain ?? null,
+    website: input.website ?? null,
+    phone: input.phone ?? null,
+    address: input.address ?? null,
+    country: input.country ?? null,
+    state: input.state ?? null,
+    city: input.city ?? null,
+    category: input.category ?? null,
+    rating: input.rating ?? null,
+    reviewCount: input.reviewCount ?? null,
+    sourceIds: json(input.sourceIds),
+  }
+}
+
+function contactData(input: Omit<ContactRecord, "id" | "createdAt" | "updatedAt">) {
+  return {
+    companyId: input.companyId,
+    fullName: input.fullName,
+    title: input.title ?? null,
+    email: input.email ?? null,
+    phone: input.phone ?? null,
+    linkedinUrl: input.linkedinUrl ?? null,
+    verificationStatus: input.verificationStatus,
+    sourceIds: json(input.sourceIds),
+  }
+}
+
+function leadData(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">) {
+  return {
+    companyId: input.companyId,
+    contactId: input.contactId ?? null,
+    createdByUserId: input.createdByUserId ?? null,
+    stage: input.stage,
+    sourceIds: json(input.sourceIds),
+    evidenceIds: json(input.evidenceIds),
+    scores: json(input.scores),
+    verificationStatus: input.verificationStatus,
+  }
+}
+
+function evidenceData(tenantId: string, evidence: LeadEvidence) {
+  return {
+    id: storageId(tenantId, evidence.id),
+    tenantId,
+    leadId: evidence.leadId ?? null,
+    companyId: evidence.companyId,
+    contactId: evidence.contactId ?? null,
+    providerId: evidence.providerId,
+    sourceId: evidence.sourceId,
+    claim: evidence.claim,
+    capturedAt: new Date(evidence.capturedAt),
+    observedAt: evidence.observedAt ? new Date(evidence.observedAt) : null,
+    confidence: evidence.confidence,
+    license: evidence.license,
+  }
+}
+
+function usageData(tenantId: string, entry: ProviderUsageEntry) {
+  return {
+    id: storageId(tenantId, entry.id),
+    tenantId,
+    providerId: entry.providerId,
+    operation: entry.operation,
+    credits: entry.credits,
+    totalCallCount: entry.totalCallCount,
+    cachedCallCount: entry.cachedCallCount,
+    newCallCount: entry.newCallCount,
+    status: entry.status,
+    requestId: entry.requestId ?? null,
+    searchJobId: entry.searchJobId ?? null,
+    recordedAt: new Date(entry.recordedAt),
+  }
+}
+
+function verificationData(tenantId: string, result: VerificationResult) {
+  return {
+    id: storageId(tenantId, result.id),
+    tenantId,
+    leadId: result.leadId,
+    providerId: result.providerId,
+    channel: result.channel,
+    status: result.status,
+    sourceId: result.sourceId,
+    capturedAt: new Date(result.capturedAt),
+  }
+}
+
+function stageHistoryData(tenantId: string, entry: LeadStageHistory) {
+  return {
+    id: storageId(tenantId, entry.id),
+    tenantId,
+    leadId: entry.leadId,
+    fromStage: entry.fromStage,
+    toStage: entry.toStage,
+    reason: entry.reason,
+    changedAt: new Date(entry.changedAt),
+  }
+}
+
+function toSearchJobRecord(row: Awaited<ReturnType<PrismaClient["searchJob"]["findFirst"]>>, tenantId: string): SearchJobRecord {
+  if (!row) throw new Error("Search job row is required")
+  return {
+    id: externalId(tenantId, row.id),
+    query: row.queryJson as unknown as SearchJobRecord["query"],
+    status: row.status as SearchJobRecord["status"],
+    cacheState: row.cacheState as SearchJobRecord["cacheState"],
+    resultCount: row.resultCount,
+    sourceIds: stringArray(row.sourceIds),
+    error: row.error ? row.error as unknown as SearchJobRecord["error"] : undefined,
+    createdAt: row.createdAt.toISOString(),
+    completedAt: row.completedAt?.toISOString(),
+  }
+}
+
+function toSearchSource(row: Awaited<ReturnType<PrismaClient["searchSource"]["findFirst"]>>, tenantId: string): SearchSource {
+  if (!row) throw new Error("Search source row is required")
+  return {
+    id: externalId(tenantId, row.id),
+    providerId: row.providerId,
+    operation: row.operation,
+    mode: row.mode as SearchSource["mode"],
+    status: row.status as SearchSource["status"],
+    capturedAt: row.capturedAt.toISOString(),
+    requestId: row.requestId ?? undefined,
+    license: row.license,
+    error: row.error ? row.error as unknown as SearchSource["error"] : undefined,
+  }
+}
+
+function toCompanyRecord(row: Awaited<ReturnType<PrismaClient["company"]["findFirst"]>>): CompanyRecord {
+  if (!row) throw new Error("Company row is required")
   return {
     id: row.id,
     name: row.name,
     normalizedName: row.normalizedName,
-    ...(row.importYetiSlug ? { importYetiSlug: row.importYetiSlug } : {}),
-    ...(row.domain ? { domain: row.domain } : {}),
-    ...(row.website ? { website: row.website } : {}),
-    ...(row.phone ? { phone: row.phone } : {}),
-    ...(row.address ? { address: row.address } : {}),
-    ...(row.country ? { country: row.country } : {}),
-    ...(row.state ? { state: row.state } : {}),
-    ...(row.city ? { city: row.city } : {}),
-    ...(row.category ? { category: row.category } : {}),
-    ...(row.rating !== null ? { rating: row.rating } : {}),
-    ...(row.reviewCount !== null ? { reviewCount: row.reviewCount } : {}),
-    sourceIds: strings(row.sourceIds),
-    createdAt: iso(row.createdAt),
-    updatedAt: iso(row.updatedAt),
+    domain: row.domain ?? undefined,
+    website: row.website ?? undefined,
+    phone: row.phone ?? undefined,
+    address: row.address ?? undefined,
+    country: row.country ?? undefined,
+    state: row.state ?? undefined,
+    city: row.city ?? undefined,
+    category: row.category ?? undefined,
+    rating: row.rating ?? undefined,
+    reviewCount: row.reviewCount ?? undefined,
+    sourceIds: stringArray(row.sourceIds),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
   }
 }
 
-function toContactRecord(row: ContactRow): ContactRecord {
+function toContactRecord(row: Awaited<ReturnType<PrismaClient["contact"]["findFirst"]>>): ContactRecord {
+  if (!row) throw new Error("Contact row is required")
   return {
     id: row.id,
     companyId: row.companyId,
     fullName: row.fullName,
-    ...(row.title ? { title: row.title } : {}),
-    ...(row.email ? { email: row.email } : {}),
-    ...(row.phone ? { phone: row.phone } : {}),
-    ...(row.linkedinUrl ? { linkedinUrl: row.linkedinUrl } : {}),
-    verificationStatus: row.verificationStatus as ContactRecord["verificationStatus"],
-    sourceIds: strings(row.sourceIds),
-    createdAt: iso(row.createdAt),
-    updatedAt: iso(row.updatedAt),
+    title: row.title ?? undefined,
+    email: row.email ?? undefined,
+    phone: row.phone ?? undefined,
+    linkedinUrl: row.linkedinUrl ?? undefined,
+    verificationStatus: parseVerificationStatus(row.verificationStatus),
+    sourceIds: stringArray(row.sourceIds),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
   }
 }
 
-function toLeadRecord(row: LeadRow): LeadRecord {
+function toLeadRecord(row: NonNullable<LeadRow>): LeadRecord {
   return {
     id: row.id,
     companyId: row.companyId,
-    ...(row.contactId ? { contactId: row.contactId } : {}),
-    stage: row.stage as LeadRecord["stage"],
-    sourceIds: strings(row.sourceIds),
-    evidenceIds: strings(row.evidenceIds),
-    scores: row.scores as LeadRecord["scores"],
-    verificationStatus: row.verificationStatus as LeadRecord["verificationStatus"],
-    createdAt: iso(row.createdAt),
-    updatedAt: iso(row.updatedAt),
+    contactId: row.contactId ?? undefined,
+    stage: parseLeadStage(row.stage),
+    sourceIds: stringArray(row.sourceIds),
+    evidenceIds: stringArray(row.evidenceIds),
+    scores: parseLeadScores(row.scores),
+    verificationStatus: parseVerificationStatus(row.verificationStatus),
+    createdByUserId: row.createdByUserId ?? undefined,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
   }
+}
+
+function toLeadEvidence(row: Awaited<ReturnType<PrismaClient["leadEvidence"]["findFirst"]>>, tenantId: string): LeadEvidence {
+  if (!row) throw new Error("Lead evidence row is required")
+  return {
+    id: externalId(tenantId, row.id),
+    leadId: row.leadId ?? undefined,
+    companyId: row.companyId,
+    contactId: row.contactId ?? undefined,
+    providerId: row.providerId,
+    sourceId: row.sourceId,
+    claim: row.claim,
+    capturedAt: row.capturedAt.toISOString(),
+    observedAt: row.observedAt?.toISOString(),
+    confidence: row.confidence,
+    license: row.license,
+  }
+}
+
+function toUsageEntry(row: Awaited<ReturnType<PrismaClient["providerUsage"]["findFirst"]>>, tenantId: string): ProviderUsageEntry {
+  if (!row) throw new Error("Provider usage row is required")
+  return {
+    id: externalId(tenantId, row.id),
+    providerId: row.providerId,
+    operation: row.operation,
+    credits: row.credits,
+    totalCallCount: row.totalCallCount,
+    cachedCallCount: row.cachedCallCount,
+    newCallCount: row.newCallCount,
+    status: row.status as ProviderUsageEntry["status"],
+    requestId: row.requestId ?? undefined,
+    searchJobId: row.searchJobId ?? undefined,
+    recordedAt: row.recordedAt.toISOString(),
+  }
+}
+
+function toStageHistory(row: Awaited<ReturnType<PrismaClient["leadStageHistory"]["findFirst"]>>, tenantId: string): LeadStageHistory {
+  if (!row) throw new Error("Lead stage history row is required")
+  return {
+    id: externalId(tenantId, row.id),
+    leadId: row.leadId,
+    fromStage: parseLeadStage(row.fromStage),
+    toStage: parseLeadStage(row.toStage),
+    reason: row.reason,
+    changedAt: row.changedAt.toISOString(),
+  }
+}
+
+function parseSearchResults(value: unknown): SearchLeadResult[] {
+  return Array.isArray(value) ? value as SearchLeadResult[] : []
+}
+
+function parseLeadStage(value: string): LeadStage {
+  if (["new", "verified", "qualified", "in_campaign", "disqualified"].includes(value)) return value as LeadStage
+  throw new Error(`Invalid lead stage: ${value}`)
+}
+
+function parseVerificationStatus(value: string): VerificationStatus {
+  if (["verified", "risky", "undeliverable", "unknown"].includes(value)) return value as VerificationStatus
+  throw new Error(`Invalid verification status: ${value}`)
+}
+
+function parseLeadScores(value: unknown): LeadScores {
+  const scores = value as Partial<LeadScores>
+  return {
+    credibility: typeof scores.credibility === "number" ? scores.credibility : 0,
+    maturity: typeof scores.maturity === "number" ? scores.maturity : 0,
+    priority: typeof scores.priority === "number" ? scores.priority : 0,
+    reasons: stringArray(scores.reasons),
+  }
+}
+
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
+}
+
+function storageId(tenantId: string, id: string): string {
+  return JSON.stringify([tenantId, id])
+}
+
+function compatibleStorageIds(tenantId: string, id: string): string[] {
+  return uniqueStrings([storageId(tenantId, id), id])
+}
+
+function oneCompatibleStorageRow<T>(rows: T[]): T | undefined {
+  if (rows.length > 1) throw new Error("Ambiguous persisted identifier")
+  return rows[0]
+}
+
+function externalId(tenantId: string, id: string): string {
+  try {
+    const value: unknown = JSON.parse(id)
+    if (Array.isArray(value) && value.length === 2 && value[0] === tenantId && typeof value[1] === "string") {
+      return value[1]
+    }
+  } catch {
+    // Rows written before tuple encoding retain their stored ID as a safe fallback.
+  }
+  return id
 }
 
 function emptyCompany(id: string): CompanyRecord {
-  return {
-    id,
-    name: "Unknown company",
-    normalizedName: "unknown company",
-    sourceIds: [],
-    createdAt: iso(null),
-    updatedAt: iso(null),
+  const now = new Date().toISOString()
+  return { id, name: "Unknown company", normalizedName: "unknown company", sourceIds: [], createdAt: now, updatedAt: now }
+}
+
+function companyDedupKey(input: Pick<CompanyRecord, "domain" | "name" | "address" | "phone">): string {
+  if (input.domain) return `domain:${normalizeDomain(input.domain)}`
+  if (input.phone) return `phone:${digits(input.phone)}`
+  return `name-address:${normalizeName(input.name)}:${normalizeName(input.address ?? "")}`
+}
+
+function contactDedupKey(input: Pick<ContactRecord, "companyId" | "fullName" | "email" | "linkedinUrl" | "phone">): string {
+  if (input.email) return `email:${input.email.toLowerCase()}`
+  if (input.linkedinUrl) return `linkedin:${input.linkedinUrl.toLowerCase()}`
+  if (input.phone) return `phone:${digits(input.phone)}`
+  return `company-name:${input.companyId}:${normalizeName(input.fullName)}`
+}
+
+function leadDedupKey(input: Pick<LeadRecord, "companyId" | "contactId">): string {
+  return `${input.companyId}:${input.contactId ?? "company"}`
+}
+
+function normalizeDomain(value: string): string {
+  const url = /^https?:\/\//i.test(value) ? value : `https://${value}`
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "").toLowerCase()
+  } catch {
+    return value.replace(/^https?:\/\//i, "").replace(/^www\./i, "").split("/")[0]?.toLowerCase() ?? ""
   }
 }
 
-/**
- * Prisma-backed SearchLeadsRepository. Drop-in replacement for the in-memory
- * repository so Task 3 leads survive restarts and can feed Task 4 audiences.
- * Dedup logic reuses the exact same key functions as the in-memory version.
- */
-export function createPrismaSearchLeadsRepository(): SearchLeadsRepository {
-  async function expandWith(lead: LeadRow): Promise<LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }> {
-    const companyRow = await prisma.company.findFirst({ where: { tenantId: TENANT_ID, id: lead.companyId } })
-    const contactRow = lead.contactId
-      ? await prisma.contact.findFirst({ where: { tenantId: TENANT_ID, id: lead.contactId } })
-      : null
-    const evidenceIds = strings(lead.evidenceIds)
-    const evidenceRows = evidenceIds.length
-      ? await prisma.leadEvidence.findMany({ where: { tenantId: TENANT_ID, id: { in: evidenceIds } } })
-      : []
-    const byId = new Map(evidenceRows.map((row) => [row.id, row]))
-    const record = toLeadRecord(lead)
-    return {
-      ...record,
-      company: companyRow ? toCompanyRecord(companyRow) : emptyCompany(lead.companyId),
-      ...(contactRow ? { contact: toContactRecord(contactRow) } : {}),
-      evidence: evidenceIds
-        .map((id) => byId.get(id))
-        .filter((row): row is NonNullable<typeof row> => Boolean(row))
-        .map((row) => ({
-          id: row.id,
-          ...(row.leadId ? { leadId: row.leadId } : {}),
-          companyId: row.companyId,
-          ...(row.contactId ? { contactId: row.contactId } : {}),
-          providerId: row.providerId,
-          sourceId: row.sourceId,
-          claim: row.claim,
-          capturedAt: iso(row.capturedAt),
-          ...(row.observedAt ? { observedAt: iso(row.observedAt) } : {}),
-          confidence: row.confidence,
-          license: row.license,
-        })),
-    }
-  }
+function normalizeName(value: string): string {
+  return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim()
+}
 
-  return {
-    async getJob(id) {
-      const row = await prisma.searchJob.findFirst({ where: { tenantId: TENANT_ID, id } })
-      if (!row) return null
-      return {
-        id: row.id,
-        query: row.queryJson as never,
-        status: row.status as "completed" | "failed",
-        cacheState: row.cacheState as "miss" | "search_cache_hit" | "idempotency_hit",
-        resultCount: row.resultCount,
-        sourceIds: strings(row.sourceIds),
-        ...(row.error ? { error: row.error as never } : {}),
-        createdAt: iso(row.createdAt),
-        ...(row.completedAt ? { completedAt: iso(row.completedAt) } : {}),
-      }
-    },
-    async saveJob(job, results) {
-      await prisma.searchJob.upsert({
-        where: { id: job.id },
-        create: {
-          id: job.id,
-          tenantId: TENANT_ID,
-          queryJson: jsonValue(job.query),
-          status: job.status,
-          cacheState: job.cacheState,
-          resultCount: job.resultCount,
-          sourceIds: jsonValue(job.sourceIds),
-          resultsJson: jsonValue(results),
-          error: optionalJsonValue(job.error),
-          createdAt: parseDate(job.createdAt),
-          completedAt: job.completedAt ? parseDate(job.completedAt) : null,
-        },
-        update: {
-          status: job.status,
-          cacheState: job.cacheState,
-          resultCount: job.resultCount,
-          sourceIds: jsonValue(job.sourceIds),
-          resultsJson: jsonValue(results),
-          error: optionalJsonValue(job.error),
-          completedAt: job.completedAt ? parseDate(job.completedAt) : null,
-        },
-      })
-    },
-    async getResults(jobId) {
-      const row = await prisma.searchJob.findFirst({ where: { tenantId: TENANT_ID, id: jobId } })
-      return row ? (row.resultsJson as never) ?? [] : []
-    },
-    async getJobIdByIdempotencyKey(key) {
-      const row = await prisma.searchJobKey.findUnique({
-        where: { tenantId_kind_key: { tenantId: TENANT_ID, kind: "idempotency", key } },
-      })
-      return row?.jobId ?? null
-    },
-    async saveIdempotencyKey(key, jobId) {
-      await prisma.searchJobKey.upsert({
-        where: { tenantId_kind_key: { tenantId: TENANT_ID, kind: "idempotency", key } },
-        create: { tenantId: TENANT_ID, kind: "idempotency", key, jobId },
-        update: { jobId },
-      })
-    },
-    async getJobIdByCacheKey(key) {
-      const row = await prisma.searchJobKey.findUnique({
-        where: { tenantId_kind_key: { tenantId: TENANT_ID, kind: "cache", key } },
-      })
-      return row?.jobId ?? null
-    },
-    async saveCacheKey(key, jobId) {
-      await prisma.searchJobKey.upsert({
-        where: { tenantId_kind_key: { tenantId: TENANT_ID, kind: "cache", key } },
-        create: { tenantId: TENANT_ID, kind: "cache", key, jobId },
-        update: { jobId },
-      })
-    },
-    async appendSource(source) {
-      await prisma.searchSource.upsert({
-        where: { id: source.id },
-        create: {
-          id: source.id,
-          tenantId: TENANT_ID,
-          providerId: source.providerId,
-          operation: source.operation,
-          mode: source.mode,
-          status: source.status,
-          capturedAt: parseDate(source.capturedAt),
-          requestId: source.requestId ?? null,
-          license: source.license,
-          error: optionalJsonValue(source.error),
-        },
-        update: {
-          status: source.status,
-          error: optionalJsonValue(source.error),
-        },
-      })
-    },
-    async getSource(id) {
-      const row = await prisma.searchSource.findFirst({ where: { tenantId: TENANT_ID, id } })
-      if (!row) return null
-      return {
-        id: row.id,
-        providerId: row.providerId,
-        operation: row.operation,
-        mode: row.mode as never,
-        status: row.status as "completed" | "failed",
-        capturedAt: iso(row.capturedAt),
-        ...(row.requestId ? { requestId: row.requestId } : {}),
-        license: row.license,
-        ...(row.error ? { error: row.error as never } : {}),
-      }
-    },
-    async upsertCompany(input) {
-      const key = companyDedupKey(input)
-      const existing = await prisma.company.findUnique({
-        where: { tenantId_dedupKey: { tenantId: TENANT_ID, dedupKey: key } },
-      })
-      if (existing) {
-        const patch = withoutEmpty(input as Record<string, unknown>)
-        const row = await prisma.company.update({
-          where: { id: existing.id },
-          data: {
-            ...(patch as Record<string, unknown>),
-            sourceIds: jsonValue(uniqueStrings([...strings(existing.sourceIds), ...input.sourceIds])),
-          } as never,
-        })
-        return { company: toCompanyRecord(row), duplicate: true }
-      }
-      const row = await prisma.company.create({
-        data: {
-          id: `company-${stableHash(key)}`,
-          tenantId: TENANT_ID,
-          dedupKey: key,
-          name: input.name,
-          normalizedName: input.normalizedName,
-          importYetiSlug: input.importYetiSlug ?? null,
-          domain: input.domain ?? null,
-          website: input.website ?? null,
-          phone: input.phone ?? null,
-          address: input.address ?? null,
-          country: input.country ?? null,
-          state: input.state ?? null,
-          city: input.city ?? null,
-          category: input.category ?? null,
-          rating: input.rating ?? null,
-          reviewCount: input.reviewCount ?? null,
-          sourceIds: jsonValue(input.sourceIds),
-        },
-      })
-      return { company: toCompanyRecord(row), duplicate: false }
-    },
-    async upsertContact(input) {
-      const key = contactDedupKey(input)
-      const existing = await prisma.contact.findUnique({
-        where: { tenantId_dedupKey: { tenantId: TENANT_ID, dedupKey: key } },
-      })
-      if (existing) {
-        const patch = withoutEmpty(input as Record<string, unknown>)
-        const row = await prisma.contact.update({
-          where: { id: existing.id },
-          data: {
-            ...(patch as Record<string, unknown>),
-            sourceIds: jsonValue(uniqueStrings([...strings(existing.sourceIds), ...input.sourceIds])),
-          } as never,
-        })
-        return { contact: toContactRecord(row), duplicate: true }
-      }
-      const row = await prisma.contact.create({
-        data: {
-          id: `contact-${stableHash(key)}`,
-          tenantId: TENANT_ID,
-          dedupKey: key,
-          companyId: input.companyId,
-          fullName: input.fullName,
-          title: input.title ?? null,
-          email: input.email ?? null,
-          phone: input.phone ?? null,
-          linkedinUrl: input.linkedinUrl ?? null,
-          verificationStatus: input.verificationStatus,
-          sourceIds: jsonValue(input.sourceIds),
-        },
-      })
-      return { contact: toContactRecord(row), duplicate: false }
-    },
-    async upsertLead(input) {
-      const key = leadDedupKey(input)
-      const existing = await prisma.lead.findUnique({
-        where: { tenantId_dedupKey: { tenantId: TENANT_ID, dedupKey: key } },
-      })
-      if (existing) {
-        const row = await prisma.lead.update({
-          where: { id: existing.id },
-          data: {
-            stage: input.stage,
-            scores: jsonValue(input.scores),
-            verificationStatus: input.verificationStatus,
-            sourceIds: jsonValue(uniqueStrings([...strings(existing.sourceIds), ...input.sourceIds])),
-            evidenceIds: jsonValue(uniqueStrings([...strings(existing.evidenceIds), ...input.evidenceIds])),
-          },
-        })
-        return { lead: toLeadRecord(row), duplicate: true }
-      }
-      const row = await prisma.lead.create({
-        data: {
-          id: `lead-${stableHash(key)}`,
-          tenantId: TENANT_ID,
-          dedupKey: key,
-          companyId: input.companyId,
-          contactId: input.contactId ?? null,
-          stage: input.stage,
-          sourceIds: jsonValue(input.sourceIds),
-          evidenceIds: jsonValue(input.evidenceIds),
-          scores: jsonValue(input.scores),
-          verificationStatus: input.verificationStatus,
-        },
-      })
-      return { lead: toLeadRecord(row), duplicate: false }
-    },
-    async getLead(id) {
-      const row = await prisma.lead.findFirst({ where: { tenantId: TENANT_ID, id } })
-      return row ? expandWith(row) : null
-    },
-    async listLeads() {
-      const rows = await prisma.lead.findMany({ where: { tenantId: TENANT_ID }, orderBy: { createdAt: "desc" } })
-      return Promise.all(rows.map((row) => expandWith(row)))
-    },
-    async appendEvidence(item) {
-      await prisma.leadEvidence.upsert({
-        where: { id: item.id },
-        create: {
-          id: item.id,
-          tenantId: TENANT_ID,
-          leadId: item.leadId ?? null,
-          companyId: item.companyId,
-          contactId: item.contactId ?? null,
-          providerId: item.providerId,
-          sourceId: item.sourceId,
-          claim: item.claim,
-          capturedAt: parseDate(item.capturedAt),
-          observedAt: item.observedAt ? parseDate(item.observedAt) : null,
-          confidence: item.confidence,
-          license: item.license,
-        },
-        update: {
-          leadId: item.leadId ?? null,
-          claim: item.claim,
-          confidence: item.confidence,
-        },
-      })
-    },
-    async appendUsage(entry) {
-      await prisma.providerUsage.create({
-        data: {
-          id: entry.id,
-          tenantId: TENANT_ID,
-          providerId: entry.providerId,
-          operation: entry.operation,
-          credits: entry.credits,
-          totalCallCount: entry.totalCallCount,
-          cachedCallCount: entry.cachedCallCount,
-          newCallCount: entry.newCallCount,
-          status: entry.status,
-          requestId: entry.requestId ?? null,
-          searchJobId: entry.searchJobId ?? null,
-          recordedAt: parseDate(entry.recordedAt),
-        },
-      })
-    },
-    async listUsage() {
-      const rows = await prisma.providerUsage.findMany({
-        where: { tenantId: TENANT_ID },
-        orderBy: { recordedAt: "asc" },
-      })
-      return rows.map((row) => ({
-        id: row.id,
-        providerId: row.providerId,
-        operation: row.operation,
-        credits: row.credits,
-        totalCallCount: row.totalCallCount,
-        cachedCallCount: row.cachedCallCount,
-        newCallCount: row.newCallCount,
-        status: row.status as "completed" | "failed" | "cached",
-        ...(row.requestId ? { requestId: row.requestId } : {}),
-        ...(row.searchJobId ? { searchJobId: row.searchJobId } : {}),
-        recordedAt: iso(row.recordedAt),
-      }))
-    },
-    async appendVerification(result) {
-      await prisma.verificationResult.create({
-        data: {
-          id: result.id,
-          tenantId: TENANT_ID,
-          leadId: result.leadId,
-          providerId: result.providerId,
-          channel: result.channel,
-          status: result.status,
-          sourceId: result.sourceId,
-          capturedAt: parseDate(result.capturedAt),
-        },
-      })
-    },
-    async appendStageHistory(entry) {
-      await prisma.leadStageHistory.create({
-        data: {
-          id: entry.id,
-          tenantId: TENANT_ID,
-          leadId: entry.leadId,
-          fromStage: entry.fromStage,
-          toStage: entry.toStage,
-          reason: entry.reason,
-          changedAt: parseDate(entry.changedAt),
-        },
-      })
-    },
-    async listStageHistory(leadId) {
-      const rows = await prisma.leadStageHistory.findMany({
-        where: { tenantId: TENANT_ID, leadId },
-        orderBy: { changedAt: "asc" },
-      })
-      return rows.map((row) => ({
-        id: row.id,
-        leadId: row.leadId,
-        fromStage: row.fromStage as never,
-        toStage: row.toStage as never,
-        reason: row.reason,
-        changedAt: iso(row.changedAt),
-      }))
-    },
-    async updateLeadStage(leadId, stage, now) {
-      const existing = await prisma.lead.findFirst({ where: { tenantId: TENANT_ID, id: leadId } })
-      if (!existing) return null
-      const row = await prisma.lead.update({
-        where: { id: existing.id },
-        data: { stage },
-      })
-      return toLeadRecord({ ...row, updatedAt: parseDate(now) })
-    },
-  }
+function digits(value: string): string {
+  return value.replace(/\D/g, "")
+}
+
+function uniqueStrings(values: string[]): string[] {
+  return Array.from(new Set(values.filter(Boolean)))
+}
+
+function json(value: unknown): Prisma.InputJsonValue {
+  return value as Prisma.InputJsonValue
 }

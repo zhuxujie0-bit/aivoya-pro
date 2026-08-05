@@ -1,27 +1,30 @@
-import type { Customer, LeadStage } from '@/data/mock'
+import type { LeadStage } from '@/data/mock'
 import type { LiveConversationDto } from '@/lib/email/inbox-client'
-import type { ChatMessage, Conversation } from './inbox-data'
+import type { ChatMessage, Conversation, InboxCustomer } from './inbox-data'
 
 export function mapLiveConversation(dto: LiveConversationDto): Conversation {
-  const customer = mapCustomer(dto)
+  const uncertain = dto.salesCategory === 'uncertain'
+  const customer = mapCustomer(dto, uncertain)
+  const draft = uncertain ? null : dto.draft
   return {
     customerId: dto.id,
     customer,
     subject: dto.subject,
     customerHandle: dto.customerHandle,
     externalThreadId: dto.externalThreadId,
+    canReply: dto.canReply !== false,
     channel: dto.channel === 'linkedin' ? 'linkedin' : dto.channel === 'whatsapp' ? 'whatsapp' : 'email',
     intent: dto.intent,
     unread: dto.unread,
     time: timeLabel(dto.lastMessageAt),
     language: dto.language || '未知',
     preview: dto.preview,
-    city: dto.customer?.city || '未知',
+    city: uncertain ? '未知' : dto.customer?.city || '未知',
     messages: dto.messages.map(mapMessage),
     draft: {
-      basedOn: dto.draft?.evidence.length ? '已验证客户与产品证据' : '邮件上下文',
-      paragraphs: dto.draft?.paragraphs ?? [],
-      evidence: (dto.draft?.evidence ?? []).map((evidence) => ({
+      basedOn: draft?.evidence.length ? '已验证客户与产品证据' : '邮件上下文',
+      paragraphs: draft?.paragraphs ?? [],
+      evidence: (draft?.evidence ?? []).map((evidence) => ({
         file: evidence.providerId,
         type: 'record' as const,
         summary: evidence.claim,
@@ -29,13 +32,13 @@ export function mapLiveConversation(dto: LiveConversationDto): Conversation {
         time: timeLabel(dto.lastMessageAt),
       })),
     },
-    aiNote: dto.aiNote,
+    aiNote: uncertain ? '' : dto.aiNote ?? '',
     touchTimeline: dto.messages.slice(-4).map((message) => ({
       date: shortDate(message.createdAt),
-      text: message.direction === 'incoming' ? '收到 Email' : '发送 Email',
+      text: `${message.direction === 'incoming' ? '收到' : '发送'} ${dto.channel === 'whatsapp' ? 'WhatsApp' : 'Email'}`,
     })),
     intentProducts: [],
-    dealProbability: Math.round(dto.confidence * 100),
+    dealProbability: uncertain ? null : calibratedConversion(dto),
   }
 }
 
@@ -49,37 +52,76 @@ export function preserveSelectedConversation(
 
 function mapMessage(message: LiveConversationDto['messages'][number]): ChatMessage {
   const attachment = message.attachment
-    ? { name: message.attachment.name, size: formatBytes(message.attachment.size) }
+    ? {
+        name: message.attachment.name,
+        size: formatBytes(message.attachment.size),
+        ...(message.attachment.mimeType ? { mimeType: message.attachment.mimeType } : {}),
+        ...(message.attachment.url ? { url: message.attachment.url } : {}),
+      }
     : undefined
+  const attachments = (message.attachments ?? []).map((attachment) => ({
+    name: attachment.name,
+    size: formatBytes(attachment.size),
+    mimeType: attachment.mimeType,
+    ...(attachment.url ? { url: attachment.url } : {}),
+  }))
   return message.direction === 'incoming'
     ? {
         id: message.id,
         from: 'customer',
         time: timeLabel(message.createdAt),
         original: message.text,
+        deliveryStatus: message.status,
         ...(attachment ? { attachment } : {}),
+        ...(attachments.length ? { attachments } : {}),
       }
     : {
         id: message.id,
         from: 'me',
         time: timeLabel(message.createdAt),
         text: message.text,
+        deliveryStatus: message.status,
         ...(attachment ? { attachment } : {}),
+        ...(attachments.length ? { attachments } : {}),
       }
 }
 
-function mapCustomer(dto: LiveConversationDto): Customer {
+function mapCustomer(dto: LiveConversationDto, uncertain: boolean): InboxCustomer {
+  if (uncertain) {
+    const sender = dto.customerName || dto.customerHandle
+    return {
+      id: dto.id,
+      company: sender,
+      country: '未知',
+      countryIso: '--',
+      role: '邮箱联系人',
+      contact: { name: sender, title: '邮箱联系人' },
+      verification: ['pending', 'pending', 'pending'],
+      scores: { credibility: null, maturity: null, priority: null },
+      stage: '已回复',
+    }
+  }
   const live = dto.customer
-  const scores = scoreRecord(live?.scores)
+  const fallbackRole = dto.channel === 'whatsapp' ? 'WhatsApp 联系人' : '邮箱联系人'
+  const persistedScores = {
+    credibility: numericScore(dto.credibilityScore),
+    maturity: numericScore(dto.maturityScore),
+    priority: numericScore(dto.priorityScore),
+  }
+  const hasPersistedScores = ['credibilityScore', 'maturityScore', 'priorityScore']
+    .some((key) => key in dto)
+  const scores = hasPersistedScores
+    ? persistedScores
+    : scoreRecord(live?.scores)
   return {
     id: dto.id,
     company: live?.company || dto.customerCompany || dto.customerHandle.split('@')[1] || '未知公司',
     country: live?.country || '未知',
     countryIso: '--',
-    role: '邮箱联系人',
+    role: fallbackRole,
     contact: {
       name: live?.contactName || dto.customerName || dto.customerHandle,
-      title: live?.contactTitle || '邮箱联系人',
+      title: live?.contactTitle || fallbackRole,
     },
     verification: ['pending', 'pass', 'pending'],
     scores,
@@ -87,20 +129,26 @@ function mapCustomer(dto: LiveConversationDto): Customer {
   }
 }
 
-function scoreRecord(value: unknown): Customer['scores'] {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return { credibility: 0, maturity: 0, priority: 0 }
-  }
-  const record = value as Record<string, unknown>
+function numericScore(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null
+}
+
+function scoreRecord(value: unknown): InboxCustomer['scores'] {
+  const record = value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {}
   return {
-    credibility: numericScore(record.credibility),
-    maturity: numericScore(record.maturity),
-    priority: numericScore(record.priority),
+    credibility: numericScore(typeof record.credibility === 'number' ? record.credibility : null),
+    maturity: numericScore(typeof record.maturity === 'number' ? record.maturity : null),
+    priority: numericScore(typeof record.priority === 'number' ? record.priority : null),
   }
 }
 
-function numericScore(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0
+function calibratedConversion(dto: LiveConversationDto): number | null {
+  if (dto.conversionState !== 'calibrated') return null
+  const value = dto.conversionProbability
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return Math.round(Math.max(0, Math.min(1, value)) * 100)
 }
 
 function leadStage(value: string | undefined): LeadStage {

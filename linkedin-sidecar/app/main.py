@@ -3,7 +3,7 @@ import time
 from datetime import datetime, timezone
 from typing import Callable
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -146,6 +146,11 @@ def create_app(client_factory: Callable[[], LinkedInClient] | None = None, min_d
     @app.get("/conversations/{conversation_id}/messages")
     def conversation_messages(conversation_id: str) -> dict:
         return {"messages": client.get_conversation_messages(conversation_id)}
+
+    @app.get("/media/download")
+    def media_download(urn: str | None = None, root_url: str | None = None, artifact: str | None = None):
+        data, content_type = client.download_media(urn=urn, root_url=root_url, artifact=artifact)
+        return Response(content=data, media_type=content_type or "application/octet-stream")
 
     @app.post("/messages")
     def send_message(body: MessageBody) -> dict:

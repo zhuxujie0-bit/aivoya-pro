@@ -18,7 +18,11 @@ describe("Prisma LinkedIn repository contact lookup", () => {
     const client = createClient({ url: databaseUrl })
     const baseline = await readFile("prisma/migrations/20260723063040_init_task4/migration.sql", "utf8")
     const inbound = await readFile("prisma/migrations/20260729090000_inbound_email_unibox/migration.sql", "utf8")
-    await client.executeMultiple(`${baseline}\n${inbound}`)
+    const whatsapp = await readFile("prisma/migrations/20260730120000_native_whatsapp_worker/migration.sql", "utf8")
+    const crm = await readFile("prisma/migrations/20260730154000_unibox_crm_scoring_filtering/migration.sql", "utf8")
+    const hardening = await readFile("prisma/migrations/20260731110000_whatsapp_worker_hardening/migration.sql", "utf8")
+    const sendJournal = await readFile("prisma/migrations/20260731123000_whatsapp_send_journal/migration.sql", "utf8")
+    await client.executeMultiple(`${baseline}\n${inbound}\n${whatsapp}\n${crm}\n${hardening}\n${sendJournal}`)
     client.close()
     prisma = new PrismaClient({ adapter: new PrismaLibSql({ url: databaseUrl }) })
 
@@ -81,5 +85,77 @@ describe("Prisma LinkedIn repository contact lookup", () => {
     expect(miss).toBeNull()
     const hit = await repository.findContactByLinkedInUrl("https://www.linkedin.com/in/morgan-chen-2")
     expect(hit?.id).toBe("contact-2")
+  })
+
+  it("updates a synchronized LinkedIn thread without creating a duplicate on the consolidated schema", async () => {
+    const repository = createPrismaLinkedInRepository(prisma)
+    const input = {
+      tenantId: "default",
+      externalThreadId: "linkedin-thread-1",
+      customerName: "Morgan Chen",
+      customerHandle: "https://www.linkedin.com/in/morgan-chen",
+      preview: "Hello",
+      subject: "LinkedIn 会话",
+      lastMessageAt: new Date("2026-08-04T00:00:00.000Z"),
+    }
+
+    const first = await repository.upsertLinkedInConversation(input)
+    const second = await repository.upsertLinkedInConversation({ ...input, preview: "Updated" })
+
+    expect(second.id).toBe(first.id)
+    expect(await prisma.conversation.count({
+      where: { tenantId: "default", channel: "linkedin", externalThreadId: input.externalThreadId },
+    })).toBe(1)
+    await expect(prisma.conversation.findUnique({ where: { id: first.id } }))
+      .resolves.toMatchObject({ preview: "Updated" })
+  })
+
+  it("persists message attachments once and returns the inserted message id", async () => {
+    const repository = createPrismaLinkedInRepository(prisma)
+    const conversation = await repository.upsertLinkedInConversation({
+      tenantId: "default",
+      externalThreadId: "linkedin-thread-media",
+      customerName: "Morgan Chen",
+      customerHandle: "https://www.linkedin.com/in/morgan-chen",
+      preview: "请看附件",
+      subject: "LinkedIn 会话",
+      lastMessageAt: new Date("2026-08-04T00:00:00.000Z"),
+    })
+    const messageId = await repository.insertLinkedInMessageIfNew({
+      tenantId: "default",
+      conversationId: conversation.id,
+      direction: "incoming",
+      fromName: "Morgan Chen",
+      toHandle: "https://www.linkedin.com/in/morgan-chen",
+      text: "请看附件",
+      providerMessageId: "EVT_MEDIA",
+      sentAt: new Date("2026-08-04T00:00:00.000Z"),
+    })
+    expect(typeof messageId).toBe("string")
+
+    const attachments = [{
+      fileName: "linkedin-photo.png",
+      mimeType: "image/png",
+      size: 3,
+      storagePath: "abc/linkedin-photo.png",
+    }]
+    await expect(repository.insertLinkedInAttachments({ tenantId: "default", messageId: messageId!, attachments }))
+      .resolves.toBe(1)
+    // Re-sync must not duplicate attachment rows.
+    await expect(repository.insertLinkedInAttachments({ tenantId: "default", messageId: messageId!, attachments }))
+      .resolves.toBe(0)
+    await expect(prisma.attachment.count({ where: { messageId: messageId! } })).resolves.toBe(1)
+
+    // The same provider message id is deduped and reports no insert.
+    await expect(repository.insertLinkedInMessageIfNew({
+      tenantId: "default",
+      conversationId: conversation.id,
+      direction: "incoming",
+      fromName: "Morgan Chen",
+      toHandle: "https://www.linkedin.com/in/morgan-chen",
+      text: "请看附件",
+      providerMessageId: "EVT_MEDIA",
+      sentAt: new Date("2026-08-04T00:00:00.000Z"),
+    })).resolves.toBeNull()
   })
 })

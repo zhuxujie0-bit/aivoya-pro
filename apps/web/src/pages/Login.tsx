@@ -133,8 +133,8 @@ function BandNumber({ value, format }: { value: number; format: (n: number) => s
   const [v, setV] = useState(0)
   useEffect(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setV(value)
-      return
+      const t0 = window.setTimeout(() => setV(value), 0)
+      return () => window.clearTimeout(t0)
     }
     let raf = 0
     const start = performance.now() + 400
@@ -447,7 +447,7 @@ export default function Login() {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.5, delay: 0.48 }}
           >
-            © 2025 Aivoya · 宁波智航科技有限公司{'\u3000'}浙ICP备2025000000号-1
+            © 2025 Aivoya · 宁波智航科技有限公司 浙ICP备2025000000号-1
           </motion.p>
         </motion.div>
       </div>

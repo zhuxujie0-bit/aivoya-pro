@@ -22,7 +22,10 @@ from app.errors import (
     ProviderUnavailableError,
     RecordNotFoundError,
     SidecarError,
+    ValidationFailedError,
 )
+
+MAX_MEDIA_BYTES = 50 * 1024 * 1024
 
 LINKEDIN_COOKIE_DOMAIN = ".linkedin.com"
 
@@ -40,6 +43,8 @@ class LinkedInClient(Protocol):
     def search_people(self, keywords: str, limit: int) -> list[dict]: ...
     def list_conversations(self) -> list[dict]: ...
     def get_conversation_messages(self, conversation_id: str) -> list[dict]: ...
+    def download_media(self, *, urn: str | None = None, root_url: str | None = None,
+                       artifact: str | None = None) -> tuple[bytes, str]: ...
     def send_message(self, profile_ref: str, text: str) -> dict: ...
     def send_invite(self, profile_ref: str, message: str | None) -> None: ...
 
@@ -151,6 +156,127 @@ def _event_text(event: dict) -> str:
     return ""
 
 
+def _message_event(event: dict) -> dict | None:
+    content = event.get("eventContent")
+    if isinstance(content, dict):
+        for value in content.values():
+            if isinstance(value, dict):
+                return value
+    return None
+
+
+def _find_vector_image(node) -> dict | None:
+    """Locate a VectorImage dict (rootUrl + artifacts) at any depth, defensively."""
+    if not isinstance(node, dict):
+        return None
+    vector = node.get("com.linkedin.common.VectorImage")
+    if isinstance(vector, dict):
+        return vector
+    if isinstance(node.get("rootUrl"), str) and isinstance(node.get("artifacts"), list):
+        return node
+    for value in node.values():
+        found = _find_vector_image(value)
+        if found is not None:
+            return found
+    return None
+
+
+def _largest_artifact(vector: dict) -> str | None:
+    best_segment = None
+    best_width = -1
+    for artifact in vector.get("artifacts") or []:
+        if not isinstance(artifact, dict):
+            continue
+        segment = artifact.get("fileIdentifyingUrlPathSegment")
+        if not isinstance(segment, str) or not segment:
+            continue
+        try:
+            width = int(artifact.get("width") or 0)
+        except (TypeError, ValueError):
+            width = 0
+        if width >= best_width:
+            best_width = width
+            best_segment = segment
+    return best_segment
+
+
+def _find_file_urn(node, depth: int = 0):
+    """Locate a file attachment URN in a voyager attachment blob, defensively."""
+    if depth > 3 or not isinstance(node, dict):
+        return None
+    for key in ("urn", "fileUrn", "assetUrn", "mediaUrn"):
+        value = node.get(key)
+        if isinstance(value, str) and value.startswith("urn:li:"):
+            return value
+    for value in node.values():
+        found = _find_file_urn(value, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+def _first_string(node: dict, *keys: str) -> str | None:
+    for key in keys:
+        value = node.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _parse_attachment(item) -> dict | None:
+    """One voyager attachment blob -> sidecar contract, or None to skip it.
+
+    Real attachment event shapes were never observed in fixtures, so this is
+    deliberately tolerant: anything unrecognized is skipped instead of
+    breaking the whole message sync.
+    """
+    if not isinstance(item, dict):
+        return None
+    vector = _find_vector_image(item)
+    if vector is not None:
+        artifact = _largest_artifact(vector)
+        root_url = vector.get("rootUrl")
+        if not isinstance(root_url, str) or not root_url or artifact is None:
+            return None
+        return {
+            "type": "image",
+            "urn": None,
+            "name": None,
+            "byte_size": None,
+            "content_type": None,
+            "root_url": root_url,
+            "artifact": artifact,
+        }
+    urn = _find_file_urn(item)
+    if urn is None:
+        return None
+    byte_size = item.get("byteSize", item.get("size"))
+    return {
+        "type": "file",
+        "urn": urn,
+        "name": _first_string(item, "name", "fileName"),
+        "byte_size": byte_size if isinstance(byte_size, int) and byte_size >= 0 else None,
+        "content_type": _first_string(item, "mediaType", "contentType", "mimeType"),
+        "root_url": None,
+        "artifact": None,
+    }
+
+
+def _event_attachments(event: dict) -> list[dict]:
+    message_event = _message_event(event)
+    if not isinstance(message_event, dict):
+        return []
+    raw = message_event.get("attachments")
+    if not isinstance(raw, list):
+        return []
+    parsed = []
+    for item in raw:
+        attachment = _parse_attachment(item)
+        if attachment is not None:
+            parsed.append(attachment)
+    return parsed
+
+
 def _epoch_ms_to_iso(value) -> str:
     try:
         millis = int(value)
@@ -209,6 +335,7 @@ def normalize_messages(raw: dict, session_user_ids: set[str] | None = None) -> l
             "sender_name": _profile_name(sender) if sender else "",
             "text": _event_text(event),
             "sent_at": _epoch_ms_to_iso(event.get("createdAt")),
+            "attachments": _event_attachments(event),
         })
     return result
 
@@ -328,6 +455,49 @@ class RealLinkedInClient:
         except Exception as exc:
             raise map_library_error(exc, allow_not_found=True) from exc
         return normalize_messages(raw, session_user_ids=self._session_ids(api))
+
+    def download_media(self, *, urn: str | None = None, root_url: str | None = None,
+                       artifact: str | None = None) -> tuple[bytes, str]:
+        """Fetch media bytes through the authenticated library session.
+
+        CDN URLs are signed and expire, so callers must download at sync time
+        and persist bytes — never the composed URL.
+        """
+        api = self.require_api()
+        session = getattr(getattr(api, "client", None), "session", None)
+        if session is None:
+            raise ProviderUnavailableError("LinkedIn session has no HTTP client for media downloads.")
+        if urn:
+            file_id = str(urn).split(":")[-1]
+            url = f"https://www.linkedin.com/voyager/api/messaging/externalFile/{file_id}"
+        elif root_url and artifact:
+            url = f"{root_url}{artifact}"
+        else:
+            raise ValidationFailedError("Media download requires a file urn or root_url + artifact.")
+        try:
+            response = session.get(url, stream=True, timeout=30)
+        except Exception as exc:
+            raise map_library_error(exc) from exc
+        try:
+            if response.status_code != 200:
+                raise map_library_error(Exception(f"media download failed: HTTP {response.status_code}"),
+                                         allow_not_found=True)
+            content_length = response.headers.get("Content-Length")
+            if content_length and content_length.isdigit() and int(content_length) > MAX_MEDIA_BYTES:
+                raise ProviderUnavailableError("LinkedIn media exceeds the 50MB limit.")
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in response.iter_content(chunk_size=65536):
+                total += len(chunk)
+                if total > MAX_MEDIA_BYTES:
+                    raise ProviderUnavailableError("LinkedIn media exceeds the 50MB limit.")
+                chunks.append(chunk)
+            content_type = response.headers.get("Content-Type", "application/octet-stream").split(";")[0].strip()
+            return b"".join(chunks), content_type or "application/octet-stream"
+        finally:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
 
     def _resolve_profile_urn_id(self, api, profile_ref: str) -> str:
         public_id = strip_public_id(profile_ref)

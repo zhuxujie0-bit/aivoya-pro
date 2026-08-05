@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 
+import type { SalesEmailProcessingResult } from "./email/sales-email-processing"
 import { encryptEmailSecret, type ChannelAccountRecord } from "./email-service"
 import type { RawInboundEmail } from "./inbound-email-message"
 import type { EmailSyncStateRecord } from "./inbound-email-prisma-repository"
@@ -11,48 +12,47 @@ import {
 } from "./inbound-email-sync"
 
 describe("inbound email synchronization", () => {
-  it("bootstraps seven days, imports messages, drafts them, and closes the session", async () => {
+  it("bootstraps seven days, counts an accepted message, and closes the session", async () => {
     const repository = fakeRepository()
     const fetchRequests: ImapFetchRequest[] = []
     const close = vi.fn(async () => undefined)
-    const transport = fakeTransport({
-      uidValidity: "9001",
-      messages: [rawEmail("42")],
-      fetchRequests,
-      close,
-    })
-    const ai = vi.fn(async () => ({
-      intent: "要资料" as const,
-      confidence: 0.91,
-      language: "English",
-      aiNote: "Catalog requested.",
-      paragraphs: ["I can share the catalog."],
-    }))
-
     const summary = await syncInboundEmail({
       tenantId: "default",
       account: account(),
       repository,
-      transport,
+      transport: fakeTransport({
+        uidValidity: "9001",
+        messages: [rawEmail("42")],
+        fetchRequests,
+        close,
+      }),
       credentialKey: "test-key",
-      ai,
+      processEmail: async () => accepted("42"),
       now: () => new Date("2026-07-29T09:00:00.000Z"),
-      aiEnv: {},
     })
 
-    expect(fetchRequests).toEqual([{ since: new Date("2026-07-22T09:00:00.000Z"), uids: [] }])
-    expect(summary).toEqual({ accountId: "account-1", imported: 1, duplicates: 0, failed: 0, drafted: 1 })
+    expect(fetchRequests).toEqual([{
+      since: new Date("2026-07-22T09:00:00.000Z"),
+      uids: [],
+    }])
+    expect(summary).toEqual({
+      accountId: "account-1",
+      accepted: 1,
+      uncertain: 0,
+      excluded: 0,
+      duplicate: 0,
+      failed: 0,
+    })
     expect(repository.savedStates.at(-1)).toMatchObject({
       uidValidity: "9001",
       highestUid: "42",
       retryUids: [],
       lastError: null,
     })
-    expect(repository.savedDrafts).toHaveLength(1)
     expect(close).toHaveBeenCalledOnce()
   })
 
-  it("fetches retry UIDs plus newer UIDs and keeps failed imports retryable", async () => {
+  it("counts every route and keeps failed processing retryable", async () => {
     const repository = fakeRepository({
       state: {
         tenantId: "default",
@@ -63,31 +63,63 @@ describe("inbound email synchronization", () => {
         retryUids: ["5"],
         lastSuccessAt: null,
         lastError: null,
+        updatedAt: new Date("2026-07-29T08:00:00.000Z"),
       },
-      failUids: new Set(["7"]),
     })
     const fetchRequests: ImapFetchRequest[] = []
+    const results = new Map<string, SalesEmailProcessingResult | Error>([
+      ["5", {
+        status: "uncertain",
+        category: "uncertain",
+        decisionId: "decision-5",
+        conversationId: "conversation-5",
+      }],
+      ["7", new Error("processing failed")],
+      ["8", {
+        status: "excluded",
+        category: "marketing_newsletter",
+        decisionId: "decision-8",
+      }],
+      ["9", { status: "duplicate" }],
+      ["10", accepted("10")],
+    ])
+
     const summary = await syncInboundEmail({
       tenantId: "default",
       account: account(),
       repository,
       transport: fakeTransport({
         uidValidity: "9001",
-        messages: [rawEmail("5"), rawEmail("7"), rawEmail("8")],
+        messages: ["5", "7", "8", "9", "10"].map(rawEmail),
         fetchRequests,
       }),
       credentialKey: "test-key",
-      ai: async () => null,
+      processEmail: async ({ message }) => {
+        const result = results.get(message.uid)
+        if (result instanceof Error) throw result
+        if (!result) throw new Error("missing fixture")
+        return result
+      },
       now: () => new Date("2026-07-29T09:00:00.000Z"),
-      aiEnv: {},
     })
 
     expect(fetchRequests).toEqual([{ uids: ["5"], greaterThanUid: "6" }])
-    expect(summary).toMatchObject({ imported: 2, failed: 1, drafted: 0 })
-    expect(repository.savedStates.at(-1)).toMatchObject({ highestUid: "8", retryUids: ["7"] })
+    expect(summary).toEqual({
+      accountId: "account-1",
+      accepted: 1,
+      uncertain: 1,
+      excluded: 1,
+      duplicate: 1,
+      failed: 1,
+    })
+    expect(repository.savedStates.at(-1)).toMatchObject({
+      highestUid: "10",
+      retryUids: ["7"],
+      lastError: "Inbound message processing failed",
+    })
   })
 
-  it("suppresses duplicates without invoking AI and clears successful retries", async () => {
+  it("clears successful retries after the processor reports a duplicate", async () => {
     const repository = fakeRepository({
       state: {
         tenantId: "default",
@@ -98,24 +130,96 @@ describe("inbound email synchronization", () => {
         retryUids: ["41"],
         lastSuccessAt: null,
         lastError: null,
+        updatedAt: new Date("2026-07-29T08:00:00.000Z"),
       },
-      duplicateUids: new Set(["42"]),
     })
-    const ai = vi.fn(async () => null)
+    let processCalls = 0
     const summary = await syncInboundEmail({
       tenantId: "default",
       account: account(),
       repository,
-      transport: fakeTransport({ uidValidity: "9001", messages: [rawEmail("41"), rawEmail("42")] }),
+      transport: fakeTransport({
+        uidValidity: "9001",
+        messages: [rawEmail("41")],
+      }),
       credentialKey: "test-key",
-      ai,
+      processEmail: async () => {
+        processCalls += 1
+        return { status: "duplicate" }
+      },
       now: () => new Date("2026-07-29T09:00:00.000Z"),
-      aiEnv: {},
     })
 
-    expect(summary).toMatchObject({ imported: 1, duplicates: 1, failed: 0, drafted: 0 })
+    expect(summary).toMatchObject({ duplicate: 1, failed: 0 })
     expect(repository.savedStates.at(-1)?.retryUids).toEqual([])
-    expect(ai).toHaveBeenCalledOnce()
+    expect(processCalls).toBe(1)
+  })
+
+  it("terminalizes a requested retry UID that the mailbox no longer returns", async () => {
+    const repository = fakeRepository({
+      state: {
+        tenantId: "default",
+        channelAccountId: "account-1",
+        mailboxName: "INBOX",
+        uidValidity: "9001",
+        highestUid: "42",
+        retryUids: ["41"],
+        lastSuccessAt: null,
+        lastError: null,
+        updatedAt: new Date("2026-07-29T08:00:00.000Z"),
+      },
+    })
+
+    await syncInboundEmail({
+      tenantId: "default",
+      account: account(),
+      repository,
+      transport: fakeTransport({ uidValidity: "9001", messages: [] }),
+      credentialKey: "test-key",
+      processEmail: async () => { throw new Error("missing UID must not be processed") },
+      now: () => new Date("2026-07-29T09:00:00.000Z"),
+    })
+
+    expect(repository.unrecoverableBatches).toEqual([["41"]])
+    expect(repository.savedStates.at(-1)?.retryUids).toEqual([])
+  })
+
+  it("passes parsed mail to the classify-first processor before any sync success is recorded", async () => {
+    const repository = fakeRepository()
+    const events: string[] = []
+    const originalCommit = repository.commitSyncProgress
+    repository.commitSyncProgress = async (state) => {
+      events.push("sync-state")
+      return originalCommit(state)
+    }
+
+    await syncInboundEmail({
+      tenantId: "default",
+      account: account(),
+      repository,
+      transport: fakeTransport({
+        uidValidity: "9001",
+        messages: [rawEmail("43")],
+      }),
+      credentialKey: "test-key",
+      processEmail: async ({ tenantId, channelAccountId, message }) => {
+        events.push("process")
+        expect({ tenantId, channelAccountId, uid: message.uid }).toEqual({
+          tenantId: "default",
+          channelAccountId: "account-1",
+          uid: "43",
+        })
+        return {
+          status: "uncertain",
+          category: "uncertain",
+          decisionId: "decision-43",
+          conversationId: "conversation-43",
+        }
+      },
+      now: () => new Date("2026-07-29T09:00:00.000Z"),
+    })
+
+    expect(events).toEqual(["process", "sync-state"])
   })
 
   it("resets progress and bootstraps when UIDVALIDITY changes", async () => {
@@ -129,6 +233,7 @@ describe("inbound email synchronization", () => {
         retryUids: ["499"],
         lastSuccessAt: null,
         lastError: null,
+        updatedAt: new Date("2026-07-29T08:00:00.000Z"),
       },
     })
     const fetchRequests: ImapFetchRequest[] = []
@@ -136,45 +241,128 @@ describe("inbound email synchronization", () => {
       tenantId: "default",
       account: account(),
       repository,
-      transport: fakeTransport({ uidValidity: "new", messages: [], fetchRequests }),
+      transport: fakeTransport({
+        uidValidity: "new",
+        messages: [],
+        fetchRequests,
+      }),
       credentialKey: "test-key",
-      ai: async () => null,
+      processEmail: async () => {
+        throw new Error("empty mailbox must not invoke processing")
+      },
       now: () => new Date("2026-07-29T09:00:00.000Z"),
-      aiEnv: {},
     })
 
-    expect(fetchRequests).toEqual([{ since: new Date("2026-07-22T09:00:00.000Z"), uids: [] }])
-    expect(repository.savedStates.at(-1)).toMatchObject({ uidValidity: "new", highestUid: "0", retryUids: [] })
+    expect(fetchRequests).toEqual([{
+      since: new Date("2026-07-22T09:00:00.000Z"),
+      uids: [],
+    }])
+    expect(repository.savedStates.at(-1)).toMatchObject({
+      uidValidity: "new",
+      highestUid: "0",
+      retryUids: [],
+    })
+    expect(repository.unrecoverableBatches).toEqual([["499"]])
+  })
+
+  it("reports a stale checkpoint and leaves fetched retries queued", async () => {
+    const repository = fakeRepository({
+      state: {
+        tenantId: "default",
+        channelAccountId: "account-1",
+        mailboxName: "INBOX",
+        uidValidity: "9001",
+        highestUid: "42",
+        retryUids: ["41"],
+        lastSuccessAt: null,
+        lastError: null,
+        updatedAt: new Date("2026-07-29T08:00:00.000Z"),
+      },
+    })
+    repository.commitSyncProgress = async () => ({ status: "stale" })
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
+
+    try {
+      const summary = await syncInboundEmail({
+        tenantId: "default",
+        account: account(),
+        repository,
+        transport: fakeTransport({
+          uidValidity: "9001",
+          messages: [rawEmail("41")],
+        }),
+        credentialKey: "test-key",
+        processEmail: async () => ({ status: "duplicate" }),
+        now: () => new Date("2026-07-29T09:00:00.000Z"),
+      })
+
+      expect(summary).toMatchObject({
+        duplicate: 1,
+        failed: 1,
+        error: "Inbound email sync checkpoint became stale",
+      })
+      expect(repository.savedStates).toEqual([])
+      await expect(repository.getSyncState("account-1", "INBOX")).resolves.toMatchObject({
+        retryUids: ["41"],
+      })
+    } finally {
+      consoleError.mockRestore()
+    }
   })
 })
 
 function fakeRepository(options: {
   state?: EmailSyncStateRecord
-  failUids?: Set<string>
-  duplicateUids?: Set<string>
 } = {}): SyncInboundEmailRepository & {
-  savedStates: Array<Parameters<SyncInboundEmailRepository["saveSyncState"]>[0]>
-  savedDrafts: Array<Parameters<SyncInboundEmailRepository["saveAiDraft"]>[0]>
+  savedStates: EmailSyncStateRecord[]
+  unrecoverableBatches: string[][]
 } {
-  const savedStates: Array<Parameters<SyncInboundEmailRepository["saveSyncState"]>[0]> = []
-  const savedDrafts: Array<Parameters<SyncInboundEmailRepository["saveAiDraft"]>[0]> = []
+  const savedStates: EmailSyncStateRecord[] = []
+  const unrecoverableBatches: string[][] = []
+  let current = options.state ?? null
   return {
     savedStates,
-    savedDrafts,
-    async listSyncableAccounts() { return [] },
-    async listLiveConversations() { return [] },
-    async getConversationChannel() { return "email" },
-    async getSyncState() { return options.state ?? null },
-    async saveSyncState(state) { savedStates.push(state) },
-    async hasMailboxMessage(identity) { return options.duplicateUids?.has(identity.uid) ?? false },
-    async findConversationForInbound() { return null },
-    async persistInboundMessage(input) {
-      if (options.failUids?.has(input.message.uid)) throw new Error("raw provider secret should not be persisted")
-      return { conversationId: `conversation-${input.message.uid}`, inserted: true }
+    unrecoverableBatches,
+    async getSyncState() { return current },
+    async commitSyncProgress(input) {
+      const previous = current
+      if (!input.observedState) {
+        if (previous) return { status: "stale" }
+      } else if (
+        !previous
+        || previous.uidValidity !== input.observedState.uidValidity
+        || (
+          input.uidValidity !== input.observedState.uidValidity
+          && previous.updatedAt.getTime() !== input.observedState.updatedAt.getTime()
+        )
+      ) {
+        return { status: "stale" }
+      }
+      const continuing = previous?.uidValidity === input.uidValidity
+      const successful = new Set(input.successfulRetryUids)
+      const unrecoverableRetryUids = input.unrecoverableRetryUids ?? []
+      const unrecoverable = new Set(unrecoverableRetryUids)
+      unrecoverableBatches.push(unrecoverableRetryUids)
+      const retryUids = [
+        ...(continuing ? previous.retryUids.filter((uid) => !successful.has(uid) && !unrecoverable.has(uid)) : []),
+        ...input.failedUids,
+      ].filter((uid, index, values) => values.indexOf(uid) === index)
+      current = {
+        tenantId: input.tenantId,
+        channelAccountId: input.channelAccountId,
+        mailboxName: input.mailboxName,
+        uidValidity: input.uidValidity,
+        highestUid: continuing && BigInt(previous.highestUid) > BigInt(input.highestUid)
+          ? previous.highestUid
+          : input.highestUid,
+        retryUids,
+        lastSuccessAt: input.lastSuccessAt,
+        lastError: input.lastError,
+        updatedAt: input.lastSuccessAt,
+      }
+      savedStates.push(current)
+      return { status: "committed" }
     },
-    async loadConversationMessages() { return [] },
-    async loadEvidenceForSender() { return { evidence: [] } },
-    async saveAiDraft(input) { savedDrafts.push(input) },
   }
 }
 
@@ -196,6 +384,17 @@ function fakeTransport(input: {
         close: input.close ?? (async () => undefined),
       }
     },
+  }
+}
+
+function accepted(uid: string): SalesEmailProcessingResult {
+  return {
+    status: "accepted",
+    category: "qualified_prospect",
+    decisionId: `decision-${uid}`,
+    conversationId: `conversation-${uid}`,
+    leadId: `lead-${uid}`,
+    draftEligible: true,
   }
 }
 
@@ -235,15 +434,16 @@ function rawEmail(uid: string): RawInboundEmail {
     uid,
     uidValidity: "9001",
     mailboxName: "INBOX",
-    internalDate: new Date("2026-07-29T01:00:00.000Z"),
-    source: new TextEncoder().encode([
-      "From: Postmaster <postmaster@szyqai.com>",
-      "To: Winston <winston@szyqai.com>",
-      `Subject: Message ${uid}`,
-      `Message-ID: <message-${uid}@szyqai.com>`,
+    source: Buffer.from([
+      `Message-ID: <message-${uid}@example.com>`,
+      "From: Buyer <buyer@example.com>",
+      "To: Sales <winston@szyqai.com>",
+      "Subject: Need pricing",
+      "Date: Wed, 29 Jul 2026 09:00:00 +0000",
       "Content-Type: text/plain; charset=utf-8",
       "",
-      `Body ${uid}`,
+      "Please share pricing and MOQ.",
     ].join("\r\n")),
+    internalDate: new Date("2026-07-29T09:00:00.000Z"),
   }
 }

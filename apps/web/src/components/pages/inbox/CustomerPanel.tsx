@@ -94,13 +94,15 @@ export function CustomerPanel({ conv, onView360, onCreateQuote, onTransfer }: Cu
             <div>
               <div className="flex items-baseline justify-between">
                 <span className="text-caption text-sand-500">预测成交概率</span>
-                <span className="font-mono text-body-sm font-semibold text-amber-600">{conv.dealProbability}%</span>
+                <span className="font-mono text-body-sm font-semibold text-amber-600">
+                  {conv.dealProbability === null ? '待校准' : `${conv.dealProbability}%`}
+                </span>
               </div>
               <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-sand-200">
                 <motion.div
                   className="h-full rounded-full bg-amber-500"
                   initial={{ width: 0 }}
-                  animate={{ width: `${conv.dealProbability}%` }}
+                  animate={{ width: `${conv.dealProbability ?? 0}%` }}
                   transition={{ duration: 0.7, ease: EASE }}
                 />
               </div>

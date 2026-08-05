@@ -4,7 +4,7 @@
  * 今日待回总数 23 与侧边栏徽章口径一致（本列表展示其中 8 个会话，未读 6 条）。
  */
 import { CUSTOMERS, type ChannelKey, type Customer } from '@/data/mock'
-import type { EvidenceItem } from '@/components/shared'
+import type { EvidenceItem, TrioScores } from '@/components/shared'
 
 /** 今日待回（= 侧边栏统一回复徽章 23） */
 export const TODAY_PENDING = 23
@@ -33,9 +33,12 @@ export interface ChatMessage {
   translated?: string
   /** 我方 / 系统消息文本 */
   text?: string
-  attachment?: { name: string; size: string }
+  attachment?: { name: string; size: string; mimeType?: string; url?: string }
+  attachments?: Array<{ name: string; size: string; mimeType?: string; url?: string }>
   /** 我方消息已读回执 */
   readAt?: string
+  /** 渠道已持久化的投递状态 */
+  deliveryStatus?: string
 }
 
 export interface AiDraft {
@@ -44,13 +47,17 @@ export interface AiDraft {
   evidence: readonly EvidenceItem[]
 }
 
+export type InboxCustomer = Omit<Customer, 'scores'> & { scores: TrioScores }
+
 export interface Conversation {
   /** 与 mock.ts CUSTOMERS id 对应 */
   customerId: string
-  customer?: Customer
+  customer?: InboxCustomer
   subject?: string
   customerHandle?: string
   externalThreadId?: string
+  /** 服务端基于当前角色与归属计算的回复权限 */
+  canReply?: boolean
   channel: ChannelKey
   intent: Intent
   unread: number
@@ -68,10 +75,10 @@ export interface Conversation {
   /** 右栏历史触达迷你时间线 */
   touchTimeline: readonly { date: string; text: string }[]
   intentProducts: readonly string[]
-  dealProbability: number
+  dealProbability: number | null
 }
 
-export function customerOf(conv: Conversation): Customer {
+export function customerOf(conv: Conversation): InboxCustomer {
   if (conv.customer) return conv.customer
   const c = CUSTOMERS.find((x) => x.id === conv.customerId)
   if (!c) throw new Error(`unknown customer ${conv.customerId}`)
@@ -128,7 +135,7 @@ export const CONVERSATIONS: readonly Conversation[] = [
         id: 'b1', from: 'customer', time: '10:24',
         original: 'Guten Tag Herr Zhang, wir suchen einen zuverlässigen Lieferanten für Feinschneidteile. Bitte nennen Sie uns MOQ und Lieferzeit für die beigefügte Zeichnung.',
         translated: '张总您好，我们正在寻找可靠的精冲件供应商。请就附件图纸报 MOQ 与交期。',
-        attachment: { name: 'RFQ-2025-014.pdf', size: '2.4MB' },
+        attachments: [{ name: 'RFQ-2025-014.pdf', size: '2.4MB', mimeType: 'application/pdf' }],
       },
       {
         id: 'b2', from: 'me', time: '10:31', readAt: '10:31',
