@@ -1,0 +1,25 @@
+{
+  "status": "stopped",
+  "skill_id": "zhibi/draft-inbox-reply",
+  "data": {
+    "reason_code": "insufficient_or_stale_evidence",
+    "summary": "Stopped draft-inbox-reply without side effects."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-stop-zhibi-draft-inbox-reply",
+      "source_type": "human",
+      "source_id": "source-zhibi-draft-inbox-reply",
+      "claim": "Evidence is insufficient to complete inbox_reply_draft.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.45
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 40,
+    "tool_calls": 0,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": []
+}

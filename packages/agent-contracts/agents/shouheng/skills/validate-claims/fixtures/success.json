@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "shouheng/validate-claims",
+  "data": {
+    "artifact_id": "artifact-shouheng-validate-claims",
+    "artifact_type": "claim_validation",
+    "summary": "Completed validate-claims with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-shouheng-validate-claims",
+      "source_type": "human",
+      "source_id": "source-shouheng-validate-claims",
+      "claim": "Validated evidence supports claim_validation.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "shouheng/preflight-action"
+  ]
+}

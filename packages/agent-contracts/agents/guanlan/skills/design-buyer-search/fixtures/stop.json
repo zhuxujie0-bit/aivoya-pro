@@ -1,0 +1,25 @@
+{
+  "status": "stopped",
+  "skill_id": "guanlan/design-buyer-search",
+  "data": {
+    "reason_code": "insufficient_or_stale_evidence",
+    "summary": "Stopped design-buyer-search without side effects."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-stop-guanlan-design-buyer-search",
+      "source_type": "human",
+      "source_id": "source-guanlan-design-buyer-search",
+      "claim": "Evidence is insufficient to complete buyer_search_strategy.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.45
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 40,
+    "tool_calls": 0,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": []
+}

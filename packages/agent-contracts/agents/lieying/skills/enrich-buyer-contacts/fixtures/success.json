@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "lieying/enrich-buyer-contacts",
+  "data": {
+    "artifact_id": "artifact-lieying-enrich-buyer-contacts",
+    "artifact_type": "enriched_contact_set",
+    "summary": "Completed enrich-buyer-contacts with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-lieying-enrich-buyer-contacts",
+      "source_type": "human",
+      "source_id": "source-lieying-enrich-buyer-contacts",
+      "claim": "Validated evidence supports enriched_contact_set.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "zhiyin/score-buyer-opportunity"
+  ]
+}

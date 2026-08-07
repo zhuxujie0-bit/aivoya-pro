@@ -1,0 +1,25 @@
+{
+  "status": "stopped",
+  "skill_id": "guanlan/monitor-market-signals",
+  "data": {
+    "reason_code": "insufficient_or_stale_evidence",
+    "summary": "Stopped monitor-market-signals without side effects."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-stop-guanlan-monitor-market-signals",
+      "source_type": "human",
+      "source_id": "source-guanlan-monitor-market-signals",
+      "claim": "Evidence is insufficient to complete market_signal_change.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.45
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 40,
+    "tool_calls": 0,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": []
+}

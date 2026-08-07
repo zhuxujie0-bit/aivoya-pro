@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "xiwei/extract-product-evidence",
+  "data": {
+    "artifact_id": "artifact-xiwei-extract-product-evidence",
+    "artifact_type": "product_evidence",
+    "summary": "Completed extract-product-evidence with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-xiwei-extract-product-evidence",
+      "source_type": "human",
+      "source_id": "source-xiwei-extract-product-evidence",
+      "claim": "Validated evidence supports product_evidence.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "xiwei/build-product-profile"
+  ]
+}

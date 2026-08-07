@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "zhiyin/form-value-hypothesis",
+  "data": {
+    "artifact_id": "artifact-zhiyin-form-value-hypothesis",
+    "artifact_type": "value_hypothesis",
+    "summary": "Completed form-value-hypothesis with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-zhiyin-form-value-hypothesis",
+      "source_type": "human",
+      "source_id": "source-zhiyin-form-value-hypothesis",
+      "claim": "Validated evidence supports value_hypothesis.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "zhibi/draft-outreach-message"
+  ]
+}

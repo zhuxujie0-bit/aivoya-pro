@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "guanlan/research-target-market",
+  "data": {
+    "artifact_id": "artifact-guanlan-research-target-market",
+    "artifact_type": "market_brief",
+    "summary": "Completed research-target-market with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-guanlan-research-target-market",
+      "source_type": "human",
+      "source_id": "source-guanlan-research-target-market",
+      "claim": "Validated evidence supports market_brief.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "guanlan/design-buyer-search"
+  ]
+}

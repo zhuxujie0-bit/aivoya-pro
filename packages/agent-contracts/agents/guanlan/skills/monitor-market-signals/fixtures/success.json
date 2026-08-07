@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "guanlan/monitor-market-signals",
+  "data": {
+    "artifact_id": "artifact-guanlan-monitor-market-signals",
+    "artifact_type": "market_signal_change",
+    "summary": "Completed monitor-market-signals with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-guanlan-monitor-market-signals",
+      "source_type": "human",
+      "source_id": "source-guanlan-monitor-market-signals",
+      "claim": "Validated evidence supports market_signal_change.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "guanlan/design-buyer-search"
+  ]
+}
