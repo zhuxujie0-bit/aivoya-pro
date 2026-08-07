@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "zhibi/draft-inbox-reply",
+  "data": {
+    "artifact_id": "artifact-zhibi-draft-inbox-reply",
+    "artifact_type": "inbox_reply_draft",
+    "summary": "Completed draft-inbox-reply with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-zhibi-draft-inbox-reply",
+      "source_type": "human",
+      "source_id": "source-zhibi-draft-inbox-reply",
+      "claim": "Validated evidence supports inbox_reply_draft.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "shouheng/validate-claims"
+  ]
+}

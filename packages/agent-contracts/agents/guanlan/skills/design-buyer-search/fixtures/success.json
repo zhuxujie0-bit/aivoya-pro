@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "guanlan/design-buyer-search",
+  "data": {
+    "artifact_id": "artifact-guanlan-design-buyer-search",
+    "artifact_type": "buyer_search_strategy",
+    "summary": "Completed design-buyer-search with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-guanlan-design-buyer-search",
+      "source_type": "human",
+      "source_id": "source-guanlan-design-buyer-search",
+      "claim": "Validated evidence supports buyer_search_strategy.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "lieying/discover-buyers"
+  ]
+}

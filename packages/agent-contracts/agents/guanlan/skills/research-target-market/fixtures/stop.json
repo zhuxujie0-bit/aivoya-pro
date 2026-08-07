@@ -1,0 +1,25 @@
+{
+  "status": "stopped",
+  "skill_id": "guanlan/research-target-market",
+  "data": {
+    "reason_code": "insufficient_or_stale_evidence",
+    "summary": "Stopped research-target-market without side effects."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-stop-guanlan-research-target-market",
+      "source_type": "human",
+      "source_id": "source-guanlan-research-target-market",
+      "claim": "Evidence is insufficient to complete market_brief.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.45
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 40,
+    "tool_calls": 0,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": []
+}

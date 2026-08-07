@@ -1,0 +1,25 @@
+{
+  "status": "stopped",
+  "skill_id": "xiwei/extract-product-evidence",
+  "data": {
+    "reason_code": "insufficient_or_stale_evidence",
+    "summary": "Stopped extract-product-evidence without side effects."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-stop-xiwei-extract-product-evidence",
+      "source_type": "human",
+      "source_id": "source-xiwei-extract-product-evidence",
+      "claim": "Evidence is insufficient to complete product_evidence.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.45
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 40,
+    "tool_calls": 0,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": []
+}

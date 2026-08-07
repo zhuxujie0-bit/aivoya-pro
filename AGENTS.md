@@ -16,6 +16,7 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 - `npm run build` — `prisma generate` + `tsc -b` + `vite build`
 - `npm run lint` — ESLint
 - `npm test` — Vitest (jsdom; config in `vite.config.test.ts`)
+- `npm run validate --workspace @aivoya/agent-contracts` — validate all Aivoya agent manifests, skills, schemas, fixtures, tool boundaries, and workflow handoffs
 - `npm run db:generate` / `db:migrate` / `db:studio` — Prisma client generate / migrate dev / studio
 - `npm run dev:whatsapp` — WhatsApp worker entry (`src/server/whatsapp-worker-entry.ts`, uses whatsapp-web.js)
 - LinkedIn sidecar: `cd linkedin-sidecar && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100`
@@ -29,6 +30,7 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 - `src/data/mock.ts` — demo/mock data
 - `prisma/migrations/` — managed by `prisma migrate`; never hand-edit applied migrations
 - `docs/` — architecture diagram (`architecture/aivoya-current-system-flow.mmd`), backend task runbooks/summaries, API catalogs (`aivoya-api-catalog.md`), ops docs
+- `packages/agent-contracts/` — versioned `AGENT.md` and `SKILL.md` contracts for the buyer-acquisition workflow; these contracts extend existing domain services and must not embed vendor-specific provider payloads
 
 ## Environment / providers
 

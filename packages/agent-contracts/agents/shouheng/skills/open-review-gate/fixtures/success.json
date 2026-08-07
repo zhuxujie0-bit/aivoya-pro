@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "shouheng/open-review-gate",
+  "data": {
+    "artifact_id": "artifact-shouheng-open-review-gate",
+    "artifact_type": "human_review_item",
+    "summary": "Completed open-review-gate with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-shouheng-open-review-gate",
+      "source_type": "human",
+      "source_id": "source-shouheng-open-review-gate",
+      "claim": "Validated evidence supports human_review_item.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "feishu/schedule-approved-outreach"
+  ]
+}

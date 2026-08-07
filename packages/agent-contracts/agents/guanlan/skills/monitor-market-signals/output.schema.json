@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "guanlan/monitor-market-signals output",
+  "allOf": [
+    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" }
+  ]
+}

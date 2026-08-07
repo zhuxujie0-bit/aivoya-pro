@@ -1,0 +1,31 @@
+{
+  "status": "completed",
+  "skill_id": "feishu/execute-channel-send",
+  "data": {
+    "artifact_id": "artifact-feishu-execute-channel-send",
+    "artifact_type": "provider_send_acceptance",
+    "summary": "Completed execute-channel-send with traceable evidence.",
+    "provider_acceptance_id": "provider-accepted-001",
+    "approval_id": "review-approved-001",
+    "delivery_state": "accepted"
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-feishu-execute-channel-send",
+      "source_type": "human",
+      "source_id": "source-feishu-execute-channel-send",
+      "claim": "Validated evidence supports provider_send_acceptance.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "feishu/monitor-channel-risk"
+  ]
+}
