@@ -1,0 +1,834 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+// ---------------------------------------------------------------------------
+// Task 3: search & leads persistence (mirrors SearchLeadsRepository records)
+// ---------------------------------------------------------------------------
+
+model SearchJob {
+  id          String   @id
+  tenantId    String   @default("default")
+  queryJson   Json
+  status      String // completed | failed
+  cacheState  String   @default("miss") // miss | search_cache_hit | idempotency_hit
+  resultCount Int      @default(0)
+  sourceIds   Json
+  resultsJson Json
+  error       Json?
+  createdAt   DateTime @default(now())
+  completedAt DateTime?
+
+  @@index([tenantId, createdAt])
+}
+
+model SearchJobKey {
+  id       String  @id @default(cuid())
+  tenantId String  @default("default")
+  kind     String // idempotency | cache
+  key      String
+  jobId    String
+
+  @@unique([tenantId, kind, key])
+}
+
+model SearchSource {
+  id         String   @id
+  tenantId   String   @default("default")
+  providerId String
+  operation  String
+  mode       String // mock | live | manual | cached
+  status     String // completed | failed
+  capturedAt DateTime
+  requestId  String?
+  license    String   @default("")
+  error      Json?
+
+  @@index([tenantId, providerId])
+}
+
+model Company {
+  id             String   @id
+  tenantId       String   @default("default")
+  dedupKey       String
+  name           String
+  normalizedName String
+  importYetiSlug String?
+  domain         String?
+  website        String?
+  phone          String?
+  address        String?
+  country        String?
+  state          String?
+  city           String?
+  category       String?
+  rating         Float?
+  reviewCount    Int?
+  verificationStatus String @default("unknown") // verified | risky | unverified | unknown
+  verificationSource    String?
+  verificationCheckedAt DateTime?
+  sourceIds      Json
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  domains CompanyDomain[]
+
+  @@unique([tenantId, dedupKey])
+  @@index([tenantId])
+}
+
+model Contact {
+  id                 String   @id
+  tenantId           String   @default("default")
+  dedupKey           String
+  companyId          String
+  fullName           String
+  title              String?
+  email              String?
+  phone              String?
+  linkedinUrl        String?
+  verificationStatus String   @default("unknown") // verified | risky | undeliverable | unknown
+  verificationSource    String?
+  verificationCheckedAt DateTime?
+  emailVerifiedAt       DateTime?
+  sourceIds          Json
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@unique([tenantId, dedupKey])
+  @@index([tenantId, companyId])
+  @@index([tenantId, email])
+}
+
+model Lead {
+  id                 String   @id
+  tenantId           String   @default("default")
+  createdByUserId    String?
+  dedupKey           String
+  companyId          String
+  contactId          String?
+  stage              String   @default("new") // new | verified | qualified | in_campaign | disqualified
+  sourceIds          Json
+  evidenceIds        Json
+  scores             Json
+  verificationStatus String   @default("unknown")
+  ownerMemberId           String?
+  currentScoreSnapshotId  String?
+  currentCredibilityScore Float?
+  currentMaturityScore    Float?
+  currentPriorityScore    Float?
+  conversionProbability   Float?
+  conversionState         String    @default("uncalibrated") // uncalibrated | calibrated
+  scoreUpdatedAt          DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  semanticAnalyses LeadSemanticAnalysis[]
+  scoreSnapshots   LeadScoreSnapshot[] @relation("LeadScoreHistory")
+  scoreJobs        LeadScoreJob[]
+  assignments      AssignmentHistory[]
+  quoteTasks       QuoteTask[]
+  owner            WorkspaceMember?    @relation("LeadOwner", fields: [tenantId, ownerMemberId], references: [tenantId, id], onDelete: Restrict)
+  currentScoreSnapshot LeadScoreSnapshot? @relation("CurrentLeadScore", fields: [tenantId, id, currentScoreSnapshotId], references: [tenantId, leadId, id], onDelete: Restrict)
+
+  @@unique([tenantId, dedupKey])
+  @@unique([tenantId, id])
+  @@index([tenantId, stage])
+  @@index([tenantId, createdByUserId])
+  @@index([tenantId, ownerMemberId])
+}
+
+model LeadEvidence {
+  id         String    @id
+  tenantId   String    @default("default")
+  leadId     String?
+  companyId  String
+  contactId  String?
+  providerId String
+  sourceId   String
+  claim      String
+  capturedAt DateTime
+  observedAt DateTime?
+  confidence Float     @default(0)
+  license    String    @default("")
+
+  @@index([tenantId, companyId])
+  @@index([leadId])
+}
+
+model ProviderUsage {
+  id             String   @id
+  tenantId       String   @default("default")
+  providerId     String
+  operation      String
+  credits        Float    @default(0)
+  totalCallCount Int      @default(0)
+  cachedCallCount Int     @default(0)
+  newCallCount   Int      @default(0)
+  status         String // completed | failed | cached
+  requestId      String?
+  searchJobId    String?
+  recordedAt     DateTime @default(now())
+
+  @@index([tenantId, recordedAt])
+}
+
+model VerificationResult {
+  id         String   @id
+  tenantId   String   @default("default")
+  leadId     String
+  providerId String
+  channel    String // email | phone | reverse_evidence
+  status     String
+  sourceId   String   @default("")
+  capturedAt DateTime @default(now())
+
+  @@index([tenantId, leadId])
+}
+
+model LeadStageHistory {
+  id        String   @id
+  tenantId  String   @default("default")
+  leadId    String
+  fromStage String
+  toStage   String
+  reason    String   @default("")
+  changedAt DateTime @default(now())
+
+  @@index([tenantId, leadId])
+}
+
+// ---------------------------------------------------------------------------
+// Task 4: campaigns & email loop
+// ---------------------------------------------------------------------------
+
+model ChannelAccount {
+  id               String    @id @default(cuid())
+  tenantId         String    @default("default")
+  provider         String // gmail | outlook | alibaba-mail | tencent-exmail | netease-mail | custom-smtp
+  email            String
+  displayName      String    @default("")
+  status           String    @default("connected") // connected | warming | paused | error
+  authMode         String    @default("smtp") // oauth | smtp
+  smtpHost         String?
+  smtpPort         Int?
+  imapHost         String?
+  imapPort         Int?
+  security         String    @default("ssl") // ssl | starttls
+  username         String    @default("")
+  encryptedSecret  String    @default("")
+  dailyLimit       Int       @default(40)
+  minDelayMinutes  Int       @default(6)
+  replySyncEnabled Boolean   @default(true)
+  sentToday        Int       @default(0)
+  sentTodayDate    String    @default("") // YYYY-MM-DD in account timezone
+  lastSentAt       DateTime?
+  timezone         String    @default("UTC")
+  lastError        String?
+  lastTestAt       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  emailIngests EmailIngest[]
+
+  @@unique([tenantId, email])
+  @@unique([tenantId, id])
+  @@index([tenantId, status])
+}
+
+model Template {
+  id               String   @id @default(cuid())
+  tenantId         String   @default("default")
+  name             String
+  channel          String   @default("email")
+  currentVersionId String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([tenantId])
+}
+
+model TemplateVersion {
+  id         String   @id @default(cuid())
+  tenantId   String   @default("default")
+  templateId String
+  version    Int
+  subject    String   @default("")
+  body       String
+  variables  Json // extracted {{variable}} names
+  createdAt  DateTime @default(now())
+
+  @@unique([templateId, version])
+  @@index([tenantId, templateId])
+}
+
+model TemplateApproval {
+  id                 String    @id @default(cuid())
+  tenantId           String    @default("default")
+  templateId         String
+  versionId          String
+  allowedVariables   Json
+  audienceConditions Json
+  channel            String    @default("email")
+  sendWindowStart    String? // HH:mm
+  sendWindowEnd      String? // HH:mm
+  timezone           String    @default("UTC")
+  dailyCap           Int       @default(40)
+  validFrom          DateTime  @default(now())
+  validUntil         DateTime?
+  approvedAt         DateTime  @default(now())
+  revokedAt          DateTime?
+
+  @@index([tenantId, templateId])
+}
+
+model Campaign {
+  id                String    @id @default(cuid())
+  tenantId          String    @default("default")
+  name              String
+  channel           String    @default("email")
+  status            String    @default("draft") // draft | running | paused | done
+  pauseReason       String?
+  templateId        String?
+  templateVersionId String?
+  channelAccountId  String?
+  stats             Json?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([tenantId, status])
+}
+
+model CampaignAudience {
+  id         String   @id @default(cuid())
+  tenantId   String   @default("default")
+  campaignId String
+  leadId     String
+  createdAt  DateTime @default(now())
+
+  @@unique([campaignId, leadId])
+  @@index([tenantId, campaignId])
+}
+
+model CampaignStep {
+  id         String   @id @default(cuid())
+  tenantId   String   @default("default")
+  campaignId String
+  position   Int
+  dayOffset  Int      @default(0)
+  subject    String   @default("")
+  body       String
+  createdAt  DateTime @default(now())
+
+  @@unique([campaignId, position])
+}
+
+model SendJob {
+  id               String    @id @default(cuid())
+  tenantId         String    @default("default")
+  campaignId       String
+  leadId           String
+  stepId           String
+  status           String    @default("pending") // pending | sent | failed | cancelled
+  scheduledAt      DateTime  @default(now())
+  retryScheduledAt DateTime?
+  attempts         Int       @default(0)
+  lastError        String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([campaignId, leadId, stepId])
+  @@index([tenantId, status, scheduledAt])
+}
+
+model SendAttempt {
+  id                String   @id @default(cuid())
+  tenantId          String   @default("default")
+  sendJobId         String
+  channelAccountId  String?
+  providerMessageId String?
+  status            String // sent | failed | bounced
+  error             String?
+  attemptedAt       DateTime @default(now())
+
+  @@index([tenantId, sendJobId])
+  @@index([providerMessageId])
+}
+
+model Conversation {
+  id               String   @id @default(cuid())
+  tenantId         String   @default("default")
+  leadId           String?
+  campaignId       String?
+  channel          String // email | linkedin | whatsapp | sms
+  channelAccountId String?
+  ownerUserId      String?
+  externalThreadId String   @default("")
+  customerName     String   @default("")
+  customerCompany  String   @default("")
+  customerHandle   String   @default("")
+  subject          String   @default("")
+  intent           String   @default("一般沟通")
+  language         String   @default("未知")
+  preview          String   @default("")
+  aiDraft          Json?
+  aiNote           String   @default("")
+  classificationConfidence Float @default(0)
+  salesCategory            String?
+  salesCategoryConfidence  Float?
+  classificationDecisionId String?
+  emailIngestId            String?
+  leadLinkStatus           String   @default("unlinked") // unlinked | linked | ambiguous
+  status           String   @default("open") // open | waiting | closed
+  lastMessageAt    DateTime @default(now())
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  classificationDecision EmailClassificationDecision? @relation(fields: [tenantId, classificationDecisionId], references: [tenantId, id], onDelete: Restrict)
+  emailIngest            EmailIngest?                  @relation(fields: [tenantId, emailIngestId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, channel, channelAccountId, externalThreadId])
+  @@index([tenantId, status, lastMessageAt])
+  @@index([tenantId, ownerUserId, status, lastMessageAt])
+  @@index([tenantId, channel, channelAccountId, lastMessageAt])
+  @@index([leadId])
+  @@index([tenantId, salesCategory, lastMessageAt])
+}
+
+model WhatsAppAccount {
+  id                   String    @id @default(cuid())
+  tenantId             String    @default("default")
+  ownerUserId          String
+  sessionKey           String    @unique
+  phoneNumber          String?
+  displayName          String    @default("")
+  status               String    @default("disconnected") // disconnected | connecting | connected | reconnecting | action-required | stopped | deleting | error
+  engine               String    @default("whatsapp-web.js")
+  credentialStorageKey String    @unique
+  dailyLimit           Int       @default(30)
+  sentToday            Int       @default(0)
+  sentTodayDate        String    @default("")
+  lastConnectedAt      DateTime?
+  lastDisconnectedAt   DateTime?
+  lastActivityAt       DateTime?
+  lastError            String?
+  workerId             String?
+  workerHeartbeatAt    DateTime?
+  authAttemptStartedAt    DateTime?
+  authAttemptExpiresAt    DateTime?
+  reconnectAllowedAt      DateTime?
+  consecutiveAuthFailures Int       @default(0)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@index([tenantId, ownerUserId, status])
+  @@index([status, workerHeartbeatAt])
+}
+
+model WhatsAppJob {
+  id               String    @id @default(cuid())
+  tenantId         String    @default("default")
+  accountId        String
+  type             String // start-session | stop-session | delete-session | send-text
+  payload          Json
+  idempotencyKey   String
+  status           String    @default("pending") // pending | processing | completed | retryable | failed
+  attempts         Int       @default(0)
+  maxAttempts      Int       @default(5)
+  availableAt      DateTime  @default(now())
+  lockedAt         DateTime?
+  leaseExpiresAt   DateTime?
+  lockedBy         String?
+  lastError        String?
+  completedAt      DateTime?
+  failedAt         DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([accountId, idempotencyKey])
+  @@index([status, availableAt, leaseExpiresAt])
+  @@index([accountId, status, createdAt])
+}
+
+model WhatsAppEvent {
+  id              String    @id @default(cuid())
+  accountId       String
+  providerEventId String
+  type            String // qr | pairing-code | session-status | message-received | message-ack
+  payload         Json
+  status          String    @default("pending") // pending | processing | completed | failed
+  attempts        Int       @default(0)
+  maxAttempts     Int       @default(5)
+  availableAt     DateTime  @default(now())
+  lockedAt        DateTime?
+  leaseExpiresAt  DateTime?
+  lockedBy        String?
+  processedAt     DateTime?
+  lastError       String?
+  createdAt       DateTime  @default(now())
+
+  @@unique([accountId, providerEventId])
+  @@index([status, availableAt, leaseExpiresAt])
+  @@index([accountId, status, createdAt])
+}
+
+model Message {
+  id                String    @id @default(cuid())
+  tenantId          String    @default("default")
+  conversationId    String
+  channelAccountId  String?
+  channel           String    @default("email")
+  direction         String // incoming | outgoing
+  fromName          String    @default("")
+  fromHandle        String    @default("")
+  toHandle          String    @default("")
+  originalText      String
+  providerMessageId String    @default("")
+  mailboxName       String?
+  uidValidity       String?
+  mailboxUid        String?
+  rfcMessageId      String    @default("")
+  inReplyTo         String    @default("")
+  references        Json?
+  status            String    @default("received") // received | draft-suggested | pending-approval | pending | sending | provider-accepted | sent | delivered | read | manual-review | failed
+  sendAttemptToken  String?
+  sendStartedAt     DateTime?
+  sendReviewRequiredAt DateTime?
+  readAt            DateTime?
+  sentAt            DateTime?
+  receivedAt        DateTime?
+  createdAt         DateTime  @default(now())
+
+  @@unique([channelAccountId, mailboxName, uidValidity, mailboxUid])
+  @@index([conversationId, createdAt])
+  @@index([tenantId, channelAccountId, providerMessageId])
+  @@index([tenantId, channelAccountId, rfcMessageId])
+}
+
+model EmailSyncState {
+  id               String    @id @default(cuid())
+  tenantId         String    @default("default")
+  channelAccountId String
+  mailboxName      String    @default("INBOX")
+  uidValidity      String    @default("")
+  highestUid       String    @default("0")
+  retryUids        Json
+  lastSuccessAt    DateTime?
+  lastError        String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([channelAccountId, mailboxName])
+  @@index([tenantId, channelAccountId])
+}
+
+// ---------------------------------------------------------------------------
+// Unibox CRM scoring and sales-mail filtering
+// ---------------------------------------------------------------------------
+
+model EmailIngest {
+  id                 String    @id @default(cuid())
+  tenantId           String    @default("default")
+  channelAccountId   String
+  mailboxName        String    @default("INBOX")
+  uidValidity        String
+  mailboxUid         String
+  senderAddress      String    @default("")
+  senderName         String    @default("")
+  subject            String    @default("")
+  receivedAt         DateTime?
+  retentionExpiresAt DateTime
+  sourceState        String    @default("available") // available | expired | restore_pending
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  decisions EmailClassificationDecision[]
+  overrides EmailClassificationOverride[]
+  conversations Conversation[]
+  channelAccount ChannelAccount @relation(fields: [tenantId, channelAccountId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, channelAccountId, uidValidity, mailboxUid])
+  @@unique([tenantId, id])
+  @@index([tenantId, retentionExpiresAt])
+  @@index([tenantId, channelAccountId, mailboxName])
+}
+
+model EmailClassificationDecision {
+  id                 String   @id @default(cuid())
+  tenantId           String   @default("default")
+  emailIngestId      String
+  category           String
+  confidence         Float
+  route              String   @default("uncertain") // accepted | excluded | uncertain
+  reasonCodes        Json
+  evidenceReferences Json
+  ruleVersion        String   @default("")
+  classifierVersion  String   @default("")
+  modelVersion       String   @default("")
+  language           String   @default("")
+  createdAt          DateTime @default(now())
+
+  emailIngest EmailIngest                   @relation(fields: [tenantId, emailIngestId], references: [tenantId, id], onDelete: Cascade)
+  overrides   EmailClassificationOverride[]
+  conversations Conversation[]
+
+  @@unique([tenantId, id])
+  @@index([emailIngestId])
+  @@index([tenantId, category, createdAt])
+}
+
+model EmailClassificationOverride {
+  id            String   @id @default(cuid())
+  tenantId      String   @default("default")
+  emailIngestId String
+  decisionId    String?
+  category      String
+  reason        String   @default("")
+  actorMemberId String?
+  createdAt     DateTime @default(now())
+
+  emailIngest EmailIngest                  @relation(fields: [emailIngestId], references: [id], onDelete: Cascade)
+  decision    EmailClassificationDecision? @relation(fields: [decisionId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, emailIngestId, createdAt])
+}
+
+model CompanyDomain {
+  id                 String    @id @default(cuid())
+  tenantId           String    @default("default")
+  companyId          String
+  domain             String
+  normalizedDomain   String
+  verificationStatus String    @default("unknown") // verified | risky | unverified | unknown
+  verificationSource String?
+  verifiedAt         DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, normalizedDomain])
+  @@index([tenantId, companyId])
+}
+
+model LeadSemanticAnalysis {
+  id                 String   @id @default(cuid())
+  tenantId           String   @default("default")
+  leadId             String
+  trigger            String   @default("inbound_email")
+  signals            Json
+  evidenceReferences Json
+  warnings           Json
+  modelVersion       String   @default("")
+  promptVersion      String   @default("")
+  createdAt          DateTime @default(now())
+
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, leadId, createdAt])
+}
+
+model LeadScoreSnapshot {
+  id                    String   @id @default(cuid())
+  tenantId              String   @default("default")
+  leadId                String
+  credibilityScore      Float?
+  maturityScore         Float?
+  priorityScore         Float?
+  conversionProbability Float?
+  conversionState       String   @default("uncalibrated") // uncalibrated | calibrated
+  ruleVersion           String   @default("")
+  modelVersion          String   @default("")
+  promptVersion         String   @default("")
+  trigger               String   @default("inbound_email")
+  evidenceReferences    Json
+  reasons               Json
+  warnings              Json
+  createdAt             DateTime @default(now())
+
+  lead         Lead   @relation("LeadScoreHistory", fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
+  currentLeads Lead[] @relation("CurrentLeadScore")
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, leadId, id])
+  @@index([tenantId, leadId, createdAt])
+}
+
+model LeadScoreJob {
+  id          String    @id @default(cuid())
+  tenantId    String    @default("default")
+  leadId      String
+  dedupeKey   String
+  trigger     String    @default("inbound_email")
+  status      String    @default("pending") // pending | running | completed | failed
+  scheduledAt DateTime  @default(now())
+  lockedAt    DateTime?
+  completedAt DateTime?
+  lastError   String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, dedupeKey])
+  @@index([tenantId, status, scheduledAt])
+  @@index([tenantId, leadId])
+}
+
+model WorkspaceMember {
+  id          String   @id @default(cuid())
+  tenantId    String   @default("default")
+  email       String
+  displayName String   @default("")
+  role        String   @default("member") // admin | member
+  status      String   @default("active") // active | inactive
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  assignedTasks QuoteTask[]
+  assignments   AssignmentHistory[]
+  ownedLeads    Lead[] @relation("LeadOwner")
+
+  @@unique([tenantId, email])
+  @@unique([tenantId, id])
+  @@index([tenantId, status])
+}
+
+model AssignmentHistory {
+  id                    String   @id @default(cuid())
+  tenantId              String   @default("default")
+  leadId                String
+  assigneeMemberId      String
+  previousOwnerMemberId String?
+  reason                String   @default("")
+  createdAt             DateTime @default(now())
+
+  lead           Lead            @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  assigneeMember WorkspaceMember @relation(fields: [assigneeMemberId], references: [id], onDelete: Restrict)
+
+  @@index([tenantId, leadId, createdAt])
+  @@index([tenantId, assigneeMemberId, createdAt])
+}
+
+model QuoteTask {
+  id                   String    @id @default(cuid())
+  tenantId             String    @default("default")
+  leadId               String
+  ownerMemberId        String?
+  sourceConversationId String?
+  status               String    @default("open") // open | in_progress | completed | cancelled
+  dueAt                DateTime?
+  requestedProducts    Json
+  notes                String    @default("")
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  lead  Lead             @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  owner WorkspaceMember? @relation(fields: [ownerMemberId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, leadId, status])
+  @@index([tenantId, ownerMemberId, status])
+}
+
+model Attachment {
+  id          String   @id @default(cuid())
+  tenantId    String   @default("default")
+  messageId   String
+  fileName    String
+  mimeType    String   @default("application/octet-stream")
+  size        Int      @default(0)
+  storagePath String   @default("")
+  createdAt   DateTime @default(now())
+
+  @@index([messageId])
+}
+
+model SuppressionEntry {
+  id        String   @id @default(cuid())
+  tenantId  String   @default("default")
+  email     String
+  reason    String // unsubscribe | hard_bounce | complaint | manual
+  sourceId  String?
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, email])
+}
+
+model UnsubscribeEvent {
+  id         String   @id @default(cuid())
+  tenantId   String   @default("default")
+  email      String
+  leadId     String?
+  campaignId String?
+  token      String   @default("")
+  createdAt  DateTime @default(now())
+
+  @@index([tenantId, email])
+}
+
+model JobRun {
+  id         String    @id @default(cuid())
+  tenantId   String    @default("default")
+  kind       String // send-batch | imap-sync
+  idempotencyKey String?
+  payload    Json
+  runAt      DateTime  @default(now())
+  status     String    @default("pending") // pending | running | done | failed
+  attempts   Int       @default(0)
+  lockedAt   DateTime?
+  lastError  String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@unique([tenantId, kind, idempotencyKey])
+  @@index([status, runAt])
+}
+
+model ReviewItem {
+  id        String   @id @default(cuid())
+  tenantId  String   @default("default")
+  kind      String // quota_insufficient | low_confidence | manual
+  payload   Json
+  status    String   @default("open") // open | approved | dismissed
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId, status])
+}
+
+model InteractionEvent {
+  id        String   @id @default(cuid())
+  tenantId  String   @default("default")
+  leadId    String
+  channel   String // email | linkedin | whatsapp | sms | system
+  type      String // sent | opened | clicked | replied | bounced | unsubscribed | note
+  meta      Json?
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, leadId])
+}
+
+model ContentAsset {
+  id          String   @id @default(cuid())
+  tenantId    String   @default("default")
+  type        String   // poster | product_image | copy | script
+  title       String   @default("")
+  prompt      String   @default("")
+  productId   String?
+  market      String   @default("")
+  channel     String   @default("")
+  role        String   @default("")
+  status      String   @default("draft") // draft | approved
+  textContent String?  // copy/script bodies
+  filePath    String?  // images: data/assets/...
+  mimeType    String?
+  aivoJobId   String?
+  operation   String?
+  provider    String?  // mock | aivo | openai — where the asset was generated
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}

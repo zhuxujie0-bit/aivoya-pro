@@ -45,7 +45,7 @@ export function BuyerIntelligenceProviderSection() {
     <SettingsSection
       id="buyer-intelligence"
       title="买家情报连接"
-      description="真实买家信号、企业核验、联系人补全和职业网络检索由后端统一托管；当前 demo 不消耗外部 credits。"
+      description="真实买家信号、企业核验、联系人补全和 LinkedIn 检索由后端统一托管；当前 demo 不消耗外部 credits。"
     >
       <div className="grid gap-3 md:grid-cols-2">
         {providerStatus.map((provider, index) => {

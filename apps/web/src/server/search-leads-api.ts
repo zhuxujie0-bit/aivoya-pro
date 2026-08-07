@@ -1,4 +1,7 @@
+import { randomUUID } from "node:crypto"
+
 import type { ProviderErrorCategory } from "../lib/buyer-intelligence/contracts"
+import type { RequestActor } from "./request-actor"
 
 export interface SearchLeadsServerEnv {
   TRADE_DATA_PROVIDER?: string
@@ -23,8 +26,10 @@ export interface SearchLeadsServerEnv {
 export type SearchLeadsFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
 const SEARCH_CACHE_VERSION = "task3-provider-chain-v3"
+const MANUAL_CUSTOMER_LICENSE = "User provided business contact; tenant is responsible for source permission."
 
 export interface SearchLeadsServerContext {
+  actor: RequestActor
   env: SearchLeadsServerEnv
   fetch?: SearchLeadsFetch
   now: () => string
@@ -62,6 +67,7 @@ export interface CompanyRecord {
   id: string
   name: string
   normalizedName: string
+  importYetiSlug?: string
   domain?: string
   website?: string
   phone?: string
@@ -121,6 +127,7 @@ export interface LeadRecord {
   evidenceIds: string[]
   scores: LeadScores
   verificationStatus: VerificationStatus
+  createdByUserId?: string
   createdAt: string
   updatedAt: string
 }
@@ -221,6 +228,57 @@ export interface ProviderErrorBody {
   requestId?: string
 }
 
+export interface ManualCustomerInput {
+  company: {
+    name: string
+    website?: string
+    category?: string
+    country?: string
+    state?: string
+    city?: string
+    address?: string
+    phone?: string
+  }
+  contact: {
+    fullName: string
+    title?: string
+    email?: string
+    phone?: string
+    linkedinUrl?: string
+  }
+}
+
+export interface SaveManualCustomerInput {
+  actor: RequestActor
+  customer: ManualCustomerInput
+  source: SearchSource
+  evidence: Omit<LeadEvidence, "companyId" | "contactId" | "leadId">
+  createdAt: string
+}
+
+export interface SaveManualCustomerResult {
+  lead: LeadRecord & {
+    company: CompanyRecord
+    contact: ContactRecord
+    evidence: LeadEvidence[]
+  }
+  duplicate: boolean
+}
+
+export class ManualCustomerConflictError extends Error {
+  constructor() {
+    super("Contact email is already assigned to another company.")
+    this.name = "ManualCustomerConflictError"
+  }
+}
+
+export class ManualCustomerIdentityAmbiguityError extends Error {
+  constructor() {
+    super("Manual customer identity is ambiguous")
+    this.name = "ManualCustomerIdentityAmbiguityError"
+  }
+}
+
 export interface SearchLeadsRepository {
   getJob(id: string): Promise<SearchJobRecord | null>
   saveJob(job: SearchJobRecord, results: SearchLeadResult[]): Promise<void>
@@ -243,6 +301,11 @@ export interface SearchLeadsRepository {
   appendStageHistory(entry: LeadStageHistory): Promise<void>
   listStageHistory(leadId: string): Promise<LeadStageHistory[]>
   updateLeadStage(leadId: string, stage: LeadStage, now: string): Promise<LeadRecord | null>
+  saveManualCustomer(input: SaveManualCustomerInput): Promise<SaveManualCustomerResult>
+}
+
+export interface SearchLeadsRepositoryFactory {
+  forTenant(tenantId: string): SearchLeadsRepository
 }
 
 export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
@@ -250,14 +313,14 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
   const resultsByJob = new Map<string, SearchLeadResult[]>()
   const idempotency = new Map<string, string>()
   const cache = new Map<string, string>()
-  const sources = new Map<string, SearchSource>()
-  const companies = new Map<string, CompanyRecord>()
-  const companyKeys = new Map<string, string>()
-  const contacts = new Map<string, ContactRecord>()
-  const contactKeys = new Map<string, string>()
-  const leads = new Map<string, LeadRecord>()
-  const leadKeys = new Map<string, string>()
-  const evidence = new Map<string, LeadEvidence>()
+  let sources = new Map<string, SearchSource>()
+  let companies = new Map<string, CompanyRecord>()
+  let companyKeys = new Map<string, string>()
+  let contacts = new Map<string, ContactRecord>()
+  let contactKeys = new Map<string, string>()
+  let leads = new Map<string, LeadRecord>()
+  let leadKeys = new Map<string, string>()
+  let evidence = new Map<string, LeadEvidence>()
   const usage: ProviderUsageEntry[] = []
   const stageHistory: LeadStageHistory[] = []
   const verifications: VerificationResult[] = []
@@ -402,16 +465,152 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       leads.set(leadId, updated)
       return updated
     },
+    async saveManualCustomer(input) {
+      const stagedSources = new Map(sources)
+      const stagedCompanies = new Map(companies)
+      const stagedCompanyKeys = new Map(companyKeys)
+      const stagedContacts = new Map(contacts)
+      const stagedContactKeys = new Map(contactKeys)
+      const stagedLeads = new Map(leads)
+      const stagedLeadKeys = new Map(leadKeys)
+      const stagedEvidence = new Map(evidence)
+      const companyInput = normalizeManualCompany(input.customer.company, input.source.id)
+      const companyCandidates = Array.from(stagedCompanies.values()).filter((company) =>
+        manualCompanyIdentityMatches(company, companyInput))
+      const existingCompany = oneManualIdentityCandidate(companyCandidates)
+      const company: CompanyRecord = existingCompany
+        ? {
+            ...existingCompany,
+            ...nonEmptyManualFields(companyInput),
+            sourceIds: uniqueStrings([...existingCompany.sourceIds, input.source.id]),
+            updatedAt: input.createdAt,
+          }
+        : {
+            ...companyInput,
+            id: `company-${randomUUID()}`,
+            createdAt: input.createdAt,
+            updatedAt: input.createdAt,
+          }
+      stagedCompanies.set(company.id, company)
+      stagedCompanyKeys.set(manualCompanyDedupKey(company), company.id)
+
+      const contactInput = normalizeManualContact(input.customer.contact, company.id, input.source.id)
+      const contactCandidates = Array.from(stagedContacts.values()).filter((contact) =>
+        manualContactIdentityMatches(contact, contactInput))
+      const existingContact = oneManualIdentityCandidate(contactCandidates)
+      if (existingContact && contactInput.email && existingContact.companyId !== company.id) {
+        throw new ManualCustomerConflictError()
+      }
+      const contact: ContactRecord = existingContact
+        ? {
+            ...existingContact,
+            ...manualContactUpdateFields(contactInput),
+            verificationStatus: existingContact.verificationStatus,
+            sourceIds: uniqueStrings([...existingContact.sourceIds, input.source.id]),
+            updatedAt: input.createdAt,
+          }
+        : {
+            ...contactInput,
+            id: `contact-${randomUUID()}`,
+            verificationStatus: "unknown",
+            createdAt: input.createdAt,
+            updatedAt: input.createdAt,
+          }
+      stagedContacts.set(contact.id, contact)
+      stagedContactKeys.set(manualContactDedupKey(contact), contact.id)
+
+      const leadKey = manualLeadDedupKey(company.id, contact.id)
+      const existingLead = oneManualIdentityCandidate(Array.from(stagedLeads.values()).filter((lead) =>
+        lead.companyId === company.id && lead.contactId === contact.id))
+      const leadId = existingLead?.id ?? `lead-${randomUUID()}`
+      const manualEvidence: LeadEvidence = {
+        ...input.evidence,
+        leadId,
+        companyId: company.id,
+        contactId: contact.id,
+        providerId: "manual",
+        sourceId: input.source.id,
+        confidence: 0.58,
+        license: MANUAL_CUSTOMER_LICENSE,
+      }
+      stagedSources.set(input.source.id, {
+        ...input.source,
+        providerId: "manual",
+        operation: "manual_customer_entry",
+        mode: "manual",
+        status: "completed",
+        license: MANUAL_CUSTOMER_LICENSE,
+      })
+      stagedEvidence.set(manualEvidence.id, manualEvidence)
+      const lead: LeadRecord = existingLead
+        ? {
+            ...existingLead,
+            sourceIds: uniqueStrings([...existingLead.sourceIds, input.source.id]),
+            evidenceIds: uniqueStrings([...existingLead.evidenceIds, manualEvidence.id]),
+            updatedAt: input.createdAt,
+          }
+        : {
+            id: leadId,
+            companyId: company.id,
+            contactId: contact.id,
+            stage: "new",
+            sourceIds: [input.source.id],
+            evidenceIds: [manualEvidence.id],
+            scores: scoreLeadCandidate({ company, contact, evidence: [manualEvidence] }),
+            verificationStatus: "unknown",
+            createdByUserId: input.actor.userId,
+            createdAt: input.createdAt,
+            updatedAt: input.createdAt,
+          }
+      stagedLeads.set(lead.id, lead)
+      stagedLeadKeys.set(leadKey, lead.id)
+
+      sources = stagedSources
+      companies = stagedCompanies
+      companyKeys = stagedCompanyKeys
+      contacts = stagedContacts
+      contactKeys = stagedContactKeys
+      leads = stagedLeads
+      leadKeys = stagedLeadKeys
+      evidence = stagedEvidence
+      return {
+        duplicate: Boolean(existingLead),
+        lead: {
+          ...lead,
+          company,
+          contact,
+          evidence: lead.evidenceIds.flatMap((id) => {
+            const item = stagedEvidence.get(id)
+            return item ? [item] : []
+          }),
+        },
+      }
+    },
+  }
+}
+
+export function createInMemorySearchLeadsRepositoryFactory(): SearchLeadsRepositoryFactory {
+  const repositories = new Map<string, SearchLeadsRepository>()
+  return {
+    forTenant(tenantId) {
+      const existing = repositories.get(tenantId)
+      if (existing) return existing
+      const created = createInMemorySearchLeadsRepository()
+      repositories.set(tenantId, created)
+      return created
+    },
   }
 }
 
 export function createSearchLeadsServerContext(input: {
+  actor?: RequestActor
   env?: SearchLeadsServerEnv
   fetch?: SearchLeadsFetch
   now?: () => string
   repository?: SearchLeadsRepository
 } = {}): SearchLeadsServerContext {
   return {
+    actor: input.actor ?? { tenantId: "default", userId: "development-user", role: "sales" },
     env: input.env ?? {},
     fetch: input.fetch ?? defaultFetch(),
     now: input.now ?? (() => new Date().toISOString()),
@@ -512,7 +711,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     }
   }
 
-  const discoveryProvider = createCompanyDiscoveryProvider(context)
+  const discoveryProvider = createCompanyDiscoveryProvider(context, parsed.input)
   const verificationProvider = createOutscraperProvider(context)
   const enrichmentProvider = createApolloProvider(context)
   const jobId = `search-job-${stableHash(`${parsed.input.query}:${idempotencyKey}`)}`
@@ -719,9 +918,66 @@ async function handleGetLead(leadId: string, context: SearchLeadsServerContext):
 async function handleCreateLead(request: Request, context: SearchLeadsServerContext): Promise<Response> {
   const body = await readJsonBody(request)
   const row = recordValue(body)
-  const result = await persistImportedRow(csvRowFromRecord(row), 1, "manual", context)
-  if (result.error) return jsonResponse({ ok: false, error: providerError("task3", "validation_failed", result.error, false) }, 400)
-  return jsonResponse({ ok: true, lead: result.lead }, result.duplicate ? 200 : 201)
+  let customer: ManualCustomerInput
+  try {
+    customer = typeof row.company === "string"
+      ? parseLegacyManualCustomerBody(row)
+      : parseManualCustomerBody(body)
+  } catch (error) {
+    if (error instanceof ManualCustomerValidationError) {
+      return jsonResponse({
+        ok: false,
+        error: providerError("task3", "validation_failed", `${error.field}: ${error.message}`, false),
+      }, 400)
+    }
+    throw error
+  }
+
+  const createdAt = context.now()
+  const license = "User provided business contact; tenant is responsible for source permission."
+  const source: SearchSource = {
+    id: `source-manual-${randomUUID()}`,
+    providerId: "manual",
+    operation: "manual_customer_entry",
+    mode: "manual",
+    status: "completed",
+    capturedAt: createdAt,
+    license,
+  }
+  const evidence: SaveManualCustomerInput["evidence"] = {
+    id: `evidence-manual-${randomUUID()}`,
+    providerId: "manual",
+    sourceId: source.id,
+    claim: "Customer and primary contact supplied manually by an authorized tenant user.",
+    capturedAt: createdAt,
+    confidence: 0.58,
+    license,
+  }
+  let result: SaveManualCustomerResult
+  try {
+    result = await context.repository.saveManualCustomer({
+      actor: context.actor,
+      customer,
+      source,
+      evidence,
+      createdAt,
+    })
+  } catch (error) {
+    if (error instanceof ManualCustomerConflictError) {
+      return jsonResponse({
+        ok: false,
+        error: providerError("task3", "duplicate_request", "Contact email is already assigned to another company.", false),
+      }, 409)
+    }
+    if (error instanceof ManualCustomerIdentityAmbiguityError) {
+      return jsonResponse({
+        ok: false,
+        error: providerError("task3", "duplicate_request", "Manual customer matches multiple existing records.", false),
+      }, 409)
+    }
+    throw error
+  }
+  return jsonResponse({ ok: true, lead: result.lead, duplicate: result.duplicate }, result.duplicate ? 200 : 201)
 }
 
 async function handleImportLeads(request: Request, context: SearchLeadsServerContext): Promise<Response> {
@@ -778,6 +1034,7 @@ async function persistImportedRow(
   const companyResult = await context.repository.upsertCompany({
     name: row.company,
     normalizedName: normalizeName(row.company),
+    importYetiSlug: cleanString(row.importYetiSlug),
     domain: normalizeDomain(row.website),
     website: normalizeUrl(row.website),
     phone: cleanString(row.phone),
@@ -906,12 +1163,23 @@ class SearchLeadProviderError extends Error {
   }
 }
 
-function createCompanyDiscoveryProvider(context: SearchLeadsServerContext) {
+function createCompanyDiscoveryProvider(context: SearchLeadsServerContext, input: SearchJobInput) {
+  const leadProvider = normalizeProviderName(context.env.LEAD_SEARCH_PROVIDER, "mock")
+  if (shouldPreferLocalBusinessSearch(input) && leadProvider === "outscraper") {
+    return createOutscraperProvider(context)
+  }
   const provider = normalizeProviderName(context.env.TRADE_DATA_PROVIDER, "")
   if (provider === "importyeti" || (!provider && cleanString(context.env.IMPORTYETI_API_KEY))) {
     return createImportYetiCompanyProvider(context)
   }
   return createOutscraperProvider(context)
+}
+
+function shouldPreferLocalBusinessSearch(input: SearchJobInput): boolean {
+  const country = normalizeName(input.country ?? "")
+  if (country && !countriesMatch(country, "united states")) return true
+  const searchText = normalizeName([input.query, input.buyerType, input.location].filter(Boolean).join(" "))
+  return /\b(laundromat|laundromats|laundry|restaurant|restaurants|contractor|contractors|clinic|clinics|salon|salons|retailer|retailers|store|stores|shop|shops|local|nearby|owners?|under\s+\d+\s+employees?)\b/.test(searchText)
 }
 
 function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
@@ -983,7 +1251,7 @@ function createOutscraperProvider(context: SearchLeadsServerContext) {
     }> {
       const provider = normalizeProviderName(context.env.LEAD_SEARCH_PROVIDER, "mock")
       if (provider !== "outscraper") {
-        return mockSearch(input, jobId, context)
+        throw new SearchLeadProviderError(providerError("outscraper", "missing_config", "Live customer search requires LEAD_SEARCH_PROVIDER=outscraper and OUTSCRAPER_API_KEY.", false))
       }
       const apiKey = cleanString(context.env.OUTSCRAPER_API_KEY)
       if (!apiKey) throw new SearchLeadProviderError(providerError("outscraper", "missing_config", "Outscraper API key is required for live Customer Search.", false))
@@ -1099,44 +1367,6 @@ function createOutscraperProvider(context: SearchLeadsServerContext) {
   }
 }
 
-function mockSearch(input: SearchJobInput, jobId: string, context: SearchLeadsServerContext) {
-  const source: SearchSource = {
-    id: `source-${stableHash(`${jobId}:mock`)}`,
-    providerId: "mock-search",
-    operation: "google_maps_search",
-    mode: "mock",
-    status: "completed",
-    capturedAt: context.now(),
-    license: "Local development fixture. Do not present as live provider data.",
-  }
-  const companyName = `${titleCase(input.query.split(/\s+/).slice(0, 2).join(" ")) || "Export Buyer"} Demo Co`
-  return {
-    companies: [{
-      name: companyName,
-      normalizedName: normalizeName(companyName),
-      domain: `${normalizeName(companyName).replace(/\s+/g, "")}.example`,
-      website: `https://${normalizeName(companyName).replace(/\s+/g, "")}.example`,
-      phone: "+1 555-0100",
-      country: input.country || "United States",
-      city: input.location?.split(",")[0],
-      category: "Importer distributor",
-      rating: 4.5,
-      reviewCount: 24,
-    }],
-    source,
-    usage: usageEntry({
-      providerId: "mock-search",
-      operation: "google_maps_search",
-      status: "completed",
-      totalCallCount: 1,
-      newCallCount: 1,
-      cachedCallCount: 0,
-      searchJobId: jobId,
-      now: context.now(),
-    }),
-  }
-}
-
 function normalizeImportYetiCompanies(payload: unknown, input: SearchJobInput): CompanyCandidate[] {
   return unwrapRows(payload).map((raw) => {
     const row = recordValue(raw)
@@ -1152,9 +1382,11 @@ function normalizeImportYetiCompanies(payload: unknown, input: SearchJobInput): 
     const website = firstString(row, ["company_website", "website", "site", "domain", "company_domain"])
     const address = firstString(row, ["company_address", "full_address", "address", "location"])
     const normalizedName = normalizeName(name)
+    const importYetiSlug = resolveImportYetiSlug(row)
     return {
       name,
       normalizedName,
+      importYetiSlug,
       domain: normalizeDomain(website),
       website: normalizeUrl(website),
       address,
@@ -1535,7 +1767,7 @@ function buildSearchEvidence(input: {
   return items
 }
 
-function scoreLeadCandidate(input: {
+export function scoreLeadCandidate(input: {
   company: CompanyRecord
   contact?: ContactRecord
   evidence: LeadEvidence[]
@@ -1811,6 +2043,7 @@ function parseCsv(text: string): CsvLeadRow[] {
 interface CsvLeadRow {
   company: string
   website: string
+  importYetiSlug: string
   contact: string
   email: string
   title: string
@@ -1825,6 +2058,7 @@ function csvRowFromRecord(row: Record<string, unknown>): CsvLeadRow {
   return {
     company: firstString(row, ["company", "company_name", "公司"]),
     website: firstString(row, ["website", "domain", "site", "官网"]),
+    importYetiSlug: firstString(row, ["importYetiSlug", "import_yeti_slug", "company_slug", "slug"]),
     contact: firstString(row, ["contact", "name", "full_name", "联系人"]),
     email: firstString(row, ["email", "邮箱"]),
     title: firstString(row, ["title", "position", "职位"]),
@@ -1963,6 +2197,7 @@ function mergeCompanyCandidate(primary: CompanyCandidate, verification: CompanyC
   if (!verification || !isCompanyVerificationMatch(primary, verification)) return primary
   const merged: CompanyCandidate = {
     ...primary,
+    importYetiSlug: primary.importYetiSlug || verification.importYetiSlug,
     domain: verification.domain || primary.domain,
     website: verification.website || primary.website,
     phone: verification.phone || primary.phone,
@@ -1979,6 +2214,23 @@ function mergeCompanyCandidate(primary: CompanyCandidate, verification: CompanyC
     name: primary.name || verification.name,
     normalizedName: normalizeName(primary.name || verification.name),
   }
+}
+
+function resolveImportYetiSlug(row: Record<string, unknown>): string | undefined {
+  return normalizeImportYetiSlug(
+    firstString(row, ["importYetiSlug", "import_yeti_slug", "company_slug", "slug", "key", "company_key"]) ||
+    firstString(row, ["company_link", "company_url", "url", "link", "href"]),
+  )
+}
+
+function normalizeImportYetiSlug(value: string | undefined): string | undefined {
+  const clean = cleanString(value)
+  if (!clean) return undefined
+  const withoutQuery = clean.split(/[?#]/)[0]?.replace(/\/+$/, "") || clean
+  const companyPathMatch = withoutQuery.match(/(?:^|\/)company\/([^/]+)$/i)
+  const candidate = companyPathMatch?.[1] || (withoutQuery.includes("/") ? withoutQuery.split("/").filter(Boolean).pop() : withoutQuery)
+  const slug = cleanString(candidate).toLowerCase()
+  return /^[a-z0-9][a-z0-9-]*$/.test(slug) && /[a-z]/.test(slug) ? slug : undefined
 }
 
 function isCompanyVerificationMatch(primary: CompanyCandidate, verification: CompanyCandidate): boolean {
@@ -2038,13 +2290,17 @@ function matchesRequestedLocation(company: CompanyCandidate, input: SearchJobInp
     ["illinois", "il"],
     ["pennsylvania", "pa"],
     ["connecticut", "ct"],
+    ["ontario", "on"],
+    ["quebec", "qc"],
+    ["british columbia", "bc"],
+    ["alberta", "ab"],
   ]
   const requestedState = targetStates.find(([name, abbr]) => requested.includes(name) || requested.split(" ").includes(abbr))
   if (requestedState && !state && !address) return false
   if (requestedState && !requestedState.some((token) => state === token || state.includes(token) || address.includes(token))) {
     return false
   }
-  const cityHints = ["little rock", "dallas", "los angeles", "chicago", "houston", "miami", "detroit", "philadelphia", "new york"]
+  const cityHints = ["little rock", "dallas", "los angeles", "chicago", "houston", "miami", "detroit", "philadelphia", "new york", "toronto", "vancouver", "montreal", "calgary", "ottawa"]
   const requestedCity = cityHints.find((hint) => requested.includes(hint))
   if (requestedCity && !city && !address) return false
   if (requestedCity && !city.includes(requestedCity) && !address.includes(requestedCity)) {
@@ -2177,20 +2433,128 @@ function emptyCompany(id: string): CompanyRecord {
   }
 }
 
-function companyDedupKey(input: Pick<CompanyRecord, "domain" | "name" | "address" | "phone">): string {
+function normalizeManualCompany(
+  input: ManualCustomerInput["company"],
+  sourceId: string,
+): Omit<CompanyRecord, "id" | "createdAt" | "updatedAt"> {
+  const name = cleanString(input.name)
+  const website = cleanString(input.website) || undefined
+  return {
+    name,
+    normalizedName: normalizeName(name),
+    domain: normalizeDomain(website),
+    website,
+    category: cleanString(input.category) || undefined,
+    country: cleanString(input.country) || undefined,
+    state: cleanString(input.state) || undefined,
+    city: cleanString(input.city) || undefined,
+    address: cleanString(input.address) || undefined,
+    phone: cleanString(input.phone) || undefined,
+    sourceIds: [sourceId],
+  }
+}
+
+function normalizeManualContact(
+  input: ManualCustomerInput["contact"],
+  companyId: string,
+  sourceId: string,
+): Omit<ContactRecord, "id" | "createdAt" | "updatedAt"> {
+  return {
+    companyId,
+    fullName: cleanString(input.fullName),
+    title: cleanString(input.title) || undefined,
+    email: cleanString(input.email).toLowerCase() || undefined,
+    phone: cleanString(input.phone) || undefined,
+    linkedinUrl: cleanString(input.linkedinUrl) || undefined,
+    verificationStatus: "unknown",
+    sourceIds: [sourceId],
+  }
+}
+
+function manualContactUpdateFields(
+  input: Omit<ContactRecord, "id" | "createdAt" | "updatedAt">,
+): Partial<Pick<ContactRecord, "fullName" | "title" | "email" | "phone" | "linkedinUrl">> {
+  return nonEmptyManualFields({
+    fullName: input.fullName,
+    title: input.title,
+    email: input.email,
+    phone: input.phone,
+    linkedinUrl: input.linkedinUrl,
+  })
+}
+
+function manualCompanyDedupKey(input: Pick<CompanyRecord, "domain" | "name" | "country">): string {
+  return input.domain
+    ? `domain:${input.domain}`
+    : `name-country:${normalizeName(input.name)}:${normalizeName(input.country ?? "")}`
+}
+
+function manualContactDedupKey(input: Pick<ContactRecord, "companyId" | "fullName" | "email" | "phone">): string {
+  return input.email
+    ? `email:${input.email.toLowerCase()}`
+    : `company-name-phone:${input.companyId}:${normalizeName(input.fullName)}:${normalizePhone(input.phone ?? "")}`
+}
+
+function manualLeadDedupKey(companyId: string, contactId: string): string {
+  return `company-contact:${companyId}:${contactId}`
+}
+
+function manualCompanyIdentityMatches(
+  candidate: Pick<CompanyRecord, "domain" | "name" | "country">,
+  input: Pick<CompanyRecord, "domain" | "name" | "country">,
+): boolean {
+  const domainMatches = Boolean(input.domain && candidate.domain?.toLowerCase() === input.domain.toLowerCase())
+  const candidateCountry = normalizeName(candidate.country ?? "")
+  const inputCountry = normalizeName(input.country ?? "")
+  const fallbackMatches = normalizeName(candidate.name) === normalizeName(input.name)
+    && (!candidateCountry || !inputCountry || candidateCountry === inputCountry)
+  return domainMatches || fallbackMatches
+}
+
+function manualContactIdentityMatches(
+  candidate: Pick<ContactRecord, "companyId" | "fullName" | "email" | "phone">,
+  input: Pick<ContactRecord, "companyId" | "fullName" | "email" | "phone">,
+): boolean {
+  const emailMatches = Boolean(input.email && candidate.email?.toLowerCase() === input.email.toLowerCase())
+  const candidatePhone = normalizePhone(candidate.phone ?? "")
+  const inputPhone = normalizePhone(input.phone ?? "")
+  const fallbackMatches = candidate.companyId === input.companyId
+    && normalizeName(candidate.fullName) === normalizeName(input.fullName)
+    && (!candidatePhone || !inputPhone || candidatePhone === inputPhone)
+  return emailMatches || fallbackMatches
+}
+
+function oneManualIdentityCandidate<T>(candidates: T[]): T | undefined {
+  if (candidates.length > 1) throw new ManualCustomerIdentityAmbiguityError()
+  return candidates[0]
+}
+
+function normalizePhone(value: string): string {
+  return value.replace(/\D/g, "")
+}
+
+function nonEmptyManualFields<T extends Record<string, unknown>>(input: T): Partial<T> {
+  return Object.fromEntries(Object.entries(input).filter(([, value]) => {
+    if (typeof value === "string") return value.length > 0
+    if (Array.isArray(value)) return value.length > 0
+    return value !== undefined && value !== null
+  })) as Partial<T>
+}
+
+export function companyDedupKey(input: Pick<CompanyRecord, "domain" | "name" | "address" | "phone">): string {
   if (input.domain) return `domain:${normalizeDomain(input.domain)}`
   if (input.phone) return `phone:${digits(input.phone)}`
   return `name-address:${normalizeName(input.name)}:${normalizeName(input.address ?? "")}`
 }
 
-function contactDedupKey(input: Pick<ContactRecord, "companyId" | "fullName" | "email" | "linkedinUrl" | "phone">): string {
+export function contactDedupKey(input: Pick<ContactRecord, "companyId" | "fullName" | "email" | "linkedinUrl" | "phone">): string {
   if (input.email) return `email:${input.email.toLowerCase()}`
   if (input.linkedinUrl) return `linkedin:${input.linkedinUrl.toLowerCase()}`
   if (input.phone) return `phone:${digits(input.phone)}`
   return `company-name:${input.companyId}:${normalizeName(input.fullName)}`
 }
 
-function leadDedupKey(input: Pick<LeadRecord, "companyId" | "contactId">): string {
+export function leadDedupKey(input: Pick<LeadRecord, "companyId" | "contactId">): string {
   return `${input.companyId}:${input.contactId ?? "company"}`
 }
 
@@ -2257,6 +2621,137 @@ function normalizeProviderName(value: string | undefined, fallback: string): str
 
 function normalizeName(value: string): string {
   return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim()
+}
+
+class ManualCustomerValidationError extends Error {
+  readonly field: string
+
+  constructor(field: string, message: string) {
+    super(message)
+    this.name = "ManualCustomerValidationError"
+    this.field = field
+  }
+}
+
+function parseManualCustomerBody(value: unknown): ManualCustomerInput {
+  const body = recordValue(value)
+  const company = recordValue(body.company)
+  const contact = recordValue(body.contact)
+  return {
+    company: withoutUndefined({
+      name: boundedString(company.name, "company.name", 160, true)!,
+      website: normalizeOptionalUrl(company.website, "company.website"),
+      category: boundedString(company.category, "company.category", 120),
+      country: boundedString(company.country, "company.country", 120),
+      state: boundedString(company.state, "company.state", 120),
+      city: boundedString(company.city, "company.city", 120),
+      address: boundedString(company.address, "company.address", 500),
+      phone: boundedString(company.phone, "company.phone", 120),
+    }),
+    contact: withoutUndefined({
+      fullName: boundedString(contact.fullName, "contact.fullName", 160, true)!,
+      title: boundedString(contact.title, "contact.title", 120),
+      email: normalizeBusinessEmail(contact.email),
+      phone: boundedString(contact.phone, "contact.phone", 120),
+      linkedinUrl: normalizeOptionalUrl(contact.linkedinUrl, "contact.linkedinUrl"),
+    }),
+  }
+}
+
+function parseLegacyManualCustomerBody(body: Record<string, unknown>): ManualCustomerInput {
+  return parseManualCustomerBody({
+    company: {
+      name: body.company,
+      website: normalizeLegacyWebsite(body.website),
+      country: body.country,
+      state: body.state,
+      city: body.city,
+      phone: body.phone,
+    },
+    contact: {
+      fullName: cleanString(body.contact) || "联系人待确认",
+      title: body.title,
+      email: body.email,
+      phone: body.phone,
+    },
+  })
+}
+
+function normalizeLegacyWebsite(value: unknown): string | undefined {
+  const normalized = boundedString(value, "company.website", 2_048)
+  if (!normalized) return undefined
+  if (/^https?:\/\//i.test(normalized)) {
+    return normalizeOptionalUrl(normalized, "company.website")
+  }
+  if (/^[a-z][a-z\d+.-]*:/i.test(normalized)) {
+    throw new ManualCustomerValidationError("company.website", "must use http or https.")
+  }
+  return normalizeOptionalUrl(`https://${normalized}`, "company.website")
+}
+
+function normalizeOptionalUrl(value: unknown, field: string): string | undefined {
+  const normalized = boundedString(value, field, 2_048)
+  if (!normalized) return undefined
+  let url: URL
+  try {
+    url = new URL(normalized)
+  } catch {
+    throw new ManualCustomerValidationError(field, "must be a valid http or https URL.")
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new ManualCustomerValidationError(field, "must use http or https.")
+  }
+  return normalized
+}
+
+function normalizeBusinessEmail(value: unknown): string | undefined {
+  const normalized = boundedString(value, "contact.email", 254)?.toLowerCase()
+  if (!normalized) return undefined
+  const separator = normalized.lastIndexOf("@")
+  const local = normalized.slice(0, separator)
+  const domain = normalized.slice(separator + 1)
+  const localIsPlausible = /^[^\s@.]+(?:\.[^\s@.]+)*$/u.test(local)
+  const labels = domain.split(".")
+  const domainIsPlausible = domain.length <= 253 &&
+    labels.length >= 2 &&
+    labels.every((label) => label.length >= 1 &&
+      label.length <= 63 &&
+      /^[a-z\d-]+$/.test(label) &&
+      !label.startsWith("-") &&
+      !label.endsWith("-")) &&
+    /[a-z]/.test(labels.at(-1) ?? "")
+  if (separator <= 0 || !localIsPlausible || !domainIsPlausible) {
+    throw new ManualCustomerValidationError("contact.email", "must be a valid business email address.")
+  }
+  return normalized
+}
+
+function boundedString(
+  value: unknown,
+  field: string,
+  max: number,
+  required = false,
+): string | undefined {
+  if (value === undefined || value === null || value === "") {
+    if (required) throw new ManualCustomerValidationError(field, "is required.")
+    return undefined
+  }
+  if (typeof value !== "string") {
+    throw new ManualCustomerValidationError(field, "must be a string.")
+  }
+  const normalized = value.trim().replace(/\s+/g, " ")
+  if (!normalized) {
+    if (required) throw new ManualCustomerValidationError(field, "is required.")
+    return undefined
+  }
+  if (normalized.length > max) {
+    throw new ManualCustomerValidationError(field, `must be ${max} characters or fewer.`)
+  }
+  return normalized
+}
+
+function withoutUndefined<T extends Record<string, unknown>>(input: T): T {
+  return Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined)) as T
 }
 
 function normalizeUrl(value: string | undefined): string | undefined {
@@ -2333,11 +2828,11 @@ function numberValue(value: unknown): number | undefined {
   return undefined
 }
 
-function uniqueStrings(values: string[]): string[] {
+export function uniqueStrings(values: string[]): string[] {
   return Array.from(new Set(values.map(cleanString).filter(Boolean)))
 }
 
-function withoutEmpty<T extends Record<string, unknown>>(input: T): Partial<T> {
+export function withoutEmpty<T extends Record<string, unknown>>(input: T): Partial<T> {
   return Object.fromEntries(Object.entries(input).filter(([, value]) => {
     if (typeof value === "string") return value.trim().length > 0
     if (Array.isArray(value)) return value.length > 0
@@ -2349,7 +2844,7 @@ function digits(value: string): string {
   return value.replace(/\D/g, "")
 }
 
-function stableHash(value: string): string {
+export function stableHash(value: string): string {
   let hash = 2166136261
   for (let index = 0; index < value.length; index += 1) {
     hash ^= value.charCodeAt(index)
@@ -2365,10 +2860,6 @@ function clampInt(value: number | undefined, min: number, max: number): number {
 
 function clampScore(value: number): number {
   return Math.min(100, Math.max(0, Math.round(value)))
-}
-
-function titleCase(value: string): string {
-  return value.replace(/\w\S*/g, (word) => `${word.charAt(0).toUpperCase()}${word.slice(1).toLowerCase()}`)
 }
 
 function currentIsoFallback(value: string): string {

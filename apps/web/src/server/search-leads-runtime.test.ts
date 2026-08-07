@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { createSearchLeadsRuntime, isSearchLeadsApiPath } from "./search-leads-runtime"
+import { createInMemorySearchLeadsRepositoryFactory } from "./search-leads-api"
 
 function apiRequest(path: string, init: RequestInit = {}) {
   return new Request(`https://aivoya.test${path}`, init)
@@ -37,5 +38,66 @@ describe("Task 3 search leads runtime", () => {
 
     expect(leadsResponse.status).toBe(200)
     expect(leadsBody.leads).toHaveLength(1)
+  })
+
+  it("selects a stable tenant repository after resolving each request actor", async () => {
+    const repositoryFactory = createInMemorySearchLeadsRepositoryFactory()
+    const tenantA = repositoryFactory.forTenant("tenant-a")
+    const company = (await tenantA.upsertCompany({
+      name: "Tenant A Supply",
+      normalizedName: "tenant a supply",
+      sourceIds: [],
+    })).company
+    await tenantA.upsertLead({
+      companyId: company.id,
+      stage: "new",
+      sourceIds: [],
+      evidenceIds: [],
+      scores: { credibility: 1, maturity: 1, priority: 1, reasons: [] },
+      verificationStatus: "unknown",
+    })
+    const runtime = createSearchLeadsRuntime({
+      repositoryFactory,
+      actorResolver: {
+        async resolve(request) {
+          return request.headers.get("x-tenant") === "tenant-a"
+            ? { tenantId: "tenant-a", userId: "sales-a", role: "sales" as const }
+            : { tenantId: "tenant-b", userId: "sales-b", role: "sales" as const }
+        },
+      },
+    })
+
+    const tenantAResponse = await runtime.handle(apiRequest("/api/v1/leads", {
+      headers: { "x-tenant": "tenant-a" },
+    }))
+    const tenantBResponse = await runtime.handle(apiRequest("/api/v1/leads", {
+      headers: { "x-tenant": "tenant-b" },
+    }))
+
+    expect((await tenantAResponse.json() as { leads: unknown[] }).leads).toHaveLength(1)
+    expect((await tenantBResponse.json() as { leads: unknown[] }).leads).toEqual([])
+  })
+
+  it("sanitizes actor-resolution rejection before selecting a repository", async () => {
+    const runtime = createSearchLeadsRuntime({
+      actorResolver: {
+        async resolve() {
+          throw new Error("session token secret at /Users/winston/private")
+        },
+      },
+      repositoryFactory: {
+        forTenant() {
+          throw new Error("repository must not be selected")
+        },
+      },
+    })
+
+    const response = await runtime.handle(apiRequest("/api/v1/leads"))
+    const serialized = JSON.stringify(await response.json())
+
+    expect(response.status).toBe(500)
+    expect(serialized).toContain("客户搜索服务暂时不可用")
+    expect(serialized).not.toContain("session token")
+    expect(serialized).not.toContain("/Users/winston")
   })
 })

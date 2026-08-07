@@ -1,43 +1,21 @@
 import { useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { History, Plus, Radar } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import { EmptyState, PageHeader, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
-import { CUSTOMERS } from '@/data/mock'
-import {
-  getBuyerCampaignHandoffs,
-  getSavedBuyerLeads,
-  runBuyerIntelligenceSearch,
-  saveBuyerCampaignHandoff,
-  saveBuyerToLeadPool,
-  type DemoBuyerSearchRun,
-} from '@/lib/buyer-intelligence'
-import { DEFAULT_QUERY, buildStrategy, type SearchStrategy } from '@/components/pages/search/data'
+import { DEFAULT_QUERY, buildStrategy, buildTask3SearchInput, type SearchStrategy } from '@/components/pages/search/data'
 import { SearchHero } from '@/components/pages/search/SearchHero'
 import { StrategyCard } from '@/components/pages/search/StrategyCard'
 import { SearchProgress } from '@/components/pages/search/SearchProgress'
 import { ResultMap } from '@/components/pages/search/ResultMap'
 import { ResultList } from '@/components/pages/search/ResultList'
 import { CompanyDrawer } from '@/components/pages/search/CompanyDrawer'
-import { BuyerWorkflowStatusStrip } from '@/components/pages/search/BuyerWorkflowStatusStrip'
 import {
-  buyerRunToCustomers,
-  buyerRunToDossiers,
-  buyerRunToResultProfiles,
-  buyerRunToSearchStrategy,
-  buyerRunToWorkflowSteps,
-} from '@/components/pages/search/buyer-workflow-adapter'
-import {
-  estimateSearchBeforeExecution,
-  prepareBuyerCampaignDraft,
-  prepareBuyerLeadVerification,
   resolveConnectedBuyerApiBaseUrl,
-  type BuyerSearchUsageEstimateResult,
 } from '@/components/pages/search/buyer-connected-workflow'
 import { createSearchLeadJob, createTask3Lead } from '@/lib/search-leads/client'
-import { publicProviderLabel, redactProviderNames } from '@/lib/user-facing-provider-labels'
+import { redactProviderNames } from '@/lib/user-facing-provider-labels'
 import {
   task3DisplayResultsToCustomers,
   task3DisplayResultsToDossiers,
@@ -57,23 +35,16 @@ type Task3SearchState =
 
 /** 客户搜索（search.md：自然语言 → 策略 → 进度 → 可解释结果 → 详情抽屉） */
 export default function Search() {
-  const navigate = useNavigate()
   const [phase, setPhase] = useState<Phase>('idle')
   const [query, setQuery] = useState(DEFAULT_QUERY)
   const [strategy, setStrategy] = useState<SearchStrategy | null>(null)
-  const [workflowRun, setWorkflowRun] = useState<DemoBuyerSearchRun | null>(null)
-  const [savedBuyerIds, setSavedBuyerIds] = useState<ReadonlySet<string>>(new Set())
   const [campaignDraftBuyerIds, setCampaignDraftBuyerIds] = useState<ReadonlySet<string>>(new Set())
   const [drawerId, setDrawerId] = useState<string | null>(null)
   const [isGenerating, setIsGenerating] = useState(false)
-  const [usageEstimate, setUsageEstimate] = useState<BuyerSearchUsageEstimateResult | null>(null)
   const [task3Search, setTask3Search] = useState<Task3SearchState>({ status: 'idle', results: [], savedIds: new Set() })
   const [task3SavingIds, setTask3SavingIds] = useState<ReadonlySet<string>>(new Set())
   const inputRef = useRef<HTMLInputElement>(null)
   const task3RunRef = useRef(0)
-  const buyerApiConfig = useMemo(() => ({
-    apiBaseUrl: resolveConnectedBuyerApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
-  }), [])
   const task3ApiConfig = useMemo(() => ({
     apiBaseUrl: resolveConnectedBuyerApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
   }), [])
@@ -81,87 +52,43 @@ export default function Search() {
 
   const results = useMemo(() => {
     if (task3Primary) return task3DisplayResultsToCustomers(task3Search.results)
-    if (workflowRun) return buyerRunToCustomers(workflowRun)
-    if (!strategy) return []
-    return strategy.resultIds
-      .map((id) => CUSTOMERS.find((c) => c.id === id))
-      .filter((c): c is (typeof CUSTOMERS)[number] => Boolean(c))
-  }, [strategy, task3Primary, task3Search.results, workflowRun])
+    return []
+  }, [task3Primary, task3Search.results])
 
   const resultProfiles = useMemo(
     () => {
       if (task3Primary) return task3DisplayResultsToProfiles(task3Search.results)
-      return workflowRun ? buyerRunToResultProfiles(workflowRun) : undefined
+      return undefined
     },
-    [task3Primary, task3Search.results, workflowRun],
+    [task3Primary, task3Search.results],
   )
   const buyerDossiers = useMemo(
     () => {
       if (task3Primary) return task3DisplayResultsToDossiers(task3Search.results)
-      return workflowRun ? buyerRunToDossiers(workflowRun) : undefined
+      return undefined
     },
-    [task3Primary, task3Search.results, workflowRun],
-  )
-  const workflowSteps = useMemo(
-    () => (workflowRun ? buyerRunToWorkflowSteps({ run: workflowRun, savedBuyerIds, campaignDraftBuyerIds }) : []),
-    [campaignDraftBuyerIds, savedBuyerIds, workflowRun],
+    [task3Primary, task3Search.results],
   )
   const activeStrategy = task3Primary
     ? task3DisplayResultsToSearchStrategy({ query, results: task3Search.results })
     : strategy
 
   const drawerCustomer = useMemo(
-    () => results.find((c) => c.id === drawerId) ?? CUSTOMERS.find((c) => c.id === drawerId) ?? null,
+    () => results.find((c) => c.id === drawerId) ?? null,
     [drawerId, results],
   )
 
-  const generate = async () => {
+  const generate = () => {
     if (query.trim().length === 0 || isGenerating) return
     setIsGenerating(true)
     task3RunRef.current += 1
     setTask3Search((current) => ({ ...current, status: 'idle', results: [], message: undefined }))
-    try {
-      const searchJobId = `buyer-search-ui-${Date.now()}`
-      const estimate = await estimateSearchBeforeExecution({
-        query,
-        maxResults: 20,
-        searchJobId,
-        config: buyerApiConfig,
-      })
-      setUsageEstimate(estimate)
-      if (estimate) {
-        if (!estimate.policy.canExecute) {
-          throw new Error(estimate.policy.message ?? '当前用量策略不允许执行这次搜索')
-        }
-        toast.info('已预估搜索用量', {
-          description: `${publicProviderLabel(estimate.estimate.providerId)} · ${estimate.estimate.credits} credits · 正在通过后端桥接预取结果`,
-        })
-      }
-      const result = await runBuyerIntelligenceSearch({
-        query,
-        maxResults: 20,
-        searchJobId,
-      }, {
-        apiBaseUrl: buyerApiConfig.apiBaseUrl,
-      })
-      const run = result.run
-      setWorkflowRun(run)
-      setStrategy(buyerRunToSearchStrategy(run) ?? buildStrategy(query))
-      setSavedBuyerIds(getStoredSavedBuyerIds(run))
-      setCampaignDraftBuyerIds(getStoredCampaignDraftBuyerIds(run))
+    window.setTimeout(() => {
+      setStrategy(buildStrategy(query))
+      setCampaignDraftBuyerIds(new Set())
       setPhase('strategy')
-      if (result.warning) {
-        toast.warning('已切换到演示情报', {
-          description: redactProviderNames(result.warning),
-        })
-      }
-    } catch (error) {
-      toast.error('搜索策略生成失败', {
-        description: error instanceof Error ? redactProviderNames(error.message) : '请检查后端连接或稍后重试',
-      })
-    } finally {
       setIsGenerating(false)
-    }
+    }, 120)
   }
 
   const startSearch = () => {
@@ -187,10 +114,7 @@ export default function Search() {
   const newSearch = () => {
     setPhase('idle')
     setStrategy(null)
-    setWorkflowRun(null)
-    setSavedBuyerIds(new Set())
     setCampaignDraftBuyerIds(new Set())
-    setUsageEstimate(null)
     task3RunRef.current += 1
     setTask3Search({ status: 'idle', results: [], savedIds: new Set() })
     window.setTimeout(() => inputRef.current?.focus(), 80)
@@ -204,8 +128,7 @@ export default function Search() {
     setTask3Search((current) => ({ ...current, status: 'running', message: '正在查找真实买家 → 核验公司资料 → 补全联系人 → 去重评分' }))
     try {
       const result = await createSearchLeadJob({
-        query: cleanQuery,
-        limit: 20,
+        ...buildTask3SearchInput(cleanQuery),
       }, task3ApiConfig)
       if (!result.ok) {
         throw new Error(result.error?.message || '真实数据搜索未完成')
@@ -224,10 +147,7 @@ export default function Search() {
       }))
       if (options.makePrimary && rows.length > 0) {
         setStrategy(task3DisplayResultsToSearchStrategy({ query: cleanQuery, results: rows }))
-        setWorkflowRun(null)
-        setSavedBuyerIds(new Set())
         setCampaignDraftBuyerIds(new Set())
-        setUsageEstimate(null)
         setPhase('done')
       }
       if (options.makePrimary && rows.length === 0) {
@@ -277,58 +197,17 @@ export default function Search() {
     }
   }
 
-  const saveBuyerLocally = (id: string) => {
-    if (!workflowRun) return
-    saveBuyerToLeadPool({ run: workflowRun, buyerId: id })
-    setSavedBuyerIds((current) => new Set([...current, id]))
-  }
-
-  const saveCampaignDraftLocally = (id: string) => {
-    if (!workflowRun) return
-    saveBuyerToLeadPool({ run: workflowRun, buyerId: id })
-    saveBuyerCampaignHandoff({ run: workflowRun, buyerId: id })
-    setSavedBuyerIds((current) => new Set([...current, id]))
-    setCampaignDraftBuyerIds((current) => new Set([...current, id]))
-  }
-
-  const addBuyerToLeadPool = async (id: string) => {
-    await prepareBuyerLeadVerification({
-      buyerId: id,
-      config: buyerApiConfig,
-      onLocalSave: () => saveBuyerLocally(id),
-    })
-  }
-
-  const createCampaignDraft = async (id: string) => {
-    await prepareBuyerCampaignDraft({
-      buyerId: id,
-      config: buyerApiConfig,
-      onLocalSave: () => saveCampaignDraftLocally(id),
-    })
-  }
-
-  const createCampaignDraftFromList = async (id: string) => {
-    await createCampaignDraft(id)
-    navigate('/campaigns')
-  }
-
   const addResultToLeadPool = async (id: string) => {
-    if (task3Primary) {
-      const row = task3Search.results.find((item) => item.id === id)
-      if (row) await addTask3ResultToLeadPool(row)
-      return
-    }
-    await addBuyerToLeadPool(id)
+    const row = task3Search.results.find((item) => item.id === id)
+    if (row) await addTask3ResultToLeadPool(row)
   }
 
   const createResultCampaignDraft = async (id: string) => {
-    if (task3Primary) {
-      const row = task3Search.results.find((item) => item.id === id)
-      if (row) await addTask3ResultToLeadPool(row)
-      navigate('/campaigns')
-      return
-    }
-    await createCampaignDraftFromList(id)
+    const row = task3Search.results.find((item) => item.id === id)
+    if (!row) return
+    await addTask3ResultToLeadPool(row)
+    setCampaignDraftBuyerIds((current) => new Set([...current, id]))
+    toast.success('已准备活动草稿', { description: `${row.company} 已保存，可从线索池继续进入活动。` })
   }
 
   return (
@@ -395,7 +274,6 @@ export default function Search() {
           <div className="mt-4" key="strategy">
             <StrategyCard
               strategy={activeStrategy}
-              usageEstimate={usageEstimate}
               onStart={startSearch}
               onAdjust={() => setPhase('idle')}
             />
@@ -419,7 +297,6 @@ export default function Search() {
       {/* Section 4 — 结果区：地图 + 可解释列表（5:7） */}
       {phase === 'done' && activeStrategy && (
         <>
-          {!task3Primary && <BuyerWorkflowStatusStrip steps={workflowSteps} />}
           <motion.div
             initial={{ opacity: 0, y: 16 }}
             animate={{ opacity: 1, y: 0 }}
@@ -429,7 +306,7 @@ export default function Search() {
             <SectionCard
               className="xl:col-span-5"
               title="结果分布"
-              description={`${activeStrategy.region} · ${task3Primary ? '真实数据闭环' : workflowRun ? '演示买家情报' : '扫描 218 家'} · 命中 ${results.length} 家高匹配`}
+              description={`${activeStrategy.region} · 真实数据闭环 · 命中 ${results.length} 家高匹配`}
               contentClassName="p-4"
             >
               <ResultMap results={results} />
@@ -444,7 +321,7 @@ export default function Search() {
                 results={results}
                 profiles={resultProfiles}
                 onDetail={setDrawerId}
-                savedBuyerIds={task3Primary ? task3Search.savedIds : savedBuyerIds}
+                savedBuyerIds={task3Search.savedIds}
                 campaignDraftBuyerIds={campaignDraftBuyerIds}
                 onAddLead={addResultToLeadPool}
                 onCreateCampaignDraft={createResultCampaignDraft}
@@ -465,23 +342,5 @@ export default function Search() {
         onOpenChange={(open) => !open && setDrawerId(null)}
       />
     </motion.div>
-  )
-}
-
-function getStoredSavedBuyerIds(run: DemoBuyerSearchRun): Set<string> {
-  const runIds = new Set(run.results.map((buyer) => buyer.id ?? buyer.name))
-  return new Set(
-    getSavedBuyerLeads()
-      .map((lead) => lead.buyer.id ?? lead.buyer.name)
-      .filter((id) => runIds.has(id)),
-  )
-}
-
-function getStoredCampaignDraftBuyerIds(run: DemoBuyerSearchRun): Set<string> {
-  const runIds = new Set(run.results.map((buyer) => buyer.id ?? buyer.name))
-  return new Set(
-    getBuyerCampaignHandoffs()
-      .map((handoff) => handoff.buyer.id ?? handoff.buyer.name)
-      .filter((id) => runIds.has(id)),
   )
 }

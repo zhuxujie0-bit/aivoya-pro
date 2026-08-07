@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowRight, Check, Loader2, PlugZap } from 'lucide-react'
 import { toast } from 'sonner'
@@ -7,6 +7,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { INTEGRATIONS, type Integration } from './data'
 import { SettingsSection } from './Section'
 import { cn } from '@/lib/utils'
+import { EmailConnectionDialog } from './EmailConnectionDialog'
+import { LinkedInConnectionDialog } from './LinkedInConnectionDialog'
+import { listChannelAccounts, type PublicChannelAccount } from '@/lib/email/client'
+import { getLinkedInStatus, type LinkedInStatusDto } from '@/lib/linkedin/client'
+import { WhatsAppConnectionDialog } from './WhatsAppConnectionDialog'
+import { listWhatsAppAccounts, type PublicWhatsAppAccount } from '@/lib/whatsapp/client'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -17,10 +23,43 @@ export function IntegrationsSection() {
     Object.fromEntries(INTEGRATIONS.map((i) => [i.id, i.connected])),
   )
   const [connectTarget, setConnectTarget] = useState<Integration | null>(null)
+  const [emailDialogOpen, setEmailDialogOpen] = useState(false)
+  const [smtpConnection, setSmtpConnection] = useState<PublicChannelAccount | null>(null)
+  const [linkedInDialogOpen, setLinkedInDialogOpen] = useState(false)
+  const [linkedInStatus, setLinkedInStatus] = useState<LinkedInStatusDto | null>(null)
+  const [whatsAppDialogOpen, setWhatsAppDialogOpen] = useState(false)
+  const [whatsAppAccounts, setWhatsAppAccounts] = useState<PublicWhatsAppAccount[] | null>(null)
   const [oauthStep, setOauthStep] = useState<1 | 2>(1)
   const [oauthLoading, setOauthLoading] = useState(false)
 
+  useEffect(() => {
+    void listChannelAccounts().then((result) => {
+      if (result.ok) setSmtpConnection(result.connections[0] ?? null)
+    })
+    void getLinkedInStatus().then((result) => {
+      if (result.ok) setLinkedInStatus(result.status)
+    })
+  }, [])
+
+  useEffect(() => {
+    void listWhatsAppAccounts().then((result) => {
+      if (result.ok) setWhatsAppAccounts(result.accounts)
+    })
+  }, [])
+
   const testConnection = (item: Integration) => {
+    if (item.id === 'smtp') {
+      setEmailDialogOpen(true)
+      return
+    }
+    if (item.id === 'linkedin') {
+      setLinkedInDialogOpen(true)
+      return
+    }
+    if (item.id === 'whatsapp') {
+      setWhatsAppDialogOpen(true)
+      return
+    }
     setTesting(item.id)
     window.setTimeout(() => {
       setTesting(null)
@@ -31,6 +70,18 @@ export function IntegrationsSection() {
   }
 
   const startConnect = (item: Integration) => {
+    if (item.id === 'smtp') {
+      setEmailDialogOpen(true)
+      return
+    }
+    if (item.id === 'linkedin') {
+      setLinkedInDialogOpen(true)
+      return
+    }
+    if (item.id === 'whatsapp') {
+      setWhatsAppDialogOpen(true)
+      return
+    }
     setOauthStep(1)
     setConnectTarget(item)
   }
@@ -63,7 +114,26 @@ export function IntegrationsSection() {
     >
       <div className="grid gap-3 md:grid-cols-2">
         {INTEGRATIONS.map((item, i) => {
-          const isConnected = connected[item.id]
+          const isConnected = item.id === 'smtp' ? Boolean(smtpConnection)
+            : item.id === 'linkedin' ? linkedInStatus?.health === 'connected'
+            : item.id === 'whatsapp' ? Boolean(whatsAppAccounts?.some((account) => account.status === 'connected'))
+              : connected[item.id]
+          const details = item.id === 'smtp' && smtpConnection
+            ? [`${smtpConnection.email} · 今日 ${smtpConnection.sentToday}/${smtpConnection.dailyLimit}`, `SMTP ${smtpConnection.smtpHost}:${smtpConnection.smtpPort}`]
+            : item.id === 'linkedin' && linkedInStatus?.configured
+              ? [
+                  `${linkedInStatus.email} · 今日 ${linkedInStatus.sentToday ?? 0}/${linkedInStatus.dailyLimit ?? 40}`,
+                  linkedInStatus.health === 'challenge_required'
+                    ? '需要安全验证：请在浏览器登录 LinkedIn 后重新连接'
+                    : linkedInStatus.health === 'offline'
+                      ? 'LinkedIn helper 未运行（请在电脑上启动 linkedin-sidecar）'
+                      : '真实 LinkedIn 触达通道',
+                ]
+              : item.id === 'whatsapp' && whatsAppAccounts
+              ? (whatsAppAccounts.length
+                ? whatsAppAccounts.map((account) => `${account.displayName || account.phoneNumber || 'WhatsApp 账号'} · ${account.status} · 今日 ${account.sentToday}/${account.dailyLimit}`)
+                : ['尚未连接 WhatsApp 商务账号', '连接后可在统一回复中处理会话'])
+              : item.details
           return (
             <motion.div
               key={item.id}
@@ -82,18 +152,24 @@ export function IntegrationsSection() {
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
                   <p className="truncate text-body-sm font-semibold text-sand-900">{item.name}</p>
-                  <span
-                    className={cn(
-                      'shrink-0 rounded-full px-2 py-0.5 text-caption font-medium',
-                      isConnected ? 'bg-success-bg text-success' : 'bg-sand-100 text-sand-500',
-                    )}
-                  >
-                    {isConnected ? '已连接' : '未连接'}
-                  </span>
+                  {item.id === 'linkedin' && linkedInStatus?.health === 'challenge_required' ? (
+                    <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-caption font-medium text-amber-700">
+                      需要验证
+                    </span>
+                  ) : (
+                    <span
+                      className={cn(
+                        'shrink-0 rounded-full px-2 py-0.5 text-caption font-medium',
+                        isConnected ? 'bg-success-bg text-success' : 'bg-sand-100 text-sand-500',
+                      )}
+                    >
+                      {isConnected ? '已连接' : '未连接'}
+                    </span>
+                  )}
                 </div>
-                <p className="mt-0.5 text-caption text-sand-600">{item.purpose}</p>
+                <p className="mt-0.5 text-caption text-sand-600">{item.id === 'smtp' && smtpConnection ? '真实邮件发送通道' : item.id === 'whatsapp' && whatsAppAccounts ? '真实 WhatsApp 商务账号' : item.purpose}</p>
                 <div className="mt-1.5 space-y-0.5">
-                  {item.details.map((d) => (
+                  {details.map((d) => (
                     <p key={d} className="font-mono text-[11px] leading-4 text-sand-500">{d}</p>
                   ))}
                 </div>
@@ -111,7 +187,13 @@ export function IntegrationsSection() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => toast.success('配置面板已打开', { description: `${item.name} · 修改将即时同步至相关 Agent` })}
+                        onClick={() => item.id === 'smtp'
+                          ? setEmailDialogOpen(true)
+                          : item.id === 'linkedin'
+                            ? setLinkedInDialogOpen(true)
+                          : item.id === 'whatsapp'
+                            ? setWhatsAppDialogOpen(true)
+                          : toast.success('配置面板已打开', { description: `${item.name} · 修改将即时同步至相关 Agent` })}
                         className="cursor-pointer rounded-md px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:bg-sand-100 hover:text-sand-900"
                       >
                         重新配置
@@ -188,6 +270,27 @@ export function IntegrationsSection() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <EmailConnectionDialog
+        open={emailDialogOpen}
+        onOpenChange={setEmailDialogOpen}
+        connection={smtpConnection}
+        onSaved={setSmtpConnection}
+      />
+      <LinkedInConnectionDialog
+        open={linkedInDialogOpen}
+        onOpenChange={setLinkedInDialogOpen}
+        status={linkedInStatus}
+        onSaved={() => {
+          setLinkedInDialogOpen(false)
+          void getLinkedInStatus().then((r) => r.ok && setLinkedInStatus(r.status))
+        }}
+      />
+      <WhatsAppConnectionDialog
+        open={whatsAppDialogOpen}
+        onOpenChange={setWhatsAppDialogOpen}
+        onAccountsChange={setWhatsAppAccounts}
+      />
     </SettingsSection>
   )
 }

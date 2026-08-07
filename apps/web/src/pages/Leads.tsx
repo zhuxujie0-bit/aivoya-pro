@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, MailCheck, Megaphone, Phone, RefreshCw, ShieldCheck, Ship, Sparkles, Target, Upload,
+  ChevronDown, ChevronLeft, ChevronRight, MailCheck, Megaphone, Phone, RefreshCw, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
@@ -25,8 +25,10 @@ import { LeadDrawer } from '@/components/pages/leads/LeadDrawer'
 import { BatchBar } from '@/components/pages/leads/BatchBar'
 import { MultiSelect } from '@/components/pages/leads/MultiSelect'
 import { ImportCsvDialog } from '@/components/pages/leads/ImportCsvDialog'
+import { ManualCustomerDialog } from '@/components/pages/leads/ManualCustomerDialog'
 import { listTask3Leads, normalizeTask3ApiBaseUrl } from '@/lib/search-leads/client'
 import { task3LeadToLead } from '@/components/pages/leads/task3-leads-adapter'
+import { mergePersistedLeads, upsertPersistedLead } from '@/components/pages/leads/persisted-leads'
 import { VOYA_IMPORTED_LEAD_TOTAL, VOYA_VISIBLE_LEAD_LIMIT } from '@/components/pages/leads/voya-lead-library'
 import {
   LEADS_PAGE_SIZE_OPTIONS, paginateItems, paginationWindow, parseLeadPageSize, type LeadsPageSize,
@@ -80,16 +82,49 @@ export default function Leads() {
   const [stages, setStages] = useState<ReadonlySet<string>>(new Set())
   const [sources, setSources] = useState<ReadonlySet<string>>(new Set())
   const [sort, setSort] = useState<SortState>({ key: 'priority', dir: 'desc' })
+  const [latestSavedLeadId, setLatestSavedLeadId] = useState<string | null>(null)
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [drawerLead, setDrawerLead] = useState<Lead | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [verifying, setVerifying] = useState<ReadonlySet<string>>(new Set())
   const [importOpen, setImportOpen] = useState(false)
+  const [manualCustomerOpen, setManualCustomerOpen] = useState(false)
   const [explainerOpen, setExplainerOpen] = useState(true)
   const [syncingTask3Leads, setSyncingTask3Leads] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<LeadsPageSize>(20)
+  const locallyMutatedIdsRef = useRef<Set<string>>(new Set())
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let ignored = false
+
+    void listTask3Leads({
+      apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
+      signal: controller.signal,
+    }).then((response) => {
+      if (ignored || controller.signal.aborted) return
+      if (!response.ok) {
+        toast.error('真实数据线索加载失败', {
+          description: response.error?.message || '请确认后端服务已启动',
+        })
+        return
+      }
+      const incoming = response.leads.map(task3LeadToLead)
+      setLeads((current) => mergePersistedLeads(current, incoming, locallyMutatedIdsRef.current))
+    }).catch((error) => {
+      if (ignored || controller.signal.aborted) return
+      toast.error('真实数据线索加载失败', {
+        description: error instanceof Error ? error.message : '请确认后端服务已启动',
+      })
+    })
+
+    return () => {
+      ignored = true
+      controller.abort()
+    }
+  }, [])
 
   /* ---------- 筛选 + 排序 ---------- */
   const filtered = useMemo(() => {
@@ -106,13 +141,29 @@ export default function Leads() {
       return true
     })
     list = [...list].sort((a, b) => {
+      if (latestSavedLeadId) {
+        if (a.id === latestSavedLeadId && b.id !== latestSavedLeadId) return -1
+        if (b.id === latestSavedLeadId && a.id !== latestSavedLeadId) return 1
+      }
       if (sort.key === 'company') {
         return sort.dir === 'asc' ? a.company.localeCompare(b.company) : b.company.localeCompare(a.company)
       }
       return sort.dir === 'asc' ? a.scores.priority - b.scores.priority : b.scores.priority - a.scores.priority
     })
     return list
-  }, [leads, tab, search, verifReq, scoreBand, countries, stages, sources, sort])
+  }, [leads, tab, search, verifReq, scoreBand, countries, stages, sources, sort, latestSavedLeadId])
+
+  const countryOptions = useMemo(() => {
+    const options = [...ALL_COUNTRIES]
+    const seen = new Set(options)
+    for (const lead of leads) {
+      if (lead.country && !seen.has(lead.country)) {
+        options.push(lead.country)
+        seen.add(lead.country)
+      }
+    }
+    return options
+  }, [leads])
 
   const paginated = useMemo(() => paginateItems(filtered, page, pageSize), [filtered, page, pageSize])
   const pageNumbers = useMemo(
@@ -148,8 +199,10 @@ export default function Leads() {
   }
 
   /* ---------- 排序 / 选择 ---------- */
-  const onSort = (key: SortKey) =>
+  const onSort = (key: SortKey) => {
+    setLatestSavedLeadId(null)
     setSort((prev) => ({ key, dir: prev.key === key && prev.dir === 'desc' ? 'asc' : 'desc' }))
+  }
 
   const toggleSelectAll = () => {
     setSelected((prev) => {
@@ -203,7 +256,7 @@ export default function Leads() {
       [l.company, l.country, l.role, l.contact.name, l.contact.title, l.stage,
         l.scores.credibility, l.scores.maturity, l.scores.priority].join(','),
     )
-    const blob = new Blob([`\uFEFF${header}\n${rows.join('\n')}\n`], { type: 'text/csv;charset=utf-8' })
+    const blob = new Blob([`\ufeff${header}\n${rows.join('\n')}\n`], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -227,10 +280,7 @@ export default function Leads() {
       })
       if (!response.ok) throw new Error(response.error?.message || '真实数据线索同步失败')
       const incoming = response.leads.map(task3LeadToLead)
-      setLeads((prev) => {
-        const incomingIds = new Set(incoming.map((lead) => lead.id))
-        return [...incoming, ...prev.filter((lead) => !incomingIds.has(lead.id))]
-      })
+      setLeads((prev) => mergePersistedLeads(prev, incoming, new Set()))
       toast.success(`已同步 ${incoming.length} 条真实数据线索`, {
         description: incoming.length > 0 ? '可继续运行三级验证或加入触达活动。' : '当前还没有通过 Task 3 入池的线索。',
       })
@@ -271,6 +321,10 @@ export default function Leads() {
         description={`${fmtNum(KPI.verified.value)} 条已验证线索 · 本周新增 214 · 平均触达优先级 78`}
         actions={
           <>
+            <Button variant="outline" onClick={() => setManualCustomerOpen(true)}>
+              <UserPlus size={14} />
+              添加客户
+            </Button>
             <Button variant="outline" onClick={() => setImportOpen(true)}>
               <Upload size={14} />
               导入 CSV
@@ -535,7 +589,7 @@ export default function Leads() {
                   </Select>
                   <MultiSelect
                     label="国家"
-                    options={ALL_COUNTRIES}
+                    options={countryOptions}
                     selected={countries}
                     onToggle={(v) => {
                       setCountries((s) => toggleInSet(s, v))
@@ -707,6 +761,18 @@ export default function Leads() {
         open={importOpen}
         onOpenChange={setImportOpen}
         onImport={(imported) => setLeads((prev) => [...imported, ...prev])}
+      />
+
+      <ManualCustomerDialog
+        open={manualCustomerOpen}
+        onOpenChange={setManualCustomerOpen}
+        onSaved={({ lead }) => {
+          const mapped = task3LeadToLead(lead)
+          locallyMutatedIdsRef.current.add(mapped.id)
+          setLatestSavedLeadId(mapped.id)
+          setPage(1)
+          setLeads((current) => upsertPersistedLead(current, mapped))
+        }}
       />
     </motion.div>
   )

@@ -186,11 +186,11 @@ export function buyerRunToResultProfiles(run: DemoBuyerSearchRun): Record<string
           },
           {
             date: '已生成',
-            text: '联系人与职业网络决策人搜索条件',
+            text: '联系人与 LinkedIn 决策人搜索条件',
           },
         ],
         valuePoint: reasons[0],
-        channelAdvice: '先补全采购负责人，再用 Email + 职业网络双触达',
+        channelAdvice: '先补全采购负责人，再用 Email + LinkedIn 双触达',
       } satisfies ResultProfile,
     ]
   }))
@@ -277,8 +277,8 @@ function buildContacts(enrichment: BuyerEnrichmentPackage | undefined): ResultPr
       verified: false,
     },
     {
-      name: '职业网络搜索包',
-      title: '职业网络条件已生成',
+      name: 'LinkedIn 搜索包',
+      title: 'LinkedIn 条件已生成',
       channel: 'linkedin',
       value: enrichment?.linkedin.titleQuery ?? 'manual search package',
       verified: false,
@@ -383,7 +383,7 @@ function formatDossierMarkdown(dossier: BuyerDossierViewModel): string {
     '## 公开网页核验',
     google,
     '',
-    '## 职业网络检索',
+    '## LinkedIn 检索',
     `Geography: ${dossier.linkedin.geography}`,
     `Title query: ${dossier.linkedin.titleQuery}`,
     `Keywords: ${dossier.linkedin.keywords.join(', ')}`,

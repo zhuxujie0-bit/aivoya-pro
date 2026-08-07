@@ -1,15 +1,11 @@
+/* eslint-disable react-refresh/only-export-components */
+
 import { motion } from 'framer-motion'
 import { cn } from '@/lib/utils'
-
-/** 评分着色（design.md §7.3：≥80 pine-600 / 60-79 amber-500 / <60 sand-400） */
-export function scoreColor(v: number): string {
-  if (v >= 80) return '#265947'
-  if (v >= 60) return '#D98E2B'
-  return '#B5AC99'
-}
+import { scoreColor } from './score-color'
 
 interface ScoreBarProps {
-  value: number
+  value: number | null
   /** mini：56px×4px 条形（表格内）；gauge：72px 环形（详情） */
   variant?: 'mini' | 'gauge'
   /** gauge 形态下显示的标签 */
@@ -19,7 +15,8 @@ interface ScoreBarProps {
 
 /** 评分条/环（design.md §7.3：入场 bar 宽 / gauge 圆弧 0→值 700ms） */
 export function ScoreBar({ value, variant = 'mini', label, className }: ScoreBarProps) {
-  const color = scoreColor(value)
+  const plottedValue = value ?? 0
+  const color = scoreColor(plottedValue)
 
   if (variant === 'gauge') {
     const size = 72
@@ -41,7 +38,7 @@ export function ScoreBar({ value, variant = 'mini', label, className }: ScoreBar
               strokeLinecap="round"
               strokeDasharray={c}
               initial={{ strokeDashoffset: c }}
-              whileInView={{ strokeDashoffset: c * (1 - value / 100) }}
+              whileInView={{ strokeDashoffset: c * (1 - plottedValue / 100) }}
               viewport={{ once: true, amount: 0.4 }}
               transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
             />
@@ -49,7 +46,7 @@ export function ScoreBar({ value, variant = 'mini', label, className }: ScoreBar
           <span
             className="absolute inset-0 flex items-center justify-center font-mono text-[15px] font-medium text-sand-900"
           >
-            {value}
+            {value ?? '—'}
           </span>
         </div>
         {label && <span className="text-caption text-sand-600">{label}</span>}
@@ -64,12 +61,12 @@ export function ScoreBar({ value, variant = 'mini', label, className }: ScoreBar
           className="block h-full rounded-full"
           style={{ backgroundColor: color }}
           initial={{ width: 0 }}
-          whileInView={{ width: `${value}%` }}
+          whileInView={{ width: `${plottedValue}%` }}
           viewport={{ once: true, amount: 0.4 }}
           transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
         />
       </span>
-      <span className="font-mono text-caption text-sand-700">{value}</span>
+      <span className="font-mono text-caption text-sand-700">{value ?? '—'}</span>
     </span>
   )
 }

@@ -5,7 +5,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   zerobounce: "邮箱验证",
   openai: "AI 解读",
   google: "公开网页核验",
-  linkedin: "职业网络检索",
+  linkedin: "LinkedIn 检索",
   mock: "演示数据",
   manual: "人工模式",
 }
@@ -17,8 +17,8 @@ const PROVIDER_NAME_REPLACEMENTS: readonly [RegExp, string][] = [
   [wordPattern(["Zero", "Bounce"]), "邮箱验证"],
   [wordPattern(["Open", "AI"]), "AI 解读"],
   [wordPattern(["Goo", "gle"], "(?:\\s+Search|\\s+Maps)?"), "公开网页核验"],
-  [wordPattern(["Sales", " Navigator"]), "职业网络检索"],
-  [wordPattern(["Linked", "In"]), "职业网络"],
+  [wordPattern(["Sales", " Navigator"]), "LinkedIn 检索"],
+  [wordPattern(["Linked", "In"]), "LinkedIn"],
 ]
 
 export function publicProviderLabel(value: string): string {

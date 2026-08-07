@@ -1,0 +1,88 @@
+flowchart TD
+  seller["Chinese seller"] --> query["Describe product and target US market"]
+
+  subgraph discovery["1. Buyer discovery"]
+    direction TB
+    query --> importyeti["ImportYeti<br/>Import history, products, and suppliers"]
+    query --> outscraper["Outscraper / Google Maps<br/>US companies and business verification"]
+    importyeti --> candidates["Candidate companies"]
+    outscraper --> candidates
+  end
+
+  subgraph enrichment["2. Identity and contact enrichment"]
+    direction TB
+    candidates --> dedupe["Match and deduplicate<br/>Name + domain + phone + address"]
+    dedupe --> maps["Google Maps verification<br/>Status + category + website + reviews"]
+    dedupe --> apollo["Apollo<br/>Decision-makers + job titles + contact data"]
+    maps --> evidence["Normalized provider evidence"]
+    apollo --> zerobounce["ZeroBounce<br/>Email deliverability verification"]
+    zerobounce --> evidence
+  end
+
+  subgraph qualification["3. Qualification and scoring"]
+    direction TB
+    evidence --> scoring["Deterministic scoring engine"]
+    scoring --> fit["Buyer and product fit"]
+    scoring --> timing["Purchase timing"]
+    scoring --> identity["Company identity confidence"]
+    scoring --> contact["Contact confidence"]
+    fit --> gate{"Qualified?"}
+    timing --> gate
+    identity --> gate
+    contact --> gate
+    gate -- "No" --> hold["Enrich, hold, or reject"]
+    hold -. "New evidence" .-> evidence
+    gate -- "Yes" --> leadpool["Qualified Lead Pool"]
+  end
+
+  subgraph messaging["4. Offer and message creation"]
+    direction TB
+    leadpool --> openai["OpenAI<br/>Interpret verified evidence only"]
+    openai --> hypothesis["Company-specific value hypothesis"]
+    hypothesis --> offer["Relevant offer<br/>Outcome + proof + low-friction CTA"]
+  end
+
+  subgraph outreach["5. Human-approved multichannel outreach"]
+    direction TB
+    offer --> email["Email"]
+    offer --> linkedin["LinkedIn"]
+    offer --> whatsapp["WhatsApp"]
+    email --> approval["Human review and approval"]
+    linkedin --> approval
+    whatsapp --> approval
+    approval --> prospect["US prospect"]
+  end
+
+  subgraph inbox["6. Replies and Unibox"]
+    direction TB
+    prospect --> replies["Inbound replies"]
+    replies --> channels["IMAP email + LinkedIn + WhatsApp"]
+    channels --> unibox["Unified Inbox"]
+    unibox --> classify["Intent and language classification"]
+    classify --> aidraft["Evidence-grounded AI reply draft"]
+    aidraft --> replyapproval["Human edits, approves, and sends"]
+    replyapproval --> prospect
+  end
+
+  subgraph learning["7. Outcome learning loop"]
+    direction TB
+    classify --> outcomes["Track positive replies, meetings, quotes, and wins"]
+    outcomes --> calibration["Recalibrate scores, offers, and sequences"]
+    calibration --> scoring
+    calibration --> hypothesis
+    calibration --> query
+  end
+
+  current["Current local configuration<br/>Provider chain enabled + SQLite persistence<br/>LinkedIn sidecar online on :8100"]
+  warning["Runtime warning<br/>Frontend API target :5174 was offline at inspection<br/>Other Vite servers were online on :3000 and :5175"]
+  current -. "Status" .-> query
+  warning -. "Fix before testing" .-> query
+
+  classDef external fill:#fff4dc,stroke:#c87800,color:#402800;
+  classDef internal fill:#e8f3ff,stroke:#2474b5,color:#12344d;
+  classDef human fill:#e9f7ef,stroke:#27824d,color:#153b27;
+  classDef warningStyle fill:#fff0f0,stroke:#bb3d3d,color:#5a1b1b;
+  class importyeti,outscraper,maps,apollo,zerobounce,openai,email,linkedin,whatsapp external;
+  class query,candidates,dedupe,evidence,scoring,fit,timing,identity,contact,gate,hold,leadpool,hypothesis,offer,replies,channels,unibox,classify,aidraft,outcomes,calibration internal;
+  class seller,approval,prospect,replyapproval human;
+  class warning warningStyle;

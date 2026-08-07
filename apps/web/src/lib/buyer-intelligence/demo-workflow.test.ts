@@ -47,7 +47,7 @@ describe("demo buyer-intelligence workflow", () => {
     expect(run.enrichment[first.id ?? ""].apollo.company.name).toBe(first.name)
     expect(run.enrichment[first.id ?? ""].google.groups.identity.length).toBeGreaterThan(0)
     expect(run.enrichment[first.id ?? ""].linkedin.titleQuery.toLowerCase()).toContain("procurement")
-    expect(run.strategy.sourcePlan.map((source) => source.provider)).toEqual(["买家信号", "公开网页核验", "联系人补全", "职业网络检索"])
+    expect(run.strategy.sourcePlan.map((source) => source.provider)).toEqual(["买家信号", "公开网页核验", "联系人补全", "LinkedIn 检索"])
     expect(run.strategy.sourcePlan.map((source) => source.provider).join(" ")).not.toContain("Apollo")
   })
 

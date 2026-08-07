@@ -1,8 +1,8 @@
 /**
  * 内容资产（content.md）：类型 Tabs + 渠道×市场 FilterBar + 资产网格 + 数字人专区 + 预览 Drawer。
- * 342 份资产口径：文案 156 / 图片 128 / 海报 34 / 视频 16 / 数字人 8（design.md §10）。
+ * 资产数据来自 /api/v1/media/assets（真实生成记录）；计数按已加载资产实时统计。
  */
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Archive, ChevronDown, FolderInput, FolderPlus, SearchX, Sparkles, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -18,9 +18,11 @@ import type { FilterChip } from '@/components/shared'
 import { CHANNELS, CHANNEL_MAP, PRODUCTS, type ChannelKey } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
-  ASSETS, LANGUAGE_OPTIONS, MARKET_OPTIONS, SORT_OPTIONS, TYPE_COUNT,
+  LANGUAGE_OPTIONS, MARKET_OPTIONS, SORT_OPTIONS,
   type AssetType, type ContentAsset, type SortKey,
 } from '@/components/pages/content/data'
+import { listMediaAssets } from '@/lib/media/client'
+import { mapMediaAsset } from '@/components/pages/content/mapMediaAsset'
 import { AssetCard } from '@/components/pages/content/AssetCard'
 import { DigitalHumanSection } from '@/components/pages/content/DigitalHumanSection'
 import { AssetPreviewDrawer } from '@/components/pages/content/AssetPreviewDrawer'
@@ -51,13 +53,37 @@ export default function Content() {
   const [preview, setPreview] = useState<ContentAsset | null>(null)
   const [genOpen, setGenOpen] = useState(false)
   const [genType, setGenType] = useState<GenerateType>('营销文案')
+  const [assets, setAssets] = useState<readonly ContentAsset[]>([])
+  const [assetsLoaded, setAssetsLoaded] = useState(false)
+  const [assetsError, setAssetsError] = useState('')
+
+  const loadAssets = useCallback(async () => {
+    const res = await listMediaAssets()
+    if (res.ok) {
+      setAssets(res.assets.map(mapMediaAsset))
+      setAssetsError('')
+    } else {
+      setAssetsError(res.error.message)
+    }
+    setAssetsLoaded(true)
+  }, [])
+
+  useEffect(() => {
+    void Promise.resolve().then(loadAssets)
+  }, [loadAssets])
 
   const notify = (msg: string) => toast.success(msg)
 
   const hasFilters = Boolean(search) || channels.length > 0 || market !== 'all' || language !== 'all' || product !== 'all'
 
+  const tabCounts = useMemo(() => {
+    const counts: Record<TabKey, number> = { all: assets.length, copy: 0, image: 0, poster: 0, video: 0, dh: 0 }
+    for (const asset of assets) counts[asset.type] += 1
+    return counts
+  }, [assets])
+
   const filtered = useMemo(() => {
-    let list = ASSETS.filter((a) => (tab === 'all' ? true : a.type === tab))
+    let list = assets.filter((a) => (tab === 'all' ? true : a.type === tab))
     if (search) list = list.filter((a) => a.title.toLowerCase().includes(search.toLowerCase()))
     if (channels.length > 0) list = list.filter((a) => channels.includes(a.channel))
     if (market !== 'all') list = list.filter((a) => a.market === market)
@@ -68,7 +94,7 @@ export default function Content() {
     else if (sort === 'adoption') sorted.sort((a, b) => b.adoption - a.adoption)
     else sorted.sort((a, b) => b.updated.localeCompare(a.updated))
     return sorted
-  }, [tab, search, channels, market, language, product, sort])
+  }, [assets, tab, search, channels, market, language, product, sort])
 
   const resetFilters = () => {
     setSearch('')
@@ -108,7 +134,7 @@ export default function Content() {
       {/* Section 0 — PageHeader */}
       <PageHeader
         title="内容资产"
-        description="342 份资产 · 本月 AI 生成 96 份 · 平均采用率 78%"
+        description={assetsError ? '资产加载失败' : assetsLoaded ? `共 ${tabCounts.all} 份资产` : '资产加载中…'}
         actions={
           <>
             <Button variant="outline" className="cursor-pointer" onClick={() => notify('已新建文件夹「Q1 德国活动素材」（演示）')}>
@@ -162,7 +188,7 @@ export default function Content() {
             >
               {t.label}
               <span className={cn('ml-1.5 rounded px-1.5 py-0.5 font-mono text-[10px]', tab === t.key ? 'bg-pine-100 text-pine-700' : 'bg-sand-100 text-sand-500')}>
-                {TYPE_COUNT[t.key]}
+                {tabCounts[t.key]}
               </span>
               {tab === t.key && (
                 <motion.span
@@ -181,7 +207,7 @@ export default function Content() {
             onSearchChange={setSearch}
             chips={chips}
             onReset={hasFilters ? resetFilters : undefined}
-            total={hasFilters ? filtered.length : TYPE_COUNT[tab]}
+            total={hasFilters ? filtered.length : tabCounts[tab]}
             filters={
               <>
                 {/* 渠道多选 */}
@@ -274,6 +300,34 @@ export default function Content() {
               />
             ))}
           </div>
+        ) : !assetsLoaded && !assetsError ? (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" aria-label="加载中">
+            {Array.from({ length: 8 }, (_, i) => (
+              <div key={i} className="animate-pulse rounded-lg border border-sand-200 bg-white p-4 shadow-card">
+                <div className="mb-3 aspect-[4/5] rounded-md bg-sand-100" />
+                <div className="mb-2 h-3.5 w-3/4 rounded bg-sand-100" />
+                <div className="h-3 w-1/2 rounded bg-sand-100" />
+              </div>
+            ))}
+          </div>
+        ) : assetsError ? (
+          <div className="rounded-lg border border-sand-200 bg-white shadow-card">
+            <EmptyState
+              icon={SearchX}
+              title="内容资产加载失败"
+              description={assetsError}
+              actionLabel="重试"
+              onAction={() => void loadAssets()}
+            />
+          </div>
+        ) : assetsLoaded && assets.length === 0 && !hasFilters ? (
+          <div className="rounded-lg border border-sand-200 bg-white shadow-card">
+            <EmptyState
+              icon={Sparkles}
+              title="还没有内容资产"
+              description="还没有内容资产，点击右上角生成"
+            />
+          </div>
         ) : (
           <div className="rounded-lg border border-sand-200 bg-white shadow-card">
             <EmptyState
@@ -287,7 +341,7 @@ export default function Content() {
         )}
         {filtered.length > 0 && (
           <p className="mt-4 text-center text-caption text-sand-400">
-            展示精选 {filtered.length} 份 · 全部 {TYPE_COUNT[tab]} 份已按{sort === 'reply' ? '回复率' : sort === 'adoption' ? '采用率' : '最近更新'}排序 · 滚动加载更多
+            共 {filtered.length} 份{tab !== 'all' ? `（全部 ${tabCounts.all} 份）` : ''} · 已按{sort === 'reply' ? '回复率' : sort === 'adoption' ? '采用率' : '最近更新'}排序
           </p>
         )}
       </motion.div>
@@ -303,7 +357,10 @@ export default function Content() {
         open={genOpen}
         type={genType}
         onOpenChange={setGenOpen}
-        onSaved={() => toast.success('已保存到内容资产 · 待人工审核后可用于外发', { description: '执笔 Agent 生成 · 证据链已附加 · 守衡预检通过' })}
+        onSaved={() => {
+          void loadAssets()
+          toast.success('已保存到内容资产', { description: '待人工审核后可用于外发' })
+        }}
       />
 
       {/* 多选批量操作条 */}
