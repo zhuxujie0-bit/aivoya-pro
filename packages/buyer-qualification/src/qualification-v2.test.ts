@@ -157,6 +157,20 @@ describe('Qualification V2 golden decisions', () => {
 
     expect(second).toBe(first)
   })
+
+  it('produces the same fingerprint when set-like evidence arrays arrive in a different order', () => {
+    const first = baseInput()
+    first.signals.buyerProductFit.productIdentity.evidenceIds = ['ev-product', 'ev-identity']
+    const second = structuredClone(first)
+    second.evidence.reverse()
+    second.signals.buyerProductFit.productIdentity.evidenceIds.reverse()
+
+    const firstResult = evaluateQualificationV2(first)
+    const secondResult = evaluateQualificationV2(second)
+
+    expect(secondResult.inputFingerprint).toBe(firstResult.inputFingerprint)
+    expect(JSON.stringify(secondResult)).toBe(JSON.stringify(firstResult))
+  })
 })
 
 const productSignalKeys = [

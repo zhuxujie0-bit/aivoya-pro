@@ -15,10 +15,12 @@
     "db:migrate": "prisma migrate dev",
     "db:studio": "prisma studio",
     "dev:whatsapp": "tsx src/server/whatsapp-worker-entry.ts",
-    "whatsapp:worker": "tsx src/server/whatsapp-worker-entry.ts"
+    "whatsapp:worker": "tsx src/server/whatsapp-worker-entry.ts",
+    "qualification:shadow": "tsx src/server/qualification-v2-historical-cli.ts"
   },
   "dependencies": {
     "@aivoya/buyer-qualification": "0.0.0",
+    "@aivoya/database": "0.0.0",
     "@hookform/resolvers": "^5.2.2",
     "@radix-ui/react-accordion": "^1.2.12",
     "@radix-ui/react-alert-dialog": "^1.1.15",

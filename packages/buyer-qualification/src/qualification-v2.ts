@@ -85,7 +85,7 @@ export class QualificationV2InputError extends Error {
 export function evaluateQualificationV2(rawInput: QualificationV2Input): QualificationV2Result {
   const parsed = qualificationV2InputSchema.safeParse(rawInput)
   if (!parsed.success) throw new QualificationV2InputError('INVALID_INPUT')
-  const input = parsed.data
+  const input = canonicalizeQualificationV2Input(parsed.data)
   const tenantMismatches = input.evidence
     .filter(({ tenantId }) => tenantId !== input.tenantId)
     .map(({ id }) => id)
@@ -226,6 +226,47 @@ export function evaluateQualificationV2(rawInput: QualificationV2Input): Qualifi
     warnings,
   }
   return qualificationV2ResultSchema.parse(result)
+}
+
+export function canonicalizeQualificationV2Input(rawInput: QualificationV2Input): QualificationV2Input {
+  const parsed = qualificationV2InputSchema.safeParse(rawInput)
+  if (!parsed.success) throw new QualificationV2InputError('INVALID_INPUT')
+  const input = parsed.data
+  const normalizeSignal = <T extends QualificationV2Signal>(signal: T): T => ({
+    ...signal,
+    evidenceIds: uniqueSorted(signal.evidenceIds),
+  })
+  const mapSignals = <T extends Record<string, unknown>>(signals: T): T => Object.fromEntries(
+    Object.entries(signals).map(([key, value]) => [
+      key,
+      isQualificationSignal(value) ? normalizeSignal(value) : value,
+    ]),
+  ) as T
+  return {
+    ...input,
+    evidence: [...input.evidence].sort((left, right) => left.id.localeCompare(right.id)),
+    signals: {
+      buyerProductFit: mapSignals(input.signals.buyerProductFit),
+      purchaseTiming: mapSignals(input.signals.purchaseTiming),
+      companyIdentity: {
+        ...mapSignals(input.signals.companyIdentity),
+        conflicts: normalizedConflicts(input.signals.companyIdentity.conflicts),
+      },
+      contactConfidence: mapSignals(input.signals.contactConfidence),
+      compliance: {
+        ...input.signals.compliance,
+        evidenceIds: uniqueSorted(input.signals.compliance.evidenceIds),
+      },
+    },
+  }
+}
+
+function isQualificationSignal(value: unknown): value is QualificationV2Signal {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return typeof record.value === 'number'
+    && Array.isArray(record.evidenceIds)
+    && typeof record.explanation === 'string'
 }
 
 function scoreDimension<T extends Record<string, unknown>>(
