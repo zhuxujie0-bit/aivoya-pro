@@ -13,6 +13,7 @@
     "packages/database",
     "packages/api-client",
     "packages/agent-contracts",
+    "packages/buyer-qualification",
     "apps/web",
     "apps/api",
     "apps/worker"
