@@ -89,4 +89,4 @@ git diff --check                                # passed
 
 Review-fix commit:
 
-- `7773a09` — `fix(contracts): tighten market strategy validation`
+- `a0a4608` — `fix(contracts): tighten market strategy validation`
