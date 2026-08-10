@@ -98,3 +98,46 @@ The follow-up review findings were addressed without changing the Task 2 scope:
 - `npm run typecheck --workspace @aivoya/buyer-qualification` — passed.
 - `npm run lint --workspace @aivoya/buyer-qualification` — passed.
 - `git diff --check` — passed.
+
+## Fix round 4: strict `asOf` and executable evidence closure
+
+### Root cause
+
+- Caller-supplied `asOf` values were parsed with `Date.parse()` only. JavaScript normalizes some invalid calendar dates, including `2026-02-30`, so the freshness boundary could be accepted as a different instant instead of failing closed.
+- Evidence freshness was evaluated for all supplied descriptors, but executable enforcement checked only `draft.evidenceRefs`. Profile evidence, MarketBrief evidence, and strategy-assumption evidence could therefore be stale or future while an `EXECUTABLE` strategy was still emitted.
+
+### Changes
+
+- Added strict ISO timestamp parsing for `asOf` with format checks, calendar-date round-tripping, clock-component bounds, and deterministic `Date.parse()` conversion only after structural validation.
+- Reused the strict timestamp parser for evidence timestamps, preserving the existing malformed-evidence fail-closed behavior.
+- Computed one canonical effective evidence closure from:
+  - product-profile evidence references;
+  - MarketBrief evidence references;
+  - direct strategy evidence references;
+  - strategy-assumption evidence references.
+- Reused that closure for evidence resolution and executable stale/future checks.
+- Preserved direct strategy evidence semantics for `minimumEvidenceRefs` and required evidence-type matching.
+- Preserved explicit `DRAFT` behavior: future observational evidence remains reviewable in a draft, but the same closure cannot be activated as executable.
+- Did not change providers, persistence, runtime wiring, Guanlan contracts, UI, or Discovery 001 files.
+
+### TDD evidence
+
+The four new regressions were added before production changes. The focused RED run failed exactly because:
+
+1. calendar-normalized `asOf` was accepted;
+2. stale profile evidence did not block execution;
+3. future MarketBrief evidence did not block execution;
+4. stale strategy-assumption evidence did not block execution.
+
+After the minimal implementation change, the focused suite passed all 20 tests.
+
+### Fix-round verification
+
+- `npm test --workspace @aivoya/buyer-qualification -- --run src/market-search-strategy.test.ts` — 1 file, 20 tests passed.
+- `npm test --workspace @aivoya/buyer-qualification` — 19 files, 141 tests passed.
+- `npm test --workspace @aivoya/contracts -- --run src/__tests__/market-search-contracts.test.ts` — 1 file, 13 tests passed; no contracts files changed.
+- `npm run typecheck --workspace @aivoya/buyer-qualification` — passed.
+- `npm run lint --workspace @aivoya/buyer-qualification` — passed.
+- `git diff --check` — passed after the report update.
+
+The pre-existing untracked plan file `docs/superpowers/plans/2026-08-10-market-search-strategy.md` remained untouched and was excluded from the commit.

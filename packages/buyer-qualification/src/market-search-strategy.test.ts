@@ -74,6 +74,20 @@ function makeBrief(overrides: Record<string, unknown> = {}, asOf = '2026-08-10T0
   return createMarketBrief({ profile: profile(), evidence, asOf, version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: { ...briefDraft, ...overrides } })
 }
 
+function executableDraft() {
+  return {
+    executionMode: 'EXECUTABLE' as const,
+    queryFamilies: [{ type: 'EXACT' as const, terms: ['filter'], geographyCodes: ['DE'] }],
+    inclusionRules: [],
+    exclusionRules: [],
+    evidenceRequirements: { requiredTypes: ['TRADE_ACTIVITY'], minimumEvidenceRefs: 1, freshnessWindowDays: 180 },
+    assumptions: [{ ...unknown('Not assessed'), statement: 'Evidence scope is not assessed' }],
+    evidenceRefs: ['ev-market'],
+    budgets: { maxResults: 10, maxProviderCalls: 1, maxCredits: 0 },
+    deduplicationKeys: ['DOMAIN' as const],
+  }
+}
+
 describe('deterministic market/search builders', () => {
   it('canonicalizes set-like inputs but preserves opaque hypothesis order and UNKNOWN', () => {
     const first = makeBrief()
@@ -178,6 +192,63 @@ describe('deterministic market/search builders', () => {
       profile: profile(), evidence: evidence.map((item) => item.id === 'ev-market' ? { ...item, capturedAt: '2026-02-30T00:00:00+00:00' } : item),
       asOf: '2026-08-10T00:00:00+00:00', version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: briefDraft,
     })).toThrow(/timestamp/i)
+  })
+
+  it('rejects calendar-normalized asOf timestamps in brief and strategy builders', () => {
+    const invalidAsOf = '2026-02-30T00:00:00+00:00'
+    const earlierFreshness = { ...FRESHNESS, capturedAt: '2026-02-01T00:00:00+00:00' }
+    expect(() => createMarketBrief({
+      profile: profile(), evidence, asOf: invalidAsOf, version: 'market-brief/1.0.0', freshness: earlierFreshness, draft: briefDraft,
+    })).toThrow(/as.of/i)
+    expect(() => createBuyerSearchStrategy({
+      profile: profile(), marketBrief: makeBrief(), evidence, asOf: invalidAsOf,
+      version: 'buyer-search-strategy/1.0.0', freshness: earlierFreshness,
+      draft: { ...executableDraft(), executionMode: 'DRAFT', evidenceRequirements: { requiredTypes: [], minimumEvidenceRefs: 0, freshnessWindowDays: 180 }, evidenceRefs: [] },
+    })).toThrow(/as.of/i)
+  })
+
+  it('blocks executable strategies when profile evidence in the effective closure is stale', () => {
+    const staleProfileEvidence = evidence.map((item) => item.id === 'ev-product'
+      ? { ...item, expiresAt: '2026-08-01T00:00:00+00:00' }
+      : item)
+    expect(() => createBuyerSearchStrategy({
+      profile: profile(), marketBrief: makeBrief(), evidence: staleProfileEvidence,
+      asOf: '2026-08-10T00:00:00+00:00', version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
+      draft: executableDraft(),
+    })).toThrow(/stale/i)
+  })
+
+  it('allows DRAFT but blocks EXECUTABLE when market-brief evidence is future', () => {
+    const marketEvidence = [...evidence, {
+      id: 'ev-brief', tenantId: 'tenant-1', referenceKind: 'CANONICAL_EXTERNAL' as const,
+      evidenceType: 'MARKET_BRIEF', observedAt: '2026-08-11T00:00:00+00:00',
+    }]
+    const marketBrief = createMarketBrief({
+      profile: profile(), evidence: marketEvidence, asOf: '2026-08-10T00:00:00+00:00',
+      version: 'market-brief/1.0.0', freshness: FRESHNESS,
+      draft: { ...briefDraft, assumptions: [{ state: 'CONFIRMED', statement: 'Demand is increasing.', reason: 'Market review.', evidenceRefs: ['ev-brief'] }] },
+    })
+    const input = {
+      profile: profile(), marketBrief, evidence: marketEvidence, asOf: '2026-08-10T00:00:00+00:00',
+      version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS, draft: executableDraft(),
+    }
+    expect(() => createBuyerSearchStrategy({ ...input, draft: { ...input.draft, executionMode: 'DRAFT' } })).not.toThrow()
+    expect(() => createBuyerSearchStrategy(input)).toThrow(/future.*observation|future/i)
+  })
+
+  it('blocks executable strategies when assumption evidence in the effective closure is stale', () => {
+    const assumptionEvidence = [...evidence, {
+      id: 'ev-assumption', tenantId: 'tenant-1', referenceKind: 'CANONICAL_EXTERNAL' as const,
+      evidenceType: 'MARKET_ASSUMPTION', expiresAt: '2026-08-01T00:00:00+00:00',
+    }]
+    expect(() => createBuyerSearchStrategy({
+      profile: profile(), marketBrief: makeBrief(), evidence: assumptionEvidence,
+      asOf: '2026-08-10T00:00:00+00:00', version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
+      draft: {
+        ...executableDraft(),
+        assumptions: [{ state: 'CONFIRMED', statement: 'Demand is increasing.', reason: 'Market review.', evidenceRefs: ['ev-assumption'] }],
+      },
+    })).toThrow(/stale/i)
   })
 
   it('allows future observation periods only for explicit DRAFT behavior', () => {

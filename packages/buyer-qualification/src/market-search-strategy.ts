@@ -145,16 +145,22 @@ export function createBuyerSearchStrategy(input: BuyerSearchStrategyInput): Buye
   const freshness = evaluateEvidenceFreshness(evidence, input.asOf, input.draft.evidenceRequirements.freshnessWindowDays)
   const staleRefs = freshness.staleRefs
   const draft = canonicalStrategyDraft(input.draft, staleRefs)
-  assertEvidence([...input.profile.evidenceRefs, ...input.marketBrief.evidenceRefs, ...draft.evidenceRefs, ...collectStrategyRefs(draft)], evidence)
+  const effectiveEvidenceRefs = sortedUnique([
+    ...input.profile.evidenceRefs,
+    ...input.marketBrief.evidenceRefs,
+    ...draft.evidenceRefs,
+    ...collectStrategyRefs(draft),
+  ])
+  assertEvidence(effectiveEvidenceRefs, evidence)
   if (input.draft.executionMode === 'EXECUTABLE') {
     const referencedEvidenceCount = sortedUnique(input.draft.evidenceRefs).length
     if (referencedEvidenceCount < input.draft.evidenceRequirements.minimumEvidenceRefs) {
       throw new Error('MARKET_SEARCH_MINIMUM_EVIDENCE_REFS_UNSATISFIED')
     }
-    if (sortedUnique(input.draft.evidenceRefs).some((ref) => staleRefs.has(ref))) {
+    if (effectiveEvidenceRefs.some((ref) => staleRefs.has(ref))) {
       throw new Error('MARKET_SEARCH_EXECUTABLE_EVIDENCE_STALE')
     }
-    if (sortedUnique(input.draft.evidenceRefs).some((ref) => freshness.futureObservationRefs.has(ref))) {
+    if (effectiveEvidenceRefs.some((ref) => freshness.futureObservationRefs.has(ref))) {
       throw new Error('MARKET_SEARCH_EXECUTABLE_EVIDENCE_FUTURE_OBSERVATION')
     }
     assertRequiredEvidenceTypes(input.draft, evidence)
@@ -218,7 +224,7 @@ function assertArtifactFingerprint(artifact: MarketBrief | BuyerSearchStrategy, 
 }
 
 function assertFreshnessAsOf(freshness: MarketBrief['freshness'], asOf: string): void {
-  const asOfMs = parseTimestamp(asOf)
+  const asOfMs = parseStrictIsoTimestamp(asOf)
   const capturedAtMs = parseTimestamp(freshness.capturedAt)
   if (asOfMs === null || capturedAtMs === null || capturedAtMs > asOfMs) throw new Error('MARKET_SEARCH_FRESHNESS_AS_OF_INVALID')
 }
@@ -318,7 +324,7 @@ function compareCodeUnits(left: string, right: string): number {
 }
 
 function evaluateEvidenceFreshness(evidence: Map<string, MarketSearchEvidenceDescriptor>, asOf: string, maxAgeDays: number): { staleRefs: Set<string>; futureObservationRefs: Set<string> } {
-  const asOfMs = parseTimestamp(asOf)
+  const asOfMs = parseStrictIsoTimestamp(asOf)
   if (asOfMs === null) throw new Error('MARKET_SEARCH_FRESHNESS_AS_OF_INVALID')
   const staleRefs = new Set<string>()
   const futureObservationRefs = new Set<string>()
@@ -338,10 +344,7 @@ function evaluateEvidenceFreshness(evidence: Map<string, MarketSearchEvidenceDes
 }
 
 function parseEvidenceTimestamp(value: string, evidenceId: string): number {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) throw new Error(`MARKET_SEARCH_EVIDENCE_TIMESTAMP_INVALID:${evidenceId}`)
-  const datePart = value.slice(0, 10)
-  assertCalendarDate(datePart, evidenceId)
-  const parsed = parseTimestamp(value)
+  const parsed = parseStrictIsoTimestamp(value)
   if (parsed === null) throw new Error(`MARKET_SEARCH_EVIDENCE_TIMESTAMP_INVALID:${evidenceId}`)
   return parsed
 }
@@ -357,6 +360,18 @@ function parseEvidenceDateOrTimestamp(value: string, evidenceId: string): number
 function assertCalendarDate(value: string, evidenceId: string): void {
   const parsed = parseTimestamp(`${value}T00:00:00.000Z`)
   if (parsed === null || new Date(parsed).toISOString().slice(0, 10) !== value) throw new Error(`MARKET_SEARCH_EVIDENCE_TIMESTAMP_INVALID:${evidenceId}`)
+}
+
+function parseStrictIsoTimestamp(value: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/.exec(value)
+  if (!match) return null
+  const [, year, month, day, hour, minute, second, offsetHour, offsetMinute] = match
+  const date = `${year}-${month}-${day}`
+  const dateMs = parseTimestamp(`${date}T00:00:00.000Z`)
+  if (dateMs === null || new Date(dateMs).toISOString().slice(0, 10) !== date) return null
+  if (Number(hour) > 23 || Number(minute) > 59 || Number(second) > 59) return null
+  if ((offsetHour !== undefined && Number(offsetHour) > 23) || (offsetMinute !== undefined && Number(offsetMinute) > 59)) return null
+  return parseTimestamp(value)
 }
 
 function parseTimestamp(value: string): number | null {
