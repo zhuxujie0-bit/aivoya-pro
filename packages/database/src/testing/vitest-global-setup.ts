@@ -1,4 +1,5 @@
 import {
+  attachPostgres16Fixture,
   generateRandomHostPort,
   retryRyukPortBinding,
   startPostgres16Fixture,
@@ -9,6 +10,21 @@ export interface FixtureAfterRyukOptions<T> {
   readonly environment: NodeJS.ProcessEnv
   readonly generatePort: HostPortGenerator
   readonly startFixture: () => Promise<T>
+}
+
+export interface ConfiguredPostgres16FixtureOptions<T> {
+  readonly environment: NodeJS.ProcessEnv
+  readonly startExternal: (databaseUrl: string) => Promise<T>
+  readonly startContainer: () => Promise<T>
+}
+
+export function startConfiguredPostgres16Fixture<T>(
+  options: ConfiguredPostgres16FixtureOptions<T>,
+): Promise<T> {
+  const externalDatabaseUrl = options.environment.AIVOYA_TEST_POSTGRES16_ADMIN_URL?.trim()
+  return externalDatabaseUrl
+    ? options.startExternal(externalDatabaseUrl)
+    : options.startContainer()
 }
 
 export async function startFixtureWithRyukPortRetry<T>(options: FixtureAfterRyukOptions<T>): Promise<T> {
@@ -36,10 +52,14 @@ function hostPortFrom(value: string | undefined): number | undefined {
 }
 
 export default async function setup({ provide }: { provide: (key: 'aivoyaPostgres16Fixture', value: unknown) => void }): Promise<() => Promise<void>> {
-  const fixture = await startFixtureWithRyukPortRetry({
+  const fixture = await startConfiguredPostgres16Fixture({
     environment: process.env,
-    generatePort: generateRandomHostPort,
-    startFixture: startPostgres16Fixture,
+    startExternal: attachPostgres16Fixture,
+    startContainer: () => startFixtureWithRyukPortRetry({
+      environment: process.env,
+      generatePort: generateRandomHostPort,
+      startFixture: startPostgres16Fixture,
+    }),
   })
   provide('aivoyaPostgres16Fixture', { port: fixture.port, urls: fixture.urls })
   return async () => {

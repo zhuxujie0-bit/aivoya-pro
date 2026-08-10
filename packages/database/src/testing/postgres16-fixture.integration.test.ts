@@ -16,6 +16,8 @@ import {
 } from './postgres16-fixture.js'
 
 let fixture: StartedPostgres16Fixture | undefined
+const externalPostgresConfigured = Boolean(process.env.AIVOYA_TEST_POSTGRES16_ADMIN_URL?.trim())
+const containerTest = test.skipIf(externalPostgresConfigured)
 
 afterEach(async () => {
   await resetPrismaClientForTesting()
@@ -28,8 +30,10 @@ test('exposes the global fixture through an explicit helper', async () => {
   const globalFixture = getPostgres16Fixture()
 
   assert.ok(globalFixture.port > 0)
-  assert.notEqual(globalFixture.port, 5432)
-  assert.match(process.env.TESTCONTAINERS_RYUK_PORT ?? '', /^\d+$/)
+  if (!externalPostgresConfigured) {
+    assert.notEqual(globalFixture.port, 5432)
+    assert.match(process.env.TESTCONTAINERS_RYUK_PORT ?? '', /^\d+$/)
+  }
   assert.notEqual(globalFixture.urls.admin, globalFixture.urls.migrator)
   assert.notEqual(globalFixture.urls.migrator, globalFixture.urls.app)
   assert.notEqual(globalFixture.urls.app, globalFixture.urls.worker)
@@ -41,7 +45,7 @@ test('exposes the global fixture through an explicit helper', async () => {
   await worker.$disconnect()
 })
 
-test('starts an isolated PostgreSQL 16 fixture with explicit runtime URLs', async () => {
+containerTest('starts an isolated PostgreSQL 16 fixture with explicit runtime URLs', async () => {
   fixture = await startPostgres16Fixture()
 
   assert.ok(fixture.port > 0)
@@ -67,7 +71,7 @@ test('starts an isolated PostgreSQL 16 fixture with explicit runtime URLs', asyn
   await admin.$disconnect()
 })
 
-test('starts a clean database for a subsequent fixture invocation', async () => {
+containerTest('starts a clean database for a subsequent fixture invocation', async () => {
   const previous = await startPostgres16Fixture()
   await previous.stop()
 
@@ -83,7 +87,7 @@ test('starts a clean database for a subsequent fixture invocation', async () => 
   await admin.$disconnect()
 })
 
-test('reconciles runtime role login and bypass-RLS properties on repeated bootstrap', async () => {
+containerTest('reconciles runtime role login and bypass-RLS properties on repeated bootstrap', async () => {
   fixture = await startPostgres16Fixture()
   await bootstrapRuntimeRoles({
     databaseUrl: fixture.urls.admin,
@@ -119,7 +123,7 @@ test('reconciles runtime role login and bypass-RLS properties on repeated bootst
   await admin.$disconnect()
 })
 
-test('runs the Compose-like bootstrap administrator route idempotently', async () => {
+containerTest('runs the Compose-like bootstrap administrator route idempotently', async () => {
   fixture = await startPostgres16Fixture({ initialize: false, adminUsername: 'aivoya_bootstrap' })
   const bootstrap = {
     databaseUrl: fixture.urls.admin,
@@ -139,7 +143,7 @@ test('runs the Compose-like bootstrap administrator route idempotently', async (
   await admin.$disconnect()
 })
 
-test('migrates a legacy superuser migrator volume and reruns through the bootstrap route', async () => {
+containerTest('migrates a legacy superuser migrator volume and reruns through the bootstrap route', async () => {
   fixture = await startPostgres16Fixture({ initialize: false, adminUsername: 'aivoya_migrator' })
   const bootstrapPassword = 'bootstrap-password'
   const bootstrapUrl = withCredentials(fixture.urls.admin, 'aivoya_bootstrap', bootstrapPassword)
@@ -171,7 +175,7 @@ test('migrates a legacy superuser migrator volume and reruns through the bootstr
   await bootstrap.$disconnect()
 })
 
-test('migrateDev gives its child runner only the fixture migrator URL', async () => {
+containerTest('migrateDev gives its child runner only the fixture migrator URL', async () => {
   const invocations: PrismaCommandInvocation[] = []
   fixture = await startPostgres16Fixture({
     runPrisma: async (invocation) => {

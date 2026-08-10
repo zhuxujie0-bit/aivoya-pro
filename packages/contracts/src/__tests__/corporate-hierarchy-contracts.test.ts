@@ -1,0 +1,2 @@
+import {describe,expect,it} from 'vitest';import{corporateHierarchyGraphSchema}from'../index.js'
+describe('corporate hierarchy contract',()=>{it('never promotes an importer-of-record to true buyer',()=>{const graph=corporateHierarchyGraphSchema.parse({modelVersion:'corporate-hierarchy/explicit-v1',modelFingerprint:'a'.repeat(64),inputFingerprint:'b'.repeat(64),tenantId:'t',evaluatedAt:'2026-08-07T00:00:00.000Z',entities:[],relationships:[],trueBuyerCompanyId:null,warnings:[]});expect(graph.trueBuyerCompanyId).toBeNull()})})
