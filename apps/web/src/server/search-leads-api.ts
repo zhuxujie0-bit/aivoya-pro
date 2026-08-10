@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto"
 
+import { buyerSearchStrategySchema } from "@aivoya/contracts"
 import type { ProviderErrorCategory } from "../lib/buyer-intelligence/contracts"
+import { compileMarketSearchStrategy, MarketSearchStrategyCompileError } from "./market-search-strategy-compiler"
+import type { MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
 import type { RequestActor } from "./request-actor"
 
 export interface SearchLeadsServerEnv {
@@ -34,6 +37,7 @@ export interface SearchLeadsServerContext {
   fetch?: SearchLeadsFetch
   now: () => string
   repository: SearchLeadsRepository
+  marketSearchStrategyRepository?: MarketSearchStrategyRepository
 }
 
 export type LeadStage = "new" | "verified" | "qualified" | "in_campaign" | "disqualified"
@@ -608,6 +612,7 @@ export function createSearchLeadsServerContext(input: {
   fetch?: SearchLeadsFetch
   now?: () => string
   repository?: SearchLeadsRepository
+  marketSearchStrategyRepository?: MarketSearchStrategyRepository
 } = {}): SearchLeadsServerContext {
   return {
     actor: input.actor ?? { tenantId: "default", userId: "development-user", role: "sales" },
@@ -615,6 +620,7 @@ export function createSearchLeadsServerContext(input: {
     fetch: input.fetch ?? defaultFetch(),
     now: input.now ?? (() => new Date().toISOString()),
     repository: input.repository ?? createInMemorySearchLeadsRepository(),
+    marketSearchStrategyRepository: input.marketSearchStrategyRepository,
   }
 }
 
@@ -631,6 +637,9 @@ export async function handleSearchLeadsApiRequest(
   }
   if (path === "/api/v1/search-jobs") {
     return requireMethod(request, "POST") ?? handleCreateSearchJob(request, context)
+  }
+  if (path === "/api/v1/search-jobs/strategy-handoff") {
+    return requireMethod(request, "POST") ?? handleStrategyHandoff(request, context)
   }
   if (path === "/api/v1/leads") {
     if (request.method === "GET") return handleListLeads(context)
@@ -674,6 +683,42 @@ export async function handleSearchLeadsApiRequest(
     ok: false,
     error: providerError("task3", "record_not_found", `No Task 3 route matches ${path}.`, false),
   }, 404)
+}
+
+async function handleStrategyHandoff(request: Request, context: SearchLeadsServerContext): Promise<Response> {
+  if (!context.marketSearchStrategyRepository) return jsonResponse({ ok: false, error: providerError("task3", "missing_config", "Market search strategy persistence is required for strategy handoff.", false) }, 503)
+  const body = recordValue(await readJsonBody(request))
+  const productId = cleanString(body.productId)
+  const strategyVersion = cleanString(body.strategyVersion)
+  const strategyFingerprint = cleanString(body.strategyFingerprint)
+  const productProfileVersion = cleanString(body.productProfileVersion)
+  const productProfileFingerprint = cleanString(body.productProfileFingerprint)
+  const marketBriefVersion = cleanString(body.marketBriefVersion)
+  const marketBriefFingerprint = cleanString(body.marketBriefFingerprint)
+  const asOf = cleanString(body.asOf)
+  const discoveryRunId = cleanString(body.discoveryRunId)
+  const estimatedProviderCalls = numberValue(body.estimatedProviderCalls)
+  const evidence = arrayValue(body.evidence).flatMap((value) => {
+    const item = recordValue(value)
+    const id = cleanString(item.id)
+    const type = cleanString(item.type)
+    return id && type ? [{ id, type }] : []
+  })
+  if (!productId || !strategyVersion || !strategyFingerprint || !productProfileVersion || !productProfileFingerprint || !marketBriefVersion || !marketBriefFingerprint || !asOf || !discoveryRunId || estimatedProviderCalls === undefined) {
+    return jsonResponse({ ok: false, error: providerError("task3", "validation_failed", "Strategy handoff requires exact artifact identities, asOf, evidence, provider estimate, and discoveryRunId.", false) }, 400)
+  }
+  const stored = await context.marketSearchStrategyRepository.getBuyerSearchStrategy({ tenantId: context.actor.tenantId, productId, version: strategyVersion, fingerprint: strategyFingerprint })
+  if (!stored) return jsonResponse({ ok: false, error: providerError("task3", "record_not_found", "The requested buyer search strategy was not found for this tenant.", false) }, 404)
+  const parsed = buyerSearchStrategySchema.safeParse(stored.canonicalJson)
+  if (!parsed.success || parsed.data.fingerprint !== stored.fingerprint) return jsonResponse({ ok: false, error: providerError("task3", "validation_failed", "Stored buyer search strategy is not a valid immutable public contract.", false) }, 409)
+  try {
+    const handoff = compileMarketSearchStrategy({ strategy: parsed.data, tenantId: context.actor.tenantId, productId, productProfileVersion, productProfileFingerprint, marketBriefVersion, marketBriefFingerprint, asOf, evidence, estimatedProviderCalls })
+    const binding = await context.marketSearchStrategyRepository.bindDiscovery({ id: `discovery-binding-${stableHash(`${context.actor.tenantId}:${discoveryRunId}`)}`, tenantId: context.actor.tenantId, discoveryRunId, productId, productProfileVersion, productProfileFingerprint, marketBriefVersion, marketBriefFingerprint, strategyVersion, strategyFingerprint })
+    return jsonResponse({ ok: true, handoff, binding }, 200)
+  } catch (error) {
+    const message = error instanceof MarketSearchStrategyCompileError || error instanceof Error ? error.message : "Strategy handoff failed."
+    return jsonResponse({ ok: false, error: providerError("task3", "validation_failed", message, false) }, 409)
+  }
 }
 
 async function handleCreateSearchJob(request: Request, context: SearchLeadsServerContext): Promise<Response> {
