@@ -90,3 +90,36 @@ git diff --check                                # passed
 Review-fix commit:
 
 - `a0a4608` — `fix(contracts): tighten market strategy validation`
+
+## Follow-up freshness fix
+
+The scoped re-review found that syntactically shaped invalid dates such as `2026-00-00` could make the freshness refinement call `toISOString()` on an invalid `Date`, causing `safeParse` to throw `RangeError` instead of returning a validation failure.
+
+The parser now checks `Date.getTime()` for `NaN` before calling `toISOString()`. No other freshness or runtime-staleness behavior changed.
+
+Regression tests cover both invalid fields:
+
+- `observedFrom: 2026-00-00`
+- `observedTo: 2026-00-00`
+
+RED evidence:
+
+```text
+npm test --workspace @aivoya/contracts -- --run src/__tests__/market-search-contracts.test.ts
+2 regression tests failed because safeParse threw RangeError: Invalid time value.
+```
+
+Final evidence after the fix:
+
+```text
+npm test --workspace @aivoya/contracts -- --run src/__tests__/market-search-contracts.test.ts
+1 test file passed, 13 tests passed.
+
+npm run typecheck --workspace @aivoya/contracts  # passed
+npm run lint --workspace @aivoya/contracts       # passed
+git diff --check                                # passed
+```
+
+Follow-up code commit:
+
+- `191ebe9` — `fix(contracts): safely reject invalid freshness dates`
