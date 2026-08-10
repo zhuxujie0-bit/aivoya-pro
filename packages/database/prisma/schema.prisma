@@ -133,6 +133,27 @@ enum EvidenceLocatorType {
   WHOLE_FILE
 }
 
+enum QualificationFactState {
+  OBSERVED
+  INFERRED
+  UNKNOWN
+  CONTRADICTED
+  STALE
+  NOT_APPLICABLE
+}
+
+enum ProfileEvidenceReferenceKind {
+  KNOWLEDGE_EVIDENCE
+  CANONICAL_EXTERNAL
+  LEGACY_SCOPED
+}
+
+enum ProfileEvidenceRole {
+  SUPPORTING
+  CONTRADICTING
+  DERIVATION_INPUT
+}
+
 enum AssetFolderStatus {
   ACTIVE
   ARCHIVED
@@ -212,6 +233,7 @@ model Tenant {
   subscriptions     TenantSubscription[]
   quotaBuckets      QuotaBucket[]
   products          Product[]
+  productQualificationProfiles ProductQualificationProfile[]
   fileUploads       FileUpload[]
   brandProfiles     BrandProfile[]
   assetFolders      AssetFolder[]
@@ -642,6 +664,8 @@ model Product {
   files            ProductFile[]
   parseJobs        ParseJob[]
   knowledgeEntries KnowledgeEntry[]
+  qualificationProfile ProductQualificationProfile?
+  qualificationProfileVersions ProductQualificationProfileVersion[]
   contentAssets    ContentAsset[]
 
   @@unique([tenantId, id])
@@ -807,11 +831,106 @@ model KnowledgeEvidence {
   createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
   knowledgeVersion   KnowledgeVersion    @relation(fields: [tenantId, knowledgeVersionId], references: [tenantId, id], onDelete: Restrict)
   productFile        ProductFile         @relation(fields: [tenantId, productFileId], references: [tenantId, id], onDelete: Restrict)
+  profileAssertionLinks ProductQualificationProfileAssertionEvidence[]
 
   @@unique([tenantId, id])
   @@index([tenantId, knowledgeVersionId])
   @@index([tenantId, productFileId])
   @@map("knowledge_evidence")
+}
+
+model ProductQualificationProfile {
+  id                   String                               @id @default(uuid()) @db.Uuid
+  tenantId             String                               @map("tenant_id") @db.Uuid
+  productId            String                               @map("product_id") @db.Uuid
+  currentVersionNumber Int                                  @default(0) @map("current_version_number")
+  createdById          String                               @map("created_by_id") @db.Uuid
+  updatedById          String                               @map("updated_by_id") @db.Uuid
+  createdAt            DateTime                             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime                             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version              Int                                  @default(1)
+  tenant               Tenant                               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product              Product                              @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  versions             ProductQualificationProfileVersion[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, productId])
+  @@map("product_qualification_profiles")
+}
+
+model ProductQualificationProfileVersion {
+  id                       String                                    @id @default(uuid()) @db.Uuid
+  tenantId                 String                                    @map("tenant_id") @db.Uuid
+  profileId                String                                    @map("profile_id") @db.Uuid
+  productId                String                                    @map("product_id") @db.Uuid
+  versionNumber            Int                                       @map("version_number")
+  profileVersion           String                                    @map("profile_version") @db.VarChar(128)
+  profileFingerprint       String                                    @map("profile_fingerprint") @db.Char(64)
+  semanticFingerprint      String                                    @map("semantic_fingerprint") @db.Char(64)
+  schemaVersion            String                                    @map("schema_version") @db.VarChar(64)
+  effectiveAt              DateTime                                  @map("effective_at") @db.Timestamptz(6)
+  supersedesProfileVersionId String?                                 @map("supersedes_profile_version_id") @db.Uuid
+  canonicalMetadata        Json                                      @default("{}") @map("canonical_metadata")
+  evidenceRefs             Json                                      @map("evidence_refs")
+  unstructuredEvidenceRefs Json                                      @map("unstructured_evidence_refs")
+  createdById              String                                    @map("created_by_id") @db.Uuid
+  createdAt                DateTime                                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  profile                  ProductQualificationProfile               @relation(fields: [tenantId, profileId], references: [tenantId, id], onDelete: Restrict, map: "pqp_versions_profile_fkey")
+  product                  Product                                   @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict, map: "pqp_versions_product_fkey")
+  supersedes               ProductQualificationProfileVersion?       @relation("ProductQualificationProfileSupersession", fields: [tenantId, supersedesProfileVersionId], references: [tenantId, id], onDelete: Restrict, map: "pqp_versions_supersedes_fkey")
+  supersededBy             ProductQualificationProfileVersion[]      @relation("ProductQualificationProfileSupersession")
+  assertions               ProductQualificationProfileAssertion[]
+
+  @@unique([tenantId, id], map: "product_qualification_profile_versions_tenant_id_id_key")
+  @@unique([tenantId, profileId, versionNumber], map: "product_qualification_profile_versions_number_key")
+  @@unique([tenantId, profileId, profileVersion], map: "product_qualification_profile_versions_name_key")
+  @@unique([tenantId, profileId, semanticFingerprint], map: "product_qualification_profile_versions_semantic_key")
+  @@index([tenantId, productId, effectiveAt(sort: Desc), createdAt(sort: Desc), versionNumber(sort: Desc)], map: "product_qualification_profile_versions_effective_idx")
+  @@index([tenantId, supersedesProfileVersionId], map: "product_qualification_profile_versions_supersedes_idx")
+  @@map("product_qualification_profile_versions")
+}
+
+model ProductQualificationProfileAssertion {
+  id                    String                                          @id @default(uuid()) @db.Uuid
+  tenantId              String                                          @map("tenant_id") @db.Uuid
+  profileVersionId      String                                          @map("profile_version_id") @db.Uuid
+  criterion             String                                          @db.VarChar(128)
+  state                 QualificationFactState
+  value                 Json?
+  confidence            Float?                                          @db.DoublePrecision
+  reason                String                                          @db.Text
+  suggestedEvidenceType String?                                         @map("suggested_evidence_type") @db.VarChar(128)
+  derivationRuleId      String?                                         @map("derivation_rule_id") @db.VarChar(128)
+  contradictionReason   String?                                         @map("contradiction_reason") @db.Text
+  observedAt            DateTime?                                       @map("observed_at") @db.Timestamptz(6)
+  expiresAt             DateTime?                                       @map("expires_at") @db.Timestamptz(6)
+  createdAt             DateTime                                        @default(now()) @map("created_at") @db.Timestamptz(6)
+  profileVersion        ProductQualificationProfileVersion              @relation(fields: [tenantId, profileVersionId], references: [tenantId, id], onDelete: Restrict, map: "pqp_assertions_version_fkey")
+  evidenceLinks         ProductQualificationProfileAssertionEvidence[]
+
+  @@unique([tenantId, id], map: "product_qualification_profile_assertions_tenant_id_id_key")
+  @@unique([tenantId, profileVersionId, criterion], map: "product_qualification_profile_assertions_criterion_key")
+  @@index([tenantId, profileVersionId], map: "product_qualification_profile_assertions_version_idx")
+  @@map("product_qualification_profile_assertions")
+}
+
+model ProductQualificationProfileAssertionEvidence {
+  id                  String                                        @id @default(uuid()) @db.Uuid
+  tenantId            String                                        @map("tenant_id") @db.Uuid
+  assertionId         String                                        @map("assertion_id") @db.Uuid
+  evidenceRef         String                                        @map("evidence_ref") @db.VarChar(256)
+  referenceKind       ProfileEvidenceReferenceKind                  @map("reference_kind")
+  role                ProfileEvidenceRole
+  knowledgeEvidenceId String?                                       @map("knowledge_evidence_id") @db.Uuid
+  createdAt           DateTime                                      @default(now()) @map("created_at") @db.Timestamptz(6)
+  assertion           ProductQualificationProfileAssertion          @relation(fields: [tenantId, assertionId], references: [tenantId, id], onDelete: Restrict, map: "pqp_assertion_evidence_assertion_fkey")
+  knowledgeEvidence   KnowledgeEvidence?                            @relation(fields: [tenantId, knowledgeEvidenceId], references: [tenantId, id], onDelete: Restrict, map: "pqp_assertion_evidence_knowledge_fkey")
+
+  @@unique([tenantId, id], map: "pqp_assertion_evidence_tenant_id_id_key")
+  @@unique([tenantId, assertionId, evidenceRef, role], map: "product_qualification_profile_assertion_evidence_link_key")
+  @@index([tenantId, assertionId], map: "product_qualification_profile_assertion_evidence_assertion_idx")
+  @@index([tenantId, knowledgeEvidenceId], map: "product_qualification_profile_assertion_evidence_knowledge_idx")
+  @@map("product_qualification_profile_assertion_evidence")
 }
 
 model BrandProfile {

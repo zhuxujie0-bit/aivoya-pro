@@ -54,3 +54,10 @@ Without provider env vars the app serves **demo data** — this is by design, do
 - The LinkedIn sidecar uses an **unofficial API that violates LinkedIn ToS**; accounts can be restricted/banned. It enforces daily caps (default 40/day) and delay throttles — do not remove them.
 - `dev.db`, `.env`, and `linkedin-sidecar/.session/` contain real data/credentials — never commit or exfiltrate them.
 - `README.md` is mostly the stock Vite template; trust this file and `docs/` over it.
+
+## Qualification-agent autonomous backend work
+
+- Treat `docs/qualification-agent-roadmap.md` as the task/dependency ledger and `docs/qualification-agent-state.md` as durable session state.
+- After each eligible slice: inspect actual state, use TDD, run focused and regression tests, typecheck, lint, applicable schema/migration checks, `git diff --check`, self-review, fix defects, update state, and continue to the next eligible task.
+- Preserve deterministic historical replay, explicit model/profile versions, immutable evidence provenance, tenant isolation, `UNKNOWN != FALSE`, and the separation between read-only evaluation and explicit profile authoring.
+- Stop for user approval before UI/customer-workflow changes, production qualification activation, CRM/campaign/send mutations, destructive migrations, unresolved security or tenant-isolation risks, material commercial choices, or the production-activation boundary.

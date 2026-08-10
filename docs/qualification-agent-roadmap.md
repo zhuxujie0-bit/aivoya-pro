@@ -1,0 +1,76 @@
+# Qualification Agent Backend Roadmap
+
+This roadmap governs the backend-only buyer intelligence and qualification loop. It does not authorize UI changes, campaign enrollment, CRM or lead-stage mutation, outreach, sending, or production scoring activation.
+
+## Invariants
+
+- `UNKNOWN` is distinct from confirmed `false`.
+- Unstructured prose never silently becomes a structured fact.
+- Historical profiles and their assertion/evidence graphs are immutable.
+- Historical evaluation uses a caller-supplied timestamp and remains deterministic.
+- Existing model fingerprints do not change without an explicit model/version boundary.
+- Qualification evaluation is read-only; profile authoring is a separate explicit operation.
+- Tenant isolation and non-compensating compliance gates are mandatory.
+- Missing suppression is not evidence of consent.
+- Synthetic fixtures do not establish commercial validity.
+
+## Status values
+
+`NOT_STARTED`, `IN_PROGRESS`, `PASSED`, `BLOCKED_EXTERNAL_ENVIRONMENT`, `HARD_STOP`, `SUPERSEDED`.
+
+## Foundation
+
+| Task | Deliverable | Dependency | Current status |
+| --- | --- | --- | --- |
+| QUAL-001 | Deterministic, explainable, read-only Qualification V2 shadow engine | — | PASSED |
+| QUAL-002 | V2.1 structured product profile, evidence states, coverage/confidence separation, evidence gaps | QUAL-001 | PASSED |
+| QUAL-003 | Append-only tenant-scoped ProductQualificationProfile persistence and durable historical reads | QUAL-002 | PASSED |
+| QUAL-004 | PostgreSQL 16 runtime, security, concurrency, replay, and query-plan validation | QUAL-003 | PASSED |
+| QUAL-005 | Explicit structured seller-profile ingestion service; no prose inference or public API | QUAL-003; persistence readiness depends on QUAL-004 | PASSED |
+
+## Trade intelligence
+
+| Task | Deliverable | Dependency | Status |
+| --- | --- | --- | --- |
+| TRADE-001 | Provider-neutral canonical trade evidence and raw provenance contracts | QUAL-005 domain contracts | PASSED |
+| TRADE-002 | ImportYeti adapter into canonical trade evidence | TRADE-001 | PASSED |
+| TRADE-003 | Auditable buyer/supplier/product timeline and derived relationship facts | TRADE-002 | PASSED |
+| TRADE-004 | Deterministic purchase-timing signals | TRADE-003 | PASSED |
+
+## Product and buyer understanding
+
+| Task | Deliverable | Dependency | Status |
+| --- | --- | --- | --- |
+| MATCH-001 | Deterministic product normalization taxonomy | QUAL-005; TRADE-001 contracts where relevant | PASSED |
+| MATCH-002 | Explicit/provenanced multi-label buyer archetypes | Canonical buyer evidence | PASSED |
+| MATCH-003 | Explainable evidence-weighted product fit | MATCH-001, MATCH-002 | PASSED |
+
+## Account intelligence
+
+| Task | Deliverable | Dependency | Status |
+| --- | --- | --- | --- |
+| ACCOUNT-001 | Corporate hierarchy evidence | Canonical company evidence | PASSED |
+| ACCOUNT-002 | Buying-committee roles | ACCOUNT-001 and canonical contacts | PASSED |
+| ACCOUNT-003 | Account accessibility evidence | ACCOUNT-002 | PASSED |
+
+## Commercial intelligence
+
+| Task | Deliverable | Dependency | Status |
+| --- | --- | --- | --- |
+| VALUE-001 | Evidence-supported opportunity value ranges | Stable product, account, and trade facts | PASSED |
+| VALUE-002 | Explainable competitive displacement intelligence | VALUE-001, MATCH-003, TRADE-003 | NOT_STARTED |
+
+## Calibration and activation
+
+| Task | Deliverable | Dependency | Status |
+| --- | --- | --- | --- |
+| CAL-001 | Human-reviewed qualification dataset | Stable shadow report contracts | NOT_STARTED |
+| CAL-002 | Outcome calibration using real attributed outcomes | CAL-001 and sufficient real outcomes | NOT_STARTED |
+| ACT-001 | Validate versioned coverage thresholds using real reviewed/outcome data | CAL-002 | NOT_STARTED |
+| ACT-002 | Production activation proposal with rollout and rollback plan | ACT-001 | HARD_STOP |
+
+## Autonomous slice procedure
+
+For every eligible slice: inspect actual state; confirm dependencies; write and run a failing test; implement the smallest correct change; run focused and regression tests; run typecheck, lint, schema/migration validation where applicable, and `git diff --check`; self-review and fix defects; update `docs/qualification-agent-state.md`; then select the next eligible task automatically.
+
+Stop only at the documented hard-stop conditions in `AGENTS.md`, an unresolved external dependency, or when no roadmap task remains.

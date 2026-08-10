@@ -13,8 +13,12 @@ describe("Qualification V2 historical CLI", () => {
     expect(() => parseHistoricalQualificationCliArguments(["--tenant", "tenant-a", "--product", "product-a", "--evaluated-at", "2026-08-07T00:00:00.000Z"]))
       .toThrow("BOUNDED_SCOPE_REQUIRED")
     expect(parseHistoricalQualificationCliArguments([
-      "--tenant", "tenant-a", "--product", "product-a", "--evaluated-at", "2026-08-07T00:00:00.000Z", "--limit", "5", "--format", "csv",
-    ])).toEqual({ tenantId: "tenant-a", productId: "product-a", evaluatedAt: "2026-08-07T00:00:00.000Z", limit: 5, format: "csv" })
+      "--tenant", "tenant-a", "--product", "product-a", "--profile-version", "profile/1",
+      "--evaluated-at", "2026-08-07T00:00:00.000Z", "--limit", "5", "--format", "csv",
+    ])).toEqual({
+      tenantId: "tenant-a", productId: "product-a", profileVersion: "profile/1",
+      evaluatedAt: "2026-08-07T00:00:00.000Z", limit: 5, format: "csv",
+    })
   })
 
   it("restricts the legacy database URL to local SQLite files", () => {

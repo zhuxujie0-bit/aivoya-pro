@@ -1,4 +1,4 @@
-import type { QualificationV2Decision, QualificationV2Result } from '@aivoya/contracts'
+import type { QualificationV2Decision, QualificationV2Result, QualificationV21Result } from '@aivoya/contracts'
 
 import {
   CanonicalQualificationAssemblyError,
@@ -7,7 +7,10 @@ import {
   type CanonicalProductProfileSource,
   type CanonicalSourceEvidence,
 } from './canonical-input-assembler.js'
+import { assembleCanonicalQualificationV21Input } from './canonical-input-assembler-v2-1.js'
+import type { ProductQualificationProfile } from './product-qualification-profile.js'
 import { evaluateQualificationV2 } from './qualification-v2.js'
+import { evaluateQualificationV21 } from './qualification-v2-1.js'
 
 export const HISTORICAL_DISAGREEMENT_CATEGORIES = [
   'LEGACY_HIGH_V2_REJECTED',
@@ -24,7 +27,15 @@ export type HistoricalDisagreementCategory = typeof HISTORICAL_DISAGREEMENT_CATE
 
 export interface HistoricalProductProfileReadRecord {
   profile: CanonicalProductProfileSource
+  qualificationProfile: ProductQualificationProfile
   evidence: CanonicalSourceEvidence[]
+  qualificationProfileEvidence: CanonicalSourceEvidence[]
+  profileId: string | null
+  profileSource: 'PERSISTED_VERSION' | 'RECONSTRUCTED_READ_MODEL'
+  persistenceStatus: 'DURABLE' | 'NON_DURABLE'
+  effectiveAt: string | null
+  schemaVersion: string | null
+  warnings: string[]
 }
 
 export interface HistoricalBuyerReadRecord {
@@ -33,11 +44,25 @@ export interface HistoricalBuyerReadRecord {
 }
 
 export interface HistoricalQualificationReadRepository {
-  getProductProfile(input: { tenantId: string; productId: string }): Promise<HistoricalProductProfileReadRecord | null>
+  getProductProfile(input: {
+    tenantId: string
+    productId: string
+    profileVersion?: string
+    effectiveAt?: string
+  }): Promise<HistoricalProductProfileReadRecord | null>
   listBuyers(input: { tenantId: string; buyerId?: string; limit: number }): Promise<HistoricalBuyerReadRecord[]>
 }
 
 export interface HistoricalShadowReportRecord {
+  profile: {
+    id: string | null
+    version: string
+    fingerprint: string
+    source: HistoricalProductProfileReadRecord['profileSource']
+    persistenceStatus: HistoricalProductProfileReadRecord['persistenceStatus']
+    effectiveAt: string | null
+    schemaVersion: string | null
+  }
   identity: {
     tenantId: string
     productId: string
@@ -69,6 +94,7 @@ export interface HistoricalShadowReportRecord {
     hardFailureFacts: string[]
     reasons: string[]
   }
+  qualificationV21: QualificationV21Result
   comparison: {
     category: HistoricalDisagreementCategory
     comparedAgainst: 'buyer_intelligence_opportunity' | 'search_lead_priority' | 'crm_priority' | null
@@ -85,9 +111,17 @@ export interface HistoricalShadowReportRecord {
 export interface HistoricalShadowReport {
   mode: 'READ_ONLY_HISTORICAL_SHADOW'
   tenantId: string
-  product: { id: string; profileVersion: string }
+  product: {
+    id: string
+    profileId: string | null
+    profileVersion: string
+    profileFingerprint: string
+    profileSource: HistoricalProductProfileReadRecord['profileSource']
+    persistenceStatus: HistoricalProductProfileReadRecord['persistenceStatus']
+    effectiveAt: string | null
+  }
   evaluatedAt: string
-  requested: { buyerId: string | null; limit: number }
+  requested: { buyerId: string | null; limit: number; profileVersion: string | null }
   records: HistoricalShadowReportRecord[]
   failures: Array<{ buyerId: string; code: string; reasons: string[] }>
   summary: {
@@ -109,6 +143,7 @@ export async function runHistoricalQualificationShadow(input: {
   productId: string
   evaluatedAt: string
   buyerId?: string
+  profileVersion?: string
   limit?: number
   repository: HistoricalQualificationReadRepository
 }): Promise<HistoricalShadowReport> {
@@ -121,7 +156,12 @@ export async function runHistoricalQualificationShadow(input: {
   if (!Number.isInteger(limit) || !limit || limit < 1 || limit > 100) {
     throw new HistoricalShadowRunError('BOUNDED_SCOPE_REQUIRED')
   }
-  const product = await input.repository.getProductProfile({ tenantId, productId })
+  const product = await input.repository.getProductProfile({
+    tenantId,
+    productId,
+    effectiveAt: input.evaluatedAt,
+    ...(input.profileVersion ? { profileVersion: input.profileVersion } : {}),
+  })
   if (!product) throw new HistoricalShadowRunError('PRODUCT_NOT_FOUND')
   if (product.profile.tenantId !== tenantId) {
     throw new CanonicalQualificationAssemblyError('TENANT_MISMATCH', [`profile:${productId}`])
@@ -152,7 +192,15 @@ export async function runHistoricalQualificationShadow(input: {
         evidence: [...product.evidence, ...candidate.evidence],
       })
       const scored = evaluateQualificationV2(assembly.input)
-      records.push(reportRecord(assembly, scored))
+      const assemblyV21 = assembleCanonicalQualificationV21Input({
+        tenantId,
+        evaluatedAt: input.evaluatedAt,
+        profile: product.qualificationProfile,
+        buyer: candidate.buyer,
+        evidence: [...product.qualificationProfileEvidence, ...candidate.evidence],
+      })
+      const scoredV21 = evaluateQualificationV21(assemblyV21.input)
+      records.push(reportRecord(product, assembly, scored, assemblyV21, scoredV21))
     } catch (error) {
       if (error instanceof CanonicalQualificationAssemblyError) {
         failures.push({ buyerId: candidate.buyer.buyerId, code: error.code, reasons: [...error.recordIds] })
@@ -170,9 +218,17 @@ export async function runHistoricalQualificationShadow(input: {
   return {
     mode: 'READ_ONLY_HISTORICAL_SHADOW',
     tenantId,
-    product: { id: productId, profileVersion: product.profile.profileVersion },
+    product: {
+      id: productId,
+      profileId: product.profileId,
+      profileVersion: product.qualificationProfile.profileVersion,
+      profileFingerprint: product.qualificationProfile.profileFingerprint,
+      profileSource: product.profileSource,
+      persistenceStatus: product.persistenceStatus,
+      effectiveAt: product.effectiveAt,
+    },
     evaluatedAt: input.evaluatedAt,
-    requested: { buyerId: input.buyerId ?? null, limit },
+    requested: { buyerId: input.buyerId ?? null, limit, profileVersion: input.profileVersion ?? null },
     records,
     failures,
     summary: { assembled: records.length, failed: failures.length, disagreementCounts },
@@ -180,8 +236,11 @@ export async function runHistoricalQualificationShadow(input: {
 }
 
 function reportRecord(
+  product: HistoricalProductProfileReadRecord,
   assembly: ReturnType<typeof assembleCanonicalQualificationInput>,
   scored: QualificationV2Result,
+  assemblyV21: ReturnType<typeof assembleCanonicalQualificationV21Input>,
+  scoredV21: QualificationV21Result,
 ): HistoricalShadowReportRecord {
   const missingEvidenceWarnings = uniqueSorted([
     ...assembly.warnings,
@@ -190,8 +249,21 @@ function reportRecord(
       || warning.startsWith('evidence_references_missing:')
       || warning.startsWith('evidence_expired:')),
   ])
-  const comparison = classifyComparison(assembly.legacy, scored, missingEvidenceWarnings)
+  const comparison = classifyComparison(assembly.legacy, scoredV21, [
+    ...missingEvidenceWarnings,
+    ...assemblyV21.warnings,
+    ...scoredV21.warnings,
+  ])
   return {
+    profile: {
+      id: product.profileId,
+      version: product.qualificationProfile.profileVersion,
+      fingerprint: product.qualificationProfile.profileFingerprint,
+      source: product.profileSource,
+      persistenceStatus: product.persistenceStatus,
+      effectiveAt: product.effectiveAt,
+      schemaVersion: product.schemaVersion,
+    },
     identity: assembly.identity,
     legacy: assembly.legacy ? structuredClone(assembly.legacy) : null,
     qualificationV2: {
@@ -215,15 +287,16 @@ function reportRecord(
       hardFailureFacts: scored.hardFailureFacts,
       reasons: scored.reasons,
     },
+    qualificationV21: structuredClone(scoredV21),
     comparison,
-    assemblyWarnings: assembly.warnings,
+    assemblyWarnings: uniqueSorted([...product.warnings, ...assembly.warnings, ...assemblyV21.warnings]),
     suppressionEvidenceRefs: assembly.suppressionEvidenceRefs,
   }
 }
 
 function classifyComparison(
   legacy: CanonicalBuyerSource['legacy'],
-  scored: QualificationV2Result,
+  scored: QualificationV21Result,
   missingWarnings: readonly string[],
 ): HistoricalShadowReportRecord['comparison'] {
   const reference = legacyReference(legacy)
@@ -262,7 +335,9 @@ function classifyComparison(
     comparedAgainst: reference?.kind ?? null,
     comparisonKind: reference ? 'directional_only' : 'not_comparable',
     legacyReferenceScore: reference?.score ?? null,
-    v2OverallDelta: reference ? round(scored.overall - reference.score) : null,
+    v2OverallDelta: reference && scored.overall.qualificationStrength !== null
+      ? round(scored.overall.qualificationStrength - reference.score)
+      : null,
     decisionDisagreement: legacyHigh === null ? false : legacyHigh !== v2High,
     reasonCategories,
   }
@@ -289,6 +364,15 @@ const CSV_COLUMNS = [
   'v2_evidence_confidence', 'v2_overall', 'v2_decision', 'passed_gates', 'failed_gates',
   'evidence_references', 'ignored_or_expired_evidence', 'contradictions', 'missing_evidence_warnings',
   'hard_failure_facts', 'disagreement_category', 'disagreement_reasons', 'input_fingerprint',
+  'v21_buyer_product_fit_score', 'v21_buyer_product_fit_coverage', 'v21_buyer_product_fit_confidence',
+  'v21_purchase_timing_score', 'v21_purchase_timing_coverage', 'v21_purchase_timing_confidence',
+  'v21_company_identity_score', 'v21_company_identity_coverage', 'v21_company_identity_confidence',
+  'v21_contact_confidence_score', 'v21_contact_confidence_coverage', 'v21_contact_confidence_confidence',
+  'v21_qualification_strength', 'v21_evidence_coverage', 'v21_evidence_confidence',
+  'v21_decision', 'v21_decision_confidence', 'v21_failed_gates', 'v21_evidence_gaps',
+  'v21_ignored_evidence', 'v21_profile_version', 'v21_profile_fingerprint',
+  'v21_model_version', 'v21_model_fingerprint', 'v21_input_fingerprint',
+  'profile_id', 'profile_source', 'profile_persistence_status', 'profile_effective_at', 'profile_schema_version',
 ] as const
 
 export function serializeHistoricalShadowReportCsv(report: HistoricalShadowReport): string {
@@ -323,6 +407,36 @@ export function serializeHistoricalShadowReportCsv(report: HistoricalShadowRepor
       record.comparison.category,
       record.comparison.reasonCategories.join(' | '),
       record.qualificationV2.inputFingerprint,
+      record.qualificationV21.dimensions.buyerProductFit.score ?? '',
+      record.qualificationV21.dimensions.buyerProductFit.coverage,
+      record.qualificationV21.dimensions.buyerProductFit.confidence,
+      record.qualificationV21.dimensions.purchaseTiming.score ?? '',
+      record.qualificationV21.dimensions.purchaseTiming.coverage,
+      record.qualificationV21.dimensions.purchaseTiming.confidence,
+      record.qualificationV21.dimensions.companyIdentity.score ?? '',
+      record.qualificationV21.dimensions.companyIdentity.coverage,
+      record.qualificationV21.dimensions.companyIdentity.confidence,
+      record.qualificationV21.dimensions.contactConfidence.score ?? '',
+      record.qualificationV21.dimensions.contactConfidence.coverage,
+      record.qualificationV21.dimensions.contactConfidence.confidence,
+      record.qualificationV21.overall.qualificationStrength ?? '',
+      record.qualificationV21.overall.evidenceCoverage,
+      record.qualificationV21.overall.evidenceConfidence,
+      record.qualificationV21.decision,
+      record.qualificationV21.decisionConfidence,
+      record.qualificationV21.hardGates.filter(({ passed }) => !passed).map(({ key }) => key).join(' | '),
+      record.qualificationV21.evidenceGaps.map(({ pillar, criterion, state, impact }) => `${pillar}:${criterion}:${state}:${impact}`).join(' | '),
+      record.qualificationV21.ignoredEvidence.map(({ id, reason }) => `${id}:${reason}`).join(' | '),
+      record.qualificationV21.productQualificationProfileVersion,
+      record.qualificationV21.productQualificationProfileFingerprint,
+      record.qualificationV21.scoringModelVersion,
+      record.qualificationV21.scoringModelFingerprint,
+      record.qualificationV21.inputFingerprint,
+      record.profile.id ?? '',
+      record.profile.source,
+      record.profile.persistenceStatus,
+      record.profile.effectiveAt ?? '',
+      record.profile.schemaVersion ?? '',
     ]
   })
   return [CSV_COLUMNS, ...rows].map((row) => row.map(csvCell).join(',')).join('\n') + '\n'

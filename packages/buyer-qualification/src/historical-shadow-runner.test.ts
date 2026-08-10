@@ -7,6 +7,12 @@ import type {
   ProvenancedValue,
 } from './canonical-input-assembler.js'
 import {
+  createProductQualificationProfile,
+  notApplicableProfileFact,
+  observedProfileFact,
+  type ProductQualificationProfile,
+} from './product-qualification-profile.js'
+import {
   runHistoricalQualificationShadow,
   serializeHistoricalShadowReportCsv,
   serializeHistoricalShadowReportJson,
@@ -32,6 +38,17 @@ describe('historical Qualification V2 shadow runner', () => {
       identity: { tenantId: 'tenant-a', productId: 'product-a', buyerId: 'buyer-a' },
       legacy: { searchLead: { priority: 88 } },
       qualificationV2: { decision: 'PRIORITY', overall: 100 },
+      qualificationV21: {
+        decision: 'PRIORITY',
+        overall: { qualificationStrength: 100, evidenceCoverage: 100 },
+        productQualificationProfileFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
+      profile: {
+        id: 'persisted-product-a/2.1/knowledge-abcd',
+        version: 'product-a/2.1/knowledge-abcd',
+        source: 'PERSISTED_VERSION',
+        persistenceStatus: 'DURABLE',
+      },
       comparison: {
         category: 'LEGACY_AND_V2_AGREE_HIGH',
         comparedAgainst: 'search_lead_priority',
@@ -40,6 +57,7 @@ describe('historical Qualification V2 shadow runner', () => {
     })
     expect(report.records[0]?.qualificationV2.passedGates.length).toBeGreaterThan(0)
     expect(report.records[0]?.qualificationV2.failedGates).toEqual([])
+    expect(report.records[0]?.qualificationV21.evidenceGaps).toEqual([])
   })
 
   it('keeps a tenant-mismatched buyer out of the successful batch', async () => {
@@ -138,6 +156,8 @@ describe('historical Qualification V2 shadow runner', () => {
 
     expect(lines).toHaveLength(2)
     expect(lines[0]).toContain('v2_buyer_product_fit')
+    expect(lines[0]).toContain('v21_buyer_product_fit_coverage')
+    expect(lines[0]).toContain('v21_profile_fingerprint')
     expect(lines[0]).toContain('failed_gates')
     expect(lines[1]).toContain('LEGACY_AND_V2_AGREE_HIGH')
     expect(lines[1]).toContain('"Verified, but directional only"')
@@ -159,14 +179,69 @@ describe('historical Qualification V2 shadow runner', () => {
     expect(records).toEqual(before)
     expect(Object.keys(repository).sort()).toEqual(['getProductProfile', 'listBuyers'])
   })
+
+  it('replays v1 byte-identically after v2 exists and selects v2 only after its effective timestamp', async () => {
+    const records = [buyer('tenant-a', 'buyer-a')]
+    const v1 = qualificationProfile('tenant-a', 'product-a')
+    const v2Draft = structuredClone(v1)
+    v2Draft.profileVersion = 'product-a/2.2/knowledge-efgh'
+    v2Draft.commercial.minimumOrderQuantity = observedProfileFact(1_000, ['canonical-product'])
+    const v2 = createProductQualificationProfile(v2Draft)
+    const repository = readRepository(records, [
+      { profile: v1, id: 'persisted-v1', effectiveAt: '2026-08-01T00:00:00.000Z' },
+      { profile: v2, id: 'persisted-v2', effectiveAt: '2026-08-03T00:00:00.000Z' },
+    ])
+
+    const original = await runHistoricalQualificationShadow({
+      tenantId: 'tenant-a', productId: 'product-a', buyerId: 'buyer-a',
+      evaluatedAt: '2026-08-02T00:00:00.000Z', repository,
+    })
+    const replay = await runHistoricalQualificationShadow({
+      tenantId: 'tenant-a', productId: 'product-a', buyerId: 'buyer-a',
+      evaluatedAt: '2026-08-02T00:00:00.000Z', repository,
+    })
+    const current = await runHistoricalQualificationShadow({
+      tenantId: 'tenant-a', productId: 'product-a', buyerId: 'buyer-a',
+      evaluatedAt: '2026-08-04T00:00:00.000Z', repository,
+    })
+
+    expect(serializeHistoricalShadowReportJson(replay)).toBe(serializeHistoricalShadowReportJson(original))
+    expect(original.records[0]?.profile.id).toBe('persisted-v1')
+    expect(current.records[0]?.profile.id).toBe('persisted-v2')
+    expect(current.records[0]?.qualificationV21.productQualificationProfileFingerprint)
+      .not.toBe(original.records[0]?.qualificationV21.productQualificationProfileFingerprint)
+    expect(current.records[0]?.qualificationV21.inputFingerprint)
+      .not.toBe(original.records[0]?.qualificationV21.inputFingerprint)
+  })
 })
 
-function readRepository(records: HistoricalBuyerFixture[]): HistoricalQualificationReadRepository {
+function readRepository(
+  records: HistoricalBuyerFixture[],
+  profiles: Array<{ profile: ProductQualificationProfile; id: string; effectiveAt: string }> = [{
+    profile: qualificationProfile('tenant-a', 'product-a'),
+    id: 'persisted-product-a/2.1/knowledge-abcd',
+    effectiveAt: '2026-08-01T00:00:00.000Z',
+  }],
+): HistoricalQualificationReadRepository {
   return {
-    async getProductProfile({ tenantId, productId }) {
+    async getProductProfile({ tenantId, productId, profileVersion, effectiveAt }) {
+      const selected = [...profiles]
+        .filter((item) => item.profile.tenantId === tenantId && item.profile.productId === productId)
+        .filter((item) => !profileVersion || item.profile.profileVersion === profileVersion)
+        .filter((item) => !effectiveAt || item.effectiveAt <= effectiveAt)
+        .sort((left, right) => right.effectiveAt.localeCompare(left.effectiveAt))[0]
+      if (!selected) return null
       return {
         profile: profile(tenantId, productId),
+        qualificationProfile: selected.profile,
         evidence: productEvidence(tenantId),
+        qualificationProfileEvidence: productEvidence(tenantId),
+        profileId: selected.id,
+        profileSource: 'PERSISTED_VERSION',
+        persistenceStatus: 'DURABLE',
+        effectiveAt: selected.effectiveAt,
+        schemaVersion: 'product-qualification-profile/2.2.0',
+        warnings: [],
       }
     },
     async listBuyers({ buyerId, limit }) {
@@ -259,6 +334,57 @@ function profile(tenantId: string, productId: string): CanonicalProductProfileSo
     annualCapacity: fact(100_000, ['product']),
     supportedGeographies: fact(['US'], ['product']),
   }
+}
+
+function qualificationProfile(tenantId: string, productId: string): ProductQualificationProfile {
+  const strings = (value: string[]) => observedProfileFact(value, ['canonical-product'])
+  const na = <T>(reason: string) => notApplicableProfileFact<T>(reason)
+  return createProductQualificationProfile({
+    tenantId,
+    productId,
+    profileVersion: `${productId}/2.1/knowledge-abcd`,
+    identity: {
+      canonicalName: observedProfileFact('industrial bearing', ['canonical-product']),
+      aliases: strings([]),
+      productFamilies: strings([]),
+      hsCodes: strings(['848210']),
+      applications: strings(['industrial motion']),
+      industries: strings(['industrial equipment']),
+    },
+    capabilities: {
+      certifications: strings(['iso 9001']),
+      materials: na('Material compatibility is not part of this fixture.'),
+      specifications: na('No additional specification comparison applies.'),
+      oem: na('OEM capability does not apply.'),
+      odm: na('ODM capability does not apply.'),
+      privateLabel: na('Private-label capability does not apply.'),
+      customization: na('Customization capability does not apply.'),
+    },
+    commercial: {
+      minimumOrderQuantity: observedProfileFact(100, ['canonical-product']),
+      viableOrderSize: na('Viable-order-size bounds are not evaluated separately.'),
+      annualCapacity: observedProfileFact(100_000, ['canonical-product']),
+      leadTimeDays: na('Lead time does not apply to this fixture.'),
+    },
+    markets: {
+      targetCountries: strings(['US']),
+      excludedCountries: strings([]),
+      targetRegions: na('Regions are not evaluated when countries are explicit.'),
+    },
+    buyerTargeting: {
+      preferredArchetypes: strings(['distributor']),
+      acceptableArchetypes: strings([]),
+      excludedArchetypes: strings(['consumer']),
+    },
+    disqualifiers: {
+      mandatoryCertifications: strings(['iso 9001']),
+      unsupportedMarkets: strings([]),
+      incompatibleBuyerTypes: strings(['consumer']),
+      other: na('No other deterministic disqualifier applies.'),
+    },
+    evidenceRefs: ['canonical-product'],
+    unstructuredEvidenceRefs: [],
+  })
 }
 
 function productEvidence(tenantId: string): CanonicalSourceEvidence[] {

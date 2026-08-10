@@ -163,7 +163,7 @@ export function assembleCanonicalQualificationInput(
 ): CanonicalQualificationAssemblyResult {
   validateSource(source)
   const warnings = new Set<string>()
-  const evidence = source.evidence.map((item) => normalizeEvidence(item))
+  const evidence = source.evidence.map((item) => normalizeCanonicalSourceEvidence(item))
   const evidenceIds = new Map(source.evidence.map((item, index) => [item.key, evidence[index]!.id]))
   const refs = (...values: Array<ProvenancedValue<unknown> | undefined>): string[] => uniqueSorted(
     values.flatMap((value) => value?.evidenceKeys ?? []).map((key) => {
@@ -312,7 +312,7 @@ function validateSource(source: CanonicalQualificationAssemblySource): void {
   if (duplicateKeys.length) throw new CanonicalQualificationAssemblyError('DUPLICATE_EVIDENCE_KEY', duplicateKeys)
 }
 
-function normalizeEvidence(item: CanonicalSourceEvidence): QualificationV2Evidence {
+export function normalizeCanonicalSourceEvidence(item: CanonicalSourceEvidence): QualificationV2Evidence {
   const canonicalId = item.canonicalId?.trim()
   const id = canonicalId || `legacy-scoped:${sha256(JSON.stringify({
     tenantId: item.tenantId,
