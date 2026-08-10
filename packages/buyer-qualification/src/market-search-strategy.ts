@@ -143,7 +143,16 @@ export function createBuyerSearchStrategy(input: BuyerSearchStrategyInput): Buye
   const staleRefs = staleEvidenceRefs(evidence, input.asOf, input.draft.evidenceRequirements.freshnessWindowDays)
   const draft = canonicalStrategyDraft(input.draft, staleRefs)
   assertEvidence([...input.profile.evidenceRefs, ...input.marketBrief.evidenceRefs, ...draft.evidenceRefs, ...collectStrategyRefs(draft)], evidence)
-  if (input.draft.executionMode === 'EXECUTABLE') assertRequiredEvidenceTypes(input.draft, evidence)
+  if (input.draft.executionMode === 'EXECUTABLE') {
+    const referencedEvidenceCount = sortedUnique(input.draft.evidenceRefs).length
+    if (referencedEvidenceCount < input.draft.evidenceRequirements.minimumEvidenceRefs) {
+      throw new Error('MARKET_SEARCH_MINIMUM_EVIDENCE_REFS_UNSATISFIED')
+    }
+    if (sortedUnique(input.draft.evidenceRefs).some((ref) => staleRefs.has(ref))) {
+      throw new Error('MARKET_SEARCH_EXECUTABLE_EVIDENCE_STALE')
+    }
+    assertRequiredEvidenceTypes(input.draft, evidence)
+  }
   const withoutFingerprint = {
     schemaVersion: 'buyer-search-strategy/v1' as const,
     version: input.version.trim(),
@@ -307,11 +316,22 @@ function staleEvidenceRefs(evidence: Map<string, MarketSearchEvidenceDescriptor>
   if (asOfMs === null) throw new Error('MARKET_SEARCH_FRESHNESS_AS_OF_INVALID')
   const result = new Set<string>()
   for (const [id, descriptor] of evidence) {
-    const expiresAtMs = descriptor.expiresAt ? parseTimestamp(descriptor.expiresAt) : null
-    const observedAtMs = descriptor.observedTo ? parseTimestamp(descriptor.observedTo) : descriptor.capturedAt ? parseTimestamp(descriptor.capturedAt) : null
+    const capturedAtMs = descriptor.capturedAt ? parseEvidenceTimestamp(descriptor.capturedAt, id) : null
+    const observedFromMs = descriptor.observedFrom ? parseEvidenceTimestamp(descriptor.observedFrom, id) : null
+    const observedToMs = descriptor.observedTo ? parseEvidenceTimestamp(descriptor.observedTo, id) : null
+    const expiresAtMs = descriptor.expiresAt ? parseEvidenceTimestamp(descriptor.expiresAt, id) : null
+    if (observedFromMs !== null && observedToMs !== null && observedFromMs > observedToMs) throw new Error(`MARKET_SEARCH_EVIDENCE_TIMESTAMP_INVALID:${id}`)
+    if (capturedAtMs !== null && capturedAtMs > asOfMs) throw new Error(`MARKET_SEARCH_EVIDENCE_TIMESTAMP_AFTER_AS_OF:${id}`)
+    const observedAtMs = observedToMs ?? capturedAtMs
     if ((expiresAtMs !== null && expiresAtMs <= asOfMs) || (observedAtMs !== null && asOfMs - observedAtMs > maxAgeDays * 86_400_000)) result.add(id)
   }
   return result
+}
+
+function parseEvidenceTimestamp(value: string, evidenceId: string): number {
+  const parsed = parseTimestamp(value)
+  if (parsed === null) throw new Error(`MARKET_SEARCH_EVIDENCE_TIMESTAMP_INVALID:${evidenceId}`)
+  return parsed
 }
 
 function parseTimestamp(value: string): number | null {

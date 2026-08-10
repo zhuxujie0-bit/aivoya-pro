@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buyerSearchStrategySchema,
+  freshnessSchemaAt,
   marketBriefSchema,
   marketSignalChangeProposalSchema,
 } from '../index.js'
@@ -163,7 +164,7 @@ describe('market/search strategy contracts', () => {
   it('rejects impossible, inverted, and future freshness metadata', () => {
     expect(marketBriefSchema.safeParse({ ...baseBrief, freshness: { ...FRESHNESS, observedFrom: '2026-02-30' } }).success).toBe(false)
     expect(marketBriefSchema.safeParse({ ...baseBrief, freshness: { ...FRESHNESS, observedFrom: '2026-07-31', observedTo: '2026-01-01' } }).success).toBe(false)
-    expect(marketBriefSchema.safeParse({ ...baseBrief, freshness: { ...FRESHNESS, capturedAt: '2099-01-01T00:00:00+00:00' } }).success).toBe(false)
+    expect(freshnessSchemaAt('2026-08-09T00:00:00+00:00').safeParse({ ...FRESHNESS, capturedAt: '2099-01-01T00:00:00+00:00' }).success).toBe(false)
   })
 
   it('returns a validation failure for an invalid shaped observedFrom date', () => {

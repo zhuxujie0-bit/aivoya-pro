@@ -70,8 +70,8 @@ const briefDraft = {
   inclusionRules: ['importers of industrial filtration equipment'], exclusionRules: ['retail-only companies'],
 }
 
-function makeBrief(overrides: Record<string, unknown> = {}) {
-  return createMarketBrief({ profile: profile(), evidence, asOf: '2026-08-10T00:00:00+00:00', version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: { ...briefDraft, ...overrides } })
+function makeBrief(overrides: Record<string, unknown> = {}, asOf = '2026-08-10T00:00:00+00:00') {
+  return createMarketBrief({ profile: profile(), evidence, asOf, version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: { ...briefDraft, ...overrides } })
 }
 
 describe('deterministic market/search builders', () => {
@@ -144,6 +144,34 @@ describe('deterministic market/search builders', () => {
     })).toThrow(/evidence.*type|required.*PUBLIC_BUSINESS_PROFILE/i)
   })
 
+  it('enforces the minimum referenced evidence count for executable strategies', () => {
+    const marketBrief = makeBrief()
+    expect(() => createBuyerSearchStrategy({
+      profile: profile(), marketBrief, evidence, asOf: '2026-08-10T00:00:00+00:00', version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
+      draft: {
+        executionMode: 'EXECUTABLE', queryFamilies: [{ type: 'EXACT', terms: ['filter'], geographyCodes: ['DE'] }], inclusionRules: [], exclusionRules: [],
+        evidenceRequirements: { requiredTypes: ['TRADE_ACTIVITY'], minimumEvidenceRefs: 2, freshnessWindowDays: 180 },
+        assumptions: [{ ...unknown('Not assessed'), statement: 'Evidence scope is not assessed' }], evidenceRefs: ['ev-market'],
+        budgets: { maxResults: 10, maxProviderCalls: 1, maxCredits: 0 }, deduplicationKeys: ['DOMAIN'],
+      },
+    })).toThrow(/minimum.*evidence/i)
+  })
+
+  it('blocks executable strategies on expired or malformed required evidence', () => {
+    const marketBrief = makeBrief()
+    const executable = (suppliedEvidence: typeof evidence) => createBuyerSearchStrategy({
+      profile: profile(), marketBrief, evidence: suppliedEvidence, asOf: '2026-08-10T00:00:00+00:00', version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
+      draft: {
+        executionMode: 'EXECUTABLE', queryFamilies: [{ type: 'EXACT', terms: ['filter'], geographyCodes: ['DE'] }], inclusionRules: [], exclusionRules: [],
+        evidenceRequirements: { requiredTypes: ['TRADE_ACTIVITY'], minimumEvidenceRefs: 1, freshnessWindowDays: 180 },
+        assumptions: [{ ...unknown('Not assessed'), statement: 'Evidence scope is not assessed' }], evidenceRefs: ['ev-market'],
+        budgets: { maxResults: 10, maxProviderCalls: 1, maxCredits: 0 }, deduplicationKeys: ['DOMAIN'],
+      },
+    })
+    expect(() => executable(evidence.map((item) => item.id === 'ev-market' ? { ...item, expiresAt: '2026-08-01T00:00:00+00:00' } : item))).toThrow(/stale/i)
+    expect(() => executable(evidence.map((item) => item.id === 'ev-market' ? { ...item, capturedAt: 'not-a-timestamp' } : item))).toThrow(/timestamp/i)
+  })
+
   it('merges duplicate local-language entries with locale-independent canonical output', () => {
     const result = makeBrief({ vocabulary: { ...briefDraft.vocabulary, localLanguageTerms: [
       { language: 'de', terms: ['Z-filter', 'a-filter'] },
@@ -164,6 +192,12 @@ describe('deterministic market/search builders', () => {
     const second = createMarketBrief(input)
     expect(first).toEqual(second)
     expect(first.assumptions[0]?.state).toBe('STALE')
+  })
+
+  it('requires explicit asOf and remains replay-stable when evidence stays fresh', () => {
+    const earlier = makeBrief({}, '2026-08-10T00:00:00+00:00')
+    const later = makeBrief({}, '2026-08-11T00:00:00+00:00')
+    expect(earlier).toEqual(later)
   })
 
   it('creates a review-only signal proposal with immutable bindings', () => {

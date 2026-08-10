@@ -33,10 +33,17 @@ const freshnessSchema = z.object({
   if (observedFrom && observedTo && observedFrom > observedTo) {
     context.addIssue({ code: 'custom', path: ['observedFrom'], message: 'observedFrom must not be after observedTo' })
   }
-  if (new Date(value.capturedAt) > new Date()) {
-    context.addIssue({ code: 'custom', path: ['capturedAt'], message: 'capturedAt must not be in the future' })
-  }
 })
+
+export function freshnessSchemaAt(asOf: string) {
+  return freshnessSchema.superRefine((value, context) => {
+    const asOfMs = Date.parse(asOf)
+    const capturedAtMs = Date.parse(value.capturedAt)
+    if (!Number.isFinite(asOfMs) || capturedAtMs > asOfMs) {
+      context.addIssue({ code: 'custom', path: ['capturedAt'], message: 'capturedAt must not be after explicit asOf' })
+    }
+  })
+}
 
 const evidenceAwareStatementSchema = z.object({
   state: unknownAwareStateSchema,
