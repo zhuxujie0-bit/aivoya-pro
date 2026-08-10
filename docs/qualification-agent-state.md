@@ -3,9 +3,9 @@
 - Last updated: 2026-08-10 (Asia/Shanghai)
 - Branch: `feat/buyer-acquisition-engine-v2-20260807`
 - Worktree: `.worktrees/buyer-acquisition-engine-v2`
-- Current phase: Commercial intelligence (paused at publish boundary)
-- Current task: `VALUE-002 — Competitive displacement intelligence` (`NOT_STARTED`; design plan only)
-- Next eligible task: `VALUE-002 — Competitive displacement intelligence`
+- Current phase: Buyer discovery complete in backend shadow mode
+- Current task: None — `DISCOVERY-005` passed.
+- Next eligible task: `VALUE-002 — Explainable competitive displacement intelligence`; live discovery route/worker/provider activation remains a human-approval boundary.
 
 ## Completed tasks
 
@@ -27,12 +27,17 @@
 | ACCOUNT-002 | PASSED | A versioned explicit buying-committee map assigns canonical contacts to procurement, economic, technical, operations, quality/compliance, and executive roles with current-employment evidence, multiple roles, gaps, stale/conflicting facts, and deterministic provenance. No outreach state exists. |
 | ACCOUNT-003 | PASSED | A versioned explicit account-accessibility model separates known contact reachability, channel breadth, procurement access, suppression/vendor friction, and incumbent lock-in. Sparse contacts and missing suppression remain UNKNOWN; stale/conflicting evidence stays visible; no outreach eligibility or execution state is produced. |
 | VALUE-001 | PASSED | A versioned pure range model reports annual category demand, probable order size, repeat-purchase frequency, and seller-addressable share using explicit same-tenant structured evidence. Compatible intervals intersect conservatively; incompatible bases or disjoint ranges remain contradictions; UNKNOWN never becomes zero and no point estimate is emitted. |
+| DISCOVERY-001 | PASSED | Pure provider-neutral contracts/builders now create immutable raw discovery evidence, discovery runs, and candidate-company snapshots with deterministic fingerprints, strict tenant/evidence provenance, collision-safe canonical ordering, explicit UNKNOWN/false semantics, stale/contradicted facts, and no runtime side effects. |
+| DISCOVERY-002 | PASSED | Pure ImportYeti and Outscraper/Google Maps adapters normalize only explicit provider facts into D001 raw evidence and candidate snapshots. Legacy route behavior is unchanged because it lacks the product-profile/search-strategy binding required for a truthful canonical run. |
+| DISCOVERY-003 | PASSED | Append-only PostgreSQL persistence now retains tenant-scoped raw evidence, canonical runs/requests, candidates, provider identities, facts, conflicts, and explicit evidence/provenance links. Forced RLS, composite tenant foreign keys, role grants, and immutable-row triggers protect the graph. |
+| DISCOVERY-004 | PASSED | `buyer.discovery.v1` now uses the existing BackgroundJob/Outbox/JobRunner reliability substrate with an idempotent run-scoped submitter and an injected provider-neutral worker port. Pending provider work retries using the existing durable cadence; no provider is registered or called by the production runtime. |
+| DISCOVERY-005 | PASSED | Explicitly constructed shadow orchestration executes ImportYeti and Outscraper concurrently, creates one deterministic tenant/profile/strategy-scoped run, preserves empty responses, attributes provider/normalization failures, withholds unsupported product-relevance timing, and optionally persists one complete graph through a tenant transaction. No route or worker registration changed. |
 
 ## In progress
 
 | Task | Status | Evidence |
 | --- | --- | --- |
-| VALUE-002 | NOT_STARTED | Design plan exists; implementation was intentionally paused when the user requested publication of the completed backend boundary through VALUE-001. |
+| — | NOT_STARTED | No backend task is currently in progress. |
 
 ## Blocked tasks
 
@@ -90,6 +95,19 @@ None. A disposable loopback PostgreSQL 16.14 cluster is available for this auton
 | 2026-08-10 | VALUE-001 contracts | Contracts 16 files/47 tests passed; build/typecheck/lint passed. Range basis, bound ordering, known-zero, UNKNOWN, derivation, unit/currency, and no-point-estimate semantics are enforced. |
 | 2026-08-10 | VALUE-001 range resolver | Buyer qualification 18 files/121 tests passed; build/typecheck/lint passed. Covered complete/sparse inputs, conservative intersection, contradiction, stale/N/A states, tenant/prose/future rejection, deterministic ordering, and evidence-bound fingerprints. |
 | 2026-08-10 | VALUE-001 diff validation | `git diff --check` passed; current-time, randomness, production-action, and point-estimate scans found no prohibited runtime behavior. |
+| 2026-08-10 | DISCOVERY-001 contracts and builders | Contracts 17 files/61 tests passed; candidate builder 14 tests and candidate/trade focused regression 25 tests passed. Both package typechecks/lints and `git diff --check` passed. |
+| 2026-08-10 | DISCOVERY-002 adapters | Web adapter/legacy regression suite: 4 files/61 tests passed. Web typecheck passed; lint passed with eight pre-existing unused-disable warnings and zero errors. |
+| 2026-08-10 | DISCOVERY-003/004 focused PostgreSQL 16 | Disposable loopback PostgreSQL 16.14 applied all migrations cleanly. Discovery store/job integration: 2 files/6 tests passed; exercised immutable graph persistence, replay, UNKNOWN/false, RLS, role grants, and concurrent job/outbox/event idempotency. |
+| 2026-08-10 | DISCOVERY-003/004 database regression | Full PostgreSQL integration: 37 files/163 tests passed; 6 Testcontainers-only lifecycle tests skipped under explicit external-PG16 mode. Database unit discovery tests 2/2 passed. |
+| 2026-08-10 | DISCOVERY-004 contracts/worker | Reliable contracts 7/7 and focused worker processor/registry 7/7 passed. Contracts, database, and worker typechecks passed. |
+| 2026-08-10 | DISCOVERY final regression/static gate | Contracts 17 files/64 tests, buyer qualification 19/141, database 11/49, worker 19/170, and web discovery/legacy 4/61 passed. Contracts/buyer/database/worker/web typechecks passed; touched lint passed, while web reported eight existing unused-disable warnings and zero errors. `git diff --check` passed. |
+| 2026-08-10 | DISCOVERY-005 TDD/focused validation | Two-phase adapter tests first failed on missing preparation/finalization APIs, orchestrator tests first failed on the missing module, trade tests first failed on absent report data, and persistence bridge tests first failed on the missing module. Final focused web suite: 8 files/93 tests passed, including legacy ImportYeti, buyer-intelligence, and search-leads routes. |
+| 2026-08-10 | DISCOVERY-005 full regression | Contracts 17 files/64 tests, buyer qualification 19/141, database unit 11/49, worker 19/170, and web 107/959 passed. All five touched workspaces typechecked. All workspace lints exited zero; web retained eight pre-existing unused-disable warnings and no errors. |
+| 2026-08-10 | DISCOVERY-005 PostgreSQL 16 validation | Fresh disposable loopback PostgreSQL 16 cluster: full database integration 37 files/163 tests passed; 6 Testcontainers lifecycle tests skipped under the explicit external-PG16 mode. Cluster stopped after validation. |
+| 2026-08-10 | DISCOVERY-005 adversarial review fixes | Added deterministic prepared-draft ordering, canonical Outscraper fallback IDs, provider evidence/run-window enforcement, shipment-collection buyer extraction, abort-aware cancellation classification, and attributed candidate/trade/empty-response normalization failures. Independent follow-up review found no Critical or Important issues. |
+| 2026-08-10 | DISCOVERY-005 final verification | Final web suite 107 files/965 tests passed; focused orchestrator 15/15 passed. All five touched workspaces had already passed tests, typechecks, and lints; web lint had eight pre-existing warnings and zero errors. `git diff --check` passed. |
+| 2026-08-10 | DISCOVERY packaging/security correction | Moved the new backend-only adapters/orchestrator/persistence port from `apps/web/src` into `apps/worker/src/discovery` so the repository's no-Web-change security boundary remains intact. Added an explicit trade-normalization port and an unwired evidence-gap result. Focused worker discovery: 4 files/29 tests passed; worker typecheck/lint passed. Phase-one security has no feature-induced violations; its current-repository smoke still reports the two pre-existing `.env.example` credential-like placeholders. |
+| 2026-08-10 | DISCOVERY pre-commit regression | All workspace unit suites passed: contracts 64, config 14, observability 25, provider SDK 17, database 49, API client 20, agent contracts 8, buyer qualification 141, web 937, API 82, and worker 199. All workspace typechecks and lints passed; web retained eight pre-existing warnings and zero errors. Root script suite remains non-green only because Docker is unavailable and the security smoke flags two pre-existing `.env.example` placeholders. |
 
 ## Architectural decisions
 
@@ -115,6 +133,14 @@ None. A disposable loopback PostgreSQL 16.14 cluster is available for this auton
 - Buying-committee mapping is descriptive only. A current contact and observed role fill a role gap; stale or contradicted employment/role evidence remains visible and cannot activate outreach.
 - Account accessibility is descriptive only. Technical reachability is separate from consent/suppression, and derived ratios exclude unknown contacts rather than counting them as negatives.
 - Opportunity value is represented only as evidence-supported intervals. Compatible intervals intersect under an explicit derivation rule; units/currencies are never converted, confidence is the minimum supporting evidence confidence, and the product-profile fingerprint is part of replay identity.
+- Discovery persistence stores raw provider payloads separately from canonical candidates. It has no product or CRM foreign key, so a candidate's `resolvedCompanyId` remains an opaque, tenant-scoped reference rather than an automatic merge.
+- Discovery jobs are idempotent by tenant/run ID and use the existing durable outbox, retry, cancellation, progress, and quota-settlement mechanisms. The worker still has only an injected execution port; DISCOVERY-005 does not register a live provider adapter.
+- Discovery orchestration is a separately constructed shadow service. Provider calls run concurrently, but canonicalization is two-phase so one run fingerprint can cite all raw evidence before candidates bind to it. `PENDING`, failure, tenant mismatch, and cancellation never persist a partial graph.
+- Backend discovery adapters and orchestration live under the worker's discovery module, not the Web application. Trade normalization is injected explicitly; requesting trade data without a bound normalizer produces `NO_TRADE_NORMALIZER` rather than reaching into legacy Web code or fabricating output.
+- Cross-provider companies are not merged; only exact canonical IDs are deduplicated because corporate/entity resolution requires independent evidence.
+- An empty provider response is retained as a canonical response-envelope evidence record rather than being treated as no evidence or as a candidate.
+- ImportYeti shipment rows may produce non-durable, caller-time-bound relationship timelines. They do not produce “relevant import” purchase-timing signals until deterministic seller-product matching proves relevance.
+- PostgreSQL discovery writes remain opt-in through an explicit persistence port that wraps the existing `DiscoveryStore` in one caller-scoped tenant transaction. No route or worker constructs that port by default.
 
 ## Known limitations
 
@@ -132,13 +158,17 @@ None. A disposable loopback PostgreSQL 16.14 cluster is available for this auton
 - Committee roles are not inferred from job titles; explicit role evidence is required, so sparse accounts legitimately retain gaps.
 - Account accessibility has no durable persistence or automatic assembler yet; it consumes explicit structured evidence and intentionally does not determine outreach eligibility.
 - VALUE-001 accepts explicit structured range assertions; it does not yet assemble annual demand from trade data because provider completeness is not proven, and free-form quantity/frequency units are compared exactly rather than converted.
+- Discovery-004 deliberately has no runtime provider executor or discovery quota entitlement because either would be a production/provider-policy decision. The durable worker port can report `PENDING` and use the existing retry cadence, but actual provider submission/polling begins only in DISCOVERY-005.
+- DISCOVERY-005 does not persist canonical trade evidence because no trade persistence store exists yet; its trade payload and relationship timelines are explicitly labeled non-durable.
+- The `buyer.discovery.v1` durable worker remains unregistered. DISCOVERY-005 provides the shadow orchestration substrate but does not activate live provider execution or resolve the later commercial quota/provider scheduling policy.
 
 ## Remaining assumptions
 
 - The repository's PostgreSQL 16 migration and role-bootstrap conventions remain the correct production compatibility target.
 - Proposed inactive coverage thresholds require real reviewed/outcome data before activation.
 - ImportYeti and other provider payloads must be normalized behind provider-neutral contracts before they affect qualification.
+- Discovery job quota reservation is intentionally left to the future explicit requester/orchestration boundary, following the existing product/content job convention. No entitlement key or commercial quota policy was invented in this backend substrate slice.
 
 ## Next action
 
-Implement VALUE-002 as versioned competitive-displacement intelligence. Compare explicit incumbent sourcing evidence with structured seller capabilities, expose advantages/disadvantages/gaps/stability/constraints, and never predict or trigger a commercial action.
+Buyer discovery is complete as an explicitly invoked backend shadow substrate. Do not activate live routes, worker provider execution, CRM, campaigns, or sends without explicit human approval. The next independent backend roadmap task is VALUE-002.

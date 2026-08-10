@@ -4,6 +4,7 @@ export const jobTypeSchema = z.enum([
   'system.test.echo.v1',
   'product.parse.v1',
   'content.generate-text.v1',
+  'buyer.discovery.v1',
 ])
 export const jobStatusSchema = z.enum([
   'ACCEPTED', 'QUEUED', 'RUNNING', 'SUCCEEDED', 'DEAD', 'CANCELLED', 'BLOCKED',
@@ -27,6 +28,11 @@ export type ProductParseJobInput = z.infer<typeof productParseJobInputSchema>
 export const generateTextJobInputSchema = z.object({ generationRecordId: z.string().uuid() }).strict()
 export type GenerateTextJobInput = z.infer<typeof generateTextJobInputSchema>
 
+export const buyerDiscoveryJobInputSchema = z.object({
+  discoveryRunId: z.string().regex(/^discovery-run:[a-f0-9]{64}$/),
+}).strict()
+export type BuyerDiscoveryJobInput = z.infer<typeof buyerDiscoveryJobInputSchema>
+
 const dateTimeSchema = z.string().datetime({ offset: true })
 
 export const echoJobResultSchema = z.object({ echoed: z.string(), completedAt: dateTimeSchema }).strict()
@@ -39,6 +45,10 @@ export const generateTextJobResultSchema = z.object({
   assetId: z.string().uuid(),
   assetVersionNumber: z.number().int().positive(),
   generationRecordId: z.string().uuid(),
+}).strict()
+export const buyerDiscoveryJobResultSchema = z.object({
+  discoveryRunId: z.string().regex(/^discovery-run:[a-f0-9]{64}$/),
+  candidateCount: z.number().int().nonnegative(),
 }).strict()
 
 export const createEchoJobResponseSchema = z.object({
@@ -61,6 +71,7 @@ export const jobViewSchema = z.discriminatedUnion('type', [
   z.object({ ...jobViewBase, type: z.literal('system.test.echo.v1'), result: echoJobResultSchema.nullable() }).strict(),
   z.object({ ...jobViewBase, type: z.literal('product.parse.v1'), result: productParseJobResultSchema.nullable() }).strict(),
   z.object({ ...jobViewBase, type: z.literal('content.generate-text.v1'), result: generateTextJobResultSchema.nullable() }).strict(),
+  z.object({ ...jobViewBase, type: z.literal('buyer.discovery.v1'), result: buyerDiscoveryJobResultSchema.nullable() }).strict(),
 ])
 export type JobView = z.infer<typeof jobViewSchema>
 
