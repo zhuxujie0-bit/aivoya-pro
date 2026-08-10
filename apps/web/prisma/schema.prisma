@@ -51,6 +51,57 @@ model SearchSource {
   @@index([tenantId, providerId])
 }
 
+model MarketBriefArtifact {
+  id                       String   @id
+  tenantId                 String
+  productId                String
+  productProfileVersion    String
+  productProfileFingerprint String
+  version                  String
+  fingerprint              String
+  canonicalJson            Json
+  evidenceRefs             Json
+  createdAt                DateTime @default(now())
+
+  @@unique([tenantId, productId, version])
+  @@index([tenantId, productId, version])
+}
+
+model BuyerSearchStrategyArtifact {
+  id                       String   @id
+  tenantId                 String
+  productId                String
+  productProfileVersion    String
+  productProfileFingerprint String
+  marketBriefVersion       String
+  marketBriefFingerprint   String
+  version                  String
+  fingerprint              String
+  canonicalJson            Json
+  evidenceRefs             Json
+  createdAt                DateTime @default(now())
+
+  @@unique([tenantId, productId, version])
+  @@index([tenantId, productId, version])
+}
+
+model DiscoveryStrategyBinding {
+  id                       String   @id
+  tenantId                String
+  discoveryRunId           String
+  productId               String
+  productProfileVersion    String
+  productProfileFingerprint String
+  marketBriefVersion       String
+  marketBriefFingerprint   String
+  strategyVersion          String
+  strategyFingerprint      String
+  createdAt                DateTime @default(now())
+
+  @@unique([tenantId, discoveryRunId])
+  @@index([tenantId, productId, createdAt])
+}
+
 model Company {
   id             String   @id
   tenantId       String   @default("default")
