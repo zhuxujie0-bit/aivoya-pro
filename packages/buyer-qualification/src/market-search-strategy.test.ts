@@ -1,0 +1,144 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  createProductQualificationProfile,
+  createMarketBrief,
+  createBuyerSearchStrategy,
+  createMarketSignalChangeProposal,
+} from './index.js'
+
+const HASH = 'a'.repeat(64)
+const FRESHNESS = {
+  capturedAt: '2026-08-09T00:00:00+00:00',
+  observedFrom: '2026-01-01',
+  observedTo: '2026-07-31',
+  maxAgeDays: 180,
+}
+
+const evidence = [
+  { id: 'ev-product', tenantId: 'tenant-1', referenceKind: 'KNOWLEDGE_EVIDENCE' as const },
+  { id: 'ev-market', tenantId: 'tenant-1', referenceKind: 'CANONICAL_EXTERNAL' as const },
+]
+
+function fact<T>(value: T, refs = ['ev-product']) {
+  return { state: 'OBSERVED' as const, value, evidenceRefs: refs, reason: 'Reviewed source.' }
+}
+
+function unknown(reason: string) {
+  return { state: 'UNKNOWN' as const, evidenceRefs: [], reason }
+}
+
+function profile() {
+  return createProductQualificationProfile({
+    tenantId: 'tenant-1', productId: 'product-1', profileVersion: 'product-profile/1.0.0',
+    identity: {
+      canonicalName: fact('Industrial Filter'), aliases: fact(['filter', ' Industrial Filter ']),
+      productFamilies: fact(['Process Filtration']), hsCodes: fact(['842199']),
+      applications: fact(['Water Treatment']), industries: fact(['Industrial']),
+    },
+    capabilities: {
+      certifications: fact(['ISO 9001']), materials: fact(['Steel']),
+      specifications: fact([{ key: 'mesh', value: '100', unit: 'micron' }]),
+      oem: fact(true), odm: unknown('Not assessed'), privateLabel: fact(false), customization: fact(true),
+    },
+    commercial: {
+      minimumOrderQuantity: fact(100), viableOrderSize: fact({ minimum: 100 }),
+      annualCapacity: fact(10000), leadTimeDays: fact({ minimum: 30, maximum: 45 }),
+    },
+    markets: { targetCountries: fact(['DE', 'NL']), excludedCountries: fact(['IR']), targetRegions: fact(['EU']) },
+    buyerTargeting: {
+      preferredArchetypes: fact(['DISTRIBUTOR']), acceptableArchetypes: fact(['OEM']), excludedArchetypes: fact(['RETAILER']),
+    },
+    disqualifiers: {
+      mandatoryCertifications: fact(['ISO 9001']), unsupportedMarkets: fact(['IR']),
+      incompatibleBuyerTypes: fact(['RETAILER']), other: fact(['Residential-only']),
+    },
+    evidenceRefs: ['ev-product'], unstructuredEvidenceRefs: [],
+  })
+}
+
+const briefDraft = {
+  targetGeographies: [' NL ', 'DE', 'DE'], excludedGeographies: ['IR'], buyerArchetypes: ['OEM', 'DISTRIBUTOR'],
+  applications: [' water treatment '], demandPatterns: ['replacement cycle'],
+  vocabulary: {
+    exactTerms: [' industrial filter '], synonyms: ['process filter', 'process filter'],
+    localLanguageTerms: [{ language: 'de', terms: ['Industriefilter', ' Industriefilter '] }], hsCodes: ['842199'],
+  },
+  negativeTerms: ['consumer filter'], disqualifiers: ['retail-only companies'],
+  timingHypotheses: [unknown('No timing evidence')], constraints: [unknown('MOQ is known only from profile')],
+  assumptions: [{ state: 'STALE' as const, statement: 'The regional demand report is stale.', reason: 'Older than policy window.', evidenceRefs: ['ev-market'] }],
+  inclusionRules: ['importers of industrial filtration equipment'], exclusionRules: ['retail-only companies'],
+}
+
+function makeBrief(overrides: Record<string, unknown> = {}) {
+  return createMarketBrief({ profile: profile(), evidence, version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: { ...briefDraft, ...overrides } })
+}
+
+describe('deterministic market/search builders', () => {
+  it('canonicalizes set-like inputs but preserves opaque hypothesis order and UNKNOWN', () => {
+    const first = makeBrief()
+    const second = makeBrief({ targetGeographies: ['DE', 'NL'], buyerArchetypes: ['DISTRIBUTOR', 'OEM'] })
+    expect(first).toEqual(second)
+    expect(first.targetGeographies).toEqual(['DE', 'NL'])
+    expect(first.assumptions[0]?.state).toBe('STALE')
+    expect(first.timingHypotheses[0]?.state).toBe('UNKNOWN')
+    expect(first.timingHypotheses[0]).not.toMatchObject({ value: false })
+  })
+
+  it('binds the brief to the exact product profile version and fingerprint', () => {
+    const result = makeBrief()
+    expect(result.productProfileVersion).toBe('product-profile/1.0.0')
+    expect(result.productProfileFingerprint).toBe(profile().profileFingerprint)
+    expect(result.fingerprint).toMatch(/^[a-f0-9]{64}$/)
+  })
+
+  it('rejects cross-tenant and unresolved evidence', () => {
+    expect(() => makeBrief({ assumptions: [{ state: 'CONFIRMED', statement: 'Demand exists', reason: 'Review', evidenceRefs: ['ev-other'] }] })).toThrow(/unresolved/i)
+    expect(() => createMarketBrief({ profile: profile(), evidence: evidence.map((item) => item.id === 'ev-market' ? { ...item, tenantId: 'tenant-2' } : item), version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: { ...briefDraft, assumptions: [{ state: 'CONFIRMED', statement: 'Demand exists', reason: 'Review', evidenceRefs: ['ev-market'] }] } })).toThrow(/tenant/i)
+  })
+
+  it('rejects a profile fingerprint that does not match the supplied profile', () => {
+    expect(() => createBuyerSearchStrategy({
+      profile: profile(), marketBrief: { ...makeBrief(), productProfileFingerprint: HASH }, evidence,
+      version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS, draft: {
+        executionMode: 'DRAFT', queryFamilies: [{ type: 'EXACT', terms: ['filter'], geographyCodes: ['DE'] }],
+        inclusionRules: [], exclusionRules: [], evidenceRequirements: { requiredTypes: [], minimumEvidenceRefs: 0, freshnessWindowDays: 180 },
+        assumptions: [unknown('Not assessed')], evidenceRefs: [], budgets: { maxResults: 10, maxProviderCalls: 1, maxCredits: 0 },
+        deduplicationKeys: ['DOMAIN'],
+      },
+    })).toThrow(/binding|fingerprint/i)
+  })
+
+  it('builds a strategy bound to the brief and preserves query-family order', () => {
+    const marketBrief = makeBrief()
+    const result = createBuyerSearchStrategy({
+      profile: profile(), marketBrief, evidence, version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
+      draft: {
+        executionMode: 'EXECUTABLE', queryFamilies: [
+          { type: 'EXACT', terms: ['industrial filter'], geographyCodes: ['DE', 'NL'] },
+          { type: 'REGIONAL', terms: ['filter importer'], geographyCodes: ['EU'] },
+        ], inclusionRules: ['industrial importers'], exclusionRules: ['retail-only'],
+        evidenceRequirements: { requiredTypes: ['TRADE_ACTIVITY'], minimumEvidenceRefs: 1, freshnessWindowDays: 180 },
+        assumptions: [{ ...unknown('HS specificity not assessed'), statement: 'HS code is sufficiently specific' }], evidenceRefs: ['ev-market'],
+        budgets: { maxResults: 100, maxProviderCalls: 10, maxCredits: 500 }, deduplicationKeys: ['DOMAIN'],
+      },
+    })
+    expect(result.marketBriefFingerprint).toBe(marketBrief.fingerprint)
+    expect(result.queryFamilies.map((item) => item.type)).toEqual(['EXACT', 'REGIONAL'])
+  })
+
+  it('creates a review-only signal proposal with immutable bindings', () => {
+    const marketBrief = makeBrief()
+    const strategy = createBuyerSearchStrategy({
+      profile: profile(), marketBrief, evidence, version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
+      draft: { executionMode: 'DRAFT', queryFamilies: [{ type: 'EXACT', terms: ['filter'], geographyCodes: ['DE'] }], inclusionRules: [], exclusionRules: [], evidenceRequirements: { requiredTypes: [], minimumEvidenceRefs: 0, freshnessWindowDays: 180 }, assumptions: [{ ...unknown('Not assessed'), statement: 'Search scope is not assessed' }], evidenceRefs: [], budgets: { maxResults: 10, maxProviderCalls: 1, maxCredits: 0 }, deduplicationKeys: ['DOMAIN'] },
+    })
+    const result = createMarketSignalChangeProposal({
+      profile: profile(), marketBrief, strategy, evidence, proposalId: 'proposal-1', observedAt: '2026-08-10T00:00:00+00:00',
+      changedAssumption: { before: 'UNKNOWN', after: 'CONFIRMED', statement: 'Demand is growing' },
+      affectedArtifacts: [strategy.version], evidenceRefs: ['ev-market'], uncertainty: 'One period only', recommendedAction: 'Review before activation',
+    })
+    expect(result.status).toBe('REVIEW_REQUIRED')
+    expect(result.searchStrategyFingerprint).toBe(strategy.fingerprint)
+  })
+})
