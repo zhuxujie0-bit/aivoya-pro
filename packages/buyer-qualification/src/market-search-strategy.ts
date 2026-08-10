@@ -12,6 +12,7 @@ import {
 import type {
   ProductQualificationEvidenceDescriptor,
   ProductQualificationProfile,
+  QualificationFact,
 } from './product-qualification-profile.js'
 import { createProductQualificationProfile } from './product-qualification-profile.js'
 
@@ -121,7 +122,11 @@ export function createMarketBrief(input: MarketBriefInput): MarketBrief {
   const freshness = evaluateEvidenceFreshness(evidence, input.asOf, input.freshness.maxAgeDays)
   const staleRefs = freshness.staleRefs
   const draft = canonicalBriefDraft(input.draft, staleRefs)
-  assertEvidence([...input.profile.evidenceRefs, ...collectBriefRefs(draft)], evidence)
+  const effectiveEvidenceRefs = sortedUnique([
+    ...collectProfileEvidenceRefs(input.profile),
+    ...collectBriefRefs(draft),
+  ])
+  assertEvidence(effectiveEvidenceRefs, evidence)
   const withoutFingerprint = {
     schemaVersion: 'market-brief/v1' as const,
     version: input.version.trim(),
@@ -131,7 +136,7 @@ export function createMarketBrief(input: MarketBriefInput): MarketBrief {
     productProfileFingerprint: input.profile.profileFingerprint,
     ...draft,
     freshness: input.freshness,
-    evidenceRefs: sortedUnique([...input.profile.evidenceRefs, ...collectBriefRefs(input.draft)]),
+    evidenceRefs: effectiveEvidenceRefs,
   }
   return marketBriefSchema.parse({ ...withoutFingerprint, fingerprint: sha256(canonicalJson(withoutFingerprint)) })
 }
@@ -146,7 +151,7 @@ export function createBuyerSearchStrategy(input: BuyerSearchStrategyInput): Buye
   const staleRefs = freshness.staleRefs
   const draft = canonicalStrategyDraft(input.draft, staleRefs)
   const effectiveEvidenceRefs = sortedUnique([
-    ...input.profile.evidenceRefs,
+    ...collectProfileEvidenceRefs(input.profile),
     ...input.marketBrief.evidenceRefs,
     ...draft.evidenceRefs,
     ...collectStrategyRefs(draft),
@@ -308,6 +313,26 @@ function collectBriefRefs(draft: Pick<MarketBriefDraft, 'timingHypotheses' | 'co
 
 function collectStrategyRefs(draft: Pick<BuyerSearchStrategyDraft, 'assumptions'> | Pick<CanonicalStrategyDraft, 'assumptions'>): string[] {
   return draft.assumptions.flatMap((item) => item.evidenceRefs)
+}
+
+function collectProfileEvidenceRefs(profile: ProductQualificationProfile): string[] {
+  const facts = [
+    ...Object.values(profile.identity),
+    ...Object.values(profile.capabilities),
+    ...Object.values(profile.commercial),
+    ...Object.values(profile.markets),
+    ...Object.values(profile.buyerTargeting),
+    ...Object.values(profile.disqualifiers),
+  ] as QualificationFact<unknown>[]
+  return sortedUnique([
+    ...profile.evidenceRefs,
+    ...profile.unstructuredEvidenceRefs,
+    ...facts.flatMap((fact) => [
+      ...fact.evidenceRefs,
+      ...(fact.derivation?.inputEvidenceRefs ?? []),
+      ...(fact.contradiction?.evidenceRefs ?? []),
+    ]),
+  ])
 }
 
 function sortedUnique(values: readonly string[]): string[] {

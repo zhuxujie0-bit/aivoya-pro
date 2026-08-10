@@ -57,6 +57,34 @@ function profile() {
   })
 }
 
+const completeProfileEvidence = [
+  ...evidence,
+  { id: 'ev-contradiction', tenantId: 'tenant-1', referenceKind: 'KNOWLEDGE_EVIDENCE' as const, evidenceType: 'PRODUCT_PROFILE' },
+  { id: 'ev-derivation', tenantId: 'tenant-1', referenceKind: 'KNOWLEDGE_EVIDENCE' as const, evidenceType: 'PRODUCT_PROFILE' },
+  { id: 'ev-fact', tenantId: 'tenant-1', referenceKind: 'KNOWLEDGE_EVIDENCE' as const, evidenceType: 'PRODUCT_PROFILE' },
+  { id: 'ev-shared', tenantId: 'tenant-1', referenceKind: 'KNOWLEDGE_EVIDENCE' as const, evidenceType: 'PRODUCT_PROFILE' },
+  { id: 'ev-unstructured', tenantId: 'tenant-1', referenceKind: 'KNOWLEDGE_EVIDENCE' as const, evidenceType: 'PRODUCT_PROFILE' },
+]
+
+function profileWithCompleteEvidenceClosure() {
+  const { profileFingerprint: _profileFingerprint, ...draft } = profile()
+  void _profileFingerprint
+  return createProductQualificationProfile({
+    ...draft,
+    identity: {
+      ...draft.identity,
+      canonicalName: {
+        ...draft.identity.canonicalName,
+        evidenceRefs: ['ev-product', 'ev-fact', 'ev-shared'],
+        derivation: { ruleId: 'canonical-name', inputEvidenceRefs: ['ev-derivation', 'ev-shared'] },
+        contradiction: { evidenceRefs: ['ev-contradiction', 'ev-shared'], reason: 'Conflicting catalog name.' },
+      },
+    },
+    evidenceRefs: ['ev-product', 'ev-shared'],
+    unstructuredEvidenceRefs: ['ev-unstructured', 'ev-shared'],
+  })
+}
+
 const briefDraft = {
   targetGeographies: [' NL ', 'DE', 'DE'], excludedGeographies: ['IR'], buyerArchetypes: ['OEM', 'DISTRIBUTOR'],
   applications: [' water treatment '], demandPatterns: ['replacement cycle'],
@@ -104,6 +132,16 @@ describe('deterministic market/search builders', () => {
     expect(result.productProfileVersion).toBe('product-profile/1.0.0')
     expect(result.productProfileFingerprint).toBe(profile().profileFingerprint)
     expect(result.fingerprint).toMatch(/^[a-f0-9]{64}$/)
+  })
+
+  it('propagates the deduplicated complete profile evidence closure into a new brief', () => {
+    const result = createMarketBrief({
+      profile: profileWithCompleteEvidenceClosure(), evidence: completeProfileEvidence,
+      asOf: '2026-08-10T00:00:00+00:00', version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: briefDraft,
+    })
+    expect(result.evidenceRefs).toEqual([
+      'ev-contradiction', 'ev-derivation', 'ev-fact', 'ev-market', 'ev-product', 'ev-shared', 'ev-unstructured',
+    ])
   })
 
   it('rejects a forged upstream profile fingerprint', () => {
@@ -216,6 +254,40 @@ describe('deterministic market/search builders', () => {
       asOf: '2026-08-10T00:00:00+00:00', version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
       draft: executableDraft(),
     })).toThrow(/stale/i)
+  })
+
+  it('allows DRAFT but blocks EXECUTABLE when nested profile derivation evidence is expired', () => {
+    const productProfile = profileWithCompleteEvidenceClosure()
+    const expiredEvidence = completeProfileEvidence.map((item) => item.id === 'ev-derivation'
+      ? { ...item, expiresAt: '2026-08-01T00:00:00+00:00' }
+      : item)
+    const marketBrief = createMarketBrief({
+      profile: productProfile, evidence: expiredEvidence, asOf: '2026-08-10T00:00:00+00:00',
+      version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: briefDraft,
+    })
+    const input = {
+      profile: productProfile, marketBrief, evidence: expiredEvidence, asOf: '2026-08-10T00:00:00+00:00',
+      version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS, draft: executableDraft(),
+    }
+    expect(() => createBuyerSearchStrategy({ ...input, draft: { ...input.draft, executionMode: 'DRAFT' } })).not.toThrow()
+    expect(() => createBuyerSearchStrategy(input)).toThrow(/stale/i)
+  })
+
+  it('allows DRAFT but blocks EXECUTABLE when nested profile contradiction evidence is future', () => {
+    const productProfile = profileWithCompleteEvidenceClosure()
+    const futureEvidence = completeProfileEvidence.map((item) => item.id === 'ev-contradiction'
+      ? { ...item, observedAt: '2026-08-11T00:00:00+00:00' }
+      : item)
+    const marketBrief = createMarketBrief({
+      profile: productProfile, evidence: futureEvidence, asOf: '2026-08-10T00:00:00+00:00',
+      version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: briefDraft,
+    })
+    const input = {
+      profile: productProfile, marketBrief, evidence: futureEvidence, asOf: '2026-08-10T00:00:00+00:00',
+      version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS, draft: executableDraft(),
+    }
+    expect(() => createBuyerSearchStrategy({ ...input, draft: { ...input.draft, executionMode: 'DRAFT' } })).not.toThrow()
+    expect(() => createBuyerSearchStrategy(input)).toThrow(/future.*observation|future/i)
   })
 
   it('allows DRAFT but blocks EXECUTABLE when market-brief evidence is future', () => {
