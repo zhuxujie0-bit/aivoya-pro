@@ -172,6 +172,28 @@ describe('deterministic market/search builders', () => {
     expect(() => executable(evidence.map((item) => item.id === 'ev-market' ? { ...item, capturedAt: 'not-a-timestamp' } : item))).toThrow(/timestamp/i)
   })
 
+  it('rejects invalid calendar dates instead of accepting Date.parse normalization', () => {
+    expect(() => makeBrief({}, '2026-08-10T00:00:00+00:00')).not.toThrow()
+    expect(() => createMarketBrief({
+      profile: profile(), evidence: evidence.map((item) => item.id === 'ev-market' ? { ...item, capturedAt: '2026-02-30T00:00:00+00:00' } : item),
+      asOf: '2026-08-10T00:00:00+00:00', version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: briefDraft,
+    })).toThrow(/timestamp/i)
+  })
+
+  it('allows future observation periods only for explicit DRAFT behavior', () => {
+    const marketBrief = makeBrief()
+    const futureEvidence = evidence.map((item) => item.id === 'ev-market' ? {
+      ...item, observedAt: '2026-08-11T00:00:00+00:00', observedFrom: '2026-08-11', observedTo: '2026-08-12',
+    } : item)
+    const draft = {
+      executionMode: 'DRAFT' as const, queryFamilies: [{ type: 'EXACT' as const, terms: ['filter'], geographyCodes: ['DE'] }], inclusionRules: [], exclusionRules: [],
+      evidenceRequirements: { requiredTypes: [], minimumEvidenceRefs: 0, freshnessWindowDays: 180 }, assumptions: [{ ...unknown('Not assessed'), statement: 'Future period needs review' }], evidenceRefs: ['ev-market'],
+      budgets: { maxResults: 10, maxProviderCalls: 1, maxCredits: 0 }, deduplicationKeys: ['DOMAIN' as const],
+    }
+    expect(() => createBuyerSearchStrategy({ profile: profile(), marketBrief, evidence: futureEvidence, asOf: '2026-08-10T00:00:00+00:00', version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS, draft })).not.toThrow()
+    expect(() => createBuyerSearchStrategy({ profile: profile(), marketBrief, evidence: futureEvidence, asOf: '2026-08-10T00:00:00+00:00', version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS, draft: { ...draft, executionMode: 'EXECUTABLE', evidenceRequirements: { requiredTypes: ['TRADE_ACTIVITY'], minimumEvidenceRefs: 1, freshnessWindowDays: 180 } } })).toThrow(/future.*observation|future/i)
+  })
+
   it('merges duplicate local-language entries with locale-independent canonical output', () => {
     const result = makeBrief({ vocabulary: { ...briefDraft.vocabulary, localLanguageTerms: [
       { language: 'de', terms: ['Z-filter', 'a-filter'] },

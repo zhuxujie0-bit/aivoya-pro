@@ -18,6 +18,7 @@ import { createProductQualificationProfile } from './product-qualification-profi
 export interface MarketSearchEvidenceDescriptor extends ProductQualificationEvidenceDescriptor {
   evidenceType?: string
   capturedAt?: string
+  observedAt?: string
   observedFrom?: string
   observedTo?: string
   expiresAt?: string
@@ -117,7 +118,8 @@ export function createMarketBrief(input: MarketBriefInput): MarketBrief {
   assertProfile(input.profile)
   assertFreshnessAsOf(input.freshness, input.asOf)
   const evidence = indexEvidence(input.evidence, input.profile.tenantId)
-  const staleRefs = staleEvidenceRefs(evidence, input.asOf, input.freshness.maxAgeDays)
+  const freshness = evaluateEvidenceFreshness(evidence, input.asOf, input.freshness.maxAgeDays)
+  const staleRefs = freshness.staleRefs
   const draft = canonicalBriefDraft(input.draft, staleRefs)
   assertEvidence([...input.profile.evidenceRefs, ...collectBriefRefs(draft)], evidence)
   const withoutFingerprint = {
@@ -140,7 +142,8 @@ export function createBuyerSearchStrategy(input: BuyerSearchStrategyInput): Buye
   assertScope(input.marketBrief, input.profile)
   assertFreshnessAsOf(input.freshness, input.asOf)
   const evidence = indexEvidence(input.evidence, input.profile.tenantId)
-  const staleRefs = staleEvidenceRefs(evidence, input.asOf, input.draft.evidenceRequirements.freshnessWindowDays)
+  const freshness = evaluateEvidenceFreshness(evidence, input.asOf, input.draft.evidenceRequirements.freshnessWindowDays)
+  const staleRefs = freshness.staleRefs
   const draft = canonicalStrategyDraft(input.draft, staleRefs)
   assertEvidence([...input.profile.evidenceRefs, ...input.marketBrief.evidenceRefs, ...draft.evidenceRefs, ...collectStrategyRefs(draft)], evidence)
   if (input.draft.executionMode === 'EXECUTABLE') {
@@ -150,6 +153,9 @@ export function createBuyerSearchStrategy(input: BuyerSearchStrategyInput): Buye
     }
     if (sortedUnique(input.draft.evidenceRefs).some((ref) => staleRefs.has(ref))) {
       throw new Error('MARKET_SEARCH_EXECUTABLE_EVIDENCE_STALE')
+    }
+    if (sortedUnique(input.draft.evidenceRefs).some((ref) => freshness.futureObservationRefs.has(ref))) {
+      throw new Error('MARKET_SEARCH_EXECUTABLE_EVIDENCE_FUTURE_OBSERVATION')
     }
     assertRequiredEvidenceTypes(input.draft, evidence)
   }
@@ -311,27 +317,46 @@ function compareCodeUnits(left: string, right: string): number {
   return left.length - right.length
 }
 
-function staleEvidenceRefs(evidence: Map<string, MarketSearchEvidenceDescriptor>, asOf: string, maxAgeDays: number): Set<string> {
+function evaluateEvidenceFreshness(evidence: Map<string, MarketSearchEvidenceDescriptor>, asOf: string, maxAgeDays: number): { staleRefs: Set<string>; futureObservationRefs: Set<string> } {
   const asOfMs = parseTimestamp(asOf)
   if (asOfMs === null) throw new Error('MARKET_SEARCH_FRESHNESS_AS_OF_INVALID')
-  const result = new Set<string>()
+  const staleRefs = new Set<string>()
+  const futureObservationRefs = new Set<string>()
   for (const [id, descriptor] of evidence) {
     const capturedAtMs = descriptor.capturedAt ? parseEvidenceTimestamp(descriptor.capturedAt, id) : null
-    const observedFromMs = descriptor.observedFrom ? parseEvidenceTimestamp(descriptor.observedFrom, id) : null
-    const observedToMs = descriptor.observedTo ? parseEvidenceTimestamp(descriptor.observedTo, id) : null
+    const observedAtMs = descriptor.observedAt ? parseEvidenceTimestamp(descriptor.observedAt, id) : null
+    const observedFromMs = descriptor.observedFrom ? parseEvidenceDateOrTimestamp(descriptor.observedFrom, id) : null
+    const observedToMs = descriptor.observedTo ? parseEvidenceDateOrTimestamp(descriptor.observedTo, id) : null
     const expiresAtMs = descriptor.expiresAt ? parseEvidenceTimestamp(descriptor.expiresAt, id) : null
     if (observedFromMs !== null && observedToMs !== null && observedFromMs > observedToMs) throw new Error(`MARKET_SEARCH_EVIDENCE_TIMESTAMP_INVALID:${id}`)
     if (capturedAtMs !== null && capturedAtMs > asOfMs) throw new Error(`MARKET_SEARCH_EVIDENCE_TIMESTAMP_AFTER_AS_OF:${id}`)
-    const observedAtMs = observedToMs ?? capturedAtMs
-    if ((expiresAtMs !== null && expiresAtMs <= asOfMs) || (observedAtMs !== null && asOfMs - observedAtMs > maxAgeDays * 86_400_000)) result.add(id)
+    if ((observedAtMs !== null && observedAtMs > asOfMs) || (observedFromMs !== null && observedFromMs > asOfMs) || (observedToMs !== null && observedToMs > asOfMs)) futureObservationRefs.add(id)
+    const latestObservationMs = observedToMs ?? observedAtMs ?? capturedAtMs
+    if ((expiresAtMs !== null && expiresAtMs <= asOfMs) || (latestObservationMs !== null && asOfMs - latestObservationMs > maxAgeDays * 86_400_000)) staleRefs.add(id)
   }
-  return result
+  return { staleRefs, futureObservationRefs }
 }
 
 function parseEvidenceTimestamp(value: string, evidenceId: string): number {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) throw new Error(`MARKET_SEARCH_EVIDENCE_TIMESTAMP_INVALID:${evidenceId}`)
+  const datePart = value.slice(0, 10)
+  assertCalendarDate(datePart, evidenceId)
   const parsed = parseTimestamp(value)
   if (parsed === null) throw new Error(`MARKET_SEARCH_EVIDENCE_TIMESTAMP_INVALID:${evidenceId}`)
   return parsed
+}
+
+function parseEvidenceDateOrTimestamp(value: string, evidenceId: string): number {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    assertCalendarDate(value, evidenceId)
+    return parseTimestamp(`${value}T00:00:00.000Z`) as number
+  }
+  return parseEvidenceTimestamp(value, evidenceId)
+}
+
+function assertCalendarDate(value: string, evidenceId: string): void {
+  const parsed = parseTimestamp(`${value}T00:00:00.000Z`)
+  if (parsed === null || new Date(parsed).toISOString().slice(0, 10) !== value) throw new Error(`MARKET_SEARCH_EVIDENCE_TIMESTAMP_INVALID:${evidenceId}`)
 }
 
 function parseTimestamp(value: string): number | null {

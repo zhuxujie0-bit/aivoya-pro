@@ -46,6 +46,22 @@ Stale evidence is preserved as the explicit `STALE` state in canonical hypothese
 - `npm run lint --workspace @aivoya/buyer-qualification` — passed.
 - `git diff --check` — passed.
 
+## Freshness-gap fixes
+
+- Added strict ISO evidence timestamp validation with calendar round-tripping, so normalized invalid dates such as `2026-02-30` fail closed.
+- Added `observedAt` support and reject future `observedAt`, `observedFrom`, or `observedTo` references for EXECUTABLE strategies when compared with explicit `asOf`.
+- Kept future observation behavior explicit for DRAFT strategies: drafts can be created for review, but cannot be activated as executable strategies.
+- Added regression tests for invalid calendar dates, future observation periods, and the DRAFT/EXECUTABLE distinction.
+
+## Latest verification
+
+- `npm test --workspace @aivoya/buyer-qualification -- --run src/market-search-strategy.test.ts` — 1 file, 16 tests passed.
+- `npm test --workspace @aivoya/buyer-qualification` — 19 files, 137 tests passed.
+- `npm test --workspace @aivoya/contracts -- --run src/__tests__/market-search-contracts.test.ts` — 13 tests passed.
+- Buyer-qualification and contracts typechecks — passed.
+- Buyer-qualification and contracts lint — passed.
+- `git diff --check` — passed.
+
 ## Additional review fixes
 
 - Removed the public freshness validator's implicit system-clock comparison. Structural freshness validation remains in the public schema, while future capture checks use the builder's required caller-supplied `asOf`; the explicit `freshnessSchemaAt(asOf)` helper preserves contract-level contextual safety.
