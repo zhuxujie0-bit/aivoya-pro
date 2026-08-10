@@ -13,8 +13,10 @@ import type {
   ProductQualificationEvidenceDescriptor,
   ProductQualificationProfile,
 } from './product-qualification-profile.js'
+import { createProductQualificationProfile } from './product-qualification-profile.js'
 
 export interface MarketSearchEvidenceDescriptor extends ProductQualificationEvidenceDescriptor {
+  evidenceType?: string
   capturedAt?: string
   observedFrom?: string
   observedTo?: string
@@ -78,6 +80,7 @@ export interface EvidenceAwareStatementDraft extends EvidenceAwareHypothesisDraf
 export interface MarketBriefInput {
   profile: ProductQualificationProfile
   evidence: MarketSearchEvidenceDescriptor[]
+  asOf: string
   version: string
   freshness: MarketBrief['freshness']
   draft: MarketBriefDraft
@@ -87,6 +90,7 @@ export interface BuyerSearchStrategyInput {
   profile: ProductQualificationProfile
   marketBrief: MarketBrief
   evidence: MarketSearchEvidenceDescriptor[]
+  asOf: string
   version: string
   freshness: BuyerSearchStrategy['freshness']
   draft: BuyerSearchStrategyDraft
@@ -111,8 +115,10 @@ type CanonicalStrategyDraft = Omit<BuyerSearchStrategy, 'schemaVersion' | 'versi
 
 export function createMarketBrief(input: MarketBriefInput): MarketBrief {
   assertProfile(input.profile)
+  assertFreshnessAsOf(input.freshness, input.asOf)
   const evidence = indexEvidence(input.evidence, input.profile.tenantId)
-  const draft = canonicalBriefDraft(input.draft)
+  const staleRefs = staleEvidenceRefs(evidence, input.asOf, input.freshness.maxAgeDays)
+  const draft = canonicalBriefDraft(input.draft, staleRefs)
   assertEvidence([...input.profile.evidenceRefs, ...collectBriefRefs(draft)], evidence)
   const withoutFingerprint = {
     schemaVersion: 'market-brief/v1' as const,
@@ -130,10 +136,14 @@ export function createMarketBrief(input: MarketBriefInput): MarketBrief {
 
 export function createBuyerSearchStrategy(input: BuyerSearchStrategyInput): BuyerSearchStrategy {
   assertProfile(input.profile)
+  assertArtifactFingerprint(input.marketBrief, 'MARKET_BRIEF_FINGERPRINT_MISMATCH')
   assertScope(input.marketBrief, input.profile)
+  assertFreshnessAsOf(input.freshness, input.asOf)
   const evidence = indexEvidence(input.evidence, input.profile.tenantId)
-  const draft = canonicalStrategyDraft(input.draft)
+  const staleRefs = staleEvidenceRefs(evidence, input.asOf, input.draft.evidenceRequirements.freshnessWindowDays)
+  const draft = canonicalStrategyDraft(input.draft, staleRefs)
   assertEvidence([...input.profile.evidenceRefs, ...input.marketBrief.evidenceRefs, ...draft.evidenceRefs, ...collectStrategyRefs(draft)], evidence)
+  if (input.draft.executionMode === 'EXECUTABLE') assertRequiredEvidenceTypes(input.draft, evidence)
   const withoutFingerprint = {
     schemaVersion: 'buyer-search-strategy/v1' as const,
     version: input.version.trim(),
@@ -151,6 +161,8 @@ export function createBuyerSearchStrategy(input: BuyerSearchStrategyInput): Buye
 
 export function createMarketSignalChangeProposal(input: MarketSignalChangeProposalInput): MarketSignalChangeProposal {
   assertProfile(input.profile)
+  assertArtifactFingerprint(input.marketBrief, 'MARKET_BRIEF_FINGERPRINT_MISMATCH')
+  assertArtifactFingerprint(input.strategy, 'BUYER_SEARCH_STRATEGY_FINGERPRINT_MISMATCH')
   assertScope(input.marketBrief, input.profile)
   assertScope(input.strategy, input.profile)
   if (input.strategy.marketBriefVersion !== input.marketBrief.version || input.strategy.marketBriefFingerprint !== input.marketBrief.fingerprint) {
@@ -180,6 +192,20 @@ function assertProfile(profile: ProductQualificationProfile): void {
   if (!profile.tenantId.trim() || !profile.productId.trim() || !profile.profileVersion.trim() || !/^[a-f0-9]{64}$/.test(profile.profileFingerprint)) {
     throw new Error('INVALID_PRODUCT_PROFILE_BINDING')
   }
+  const { profileFingerprint, ...draft } = profile
+  const canonical = createProductQualificationProfile(draft)
+  if (canonical.profileFingerprint !== profileFingerprint) throw new Error('PRODUCT_PROFILE_FINGERPRINT_MISMATCH')
+}
+
+function assertArtifactFingerprint(artifact: MarketBrief | BuyerSearchStrategy, errorCode: string): void {
+  const { fingerprint, ...content } = artifact
+  if (sha256(canonicalJson(content)) !== fingerprint) throw new Error(errorCode)
+}
+
+function assertFreshnessAsOf(freshness: MarketBrief['freshness'], asOf: string): void {
+  const asOfMs = parseTimestamp(asOf)
+  const capturedAtMs = parseTimestamp(freshness.capturedAt)
+  if (asOfMs === null || capturedAtMs === null || capturedAtMs > asOfMs) throw new Error('MARKET_SEARCH_FRESHNESS_AS_OF_INVALID')
 }
 
 function assertScope(artifact: { tenantId: string; productId: string; productProfileVersion: string; productProfileFingerprint: string }, profile: ProductQualificationProfile): void {
@@ -203,36 +229,56 @@ function assertEvidence(refs: string[], evidence: Map<string, MarketSearchEviden
   for (const ref of refs) if (!evidence.has(ref.trim())) throw new Error(`MARKET_SEARCH_EVIDENCE_UNRESOLVED:${ref}`)
 }
 
-function canonicalBriefDraft(draft: MarketBriefDraft): CanonicalMarketBriefDraft {
+function assertRequiredEvidenceTypes(draft: BuyerSearchStrategyDraft, evidence: Map<string, MarketSearchEvidenceDescriptor>): void {
+  const referenced = new Set(draft.evidenceRefs.map((ref) => ref.trim()))
+  for (const requiredType of draft.evidenceRequirements.requiredTypes.map((value) => value.trim())) {
+    const satisfied = [...referenced].some((ref) => evidence.get(ref)?.evidenceType?.trim() === requiredType)
+    if (!satisfied) throw new Error(`MARKET_SEARCH_REQUIRED_EVIDENCE_TYPE_UNSATISFIED:${requiredType}`)
+  }
+}
+
+function canonicalBriefDraft(draft: MarketBriefDraft, staleRefs: Set<string>): CanonicalMarketBriefDraft {
   return {
     targetGeographies: sortedUnique(draft.targetGeographies), excludedGeographies: sortedUnique(draft.excludedGeographies),
     buyerArchetypes: sortedUnique(draft.buyerArchetypes), applications: sortedUnique(draft.applications), demandPatterns: sortedUnique(draft.demandPatterns),
     vocabulary: {
       exactTerms: sortedUnique(draft.vocabulary.exactTerms), synonyms: sortedUnique(draft.vocabulary.synonyms), hsCodes: sortedUnique(draft.vocabulary.hsCodes),
-      localLanguageTerms: draft.vocabulary.localLanguageTerms.map((item) => ({ language: item.language.trim(), terms: sortedUnique(item.terms) })).sort((a, b) => a.language.localeCompare(b.language)),
+      localLanguageTerms: mergeLocalLanguageTerms(draft.vocabulary.localLanguageTerms),
     },
     negativeTerms: sortedUnique(draft.negativeTerms), disqualifiers: sortedUnique(draft.disqualifiers),
-    timingHypotheses: draft.timingHypotheses.map(canonicalHypothesis), constraints: draft.constraints.map(canonicalHypothesis), assumptions: draft.assumptions.map(canonicalStatement),
+    timingHypotheses: draft.timingHypotheses.map((value) => canonicalHypothesis(value, staleRefs)), constraints: draft.constraints.map((value) => canonicalHypothesis(value, staleRefs)), assumptions: draft.assumptions.map((value) => canonicalStatement(value, staleRefs)),
     inclusionRules: sortedUnique(draft.inclusionRules), exclusionRules: sortedUnique(draft.exclusionRules),
   }
 }
 
-function canonicalStrategyDraft(draft: BuyerSearchStrategyDraft): CanonicalStrategyDraft {
+function canonicalStrategyDraft(draft: BuyerSearchStrategyDraft, staleRefs: Set<string>): CanonicalStrategyDraft {
   return {
     queryFamilies: draft.queryFamilies.map((family) => ({ type: family.type, terms: sortedUnique(family.terms), geographyCodes: sortedUnique(family.geographyCodes), ...(family.language ? { language: family.language.trim() } : {}) })),
     inclusionRules: sortedUnique(draft.inclusionRules), exclusionRules: sortedUnique(draft.exclusionRules), executionMode: draft.executionMode,
     evidenceRequirements: { requiredTypes: sortedUnique(draft.evidenceRequirements.requiredTypes), minimumEvidenceRefs: draft.evidenceRequirements.minimumEvidenceRefs, freshnessWindowDays: draft.evidenceRequirements.freshnessWindowDays },
-    assumptions: draft.assumptions.map(canonicalStatement), evidenceRefs: sortedUnique(draft.evidenceRefs), budgets: draft.budgets,
+    assumptions: draft.assumptions.map((value) => canonicalStatement(value, staleRefs)), evidenceRefs: sortedUnique(draft.evidenceRefs), budgets: draft.budgets,
     deduplicationKeys: sortedUnique(draft.deduplicationKeys) as BuyerSearchStrategy['deduplicationKeys'],
   }
 }
 
-function canonicalHypothesis(value: EvidenceAwareHypothesisDraft): { state: EvidenceAwareHypothesisDraft['state']; reason: string; evidenceRefs: string[] } {
-  return { state: value.state, reason: value.reason.trim(), evidenceRefs: sortedUnique(value.evidenceRefs) }
+function canonicalHypothesis(value: EvidenceAwareHypothesisDraft, staleRefs: Set<string>): { state: EvidenceAwareHypothesisDraft['state']; reason: string; evidenceRefs: string[] } {
+  const evidenceRefs = sortedUnique(value.evidenceRefs)
+  return { state: value.state === 'CONFIRMED' && evidenceRefs.some((ref) => staleRefs.has(ref)) ? 'STALE' : value.state, reason: value.reason.trim(), evidenceRefs }
 }
 
-function canonicalStatement(value: EvidenceAwareStatementDraft): { state: EvidenceAwareStatementDraft['state']; reason: string; evidenceRefs: string[]; statement: string } {
-  return { ...canonicalHypothesis(value), statement: value.statement.trim() }
+function canonicalStatement(value: EvidenceAwareStatementDraft, staleRefs: Set<string>): { state: EvidenceAwareStatementDraft['state']; reason: string; evidenceRefs: string[]; statement: string } {
+  return { ...canonicalHypothesis(value, staleRefs), statement: value.statement.trim() }
+}
+
+function mergeLocalLanguageTerms(values: Array<{ language: string; terms: string[] }>): Array<{ language: string; terms: string[] }> {
+  const merged = new Map<string, string[]>()
+  for (const value of values) {
+    const language = value.language.trim()
+    merged.set(language, [...(merged.get(language) ?? []), ...value.terms])
+  }
+  return [...merged.entries()]
+    .map(([language, terms]) => ({ language, terms: sortedUnique(terms) }))
+    .sort((left, right) => compareCodeUnits(left.language, right.language))
 }
 
 function collectBriefRefs(draft: Pick<MarketBriefDraft, 'timingHypotheses' | 'constraints' | 'assumptions'> | Pick<CanonicalMarketBriefDraft, 'timingHypotheses' | 'constraints' | 'assumptions'>): string[] {
@@ -244,7 +290,33 @@ function collectStrategyRefs(draft: Pick<BuyerSearchStrategyDraft, 'assumptions'
 }
 
 function sortedUnique(values: readonly string[]): string[] {
-  return [...new Set(values.map((value) => value.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b))
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))].sort(compareCodeUnits)
+}
+
+function compareCodeUnits(left: string, right: string): number {
+  const length = Math.min(left.length, right.length)
+  for (let index = 0; index < length; index += 1) {
+    const difference = left.charCodeAt(index) - right.charCodeAt(index)
+    if (difference !== 0) return difference
+  }
+  return left.length - right.length
+}
+
+function staleEvidenceRefs(evidence: Map<string, MarketSearchEvidenceDescriptor>, asOf: string, maxAgeDays: number): Set<string> {
+  const asOfMs = parseTimestamp(asOf)
+  if (asOfMs === null) throw new Error('MARKET_SEARCH_FRESHNESS_AS_OF_INVALID')
+  const result = new Set<string>()
+  for (const [id, descriptor] of evidence) {
+    const expiresAtMs = descriptor.expiresAt ? parseTimestamp(descriptor.expiresAt) : null
+    const observedAtMs = descriptor.observedTo ? parseTimestamp(descriptor.observedTo) : descriptor.capturedAt ? parseTimestamp(descriptor.capturedAt) : null
+    if ((expiresAtMs !== null && expiresAtMs <= asOfMs) || (observedAtMs !== null && asOfMs - observedAtMs > maxAgeDays * 86_400_000)) result.add(id)
+  }
+  return result
+}
+
+function parseTimestamp(value: string): number | null {
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? parsed : null
 }
 
 function sha256(value: string): string {

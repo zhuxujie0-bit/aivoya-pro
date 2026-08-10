@@ -16,8 +16,8 @@ const FRESHNESS = {
 }
 
 const evidence = [
-  { id: 'ev-product', tenantId: 'tenant-1', referenceKind: 'KNOWLEDGE_EVIDENCE' as const },
-  { id: 'ev-market', tenantId: 'tenant-1', referenceKind: 'CANONICAL_EXTERNAL' as const },
+  { id: 'ev-product', tenantId: 'tenant-1', referenceKind: 'KNOWLEDGE_EVIDENCE' as const, evidenceType: 'PRODUCT_PROFILE' },
+  { id: 'ev-market', tenantId: 'tenant-1', referenceKind: 'CANONICAL_EXTERNAL' as const, evidenceType: 'TRADE_ACTIVITY' },
 ]
 
 function fact<T>(value: T, refs = ['ev-product']) {
@@ -71,7 +71,7 @@ const briefDraft = {
 }
 
 function makeBrief(overrides: Record<string, unknown> = {}) {
-  return createMarketBrief({ profile: profile(), evidence, version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: { ...briefDraft, ...overrides } })
+  return createMarketBrief({ profile: profile(), evidence, asOf: '2026-08-10T00:00:00+00:00', version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: { ...briefDraft, ...overrides } })
 }
 
 describe('deterministic market/search builders', () => {
@@ -92,14 +92,18 @@ describe('deterministic market/search builders', () => {
     expect(result.fingerprint).toMatch(/^[a-f0-9]{64}$/)
   })
 
+  it('rejects a forged upstream profile fingerprint', () => {
+    expect(() => createMarketBrief({ profile: { ...profile(), profileFingerprint: HASH }, evidence, asOf: '2026-08-10T00:00:00+00:00', version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: briefDraft })).toThrow(/profile.*fingerprint/i)
+  })
+
   it('rejects cross-tenant and unresolved evidence', () => {
     expect(() => makeBrief({ assumptions: [{ state: 'CONFIRMED', statement: 'Demand exists', reason: 'Review', evidenceRefs: ['ev-other'] }] })).toThrow(/unresolved/i)
-    expect(() => createMarketBrief({ profile: profile(), evidence: evidence.map((item) => item.id === 'ev-market' ? { ...item, tenantId: 'tenant-2' } : item), version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: { ...briefDraft, assumptions: [{ state: 'CONFIRMED', statement: 'Demand exists', reason: 'Review', evidenceRefs: ['ev-market'] }] } })).toThrow(/tenant/i)
+    expect(() => createMarketBrief({ profile: profile(), evidence: evidence.map((item) => item.id === 'ev-market' ? { ...item, tenantId: 'tenant-2' } : item), asOf: '2026-08-10T00:00:00+00:00', version: 'market-brief/1.0.0', freshness: FRESHNESS, draft: { ...briefDraft, assumptions: [{ state: 'CONFIRMED', statement: 'Demand exists', reason: 'Review', evidenceRefs: ['ev-market'] }] } })).toThrow(/tenant/i)
   })
 
   it('rejects a profile fingerprint that does not match the supplied profile', () => {
     expect(() => createBuyerSearchStrategy({
-      profile: profile(), marketBrief: { ...makeBrief(), productProfileFingerprint: HASH }, evidence,
+      profile: profile(), marketBrief: { ...makeBrief(), productProfileFingerprint: HASH }, evidence, asOf: '2026-08-10T00:00:00+00:00',
       version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS, draft: {
         executionMode: 'DRAFT', queryFamilies: [{ type: 'EXACT', terms: ['filter'], geographyCodes: ['DE'] }],
         inclusionRules: [], exclusionRules: [], evidenceRequirements: { requiredTypes: [], minimumEvidenceRefs: 0, freshnessWindowDays: 180 },
@@ -112,7 +116,7 @@ describe('deterministic market/search builders', () => {
   it('builds a strategy bound to the brief and preserves query-family order', () => {
     const marketBrief = makeBrief()
     const result = createBuyerSearchStrategy({
-      profile: profile(), marketBrief, evidence, version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
+      profile: profile(), marketBrief, evidence, asOf: '2026-08-10T00:00:00+00:00', version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
       draft: {
         executionMode: 'EXECUTABLE', queryFamilies: [
           { type: 'EXACT', terms: ['industrial filter'], geographyCodes: ['DE', 'NL'] },
@@ -127,10 +131,45 @@ describe('deterministic market/search builders', () => {
     expect(result.queryFamilies.map((item) => item.type)).toEqual(['EXACT', 'REGIONAL'])
   })
 
+  it('rejects executable strategies whose required evidence type is not supplied', () => {
+    const marketBrief = makeBrief()
+    expect(() => createBuyerSearchStrategy({
+      profile: profile(), marketBrief, evidence, asOf: '2026-08-10T00:00:00+00:00', version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
+      draft: {
+        executionMode: 'EXECUTABLE', queryFamilies: [{ type: 'EXACT', terms: ['filter'], geographyCodes: ['DE'] }], inclusionRules: [], exclusionRules: [],
+        evidenceRequirements: { requiredTypes: ['PUBLIC_BUSINESS_PROFILE'], minimumEvidenceRefs: 1, freshnessWindowDays: 180 },
+        assumptions: [{ ...unknown('Not assessed'), statement: 'Business profile is not assessed' }], evidenceRefs: ['ev-market'],
+        budgets: { maxResults: 10, maxProviderCalls: 1, maxCredits: 0 }, deduplicationKeys: ['DOMAIN'],
+      },
+    })).toThrow(/evidence.*type|required.*PUBLIC_BUSINESS_PROFILE/i)
+  })
+
+  it('merges duplicate local-language entries with locale-independent canonical output', () => {
+    const result = makeBrief({ vocabulary: { ...briefDraft.vocabulary, localLanguageTerms: [
+      { language: 'de', terms: ['Z-filter', 'a-filter'] },
+      { language: 'de', terms: [' a-filter ', 'Ä-filter'] },
+    ] } })
+    expect(result.vocabulary.localLanguageTerms).toEqual([{ language: 'de', terms: ['Z-filter', 'a-filter', 'Ä-filter'] }])
+    expect(result).toEqual(makeBrief({ vocabulary: { ...briefDraft.vocabulary, localLanguageTerms: [
+      { language: 'de', terms: ['Ä-filter', 'a-filter'] },
+      { language: 'de', terms: ['Z-filter', 'a-filter'] },
+    ] } }))
+  })
+
+  it('evaluates stale evidence against caller-supplied asOf and replays identically', () => {
+    const staleEvidence = evidence.map((item) => item.id === 'ev-market' ? { ...item, expiresAt: '2026-07-01T00:00:00+00:00' } : item)
+    const draft = { ...briefDraft, assumptions: [{ state: 'CONFIRMED' as const, statement: 'Demand exists', reason: 'Reviewed source.', evidenceRefs: ['ev-market'] }] }
+    const input = { profile: profile(), evidence: staleEvidence, asOf: '2026-08-10T00:00:00+00:00', version: 'market-brief/1.0.0', freshness: FRESHNESS, draft }
+    const first = createMarketBrief(input)
+    const second = createMarketBrief(input)
+    expect(first).toEqual(second)
+    expect(first.assumptions[0]?.state).toBe('STALE')
+  })
+
   it('creates a review-only signal proposal with immutable bindings', () => {
     const marketBrief = makeBrief()
     const strategy = createBuyerSearchStrategy({
-      profile: profile(), marketBrief, evidence, version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
+      profile: profile(), marketBrief, evidence, asOf: '2026-08-10T00:00:00+00:00', version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
       draft: { executionMode: 'DRAFT', queryFamilies: [{ type: 'EXACT', terms: ['filter'], geographyCodes: ['DE'] }], inclusionRules: [], exclusionRules: [], evidenceRequirements: { requiredTypes: [], minimumEvidenceRefs: 0, freshnessWindowDays: 180 }, assumptions: [{ ...unknown('Not assessed'), statement: 'Search scope is not assessed' }], evidenceRefs: [], budgets: { maxResults: 10, maxProviderCalls: 1, maxCredits: 0 }, deduplicationKeys: ['DOMAIN'] },
     })
     const result = createMarketSignalChangeProposal({
@@ -140,5 +179,17 @@ describe('deterministic market/search builders', () => {
     })
     expect(result.status).toBe('REVIEW_REQUIRED')
     expect(result.searchStrategyFingerprint).toBe(strategy.fingerprint)
+  })
+
+  it('rejects a forged strategy fingerprint before creating a signal proposal', () => {
+    const marketBrief = makeBrief()
+    const strategy = createBuyerSearchStrategy({
+      profile: profile(), marketBrief, evidence, asOf: '2026-08-10T00:00:00+00:00', version: 'buyer-search-strategy/1.0.0', freshness: FRESHNESS,
+      draft: { executionMode: 'DRAFT', queryFamilies: [{ type: 'EXACT', terms: ['filter'], geographyCodes: ['DE'] }], inclusionRules: [], exclusionRules: [], evidenceRequirements: { requiredTypes: [], minimumEvidenceRefs: 0, freshnessWindowDays: 180 }, assumptions: [{ ...unknown('Not assessed'), statement: 'Search scope is not assessed' }], evidenceRefs: [], budgets: { maxResults: 10, maxProviderCalls: 1, maxCredits: 0 }, deduplicationKeys: ['DOMAIN'] },
+    })
+    expect(() => createMarketSignalChangeProposal({
+      profile: profile(), marketBrief, strategy: { ...strategy, fingerprint: HASH }, evidence, proposalId: 'proposal-forged', observedAt: '2026-08-10T00:00:00+00:00',
+      changedAssumption: { before: 'UNKNOWN', after: 'UNKNOWN', statement: 'No change' }, affectedArtifacts: [strategy.version], evidenceRefs: [], uncertainty: 'Uncertain', recommendedAction: 'Review',
+    })).toThrow(/strategy.*fingerprint/i)
   })
 })

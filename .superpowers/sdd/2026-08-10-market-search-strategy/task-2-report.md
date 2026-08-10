@@ -47,3 +47,22 @@ Stale evidence is preserved as the explicit `STALE` state in canonical hypothese
 - `git diff --check` — passed.
 
 The pre-existing untracked plan file `docs/superpowers/plans/2026-08-10-market-search-strategy.md` was not modified or committed.
+
+## Review fixes
+
+The follow-up review findings were addressed without changing the Task 2 scope:
+
+- Recompute the upstream `ProductQualificationProfile` fingerprint from its canonical draft and reject forged profile fingerprints.
+- Recompute MarketBrief and BuyerSearchStrategy fingerprints from canonical artifact content before using them as bindings.
+- Add caller-supplied deterministic `asOf` timestamps to builder inputs. Evidence expiry and max-age checks use only those supplied timestamps; stale referenced claims are represented as `STALE` in the public contract state.
+- Validate every executable strategy `requiredTypes` entry against the `evidenceType` of a referenced supplied descriptor.
+- Merge duplicate local-language entries, deduplicate their terms, and sort with a locale-independent UTF-16 code-unit comparator.
+- Added regression coverage for forged profile/brief/strategy fingerprints, caller-controlled freshness replay, required evidence-type mismatch, duplicate local-language entries, and canonical output equality.
+
+## Review-fix verification
+
+- `npm test --workspace @aivoya/buyer-qualification -- --run src/market-search-strategy.test.ts` — 1 file, 11 tests passed.
+- `npm test --workspace @aivoya/buyer-qualification` — 19 files, 132 tests passed.
+- `npm run typecheck --workspace @aivoya/buyer-qualification` — passed.
+- `npm run lint --workspace @aivoya/buyer-qualification` — passed.
+- `git diff --check` — passed.
