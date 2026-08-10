@@ -55,8 +55,8 @@ const baseStrategy = {
   productProfileVersion: 'product-profile/1.0.0',
   productProfileFingerprint: OTHER_HASH,
   marketBriefVersion: 'market-brief/1.0.0',
-  marketBriefFingerprint: HASH,
-  queryFamilies: [
+      marketBriefFingerprint: HASH,
+      queryFamilies: [
     { type: 'EXACT', terms: ['industrial filter'], geographyCodes: ['DE'] },
     { type: 'SYNONYM', terms: ['process filter'], geographyCodes: ['NL'] },
     { type: 'HS_CODE', terms: ['842199'], geographyCodes: ['DE', 'NL'] },
@@ -64,7 +64,8 @@ const baseStrategy = {
     { type: 'REGIONAL', terms: ['filter importer'], geographyCodes: ['EU'] },
   ],
   inclusionRules: ['industrial importers'],
-  exclusionRules: ['residential-only companies'],
+      exclusionRules: ['residential-only companies'],
+  executionMode: 'EXECUTABLE',
   evidenceRequirements: {
     requiredTypes: ['TRADE_ACTIVITY', 'PUBLIC_BUSINESS_PROFILE'],
     minimumEvidenceRefs: 1,
@@ -111,6 +112,28 @@ describe('market/search strategy contracts', () => {
     expect(parsed.status).toBe('REVIEW_REQUIRED')
   })
 
+  it('rejects confirmed or contradicted change proposals without evidence', () => {
+    expect(marketSignalChangeProposalSchema.safeParse({
+      schemaVersion: 'market-signal-change-proposal/v1',
+      proposalId: 'proposal-1',
+      status: 'REVIEW_REQUIRED',
+      tenantId: 'tenant-1',
+      productId: 'product-1',
+      productProfileVersion: 'product-profile/1.0.0',
+      productProfileFingerprint: OTHER_HASH,
+      marketBriefVersion: 'market-brief/1.0.0',
+      marketBriefFingerprint: HASH,
+      searchStrategyVersion: 'buyer-search-strategy/1.0.0',
+      searchStrategyFingerprint: HASH,
+      changedAssumption: { before: 'UNKNOWN', after: 'CONFIRMED', statement: 'Demand is growing' },
+      affectedArtifacts: ['buyer-search-strategy/1.0.0'],
+      evidenceRefs: [],
+      uncertainty: 'No supporting observation',
+      recommendedAction: 'Do not activate',
+      observedAt: '2026-08-10T00:00:00+00:00',
+    }).success).toBe(false)
+  })
+
   it('preserves UNKNOWN rather than coercing it to false', () => {
     const parsed = marketBriefSchema.parse(baseBrief)
     expect(parsed.timingHypotheses[0].state).toBe('UNKNOWN')
@@ -121,6 +144,40 @@ describe('market/search strategy contracts', () => {
     expect(marketBriefSchema.safeParse({ ...baseBrief, fingerprint: 'not-a-sha256' }).success).toBe(false)
     expect(buyerSearchStrategySchema.safeParse({ ...baseStrategy, tenantId: '' }).success).toBe(false)
     expect(buyerSearchStrategySchema.safeParse({ ...baseStrategy, budgets: { ...baseStrategy.budgets, maxCredits: -1 } }).success).toBe(false)
+  })
+
+  it('requires artifact-specific namespaces for version references', () => {
+    expect(marketBriefSchema.safeParse({ ...baseBrief, version: 'buyer-search-strategy/1.0.0' }).success).toBe(false)
+    expect(marketBriefSchema.safeParse({ ...baseBrief, productProfileVersion: 'market-brief/1.0.0' }).success).toBe(false)
+    expect(buyerSearchStrategySchema.safeParse({ ...baseStrategy, marketBriefVersion: 'product-profile/1.0.0' }).success).toBe(false)
+    expect(marketSignalChangeProposalSchema.safeParse({
+      schemaVersion: 'market-signal-change-proposal/v1', proposalId: 'proposal-1', status: 'REVIEW_REQUIRED',
+      tenantId: 'tenant-1', productId: 'product-1', productProfileVersion: 'product-profile/1.0.0', productProfileFingerprint: OTHER_HASH,
+      marketBriefVersion: 'market-brief/1.0.0', marketBriefFingerprint: HASH,
+      searchStrategyVersion: 'buyer-search-strategy/1.0.0', searchStrategyFingerprint: HASH,
+      changedAssumption: { before: 'UNKNOWN', after: 'UNKNOWN', statement: 'No change' }, affectedArtifacts: ['random/1.0.0'],
+      evidenceRefs: [], uncertainty: 'No uncertainty', recommendedAction: 'Review', observedAt: '2026-08-10T00:00:00+00:00',
+    }).success).toBe(false)
+  })
+
+  it('rejects impossible, inverted, and future freshness metadata', () => {
+    expect(marketBriefSchema.safeParse({ ...baseBrief, freshness: { ...FRESHNESS, observedFrom: '2026-02-30' } }).success).toBe(false)
+    expect(marketBriefSchema.safeParse({ ...baseBrief, freshness: { ...FRESHNESS, observedFrom: '2026-07-31', observedTo: '2026-01-01' } }).success).toBe(false)
+    expect(marketBriefSchema.safeParse({ ...baseBrief, freshness: { ...FRESHNESS, capturedAt: '2099-01-01T00:00:00+00:00' } }).success).toBe(false)
+  })
+
+  it('requires evidence for executable strategies while allowing explicit drafts', () => {
+    expect(buyerSearchStrategySchema.safeParse({
+      ...baseStrategy,
+      evidenceRequirements: { requiredTypes: [], minimumEvidenceRefs: 0, freshnessWindowDays: 180 },
+      evidenceRefs: [],
+    }).success).toBe(false)
+    expect(buyerSearchStrategySchema.safeParse({
+      ...baseStrategy,
+      executionMode: 'DRAFT',
+      evidenceRequirements: { requiredTypes: [], minimumEvidenceRefs: 0, freshnessWindowDays: 180 },
+      evidenceRefs: [],
+    }).success).toBe(true)
   })
 
   it('rejects raw provider payloads from canonical artifacts', () => {

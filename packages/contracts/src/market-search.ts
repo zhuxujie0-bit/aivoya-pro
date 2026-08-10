@@ -2,7 +2,9 @@ import { z } from 'zod'
 
 const idSchema = z.string().trim().min(1).max(256)
 const textSchema = z.string().trim().min(1).max(1_000)
-const versionSchema = z.string().regex(/^[a-z0-9-]+\/\d+\.\d+\.\d+$/)
+const marketBriefVersionSchema = z.string().regex(/^market-brief\/\d+\.\d+\.\d+$/)
+const buyerSearchStrategyVersionSchema = z.string().regex(/^buyer-search-strategy\/\d+\.\d+\.\d+$/)
+const productProfileVersionSchema = z.string().regex(/^product-profile\/\d+\.\d+\.\d+$/)
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/)
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 const dateTimeSchema = z.string().datetime({ offset: true })
@@ -14,7 +16,26 @@ const freshnessSchema = z.object({
   observedFrom: dateSchema.optional(),
   observedTo: dateSchema.optional(),
   maxAgeDays: z.number().int().nonnegative().max(3_650),
-}).strict()
+}).strict().superRefine((value, context) => {
+  const parseDate = (date: string) => {
+    const parsed = new Date(`${date}T00:00:00.000Z`)
+    return parsed.toISOString().slice(0, 10) === date ? parsed : null
+  }
+  const observedFrom = value.observedFrom ? parseDate(value.observedFrom) : null
+  const observedTo = value.observedTo ? parseDate(value.observedTo) : null
+  if (value.observedFrom && !observedFrom) {
+    context.addIssue({ code: 'custom', path: ['observedFrom'], message: 'observedFrom must be a real calendar date' })
+  }
+  if (value.observedTo && !observedTo) {
+    context.addIssue({ code: 'custom', path: ['observedTo'], message: 'observedTo must be a real calendar date' })
+  }
+  if (observedFrom && observedTo && observedFrom > observedTo) {
+    context.addIssue({ code: 'custom', path: ['observedFrom'], message: 'observedFrom must not be after observedTo' })
+  }
+  if (new Date(value.capturedAt) > new Date()) {
+    context.addIssue({ code: 'custom', path: ['capturedAt'], message: 'capturedAt must not be in the future' })
+  }
+})
 
 const evidenceAwareStatementSchema = z.object({
   state: unknownAwareStateSchema,
@@ -44,11 +65,11 @@ const localLanguageTermsSchema = z.object({
 
 export const marketBriefSchema = z.object({
   schemaVersion: z.literal('market-brief/v1'),
-  version: versionSchema,
+  version: marketBriefVersionSchema,
   fingerprint: sha256Schema,
   tenantId: idSchema,
   productId: idSchema,
-  productProfileVersion: versionSchema,
+  productProfileVersion: productProfileVersionSchema,
   productProfileFingerprint: sha256Schema,
   targetGeographies: z.array(textSchema).max(500),
   excludedGeographies: z.array(textSchema).max(500),
@@ -93,24 +114,33 @@ const budgetsSchema = z.object({
 
 export const buyerSearchStrategySchema = z.object({
   schemaVersion: z.literal('buyer-search-strategy/v1'),
-  version: versionSchema,
+  version: buyerSearchStrategyVersionSchema,
   fingerprint: sha256Schema,
   tenantId: idSchema,
   productId: idSchema,
-  productProfileVersion: versionSchema,
+  productProfileVersion: productProfileVersionSchema,
   productProfileFingerprint: sha256Schema,
-  marketBriefVersion: versionSchema,
+  marketBriefVersion: marketBriefVersionSchema,
   marketBriefFingerprint: sha256Schema,
   queryFamilies: z.array(queryFamilySchema).min(1).max(1_000),
   inclusionRules: z.array(textSchema).max(500),
   exclusionRules: z.array(textSchema).max(500),
+  executionMode: z.enum(['DRAFT', 'EXECUTABLE']),
   evidenceRequirements: evidenceRequirementsSchema,
   freshness: freshnessSchema,
   assumptions: z.array(evidenceAwareStatementSchema).max(500),
   evidenceRefs: evidenceRefsSchema,
   budgets: budgetsSchema,
   deduplicationKeys: z.array(z.enum(['CANONICAL_COMPANY_ID', 'DOMAIN', 'PROVIDER_ENTITY_ID', 'NORMALIZED_NAME_COUNTRY'])).min(1).max(20),
-}).strict()
+}).strict().superRefine((value, context) => {
+  if (value.executionMode === 'EXECUTABLE' && (
+    value.evidenceRefs.length === 0 ||
+    value.evidenceRequirements.requiredTypes.length === 0 ||
+    value.evidenceRequirements.minimumEvidenceRefs < 1
+  )) {
+    context.addIssue({ code: 'custom', path: ['evidenceRequirements'], message: 'EXECUTABLE strategies require evidence requirements and evidence references' })
+  }
+})
 
 export const marketSignalChangeProposalSchema = z.object({
   schemaVersion: z.literal('market-signal-change-proposal/v1'),
@@ -118,23 +148,27 @@ export const marketSignalChangeProposalSchema = z.object({
   status: z.literal('REVIEW_REQUIRED'),
   tenantId: idSchema,
   productId: idSchema,
-  productProfileVersion: versionSchema,
+  productProfileVersion: productProfileVersionSchema,
   productProfileFingerprint: sha256Schema,
-  marketBriefVersion: versionSchema,
+  marketBriefVersion: marketBriefVersionSchema,
   marketBriefFingerprint: sha256Schema,
-  searchStrategyVersion: versionSchema,
+  searchStrategyVersion: buyerSearchStrategyVersionSchema,
   searchStrategyFingerprint: sha256Schema,
   changedAssumption: z.object({
     before: unknownAwareStateSchema,
     after: unknownAwareStateSchema,
     statement: textSchema,
   }).strict(),
-  affectedArtifacts: z.array(versionSchema).min(1).max(100),
+  affectedArtifacts: z.array(z.union([productProfileVersionSchema, marketBriefVersionSchema, buyerSearchStrategyVersionSchema])).min(1).max(100),
   evidenceRefs: evidenceRefsSchema,
   uncertainty: textSchema,
   recommendedAction: textSchema,
   observedAt: dateTimeSchema,
-}).strict()
+}).strict().superRefine((value, context) => {
+  if ((value.changedAssumption.after === 'CONFIRMED' || value.changedAssumption.after === 'CONTRADICTED') && value.evidenceRefs.length === 0) {
+    context.addIssue({ code: 'custom', path: ['evidenceRefs'], message: 'Confirmed or contradicted changes require evidence' })
+  }
+})
 
 export type MarketBrief = z.infer<typeof marketBriefSchema>
 export type BuyerSearchStrategy = z.infer<typeof buyerSearchStrategySchema>
