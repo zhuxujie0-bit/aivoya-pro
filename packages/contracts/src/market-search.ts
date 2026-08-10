@@ -19,6 +19,7 @@ const freshnessSchema = z.object({
 }).strict().superRefine((value, context) => {
   const parseDate = (date: string) => {
     const parsed = new Date(`${date}T00:00:00.000Z`)
+    if (Number.isNaN(parsed.getTime())) return null
     return parsed.toISOString().slice(0, 10) === date ? parsed : null
   }
   const observedFrom = value.observedFrom ? parseDate(value.observedFrom) : null

@@ -166,6 +166,16 @@ describe('market/search strategy contracts', () => {
     expect(marketBriefSchema.safeParse({ ...baseBrief, freshness: { ...FRESHNESS, capturedAt: '2099-01-01T00:00:00+00:00' } }).success).toBe(false)
   })
 
+  it('returns a validation failure for an invalid shaped observedFrom date', () => {
+    expect(() => marketBriefSchema.safeParse({ ...baseBrief, freshness: { ...FRESHNESS, observedFrom: '2026-00-00' } })).not.toThrow()
+    expect(marketBriefSchema.safeParse({ ...baseBrief, freshness: { ...FRESHNESS, observedFrom: '2026-00-00' } }).success).toBe(false)
+  })
+
+  it('returns a validation failure for an invalid shaped observedTo date', () => {
+    expect(() => marketBriefSchema.safeParse({ ...baseBrief, freshness: { ...FRESHNESS, observedTo: '2026-00-00' } })).not.toThrow()
+    expect(marketBriefSchema.safeParse({ ...baseBrief, freshness: { ...FRESHNESS, observedTo: '2026-00-00' } }).success).toBe(false)
+  })
+
   it('requires evidence for executable strategies while allowing explicit drafts', () => {
     expect(buyerSearchStrategySchema.safeParse({
       ...baseStrategy,
