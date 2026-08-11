@@ -104,7 +104,7 @@ export function resolveCompetitiveDisplacement(input: ResolveCompetitiveDisplace
   const evidence = normalizeEvidence(input.evidence, tenantId, evaluatedAt)
   const evidenceById = new Map(evidence.map((item) => [item.id, item]))
   const criteria = normalizeCriteria(input.criteria, evidenceById, evaluatedAt)
-  const stability = normalizeStability(input.stabilityFactors, evidenceById)
+  const stability = normalizeStability(input.stabilityFactors, evidenceById, evaluatedAt)
   const findings = criteria.map(resolveCriterion)
   const evidenceGaps = findings.filter((finding) => finding.kind === 'GAP').map((finding) => ({
     criterionKey: finding.criterionKey,
@@ -153,7 +153,7 @@ function normalizeEvidence(
     const expiresAt = item.expiresAt ? dateTime(item.expiresAt, `evidence ${id} expiresAt`) : undefined
     if (expiresAt && expiresAt.getTime() < observedAt.getTime()) throw new CompetitiveDisplacementError(`Evidence ${id} expires before it was observed`)
     return { id, tenantId, structured: true, confidence: rounded(item.confidence), observedAt: observedAt.toISOString(), ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}) }
-  }).sort((left, right) => left.id.localeCompare(right.id))
+  }).sort((left, right) => codeUnitCompare(left.id, right.id))
   const duplicate = normalized.find((item, index) => index > 0 && normalized[index - 1]!.id === item.id)
   if (duplicate) throw new CompetitiveDisplacementError(`Duplicate evidence ids are not allowed: ${duplicate.id}`)
   return normalized
@@ -177,7 +177,7 @@ function normalizeCriteria(
       seller: normalizeFact(criterion.sellerFact, `criteria[${index}].sellerFact`, evidenceById, evaluatedAt),
       incumbent: normalizeFact(criterion.incumbentFact, `criteria[${index}].incumbentFact`, evidenceById, evaluatedAt),
     }
-  }).sort((left, right) => left.key.localeCompare(right.key))
+  }).sort((left, right) => codeUnitCompare(left.key, right.key))
   const duplicate = normalized.find((item, index) => index > 0 && normalized[index - 1]!.key === item.key)
   if (duplicate) throw new CompetitiveDisplacementError(`Duplicate criterion keys are not allowed: ${duplicate.key}`)
   return normalized
@@ -239,6 +239,7 @@ function normalizeValue(input: CompetitiveDisplacementFactInput): boolean | numb
 function normalizeStability(
   factors: ResolveCompetitiveDisplacementInput['stabilityFactors'],
   evidenceById: ReadonlyMap<string, CompetitiveDisplacementEvidence>,
+  evaluatedAt: Date,
 ) {
   const keys = Object.keys(factors).sort()
   const expected = [...COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS].sort()
@@ -247,7 +248,11 @@ function normalizeStability(
     const factor = factors[key]
     const evidenceRefs = references(factor.evidenceRefs, `stabilityFactors.${key}.evidenceRefs`, evidenceById)
     if (factor.value !== undefined && evidenceRefs.length === 0) throw new CompetitiveDisplacementError(`stabilityFactors.${key} requires evidence when known`)
-    return [key, { ...(factor.value === undefined ? {} : { value: factor.value }), evidenceRefs, explanation: requiredText(factor.explanation, `stabilityFactors.${key}.explanation`) }]
+    const expired = evidenceRefs.some((ref) => {
+      const expiresAt = evidenceById.get(ref)!.expiresAt
+      return Boolean(expiresAt && new Date(expiresAt).getTime() <= evaluatedAt.getTime())
+    })
+    return [key, { ...(factor.value === undefined || expired ? {} : { value: factor.value }), evidenceRefs, explanation: requiredText(factor.explanation, `stabilityFactors.${key}.explanation`) }]
   })) as CompetitiveDisplacementResult['stability']['factors']
   const allFactors = Object.values(normalizedFactors)
   const state = allFactors.some((factor) => factor.value === undefined)
@@ -271,7 +276,7 @@ function normalizeStability(
 function resolveCriterion(criterion: NormalizedCriterion) {
   const seller = criterion.seller.fact
   const incumbent = criterion.incumbent.fact
-  const evidenceRefs = uniqueSorted([...seller.evidenceRefs, ...incumbent.evidenceRefs])
+  const evidenceRefs = uniqueSorted([...factEvidenceRefs(seller), ...factEvidenceRefs(incumbent)])
   const unresolved = !resolved(seller) || !resolved(incumbent)
   const incompatible = hasIncompatibleUnit(criterion)
   if (unresolved || incompatible) {
@@ -336,6 +341,13 @@ function references(ids: readonly string[], label: string, evidenceById: Readonl
   for (const ref of refs) if (!evidenceById.has(ref)) throw new CompetitiveDisplacementError(`${label} references missing evidence: ${ref}`)
   return refs
 }
+function factEvidenceRefs(fact: CompetitiveDisplacementFact): string[] {
+  return uniqueSorted([
+    ...fact.evidenceRefs,
+    ...('derivation' in fact ? fact.derivation?.inputEvidenceRefs ?? [] : []),
+    ...('contradiction' in fact ? fact.contradiction?.evidenceRefs ?? [] : []),
+  ])
+}
 function resolved(fact: CompetitiveDisplacementFact): boolean { return fact.state === 'OBSERVED' || fact.state === 'INFERRED' }
 function hasIncompatibleUnit(criterion: NormalizedCriterion): boolean {
   return (criterion.rule === 'HIGHER_IS_BETTER' || criterion.rule === 'LOWER_IS_BETTER' || criterion.rule === 'RANGE_COVERAGE')
@@ -346,7 +358,8 @@ function hasIncompatibleUnit(criterion: NormalizedCriterion): boolean {
 function requiredText(value: string, label: string): string { const normalized = value.trim(); if (!normalized) throw new CompetitiveDisplacementError(`${label} is required`); return normalized }
 function fingerprint(value: string, label: string): string { const normalized = requiredText(value, label); if (!/^[a-f0-9]{64}$/.test(normalized)) throw new CompetitiveDisplacementError(`${label} must be a lowercase SHA-256 fingerprint`); return normalized }
 function dateTime(value: string, label: string): Date { const date = new Date(value); if (!/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) || Number.isNaN(date.getTime())) throw new CompetitiveDisplacementError(`${label} must be an ISO timestamp with an offset`); return date }
-function uniqueSorted(values: readonly string[]): string[] { return [...new Set(values)].sort() }
+function uniqueSorted(values: readonly string[]): string[] { return [...new Set(values)].sort(codeUnitCompare) }
+function codeUnitCompare(left: string, right: string): number { return left < right ? -1 : left > right ? 1 : 0 }
 function rounded(value: number): number { return Number(value.toFixed(12)) }
 function minimum(values: number[]): number { return Math.min(...values) }
 function sha256(value: string): string { return createHash('sha256').update(value).digest('hex') }

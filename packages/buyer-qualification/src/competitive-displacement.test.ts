@@ -170,6 +170,42 @@ describe('competitive displacement comparator', () => {
     expect(result.findings.map((finding) => finding.gap?.affectedSide)).toEqual(['SELLER', 'SELLER', 'INCOMPATIBLE'])
   })
 
+  it('includes derivation-only supporting evidence in resolved finding provenance', () => {
+    const derived = criterion({
+      sellerFact: {
+        key: 'seller-compliance', kind: 'BOOLEAN', state: 'INFERRED', value: true, evidenceRefs: [],
+        reason: 'The seller capability is deterministically derived.',
+        derivation: { ruleId: 'seller-compliance-derivation/v1', inputEvidenceRefs: ['ev-derived'] },
+      },
+    })
+
+    const result = resolveCompetitiveDisplacement(input({
+      evidence: [evidence('ev-seller'), evidence('ev-incumbent'), evidence('ev-stability'), evidence('ev-derived')],
+      criteria: [derived],
+    }))
+
+    expect(result.findings[0]!.evidenceRefs).toEqual(['ev-derived', 'ev-incumbent'])
+  })
+
+  it('includes contradiction evidence in gap finding provenance', () => {
+    const contradicted = criterion({
+      sellerFact: {
+        key: 'seller-compliance', kind: 'BOOLEAN', state: 'CONTRADICTED', evidenceRefs: [],
+        reason: 'Seller records conflict.',
+        contradiction: { reason: 'Two seller records disagree.', evidenceRefs: ['ev-conflict-a', 'ev-conflict-b'] },
+      },
+    })
+
+    const result = resolveCompetitiveDisplacement(input({
+      evidence: [
+        evidence('ev-seller'), evidence('ev-incumbent'), evidence('ev-stability'), evidence('ev-conflict-a'), evidence('ev-conflict-b'),
+      ],
+      criteria: [contradicted],
+    }))
+
+    expect(result.findings[0]!.evidenceRefs).toEqual(['ev-conflict-a', 'ev-conflict-b', 'ev-incumbent'])
+  })
+
   it('rejects malformed evidence before resolving references', () => {
     for (const invalid of [
       input({ evidence: [evidence('ev-seller'), evidence('ev-seller')] }),
@@ -198,6 +234,16 @@ describe('competitive displacement comparator', () => {
     expect(resolveCompetitiveDisplacement(unknown).stability.state).toBe('UNKNOWN')
   })
 
+  it('does not mark the incumbent stable when a known stability factor relies on expired evidence', () => {
+    const expiredStabilityEvidence = input()
+    expiredStabilityEvidence.evidence[2]!.expiresAt = EVALUATED_AT
+
+    const result = resolveCompetitiveDisplacement(expiredStabilityEvidence)
+
+    expect(result.stability).toMatchObject({ state: 'UNKNOWN', factors: { incumbentEvidenceFresh: { evidenceRefs: ['ev-stability'] } } })
+    expect(result.stability.factors.incumbentEvidenceFresh.value).toBeUndefined()
+  })
+
   it('normalizes input order and fingerprint-relevant evidence metadata without exposing activation fields', () => {
     const canonical = resolveCompetitiveDisplacement(input())
     const reordered = input({
@@ -217,5 +263,13 @@ describe('competitive displacement comparator', () => {
     expect(reorderedResult).toEqual(canonical)
     expect(metadataChangedResult.inputFingerprint).not.toBe(canonical.inputFingerprint)
     expect(JSON.stringify(canonical)).not.toMatch(/"(?:action|probability|winProbability|score)"/i)
+  })
+
+  it('orders criterion keys by code unit so mixed-case output satisfies the canonical result contract', () => {
+    const result = resolveCompetitiveDisplacement(input({
+      criteria: [criterion({ key: 'a' }), criterion({ key: 'A' })],
+    }))
+
+    expect(result.findings.map((finding) => finding.criterionKey)).toEqual(['A', 'a'])
   })
 })

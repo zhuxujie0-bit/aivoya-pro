@@ -34,3 +34,31 @@
 ## Scope review
 
 Only the comparator, its test, the buyer-qualification export, and this requested task report are changed. No persistence, provider, route, UI, CRM, campaign, send, production-score activation, probability, or unrelated documentation changes were made.
+
+## Fix Round 1 — Reviewer Findings
+
+### 1. Stability freshness
+
+- **Root cause:** `normalizeStability` received evidence metadata but not the caller's evaluation timestamp, so it treated every explicit factor value as current even after its supporting evidence had expired.
+- **RED:** Added a resolver regression with `ev-stability` expiring exactly at `evaluatedAt`. The focused test failed with `STABLE` and `incumbentEvidenceFresh.value === true`.
+- **Fix:** Threaded `evaluatedAt` into stability normalization. A factor with any evidence reference expired at evaluation is emitted without a value; contract validation therefore produces stability `UNKNOWN`, never `STABLE`.
+- **GREEN:** The factor retains its evidence reference, has no known value, and the overall stability state is `UNKNOWN`.
+
+### 2. Provenance closure
+
+- **Root cause:** `resolveCriterion` built finding provenance from direct `fact.evidenceRefs` only, while valid inferred and contradicted facts can have their support exclusively in derivation or contradiction metadata.
+- **RED:** Added an inferred seller fact with only `derivation.inputEvidenceRefs`; the finding omitted `ev-derived` and failed. Added a contradicted seller fact with only contradiction references and mutation-tested the regression: removing contradiction references from the closure helper made the focused test fail with only `ev-incumbent` present.
+- **Fix:** Added `factEvidenceRefs`, which canonically combines direct, derivation, and contradiction references for both sides before every finding is created.
+- **GREEN:** Resolved findings include derivation-only evidence; gap findings include contradiction provenance, both in code-unit canonical order.
+
+### 3. Contract-canonical ordering
+
+- **Root cause:** Evidence and criterion keys used `localeCompare`, whose locale-sensitive order can disagree with the shared contract's JavaScript code-unit order. For `a` and `A`, the result schema rejected findings as unordered.
+- **RED:** Added a mixed-case criterion test. It failed during result-schema validation with `findings must be unique and sorted in ascending order`.
+- **Fix:** Replaced the resolver's contract-ordering `localeCompare` calls with an explicit code-unit comparator and made `uniqueSorted` use the same comparator.
+- **GREEN:** Criteria `a` and `A` resolve to findings ordered `A`, then `a`, which the result schema accepts.
+
+### Fix-round verification
+
+- Focused comparator tests: 12 passed after all three fixes.
+- Full buyer-qualification regression, package typecheck, package lint, and final diff checks are run immediately before the fix-round commit.
