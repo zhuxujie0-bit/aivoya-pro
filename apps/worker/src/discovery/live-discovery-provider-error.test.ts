@@ -6,6 +6,23 @@ import {
 } from './live-discovery-provider-error.js'
 
 describe('LiveDiscoveryProviderError', () => {
+  it.each([
+    ['PROVIDER_REQUEST_TIMEOUT', true],
+    ['PROVIDER_POLL_DEADLINE_EXCEEDED', false],
+    ['PROVIDER_POLL_STATE_INVALID', false],
+    ['PROVIDER_SUBMISSION_UNKNOWN', false],
+    ['PROVIDER_REMOTE_FAILED', false],
+  ] as const)('keeps %s fixed and safe', (code, retryable) => {
+    const error = new LiveDiscoveryProviderError({
+      code,
+      providerId: 'outscraper',
+      retryable,
+    })
+
+    expect(error).toMatchObject({ message: code, code, retryable })
+    expect(JSON.stringify(error)).not.toContain('secret-or-remote-id')
+  })
+
   it('exposes only fixed safe metadata', () => {
     const error = new LiveDiscoveryProviderError({
       code: 'PROVIDER_RATE_LIMITED',

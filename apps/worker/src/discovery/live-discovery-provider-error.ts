@@ -9,6 +9,11 @@ export type LiveDiscoveryProviderErrorCode =
   | 'PROVIDER_RATE_LIMITED'
   | 'PROVIDER_RESPONSE_INVALID'
   | 'PROVIDER_UPSTREAM_FAILED'
+  | 'PROVIDER_REQUEST_TIMEOUT'
+  | 'PROVIDER_POLL_DEADLINE_EXCEEDED'
+  | 'PROVIDER_POLL_STATE_INVALID'
+  | 'PROVIDER_SUBMISSION_UNKNOWN'
+  | 'PROVIDER_REMOTE_FAILED'
 
 export class LiveDiscoveryProviderError extends Error {
   readonly code: LiveDiscoveryProviderErrorCode
