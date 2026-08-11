@@ -267,7 +267,7 @@ export class BuyerDiscoveryShadowOrchestrator {
         return { request: providerRequest, result }
       } catch (error) {
         if (input.signal?.aborted) {
-          throw new BuyerDiscoveryShadowError('CANCELLED', undefined, undefined, { cause: input.signal.reason })
+          throw new BuyerDiscoveryShadowError('CANCELLED')
         }
         if (error instanceof BuyerDiscoveryShadowError) throw error
         throw new BuyerDiscoveryShadowError(
@@ -640,7 +640,7 @@ function distinctById<T extends { id: string }>(items: readonly T[]): T[] {
 }
 
 function assertNotCancelled(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) throw new BuyerDiscoveryShadowError('CANCELLED', undefined, undefined, { cause: signal.reason })
+  if (signal?.aborted) throw new BuyerDiscoveryShadowError('CANCELLED')
 }
 
 function providerNormalizationError(

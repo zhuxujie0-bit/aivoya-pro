@@ -193,6 +193,37 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
     expect(persistence.persist).not.toHaveBeenCalled()
   })
 
+  it('sanitizes a credential-bearing cancellation reason without persisting partial work', async () => {
+    const credential = 'live-provider-key-super-secret'
+    const controller = new AbortController()
+    const provider: MockProviderPort = {
+      providerId: 'importyeti',
+      execute: vi.fn(async () => {
+        controller.abort(`cancelled request using ${credential}`)
+        throw new DOMException('The operation was aborted', 'AbortError')
+      }),
+    }
+    const persistence = persistencePort()
+    const orchestrator = new BuyerDiscoveryShadowOrchestrator({ providers: [provider], persistence })
+
+    let caught: unknown
+    try {
+      await orchestrator.run({
+        ...request(), providerRequests: [request().providerRequests[0]!], signal: controller.signal,
+      })
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toMatchObject({ code: 'CANCELLED' })
+    expect(caught).toBeInstanceOf(BuyerDiscoveryShadowError)
+    const cancellation = caught as BuyerDiscoveryShadowError
+    expect(String(cancellation)).not.toContain(credential)
+    expect(JSON.stringify(cancellation)).not.toContain(credential)
+    expect(cancellation.cause).toBeUndefined()
+    expect(persistence.persist).not.toHaveBeenCalled()
+  })
+
   it('attributes malformed candidate payload normalization and performs no persistence', async () => {
     const malformed = { id: 'iy-company-1', company_name: 'Malformed Company', unsupported: undefined }
     const persistence = persistencePort()
