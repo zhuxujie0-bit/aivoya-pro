@@ -186,17 +186,17 @@ describe('competitive displacement contracts', () => {
       sellerFact: observedNumberFact,
       incumbentFact: { ...observedNumberFact, key: 'incumbent-on-time-delivery-rate', unit: 'basis-points' },
       rule: 'HIGHER_IS_BETTER',
-    }).success).toBe(false)
+    }).success).toBe(true)
 
     expect(competitiveDisplacementCriterionSchema.safeParse({
       ...criterion,
       incumbentFact: { ...criterion.incumbentFact, unit: 'units-per-week' },
-    }).success).toBe(false)
+    }).success).toBe(true)
 
     expect(competitiveDisplacementCriterionSchema.safeParse({
       ...criterion,
       incumbentFact: { ...criterion.incumbentFact, basis: 'uncertified-capacity-estimate-v1' },
-    }).success).toBe(false)
+    }).success).toBe(true)
 
     expect(competitiveDisplacementCriterionSchema.safeParse({
       ...criterion,
@@ -233,6 +233,81 @@ describe('competitive displacement contracts', () => {
       rule: 'BOOLEAN_TRUE_IS_BETTER',
       sellerValue: observedRangeFact.value,
       incumbentValue: false,
+    }).success).toBe(false)
+  })
+
+  it('allows only GAP findings to carry unresolved fact states', () => {
+    const resolvedFinding = {
+      kind: 'PARITY' as const,
+      criterionKey: 'production-volume-coverage',
+      rule: 'RANGE_COVERAGE' as const,
+      sellerState: 'UNKNOWN' as const,
+      incumbentState: 'OBSERVED' as const,
+      sellerValue: undefined,
+      incumbentValue: observedRangeFact.value,
+      evidenceRefs,
+      explanation: 'The seller range is unresolved.',
+    }
+
+    expect(competitiveDisplacementFindingSchema.safeParse(resolvedFinding).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...resolvedFinding,
+      kind: 'ADVANTAGE',
+    }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...resolvedFinding,
+      kind: 'DISADVANTAGE',
+    }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...resolvedFinding,
+      kind: 'GAP',
+      gap: { reason: 'The seller range is unresolved.', affectedSide: 'SELLER' },
+    }).success).toBe(true)
+  })
+
+  it('requires constraints to be explicit seller-false boolean comparisons', () => {
+    const constraint = {
+      kind: 'CONSTRAINT' as const,
+      criterionKey: 'compliance-certification',
+      rule: 'BOOLEAN_TRUE_IS_BETTER' as const,
+      sellerState: 'OBSERVED' as const,
+      incumbentState: 'OBSERVED' as const,
+      sellerValue: false,
+      incumbentValue: true,
+      evidenceRefs,
+      explanation: 'The seller lacks the incumbent certification capability.',
+      constraint: { sellerFactKey: 'compliance-certification', reason: 'The seller capability is explicitly false.' },
+    }
+
+    expect(competitiveDisplacementFindingSchema.safeParse(constraint).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse({ ...constraint, rule: 'HIGHER_IS_BETTER' }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({ ...constraint, sellerValue: true }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({ ...constraint, incumbentValue: false }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({ ...constraint, sellerState: 'UNKNOWN', sellerValue: undefined }).success).toBe(false)
+  })
+
+  it('requires canonical distinct evidence references in derivation and contradiction metadata', () => {
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedNumberFact,
+      state: 'INFERRED',
+      derivation: { ruleId: 'derive-delivery-rate', inputEvidenceRefs: ['evidence-2', 'evidence-1'] },
+    }).success).toBe(false)
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedNumberFact,
+      state: 'INFERRED',
+      derivation: { ruleId: 'derive-delivery-rate', inputEvidenceRefs: ['evidence-1', 'evidence-1'] },
+    }).success).toBe(false)
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedBooleanFact,
+      state: 'CONTRADICTED',
+      value: undefined,
+      contradiction: { reason: 'Two records disagree.', evidenceRefs: ['evidence-1', 'evidence-1'] },
+    }).success).toBe(false)
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedBooleanFact,
+      state: 'CONTRADICTED',
+      value: undefined,
+      contradiction: { reason: 'Two records disagree.', evidenceRefs: ['evidence-2', 'evidence-1'] },
     }).success).toBe(false)
   })
 

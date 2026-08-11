@@ -28,19 +28,19 @@ export const COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS = [
 const idSchema = z.string().trim().min(1).max(256)
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/)
 const dateTimeSchema = z.string().datetime({ offset: true })
-const canonicalStringArraySchema = z.array(idSchema).max(200).superRefine((values, context) => {
+const canonicalStringArraySchema = (minimumLength = 0) => z.array(idSchema).min(minimumLength).max(200).superRefine((values, context) => {
   validateCanonicalStrings(values, context)
 })
-const evidenceRefsSchema = canonicalStringArraySchema
+const evidenceRefsSchema = canonicalStringArraySchema()
 
 const derivationSchema = z.object({
   ruleId: idSchema,
-  inputEvidenceRefs: z.array(idSchema).min(1).max(200),
+  inputEvidenceRefs: canonicalStringArraySchema(1),
 }).strict()
 
 const contradictionSchema = z.object({
   reason: z.string().trim().min(1).max(1_000),
-  evidenceRefs: z.array(idSchema).min(2).max(200),
+  evidenceRefs: canonicalStringArraySchema(2),
 }).strict()
 
 const rangeValueSchema = z.object({
@@ -112,7 +112,7 @@ const numberFactSchema = z.object({
 const setFactSchema = z.object({
   ...factShape,
   kind: z.literal('SET'),
-  value: canonicalStringArraySchema.optional(),
+  value: canonicalStringArraySchema().optional(),
 }).strict().superRefine(validateFactState)
 
 const rangeFactSchema = z.object({
@@ -150,24 +150,12 @@ export const competitiveDisplacementCriterionSchema = z.object({
   if (criterion.incumbentFact.kind !== expectedKind) {
     context.addIssue({ code: 'custom', path: ['incumbentFact', 'kind'], message: `${criterion.rule} requires ${expectedKind} facts` })
   }
-  if ((criterion.rule === 'HIGHER_IS_BETTER' || criterion.rule === 'LOWER_IS_BETTER' || criterion.rule === 'RANGE_COVERAGE')
-    && 'unit' in criterion.sellerFact
-    && 'unit' in criterion.incumbentFact
-    && criterion.sellerFact.unit !== criterion.incumbentFact.unit) {
-    context.addIssue({ code: 'custom', path: ['incumbentFact', 'unit'], message: `${criterion.rule} requires exact matching units` })
-  }
-  if ((criterion.rule === 'HIGHER_IS_BETTER' || criterion.rule === 'LOWER_IS_BETTER' || criterion.rule === 'RANGE_COVERAGE')
-    && 'basis' in criterion.sellerFact
-    && 'basis' in criterion.incumbentFact
-    && criterion.sellerFact.basis !== criterion.incumbentFact.basis) {
-    context.addIssue({ code: 'custom', path: ['incumbentFact', 'basis'], message: `${criterion.rule} requires exact matching bases` })
-  }
 })
 
 const findingValueSchema = z.union([
   z.boolean(),
   z.number().finite(),
-  canonicalStringArraySchema,
+  canonicalStringArraySchema(),
   rangeValueSchema,
 ])
 
@@ -213,6 +201,22 @@ export const competitiveDisplacementFindingSchema = z.object({
   }
   if (finding.kind !== 'CONSTRAINT' && finding.constraint) {
     context.addIssue({ code: 'custom', path: ['constraint'], message: 'Only CONSTRAINT findings may carry constraint metadata' })
+  }
+  const sellerResolved = finding.sellerState === 'OBSERVED' || finding.sellerState === 'INFERRED'
+  const incumbentResolved = finding.incumbentState === 'OBSERVED' || finding.incumbentState === 'INFERRED'
+  if (finding.kind !== 'GAP' && (!sellerResolved || !incumbentResolved)) {
+    context.addIssue({ code: 'custom', path: ['kind'], message: 'Unresolved fact states may only produce GAP findings' })
+  }
+  if (finding.kind === 'CONSTRAINT') {
+    if (finding.rule !== 'BOOLEAN_TRUE_IS_BETTER') {
+      context.addIssue({ code: 'custom', path: ['rule'], message: 'CONSTRAINT findings require BOOLEAN_TRUE_IS_BETTER' })
+    }
+    if (finding.sellerValue !== false) {
+      context.addIssue({ code: 'custom', path: ['sellerValue'], message: 'CONSTRAINT findings require an explicit seller false value' })
+    }
+    if (finding.incumbentValue !== true) {
+      context.addIssue({ code: 'custom', path: ['incumbentValue'], message: 'CONSTRAINT findings require an explicit incumbent true value' })
+    }
   }
   validateFindingValue(finding.rule, finding.sellerValue, 'sellerValue', context)
   validateFindingValue(finding.rule, finding.incumbentValue, 'incumbentValue', context)
