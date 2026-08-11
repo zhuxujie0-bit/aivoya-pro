@@ -1,0 +1,186 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import { LiveDiscoveryProviderError } from './live-discovery-provider-error.js'
+import { ImportYetiLiveDiscoveryProvider } from './importyeti-live-discovery-provider.js'
+
+const TENANT_ID = 'tenant-a'
+const API_KEY = 'test-importyeti-key'
+const ENDPOINT = 'https://importyeti.test/v1.0/powerquery/us-import/companies?licensed=true'
+
+describe('ImportYetiLiveDiscoveryProvider', () => {
+  it('executes a completed request with the exact safe query and header contract', async () => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ data: [{ id: 'buyer-1' }] }))
+    const provider = providerFor({ fetch })
+
+    await expect(provider.execute(executionInput({
+      product_description: 'industrial bearings', supplier_country: 'China', page_size: 20, offset: 5,
+    }))).resolves.toMatchObject({
+      state: 'COMPLETED', tenantId: TENANT_ID, payload: { data: [{ id: 'buyer-1' }] },
+      retrievedAt: '2026-08-11T02:00:00.000Z', sourceUri: expect.stringContaining('https://importyeti.test/'),
+    })
+
+    const [url, init] = fetch.mock.calls[0]!
+    expect(String(url)).toContain('licensed=true')
+    expect(String(url)).toContain('product_description=industrial+bearings')
+    expect(init).toMatchObject({
+      method: 'GET', headers: { Accept: 'application/json', IYApiKey: API_KEY }, signal: expect.any(AbortSignal),
+    })
+    expect(String(url)).not.toContain(API_KEY)
+  })
+
+  it('adds China, page size 25, and offset 0 only when the endpoint lacks them', async () => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ data: [] }))
+    const provider = providerFor({
+      fetch,
+      endpoint: 'https://importyeti.test/v1.0/powerquery/us-import/companies?licensed=true',
+    })
+
+    await provider.execute(executionInput({ product_description: 'industrial bearings' }))
+
+    const url = new URL(String(fetch.mock.calls[0]![0]))
+    expect(url.searchParams.get('licensed')).toBe('true')
+    expect(url.searchParams.get('supplier_country')).toBe('China')
+    expect(url.searchParams.get('page_size')).toBe('25')
+    expect(url.searchParams.get('offset')).toBe('0')
+  })
+
+  it('preserves configured allowed query parameters instead of applying defaults over them', async () => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ data: [] }))
+    const provider = providerFor({
+      fetch,
+      endpoint: `${ENDPOINT}&supplier_country=Mexico&page_size=50&offset=12`,
+    })
+
+    await provider.execute(executionInput({ product_description: 'industrial bearings' }))
+
+    const url = new URL(String(fetch.mock.calls[0]![0]))
+    expect(url.searchParams.get('supplier_country')).toBe('Mexico')
+    expect(url.searchParams.get('page_size')).toBe('50')
+    expect(url.searchParams.get('offset')).toBe('12')
+  })
+
+  it.each([
+    { product_description: 'industrial bearings', unauthorized: true },
+    { product_description: 'industrial bearings', endpoint: 'https://attacker.test' },
+    { product_description: 'industrial bearings', headers: { IYApiKey: 'attacker-key' } },
+    { product_description: '   ' },
+    { product_description: 'industrial bearings', page_size: 0 },
+    [],
+  ])('rejects invalid request input before fetch: %j', async (request) => {
+    const fetch = vi.fn()
+
+    await expect(providerFor({ fetch }).execute(executionInput(request))).rejects.toMatchObject({
+      code: 'PROVIDER_REQUEST_INVALID', providerId: 'importyeti', retryable: false,
+    } satisfies Partial<LiveDiscoveryProviderError>)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { apiKey: '', endpoint: ENDPOINT },
+    { apiKey: '   ', endpoint: ENDPOINT },
+    { apiKey: API_KEY, endpoint: 'http://importyeti.test/v1.0/powerquery/us-import/companies' },
+  ])('rejects invalid configuration before fetch', async ({ apiKey, endpoint }) => {
+    const fetch = vi.fn()
+
+    await expect(providerFor({ apiKey, endpoint, fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
+      .rejects.toMatchObject({ code: 'PROVIDER_CONFIGURATION_INVALID', providerId: 'importyeti', retryable: false })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [202, { data: [] }],
+    [200, { status: 'pending' }],
+    [200, { status: 'processing' }],
+    [200, { status: 'in_progress' }],
+  ])('returns pending for HTTP %i or a recognized payload status', async (status, payload) => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse(payload, status))
+
+    await expect(providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
+      .resolves.toEqual({ state: 'PENDING', tenantId: TENANT_ID })
+  })
+
+  it('rejects malformed JSON safely', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response('{', { status: 200, headers: { 'content-type': 'application/json' } }))
+
+    await expect(providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
+      .rejects.toMatchObject({ code: 'PROVIDER_RESPONSE_INVALID', providerId: 'importyeti', retryable: false })
+  })
+
+  it.each([
+    [401, 'PROVIDER_AUTHENTICATION_FAILED', false],
+    [429, 'PROVIDER_RATE_LIMITED', true],
+    [503, 'PROVIDER_UPSTREAM_FAILED', true],
+  ] as const)('classifies HTTP %i through the shared error contract', async (status, code, retryable) => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({}, status))
+
+    await expect(providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
+      .rejects.toMatchObject({ code, providerId: 'importyeti', retryable, statusCode: status })
+  })
+
+  it('rejects a pre-aborted signal before fetch', async () => {
+    const controller = new AbortController()
+    controller.abort(new Error('cancelled'))
+    const fetch = vi.fn()
+
+    await expect(providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' }, controller.signal)))
+      .rejects.toThrow('cancelled')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('forwards the caller signal exactly to fetch', async () => {
+    const controller = new AbortController()
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ data: [] }))
+
+    await providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' }, controller.signal))
+
+    expect(fetch.mock.calls[0]![1]).toMatchObject({ signal: controller.signal })
+  })
+
+  it('turns a non-abort network failure into a retryable safe error', async () => {
+    const networkFailure = new Error(`network failure with ${API_KEY}`)
+    const fetch = vi.fn().mockRejectedValue(networkFailure)
+
+    await expect(providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
+      .rejects.toMatchObject({ code: 'PROVIDER_UPSTREAM_FAILED', providerId: 'importyeti', retryable: true })
+  })
+
+  it('never exposes its API key through errors, source URIs, or JSON output', async () => {
+    const fetch = vi.fn().mockRejectedValue(new Error(`network failure with ${API_KEY}`))
+
+    await expect(providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
+      .rejects.toSatisfy((error: unknown) => !JSON.stringify(error).includes(API_KEY) && !String(error).includes(API_KEY))
+
+    const completedFetch = vi.fn().mockResolvedValue(jsonResponse({ data: [] }))
+    const result = await providerFor({ fetch: completedFetch }).execute(executionInput({ product_description: 'industrial bearings' }))
+    expect(result.state === 'COMPLETED' ? result.sourceUri : '').not.toContain(API_KEY)
+    expect(JSON.stringify(result)).not.toContain(API_KEY)
+  })
+})
+
+function executionInput(request: unknown, signal = new AbortController().signal) {
+  return {
+    tenantId: TENANT_ID,
+    providerRequestId: 'iy-request-1',
+    requestFingerprint: 'a'.repeat(64),
+    requestedAt: '2026-08-11T01:00:00.000Z',
+    request,
+    signal,
+  }
+}
+
+function providerFor(overrides: Partial<ConstructorParameters<typeof ImportYetiLiveDiscoveryProvider>[0]>) {
+  return new ImportYetiLiveDiscoveryProvider({
+    apiKey: API_KEY,
+    endpoint: ENDPOINT,
+    fetch: globalThis.fetch,
+    now: () => '2026-08-11T02:00:00.000Z',
+    ...overrides,
+  })
+}
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+}
