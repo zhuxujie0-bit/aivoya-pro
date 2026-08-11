@@ -90,3 +90,12 @@ The approved comparison boundary requires exact compatible units and bases. The 
 - Full contracts regression: 19 files / 92 tests passed.
 - Full buyer-qualification regression: 21 files / 177 tests passed.
 - Contracts and buyer-qualification typechecks and lints passed; `git diff --check` passed.
+
+## Final Whole-Branch Review Fix — Runtime Boundary and State Semantics
+
+- Expired `INFERRED` facts now normalize to `STALE`, move derivation input references into the stale fact's required `evidenceRefs`, and omit INFERRED-only derivation metadata so the shared result contract accepts the fact. Findings remain `GAP` with closed provenance.
+- `dateTime` now validates the complete offset-bearing timestamp shape and calendar/time components, rejecting dates such as `2026-02-30T00:00:00.000Z` before JavaScript can normalize them.
+- Evidence normalization now requires `structured === true`, distinguishes an omitted `expiresAt` from an explicitly supplied empty/null/non-string value, and routes malformed runtime values through `CompetitiveDisplacementError`.
+- Added direct regressions for lower-direction non-equality, `NOT_APPLICABLE` gaps, and RANGE basis mismatch.
+- Expanded the model fingerprint descriptor to bind exact unit/basis compatibility, all six fact states, seller-false constraint semantics, and expired-factor `UNKNOWN` stability semantics.
+- Aligned the comparator's constraint branch and existing boolean fixture with the reviewed shared invariant: `CONSTRAINT` is seller `false` against incumbent `true`; no contract source was changed.

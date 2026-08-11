@@ -84,6 +84,10 @@ const MODEL_FINGERPRINT = sha256(canonicalJson({
   rules: RULE_KIND,
   stabilityFactors: COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS,
   comparison: 'exact_structured_values_only',
+  compatibility: 'numeric_and_range_require_exact_unit_and_basis_without_conversion',
+  stateSemantics: ['OBSERVED', 'INFERRED', 'UNKNOWN', 'STALE', 'CONTRADICTED', 'NOT_APPLICABLE'],
+  constraintSemantics: 'explicit_false_seller_against_incumbent_true',
+  stabilitySemantics: 'expired_factor_evidence_resolves_to_UNKNOWN',
   confidence: 'minimum_supporting_evidence_confidence',
   stale: 'caller_supplied_evaluation_timestamp',
 }))
@@ -147,13 +151,14 @@ function normalizeEvidence(
   evaluatedAt: Date,
 ): CompetitiveDisplacementEvidence[] {
   const normalized = evidence.map((item) => {
+    if (!item || typeof item !== 'object') throw new CompetitiveDisplacementError('Evidence must be an object')
     const id = requiredText(item.id, 'evidence.id')
     if (requiredText(item.tenantId, `evidence ${id} tenantId`) !== tenantId) throw new CompetitiveDisplacementError(`Evidence ${id} belongs to another tenant`)
-    if (!item.structured) throw new CompetitiveDisplacementError(`Evidence ${id} must be structured`)
+    if (item.structured !== true) throw new CompetitiveDisplacementError(`Evidence ${id} must be structured`)
     if (!Number.isFinite(item.confidence) || item.confidence < 0 || item.confidence > 1) throw new CompetitiveDisplacementError(`Evidence ${id} confidence must be between zero and one`)
     const observedAt = dateTime(item.observedAt, `evidence ${id} observedAt`)
     if (observedAt.getTime() > evaluatedAt.getTime()) throw new CompetitiveDisplacementError(`Evidence ${id} was observed after evaluation`)
-    const expiresAt = item.expiresAt ? dateTime(item.expiresAt, `evidence ${id} expiresAt`) : undefined
+    const expiresAt = item.expiresAt === undefined ? undefined : dateTime(item.expiresAt, `evidence ${id} expiresAt`)
     if (expiresAt && expiresAt.getTime() < observedAt.getTime()) throw new CompetitiveDisplacementError(`Evidence ${id} expires before it was observed`)
     return { id, tenantId, structured: true, confidence: rounded(item.confidence), observedAt: observedAt.toISOString(), ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}) }
   }).sort((left, right) => codeUnitCompare(left.id, right.id))
@@ -206,18 +211,19 @@ function normalizeFact(
     const expiry = evidenceById.get(ref)!.expiresAt
     return Boolean(expiry && new Date(expiry).getTime() <= evaluatedAt.getTime())
   })
+  const state = stale && (input.state === 'OBSERVED' || input.state === 'INFERRED') ? 'STALE' : input.state
   const fact = {
     key: requiredText(input.key, `${label}.key`),
     kind: input.kind,
-    state: stale && (input.state === 'OBSERVED' || input.state === 'INFERRED') ? 'STALE' : input.state,
+    state,
     ...(input.value === undefined ? {} : { value: normalizeValue(input) }),
     ...(input.kind === 'NUMBER' || input.kind === 'RANGE' ? {
       unit: requiredText(input.unit, `${label}.unit`),
       basis: requiredText(input.basis, `${label}.basis`),
     } : {}),
-    evidenceRefs,
+    evidenceRefs: state === 'STALE' ? allRefs : evidenceRefs,
     reason: requiredText(input.reason, `${label}.reason`),
-    ...(derivation ? { derivation } : {}),
+    ...(derivation && state === 'INFERRED' ? { derivation } : {}),
     ...(contradiction ? { contradiction } : {}),
   }
   try {
@@ -292,7 +298,7 @@ function resolveCriterion(criterion: NormalizedCriterion) {
       : 'Seller or incumbent comparison evidence is unresolved, stale, contradicted, or not applicable.'
     return finding('GAP', criterion, evidenceRefs, reason, { reason, affectedSide })
   }
-  if (criterion.rule === 'BOOLEAN_TRUE_IS_BETTER' && seller.value === false && incumbent.value === false) {
+  if (criterion.rule === 'BOOLEAN_TRUE_IS_BETTER' && seller.value === false && incumbent.value === true) {
     return finding('CONSTRAINT', criterion, evidenceRefs, 'The seller explicitly lacks a capability required by the satisfied comparison.', undefined, {
       sellerFactKey: seller.key,
       reason: 'The seller explicitly reports false for the comparison capability.',
@@ -369,7 +375,28 @@ function requiredText(value: unknown, label: string): string {
   return normalized
 }
 function fingerprint(value: string, label: string): string { const normalized = requiredText(value, label); if (!/^[a-f0-9]{64}$/.test(normalized)) throw new CompetitiveDisplacementError(`${label} must be a lowercase SHA-256 fingerprint`); return normalized }
-function dateTime(value: string, label: string): Date { const date = new Date(value); if (!/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) || Number.isNaN(date.getTime())) throw new CompetitiveDisplacementError(`${label} must be an ISO timestamp with an offset`); return date }
+function dateTime(value: unknown, label: string): Date {
+  if (typeof value !== 'string') throw new CompetitiveDisplacementError(`${label} must be an ISO timestamp with an offset`)
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(value)
+  if (!match) throw new CompetitiveDisplacementError(`${label} must be an ISO timestamp with an offset`)
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+  const offset = match[8]!
+  const offsetHour = offset === 'Z' ? 0 : Number(offset.slice(1, 3))
+  const offsetMinute = offset === 'Z' ? 0 : Number(offset.slice(4, 6))
+  if (!daysInMonth || day < 1 || day > daysInMonth || hour > 23 || minute > 59 || second > 59 || offsetHour > 23 || offsetMinute > 59) {
+    throw new CompetitiveDisplacementError(`${label} must be an ISO timestamp with an offset`)
+  }
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) throw new CompetitiveDisplacementError(`${label} must be an ISO timestamp with an offset`)
+  return date
+}
 function uniqueSorted(values: readonly string[]): string[] { return [...new Set(values)].sort(codeUnitCompare) }
 function codeUnitCompare(left: string, right: string): number { return left < right ? -1 : left > right ? 1 : 0 }
 function rounded(value: number): number { return Number(value.toFixed(12)) }

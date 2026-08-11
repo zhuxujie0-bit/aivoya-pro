@@ -71,7 +71,7 @@ const input = (
 })
 
 describe('competitive displacement comparator', () => {
-  it('resolves boolean advantage, disadvantage, and parity from explicit structured evidence', () => {
+  it('resolves boolean advantage, constraint, and parity from explicit structured evidence', () => {
     const advantage = resolveCompetitiveDisplacement(input())
     const disadvantage = resolveCompetitiveDisplacement(input({ criteria: [criterion({
       sellerFact: booleanFact('seller-compliance', false, ['ev-seller']),
@@ -82,7 +82,7 @@ describe('competitive displacement comparator', () => {
     })] }))
 
     expect(advantage.findings[0]).toMatchObject({ kind: 'ADVANTAGE', evidenceRefs: ['ev-incumbent', 'ev-seller'] })
-    expect(disadvantage.findings[0].kind).toBe('DISADVANTAGE')
+    expect(disadvantage.findings[0].kind).toBe('CONSTRAINT')
     expect(parity.findings[0].kind).toBe('PARITY')
   })
 
@@ -96,13 +96,13 @@ describe('competitive displacement comparator', () => {
     const lower = criterion({
       key: 'lead-time',
       rule: 'LOWER_IS_BETTER',
-      sellerFact: { key: 'seller-lead-time', kind: 'NUMBER', state: 'OBSERVED', value: 5, unit: 'days', basis: 'lead-time-audit-v1', evidenceRefs: ['ev-seller'], reason: 'Measured seller lead time.' },
+      sellerFact: { key: 'seller-lead-time', kind: 'NUMBER', state: 'OBSERVED', value: 4, unit: 'days', basis: 'lead-time-audit-v1', evidenceRefs: ['ev-seller'], reason: 'Measured seller lead time.' },
       incumbentFact: { key: 'incumbent-lead-time', kind: 'NUMBER', state: 'OBSERVED', value: 5, unit: 'days', basis: 'lead-time-audit-v1', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent lead time.' },
     })
 
     const result = resolveCompetitiveDisplacement(input({ criteria: [higher, lower] }))
 
-    expect(result.findings.map((finding) => finding.kind)).toEqual(['ADVANTAGE', 'PARITY'])
+    expect(result.findings.map((finding) => finding.kind)).toEqual(['ADVANTAGE', 'ADVANTAGE'])
   })
 
   it('requires seller set and range coverage of incumbent requirements', () => {
@@ -139,7 +139,7 @@ describe('competitive displacement comparator', () => {
   it('emits constraints only for an explicit seller false against a satisfied incumbent comparison', () => {
     const constrained = resolveCompetitiveDisplacement(input({ criteria: [criterion({
       sellerFact: booleanFact('seller-compliance', false, ['ev-seller']),
-      incumbentFact: booleanFact('incumbent-compliance', false, ['ev-incumbent']),
+      incumbentFact: booleanFact('incumbent-compliance', true, ['ev-incumbent']),
     })] }))
     const unknown = resolveCompetitiveDisplacement(input({ criteria: [criterion({
       sellerFact: booleanFact('seller-compliance', undefined, [], 'UNKNOWN'),
@@ -152,6 +152,14 @@ describe('competitive displacement comparator', () => {
     expect(unknown.findings[0]).toMatchObject({ kind: 'GAP', gap: { affectedSide: 'SELLER' } })
     expect(unknown.evidenceGaps).toHaveLength(1)
     expect(missingIncumbent.findings[0]).toMatchObject({ kind: 'GAP', gap: { affectedSide: 'INCUMBENT' } })
+  })
+
+  it('keeps NOT_APPLICABLE facts as gaps rather than treating them as disadvantages', () => {
+    const result = resolveCompetitiveDisplacement(input({ criteria: [criterion({
+      sellerFact: booleanFact('seller-compliance', undefined, [], 'NOT_APPLICABLE'),
+    })] }))
+
+    expect(result.findings[0]).toMatchObject({ kind: 'GAP', gap: { affectedSide: 'SELLER' }, sellerState: 'NOT_APPLICABLE' })
   })
 
   it('preserves stale and contradicted facts as gaps and treats incompatible units as gaps', () => {
@@ -168,6 +176,22 @@ describe('competitive displacement comparator', () => {
 
     expect(result.findings.map((finding) => finding.kind)).toEqual(['GAP', 'GAP', 'GAP'])
     expect(result.findings.map((finding) => finding.gap?.affectedSide)).toEqual(['SELLER', 'SELLER', 'INCOMPATIBLE'])
+  })
+
+  it('marks expired inferred facts STALE and preserves their derivation evidence in the gap', () => {
+    const result = resolveCompetitiveDisplacement(input({
+      evidence: [evidence('ev-seller', { expiresAt: EVALUATED_AT }), evidence('ev-incumbent'), evidence('ev-stability')],
+      criteria: [criterion({
+        sellerFact: {
+          key: 'seller-expired-inference', kind: 'BOOLEAN', state: 'INFERRED', value: true, evidenceRefs: [],
+          reason: 'The capability was derived from now-expired evidence.',
+          derivation: { ruleId: 'expired-seller-capability/v1', inputEvidenceRefs: ['ev-seller'] },
+        },
+      })],
+    }))
+
+    expect(result.findings[0]).toMatchObject({ kind: 'GAP', sellerState: 'STALE', gap: { affectedSide: 'SELLER' } })
+    expect(result.findings[0]!.evidenceRefs).toEqual(['ev-incumbent', 'ev-seller'])
   })
 
   it('includes derivation-only supporting evidence in resolved finding provenance', () => {
@@ -213,10 +237,22 @@ describe('competitive displacement comparator', () => {
       input({ evidence: [evidence('ev-seller', { structured: false })] }),
       input({ evidence: [evidence('ev-seller', { observedAt: '2026-08-12T00:00:00.000Z' })] }),
       input({ evidence: [
+        evidence('ev-seller', { observedAt: '2026-02-30T00:00:00.000Z' }), evidence('ev-incumbent'), evidence('ev-stability'),
+      ] }),
+      input({ evidence: [
         evidence('ev-seller', { observedAt: '2026-08-01T00:00:00.000' }), evidence('ev-incumbent'), evidence('ev-stability'),
       ] }),
       input({ evidence: [evidence('ev-seller', { confidence: 1.1 })] }),
       input({ evidence: [evidence('ev-seller', { expiresAt: '2026-07-31T00:00:00.000Z' })] }),
+      input({ evidence: [
+        evidence('ev-seller', { structured: 1 as unknown as boolean }), evidence('ev-incumbent'), evidence('ev-stability'),
+      ] }),
+      input({ evidence: [
+        evidence('ev-seller', { expiresAt: '' }), evidence('ev-incumbent'), evidence('ev-stability'),
+      ] }),
+      input({ evidence: [
+        evidence('ev-seller', { expiresAt: 42 as unknown as string }), evidence('ev-incumbent'), evidence('ev-stability'),
+      ] }),
       input({ criteria: [criterion({ sellerFact: booleanFact('seller-compliance', true, ['missing']) })] }),
     ]) {
       expect(() => resolveCompetitiveDisplacement(invalid)).toThrow(CompetitiveDisplacementError)
