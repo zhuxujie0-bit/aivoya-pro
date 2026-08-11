@@ -28,7 +28,10 @@ export const COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS = [
 const idSchema = z.string().trim().min(1).max(256)
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/)
 const dateTimeSchema = z.string().datetime({ offset: true })
-const evidenceRefsSchema = z.array(idSchema).max(200)
+const canonicalStringArraySchema = z.array(idSchema).max(200).superRefine((values, context) => {
+  validateCanonicalStrings(values, context)
+})
+const evidenceRefsSchema = canonicalStringArraySchema
 
 const derivationSchema = z.object({
   ruleId: idSchema,
@@ -108,7 +111,7 @@ const numberFactSchema = z.object({
 const setFactSchema = z.object({
   ...factShape,
   kind: z.literal('SET'),
-  value: z.array(idSchema).max(200).optional(),
+  value: canonicalStringArraySchema.optional(),
 }).strict().superRefine(validateFactState)
 
 const rangeFactSchema = z.object({
@@ -145,12 +148,18 @@ export const competitiveDisplacementCriterionSchema = z.object({
   if (criterion.incumbentFact.kind !== expectedKind) {
     context.addIssue({ code: 'custom', path: ['incumbentFact', 'kind'], message: `${criterion.rule} requires ${expectedKind} facts` })
   }
+  if ((criterion.rule === 'HIGHER_IS_BETTER' || criterion.rule === 'LOWER_IS_BETTER' || criterion.rule === 'RANGE_COVERAGE')
+    && 'unit' in criterion.sellerFact
+    && 'unit' in criterion.incumbentFact
+    && criterion.sellerFact.unit !== criterion.incumbentFact.unit) {
+    context.addIssue({ code: 'custom', path: ['incumbentFact', 'unit'], message: `${criterion.rule} requires exact matching units` })
+  }
 })
 
 const findingValueSchema = z.union([
   z.boolean(),
   z.number().finite(),
-  z.array(idSchema).max(200),
+  canonicalStringArraySchema,
   rangeValueSchema,
 ])
 
@@ -197,6 +206,8 @@ export const competitiveDisplacementFindingSchema = z.object({
   if (finding.kind !== 'CONSTRAINT' && finding.constraint) {
     context.addIssue({ code: 'custom', path: ['constraint'], message: 'Only CONSTRAINT findings may carry constraint metadata' })
   }
+  validateFindingValue(finding.rule, finding.sellerValue, 'sellerValue', context)
+  validateFindingValue(finding.rule, finding.incumbentValue, 'incumbentValue', context)
 })
 
 const stabilityFactorSchema = z.object({
@@ -253,6 +264,18 @@ const evidenceGapSchema = z.object({
   suggestedEvidenceType: idSchema.optional(),
 }).strict()
 
+const findingsSchema = z.array(competitiveDisplacementFindingSchema).max(500).superRefine((findings, context) => {
+  validateCanonicalOrder(findings, (finding) => finding.criterionKey, 'findings', context)
+})
+
+const evidenceGapsSchema = z.array(evidenceGapSchema).max(500).superRefine((evidenceGaps, context) => {
+  validateCanonicalOrder(evidenceGaps, (evidenceGap) => evidenceGap.criterionKey, 'evidenceGaps', context)
+})
+
+const warningsSchema = z.array(z.string().trim().min(1).max(1_000)).max(200).superRefine((warnings, context) => {
+  validateCanonicalStrings(warnings, context)
+})
+
 export const competitiveDisplacementResultSchema = z.object({
   modelVersion: z.literal('competitive-displacement/v1'),
   modelFingerprint: sha256Schema,
@@ -265,11 +288,53 @@ export const competitiveDisplacementResultSchema = z.object({
     profileFingerprint: sha256Schema,
   }).strict(),
   evaluatedAt: dateTimeSchema,
-  findings: z.array(competitiveDisplacementFindingSchema).max(500),
+  findings: findingsSchema,
   stability: competitiveDisplacementStabilitySchema,
-  evidenceGaps: z.array(evidenceGapSchema).max(500),
-  warnings: z.array(z.string().trim().min(1).max(1_000)).max(200),
+  evidenceGaps: evidenceGapsSchema,
+  warnings: warningsSchema,
 }).strict()
+
+function validateCanonicalStrings(values: readonly string[], context: z.RefinementCtx): void {
+  validateCanonicalOrder(values, (value) => value, 'values', context)
+}
+
+function validateCanonicalOrder<Value>(
+  values: readonly Value[],
+  keyFor: (value: Value) => string,
+  label: string,
+  context: z.RefinementCtx,
+): void {
+  for (let index = 1; index < values.length; index += 1) {
+    if (keyFor(values[index - 1]!) >= keyFor(values[index]!)) {
+      context.addIssue({
+        code: 'custom',
+        path: [index],
+        message: `${label} must be unique and sorted in ascending order`,
+      })
+    }
+  }
+}
+
+function validateFindingValue(
+  rule: (typeof COMPETITIVE_DISPLACEMENT_COMPARISON_RULES)[number],
+  value: z.infer<typeof findingValueSchema> | undefined,
+  path: 'sellerValue' | 'incumbentValue',
+  context: z.RefinementCtx,
+): void {
+  if (value === undefined) return
+
+  const valid = rule === 'BOOLEAN_TRUE_IS_BETTER'
+    ? typeof value === 'boolean'
+    : rule === 'HIGHER_IS_BETTER' || rule === 'LOWER_IS_BETTER'
+      ? typeof value === 'number'
+      : rule === 'SET_COVERAGE'
+        ? Array.isArray(value)
+        : typeof value === 'object' && !Array.isArray(value) && value !== null
+
+  if (!valid) {
+    context.addIssue({ code: 'custom', path: [path], message: `${rule} requires a compatible ${path}` })
+  }
+}
 
 export type CompetitiveDisplacementFact = z.infer<typeof competitiveDisplacementFactSchema>
 export type CompetitiveDisplacementCriterion = z.infer<typeof competitiveDisplacementCriterionSchema>

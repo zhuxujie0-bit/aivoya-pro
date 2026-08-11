@@ -115,6 +115,18 @@ describe('competitive displacement contracts', () => {
     }).success).toBe(false)
   })
 
+  it('rejects duplicate or unordered set members', () => {
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedSetFact,
+      value: ['aluminum', 'aluminum'],
+    }).success).toBe(false)
+
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedSetFact,
+      value: ['stainless-steel', 'aluminum'],
+    }).success).toBe(false)
+  })
+
   it('requires derivation and contradiction metadata only for their semantic states', () => {
     expect(competitiveDisplacementFactSchema.safeParse({
       ...observedNumberFact,
@@ -156,6 +168,18 @@ describe('competitive displacement contracts', () => {
       ...criterion,
       rule: 'HIGHER_IS_BETTER',
     }).success).toBe(false)
+
+    expect(competitiveDisplacementCriterionSchema.safeParse({
+      ...criterion,
+      sellerFact: observedNumberFact,
+      incumbentFact: { ...observedNumberFact, key: 'incumbent-on-time-delivery-rate', unit: 'basis-points' },
+      rule: 'HIGHER_IS_BETTER',
+    }).success).toBe(false)
+
+    expect(competitiveDisplacementCriterionSchema.safeParse({
+      ...criterion,
+      incumbentFact: { ...criterion.incumbentFact, unit: 'units-per-week' },
+    }).success).toBe(false)
   })
 
   it('requires evidence for confirmed findings and explicit metadata for gaps and constraints', () => {
@@ -181,6 +205,13 @@ describe('competitive displacement contracts', () => {
       gap: { reason: 'The incumbent range is unresolved.', affectedSide: 'INCUMBENT' },
     }).success).toBe(true)
     expect(competitiveDisplacementFindingSchema.safeParse({ ...confirmedFinding, kind: 'CONSTRAINT', constraint: undefined }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({ ...confirmedFinding, sellerValue: true }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...confirmedFinding,
+      rule: 'BOOLEAN_TRUE_IS_BETTER',
+      sellerValue: observedRangeFact.value,
+      incumbentValue: false,
+    }).success).toBe(false)
   })
 
   it('requires the exact four named stability factors and state-aligned evidence', () => {
@@ -232,5 +263,55 @@ describe('competitive displacement contracts', () => {
     expect(competitiveDisplacementResultSchema.safeParse(result).success).toBe(true)
     expect(competitiveDisplacementResultSchema.safeParse({ ...result, winProbability: 0.8 }).success).toBe(false)
     expect(competitiveDisplacementResultSchema.safeParse({ ...result, action: 'START_OUTREACH' }).success).toBe(false)
+  })
+
+  it('rejects noncanonical finding, stability, gap, and warning arrays', () => {
+    const finding = (criterionKey: string) => ({
+      kind: 'PARITY' as const,
+      criterionKey,
+      rule: 'RANGE_COVERAGE' as const,
+      sellerState: 'OBSERVED' as const,
+      incumbentState: 'OBSERVED' as const,
+      evidenceRefs,
+      explanation: 'Both parties cover the same production range.',
+    })
+    const evidenceGap = (criterionKey: string) => ({
+      criterionKey,
+      rule: 'RANGE_COVERAGE' as const,
+      sellerState: 'UNKNOWN' as const,
+      incumbentState: 'OBSERVED' as const,
+      reason: 'The seller range is unresolved.',
+      evidenceRefs,
+    })
+    const result = {
+      modelVersion: 'competitive-displacement/v1',
+      modelFingerprint: 'a'.repeat(64),
+      inputFingerprint: 'b'.repeat(64),
+      tenantId: 'tenant-a',
+      buyerCompanyId: 'buyer-a',
+      productProfile: { productId: 'product-a', profileVersion: '3', profileFingerprint: 'c'.repeat(64) },
+      evaluatedAt: '2026-08-11T00:00:00.000Z',
+      findings: [finding('a-criterion'), finding('z-criterion')],
+      stability,
+      evidenceGaps: [evidenceGap('a-criterion'), evidenceGap('z-criterion')],
+      warnings: ['a warning', 'z warning'],
+    }
+
+    expect(competitiveDisplacementResultSchema.safeParse({
+      ...result,
+      findings: [finding('z-criterion'), finding('a-criterion')],
+    }).success).toBe(false)
+    expect(competitiveDisplacementResultSchema.safeParse({
+      ...result,
+      stability: { ...stability, evidenceRefs: ['evidence-2', 'evidence-1'] },
+    }).success).toBe(false)
+    expect(competitiveDisplacementResultSchema.safeParse({
+      ...result,
+      evidenceGaps: [evidenceGap('z-criterion'), evidenceGap('a-criterion')],
+    }).success).toBe(false)
+    expect(competitiveDisplacementResultSchema.safeParse({
+      ...result,
+      warnings: ['z warning', 'a warning'],
+    }).success).toBe(false)
   })
 })
