@@ -15,33 +15,40 @@ export async function executeWithProviderTimeout<T>(input: Readonly<{
   const scheduler = input.scheduler ?? defaultScheduler
   const controller = new AbortController()
   let localTimeoutFired = false
+  let localTimeoutError: Error | undefined
   let callerAborted = false
+  let rejectCancellation!: (reason?: unknown) => void
+  const cancellation = new Promise<never>((_resolve, reject) => {
+    rejectCancellation = reject
+  })
   const abortFromCaller = () => {
     callerAborted = true
+    rejectCancellation(sanitizedAbortError())
     controller.abort()
   }
 
   input.signal?.addEventListener('abort', abortFromCaller, { once: true })
   const timeout = scheduler.setTimeout(() => {
     localTimeoutFired = true
+    localTimeoutError = input.timeoutError()
+    rejectCancellation(localTimeoutError)
     controller.abort()
   }, input.timeoutMs)
 
-  let result: T
   try {
-    result = await input.operation(controller.signal)
+    const result = await Promise.race([input.operation(controller.signal), cancellation])
+
+    if (callerAborted) throw sanitizedAbortError()
+    if (localTimeoutFired) throw localTimeoutError
+    return result
   } catch (error) {
     if (callerAborted) throw sanitizedAbortError()
-    if (localTimeoutFired) throw input.timeoutError()
+    if (localTimeoutFired) throw localTimeoutError
     throw error
   } finally {
     scheduler.clearTimeout(timeout)
     input.signal?.removeEventListener('abort', abortFromCaller)
   }
-
-  if (callerAborted) throw sanitizedAbortError()
-  if (localTimeoutFired) throw input.timeoutError()
-  return result
 }
 
 export async function waitForProviderPoll(input: Readonly<{
