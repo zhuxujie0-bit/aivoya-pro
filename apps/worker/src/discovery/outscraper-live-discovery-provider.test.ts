@@ -444,6 +444,68 @@ describe('OutscraperLiveDiscoveryProvider durable polling and deadlines', () => 
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('keeps polling resumable when the response body stalls past the local deadline', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(NOW_ISO))
+    const checkpoint = pollingCheckpoint()
+    const harness = stateHarness(checkpoint)
+    const stalled = stalledBodyFetch(200)
+    const { provider } = providerFor({
+      executionState: harness.port,
+      fetch: stalled.fetch,
+      requestTimeoutMs: 1_000,
+      now: () => new Date(Date.now()),
+    })
+    let received: unknown
+    const settled = provider.execute(executionInput({ query: 'bearing distributors' }))
+      .catch((error: unknown) => { received = error })
+
+    await stalled.bodyStarted
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(received).toMatchObject({
+      code: 'PROVIDER_REQUEST_TIMEOUT', providerId: 'outscraper', retryable: true,
+    })
+    await settled
+    expect(harness.current()).toBe(checkpoint)
+    expect(harness.recordPollPending).not.toHaveBeenCalled()
+    expect(harness.recordReady).not.toHaveBeenCalled()
+    expect(harness.recordTerminal).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('cancels a stalled polling response body without changing durable state', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(NOW_ISO))
+    const checkpoint = pollingCheckpoint()
+    const harness = stateHarness(checkpoint)
+    const stalled = stalledBodyFetch(200)
+    const controller = new AbortController()
+    const { provider } = providerFor({
+      executionState: harness.port,
+      fetch: stalled.fetch,
+      now: () => new Date(Date.now()),
+    })
+    let received: unknown
+    const settled = provider.execute(executionInput(
+      { query: 'bearing distributors' },
+      controller.signal,
+    )).catch((error: unknown) => { received = error })
+
+    await stalled.bodyStarted
+    controller.abort(`poll body cancellation ${API_KEY}`)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(received).toSatisfy((error: unknown) => error instanceof DOMException
+      && error.name === 'AbortError'
+      && error.message === 'The operation was aborted.'
+      && !String(error).includes(API_KEY))
+    await settled
+    expect(harness.current()).toBe(checkpoint)
+    expect(harness.recordTerminal).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('marks the durable four-minute deadline terminal before polling', async () => {
     const harness = stateHarness(pollingCheckpoint({ deadlineAt: new Date(NOW_ISO) }))
     const fetch = vi.fn()
@@ -483,6 +545,40 @@ describe('OutscraperLiveDiscoveryProvider durable polling and deadlines', () => 
       failureCode: 'PROVIDER_POLL_DEADLINE_EXCEEDED',
       now: new Date('2026-08-11T02:00:05.000Z'),
     }))
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('caps an overlong scheduled poll wait at the durable deadline', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(NOW_ISO))
+    const harness = stateHarness(pollingCheckpoint({
+      pollCount: 3,
+      nextPollAt: new Date('2026-08-11T02:00:08.000Z'),
+      deadlineAt: new Date('2026-08-11T02:00:05.000Z'),
+    }))
+    const fetch = vi.fn()
+    const { provider } = providerFor({
+      executionState: harness.port,
+      fetch,
+      now: () => new Date(Date.now()),
+    })
+
+    const promise = provider.execute(executionInput({ query: 'bearing distributors' }))
+    const expectation = expect(promise).rejects.toMatchObject({
+      code: 'PROVIDER_POLL_DEADLINE_EXCEEDED', providerId: 'outscraper', retryable: false,
+    })
+    await vi.advanceTimersByTimeAsync(5_000)
+    const transitionCountAtDeadline = harness.recordTerminal.mock.calls.length
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    await expectation
+    expect(transitionCountAtDeadline).toBe(1)
+    expect(harness.recordTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      state: 'TIMED_OUT',
+      failureCode: 'PROVIDER_POLL_DEADLINE_EXCEEDED',
+      now: new Date('2026-08-11T02:00:05.000Z'),
+    }))
+    expect(fetch).not.toHaveBeenCalled()
     expect(vi.getTimerCount()).toBe(0)
   })
 
@@ -548,6 +644,68 @@ describe('OutscraperLiveDiscoveryProvider failure and security boundaries', () =
       expect(vi.getTimerCount()).toBe(0)
       vi.useRealTimers()
     }
+  })
+
+  it('makes a stalled submission response body terminal unknown at the local deadline', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(NOW_ISO))
+    const harness = stateHarness()
+    const stalled = stalledBodyFetch(202)
+    const { provider } = providerFor({
+      executionState: harness.port,
+      fetch: stalled.fetch,
+      requestTimeoutMs: 1_000,
+      now: () => new Date(Date.now()),
+    })
+    let received: unknown
+    const settled = provider.execute(executionInput({ query: 'bearing distributors' }))
+      .catch((error: unknown) => { received = error })
+
+    await stalled.bodyStarted
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(received).toMatchObject({
+      code: 'PROVIDER_SUBMISSION_UNKNOWN', providerId: 'outscraper', retryable: false,
+    })
+    await settled
+    expect(harness.recordTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      expectedResourceVersion: 0,
+      leaseToken: '44444444-4444-4444-8444-444444444444',
+      state: 'SUBMISSION_UNKNOWN',
+      failureCode: 'PROVIDER_SUBMISSION_UNKNOWN',
+      now: new Date('2026-08-11T02:00:01.000Z'),
+    }))
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('cancels a stalled submission response body without recording terminal state', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(NOW_ISO))
+    const harness = stateHarness()
+    const stalled = stalledBodyFetch(202)
+    const controller = new AbortController()
+    const { provider } = providerFor({
+      executionState: harness.port,
+      fetch: stalled.fetch,
+      now: () => new Date(Date.now()),
+    })
+    let received: unknown
+    const settled = provider.execute(executionInput(
+      { query: 'bearing distributors' },
+      controller.signal,
+    )).catch((error: unknown) => { received = error })
+
+    await stalled.bodyStarted
+    controller.abort(`submission body cancellation ${API_KEY}`)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(received).toSatisfy((error: unknown) => error instanceof DOMException
+      && error.name === 'AbortError'
+      && error.message === 'The operation was aborted.'
+      && !String(error).includes(API_KEY))
+    await settled
+    expect(harness.recordTerminal).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('preserves caller cancellation during submission and clears its timer', async () => {
@@ -854,6 +1012,26 @@ function hangingFetch() {
       reject(new DOMException(`aborted with ${API_KEY}`, 'AbortError'))
     }, { once: true })
   }))
+}
+
+function stalledBodyFetch(status: number) {
+  let markBodyStarted!: () => void
+  const bodyStarted = new Promise<void>((resolve) => { markBodyStarted = resolve })
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start: (controller) => controller.enqueue(new TextEncoder().encode('{"status":"Pending"')),
+  }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  })
+  const readJson = response.json.bind(response)
+  vi.spyOn(response, 'json').mockImplementation(() => {
+    markBodyStarted()
+    return readJson()
+  })
+  return {
+    bodyStarted,
+    fetch: vi.fn().mockResolvedValue(response),
+  }
 }
 
 function schedulerSpy(): LiveDiscoveryTimerScheduler & {

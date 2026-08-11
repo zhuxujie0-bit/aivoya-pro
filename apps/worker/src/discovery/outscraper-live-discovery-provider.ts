@@ -129,10 +129,17 @@ export class OutscraperLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
     if (urlContainsSecret(url, configuration.apiKey)) throw requestError()
 
     let response: Response
+    let payload: unknown
     try {
-      response = await fetchWithTimeout(configuration, url, signal, budget, undefined, false)
-    } catch {
+      const result = await fetchWithTimeout(configuration, url, signal, budget, undefined, false)
+      response = result.response
+      payload = result.payload
+    } catch (error) {
       if (signal?.aborted) throw sanitizedAbortError()
+      if (error instanceof LiveDiscoveryProviderError && error.code === 'PROVIDER_RESPONSE_INVALID') {
+        await recordSubmissionFailure(configuration, identity, checkpoint, leaseToken, error.code)
+        throw error
+      }
       await recordSubmissionUnknown(configuration, identity, checkpoint, leaseToken)
       throw submissionUnknownError()
     }
@@ -143,9 +150,7 @@ export class OutscraperLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
       throw error
     }
 
-    let payload: unknown
     try {
-      payload = await readOutscraperJson(response)
       if (containsEncodedSecret(payload, configuration.apiKey)) throw responseError()
       if (!isPlainRecord(payload)) throw responseError()
 
@@ -245,8 +250,17 @@ export class OutscraperLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
         throw pollDeadlineError()
       }
 
-      const delayMs = readyReplay ? 0 : remainingPollDelay(checkpoint, now)
-      if (!readyReplay && !canFitPoll(configuration, budget, checkpoint, delayMs)) {
+      const scheduledDelayMs = readyReplay ? 0 : remainingPollDelay(checkpoint, now)
+      const durableRemainingMs = readyReplay
+        ? Number.POSITIVE_INFINITY
+        : requiredDeadline(checkpoint).getTime() - now.getTime()
+      const waitReachesDeadline = !readyReplay && scheduledDelayMs >= durableRemainingMs
+      const delayMs = waitReachesDeadline ? durableRemainingMs : scheduledDelayMs
+      if (waitReachesDeadline && !canFitDelay(configuration, budget, delayMs)) {
+        return pendingResult(identity.tenantId)
+      }
+      if (!readyReplay && !waitReachesDeadline
+        && !canFitPoll(configuration, budget, checkpoint, delayMs)) {
         return pendingResult(identity.tenantId)
       }
       if (readyReplay && !canFitRequest(configuration, budget)) {
@@ -268,8 +282,9 @@ export class OutscraperLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
       }
 
       let response: Response
+      let payload: unknown
       try {
-        response = await fetchWithTimeout(
+        const result = await fetchWithTimeout(
           configuration,
           url,
           signal,
@@ -277,11 +292,18 @@ export class OutscraperLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
           readyReplay ? undefined : requiredDeadline(checkpoint),
           true,
         )
+        response = result.response
+        payload = result.payload
       } catch (error) {
         if (signal?.aborted) throw sanitizedAbortError()
         if (!readyReplay && error instanceof LiveDiscoveryProviderError
           && error.code === 'PROVIDER_POLL_DEADLINE_EXCEEDED') {
           await recordTimedOut(configuration, identity, checkpoint, readNow(configuration))
+          throw error
+        }
+        if (!readyReplay && error instanceof LiveDiscoveryProviderError
+          && error.code === 'PROVIDER_RESPONSE_INVALID') {
+          await recordPollFailure(configuration, identity, checkpoint, error.code, readNow(configuration))
           throw error
         }
         if (error instanceof LiveDiscoveryProviderError) throw error
@@ -296,9 +318,7 @@ export class OutscraperLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
         throw error
       }
 
-      let payload: unknown
       try {
-        payload = await readOutscraperJson(response)
         if (containsEncodedSecret(payload, configuration.apiKey)) throw responseError()
         if (!isPlainRecord(payload)) throw responseError()
         if (payload.id !== undefined && payload.id !== remoteRequestId) throw responseError()
@@ -472,7 +492,7 @@ async function fetchWithTimeout(
   budget: ExecutionBudget,
   durableDeadline: Date | undefined,
   polling: boolean,
-): Promise<Response> {
+): Promise<{ response: Response; payload: unknown }> {
   const now = readNow(configuration)
   const timeoutMs = effectiveTimeoutMs(configuration, budget, now, durableDeadline)
   if (timeoutMs <= 0) throw polling ? requestTimeoutError() : submissionUnknownError()
@@ -486,13 +506,19 @@ async function fetchWithTimeout(
       timeoutMs,
       ...(configuration.scheduler ? { scheduler: configuration.scheduler } : {}),
       timeoutError,
-      operation: (localSignal) => configuration.fetch(url, {
-        headers: polling
-          ? { 'X-API-KEY': configuration.apiKey, Accept: 'application/json' }
-          : { 'X-API-KEY': configuration.apiKey },
-        redirect: 'manual',
-        signal: localSignal,
-      }),
+      operation: async (localSignal) => {
+        const response = await configuration.fetch(url, {
+          headers: polling
+            ? { 'X-API-KEY': configuration.apiKey, Accept: 'application/json' }
+            : { 'X-API-KEY': configuration.apiKey },
+          redirect: 'manual',
+          signal: localSignal,
+        })
+        const payload = response.status === 200 || response.status === 202
+          ? await readOutscraperJson(response)
+          : undefined
+        return { response, payload }
+      },
     })
   } catch (error) {
     if (signal?.aborted) throw sanitizedAbortError()
@@ -525,8 +551,16 @@ function canFitPoll(
   const now = readNow(configuration)
   const executionRemaining = configuration.executionBudgetMs - (now.getTime() - budget.startedAtMs)
   const durableRemainingAfterDelay = requiredDeadline(checkpoint).getTime() - now.getTime() - delayMs
-  if (durableRemainingAfterDelay <= 0) return executionRemaining >= Math.max(0, durableRemainingAfterDelay + delayMs)
   return executionRemaining >= delayMs + Math.min(configuration.requestTimeoutMs, durableRemainingAfterDelay)
+}
+
+function canFitDelay(
+  configuration: OutscraperConfiguration,
+  budget: ExecutionBudget,
+  delayMs: number,
+): boolean {
+  const elapsed = readNow(configuration).getTime() - budget.startedAtMs
+  return configuration.executionBudgetMs - elapsed >= delayMs
 }
 
 function remainingPollDelay(checkpoint: ProviderExecutionCheckpoint, now: Date): number {
