@@ -1,7 +1,17 @@
-import type { Prisma } from '../generated/prisma/client.js'
-import { JobStore } from '../jobs/job-store.js'
+import {
+  buyerDiscoveryRequestPayloadSchema,
+  type BuyerDiscoveryRequestPayload,
+} from '@aivoya/contracts'
 
-export type DiscoveryJobStoreErrorCode = 'DISCOVERY_RUN_NOT_FOUND'
+import type { Prisma } from '../generated/prisma/client.js'
+import { canonicalValueHash } from '../idempotency/canonical-request.js'
+import { JobStore } from '../jobs/job-store.js'
+import {
+  DiscoveryRequestStore,
+  DiscoveryRequestStoreError,
+} from './discovery-request-store.js'
+
+export type DiscoveryJobStoreErrorCode = 'DISCOVERY_REQUEST_CONFLICT'
 
 export class DiscoveryJobStoreError extends Error {
   constructor(readonly code: DiscoveryJobStoreErrorCode) {
@@ -12,34 +22,54 @@ export class DiscoveryJobStoreError extends Error {
 
 export type CreateDiscoveryJobInput = Readonly<{
   jobId: string
-  discoveryRunId: string
+  discoveryRequestId: string
   tenantId: string
   actorId: string
   requestId: string
   correlationId: string
   maxAttempts: number
+  payload: BuyerDiscoveryRequestPayload
 }>
 
 export class DiscoveryJobStore {
-  constructor(private readonly jobs: JobStore) {}
+  constructor(
+    private readonly jobs: JobStore,
+    private readonly requests: DiscoveryRequestStore = new DiscoveryRequestStore(),
+  ) {}
 
   async createDiscoveryJob(
     tx: Prisma.TransactionClient,
     input: CreateDiscoveryJobInput,
     beforeCreate: () => Promise<void> = async () => undefined,
   ) {
-    const businessKey = `buyer-discovery:${input.discoveryRunId}`
+    const payload = buyerDiscoveryRequestPayloadSchema.parse(input.payload)
+    if (payload.tenantId !== input.tenantId) {
+      throw new DiscoveryRequestStoreError('DISCOVERY_REQUEST_SCOPE_MISMATCH')
+    }
+    const businessKey = `buyer-discovery-request:${input.discoveryRequestId}`
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${input.tenantId}:${businessKey}`}, ${0n}))`
-    const run = await tx.buyerDiscoveryRun.findFirst({
-      where: { tenantId: input.tenantId, id: input.discoveryRunId }, select: { id: true },
+    const existingRequest = await this.requests.findById(tx, {
+      tenantId: input.tenantId,
+      discoveryRequestId: input.discoveryRequestId,
     })
-    if (!run) throw new DiscoveryJobStoreError('DISCOVERY_RUN_NOT_FOUND')
-    const existing = await tx.backgroundJob.findUnique({
-      where: { tenantId_type_businessKey: { tenantId: input.tenantId, type: 'buyer.discovery.v1', businessKey } },
-    })
-    if (existing) return { created: false as const, job: existing }
+    if (existingRequest) {
+      if (existingRequest.requestedById !== input.actorId
+        || existingRequest.requestFingerprint !== canonicalValueHash(payload)) {
+        throw new DiscoveryJobStoreError('DISCOVERY_REQUEST_CONFLICT')
+      }
+      const existingJob = await tx.backgroundJob.findUnique({ where: { id: existingRequest.backgroundJobId } })
+      if (!existingJob) throw new DiscoveryJobStoreError('DISCOVERY_REQUEST_CONFLICT')
+      return { created: false as const, request: existingRequest, job: existingJob }
+    }
     await beforeCreate()
     const job = await this.jobs.createBuyerDiscoveryJob(tx, { ...input, businessKey })
-    return { created: true as const, job }
+    const request = await this.requests.create(tx, {
+      id: input.discoveryRequestId,
+      tenantId: input.tenantId,
+      backgroundJobId: job.id,
+      requestedById: input.actorId,
+      payload,
+    })
+    return { created: true as const, request, job }
   }
 }

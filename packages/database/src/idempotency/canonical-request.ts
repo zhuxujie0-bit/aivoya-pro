@@ -14,6 +14,10 @@ export function sha256(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex')
 }
 
+export function canonicalValueHash(value: unknown): string {
+  return sha256(canonicalJson(value))
+}
+
 export function canonicalRequestHash(input: {
   method: string
   routeTemplate: string

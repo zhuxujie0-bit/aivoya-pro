@@ -218,6 +218,7 @@ model User {
   createdTenants    Tenant[]     @relation("TenantCreator")
   memberships       Membership[]
   sessions          Session[]
+  buyerDiscoveryRequests BuyerDiscoveryRequest[]
 
   @@map("users")
 }
@@ -242,6 +243,7 @@ model Tenant {
   products          Product[]
   productQualificationProfiles ProductQualificationProfile[]
   buyerDiscoveryRuns BuyerDiscoveryRun[]
+  buyerDiscoveryRequests BuyerDiscoveryRequest[]
   buyerDiscoveryRawEvidence BuyerDiscoveryRawEvidence[]
   buyerDiscoveryCandidates BuyerDiscoveryCandidate[]
   fileUploads       FileUpload[]
@@ -542,6 +544,7 @@ model BackgroundJob {
   echoResult       EchoJobResult?
   parseJob         ParseJob?
   generationRecord GenerationRecord?
+  buyerDiscoveryRequest BuyerDiscoveryRequest?
   outboxEvents     OutboxEvent[]
 
   @@unique([tenantId, type, businessKey])
@@ -975,6 +978,31 @@ model BuyerDiscoveryRawEvidence {
   @@unique([tenantId, providerId, providerRecordId, payloadSha256, retrievedAt])
   @@index([tenantId, providerId, retrievedAt(sort: Desc)])
   @@map("buyer_discovery_raw_evidence")
+}
+
+model BuyerDiscoveryRequest {
+  id                                     String        @id @db.Uuid
+  tenantId                               String        @map("tenant_id") @db.Uuid
+  backgroundJobId                        String        @map("background_job_id") @db.Uuid
+  requestedById                          String        @map("requested_by_id") @db.Uuid
+  schemaVersion                          String        @map("schema_version") @db.VarChar(64)
+  requestFingerprint                     String        @map("request_fingerprint") @db.Char(64)
+  productQualificationProfileVersion     String        @map("product_qualification_profile_version") @db.VarChar(128)
+  productQualificationProfileFingerprint String        @map("product_qualification_profile_fingerprint") @db.Char(64)
+  searchStrategyVersion                  String        @map("search_strategy_version") @db.VarChar(128)
+  searchStrategyFingerprint              String        @map("search_strategy_fingerprint") @db.Char(64)
+  requestedAt                            DateTime      @map("requested_at") @db.Timestamptz(6)
+  providerPlan                           Json          @map("provider_plan")
+  tradeTimeline                          Json?         @map("trade_timeline")
+  createdAt                              DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant                                 Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  backgroundJob                          BackgroundJob @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict)
+  requestedBy                            User          @relation(fields: [requestedById], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, backgroundJobId])
+  @@index([tenantId, requestedAt(sort: Desc), id(sort: Desc)])
+  @@map("buyer_discovery_requests")
 }
 
 model BuyerDiscoveryRun {
