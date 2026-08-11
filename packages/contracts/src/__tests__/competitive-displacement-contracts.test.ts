@@ -1,0 +1,236 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS,
+  competitiveDisplacementCriterionSchema,
+  competitiveDisplacementFactSchema,
+  competitiveDisplacementFindingSchema,
+  competitiveDisplacementResultSchema,
+  competitiveDisplacementStabilitySchema,
+} from '../index.js'
+
+const evidenceRefs = ['evidence-1']
+
+const observedBooleanFact = {
+  key: 'compliance-certification',
+  kind: 'BOOLEAN' as const,
+  state: 'OBSERVED' as const,
+  value: true,
+  evidenceRefs,
+  reason: 'The current certification record confirms the capability.',
+}
+
+const observedSetFact = {
+  key: 'supported-materials',
+  kind: 'SET' as const,
+  state: 'OBSERVED' as const,
+  value: ['aluminum', 'stainless-steel'],
+  evidenceRefs,
+  reason: 'The capability matrix lists both materials.',
+}
+
+const observedRangeFact = {
+  key: 'production-volume',
+  kind: 'RANGE' as const,
+  state: 'OBSERVED' as const,
+  value: { lowerBound: 100, upperBound: 500 },
+  unit: 'units-per-month',
+  evidenceRefs,
+  reason: 'The audited capacity range covers the stated production volume.',
+}
+
+const observedNumberFact = {
+  key: 'on-time-delivery-rate',
+  kind: 'NUMBER' as const,
+  state: 'OBSERVED' as const,
+  value: 98,
+  unit: 'percent',
+  evidenceRefs,
+  reason: 'The measured delivery rate is stated in the performance report.',
+}
+
+const criterion = {
+  key: 'production-volume-coverage',
+  sellerFact: observedRangeFact,
+  incumbentFact: { ...observedRangeFact, key: 'incumbent-production-volume' },
+  rule: 'RANGE_COVERAGE' as const,
+}
+
+const stability = {
+  factors: {
+    incumbentDetected: { value: true, evidenceRefs, explanation: 'Current supplier evidence identifies an incumbent.' },
+    incumbentEvidenceFresh: { value: true, evidenceRefs, explanation: 'The incumbent evidence is within the freshness window.' },
+    incumbentSwitchingFriction: { value: true, evidenceRefs, explanation: 'The documented switching requirements create friction.' },
+    incumbentRelationshipStrength: { value: true, evidenceRefs, explanation: 'The account evidence confirms an established relationship.' },
+  },
+  state: 'STABLE' as const,
+  evidenceRefs,
+  explanation: 'Every explicit stability factor is confirmed.',
+}
+
+describe('competitive displacement contracts', () => {
+  it('accepts each typed fact kind with its required exact value shape', () => {
+    const facts = [
+      observedBooleanFact,
+      observedNumberFact,
+      observedSetFact,
+      observedRangeFact,
+    ].map((fact) => competitiveDisplacementFactSchema.parse(fact))
+
+    expect(facts.map((fact) => fact.kind)).toEqual(['BOOLEAN', 'NUMBER', 'SET', 'RANGE'])
+    expect(facts[3].value).toEqual({ lowerBound: 100, upperBound: 500 })
+  })
+
+  it('requires resolved facts to have values, numeric or range units, and deterministic state metadata', () => {
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedBooleanFact,
+      value: undefined,
+    }).success).toBe(false)
+
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedNumberFact,
+      unit: undefined,
+    }).success).toBe(false)
+
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedRangeFact,
+      value: { lowerBound: 500, upperBound: 100 },
+    }).success).toBe(false)
+
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedNumberFact,
+      state: 'INFERRED',
+    }).success).toBe(false)
+
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedBooleanFact,
+      state: 'UNKNOWN',
+    }).success).toBe(false)
+
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedBooleanFact,
+      state: 'CONTRADICTED',
+      value: undefined,
+      contradiction: undefined,
+    }).success).toBe(false)
+  })
+
+  it('requires derivation and contradiction metadata only for their semantic states', () => {
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedNumberFact,
+      state: 'INFERRED',
+      derivation: { ruleId: 'derive-delivery-rate', inputEvidenceRefs: evidenceRefs },
+    }).success).toBe(true)
+
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedBooleanFact,
+      contradiction: { reason: 'Two current records disagree.', evidenceRefs: ['evidence-1', 'evidence-2'] },
+    }).success).toBe(false)
+
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedBooleanFact,
+      state: 'CONTRADICTED',
+      value: undefined,
+      contradiction: { reason: 'Two current records disagree.', evidenceRefs: ['evidence-1', 'evidence-2'] },
+    }).success).toBe(true)
+  })
+
+  it('only binds compatible seller and incumbent fact kinds to each comparison rule', () => {
+    expect(competitiveDisplacementCriterionSchema.safeParse({
+      ...criterion,
+      sellerFact: observedBooleanFact,
+      incumbentFact: { ...observedBooleanFact, key: 'incumbent-compliance-certification', value: false },
+      rule: 'BOOLEAN_TRUE_IS_BETTER',
+    }).success).toBe(true)
+
+    expect(competitiveDisplacementCriterionSchema.safeParse({
+      ...criterion,
+      sellerFact: observedSetFact,
+      incumbentFact: { ...observedSetFact, key: 'incumbent-supported-materials', value: ['aluminum'] },
+      rule: 'SET_COVERAGE',
+    }).success).toBe(true)
+
+    expect(competitiveDisplacementCriterionSchema.safeParse(criterion).success).toBe(true)
+
+    expect(competitiveDisplacementCriterionSchema.safeParse({
+      ...criterion,
+      rule: 'HIGHER_IS_BETTER',
+    }).success).toBe(false)
+  })
+
+  it('requires evidence for confirmed findings and explicit metadata for gaps and constraints', () => {
+    const confirmedFinding = {
+      kind: 'ADVANTAGE' as const,
+      criterionKey: criterion.key,
+      rule: criterion.rule,
+      sellerState: 'OBSERVED' as const,
+      incumbentState: 'OBSERVED' as const,
+      sellerValue: observedRangeFact.value,
+      incumbentValue: observedRangeFact.value,
+      evidenceRefs,
+      explanation: 'The seller covers the required incumbent production range.',
+    }
+
+    expect(competitiveDisplacementFindingSchema.safeParse(confirmedFinding).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse({ ...confirmedFinding, evidenceRefs: [] }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({ ...confirmedFinding, kind: 'GAP', evidenceRefs: [], gap: undefined }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...confirmedFinding,
+      kind: 'GAP',
+      evidenceRefs: [],
+      gap: { reason: 'The incumbent range is unresolved.', affectedSide: 'INCUMBENT' },
+    }).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse({ ...confirmedFinding, kind: 'CONSTRAINT', constraint: undefined }).success).toBe(false)
+  })
+
+  it('requires the exact four named stability factors and state-aligned evidence', () => {
+    expect(COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS).toEqual([
+      'incumbentDetected',
+      'incumbentEvidenceFresh',
+      'incumbentSwitchingFriction',
+      'incumbentRelationshipStrength',
+    ])
+    expect(competitiveDisplacementStabilitySchema.safeParse(stability).success).toBe(true)
+    expect(competitiveDisplacementStabilitySchema.safeParse({
+      ...stability,
+      factors: { ...stability.factors, extra: stability.factors.incumbentDetected },
+    }).success).toBe(false)
+    expect(competitiveDisplacementStabilitySchema.safeParse({
+      ...stability,
+      state: 'STABLE',
+      factors: { ...stability.factors, incumbentDetected: { ...stability.factors.incumbentDetected, evidenceRefs: [] } },
+    }).success).toBe(false)
+  })
+
+  it('binds tenant and product profile identity while rejecting probability and action fields', () => {
+    const result = {
+      modelVersion: 'competitive-displacement/v1',
+      modelFingerprint: 'a'.repeat(64),
+      inputFingerprint: 'b'.repeat(64),
+      tenantId: 'tenant-a',
+      buyerCompanyId: 'buyer-a',
+      productProfile: {
+        productId: 'product-a',
+        profileVersion: '3',
+        profileFingerprint: 'c'.repeat(64),
+      },
+      evaluatedAt: '2026-08-11T00:00:00.000Z',
+      findings: [{
+        kind: 'PARITY' as const,
+        criterionKey: criterion.key,
+        rule: criterion.rule,
+        sellerState: 'OBSERVED' as const,
+        incumbentState: 'OBSERVED' as const,
+        evidenceRefs,
+        explanation: 'Both parties cover the same production range.',
+      }],
+      stability,
+      evidenceGaps: [],
+      warnings: [],
+    }
+
+    expect(competitiveDisplacementResultSchema.safeParse(result).success).toBe(true)
+    expect(competitiveDisplacementResultSchema.safeParse({ ...result, winProbability: 0.8 }).success).toBe(false)
+    expect(competitiveDisplacementResultSchema.safeParse({ ...result, action: 'START_OUTREACH' }).success).toBe(false)
+  })
+})
