@@ -6,6 +6,12 @@ import { ImportYetiLiveDiscoveryProvider } from './importyeti-live-discovery-pro
 const TENANT_ID = 'tenant-a'
 const API_KEY = 'test-importyeti-key'
 const ESCAPED_API_KEY = 'key"with\\escapes'
+const OBFUSCATED_API_KEY = 'review-secret/key'
+const OBFUSCATED_API_KEY_ECHOES = [
+  'review-secret%2fkey',
+  'review-secret%2fkey&malformed=%',
+  'review-secret%252fkey',
+] as const
 const ENDPOINT = 'https://importyeti.test/v1.0/powerquery/us-import/companies?licensed=true'
 
 describe('ImportYetiLiveDiscoveryProvider', () => {
@@ -187,6 +193,17 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
     const fetch = vi.fn().mockResolvedValue(jsonResponse({ status: 'pending', nested: { echo } }))
 
     await expect(providerFor({ apiKey, fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
+      .rejects.toMatchObject({ code: 'PROVIDER_RESPONSE_INVALID', providerId: 'importyeti' })
+  })
+
+  it.each(OBFUSCATED_API_KEY_ECHOES.flatMap((echo) => [
+    ['completed', { data: [{ echo }] }],
+    ['pending', { status: 'pending', data: [{ echo }] }],
+  ] as const))('rejects an obfuscated API key in a %s response: %j', async (_state, payload) => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse(payload))
+
+    await expect(providerFor({ apiKey: OBFUSCATED_API_KEY, fetch })
+      .execute(executionInput({ product_description: 'industrial bearings' })))
       .rejects.toMatchObject({ code: 'PROVIDER_RESPONSE_INVALID', providerId: 'importyeti' })
   })
 

@@ -17,6 +17,8 @@ const CREDENTIAL_PARAMETER_NAMES = new Set([
   'session',
   'token',
 ])
+const MAX_PERCENT_DECODE_PASSES = 3
+const UTF8_DECODER = new TextDecoder()
 
 export function isCredentialLikeParameter(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/gu, '')
@@ -50,16 +52,29 @@ export function urlContainsSecret(url: URL, secret: string): boolean {
 
 function stringContainsEncodedSecret(value: string, secret: string, decodeForm: boolean): boolean {
   if (value.includes(secret)) return true
-  if (decode(value).includes(secret)) return true
-  return decodeForm && decode(value.replaceAll('+', ' ')).includes(secret)
+  if (percentDecodedValueContainsSecret(value, secret)) return true
+  return decodeForm && percentDecodedValueContainsSecret(value.replaceAll('+', ' '), secret)
 }
 
-function decode(value: string): string {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
+function percentDecodedValueContainsSecret(value: string, secret: string): boolean {
+  let candidate = value
+  for (let pass = 0; pass < MAX_PERCENT_DECODE_PASSES; pass += 1) {
+    const decoded = decodeValidPercentRuns(candidate)
+    if (decoded.includes(secret)) return true
+    if (decoded === candidate) return false
+    candidate = decoded
   }
+  return false
+}
+
+function decodeValidPercentRuns(value: string): string {
+  return value.replace(/(?:%[0-9a-f]{2})+/giu, (encoded) => {
+    const bytes: number[] = []
+    for (let index = 0; index < encoded.length; index += 3) {
+      bytes.push(Number.parseInt(encoded.slice(index + 1, index + 3), 16))
+    }
+    return UTF8_DECODER.decode(Uint8Array.from(bytes))
+  })
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

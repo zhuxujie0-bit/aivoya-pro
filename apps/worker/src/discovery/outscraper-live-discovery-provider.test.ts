@@ -6,6 +6,12 @@ import {
 
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
 const API_KEY = 'test-outscraper-key'
+const OBFUSCATED_API_KEY = 'review-secret/key'
+const OBFUSCATED_API_KEY_ECHOES = [
+  'review-secret%2fkey',
+  'review-secret%2fkey&malformed=%',
+  'review-secret%252fkey',
+] as const
 const OUTSCRAPER_FIELDS = [
   'place_id', 'name', 'full_address', 'city', 'state', 'country',
   'site', 'phone', 'type', 'rating', 'reviews',
@@ -343,6 +349,18 @@ describe('OutscraperLiveDiscoveryProvider', () => {
   ])('rejects a pending payload containing a reversibly encoded API key', async (apiKey, echo) => {
     const fetch = responseFetch({ status: 'pending', data: [{ debug: echo }] })
     const provider = providerForApiKey(fetch, apiKey)
+
+    await expect(provider.execute(executionInput({ query: 'bearing distributors' }))).rejects.toMatchObject({
+      code: 'PROVIDER_RESPONSE_INVALID', providerId: 'outscraper', retryable: false,
+    })
+  })
+
+  it.each(OBFUSCATED_API_KEY_ECHOES.flatMap((echo) => [
+    ['completed', { data: [{ echo }] }],
+    ['pending', { status: 'pending', data: [{ echo }] }],
+  ] as const))('rejects an obfuscated API key in a %s response: %j', async (_state, payload) => {
+    const fetch = responseFetch(payload)
+    const provider = providerForApiKey(fetch, OBFUSCATED_API_KEY)
 
     await expect(provider.execute(executionInput({ query: 'bearing distributors' }))).rejects.toMatchObject({
       code: 'PROVIDER_RESPONSE_INVALID', providerId: 'outscraper', retryable: false,

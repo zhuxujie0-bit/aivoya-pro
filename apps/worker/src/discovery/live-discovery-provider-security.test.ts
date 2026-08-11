@@ -22,4 +22,20 @@ describe('live discovery provider security guards', () => {
   ])('detects a reversibly encoded nested secret: %s', (secret, echo) => {
     expect(containsEncodedSecret({ status: 'pending', nested: [{ echo }] }, secret)).toBe(true)
   })
+
+  it.each([
+    'review-secret%2fkey',
+    'review-secret%2fkey&malformed=%',
+    'review-secret%252fkey',
+  ])('detects lowercase, malformed-neighbor, and double-encoded secrets: %s', (echo) => {
+    expect(containsEncodedSecret({ nested: { echo } }, 'review-secret/key')).toBe(true)
+  })
+
+  it('detects an encoded Unicode secret without changing its text', () => {
+    const secret = '审查-secret/密钥'
+    const echo = encodeURIComponent(secret).replace(/%[0-9A-F]{2}/gu, (escape) => escape.toLowerCase())
+
+    expect(containsEncodedSecret({ echo }, secret)).toBe(true)
+    expect(containsEncodedSecret({ echo: '审查-secret/其他' }, secret)).toBe(false)
+  })
 })
