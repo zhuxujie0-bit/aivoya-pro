@@ -8,7 +8,7 @@ Branch: `feat/value-002-competitive-displacement-20260811`
 
 VALUE-002 has been recorded as `PASSED` in `docs/qualification-agent-roadmap.md` and `docs/qualification-agent-state.md`. The controller-owned `.superpowers/sdd/2026-08-11-value-002-competitive-displacement-implementation/progress.md` was not edited.
 
-The verified implementation is a pure `competitive-displacement/v1` shadow comparator. It consumes caller-supplied time and explicit structured seller/incumbent evidence, uses exact rule/unit semantics, and produces deterministic evidence-backed findings, gaps, constraints, stability, and fingerprints. It does not perform provider retrieval, persistence, production qualification/scoring, UI, CRM, campaign, outreach, lifecycle, or send behavior.
+The verified implementation is a pure `competitive-displacement/v1` shadow comparator. It consumes caller-supplied time and explicit structured seller/incumbent evidence, uses exact rule/unit/basis semantics, and produces deterministic evidence-backed findings, gaps, constraints, stability, and fingerprints. It does not perform provider retrieval, persistence, production qualification/scoring, UI, CRM, campaign, outreach, lifecycle, or send behavior.
 
 ## Fresh verification evidence
 
@@ -46,7 +46,7 @@ Whole-branch review covered every VALUE-002 file against the implementation plan
 
 ## Limitations and handoff
 
-VALUE-002 accepts only explicit structured evidence and exact compatible units/bases. It performs no conversion, fuzzy/semantic inference, provider retrieval, persistence, calibration, recommendation, or production activation. The next action is `CAL-001`, which requires a human-reviewed qualification dataset. `CAL-002` additionally requires sufficient real attributed outcomes. This task does not implement either calibration slice.
+VALUE-002 accepts only explicit structured evidence and exact compatible units/bases. It performs no conversion, fuzzy/semantic inference, provider retrieval, persistence, calibration, recommendation, or production activation. The next action is `CAL-001`, which requires a human-reviewed qualification dataset. `CAL-002` is a separate later slice and additionally requires sufficient real attributed outcomes after CAL-001. This task does not implement either calibration slice.
 
 ## Concerns
 
