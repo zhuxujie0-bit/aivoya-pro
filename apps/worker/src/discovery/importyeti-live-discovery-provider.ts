@@ -33,7 +33,7 @@ export class ImportYetiLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
   constructor(private readonly dependencies: ImportYetiLiveDiscoveryProviderDependencies) {}
 
   async execute(input: Parameters<BuyerDiscoveryProviderPort['execute']>[0]): Promise<BuyerDiscoveryProviderResult> {
-    input.signal?.throwIfAborted()
+    if (input.signal?.aborted) throw sanitizedAbortError()
     const configuration = validateImportYetiConfiguration(this.dependencies)
     const request = parseImportYetiRequest(input.request)
     const url = buildImportYetiUrl(configuration.endpoint, request)
@@ -181,6 +181,9 @@ function containsUrlCredential(endpoint: URL, apiKey: string): boolean {
 function containsCredential(value: unknown, apiKey: string): boolean {
   if (typeof value === 'string') return value.includes(apiKey)
   if (Array.isArray(value)) return value.some((item) => containsCredential(item, apiKey))
-  if (!isPlainRecord(value)) return false
+  if (!isPlainRecord(value)) {
+    const serialized = JSON.stringify(value)
+    return typeof serialized === 'string' && serialized.includes(apiKey)
+  }
   return Object.entries(value).some(([key, item]) => key.includes(apiKey) || containsCredential(item, apiKey))
 }

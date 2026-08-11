@@ -129,6 +129,14 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
       .rejects.toMatchObject({ code: 'PROVIDER_RESPONSE_INVALID', providerId: 'importyeti', retryable: false })
   })
 
+  it('rejects a response that echoes a numeric API key as a JSON number', async () => {
+    const apiKey = '12345'
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ diagnostics: { credential: 12345 } }))
+
+    await expect(providerFor({ apiKey, fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
+      .rejects.toMatchObject({ code: 'PROVIDER_RESPONSE_INVALID', providerId: 'importyeti', retryable: false })
+  })
+
   it.each([
     [401, 'PROVIDER_AUTHENTICATION_FAILED', false],
     [429, 'PROVIDER_RATE_LIMITED', true],
@@ -140,13 +148,16 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
       .rejects.toMatchObject({ code, providerId: 'importyeti', retryable, statusCode: status })
   })
 
-  it('rejects a pre-aborted signal before fetch', async () => {
+  it('sanitizes a key-bearing pre-abort reason before fetch', async () => {
     const controller = new AbortController()
-    controller.abort(new Error('cancelled'))
+    controller.abort(new Error(`cancelled with ${API_KEY}`))
     const fetch = vi.fn()
 
     await expect(providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' }, controller.signal)))
-      .rejects.toThrow('cancelled')
+      .rejects.toSatisfy((error: unknown) => error instanceof DOMException
+        && error.name === 'AbortError'
+        && error.message === 'The operation was aborted.'
+        && !String(error).includes(API_KEY))
     expect(fetch).not.toHaveBeenCalled()
   })
 
