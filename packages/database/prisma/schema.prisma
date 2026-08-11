@@ -177,6 +177,45 @@ enum GenerationStatus {
   FAILED
 }
 
+enum AgentMemoryScope {
+  TASK
+  AGENT
+  PROJECT
+  TENANT
+  GLOBAL
+}
+
+enum AgentMemoryReason {
+  HUMAN_CORRECTION
+  REAL_OUTCOME
+  IMPORTANT_SUCCESS
+  IMPORTANT_FAILURE
+  ANOMALY
+  HIGH_VALUE_DECISION
+}
+
+enum AgentMemoryBankClass {
+  PRIVATE
+  PROJECT
+  TENANT
+  GLOBAL
+}
+
+enum AgentMemoryState {
+  PENDING
+  ACTIVE
+  FAILED
+  INVALIDATED
+  ARCHIVED
+}
+
+enum AgentMemoryFeedbackSignal {
+  HELPFUL
+  UNHELPFUL
+  CORRECT
+  INCORRECT
+}
+
 model User {
   id                String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   emailNormalized   String       @unique @map("email_normalized") @db.VarChar(320)
@@ -217,9 +256,70 @@ model Tenant {
   assetFolders      AssetFolder[]
   contentAssets     ContentAsset[]
   generationRecords GenerationRecord[]
+  agentMemoryRecords AgentMemoryRecord[]
+  agentMemoryFeedback AgentMemoryFeedback[]
 
   @@unique([id, createdById])
   @@map("tenants")
+}
+
+model AgentMemoryRecord {
+  id                   String               @id @default(uuid()) @db.Uuid
+  tenantId             String               @map("tenant_id") @db.Uuid
+  ownerAgentId         String               @map("owner_agent_id") @db.VarChar(120)
+  scope                 AgentMemoryScope
+  scopeKey              String               @map("scope_key") @db.VarChar(160)
+  reason                AgentMemoryReason
+  content               String               @db.Text
+  contentHash           String               @map("content_hash") @db.Char(64)
+  importance            Int
+  bankClass             AgentMemoryBankClass @map("bank_class")
+  bankId                String               @map("bank_id") @db.Char(64)
+  externalDocumentId    String               @map("external_document_id") @db.Uuid
+  externalMemoryIds     String[]             @default([]) @map("external_memory_ids")
+  state                  AgentMemoryState     @default(PENDING)
+  failureCode            String?              @map("failure_code") @db.VarChar(100)
+  invalidationReason     String?              @map("invalidation_reason") @db.VarChar(500)
+  metadata               Json                 @default("{}")
+  occurredAt             DateTime             @map("occurred_at") @db.Timestamptz(6)
+  expiresAt              DateTime?            @map("expires_at") @db.Timestamptz(6)
+  invalidatedAt          DateTime?            @map("invalidated_at") @db.Timestamptz(6)
+  archivedAt             DateTime?            @map("archived_at") @db.Timestamptz(6)
+  supersedesMemoryId     String?              @map("supersedes_memory_id") @db.Uuid
+  createdAt              DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant                 Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  supersedes             AgentMemoryRecord?   @relation("AgentMemorySupersession", fields: [tenantId, supersedesMemoryId], references: [tenantId, id], onDelete: Restrict)
+  supersededBy           AgentMemoryRecord[]   @relation("AgentMemorySupersession")
+  feedback               AgentMemoryFeedback[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, bankId, scope, scopeKey, contentHash])
+  @@unique([tenantId, externalDocumentId])
+  @@index([tenantId, ownerAgentId, scope, state, updatedAt(sort: Desc)])
+  @@index([tenantId, bankId, state])
+  @@index([tenantId, expiresAt])
+  @@map("agent_memory_records")
+}
+
+model AgentMemoryFeedback {
+  id                 String                    @id @default(uuid()) @db.Uuid
+  tenantId           String                    @map("tenant_id") @db.Uuid
+  agentId            String                    @map("agent_id") @db.VarChar(120)
+  bankId             String                    @map("bank_id") @db.Char(64)
+  externalMemoryId   String                    @map("external_memory_id") @db.VarChar(160)
+  memoryRecordId     String?                   @map("memory_record_id") @db.Uuid
+  taskId             String?                   @map("task_id") @db.VarChar(160)
+  signal             AgentMemoryFeedbackSignal
+  comment            String?                   @db.VarChar(1000)
+  createdAt          DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant             Tenant                    @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  memoryRecord       AgentMemoryRecord?         @relation(fields: [tenantId, memoryRecordId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@index([tenantId, agentId, createdAt(sort: Desc)])
+  @@index([tenantId, bankId, externalMemoryId])
+  @@map("agent_memory_feedback")
 }
 
 model Membership {

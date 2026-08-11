@@ -10,6 +10,7 @@
     "packages/config",
     "packages/observability",
     "packages/provider-sdk",
+    "packages/memory",
     "packages/database",
     "packages/api-client",
     "apps/web",
