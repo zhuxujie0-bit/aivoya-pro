@@ -15,8 +15,8 @@ The verified implementation is a pure `competitive-displacement/v1` shadow compa
 | Command | Result |
 | --- | --- |
 | `npm test --workspace @aivoya/contracts` | Passed: 19 files, 92 tests. |
-| `npm test --workspace @aivoya/buyer-qualification` | Passed: 21 files, 176 tests. |
-| `npm run test --workspaces --if-present` | Contracts 92, config 14, observability 25, provider SDK 17, database 49, API client 20, agent contracts 16, buyer qualification 176, API 82, and worker 199 passed. The web workspace had three unrelated five-second timeouts: Inbox CRM-preservation, WhatsApp Unibox email-reply, and lead-score Prisma idempotency-history tests. |
+| `npm test --workspace @aivoya/buyer-qualification` | Passed: 21 files, 179 tests. |
+| `npm run test --workspaces --if-present` | Contracts 92, config 14, observability 25, provider SDK 17, database 49, API client 20, agent contracts 16, buyer qualification 179, API 82, and worker 199 passed. The web workspace had three unrelated five-second timeouts: Inbox CRM-preservation, WhatsApp Unibox email-reply, and lead-score Prisma idempotency-history tests. |
 | `npm run test` | Non-green before workspace suites: 157/159 script tests passed; Docker is unavailable (`spawn docker ENOENT`) and the security smoke reports `SECURITY_BASE_REF_INVALID`. |
 | `npm run lint` | Passed with zero errors. Web reported eight pre-existing unused `eslint-disable` warnings. |
 | `npm run typecheck` | Passed for every workspace. |
@@ -39,7 +39,7 @@ The comparator imports only Node `createHash` for deterministic SHA-256 fingerpr
 
 Whole-branch review covered every VALUE-002 file against the implementation plan Global Constraints. No Critical or Important finding remains.
 
-- Contracts are strict and typed for BOOLEAN, NUMBER, SET, and RANGE facts; resolved-state values, deterministic derivation/contradiction metadata, exact units, required evidence for confirmed findings, exact four-factor stability, profile/tenant identity, canonical ordering, and duplicate rejection are covered.
+- Contracts are strict and typed for BOOLEAN, NUMBER, SET, and RANGE facts; resolved-state values, deterministic derivation/contradiction metadata, exact units and bases for numeric/range facts, required evidence for confirmed findings, exact four-factor stability, profile/tenant identity, canonical ordering, and duplicate rejection are covered.
 - Comparator tests cover boolean/numeric/set/range rules; explicit seller constraints; unknown, stale, contradicted, not-applicable, and incompatible-unit gaps; derivation and contradiction provenance; malformed/cross-tenant/unstructured/future evidence rejection; stability outcomes; input-order and metadata fingerprint invariance; and absence of activation fields.
 - Review confirmed caller-supplied `evaluatedAt` is the only temporal reference, evidence is normalized before reference resolution, output arrays/references are canonical, confirmed findings retain supporting evidence, and neither probabilities nor commercial actions are emitted.
 - The diff is confined to the contracts and buyer-qualification packages, their tests/exports, the Task 2 report/plan, and this Task 3 documentation/report. No UI, API, worker, database, provider, or persistence code changed.
