@@ -29,7 +29,7 @@ export const generateTextJobInputSchema = z.object({ generationRecordId: z.strin
 export type GenerateTextJobInput = z.infer<typeof generateTextJobInputSchema>
 
 export const buyerDiscoveryJobInputSchema = z.object({
-  discoveryRunId: z.string().regex(/^discovery-run:[a-f0-9]{64}$/),
+  discoveryRequestId: z.string().uuid(),
 }).strict()
 export type BuyerDiscoveryJobInput = z.infer<typeof buyerDiscoveryJobInputSchema>
 
