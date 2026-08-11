@@ -1,0 +1,187 @@
+import {
+  type BuyerDiscoveryProviderPort,
+  type BuyerDiscoveryProviderResult,
+} from './buyer-discovery-shadow-orchestrator.js'
+import {
+  classifyLiveProviderStatus,
+  LiveDiscoveryProviderError,
+} from './live-discovery-provider-error.js'
+
+const DEFAULT_OUTSCRAPER_ENDPOINT = 'https://api.app.outscraper.com/maps/search-v3'
+const DEFAULT_OUTSCRAPER_LIMIT = 25
+const OUTSCRAPER_LICENSE = 'Outscraper Google Maps API response; retain only normalized fields permitted by provider agreement.'
+const OUTSCRAPER_FIELDS = [
+  'place_id', 'name', 'full_address', 'city', 'state', 'country',
+  'site', 'phone', 'type', 'rating', 'reviews',
+] as const
+
+type OutscraperField = typeof OUTSCRAPER_FIELDS[number]
+
+interface OutscraperRequest {
+  query: string
+  region: string
+  limit: number
+  fields: readonly OutscraperField[]
+}
+
+interface OutscraperConfiguration {
+  apiKey: string
+  endpoint: URL
+  fetch: typeof globalThis.fetch
+}
+
+export interface OutscraperLiveDiscoveryProviderDependencies {
+  apiKey: string
+  endpoint?: string
+  fetch: typeof globalThis.fetch
+  now?: () => string
+}
+
+export class OutscraperLiveDiscoveryProvider implements BuyerDiscoveryProviderPort {
+  readonly providerId = 'outscraper' as const
+
+  constructor(private readonly dependencies: OutscraperLiveDiscoveryProviderDependencies) {}
+
+  async execute(
+    input: Parameters<BuyerDiscoveryProviderPort['execute']>[0],
+  ): Promise<BuyerDiscoveryProviderResult> {
+    input.signal?.throwIfAborted()
+    const configuration = validateOutscraperConfiguration(this.dependencies)
+    const request = parseOutscraperRequest(input.request)
+    const url = buildOutscraperUrl(configuration.endpoint, request)
+    const response = await fetchOutscraper(configuration, url, input.signal)
+    if (!response.ok && response.status !== 202) throw statusError(response.status)
+    const payload = await readOutscraperJson(response)
+    if (response.status === 202 || hasPendingStatus(payload)) return { state: 'PENDING', tenantId: input.tenantId }
+
+    return {
+      state: 'COMPLETED',
+      tenantId: input.tenantId,
+      payload,
+      retrievedAt: (this.dependencies.now ?? (() => new Date().toISOString()))(),
+      sourceUri: url.toString(),
+      license: OUTSCRAPER_LICENSE,
+    }
+  }
+}
+
+function validateOutscraperConfiguration(
+  dependencies: OutscraperLiveDiscoveryProviderDependencies,
+): OutscraperConfiguration {
+  const apiKey = typeof dependencies.apiKey === 'string' ? dependencies.apiKey.trim() : ''
+  if (!apiKey) throw configurationError()
+
+  let endpoint: URL
+  try {
+    endpoint = new URL(dependencies.endpoint ?? DEFAULT_OUTSCRAPER_ENDPOINT)
+  } catch {
+    throw configurationError()
+  }
+  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password) throw configurationError()
+
+  return { apiKey, endpoint, fetch: dependencies.fetch }
+}
+
+function parseOutscraperRequest(value: unknown): OutscraperRequest {
+  if (!isPlainRecord(value)) throw requestError()
+  const permitted = new Set(['query', 'region', 'limit', 'fields'])
+  if (Object.keys(value).some((key) => !permitted.has(key))) throw requestError()
+
+  const query = typeof value.query === 'string' ? value.query.trim() : ''
+  if (!query) throw requestError()
+
+  const region = typeof value.region === 'string' ? value.region.trim() : ''
+  if (!/^[A-Z]{2}$/.test(region)) throw requestError()
+
+  const limit = value.limit === undefined ? DEFAULT_OUTSCRAPER_LIMIT : value.limit
+  if (!Number.isInteger(limit) || typeof limit !== 'number' || limit < 1 || limit > 100) throw requestError()
+
+  const fields = value.fields === undefined ? [...OUTSCRAPER_FIELDS] : value.fields
+  if (!Array.isArray(fields) || fields.length === 0 || !fields.every(isOutscraperField)) throw requestError()
+  if (new Set(fields).size !== fields.length) throw requestError()
+
+  return { query, region, limit, fields }
+}
+
+function buildOutscraperUrl(endpoint: URL, request: OutscraperRequest): URL {
+  const url = new URL(endpoint.toString())
+  for (const key of Array.from(url.searchParams.keys())) {
+    if (isApiKeyParameter(key)) url.searchParams.delete(key)
+  }
+  url.searchParams.set('query', request.query)
+  url.searchParams.set('region', request.region)
+  url.searchParams.set('limit', String(request.limit))
+  url.searchParams.set('fields', request.fields.join(','))
+  url.searchParams.set('async', 'false')
+  return url
+}
+
+async function fetchOutscraper(
+  configuration: OutscraperConfiguration,
+  url: URL,
+  signal: AbortSignal | undefined,
+): Promise<Response> {
+  try {
+    return await configuration.fetch(url, {
+      headers: { 'X-API-KEY': configuration.apiKey },
+      ...(signal ? { signal } : {}),
+    })
+  } catch (error) {
+    if (signal?.aborted || isAbortError(error)) throw error
+    throw new LiveDiscoveryProviderError({
+      code: 'PROVIDER_UPSTREAM_FAILED', providerId: 'outscraper', retryable: true,
+    })
+  }
+}
+
+async function readOutscraperJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json()
+  } catch {
+    throw new LiveDiscoveryProviderError({
+      code: 'PROVIDER_RESPONSE_INVALID', providerId: 'outscraper', retryable: false,
+    })
+  }
+}
+
+function hasPendingStatus(payload: unknown): boolean {
+  if (!isPlainRecord(payload) || typeof payload.status !== 'string') return false
+  return ['pending', 'processing', 'in_progress'].includes(payload.status.toLowerCase())
+}
+
+function statusError(status: number): LiveDiscoveryProviderError {
+  return new LiveDiscoveryProviderError({
+    providerId: 'outscraper', statusCode: status, ...classifyLiveProviderStatus(status),
+  })
+}
+
+function configurationError(): LiveDiscoveryProviderError {
+  return new LiveDiscoveryProviderError({
+    code: 'PROVIDER_CONFIGURATION_INVALID', providerId: 'outscraper', retryable: false,
+  })
+}
+
+function requestError(): LiveDiscoveryProviderError {
+  return new LiveDiscoveryProviderError({
+    code: 'PROVIDER_REQUEST_INVALID', providerId: 'outscraper', retryable: false,
+  })
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+function isOutscraperField(value: unknown): value is OutscraperField {
+  return typeof value === 'string' && (OUTSCRAPER_FIELDS as readonly string[]).includes(value)
+}
+
+function isApiKeyParameter(key: string): boolean {
+  const normalized = key.toLowerCase().replaceAll('-', '').replaceAll('_', '')
+  return normalized === 'apikey' || normalized === 'xapikey'
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError'
+}
