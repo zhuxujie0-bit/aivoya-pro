@@ -39,7 +39,7 @@ export class ImportYetiLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
     const url = buildImportYetiUrl(configuration.endpoint, request)
     const response = await fetchImportYeti(configuration, url, input.signal)
     if (!response.ok && response.status !== 202) throw statusError('importyeti', response.status)
-    const payload = await readImportYetiJson(response)
+    const payload = await readImportYetiJson(response, configuration.apiKey)
     if (response.status === 202 || hasPendingStatus(payload)) {
       return { state: 'PENDING', tenantId: input.tenantId }
     }
@@ -66,7 +66,8 @@ function validateImportYetiConfiguration(
   } catch {
     throw providerError('PROVIDER_CONFIGURATION_INVALID', false)
   }
-  if (endpoint.protocol !== 'https:') {
+  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password
+    || containsUrlCredential(endpoint, apiKey)) {
     throw providerError('PROVIDER_CONFIGURATION_INVALID', false)
   }
   return { apiKey, endpoint, fetch: dependencies.fetch }
@@ -85,7 +86,7 @@ function parseImportYetiRequest(value: unknown): ImportYetiRequest {
   const pageSize = value.page_size ?? 25
   const offset = value.offset ?? 0
   if (typeof supplierCountry !== 'string' || !supplierCountry.trim()
-    || !isPositiveInteger(pageSize) || !isNonNegativeInteger(offset)) {
+    || !isValidPageSize(pageSize) || !isNonNegativeInteger(offset)) {
     throw providerError('PROVIDER_REQUEST_INVALID', false)
   }
   return {
@@ -112,19 +113,24 @@ async function fetchImportYeti(
   try {
     return await configuration.fetch(url, {
       method: 'GET',
+      redirect: 'manual',
       headers: { Accept: 'application/json', IYApiKey: configuration.apiKey },
       ...(signal ? { signal } : {}),
     })
   } catch (error) {
-    if (signal?.aborted || isAbortError(error)) throw error
+    if (signal?.aborted || isAbortError(error)) throw sanitizedAbortError()
     throw providerError('PROVIDER_UPSTREAM_FAILED', true)
   }
 }
 
-function readImportYetiJson(response: Response): Promise<unknown> {
-  return response.json().catch(() => {
+async function readImportYetiJson(response: Response, apiKey: string): Promise<unknown> {
+  const payload = await response.json().catch(() => {
     throw providerError('PROVIDER_RESPONSE_INVALID', false)
   })
+  if (containsCredential(payload, apiKey)) {
+    throw providerError('PROVIDER_RESPONSE_INVALID', false)
+  }
+  return payload
 }
 
 function hasPendingStatus(payload: unknown): boolean {
@@ -147,8 +153,8 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null
 }
 
-function isPositiveInteger(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0
+function isValidPageSize(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 100
 }
 
 function isNonNegativeInteger(value: unknown): value is number {
@@ -156,5 +162,25 @@ function isNonNegativeInteger(value: unknown): value is number {
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === 'AbortError'
+  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
+}
+
+function sanitizedAbortError(): DOMException {
+  return new DOMException('The operation was aborted.', 'AbortError')
+}
+
+function containsUrlCredential(endpoint: URL, apiKey: string): boolean {
+  const serialized = endpoint.toString()
+  try {
+    return serialized.includes(apiKey) || decodeURIComponent(serialized).includes(apiKey)
+  } catch {
+    return serialized.includes(apiKey)
+  }
+}
+
+function containsCredential(value: unknown, apiKey: string): boolean {
+  if (typeof value === 'string') return value.includes(apiKey)
+  if (Array.isArray(value)) return value.some((item) => containsCredential(item, apiKey))
+  if (!isPlainRecord(value)) return false
+  return Object.entries(value).some(([key, item]) => key.includes(apiKey) || containsCredential(item, apiKey))
 }

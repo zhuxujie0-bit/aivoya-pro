@@ -5,6 +5,7 @@ import { ImportYetiLiveDiscoveryProvider } from './importyeti-live-discovery-pro
 
 const TENANT_ID = 'tenant-a'
 const API_KEY = 'test-importyeti-key'
+const ESCAPED_API_KEY = 'key"with\\escapes'
 const ENDPOINT = 'https://importyeti.test/v1.0/powerquery/us-import/companies?licensed=true'
 
 describe('ImportYetiLiveDiscoveryProvider', () => {
@@ -23,7 +24,8 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
     expect(String(url)).toContain('licensed=true')
     expect(String(url)).toContain('product_description=industrial+bearings')
     expect(init).toMatchObject({
-      method: 'GET', headers: { Accept: 'application/json', IYApiKey: API_KEY }, signal: expect.any(AbortSignal),
+      method: 'GET', redirect: 'manual',
+      headers: { Accept: 'application/json', IYApiKey: API_KEY }, signal: expect.any(AbortSignal),
     })
     expect(String(url)).not.toContain(API_KEY)
   })
@@ -59,12 +61,23 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
     expect(url.searchParams.get('offset')).toBe('12')
   })
 
+  it('accepts the maximum page size of 100', async () => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ data: [] }))
+
+    await providerFor({ fetch }).execute(executionInput({
+      product_description: 'industrial bearings', page_size: 100,
+    }))
+
+    expect(new URL(String(fetch.mock.calls[0]![0])).searchParams.get('page_size')).toBe('100')
+  })
+
   it.each([
     { product_description: 'industrial bearings', unauthorized: true },
     { product_description: 'industrial bearings', endpoint: 'https://attacker.test' },
     { product_description: 'industrial bearings', headers: { IYApiKey: 'attacker-key' } },
     { product_description: '   ' },
     { product_description: 'industrial bearings', page_size: 0 },
+    { product_description: 'industrial bearings', page_size: 101 },
     [],
   ])('rejects invalid request input before fetch: %j', async (request) => {
     const fetch = vi.fn()
@@ -79,6 +92,9 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
     { apiKey: '', endpoint: ENDPOINT },
     { apiKey: '   ', endpoint: ENDPOINT },
     { apiKey: API_KEY, endpoint: 'http://importyeti.test/v1.0/powerquery/us-import/companies' },
+    { apiKey: API_KEY, endpoint: `https://user:password@importyeti.test/v1.0/powerquery/us-import/companies` },
+    { apiKey: API_KEY, endpoint: `${ENDPOINT}&credential=${API_KEY}` },
+    { apiKey: ESCAPED_API_KEY, endpoint: `${ENDPOINT}&credential=${encodeURIComponent(ESCAPED_API_KEY)}` },
   ])('rejects invalid configuration before fetch', async ({ apiKey, endpoint }) => {
     const fetch = vi.fn()
 
@@ -103,6 +119,13 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
     const fetch = vi.fn().mockResolvedValue(new Response('{', { status: 200, headers: { 'content-type': 'application/json' } }))
 
     await expect(providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
+      .rejects.toMatchObject({ code: 'PROVIDER_RESPONSE_INVALID', providerId: 'importyeti', retryable: false })
+  })
+
+  it.each([API_KEY, ESCAPED_API_KEY])('rejects a response that echoes the configured API key', async (apiKey) => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ diagnostics: { credential: apiKey } }))
+
+    await expect(providerFor({ apiKey, fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
       .rejects.toMatchObject({ code: 'PROVIDER_RESPONSE_INVALID', providerId: 'importyeti', retryable: false })
   })
 
@@ -133,7 +156,17 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
 
     await providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' }, controller.signal))
 
-    expect(fetch.mock.calls[0]![1]).toMatchObject({ signal: controller.signal })
+    expect(fetch.mock.calls[0]![1]?.signal).toBe(controller.signal)
+  })
+
+  it('sanitizes an abort-shaped fetch error without changing cancellation semantics', async () => {
+    const fetch = vi.fn().mockRejectedValue(Object.assign(new Error(`aborted with ${API_KEY}`), { name: 'AbortError' }))
+
+    await expect(providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
+      .rejects.toSatisfy((error: unknown) => error instanceof DOMException
+        && error.name === 'AbortError'
+        && error.message === 'The operation was aborted.'
+        && !String(error).includes(API_KEY))
   })
 
   it('turns a non-abort network failure into a retryable safe error', async () => {
