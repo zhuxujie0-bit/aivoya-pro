@@ -362,7 +362,12 @@ function hasIncompatibleMeasurement(criterion: NormalizedCriterion): boolean {
   return ('unit' in seller && 'unit' in incumbent && seller.unit !== incumbent.unit)
     || ('basis' in seller && 'basis' in incumbent && seller.basis !== incumbent.basis)
 }
-function requiredText(value: string, label: string): string { const normalized = value.trim(); if (!normalized) throw new CompetitiveDisplacementError(`${label} is required`); return normalized }
+function requiredText(value: unknown, label: string): string {
+  if (typeof value !== 'string') throw new CompetitiveDisplacementError(`${label} must be a non-empty string`)
+  const normalized = value.trim()
+  if (!normalized) throw new CompetitiveDisplacementError(`${label} is required`)
+  return normalized
+}
 function fingerprint(value: string, label: string): string { const normalized = requiredText(value, label); if (!/^[a-f0-9]{64}$/.test(normalized)) throw new CompetitiveDisplacementError(`${label} must be a lowercase SHA-256 fingerprint`); return normalized }
 function dateTime(value: string, label: string): Date { const date = new Date(value); if (!/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) || Number.isNaN(date.getTime())) throw new CompetitiveDisplacementError(`${label} must be an ISO timestamp with an offset`); return date }
 function uniqueSorted(values: readonly string[]): string[] { return [...new Set(values)].sort(codeUnitCompare) }

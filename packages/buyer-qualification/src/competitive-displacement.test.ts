@@ -264,6 +264,43 @@ describe('competitive displacement comparator', () => {
     expect(result.findings[1]).toMatchObject({ gap: { affectedSide: 'INCOMPATIBLE' } })
   })
 
+  it('emits an incompatible gap for a direct RANGE basis mismatch', () => {
+    const result = resolveCompetitiveDisplacement(input({ criteria: [criterion({
+      key: 'range-basis-mismatch',
+      rule: 'RANGE_COVERAGE',
+      sellerFact: { key: 'seller-volume-range-mismatch', kind: 'RANGE', state: 'OBSERVED', value: { lowerBound: 10, upperBound: 100 }, unit: 'units/month', basis: 'audited-capacity-report-v1', evidenceRefs: ['ev-seller'], reason: 'Seller capacity range.' },
+      incumbentFact: { key: 'incumbent-volume-range-mismatch', kind: 'RANGE', state: 'OBSERVED', value: { lowerBound: 20, upperBound: 90 }, unit: 'units/month', basis: 'marketing-claim-v1', evidenceRefs: ['ev-incumbent'], reason: 'Incumbent capacity range.' },
+    })] }))
+
+    expect(result.findings[0]).toMatchObject({ kind: 'GAP', gap: { affectedSide: 'INCOMPATIBLE' } })
+  })
+
+  it('turns missing, blank, and non-string numeric/range unit or basis into CompetitiveDisplacementError', () => {
+    const numberFact = { key: 'seller-rate-runtime-validation', kind: 'NUMBER' as const, state: 'OBSERVED' as const, value: 98, unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' }
+    const rangeFact = { key: 'seller-volume-runtime-validation', kind: 'RANGE' as const, state: 'OBSERVED' as const, value: { lowerBound: 10, upperBound: 100 }, unit: 'units/month', basis: 'audited-capacity-report-v1', evidenceRefs: ['ev-seller'], reason: 'Seller capacity range.' }
+    const cases = [
+      ['NUMBER', numberFact, 'HIGHER_IS_BETTER' as const],
+      ['RANGE', rangeFact, 'RANGE_COVERAGE' as const],
+    ] as const
+
+    for (const [kind, fact, rule] of cases) {
+      for (const field of ['unit', 'basis'] as const) {
+        for (const badValue of [undefined, '   ', 42]) {
+          const malformedFact: Record<string, unknown> = { ...fact, [field]: badValue }
+          if (badValue === undefined) delete malformedFact[field]
+          const invalid = input({ criteria: [criterion({
+            key: `${kind.toLowerCase()}-${field}-${String(badValue)}`,
+            rule,
+            sellerFact: malformedFact as unknown as CompetitiveDisplacementCriterionInput['sellerFact'],
+            incumbentFact: fact as unknown as CompetitiveDisplacementCriterionInput['sellerFact'],
+          })] })
+
+          expect(() => resolveCompetitiveDisplacement(invalid)).toThrow(CompetitiveDisplacementError)
+        }
+      }
+    }
+  })
+
   it('normalizes input order and fingerprint-relevant evidence metadata without exposing activation fields', () => {
     const canonical = resolveCompetitiveDisplacement(input())
     const reordered = input({
