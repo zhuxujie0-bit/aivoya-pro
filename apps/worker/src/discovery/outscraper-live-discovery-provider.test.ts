@@ -548,6 +548,31 @@ describe('OutscraperLiveDiscoveryProvider durable polling and deadlines', () => 
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('makes a durable deadline reached immediately before fetch terminal', async () => {
+    const deadline = new Date('2026-08-11T02:00:05.000Z')
+    const beforeDeadline = new Date('2026-08-11T02:00:04.999Z')
+    const now = vi.fn()
+      .mockReturnValueOnce(new Date(NOW_ISO))
+      .mockReturnValueOnce(new Date(NOW_ISO))
+      .mockReturnValueOnce(beforeDeadline)
+      .mockReturnValueOnce(beforeDeadline)
+      .mockReturnValue(deadline)
+    const harness = stateHarness(pollingCheckpoint({ deadlineAt: deadline }))
+    const fetch = vi.fn()
+    const { provider } = providerFor({ executionState: harness.port, fetch, now })
+
+    await expect(provider.execute(executionInput({ query: 'bearing distributors' }))).rejects.toMatchObject({
+      code: 'PROVIDER_POLL_DEADLINE_EXCEEDED', providerId: 'outscraper', retryable: false,
+    })
+
+    expect(fetch).not.toHaveBeenCalled()
+    expect(harness.recordTerminal).toHaveBeenCalledWith(expect.objectContaining({
+      state: 'TIMED_OUT',
+      failureCode: 'PROVIDER_POLL_DEADLINE_EXCEEDED',
+      now: deadline,
+    }))
+  })
+
   it('caps an overlong scheduled poll wait at the durable deadline', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(NOW_ISO))

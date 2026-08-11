@@ -286,6 +286,45 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('turns a stalled successful response body into a retryable safe timeout', async () => {
+    vi.useFakeTimers()
+
+    const stalled = stalledBodyFetch()
+    const provider = providerFor({ fetch: stalled.fetch, requestTimeoutMs: 1_000 })
+    const promise = provider.execute(executionInput({ product_description: 'industrial bearings' }))
+    const expectation = expect(promise).rejects.toMatchObject({
+      code: 'PROVIDER_REQUEST_TIMEOUT', providerId: 'importyeti', retryable: true,
+    })
+
+    await stalled.bodyStarted
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    await expectation
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('sanitizes caller cancellation after a successful response header while its body stalls', async () => {
+    vi.useFakeTimers()
+
+    const stalled = stalledBodyFetch()
+    const controller = new AbortController()
+    const promise = providerFor({ fetch: stalled.fetch })
+      .execute(executionInput({ product_description: 'industrial bearings' }, controller.signal))
+    const expectation = expect(promise).rejects.toSatisfy((error: unknown) => error instanceof DOMException
+      && error.name === 'AbortError'
+      && error.message === 'The operation was aborted.'
+      && !JSON.stringify(error).includes(API_KEY)
+      && !String(error).includes(ENDPOINT)
+      && !String(error).includes('caller cancellation'))
+
+    await stalled.bodyStarted
+    controller.abort(`caller cancellation ${API_KEY} ${ENDPOINT}`)
+    await vi.advanceTimersByTimeAsync(0)
+
+    await expectation
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('sanitizes caller cancellation after a deadline fires before request settlement', async () => {
     let deadline: (() => void) | undefined
     const scheduler: LiveDiscoveryTimerScheduler = {
@@ -396,4 +435,21 @@ function jsonResponse(payload: unknown, status = 200): Response {
     status,
     headers: { 'content-type': 'application/json' },
   })
+}
+
+function stalledBodyFetch() {
+  let markBodyStarted!: () => void
+  const bodyStarted = new Promise<void>((resolve) => { markBodyStarted = resolve })
+  const response = new Response(new ReadableStream<Uint8Array>({
+    start: (controller) => controller.enqueue(new TextEncoder().encode('{"data":[')),
+  }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  })
+  const readJson = response.json.bind(response)
+  vi.spyOn(response, 'json').mockImplementation(() => {
+    markBodyStarted()
+    return readJson()
+  })
+  return { bodyStarted, fetch: vi.fn().mockResolvedValue(response) }
 }

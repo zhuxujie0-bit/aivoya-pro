@@ -57,15 +57,20 @@ export class ImportYetiLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
     if (urlContainsSecret(url, configuration.apiKey)) {
       throw providerError('PROVIDER_REQUEST_INVALID', false)
     }
-    const response = await executeWithProviderTimeout<Response>({
+    const { response, payload } = await executeWithProviderTimeout<{ response: Response; payload: unknown }>({
       ...(input.signal ? { signal: input.signal } : {}),
       timeoutMs: configuration.requestTimeoutMs,
       ...(this.dependencies.scheduler ? { scheduler: this.dependencies.scheduler } : {}),
       timeoutError: () => providerError('PROVIDER_REQUEST_TIMEOUT', true),
-      operation: (signal) => fetchImportYeti(configuration, url, signal),
+      operation: async (signal) => {
+        const response = await fetchImportYeti(configuration, url, signal)
+        return {
+          response,
+          payload: response.ok ? await readImportYetiJson(response, configuration.apiKey) : undefined,
+        }
+      },
     })
     if (!response.ok) throw statusError('importyeti', response.status)
-    const payload = await readImportYetiJson(response, configuration.apiKey)
     if (response.status === 202 || hasPendingStatus(payload)) {
       throw providerError('PROVIDER_RESPONSE_INVALID', false)
     }

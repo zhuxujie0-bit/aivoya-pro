@@ -495,7 +495,12 @@ async function fetchWithTimeout(
 ): Promise<{ response: Response; payload: unknown }> {
   const now = readNow(configuration)
   const timeoutMs = effectiveTimeoutMs(configuration, budget, now, durableDeadline)
-  if (timeoutMs <= 0) throw polling ? requestTimeoutError() : submissionUnknownError()
+  if (timeoutMs <= 0) {
+    if (polling && durableDeadline && durableDeadline.getTime() <= now.getTime()) {
+      throw pollDeadlineError()
+    }
+    throw polling ? requestTimeoutError() : submissionUnknownError()
+  }
   const timeoutError = polling && durableDeadline
     && durableDeadline.getTime() - now.getTime() <= timeoutMs
     ? pollDeadlineError
