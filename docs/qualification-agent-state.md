@@ -3,9 +3,9 @@
 - Last updated: 2026-08-11 (Asia/Shanghai)
 - Branch: `feat/lieying-live-discovery-20260810`
 - Worktree: `.worktrees/lieying-live-discovery-20260810`
-- Current phase: Lieying live buyer discovery readiness; request-first durable shadow handoff complete
-- Current task: Live discovery item 1 complete — a request now exists before its discovery run.
-- Next eligible task: Register real ImportYeti and Outscraper executors behind an inactive, tenant-gated live-shadow boundary. Production activation remains a separate approval boundary.
+- Current phase: Lieying live buyer discovery readiness; request-first handoff and inactive live provider executors complete
+- Current task: Live discovery item 2 complete — real ImportYeti and Outscraper executors exist but are not registered or activated.
+- Next eligible task: Add bounded provider polling and timeout handling without registering production execution. Production activation remains a separate approval boundary.
 
 ## Completed tasks
 
@@ -33,12 +33,13 @@
 | DISCOVERY-004 | PASSED | `buyer.discovery.v1` uses the existing BackgroundJob/Outbox/JobRunner reliability substrate with an injected provider-neutral worker port. The processor supports retryable `PENDING`, cancellation checks, and progress reporting, but no real provider executor is registered or called by production. |
 | DISCOVERY-005 | PASSED | Explicitly constructed shadow orchestration executes ImportYeti and Outscraper concurrently, creates one deterministic tenant/profile/strategy-scoped run, preserves empty responses, attributes provider/normalization failures, withholds unsupported product-relevance timing, and optionally persists one complete graph through a tenant transaction. No route or worker registration changed. |
 | DISCOVERY-HANDOFF | PASSED | A strict credential-free request contract is accepted atomically with its BackgroundJob, Outbox row, and accepted event. Jobs carry only the request UUID; the worker validates tenant/job ownership before delegation; a canonical run is created only after execution and may bind immutably one-to-one to its request. Request-less D005 shadow persistence remains compatible. |
+| DISCOVERY-LIVE-PROVIDERS | PASSED | Explicitly constructed ImportYeti and Outscraper HTTP executors validate strict provider requests, keep credentials header-only, sanitize credential-bearing failures and abort reasons, reject credential echoes, classify provider status safely, and preserve pending responses. They are worker-local, unregistered, and incapable of CRM, campaign, outreach, or send mutations. |
 
 ## In progress
 
 | Task | Status | Evidence |
 | --- | --- | --- |
-| LIEYING-LIVE | IN_PROGRESS | Durable request-first handoff is complete. Provider execution, provider polling/timeouts, tenant flags, quotas, schedules, richer progress/cancellation, live-vs-legacy shadow comparison, real-tenant validation, cross-provider resolution, further adapters, and an activation report remain. |
+| LIEYING-LIVE | IN_PROGRESS | Durable request-first handoff and inactive ImportYeti/Outscraper execution are complete. Provider polling/timeouts, tenant flags, quotas, schedules, richer progress/cancellation, live-vs-legacy shadow comparison, real-tenant validation, cross-provider resolution, further adapters, and an activation report remain. |
 
 ## Blocked tasks
 
@@ -113,6 +114,8 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 | 2026-08-11 | DISCOVERY request-first regression/static gate | Contracts 18 files/79 tests, buyer qualification 19/141, database unit 11/49, worker 24/211, and focused Web discovery/legacy 18/148 passed. All five workspace typechecks and lints exited zero; Web retained eight pre-existing warnings and zero errors. Prisma validation and `git diff --check` passed. |
 | 2026-08-11 | DISCOVERY request-first PostgreSQL 16 | A fresh disposable loopback PostgreSQL 16 cluster applied the complete migration chain. Discovery request/job and run-binding integration suites passed 2 files/13 tests, covering atomic replay, rollback, ownership, RLS/grants, append-only requests, foreign-tenant rejection, immutable binding, and one request/one run. |
 | 2026-08-11 | Root script gate | 157/159 script tests passed. The two inherited environment/repository smoke failures remain: Docker is unavailable (`spawn docker ENOENT`), and the security smoke reports the same two pre-existing `.env.example` credential-like placeholders at lines 108 and 124 when run against the correct feature base. |
+| 2026-08-11 | Live provider executor TDD/review | Added unregistered ImportYeti and Outscraper executors plus shared sanitized error classification. Three scoped reviewer fix rounds closed credential-echo, abort-reason, URL-decoding, and safe-parameter findings; both provider reviews finished with zero open Critical, Important, or Minor findings. |
+| 2026-08-11 | Live provider executor regression/static gate | Worker discovery/processor suite passed 9 files/139 tests; contracts request/jobs suite passed 1 file/15 tests. Worker typecheck and lint passed; `git diff --check` passed. Registration and CRM/campaign/outreach/send scans returned no matches in the production wiring or new executor files. |
 
 ## Architectural decisions
 
@@ -142,6 +145,7 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 - Discovery acceptance is idempotent by tenant/request UUID. The immutable request, BackgroundJob, Outbox row, and accepted event commit atomically; the job payload contains only the request UUID and never provider credentials.
 - A discovery run is an execution result, not an input prerequisite. A durable request may bind to at most one run, replay cannot add or change a binding, and standalone D005 shadow runs may remain request-less.
 - The request execution boundary validates request ID, tenant ID, job ownership, and the strict request payload before provider-neutral delegation. It is not registered by the production worker.
+- Live ImportYeti and Outscraper executors are dependency-injected HTTP adapters only. Credentials remain constructor-injected and header-only; redirects are disabled, provider errors are sanitized, and credential-bearing response/URL data is rejected before results leave the adapter.
 - Discovery orchestration is a separately constructed shadow service. Provider calls run concurrently, but canonicalization is two-phase so one run fingerprint can cite all raw evidence before candidates bind to it. `PENDING`, failure, tenant mismatch, and cancellation never persist a partial graph.
 - Backend discovery adapters and orchestration live under the worker's discovery module, not the Web application. Trade normalization is injected explicitly; requesting trade data without a bound normalizer produces `NO_TRADE_NORMALIZER` rather than reaching into legacy Web code or fabricating output.
 - Cross-provider companies are not merged; only exact canonical IDs are deduplicated because corporate/entity resolution requires independent evidence.
@@ -165,7 +169,7 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 - Committee roles are not inferred from job titles; explicit role evidence is required, so sparse accounts legitimately retain gaps.
 - Account accessibility has no durable persistence or automatic assembler yet; it consumes explicit structured evidence and intentionally does not determine outreach eligibility.
 - VALUE-001 accepts explicit structured range assertions; it does not yet assemble annual demand from trade data because provider completeness is not proven, and free-form quantity/frequency units are compared exactly rather than converted.
-- Live discovery deliberately has no registered runtime provider executor, provider polling/timeout policy, tenant feature flag, or discovery quota entitlement yet. Those require explicit provider and commercial policy decisions.
+- Live discovery has real provider executor implementations but deliberately has no production registration, provider polling/timeout policy, tenant feature flag, or discovery quota entitlement yet. Those require explicit runtime and commercial policy decisions.
 - DISCOVERY-005 does not persist canonical trade evidence because no trade persistence store exists yet; its trade payload and relationship timelines are explicitly labeled non-durable.
 - The `buyer.discovery.v1` durable worker remains unregistered. DISCOVERY-005 and the request-first handoff provide shadow substrate only; they do not activate live provider execution, legacy shadow comparison, or commercial quota/scheduling policy.
 
@@ -178,4 +182,4 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 
 ## Next action
 
-Continue Lieying live discovery with real ImportYeti and Outscraper executor adapters behind an inactive, tenant-gated boundary, then add polling/timeouts before any live-shadow trial. This phase must remain incapable of CRM mutation, campaign enrollment, outreach, or sending. `VALUE-002` remains an independent eligible backend task.
+Continue Lieying live discovery with bounded provider polling and timeout handling while the real ImportYeti and Outscraper executors remain explicitly constructed, unregistered, and inactive. Tenant flags and quotas follow before any live-shadow trial. This phase must remain incapable of CRM mutation, campaign enrollment, outreach, or sending. `VALUE-002` remains an independent eligible backend task.
