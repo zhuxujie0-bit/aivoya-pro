@@ -201,6 +201,14 @@ Extend the live-provider error taxonomy with fixed messages only:
 
 None includes provider payloads, request data, remote IDs, URLs, credentials, abort reasons, or upstream prose.
 
+### Retryability propagation
+
+The existing shadow orchestrator currently wraps provider errors without a retryability field, so the eventual job boundary would classify a safe provider timeout as an unexpected terminal error. This slice closes that gap without activating the workflow.
+
+`BuyerDiscoveryShadowError` gains a boolean `retryable` field and an optional fixed `providerErrorCode`. When the orchestrator receives a structurally valid sanitized live-provider error, it copies only the fixed code and retryable flag; it does not retain the provider error as `cause`. Unknown provider exceptions become non-retryable `PROVIDER_EXECUTION_FAILED` with no cause or upstream text.
+
+`BuyerDiscoveryRequestExecution` translates a `BuyerDiscoveryShadowError` into a `JobExecutionError` using `providerErrorCode ?? code`, the same fixed value as its message, and the explicit retryable flag. Cancellation remains governed by the caller signal and existing JobRunner timeout fencing.
+
 ## ImportYeti Flow
 
 ImportYeti keeps its existing strict synchronous request mapping and successful payload behavior. Its injected configuration gains `requestTimeoutMs`, defaulting to 8 seconds, plus injectable timer functions for tests.
