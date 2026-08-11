@@ -95,6 +95,10 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
     { apiKey: API_KEY, endpoint: `https://user:password@importyeti.test/v1.0/powerquery/us-import/companies` },
     { apiKey: API_KEY, endpoint: `${ENDPOINT}&credential=${API_KEY}` },
     { apiKey: ESCAPED_API_KEY, endpoint: `${ENDPOINT}&credential=${encodeURIComponent(ESCAPED_API_KEY)}` },
+    { apiKey: API_KEY, endpoint: `${ENDPOINT}&api_token=value` },
+    { apiKey: API_KEY, endpoint: `${ENDPOINT}&session_token=value` },
+    { apiKey: API_KEY, endpoint: `${ENDPOINT}&api_secret=value` },
+    { apiKey: API_KEY, endpoint: `${ENDPOINT}#fragment` },
   ])('rejects invalid configuration before fetch', async ({ apiKey, endpoint }) => {
     const fetch = vi.fn()
 
@@ -102,6 +106,45 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
       .rejects.toMatchObject({ code: 'PROVIDER_CONFIGURATION_INVALID', providerId: 'importyeti', retryable: false })
     expect(fetch).not.toHaveBeenCalled()
   })
+
+  it('reports a non-string runtime API key as invalid configuration', async () => {
+    const fetch = vi.fn()
+    const provider = new ImportYetiLiveDiscoveryProvider({
+      apiKey: 12345 as unknown as string,
+      endpoint: ENDPOINT,
+      fetch,
+    })
+
+    await expect(provider.execute(executionInput({ product_description: 'industrial bearings' })))
+      .rejects.toMatchObject({ code: 'PROVIDER_CONFIGURATION_INVALID', providerId: 'importyeti' })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each(['monkey', 'donkey', 'hockey'])('accepts the safe endpoint parameter %s', async (parameter) => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ data: [] }))
+
+    await providerFor({ endpoint: `${ENDPOINT}&${parameter}=safe`, fetch })
+      .execute(executionInput({ product_description: 'industrial bearings' }))
+
+    expect(new URL(String(fetch.mock.calls[0]![0])).searchParams.get(parameter)).toBe('safe')
+  })
+
+  it.each(['product_description', 'supplier_country'] as const)(
+    'rejects when %s introduces the API key into the built URL',
+    async (field) => {
+      const apiKey = 'key/with reserved+chars'
+      const fetch = vi.fn()
+      const request = {
+        product_description: 'industrial bearings',
+        supplier_country: 'China',
+        [field]: apiKey,
+      }
+
+      await expect(providerFor({ apiKey, fetch }).execute(executionInput(request)))
+        .rejects.toMatchObject({ code: 'PROVIDER_REQUEST_INVALID', providerId: 'importyeti' })
+      expect(fetch).not.toHaveBeenCalled()
+    },
+  )
 
   it.each([
     [202, { data: [] }],
@@ -135,6 +178,16 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
 
     await expect(providerFor({ apiKey, fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
       .rejects.toMatchObject({ code: 'PROVIDER_RESPONSE_INVALID', providerId: 'importyeti', retryable: false })
+  })
+
+  it.each([
+    ['key/with reserved+chars', 'key%2Fwith%20reserved%2Bchars'],
+    ['key with spaces', 'key+with+spaces'],
+  ])('rejects a pending response containing a reversibly encoded API key', async (apiKey, echo) => {
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ status: 'pending', nested: { echo } }))
+
+    await expect(providerFor({ apiKey, fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
+      .rejects.toMatchObject({ code: 'PROVIDER_RESPONSE_INVALID', providerId: 'importyeti' })
   })
 
   it.each([

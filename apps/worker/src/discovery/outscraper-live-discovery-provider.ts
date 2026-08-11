@@ -6,6 +6,11 @@ import {
   classifyLiveProviderStatus,
   LiveDiscoveryProviderError,
 } from './live-discovery-provider-error.js'
+import {
+  containsEncodedSecret,
+  isCredentialLikeParameter,
+  urlContainsSecret,
+} from './live-discovery-provider-security.js'
 
 const DEFAULT_OUTSCRAPER_ENDPOINT = 'https://api.outscraper.cloud/google-maps-search'
 const DEFAULT_OUTSCRAPER_LIMIT = 25
@@ -14,12 +19,6 @@ const OUTSCRAPER_FIELDS = [
   'place_id', 'name', 'full_address', 'city', 'state', 'country',
   'site', 'phone', 'type', 'rating', 'reviews',
 ] as const
-const CREDENTIAL_PARAMETER_NAMES = new Set([
-  'key', 'apikey', 'xapikey', 'privatekey', 'secretkey', 'accesskey', 'accesskeyid',
-  'token', 'accesstoken', 'refreshtoken', 'idtoken', 'authorization', 'auth',
-  'secret', 'clientsecret', 'credential', 'credentials', 'password', 'passwd',
-])
-
 type OutscraperField = typeof OUTSCRAPER_FIELDS[number]
 
 interface OutscraperRequest {
@@ -58,7 +57,7 @@ export class OutscraperLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
     const response = await fetchOutscraper(configuration, url, input.signal)
     if (!response.ok && response.status !== 202) throw statusError(response.status)
     const payload = await readOutscraperJson(response)
-    if (payloadContainsSecret(payload, configuration.apiKey)) throw responseError()
+    if (containsEncodedSecret(payload, configuration.apiKey)) throw responseError()
     if (response.status === 202 || hasPendingStatus(payload)) return { state: 'PENDING', tenantId: input.tenantId }
 
     return {
@@ -194,54 +193,10 @@ function isOutscraperField(value: unknown): value is OutscraperField {
   return typeof value === 'string' && (OUTSCRAPER_FIELDS as readonly string[]).includes(value)
 }
 
-function isCredentialLikeParameter(key: string): boolean {
-  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '')
-  return CREDENTIAL_PARAMETER_NAMES.has(normalized)
-}
-
 function isAbortError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
 }
 
 function sanitizedAbortError(): DOMException {
   return new DOMException('The operation was aborted.', 'AbortError')
-}
-
-function payloadContainsSecret(payload: unknown, secret: string): boolean {
-  if (typeof payload === 'string') return payload.includes(secret)
-  if (payload === null || typeof payload === 'number' || typeof payload === 'boolean') {
-    return String(payload).includes(secret)
-  }
-  if (Array.isArray(payload)) return payload.some((item) => payloadContainsSecret(item, secret))
-  if (!isPlainRecord(payload)) return false
-  return Object.entries(payload).some(([key, value]) =>
-    key.includes(secret) || payloadContainsSecret(value, secret))
-}
-
-function urlContainsSecret(url: URL, secret: string): boolean {
-  if (url.toString().includes(secret)) return true
-  if (decodedComponentContainsSecret(url.hostname, secret)) return true
-  if (decodedComponentContainsSecret(url.pathname, secret)) return true
-  if (decodedFormQueryContainsSecret(url.search, secret)) return true
-  for (const [key, value] of url.searchParams) {
-    if (decodedComponentContainsSecret(key, secret) || decodedComponentContainsSecret(value, secret)) return true
-  }
-  return false
-}
-
-function decodedComponentContainsSecret(value: string, secret: string): boolean {
-  if (value.includes(secret)) return true
-  try {
-    return decodeURIComponent(value).includes(secret)
-  } catch {
-    return true
-  }
-}
-
-function decodedFormQueryContainsSecret(query: string, secret: string): boolean {
-  try {
-    return decodeURIComponent(query.replaceAll('+', ' ')).includes(secret)
-  } catch {
-    return true
-  }
 }

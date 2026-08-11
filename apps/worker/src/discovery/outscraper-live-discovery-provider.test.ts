@@ -196,7 +196,7 @@ describe('OutscraperLiveDiscoveryProvider', () => {
     const fetch = responseFetch({ data: [] })
     const provider = new OutscraperLiveDiscoveryProvider({
       apiKey: API_KEY,
-      endpoint: 'https://outscraper.test/google-maps-search?monkey=banana',
+      endpoint: 'https://outscraper.test/google-maps-search?monkey=banana&donkey=carrot&hockey=puck',
       fetch: fetch as typeof globalThis.fetch,
     })
 
@@ -204,7 +204,25 @@ describe('OutscraperLiveDiscoveryProvider', () => {
 
     const url = new URL(String(fetch.mock.calls[0]![0]))
     expect(url.searchParams.get('monkey')).toBe('banana')
+    expect(url.searchParams.get('donkey')).toBe('carrot')
+    expect(url.searchParams.get('hockey')).toBe('puck')
   })
+
+  it.each(['api_token', 'session_token', 'api_secret'])(
+    'rejects the credential-like endpoint parameter %s',
+    async (parameter) => {
+      const fetch = responseFetch({ data: [] })
+      const provider = new OutscraperLiveDiscoveryProvider({
+        apiKey: API_KEY,
+        endpoint: `https://outscraper.test/google-maps-search?${parameter}=value`,
+        fetch: fetch as typeof globalThis.fetch,
+      })
+
+      await expect(provider.execute(executionInput({ query: 'bearing distributors' })))
+        .rejects.toMatchObject({ code: 'PROVIDER_CONFIGURATION_INVALID', providerId: 'outscraper' })
+      expect(fetch).not.toHaveBeenCalled()
+    },
+  )
 
   it.each([
     { apiKey: '   ' },
@@ -317,6 +335,18 @@ describe('OutscraperLiveDiscoveryProvider', () => {
       name: 'LiveDiscoveryProviderError', code: 'PROVIDER_RESPONSE_INVALID', providerId: 'outscraper', retryable: false,
     })
     await expect(promise).rejects.toSatisfy((error: unknown) => String(error).includes(apiKey) === false)
+  })
+
+  it.each([
+    ['key/with reserved+chars', 'key%2Fwith%20reserved%2Bchars'],
+    ['key with spaces', 'key+with+spaces'],
+  ])('rejects a pending payload containing a reversibly encoded API key', async (apiKey, echo) => {
+    const fetch = responseFetch({ status: 'pending', data: [{ debug: echo }] })
+    const provider = providerForApiKey(fetch, apiKey)
+
+    await expect(provider.execute(executionInput({ query: 'bearing distributors' }))).rejects.toMatchObject({
+      code: 'PROVIDER_RESPONSE_INVALID', providerId: 'outscraper', retryable: false,
+    })
   })
 
   it.each([

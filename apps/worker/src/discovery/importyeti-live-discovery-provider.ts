@@ -7,6 +7,11 @@ import {
   LiveDiscoveryProviderError,
   type LiveDiscoveryProviderErrorCode,
 } from './live-discovery-provider-error.js'
+import {
+  containsEncodedSecret,
+  isCredentialLikeParameter,
+  urlContainsSecret,
+} from './live-discovery-provider-security.js'
 
 const DEFAULT_IMPORTYETI_ENDPOINT = 'https://data.importyeti.com/v1.0/powerquery/us-import/companies'
 const IMPORTYETI_LICENSE = 'ImportYeti trade-data response; retain normalized buyer evidence according to provider agreement.'
@@ -37,6 +42,9 @@ export class ImportYetiLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
     const configuration = validateImportYetiConfiguration(this.dependencies)
     const request = parseImportYetiRequest(input.request)
     const url = buildImportYetiUrl(configuration.endpoint, request)
+    if (urlContainsSecret(url, configuration.apiKey)) {
+      throw providerError('PROVIDER_REQUEST_INVALID', false)
+    }
     const response = await fetchImportYeti(configuration, url, input.signal)
     if (!response.ok && response.status !== 202) throw statusError('importyeti', response.status)
     const payload = await readImportYetiJson(response, configuration.apiKey)
@@ -57,7 +65,7 @@ export class ImportYetiLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
 function validateImportYetiConfiguration(
   dependencies: ImportYetiLiveDiscoveryProviderDependencies,
 ): ImportYetiConfiguration {
-  const apiKey = dependencies.apiKey.trim()
+  const apiKey = typeof dependencies.apiKey === 'string' ? dependencies.apiKey.trim() : ''
   if (!apiKey) throw providerError('PROVIDER_CONFIGURATION_INVALID', false)
 
   let endpoint: URL
@@ -66,8 +74,9 @@ function validateImportYetiConfiguration(
   } catch {
     throw providerError('PROVIDER_CONFIGURATION_INVALID', false)
   }
-  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password
-    || containsUrlCredential(endpoint, apiKey)) {
+  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.hash
+    || Array.from(endpoint.searchParams.keys()).some(isCredentialLikeParameter)
+    || urlContainsSecret(endpoint, apiKey)) {
     throw providerError('PROVIDER_CONFIGURATION_INVALID', false)
   }
   return { apiKey, endpoint, fetch: dependencies.fetch }
@@ -127,7 +136,7 @@ async function readImportYetiJson(response: Response, apiKey: string): Promise<u
   const payload = await response.json().catch(() => {
     throw providerError('PROVIDER_RESPONSE_INVALID', false)
   })
-  if (containsCredential(payload, apiKey)) {
+  if (containsEncodedSecret(payload, apiKey)) {
     throw providerError('PROVIDER_RESPONSE_INVALID', false)
   }
   return payload
@@ -167,23 +176,4 @@ function isAbortError(error: unknown): boolean {
 
 function sanitizedAbortError(): DOMException {
   return new DOMException('The operation was aborted.', 'AbortError')
-}
-
-function containsUrlCredential(endpoint: URL, apiKey: string): boolean {
-  const serialized = endpoint.toString()
-  try {
-    return serialized.includes(apiKey) || decodeURIComponent(serialized).includes(apiKey)
-  } catch {
-    return serialized.includes(apiKey)
-  }
-}
-
-function containsCredential(value: unknown, apiKey: string): boolean {
-  if (typeof value === 'string') return value.includes(apiKey)
-  if (Array.isArray(value)) return value.some((item) => containsCredential(item, apiKey))
-  if (!isPlainRecord(value)) {
-    const serialized = JSON.stringify(value)
-    return typeof serialized === 'string' && serialized.includes(apiKey)
-  }
-  return Object.entries(value).some(([key, item]) => key.includes(apiKey) || containsCredential(item, apiKey))
 }
