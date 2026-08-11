@@ -81,7 +81,15 @@ This slice is implemented in an isolated backend branch. It defines provider-neu
 | Task | Deliverable | Dependency | Status |
 | --- | --- | --- | --- |
 | VALUE-001 | Evidence-supported opportunity value ranges | Stable product, account, and trade facts | PASSED |
-| VALUE-002 | Explainable competitive displacement intelligence | VALUE-001, MATCH-003, TRADE-003 | NOT_STARTED |
+| VALUE-002 | Explainable competitive displacement intelligence | VALUE-001, MATCH-003, TRADE-003 | PASSED |
+
+### VALUE-002 verification evidence and boundary
+
+VALUE-002 is a pure, versioned shadow comparator over caller-supplied, structured seller and incumbent facts. It binds the tenant, buyer, product-profile version/fingerprint, caller evaluation timestamp, normalized evidence metadata, comparison results, and stable fingerprints. It has no provider, persistence, production-scoring, UI, CRM, campaign, lifecycle, outreach, or send integration. It emits only deterministic `ADVANTAGE`, `DISADVANTAGE`, `PARITY`, `GAP`, or `CONSTRAINT` findings plus the four-factor incumbent-stability state; it cannot emit a recommendation, action, eligibility decision, probability, score, rank, or point estimate.
+
+Fresh VALUE-002 evidence on 2026-08-11: contracts passed 19 files/92 tests; buyer qualification passed 21 files/176 tests; all workspace typechecks and builds passed; all workspace lints completed with zero errors (the web workspace retains eight pre-existing unused-disable warnings); and both `git diff --check origin/main...HEAD` and `git diff --check` passed. Source-only scans of the new contract/comparator/export files found no current-time or randomness source, provider/network call, persistence write, action/probability/point-estimate field, or UI/CRM/campaign/send wiring. The full package test run also passed contracts 92, config 14, observability 25, provider SDK 17, database 49, API client 20, agent contracts 16, buyer qualification 176, API 82, and worker 199 tests. The web suite was not green in this environment: three unrelated five-second timeouts occurred in existing Inbox, WhatsApp Unibox, and lead-score Prisma tests. The root `npm run test` script gate also remains non-green before package suites because Docker is unavailable (`spawn docker ENOENT`) and its security smoke reports `SECURITY_BASE_REF_INVALID`.
+
+Limitations: the comparator accepts only explicit, structured evidence and exact compatible units/bases; it performs no conversion, fuzzy/semantic inference, provider retrieval, persistence, or commercial calibration. `CAL-001` must create a human-reviewed qualification dataset before any calibration work; `CAL-002` additionally requires real attributed outcomes. Neither is authorized by this slice.
 
 ## Calibration and activation
 
