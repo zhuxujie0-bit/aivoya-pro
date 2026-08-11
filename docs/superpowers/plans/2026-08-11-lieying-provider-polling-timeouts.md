@@ -514,7 +514,6 @@ overallDeadlineMs?: number
 submissionLeaseMs?: number
 now?: () => Date
 scheduler?: LiveDiscoveryTimerScheduler
-leaseToken?: () => string
 ```
 
 Assert:
@@ -555,7 +554,7 @@ const DEFAULT_SUBMISSION_LEASE_MS = 15_000
 const pollDelayMs = (pollCount: number) => Math.min(1_000 * 2 ** pollCount, 8_000)
 ```
 
-Build the execution identity from tenant, durable discovery request, provider request, and request fingerprint. Reserve before HTTP. Never keep a DB transaction open across fetch or delay.
+Build the execution identity from tenant, durable discovery request, provider request, and request fingerprint. Reserve before HTTP and use only the lease token returned by `reserveSubmission`; the durable store is the sole token authority. Never keep a DB transaction open across fetch or delay.
 
 Initial submission timeout/network ambiguity must call `recordTerminal(...SUBMISSION_UNKNOWN...)` using the lease fence and throw fixed `PROVIDER_SUBMISSION_UNKNOWN`. Once a remote ID exists, never call the submission endpoint again.
 
