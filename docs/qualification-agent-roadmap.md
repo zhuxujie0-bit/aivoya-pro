@@ -47,6 +47,19 @@ This roadmap governs the backend-only buyer intelligence and qualification loop.
 | DISCOVERY-004 | Durable `buyer.discovery.v1` job execution, polling, quotas, retries, cancellation, and idempotency | DISCOVERY-003 | PASSED |
 | DISCOVERY-005 | Read-only discovery orchestration from product strategy through canonical candidates and timing inputs | DISCOVERY-002, DISCOVERY-003, DISCOVERY-004 | PASSED |
 
+## Market/search strategy and feedback lineage
+
+This slice is implemented in an isolated backend branch. It defines provider-neutral market/search artifacts and a reviewed handoff boundary; it does not activate provider execution, campaigns, CRM transitions, sending, scoring, or autonomous learning.
+
+| Task | Deliverable | Dependency | Status |
+| --- | --- | --- | --- |
+| MARKET-001 | Strict market brief, buyer search strategy, and signal-change contracts | QUAL-005 | PASSED |
+| MARKET-002 | Deterministic builders with full evidence-closure freshness checks | MARKET-001 | PASSED |
+| MARKET-003 | Guanlan schemas, typed lineage inputs, stop fixtures, and semantic validation | MARKET-001; MARKET-002 | PASSED |
+| MARKET-004 | Tenant-scoped immutable brief/strategy versions and discovery bindings | MARKET-001 | PASSED |
+| MARKET-005 | Strict strategy compiler and read→compile→bind discovery handoff | MARKET-004 | PASSED |
+| MARKET-006 | Append-only qualification feedback and normalized outcome lineage | MARKET-004 | PASSED |
+
 ## Product and buyer understanding
 
 | Task | Deliverable | Dependency | Status |

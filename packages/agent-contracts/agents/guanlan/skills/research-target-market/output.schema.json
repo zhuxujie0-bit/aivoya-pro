@@ -2,6 +2,187 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "guanlan/research-target-market output",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" }
-  ]
+    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" },
+    {
+      "type": "object",
+      "if": {
+        "properties": { "status": { "const": "completed" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": { "data": { "$ref": "#/$defs/market_brief" } }
+      }
+    },
+    {
+      "type": "object",
+      "if": { "properties": { "status": { "const": "stopped" } }, "required": ["status"] },
+      "then": { "properties": { "data": { "$ref": "#/$defs/stop_data" } } }
+    }
+  ],
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+    "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "evidence_ref_ids": {
+      "type": "array",
+      "maxItems": 500,
+      "items": { "$ref": "#/$defs/id" }
+    },
+    "state": { "enum": ["CONFIRMED", "UNKNOWN", "CONTRADICTED", "STALE"] },
+    "stop_data": {
+      "type": "object", "additionalProperties": false,
+      "required": ["reason_code", "failure_categories", "summary"],
+      "properties": {
+        "reason_code": { "enum": ["missing_profile", "stale_evidence", "tenant_mismatch", "budget_overflow"] },
+        "failure_categories": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["missing_profile", "stale_evidence", "tenant_mismatch", "budget_overflow"] } },
+        "summary": { "$ref": "#/$defs/text" }
+      }
+    },
+    "freshness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["captured_at", "max_age_days"],
+      "properties": {
+        "captured_at": { "type": "string", "format": "date-time" },
+        "observed_from": { "type": "string", "format": "date" },
+        "observed_to": { "type": "string", "format": "date" },
+        "max_age_days": { "type": "integer", "minimum": 0, "maximum": 3650 }
+      }
+    },
+    "statement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "statement", "evidence_refs"],
+      "properties": {
+        "state": { "$ref": "#/$defs/state" },
+        "statement": { "$ref": "#/$defs/text" },
+        "reason": { "$ref": "#/$defs/text" },
+        "evidence_refs": { "$ref": "#/$defs/evidence_ref_ids" }
+      },
+      "allOf": [{ "if": { "properties": { "state": { "enum": ["CONFIRMED", "CONTRADICTED"] } } }, "then": { "properties": { "evidence_refs": { "type": "array", "minItems": 1 } } } }]
+    },
+    "hypothesis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "reason", "evidence_refs"],
+      "properties": {
+        "state": { "$ref": "#/$defs/state" },
+        "reason": { "$ref": "#/$defs/text" },
+        "evidence_refs": { "$ref": "#/$defs/evidence_ref_ids" }
+      },
+      "allOf": [{ "if": { "properties": { "state": { "enum": ["CONFIRMED", "CONTRADICTED"] } } }, "then": { "properties": { "evidence_refs": { "type": "array", "minItems": 1 } } } }]
+    },
+    "market_brief": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_type",
+        "schema_version",
+        "version",
+        "fingerprint",
+        "tenant_id",
+        "product_id",
+        "product_profile_version",
+        "product_profile_fingerprint",
+        "target_geographies",
+        "excluded_geographies",
+        "buyer_archetypes",
+        "applications",
+        "demand_patterns",
+        "vocabulary",
+        "negative_terms",
+        "disqualifiers",
+        "timing_hypotheses",
+        "constraints",
+        "assumptions",
+        "inclusion_rules",
+        "exclusion_rules",
+        "freshness",
+        "evidence_refs"
+      ],
+      "properties": {
+        "artifact_type": { "const": "market_brief" },
+        "schema_version": { "const": "market-brief/v1" },
+        "version": { "type": "string", "pattern": "^market-brief/\\d+\\.\\d+\\.\\d+$" },
+        "fingerprint": { "$ref": "#/$defs/fingerprint" },
+        "tenant_id": { "$ref": "#/$defs/id" },
+        "product_id": { "$ref": "#/$defs/id" },
+        "product_profile_version": { "type": "string", "pattern": "^product-profile/\\d+\\.\\d+\\.\\d+$" },
+        "product_profile_fingerprint": { "$ref": "#/$defs/fingerprint" },
+        "target_geographies": { "$ref": "#/$defs/text_array_500" },
+        "excluded_geographies": { "$ref": "#/$defs/text_array_500" },
+        "buyer_archetypes": { "$ref": "#/$defs/text_array_100" },
+        "applications": { "$ref": "#/$defs/text_array_500" },
+        "demand_patterns": { "$ref": "#/$defs/text_array_500" },
+        "vocabulary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["exact_terms", "synonyms", "local_language_terms", "hs_codes"],
+          "properties": {
+            "exact_terms": { "$ref": "#/$defs/text_array_1000" },
+            "synonyms": { "$ref": "#/$defs/text_array_1000" },
+            "local_language_terms": {
+              "type": "array",
+              "maxItems": 200,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["language", "terms"],
+                "properties": {
+                  "language": { "type": "string", "pattern": "^[a-z]{2}(?:-[A-Z]{2})?$" },
+                  "terms": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "items": { "$ref": "#/$defs/text" }
+                  }
+                }
+              }
+            },
+            "hs_codes": {
+              "type": "array",
+              "maxItems": 500,
+              "items": { "type": "string", "pattern": "^\\d{2,10}$" }
+            }
+          }
+        },
+        "negative_terms": { "$ref": "#/$defs/text_array_1000" },
+        "disqualifiers": { "$ref": "#/$defs/text_array_500" },
+        "timing_hypotheses": {
+          "type": "array",
+          "maxItems": 500,
+          "items": { "$ref": "#/$defs/hypothesis" }
+        },
+        "constraints": {
+          "type": "array",
+          "maxItems": 500,
+          "items": { "$ref": "#/$defs/hypothesis" }
+        },
+        "assumptions": {
+          "type": "array",
+          "maxItems": 500,
+          "items": { "$ref": "#/$defs/statement" }
+        },
+        "inclusion_rules": { "$ref": "#/$defs/text_array_500" },
+        "exclusion_rules": { "$ref": "#/$defs/text_array_500" },
+        "freshness": { "$ref": "#/$defs/freshness" },
+        "evidence_refs": { "$ref": "#/$defs/evidence_ref_ids" }
+      }
+    },
+    "text_array_100": {
+      "type": "array",
+      "maxItems": 100,
+      "items": { "$ref": "#/$defs/text" }
+    },
+    "text_array_500": {
+      "type": "array",
+      "maxItems": 500,
+      "items": { "$ref": "#/$defs/text" }
+    },
+    "text_array_1000": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": { "$ref": "#/$defs/text" }
+    }
+  }
 }

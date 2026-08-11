@@ -51,6 +51,97 @@ model SearchSource {
   @@index([tenantId, providerId])
 }
 
+model MarketBriefArtifact {
+  id                       String   @id
+  tenantId                 String
+  productId                String
+  productProfileVersion    String
+  productProfileFingerprint String
+  version                  String
+  fingerprint              String
+  canonicalJson            Json
+  evidenceRefs             Json
+  createdAt                DateTime @default(now())
+
+  @@unique([tenantId, productId, version])
+  @@index([tenantId, productId, version])
+}
+
+model BuyerSearchStrategyArtifact {
+  id                       String   @id
+  tenantId                 String
+  productId                String
+  productProfileVersion    String
+  productProfileFingerprint String
+  marketBriefVersion       String
+  marketBriefFingerprint   String
+  version                  String
+  fingerprint              String
+  canonicalJson            Json
+  evidenceRefs             Json
+  createdAt                DateTime @default(now())
+
+  @@unique([tenantId, productId, version])
+  @@index([tenantId, productId, version])
+}
+
+model DiscoveryStrategyBinding {
+  id                       String   @id
+  tenantId                String
+  discoveryRunId           String
+  productId               String
+  productProfileVersion    String
+  productProfileFingerprint String
+  marketBriefVersion       String
+  marketBriefFingerprint   String
+  strategyVersion          String
+  strategyFingerprint      String
+  createdAt                DateTime @default(now())
+
+  @@unique([tenantId, discoveryRunId])
+  @@index([tenantId, productId, createdAt])
+}
+
+model QualificationFeedbackLineage {
+  id                        String   @id
+  tenantId                  String
+  leadId                    String
+  artifactType              String
+  artifactId                String
+  artifactVersion           String
+  artifactFingerprint       String
+  parentArtifactType        String?
+  parentArtifactId          String?
+  parentArtifactVersion     String?
+  parentArtifactFingerprint String?
+  metadata                  Json
+  createdAt                 DateTime @default(now())
+
+  @@unique([tenantId, leadId, artifactType, artifactId, artifactVersion, artifactFingerprint], map: "QualificationFeedbackLineage_idempotency_key")
+  @@unique([tenantId, leadId, artifactType, artifactId, artifactVersion], map: "QualificationFeedbackLineage_immutable_version_key")
+  @@index([tenantId, leadId, createdAt, id], map: "QualificationFeedbackLineage_tenant_lead_chronology_idx")
+  @@index([tenantId, leadId, parentArtifactType, parentArtifactId, parentArtifactVersion, parentArtifactFingerprint], map: "QualificationFeedbackLineage_parent_identity_idx")
+}
+
+model NormalizedOutcomeEvent {
+  id              String   @id
+  tenantId        String
+  leadId          String
+  contactId       String?
+  campaignId      String?
+  channel         String
+  outcomeType     String
+  providerEventId String
+  confidence      Float
+  observedAt      DateTime
+  rawEventPayload Json
+  evidenceRefs    Json
+  createdAt       DateTime @default(now())
+
+  @@unique([tenantId, providerEventId], map: "NormalizedOutcomeEvent_tenant_provider_event_key")
+  @@index([tenantId, leadId, observedAt, id], map: "NormalizedOutcomeEvent_tenant_lead_chronology_idx")
+}
+
 model Company {
   id             String   @id
   tenantId       String   @default("default")

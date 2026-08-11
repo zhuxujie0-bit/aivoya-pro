@@ -7,6 +7,21 @@
 - Current task: None — `DISCOVERY-005` passed.
 - Next eligible task: `VALUE-002 — Explainable competitive displacement intelligence`; live discovery route/worker/provider activation remains a human-approval boundary.
 
+## Parallel market/search strategy slice
+
+Implemented and review-approved in the isolated worktree `/Users/winstonsu/aivoya-pro/.worktrees/market-search-strategy` on branch `feat/market-search-strategy-20260810`. This branch is intentionally separate from the active Discovery 001 worktree above.
+
+| Deliverable | Status | Evidence |
+| --- | --- | --- |
+| Market brief/search strategy/signal proposal contracts | PASSED | Strict schemas, fingerprint bindings, evidence/freshness rules, and 60 contract tests passed. |
+| Deterministic market/search builders | PASSED | Focused builder tests 23/23 and full buyer-qualification suite 144/144 passed; nested evidence closure is enforced. |
+| Guanlan domain boundary | PASSED | 16 agent-contract tests passed; 8 agents, 24 skills, and 48 fixtures validated. |
+| Durable market/search persistence | PASSED | Prisma-backed append-only version repository tests 2/2 passed; migration diff is empty and Prisma schema validates. |
+| Discovery handoff | PASSED | Compiler/handoff tests 16/16 passed; strict freshness/evidence/budget/lineage gates and no-provider-fetch handoff verified. |
+| Feedback lineage | PASSED | Domain/repository tests 5/5 passed; all 13 normalized outcome types including `UNKNOWN`, raw payload preservation, tenant isolation, and append-only database guards verified. |
+
+This slice is not production learning. Feedback records are append-only evidence for future human-reviewed calibration; no live scoring, campaign, CRM, send, or automatic recalibration path consumes them.
+
 ## Completed tasks
 
 | Task | Status | Evidence |

@@ -56,6 +56,35 @@ function formatAjvErrors(errors = []) {
   }).join("; ")
 }
 
+export function validateGuanlanInputSemantics(skillId, input) {
+  if (!skillId.startsWith("guanlan/") || !input?.context || !input?.data) return []
+  const issues = []
+  const refs = Object.entries(input.data).filter(([, value]) => value && typeof value === "object" && !Array.isArray(value) && typeof value.artifact_type === "string")
+  const tenantIds = new Set(refs.map(([, ref]) => ref.tenant_id))
+  const productIds = new Set(refs.map(([, ref]) => ref.product_id))
+  if (tenantIds.size > 1 || [...tenantIds].some((tenantId) => tenantId !== input.context.tenant_id)) issues.push("tenant_id lineage mismatch")
+  if (productIds.size > 1) issues.push("product_id lineage mismatch")
+  const profileRef = input.data.profile_ref
+  if (profileRef && profileRef.version !== `product-profile/${input.context.product_profile_version}`) issues.push("product_profile_version lineage mismatch")
+  return issues
+}
+
+export function validateGuanlanOutputSemantics(skillId, output) {
+  if (!skillId.startsWith("guanlan/") || output?.status !== "completed" || !output.data) return []
+  const issues = []
+  const freshness = output.data.freshness
+  if (freshness?.observed_from && freshness?.observed_to && freshness.observed_from > freshness.observed_to) issues.push("observed_from must not be after observed_to")
+  const envelopeEvidenceIds = new Set((output.evidence_refs ?? []).map((ref) => ref.id))
+  const referencedIds = []
+  if (Array.isArray(output.data.evidence_refs)) referencedIds.push(...output.data.evidence_refs)
+  for (const collectionName of ["timing_hypotheses", "constraints", "assumptions"]) {
+    for (const item of output.data[collectionName] ?? []) referencedIds.push(...(item.evidence_refs ?? []))
+  }
+  const unresolved = [...new Set(referencedIds)].filter((id) => !envelopeEvidenceIds.has(id))
+  if (unresolved.length > 0) issues.push(`unresolved evidence_refs: ${unresolved.join(",")}`)
+  return issues
+}
+
 function canReach(graph, starts, goal) {
   const queue = [...starts]
   const visited = new Set()
@@ -148,6 +177,10 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
         const fixture = await json(path.join(fixtureRoot, fixtureFile))
         if (!validateOutput(fixture)) {
           fail("FIXTURE_SCHEMA_INVALID", `${skillId}/${fixtureFile}: ${formatAjvErrors(validateOutput.errors)}`)
+        }
+        if (skillId.startsWith("guanlan/")) {
+          const semanticIssues = validateGuanlanOutputSemantics(skillId, fixture)
+          if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
         }
         if (fixture.skill_id !== skillId) fail("FIXTURE_SKILL_MISMATCH", `${skillId}/${fixtureFile}`)
         if (fixtureFile === "success.json" && fixture.status !== "completed") fail("INVALID_SUCCESS_FIXTURE", skillId)

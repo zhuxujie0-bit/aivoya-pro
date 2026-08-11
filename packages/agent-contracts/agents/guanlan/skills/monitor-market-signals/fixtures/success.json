@@ -2,18 +2,43 @@
   "status": "completed",
   "skill_id": "guanlan/monitor-market-signals",
   "data": {
-    "artifact_id": "artifact-guanlan-monitor-market-signals",
-    "artifact_type": "market_signal_change",
-    "summary": "Completed monitor-market-signals with traceable evidence."
+    "artifact_type": "market_signal_change_proposal",
+    "schema_version": "market-signal-change-proposal/v1",
+    "proposal_id": "proposal-pump-demand-2026-08-10",
+    "status": "REVIEW_REQUIRED",
+    "tenant_id": "tenant-acme",
+    "product_id": "product-industrial-pumps",
+    "product_profile_version": "product-profile/1.0.0",
+    "product_profile_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "market_brief_version": "market-brief/1.0.0",
+    "market_brief_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "search_strategy_version": "buyer-search-strategy/1.0.0",
+    "search_strategy_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "changed_assumption": {
+      "before": "UNKNOWN",
+      "after": "CONFIRMED",
+      "statement": "Dutch food processing integrators show increased demand before autumn maintenance shutdowns."
+    },
+    "affected_artifacts": [
+      "product-profile/1.0.0",
+      "market-brief/1.0.0",
+      "buyer-search-strategy/1.0.0"
+    ],
+    "evidence_refs": ["ev-market-signal-2026-08-10"],
+    "uncertainty": "The signal is confirmed for the observed segment but may not generalize beyond Dutch food processing integrators.",
+    "recommended_action": "Review the active market brief and search strategy; do not activate changes automatically.",
+    "observed_at": "2026-08-10T06:00:00Z"
   },
   "evidence_refs": [
     {
-      "id": "ev-guanlan-monitor-market-signals",
-      "source_type": "human",
-      "source_id": "source-guanlan-monitor-market-signals",
-      "claim": "Validated evidence supports market_signal_change.",
-      "captured_at": "2026-08-07T03:00:00Z",
-      "confidence": 0.9
+      "id": "ev-market-signal-2026-08-10",
+      "source_type": "trade",
+      "source_id": "trade-signal-nl-pumps-2026-08-10",
+      "claim": "Recent shipment cadence indicates increased sanitary pump demand among Dutch food processing integrators.",
+      "captured_at": "2026-08-10T06:15:00Z",
+      "observed_at": "2026-08-10T06:00:00Z",
+      "expires_at": "2026-09-09T06:15:00Z",
+      "confidence": 0.91
     }
   ],
   "telemetry": {
