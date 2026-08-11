@@ -27,6 +27,7 @@ export interface DiscoveryTenantTransactionRunner {
 }
 
 export interface PostgresDiscoveryShadowPersistenceDependencies {
+  discoveryRequestId?: string
   store?: Pick<DiscoveryStore, 'persist'>
   transactionRunner?: DiscoveryTenantTransactionRunner
 }
@@ -47,6 +48,7 @@ export function createPostgresDiscoveryShadowPersistencePort(
     async persist(input: DiscoveryShadowPersistenceInput) {
       assertTenantScope(context.tenantId, input)
       return transactionRunner(context, (transaction) => store.persist(transaction, context, {
+        ...(dependencies.discoveryRequestId ? { discoveryRequestId: dependencies.discoveryRequestId } : {}),
         evidence: input.evidence,
         run: input.run,
         candidates: input.candidates,

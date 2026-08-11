@@ -51,6 +51,70 @@ describe('DiscoveryStore PostgreSQL persistence', () => {
       ]))
   })
 
+  it('binds a completed discovery run to its durable request', async () => {
+    const fixture = discoveryFixture(tenantId, '-bound')
+    const discoveryRequestId = await createDiscoveryRequest(tenantId, '-bound')
+
+    await withTenantTransaction(context(), (tx) => store.persist(tx, context(), {
+      ...fixture,
+      discoveryRequestId,
+    }))
+
+    await expect(admin.buyerDiscoveryRun.findUniqueOrThrow({
+      where: { id: fixture.run.id },
+      select: { discoveryRequestId: true },
+    })).resolves.toEqual({ discoveryRequestId })
+  })
+
+  it('rejects a request from another tenant before writing discovery evidence', async () => {
+    const outsider = await admin.tenant.create({ data: {
+      slug: `discovery-request-outsider-${randomUUID()}`, name: 'Discovery request outsider', createdById: actorId,
+    } })
+    const discoveryRequestId = await createDiscoveryRequest(outsider.id, '-foreign')
+    const fixture = discoveryFixture(tenantId, '-foreign')
+
+    await expect(withTenantTransaction(context(), (tx) => store.persist(tx, context(), {
+      ...fixture,
+      discoveryRequestId,
+    }))).rejects.toMatchObject({ code: 'DISCOVERY_REQUEST_NOT_FOUND' })
+    await expect(admin.buyerDiscoveryRawEvidence.count({
+      where: { id: { in: fixture.evidence.map(({ id }) => id) } },
+    })).resolves.toBe(0)
+  })
+
+  it('rejects a second distinct run for the same durable request', async () => {
+    const discoveryRequestId = await createDiscoveryRequest(tenantId, '-single-run')
+    const first = discoveryFixture(tenantId, '-single-run-first')
+    const second = discoveryFixture(tenantId, '-single-run-second')
+    await withTenantTransaction(context(), (tx) => store.persist(tx, context(), { ...first, discoveryRequestId }))
+
+    await expect(withTenantTransaction(context(), (tx) => store.persist(tx, context(), {
+      ...second,
+      discoveryRequestId,
+    }))).rejects.toMatchObject({ code: 'DISCOVERY_REQUEST_RUN_MISMATCH' })
+  })
+
+  it('rejects changing or adding a durable request binding during replay', async () => {
+    const firstRequestId = await createDiscoveryRequest(tenantId, '-replay-first')
+    const secondRequestId = await createDiscoveryRequest(tenantId, '-replay-second')
+    const bound = discoveryFixture(tenantId, '-replay-bound')
+    const unbound = discoveryFixture(tenantId, '-replay-unbound')
+    await withTenantTransaction(context(), (tx) => store.persist(tx, context(), {
+      ...bound,
+      discoveryRequestId: firstRequestId,
+    }))
+    await withTenantTransaction(context(), (tx) => store.persist(tx, context(), unbound))
+
+    await expect(withTenantTransaction(context(), (tx) => store.persist(tx, context(), {
+      ...bound,
+      discoveryRequestId: secondRequestId,
+    }))).rejects.toMatchObject({ code: 'DISCOVERY_REQUEST_RUN_MISMATCH' })
+    await expect(withTenantTransaction(context(), (tx) => store.persist(tx, context(), {
+      ...unbound,
+      discoveryRequestId: secondRequestId,
+    }))).rejects.toMatchObject({ code: 'DISCOVERY_REQUEST_RUN_MISMATCH' })
+  })
+
   it('rejects mixed-tenant raw evidence before any graph row is persisted', async () => {
     const fixture = discoveryFixture(tenantId)
     const foreignEvidence = createRawDiscoveryEvidence({
@@ -107,20 +171,47 @@ describe('DiscoveryStore PostgreSQL persistence', () => {
   function context(): TenantTransactionContext {
     return { tenantId, actorId, requestId: randomUUID() }
   }
+
+  async function createDiscoveryRequest(requestTenantId: string, suffix: string): Promise<string> {
+    const id = randomUUID()
+    const job = await admin.backgroundJob.create({ data: {
+      tenantId: requestTenantId,
+      type: 'buyer.discovery.v1',
+      businessKey: `discovery-store-request:${id}`,
+      requestedById: actorId,
+      requestId: randomUUID(),
+      input: { discoveryRequestId: id },
+    } })
+    await admin.buyerDiscoveryRequest.create({ data: {
+      id,
+      tenantId: requestTenantId,
+      backgroundJobId: job.id,
+      requestedById: actorId,
+      schemaVersion: 'buyer-discovery/request-v1',
+      requestFingerprint: 'e'.repeat(64),
+      productQualificationProfileVersion: `profile/1${suffix}`,
+      productQualificationProfileFingerprint: 'a'.repeat(64),
+      searchStrategyVersion: `buyer-search/1${suffix}`,
+      searchStrategyFingerprint: 'b'.repeat(64),
+      requestedAt: new Date('2026-08-11T01:00:00.000Z'),
+      providerPlan: [],
+    } })
+    return id
+  }
 })
 
-function discoveryFixture(tenantId: string) {
+function discoveryFixture(tenantId: string, suffix = '') {
   const first = createRawDiscoveryEvidence({
-    tenantId, providerId: 'importyeti', providerRecordId: 'buyer-1', payload: { importer: 'Acme Importers', country: 'US' },
+    tenantId, providerId: 'importyeti', providerRecordId: `buyer-1${suffix}`, payload: { importer: `Acme Importers${suffix}`, country: 'US' },
     retrievedAt: '2026-08-10T00:00:00.000Z', evidence: {
-      tenantId, referenceKind: 'canonical', sourceType: 'trade', sourceId: 'buyer-1',
+      tenantId, referenceKind: 'canonical', sourceType: 'trade', sourceId: `buyer-1${suffix}`,
       claim: 'Acme Importers is an observed buyer.', capturedAt: '2026-08-10T00:00:00.000Z', confidence: 0.91,
     },
   })
   const second = createRawDiscoveryEvidence({
-    tenantId, providerId: 'outscraper', providerRecordId: 'listing-1', payload: { name: 'Acme Importers', country: 'US' },
+    tenantId, providerId: 'outscraper', providerRecordId: `listing-1${suffix}`, payload: { name: `Acme Importers${suffix}`, country: 'US' },
     retrievedAt: '2026-08-10T00:00:00.000Z', evidence: {
-      tenantId, referenceKind: 'canonical', sourceType: 'public_business', sourceId: 'listing-1',
+      tenantId, referenceKind: 'canonical', sourceType: 'public_business', sourceId: `listing-1${suffix}`,
       claim: 'Acme Importers has a public US listing.', capturedAt: '2026-08-10T00:00:00.000Z', confidence: 0.85,
     },
   })
@@ -130,8 +221,8 @@ function discoveryFixture(tenantId: string) {
       searchStrategyVersion: 'buyer-search/1', searchStrategyFingerprint: 'b'.repeat(64),
       startedAt: '2026-08-10T00:00:00.000Z', completedAt: '2026-08-10T00:01:00.000Z', warnings: [],
       providerRequests: [
-        { tenantId, providerId: 'importyeti', providerRequestId: 'request-1', requestFingerprint: 'c'.repeat(64), requestedAt: '2026-08-10T00:00:00.000Z', rawEvidenceRefs: [{ tenantId, rawEvidenceId: first.id }] },
-        { tenantId, providerId: 'outscraper', providerRequestId: 'request-2', requestFingerprint: 'd'.repeat(64), requestedAt: '2026-08-10T00:00:00.000Z', rawEvidenceRefs: [{ tenantId, rawEvidenceId: second.id }] },
+        { tenantId, providerId: 'importyeti', providerRequestId: `request-1${suffix}`, requestFingerprint: 'c'.repeat(64), requestedAt: '2026-08-10T00:00:00.000Z', rawEvidenceRefs: [{ tenantId, rawEvidenceId: first.id }] },
+        { tenantId, providerId: 'outscraper', providerRequestId: `request-2${suffix}`, requestFingerprint: 'd'.repeat(64), requestedAt: '2026-08-10T00:00:00.000Z', rawEvidenceRefs: [{ tenantId, rawEvidenceId: second.id }] },
       ],
     },
   })
@@ -139,7 +230,7 @@ function discoveryFixture(tenantId: string) {
     discoveryRun: run, evidence: [first, second], draft: {
       tenantId, discoveryRunId: run.id, discoveredAt: '2026-08-10T00:01:00.000Z', warnings: [],
       providerIdentities: [{
-        tenantId, providerId: 'importyeti', state: 'OBSERVED', confidence: 0.91, providerTradeBuyerId: 'buyer-1',
+        tenantId, providerId: 'importyeti', state: 'OBSERVED', confidence: 0.91, providerTradeBuyerId: `buyer-1${suffix}`,
         evidenceRefs: [{ tenantId, rawEvidenceId: first.id }], provenance: { evidenceRefs: [{ tenantId, rawEvidenceId: first.id }] },
       }],
       facts: [

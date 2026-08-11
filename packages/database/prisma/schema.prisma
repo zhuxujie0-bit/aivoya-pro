@@ -998,6 +998,7 @@ model BuyerDiscoveryRequest {
   tenant                                 Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   backgroundJob                          BackgroundJob @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict)
   requestedBy                            User          @relation(fields: [requestedById], references: [id], onDelete: Restrict)
+  discoveryRun                          BuyerDiscoveryRun?
 
   @@unique([tenantId, id])
   @@unique([tenantId, backgroundJobId])
@@ -1008,6 +1009,7 @@ model BuyerDiscoveryRequest {
 model BuyerDiscoveryRun {
   id                                   String                             @id @db.VarChar(128)
   tenantId                             String                             @map("tenant_id") @db.Uuid
+  discoveryRequestId                   String?                            @map("discovery_request_id") @db.Uuid
   fingerprint                          String                             @db.Char(64)
   productQualificationProfileVersion   String                             @map("product_qualification_profile_version") @db.VarChar(128)
   productQualificationProfileFingerprint String                           @map("product_qualification_profile_fingerprint") @db.Char(64)
@@ -1018,11 +1020,13 @@ model BuyerDiscoveryRun {
   warnings                             Json                               @default("[]")
   createdAt                            DateTime                           @default(now()) @map("created_at") @db.Timestamptz(6)
   tenant                               Tenant                             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  discoveryRequest                     BuyerDiscoveryRequest?             @relation(fields: [tenantId, discoveryRequestId], references: [tenantId, id], onDelete: Restrict)
   providerRequests                     BuyerDiscoveryRunRequest[]
   candidates                           BuyerDiscoveryCandidate[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, fingerprint])
+  @@unique([tenantId, discoveryRequestId])
   @@index([tenantId, startedAt(sort: Desc), id(sort: Desc)])
   @@map("buyer_discovery_runs")
 }

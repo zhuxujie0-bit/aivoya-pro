@@ -53,4 +53,11 @@ REVOKE ALL ON buyer_discovery_requests FROM aivoya_app, aivoya_worker;
 GRANT SELECT, INSERT ON buyer_discovery_requests TO aivoya_app;
 GRANT SELECT ON buyer_discovery_requests TO aivoya_worker;
 
+ALTER TABLE buyer_discovery_runs
+  ADD COLUMN discovery_request_id UUID,
+  ADD CONSTRAINT buyer_discovery_runs_request_fkey
+    FOREIGN KEY (tenant_id, discovery_request_id)
+    REFERENCES buyer_discovery_requests(tenant_id, id) ON DELETE RESTRICT,
+  ADD CONSTRAINT buyer_discovery_runs_request_key UNIQUE (tenant_id, discovery_request_id);
+
 RESET ROLE;
