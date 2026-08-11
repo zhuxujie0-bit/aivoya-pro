@@ -138,6 +138,19 @@ describe('OutscraperLiveDiscoveryProvider', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('does not reinterpret a literal plus in a decoded request value as a space', async () => {
+    const apiKey = 'key with space'
+    const fetch = responseFetch({ data: [] })
+    const provider = providerForApiKey(fetch, apiKey)
+
+    const result = await provider.execute(executionInput({ query: 'bearing distributors key+with+space' }))
+
+    expect(result).toMatchObject({ state: 'COMPLETED', tenantId: TENANT_ID, payload: { data: [] } })
+    const url = new URL(String(fetch.mock.calls[0]![0]))
+    expect(url.searchParams.get('query')).toBe('bearing distributors key+with+space')
+    expect(String(fetch.mock.calls[0]![0])).toContain('key%2Bwith%2Bspace')
+  })
+
   it('detects a form-decoded API key hidden by plus signs in an endpoint value', async () => {
     const apiKey = 'key with space'
     const fetch = responseFetch({ data: [] })

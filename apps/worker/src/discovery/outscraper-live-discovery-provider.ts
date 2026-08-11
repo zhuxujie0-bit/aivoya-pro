@@ -219,15 +219,28 @@ function payloadContainsSecret(payload: unknown, secret: string): boolean {
 }
 
 function urlContainsSecret(url: URL, secret: string): boolean {
-  const candidates = [url.toString(), url.hostname, url.pathname]
-  for (const [key, value] of url.searchParams) candidates.push(key, value)
-  return candidates.some((candidate) => decodedValueContainsSecret(candidate, secret))
+  if (url.toString().includes(secret)) return true
+  if (decodedComponentContainsSecret(url.hostname, secret)) return true
+  if (decodedComponentContainsSecret(url.pathname, secret)) return true
+  if (decodedFormQueryContainsSecret(url.search, secret)) return true
+  for (const [key, value] of url.searchParams) {
+    if (decodedComponentContainsSecret(key, secret) || decodedComponentContainsSecret(value, secret)) return true
+  }
+  return false
 }
 
-function decodedValueContainsSecret(value: string, secret: string): boolean {
+function decodedComponentContainsSecret(value: string, secret: string): boolean {
   if (value.includes(secret)) return true
   try {
-    return decodeURIComponent(value.replaceAll('+', ' ')).includes(secret)
+    return decodeURIComponent(value).includes(secret)
+  } catch {
+    return true
+  }
+}
+
+function decodedFormQueryContainsSecret(query: string, secret: string): boolean {
+  try {
+    return decodeURIComponent(query.replaceAll('+', ' ')).includes(secret)
   } catch {
     return true
   }
