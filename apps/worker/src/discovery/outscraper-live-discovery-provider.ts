@@ -14,6 +14,11 @@ const OUTSCRAPER_FIELDS = [
   'place_id', 'name', 'full_address', 'city', 'state', 'country',
   'site', 'phone', 'type', 'rating', 'reviews',
 ] as const
+const CREDENTIAL_PARAMETER_NAMES = new Set([
+  'key', 'apikey', 'xapikey', 'privatekey', 'secretkey', 'accesskey', 'accesskeyid',
+  'token', 'accesstoken', 'refreshtoken', 'idtoken', 'authorization', 'auth',
+  'secret', 'clientsecret', 'credential', 'credentials', 'password', 'passwd',
+])
 
 type OutscraperField = typeof OUTSCRAPER_FIELDS[number]
 
@@ -190,14 +195,8 @@ function isOutscraperField(value: unknown): value is OutscraperField {
 }
 
 function isCredentialLikeParameter(key: string): boolean {
-  const normalized = key.toLowerCase().replaceAll('-', '').replaceAll('_', '')
-  return normalized === 'auth'
-    || normalized.endsWith('key')
-    || normalized.includes('token')
-    || normalized.includes('secret')
-    || normalized.includes('authorization')
-    || normalized.includes('credential')
-    || normalized.includes('password')
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '')
+  return CREDENTIAL_PARAMETER_NAMES.has(normalized)
 }
 
 function isAbortError(error: unknown): boolean {
@@ -209,14 +208,26 @@ function sanitizedAbortError(): DOMException {
 }
 
 function payloadContainsSecret(payload: unknown, secret: string): boolean {
-  return JSON.stringify(payload).includes(secret)
+  if (typeof payload === 'string') return payload.includes(secret)
+  if (payload === null || typeof payload === 'number' || typeof payload === 'boolean') {
+    return String(payload).includes(secret)
+  }
+  if (Array.isArray(payload)) return payload.some((item) => payloadContainsSecret(item, secret))
+  if (!isPlainRecord(payload)) return false
+  return Object.entries(payload).some(([key, value]) =>
+    key.includes(secret) || payloadContainsSecret(value, secret))
 }
 
 function urlContainsSecret(url: URL, secret: string): boolean {
-  const serialized = url.toString()
-  if (serialized.includes(secret)) return true
+  const candidates = [url.toString(), url.hostname, url.pathname]
+  for (const [key, value] of url.searchParams) candidates.push(key, value)
+  return candidates.some((candidate) => decodedValueContainsSecret(candidate, secret))
+}
+
+function decodedValueContainsSecret(value: string, secret: string): boolean {
+  if (value.includes(secret)) return true
   try {
-    return decodeURIComponent(serialized).includes(secret)
+    return decodeURIComponent(value.replaceAll('+', ' ')).includes(secret)
   } catch {
     return true
   }

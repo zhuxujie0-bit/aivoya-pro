@@ -126,6 +126,34 @@ describe('OutscraperLiveDiscoveryProvider', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it('detects a form-decoded API key hidden by plus signs in a request URL', async () => {
+    const apiKey = 'key with space'
+    const fetch = responseFetch({ data: [] })
+    const provider = providerForApiKey(fetch, apiKey)
+
+    const promise = provider.execute(executionInput({ query: `bearing distributors ${apiKey}` }))
+    await expect(promise).rejects.toMatchObject({
+      name: 'LiveDiscoveryProviderError', code: 'PROVIDER_REQUEST_INVALID', providerId: 'outscraper', retryable: false,
+    })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('detects a form-decoded API key hidden by plus signs in an endpoint value', async () => {
+    const apiKey = 'key with space'
+    const fetch = responseFetch({ data: [] })
+    const provider = new OutscraperLiveDiscoveryProvider({
+      apiKey,
+      endpoint: 'https://outscraper.test/google-maps-search?licensed=key+with+space',
+      fetch: fetch as typeof globalThis.fetch,
+    })
+
+    const promise = provider.execute(executionInput({ query: 'bearing distributors' }))
+    await expect(promise).rejects.toMatchObject({
+      name: 'LiveDiscoveryProviderError', code: 'PROVIDER_CONFIGURATION_INVALID', providerId: 'outscraper', retryable: false,
+    })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it.each([
     `https://outscraper.test/google-maps-search?token=${API_KEY}`,
     'https://outscraper.test/google-maps-search?authorization=Bearer',
@@ -149,6 +177,20 @@ describe('OutscraperLiveDiscoveryProvider', () => {
     await expect(promise).rejects.toSatisfy((error: unknown) =>
       JSON.stringify(error).includes(API_KEY) === false && String(error).includes(API_KEY) === false)
     expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('preserves safe configured parameters whose names happen to end in key', async () => {
+    const fetch = responseFetch({ data: [] })
+    const provider = new OutscraperLiveDiscoveryProvider({
+      apiKey: API_KEY,
+      endpoint: 'https://outscraper.test/google-maps-search?monkey=banana',
+      fetch: fetch as typeof globalThis.fetch,
+    })
+
+    await provider.execute(executionInput({ query: 'bearing distributors' }))
+
+    const url = new URL(String(fetch.mock.calls[0]![0]))
+    expect(url.searchParams.get('monkey')).toBe('banana')
   })
 
   it.each([
@@ -248,6 +290,35 @@ describe('OutscraperLiveDiscoveryProvider', () => {
       JSON.stringify(error).includes(API_KEY) === false && String(error).includes(API_KEY) === false)
   })
 
+  it.each([
+    'part"two',
+    'part\\two',
+    'part\ntwo',
+    'part\ttwo',
+  ])('recursively detects a JSON-escaped API key echoed in a nested string: %j', async (apiKey) => {
+    const fetch = responseFetch({ data: [{ debug: apiKey }] })
+    const provider = providerForApiKey(fetch, apiKey)
+
+    const promise = provider.execute(executionInput({ query: 'bearing distributors' }))
+    await expect(promise).rejects.toMatchObject({
+      name: 'LiveDiscoveryProviderError', code: 'PROVIDER_RESPONSE_INVALID', providerId: 'outscraper', retryable: false,
+    })
+    await expect(promise).rejects.toSatisfy((error: unknown) => String(error).includes(apiKey) === false)
+  })
+
+  it.each([
+    ['123456', 123456],
+    ['true', true],
+    ['null', null],
+  ])('detects an API key echoed as the serialized JSON primitive %j', async (apiKey, payload) => {
+    const fetch = responseFetch({ data: [{ debug: payload }] })
+    const provider = providerForApiKey(fetch, apiKey)
+
+    await expect(provider.execute(executionInput({ query: 'bearing distributors' }))).rejects.toMatchObject({
+      name: 'LiveDiscoveryProviderError', code: 'PROVIDER_RESPONSE_INVALID', providerId: 'outscraper', retryable: false,
+    })
+  })
+
   it('does not expose API keys through URLs, successful results, or serialized errors', async () => {
     const successFetch = responseFetch({ data: [] })
     const successProvider = providerFor(successFetch)
@@ -263,8 +334,12 @@ describe('OutscraperLiveDiscoveryProvider', () => {
 })
 
 function providerFor(fetch: ReturnType<typeof vi.fn>) {
+  return providerForApiKey(fetch, API_KEY)
+}
+
+function providerForApiKey(fetch: ReturnType<typeof vi.fn>, apiKey: string) {
   return new OutscraperLiveDiscoveryProvider({
-    apiKey: API_KEY,
+    apiKey,
     endpoint: 'https://outscraper.test/google-maps-search',
     fetch: fetch as typeof globalThis.fetch,
   })
