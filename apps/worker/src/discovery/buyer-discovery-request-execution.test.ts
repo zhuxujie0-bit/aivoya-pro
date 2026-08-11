@@ -2,6 +2,7 @@ import type { BuyerDiscoveryRequestPayload } from '@aivoya/contracts'
 import { describe, expect, it, vi } from 'vitest'
 
 import { BuyerDiscoveryRequestExecution } from './buyer-discovery-request-execution.js'
+import { BuyerDiscoveryShadowError } from './buyer-discovery-shadow-orchestrator.js'
 
 const DISCOVERY_REQUEST_ID = '11111111-1111-4111-8111-111111111111'
 const TENANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -64,6 +65,43 @@ describe('BuyerDiscoveryRequestExecution', () => {
     })
 
     await expect(execution.run(input())).resolves.toEqual({ state: 'PENDING' })
+  })
+
+  it('converts a retryable sanitized shadow provider error to a fixed job execution error', async () => {
+    const execution = new BuyerDiscoveryRequestExecution({
+      source: { load: vi.fn().mockResolvedValue(record(requestPayload())) },
+      delegate: {
+        run: vi.fn().mockRejectedValue(new BuyerDiscoveryShadowError(
+          'PROVIDER_EXECUTION_FAILED',
+          'outscraper',
+          'maps-request-1',
+          { providerErrorCode: 'PROVIDER_REQUEST_TIMEOUT', retryable: true },
+        )),
+      },
+    })
+
+    await expect(execution.run(input())).rejects.toMatchObject({
+      name: 'Error',
+      code: 'PROVIDER_REQUEST_TIMEOUT',
+      message: 'PROVIDER_REQUEST_TIMEOUT',
+      retryable: true,
+    })
+  })
+
+  it('converts non-provider shadow failures without making them retryable', async () => {
+    const execution = new BuyerDiscoveryRequestExecution({
+      source: { load: vi.fn().mockResolvedValue(record(requestPayload())) },
+      delegate: {
+        run: vi.fn().mockRejectedValue(new BuyerDiscoveryShadowError('PROVIDER_EXECUTION_FAILED')),
+      },
+    })
+
+    await expect(execution.run(input())).rejects.toMatchObject({
+      name: 'Error',
+      code: 'PROVIDER_EXECUTION_FAILED',
+      message: 'PROVIDER_EXECUTION_FAILED',
+      retryable: false,
+    })
   })
 
   it('does not load or delegate after cancellation', async () => {

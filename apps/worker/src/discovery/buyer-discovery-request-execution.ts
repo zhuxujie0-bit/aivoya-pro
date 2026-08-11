@@ -5,6 +5,7 @@ import {
 
 import type { BuyerDiscoveryExecution } from '../processors/buyer-discovery.processor.js'
 import { JobExecutionError } from '../processors/job-errors.js'
+import { BuyerDiscoveryShadowError } from './buyer-discovery-shadow-orchestrator.js'
 
 export interface BuyerDiscoveryRequestSource {
   load(input: Readonly<{
@@ -59,12 +60,19 @@ export class BuyerDiscoveryRequestExecution implements BuyerDiscoveryExecution {
       throw new JobExecutionError('DISCOVERY_REQUEST_SCOPE_INVALID', 'DISCOVERY_REQUEST_SCOPE_INVALID', false)
     }
 
-    const result = await this.dependencies.delegate.run({
-      request: payload.data,
-      discoveryRequestId: input.discoveryRequestId,
-      tenantId: input.tenantId,
-      signal: input.signal,
-    })
+    let result: Awaited<ReturnType<BuyerDiscoveryRequestDelegate['run']>>
+    try {
+      result = await this.dependencies.delegate.run({
+        request: payload.data,
+        discoveryRequestId: input.discoveryRequestId,
+        tenantId: input.tenantId,
+        signal: input.signal,
+      })
+    } catch (caught) {
+      if (!(caught instanceof BuyerDiscoveryShadowError)) throw caught
+      const code = caught.providerErrorCode ?? caught.code
+      throw new JobExecutionError(code, code, caught.retryable)
+    }
     input.signal.throwIfAborted()
     return result
   }
