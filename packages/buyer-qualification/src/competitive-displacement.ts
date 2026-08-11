@@ -21,17 +21,20 @@ export interface CompetitiveDisplacementEvidence {
   expiresAt?: string
 }
 
-export interface CompetitiveDisplacementFactInput {
+interface CompetitiveDisplacementFactInputBase {
   key: string
-  kind: FactKind
   state: FactState
-  value?: boolean | number | string[] | { lowerBound: number; upperBound: number }
-  unit?: string
   evidenceRefs: string[]
   reason: string
   derivation?: { ruleId: string; inputEvidenceRefs: string[] }
   contradiction?: { reason: string; evidenceRefs: string[] }
 }
+
+export type CompetitiveDisplacementFactInput =
+  | (CompetitiveDisplacementFactInputBase & { kind: 'BOOLEAN'; value?: boolean })
+  | (CompetitiveDisplacementFactInputBase & { kind: 'SET'; value?: string[] })
+  | (CompetitiveDisplacementFactInputBase & { kind: 'NUMBER'; value?: number; unit: string; basis: string })
+  | (CompetitiveDisplacementFactInputBase & { kind: 'RANGE'; value?: { lowerBound: number; upperBound: number }; unit: string; basis: string })
 
 export interface CompetitiveDisplacementCriterionInput {
   key: string
@@ -208,7 +211,10 @@ function normalizeFact(
     kind: input.kind,
     state: stale && (input.state === 'OBSERVED' || input.state === 'INFERRED') ? 'STALE' : input.state,
     ...(input.value === undefined ? {} : { value: normalizeValue(input) }),
-    ...(input.kind === 'NUMBER' || input.kind === 'RANGE' ? { unit: requiredText(input.unit ?? '', `${label}.unit`) } : {}),
+    ...(input.kind === 'NUMBER' || input.kind === 'RANGE' ? {
+      unit: requiredText(input.unit, `${label}.unit`),
+      basis: requiredText(input.basis, `${label}.basis`),
+    } : {}),
     evidenceRefs,
     reason: requiredText(input.reason, `${label}.reason`),
     ...(derivation ? { derivation } : {}),
@@ -278,11 +284,11 @@ function resolveCriterion(criterion: NormalizedCriterion) {
   const incumbent = criterion.incumbent.fact
   const evidenceRefs = uniqueSorted([...factEvidenceRefs(seller), ...factEvidenceRefs(incumbent)])
   const unresolved = !resolved(seller) || !resolved(incumbent)
-  const incompatible = hasIncompatibleUnit(criterion)
+  const incompatible = hasIncompatibleMeasurement(criterion)
   if (unresolved || incompatible) {
     const affectedSide = incompatible ? 'INCOMPATIBLE' : !resolved(seller) && !resolved(incumbent) ? 'BOTH' : !resolved(seller) ? 'SELLER' : 'INCUMBENT'
     const reason = incompatible
-      ? 'Seller and incumbent units are incompatible; no conversion is performed.'
+      ? 'Seller and incumbent units or bases are incompatible; no conversion is performed.'
       : 'Seller or incumbent comparison evidence is unresolved, stale, contradicted, or not applicable.'
     return finding('GAP', criterion, evidenceRefs, reason, { reason, affectedSide })
   }
@@ -349,11 +355,12 @@ function factEvidenceRefs(fact: CompetitiveDisplacementFact): string[] {
   ])
 }
 function resolved(fact: CompetitiveDisplacementFact): boolean { return fact.state === 'OBSERVED' || fact.state === 'INFERRED' }
-function hasIncompatibleUnit(criterion: NormalizedCriterion): boolean {
-  return (criterion.rule === 'HIGHER_IS_BETTER' || criterion.rule === 'LOWER_IS_BETTER' || criterion.rule === 'RANGE_COVERAGE')
-    && 'unit' in criterion.seller.fact
-    && 'unit' in criterion.incumbent.fact
-    && criterion.seller.fact.unit !== criterion.incumbent.fact.unit
+function hasIncompatibleMeasurement(criterion: NormalizedCriterion): boolean {
+  if (criterion.rule !== 'HIGHER_IS_BETTER' && criterion.rule !== 'LOWER_IS_BETTER' && criterion.rule !== 'RANGE_COVERAGE') return false
+  const seller = criterion.seller.fact
+  const incumbent = criterion.incumbent.fact
+  return ('unit' in seller && 'unit' in incumbent && seller.unit !== incumbent.unit)
+    || ('basis' in seller && 'basis' in incumbent && seller.basis !== incumbent.basis)
 }
 function requiredText(value: string, label: string): string { const normalized = value.trim(); if (!normalized) throw new CompetitiveDisplacementError(`${label} is required`); return normalized }
 function fingerprint(value: string, label: string): string { const normalized = requiredText(value, label); if (!/^[a-f0-9]{64}$/.test(normalized)) throw new CompetitiveDisplacementError(`${label} must be a lowercase SHA-256 fingerprint`); return normalized }

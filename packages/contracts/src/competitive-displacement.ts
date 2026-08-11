@@ -106,6 +106,7 @@ const numberFactSchema = z.object({
   kind: z.literal('NUMBER'),
   value: z.number().finite().optional(),
   unit: idSchema,
+  basis: idSchema,
 }).strict().superRefine(validateFactState)
 
 const setFactSchema = z.object({
@@ -119,6 +120,7 @@ const rangeFactSchema = z.object({
   kind: z.literal('RANGE'),
   value: rangeValueSchema.optional(),
   unit: idSchema,
+  basis: idSchema,
 }).strict().superRefine(validateFactState)
 
 export const competitiveDisplacementFactSchema = z.discriminatedUnion('kind', [
@@ -153,6 +155,12 @@ export const competitiveDisplacementCriterionSchema = z.object({
     && 'unit' in criterion.incumbentFact
     && criterion.sellerFact.unit !== criterion.incumbentFact.unit) {
     context.addIssue({ code: 'custom', path: ['incumbentFact', 'unit'], message: `${criterion.rule} requires exact matching units` })
+  }
+  if ((criterion.rule === 'HIGHER_IS_BETTER' || criterion.rule === 'LOWER_IS_BETTER' || criterion.rule === 'RANGE_COVERAGE')
+    && 'basis' in criterion.sellerFact
+    && 'basis' in criterion.incumbentFact
+    && criterion.sellerFact.basis !== criterion.incumbentFact.basis) {
+    context.addIssue({ code: 'custom', path: ['incumbentFact', 'basis'], message: `${criterion.rule} requires exact matching bases` })
   }
 })
 

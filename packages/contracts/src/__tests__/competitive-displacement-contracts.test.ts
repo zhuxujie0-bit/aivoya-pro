@@ -35,6 +35,7 @@ const observedRangeFact = {
   state: 'OBSERVED' as const,
   value: { lowerBound: 100, upperBound: 500 },
   unit: 'units-per-month',
+  basis: 'audited-capacity-report-v1',
   evidenceRefs,
   reason: 'The audited capacity range covers the stated production volume.',
 }
@@ -45,6 +46,7 @@ const observedNumberFact = {
   state: 'OBSERVED' as const,
   value: 98,
   unit: 'percent',
+  basis: 'delivery-performance-report-v1',
   evidenceRefs,
   reason: 'The measured delivery rate is stated in the performance report.',
 }
@@ -90,6 +92,16 @@ describe('competitive displacement contracts', () => {
     expect(competitiveDisplacementFactSchema.safeParse({
       ...observedNumberFact,
       unit: undefined,
+    }).success).toBe(false)
+
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedNumberFact,
+      basis: undefined,
+    }).success).toBe(false)
+
+    expect(competitiveDisplacementFactSchema.safeParse({
+      ...observedRangeFact,
+      basis: '',
     }).success).toBe(false)
 
     expect(competitiveDisplacementFactSchema.safeParse({
@@ -180,6 +192,16 @@ describe('competitive displacement contracts', () => {
       ...criterion,
       incumbentFact: { ...criterion.incumbentFact, unit: 'units-per-week' },
     }).success).toBe(false)
+
+    expect(competitiveDisplacementCriterionSchema.safeParse({
+      ...criterion,
+      incumbentFact: { ...criterion.incumbentFact, basis: 'uncertified-capacity-estimate-v1' },
+    }).success).toBe(false)
+
+    expect(competitiveDisplacementCriterionSchema.safeParse({
+      ...criterion,
+      incumbentFact: { ...criterion.incumbentFact, basis: criterion.sellerFact.basis },
+    }).success).toBe(true)
   })
 
   it('requires evidence for confirmed findings and explicit metadata for gaps and constraints', () => {

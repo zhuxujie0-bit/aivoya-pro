@@ -62,3 +62,31 @@ Only the comparator, its test, the buyer-qualification export, and this requeste
 
 - Focused comparator tests: 12 passed after all three fixes.
 - Full buyer-qualification regression, package typecheck, package lint, and final diff checks are run immediately before the fix-round commit.
+
+## Task 3 Review Fix — Exact Numeric/Range Bases
+
+### Finding
+
+The approved comparison boundary requires exact compatible units and bases. The first implementation modeled only `unit`; numeric and range facts had no explicit basis, so same-unit facts from different measurement bases could be compared as if compatible.
+
+### TDD evidence
+
+- Updated numeric/range test fixtures to include explicit basis identifiers and added contract assertions for missing/empty bases, basis mismatch rejection, and valid matching bases.
+- Added a comparator regression with a same-unit NUMBER basis mismatch and a matching-basis RANGE comparison. Before the fix, the focused comparator test returned `ADVANTAGE` for both cases instead of `ADVANTAGE` plus an `INCOMPATIBLE` `GAP`.
+- The focused contract suite initially failed with basis reported as an unrecognized strict-schema key; after implementation it passed.
+
+### Fix
+
+- Added required non-empty `basis` fields to NUMBER and RANGE contract schemas.
+- Added exact seller/incumbent basis equality validation to numeric and range criterion schemas while retaining the existing exact-unit equality validation.
+- Made numeric/range comparator inputs require `basis` and preserve it through normalization.
+- Extended incompatible-measurement handling so a basis mismatch produces an `INCOMPATIBLE` gap without numeric comparison or conversion. Matching unit and basis continue through the existing comparison rules.
+
+### Verification
+
+- `npm test --workspace @aivoya/contracts -- competitive-displacement-contracts.test.ts` — 15 passed.
+- `npm test --workspace @aivoya/buyer-qualification -- competitive-displacement.test.ts` — 13 passed.
+- Rebuilt `@aivoya/contracts` before the buyer focused run so the comparator exercised the updated contract package.
+- Full contracts regression: 19 files / 92 tests passed.
+- Full buyer-qualification regression: 21 files / 177 tests passed.
+- Contracts and buyer-qualification typechecks and lints passed; `git diff --check` passed.

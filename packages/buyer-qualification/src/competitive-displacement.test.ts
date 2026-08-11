@@ -90,14 +90,14 @@ describe('competitive displacement comparator', () => {
     const higher = criterion({
       key: 'delivery-rate',
       rule: 'HIGHER_IS_BETTER',
-      sellerFact: { key: 'seller-rate', kind: 'NUMBER', state: 'OBSERVED', value: 98, unit: 'percent', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' },
-      incumbentFact: { key: 'incumbent-rate', kind: 'NUMBER', state: 'OBSERVED', value: 95, unit: 'percent', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent rate.' },
+      sellerFact: { key: 'seller-rate', kind: 'NUMBER', state: 'OBSERVED', value: 98, unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' },
+      incumbentFact: { key: 'incumbent-rate', kind: 'NUMBER', state: 'OBSERVED', value: 95, unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent rate.' },
     })
     const lower = criterion({
       key: 'lead-time',
       rule: 'LOWER_IS_BETTER',
-      sellerFact: { key: 'seller-lead-time', kind: 'NUMBER', state: 'OBSERVED', value: 5, unit: 'days', evidenceRefs: ['ev-seller'], reason: 'Measured seller lead time.' },
-      incumbentFact: { key: 'incumbent-lead-time', kind: 'NUMBER', state: 'OBSERVED', value: 5, unit: 'days', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent lead time.' },
+      sellerFact: { key: 'seller-lead-time', kind: 'NUMBER', state: 'OBSERVED', value: 5, unit: 'days', basis: 'lead-time-audit-v1', evidenceRefs: ['ev-seller'], reason: 'Measured seller lead time.' },
+      incumbentFact: { key: 'incumbent-lead-time', kind: 'NUMBER', state: 'OBSERVED', value: 5, unit: 'days', basis: 'lead-time-audit-v1', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent lead time.' },
     })
 
     const result = resolveCompetitiveDisplacement(input({ criteria: [higher, lower] }))
@@ -127,8 +127,8 @@ describe('competitive displacement comparator', () => {
     const rangeCoverage = criterion({
       key: 'volume-coverage',
       rule: 'RANGE_COVERAGE',
-      sellerFact: { key: 'seller-volume', kind: 'RANGE', state: 'OBSERVED', value: { lowerBound: 10, upperBound: 100 }, unit: 'units/month', evidenceRefs: ['ev-seller'], reason: 'Seller capacity range.' },
-      incumbentFact: { key: 'incumbent-volume', kind: 'RANGE', state: 'OBSERVED', value: { lowerBound: 20, upperBound: 90 }, unit: 'units/month', evidenceRefs: ['ev-incumbent'], reason: 'Incumbent capacity range.' },
+      sellerFact: { key: 'seller-volume', kind: 'RANGE', state: 'OBSERVED', value: { lowerBound: 10, upperBound: 100 }, unit: 'units/month', basis: 'audited-capacity-report-v1', evidenceRefs: ['ev-seller'], reason: 'Seller capacity range.' },
+      incumbentFact: { key: 'incumbent-volume', kind: 'RANGE', state: 'OBSERVED', value: { lowerBound: 20, upperBound: 90 }, unit: 'units/month', basis: 'audited-capacity-report-v1', evidenceRefs: ['ev-incumbent'], reason: 'Incumbent capacity range.' },
     })
 
     const result = resolveCompetitiveDisplacement(input({ criteria: [setCoverage, partialSet, superset, rangeCoverage] }))
@@ -160,8 +160,8 @@ describe('competitive displacement comparator', () => {
     const mismatch = criterion({
       key: 'unit-mismatch',
       rule: 'HIGHER_IS_BETTER',
-      sellerFact: { key: 'seller-rate', kind: 'NUMBER', state: 'OBSERVED', value: 98, unit: 'percent', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' },
-      incumbentFact: { key: 'incumbent-rate', kind: 'NUMBER', state: 'OBSERVED', value: 9500, unit: 'basis-points', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent rate.' },
+      sellerFact: { key: 'seller-rate', kind: 'NUMBER', state: 'OBSERVED', value: 98, unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' },
+      incumbentFact: { key: 'incumbent-rate', kind: 'NUMBER', state: 'OBSERVED', value: 9500, unit: 'basis-points', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent rate.' },
     })
 
     const result = resolveCompetitiveDisplacement(input({ criteria: [stale, contradicted, mismatch] }))
@@ -242,6 +242,26 @@ describe('competitive displacement comparator', () => {
 
     expect(result.stability).toMatchObject({ state: 'UNKNOWN', factors: { incumbentEvidenceFresh: { evidenceRefs: ['ev-stability'] } } })
     expect(result.stability.factors.incumbentEvidenceFresh.value).toBeUndefined()
+  })
+
+  it('requires exact matching numeric and range bases while preserving valid matching bases', () => {
+    const basisMismatch = criterion({
+      key: 'basis-mismatch',
+      rule: 'HIGHER_IS_BETTER',
+      sellerFact: { key: 'seller-rate-basis-mismatch', kind: 'NUMBER', state: 'OBSERVED', value: 98, unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' },
+      incumbentFact: { key: 'incumbent-rate-basis-mismatch', kind: 'NUMBER', state: 'OBSERVED', value: 95, unit: 'percent', basis: 'marketing-claim-v1', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent rate.' },
+    })
+    const matchingBasis = criterion({
+      key: 'basis-match',
+      rule: 'RANGE_COVERAGE',
+      sellerFact: { key: 'seller-volume-basis-match', kind: 'RANGE', state: 'OBSERVED', value: { lowerBound: 10, upperBound: 100 }, unit: 'units/month', basis: 'audited-capacity-report-v1', evidenceRefs: ['ev-seller'], reason: 'Seller capacity range.' },
+      incumbentFact: { key: 'incumbent-volume-basis-match', kind: 'RANGE', state: 'OBSERVED', value: { lowerBound: 20, upperBound: 90 }, unit: 'units/month', basis: 'audited-capacity-report-v1', evidenceRefs: ['ev-incumbent'], reason: 'Incumbent capacity range.' },
+    })
+
+    const result = resolveCompetitiveDisplacement(input({ criteria: [basisMismatch, matchingBasis] }))
+
+    expect(result.findings.map((finding) => finding.kind)).toEqual(['ADVANTAGE', 'GAP'])
+    expect(result.findings[1]).toMatchObject({ gap: { affectedSide: 'INCOMPATIBLE' } })
   })
 
   it('normalizes input order and fingerprint-relevant evidence metadata without exposing activation fields', () => {
