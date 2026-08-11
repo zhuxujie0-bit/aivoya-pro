@@ -205,6 +205,15 @@ enum GenerationStatus {
   FAILED
 }
 
+enum BuyerDiscoveryProviderExecutionState {
+  SUBMITTING
+  POLLING
+  READY
+  FAILED
+  TIMED_OUT
+  SUBMISSION_UNKNOWN
+}
+
 model User {
   id                String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   emailNormalized   String       @unique @map("email_normalized") @db.VarChar(320)
@@ -244,6 +253,7 @@ model Tenant {
   productQualificationProfiles ProductQualificationProfile[]
   buyerDiscoveryRuns BuyerDiscoveryRun[]
   buyerDiscoveryRequests BuyerDiscoveryRequest[]
+  buyerDiscoveryProviderExecutions BuyerDiscoveryProviderExecution[]
   buyerDiscoveryRawEvidence BuyerDiscoveryRawEvidence[]
   buyerDiscoveryCandidates BuyerDiscoveryCandidate[]
   fileUploads       FileUpload[]
@@ -999,11 +1009,42 @@ model BuyerDiscoveryRequest {
   backgroundJob                          BackgroundJob @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict)
   requestedBy                            User          @relation(fields: [requestedById], references: [id], onDelete: Restrict)
   discoveryRun                          BuyerDiscoveryRun?
+  providerExecutions                    BuyerDiscoveryProviderExecution[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, backgroundJobId])
   @@index([tenantId, requestedAt(sort: Desc), id(sort: Desc)])
   @@map("buyer_discovery_requests")
+}
+
+model BuyerDiscoveryProviderExecution {
+  id                       String                                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId                 String                                       @map("tenant_id") @db.Uuid
+  discoveryRequestId       String                                       @map("discovery_request_id") @db.Uuid
+  providerId               String                                       @map("provider_id") @db.VarChar(64)
+  providerRequestId        String                                       @map("provider_request_id") @db.VarChar(256)
+  requestFingerprint       String                                       @map("request_fingerprint") @db.Char(64)
+  state                    BuyerDiscoveryProviderExecutionState
+  remoteRequestId          String?                                      @map("remote_request_id") @db.VarChar(256)
+  submittedAt              DateTime?                                    @map("submitted_at") @db.Timestamptz(6)
+  nextPollAt               DateTime?                                    @map("next_poll_at") @db.Timestamptz(6)
+  deadlineAt               DateTime?                                    @map("deadline_at") @db.Timestamptz(6)
+  lastPolledAt             DateTime?                                    @map("last_polled_at") @db.Timestamptz(6)
+  pollCount                Int                                          @default(0) @map("poll_count")
+  failureCode              String?                                      @map("failure_code") @db.VarChar(128)
+  submissionLeaseToken     String?                                      @map("submission_lease_token") @db.Uuid
+  submissionLeaseExpiresAt DateTime?                                    @map("submission_lease_expires_at") @db.Timestamptz(6)
+  resourceVersion          Int                                          @default(0) @map("resource_version")
+  createdAt                DateTime                                     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime                                     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant                   Tenant                                       @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "buyer_discovery_provider_executions_tenant_fkey")
+  discoveryRequest         BuyerDiscoveryRequest                        @relation(fields: [tenantId, discoveryRequestId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction, map: "buyer_discovery_provider_executions_request_fkey")
+
+  @@unique([tenantId, id], map: "buyer_discovery_provider_executions_tenant_id_id_key")
+  @@unique([tenantId, discoveryRequestId, providerRequestId], map: "buyer_discovery_provider_executions_request_key")
+  @@index([tenantId, discoveryRequestId], map: "buyer_discovery_provider_executions_request_idx")
+  @@index([tenantId, state, nextPollAt], map: "buyer_discovery_provider_executions_poll_idx")
+  @@map("buyer_discovery_provider_executions")
 }
 
 model BuyerDiscoveryRun {

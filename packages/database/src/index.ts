@@ -28,6 +28,7 @@ export * from './qualification/product-qualification-profile-ingestion.service.j
 export * from './discovery/discovery-store.js'
 export * from './discovery/discovery-job-store.js'
 export * from './discovery/discovery-request-store.js'
+export * from './discovery/provider-execution-store.js'
 export * from './assets/brand-profile-store.js'
 export * from './assets/asset-store.js'
 export * from './generation/generation-store.js'
