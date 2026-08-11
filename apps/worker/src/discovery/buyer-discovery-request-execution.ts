@@ -1,0 +1,71 @@
+import {
+  buyerDiscoveryRequestPayloadSchema,
+  type BuyerDiscoveryRequestPayload,
+} from '@aivoya/contracts'
+
+import type { BuyerDiscoveryExecution } from '../processors/buyer-discovery.processor.js'
+import { JobExecutionError } from '../processors/job-errors.js'
+
+export interface BuyerDiscoveryRequestSource {
+  load(input: Readonly<{
+    discoveryRequestId: string
+    tenantId: string
+    jobId: string
+  }>): Promise<Readonly<{
+    id: string
+    tenantId: string
+    backgroundJobId: string
+    payload: BuyerDiscoveryRequestPayload
+  }> | null>
+}
+
+export interface BuyerDiscoveryRequestDelegate {
+  run(input: Readonly<{
+    request: BuyerDiscoveryRequestPayload
+    discoveryRequestId: string
+    tenantId: string
+    signal: AbortSignal
+  }>): ReturnType<BuyerDiscoveryExecution['run']>
+}
+
+export class BuyerDiscoveryRequestExecution implements BuyerDiscoveryExecution {
+  constructor(private readonly dependencies: Readonly<{
+    source: BuyerDiscoveryRequestSource
+    delegate: BuyerDiscoveryRequestDelegate
+  }>) {}
+
+  async run(input: Readonly<{
+    discoveryRequestId: string
+    tenantId: string
+    jobId: string
+    signal: AbortSignal
+  }>): ReturnType<BuyerDiscoveryExecution['run']> {
+    input.signal.throwIfAborted()
+    const loaded = await this.dependencies.source.load({
+      discoveryRequestId: input.discoveryRequestId,
+      tenantId: input.tenantId,
+      jobId: input.jobId,
+    })
+    if (!loaded) {
+      throw new JobExecutionError('DISCOVERY_REQUEST_NOT_FOUND', 'DISCOVERY_REQUEST_NOT_FOUND', false)
+    }
+
+    const payload = buyerDiscoveryRequestPayloadSchema.safeParse(loaded.payload)
+    if (!payload.success
+      || loaded.id !== input.discoveryRequestId
+      || loaded.tenantId !== input.tenantId
+      || loaded.backgroundJobId !== input.jobId
+      || payload.data.tenantId !== input.tenantId) {
+      throw new JobExecutionError('DISCOVERY_REQUEST_SCOPE_INVALID', 'DISCOVERY_REQUEST_SCOPE_INVALID', false)
+    }
+
+    const result = await this.dependencies.delegate.run({
+      request: payload.data,
+      discoveryRequestId: input.discoveryRequestId,
+      tenantId: input.tenantId,
+      signal: input.signal,
+    })
+    input.signal.throwIfAborted()
+    return result
+  }
+}
