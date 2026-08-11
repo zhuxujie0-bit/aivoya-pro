@@ -314,4 +314,106 @@ describe('competitive displacement contracts', () => {
       warnings: ['z warning', 'a warning'],
     }).success).toBe(false)
   })
+
+  it('rejects duplicate findings', () => {
+    const finding = {
+      kind: 'PARITY' as const,
+      criterionKey: 'a-criterion',
+      rule: 'RANGE_COVERAGE' as const,
+      sellerState: 'OBSERVED' as const,
+      incumbentState: 'OBSERVED' as const,
+      evidenceRefs,
+      explanation: 'Both parties cover the same production range.',
+    }
+
+    expect(competitiveDisplacementResultSchema.safeParse({
+      modelVersion: 'competitive-displacement/v1',
+      modelFingerprint: 'a'.repeat(64),
+      inputFingerprint: 'b'.repeat(64),
+      tenantId: 'tenant-a',
+      buyerCompanyId: 'buyer-a',
+      productProfile: { productId: 'product-a', profileVersion: '3', profileFingerprint: 'c'.repeat(64) },
+      evaluatedAt: '2026-08-11T00:00:00.000Z',
+      findings: [finding, { ...finding }],
+      stability,
+      evidenceGaps: [],
+      warnings: [],
+    }).success).toBe(false)
+  })
+
+  it('rejects duplicate stability evidence references', () => {
+    expect(competitiveDisplacementStabilitySchema.safeParse({
+      ...stability,
+      evidenceRefs: ['evidence-1', 'evidence-1'],
+    }).success).toBe(false)
+  })
+
+  it('rejects duplicate evidence gaps', () => {
+    const evidenceGap = {
+      criterionKey: 'a-criterion',
+      rule: 'RANGE_COVERAGE' as const,
+      sellerState: 'UNKNOWN' as const,
+      incumbentState: 'OBSERVED' as const,
+      reason: 'The seller range is unresolved.',
+      evidenceRefs,
+    }
+
+    expect(competitiveDisplacementResultSchema.safeParse({
+      modelVersion: 'competitive-displacement/v1',
+      modelFingerprint: 'a'.repeat(64),
+      inputFingerprint: 'b'.repeat(64),
+      tenantId: 'tenant-a',
+      buyerCompanyId: 'buyer-a',
+      productProfile: { productId: 'product-a', profileVersion: '3', profileFingerprint: 'c'.repeat(64) },
+      evaluatedAt: '2026-08-11T00:00:00.000Z',
+      findings: [],
+      stability,
+      evidenceGaps: [evidenceGap, { ...evidenceGap }],
+      warnings: [],
+    }).success).toBe(false)
+  })
+
+  it('rejects duplicate warnings', () => {
+    expect(competitiveDisplacementResultSchema.safeParse({
+      modelVersion: 'competitive-displacement/v1',
+      modelFingerprint: 'a'.repeat(64),
+      inputFingerprint: 'b'.repeat(64),
+      tenantId: 'tenant-a',
+      buyerCompanyId: 'buyer-a',
+      productProfile: { productId: 'product-a', profileVersion: '3', profileFingerprint: 'c'.repeat(64) },
+      evaluatedAt: '2026-08-11T00:00:00.000Z',
+      findings: [],
+      stability,
+      evidenceGaps: [],
+      warnings: ['a warning', 'a warning'],
+    }).success).toBe(false)
+  })
+
+  it('rejects numeric finding rules with nonnumeric values', () => {
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      kind: 'ADVANTAGE',
+      criterionKey: 'delivery-rate',
+      rule: 'HIGHER_IS_BETTER',
+      sellerState: 'OBSERVED',
+      incumbentState: 'OBSERVED',
+      sellerValue: ['98'],
+      incumbentValue: 97,
+      evidenceRefs,
+      explanation: 'The seller delivery rate is higher.',
+    }).success).toBe(false)
+  })
+
+  it('rejects set finding rules with nonset values', () => {
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      kind: 'ADVANTAGE',
+      criterionKey: 'supported-materials',
+      rule: 'SET_COVERAGE',
+      sellerState: 'OBSERVED',
+      incumbentState: 'OBSERVED',
+      sellerValue: true,
+      incumbentValue: ['aluminum'],
+      evidenceRefs,
+      explanation: 'The seller covers the incumbent material set.',
+    }).success).toBe(false)
+  })
 })
