@@ -8,12 +8,14 @@ import { getPostgres16Fixture } from '../testing/index.js'
 import type { TenantTransactionContext } from '../tenant-transaction.js'
 import {
   ProviderExecutionStore,
+  type ProviderExecutionCheckpoint,
   type ProviderExecutionIdentity,
 } from './provider-execution-store.js'
 
 const STARTED_AT = new Date('2026-08-11T04:00:00.000Z')
 const FIRST_POLL_AT = new Date('2026-08-11T04:00:01.000Z')
 const DEADLINE_AT = new Date('2026-08-11T04:04:00.000Z')
+const PROHIBITED_EXPIRED_EXITS = ['recordSubmitted', 'recordReady', 'recordFailed'] as const
 
 describe('ProviderExecutionStore PostgreSQL persistence', () => {
   const fixture = getPostgres16Fixture()
@@ -98,6 +100,48 @@ describe('ProviderExecutionStore PostgreSQL persistence', () => {
     expect(replay).toEqual(expired)
   })
 
+  it.each(PROHIBITED_EXPIRED_EXITS)(
+    'converges a late lease holder calling %s to SUBMISSION_UNKNOWN',
+    async (exit) => {
+      const identity = await seedRequest()
+      const acquired = await reserve(identity, STARTED_AT, 1_000)
+      if (acquired.disposition !== 'ACQUIRED') throw new Error('expected acquired reservation')
+      const expiresAt = new Date(STARTED_AT.getTime() + 1_000)
+
+      const checkpoint = await attemptSubmissionExit(identity, acquired, exit, expiresAt)
+      const replay = await reserve(identity, new Date(expiresAt.getTime() + 1_000), 1_000)
+
+      expect(checkpoint).toMatchObject({
+        state: 'SUBMISSION_UNKNOWN',
+        failureCode: 'PROVIDER_SUBMISSION_UNKNOWN',
+        resourceVersion: 1,
+      })
+      expect(checkpoint).not.toHaveProperty('submissionLeaseExpiresAt')
+      expect(replay).toEqual({ disposition: 'EXISTING', checkpoint })
+    },
+  )
+
+  it.each(PROHIBITED_EXPIRED_EXITS)(
+    'makes the %s versus lease-expiry reservation race lock-order independent',
+    async (exit) => {
+      const identity = await seedRequest()
+      const acquired = await reserve(identity, STARTED_AT, 1_000)
+      if (acquired.disposition !== 'ACQUIRED') throw new Error('expected acquired reservation')
+      const expiresAt = new Date(STARTED_AT.getTime() + 1_000)
+
+      const [reservation, transition] = await Promise.all([
+        reserve(identity, expiresAt, 1_000),
+        attemptSubmissionExit(identity, acquired, exit, expiresAt),
+      ])
+      const loaded = await workerTransaction(owner, (tx) => store.load(tx, identity))
+
+      expect(reservation.checkpoint.state).toBe('SUBMISSION_UNKNOWN')
+      expect(transition.state).toBe('SUBMISSION_UNKNOWN')
+      expect(loaded).toEqual(transition)
+      expect(loaded).toMatchObject({ failureCode: 'PROVIDER_SUBMISSION_UNKNOWN', resourceVersion: 1 })
+    },
+  )
+
   it('fences SUBMITTING to POLLING to POLLING to READY transitions', async () => {
     const identity = await seedRequest()
     const acquired = await reserve(identity)
@@ -108,6 +152,7 @@ describe('ProviderExecutionStore PostgreSQL persistence', () => {
       expectedResourceVersion: acquired.checkpoint.resourceVersion,
       leaseToken: acquired.leaseToken,
       remoteRequestId: 'remote-request-1',
+      now: STARTED_AT,
       submittedAt: STARTED_AT,
       nextPollAt: FIRST_POLL_AT,
       deadlineAt: DEADLINE_AT,
@@ -147,6 +192,7 @@ describe('ProviderExecutionStore PostgreSQL persistence', () => {
       ...identity,
       expectedResourceVersion: 0,
       remoteRequestId: 'remote-request-fenced',
+      now: STARTED_AT,
       submittedAt: STARTED_AT,
       nextPollAt: FIRST_POLL_AT,
       deadlineAt: DEADLINE_AT,
@@ -222,6 +268,7 @@ describe('ProviderExecutionStore PostgreSQL persistence', () => {
       expectedResourceVersion: timedOutReservation.checkpoint.resourceVersion,
       leaseToken: timedOutReservation.leaseToken,
       remoteRequestId: 'remote-timeout',
+      now: STARTED_AT,
       submittedAt: STARTED_AT,
       nextPollAt: FIRST_POLL_AT,
       deadlineAt: DEADLINE_AT,
@@ -279,6 +326,7 @@ describe('ProviderExecutionStore PostgreSQL persistence', () => {
       expectedResourceVersion: 0,
       leaseToken: acquired.leaseToken,
       remoteRequestId: 'foreign-mutation',
+      now: STARTED_AT,
       submittedAt: STARTED_AT,
       nextPollAt: FIRST_POLL_AT,
       deadlineAt: DEADLINE_AT,
@@ -430,6 +478,44 @@ describe('ProviderExecutionStore PostgreSQL persistence', () => {
       ...identity,
       now,
       leaseDurationMs,
+    }))
+  }
+
+  function attemptSubmissionExit(
+    identity: ProviderExecutionIdentity,
+    acquired: { checkpoint: ProviderExecutionCheckpoint; leaseToken: string },
+    exit: typeof PROHIBITED_EXPIRED_EXITS[number],
+    now: Date,
+  ): Promise<ProviderExecutionCheckpoint> {
+    if (exit === 'recordSubmitted') {
+      return workerTransaction(owner, (tx) => store.recordSubmitted(tx, {
+        ...identity,
+        expectedResourceVersion: acquired.checkpoint.resourceVersion,
+        leaseToken: acquired.leaseToken,
+        remoteRequestId: 'remote-late-submission',
+        now,
+        submittedAt: now,
+        nextPollAt: new Date(now.getTime() + 1_000),
+        deadlineAt: new Date(now.getTime() + 240_000),
+      }))
+    }
+    if (exit === 'recordReady') {
+      return workerTransaction(owner, (tx) => store.recordReady(tx, {
+        ...identity,
+        expectedResourceVersion: acquired.checkpoint.resourceVersion,
+        leaseToken: acquired.leaseToken,
+        remoteRequestId: 'remote-late-ready',
+        submittedAt: now,
+        now,
+      }))
+    }
+    return workerTransaction(owner, (tx) => store.recordTerminal(tx, {
+      ...identity,
+      expectedResourceVersion: acquired.checkpoint.resourceVersion,
+      leaseToken: acquired.leaseToken,
+      state: 'FAILED',
+      failureCode: 'PROVIDER_REMOTE_FAILED',
+      now,
     }))
   }
 

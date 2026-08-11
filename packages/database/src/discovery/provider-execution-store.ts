@@ -66,6 +66,7 @@ export type RecordSubmittedInput = ProviderExecutionIdentity & Readonly<{
   expectedResourceVersion: number
   leaseToken: string
   remoteRequestId: string
+  now: Date
   submittedAt: Date
   nextPollAt: Date
   deadlineAt: Date
@@ -239,6 +240,8 @@ export class ProviderExecutionStore {
   ): Promise<ProviderExecutionCheckpoint> {
     await assertScope(tx, input.tenantId)
     validateTransitionInput(input)
+    const expired = await convergeExpiredSubmission(tx, input, input.now)
+    if (expired) return expired
     const rows = await tx.$queryRaw<ExecutionRow[]>(Prisma.sql`
       UPDATE buyer_discovery_provider_executions
       SET state = 'POLLING',
@@ -249,7 +252,7 @@ export class ProviderExecutionStore {
           submission_lease_token = NULL,
           submission_lease_expires_at = NULL,
           resource_version = resource_version + 1,
-          updated_at = ${input.submittedAt}
+          updated_at = ${input.now}
       WHERE tenant_id = ${input.tenantId}::uuid
         AND discovery_request_id = ${input.discoveryRequestId}::uuid
         AND provider_id = ${input.providerId}
@@ -258,6 +261,7 @@ export class ProviderExecutionStore {
         AND state = 'SUBMITTING'
         AND resource_version = ${input.expectedResourceVersion}
         AND submission_lease_token = ${input.leaseToken}::uuid
+        AND submission_lease_expires_at > ${input.now}
       RETURNING ${executionColumns}
     `)
     return this.resolveTransition(tx, input, rows)
@@ -294,6 +298,10 @@ export class ProviderExecutionStore {
   ): Promise<ProviderExecutionCheckpoint> {
     await assertScope(tx, input.tenantId)
     validateTransitionInput(input)
+    if (input.leaseToken !== undefined) {
+      const expired = await convergeExpiredSubmission(tx, input, input.now)
+      if (expired) return expired
+    }
     const leaseToken = input.leaseToken ?? null
     const submittedAt = input.submittedAt ?? input.now
     const rows = await tx.$queryRaw<ExecutionRow[]>(Prisma.sql`
@@ -315,7 +323,8 @@ export class ProviderExecutionStore {
         AND resource_version = ${input.expectedResourceVersion}
         AND (
           (state = 'SUBMITTING' AND ${leaseToken}::uuid IS NOT NULL
-            AND submission_lease_token = ${leaseToken}::uuid)
+            AND submission_lease_token = ${leaseToken}::uuid
+            AND submission_lease_expires_at > ${input.now})
           OR (state = 'POLLING' AND ${leaseToken}::uuid IS NULL
             AND remote_request_id = ${input.remoteRequestId})
         )
@@ -331,6 +340,10 @@ export class ProviderExecutionStore {
     await assertScope(tx, input.tenantId)
     validateTransitionInput(input)
     validateFailureCode(input.failureCode)
+    if (input.leaseToken !== undefined) {
+      const expired = await convergeExpiredSubmission(tx, input, input.now)
+      if (expired) return expired
+    }
     const leaseToken = input.leaseToken ?? null
     const polledAt = input.polledAt ?? null
     const rows = await tx.$queryRaw<ExecutionRow[]>(Prisma.sql`
@@ -353,10 +366,12 @@ export class ProviderExecutionStore {
         AND resource_version = ${input.expectedResourceVersion}
         AND (
           (${input.state} = 'SUBMISSION_UNKNOWN' AND state = 'SUBMITTING'
-            AND ${leaseToken}::uuid IS NOT NULL AND submission_lease_token = ${leaseToken}::uuid)
+            AND ${leaseToken}::uuid IS NOT NULL AND submission_lease_token = ${leaseToken}::uuid
+            AND submission_lease_expires_at > ${input.now})
           OR (${input.state} = 'FAILED' AND (
             (state = 'SUBMITTING' AND ${leaseToken}::uuid IS NOT NULL
-              AND submission_lease_token = ${leaseToken}::uuid)
+              AND submission_lease_token = ${leaseToken}::uuid
+              AND submission_lease_expires_at > ${input.now})
             OR (state = 'POLLING' AND ${leaseToken}::uuid IS NULL)
           ))
           OR (${input.state} = 'TIMED_OUT' AND state = 'POLLING'
@@ -376,11 +391,50 @@ export class ProviderExecutionStore {
     const row = await findRow(tx, input)
     if (!row) throw new ProviderExecutionStoreError('PROVIDER_EXECUTION_TRANSITION_INVALID')
     assertRowIdentity(row, input)
+    if (isExpiredSubmissionConvergence(row, input.expectedResourceVersion)) return hydrate(row)
     if (row.resourceVersion !== input.expectedResourceVersion) {
       throw new ProviderExecutionStoreError('PROVIDER_EXECUTION_VERSION_CONFLICT')
     }
     throw new ProviderExecutionStoreError('PROVIDER_EXECUTION_TRANSITION_INVALID')
   }
+}
+
+async function convergeExpiredSubmission(
+  tx: Prisma.TransactionClient,
+  input: ProviderExecutionIdentity & { expectedResourceVersion: number },
+  effectiveAt: Date,
+): Promise<ProviderExecutionCheckpoint | null> {
+  const rows = await tx.$queryRaw<ExecutionRow[]>(Prisma.sql`
+    UPDATE buyer_discovery_provider_executions
+    SET state = 'SUBMISSION_UNKNOWN',
+        failure_code = 'PROVIDER_SUBMISSION_UNKNOWN',
+        submission_lease_token = NULL,
+        submission_lease_expires_at = NULL,
+        resource_version = resource_version + 1,
+        updated_at = ${effectiveAt}
+    WHERE tenant_id = ${input.tenantId}::uuid
+      AND discovery_request_id = ${input.discoveryRequestId}::uuid
+      AND provider_id = ${input.providerId}
+      AND provider_request_id = ${input.providerRequestId}
+      AND request_fingerprint = ${input.requestFingerprint}
+      AND state = 'SUBMITTING'
+      AND resource_version = ${input.expectedResourceVersion}
+      AND submission_lease_expires_at <= ${effectiveAt}
+    RETURNING ${executionColumns}
+  `)
+  if (rows[0]) return hydrate(rows[0])
+
+  const row = await findRow(tx, input)
+  if (!row) return null
+  assertRowIdentity(row, input)
+  return isExpiredSubmissionConvergence(row, input.expectedResourceVersion) ? hydrate(row) : null
+}
+
+function isExpiredSubmissionConvergence(row: ExecutionRow, expectedResourceVersion: number): boolean {
+  return row.state === 'SUBMISSION_UNKNOWN'
+    && row.failureCode === 'PROVIDER_SUBMISSION_UNKNOWN'
+    && row.resourceVersion === expectedResourceVersion + 1
+    && row.submissionLeaseExpiresAt === null
 }
 
 async function assertScope(tx: Prisma.TransactionClient, tenantId: string): Promise<void> {
