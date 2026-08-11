@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { LiveDiscoveryProviderError } from './live-discovery-provider-error.js'
 import { ImportYetiLiveDiscoveryProvider } from './importyeti-live-discovery-provider.js'
+import type { LiveDiscoveryTimerScheduler } from './live-discovery-provider-timing.js'
 
 const TENANT_ID = 'tenant-a'
 const API_KEY = 'test-importyeti-key'
@@ -13,6 +14,10 @@ const OBFUSCATED_API_KEY_ECHOES = [
   'review-secret%252fkey',
 ] as const
 const ENDPOINT = 'https://importyeti.test/v1.0/powerquery/us-import/companies?licensed=true'
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 describe('ImportYetiLiveDiscoveryProvider', () => {
   it('executes a completed request with the exact safe query and header contract', async () => {
@@ -113,6 +118,17 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects an invalid request timeout before fetch: %s',
+    async (requestTimeoutMs) => {
+      const fetch = vi.fn()
+
+      await expect(providerFor({ fetch, requestTimeoutMs }).execute(executionInput({ product_description: 'industrial bearings' })))
+        .rejects.toMatchObject({ code: 'PROVIDER_CONFIGURATION_INVALID', providerId: 'importyeti', retryable: false })
+      expect(fetch).not.toHaveBeenCalled()
+    },
+  )
+
   it('reports a non-string runtime API key as invalid configuration', async () => {
     const fetch = vi.fn()
     const provider = new ImportYetiLiveDiscoveryProvider({
@@ -157,11 +173,11 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
     [200, { status: 'pending' }],
     [200, { status: 'processing' }],
     [200, { status: 'in_progress' }],
-  ])('returns pending for HTTP %i or a recognized payload status', async (status, payload) => {
+  ])('rejects HTTP %i or a recognized payload pending status without scheduling paid retries', async (status, payload) => {
     const fetch = vi.fn().mockResolvedValue(jsonResponse(payload, status))
 
     await expect(providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' })))
-      .resolves.toEqual({ state: 'PENDING', tenantId: TENANT_ID })
+      .rejects.toMatchObject({ code: 'PROVIDER_RESPONSE_INVALID', providerId: 'importyeti', retryable: false })
   })
 
   it('rejects malformed JSON safely', async () => {
@@ -231,13 +247,96 @@ describe('ImportYetiLiveDiscoveryProvider', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('forwards the caller signal exactly to fetch', async () => {
+  it('forwards a local abort signal to fetch', async () => {
     const controller = new AbortController()
     const fetch = vi.fn().mockResolvedValue(jsonResponse({ data: [] }))
 
     await providerFor({ fetch }).execute(executionInput({ product_description: 'industrial bearings' }, controller.signal))
 
-    expect(fetch.mock.calls[0]![1]?.signal).toBe(controller.signal)
+    expect(fetch.mock.calls[0]![1]?.signal).toBeInstanceOf(AbortSignal)
+    expect(fetch.mock.calls[0]![1]?.signal).not.toBe(controller.signal)
+  })
+
+  it('turns an expired local request deadline into a retryable safe timeout', async () => {
+    vi.useFakeTimers()
+
+    let forwardedSignal: AbortSignal | undefined
+    const fetch = vi.fn((_url: URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      forwardedSignal = init?.signal ?? undefined
+      forwardedSignal?.addEventListener('abort', () => {
+        reject(new DOMException(`upstream abort ${API_KEY} ${ENDPOINT} industrial bearings`, 'AbortError'))
+      }, { once: true })
+    }))
+    const provider = providerFor({ fetch, requestTimeoutMs: 1_000 })
+    const promise = provider.execute(executionInput({ product_description: 'industrial bearings' }))
+
+    const expectation = expect(promise).rejects.toSatisfy((error: unknown) => error instanceof LiveDiscoveryProviderError
+      && error.code === 'PROVIDER_REQUEST_TIMEOUT'
+      && error.providerId === 'importyeti'
+      && error.retryable === true
+      && !JSON.stringify(error).includes(API_KEY)
+      && !String(error).includes(ENDPOINT)
+      && !String(error).includes('industrial bearings')
+      && !String(error).includes('upstream abort'))
+
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    await expectation
+    expect(forwardedSignal?.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('sanitizes caller cancellation after a deadline fires before request settlement', async () => {
+    let deadline: (() => void) | undefined
+    const scheduler: LiveDiscoveryTimerScheduler = {
+      setTimeout: (callback, delayMs) => {
+        deadline = callback
+        return globalThis.setTimeout(() => undefined, delayMs)
+      },
+      clearTimeout: (handle) => globalThis.clearTimeout(handle),
+    }
+    const controller = new AbortController()
+    const fetch = vi.fn((_url: URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      const forwardedSignal = init?.signal
+      forwardedSignal?.addEventListener('abort', () => {
+        reject(new DOMException(`fetch abort ${API_KEY} ${ENDPOINT}`, 'AbortError'))
+      }, { once: true })
+    }))
+    const promise = providerFor({ fetch, requestTimeoutMs: 1_000, scheduler })
+      .execute(executionInput({ product_description: 'industrial bearings' }, controller.signal))
+
+    deadline?.()
+    controller.abort(`caller cancellation ${API_KEY} ${ENDPOINT}`)
+
+    await expect(promise).rejects.toSatisfy((error: unknown) => error instanceof DOMException
+      && error.name === 'AbortError'
+      && error.message === 'The operation was aborted.'
+      && !JSON.stringify(error).includes(API_KEY)
+      && !String(error).includes(ENDPOINT)
+      && !String(error).includes('caller cancellation'))
+  })
+
+  it('clears a local deadline after a successful fetch', async () => {
+    vi.useFakeTimers()
+
+    const fetch = vi.fn().mockResolvedValue(jsonResponse({ data: [] }))
+
+    await expect(providerFor({ fetch, requestTimeoutMs: 1_000 })
+      .execute(executionInput({ product_description: 'industrial bearings' }))).resolves.toMatchObject({ state: 'COMPLETED' })
+
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('clears a local deadline after a rejected fetch', async () => {
+    vi.useFakeTimers()
+
+    const fetch = vi.fn().mockRejectedValue(new Error('network failure'))
+
+    await expect(providerFor({ fetch, requestTimeoutMs: 1_000 })
+      .execute(executionInput({ product_description: 'industrial bearings' })))
+      .rejects.toMatchObject({ code: 'PROVIDER_UPSTREAM_FAILED', providerId: 'importyeti', retryable: true })
+
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('sanitizes an abort-shaped fetch error without changing cancellation semantics', async () => {

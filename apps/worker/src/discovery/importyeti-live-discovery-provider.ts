@@ -12,8 +12,13 @@ import {
   isCredentialLikeParameter,
   urlContainsSecret,
 } from './live-discovery-provider-security.js'
+import {
+  executeWithProviderTimeout,
+  type LiveDiscoveryTimerScheduler,
+} from './live-discovery-provider-timing.js'
 
 const DEFAULT_IMPORTYETI_ENDPOINT = 'https://data.importyeti.com/v1.0/powerquery/us-import/companies'
+const DEFAULT_IMPORTYETI_REQUEST_TIMEOUT_MS = 8_000
 const IMPORTYETI_LICENSE = 'ImportYeti trade-data response; retain normalized buyer evidence according to provider agreement.'
 const REQUEST_KEYS = new Set(['product_description', 'supplier_country', 'page_size', 'offset'])
 
@@ -22,9 +27,16 @@ export interface ImportYetiLiveDiscoveryProviderDependencies {
   endpoint?: string
   fetch: typeof globalThis.fetch
   now?: () => string
+  requestTimeoutMs?: number
+  scheduler?: LiveDiscoveryTimerScheduler
 }
 
-type ImportYetiConfiguration = { apiKey: string; endpoint: URL; fetch: typeof globalThis.fetch }
+type ImportYetiConfiguration = {
+  apiKey: string
+  endpoint: URL
+  fetch: typeof globalThis.fetch
+  requestTimeoutMs: number
+}
 type ImportYetiRequest = {
   product_description: string
   supplier_country: string
@@ -45,11 +57,17 @@ export class ImportYetiLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
     if (urlContainsSecret(url, configuration.apiKey)) {
       throw providerError('PROVIDER_REQUEST_INVALID', false)
     }
-    const response = await fetchImportYeti(configuration, url, input.signal)
-    if (!response.ok && response.status !== 202) throw statusError('importyeti', response.status)
+    const response = await executeWithProviderTimeout<Response>({
+      ...(input.signal ? { signal: input.signal } : {}),
+      timeoutMs: configuration.requestTimeoutMs,
+      ...(this.dependencies.scheduler ? { scheduler: this.dependencies.scheduler } : {}),
+      timeoutError: () => providerError('PROVIDER_REQUEST_TIMEOUT', true),
+      operation: (signal) => fetchImportYeti(configuration, url, signal),
+    })
+    if (!response.ok) throw statusError('importyeti', response.status)
     const payload = await readImportYetiJson(response, configuration.apiKey)
     if (response.status === 202 || hasPendingStatus(payload)) {
-      return { state: 'PENDING', tenantId: input.tenantId }
+      throw providerError('PROVIDER_RESPONSE_INVALID', false)
     }
     return {
       state: 'COMPLETED',
@@ -68,6 +86,11 @@ function validateImportYetiConfiguration(
   const apiKey = typeof dependencies.apiKey === 'string' ? dependencies.apiKey.trim() : ''
   if (!apiKey) throw providerError('PROVIDER_CONFIGURATION_INVALID', false)
 
+  const requestTimeoutMs = dependencies.requestTimeoutMs ?? DEFAULT_IMPORTYETI_REQUEST_TIMEOUT_MS
+  if (!Number.isSafeInteger(requestTimeoutMs) || requestTimeoutMs <= 0) {
+    throw providerError('PROVIDER_CONFIGURATION_INVALID', false)
+  }
+
   let endpoint: URL
   try {
     endpoint = new URL(dependencies.endpoint ?? DEFAULT_IMPORTYETI_ENDPOINT)
@@ -79,7 +102,12 @@ function validateImportYetiConfiguration(
     || urlContainsSecret(endpoint, apiKey)) {
     throw providerError('PROVIDER_CONFIGURATION_INVALID', false)
   }
-  return { apiKey, endpoint, fetch: dependencies.fetch }
+  return {
+    apiKey,
+    endpoint,
+    fetch: dependencies.fetch,
+    requestTimeoutMs,
+  }
 }
 
 function parseImportYetiRequest(value: unknown): ImportYetiRequest {
