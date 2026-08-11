@@ -36,6 +36,17 @@ export type CreateContentGenerationJobInput = Readonly<{
   maxAttempts: number
 }>
 
+export type CreateBuyerDiscoveryJobInput = Readonly<{
+  jobId: string
+  discoveryRunId: string
+  tenantId: string
+  actorId: string
+  requestId: string
+  correlationId: string
+  businessKey: string
+  maxAttempts: number
+}>
+
 type CreateJobInput = Readonly<{
   jobId: string
   tenantId: string
@@ -43,7 +54,7 @@ type CreateJobInput = Readonly<{
   requestId: string
   correlationId: string
   businessKey: string
-  type: 'system.test.echo.v1' | 'product.parse.v1' | 'content.generate-text.v1'
+  type: 'system.test.echo.v1' | 'product.parse.v1' | 'content.generate-text.v1' | 'buyer.discovery.v1'
   input: Prisma.InputJsonObject
   maxAttempts: number
 }>
@@ -75,6 +86,14 @@ export class JobStore {
       ...input,
       type: 'content.generate-text.v1',
       input: { generationRecordId: input.generationRecordId },
+    })
+  }
+
+  async createBuyerDiscoveryJob(tx: Prisma.TransactionClient, input: CreateBuyerDiscoveryJobInput) {
+    return this.createJob(tx, {
+      ...input,
+      type: 'buyer.discovery.v1',
+      input: { discoveryRunId: input.discoveryRunId },
     })
   }
 

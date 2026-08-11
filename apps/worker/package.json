@@ -13,6 +13,7 @@
     "lint": "eslint src"
   },
   "dependencies": {
+    "@aivoya/buyer-qualification": "0.0.0",
     "@aivoya/config": "0.0.0",
     "@aivoya/contracts": "0.0.0",
     "@aivoya/database": "0.0.0",
