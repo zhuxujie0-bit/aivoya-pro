@@ -42,8 +42,23 @@ describe('OutscraperLiveDiscoveryProvider', () => {
     expect(String(url)).toContain('async=false')
     expect(String(url)).toContain('limit=15')
     expect(String(url)).toContain('fields=place_id%2Cname%2Csite')
-    expect(init).toMatchObject({ headers: { 'X-API-KEY': API_KEY }, signal: expect.any(AbortSignal) })
+    expect(init).toMatchObject({
+      headers: { 'X-API-KEY': API_KEY }, redirect: 'manual', signal: expect.any(AbortSignal),
+    })
     expect(String(url)).not.toContain(API_KEY)
+  })
+
+  it('uses the established Outscraper endpoint when no override is configured', async () => {
+    const fetch = responseFetch({ data: [] })
+    const provider = new OutscraperLiveDiscoveryProvider({
+      apiKey: API_KEY,
+      fetch: fetch as typeof globalThis.fetch,
+    })
+
+    await provider.execute(executionInput({ query: 'industrial bearing distributors', region: 'US' }))
+
+    const url = new URL(String(fetch.mock.calls[0]![0]))
+    expect(url.origin + url.pathname).toBe('https://api.outscraper.cloud/google-maps-search')
   })
 
   it('defaults the result limit and requested fields while forcing synchronous execution', async () => {
@@ -63,6 +78,20 @@ describe('OutscraperLiveDiscoveryProvider', () => {
   })
 
   it.each([
+    [{ query: 'industrial bearing distributors' }, null],
+    [{ query: 'industrial bearing distributors', region: 'us' }, 'us'],
+    [{ query: 'industrial bearing distributors', region: '  United States  ' }, 'United States'],
+  ])('accepts an omitted or trimmed non-empty region: %j', async (request, expectedRegion) => {
+    const fetch = responseFetch({ data: [] })
+    const provider = providerFor(fetch)
+
+    await provider.execute(executionInput(request))
+
+    const url = new URL(String(fetch.mock.calls[0]![0]))
+    expect(url.searchParams.get('region')).toBe(expectedRegion)
+  })
+
+  it.each([
     [{ query: 'bearing distributors', region: 'US', unexpected: true }],
     [{ query: 'bearing distributors', region: 'US', endpoint: 'https://attacker.test' }],
     [{ query: 'bearing distributors', region: 'US', headers: { 'X-API-KEY': 'attacker-key' } }],
@@ -70,7 +99,8 @@ describe('OutscraperLiveDiscoveryProvider', () => {
     [{ query: '   ', region: 'US' }],
     [{ query: 'bearing distributors', region: 'US', limit: 0 }],
     [{ query: 'bearing distributors', region: 'US', limit: 2.5 }],
-    [{ query: 'bearing distributors', region: 'United States' }],
+    [{ query: 'bearing distributors', region: '   ' }],
+    [{ query: 'bearing distributors', region: 123 }],
     [{ query: 'bearing distributors', region: 'US', fields: ['name', 'name'] }],
     [{ query: 'bearing distributors', region: 'US', fields: ['name', 'category'] }],
     ['bearing distributors'],
@@ -81,6 +111,43 @@ describe('OutscraperLiveDiscoveryProvider', () => {
     await expect(provider.execute(executionInput(request))).rejects.toMatchObject({
       name: 'LiveDiscoveryProviderError', code: 'PROVIDER_REQUEST_INVALID', providerId: 'outscraper', retryable: false,
     })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('rejects request values that reproduce the configured API key in the final URL', async () => {
+    const fetch = responseFetch({ data: [] })
+    const provider = providerFor(fetch)
+
+    const promise = provider.execute(executionInput({ query: `bearing distributors ${API_KEY}` }))
+    await expect(promise).rejects.toMatchObject({
+      name: 'LiveDiscoveryProviderError', code: 'PROVIDER_REQUEST_INVALID', providerId: 'outscraper', retryable: false,
+    })
+    await expect(promise).rejects.toSatisfy((error: unknown) => String(error).includes(API_KEY) === false)
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    `https://outscraper.test/google-maps-search?token=${API_KEY}`,
+    'https://outscraper.test/google-maps-search?authorization=Bearer',
+    'https://outscraper.test/google-maps-search?secret=value',
+    'https://outscraper.test/google-maps-search?key=value',
+    `https://outscraper.test/google-maps-search?licensed=${API_KEY}`,
+    `https://outscraper.test/${API_KEY}/google-maps-search`,
+    `https://outscraper.test/google-maps-search#${API_KEY}`,
+  ])('rejects credential-bearing endpoint data before invoking fetch: %s', async (endpoint) => {
+    const fetch = responseFetch({ data: [] })
+    const provider = new OutscraperLiveDiscoveryProvider({
+      apiKey: API_KEY,
+      endpoint,
+      fetch: fetch as typeof globalThis.fetch,
+    })
+
+    const promise = provider.execute(executionInput({ query: 'bearing distributors', region: 'US' }))
+    await expect(promise).rejects.toMatchObject({
+      name: 'LiveDiscoveryProviderError', code: 'PROVIDER_CONFIGURATION_INVALID', providerId: 'outscraper', retryable: false,
+    })
+    await expect(promise).rejects.toSatisfy((error: unknown) =>
+      JSON.stringify(error).includes(API_KEY) === false && String(error).includes(API_KEY) === false)
     expect(fetch).not.toHaveBeenCalled()
   })
 
@@ -145,24 +212,40 @@ describe('OutscraperLiveDiscoveryProvider', () => {
     })
   })
 
-  it('rejects a pre-aborted signal before invoking fetch', async () => {
+  it('rejects a pre-aborted signal with a fixed sanitized AbortError before invoking fetch', async () => {
     const fetch = responseFetch({ data: [] })
     const provider = providerFor(fetch)
     const controller = new AbortController()
-    controller.abort('cancelled by caller')
+    controller.abort(`cancelled for ${API_KEY}`)
 
-    await expect(provider.execute(executionInput({ query: 'bearing distributors', region: 'US' }, controller.signal))).rejects.toBeDefined()
+    const promise = provider.execute(executionInput({ query: 'bearing distributors', region: 'US' }, controller.signal))
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError', message: 'The operation was aborted.' })
+    await expect(promise).rejects.toSatisfy((error: unknown) => String(error).includes(API_KEY) === false)
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('forwards the caller signal and rethrows an abort from fetch', async () => {
+  it('forwards the caller signal and replaces upstream abort text with a fixed sanitized AbortError', async () => {
     const controller = new AbortController()
-    const aborted = new DOMException('The operation was aborted', 'AbortError')
+    const aborted = new DOMException(`The operation was aborted for ${API_KEY}`, 'AbortError')
     const fetch = vi.fn().mockRejectedValue(aborted)
     const provider = providerFor(fetch)
 
-    await expect(provider.execute(executionInput({ query: 'bearing distributors', region: 'US' }, controller.signal))).rejects.toBe(aborted)
+    const promise = provider.execute(executionInput({ query: 'bearing distributors', region: 'US' }, controller.signal))
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError', message: 'The operation was aborted.' })
+    await expect(promise).rejects.toSatisfy((error: unknown) => String(error).includes(API_KEY) === false)
     expect(fetch.mock.calls[0]![1]).toMatchObject({ signal: controller.signal })
+  })
+
+  it('rejects a successful payload that echoes the configured API key', async () => {
+    const fetch = responseFetch({ data: [], debug: `request used ${API_KEY}` })
+    const provider = providerFor(fetch)
+
+    const promise = provider.execute(executionInput({ query: 'bearing distributors', region: 'US' }))
+    await expect(promise).rejects.toMatchObject({
+      name: 'LiveDiscoveryProviderError', code: 'PROVIDER_RESPONSE_INVALID', providerId: 'outscraper', retryable: false,
+    })
+    await expect(promise).rejects.toSatisfy((error: unknown) =>
+      JSON.stringify(error).includes(API_KEY) === false && String(error).includes(API_KEY) === false)
   })
 
   it('does not expose API keys through URLs, successful results, or serialized errors', async () => {

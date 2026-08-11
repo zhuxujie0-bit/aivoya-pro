@@ -7,7 +7,7 @@ import {
   LiveDiscoveryProviderError,
 } from './live-discovery-provider-error.js'
 
-const DEFAULT_OUTSCRAPER_ENDPOINT = 'https://api.app.outscraper.com/maps/search-v3'
+const DEFAULT_OUTSCRAPER_ENDPOINT = 'https://api.outscraper.cloud/google-maps-search'
 const DEFAULT_OUTSCRAPER_LIMIT = 25
 const OUTSCRAPER_LICENSE = 'Outscraper Google Maps API response; retain only normalized fields permitted by provider agreement.'
 const OUTSCRAPER_FIELDS = [
@@ -19,7 +19,7 @@ type OutscraperField = typeof OUTSCRAPER_FIELDS[number]
 
 interface OutscraperRequest {
   query: string
-  region: string
+  region?: string
   limit: number
   fields: readonly OutscraperField[]
 }
@@ -45,13 +45,15 @@ export class OutscraperLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
   async execute(
     input: Parameters<BuyerDiscoveryProviderPort['execute']>[0],
   ): Promise<BuyerDiscoveryProviderResult> {
-    input.signal?.throwIfAborted()
+    if (input.signal?.aborted) throw sanitizedAbortError()
     const configuration = validateOutscraperConfiguration(this.dependencies)
     const request = parseOutscraperRequest(input.request)
     const url = buildOutscraperUrl(configuration.endpoint, request)
+    if (urlContainsSecret(url, configuration.apiKey)) throw requestError()
     const response = await fetchOutscraper(configuration, url, input.signal)
     if (!response.ok && response.status !== 202) throw statusError(response.status)
     const payload = await readOutscraperJson(response)
+    if (payloadContainsSecret(payload, configuration.apiKey)) throw responseError()
     if (response.status === 202 || hasPendingStatus(payload)) return { state: 'PENDING', tenantId: input.tenantId }
 
     return {
@@ -77,7 +79,11 @@ function validateOutscraperConfiguration(
   } catch {
     throw configurationError()
   }
-  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password) throw configurationError()
+  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.hash) {
+    throw configurationError()
+  }
+  if (Array.from(endpoint.searchParams.keys()).some(isCredentialLikeParameter)) throw configurationError()
+  if (urlContainsSecret(endpoint, apiKey)) throw configurationError()
 
   return { apiKey, endpoint, fetch: dependencies.fetch }
 }
@@ -90,8 +96,11 @@ function parseOutscraperRequest(value: unknown): OutscraperRequest {
   const query = typeof value.query === 'string' ? value.query.trim() : ''
   if (!query) throw requestError()
 
-  const region = typeof value.region === 'string' ? value.region.trim() : ''
-  if (!/^[A-Z]{2}$/.test(region)) throw requestError()
+  let region: string | undefined
+  if (value.region !== undefined) {
+    if (typeof value.region !== 'string' || !value.region.trim()) throw requestError()
+    region = value.region.trim()
+  }
 
   const limit = value.limit === undefined ? DEFAULT_OUTSCRAPER_LIMIT : value.limit
   if (!Number.isInteger(limit) || typeof limit !== 'number' || limit < 1 || limit > 100) throw requestError()
@@ -100,16 +109,14 @@ function parseOutscraperRequest(value: unknown): OutscraperRequest {
   if (!Array.isArray(fields) || fields.length === 0 || !fields.every(isOutscraperField)) throw requestError()
   if (new Set(fields).size !== fields.length) throw requestError()
 
-  return { query, region, limit, fields }
+  return { query, limit, fields, ...(region ? { region } : {}) }
 }
 
 function buildOutscraperUrl(endpoint: URL, request: OutscraperRequest): URL {
   const url = new URL(endpoint.toString())
-  for (const key of Array.from(url.searchParams.keys())) {
-    if (isApiKeyParameter(key)) url.searchParams.delete(key)
-  }
   url.searchParams.set('query', request.query)
-  url.searchParams.set('region', request.region)
+  url.searchParams.delete('region')
+  if (request.region) url.searchParams.set('region', request.region)
   url.searchParams.set('limit', String(request.limit))
   url.searchParams.set('fields', request.fields.join(','))
   url.searchParams.set('async', 'false')
@@ -124,10 +131,11 @@ async function fetchOutscraper(
   try {
     return await configuration.fetch(url, {
       headers: { 'X-API-KEY': configuration.apiKey },
+      redirect: 'manual',
       ...(signal ? { signal } : {}),
     })
   } catch (error) {
-    if (signal?.aborted || isAbortError(error)) throw error
+    if (signal?.aborted || isAbortError(error)) throw sanitizedAbortError()
     throw new LiveDiscoveryProviderError({
       code: 'PROVIDER_UPSTREAM_FAILED', providerId: 'outscraper', retryable: true,
     })
@@ -138,9 +146,7 @@ async function readOutscraperJson(response: Response): Promise<unknown> {
   try {
     return await response.json()
   } catch {
-    throw new LiveDiscoveryProviderError({
-      code: 'PROVIDER_RESPONSE_INVALID', providerId: 'outscraper', retryable: false,
-    })
+    throw responseError()
   }
 }
 
@@ -167,6 +173,12 @@ function requestError(): LiveDiscoveryProviderError {
   })
 }
 
+function responseError(): LiveDiscoveryProviderError {
+  return new LiveDiscoveryProviderError({
+    code: 'PROVIDER_RESPONSE_INVALID', providerId: 'outscraper', retryable: false,
+  })
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false
   const prototype = Object.getPrototypeOf(value)
@@ -177,11 +189,35 @@ function isOutscraperField(value: unknown): value is OutscraperField {
   return typeof value === 'string' && (OUTSCRAPER_FIELDS as readonly string[]).includes(value)
 }
 
-function isApiKeyParameter(key: string): boolean {
+function isCredentialLikeParameter(key: string): boolean {
   const normalized = key.toLowerCase().replaceAll('-', '').replaceAll('_', '')
-  return normalized === 'apikey' || normalized === 'xapikey'
+  return normalized === 'auth'
+    || normalized.endsWith('key')
+    || normalized.includes('token')
+    || normalized.includes('secret')
+    || normalized.includes('authorization')
+    || normalized.includes('credential')
+    || normalized.includes('password')
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof DOMException && error.name === 'AbortError'
+  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError'
+}
+
+function sanitizedAbortError(): DOMException {
+  return new DOMException('The operation was aborted.', 'AbortError')
+}
+
+function payloadContainsSecret(payload: unknown, secret: string): boolean {
+  return JSON.stringify(payload).includes(secret)
+}
+
+function urlContainsSecret(url: URL, secret: string): boolean {
+  const serialized = url.toString()
+  if (serialized.includes(secret)) return true
+  try {
+    return decodeURIComponent(serialized).includes(secret)
+  } catch {
+    return true
+  }
 }
