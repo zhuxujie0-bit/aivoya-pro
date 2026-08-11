@@ -116,6 +116,7 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 | 2026-08-11 | Root script gate | 157/159 script tests passed. The two inherited environment/repository smoke failures remain: Docker is unavailable (`spawn docker ENOENT`), and the security smoke reports the same two pre-existing `.env.example` credential-like placeholders at lines 108 and 124 when run against the correct feature base. |
 | 2026-08-11 | Live provider executor TDD/review | Added unregistered ImportYeti and Outscraper executors plus shared sanitized error classification. Three scoped reviewer fix rounds closed credential-echo, abort-reason, URL-decoding, and safe-parameter findings; both provider reviews finished with zero open Critical, Important, or Minor findings. |
 | 2026-08-11 | Live provider executor regression/static gate | Worker discovery/processor suite passed 9 files/139 tests; contracts request/jobs suite passed 1 file/15 tests. Worker typecheck and lint passed; `git diff --check` passed. Registration and CRM/campaign/outreach/send scans returned no matches in the production wiring or new executor files. |
+| 2026-08-11 | Live provider executor final security review | Broad review identified six credential/abort hardening findings. The closure wave added shared endpoint, URL, payload, and encoded-secret guards plus sanitized orchestration cancellation. Final review found zero open Critical, Important, or Minor issues; 16 direct edge probes and 4 files/145 focused tests passed. |
 
 ## Architectural decisions
 
