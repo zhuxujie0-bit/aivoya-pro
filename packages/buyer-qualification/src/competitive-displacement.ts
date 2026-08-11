@@ -1,0 +1,354 @@
+import { createHash } from 'node:crypto'
+
+import {
+  COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS,
+  competitiveDisplacementFactSchema,
+  competitiveDisplacementResultSchema,
+  type CompetitiveDisplacementFact,
+  type CompetitiveDisplacementResult,
+} from '@aivoya/contracts'
+
+type FactState = 'OBSERVED' | 'INFERRED' | 'UNKNOWN' | 'STALE' | 'CONTRADICTED' | 'NOT_APPLICABLE'
+type FactKind = 'BOOLEAN' | 'NUMBER' | 'SET' | 'RANGE'
+type ComparisonRule = 'BOOLEAN_TRUE_IS_BETTER' | 'HIGHER_IS_BETTER' | 'LOWER_IS_BETTER' | 'SET_COVERAGE' | 'RANGE_COVERAGE'
+
+export interface CompetitiveDisplacementEvidence {
+  id: string
+  tenantId: string
+  structured: boolean
+  confidence: number
+  observedAt: string
+  expiresAt?: string
+}
+
+export interface CompetitiveDisplacementFactInput {
+  key: string
+  kind: FactKind
+  state: FactState
+  value?: boolean | number | string[] | { lowerBound: number; upperBound: number }
+  unit?: string
+  evidenceRefs: string[]
+  reason: string
+  derivation?: { ruleId: string; inputEvidenceRefs: string[] }
+  contradiction?: { reason: string; evidenceRefs: string[] }
+}
+
+export interface CompetitiveDisplacementCriterionInput {
+  key: string
+  sellerFact: CompetitiveDisplacementFactInput
+  incumbentFact: CompetitiveDisplacementFactInput
+  rule: ComparisonRule
+}
+
+export interface CompetitiveDisplacementStabilityFactorInput {
+  value?: boolean
+  evidenceRefs: string[]
+  explanation: string
+}
+
+export interface ResolveCompetitiveDisplacementInput {
+  tenantId: string
+  buyerCompanyId: string
+  productProfile: { productId: string; profileVersion: string; profileFingerprint: string }
+  evaluatedAt: string
+  evidence: CompetitiveDisplacementEvidence[]
+  criteria: CompetitiveDisplacementCriterionInput[]
+  stabilityFactors: Record<(typeof COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS)[number], CompetitiveDisplacementStabilityFactorInput>
+}
+
+interface NormalizedFact {
+  fact: CompetitiveDisplacementFact
+  confidence?: number
+}
+
+interface NormalizedCriterion {
+  key: string
+  seller: NormalizedFact
+  incumbent: NormalizedFact
+  rule: ComparisonRule
+}
+
+const MODEL_VERSION = 'competitive-displacement/v1' as const
+const RULE_KIND: Record<ComparisonRule, FactKind> = {
+  BOOLEAN_TRUE_IS_BETTER: 'BOOLEAN',
+  HIGHER_IS_BETTER: 'NUMBER',
+  LOWER_IS_BETTER: 'NUMBER',
+  SET_COVERAGE: 'SET',
+  RANGE_COVERAGE: 'RANGE',
+}
+const MODEL_FINGERPRINT = sha256(canonicalJson({
+  modelVersion: MODEL_VERSION,
+  rules: RULE_KIND,
+  stabilityFactors: COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS,
+  comparison: 'exact_structured_values_only',
+  confidence: 'minimum_supporting_evidence_confidence',
+  stale: 'caller_supplied_evaluation_timestamp',
+}))
+
+export class CompetitiveDisplacementError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CompetitiveDisplacementError'
+  }
+}
+
+export function resolveCompetitiveDisplacement(input: ResolveCompetitiveDisplacementInput): CompetitiveDisplacementResult {
+  const tenantId = requiredText(input.tenantId, 'tenantId')
+  const buyerCompanyId = requiredText(input.buyerCompanyId, 'buyerCompanyId')
+  const productProfile = {
+    productId: requiredText(input.productProfile.productId, 'productProfile.productId'),
+    profileVersion: requiredText(input.productProfile.profileVersion, 'productProfile.profileVersion'),
+    profileFingerprint: fingerprint(input.productProfile.profileFingerprint, 'productProfile.profileFingerprint'),
+  }
+  const evaluatedAt = dateTime(input.evaluatedAt, 'evaluatedAt')
+  const evidence = normalizeEvidence(input.evidence, tenantId, evaluatedAt)
+  const evidenceById = new Map(evidence.map((item) => [item.id, item]))
+  const criteria = normalizeCriteria(input.criteria, evidenceById, evaluatedAt)
+  const stability = normalizeStability(input.stabilityFactors, evidenceById)
+  const findings = criteria.map(resolveCriterion)
+  const evidenceGaps = findings.filter((finding) => finding.kind === 'GAP').map((finding) => ({
+    criterionKey: finding.criterionKey,
+    rule: finding.rule,
+    sellerState: finding.sellerState,
+    incumbentState: finding.incumbentState,
+    reason: finding.gap!.reason,
+    evidenceRefs: finding.evidenceRefs,
+    suggestedEvidenceType: 'structured-comparison-evidence',
+  }))
+  const inputFingerprint = sha256(canonicalJson({
+    tenantId, buyerCompanyId, productProfile, evaluatedAt: evaluatedAt.toISOString(), evidence, criteria, stabilityFactors: stability.factors,
+  }))
+
+  try {
+    return competitiveDisplacementResultSchema.parse({
+      modelVersion: MODEL_VERSION,
+      modelFingerprint: MODEL_FINGERPRINT,
+      inputFingerprint,
+      tenantId,
+      buyerCompanyId,
+      productProfile,
+      evaluatedAt: evaluatedAt.toISOString(),
+      findings,
+      stability,
+      evidenceGaps,
+      warnings: [],
+    })
+  } catch (error) {
+    throw new CompetitiveDisplacementError(error instanceof Error ? error.message : 'Competitive displacement result is invalid')
+  }
+}
+
+function normalizeEvidence(
+  evidence: readonly CompetitiveDisplacementEvidence[],
+  tenantId: string,
+  evaluatedAt: Date,
+): CompetitiveDisplacementEvidence[] {
+  const normalized = evidence.map((item) => {
+    const id = requiredText(item.id, 'evidence.id')
+    if (requiredText(item.tenantId, `evidence ${id} tenantId`) !== tenantId) throw new CompetitiveDisplacementError(`Evidence ${id} belongs to another tenant`)
+    if (!item.structured) throw new CompetitiveDisplacementError(`Evidence ${id} must be structured`)
+    if (!Number.isFinite(item.confidence) || item.confidence < 0 || item.confidence > 1) throw new CompetitiveDisplacementError(`Evidence ${id} confidence must be between zero and one`)
+    const observedAt = dateTime(item.observedAt, `evidence ${id} observedAt`)
+    if (observedAt.getTime() > evaluatedAt.getTime()) throw new CompetitiveDisplacementError(`Evidence ${id} was observed after evaluation`)
+    const expiresAt = item.expiresAt ? dateTime(item.expiresAt, `evidence ${id} expiresAt`) : undefined
+    if (expiresAt && expiresAt.getTime() < observedAt.getTime()) throw new CompetitiveDisplacementError(`Evidence ${id} expires before it was observed`)
+    return { id, tenantId, structured: true, confidence: rounded(item.confidence), observedAt: observedAt.toISOString(), ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}) }
+  }).sort((left, right) => left.id.localeCompare(right.id))
+  const duplicate = normalized.find((item, index) => index > 0 && normalized[index - 1]!.id === item.id)
+  if (duplicate) throw new CompetitiveDisplacementError(`Duplicate evidence ids are not allowed: ${duplicate.id}`)
+  return normalized
+}
+
+function normalizeCriteria(
+  criteria: readonly CompetitiveDisplacementCriterionInput[],
+  evidenceById: ReadonlyMap<string, CompetitiveDisplacementEvidence>,
+  evaluatedAt: Date,
+): NormalizedCriterion[] {
+  const normalized = criteria.map((criterion, index) => {
+    const key = requiredText(criterion.key, `criteria[${index}].key`)
+    const expectedKind = RULE_KIND[criterion.rule]
+    if (!expectedKind) throw new CompetitiveDisplacementError(`criteria[${index}] has an unsupported comparison rule`)
+    if (criterion.sellerFact.kind !== expectedKind || criterion.incumbentFact.kind !== expectedKind) {
+      throw new CompetitiveDisplacementError(`${criterion.rule} requires ${expectedKind} facts`)
+    }
+    return {
+      key,
+      rule: criterion.rule,
+      seller: normalizeFact(criterion.sellerFact, `criteria[${index}].sellerFact`, evidenceById, evaluatedAt),
+      incumbent: normalizeFact(criterion.incumbentFact, `criteria[${index}].incumbentFact`, evidenceById, evaluatedAt),
+    }
+  }).sort((left, right) => left.key.localeCompare(right.key))
+  const duplicate = normalized.find((item, index) => index > 0 && normalized[index - 1]!.key === item.key)
+  if (duplicate) throw new CompetitiveDisplacementError(`Duplicate criterion keys are not allowed: ${duplicate.key}`)
+  return normalized
+}
+
+function normalizeFact(
+  input: CompetitiveDisplacementFactInput,
+  label: string,
+  evidenceById: ReadonlyMap<string, CompetitiveDisplacementEvidence>,
+  evaluatedAt: Date,
+): NormalizedFact {
+  const evidenceRefs = references(input.evidenceRefs, `${label}.evidenceRefs`, evidenceById)
+  const derivation = input.derivation ? {
+    ruleId: requiredText(input.derivation.ruleId, `${label}.derivation.ruleId`),
+    inputEvidenceRefs: references(input.derivation.inputEvidenceRefs, `${label}.derivation.inputEvidenceRefs`, evidenceById),
+  } : undefined
+  const contradiction = input.contradiction ? {
+    reason: requiredText(input.contradiction.reason, `${label}.contradiction.reason`),
+    evidenceRefs: references(input.contradiction.evidenceRefs, `${label}.contradiction.evidenceRefs`, evidenceById),
+  } : undefined
+  const allRefs = uniqueSorted([...evidenceRefs, ...(derivation?.inputEvidenceRefs ?? [])])
+  const stale = allRefs.length > 0 && allRefs.every((ref) => {
+    const expiry = evidenceById.get(ref)!.expiresAt
+    return Boolean(expiry && new Date(expiry).getTime() <= evaluatedAt.getTime())
+  })
+  const fact = {
+    key: requiredText(input.key, `${label}.key`),
+    kind: input.kind,
+    state: stale && (input.state === 'OBSERVED' || input.state === 'INFERRED') ? 'STALE' : input.state,
+    ...(input.value === undefined ? {} : { value: normalizeValue(input) }),
+    ...(input.kind === 'NUMBER' || input.kind === 'RANGE' ? { unit: requiredText(input.unit ?? '', `${label}.unit`) } : {}),
+    evidenceRefs,
+    reason: requiredText(input.reason, `${label}.reason`),
+    ...(derivation ? { derivation } : {}),
+    ...(contradiction ? { contradiction } : {}),
+  }
+  try {
+    const parsed = competitiveDisplacementFactSchema.parse(fact)
+    return { fact: parsed, ...(allRefs.length ? { confidence: minimum(allRefs.map((ref) => evidenceById.get(ref)!.confidence)) } : {}) }
+  } catch (error) {
+    throw new CompetitiveDisplacementError(error instanceof Error ? error.message : `${label} is invalid`)
+  }
+}
+
+function normalizeValue(input: CompetitiveDisplacementFactInput): boolean | number | string[] | { lowerBound: number; upperBound: number } {
+  if (input.kind === 'SET') {
+    if (!Array.isArray(input.value)) throw new CompetitiveDisplacementError(`${input.key} SET facts require string values`)
+    return uniqueSorted(input.value.map((item) => requiredText(item, `${input.key}.value`)))
+  }
+  if (input.kind === 'RANGE') {
+    if (!input.value || typeof input.value !== 'object' || Array.isArray(input.value)) throw new CompetitiveDisplacementError(`${input.key} RANGE facts require bounds`)
+    return { lowerBound: input.value.lowerBound, upperBound: input.value.upperBound }
+  }
+  if (input.kind === 'BOOLEAN' && typeof input.value !== 'boolean') throw new CompetitiveDisplacementError(`${input.key} BOOLEAN facts require a boolean value`)
+  if (input.kind === 'NUMBER' && (typeof input.value !== 'number' || !Number.isFinite(input.value))) throw new CompetitiveDisplacementError(`${input.key} NUMBER facts require a finite number value`)
+  return input.value as boolean | number
+}
+
+function normalizeStability(
+  factors: ResolveCompetitiveDisplacementInput['stabilityFactors'],
+  evidenceById: ReadonlyMap<string, CompetitiveDisplacementEvidence>,
+) {
+  const keys = Object.keys(factors).sort()
+  const expected = [...COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS].sort()
+  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) throw new CompetitiveDisplacementError('stabilityFactors must contain exactly the four named stability factors')
+  const normalizedFactors = Object.fromEntries(COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS.map((key) => {
+    const factor = factors[key]
+    const evidenceRefs = references(factor.evidenceRefs, `stabilityFactors.${key}.evidenceRefs`, evidenceById)
+    if (factor.value !== undefined && evidenceRefs.length === 0) throw new CompetitiveDisplacementError(`stabilityFactors.${key} requires evidence when known`)
+    return [key, { ...(factor.value === undefined ? {} : { value: factor.value }), evidenceRefs, explanation: requiredText(factor.explanation, `stabilityFactors.${key}.explanation`) }]
+  })) as CompetitiveDisplacementResult['stability']['factors']
+  const allFactors = Object.values(normalizedFactors)
+  const state = allFactors.some((factor) => factor.value === undefined)
+    ? 'UNKNOWN'
+    : allFactors.every((factor) => factor.value)
+      ? 'STABLE'
+      : 'NOT_STABLE'
+  const evidenceRefs = uniqueSorted(allFactors.flatMap((factor) => factor.evidenceRefs))
+  return {
+    factors: normalizedFactors,
+    state,
+    evidenceRefs,
+    explanation: state === 'STABLE'
+      ? 'Every explicit incumbent stability factor is true.'
+      : state === 'NOT_STABLE'
+        ? 'At least one explicit incumbent stability factor is false.'
+        : 'At least one explicit incumbent stability factor is unresolved.',
+  }
+}
+
+function resolveCriterion(criterion: NormalizedCriterion) {
+  const seller = criterion.seller.fact
+  const incumbent = criterion.incumbent.fact
+  const evidenceRefs = uniqueSorted([...seller.evidenceRefs, ...incumbent.evidenceRefs])
+  const unresolved = !resolved(seller) || !resolved(incumbent)
+  const incompatible = hasIncompatibleUnit(criterion)
+  if (unresolved || incompatible) {
+    const affectedSide = incompatible ? 'INCOMPATIBLE' : !resolved(seller) && !resolved(incumbent) ? 'BOTH' : !resolved(seller) ? 'SELLER' : 'INCUMBENT'
+    const reason = incompatible
+      ? 'Seller and incumbent units are incompatible; no conversion is performed.'
+      : 'Seller or incumbent comparison evidence is unresolved, stale, contradicted, or not applicable.'
+    return finding('GAP', criterion, evidenceRefs, reason, { reason, affectedSide })
+  }
+  if (criterion.rule === 'BOOLEAN_TRUE_IS_BETTER' && seller.value === false && incumbent.value === false) {
+    return finding('CONSTRAINT', criterion, evidenceRefs, 'The seller explicitly lacks a capability required by the satisfied comparison.', undefined, {
+      sellerFactKey: seller.key,
+      reason: 'The seller explicitly reports false for the comparison capability.',
+    })
+  }
+  const comparison = compare(criterion)
+  const kind = comparison === 0 ? 'PARITY' : comparison > 0 ? 'ADVANTAGE' : 'DISADVANTAGE'
+  return finding(kind, criterion, evidenceRefs, `The seller is a ${kind.toLowerCase()} under ${criterion.rule}.`)
+}
+
+function compare(criterion: NormalizedCriterion): number {
+  const seller = criterion.seller.fact.value!
+  const incumbent = criterion.incumbent.fact.value!
+  if (criterion.rule === 'BOOLEAN_TRUE_IS_BETTER') return Number(seller) - Number(incumbent)
+  if (criterion.rule === 'HIGHER_IS_BETTER') return Number(seller) - Number(incumbent)
+  if (criterion.rule === 'LOWER_IS_BETTER') return Number(incumbent) - Number(seller)
+  if (criterion.rule === 'SET_COVERAGE') {
+    const sellerSet = new Set(seller as string[])
+    const incumbentSet = new Set(incumbent as string[])
+    const covers = [...incumbentSet].every((item) => sellerSet.has(item))
+    return covers ? sellerSet.size === incumbentSet.size ? 0 : 1 : -1
+  }
+  const sellerRange = seller as { lowerBound: number; upperBound: number }
+  const incumbentRange = incumbent as { lowerBound: number; upperBound: number }
+  const covers = sellerRange.lowerBound <= incumbentRange.lowerBound && sellerRange.upperBound >= incumbentRange.upperBound
+  return covers ? sellerRange.lowerBound === incumbentRange.lowerBound && sellerRange.upperBound === incumbentRange.upperBound ? 0 : 1 : -1
+}
+
+function finding(
+  kind: 'ADVANTAGE' | 'DISADVANTAGE' | 'PARITY' | 'GAP' | 'CONSTRAINT',
+  criterion: NormalizedCriterion,
+  evidenceRefs: string[],
+  explanation: string,
+  gap?: { reason: string; affectedSide: 'SELLER' | 'INCUMBENT' | 'BOTH' | 'INCOMPATIBLE' },
+  constraint?: { sellerFactKey: string; reason: string },
+) {
+  const seller = criterion.seller.fact
+  const incumbent = criterion.incumbent.fact
+  return {
+    kind, criterionKey: criterion.key, rule: criterion.rule,
+    sellerState: seller.state, incumbentState: incumbent.state,
+    ...(seller.value === undefined ? {} : { sellerValue: seller.value }),
+    ...(incumbent.value === undefined ? {} : { incumbentValue: incumbent.value }),
+    evidenceRefs, explanation,
+    ...(gap ? { gap } : {}),
+    ...(constraint ? { constraint } : {}),
+  }
+}
+
+function references(ids: readonly string[], label: string, evidenceById: ReadonlyMap<string, CompetitiveDisplacementEvidence>): string[] {
+  const refs = uniqueSorted(ids.map((id) => requiredText(id, label)))
+  for (const ref of refs) if (!evidenceById.has(ref)) throw new CompetitiveDisplacementError(`${label} references missing evidence: ${ref}`)
+  return refs
+}
+function resolved(fact: CompetitiveDisplacementFact): boolean { return fact.state === 'OBSERVED' || fact.state === 'INFERRED' }
+function hasIncompatibleUnit(criterion: NormalizedCriterion): boolean {
+  return (criterion.rule === 'HIGHER_IS_BETTER' || criterion.rule === 'LOWER_IS_BETTER' || criterion.rule === 'RANGE_COVERAGE')
+    && 'unit' in criterion.seller.fact
+    && 'unit' in criterion.incumbent.fact
+    && criterion.seller.fact.unit !== criterion.incumbent.fact.unit
+}
+function requiredText(value: string, label: string): string { const normalized = value.trim(); if (!normalized) throw new CompetitiveDisplacementError(`${label} is required`); return normalized }
+function fingerprint(value: string, label: string): string { const normalized = requiredText(value, label); if (!/^[a-f0-9]{64}$/.test(normalized)) throw new CompetitiveDisplacementError(`${label} must be a lowercase SHA-256 fingerprint`); return normalized }
+function dateTime(value: string, label: string): Date { const date = new Date(value); if (!/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) || Number.isNaN(date.getTime())) throw new CompetitiveDisplacementError(`${label} must be an ISO timestamp with an offset`); return date }
+function uniqueSorted(values: readonly string[]): string[] { return [...new Set(values)].sort() }
+function rounded(value: number): number { return Number(value.toFixed(12)) }
+function minimum(values: number[]): number { return Math.min(...values) }
+function sha256(value: string): string { return createHash('sha256').update(value).digest('hex') }
+function canonicalJson(value: unknown): string { return JSON.stringify(canonicalValue(value)) }
+function canonicalValue(value: unknown): unknown { if (Array.isArray(value)) return value.map(canonicalValue); if (!value || typeof value !== 'object') return value; const record = value as Record<string, unknown>; return Object.fromEntries(Object.keys(record).sort().map((key) => [key, canonicalValue(record[key])])) }

@@ -1,0 +1,221 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  CompetitiveDisplacementError,
+  resolveCompetitiveDisplacement,
+  type CompetitiveDisplacementCriterionInput,
+  type ResolveCompetitiveDisplacementInput,
+} from './competitive-displacement.js'
+
+const EVALUATED_AT = '2026-08-11T00:00:00.000Z'
+
+const evidence = (
+  id: string,
+  overrides: Partial<ResolveCompetitiveDisplacementInput['evidence'][number]> = {},
+) => ({
+  id,
+  tenantId: 'tenant-a',
+  structured: true,
+  confidence: 0.9,
+  observedAt: '2026-08-01T00:00:00.000Z',
+  ...overrides,
+})
+
+const booleanFact = (
+  key: string,
+  value: boolean | undefined,
+  evidenceRefs: string[],
+  state: 'OBSERVED' | 'UNKNOWN' | 'STALE' | 'CONTRADICTED' | 'NOT_APPLICABLE' = 'OBSERVED',
+) => ({
+  key,
+  kind: 'BOOLEAN' as const,
+  state,
+  ...(value === undefined ? {} : { value }),
+  evidenceRefs,
+  reason: `${key} is explicitly evidenced.`,
+  ...(state === 'CONTRADICTED' ? {
+    contradiction: { reason: `${key} has conflicting evidence.`, evidenceRefs: ['ev-seller', 'ev-incumbent'] },
+  } : {}),
+})
+
+const criterion = (
+  overrides: Partial<CompetitiveDisplacementCriterionInput> = {},
+): CompetitiveDisplacementCriterionInput => ({
+  key: 'compliance',
+  sellerFact: booleanFact('seller-compliance', true, ['ev-seller']),
+  incumbentFact: booleanFact('incumbent-compliance', false, ['ev-incumbent']),
+  rule: 'BOOLEAN_TRUE_IS_BETTER',
+  ...overrides,
+})
+
+const input = (
+  overrides: Partial<ResolveCompetitiveDisplacementInput> = {},
+): ResolveCompetitiveDisplacementInput => ({
+  tenantId: 'tenant-a',
+  buyerCompanyId: 'buyer-a',
+  productProfile: {
+    productId: 'product-a',
+    profileVersion: '1',
+    profileFingerprint: 'a'.repeat(64),
+  },
+  evaluatedAt: EVALUATED_AT,
+  evidence: [evidence('ev-seller'), evidence('ev-incumbent'), evidence('ev-stability')],
+  criteria: [criterion()],
+  stabilityFactors: {
+    incumbentDetected: { value: true, evidenceRefs: ['ev-stability'], explanation: 'The current incumbent is identified.' },
+    incumbentEvidenceFresh: { value: true, evidenceRefs: ['ev-stability'], explanation: 'The incumbent evidence is current.' },
+    incumbentSwitchingFriction: { value: true, evidenceRefs: ['ev-stability'], explanation: 'The change process has explicit friction.' },
+    incumbentRelationshipStrength: { value: true, evidenceRefs: ['ev-stability'], explanation: 'The relationship is explicitly established.' },
+  },
+  ...overrides,
+})
+
+describe('competitive displacement comparator', () => {
+  it('resolves boolean advantage, disadvantage, and parity from explicit structured evidence', () => {
+    const advantage = resolveCompetitiveDisplacement(input())
+    const disadvantage = resolveCompetitiveDisplacement(input({ criteria: [criterion({
+      sellerFact: booleanFact('seller-compliance', false, ['ev-seller']),
+      incumbentFact: booleanFact('incumbent-compliance', true, ['ev-incumbent']),
+    })] }))
+    const parity = resolveCompetitiveDisplacement(input({ criteria: [criterion({
+      incumbentFact: booleanFact('incumbent-compliance', true, ['ev-incumbent']),
+    })] }))
+
+    expect(advantage.findings[0]).toMatchObject({ kind: 'ADVANTAGE', evidenceRefs: ['ev-incumbent', 'ev-seller'] })
+    expect(disadvantage.findings[0].kind).toBe('DISADVANTAGE')
+    expect(parity.findings[0].kind).toBe('PARITY')
+  })
+
+  it('uses exact-unit numeric direction rules without conversion', () => {
+    const higher = criterion({
+      key: 'delivery-rate',
+      rule: 'HIGHER_IS_BETTER',
+      sellerFact: { key: 'seller-rate', kind: 'NUMBER', state: 'OBSERVED', value: 98, unit: 'percent', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' },
+      incumbentFact: { key: 'incumbent-rate', kind: 'NUMBER', state: 'OBSERVED', value: 95, unit: 'percent', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent rate.' },
+    })
+    const lower = criterion({
+      key: 'lead-time',
+      rule: 'LOWER_IS_BETTER',
+      sellerFact: { key: 'seller-lead-time', kind: 'NUMBER', state: 'OBSERVED', value: 5, unit: 'days', evidenceRefs: ['ev-seller'], reason: 'Measured seller lead time.' },
+      incumbentFact: { key: 'incumbent-lead-time', kind: 'NUMBER', state: 'OBSERVED', value: 5, unit: 'days', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent lead time.' },
+    })
+
+    const result = resolveCompetitiveDisplacement(input({ criteria: [higher, lower] }))
+
+    expect(result.findings.map((finding) => finding.kind)).toEqual(['ADVANTAGE', 'PARITY'])
+  })
+
+  it('requires seller set and range coverage of incumbent requirements', () => {
+    const setCoverage = criterion({
+      key: 'material-coverage',
+      rule: 'SET_COVERAGE',
+      sellerFact: { key: 'seller-materials', kind: 'SET', state: 'OBSERVED', value: ['steel', 'aluminum', 'steel'], evidenceRefs: ['ev-seller'], reason: 'Seller material matrix.' },
+      incumbentFact: { key: 'incumbent-materials', kind: 'SET', state: 'OBSERVED', value: ['aluminum', 'steel'], evidenceRefs: ['ev-incumbent'], reason: 'Incumbent material matrix.' },
+    })
+    const partialSet = criterion({
+      key: 'partial-material-coverage',
+      rule: 'SET_COVERAGE',
+      sellerFact: { key: 'seller-materials-partial', kind: 'SET', state: 'OBSERVED', value: ['steel'], evidenceRefs: ['ev-seller'], reason: 'Seller material matrix.' },
+      incumbentFact: { key: 'incumbent-materials-partial', kind: 'SET', state: 'OBSERVED', value: ['aluminum', 'steel'], evidenceRefs: ['ev-incumbent'], reason: 'Incumbent material matrix.' },
+    })
+    const superset = criterion({
+      key: 'superset-material-coverage',
+      rule: 'SET_COVERAGE',
+      sellerFact: { key: 'seller-materials-superset', kind: 'SET', state: 'OBSERVED', value: ['aluminum', 'brass', 'steel'], evidenceRefs: ['ev-seller'], reason: 'Seller material matrix.' },
+      incumbentFact: { key: 'incumbent-materials-superset', kind: 'SET', state: 'OBSERVED', value: ['aluminum', 'steel'], evidenceRefs: ['ev-incumbent'], reason: 'Incumbent material matrix.' },
+    })
+    const rangeCoverage = criterion({
+      key: 'volume-coverage',
+      rule: 'RANGE_COVERAGE',
+      sellerFact: { key: 'seller-volume', kind: 'RANGE', state: 'OBSERVED', value: { lowerBound: 10, upperBound: 100 }, unit: 'units/month', evidenceRefs: ['ev-seller'], reason: 'Seller capacity range.' },
+      incumbentFact: { key: 'incumbent-volume', kind: 'RANGE', state: 'OBSERVED', value: { lowerBound: 20, upperBound: 90 }, unit: 'units/month', evidenceRefs: ['ev-incumbent'], reason: 'Incumbent capacity range.' },
+    })
+
+    const result = resolveCompetitiveDisplacement(input({ criteria: [setCoverage, partialSet, superset, rangeCoverage] }))
+
+    expect(result.findings.map((finding) => finding.kind)).toEqual(['PARITY', 'DISADVANTAGE', 'ADVANTAGE', 'ADVANTAGE'])
+  })
+
+  it('emits constraints only for an explicit seller false against a satisfied incumbent comparison', () => {
+    const constrained = resolveCompetitiveDisplacement(input({ criteria: [criterion({
+      sellerFact: booleanFact('seller-compliance', false, ['ev-seller']),
+      incumbentFact: booleanFact('incumbent-compliance', false, ['ev-incumbent']),
+    })] }))
+    const unknown = resolveCompetitiveDisplacement(input({ criteria: [criterion({
+      sellerFact: booleanFact('seller-compliance', undefined, [], 'UNKNOWN'),
+    })] }))
+    const missingIncumbent = resolveCompetitiveDisplacement(input({ criteria: [criterion({
+      incumbentFact: booleanFact('incumbent-compliance', undefined, [], 'UNKNOWN'),
+    })] }))
+
+    expect(constrained.findings[0]).toMatchObject({ kind: 'CONSTRAINT', constraint: { sellerFactKey: 'seller-compliance' } })
+    expect(unknown.findings[0]).toMatchObject({ kind: 'GAP', gap: { affectedSide: 'SELLER' } })
+    expect(unknown.evidenceGaps).toHaveLength(1)
+    expect(missingIncumbent.findings[0]).toMatchObject({ kind: 'GAP', gap: { affectedSide: 'INCUMBENT' } })
+  })
+
+  it('preserves stale and contradicted facts as gaps and treats incompatible units as gaps', () => {
+    const stale = criterion({ sellerFact: booleanFact('seller-compliance', true, ['ev-seller'], 'STALE') })
+    const contradicted = criterion({ key: 'contradicted-compliance', sellerFact: booleanFact('seller-contradicted', undefined, [], 'CONTRADICTED') })
+    const mismatch = criterion({
+      key: 'unit-mismatch',
+      rule: 'HIGHER_IS_BETTER',
+      sellerFact: { key: 'seller-rate', kind: 'NUMBER', state: 'OBSERVED', value: 98, unit: 'percent', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' },
+      incumbentFact: { key: 'incumbent-rate', kind: 'NUMBER', state: 'OBSERVED', value: 9500, unit: 'basis-points', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent rate.' },
+    })
+
+    const result = resolveCompetitiveDisplacement(input({ criteria: [stale, contradicted, mismatch] }))
+
+    expect(result.findings.map((finding) => finding.kind)).toEqual(['GAP', 'GAP', 'GAP'])
+    expect(result.findings.map((finding) => finding.gap?.affectedSide)).toEqual(['SELLER', 'SELLER', 'INCOMPATIBLE'])
+  })
+
+  it('rejects malformed evidence before resolving references', () => {
+    for (const invalid of [
+      input({ evidence: [evidence('ev-seller'), evidence('ev-seller')] }),
+      input({ evidence: [evidence('ev-seller', { tenantId: 'tenant-b' })] }),
+      input({ evidence: [evidence('ev-seller', { structured: false })] }),
+      input({ evidence: [evidence('ev-seller', { observedAt: '2026-08-12T00:00:00.000Z' })] }),
+      input({ evidence: [
+        evidence('ev-seller', { observedAt: '2026-08-01T00:00:00.000' }), evidence('ev-incumbent'), evidence('ev-stability'),
+      ] }),
+      input({ evidence: [evidence('ev-seller', { confidence: 1.1 })] }),
+      input({ evidence: [evidence('ev-seller', { expiresAt: '2026-07-31T00:00:00.000Z' })] }),
+      input({ criteria: [criterion({ sellerFact: booleanFact('seller-compliance', true, ['missing']) })] }),
+    ]) {
+      expect(() => resolveCompetitiveDisplacement(invalid)).toThrow(CompetitiveDisplacementError)
+    }
+  })
+
+  it('derives stability only from all four named boolean factors', () => {
+    const notStable = input()
+    notStable.stabilityFactors.incumbentSwitchingFriction.value = false
+    const unknown = input()
+    unknown.stabilityFactors.incumbentRelationshipStrength = { value: undefined, evidenceRefs: [], explanation: 'Relationship evidence is unavailable.' }
+
+    expect(resolveCompetitiveDisplacement(input()).stability).toMatchObject({ state: 'STABLE', evidenceRefs: ['ev-stability'] })
+    expect(resolveCompetitiveDisplacement(notStable).stability.state).toBe('NOT_STABLE')
+    expect(resolveCompetitiveDisplacement(unknown).stability.state).toBe('UNKNOWN')
+  })
+
+  it('normalizes input order and fingerprint-relevant evidence metadata without exposing activation fields', () => {
+    const canonical = resolveCompetitiveDisplacement(input())
+    const reordered = input({
+      evidence: [evidence('ev-stability'), evidence('ev-incumbent'), evidence('ev-seller')],
+      criteria: [criterion({
+        sellerFact: booleanFact('seller-compliance', true, ['ev-seller', 'ev-seller']),
+        incumbentFact: booleanFact('incumbent-compliance', false, ['ev-incumbent', 'ev-incumbent']),
+      })],
+    })
+    const metadataChanged = input({ evidence: [
+      evidence('ev-seller', { confidence: 0.8 }), evidence('ev-incumbent'), evidence('ev-stability'),
+    ] })
+
+    const reorderedResult = resolveCompetitiveDisplacement(reordered)
+    const metadataChangedResult = resolveCompetitiveDisplacement(metadataChanged)
+
+    expect(reorderedResult).toEqual(canonical)
+    expect(metadataChangedResult.inputFingerprint).not.toBe(canonical.inputFingerprint)
+    expect(JSON.stringify(canonical)).not.toMatch(/"(?:action|probability|winProbability|score)"/i)
+  })
+})
