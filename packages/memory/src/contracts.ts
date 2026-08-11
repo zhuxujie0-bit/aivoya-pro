@@ -127,6 +127,7 @@ export type FeedbackInput = Readonly<{
   externalMemoryId: string
   sourceRecordId?: string
   taskId?: string
+  projectId?: string
   signal: MemoryFeedbackSignal
   comment?: string
 }>
@@ -138,4 +139,3 @@ export interface MemoryGateway {
   invalidate(context: MemoryAccessContext, input: InvalidateInput): Promise<void>
   feedback(context: MemoryAccessContext, input: FeedbackInput): Promise<{ id: string }>
 }
-

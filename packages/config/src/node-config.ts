@@ -43,6 +43,15 @@ export interface NodeConfig {
     maxInputCharacters: number
     maxOutputTokens: number
   }>
+  readonly memory: Readonly<{
+    enabled: boolean
+    hindsightBaseUrl: string | undefined
+    hindsightApiToken: string | undefined
+    timeoutMs: number
+    consolidatorEnabled: boolean
+    consolidationIntervalMs: number
+    globalBankSeed: string
+  }>
   readonly sentry: Readonly<{
     dsn: string | undefined
     environment: string
@@ -100,6 +109,13 @@ const EnvironmentInputSchema = z.object({
   LLM_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(30_000),
   LLM_MAX_INPUT_CHARACTERS: z.coerce.number().int().positive().max(1_000_000).default(200_000),
   LLM_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().max(32_768).default(4_096),
+  MEMORY_ENABLED: z.stringbool().default(false),
+  HINDSIGHT_BASE_URL: z.string().url().optional(),
+  HINDSIGHT_API_TOKEN: z.string().min(1).optional(),
+  HINDSIGHT_TIMEOUT_MS: z.coerce.number().int().min(100).max(120_000).default(30_000),
+  MEMORY_CONSOLIDATOR_ENABLED: z.stringbool().default(false),
+  MEMORY_CONSOLIDATION_INTERVAL_MS: z.coerce.number().int().min(10_000).max(86_400_000).default(300_000),
+  MEMORY_GLOBAL_BANK_SEED: z.string().min(8).max(160).default('aivoya-platform-global-v1'),
   MAILPIT_HEALTH_URL: z.string().url().optional(),
   BULLMQ_PREFIX: z.string().min(1).optional(),
   WORKER_ROLES: z.string().default('processors,outbox,reconciler'),
@@ -173,6 +189,15 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
   }
   if (Math.ceil(parsed.UPLOAD_MAX_BYTES / parsed.UPLOAD_PART_SIZE_BYTES) > 10_000) {
     throw new Error('UPLOAD_MAX_BYTES requires more than 10,000 multipart parts')
+  }
+  if (parsed.MEMORY_ENABLED && !parsed.HINDSIGHT_BASE_URL) {
+    throw new Error('HINDSIGHT_BASE_URL required when MEMORY_ENABLED=true')
+  }
+  if (parsed.MEMORY_CONSOLIDATOR_ENABLED && !parsed.MEMORY_ENABLED) {
+    throw new Error('MEMORY_ENABLED must be true when MEMORY_CONSOLIDATOR_ENABLED=true')
+  }
+  if (parsed.APP_ENV === 'production' && parsed.MEMORY_ENABLED && !parsed.HINDSIGHT_API_TOKEN) {
+    throw new Error('HINDSIGHT_API_TOKEN required for production memory')
   }
 
   const reliability: NodeConfig['reliability'] = {
@@ -248,6 +273,15 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       timeoutMs: parsed.LLM_TIMEOUT_MS,
       maxInputCharacters: parsed.LLM_MAX_INPUT_CHARACTERS,
       maxOutputTokens: parsed.LLM_MAX_OUTPUT_TOKENS,
+    },
+    memory: {
+      enabled: parsed.MEMORY_ENABLED,
+      hindsightBaseUrl: parsed.HINDSIGHT_BASE_URL,
+      hindsightApiToken: parsed.HINDSIGHT_API_TOKEN,
+      timeoutMs: parsed.HINDSIGHT_TIMEOUT_MS,
+      consolidatorEnabled: parsed.MEMORY_CONSOLIDATOR_ENABLED,
+      consolidationIntervalMs: parsed.MEMORY_CONSOLIDATION_INTERVAL_MS,
+      globalBankSeed: parsed.MEMORY_GLOBAL_BANK_SEED,
     },
     sentry: {
       dsn: parsed.SENTRY_DSN,

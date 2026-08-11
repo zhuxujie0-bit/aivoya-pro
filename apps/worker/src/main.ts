@@ -2,6 +2,7 @@ import { S3Client } from '@aws-sdk/client-s3'
 import { loadNodeConfig, type NodeConfig } from '@aivoya/config'
 import {
   ActiveTenantCatalog,
+  AgentMemoryOwnerCatalog,
   AssetStore,
   AuditService,
   EventStore,
@@ -12,6 +13,13 @@ import {
   OutboxStore,
   QuotaService,
 } from '@aivoya/database'
+import {
+  HindsightMemoryEngine,
+  MemoryBankRouter,
+  MemoryConsolidationCoordinator,
+  MemoryConsolidator,
+  PrismaMemoryRepository,
+} from '@aivoya/memory'
 import {
   createErrorReporter,
   createProcessErrorBoundary,
@@ -28,6 +36,7 @@ import { createWorkerShutdownOptions, installWorkerShutdown } from './lifecycle/
 import { runWorkerStartupBoundary } from './lifecycle/startup-boundary.js'
 import { UploadMaintenance } from './maintenance/upload-maintenance.js'
 import { createUploadMaintenanceRole } from './maintenance/upload-maintenance-role.js'
+import { createMemoryConsolidationRuntime } from './memory/memory-consolidation-runtime.js'
 import { OutboxDispatcher } from './outbox/outbox-dispatcher.js'
 import { JobReconciler } from './reconciler/job-reconciler.js'
 import { JobRunner } from './processors/job-runner.js'
@@ -84,6 +93,7 @@ await runWorkerStartupBoundary(async () => {
   const productParseRuntime = config.reliability.workerRoles.includes('processors')
     ? createProductParseRuntime(config, llm)
     : undefined
+  const memoryRuntime = createMemoryRuntime(config, reporter)
   const textGeneration = llm ? createTextGenerationProcessor(config, llm) : undefined
   const runner = new JobRunner(
     createProcessorRegistry(config.appEnv, {
@@ -124,7 +134,9 @@ await runWorkerStartupBoundary(async () => {
     config,
     resources: [queueResource],
     health: dependencies,
-    workloads: productParseRuntime ? [productParseRuntime] : [],
+    workloads: [productParseRuntime, memoryRuntime].filter(
+      (workload): workload is DependencyProbe => workload !== undefined,
+    ),
     roles,
     createUploadMaintenanceRole: (storage) => createUploadMaintenanceRuntime(storage, reporter),
   })
@@ -175,6 +187,31 @@ function createProductParseRuntime(config: NodeConfig, llm: OpenAiCompatibleLlmP
     start: async () => undefined,
     stop: async () => { client.destroy() },
   }
+}
+
+function createMemoryRuntime(config: NodeConfig, reporter: ErrorReporter): DependencyProbe | undefined {
+  const memory = config.memory
+  if (!memory.enabled || !memory.consolidatorEnabled) return undefined
+  if (!memory.hindsightBaseUrl) throw new Error('Hindsight base URL is not configured')
+
+  const engine = new HindsightMemoryEngine({
+    baseUrl: memory.hindsightBaseUrl,
+    ...(memory.hindsightApiToken ? { apiToken: memory.hindsightApiToken } : {}),
+    timeoutMs: memory.timeoutMs,
+  })
+  const router = new MemoryBankRouter(memory.globalBankSeed)
+  const coordinator = new MemoryConsolidationCoordinator({
+    tenants: new ActiveTenantCatalog(),
+    owners: new AgentMemoryOwnerCatalog(),
+    consolidator: new MemoryConsolidator({
+      repository: new PrismaMemoryRepository(),
+      engine,
+      router,
+    }),
+    intervalMs: memory.consolidationIntervalMs,
+    onError: (error) => reporter.capture(new Error(error.code), error),
+  })
+  return createMemoryConsolidationRuntime({ engine, coordinator })
 }
 
 function createUploadMaintenanceRuntime(

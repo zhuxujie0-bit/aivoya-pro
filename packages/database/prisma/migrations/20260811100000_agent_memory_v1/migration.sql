@@ -139,6 +139,31 @@ CREATE POLICY agent_memory_feedback_isolation ON agent_memory_feedback
     AND agent_id = app_private.current_agent_id()
   );
 
+GRANT SELECT ON agent_memory_records TO aivoya_auth_definer;
+
+RESET ROLE;
+SET ROLE aivoya_auth_definer;
+SET check_function_bodies = off;
+
+CREATE OR REPLACE FUNCTION app_private.list_agent_memory_owner_ids()
+RETURNS TABLE(agent_id text)
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  SELECT DISTINCT owner_agent_id::text
+  FROM public.agent_memory_records
+  WHERE tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
+  ORDER BY owner_agent_id::text
+$$;
+REVOKE ALL ON FUNCTION app_private.list_agent_memory_owner_ids() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app_private.list_agent_memory_owner_ids() TO aivoya_worker;
+
+RESET check_function_bodies;
+RESET ROLE;
+SET ROLE aivoya_owner;
+
 CREATE OR REPLACE FUNCTION app_private.enforce_agent_memory_record_lifecycle() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = pg_catalog

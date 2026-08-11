@@ -2,12 +2,15 @@ import { createHash, randomUUID } from 'node:crypto'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { createDatabaseClient } from '../client.js'
 import { getPostgres16Fixture } from '../testing/index.js'
+import { AgentMemoryOwnerCatalog } from './memory-owner-catalog.js'
 import { AgentMemoryStore } from './memory-store.js'
 import { withAgentMemoryTransaction } from './memory-transaction.js'
 
 describe('AgentMemoryStore', () => {
   const admin = getPostgres16Fixture().createAdminClient()
+  const worker = createDatabaseClient(getPostgres16Fixture().urls.worker)
   const store = new AgentMemoryStore()
   let actorId: string
   let firstTenantId: string
@@ -26,7 +29,7 @@ describe('AgentMemoryStore', () => {
     })).id
   })
 
-  afterAll(async () => admin.$disconnect())
+  afterAll(async () => Promise.all([admin.$disconnect(), worker.$disconnect()]))
 
   it('persists one scoped experience idempotently and advances its lifecycle', async () => {
     const context = memoryContext(firstTenantId, 'sales-agent')
@@ -109,6 +112,19 @@ describe('AgentMemoryStore', () => {
     expect(archivedCount).toBe(1)
     await expect(withAgentMemoryTransaction(memoryContext(firstTenantId, 'support-agent'), (tx) =>
       store.getAccessible(tx, created.record.id))).resolves.toMatchObject({ state: 'ARCHIVED' })
+  })
+
+  it('lets only the Worker enumerate memory owners inside one tenant for background consolidation', async () => {
+    const firstAgent = `catalog-a-${randomUUID()}`
+    const secondAgent = `catalog-b-${randomUUID()}`
+    await withAgentMemoryTransaction(memoryContext(firstTenantId, firstAgent), (tx) =>
+      store.createPending(tx, pendingInput(firstTenantId, firstAgent, 'catalog-bank-a', 'AGENT', firstAgent)))
+    await withAgentMemoryTransaction(memoryContext(firstTenantId, secondAgent), (tx) =>
+      store.createPending(tx, pendingInput(firstTenantId, secondAgent, 'catalog-bank-b', 'AGENT', secondAgent)))
+
+    const owners = await new AgentMemoryOwnerCatalog(worker).listAgentIds(firstTenantId)
+    expect(owners).toEqual(expect.arrayContaining([firstAgent, secondAgent]))
+    expect(await new AgentMemoryOwnerCatalog(worker).listAgentIds(secondTenantId)).toEqual([])
   })
 
   function memoryContext(tenantId: string, agentId: string) {

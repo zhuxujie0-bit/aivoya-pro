@@ -189,8 +189,8 @@ export class AgentMemoryStore {
   listConsolidationBanks(tx: Prisma.TransactionClient) {
     return tx.agentMemoryRecord.findMany({
       where: { state: 'ACTIVE' },
-      distinct: ['bankId'],
-      orderBy: { bankId: 'asc' },
+      distinct: ['bankId', 'scope', 'scopeKey'],
+      orderBy: [{ bankId: 'asc' }, { scope: 'asc' }, { scopeKey: 'asc' }],
       select: { bankId: true, bankClass: true, scope: true, scopeKey: true },
     })
   }
