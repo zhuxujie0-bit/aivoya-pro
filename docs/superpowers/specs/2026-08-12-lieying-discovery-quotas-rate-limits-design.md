@@ -111,11 +111,13 @@ The acceptance transaction reads one injected clock value and derives both perio
 
 - `JobStore`;
 - `DiscoveryRequestStore`;
-- `TenantFeatureFlagStore`;
+- the exact live-discovery entitlement reader exposed by `TenantFeatureFlagStore`;
 - `QuotaService`;
 - `now(): Date`.
 
 There is no permissive feature gate, no no-op quota service, and no implicit numeric limit.
+
+Admission runs as `aivoya_app`, while the feature-flag table deliberately denies that role direct reads. Preserve that boundary with a narrowly scoped, `SECURITY DEFINER` PostgreSQL function named `app_private.live_buyer_discovery_enabled()`. The function takes no tenant or key argument, derives the tenant exclusively from `app_private.current_tenant_id()`, hard-codes `lieying.live_buyer_discovery`, requires the tenant to be active, and returns only a boolean. Revoke its execution from `PUBLIC`, grant execution to `aivoya_app` and `aivoya_worker`, and retain all existing table-level revocations. `TenantFeatureFlagStore.isLiveBuyerDiscoveryEnabled(tx)` is the only admission-facing store method and calls this function; the generic worker-side reader remains unchanged for execution-time revocation checks.
 
 The new-request flow is:
 
@@ -123,7 +125,7 @@ The new-request flow is:
 2. Acquire the existing tenant/business-key advisory transaction lock.
 3. Load a matching existing request.
 4. If a valid replay exists, return it without rechecking or changing feature/quota/rate state.
-5. Require `lieying.live_buyer_discovery` to be enabled for the active tenant in the same transaction.
+5. Require `lieying.live_buyer_discovery` to be enabled for the active tenant in the same transaction through the exact boolean reader.
 6. Read and validate the injected current time once.
 7. Reserve one monthly `buyer.discovery.runs` unit using `jobQuotaOperationKeys(jobId, 0).reserve`.
 8. Reserve `providerRequests.length` hourly `buyer.discovery.provider_requests` units.

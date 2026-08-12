@@ -237,13 +237,24 @@ git commit -m "feat(discovery): enforce atomic admission budgets"
 ### Task 3: PostgreSQL Admission and JobRunner Settlement
 
 **Files:**
+- Create: `packages/database/prisma/migrations/20260812110000_live_discovery_flag_reader/migration.sql`
+- Modify: `packages/database/src/discovery/tenant-feature-flag-store.ts`
+- Modify: `packages/database/src/discovery/tenant-feature-flag-store.integration.test.ts`
+- Modify: `packages/database/src/discovery/discovery-job-store.ts`
+- Modify: `packages/database/src/discovery/discovery-job-store.test.ts`
 - Modify: `packages/database/src/discovery/discovery-job-store.integration.test.ts`
 - Create: `apps/worker/src/discovery/buyer-discovery-quota.integration.test.ts`
 
 **Interfaces:**
 - Consumes: Tasks 1–2 real `DiscoveryJobStore`, `TenantFeatureFlagStore`, `QuotaService`, and exact keys.
 - Verifies: atomic admission, concurrency, rollback, tenant isolation, and existing JobRunner monthly settlement.
-- Adds no production export or runtime registration.
+- Adds one exact boolean database capability but no runtime registration.
+
+- [ ] **Step 0: Add the least-privilege admission flag reader test-first**
+
+The integration fixture exposed a real role mismatch: `aivoya_app` owns atomic admission but cannot directly select from `tenant_feature_flags`, while `aivoya_worker` cannot create the request. Add `app_private.live_buyer_discovery_enabled()` as a no-argument, `STABLE SECURITY DEFINER` function with a controlled search path. It must derive only `app_private.current_tenant_id()`, hard-code `lieying.live_buyer_discovery`, require an active tenant, and return only a boolean. Revoke execution from `PUBLIC`; grant it to `aivoya_app` and `aivoya_worker`; do not grant either role new table privileges.
+
+Add `TenantFeatureFlagStore.isLiveBuyerDiscoveryEnabled(tx): Promise<boolean>` backed by the function. Update `DiscoveryJobStore` to depend on this exact method instead of the generic `isEnabled`. First add focused failing store/unit and PostgreSQL privilege tests, then implement. Assert own-tenant true/false/inactive behavior, cross-tenant isolation, app table denial, worker SELECT-only behavior, and PUBLIC function denial.
 
 - [ ] **Step 1: Update the real discovery-store integration fixture**
 
@@ -279,9 +290,9 @@ npm run test:integration --workspace @aivoya/database -- --run src/discovery/dis
 
 Expected: FAIL until the updated real fixture and Task 2 behavior align.
 
-- [ ] **Step 4: Make only test-fixture corrections needed for GREEN**
+- [ ] **Step 4: Make only scoped corrections needed for GREEN**
 
-Do not add production behavior in this task unless an integration failure exposes a real Task 2 defect. For a real defect, first add a focused failing unit regression to `discovery-job-store.test.ts`, then fix it and include that file in this task's commit/report.
+The approved role-boundary correction in Step 0 is in scope. Do not add other production behavior unless an integration failure exposes a real Task 2 defect. For another real defect, first add a focused failing unit regression to `discovery-job-store.test.ts`, then fix it and include that file in this task's commit/report.
 
 - [ ] **Step 5: Write failing JobRunner settlement tests**
 
@@ -328,6 +339,9 @@ Expected: PASS on PostgreSQL 16 with exact counts recorded.
 ```bash
 git add packages/database/src/discovery/discovery-job-store.integration.test.ts \
   apps/worker/src/discovery/buyer-discovery-quota.integration.test.ts \
+  packages/database/prisma/migrations/20260812110000_live_discovery_flag_reader/migration.sql \
+  packages/database/src/discovery/tenant-feature-flag-store.integration.test.ts \
+  packages/database/src/discovery/tenant-feature-flag-store.ts \
   packages/database/src/discovery/discovery-job-store.test.ts \
   packages/database/src/discovery/discovery-job-store.ts
 git commit -m "test(discovery): verify quota admission settlement"
