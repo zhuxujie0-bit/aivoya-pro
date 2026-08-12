@@ -253,6 +253,7 @@ model Tenant {
   productQualificationProfiles ProductQualificationProfile[]
   buyerDiscoveryRuns BuyerDiscoveryRun[]
   buyerDiscoveryRequests BuyerDiscoveryRequest[]
+  featureFlags       TenantFeatureFlag[]
   buyerDiscoveryProviderExecutions BuyerDiscoveryProviderExecution[]
   buyerDiscoveryRawEvidence BuyerDiscoveryRawEvidence[]
   buyerDiscoveryCandidates BuyerDiscoveryCandidate[]
@@ -264,6 +265,18 @@ model Tenant {
 
   @@unique([id, createdById])
   @@map("tenants")
+}
+
+model TenantFeatureFlag {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  key       String   @db.VarChar(96)
+  enabled   Boolean  @default(false)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@id([tenantId, key])
+  @@map("tenant_feature_flags")
 }
 
 model Membership {
