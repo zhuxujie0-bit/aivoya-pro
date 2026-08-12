@@ -175,7 +175,7 @@ export class ProductParseProcessor implements JobProcessor {
       })
       return {
         type: 'product.parse.v1',
-        decisionTrace: modelExtraction.decisionTrace,
+        ...(modelExtraction.decisionTrace.length === 0 ? {} : { decisionTrace: modelExtraction.decisionTrace }),
         payload: {
           productId: committed.productId,
           productFileId: committed.productFileId,
@@ -266,9 +266,10 @@ function structuredCompletionInput(
   segments: readonly ExtractedSegment[],
   memory: ContextPack,
 ) {
+  const recalled = uniqueSourceMemories(memory.memories)
   return {
     schemaName: 'product_knowledge_extraction_v1',
-    jsonSchema: KNOWLEDGE_EXTRACTION_JSON_SCHEMA,
+    jsonSchema: knowledgeExtractionSchema(recalled.map(({ sourceRecordId }) => sourceRecordId)),
     messages: [
       {
         role: 'system' as const,
@@ -287,7 +288,7 @@ function structuredCompletionInput(
             description: product.description?.slice(0, 4000) ?? null,
           },
           currentEvidenceSegments: segments.map(({ id, text }) => ({ id, text })),
-          historicalExperienceGuidance: uniqueSourceMemories(memory.memories).map((item) => ({
+          historicalExperienceGuidance: recalled.map((item) => ({
             memoryId: item.sourceRecordId,
             sourceEventId: item.sourceEventId ?? null,
             guidance: item.text,
@@ -358,6 +359,29 @@ const KNOWLEDGE_EXTRACTION_JSON_SCHEMA = Object.freeze({
     },
   },
 })
+
+function knowledgeExtractionSchema(memoryIds: readonly string[]) {
+  return {
+    ...KNOWLEDGE_EXTRACTION_JSON_SCHEMA,
+    properties: {
+      ...KNOWLEDGE_EXTRACTION_JSON_SCHEMA.properties,
+      decisionTrace: {
+        ...KNOWLEDGE_EXTRACTION_JSON_SCHEMA.properties.decisionTrace,
+        maxItems: memoryIds.length === 0 ? 0 : Math.min(memoryIds.length, 100),
+        items: {
+          ...KNOWLEDGE_EXTRACTION_JSON_SCHEMA.properties.decisionTrace.items,
+          properties: {
+            ...KNOWLEDGE_EXTRACTION_JSON_SCHEMA.properties.decisionTrace.items.properties,
+            appliedMemoryIds: {
+              ...KNOWLEDGE_EXTRACTION_JSON_SCHEMA.properties.decisionTrace.items.properties.appliedMemoryIds,
+              items: { type: 'string', enum: [...memoryIds] },
+            },
+          },
+        },
+      },
+    },
+  }
+}
 
 function parseModelExtraction(value: unknown): ModelExtraction {
   if (!isRecord(value)

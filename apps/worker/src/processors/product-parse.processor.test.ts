@@ -27,7 +27,6 @@ describe('ProductParseProcessor', () => {
 
     expect(result).toEqual({
       type: 'product.parse.v1',
-      decisionTrace: [],
       payload: {
         productId: fixture.productId,
         productFileId: fixture.productFileId,
@@ -149,9 +148,11 @@ describe('ProductParseProcessor', () => {
 
     const result = await processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))
 
-    expect(result.decisionTrace).toEqual([])
+    expect(result.decisionTrace ?? []).toEqual([])
     const prompt = fixture.llm.completeStructured.mock.calls[0]![0].messages[1]!.content
     expect(prompt).toContain('"historicalExperienceGuidance":[]')
+    expect(fixture.llm.completeStructured.mock.calls[0]![0].jsonSchema)
+      .toMatchObject({ properties: { decisionTrace: { maxItems: 0 } } })
   })
 
   it('injects one guidance item when Hindsight returns Experience and Observation for the same source memory', async () => {
@@ -174,6 +175,12 @@ describe('ProductParseProcessor', () => {
 
     const prompt = JSON.parse(fixture.llm.completeStructured.mock.calls[0]![0].messages[1]!.content)
     expect(prompt.historicalExperienceGuidance).toEqual([expect.objectContaining({ memoryId: sourceRecordId })])
+    expect(fixture.llm.completeStructured.mock.calls[0]![0].jsonSchema).toMatchObject({
+      properties: { decisionTrace: {
+        maxItems: 1,
+        items: { properties: { appliedMemoryIds: { items: { enum: [sourceRecordId] } } } },
+      } },
+    })
   })
 
   it('rejects a decision path that claims an un-recalled memory or non-current Evidence', async () => {
