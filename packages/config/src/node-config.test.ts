@@ -184,6 +184,56 @@ describe('loadNodeConfig', () => {
     })
   })
 
+  it('keeps agent memory disabled without any Hindsight dependency by default', () => {
+    expect(loadNodeConfig(base, 'worker').memory).toEqual({
+      enabled: false,
+      hindsightBaseUrl: undefined,
+      hindsightApiToken: undefined,
+      timeoutMs: 30_000,
+      consolidatorEnabled: false,
+      consolidationIntervalMs: 300_000,
+      globalBankSeed: 'aivoya-platform-global-v1',
+    })
+  })
+
+  it('requires a complete and bounded Hindsight configuration when memory is enabled', () => {
+    expect(() => loadNodeConfig({ ...base, MEMORY_ENABLED: 'true' }, 'worker'))
+      .toThrow(/HINDSIGHT_BASE_URL/)
+    expect(() => loadNodeConfig({
+      ...base,
+      MEMORY_ENABLED: 'false',
+      MEMORY_CONSOLIDATOR_ENABLED: 'true',
+      HINDSIGHT_BASE_URL: 'http://127.0.0.1:8888',
+    }, 'worker')).toThrow(/MEMORY_ENABLED/)
+    expect(() => loadNodeConfig({
+      ...base,
+      MEMORY_ENABLED: 'true',
+      HINDSIGHT_BASE_URL: 'http://127.0.0.1:8888',
+      HINDSIGHT_TIMEOUT_MS: '120001',
+    }, 'worker')).toThrow()
+  })
+
+  it('loads server-only Hindsight and consolidator settings without exposing the token elsewhere', () => {
+    expect(loadNodeConfig({
+      ...base,
+      MEMORY_ENABLED: 'true',
+      HINDSIGHT_BASE_URL: 'http://127.0.0.1:8888',
+      HINDSIGHT_API_TOKEN: 'memory-secret',
+      HINDSIGHT_TIMEOUT_MS: '45000',
+      MEMORY_CONSOLIDATOR_ENABLED: 'true',
+      MEMORY_CONSOLIDATION_INTERVAL_MS: '60000',
+      MEMORY_GLOBAL_BANK_SEED: 'global-bank-v1',
+    }, 'worker').memory).toEqual({
+      enabled: true,
+      hindsightBaseUrl: 'http://127.0.0.1:8888',
+      hindsightApiToken: 'memory-secret',
+      timeoutMs: 45_000,
+      consolidatorEnabled: true,
+      consolidationIntervalMs: 60_000,
+      globalBankSeed: 'global-bank-v1',
+    })
+  })
+
   it('requires complete LLM configuration in production Phase 1', () => {
     expect(() => loadNodeConfig({
       ...base,
