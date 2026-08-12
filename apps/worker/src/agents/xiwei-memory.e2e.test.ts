@@ -46,7 +46,7 @@ describe('Xiwei Memory Integration E2E', () => {
   let actorId: string
   let tenantId: string
   const engine = new PersistentMemoryEngine()
-  const liveBankIds = new Set<string>()
+  const liveMemoryCleanups: Array<() => Promise<void>> = []
 
   beforeAll(async () => {
     const fixture = getPostgres16Fixture()
@@ -68,12 +68,7 @@ describe('Xiwei Memory Integration E2E', () => {
   afterAll(async () => Promise.all([admin.$disconnect(), app.$disconnect(), worker.$disconnect()]))
 
   afterEach(async () => {
-    await Promise.all([...liveBankIds].map(async (bankId) => {
-      await fetch(`${process.env.HINDSIGHT_BASE_URL ?? 'http://127.0.0.1:8888'}/v1/default/banks/${bankId}`, {
-        method: 'DELETE',
-      }).catch(() => undefined)
-      liveBankIds.delete(bankId)
-    }))
+    await Promise.all(liveMemoryCleanups.splice(0).map((cleanup) => cleanup()))
   })
 
   it('changes Xiwei behavior through correction Experience while grounding the new result in current Evidence', async () => {
@@ -183,12 +178,12 @@ describe('Xiwei Memory Integration E2E', () => {
     const apiKey = process.env.OPENAI_API_KEY ?? process.env.LLM_API_KEY
     if (!apiKey) throw new Error('OPENAI_API_KEY or LLM_API_KEY is required for live Xiwei memory E2E')
     const globalBankSeed = `xiwei-live-${randomUUID()}`
-    trackLiveBanks(globalBankSeed)
     const liveMemory = createLiveMemoryGateway({
       baseUrl: process.env.HINDSIGHT_BASE_URL ?? 'http://127.0.0.1:8888',
       globalBankSeed,
       timeoutMs: 120_000,
     })
+    liveMemoryCleanups.push(() => liveMemory.cleanup({ tenantId, agentId: CORE_AGENTS.xiwei.id }))
     await liveMemory.probe()
     const gateway = liveMemory.gateway
     const runtime = createMemoryRuntime(gateway, globalBankSeed)
@@ -272,12 +267,12 @@ describe('Xiwei Memory Integration E2E', () => {
   it.runIf(hindsightLive)('runs the behavior-change loop through real Hindsight with a controlled LLM boundary', async () => {
     tenantId = await createTenant('xiwei-live-hindsight')
     const globalBankSeed = `xiwei-hindsight-e2e-${randomUUID()}`
-    trackLiveBanks(globalBankSeed)
     const liveMemory = createLiveMemoryGateway({
       baseUrl: process.env.HINDSIGHT_BASE_URL ?? 'http://127.0.0.1:8888',
       globalBankSeed,
       timeoutMs: 120_000,
     })
+    liveMemoryCleanups.push(() => liveMemory.cleanup({ tenantId, agentId: CORE_AGENTS.xiwei.id }))
     await liveMemory.probe()
     const gateway = liveMemory.gateway
     const runtime = createMemoryRuntime(gateway, globalBankSeed)
@@ -359,17 +354,6 @@ describe('Xiwei Memory Integration E2E', () => {
     return (await admin.tenant.create({ data: {
       slug: `${prefix}-${randomUUID()}`, name: prefix, createdById: actorId,
     } })).id
-  }
-
-  function trackLiveBanks(globalBankSeed: string): void {
-    const router = new MemoryBankRouter(globalBankSeed)
-    const context = {
-      tenantId, agentId: CORE_AGENTS.xiwei.id, actorKind: 'LONG_LIVED' as const,
-      actorId, requestId: randomUUID(),
-    }
-    for (const bank of router.routeRecall(context, {
-      query: 'cleanup', includeGlobal: true, maxItems: 1, maxTokens: 128,
-    })) liveBankIds.add(bank.bankId)
   }
 
   function memoryRegistration() {
