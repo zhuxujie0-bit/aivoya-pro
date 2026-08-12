@@ -1,15 +1,15 @@
 # Qualification Agent Project State
 
-- Last updated: 2026-08-10 (Asia/Shanghai)
-- Branch: `feat/buyer-acquisition-engine-v2-20260807`
-- Worktree: `.worktrees/buyer-acquisition-engine-v2`
-- Current phase: Buyer discovery complete in backend shadow mode
-- Current task: None — `DISCOVERY-005` passed.
-- Next eligible task: `VALUE-002 — Explainable competitive displacement intelligence`; live discovery route/worker/provider activation remains a human-approval boundary.
+- Last updated: 2026-08-12 (Asia/Shanghai)
+- Branch: `feat/value-002-competitive-displacement-20260811`
+- Worktree: `.worktrees/value-002-competitive-displacement`
+- Current phase: Competitive displacement intelligence verified in backend shadow mode
+- Current task: None — `VALUE-002` passed.
+- Next eligible task: `CAL-001 — Human-reviewed qualification dataset`; CAL-001 requires that human-reviewed dataset. CAL-002 is a separate later boundary and additionally requires sufficient real attributed outcomes.
 
 ## Parallel market/search strategy slice
 
-Implemented and review-approved in the isolated worktree `/Users/winstonsu/aivoya-pro/.worktrees/market-search-strategy` on branch `feat/market-search-strategy-20260810`. This branch is intentionally separate from the active Discovery 001 worktree above.
+Implemented and review-approved in the isolated worktree `/Users/winstonsu/aivoya-pro/.worktrees/market-search-strategy` on branch `feat/market-search-strategy-20260810`. This branch is intentionally separate from the active Discovery 001 worktree.
 
 | Deliverable | Status | Evidence |
 | --- | --- | --- |
@@ -42,6 +42,7 @@ This slice is not production learning. Feedback records are append-only evidence
 | ACCOUNT-002 | PASSED | A versioned explicit buying-committee map assigns canonical contacts to procurement, economic, technical, operations, quality/compliance, and executive roles with current-employment evidence, multiple roles, gaps, stale/conflicting facts, and deterministic provenance. No outreach state exists. |
 | ACCOUNT-003 | PASSED | A versioned explicit account-accessibility model separates known contact reachability, channel breadth, procurement access, suppression/vendor friction, and incumbent lock-in. Sparse contacts and missing suppression remain UNKNOWN; stale/conflicting evidence stays visible; no outreach eligibility or execution state is produced. |
 | VALUE-001 | PASSED | A versioned pure range model reports annual category demand, probable order size, repeat-purchase frequency, and seller-addressable share using explicit same-tenant structured evidence. Compatible intervals intersect conservatively; incompatible bases or disjoint ranges remain contradictions; UNKNOWN never becomes zero and no point estimate is emitted. |
+| VALUE-002 | PASSED | A pure `competitive-displacement/v1` comparator and strict contracts compare explicit structured seller/incumbent facts with caller-supplied time, exact units and bases, same-tenant structured evidence, deterministic fingerprints, canonical output order, provenance, gaps, constraints, and four-factor stability. Fresh 2026-08-12 focused evidence: contracts 19 files/100 tests and buyer qualification 21 files/192 tests. The latest tests include contract finding/state semantic invariants, runtime comparator rejection of unknown evidence keys, strict nested-array hardening that rejects sparse and enumerable-augmented arrays, and rejection of sub-millisecond timestamp precision; millisecond timestamp semantics are fingerprint-bound. The most recent controller workspace verification remains contracts 96, config 14, observability 25, database 49, API client 20, agent contracts 16, buyer qualification 183, web 960, API 82, and worker 199, with build/typechecks/lints/diff checks green; workspace aggregate counts have not been rerun after the latest focused tests. Root `npm test` limitations remain separately recorded: Docker ENOENT and `SECURITY_BASE_REF_INVALID`. |
 | DISCOVERY-001 | PASSED | Pure provider-neutral contracts/builders now create immutable raw discovery evidence, discovery runs, and candidate-company snapshots with deterministic fingerprints, strict tenant/evidence provenance, collision-safe canonical ordering, explicit UNKNOWN/false semantics, stale/contradicted facts, and no runtime side effects. |
 | DISCOVERY-002 | PASSED | Pure ImportYeti and Outscraper/Google Maps adapters normalize only explicit provider facts into D001 raw evidence and candidate snapshots. Legacy route behavior is unchanged because it lacks the product-profile/search-strategy binding required for a truthful canonical run. |
 | DISCOVERY-003 | PASSED | Append-only PostgreSQL persistence now retains tenant-scoped raw evidence, canonical runs/requests, candidates, provider identities, facts, conflicts, and explicit evidence/provenance links. Forced RLS, composite tenant foreign keys, role grants, and immutable-row triggers protect the graph. |
@@ -156,6 +157,7 @@ None. A disposable loopback PostgreSQL 16.14 cluster is available for this auton
 - An empty provider response is retained as a canonical response-envelope evidence record rather than being treated as no evidence or as a candidate.
 - ImportYeti shipment rows may produce non-durable, caller-time-bound relationship timelines. They do not produce “relevant import” purchase-timing signals until deterministic seller-product matching proves relevance.
 - PostgreSQL discovery writes remain opt-in through an explicit persistence port that wraps the existing `DiscoveryStore` in one caller-scoped tenant transaction. No route or worker constructs that port by default.
+- VALUE-002 is a pure shadow-model boundary: it receives only explicit structured inputs, uses only the caller-supplied evaluation timestamp, produces deterministic comparison/stability evidence, and is not wired to providers, persistence, qualification activation, UI, CRM, campaigns, outreach, or sends.
 
 ## Known limitations
 
@@ -176,6 +178,7 @@ None. A disposable loopback PostgreSQL 16.14 cluster is available for this auton
 - Discovery-004 deliberately has no runtime provider executor or discovery quota entitlement because either would be a production/provider-policy decision. The durable worker port can report `PENDING` and use the existing retry cadence, but actual provider submission/polling begins only in DISCOVERY-005.
 - DISCOVERY-005 does not persist canonical trade evidence because no trade persistence store exists yet; its trade payload and relationship timelines are explicitly labeled non-durable.
 - The `buyer.discovery.v1` durable worker remains unregistered. DISCOVERY-005 provides the shadow orchestration substrate but does not activate live provider execution or resolve the later commercial quota/provider scheduling policy.
+- VALUE-002 has no human-reviewed calibration dataset or real attributed outcomes. Its exact rules and evidence provenance are not a recommendation, win probability, point estimate, or commercial action. CAL-001 requires the human-reviewed qualification dataset; only after CAL-001 does CAL-002 additionally require sufficient real attributed outcomes.
 
 ## Remaining assumptions
 
@@ -186,4 +189,4 @@ None. A disposable loopback PostgreSQL 16.14 cluster is available for this auton
 
 ## Next action
 
-Buyer discovery is complete as an explicitly invoked backend shadow substrate. Do not activate live routes, worker provider execution, CRM, campaigns, or sends without explicit human approval. The next independent backend roadmap task is VALUE-002.
+VALUE-002 is complete as an explicitly invoked backend shadow comparator. Do not activate qualification, provider retrieval, persistence, UI, CRM, campaigns, outreach, or sends without explicit human approval. The next roadmap action is `CAL-001`: assemble the human-reviewed qualification dataset. CAL-002 remains a later boundary that additionally requires sufficient real attributed outcomes.
