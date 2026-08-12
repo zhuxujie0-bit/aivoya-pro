@@ -127,7 +127,7 @@ describe('ProductParseProcessor', () => {
       outcome: 'CONFIRMED',
     }])
     expect(fixture.memoryRuntime.prepare).toHaveBeenCalledWith(expect.objectContaining({
-      agent: expect.objectContaining({ id: 'xiwei' }),
+      agentId: 'xiwei',
       tenantId: fixture.tenantId,
       taskId: fixture.jobId,
       entity: { type: 'product', id: fixture.productId },

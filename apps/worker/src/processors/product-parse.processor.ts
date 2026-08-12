@@ -201,7 +201,7 @@ export class ProductParseProcessor implements JobProcessor {
     }
     return this.memoryRuntime.prepare({
       tenantId: context.tenantId,
-      agent: CORE_AGENTS.xiwei,
+      agentId: CORE_AGENTS.xiwei.id,
       actorId: source.requestedById,
       requestId: context.jobId,
       taskId: context.jobId,
@@ -212,7 +212,6 @@ export class ProductParseProcessor implements JobProcessor {
       workingMemory: ['Only current-document segment IDs are valid citations for product conclusions.'],
       maxTokens: 2_048,
       maxMemoryItems: 8,
-      includeGlobal: true,
     })
   }
 
