@@ -72,6 +72,7 @@ interface NormalizedCriterion {
 }
 
 const MODEL_VERSION = 'competitive-displacement/v1' as const
+const EVIDENCE_KEYS = new Set(['id', 'tenantId', 'structured', 'confidence', 'observedAt', 'expiresAt'])
 const RULE_KIND: Record<ComparisonRule, FactKind> = {
   BOOLEAN_TRUE_IS_BETTER: 'BOOLEAN',
   HIGHER_IS_BETTER: 'NUMBER',
@@ -152,13 +153,16 @@ function normalizeEvidence(
 ): CompetitiveDisplacementEvidence[] {
   const normalized = evidence.map((item) => {
     if (!item || typeof item !== 'object') throw new CompetitiveDisplacementError('Evidence must be an object')
+    const unknownKeys = Object.keys(item).filter((key) => !EVIDENCE_KEYS.has(key))
+    if (unknownKeys.length > 0) throw new CompetitiveDisplacementError(`Evidence contains unknown fields: ${unknownKeys.join(', ')}`)
     const id = requiredText(item.id, 'evidence.id')
     if (requiredText(item.tenantId, `evidence ${id} tenantId`) !== tenantId) throw new CompetitiveDisplacementError(`Evidence ${id} belongs to another tenant`)
     if (item.structured !== true) throw new CompetitiveDisplacementError(`Evidence ${id} must be structured`)
     if (!Number.isFinite(item.confidence) || item.confidence < 0 || item.confidence > 1) throw new CompetitiveDisplacementError(`Evidence ${id} confidence must be between zero and one`)
     const observedAt = dateTime(item.observedAt, `evidence ${id} observedAt`)
     if (observedAt.getTime() > evaluatedAt.getTime()) throw new CompetitiveDisplacementError(`Evidence ${id} was observed after evaluation`)
-    const expiresAt = item.expiresAt === undefined ? undefined : dateTime(item.expiresAt, `evidence ${id} expiresAt`)
+    const hasExpiresAt = Object.prototype.hasOwnProperty.call(item, 'expiresAt')
+    const expiresAt = hasExpiresAt ? dateTime(item.expiresAt, `evidence ${id} expiresAt`) : undefined
     if (expiresAt && expiresAt.getTime() < observedAt.getTime()) throw new CompetitiveDisplacementError(`Evidence ${id} expires before it was observed`)
     return { id, tenantId, structured: true, confidence: rounded(item.confidence), observedAt: observedAt.toISOString(), ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}) }
   }).sort((left, right) => codeUnitCompare(left.id, right.id))
@@ -211,24 +215,36 @@ function normalizeFact(
     const expiry = evidenceById.get(ref)!.expiresAt
     return Boolean(expiry && new Date(expiry).getTime() <= evaluatedAt.getTime())
   })
-  const state = stale && (input.state === 'OBSERVED' || input.state === 'INFERRED') ? 'STALE' : input.state
-  const fact = {
+  const originalFact = {
     key: requiredText(input.key, `${label}.key`),
     kind: input.kind,
-    state,
+    state: input.state,
     ...(input.value === undefined ? {} : { value: normalizeValue(input) }),
     ...(input.kind === 'NUMBER' || input.kind === 'RANGE' ? {
       unit: requiredText(input.unit, `${label}.unit`),
       basis: requiredText(input.basis, `${label}.basis`),
     } : {}),
-    evidenceRefs: state === 'STALE' ? allRefs : evidenceRefs,
+    evidenceRefs,
     reason: requiredText(input.reason, `${label}.reason`),
-    ...(derivation && state === 'INFERRED' ? { derivation } : {}),
+    ...(derivation ? { derivation } : {}),
     ...(contradiction ? { contradiction } : {}),
   }
+  parseFact(originalFact, label)
+  const state = stale && (input.state === 'OBSERVED' || input.state === 'INFERRED') ? 'STALE' : input.state
+  const { derivation: originalDerivation, ...factWithoutDerivation } = originalFact
+  const fact = {
+    ...factWithoutDerivation,
+    state,
+    evidenceRefs: state === 'STALE' ? allRefs : evidenceRefs,
+    ...(state === 'INFERRED' && originalDerivation ? { derivation: originalDerivation } : {}),
+  }
+  const parsed = parseFact(fact, label)
+  return { fact: parsed, ...(allRefs.length ? { confidence: minimum(allRefs.map((ref) => evidenceById.get(ref)!.confidence)) } : {}) }
+}
+
+function parseFact(value: unknown, label: string): CompetitiveDisplacementFact {
   try {
-    const parsed = competitiveDisplacementFactSchema.parse(fact)
-    return { fact: parsed, ...(allRefs.length ? { confidence: minimum(allRefs.map((ref) => evidenceById.get(ref)!.confidence)) } : {}) }
+    return competitiveDisplacementFactSchema.parse(value)
   } catch (error) {
     throw new CompetitiveDisplacementError(error instanceof Error ? error.message : `${label} is invalid`)
   }

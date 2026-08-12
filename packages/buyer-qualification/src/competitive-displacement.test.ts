@@ -194,6 +194,20 @@ describe('competitive displacement comparator', () => {
     expect(result.findings[0]!.evidenceRefs).toEqual(['ev-incumbent', 'ev-seller'])
   })
 
+  it('rejects an expired inferred fact that was invalid before stale transformation', () => {
+    const invalid = input({
+      evidence: [evidence('ev-seller', { expiresAt: EVALUATED_AT }), evidence('ev-incumbent'), evidence('ev-stability')],
+      criteria: [criterion({
+        sellerFact: {
+          key: 'seller-invalid-expired-inference', kind: 'BOOLEAN', state: 'INFERRED', value: true,
+          evidenceRefs: ['ev-seller'], reason: 'Missing required derivation metadata.',
+        },
+      })],
+    })
+
+    expect(() => resolveCompetitiveDisplacement(invalid)).toThrow(CompetitiveDisplacementError)
+  })
+
   it('includes derivation-only supporting evidence in resolved finding provenance', () => {
     const derived = criterion({
       sellerFact: {
@@ -252,6 +266,10 @@ describe('competitive displacement comparator', () => {
       ] }),
       input({ evidence: [
         evidence('ev-seller', { expiresAt: 42 as unknown as string }), evidence('ev-incumbent'), evidence('ev-stability'),
+      ] }),
+      input({ evidence: [
+        { ...evidence('ev-seller'), prose: 'unstructured narrative' } as unknown as ResolveCompetitiveDisplacementInput['evidence'][number],
+        evidence('ev-incumbent'), evidence('ev-stability'),
       ] }),
       input({ criteria: [criterion({ sellerFact: booleanFact('seller-compliance', true, ['missing']) })] }),
     ]) {
@@ -356,6 +374,23 @@ describe('competitive displacement comparator', () => {
     expect(reorderedResult).toEqual(canonical)
     expect(metadataChangedResult.inputFingerprint).not.toBe(canonical.inputFingerprint)
     expect(JSON.stringify(canonical)).not.toMatch(/"(?:action|probability|winProbability|score)"/i)
+  })
+
+  it('changes the input fingerprint when only a numeric fact basis changes', () => {
+    const canonical = resolveCompetitiveDisplacement(input({ criteria: [criterion({
+      key: 'basis-fingerprint',
+      rule: 'HIGHER_IS_BETTER',
+      sellerFact: { key: 'seller-basis-fingerprint', kind: 'NUMBER', state: 'OBSERVED', value: 98, unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' },
+      incumbentFact: { key: 'incumbent-basis-fingerprint', kind: 'NUMBER', state: 'OBSERVED', value: 95, unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent rate.' },
+    })] }))
+    const basisChanged = resolveCompetitiveDisplacement(input({ criteria: [criterion({
+      key: 'basis-fingerprint',
+      rule: 'HIGHER_IS_BETTER',
+      sellerFact: { key: 'seller-basis-fingerprint', kind: 'NUMBER', state: 'OBSERVED', value: 98, unit: 'percent', basis: 'seller-claim-v2', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' },
+      incumbentFact: { key: 'incumbent-basis-fingerprint', kind: 'NUMBER', state: 'OBSERVED', value: 95, unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent rate.' },
+    })] }))
+
+    expect(basisChanged.inputFingerprint).not.toBe(canonical.inputFingerprint)
   })
 
   it('orders criterion keys by code unit so mixed-case output satisfies the canonical result contract', () => {
