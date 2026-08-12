@@ -99,6 +99,12 @@ services:
       HINDSIGHT_API_LLM_API_KEY: ${OPENAI_API_KEY}
     ports: ["127.0.0.1:8888:8888", "127.0.0.1:9999:9999"]
     networks: [backend]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8888/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 30s
 
 networks:
   backend: { internal: false }

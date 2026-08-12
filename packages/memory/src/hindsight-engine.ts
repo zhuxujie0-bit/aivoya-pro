@@ -57,7 +57,7 @@ export class HindsightMemoryEngine implements MemoryEngine {
   }
 
   async probe(): Promise<void> {
-    await this.request('/health/ready', { method: 'GET' })
+    await this.request('/health', { method: 'GET' })
   }
 
   async ensureBank(bank: MemoryBank): Promise<void> {

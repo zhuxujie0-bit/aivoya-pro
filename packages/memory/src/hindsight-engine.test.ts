@@ -83,7 +83,7 @@ describe('HindsightMemoryEngine', () => {
 
     expect(requests).toEqual([{
       method: 'GET',
-      path: '/health/ready',
+      path: '/health',
       authorization: 'Bearer secret-token',
     }])
   })
