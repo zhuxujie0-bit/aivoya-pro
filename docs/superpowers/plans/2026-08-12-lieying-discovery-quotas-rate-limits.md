@@ -237,7 +237,7 @@ git commit -m "feat(discovery): enforce atomic admission budgets"
 ### Task 3: PostgreSQL Admission and JobRunner Settlement
 
 **Files:**
-- Create: `packages/database/prisma/migrations/20260812110000_live_discovery_flag_reader/migration.sql`
+- Create: `packages/database/prisma/migrations/20260812130000_discovery_admission_feature_read/migration.sql`
 - Modify: `packages/database/src/discovery/tenant-feature-flag-store.ts`
 - Modify: `packages/database/src/discovery/tenant-feature-flag-store.integration.test.ts`
 - Modify: `packages/database/src/discovery/discovery-job-store.ts`
@@ -339,7 +339,7 @@ Expected: PASS on PostgreSQL 16 with exact counts recorded.
 ```bash
 git add packages/database/src/discovery/discovery-job-store.integration.test.ts \
   apps/worker/src/discovery/buyer-discovery-quota.integration.test.ts \
-  packages/database/prisma/migrations/20260812110000_live_discovery_flag_reader/migration.sql \
+  packages/database/prisma/migrations/20260812130000_discovery_admission_feature_read/migration.sql \
   packages/database/src/discovery/tenant-feature-flag-store.integration.test.ts \
   packages/database/src/discovery/tenant-feature-flag-store.ts \
   packages/database/src/discovery/discovery-job-store.test.ts \

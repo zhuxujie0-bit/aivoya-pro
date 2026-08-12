@@ -25,6 +25,30 @@ test('uses an explicitly configured loopback PostgreSQL 16 fixture without start
   expect(calls).toEqual(['external:postgresql://postgres@127.0.0.1:55432/aivoya'])
 })
 
+test('the shared fixture startup honors an external PostgreSQL URL before Ryuk or Testcontainers', async () => {
+  const calls: string[] = []
+  const external = { port: 55432 }
+
+  const result = await startFixtureWithRyukPortRetry({
+    environment: { AIVOYA_TEST_POSTGRES16_ADMIN_URL: 'postgresql://postgres@127.0.0.1:55432/aivoya' },
+    generatePort: async () => {
+      calls.push('generate-port')
+      return 55101
+    },
+    startExternal: async (databaseUrl) => {
+      calls.push(`external:${databaseUrl}`)
+      return external
+    },
+    startFixture: async () => {
+      calls.push('container')
+      throw new Error('container path must not run')
+    },
+  })
+
+  expect(result).toBe(external)
+  expect(calls).toEqual(['external:postgresql://postgres@127.0.0.1:55432/aivoya'])
+})
+
 test('retries a newly configured Ryuk port before starting the fixture', async () => {
   const environment: NodeJS.ProcessEnv = {}
   const generatedPorts: number[] = []

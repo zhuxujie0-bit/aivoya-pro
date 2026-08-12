@@ -10,6 +10,13 @@ const inputSchema = z.object({
 }).strict()
 
 export class TenantFeatureFlagStore {
+  async isLiveBuyerDiscoveryEnabled(tx: Prisma.TransactionClient): Promise<boolean> {
+    const rows = await tx.$queryRaw<Array<{ enabled: boolean }>>`
+      SELECT app_private.live_buyer_discovery_enabled() AS enabled
+    `
+    return rows[0]?.enabled === true
+  }
+
   async isEnabled(
     tx: Prisma.TransactionClient,
     input: Readonly<{ tenantId: string; key: string }>,

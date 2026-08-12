@@ -66,6 +66,23 @@ describe('TenantFeatureFlagStore PostgreSQL persistence', () => {
     await expect(isEnabled(inactiveTenant, inactiveTenant)).resolves.toBe(false)
   })
 
+  it('exposes only the current active tenant live-discovery decision to app admission', async () => {
+    await admin.tenantFeatureFlag.upsert({
+      where: { tenantId_key: { tenantId: tenantA, key: LIVE_BUYER_DISCOVERY_FEATURE_KEY } },
+      create: { tenantId: tenantA, key: LIVE_BUYER_DISCOVERY_FEATURE_KEY, enabled: true },
+      update: { enabled: true },
+    })
+    await admin.tenantFeatureFlag.upsert({
+      where: { tenantId_key: { tenantId: inactiveTenant, key: LIVE_BUYER_DISCOVERY_FEATURE_KEY } },
+      create: { tenantId: inactiveTenant, key: LIVE_BUYER_DISCOVERY_FEATURE_KEY, enabled: true },
+      update: { enabled: true },
+    })
+
+    await expect(isLiveBuyerDiscoveryEnabled(tenantA)).resolves.toBe(true)
+    await expect(isLiveBuyerDiscoveryEnabled(tenantB)).resolves.toBe(false)
+    await expect(isLiveBuyerDiscoveryEnabled(inactiveTenant)).resolves.toBe(false)
+  })
+
   it('rejects malformed tenant identifiers and feature keys', async () => {
     await expect(withWorkerTenantTransaction(tenantA, (tx) => store.isEnabled(tx, {
       tenantId: 'not-a-uuid', key: LIVE_BUYER_DISCOVERY_FEATURE_KEY,
@@ -125,6 +142,47 @@ describe('TenantFeatureFlagStore PostgreSQL persistence', () => {
         [{ role: 'aivoya_worker', canSelect: true, canInsert: false, canUpdate: false, canDelete: false }],
       ])
 
+      const functionSecurity = await admin.$queryRaw<Array<{
+        argumentCount: number
+        securityDefiner: boolean
+        volatility: string
+        configuration: string[] | null
+        publicExecute: boolean
+      }>>`
+        SELECT p.pronargs AS "argumentCount",
+          p.prosecdef AS "securityDefiner",
+          p.provolatile::text AS volatility,
+          p.proconfig AS configuration,
+          EXISTS (
+            SELECT 1
+            FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) AS privilege
+            WHERE privilege.grantee = 0 AND privilege.privilege_type = 'EXECUTE'
+          ) AS "publicExecute"
+        FROM pg_proc AS p
+        WHERE p.oid = 'app_private.live_buyer_discovery_enabled()'::regprocedure
+      `
+      expect(functionSecurity).toEqual([{
+        argumentCount: 0,
+        securityDefiner: true,
+        volatility: 's',
+        configuration: ['search_path=pg_catalog, public'],
+        publicExecute: false,
+      }])
+
+      const functionPrivileges = await admin.$queryRaw<Array<{
+        role: string
+        canExecute: boolean
+      }>>`
+        SELECT role,
+          has_function_privilege(role, 'app_private.live_buyer_discovery_enabled()', 'EXECUTE') AS "canExecute"
+        FROM unnest(ARRAY['aivoya_app', 'aivoya_worker']) AS role
+        ORDER BY role
+      `
+      expect(functionPrivileges).toEqual([
+        { role: 'aivoya_app', canExecute: true },
+        { role: 'aivoya_worker', canExecute: true },
+      ])
+
       await expect(worker.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantA}, true)`
         return tx.$queryRaw<Array<{ enabled: boolean }>>`
@@ -153,6 +211,14 @@ describe('TenantFeatureFlagStore PostgreSQL persistence', () => {
       tenantId: requestedTenantId,
       key: LIVE_BUYER_DISCOVERY_FEATURE_KEY,
     }))
+  }
+
+  function isLiveBuyerDiscoveryEnabled(transactionTenantId: string): Promise<boolean> {
+    const app = createDatabaseClient(getPostgres16Fixture().urls.app)
+    return app.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT set_config('app.tenant_id', ${transactionTenantId}, true)`
+      return store.isLiveBuyerDiscoveryEnabled(tx)
+    }).finally(() => app.$disconnect())
   }
 
   function withWorkerTenantTransaction<T>(

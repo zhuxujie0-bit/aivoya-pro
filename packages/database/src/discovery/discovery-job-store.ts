@@ -21,7 +21,6 @@ import {
   DiscoveryRequestStoreError,
 } from './discovery-request-store.js'
 import {
-  LIVE_BUYER_DISCOVERY_FEATURE_KEY,
   TenantFeatureFlagStore,
 } from './tenant-feature-flag-store.js'
 
@@ -55,7 +54,7 @@ export type CreateDiscoveryJobInput = Readonly<{
 export type DiscoveryJobStoreDependencies = Readonly<{
   jobs: Pick<JobStore, 'createBuyerDiscoveryJob'>
   requests: Pick<DiscoveryRequestStore, 'findById' | 'create'>
-  featureFlags: Pick<TenantFeatureFlagStore, 'isEnabled'>
+  featureFlags: Pick<TenantFeatureFlagStore, 'isLiveBuyerDiscoveryEnabled'>
   quota: Pick<QuotaService, 'reserve' | 'commit'>
   now?: () => Date
 }>
@@ -112,10 +111,7 @@ export class DiscoveryJobStore {
     }
     let featureEnabled: boolean
     try {
-      featureEnabled = await this.dependencies.featureFlags.isEnabled(tx, {
-        tenantId: input.tenantId,
-        key: LIVE_BUYER_DISCOVERY_FEATURE_KEY,
-      })
+      featureEnabled = await this.dependencies.featureFlags.isLiveBuyerDiscoveryEnabled(tx)
     } catch {
       throw new DiscoveryJobStoreError('DISCOVERY_ADMISSION_UNAVAILABLE')
     }

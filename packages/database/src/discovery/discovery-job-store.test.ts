@@ -39,6 +39,8 @@ describe('DiscoveryJobStore', () => {
       operationKey: `job:${JOB_ID}:g0:discovery-rate:commit`,
       reserveOperationKey: `job:${JOB_ID}:g0:discovery-rate:reserve`,
     })
+    expect(fake.feature.isLiveBuyerDiscoveryEnabled).toHaveBeenCalledOnce()
+    expect(fake.feature.isLiveBuyerDiscoveryEnabled).toHaveBeenCalledWith(fake.transaction)
     expect(fake.now).toHaveBeenCalledTimes(1)
     expect(result).toMatchObject({ created: true, job: { id: JOB_ID }, request: { id: DISCOVERY_REQUEST_ID } })
   })
@@ -62,7 +64,7 @@ describe('DiscoveryJobStore', () => {
 
     expect(result).toMatchObject({ created: false, job: { id: JOB_ID }, request: { id: DISCOVERY_REQUEST_ID } })
     expect(fake.order).toEqual(['lock', 'find-request'])
-    expect(fake.feature.isEnabled).not.toHaveBeenCalled()
+    expect(fake.feature.isLiveBuyerDiscoveryEnabled).not.toHaveBeenCalled()
     expect(fake.now).not.toHaveBeenCalled()
     expect(fake.quota.reserve).not.toHaveBeenCalled()
     expect(fake.quota.commit).not.toHaveBeenCalled()
@@ -85,7 +87,7 @@ describe('DiscoveryJobStore', () => {
       .rejects.toMatchObject({ code: 'DISCOVERY_REQUEST_CONFLICT' })
 
     expect(fake.order).toEqual(['lock', 'find-request'])
-    expect(fake.feature.isEnabled).not.toHaveBeenCalled()
+    expect(fake.feature.isLiveBuyerDiscoveryEnabled).not.toHaveBeenCalled()
     expect(fake.now).not.toHaveBeenCalled()
     expect(fake.quota.reserve).not.toHaveBeenCalled()
   })
@@ -183,7 +185,7 @@ function createFake(options: Readonly<{
     }),
   }
   const feature = {
-    isEnabled: vi.fn(async () => {
+    isLiveBuyerDiscoveryEnabled: vi.fn(async () => {
       order.push('feature')
       if (options.featureFailure) throw options.featureFailure
       return options.featureEnabled ?? true

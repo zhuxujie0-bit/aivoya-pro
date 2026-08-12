@@ -9,6 +9,7 @@ import {
 export interface FixtureAfterRyukOptions<T> {
   readonly environment: NodeJS.ProcessEnv
   readonly generatePort: HostPortGenerator
+  readonly startExternal?: (databaseUrl: string) => Promise<T>
   readonly startFixture: () => Promise<T>
 }
 
@@ -28,6 +29,12 @@ export function startConfiguredPostgres16Fixture<T>(
 }
 
 export async function startFixtureWithRyukPortRetry<T>(options: FixtureAfterRyukOptions<T>): Promise<T> {
+  const externalDatabaseUrl = options.environment.AIVOYA_TEST_POSTGRES16_ADMIN_URL?.trim()
+  if (externalDatabaseUrl) {
+    return options.startExternal
+      ? options.startExternal(externalDatabaseUrl)
+      : attachPostgres16Fixture(externalDatabaseUrl) as Promise<T>
+  }
   const configuredRyukPort = hostPortFrom(options.environment.TESTCONTAINERS_RYUK_PORT)
   let useConfiguredRyukPort = configuredRyukPort !== undefined
   return retryRyukPortBinding({
