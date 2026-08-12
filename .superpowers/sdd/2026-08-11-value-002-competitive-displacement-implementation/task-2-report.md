@@ -78,7 +78,7 @@ The approved comparison boundary requires exact compatible units and bases. The 
 ### Fix
 
 - Added required non-empty `basis` fields to NUMBER and RANGE contract schemas.
-- Added exact seller/incumbent basis equality validation to numeric and range criterion schemas while retaining the existing exact-unit equality validation.
+- Kept numeric and range criterion inputs individually valid when seller/incumbent units or bases differ; the comparator retains the exact unit/basis compatibility check and emits an `INCOMPATIBLE` gap for those valid mismatches, without conversion.
 - Made numeric/range comparator inputs require `basis` and preserve it through normalization.
 - Extended incompatible-measurement handling so a basis mismatch produces an `INCOMPATIBLE` gap without numeric comparison or conversion. Matching unit and basis continue through the existing comparison rules.
 
@@ -122,6 +122,27 @@ This fix is limited to the buyer-qualification comparator and its direct tests. 
 
 - Focused comparator suite: `21/21` tests passed.
 - Full buyer-qualification suite: `21` files, `185` tests passed.
+- Buyer-qualification typecheck: passed.
+- Buyer-qualification lint: passed.
+- `git diff --check`: passed.
+
+## Final Timestamp-Precision Review Fix
+
+### TDD evidence
+
+- Added resolver regressions for `evaluatedAt`, evidence `observedAt`, and evidence `expiresAt` with four or more fractional-second digits. Before the fix, JavaScript accepted these values and silently truncated them to milliseconds.
+- The focused suite went RED on the newly added malformed timestamp cases, then GREEN after tightening the timestamp grammar.
+
+### Implementation
+
+- `dateTime` now accepts an optional fractional component of one to three digits only, preserving the existing offset, calendar, and clock validation. Four-plus fractional digits now raise `CompetitiveDisplacementError` at every timestamp boundary.
+- Added the millisecond-precision validation rule to the model fingerprint descriptor.
+- Corrected the basis-mismatch report wording: numeric/range facts may each be individually valid with differing units or bases; the comparator, rather than the criterion schema, emits an `INCOMPATIBLE` GAP for those mismatches.
+
+### Verification
+
+- Focused comparator suite: `27/27` tests passed.
+- Full buyer-qualification suite: `21` files, `191` tests passed.
 - Buyer-qualification typecheck: passed.
 - Buyer-qualification lint: passed.
 - `git diff --check`: passed.

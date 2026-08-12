@@ -258,6 +258,7 @@ describe('competitive displacement comparator', () => {
 
   it('rejects malformed evidence before resolving references', () => {
     for (const invalid of [
+      input({ evaluatedAt: '2026-08-11T00:00:00.0000Z' }),
       input({ evidence: [evidence('ev-seller'), evidence('ev-seller')] }),
       input({ evidence: [evidence('ev-seller', { tenantId: 'tenant-b' })] }),
       input({ evidence: [evidence('ev-seller', { structured: false })] }),
@@ -269,6 +270,12 @@ describe('competitive displacement comparator', () => {
         evidence('ev-seller', { observedAt: '2026-08-01T00:00:00.000' }), evidence('ev-incumbent'), evidence('ev-stability'),
       ] }),
       input({ evidence: [evidence('ev-seller', { confidence: 1.1 })] }),
+      input({ evidence: [
+        evidence('ev-seller', { observedAt: '2026-08-01T00:00:00.0001Z' }), evidence('ev-incumbent'), evidence('ev-stability'),
+      ] }),
+      input({ evidence: [
+        evidence('ev-seller', { expiresAt: '2026-08-02T00:00:00.00001Z' }), evidence('ev-incumbent'), evidence('ev-stability'),
+      ] }),
       input({ evidence: [evidence('ev-seller', { expiresAt: '2026-07-31T00:00:00.000Z' })] }),
       input({ evidence: [
         evidence('ev-seller', { structured: 1 as unknown as boolean }), evidence('ev-incumbent'), evidence('ev-stability'),

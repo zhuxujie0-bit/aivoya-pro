@@ -100,6 +100,7 @@ const MODEL_FINGERPRINT = sha256(canonicalJson({
   stabilitySemantics: 'expired_factor_evidence_resolves_to_UNKNOWN',
   confidence: 'minimum_supporting_evidence_confidence',
   confidencePrecision: 'exact finite input confidence',
+  timestampPrecision: 'ISO timestamps allow zero to three fractional digits; millisecond precision only',
   stale: 'caller_supplied_evaluation_timestamp',
   inputValidation: 'runtime facts and criteria reject unknown fields',
   findingSemantics: 'stale findings preserve values and unresolved gaps scope by unresolved side',
@@ -442,7 +443,7 @@ function requiredText(value: unknown, label: string): string {
 function fingerprint(value: string, label: string): string { const normalized = requiredText(value, label); if (!/^[a-f0-9]{64}$/.test(normalized)) throw new CompetitiveDisplacementError(`${label} must be a lowercase SHA-256 fingerprint`); return normalized }
 function dateTime(value: unknown, label: string): Date {
   if (typeof value !== 'string') throw new CompetitiveDisplacementError(`${label} must be an ISO timestamp with an offset`)
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(value)
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/.exec(value)
   if (!match) throw new CompetitiveDisplacementError(`${label} must be an ISO timestamp with an offset`)
   const year = Number(match[1])
   const month = Number(match[2])
