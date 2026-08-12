@@ -317,6 +317,15 @@ describe('competitive displacement comparator', () => {
     expect(result.stability.factors.incumbentEvidenceFresh.value).toBeUndefined()
   })
 
+  it('rejects a non-boolean stability value before expired evidence can hide it', () => {
+    const invalid = input({
+      evidence: [evidence('ev-seller'), evidence('ev-incumbent'), evidence('ev-stability', { expiresAt: EVALUATED_AT })],
+    })
+    invalid.stabilityFactors.incumbentEvidenceFresh.value = 'true' as unknown as boolean
+
+    expect(() => resolveCompetitiveDisplacement(invalid)).toThrow(CompetitiveDisplacementError)
+  })
+
   it('requires exact matching numeric and range bases while preserving valid matching bases', () => {
     const basisMismatch = criterion({
       key: 'basis-mismatch',

@@ -126,6 +126,26 @@ This fix is limited to the buyer-qualification comparator and its direct tests. 
 - Buyer-qualification lint: passed.
 - `git diff --check`: passed.
 
+## Final Stability-Value Validation Fix
+
+### TDD evidence
+
+- Added a regression with a string stability-factor value supported only by evidence expiring at `evaluatedAt`. Before the fix, expiry removed the invalid value and the resolver incorrectly returned `UNKNOWN`.
+- The focused suite went RED on that case, then GREEN after validation was placed before expired-evidence transformation.
+
+### Implementation
+
+- `normalizeStability` now requires every supplied factor value to be an actual boolean before checking evidence freshness. Invalid values consistently raise `CompetitiveDisplacementError` and cannot be hidden by stale-to-`UNKNOWN` normalization.
+- Existing valid expired boolean factors still resolve to `UNKNOWN`, preserving the reviewed freshness behavior.
+
+### Verification
+
+- Focused comparator suite: `28/28` tests passed.
+- Full buyer-qualification suite: `21` files, `192` tests passed.
+- Buyer-qualification typecheck: passed.
+- Buyer-qualification lint: passed.
+- `git diff --check`: passed.
+
 ## Final Timestamp-Precision Review Fix
 
 ### TDD evidence

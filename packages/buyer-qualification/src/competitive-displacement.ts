@@ -301,6 +301,7 @@ function normalizeStability(
   const normalizedFactors = Object.fromEntries(COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS.map((key) => {
     const factor = factors[key]
     assertKnownKeys(factor, STABILITY_FACTOR_FIELDS, `stabilityFactors.${key}`)
+    if (factor.value !== undefined && typeof factor.value !== 'boolean') throw new CompetitiveDisplacementError(`stabilityFactors.${key}.value must be boolean`)
     const evidenceRefs = references(factor.evidenceRefs, `stabilityFactors.${key}.evidenceRefs`, evidenceById)
     if (factor.value !== undefined && evidenceRefs.length === 0) throw new CompetitiveDisplacementError(`stabilityFactors.${key} requires evidence when known`)
     const expired = evidenceRefs.some((ref) => {
