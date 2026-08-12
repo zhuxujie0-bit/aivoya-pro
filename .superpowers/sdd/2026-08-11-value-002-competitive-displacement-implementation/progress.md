@@ -14,4 +14,4 @@ Task 3: complete
 
 Task 1: complete (commits e7f4cdd..20609ca, review clean after two fix rounds)
 Task 2: complete (commits 20609ca..2049586, review clean after one fix round)
-Task 3: complete (commits f4c04e3..6201eb8; post-review hardening range 5d1f490..6201eb8 including dff39fa and 6201eb8; review clean after documentation, basis-validation, input-validation, finding-invariant, stale-value, runtime-boundary, GAP-semantics, and nested-array hardening rounds)
+Task 3: complete (commits f4c04e3..6a27c60; post-review hardening range 5d1f490..6a27c60 including dff39fa, 6201eb8, and timestamp-precision fix 6a27c60; review clean after documentation, basis-validation, input-validation, finding-invariant, stale-value, runtime-boundary, GAP-semantics, nested-array, and millisecond-timestamp hardening rounds)
