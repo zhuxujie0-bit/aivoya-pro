@@ -73,6 +73,10 @@ interface NormalizedCriterion {
 
 const MODEL_VERSION = 'competitive-displacement/v1' as const
 const EVIDENCE_KEYS = new Set(['id', 'tenantId', 'structured', 'confidence', 'observedAt', 'expiresAt'])
+const FACT_KEYS = new Set(['key', 'kind', 'state', 'value', 'unit', 'basis', 'evidenceRefs', 'reason', 'derivation', 'contradiction'])
+const CRITERION_KEYS = new Set(['key', 'sellerFact', 'incumbentFact', 'rule'])
+const DERIVATION_KEYS = new Set(['ruleId', 'inputEvidenceRefs'])
+const CONTRADICTION_KEYS = new Set(['reason', 'evidenceRefs'])
 const RULE_KIND: Record<ComparisonRule, FactKind> = {
   BOOLEAN_TRUE_IS_BETTER: 'BOOLEAN',
   HIGHER_IS_BETTER: 'NUMBER',
@@ -91,6 +95,8 @@ const MODEL_FINGERPRINT = sha256(canonicalJson({
   stabilitySemantics: 'expired_factor_evidence_resolves_to_UNKNOWN',
   confidence: 'minimum_supporting_evidence_confidence',
   stale: 'caller_supplied_evaluation_timestamp',
+  inputValidation: 'runtime facts and criteria reject unknown fields',
+  findingSemantics: 'stale findings preserve values and unresolved gaps scope by unresolved side',
 }))
 
 export class CompetitiveDisplacementError extends Error {
@@ -177,6 +183,9 @@ function normalizeCriteria(
   evaluatedAt: Date,
 ): NormalizedCriterion[] {
   const normalized = criteria.map((criterion, index) => {
+    assertKnownKeys(criterion, CRITERION_KEYS, `criteria[${index}]`)
+    assertKnownKeys(criterion.sellerFact, FACT_KEYS, `criteria[${index}].sellerFact`)
+    assertKnownKeys(criterion.incumbentFact, FACT_KEYS, `criteria[${index}].incumbentFact`)
     const key = requiredText(criterion.key, `criteria[${index}].key`)
     const expectedKind = RULE_KIND[criterion.rule]
     if (!expectedKind) throw new CompetitiveDisplacementError(`criteria[${index}] has an unsupported comparison rule`)
@@ -201,6 +210,9 @@ function normalizeFact(
   evidenceById: ReadonlyMap<string, CompetitiveDisplacementEvidence>,
   evaluatedAt: Date,
 ): NormalizedFact {
+  assertKnownKeys(input, FACT_KEYS, label)
+  if (input.derivation !== undefined) assertKnownKeys(input.derivation, DERIVATION_KEYS, `${label}.derivation`)
+  if (input.contradiction !== undefined) assertKnownKeys(input.contradiction, CONTRADICTION_KEYS, `${label}.contradiction`)
   const evidenceRefs = references(input.evidenceRefs, `${label}.evidenceRefs`, evidenceById)
   const derivation = input.derivation ? {
     ruleId: requiredText(input.derivation.ruleId, `${label}.derivation.ruleId`),
@@ -305,11 +317,14 @@ function resolveCriterion(criterion: NormalizedCriterion) {
   const seller = criterion.seller.fact
   const incumbent = criterion.incumbent.fact
   const evidenceRefs = uniqueSorted([...factEvidenceRefs(seller), ...factEvidenceRefs(incumbent)])
-  const unresolved = !resolved(seller) || !resolved(incumbent)
+  const sellerResolved = resolved(seller)
+  const incumbentResolved = resolved(incumbent)
+  const unresolved = !sellerResolved || !incumbentResolved
   const incompatible = hasIncompatibleMeasurement(criterion)
   if (unresolved || incompatible) {
-    const affectedSide = incompatible ? 'INCOMPATIBLE' : !resolved(seller) && !resolved(incumbent) ? 'BOTH' : !resolved(seller) ? 'SELLER' : 'INCUMBENT'
-    const reason = incompatible
+    const affectedSide = !sellerResolved && !incumbentResolved ? 'BOTH' : !sellerResolved ? 'SELLER' : !incumbentResolved ? 'INCUMBENT' : 'INCOMPATIBLE'
+    const incompatibleOnly = sellerResolved && incumbentResolved && incompatible
+    const reason = incompatibleOnly
       ? 'Seller and incumbent units or bases are incompatible; no conversion is performed.'
       : 'Seller or incumbent comparison evidence is unresolved, stale, contradicted, or not applicable.'
     return finding('GAP', criterion, evidenceRefs, reason, { reason, affectedSide })
@@ -362,6 +377,12 @@ function finding(
     ...(gap ? { gap } : {}),
     ...(constraint ? { constraint } : {}),
   }
+}
+
+function assertKnownKeys(value: unknown, allowedKeys: ReadonlySet<string>, label: string): void {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new CompetitiveDisplacementError(`${label} must be an object`)
+  const unknownKeys = Object.keys(value).filter((key) => !allowedKeys.has(key))
+  if (unknownKeys.length > 0) throw new CompetitiveDisplacementError(`${label} contains unknown fields: ${unknownKeys.join(', ')}`)
 }
 
 function references(ids: readonly string[], label: string, evidenceById: ReadonlyMap<string, CompetitiveDisplacementEvidence>): string[] {

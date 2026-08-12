@@ -329,6 +329,36 @@ describe('competitive displacement comparator', () => {
     expect(result.findings[0]).toMatchObject({ kind: 'GAP', gap: { affectedSide: 'INCOMPATIBLE' } })
   })
 
+  it('scopes an incompatible comparison to the unresolved side when one fact is unresolved', () => {
+    const result = resolveCompetitiveDisplacement(input({ criteria: [criterion({
+      key: 'unresolved-incompatible',
+      rule: 'HIGHER_IS_BETTER',
+      sellerFact: { key: 'seller-unknown-rate', kind: 'NUMBER', state: 'UNKNOWN', unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: [], reason: 'Seller rate is unavailable.' },
+      incumbentFact: { key: 'incumbent-rate', kind: 'NUMBER', state: 'OBSERVED', value: 95, unit: 'basis-points', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent rate.' },
+    })] }))
+
+    expect(result.findings[0]).toMatchObject({ kind: 'GAP', gap: { affectedSide: 'SELLER' } })
+    expect(result.findings[0]!.sellerValue).toBeUndefined()
+  })
+
+  it('rejects unknown runtime fields on facts and criteria with CompetitiveDisplacementError', () => {
+    const unknownFact = {
+      ...booleanFact('seller-compliance', true, ['ev-seller']),
+      prose: 'seller narrative',
+    }
+    const unknownCriterion = {
+      ...criterion(),
+      prose: 'criterion narrative',
+    }
+
+    for (const invalid of [
+      input({ criteria: [criterion({ sellerFact: unknownFact as unknown as CompetitiveDisplacementCriterionInput['sellerFact'] })] }),
+      input({ criteria: [unknownCriterion as unknown as CompetitiveDisplacementCriterionInput] }),
+    ]) {
+      expect(() => resolveCompetitiveDisplacement(invalid)).toThrow(CompetitiveDisplacementError)
+    }
+  })
+
   it('turns missing, blank, and non-string numeric/range unit or basis into CompetitiveDisplacementError', () => {
     const numberFact = { key: 'seller-rate-runtime-validation', kind: 'NUMBER' as const, state: 'OBSERVED' as const, value: 98, unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' }
     const rangeFact = { key: 'seller-volume-runtime-validation', kind: 'RANGE' as const, state: 'OBSERVED' as const, value: { lowerBound: 10, upperBound: 100 }, unit: 'units/month', basis: 'audited-capacity-report-v1', evidenceRefs: ['ev-seller'], reason: 'Seller capacity range.' }

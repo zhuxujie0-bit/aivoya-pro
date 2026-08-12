@@ -99,3 +99,29 @@ The approved comparison boundary requires exact compatible units and bases. The 
 - Added direct regressions for lower-direction non-equality, `NOT_APPLICABLE` gaps, and RANGE basis mismatch.
 - Expanded the model fingerprint descriptor to bind exact unit/basis compatibility, all six fact states, seller-false constraint semantics, and expired-factor `UNKNOWN` stability semantics.
 - Aligned the comparator's constraint branch and existing boolean fixture with the reviewed shared invariant: `CONSTRAINT` is seller `false` against incumbent `true`; no contract source was changed.
+
+## Final Comparator-Layer Review Fix — Runtime Key Closure and GAP Semantics
+
+### Scope
+
+This fix is limited to the buyer-qualification comparator and its direct tests. Contract source, roadmap/state files, and the SDD ledger were not edited.
+
+### TDD evidence
+
+- Added a direct regression that supplies `prose` on a runtime fact and on a runtime criterion. Before the fix, both fields were silently discarded and resolution succeeded; the focused suite failed because no `CompetitiveDisplacementError` was raised.
+- Added a regression for a seller `UNKNOWN` numeric fact with an incompatible incumbent unit. Before the fix, the comparator emitted `affectedSide: INCOMPATIBLE`; the shared semantic contract requires the unresolved seller scope to win.
+- Strengthened the expired inferred-fact regression to exercise the shared contract's STALE finding requirement. The stale value remains present, while derivation support remains closed into finding provenance.
+
+### Implementation
+
+- Runtime fact and criterion objects now reject unknown top-level keys with `CompetitiveDisplacementError`. Derivation and contradiction metadata are also checked for unknown keys, so prose cannot be silently discarded at nested boundaries.
+- GAP scope now prioritizes unresolved seller/incumbent state. `INCOMPATIBLE` is emitted only when both typed facts are resolved and their unit or basis is incompatible. This preserves the existing exact unit/basis compatibility rule and keeps `UNKNOWN`, `STALE`, `CONTRADICTED`, and `NOT_APPLICABLE` gaps semantically scoped.
+- The model fingerprint descriptor now binds the runtime input-validation and finding-scope/value semantics. Existing basis-only fingerprint sensitivity, strict malformed/prose rejection, code-unit canonical ordering, boolean constraint semantics, and set/range parity coverage remain intact.
+
+### Verification
+
+- Focused comparator suite: `21/21` tests passed.
+- Full buyer-qualification suite: `21` files, `185` tests passed.
+- Buyer-qualification typecheck: passed.
+- Buyer-qualification lint: passed.
+- `git diff --check`: passed.
