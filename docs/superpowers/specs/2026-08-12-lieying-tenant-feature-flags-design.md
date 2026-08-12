@@ -81,7 +81,7 @@ export const LIVE_BUYER_DISCOVERY_FEATURE_KEY = 'lieying.live_buyer_discovery' a
 
 export interface TenantFeatureFlagStore {
   isEnabled(
-    tx: TenantTransactionClient,
+    tx: Prisma.TransactionClient,
     input: Readonly<{ tenantId: string; key: string }>,
   ): Promise<boolean>
 }
