@@ -27,7 +27,10 @@ export const COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS = [
 
 const idSchema = z.string().trim().min(1).max(256)
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/)
-const dateTimeSchema = z.string().datetime({ offset: true })
+const dateTimeSchema = z.string().datetime({ offset: true }).regex(
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/,
+  'Timestamp must have zero to three fractional-second digits',
+)
 const incompatibleGapReason = 'Seller and incumbent units or bases are incompatible; no conversion is performed.'
 const canonicalStringArraySchema = (minimumLength = 0) => z.array(idSchema).min(minimumLength).max(200).superRefine((values, context) => {
   validateCanonicalStrings(values, context)

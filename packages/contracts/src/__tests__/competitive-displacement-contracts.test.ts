@@ -503,6 +503,39 @@ describe('competitive displacement contracts', () => {
     expect(competitiveDisplacementResultSchema.safeParse({ ...result, action: 'START_OUTREACH' }).success).toBe(false)
   })
 
+  it('accepts resolver timestamp precision and rejects sub-millisecond evaluatedAt values', () => {
+    const result = {
+      modelVersion: 'competitive-displacement/v1',
+      modelFingerprint: 'a'.repeat(64),
+      inputFingerprint: 'b'.repeat(64),
+      tenantId: 'tenant-a',
+      buyerCompanyId: 'buyer-a',
+      productProfile: {
+        productId: 'product-a',
+        profileVersion: '3',
+        profileFingerprint: 'c'.repeat(64),
+      },
+      evaluatedAt: '2026-08-11T00:00:00Z',
+      findings: [],
+      stability,
+      evidenceGaps: [],
+      warnings: [],
+    }
+
+    for (const evaluatedAt of [
+      '2026-08-11T00:00:00Z',
+      '2026-08-11T00:00:00.1+08:00',
+      '2026-08-11T00:00:00.12+08:00',
+      '2026-08-11T00:00:00.123+08:00',
+    ]) {
+      expect(competitiveDisplacementResultSchema.safeParse({ ...result, evaluatedAt }).success).toBe(true)
+    }
+    expect(competitiveDisplacementResultSchema.safeParse({
+      ...result,
+      evaluatedAt: '2026-08-11T00:00:00.1234Z',
+    }).success).toBe(false)
+  })
+
   it('closes stability and GAP provenance at the result boundary', () => {
     const closedStability = {
       factors: {
