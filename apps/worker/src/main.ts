@@ -14,11 +14,13 @@ import {
   QuotaService,
 } from '@aivoya/database'
 import {
+  DefaultMemoryGateway,
   HindsightMemoryEngine,
   MemoryBankRouter,
   MemoryConsolidationCoordinator,
   MemoryConsolidator,
   PrismaMemoryRepository,
+  PrismaBusinessFactSource,
 } from '@aivoya/memory'
 import {
   createErrorReporter,
@@ -32,6 +34,7 @@ import { Redis } from 'ioredis'
 import { createWorkerBootstrapRuntime } from './bootstrap.js'
 import { DocumentExtractorRegistry } from './extractors/extractor-registry.js'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
+import { AgentMemoryRuntime } from './agents/agent-memory-runtime.js'
 import { createWorkerShutdownOptions, installWorkerShutdown } from './lifecycle/graceful-shutdown.js'
 import { runWorkerStartupBoundary } from './lifecycle/startup-boundary.js'
 import { UploadMaintenance } from './maintenance/upload-maintenance.js'
@@ -90,8 +93,9 @@ await runWorkerStartupBoundary(async () => {
   const llm = config.reliability.workerRoles.includes('processors')
     ? createLlmProvider(config)
     : undefined
+  const agentMemory = createAgentMemoryRuntime(config, reporter)
   const productParseRuntime = config.reliability.workerRoles.includes('processors')
-    ? createProductParseRuntime(config, llm)
+    ? createProductParseRuntime(config, llm, agentMemory)
     : undefined
   const memoryRuntime = createMemoryRuntime(config, reporter)
   const textGeneration = llm ? createTextGenerationProcessor(config, llm) : undefined
@@ -159,7 +163,11 @@ await runWorkerStartupBoundary(async () => {
   process.exitCode = 1
 })
 
-function createProductParseRuntime(config: NodeConfig, llm: OpenAiCompatibleLlmProvider | undefined) {
+function createProductParseRuntime(
+  config: NodeConfig,
+  llm: OpenAiCompatibleLlmProvider | undefined,
+  memoryRuntime: AgentMemoryRuntime | undefined,
+) {
   if (!config.storage.enabled) return undefined
   const storage = config.storage
   if (!storage.endpoint || !storage.region || !storage.accessKeyId || !storage.secretAccessKey || !storage.bucket) {
@@ -183,10 +191,29 @@ function createProductParseRuntime(config: NodeConfig, llm: OpenAiCompatibleLlmP
       extractors: new DocumentExtractorRegistry(),
       llm,
       knowledgeStore: new KnowledgeStore(),
+      ...(memoryRuntime ? { memoryRuntime } : {}),
     }),
     start: async () => undefined,
     stop: async () => { client.destroy() },
   }
+}
+
+function createAgentMemoryRuntime(config: NodeConfig, reporter: ErrorReporter): AgentMemoryRuntime | undefined {
+  const memory = config.memory
+  if (!memory.enabled || !memory.hindsightBaseUrl) return undefined
+  return new AgentMemoryRuntime({
+    gateway: new DefaultMemoryGateway({
+      repository: new PrismaMemoryRepository(),
+      engine: new HindsightMemoryEngine({
+        baseUrl: memory.hindsightBaseUrl,
+        ...(memory.hindsightApiToken ? { apiToken: memory.hindsightApiToken } : {}),
+        timeoutMs: memory.timeoutMs,
+      }),
+      router: new MemoryBankRouter(memory.globalBankSeed),
+      businessFacts: new PrismaBusinessFactSource(),
+    }),
+    onError: (error) => reporter.capture(new Error(error.code), error),
+  })
 }
 
 function createMemoryRuntime(config: NodeConfig, reporter: ErrorReporter): DependencyProbe | undefined {

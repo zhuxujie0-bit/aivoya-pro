@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { LlmProviderError, type LlmProvider, type ObjectStorageProvider } from '@aivoya/provider-sdk'
+import type { ContextPack } from '@aivoya/memory'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ExtractedDocument } from '../extractors/extractor.types.js'
@@ -26,6 +27,7 @@ describe('ProductParseProcessor', () => {
 
     expect(result).toEqual({
       type: 'product.parse.v1',
+      decisionTrace: [],
       payload: {
         productId: fixture.productId,
         productFileId: fixture.productFileId,
@@ -83,6 +85,93 @@ describe('ProductParseProcessor', () => {
         }],
       }],
     })
+  })
+
+  it('uses recalled correction guidance to drive a current-evidence decision check', async () => {
+    const memoryRecordId = randomUUID()
+    const sourceEventId = randomUUID()
+    const fixture = createFixture({
+      memories: [{
+        id: 'hindsight-unit-1',
+        bankId: 'private-bank',
+        sourceRecordId: memoryRecordId,
+        sourceEventId,
+        evidenceRefs: [`knowledge-evidence:${randomUUID()}`],
+        type: 'experience',
+        text: 'When a tolerance expression appears, identify the controlled field and confirm the value from current product Evidence; never transfer a prior numeric value.',
+        score: 0.99,
+      }],
+      modelValue: {
+        entries: [modelEntry({
+          title: 'Controlled tolerance',
+          body: 'The controlled dimension tolerance is ±0.02 mm.',
+        })],
+        decisionTrace: [{
+          kind: 'TOLERANCE_EVIDENCE_CONFIRMATION',
+          field: 'controlled dimension tolerance',
+          appliedMemoryIds: [memoryRecordId],
+          evidenceSegmentIds: ['segment-000001'],
+          outcome: 'CONFIRMED',
+        }],
+      },
+      segmentText: 'Drawing note: controlled dimension tolerance ±0.02 mm.',
+    })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    const result = await processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))
+
+    expect(result.decisionTrace).toEqual([{
+      kind: 'TOLERANCE_EVIDENCE_CONFIRMATION',
+      field: 'controlled dimension tolerance',
+      appliedMemoryIds: [memoryRecordId],
+      evidenceSegmentIds: ['segment-000001'],
+      outcome: 'CONFIRMED',
+    }])
+    expect(fixture.memoryRuntime.prepare).toHaveBeenCalledWith(expect.objectContaining({
+      agent: expect.objectContaining({ id: 'xiwei' }),
+      tenantId: fixture.tenantId,
+      taskId: fixture.jobId,
+      entity: { type: 'product', id: fixture.productId },
+    }))
+    const prompt = fixture.llm.completeStructured.mock.calls[0]![0].messages[1]!.content
+    expect(prompt).toContain('currentEvidenceSegments')
+    expect(prompt).toContain('historicalExperienceGuidance')
+    expect(prompt).toContain(memoryRecordId)
+    expect(prompt).toContain(sourceEventId)
+    expect(prompt).toContain('never transfer a prior numeric value')
+  })
+
+  it('returns no learned decision check when no Experience is recalled', async () => {
+    const fixture = createFixture({
+      modelValue: { entries: [modelEntry()], decisionTrace: [] },
+    })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    const result = await processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))
+
+    expect(result.decisionTrace).toEqual([])
+    const prompt = fixture.llm.completeStructured.mock.calls[0]![0].messages[1]!.content
+    expect(prompt).toContain('"historicalExperienceGuidance":[]')
+  })
+
+  it('rejects a decision path that claims an un-recalled memory or non-current Evidence', async () => {
+    const fixture = createFixture({
+      modelValue: {
+        entries: [modelEntry()],
+        decisionTrace: [{
+          kind: 'TOLERANCE_EVIDENCE_CONFIRMATION',
+          field: 'tolerance',
+          appliedMemoryIds: [randomUUID()],
+          evidenceSegmentIds: ['segment-999999'],
+          outcome: 'CONFIRMED',
+        }],
+      },
+    })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .rejects.toMatchObject({ code: 'PARSE_INVALID_EVIDENCE', retryable: false })
+    expect(fixture.knowledgeStore.commitExtraction).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -262,6 +351,8 @@ function createFixture(overrides: {
   segmentText?: string
   fileStatus?: 'READY' | 'PROCESSING' | 'PARSED' | 'FAILED' | 'DELETED'
   fenceOwned?: boolean
+  memories?: ContextPack['memories']
+  modelValue?: unknown
 } = {}) {
   const tenantId = randomUUID()
   const actorId = randomUUID()
@@ -291,7 +382,7 @@ function createFixture(overrides: {
   const extractors = { extract: vi.fn(async () => extracted) }
   const llm = {
     completeStructured: vi.fn(async () => ({
-      value: {
+      value: overrides.modelValue ?? {
         entries: [{
           dimension: 'FACTS',
           title: 'Grounded fact',
@@ -303,6 +394,20 @@ function createFixture(overrides: {
       usage: { inputTokens: 10, outputTokens: 10 },
     })),
   } as unknown as LlmProvider & { completeStructured: ReturnType<typeof vi.fn> }
+  const memoryRuntime = {
+    prepare: vi.fn(async (): Promise<ContextPack> => ({
+      tenantId,
+      agentId: 'xiwei',
+      taskId: jobId,
+      entity: { type: 'product', id: productId },
+      goal: 'Extract evidence-grounded product knowledge.',
+      workingMemory: [],
+      businessFacts: [],
+      memories: overrides.memories ?? [],
+      estimatedTokens: 100,
+      maxTokens: 2_048,
+    })),
+  }
   const knowledgeStore = {
     commitExtraction: vi.fn(async () => ({
       productId,
@@ -348,8 +453,8 @@ function createFixture(overrides: {
   const runTransaction = vi.fn(async (_transactionContext, callback) => callback(tx))
   return {
     tenantId, actorId, jobId, parseJobId, productId, productFileId, objectKey,
-    statuses, storage, extractors, llm, knowledgeStore,
-    dependencies: { storage, extractors, llm, knowledgeStore, runTransaction },
+    statuses, storage, extractors, llm, knowledgeStore, memoryRuntime,
+    dependencies: { storage, extractors, llm, knowledgeStore, memoryRuntime, runTransaction },
   }
 }
 

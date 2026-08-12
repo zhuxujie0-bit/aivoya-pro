@@ -23,6 +23,13 @@ export type ProductParseJobProcessorResult = Readonly<{
     productFileId: string
     knowledgeVersionCount: number
   }>
+  decisionTrace?: readonly Readonly<{
+    kind: 'TOLERANCE_EVIDENCE_CONFIRMATION'
+    field: string
+    appliedMemoryIds: readonly string[]
+    evidenceSegmentIds: readonly string[]
+    outcome: 'CONFIRMED' | 'UNCONFIRMED'
+  }>[]
 }>
 
 export type TextGenerationJobProcessorResult = Readonly<{
