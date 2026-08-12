@@ -170,6 +170,25 @@ describe('KnowledgeStore', () => {
     })
     expect(revised.currentVersion.evidence.map(({ id }) => id)).not.toContain(retainedId)
     expect(revised.currentVersion.evidence.map(({ excerpt }) => excerpt)).toEqual(['Second source excerpt'])
+    const revisionEvent = await admin.systemEvent.findFirstOrThrow({
+      where: {
+        tenantId,
+        name: 'knowledge.updated',
+        aggregateId: entryId,
+        resourceVersion: revised.version,
+      },
+    })
+    expect(revisionEvent.publicPayload).toEqual({
+      knowledgeEntryId: entryId,
+      productId: source.productId,
+      beforeVersionId: original!.currentVersion.id,
+      versionId: revised.currentVersion.id,
+      origin: 'HUMAN_REVISED',
+    })
+    await expect(admin.knowledgeVersion.findMany({
+      where: { id: { in: [original!.currentVersion.id, revised.currentVersion.id] } },
+      include: { evidence: true },
+    })).resolves.toHaveLength(2)
     await expect(withTenantTransaction(context(), (tx) => store.revise(tx, context(), {
       id: entryId, version: 1, title: 'Stale', body: 'Stale', evidenceIds: [],
     }))).rejects.toMatchObject({ code: 'KNOWLEDGE_VERSION_CONFLICT' })

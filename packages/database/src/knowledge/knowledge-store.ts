@@ -297,7 +297,9 @@ export class KnowledgeStore {
       })),
     })
     const result = await this.getOrThrow(tx, input.id)
-    await this.recordVersionCommand(tx, context, 'KNOWLEDGE_REVISED', result, current.version.id, created.id)
+    await this.recordVersionCommand(tx, context, 'KNOWLEDGE_REVISED', result, current.version.id, created.id, {
+      eventPayload: { beforeVersionId: current.version.id, origin: 'HUMAN_REVISED' },
+    })
     return result
   }
 
@@ -580,7 +582,7 @@ export class KnowledgeStore {
     result: Awaited<ReturnType<KnowledgeStore['getOrThrow']>>,
     beforeVersionId: string,
     afterVersionId: string,
-    metadata?: Record<string, unknown>,
+    metadata?: Record<string, unknown> & { eventPayload?: Prisma.InputJsonObject },
   ) {
     await this.audit.append(tx, context, {
       action,
@@ -589,7 +591,7 @@ export class KnowledgeStore {
       outcome: 'SUCCESS',
       before: { version: result.version - 1, currentVersionId: beforeVersionId },
       after: { version: result.version, currentVersionId: afterVersionId },
-      ...(metadata ? { metadata } : {}),
+      ...(metadata ? { metadata: withoutEventPayload(metadata) } : {}),
     })
     await this.events.append(tx, {
       tenantId: context.tenantId,
@@ -599,7 +601,12 @@ export class KnowledgeStore {
       aggregateType: 'knowledge_entry',
       aggregateId: result.id,
       resourceVersion: result.version,
-      publicPayload: { knowledgeEntryId: result.id, productId: result.productId, versionId: afterVersionId },
+      publicPayload: {
+        knowledgeEntryId: result.id,
+        productId: result.productId,
+        versionId: afterVersionId,
+        ...(metadata?.eventPayload ?? {}),
+      },
       requestId: context.requestId,
       actorId: context.actorId,
       occurredAt: result.updatedAt,
@@ -654,6 +661,13 @@ export class KnowledgeStore {
       metadata: { noOp: true },
     })
   }
+}
+
+function withoutEventPayload(
+  metadata: Record<string, unknown> & { eventPayload?: Prisma.InputJsonObject },
+): Record<string, unknown> {
+  const { eventPayload: _eventPayload, ...rest } = metadata
+  return rest
 }
 
 function extractionResult(input: CommitExtractionInput, versionIds: string[], replayed: boolean) {
