@@ -3,8 +3,8 @@ import { readdir } from 'node:fs/promises'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { createDatabaseClient, type DatabaseClient } from '../client.js'
+import type { Prisma } from '../generated/prisma/client.js'
 import { getPostgres16Fixture } from '../testing/index.js'
-import { withTenantTransaction, type TenantTransactionContext } from '../tenant-transaction.js'
 import {
   LIVE_BUYER_DISCOVERY_FEATURE_KEY,
   TenantFeatureFlagStore,
@@ -12,6 +12,7 @@ import {
 
 describe('TenantFeatureFlagStore PostgreSQL persistence', () => {
   let admin: DatabaseClient
+  let workerClient: DatabaseClient
   let actorId: string
   let tenantA: string
   let tenantB: string
@@ -20,6 +21,7 @@ describe('TenantFeatureFlagStore PostgreSQL persistence', () => {
 
   beforeAll(async () => {
     admin = getPostgres16Fixture().createAdminClient()
+    workerClient = createDatabaseClient(getPostgres16Fixture().urls.worker)
     const suffix = randomUUID()
     actorId = (await admin.user.create({ data: {
       emailNormalized: `tenant-flags-${suffix}@aivoya.local`, displayName: 'Tenant flag administrator',
@@ -36,7 +38,9 @@ describe('TenantFeatureFlagStore PostgreSQL persistence', () => {
     inactiveTenant = tenants[2].id
   })
 
-  afterAll(async () => admin.$disconnect())
+  afterAll(async () => {
+    await Promise.all([admin.$disconnect(), workerClient.$disconnect()])
+  })
 
   it('defaults missing and explicit false flags to disabled', async () => {
     await expect(isEnabled(tenantA, tenantA)).resolves.toBe(false)
@@ -47,9 +51,10 @@ describe('TenantFeatureFlagStore PostgreSQL persistence', () => {
   })
 
   it('allows only an active tenant to read its own enabled rollout flag', async () => {
-    await admin.tenantFeatureFlag.update({
+    await admin.tenantFeatureFlag.upsert({
       where: { tenantId_key: { tenantId: tenantA, key: LIVE_BUYER_DISCOVERY_FEATURE_KEY } },
-      data: { enabled: true },
+      create: { tenantId: tenantA, key: LIVE_BUYER_DISCOVERY_FEATURE_KEY, enabled: true },
+      update: { enabled: true },
     })
     await admin.tenantFeatureFlag.create({ data: {
       tenantId: inactiveTenant, key: LIVE_BUYER_DISCOVERY_FEATURE_KEY, enabled: true,
@@ -62,13 +67,13 @@ describe('TenantFeatureFlagStore PostgreSQL persistence', () => {
   })
 
   it('rejects malformed tenant identifiers and feature keys', async () => {
-    await expect(withTenantTransaction(context(tenantA), (tx) => store.isEnabled(tx, {
+    await expect(withWorkerTenantTransaction(tenantA, (tx) => store.isEnabled(tx, {
       tenantId: 'not-a-uuid', key: LIVE_BUYER_DISCOVERY_FEATURE_KEY,
     }))).rejects.toThrow()
-    await expect(withTenantTransaction(context(tenantA), (tx) => store.isEnabled(tx, {
+    await expect(withWorkerTenantTransaction(tenantA, (tx) => store.isEnabled(tx, {
       tenantId: tenantA, key: '',
     }))).rejects.toThrow()
-    await expect(withTenantTransaction(context(tenantA), (tx) => store.isEnabled(tx, {
+    await expect(withWorkerTenantTransaction(tenantA, (tx) => store.isEnabled(tx, {
       tenantId: tenantA, key: 'x'.repeat(97),
     }))).rejects.toThrow()
   })
@@ -143,14 +148,20 @@ describe('TenantFeatureFlagStore PostgreSQL persistence', () => {
     }
   })
 
-  function context(tenantId: string): TenantTransactionContext {
-    return { tenantId, actorId, requestId: randomUUID() }
-  }
-
   function isEnabled(transactionTenantId: string, requestedTenantId: string): Promise<boolean> {
-    return withTenantTransaction(context(transactionTenantId), (tx) => store.isEnabled(tx, {
+    return withWorkerTenantTransaction(transactionTenantId, (tx) => store.isEnabled(tx, {
       tenantId: requestedTenantId,
       key: LIVE_BUYER_DISCOVERY_FEATURE_KEY,
     }))
+  }
+
+  function withWorkerTenantTransaction<T>(
+    tenantId: string,
+    callback: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    return workerClient.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`
+      return callback(tx)
+    })
   }
 })
