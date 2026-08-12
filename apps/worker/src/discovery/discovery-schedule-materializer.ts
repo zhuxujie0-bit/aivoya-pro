@@ -88,11 +88,11 @@ export class DiscoveryScheduleMaterializer {
       const policyCode = stablePolicyCode(error)
       if (!policyCode || signal?.aborted) return 'RETRY'
       try {
-        const settlementNow = this.freshLeaseTime(claim)
-        if (!settlementNow) return 'RETRY'
-        return await this.runTransaction(context, (tx) => (
-          this.dependencies.schedules.settlePolicyFailure(tx, claim, policyCode, settlementNow)
-        ))
+        return await this.runTransaction(context, async (tx) => {
+          const settlementNow = this.freshLeaseTime(claim)
+          if (!settlementNow) return 'RETRY'
+          return this.dependencies.schedules.settlePolicyFailure(tx, claim, policyCode, settlementNow)
+        })
       } catch {
         return 'RETRY'
       }

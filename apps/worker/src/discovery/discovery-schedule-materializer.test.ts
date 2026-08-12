@@ -184,7 +184,7 @@ describe('DiscoveryScheduleMaterializer', () => {
     expect(settlePolicyFailure).not.toHaveBeenCalled()
   })
 
-  it('does not open a policy settlement transaction when its fresh clock is beyond the lease', async () => {
+  it('does not invoke policy settlement when its in-transaction clock is beyond the lease', async () => {
     const clock = vi.fn()
       .mockReturnValueOnce(CLOCK)
       .mockReturnValueOnce(new Date('2026-08-12T01:31:00.001Z'))
@@ -202,8 +202,37 @@ describe('DiscoveryScheduleMaterializer', () => {
     await expect(materializer.materialize(claim())).resolves.toBe('RETRY')
 
     expect(clock).toHaveBeenCalledTimes(2)
-    expect(transactionRunner).toHaveBeenCalledOnce()
+    expect(transactionRunner).toHaveBeenCalledTimes(2)
     expect(settlePolicyFailure).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the lease after second-transaction setup and commits no stale policy settlement', async () => {
+    let secondTransactionSetup = false
+    let transactionCount = 0
+    let settlementCommitted = false
+    const clock = vi.fn(() => secondTransactionSetup
+      ? new Date('2026-08-12T01:31:00.001Z')
+      : CLOCK)
+    const settlePolicyFailure = vi.fn().mockResolvedValue('SKIPPED')
+    const transactionRunner = vi.fn(async (_context: unknown, work: (tx: TestTransaction) => Promise<unknown>) => {
+      transactionCount += 1
+      if (transactionCount === 2) secondTransactionSetup = true
+      const result = await work({})
+      if (transactionCount === 2 && settlePolicyFailure.mock.calls.length > 0) settlementCommitted = true
+      return result
+    })
+    const materializer = createMaterializer({
+      now: clock,
+      transactionRunner,
+      createDiscoveryJob: vi.fn().mockRejectedValue(new DiscoveryJobStoreError('DISCOVERY_QUOTA_EXCEEDED')),
+      settlePolicyFailure,
+    })
+
+    await expect(materializer.materialize(claim())).resolves.toBe('RETRY')
+
+    expect(transactionRunner).toHaveBeenCalledTimes(2)
+    expect(settlePolicyFailure).not.toHaveBeenCalled()
+    expect(settlementCommitted).toBe(false)
   })
 
   it('stops before clock or transaction work when already aborted', async () => {
