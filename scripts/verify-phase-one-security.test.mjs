@@ -267,6 +267,42 @@ test('environment and Compose placeholder exceptions are exact and confined', ()
       `${key} should allow an explicit example placeholder`,
     )
   }
+  for (const [key, placeholder] of [
+    ['GOOGLE_CLIENT_SECRET', 'replace-with-google-client-secret'],
+    ['AIVO_SERVICE_TOKEN', 'replace-with-aivo-service-token'],
+  ]) {
+    assert.equal(
+      rules(scan([{ path: '.env.example', content: `${key}=${placeholder}\n` }]))
+        .includes('CREDENTIAL_LIKE_LITERAL'),
+      false,
+      `${key} should allow only its exact example placeholder`,
+    )
+    for (const value of [
+      '',
+      'ordinary-real-looking-credential-1234',
+      'replace-with-provider-api-key',
+      'dev-placeholder',
+      `\${${key}}`,
+    ]) {
+      assert.ok(
+        rules(scan([{ path: '.env.example', content: `${key}=${value}\n` }]))
+          .includes('CREDENTIAL_LIKE_LITERAL'),
+        `${key} should reject ${JSON.stringify(value)}`,
+      )
+    }
+    assert.ok(
+      rules(scan([{ path: 'infra/example.yml', content: `environment:\n  ${key}: ${placeholder}\n` }]))
+        .includes('CREDENTIAL_LIKE_LITERAL'),
+      `${key} exact placeholder should be confined to .env.example`,
+    )
+    assert.ok(
+      rules(scan([{
+        path: '.env.example',
+        content: `${key}=replace-with-${['ghp_', 'abcdefghijklmnopqrstuvwxyz', '0123456789AB'].join('')}\n`,
+      }])).includes('CREDENTIAL_SIGNATURE'),
+      `${key} should reject placeholder-prefixed credential signatures`,
+    )
+  }
   assert.equal(rules(scan([{ path: 'docker-compose.yml', content: `environment:\n  POSTGRES_PASSWORD: \${AIVOYA_APP_PASSWORD:-change-local}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
   assert.equal(rules(scan([{ path: 'docker-compose.yml', content: `environment:\n  - POSTGRES_PASSWORD=\${AIVOYA_APP_PASSWORD:-change-local}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)
   assert.equal(rules(scan([{ path: 'docker-compose.yml', content: `environment:\n  POSTGRES_PASSWORD: \${AIVOYA_APP_PASSWORD}\n` }])).includes('CREDENTIAL_LIKE_LITERAL'), false)

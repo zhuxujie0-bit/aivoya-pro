@@ -82,17 +82,23 @@ const ALLOWED_ENV_NAMES = new Set([
   'DATABASE_URL',
   'DEV_SEED_PASSWORD',
   'EMAIL_VERIFIER_API_KEY',
+  'GOOGLE_CLIENT_SECRET',
   'IMPORTYETI_API_KEY',
   'LLM_API_KEY',
   'MINIO_ROOT_PASSWORD',
   'MINIO_ROOT_USER',
   'OPENAI_API_KEY',
   'OUTSCRAPER_API_KEY',
+  'AIVO_SERVICE_TOKEN',
   'S3_ACCESS_KEY_ID',
   'S3_SECRET_ACCESS_KEY',
   'ZEROBOUNCE_API_KEY',
 ])
 const PLACEHOLDER_PATTERN = /(?:change|example|local|dev|test|dummy|invalid|replace|your)/iu
+const EXACT_ENV_EXAMPLE_PLACEHOLDERS = new Map([
+  ['GOOGLE_CLIENT_SECRET', 'replace-with-google-client-secret'],
+  ['AIVO_SERVICE_TOKEN', 'replace-with-aivo-service-token'],
+])
 const CREDENTIAL_SIGNATURES = [
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/u,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/u,
@@ -554,6 +560,20 @@ function composeInterpolationIsAllowed(value) {
   return match[2] !== '-' && match[2] !== ':-' || PLACEHOLDER_PATTERN.test(match[3])
 }
 
+function envExamplePlaceholderIsAllowed(key, value) {
+  const exactPlaceholder = EXACT_ENV_EXAMPLE_PLACEHOLDERS.get(key)
+  if (exactPlaceholder !== undefined) return value === exactPlaceholder
+  return ALLOWED_ENV_NAMES.has(key) && PLACEHOLDER_PATTERN.test(value)
+}
+
+function envExampleAssignmentIsAllowed(key, value) {
+  if (EXACT_ENV_EXAMPLE_PLACEHOLDERS.has(key)) {
+    return envExamplePlaceholderIsAllowed(key, value)
+  }
+  return envExamplePlaceholderIsAllowed(key, value)
+    || (ALLOWED_ENV_NAMES.has(key) && composeInterpolationIsAllowed(value))
+}
+
 function scanEnvironmentAssignments(filePath, content, violations) {
   const lines = content.split(/\r?\n/u)
   let environmentIndent
@@ -586,8 +606,7 @@ function scanEnvironmentAssignments(filePath, content, violations) {
     ) value = value.slice(1, -1)
     let allowed = false
     if (filePath === '.env.example') {
-      allowed = ALLOWED_ENV_NAMES.has(key)
-        && (PLACEHOLDER_PATTERN.test(value) || composeInterpolationIsAllowed(value))
+      allowed = envExampleAssignmentIsAllowed(key, value)
     } else if (filePath === 'docker-compose.yml' || filePath.startsWith('infra/')) {
       allowed = composeInterpolationIsAllowed(value)
     }
@@ -606,8 +625,7 @@ function scanCredentials(filePath, content, sourceFile, violations) {
       if (
         filePath === '.env.example'
         && placeholderAssignment
-        && ALLOWED_ENV_NAMES.has(placeholderAssignment[1])
-        && PLACEHOLDER_PATTERN.test(placeholderAssignment[2])
+        && envExamplePlaceholderIsAllowed(placeholderAssignment[1], placeholderAssignment[2])
       ) continue
       addViolation(
         violations,
