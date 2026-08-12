@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { Client as PgClient } from 'pg'
 
 import { createDatabaseClient, type DatabaseClient } from '../client.js'
 import { getPostgres16Fixture } from '../testing/index.js'
@@ -17,16 +18,24 @@ describe('DiscoveryScheduleStore PostgreSQL 16 lifecycle and security', () => {
   let admin: DatabaseClient
   let app: DatabaseClient
   let worker: DatabaseClient
+  let blockerClient: PgClient
+  let observerClient: PgClient
   const store = new DiscoveryScheduleStore()
 
-  beforeAll(() => {
+  beforeAll(async () => {
     const fixture = getPostgres16Fixture()
     admin = fixture.createAdminClient()
     app = createDatabaseClient(fixture.urls.app)
     worker = createDatabaseClient(fixture.urls.worker)
+    blockerClient = new PgClient({ connectionString: fixture.urls.admin })
+    observerClient = new PgClient({ connectionString: fixture.urls.admin })
+    await blockerClient.connect()
+    await observerClient.connect()
   })
 
-  afterAll(async () => Promise.all([admin.$disconnect(), app.$disconnect(), worker.$disconnect()]))
+  afterAll(async () => Promise.all([
+    admin.$disconnect(), app.$disconnect(), worker.$disconnect(), blockerClient.end(), observerClient.end(),
+  ]))
 
   it('deploys the complete migration with forced RLS and exact no-delete role privileges', async () => {
     const expectedMigrations = (await readdir(new URL('../../prisma/migrations/', import.meta.url), { withFileTypes: true }))
@@ -274,32 +283,31 @@ describe('DiscoveryScheduleStore PostgreSQL 16 lifecycle and security', () => {
       tenantId: seeded.context.tenantId, owner: 'lock-wait-scheduler',
       now: new Date('2035-08-12T02:00:00.000Z'), leaseMs: 60_000, limit: 1,
     }))
-    let releaseLock!: () => void
-    const holdLock = new Promise<void>((resolve) => { releaseLock = resolve })
-    let lockAcquired!: (leaseUntil: Date) => void
-    const acquired = new Promise<Date>((resolve) => { lockAcquired = resolve })
-    const blocker = admin.$transaction(async (tx) => {
-      const [row] = await tx.$queryRaw<Array<{ leaseUntil: Date }>>`
-        UPDATE buyer_discovery_schedules
-        SET lease_until = date_trunc('milliseconds', clock_timestamp() + interval '300 milliseconds')
-        WHERE tenant_id = ${seeded.context.tenantId}::uuid AND id = ${claimed!.scheduleId}::uuid
-        RETURNING lease_until AS "leaseUntil"
-      `
-      lockAcquired(row!.leaseUntil)
-      await holdLock
-    }, { timeout: 5_000 })
-    const leaseUntil = await acquired
-    const blockedClaim = { ...claimed!, leaseUntil }
+    const [shortLease] = await admin.$queryRaw<Array<{ leaseUntil: Date }>>`
+      UPDATE buyer_discovery_schedules
+      SET lease_until = date_trunc('milliseconds', clock_timestamp() + interval '2 seconds')
+      WHERE tenant_id = ${seeded.context.tenantId}::uuid AND id = ${claimed!.scheduleId}::uuid
+      RETURNING lease_until AS "leaseUntil"
+    `
+    const blockedClaim = { ...claimed!, leaseUntil: shortLease!.leaseUntil }
+    await blockerClient.query('BEGIN')
+    await blockerClient.query(
+      `SELECT id FROM buyer_discovery_schedules
+       WHERE tenant_id = $1::uuid AND id = $2::uuid
+       FOR UPDATE`,
+      [seeded.context.tenantId, claimed!.scheduleId],
+    )
     const settlement = transact(seeded.context, (tx) => store.settlePolicyFailure(
       tx, blockedClaim, 'DISCOVERY_FEATURE_DISABLED', new Date('2000-01-01T00:00:00.000Z'),
     ))
     const settlementExpectation = expect(settlement)
       .rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_LEASE_LOST' })
-    await new Promise((resolve) => setTimeout(resolve, 400))
-    releaseLock()
-    await blocker
+    const release = blockerClient.query('SELECT pg_sleep(2.1)')
+      .then(() => blockerClient.query('COMMIT'))
+    await waitForScheduleRowLock(observerClient)
 
     await settlementExpectation
+    await release
     await expect(transact(seeded.context, (tx) => store.findById(tx, identity(seeded, claimed!.scheduleId))))
       .resolves.toMatchObject({ status: 'ACTIVE', pauseCode: null, leaseToken: claimed!.leaseToken })
   })
@@ -605,4 +613,23 @@ function stableSettlementCode(result: PromiseSettledResult<unknown>): string {
   if (result.reason !== null && typeof result.reason === 'object' && 'code' in result.reason
     && typeof result.reason.code === 'string') return result.reason.code
   return 'UNKNOWN_REJECTION'
+}
+
+async function waitForScheduleRowLock(observer: PgClient): Promise<void> {
+  const deadline = Date.now() + 2_000
+  while (Date.now() < deadline) {
+    const result = await observer.query<{ count: number }>(`
+      SELECT count(*)::int AS count
+      FROM pg_stat_activity
+      WHERE datname = current_database()
+        AND pid <> pg_backend_pid()
+        AND state = 'active'
+        AND wait_event_type = 'Lock'
+        AND query ILIKE '%buyer_discovery_schedules%'
+        AND query ILIKE '%FOR UPDATE%'
+    `)
+    if (result.rows[0]!.count > 0) return
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  throw new Error('scheduled settlement did not wait on the row lock')
 }
