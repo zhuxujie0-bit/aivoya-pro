@@ -1,10 +1,10 @@
 import { z } from 'zod'
 
-const fingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/)
+export const buyerDiscoveryFingerprintSchema = z.string().regex(/^[a-f0-9]{64}$/)
 const dateTimeSchema = z.string().datetime({ offset: true })
-const versionFingerprintSchema = z.object({
+export const buyerDiscoveryVersionFingerprintSchema = z.object({
   version: z.string().trim().min(1).max(128),
-  fingerprint: fingerprintSchema,
+  fingerprint: buyerDiscoveryFingerprintSchema,
 }).strict()
 
 const secretKeys = new Set([
@@ -20,7 +20,7 @@ const secretKeys = new Set([
   'token',
 ])
 
-const safeProviderPayloadSchema = z.json().superRefine((value, context) => {
+export const buyerDiscoverySafeProviderPayloadSchema = z.json().superRefine((value, context) => {
   visitJson(value, [], (key, path) => {
     const normalized = key.toLowerCase().replace(/[^a-z0-9]/gu, '')
     if (secretKeys.has(normalized) || normalized.endsWith('apikey') || normalized.endsWith('token')) {
@@ -36,28 +36,46 @@ const safeProviderPayloadSchema = z.json().superRefine((value, context) => {
 export const buyerDiscoveryProviderRequestSchema = z.object({
   providerId: z.enum(['importyeti', 'outscraper']),
   providerRequestId: z.string().trim().min(1).max(256),
-  requestFingerprint: fingerprintSchema,
+  requestFingerprint: buyerDiscoveryFingerprintSchema,
   requestedAt: dateTimeSchema,
   sourceConfidence: z.number().min(0).max(1),
-  request: safeProviderPayloadSchema,
+  request: buyerDiscoverySafeProviderPayloadSchema,
   sourceUri: z.string().url().max(2000).optional(),
   license: z.string().trim().min(1).max(4000).optional(),
 }).strict()
+
+export const buyerDiscoveryProviderRequestTemplateSchema = buyerDiscoveryProviderRequestSchema
+  .omit({ requestedAt: true })
+
+const buyerDiscoveryTradeTimelineSchema = z.object({
+  additionWindowDays: z.number().int().positive().max(3650),
+  inactivityThresholdDays: z.number().int().positive().max(3650),
+}).strict()
+
+export { buyerDiscoveryTradeTimelineSchema }
+
+const buyerDiscoveryProviderRequestsSchema = z.array(buyerDiscoveryProviderRequestSchema).min(1).max(20)
+  .superRefine(validateUniqueProviderRequestIdentities)
+
+export const buyerDiscoveryProviderRequestTemplatesSchema = z.array(buyerDiscoveryProviderRequestTemplateSchema).min(1).max(20)
+  .superRefine(validateUniqueProviderRequestIdentities)
 
 export const buyerDiscoveryRequestPayloadSchema = z.object({
   schemaVersion: z.literal('buyer-discovery/request-v1'),
   tenantId: z.string().uuid(),
   requestedAt: dateTimeSchema,
-  productProfile: versionFingerprintSchema,
-  searchStrategy: versionFingerprintSchema,
-  providerRequests: z.array(buyerDiscoveryProviderRequestSchema).min(1).max(20),
-  tradeTimeline: z.object({
-    additionWindowDays: z.number().int().positive().max(3650),
-    inactivityThresholdDays: z.number().int().positive().max(3650),
-  }).strict().optional(),
-}).strict().superRefine((request, context) => {
+  productProfile: buyerDiscoveryVersionFingerprintSchema,
+  searchStrategy: buyerDiscoveryVersionFingerprintSchema,
+  providerRequests: buyerDiscoveryProviderRequestsSchema,
+  tradeTimeline: buyerDiscoveryTradeTimelineSchema.optional(),
+}).strict()
+
+function validateUniqueProviderRequestIdentities(
+  providerRequests: ReadonlyArray<{ providerId: string; providerRequestId: string }>,
+  context: z.RefinementCtx,
+): void {
   const identities = new Set<string>()
-  request.providerRequests.forEach((providerRequest, index) => {
+  providerRequests.forEach((providerRequest, index) => {
     const identity = `${providerRequest.providerId}\u0000${providerRequest.providerRequestId}`
     if (identities.has(identity)) {
       context.addIssue({
@@ -68,7 +86,7 @@ export const buyerDiscoveryRequestPayloadSchema = z.object({
     }
     identities.add(identity)
   })
-})
+}
 
 export type BuyerDiscoveryProviderRequest = z.infer<typeof buyerDiscoveryProviderRequestSchema>
 export type BuyerDiscoveryRequestPayload = z.infer<typeof buyerDiscoveryRequestPayloadSchema>
