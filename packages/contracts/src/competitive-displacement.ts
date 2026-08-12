@@ -28,6 +28,7 @@ export const COMPETITIVE_DISPLACEMENT_STABILITY_FACTORS = [
 const idSchema = z.string().trim().min(1).max(256)
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/)
 const dateTimeSchema = z.string().datetime({ offset: true })
+const incompatibleGapReason = 'Seller and incumbent units or bases are incompatible; no conversion is performed.'
 const canonicalStringArraySchema = (minimumLength = 0) => z.array(idSchema).min(minimumLength).max(200).superRefine((values, context) => {
   validateCanonicalStrings(values, context)
 })
@@ -227,11 +228,19 @@ export const competitiveDisplacementFindingSchema = z.object({
         : !incumbentComparisonResolved
           ? 'INCUMBENT'
           : 'INCOMPATIBLE'
-    if (finding.gap.affectedSide !== expectedAffectedSide) {
+    const incompatibleRule = finding.rule === 'HIGHER_IS_BETTER'
+      || finding.rule === 'LOWER_IS_BETTER'
+      || finding.rule === 'RANGE_COVERAGE'
+    const validIncompatibleGap = expectedAffectedSide === 'INCOMPATIBLE'
+      && incompatibleRule
+      && finding.gap.reason === incompatibleGapReason
+    if (finding.gap.affectedSide !== expectedAffectedSide || (finding.gap.affectedSide === 'INCOMPATIBLE' && !validIncompatibleGap)) {
       context.addIssue({
         code: 'custom',
         path: ['gap', 'affectedSide'],
-        message: `GAP affectedSide must be ${expectedAffectedSide} for these fact states`,
+        message: expectedAffectedSide === 'INCOMPATIBLE'
+          ? 'INCOMPATIBLE GAPs require a numeric or range mismatch reason'
+          : `GAP affectedSide must be ${expectedAffectedSide} for these fact states`,
       })
     }
   }
@@ -248,6 +257,7 @@ export const competitiveDisplacementFindingSchema = z.object({
   }
   validateFindingValue(finding.rule, finding.sellerValue, 'sellerValue', context)
   validateFindingValue(finding.rule, finding.incumbentValue, 'incumbentValue', context)
+  validateFindingOutcome(finding, context)
 })
 
 const stabilityFactorSchema = z.object({
@@ -292,6 +302,10 @@ export const competitiveDisplacementStabilitySchema = z.object({
   if (stability.state !== 'UNKNOWN' && stability.evidenceRefs.length === 0) {
     context.addIssue({ code: 'custom', path: ['evidenceRefs'], message: 'Resolved stability requires evidence' })
   }
+  const factorEvidenceRefs = canonicalStrings(factors.flatMap((factor) => factor.evidenceRefs))
+  if (!sameStrings(stability.evidenceRefs, factorEvidenceRefs)) {
+    context.addIssue({ code: 'custom', path: ['evidenceRefs'], message: 'Stability evidenceRefs must equal the canonical factor evidence union' })
+  }
 })
 
 const evidenceGapSchema = z.object({
@@ -332,7 +346,20 @@ export const competitiveDisplacementResultSchema = z.object({
   stability: competitiveDisplacementStabilitySchema,
   evidenceGaps: evidenceGapsSchema,
   warnings: warningsSchema,
-}).strict()
+}).strict().superRefine((result, context) => {
+  for (const [index, finding] of result.findings.entries()) {
+    if (finding.kind !== 'GAP' || !finding.gap) continue
+    const matchingGap = result.evidenceGaps.some((gap) => gap.criterionKey === finding.criterionKey
+      && gap.rule === finding.rule
+      && gap.sellerState === finding.sellerState
+      && gap.incumbentState === finding.incumbentState
+      && gap.reason === finding.gap!.reason
+      && sameStrings(gap.evidenceRefs, finding.evidenceRefs))
+    if (!matchingGap) {
+      context.addIssue({ code: 'custom', path: ['findings', index], message: 'Every GAP finding requires matching evidence gap provenance' })
+    }
+  }
+})
 
 function validateCanonicalStrings(values: readonly string[], context: z.RefinementCtx): void {
   validateCanonicalOrder(values, (value) => value, 'values', context)
@@ -374,6 +401,60 @@ function validateFindingValue(
   if (!valid) {
     context.addIssue({ code: 'custom', path: [path], message: `${rule} requires a compatible ${path}` })
   }
+}
+
+function validateFindingOutcome(
+  finding: z.infer<typeof competitiveDisplacementFindingSchema> extends infer Finding ? Finding : never,
+  context: z.RefinementCtx,
+): void {
+  if (finding.kind !== 'ADVANTAGE' && finding.kind !== 'DISADVANTAGE' && finding.kind !== 'PARITY') return
+  if (finding.sellerValue === undefined || finding.incumbentValue === undefined) return
+
+  const comparison = compareFindingValues(finding.rule, finding.sellerValue, finding.incumbentValue)
+  if (comparison === undefined) return
+  const expectedKind = comparison === 0 ? 'PARITY' : comparison > 0 ? 'ADVANTAGE' : 'DISADVANTAGE'
+  if (finding.kind !== expectedKind) {
+    context.addIssue({ code: 'custom', path: ['kind'], message: `${finding.rule} values require a ${expectedKind} finding` })
+  }
+}
+
+function compareFindingValues(
+  rule: (typeof COMPETITIVE_DISPLACEMENT_COMPARISON_RULES)[number],
+  sellerValue: z.infer<typeof findingValueSchema>,
+  incumbentValue: z.infer<typeof findingValueSchema>,
+): number | undefined {
+  if (rule === 'BOOLEAN_TRUE_IS_BETTER' && typeof sellerValue === 'boolean' && typeof incumbentValue === 'boolean') {
+    return Number(sellerValue) - Number(incumbentValue)
+  }
+  if ((rule === 'HIGHER_IS_BETTER' || rule === 'LOWER_IS_BETTER')
+    && typeof sellerValue === 'number' && typeof incumbentValue === 'number') {
+    return rule === 'HIGHER_IS_BETTER' ? sellerValue - incumbentValue : incumbentValue - sellerValue
+  }
+  if (rule === 'SET_COVERAGE' && Array.isArray(sellerValue) && Array.isArray(incumbentValue)) {
+    const sellerSet = new Set(sellerValue)
+    const incumbentSet = new Set(incumbentValue)
+    const covers = [...incumbentSet].every((item) => sellerSet.has(item))
+    return covers ? sellerSet.size === incumbentSet.size ? 0 : 1 : -1
+  }
+  if (rule === 'RANGE_COVERAGE' && isRangeValue(sellerValue) && isRangeValue(incumbentValue)) {
+    const covers = sellerValue.lowerBound <= incumbentValue.lowerBound && sellerValue.upperBound >= incumbentValue.upperBound
+    return covers
+      ? sellerValue.lowerBound === incumbentValue.lowerBound && sellerValue.upperBound === incumbentValue.upperBound ? 0 : 1
+      : -1
+  }
+  return undefined
+}
+
+function isRangeValue(value: z.infer<typeof findingValueSchema>): value is { lowerBound: number; upperBound: number } {
+  return typeof value === 'object' && !Array.isArray(value) && value !== null && 'lowerBound' in value && 'upperBound' in value
+}
+
+function canonicalStrings(values: readonly string[]): string[] {
+  return [...new Set(values)].sort()
+}
+
+function sameStrings(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index])
 }
 
 export type CompetitiveDisplacementFact = z.infer<typeof competitiveDisplacementFactSchema>

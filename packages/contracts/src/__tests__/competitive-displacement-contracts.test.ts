@@ -211,7 +211,7 @@ describe('competitive displacement contracts', () => {
       rule: criterion.rule,
       sellerState: 'OBSERVED' as const,
       incumbentState: 'OBSERVED' as const,
-      sellerValue: observedRangeFact.value,
+      sellerValue: { lowerBound: 0, upperBound: 600 },
       incumbentValue: observedRangeFact.value,
       evidenceRefs,
       explanation: 'The seller covers the required incumbent production range.',
@@ -237,6 +237,33 @@ describe('competitive displacement contracts', () => {
       sellerValue: observedRangeFact.value,
       incumbentValue: false,
     }).success).toBe(false)
+  })
+
+  it('requires confirmed finding kinds to match comparison outcomes', () => {
+    const finding = (rule: 'BOOLEAN_TRUE_IS_BETTER' | 'HIGHER_IS_BETTER' | 'LOWER_IS_BETTER' | 'SET_COVERAGE' | 'RANGE_COVERAGE', sellerValue: unknown, incumbentValue: unknown, kind: 'ADVANTAGE' | 'DISADVANTAGE' | 'PARITY') => ({
+      kind,
+      criterionKey: `outcome-${rule}`,
+      rule,
+      sellerState: 'OBSERVED' as const,
+      incumbentState: 'OBSERVED' as const,
+      sellerValue,
+      incumbentValue,
+      evidenceRefs,
+      explanation: 'The comparison outcome is explicitly supported by both values.',
+    })
+
+    expect(competitiveDisplacementFindingSchema.safeParse(finding('BOOLEAN_TRUE_IS_BETTER', true, false, 'ADVANTAGE')).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse(finding('BOOLEAN_TRUE_IS_BETTER', true, true, 'PARITY')).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse(finding('BOOLEAN_TRUE_IS_BETTER', false, true, 'ADVANTAGE')).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse(finding('HIGHER_IS_BETTER', 100, 90, 'ADVANTAGE')).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse(finding('HIGHER_IS_BETTER', 100, 90, 'DISADVANTAGE')).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse(finding('LOWER_IS_BETTER', 10, 20, 'ADVANTAGE')).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse(finding('SET_COVERAGE', ['aluminum', 'steel'], ['aluminum'], 'ADVANTAGE')).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse(finding('SET_COVERAGE', ['aluminum'], ['aluminum'], 'PARITY')).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse(finding('SET_COVERAGE', ['aluminum', 'steel'], ['aluminum'], 'PARITY')).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse(finding('RANGE_COVERAGE', { lowerBound: 0, upperBound: 100 }, { lowerBound: 20, upperBound: 80 }, 'ADVANTAGE')).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse(finding('RANGE_COVERAGE', { lowerBound: 20, upperBound: 80 }, { lowerBound: 20, upperBound: 80 }, 'PARITY')).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse(finding('RANGE_COVERAGE', { lowerBound: 0, upperBound: 100 }, { lowerBound: 20, upperBound: 80 }, 'PARITY')).success).toBe(false)
   })
 
   it('allows only GAP findings to carry unresolved fact states', () => {
@@ -292,7 +319,7 @@ describe('competitive displacement contracts', () => {
       kind: 'GAP',
       sellerState: 'OBSERVED',
       sellerValue: observedRangeFact.value,
-      gap: { reason: 'The seller and incumbent units are incompatible.', affectedSide: 'INCOMPATIBLE' },
+      gap: { reason: 'Seller and incumbent units or bases are incompatible; no conversion is performed.', affectedSide: 'INCOMPATIBLE' },
     }).success).toBe(true)
     expect(competitiveDisplacementFindingSchema.safeParse({
       ...resolvedFinding,
@@ -343,6 +370,37 @@ describe('competitive displacement contracts', () => {
       incumbentState: 'STALE',
       incumbentValue: undefined,
       gap: { reason: 'The incumbent capacity evidence is stale.', affectedSide: 'INCUMBENT' },
+    }).success).toBe(false)
+  })
+
+  it('limits INCOMPATIBLE GAPs to numeric or range mismatch metadata', () => {
+    const mismatchReason = 'Seller and incumbent units or bases are incompatible; no conversion is performed.'
+    const numericMismatch = {
+      kind: 'GAP' as const,
+      criterionKey: 'numeric-mismatch',
+      rule: 'HIGHER_IS_BETTER' as const,
+      sellerState: 'OBSERVED' as const,
+      incumbentState: 'OBSERVED' as const,
+      sellerValue: 100,
+      incumbentValue: 90,
+      evidenceRefs,
+      explanation: mismatchReason,
+      gap: { reason: mismatchReason, affectedSide: 'INCOMPATIBLE' as const },
+    }
+
+    expect(competitiveDisplacementFindingSchema.safeParse(numericMismatch).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...numericMismatch,
+      rule: 'BOOLEAN_TRUE_IS_BETTER',
+      sellerValue: true,
+      incumbentValue: false,
+    }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...numericMismatch,
+      gap: { reason: 'A boolean capability is not comparable.', affectedSide: 'INCOMPATIBLE' },
+      rule: 'BOOLEAN_TRUE_IS_BETTER',
+      sellerValue: true,
+      incumbentValue: false,
     }).success).toBe(false)
   })
 
@@ -445,6 +503,67 @@ describe('competitive displacement contracts', () => {
     expect(competitiveDisplacementResultSchema.safeParse({ ...result, action: 'START_OUTREACH' }).success).toBe(false)
   })
 
+  it('closes stability and GAP provenance at the result boundary', () => {
+    const closedStability = {
+      factors: {
+        incumbentDetected: { value: true, evidenceRefs: ['evidence-1'], explanation: 'The incumbent is identified.' },
+        incumbentEvidenceFresh: { value: true, evidenceRefs: ['evidence-2'], explanation: 'The evidence is current.' },
+        incumbentSwitchingFriction: { value: true, evidenceRefs: ['evidence-3'], explanation: 'Switching friction is documented.' },
+        incumbentRelationshipStrength: { value: true, evidenceRefs: ['evidence-4'], explanation: 'The relationship is established.' },
+      },
+      state: 'STABLE' as const,
+      evidenceRefs: ['evidence-1', 'evidence-2', 'evidence-3', 'evidence-4'],
+      explanation: 'Every explicit stability factor is true.',
+    }
+    const gap = {
+      kind: 'GAP' as const,
+      criterionKey: 'seller-capacity',
+      rule: 'RANGE_COVERAGE' as const,
+      sellerState: 'UNKNOWN' as const,
+      incumbentState: 'OBSERVED' as const,
+      incumbentValue: observedRangeFact.value,
+      evidenceRefs: ['evidence-1'],
+      explanation: 'The seller capacity is unresolved.',
+      gap: { reason: 'The seller capacity is unresolved.', affectedSide: 'SELLER' as const },
+    }
+    const evidenceGap = {
+      criterionKey: gap.criterionKey,
+      rule: gap.rule,
+      sellerState: gap.sellerState,
+      incumbentState: gap.incumbentState,
+      reason: gap.gap.reason,
+      evidenceRefs: gap.evidenceRefs,
+    }
+    const result = {
+      modelVersion: 'competitive-displacement/v1',
+      modelFingerprint: 'a'.repeat(64),
+      inputFingerprint: 'b'.repeat(64),
+      tenantId: 'tenant-a',
+      buyerCompanyId: 'buyer-a',
+      productProfile: { productId: 'product-a', profileVersion: '3', profileFingerprint: 'c'.repeat(64) },
+      evaluatedAt: '2026-08-11T00:00:00.000Z',
+      findings: [gap],
+      stability: closedStability,
+      evidenceGaps: [evidenceGap],
+      warnings: [],
+    }
+
+    expect(competitiveDisplacementResultSchema.safeParse(result).success).toBe(true)
+    expect(competitiveDisplacementResultSchema.safeParse({
+      ...result,
+      stability: { ...closedStability, evidenceRefs: ['evidence-1', 'evidence-2', 'evidence-3'] },
+    }).success).toBe(false)
+    expect(competitiveDisplacementResultSchema.safeParse({ ...result, evidenceGaps: [] }).success).toBe(false)
+    expect(competitiveDisplacementResultSchema.safeParse({
+      ...result,
+      evidenceGaps: [{ ...evidenceGap, reason: 'Different gap reason.' }],
+    }).success).toBe(false)
+    expect(competitiveDisplacementResultSchema.safeParse({
+      ...result,
+      evidenceGaps: [{ ...evidenceGap, evidenceRefs: ['evidence-2'] }],
+    }).success).toBe(false)
+  })
+
   it('rejects noncanonical finding, stability, gap, and warning arrays', () => {
     const finding = (criterionKey: string) => ({
       kind: 'PARITY' as const,
@@ -452,6 +571,8 @@ describe('competitive displacement contracts', () => {
       rule: 'RANGE_COVERAGE' as const,
       sellerState: 'OBSERVED' as const,
       incumbentState: 'OBSERVED' as const,
+      sellerValue: { lowerBound: 100, upperBound: 500 },
+      incumbentValue: { lowerBound: 100, upperBound: 500 },
       evidenceRefs,
       explanation: 'Both parties cover the same production range.',
     })
@@ -502,6 +623,8 @@ describe('competitive displacement contracts', () => {
       rule: 'RANGE_COVERAGE' as const,
       sellerState: 'OBSERVED' as const,
       incumbentState: 'OBSERVED' as const,
+      sellerValue: { lowerBound: 100, upperBound: 500 },
+      incumbentValue: { lowerBound: 100, upperBound: 500 },
       evidenceRefs,
       explanation: 'Both parties cover the same production range.',
     }
