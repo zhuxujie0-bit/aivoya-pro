@@ -224,6 +224,9 @@ describe('competitive displacement contracts', () => {
       ...confirmedFinding,
       kind: 'GAP',
       evidenceRefs: [],
+      sellerState: 'OBSERVED',
+      incumbentState: 'UNKNOWN',
+      incumbentValue: undefined,
       gap: { reason: 'The incumbent range is unresolved.', affectedSide: 'INCUMBENT' },
     }).success).toBe(true)
     expect(competitiveDisplacementFindingSchema.safeParse({ ...confirmedFinding, kind: 'CONSTRAINT', constraint: undefined }).success).toBe(false)
@@ -263,6 +266,57 @@ describe('competitive displacement contracts', () => {
       kind: 'GAP',
       gap: { reason: 'The seller range is unresolved.', affectedSide: 'SELLER' },
     }).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...resolvedFinding,
+      kind: 'GAP',
+      sellerState: 'OBSERVED',
+      sellerValue: observedRangeFact.value,
+      incumbentState: 'UNKNOWN',
+      incumbentValue: undefined,
+      gap: { reason: 'The incumbent range is unresolved.', affectedSide: 'INCUMBENT' },
+    }).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...resolvedFinding,
+      kind: 'GAP',
+      incumbentState: 'UNKNOWN',
+      incumbentValue: undefined,
+      gap: { reason: 'Both ranges are unresolved.', affectedSide: 'BOTH' },
+    }).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...resolvedFinding,
+      kind: 'GAP',
+      gap: { reason: 'The seller range is unresolved.', affectedSide: 'INCUMBENT' },
+    }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...resolvedFinding,
+      kind: 'GAP',
+      sellerState: 'OBSERVED',
+      sellerValue: observedRangeFact.value,
+      gap: { reason: 'The seller and incumbent units are incompatible.', affectedSide: 'INCOMPATIBLE' },
+    }).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...resolvedFinding,
+      kind: 'GAP',
+      sellerState: 'OBSERVED',
+      sellerValue: observedRangeFact.value,
+      gap: { reason: 'The seller range is unresolved.', affectedSide: 'SELLER' },
+    }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...resolvedFinding,
+      kind: 'GAP',
+      sellerValue: observedRangeFact.value,
+    }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...resolvedFinding,
+      kind: 'GAP',
+      incumbentState: 'UNKNOWN',
+      incumbentValue: observedRangeFact.value,
+    }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...resolvedFinding,
+      kind: 'GAP',
+      gap: { reason: 'The seller and incumbent units are incompatible.', affectedSide: 'INCOMPATIBLE' },
+    }).success).toBe(false)
   })
 
   it('requires constraints to be explicit seller-false boolean comparisons', () => {

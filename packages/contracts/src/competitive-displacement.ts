@@ -204,8 +204,30 @@ export const competitiveDisplacementFindingSchema = z.object({
   }
   const sellerResolved = finding.sellerState === 'OBSERVED' || finding.sellerState === 'INFERRED'
   const incumbentResolved = finding.incumbentState === 'OBSERVED' || finding.incumbentState === 'INFERRED'
+  if (!sellerResolved && finding.sellerValue !== undefined) {
+    context.addIssue({ code: 'custom', path: ['sellerValue'], message: 'Unresolved seller facts cannot expose a value' })
+  }
+  if (!incumbentResolved && finding.incumbentValue !== undefined) {
+    context.addIssue({ code: 'custom', path: ['incumbentValue'], message: 'Unresolved incumbent facts cannot expose a value' })
+  }
   if (finding.kind !== 'GAP' && (!sellerResolved || !incumbentResolved)) {
     context.addIssue({ code: 'custom', path: ['kind'], message: 'Unresolved fact states may only produce GAP findings' })
+  }
+  if (finding.kind === 'GAP' && finding.gap) {
+    const expectedAffectedSide = !sellerResolved && !incumbentResolved
+      ? 'BOTH'
+      : !sellerResolved
+        ? 'SELLER'
+        : !incumbentResolved
+          ? 'INCUMBENT'
+          : 'INCOMPATIBLE'
+    if (finding.gap.affectedSide !== expectedAffectedSide) {
+      context.addIssue({
+        code: 'custom',
+        path: ['gap', 'affectedSide'],
+        message: `GAP affectedSide must be ${expectedAffectedSide} for these fact states`,
+      })
+    }
   }
   if (finding.kind === 'CONSTRAINT') {
     if (finding.rule !== 'BOOLEAN_TRUE_IS_BETTER') {
