@@ -347,16 +347,44 @@ export const competitiveDisplacementResultSchema = z.object({
   evidenceGaps: evidenceGapsSchema,
   warnings: warningsSchema,
 }).strict().superRefine((result, context) => {
-  for (const [index, finding] of result.findings.entries()) {
+  const canonicalEvidenceGaps: z.infer<typeof evidenceGapSchema>[] = []
+  for (const finding of result.findings) {
     if (finding.kind !== 'GAP' || !finding.gap) continue
-    const matchingGap = result.evidenceGaps.some((gap) => gap.criterionKey === finding.criterionKey
-      && gap.rule === finding.rule
-      && gap.sellerState === finding.sellerState
-      && gap.incumbentState === finding.incumbentState
-      && gap.reason === finding.gap!.reason
-      && sameStrings(gap.evidenceRefs, finding.evidenceRefs))
-    if (!matchingGap) {
-      context.addIssue({ code: 'custom', path: ['findings', index], message: 'Every GAP finding requires matching evidence gap provenance' })
+    canonicalEvidenceGaps.push({
+      criterionKey: finding.criterionKey,
+      rule: finding.rule,
+      sellerState: finding.sellerState,
+      incumbentState: finding.incumbentState,
+      reason: finding.gap.reason,
+      evidenceRefs: [...finding.evidenceRefs],
+      suggestedEvidenceType: 'structured-comparison-evidence',
+    })
+  }
+
+  if (result.evidenceGaps.length !== canonicalEvidenceGaps.length) {
+    context.addIssue({
+      code: 'custom',
+      path: ['evidenceGaps'],
+      message: 'evidenceGaps must equal the canonical projection of GAP findings',
+    })
+    return
+  }
+
+  for (let index = 0; index < result.evidenceGaps.length; index += 1) {
+    const actual = result.evidenceGaps[index]!
+    const expected = canonicalEvidenceGaps[index]!
+    if (actual.criterionKey !== expected.criterionKey
+      || actual.rule !== expected.rule
+      || actual.sellerState !== expected.sellerState
+      || actual.incumbentState !== expected.incumbentState
+      || actual.reason !== expected.reason
+      || !sameStrings(actual.evidenceRefs, expected.evidenceRefs)
+      || actual.suggestedEvidenceType !== expected.suggestedEvidenceType) {
+      context.addIssue({
+        code: 'custom',
+        path: ['evidenceGaps', index],
+        message: 'evidenceGaps must equal the canonical projection of GAP findings',
+      })
     }
   }
 })

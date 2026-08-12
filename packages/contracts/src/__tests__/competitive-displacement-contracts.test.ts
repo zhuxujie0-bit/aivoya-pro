@@ -533,6 +533,7 @@ describe('competitive displacement contracts', () => {
       incumbentState: gap.incumbentState,
       reason: gap.gap.reason,
       evidenceRefs: gap.evidenceRefs,
+      suggestedEvidenceType: 'structured-comparison-evidence',
     }
     const result = {
       modelVersion: 'competitive-displacement/v1',
@@ -561,6 +562,19 @@ describe('competitive displacement contracts', () => {
     expect(competitiveDisplacementResultSchema.safeParse({
       ...result,
       evidenceGaps: [{ ...evidenceGap, evidenceRefs: ['evidence-2'] }],
+    }).success).toBe(false)
+    expect(competitiveDisplacementResultSchema.safeParse({
+      ...result,
+      findings: [],
+      evidenceGaps: [evidenceGap],
+    }).success).toBe(false)
+    expect(competitiveDisplacementResultSchema.safeParse({
+      ...result,
+      evidenceGaps: [evidenceGap, { ...evidenceGap, criterionKey: 'z-orphan' }],
+    }).success).toBe(false)
+    expect(competitiveDisplacementResultSchema.safeParse({
+      ...result,
+      evidenceGaps: [{ ...evidenceGap, suggestedEvidenceType: 'different-evidence-type' }],
     }).success).toBe(false)
   })
 
