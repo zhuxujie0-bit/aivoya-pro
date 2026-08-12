@@ -41,12 +41,10 @@ export class DiscoveryScheduleMaterializer {
   ): Promise<DiscoveryScheduleMaterializationResult> {
     if (signal?.aborted) return 'RETRY'
 
-    let now: Date
     let identities: ReturnType<typeof discoveryScheduleOccurrenceIdentities>
     let payload: ReturnType<typeof materializeDiscoverySchedulePayload>
     try {
-      now = this.clock()
-      if (!(now instanceof Date) || !Number.isFinite(now.getTime())) return 'RETRY'
+      if (!isValidDate(this.clock())) return 'RETRY'
       identities = discoveryScheduleOccurrenceIdentities({
         tenantId: claim.tenantId,
         scheduleId: claim.scheduleId,
@@ -77,8 +75,12 @@ export class DiscoveryScheduleMaterializer {
           maxAttempts: claim.maxAttempts,
           payload,
         })
+        const admissionNow = this.freshLeaseTime(claim)
+        if (!admissionNow) {
+          throw new DiscoveryScheduleStoreError('DISCOVERY_SCHEDULE_LEASE_LOST')
+        }
         if (discoveryJob.created) {
-          await this.dependencies.schedules.recordAdmitted(tx, claim, identities, now)
+          await this.dependencies.schedules.recordAdmitted(tx, claim, identities, admissionNow)
         }
       })
       return 'ADMITTED'
@@ -86,14 +88,29 @@ export class DiscoveryScheduleMaterializer {
       const policyCode = stablePolicyCode(error)
       if (!policyCode || signal?.aborted) return 'RETRY'
       try {
+        const settlementNow = this.freshLeaseTime(claim)
+        if (!settlementNow) return 'RETRY'
         return await this.runTransaction(context, (tx) => (
-          this.dependencies.schedules.settlePolicyFailure(tx, claim, policyCode, now)
+          this.dependencies.schedules.settlePolicyFailure(tx, claim, policyCode, settlementNow)
         ))
       } catch {
         return 'RETRY'
       }
     }
   }
+
+  private freshLeaseTime(claim: DiscoveryScheduleClaim): Date | null {
+    const now = this.clock()
+    return isValidDate(now)
+      && isValidDate(claim.leaseUntil)
+      && now.getTime() < claim.leaseUntil.getTime()
+      ? now
+      : null
+  }
+}
+
+function isValidDate(value: unknown): value is Date {
+  return value instanceof Date && Number.isFinite(value.getTime())
 }
 
 function stablePolicyCode(error: unknown): DiscoverySchedulePolicyFailureCode | null {

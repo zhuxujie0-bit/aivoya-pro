@@ -155,6 +155,57 @@ describe('DiscoveryScheduleMaterializer', () => {
     await expect(settlementFailure.materialize(claim())).resolves.toBe('RETRY')
   })
 
+  it('rolls back a slow admission instead of recording after the lease expires', async () => {
+    const clock = vi.fn()
+      .mockReturnValueOnce(CLOCK)
+      .mockReturnValueOnce(new Date('2026-08-12T01:31:00.001Z'))
+    const recordAdmitted = vi.fn()
+    const settlePolicyFailure = vi.fn()
+    let admissionCommitted = false
+    const transactionRunner = vi.fn(async (_context: unknown, work: (tx: TestTransaction) => Promise<unknown>) => {
+      const result = await work({})
+      admissionCommitted = true
+      return result
+    })
+    const materializer = createMaterializer({
+      now: clock,
+      transactionRunner,
+      createDiscoveryJob: vi.fn().mockResolvedValue({ created: true }),
+      recordAdmitted,
+      settlePolicyFailure,
+    })
+
+    await expect(materializer.materialize(claim())).resolves.toBe('RETRY')
+
+    expect(clock).toHaveBeenCalledTimes(2)
+    expect(transactionRunner).toHaveBeenCalledOnce()
+    expect(admissionCommitted).toBe(false)
+    expect(recordAdmitted).not.toHaveBeenCalled()
+    expect(settlePolicyFailure).not.toHaveBeenCalled()
+  })
+
+  it('does not open a policy settlement transaction when its fresh clock is beyond the lease', async () => {
+    const clock = vi.fn()
+      .mockReturnValueOnce(CLOCK)
+      .mockReturnValueOnce(new Date('2026-08-12T01:31:00.001Z'))
+    const settlePolicyFailure = vi.fn()
+    const transactionRunner = vi.fn(async (_context: unknown, work: (tx: TestTransaction) => Promise<unknown>) => (
+      work({})
+    ))
+    const materializer = createMaterializer({
+      now: clock,
+      transactionRunner,
+      createDiscoveryJob: vi.fn().mockRejectedValue(new DiscoveryJobStoreError('DISCOVERY_QUOTA_EXCEEDED')),
+      settlePolicyFailure,
+    })
+
+    await expect(materializer.materialize(claim())).resolves.toBe('RETRY')
+
+    expect(clock).toHaveBeenCalledTimes(2)
+    expect(transactionRunner).toHaveBeenCalledOnce()
+    expect(settlePolicyFailure).not.toHaveBeenCalled()
+  })
+
   it('stops before clock or transaction work when already aborted', async () => {
     const controller = new AbortController()
     controller.abort()
