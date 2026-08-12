@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   DiscoveryScheduleStore,
   DiscoveryScheduleStoreError,
   type DiscoveryScheduleRecord,
 } from './discovery-schedule-store.js'
+import { discoveryScheduleOccurrenceIdentities } from './discovery-schedule-time.js'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ACTOR_ID = '22222222-2222-4222-8222-222222222222'
@@ -44,6 +45,42 @@ describe('DiscoveryScheduleStore create', () => {
       ...input,
       definition: { kind: 'DAILY', timeZone: 'Asia/Shanghai', localTime: '10:30' },
     }, CLOCK)).rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_CONFLICT' })
+  })
+
+  it('replays identical content and conflicts changed content after a one-time runAt', async () => {
+    const tx = memoryTransaction()
+    const store = new DiscoveryScheduleStore()
+    const input = createInput({ definition: { kind: 'ONCE', runAt: '2026-08-20T01:00:00.000Z' } })
+
+    await store.create(tx as never, context(), input, CLOCK)
+
+    await expect(store.create(tx as never, context(), structuredClone(input), new Date('2026-08-21T00:00:00.000Z')))
+      .resolves.toMatchObject({ created: false, schedule: { id: input.id } })
+    await expect(store.create(tx as never, context(), {
+      ...input,
+      requestTemplate: {
+        ...input.requestTemplate,
+        searchStrategy: { version: 'search/2', fingerprint: 'f'.repeat(64) },
+      },
+    }, new Date('2026-08-21T00:00:00.000Z')))
+      .rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_CONFLICT' })
+  })
+
+  it('uses only the injected clock to accept a genuinely new one-time schedule', async () => {
+    const wallClock = vi.spyOn(Date, 'now').mockReturnValue(new Date('2030-01-01T00:00:00.000Z').getTime())
+    try {
+      await expect(new DiscoveryScheduleStore().create(
+        memoryTransaction() as never,
+        context(),
+        createInput({ definition: { kind: 'ONCE', runAt: '2026-08-20T01:00:00.000Z' } }),
+        CLOCK,
+      )).resolves.toMatchObject({
+        created: true,
+        schedule: { nextOccurrenceAt: new Date('2026-08-20T01:00:00.000Z') },
+      })
+    } finally {
+      wallClock.mockRestore()
+    }
   })
 })
 
@@ -135,6 +172,27 @@ describe('DiscoveryScheduleStore claiming and lifecycle', () => {
     )).rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_UNSUPPORTED_POLICY_FAILURE' })
     expect(tx.state).toEqual(before)
   })
+
+  it.each(['occurrenceId', 'discoveryRequestId', 'jobId'] as const)(
+    'rejects a caller-supplied %s that does not match the claimed occurrence',
+    async (field) => {
+      const tx = memoryTransaction({ schedule: claimedSchedule() })
+      const claim = claimFrom(tx.state.schedule!)
+      const identities = discoveryScheduleOccurrenceIdentities({
+        tenantId: claim.tenantId,
+        scheduleId: claim.scheduleId,
+        revision: claim.revision,
+        scheduledFor: claim.scheduledFor,
+      })
+      const before = structuredClone(tx.state)
+
+      await expect(new DiscoveryScheduleStore().recordAdmitted(tx as never, claim, {
+        ...identities,
+        [field]: randomUUID(),
+      }, CLOCK)).rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_INVALID_INPUT' })
+      expect(tx.state).toEqual(before)
+    },
+  )
 })
 
 describe('DiscoveryScheduleStore errors', () => {

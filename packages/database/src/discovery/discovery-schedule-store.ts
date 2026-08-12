@@ -1,11 +1,11 @@
 import {
-  buyerDiscoveryScheduleCreateSchema,
   buyerDiscoveryScheduleDefinitionSchema,
   buyerDiscoveryScheduleRequestTemplateSchema,
   type BuyerDiscoveryScheduleCreate,
   type BuyerDiscoveryScheduleDefinition,
   type BuyerDiscoveryScheduleRequestTemplate,
 } from '@aivoya/contracts'
+import { z } from 'zod'
 
 import { Prisma, type BuyerDiscoverySchedule } from '../generated/prisma/client.js'
 import { canonicalValueHash } from '../idempotency/canonical-request.js'
@@ -93,6 +93,20 @@ export type DiscoverySchedulePolicyFailureCode =
 
 type ScheduleIdentity = Readonly<{ tenantId: string; scheduleId: string }>
 
+const timeIndependentOnceDefinitionSchema = z.object({
+  kind: z.literal('ONCE'),
+  runAt: z.string().datetime({ offset: true }),
+}).strict()
+
+const timeIndependentScheduleCreateBaseSchema = z.object({
+  id: z.string().uuid(),
+  tenantId: z.string().uuid(),
+  createdById: z.string().uuid(),
+  definition: z.unknown(),
+  requestTemplate: buyerDiscoveryScheduleRequestTemplateSchema,
+  maxAttempts: z.number().int().min(1).max(20),
+}).strict()
+
 type RawClaim = Readonly<{
   scheduleId: string
   tenantId: string
@@ -119,54 +133,51 @@ export class DiscoveryScheduleStore {
   ): Promise<{ created: boolean; schedule: DiscoveryScheduleRecord }> {
     try {
       assertValidDate(now)
-      const parsed = buyerDiscoveryScheduleCreateSchema.safeParse(input)
-      if (!parsed.success) {
-        if (isPastOnce(input, now)) throw failure('DISCOVERY_SCHEDULE_PAST_ONCE')
-        throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
-      }
-      if (context.tenantId !== parsed.data.tenantId || context.actorId !== parsed.data.createdById) {
+      const parsed = parseScheduleCreate(input)
+      if (context.tenantId !== parsed.tenantId || context.actorId !== parsed.createdById) {
         throw failure('DISCOVERY_SCHEDULE_SCOPE_MISMATCH')
       }
-      if (parsed.data.definition.kind === 'ONCE'
-        && new Date(parsed.data.definition.runAt).getTime() <= now.getTime()) {
-        throw failure('DISCOVERY_SCHEDULE_PAST_ONCE')
-      }
-      await this.requireActiveRequester(tx, parsed.data.tenantId, parsed.data.createdById)
 
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scheduleLockKey(parsed.data)}, ${0n}))`
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scheduleLockKey(parsed)}, ${0n}))`
       const existing = await tx.buyerDiscoverySchedule.findFirst({
-        where: { tenantId: parsed.data.tenantId, id: parsed.data.id },
+        where: { tenantId: parsed.tenantId, id: parsed.id },
       })
-      const definitionFingerprint = canonicalValueHash(parsed.data.definition)
-      const requestTemplateFingerprint = canonicalValueHash(parsed.data.requestTemplate)
+      const definitionFingerprint = canonicalValueHash(parsed.definition)
+      const requestTemplateFingerprint = canonicalValueHash(parsed.requestTemplate)
       if (existing) {
         const schedule = hydrateSchedule(existing)
-        if (schedule.createdById !== parsed.data.createdById
-          || schedule.scheduleKind !== parsed.data.definition.kind
+        if (schedule.createdById !== parsed.createdById
+          || schedule.scheduleKind !== parsed.definition.kind
           || schedule.definitionFingerprint !== definitionFingerprint
           || schedule.requestTemplateFingerprint !== requestTemplateFingerprint
-          || schedule.maxAttempts !== parsed.data.maxAttempts) {
+          || schedule.maxAttempts !== parsed.maxAttempts) {
           throw failure('DISCOVERY_SCHEDULE_CONFLICT')
         }
         return { created: false, schedule }
       }
 
-      const nextOccurrenceAt = parsed.data.definition.kind === 'ONCE'
-        ? new Date(parsed.data.definition.runAt)
-        : nextDiscoveryScheduleOccurrence(parsed.data.definition, now)
+      await this.requireActiveRequester(tx, parsed.tenantId, parsed.createdById)
+      if (parsed.definition.kind === 'ONCE'
+        && new Date(parsed.definition.runAt).getTime() <= now.getTime()) {
+        throw failure('DISCOVERY_SCHEDULE_PAST_ONCE')
+      }
+
+      const nextOccurrenceAt = parsed.definition.kind === 'ONCE'
+        ? new Date(parsed.definition.runAt)
+        : nextDiscoveryScheduleOccurrence(parsed.definition, now)
       if (!nextOccurrenceAt) throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
       const created = await tx.buyerDiscoverySchedule.create({
         data: {
-          id: parsed.data.id,
-          tenantId: parsed.data.tenantId,
-          createdById: parsed.data.createdById,
+          id: parsed.id,
+          tenantId: parsed.tenantId,
+          createdById: parsed.createdById,
           status: 'ACTIVE',
-          scheduleKind: parsed.data.definition.kind,
-          definition: parsed.data.definition as Prisma.InputJsonValue,
+          scheduleKind: parsed.definition.kind,
+          definition: parsed.definition as Prisma.InputJsonValue,
           definitionFingerprint,
-          requestTemplate: parsed.data.requestTemplate as Prisma.InputJsonValue,
+          requestTemplate: parsed.requestTemplate as Prisma.InputJsonValue,
           requestTemplateFingerprint,
-          maxAttempts: parsed.data.maxAttempts,
+          maxAttempts: parsed.maxAttempts,
           nextOccurrenceAt,
           revision: 0,
         },
@@ -265,9 +276,17 @@ export class DiscoveryScheduleStore {
     try {
       assertClaim(claim)
       assertValidDate(now)
-      if (!isUuid(identities.occurrenceId)
-        || !isUuid(identities.discoveryRequestId)
-        || !isUuid(identities.jobId)) throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
+      const expectedIdentities = discoveryScheduleOccurrenceIdentities({
+        tenantId: claim.tenantId,
+        scheduleId: claim.scheduleId,
+        revision: claim.revision,
+        scheduledFor: claim.scheduledFor,
+      })
+      if (identities.occurrenceId !== expectedIdentities.occurrenceId
+        || identities.discoveryRequestId !== expectedIdentities.discoveryRequestId
+        || identities.jobId !== expectedIdentities.jobId) {
+        throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
+      }
       await this.advanceClaim(tx, claim, now)
       await tx.buyerDiscoveryScheduleOccurrence.create({
         data: {
@@ -501,6 +520,18 @@ function hydrateClaim(row: RawClaim): DiscoveryScheduleClaim {
   }
 }
 
+function parseScheduleCreate(input: BuyerDiscoveryScheduleCreate): BuyerDiscoveryScheduleCreate {
+  const base = timeIndependentScheduleCreateBaseSchema.safeParse(input)
+  if (!base.success) throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
+  const definition = isPlainRecord(base.data.definition) && base.data.definition.kind === 'ONCE'
+    ? timeIndependentOnceDefinitionSchema.safeParse(base.data.definition)
+    : buyerDiscoveryScheduleDefinitionSchema.safeParse(base.data.definition)
+  if (!definition.success || base.data.tenantId !== base.data.requestTemplate.tenantId) {
+    throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
+  }
+  return { ...base.data, definition: definition.data }
+}
+
 function parseStoredDefinition(value: Prisma.JsonValue): BuyerDiscoveryScheduleDefinition {
   if (isPlainRecord(value)
     && value.kind === 'ONCE'
@@ -541,13 +572,6 @@ function assertValidDate(value: Date): void {
   if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
     throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
   }
-}
-
-function isPastOnce(input: BuyerDiscoveryScheduleCreate, now: Date): boolean {
-  const definition = input?.definition
-  if (!definition || definition.kind !== 'ONCE' || typeof definition.runAt !== 'string') return false
-  const runAt = new Date(definition.runAt)
-  return Number.isFinite(runAt.getTime()) && runAt.getTime() <= now.getTime()
 }
 
 function isUuid(value: unknown): value is string {

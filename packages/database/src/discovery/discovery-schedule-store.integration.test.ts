@@ -121,15 +121,42 @@ describe('DiscoveryScheduleStore PostgreSQL 16 lifecycle and security', () => {
     const created = await create(owner, createInput(owner.context))
 
     await expect(transact(outsider.context, (tx) => store.findById(tx, {
-      tenantId: outsider.context.tenantId, scheduleId: created.schedule.id,
+      tenantId: owner.context.tenantId, scheduleId: created.schedule.id,
     }))).resolves.toBeNull()
+    await expect(transact(outsider.context, (tx) => tx.buyerDiscoverySchedule.findUnique({
+      where: { id: created.schedule.id }, select: { id: true },
+    }))).resolves.toBeNull()
+    await expect(transact(outsider.context, (tx) => tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM buyer_discovery_schedules WHERE id = ${created.schedule.id}::uuid
+    `)).resolves.toEqual([])
+    await expect(transact(outsider.context, (tx) => tx.$executeRaw`
+      UPDATE buyer_discovery_schedules SET pause_code = 'RLS_BYPASS'
+      WHERE id = ${created.schedule.id}::uuid
+    `)).resolves.toBe(0)
     await expect(transact(outsider.context, (tx) => store.pause(tx, {
-      tenantId: outsider.context.tenantId, scheduleId: created.schedule.id,
+      tenantId: owner.context.tenantId, scheduleId: created.schedule.id,
     }))).rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_NOT_FOUND' })
     await expect(transact(outsider.context, (tx) => store.claimDue(tx, {
-      tenantId: outsider.context.tenantId, owner: 'outsider', now: new Date('2035-08-12T02:00:00.000Z'),
+      tenantId: owner.context.tenantId, owner: 'outsider', now: new Date('2035-08-12T02:00:00.000Z'),
       leaseMs: 60_000, limit: 10,
     }))).resolves.toEqual([])
+
+    const [claim] = await transact(owner.context, (tx) => store.claimDue(tx, {
+      tenantId: owner.context.tenantId, owner: 'owner', now: new Date('2035-08-12T02:00:00.000Z'),
+      leaseMs: 60_000, limit: 1,
+    }))
+    await transact(owner.context, (tx) => store.settlePolicyFailure(
+      tx, claim!, 'DISCOVERY_QUOTA_EXCEEDED', new Date('2035-08-12T02:00:00.001Z'),
+    ))
+    const occurrence = await admin.buyerDiscoveryScheduleOccurrence.findFirstOrThrow({
+      where: { tenantId: owner.context.tenantId, scheduleId: created.schedule.id },
+    })
+    await expect(transact(outsider.context, (tx) => tx.buyerDiscoveryScheduleOccurrence.findUnique({
+      where: { id: occurrence.id }, select: { id: true },
+    }))).resolves.toBeNull()
+    await expect(transact(outsider.context, (tx) => tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM buyer_discovery_schedule_occurrences WHERE id = ${occurrence.id}::uuid
+    `)).resolves.toEqual([])
   })
 
   it('lets one concurrent claimer win and reclaims expiry while fencing the stale token', async () => {
@@ -265,6 +292,42 @@ describe('DiscoveryScheduleStore PostgreSQL 16 lifecycle and security', () => {
       .resolves.toMatchObject({ status: 'COMPLETED', nextOccurrenceAt: null, lastOccurrenceAt: claim!.scheduledFor })
   })
 
+  it.each(['occurrenceId', 'discoveryRequestId', 'jobId'] as const)(
+    'rejects a PostgreSQL admission whose %s is valid but belongs to another identity',
+    async (field) => {
+      const seeded = await seedTenant()
+      await create(seeded, createInput(seeded.context))
+      const [claim] = await transact(seeded.context, (tx) => store.claimDue(tx, {
+        tenantId: seeded.context.tenantId, owner: `identity-${field}`,
+        now: new Date('2035-08-12T02:00:00.000Z'), leaseMs: 60_000, limit: 1,
+      }))
+      const expected = discoveryScheduleOccurrenceIdentities({
+        tenantId: claim!.tenantId,
+        scheduleId: claim!.scheduleId,
+        revision: claim!.revision,
+        scheduledFor: claim!.scheduledFor,
+      })
+      const alternate = {
+        occurrenceId: randomUUID(),
+        discoveryRequestId: randomUUID(),
+        jobId: randomUUID(),
+      }
+      await seedAdmittedPair(seeded, expected)
+      await seedAdmittedPair(seeded, alternate)
+
+      await expect(transact(seeded.context, (tx) => store.recordAdmitted(tx, claim!, {
+        ...expected,
+        [field]: alternate[field],
+      }, new Date('2035-08-12T02:00:00.001Z'))))
+        .rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_INVALID_INPUT' })
+      await expect(admin.buyerDiscoveryScheduleOccurrence.count({
+        where: { tenantId: seeded.context.tenantId, scheduleId: claim!.scheduleId },
+      })).resolves.toBe(0)
+      await expect(transact(seeded.context, (tx) => store.findById(tx, identity(seeded, claim!.scheduleId))))
+        .resolves.toMatchObject({ status: 'ACTIVE', leaseOwner: claim!.leaseOwner, leaseToken: claim!.leaseToken })
+    },
+  )
+
   it('enforces immutable occurrence history and admitted/skip reference combinations', async () => {
     const seeded = await seedTenant()
     await create(seeded, createInput(seeded.context))
@@ -348,6 +411,35 @@ describe('DiscoveryScheduleStore PostgreSQL 16 lifecycle and security', () => {
     } })
     await admin.membership.create({ data: { tenantId: tenant.id, userId: actor.id } })
     return { context: { tenantId: tenant.id, actorId: actor.id, requestId: randomUUID() } }
+  }
+
+  async function seedAdmittedPair(
+    seeded: { context: TenantTransactionContext },
+    identities: Readonly<{ discoveryRequestId: string; jobId: string }>,
+  ): Promise<void> {
+    await admin.backgroundJob.create({ data: {
+      id: identities.jobId,
+      tenantId: seeded.context.tenantId,
+      type: 'buyer.discovery.v1',
+      businessKey: `buyer-discovery-request:${identities.discoveryRequestId}`,
+      requestedById: seeded.context.actorId,
+      requestId: seeded.context.requestId,
+      input: {},
+    } })
+    await admin.buyerDiscoveryRequest.create({ data: {
+      id: identities.discoveryRequestId,
+      tenantId: seeded.context.tenantId,
+      backgroundJobId: identities.jobId,
+      requestedById: seeded.context.actorId,
+      schemaVersion: 'buyer-discovery/request-v1',
+      requestFingerprint: 'c'.repeat(64),
+      productQualificationProfileVersion: 'profile/1',
+      productQualificationProfileFingerprint: 'a'.repeat(64),
+      searchStrategyVersion: 'search/1',
+      searchStrategyFingerprint: 'b'.repeat(64),
+      requestedAt: new Date('2035-08-12T01:30:00.000Z'),
+      providerPlan: [],
+    } })
   }
 
   function transact<T>(context: TenantTransactionContext, callback: Parameters<typeof withTenantTransaction<T>>[1]) {
