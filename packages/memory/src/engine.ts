@@ -19,6 +19,7 @@ export type EngineRecallItem = Readonly<{
   type: 'experience' | 'observation'
   context?: string
   occurredAt?: string
+  sourceFactIds: readonly string[]
   score: number
 }>
 
@@ -40,4 +41,3 @@ export interface MemoryEngine {
   invalidate(bank: MemoryBank, externalMemoryIds: readonly string[], reason: string): Promise<void>
   consolidate(bank: MemoryBank, observationScopes: readonly (readonly string[])[]): Promise<void>
 }
-

@@ -112,8 +112,13 @@ describe('HindsightMemoryEngine', () => {
 
     expect(retained.externalMemoryIds).toEqual(['remote-experience-1'])
     expect(recalled).toEqual([
-      expect.objectContaining({ id: 'remote-observation-1', type: 'observation', score: 0.91 }),
-      expect.objectContaining({ id: 'remote-experience-1', type: 'experience', score: 0.72 }),
+      expect.objectContaining({
+        id: 'remote-observation-1', type: 'observation',
+        sourceFactIds: ['remote-experience-1'], score: 0.91,
+      }),
+      expect.objectContaining({
+        id: 'remote-experience-1', type: 'experience', sourceFactIds: [], score: 0.72,
+      }),
     ])
     expect(requests.map(({ method, path }) => [method, path])).toEqual([
       ['PUT', `/v1/default/banks/${bank.bankId}`],
@@ -188,7 +193,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
   }
   if (request.url?.endsWith('/memories/recall')) {
     sendJson(response, 200, { results: [
-      { id: 'remote-observation-1', text: 'Verify corrected tolerances before quoting.', type: 'observation', scores: { final: 0.91 } },
+      { id: 'remote-observation-1', text: 'Verify corrected tolerances before quoting.', type: 'observation', source_fact_ids: ['remote-experience-1'], scores: { final: 0.91 } },
       { id: 'remote-experience-1', text: 'Tolerance is ±0.02 mm.', type: 'experience', scores: { final: 0.72 } },
     ] })
     return

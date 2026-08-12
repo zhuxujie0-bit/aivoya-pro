@@ -24,6 +24,7 @@ const RecallResponseSchema = z.object({
     occurred_start: z.string().nullish(),
     mentioned_at: z.string().nullish(),
     scores: z.object({ final: z.number().optional() }).nullish(),
+    source_fact_ids: z.array(z.string().min(1)).nullish(),
   }).passthrough()),
 }).passthrough()
 
@@ -138,6 +139,7 @@ export class HindsightMemoryEngine implements MemoryEngine {
         type: result.type,
         ...(result.context ? { context: result.context } : {}),
         ...(occurredAt ? { occurredAt } : {}),
+        sourceFactIds: result.source_fact_ids ?? [],
         score: result.scores?.final ?? 1 / (index + 1),
       }
     })

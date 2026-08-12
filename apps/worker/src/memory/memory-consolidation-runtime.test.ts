@@ -23,14 +23,19 @@ describe('createMemoryConsolidationRuntime', () => {
     expect(observedSignal?.aborted).toBe(true)
   })
 
-  it('does not start consolidation if Hindsight is unavailable', async () => {
+  it('safely disables consolidation if Hindsight is unavailable', async () => {
     const run = vi.fn(async () => undefined)
+    const onUnavailable = vi.fn()
     const runtime = createMemoryConsolidationRuntime({
-      engine: { probe: async () => { throw new Error('unavailable') } },
+      engine: { probe: async () => { throw new Error('provider secret unavailable') } },
       coordinator: { run },
+      onUnavailable,
     })
 
-    await expect(runtime.start()).rejects.toThrow('unavailable')
+    await expect(runtime.start()).resolves.toBeUndefined()
     expect(run).not.toHaveBeenCalled()
+    expect(onUnavailable).toHaveBeenCalledWith({ code: 'HINDSIGHT_UNAVAILABLE' })
+    expect(JSON.stringify(onUnavailable.mock.calls)).not.toContain('provider secret')
+    await expect(runtime.stop()).resolves.toBeUndefined()
   })
 })

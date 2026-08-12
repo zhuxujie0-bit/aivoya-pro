@@ -42,6 +42,8 @@ export const recordExperienceInputSchema = z.object({
   expiresAt: z.string().datetime({ offset: true }).optional(),
   supersedesMemoryId: z.string().uuid().optional(),
   sourceSubagentId: z.string().trim().min(1).max(120).optional(),
+  sourceEventId: z.string().uuid().optional(),
+  evidenceRefs: z.array(z.string().trim().min(1).max(240)).max(50).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 }).strict()
 export type RecordExperienceInput = Readonly<z.infer<typeof recordExperienceInputSchema>>
@@ -67,7 +69,9 @@ export type RecallInput = Readonly<z.input<typeof recallInputSchema>>
 export type RecalledMemory = Readonly<{
   id: string
   bankId: string
-  sourceRecordId?: string
+  sourceRecordId: string
+  sourceEventId?: string
+  evidenceRefs: readonly string[]
   type: 'experience' | 'observation'
   text: string
   context?: string

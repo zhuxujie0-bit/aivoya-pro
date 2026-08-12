@@ -77,14 +77,16 @@ describe('AgentMemoryStore', () => {
     const supportBankId = createHash('sha256').update('support-bank').digest('hex')
     const created = await withAgentMemoryTransaction(context, (tx) => store.createPending(tx, {
       ...pendingInput(firstTenantId, 'support-agent', supportBankId, 'AGENT', 'support-agent'),
-      expiresAt: new Date('2026-08-10T00:00:00.000Z'),
+      expiresAt: new Date('2026-08-13T00:00:00.000Z'),
     }))
     await withAgentMemoryTransaction(memoryContext(firstTenantId, 'support-agent'), (tx) =>
       store.markActive(tx, created.record.id, ['support-remote-1']))
 
     const sources = await withAgentMemoryTransaction(memoryContext(firstTenantId, 'support-agent'), (tx) =>
       store.findSources(tx, supportBankId, ['support-remote-1', 'missing']))
-    expect(sources).toEqual([{ externalMemoryId: 'support-remote-1', recordId: created.record.id }])
+    expect(sources).toEqual([{
+      externalMemoryId: 'support-remote-1', recordId: created.record.id, metadata: {},
+    }])
 
     const feedback = await withAgentMemoryTransaction(memoryContext(firstTenantId, 'support-agent'), (tx) =>
       store.appendFeedback(tx, {
@@ -108,7 +110,7 @@ describe('AgentMemoryStore', () => {
     expect(invalidated).toMatchObject({ state: 'INVALIDATED', invalidationReason: 'Superseded by verified outcome' })
 
     const archivedCount = await withAgentMemoryTransaction(memoryContext(firstTenantId, 'support-agent'), (tx) =>
-      store.archiveExpired(tx, new Date('2026-08-11T00:00:00.000Z')))
+      store.archiveExpired(tx, new Date('2026-08-14T00:00:00.000Z')))
     expect(archivedCount).toBe(1)
     await expect(withAgentMemoryTransaction(memoryContext(firstTenantId, 'support-agent'), (tx) =>
       store.getAccessible(tx, created.record.id))).resolves.toMatchObject({ state: 'ARCHIVED' })

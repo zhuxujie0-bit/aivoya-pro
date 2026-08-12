@@ -211,7 +211,11 @@ function createMemoryRuntime(config: NodeConfig, reporter: ErrorReporter): Depen
     intervalMs: memory.consolidationIntervalMs,
     onError: (error) => reporter.capture(new Error(error.code), error),
   })
-  return createMemoryConsolidationRuntime({ engine, coordinator })
+  return createMemoryConsolidationRuntime({
+    engine,
+    coordinator,
+    onUnavailable: (error) => reporter.capture(new Error(error.code), error),
+  })
 }
 
 function createUploadMaintenanceRuntime(
