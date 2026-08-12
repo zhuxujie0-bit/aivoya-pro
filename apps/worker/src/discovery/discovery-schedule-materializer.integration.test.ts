@@ -14,6 +14,7 @@ import {
   TenantFeatureFlagStore,
   buyerDiscoveryHourPeriodKey,
   buyerDiscoveryMonthPeriodKey,
+  buyerDiscoveryRateLimitOperationKeys,
   createDatabaseClient,
   discoveryScheduleOccurrenceIdentities,
   jobQuotaOperationKeys,
@@ -111,12 +112,144 @@ describe('DiscoveryScheduleMaterializer PostgreSQL 16 admission', () => {
       requestedAt: claim.scheduledFor,
       requestedById: seeded.context.actorId,
     })
-    await expect(admin.usageLedger.findMany({
+    await expect(admin.backgroundJob.findUniqueOrThrow({
+      where: { id: identities.jobId },
+      select: {
+        id: true,
+        tenantId: true,
+        type: true,
+        businessKey: true,
+        status: true,
+        generation: true,
+        resourceVersion: true,
+        requestedById: true,
+        requestId: true,
+        correlationId: true,
+        input: true,
+        attemptCount: true,
+        maxAttempts: true,
+        progress: true,
+      },
+    })).resolves.toEqual({
+      id: identities.jobId,
+      tenantId: seeded.context.tenantId,
+      type: 'buyer.discovery.v1',
+      businessKey: `buyer-discovery-request:${identities.discoveryRequestId}`,
+      status: 'ACCEPTED',
+      generation: 0,
+      resourceVersion: 0,
+      requestedById: seeded.context.actorId,
+      requestId: identities.occurrenceId,
+      correlationId: identities.occurrenceId,
+      input: { discoveryRequestId: identities.discoveryRequestId },
+      attemptCount: 0,
+      maxAttempts: 5,
+      progress: 0,
+    })
+    await expect(admin.outboxEvent.findMany({
       where: { tenantId: seeded.context.tenantId },
-      select: { operationKey: true },
-    })).resolves.toEqual(expect.arrayContaining([
-      { operationKey: jobQuotaOperationKeys(identities.jobId, 0).reserve },
-    ]))
+      select: {
+        tenantId: true,
+        backgroundJobId: true,
+        destination: true,
+        eventType: true,
+        schemaVersion: true,
+        aggregateType: true,
+        aggregateId: true,
+        dedupeKey: true,
+        internalPayload: true,
+        publicPayload: true,
+        status: true,
+      },
+    })).resolves.toEqual([{
+      tenantId: seeded.context.tenantId,
+      backgroundJobId: identities.jobId,
+      destination: 'QUEUE',
+      eventType: 'buyer.discovery.v1',
+      schemaVersion: 1,
+      aggregateType: 'background_job',
+      aggregateId: identities.jobId,
+      dedupeKey: `job:${identities.jobId}:0`,
+      internalPayload: {
+        jobId: identities.jobId,
+        tenantId: seeded.context.tenantId,
+        generation: 0,
+        type: 'buyer.discovery.v1',
+        schemaVersion: 1,
+      },
+      publicPayload: {},
+      status: 'PENDING',
+    }])
+    await expect(admin.systemEvent.findMany({
+      where: { tenantId: seeded.context.tenantId },
+      select: {
+        tenantId: true,
+        visibility: true,
+        targetActorId: true,
+        name: true,
+        schemaVersion: true,
+        aggregateType: true,
+        aggregateId: true,
+        resourceVersion: true,
+        publicPayload: true,
+        requestId: true,
+        correlationId: true,
+        causationId: true,
+        actorId: true,
+      },
+    })).resolves.toEqual([{
+      tenantId: seeded.context.tenantId,
+      visibility: 'TENANT',
+      targetActorId: null,
+      name: 'job.accepted',
+      schemaVersion: 1,
+      aggregateType: 'background_job',
+      aggregateId: identities.jobId,
+      resourceVersion: 0,
+      publicPayload: { jobId: identities.jobId, type: 'buyer.discovery.v1', status: 'ACCEPTED' },
+      requestId: identities.occurrenceId,
+      correlationId: identities.occurrenceId,
+      causationId: null,
+      actorId: seeded.context.actorId,
+    }])
+    const monthly = jobQuotaOperationKeys(identities.jobId, 0)
+    const hourly = buyerDiscoveryRateLimitOperationKeys(identities.jobId)
+    await expect(admissionLedger(seeded.context.tenantId, [
+      monthly.reserve,
+      hourly.reserve,
+      hourly.commit,
+    ])).resolves.toEqual([
+      {
+        action: 'RESERVE',
+        operationKey: monthly.reserve,
+        reserveOperationKey: null,
+        amount: 1n,
+        balanceAfterUsed: 0n,
+        balanceAfterReserved: 1n,
+        actorId: seeded.context.actorId,
+        requestId: identities.occurrenceId,
+      },
+      {
+        action: 'RESERVE',
+        operationKey: hourly.reserve,
+        reserveOperationKey: null,
+        amount: 2n,
+        balanceAfterUsed: 0n,
+        balanceAfterReserved: 2n,
+        actorId: seeded.context.actorId,
+        requestId: identities.occurrenceId,
+      },
+      {
+        action: 'COMMIT',
+        operationKey: hourly.commit,
+        reserveOperationKey: hourly.reserve,
+        amount: 2n,
+        balanceAfterUsed: 2n,
+        balanceAfterReserved: 0n,
+        actorId: seeded.context.actorId,
+        requestId: identities.occurrenceId,
+      },
+    ])
   })
 
   it('lets eight concurrent claim/materialize loops produce one occurrence and one admission effect', async () => {
@@ -325,19 +458,21 @@ describe('DiscoveryScheduleMaterializer PostgreSQL 16 admission', () => {
     }))).resolves.toEqual([])
     const ownerClaim = await claimOne(owner, schedule.id)
     const before = await durableState(owner)
-    await expect(materializer().materialize({
-      ...ownerClaim,
-      tenantId: outsider.context.tenantId,
-    })).resolves.toBe('RETRY')
+    const outsiderBefore = await durableState(outsider)
+    const outsiderPinnedTransaction: TransactionRunner = (_ignoredContext, work) => (
+      runTransaction(outsider.context, work)
+    )
+    await expect(materializer(() => SETTLE_CLOCK, outsiderPinnedTransaction).materialize(ownerClaim))
+      .resolves.toBe('RETRY')
 
     await expect(durableState(owner)).resolves.toEqual(before)
-    await expect(durableState(outsider)).resolves.toMatchObject({
-      artifacts: [0, 0, 0, 0, 0],
-      ledgerCount: 0,
-    })
+    await expect(durableState(outsider)).resolves.toEqual(outsiderBefore)
   })
 
-  function materializer(now: () => Date = () => SETTLE_CLOCK): Materializer {
+  function materializer(
+    now: () => Date = () => SETTLE_CLOCK,
+    transactionRunner: TransactionRunner = runTransaction,
+  ): Materializer {
     const discoveryJobs = new DiscoveryJobStore({
       jobs: new JobStore(new OutboxStore(outboxConfig), new EventStore()),
       requests: new DiscoveryRequestStore(),
@@ -348,7 +483,7 @@ describe('DiscoveryScheduleMaterializer PostgreSQL 16 admission', () => {
     return new Materializer({
       schedules,
       discoveryJobs,
-      transactionRunner: runTransaction,
+      transactionRunner,
       now,
     })
   }
@@ -519,6 +654,22 @@ describe('DiscoveryScheduleMaterializer PostgreSQL 16 admission', () => {
     return bucket ? { used: bucket.usedValue, reserved: bucket.reservedValue } : null
   }
 
+  function admissionLedger(tenantId: string, operationKeys: readonly string[]) {
+    return Promise.all(operationKeys.map((operationKey) => admin.usageLedger.findUniqueOrThrow({
+      where: { tenantId_operationKey: { tenantId, operationKey } },
+      select: {
+        action: true,
+        operationKey: true,
+        reserveOperationKey: true,
+        amount: true,
+        balanceAfterUsed: true,
+        balanceAfterReserved: true,
+        actorId: true,
+        requestId: true,
+      },
+    })))
+  }
+
   function runTransaction<T>(
     context: TenantTransactionContext,
     work: (tx: Prisma.TransactionClient) => Promise<T>,
@@ -552,3 +703,8 @@ type CreateScheduleOptions = Readonly<{
     | Readonly<{ kind: 'DAILY'; timeZone: string; localTime: string }>
   providerCount?: number
 }>
+
+type TransactionRunner = <T>(
+  context: TenantTransactionContext,
+  work: (tx: Prisma.TransactionClient) => Promise<T>,
+) => Promise<T>
