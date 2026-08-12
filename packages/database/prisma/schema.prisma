@@ -214,6 +214,25 @@ enum BuyerDiscoveryProviderExecutionState {
   SUBMISSION_UNKNOWN
 }
 
+enum BuyerDiscoveryScheduleStatus {
+  ACTIVE
+  PAUSED
+  DISABLED
+  COMPLETED
+}
+
+enum BuyerDiscoveryScheduleKind {
+  ONCE
+  DAILY
+  WEEKLY
+}
+
+enum BuyerDiscoveryScheduleOccurrenceOutcome {
+  ADMITTED
+  SKIPPED_CAPACITY
+  SKIPPED_RATE_LIMIT
+}
+
 enum AgentMemoryScope {
   TASK
   AGENT
@@ -267,6 +286,7 @@ model User {
   memberships       Membership[]
   sessions          Session[]
   buyerDiscoveryRequests BuyerDiscoveryRequest[]
+  buyerDiscoverySchedules BuyerDiscoverySchedule[]
 
   @@map("users")
 }
@@ -292,6 +312,8 @@ model Tenant {
   productQualificationProfiles ProductQualificationProfile[]
   buyerDiscoveryRuns BuyerDiscoveryRun[]
   buyerDiscoveryRequests BuyerDiscoveryRequest[]
+  buyerDiscoverySchedules BuyerDiscoverySchedule[]
+  buyerDiscoveryScheduleOccurrences BuyerDiscoveryScheduleOccurrence[]
   featureFlags       TenantFeatureFlag[]
   buyerDiscoveryProviderExecutions BuyerDiscoveryProviderExecution[]
   buyerDiscoveryRawEvidence BuyerDiscoveryRawEvidence[]
@@ -394,6 +416,7 @@ model Membership {
   user            User             @relation(fields: [userId], references: [id], onDelete: Restrict)
   sessions        Session[]
   membershipRoles MembershipRole[]
+  buyerDiscoverySchedules BuyerDiscoverySchedule[] @relation("BuyerDiscoveryScheduleCreatorMembership")
 
   @@unique([tenantId, userId])
   @@unique([tenantId, id])
@@ -668,6 +691,7 @@ model BackgroundJob {
   parseJob         ParseJob?
   generationRecord GenerationRecord?
   buyerDiscoveryRequest BuyerDiscoveryRequest?
+  buyerDiscoveryScheduleOccurrences BuyerDiscoveryScheduleOccurrence[]
   outboxEvents     OutboxEvent[]
 
   @@unique([tenantId, type, businessKey])
@@ -1123,11 +1147,68 @@ model BuyerDiscoveryRequest {
   requestedBy                            User          @relation(fields: [requestedById], references: [id], onDelete: Restrict)
   discoveryRun                          BuyerDiscoveryRun?
   providerExecutions                    BuyerDiscoveryProviderExecution[]
+  scheduleOccurrences                   BuyerDiscoveryScheduleOccurrence[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, backgroundJobId])
   @@index([tenantId, requestedAt(sort: Desc), id(sort: Desc)])
   @@map("buyer_discovery_requests")
+}
+
+model BuyerDiscoverySchedule {
+  id                         String                           @id @db.Uuid
+  tenantId                   String                           @map("tenant_id") @db.Uuid
+  createdById                String                           @map("created_by_id") @db.Uuid
+  status                     BuyerDiscoveryScheduleStatus     @default(ACTIVE)
+  scheduleKind               BuyerDiscoveryScheduleKind       @map("schedule_kind")
+  definition                 Json
+  definitionFingerprint      String                           @map("definition_fingerprint") @db.Char(64)
+  requestTemplate            Json                             @map("request_template")
+  requestTemplateFingerprint String                           @map("request_template_fingerprint") @db.Char(64)
+  maxAttempts                Int                              @map("max_attempts")
+  nextOccurrenceAt           DateTime?                        @map("next_occurrence_at") @db.Timestamptz(6)
+  lastOccurrenceAt           DateTime?                        @map("last_occurrence_at") @db.Timestamptz(6)
+  revision                   Int                              @default(0)
+  pauseCode                  String?                          @map("pause_code") @db.VarChar(64)
+  leaseOwner                 String?                          @map("lease_owner") @db.VarChar(120)
+  leaseToken                 String?                          @map("lease_token") @db.Uuid
+  leaseUntil                 DateTime?                        @map("lease_until") @db.Timestamptz(6)
+  createdAt                  DateTime                         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                  DateTime                         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant                     Tenant                           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  creator                    User                             @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  creatorMembership          Membership                       @relation("BuyerDiscoveryScheduleCreatorMembership", fields: [tenantId, createdById], references: [tenantId, userId], onDelete: Restrict)
+  occurrences                BuyerDiscoveryScheduleOccurrence[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, nextOccurrenceAt])
+  @@index([status, nextOccurrenceAt, leaseUntil])
+  @@map("buyer_discovery_schedules")
+}
+
+model BuyerDiscoveryScheduleOccurrence {
+  id                         String                                  @id @db.Uuid
+  tenantId                   String                                  @map("tenant_id") @db.Uuid
+  scheduleId                 String                                  @map("schedule_id") @db.Uuid
+  revision                   Int
+  scheduledFor               DateTime                                @map("scheduled_for") @db.Timestamptz(6)
+  outcome                    BuyerDiscoveryScheduleOccurrenceOutcome
+  admittedDiscoveryRequestId String?                                 @map("admitted_discovery_request_id") @db.Uuid
+  admittedBackgroundJobId    String?                                 @map("admitted_background_job_id") @db.Uuid
+  definitionFingerprint      String                                  @map("definition_fingerprint") @db.Char(64)
+  requestTemplateFingerprint String                                  @map("request_template_fingerprint") @db.Char(64)
+  createdAt                  DateTime                                @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant                     Tenant                                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  schedule                   BuyerDiscoverySchedule                  @relation(fields: [tenantId, scheduleId], references: [tenantId, id], onDelete: Restrict)
+  admittedDiscoveryRequest   BuyerDiscoveryRequest?                  @relation(fields: [tenantId, admittedDiscoveryRequestId], references: [tenantId, id], onDelete: Restrict)
+  admittedBackgroundJob      BackgroundJob?                          @relation(fields: [tenantId, admittedBackgroundJobId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, scheduleId, scheduledFor])
+  @@unique([tenantId, admittedDiscoveryRequestId])
+  @@unique([tenantId, admittedBackgroundJobId])
+  @@index([tenantId, scheduleId, scheduledFor(sort: Desc)])
+  @@map("buyer_discovery_schedule_occurrences")
 }
 
 model BuyerDiscoveryProviderExecution {

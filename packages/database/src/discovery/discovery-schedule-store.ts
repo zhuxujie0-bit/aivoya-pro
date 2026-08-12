@@ -1,0 +1,592 @@
+import {
+  buyerDiscoveryScheduleCreateSchema,
+  buyerDiscoveryScheduleDefinitionSchema,
+  buyerDiscoveryScheduleRequestTemplateSchema,
+  type BuyerDiscoveryScheduleCreate,
+  type BuyerDiscoveryScheduleDefinition,
+  type BuyerDiscoveryScheduleRequestTemplate,
+} from '@aivoya/contracts'
+
+import { Prisma, type BuyerDiscoverySchedule } from '../generated/prisma/client.js'
+import { canonicalValueHash } from '../idempotency/canonical-request.js'
+import type { TenantTransactionContext } from '../tenant-transaction.js'
+import {
+  discoveryScheduleOccurrenceIdentities,
+  nextDiscoveryScheduleOccurrence,
+} from './discovery-schedule-time.js'
+
+export type DiscoveryScheduleStatus = 'ACTIVE' | 'PAUSED' | 'DISABLED' | 'COMPLETED'
+export type DiscoveryScheduleKind = 'ONCE' | 'DAILY' | 'WEEKLY'
+export type DiscoveryScheduleOccurrenceOutcome = 'ADMITTED' | 'SKIPPED_CAPACITY' | 'SKIPPED_RATE_LIMIT'
+
+export type DiscoveryScheduleStoreErrorCode =
+  | 'DISCOVERY_SCHEDULE_INVALID_INPUT'
+  | 'DISCOVERY_SCHEDULE_SCOPE_MISMATCH'
+  | 'DISCOVERY_SCHEDULE_PAST_ONCE'
+  | 'DISCOVERY_SCHEDULE_CONFLICT'
+  | 'DISCOVERY_SCHEDULE_NOT_FOUND'
+  | 'DISCOVERY_SCHEDULE_NOT_RESUMABLE'
+  | 'DISCOVERY_SCHEDULE_LEASE_LOST'
+  | 'DISCOVERY_SCHEDULE_UNSUPPORTED_POLICY_FAILURE'
+  | 'DISCOVERY_SCHEDULE_UNAVAILABLE'
+  | 'REQUESTER_INACTIVE'
+
+export class DiscoveryScheduleStoreError extends Error {
+  constructor(readonly code: DiscoveryScheduleStoreErrorCode) {
+    super(code)
+    this.name = 'DiscoveryScheduleStoreError'
+  }
+}
+
+export type DiscoveryScheduleRecord = Readonly<{
+  id: string
+  tenantId: string
+  createdById: string
+  status: DiscoveryScheduleStatus
+  scheduleKind: DiscoveryScheduleKind
+  definition: BuyerDiscoveryScheduleDefinition
+  definitionFingerprint: string
+  requestTemplate: BuyerDiscoveryScheduleRequestTemplate
+  requestTemplateFingerprint: string
+  maxAttempts: number
+  nextOccurrenceAt: Date | null
+  lastOccurrenceAt: Date | null
+  revision: number
+  pauseCode: string | null
+  leaseOwner: string | null
+  leaseToken: string | null
+  leaseUntil: Date | null
+  createdAt: Date
+  updatedAt: Date
+}>
+
+export type DiscoveryScheduleClaim = Readonly<{
+  scheduleId: string
+  tenantId: string
+  createdById: string
+  revision: number
+  scheduledFor: Date
+  leaseOwner: string
+  leaseToken: string
+  leaseUntil: Date
+  scheduleKind: DiscoveryScheduleKind
+  definition: BuyerDiscoveryScheduleDefinition
+  definitionFingerprint: string
+  requestTemplate: BuyerDiscoveryScheduleRequestTemplate
+  requestTemplateFingerprint: string
+  maxAttempts: number
+}>
+
+export type DiscoveryScheduleOccurrenceIdentities = Readonly<{
+  occurrenceId: string
+  discoveryRequestId: string
+  jobId: string
+}>
+
+export type DiscoverySchedulePolicyFailureCode =
+  | 'DISCOVERY_QUOTA_EXCEEDED'
+  | 'DISCOVERY_RATE_LIMITED'
+  | 'DISCOVERY_FEATURE_DISABLED'
+  | 'DISCOVERY_QUOTA_NOT_CONFIGURED'
+  | 'DISCOVERY_RATE_LIMIT_NOT_CONFIGURED'
+  | 'REQUESTER_INACTIVE'
+
+type ScheduleIdentity = Readonly<{ tenantId: string; scheduleId: string }>
+
+type RawClaim = Readonly<{
+  scheduleId: string
+  tenantId: string
+  createdById: string
+  revision: number
+  scheduledFor: Date
+  leaseOwner: string
+  leaseToken: string
+  leaseUntil: Date
+  scheduleKind: DiscoveryScheduleKind
+  definition: Prisma.JsonValue
+  definitionFingerprint: string
+  requestTemplate: Prisma.JsonValue
+  requestTemplateFingerprint: string
+  maxAttempts: number
+}>
+
+export class DiscoveryScheduleStore {
+  async create(
+    tx: Prisma.TransactionClient,
+    context: TenantTransactionContext,
+    input: BuyerDiscoveryScheduleCreate,
+    now: Date,
+  ): Promise<{ created: boolean; schedule: DiscoveryScheduleRecord }> {
+    try {
+      assertValidDate(now)
+      const parsed = buyerDiscoveryScheduleCreateSchema.safeParse(input)
+      if (!parsed.success) {
+        if (isPastOnce(input, now)) throw failure('DISCOVERY_SCHEDULE_PAST_ONCE')
+        throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
+      }
+      if (context.tenantId !== parsed.data.tenantId || context.actorId !== parsed.data.createdById) {
+        throw failure('DISCOVERY_SCHEDULE_SCOPE_MISMATCH')
+      }
+      if (parsed.data.definition.kind === 'ONCE'
+        && new Date(parsed.data.definition.runAt).getTime() <= now.getTime()) {
+        throw failure('DISCOVERY_SCHEDULE_PAST_ONCE')
+      }
+      await this.requireActiveRequester(tx, parsed.data.tenantId, parsed.data.createdById)
+
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scheduleLockKey(parsed.data)}, ${0n}))`
+      const existing = await tx.buyerDiscoverySchedule.findFirst({
+        where: { tenantId: parsed.data.tenantId, id: parsed.data.id },
+      })
+      const definitionFingerprint = canonicalValueHash(parsed.data.definition)
+      const requestTemplateFingerprint = canonicalValueHash(parsed.data.requestTemplate)
+      if (existing) {
+        const schedule = hydrateSchedule(existing)
+        if (schedule.createdById !== parsed.data.createdById
+          || schedule.scheduleKind !== parsed.data.definition.kind
+          || schedule.definitionFingerprint !== definitionFingerprint
+          || schedule.requestTemplateFingerprint !== requestTemplateFingerprint
+          || schedule.maxAttempts !== parsed.data.maxAttempts) {
+          throw failure('DISCOVERY_SCHEDULE_CONFLICT')
+        }
+        return { created: false, schedule }
+      }
+
+      const nextOccurrenceAt = parsed.data.definition.kind === 'ONCE'
+        ? new Date(parsed.data.definition.runAt)
+        : nextDiscoveryScheduleOccurrence(parsed.data.definition, now)
+      if (!nextOccurrenceAt) throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
+      const created = await tx.buyerDiscoverySchedule.create({
+        data: {
+          id: parsed.data.id,
+          tenantId: parsed.data.tenantId,
+          createdById: parsed.data.createdById,
+          status: 'ACTIVE',
+          scheduleKind: parsed.data.definition.kind,
+          definition: parsed.data.definition as Prisma.InputJsonValue,
+          definitionFingerprint,
+          requestTemplate: parsed.data.requestTemplate as Prisma.InputJsonValue,
+          requestTemplateFingerprint,
+          maxAttempts: parsed.data.maxAttempts,
+          nextOccurrenceAt,
+          revision: 0,
+        },
+      })
+      return { created: true, schedule: hydrateSchedule(created) }
+    } catch (error: unknown) {
+      throw sanitize(error)
+    }
+  }
+
+  async findById(tx: Prisma.TransactionClient, input: ScheduleIdentity): Promise<DiscoveryScheduleRecord | null> {
+    try {
+      assertIdentity(input)
+      const row = await tx.buyerDiscoverySchedule.findFirst({
+        where: { tenantId: input.tenantId, id: input.scheduleId },
+      })
+      return row ? hydrateSchedule(row) : null
+    } catch (error: unknown) {
+      throw sanitize(error)
+    }
+  }
+
+  async claimDue(tx: Prisma.TransactionClient, input: Readonly<{
+    tenantId: string
+    owner: string
+    now: Date
+    leaseMs: number
+    limit: number
+  }>): Promise<DiscoveryScheduleClaim[]> {
+    try {
+      if (!isUuid(input.tenantId)
+        || typeof input.owner !== 'string' || input.owner.length < 1 || input.owner.length > 120
+        || !Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 100
+        || !Number.isSafeInteger(input.leaseMs) || input.leaseMs <= 0) {
+        throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
+      }
+      assertValidDate(input.now)
+      const leaseUntil = new Date(input.now.getTime() + input.leaseMs)
+      assertValidDate(leaseUntil)
+      const rows = await tx.$queryRaw<RawClaim[]>(Prisma.sql`
+        WITH candidates AS (
+          SELECT id
+          FROM buyer_discovery_schedules
+          WHERE tenant_id = ${input.tenantId}::uuid
+            AND status = 'ACTIVE'
+            AND next_occurrence_at <= ${input.now}
+            AND (lease_until IS NULL OR lease_until <= ${input.now})
+          ORDER BY next_occurrence_at, created_at, id
+          FOR UPDATE SKIP LOCKED
+          LIMIT ${input.limit}
+        )
+        UPDATE buyer_discovery_schedules AS schedule
+        SET lease_owner = ${input.owner},
+            lease_token = gen_random_uuid(),
+            lease_until = ${leaseUntil},
+            updated_at = ${input.now}
+        FROM candidates
+        WHERE schedule.id = candidates.id
+          AND schedule.tenant_id = ${input.tenantId}::uuid
+        RETURNING schedule.id AS "scheduleId",
+          schedule.tenant_id AS "tenantId",
+          schedule.created_by_id AS "createdById",
+          schedule.revision,
+          schedule.next_occurrence_at AS "scheduledFor",
+          schedule.lease_owner AS "leaseOwner",
+          schedule.lease_token AS "leaseToken",
+          schedule.lease_until AS "leaseUntil",
+          schedule.schedule_kind AS "scheduleKind",
+          schedule.definition,
+          schedule.definition_fingerprint AS "definitionFingerprint",
+          schedule.request_template AS "requestTemplate",
+          schedule.request_template_fingerprint AS "requestTemplateFingerprint",
+          schedule.max_attempts AS "maxAttempts"
+      `)
+      return rows.map(hydrateClaim)
+    } catch (error: unknown) {
+      throw sanitize(error)
+    }
+  }
+
+  async assertActiveRequester(tx: Prisma.TransactionClient, claim: DiscoveryScheduleClaim): Promise<void> {
+    try {
+      assertClaim(claim)
+      await this.requireActiveRequester(tx, claim.tenantId, claim.createdById)
+    } catch (error: unknown) {
+      throw sanitize(error)
+    }
+  }
+
+  async recordAdmitted(
+    tx: Prisma.TransactionClient,
+    claim: DiscoveryScheduleClaim,
+    identities: DiscoveryScheduleOccurrenceIdentities,
+    now: Date,
+  ): Promise<void> {
+    try {
+      assertClaim(claim)
+      assertValidDate(now)
+      if (!isUuid(identities.occurrenceId)
+        || !isUuid(identities.discoveryRequestId)
+        || !isUuid(identities.jobId)) throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
+      await this.advanceClaim(tx, claim, now)
+      await tx.buyerDiscoveryScheduleOccurrence.create({
+        data: {
+          id: identities.occurrenceId,
+          tenantId: claim.tenantId,
+          scheduleId: claim.scheduleId,
+          revision: claim.revision,
+          scheduledFor: claim.scheduledFor,
+          outcome: 'ADMITTED',
+          admittedDiscoveryRequestId: identities.discoveryRequestId,
+          admittedBackgroundJobId: identities.jobId,
+          definitionFingerprint: claim.definitionFingerprint,
+          requestTemplateFingerprint: claim.requestTemplateFingerprint,
+          createdAt: now,
+        },
+      })
+    } catch (error: unknown) {
+      throw sanitize(error)
+    }
+  }
+
+  async settlePolicyFailure(
+    tx: Prisma.TransactionClient,
+    claim: DiscoveryScheduleClaim,
+    code: DiscoverySchedulePolicyFailureCode,
+    now: Date,
+  ): Promise<'SKIPPED' | 'PAUSED'> {
+    try {
+      assertClaim(claim)
+      assertValidDate(now)
+      const pauseCode = policyPauseCode(code)
+      if (pauseCode) {
+        const changed = await tx.buyerDiscoverySchedule.updateMany({
+          where: fencedClaimWhere(claim, now),
+          data: {
+            status: 'PAUSED', pauseCode,
+            leaseOwner: null, leaseToken: null, leaseUntil: null,
+            updatedAt: now,
+          },
+        })
+        if (changed.count !== 1) throw failure('DISCOVERY_SCHEDULE_LEASE_LOST')
+        return 'PAUSED'
+      }
+
+      const outcome = policySkipOutcome(code)
+      if (!outcome) throw failure('DISCOVERY_SCHEDULE_UNSUPPORTED_POLICY_FAILURE')
+      await this.advanceClaim(tx, claim, now)
+      await tx.buyerDiscoveryScheduleOccurrence.create({
+        data: {
+          id: discoveryScheduleOccurrenceIdentities({
+            tenantId: claim.tenantId,
+            scheduleId: claim.scheduleId,
+            revision: claim.revision,
+            scheduledFor: claim.scheduledFor,
+          }).occurrenceId,
+          tenantId: claim.tenantId,
+          scheduleId: claim.scheduleId,
+          revision: claim.revision,
+          scheduledFor: claim.scheduledFor,
+          outcome,
+          definitionFingerprint: claim.definitionFingerprint,
+          requestTemplateFingerprint: claim.requestTemplateFingerprint,
+          createdAt: now,
+        },
+      })
+      return 'SKIPPED'
+    } catch (error: unknown) {
+      throw sanitize(error)
+    }
+  }
+
+  async pause(tx: Prisma.TransactionClient, input: ScheduleIdentity): Promise<DiscoveryScheduleRecord> {
+    try {
+      const schedule = await this.requireSchedule(tx, input)
+      if (schedule.status === 'DISABLED' || schedule.status === 'COMPLETED') {
+        throw failure('DISCOVERY_SCHEDULE_NOT_RESUMABLE')
+      }
+      const changed = await tx.buyerDiscoverySchedule.updateMany({
+        where: { tenantId: input.tenantId, id: input.scheduleId, status: { in: ['ACTIVE', 'PAUSED'] } },
+        data: {
+          status: 'PAUSED', pauseCode: 'MANUAL',
+          leaseOwner: null, leaseToken: null, leaseUntil: null,
+        },
+      })
+      if (changed.count !== 1) throw failure('DISCOVERY_SCHEDULE_CONFLICT')
+      return this.requireSchedule(tx, input)
+    } catch (error: unknown) {
+      throw sanitize(error)
+    }
+  }
+
+  async resume(
+    tx: Prisma.TransactionClient,
+    input: ScheduleIdentity,
+    now: Date,
+  ): Promise<DiscoveryScheduleRecord> {
+    try {
+      assertValidDate(now)
+      const schedule = await this.requireSchedule(tx, input)
+      if (schedule.status === 'DISABLED' || schedule.status === 'COMPLETED') {
+        throw failure('DISCOVERY_SCHEDULE_NOT_RESUMABLE')
+      }
+      await this.requireActiveRequester(tx, schedule.tenantId, schedule.createdById)
+      if (schedule.status === 'ACTIVE') return schedule
+      const nextOccurrenceAt = schedule.scheduleKind === 'ONCE'
+        ? new Date((schedule.definition as Extract<BuyerDiscoveryScheduleDefinition, { kind: 'ONCE' }>).runAt)
+        : nextDiscoveryScheduleOccurrence(schedule.definition, now)
+      if (!nextOccurrenceAt) throw failure('DISCOVERY_SCHEDULE_NOT_RESUMABLE')
+      const changed = await tx.buyerDiscoverySchedule.updateMany({
+        where: { tenantId: input.tenantId, id: input.scheduleId, status: 'PAUSED' },
+        data: {
+          status: 'ACTIVE', pauseCode: null, nextOccurrenceAt,
+          leaseOwner: null, leaseToken: null, leaseUntil: null,
+          updatedAt: now,
+        },
+      })
+      if (changed.count !== 1) throw failure('DISCOVERY_SCHEDULE_CONFLICT')
+      return this.requireSchedule(tx, input)
+    } catch (error: unknown) {
+      throw sanitize(error)
+    }
+  }
+
+  async disable(tx: Prisma.TransactionClient, input: ScheduleIdentity): Promise<DiscoveryScheduleRecord> {
+    try {
+      const schedule = await this.requireSchedule(tx, input)
+      if (schedule.status === 'DISABLED') return schedule
+      const changed = await tx.buyerDiscoverySchedule.updateMany({
+        where: { tenantId: input.tenantId, id: input.scheduleId, status: { not: 'DISABLED' } },
+        data: {
+          status: 'DISABLED', pauseCode: null, nextOccurrenceAt: null,
+          leaseOwner: null, leaseToken: null, leaseUntil: null,
+        },
+      })
+      if (changed.count !== 1) throw failure('DISCOVERY_SCHEDULE_CONFLICT')
+      return this.requireSchedule(tx, input)
+    } catch (error: unknown) {
+      throw sanitize(error)
+    }
+  }
+
+  private async requireSchedule(
+    tx: Prisma.TransactionClient,
+    input: ScheduleIdentity,
+  ): Promise<DiscoveryScheduleRecord> {
+    assertIdentity(input)
+    const row = await tx.buyerDiscoverySchedule.findFirst({
+      where: { tenantId: input.tenantId, id: input.scheduleId },
+    })
+    if (!row) throw failure('DISCOVERY_SCHEDULE_NOT_FOUND')
+    return hydrateSchedule(row)
+  }
+
+  private async requireActiveRequester(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    createdById: string,
+  ): Promise<void> {
+    const membership = await tx.membership.findFirst({
+      where: {
+        tenantId,
+        userId: createdById,
+        status: 'ACTIVE',
+        tenant: { status: 'ACTIVE' },
+        user: { status: 'ACTIVE' },
+      },
+      select: { id: true },
+    })
+    if (!membership) throw failure('REQUESTER_INACTIVE')
+  }
+
+  private async advanceClaim(
+    tx: Prisma.TransactionClient,
+    claim: DiscoveryScheduleClaim,
+    now: Date,
+  ): Promise<void> {
+    const oneTime = claim.scheduleKind === 'ONCE'
+    const nextOccurrenceAt = oneTime ? null : nextDiscoveryScheduleOccurrence(claim.definition, now)
+    if (!oneTime && !nextOccurrenceAt) throw failure('DISCOVERY_SCHEDULE_UNAVAILABLE')
+    const changed = await tx.buyerDiscoverySchedule.updateMany({
+      where: fencedClaimWhere(claim, now),
+      data: {
+        status: oneTime ? 'COMPLETED' : 'ACTIVE',
+        nextOccurrenceAt,
+        lastOccurrenceAt: claim.scheduledFor,
+        pauseCode: null,
+        leaseOwner: null,
+        leaseToken: null,
+        leaseUntil: null,
+        updatedAt: now,
+      },
+    })
+    if (changed.count !== 1) throw failure('DISCOVERY_SCHEDULE_LEASE_LOST')
+  }
+}
+
+function fencedClaimWhere(claim: DiscoveryScheduleClaim, now: Date) {
+  return {
+    tenantId: claim.tenantId,
+    id: claim.scheduleId,
+    status: 'ACTIVE' as const,
+    revision: claim.revision,
+    nextOccurrenceAt: { equals: claim.scheduledFor },
+    leaseOwner: claim.leaseOwner,
+    leaseToken: claim.leaseToken,
+    leaseUntil: { equals: claim.leaseUntil, gt: now },
+  }
+}
+
+function hydrateSchedule(row: BuyerDiscoverySchedule): DiscoveryScheduleRecord {
+  return {
+    ...row,
+    status: row.status as DiscoveryScheduleStatus,
+    scheduleKind: row.scheduleKind as DiscoveryScheduleKind,
+    definition: parseStoredDefinition(row.definition),
+    requestTemplate: parseStoredRequestTemplate(row.requestTemplate),
+  }
+}
+
+function hydrateClaim(row: RawClaim): DiscoveryScheduleClaim {
+  assertValidDate(row.scheduledFor)
+  assertValidDate(row.leaseUntil)
+  if (!isUuid(row.scheduleId) || !isUuid(row.tenantId) || !isUuid(row.createdById)
+    || !isUuid(row.leaseToken) || typeof row.leaseOwner !== 'string' || row.leaseOwner.length < 1) {
+    throw failure('DISCOVERY_SCHEDULE_UNAVAILABLE')
+  }
+  return {
+    ...row,
+    definition: parseStoredDefinition(row.definition),
+    requestTemplate: parseStoredRequestTemplate(row.requestTemplate),
+  }
+}
+
+function parseStoredDefinition(value: Prisma.JsonValue): BuyerDiscoveryScheduleDefinition {
+  if (isPlainRecord(value)
+    && value.kind === 'ONCE'
+    && typeof value.runAt === 'string'
+    && Object.keys(value).sort().join(',') === 'kind,runAt'
+    && /(?:Z|[+-]\d{2}:\d{2})$/u.test(value.runAt)
+    && Number.isFinite(new Date(value.runAt).getTime())) {
+    return { kind: 'ONCE', runAt: value.runAt }
+  }
+  const parsed = buyerDiscoveryScheduleDefinitionSchema.safeParse(value)
+  if (!parsed.success) throw failure('DISCOVERY_SCHEDULE_UNAVAILABLE')
+  return parsed.data
+}
+
+function parseStoredRequestTemplate(value: Prisma.JsonValue): BuyerDiscoveryScheduleRequestTemplate {
+  const parsed = buyerDiscoveryScheduleRequestTemplateSchema.safeParse(value)
+  if (!parsed.success) throw failure('DISCOVERY_SCHEDULE_UNAVAILABLE')
+  return parsed.data
+}
+
+function assertIdentity(input: ScheduleIdentity): void {
+  if (!isUuid(input.tenantId) || !isUuid(input.scheduleId)) {
+    throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
+  }
+}
+
+function assertClaim(claim: DiscoveryScheduleClaim): void {
+  if (!isUuid(claim.tenantId) || !isUuid(claim.scheduleId) || !isUuid(claim.createdById)
+    || !isUuid(claim.leaseToken) || typeof claim.leaseOwner !== 'string' || claim.leaseOwner.length < 1
+    || !Number.isSafeInteger(claim.revision) || claim.revision < 0) {
+    throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
+  }
+  assertValidDate(claim.scheduledFor)
+  assertValidDate(claim.leaseUntil)
+}
+
+function assertValidDate(value: Date): void {
+  if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
+    throw failure('DISCOVERY_SCHEDULE_INVALID_INPUT')
+  }
+}
+
+function isPastOnce(input: BuyerDiscoveryScheduleCreate, now: Date): boolean {
+  const definition = input?.definition
+  if (!definition || definition.kind !== 'ONCE' || typeof definition.runAt !== 'string') return false
+  const runAt = new Date(definition.runAt)
+  return Number.isFinite(runAt.getTime()) && runAt.getTime() <= now.getTime()
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === 'string'
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)
+}
+
+function isPlainRecord(value: unknown): value is Record<string, Prisma.JsonValue> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function scheduleLockKey(input: BuyerDiscoveryScheduleCreate): string {
+  return `buyer-discovery-schedule:${input.tenantId}:${input.id}`
+}
+
+function policyPauseCode(code: DiscoverySchedulePolicyFailureCode): string | null {
+  switch (code) {
+    case 'DISCOVERY_FEATURE_DISABLED': return 'FEATURE_DISABLED'
+    case 'DISCOVERY_QUOTA_NOT_CONFIGURED':
+    case 'DISCOVERY_RATE_LIMIT_NOT_CONFIGURED': return 'ADMISSION_NOT_CONFIGURED'
+    case 'REQUESTER_INACTIVE': return 'REQUESTER_INACTIVE'
+    default: return null
+  }
+}
+
+function policySkipOutcome(code: DiscoverySchedulePolicyFailureCode): DiscoveryScheduleOccurrenceOutcome | null {
+  switch (code) {
+    case 'DISCOVERY_QUOTA_EXCEEDED': return 'SKIPPED_CAPACITY'
+    case 'DISCOVERY_RATE_LIMITED': return 'SKIPPED_RATE_LIMIT'
+    default: return null
+  }
+}
+
+function failure(code: DiscoveryScheduleStoreErrorCode): DiscoveryScheduleStoreError {
+  return new DiscoveryScheduleStoreError(code)
+}
+
+function sanitize(error: unknown): DiscoveryScheduleStoreError {
+  return error instanceof DiscoveryScheduleStoreError
+    ? error
+    : failure('DISCOVERY_SCHEDULE_UNAVAILABLE')
+}
