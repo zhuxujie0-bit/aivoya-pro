@@ -36,6 +36,7 @@ import { DocumentExtractorRegistry } from './extractors/extractor-registry.js'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
 import { AgentMemoryRuntime } from './agents/agent-memory-runtime.js'
 import { AgentMemoryEventProjector } from './agents/agent-memory-event-projector.js'
+import { StaticEvidenceAuthorityRegistry } from './agents/evidence-authority-registry.js'
 import { KnowledgeEvidenceAuthority } from './agents/knowledge-evidence-authority.js'
 import { MemoryEventProjectorCoordinator } from './agents/memory-event-projector-coordinator.js'
 import { createMemoryEventProjectorRuntime } from './agents/memory-event-projector-runtime.js'
@@ -107,9 +108,10 @@ await runWorkerStartupBoundary(async () => {
     : undefined
   const knowledgeMemoryData = new PrismaKnowledgeMemoryData('xiwei', database)
   const knowledgeEvidenceAuthority = new KnowledgeEvidenceAuthority(knowledgeMemoryData)
+  const evidenceAuthorities = new StaticEvidenceAuthorityRegistry([knowledgeEvidenceAuthority])
   const memoryRegistry = new AgentMemoryRegistry(
     [createXiweiMemoryRegistration(knowledgeMemoryData)],
-    [knowledgeEvidenceAuthority.authorityId],
+    evidenceAuthorities.authorityIds(),
   )
   const memoryGateway = createMemoryGateway(config)
   const agentMemory = memoryGateway
@@ -121,7 +123,7 @@ await runWorkerStartupBoundary(async () => {
   const memoryRuntime = createMemoryRuntime(config, reporter)
   const memoryEventProjector = memoryGateway
     ? createMemoryEventProjectionRuntime(
-      config, reporter, memoryGateway, memoryRegistry, knowledgeEvidenceAuthority, database,
+      config, reporter, memoryGateway, memoryRegistry, evidenceAuthorities, database,
     )
     : undefined
   const textGeneration = llm ? createTextGenerationProcessor(config, llm) : undefined
@@ -277,7 +279,7 @@ function createMemoryEventProjectionRuntime(
   reporter: ErrorReporter,
   gateway: DefaultMemoryGateway,
   registry: AgentMemoryRegistry,
-  knowledgeEvidenceAuthority: KnowledgeEvidenceAuthority,
+  evidenceAuthorities: StaticEvidenceAuthorityRegistry,
   database: ReturnType<typeof getPrismaClient>,
 ): DependencyProbe {
   const receipts = new PrismaAgentMemoryReceipts(`memory-projector-${randomUUID()}`, database)
@@ -288,14 +290,7 @@ function createMemoryEventProjectionRuntime(
     projector: new AgentMemoryEventProjector({
       ...receipts.projectorDependencies(),
       gateway,
-      authorities: {
-        get: (authorityId) => {
-          if (authorityId !== knowledgeEvidenceAuthority.authorityId) {
-            throw new Error('MEMORY_EVIDENCE_AUTHORITY_NOT_REGISTERED')
-          }
-          return knowledgeEvidenceAuthority
-        },
-      },
+      authorities: evidenceAuthorities,
       onTelemetry: emitAgentMemoryTelemetry,
     }),
     batchSize: Math.min(config.reliability.eventBatchSize, 100),
