@@ -319,6 +319,33 @@ describe('competitive displacement contracts', () => {
     }).success).toBe(false)
   })
 
+  it('preserves STALE finding values while keeping stale comparisons as gaps', () => {
+    const staleFinding = {
+      kind: 'GAP' as const,
+      criterionKey: criterion.key,
+      rule: criterion.rule,
+      sellerState: 'STALE' as const,
+      incumbentState: 'OBSERVED' as const,
+      sellerValue: observedRangeFact.value,
+      incumbentValue: observedRangeFact.value,
+      evidenceRefs,
+      explanation: 'The seller capacity value is historical and no longer current.',
+      gap: { reason: 'The seller capacity evidence is stale.', affectedSide: 'SELLER' as const },
+    }
+
+    expect(competitiveDisplacementFindingSchema.safeParse(staleFinding).success).toBe(true)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...staleFinding,
+      sellerValue: undefined,
+    }).success).toBe(false)
+    expect(competitiveDisplacementFindingSchema.safeParse({
+      ...staleFinding,
+      incumbentState: 'STALE',
+      incumbentValue: undefined,
+      gap: { reason: 'The incumbent capacity evidence is stale.', affectedSide: 'INCUMBENT' },
+    }).success).toBe(false)
+  })
+
   it('requires constraints to be explicit seller-false boolean comparisons', () => {
     const constraint = {
       kind: 'CONSTRAINT' as const,
@@ -403,6 +430,8 @@ describe('competitive displacement contracts', () => {
         rule: criterion.rule,
         sellerState: 'OBSERVED' as const,
         incumbentState: 'OBSERVED' as const,
+        sellerValue: observedRangeFact.value,
+        incumbentValue: observedRangeFact.value,
         evidenceRefs,
         explanation: 'Both parties cover the same production range.',
       }],

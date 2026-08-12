@@ -202,23 +202,29 @@ export const competitiveDisplacementFindingSchema = z.object({
   if (finding.kind !== 'CONSTRAINT' && finding.constraint) {
     context.addIssue({ code: 'custom', path: ['constraint'], message: 'Only CONSTRAINT findings may carry constraint metadata' })
   }
-  const sellerResolved = finding.sellerState === 'OBSERVED' || finding.sellerState === 'INFERRED'
-  const incumbentResolved = finding.incumbentState === 'OBSERVED' || finding.incumbentState === 'INFERRED'
-  if (!sellerResolved && finding.sellerValue !== undefined) {
-    context.addIssue({ code: 'custom', path: ['sellerValue'], message: 'Unresolved seller facts cannot expose a value' })
+  const sellerValueBearing = finding.sellerState === 'OBSERVED'
+    || finding.sellerState === 'INFERRED'
+    || finding.sellerState === 'STALE'
+  const incumbentValueBearing = finding.incumbentState === 'OBSERVED'
+    || finding.incumbentState === 'INFERRED'
+    || finding.incumbentState === 'STALE'
+  const sellerComparisonResolved = finding.sellerState === 'OBSERVED' || finding.sellerState === 'INFERRED'
+  const incumbentComparisonResolved = finding.incumbentState === 'OBSERVED' || finding.incumbentState === 'INFERRED'
+  if (sellerValueBearing !== (finding.sellerValue !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['sellerValue'], message: `${finding.sellerState} seller facts require a value` })
   }
-  if (!incumbentResolved && finding.incumbentValue !== undefined) {
-    context.addIssue({ code: 'custom', path: ['incumbentValue'], message: 'Unresolved incumbent facts cannot expose a value' })
+  if (incumbentValueBearing !== (finding.incumbentValue !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['incumbentValue'], message: `${finding.incumbentState} incumbent facts require a value` })
   }
-  if (finding.kind !== 'GAP' && (!sellerResolved || !incumbentResolved)) {
+  if (finding.kind !== 'GAP' && (!sellerComparisonResolved || !incumbentComparisonResolved)) {
     context.addIssue({ code: 'custom', path: ['kind'], message: 'Unresolved fact states may only produce GAP findings' })
   }
   if (finding.kind === 'GAP' && finding.gap) {
-    const expectedAffectedSide = !sellerResolved && !incumbentResolved
+    const expectedAffectedSide = !sellerComparisonResolved && !incumbentComparisonResolved
       ? 'BOTH'
-      : !sellerResolved
+      : !sellerComparisonResolved
         ? 'SELLER'
-        : !incumbentResolved
+        : !incumbentComparisonResolved
           ? 'INCUMBENT'
           : 'INCOMPATIBLE'
     if (finding.gap.affectedSide !== expectedAffectedSide) {
