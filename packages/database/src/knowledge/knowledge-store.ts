@@ -666,8 +666,9 @@ export class KnowledgeStore {
 function withoutEventPayload(
   metadata: Record<string, unknown> & { eventPayload?: Prisma.InputJsonObject },
 ): Record<string, unknown> {
-  const { eventPayload: _eventPayload, ...rest } = metadata
-  return rest
+  const result = { ...metadata }
+  delete result.eventPayload
+  return result
 }
 
 function extractionResult(input: CommitExtractionInput, versionIds: string[], replayed: boolean) {

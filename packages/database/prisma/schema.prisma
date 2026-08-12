@@ -216,6 +216,13 @@ enum AgentMemoryFeedbackSignal {
   INCORRECT
 }
 
+enum AgentMemoryProjectionStatus {
+  PROCESSING
+  COMPLETED
+  FAILED
+  IGNORED
+}
+
 model User {
   id                String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   emailNormalized   String       @unique @map("email_normalized") @db.VarChar(320)
@@ -258,6 +265,7 @@ model Tenant {
   generationRecords GenerationRecord[]
   agentMemoryRecords AgentMemoryRecord[]
   agentMemoryFeedback AgentMemoryFeedback[]
+  agentMemoryEventProjections AgentMemoryEventProjection[]
 
   @@unique([id, createdById])
   @@map("tenants")
@@ -320,6 +328,28 @@ model AgentMemoryFeedback {
   @@index([tenantId, agentId, createdAt(sort: Desc)])
   @@index([tenantId, bankId, externalMemoryId])
   @@map("agent_memory_feedback")
+}
+
+model AgentMemoryEventProjection {
+  id              String                      @id @default(uuid()) @db.Uuid
+  tenantId        String                      @map("tenant_id") @db.Uuid
+  sourceEventId   String                      @map("source_event_id") @db.Uuid
+  agentId         String                      @map("agent_id") @db.VarChar(120)
+  status          AgentMemoryProjectionStatus @default(PROCESSING)
+  attempts        Int                         @default(0)
+  leaseOwner      String?                     @map("lease_owner") @db.VarChar(120)
+  leaseUntil      DateTime?                   @map("lease_until") @db.Timestamptz(6)
+  failureCode     String?                     @map("failure_code") @db.VarChar(100)
+  ignoredReason   String?                     @map("ignored_reason") @db.VarChar(160)
+  memoryRecordId  String?                     @map("memory_record_id") @db.Uuid
+  createdAt       DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime                    @updatedAt @map("updated_at") @db.Timestamptz(6)
+  completedAt     DateTime?                   @map("completed_at") @db.Timestamptz(6)
+  tenant          Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, sourceEventId, agentId])
+  @@index([tenantId, status, leaseUntil])
+  @@map("agent_memory_event_projections")
 }
 
 model Membership {
