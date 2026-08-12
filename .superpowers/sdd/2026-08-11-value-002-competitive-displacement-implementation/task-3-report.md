@@ -14,9 +14,9 @@ The verified implementation is a pure `competitive-displacement/v1` shadow compa
 
 | Command | Result |
 | --- | --- |
-| `npm test --workspace @aivoya/contracts` | Passed: 19 files, 96 tests. |
-| `npm test --workspace @aivoya/buyer-qualification` | Passed: 21 files, 183 tests. |
-| `npm run test --workspaces --if-present` | Passed: contracts 96, config 14, observability 25, provider SDK 17, database 49, API client 20, agent contracts 16, buyer qualification 183, web 960, API 82, and worker 199. |
+| `npm test --workspace @aivoya/contracts` | Passed: 19 files, 99 tests. Latest contract tests include finding/state semantic invariants. |
+| `npm test --workspace @aivoya/buyer-qualification` | Passed: 21 files, 185 tests. Latest runtime comparator tests include strict unknown-key evidence rejection. |
+| `npm run test --workspaces --if-present` | Most recent controller run passed: contracts 96, config 14, observability 25, provider SDK 17, database 49, API client 20, agent contracts 16, buyer qualification 183, web 960, API 82, and worker 199. Workspace aggregate counts were not rerun after the latest focused tests and remain recorded at those values. |
 | `npm run test` | Previously recorded non-green before workspace suites: 157/159 script tests passed; Docker was unavailable (`spawn docker ENOENT`) and the security smoke reported `SECURITY_BASE_REF_INVALID`. |
 | `npm run lint` | Passed for every workspace with 0 errors and 8 pre-existing web warnings. |
 | `npm run typecheck` | Passed for every workspace. |
@@ -50,4 +50,4 @@ VALUE-002 accepts only explicit structured evidence and exact compatible units/b
 
 ## Concerns
 
-The fresh 2026-08-12 focused and full-workspace verification is green: contracts 19 files/96 tests, buyer qualification 21 files/183 tests, workspace build passed, workspace tests passed the exact package counts above, all workspace typechecks passed, all workspace lints passed with 0 errors and 8 pre-existing web warnings, and both diff checks passed. The separate root script suite remains externally limited by missing Docker (`spawn docker ENOENT`) and `SECURITY_BASE_REF_INVALID`; these root limitations do not change the green workspace verification.
+The fresh 2026-08-12 focused verification is green at contracts 19 files/99 tests and buyer qualification 21 files/185 tests, including the latest contract semantic-invariant and runtime unknown-key tests. The most recent controller full-workspace verification remains green at the package counts recorded above; it was not rerun after the latest focused tests. Its build, typechecks, lints, and diff checks remained green, with 0 lint errors and 8 pre-existing web warnings. The separate root script suite remains externally limited by missing Docker (`spawn docker ENOENT`) and `SECURITY_BASE_REF_INVALID`; these root limitations do not change the recorded green workspace verification.
