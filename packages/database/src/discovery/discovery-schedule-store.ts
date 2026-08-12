@@ -142,6 +142,7 @@ export class DiscoveryScheduleStore {
       const existing = await tx.buyerDiscoverySchedule.findFirst({
         where: { tenantId: parsed.tenantId, id: parsed.id },
       })
+      await this.requireActiveRequester(tx, parsed.tenantId, parsed.createdById)
       const definitionFingerprint = canonicalValueHash(parsed.definition)
       const requestTemplateFingerprint = canonicalValueHash(parsed.requestTemplate)
       if (existing) {
@@ -156,7 +157,6 @@ export class DiscoveryScheduleStore {
         return { created: false, schedule }
       }
 
-      await this.requireActiveRequester(tx, parsed.tenantId, parsed.createdById)
       if (parsed.definition.kind === 'ONCE'
         && new Date(parsed.definition.runAt).getTime() <= now.getTime()) {
         throw failure('DISCOVERY_SCHEDULE_PAST_ONCE')

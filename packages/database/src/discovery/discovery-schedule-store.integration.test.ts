@@ -115,6 +115,43 @@ describe('DiscoveryScheduleStore PostgreSQL 16 lifecycle and security', () => {
     ))).rejects.toMatchObject({ code: 'REQUESTER_INACTIVE' })
   })
 
+  it.each([
+    'SUSPENDED_MEMBERSHIP',
+    'REMOVED_MEMBERSHIP',
+    'SUSPENDED_USER',
+    'SUSPENDED_TENANT',
+  ] as const)('hides existing replay and conflict content from a %s requester', async (inactiveState) => {
+    const seeded = await seedTenant()
+    const input = createInput(seeded.context)
+    await create(seeded, input)
+    if (inactiveState === 'SUSPENDED_USER') {
+      await admin.user.update({ where: { id: seeded.context.actorId }, data: { status: 'SUSPENDED' } })
+    } else if (inactiveState === 'SUSPENDED_TENANT') {
+      await admin.tenant.update({ where: { id: seeded.context.tenantId }, data: { status: 'SUSPENDED' } })
+    } else {
+      await admin.membership.update({
+        where: { tenantId_userId: {
+          tenantId: seeded.context.tenantId,
+          userId: seeded.context.actorId,
+        } },
+        data: { status: inactiveState === 'REMOVED_MEMBERSHIP' ? 'REMOVED' : 'SUSPENDED' },
+      })
+    }
+
+    const results = await Promise.allSettled([
+      transact(seeded.context, (tx) => store.create(tx, seeded.context, structuredClone(input), CLOCK)),
+      transact(seeded.context, (tx) => store.create(tx, seeded.context, {
+        ...input,
+        requestTemplate: {
+          ...input.requestTemplate,
+          searchStrategy: { version: 'search/changed', fingerprint: 'f'.repeat(64) },
+        },
+      }, CLOCK)),
+    ])
+
+    expect(results.map(stableSettlementCode)).toEqual(['REQUESTER_INACTIVE', 'REQUESTER_INACTIVE'])
+  })
+
   it('makes cross-tenant reads, lifecycle writes, and claims invisible through forced RLS', async () => {
     const owner = await seedTenant()
     const outsider = await seedTenant()
@@ -478,4 +515,11 @@ function createInput(
     maxAttempts: 5,
     ...overrides,
   }
+}
+
+function stableSettlementCode(result: PromiseSettledResult<unknown>): string {
+  if (result.status === 'fulfilled') return 'FULFILLED'
+  if (result.reason !== null && typeof result.reason === 'object' && 'code' in result.reason
+    && typeof result.reason.code === 'string') return result.reason.code
+  return 'UNKNOWN_REJECTION'
 }

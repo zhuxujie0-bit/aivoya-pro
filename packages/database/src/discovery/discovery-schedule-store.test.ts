@@ -82,6 +82,24 @@ describe('DiscoveryScheduleStore create', () => {
       wallClock.mockRestore()
     }
   })
+
+  it('does not disclose replay or conflict content after requester authorization becomes inactive', async () => {
+    const tx = memoryTransaction()
+    const store = new DiscoveryScheduleStore()
+    const input = createInput()
+    await store.create(tx as never, context(), input, CLOCK)
+    tx.requesterActive = false
+
+    await expect(store.create(tx as never, context(), structuredClone(input), CLOCK))
+      .rejects.toMatchObject({ code: 'REQUESTER_INACTIVE' })
+    await expect(store.create(tx as never, context(), {
+      ...input,
+      requestTemplate: {
+        ...input.requestTemplate,
+        searchStrategy: { version: 'search/changed', fingerprint: 'f'.repeat(64) },
+      },
+    }, CLOCK)).rejects.toMatchObject({ code: 'REQUESTER_INACTIVE' })
+  })
 })
 
 describe('DiscoveryScheduleStore claiming and lifecycle', () => {
@@ -313,13 +331,14 @@ function memoryTransaction(options: Readonly<{
   }
   const transaction = {
     state,
+    requesterActive: options.requesterActive ?? true,
     rawQueryCount: 0,
     async $executeRaw() { return 0 },
     async $queryRaw() { transaction.rawQueryCount += 1; return [] },
     membership: {
       async findFirst() {
         if (options.requesterFailure !== undefined) throw options.requesterFailure
-        return options.requesterActive === false ? null : { id: randomUUID() }
+        return transaction.requesterActive ? { id: randomUUID() } : null
       },
     },
     buyerDiscoverySchedule: {
