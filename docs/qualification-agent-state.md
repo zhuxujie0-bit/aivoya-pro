@@ -1,11 +1,11 @@
 # Qualification Agent Project State
 
-- Last updated: 2026-08-11 (Asia/Shanghai)
-- Branch: `feat/lieying-live-discovery-20260810`
-- Worktree: `.worktrees/lieying-live-discovery-20260810`
-- Current phase: Lieying live buyer discovery readiness; request-first handoff, inactive provider executors, and provider polling/timeout handling complete
-- Current task: Live discovery item 3 complete — durable Outscraper polling and bounded provider timeouts are implemented but remain unregistered and inactive.
-- Next eligible task: Add tenant feature flags. Production activation remains a separate approval boundary.
+- Last updated: 2026-08-12 (Asia/Shanghai)
+- Branch: `feat/lieying-tenant-flags-20260812`
+- Worktree: `.worktrees/lieying-tenant-flags-20260812`
+- Current phase: Lieying live buyer discovery readiness; tenant rollout flags are complete but inactive, and production activation remains a separate approval boundary.
+- Current task: Live discovery item 4 complete — tenant-scoped flags default-deny live buyer discovery, but no production worker registration activates the path.
+- Next eligible task: Add rate limits and quotas before any live-shadow trial.
 
 ## Completed tasks
 
@@ -35,12 +35,13 @@
 | DISCOVERY-HANDOFF | PASSED | A strict credential-free request contract is accepted atomically with its BackgroundJob, Outbox row, and accepted event. Jobs carry only the request UUID; the worker validates tenant/job ownership before delegation; a canonical run is created only after execution and may bind immutably one-to-one to its request. Request-less D005 shadow persistence remains compatible. |
 | DISCOVERY-LIVE-PROVIDERS | PASSED | Explicitly constructed ImportYeti and Outscraper HTTP executors validate strict provider requests, keep credentials header-only, sanitize credential-bearing failures and abort reasons, reject credential echoes, classify provider status safely, and preserve pending responses. They are worker-local, unregistered, and incapable of CRM, campaign, outreach, or send mutations. |
 | DISCOVERY-LIVE-POLLING | PASSED (inactive) | ImportYeti has a bounded synchronous HTTP deadline. Outscraper now reserves a tenant-scoped durable checkpoint before asynchronous submission, resumes only a known remote request ID, and uses bounded 1/2/4/8-second polling with a four-minute durable deadline. Checkpoints have forced RLS and tenant/request/fingerprint/version fencing; they retain no credentials, headers, payloads, provider URLs, remote prose, or caller abort reasons. No provider executor or checkpoint adapter is registered in production, and this slice cannot create CRM records, campaign enrollment, outreach, or sends. Focused regression: worker 12 files/248 tests, contracts 1/15, and PostgreSQL 16.14 integration 3/29 passed. |
+| DISCOVERY-TENANT-FLAGS | PASSED (inactive) | Tenant-scoped `buyer.discovery.live` flags default-deny when missing or false and require an active tenant plus a matching tenant transaction. The PostgreSQL store has forced RLS; the worker has SELECT only, API/app has no grants, and a direct catalog check found zero PUBLIC privilege entries. The feature gate remains unregistered in production, and no CRM, campaign, outreach, or send capability exists. Focused regression: worker 13 files/263 tests, contracts 1/15, database unit 11/49, and fresh PostgreSQL 16.14 integration 4/33 passed. |
 
 ## In progress
 
 | Task | Status | Evidence |
 | --- | --- | --- |
-| LIEYING-LIVE | IN_PROGRESS | Durable request-first handoff, inactive ImportYeti/Outscraper execution, and provider polling/timeouts are complete. Tenant flags, quotas, schedules, richer progress/cancellation, live-vs-legacy shadow comparison, real-tenant validation, cross-provider resolution, further adapters, and an activation report remain. |
+| LIEYING-LIVE | IN_PROGRESS | Durable request-first handoff, inactive ImportYeti/Outscraper execution, provider polling/timeouts, and tenant default-deny flags are complete. Rate limits and quotas are next; schedules, richer progress/cancellation, live-vs-legacy shadow comparison, real-tenant validation, cross-provider resolution, further adapters, and an activation report remain. |
 
 ## Blocked tasks
 
@@ -120,6 +121,7 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 | 2026-08-11 | Live provider executor final security review | Broad review identified six credential/abort hardening findings. The closure wave added shared endpoint, URL, payload, and encoded-secret guards plus sanitized orchestration cancellation. Final review found zero open Critical, Important, or Minor issues; 16 direct edge probes and 4 files/145 focused tests passed. |
 | 2026-08-11 | Live provider executor final verification | All workspace unit suites passed: contracts 79, config 14, observability 25, provider SDK 17, database 49, API client 20, agent contracts 8, buyer qualification 141, Web 937, API 82, and worker 350. The focused live-discovery gate passed 10 files/183 tests; worker typecheck/lint and committed-range diff check passed. The root script gate remains non-green only for unavailable Docker and the two inherited `.env.example` security-smoke findings recorded above. |
 | 2026-08-11 | DISCOVERY-LIVE-POLLING combined regression/security gate | Worker discovery/processor regression: 12 files/248 tests passed after final deadline-edge regressions; contracts request/jobs: 1/15 passed; worker and database typecheck/lint, Prisma generate/validate, and range diff check passed. Fresh disposable loopback PostgreSQL 16.14 fixture on `127.0.0.1:55437` applied the complete migration chain; provider-execution, discovery-job, and discovery-store integration: 3 files/29 tests passed. Registration, CRM/campaign/outreach/send, and Web-diff scans returned no findings. The root gate remains separately non-green only for unavailable Docker and the inherited `.env.example` security-smoke placeholders. |
+| 2026-08-12 | DISCOVERY-TENANT-FLAGS combined regression/safety gate | Worker discovery/processor regression: 13 files/263 tests; contracts request/jobs: 1/15; database unit: 11/49; Prisma generate/validate, worker/database typecheck, and worker/database lint all passed. A fresh disposable PostgreSQL 16.14 (server version `160014`) loopback fixture at `127.0.0.1:55438` applied the full migration chain; tenant-flag, provider-execution, discovery-job, and discovery-store integration passed 4 files/33 tests. Catalog evidence for `tenant_feature_flags`: forced RLS, zero PUBLIC privilege entries, worker SELECT only, and API/app SELECT/INSERT/UPDATE/DELETE all false. Registration, CRM/campaign/outreach/send, and Web-diff scans returned no findings; committed-range whitespace check passed. The root gate remains separately non-green only for unavailable Docker and the inherited `.env.example` security-smoke placeholders. |
 
 ## Architectural decisions
 
@@ -158,6 +160,7 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 - An empty provider response is retained as a canonical response-envelope evidence record rather than being treated as no evidence or as a candidate.
 - ImportYeti shipment rows may produce non-durable, caller-time-bound relationship timelines. They do not produce “relevant import” purchase-timing signals until deterministic seller-product matching proves relevance.
 - PostgreSQL discovery writes remain opt-in through an explicit persistence port that wraps the existing `DiscoveryStore` in one caller-scoped tenant transaction. No route or worker constructs that port by default.
+- The live-buyer-discovery tenant flag is a worker-read, default-deny policy boundary. A missing, false, foreign-tenant, or inactive-tenant flag cannot enable execution; no production composition root constructs or registers the gate.
 
 ## Known limitations
 
@@ -175,7 +178,7 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 - Committee roles are not inferred from job titles; explicit role evidence is required, so sparse accounts legitimately retain gaps.
 - Account accessibility has no durable persistence or automatic assembler yet; it consumes explicit structured evidence and intentionally does not determine outreach eligibility.
 - VALUE-001 accepts explicit structured range assertions; it does not yet assemble annual demand from trade data because provider completeness is not proven, and free-form quantity/frequency units are compared exactly rather than converted.
-- Live discovery has real provider executor implementations and deliberately inactive durable polling/timeout policy, but no production registration, tenant feature flag, or discovery quota entitlement. Those require explicit runtime and commercial policy decisions.
+- Live discovery has real provider executor implementations, deliberately inactive durable polling/timeout policy, and default-deny tenant feature flags, but no production registration or discovery quota entitlement. Rate limits and quotas require explicit runtime and commercial policy decisions before any live-shadow trial.
 - DISCOVERY-005 does not persist canonical trade evidence because no trade persistence store exists yet; its trade payload and relationship timelines are explicitly labeled non-durable.
 - The `buyer.discovery.v1` durable worker remains unregistered. DISCOVERY-005 and the request-first handoff provide shadow substrate only; they do not activate live provider execution, legacy shadow comparison, or commercial quota/scheduling policy.
 
@@ -184,8 +187,8 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 - The repository's PostgreSQL 16 migration and role-bootstrap conventions remain the correct production compatibility target.
 - Proposed inactive coverage thresholds require real reviewed/outcome data before activation.
 - ImportYeti and other provider payloads must be normalized behind provider-neutral contracts before they affect qualification.
-- Discovery job quota reservation is intentionally left to the future explicit requester/orchestration boundary, following the existing product/content job convention. No entitlement key or commercial quota policy was invented in this backend substrate slice.
+- Discovery job rate-limit and quota reservation are intentionally left to the next explicit requester/orchestration boundary, following the existing product/content job convention. No commercial quota policy was invented in this backend substrate slice.
 
 ## Next action
 
-Continue Lieying live discovery with tenant feature flags while the real ImportYeti and Outscraper executors, durable checkpoint adapter, and polling policy remain explicitly constructed, unregistered, and inactive. Quotas follow before any live-shadow trial. This phase must remain incapable of CRM mutation, campaign enrollment, outreach, or sending. `VALUE-002` remains an independent eligible backend task.
+Continue Lieying live discovery with rate limits and quotas before any live-shadow trial. Tenant flags, real ImportYeti and Outscraper executors, the durable checkpoint adapter, and polling policy remain explicitly constructed but unregistered and inactive. This phase must remain incapable of CRM mutation, campaign enrollment, outreach, or sending. `VALUE-002` remains an independent eligible backend task.
