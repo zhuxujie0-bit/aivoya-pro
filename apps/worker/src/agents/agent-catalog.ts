@@ -25,6 +25,6 @@ export const CORE_AGENTS = Object.freeze({
   fupan: agent('fupan', '复盘', 'outcome analysis'),
 } satisfies Record<CoreAgentId, CoreAgent>)
 
-function agent(id: CoreAgentId, codename: string, responsibility: string): CoreAgent {
+function agent<const T extends CoreAgentId>(id: T, codename: string, responsibility: string): CoreAgent & { id: T } {
   return Object.freeze({ id, codename, responsibility })
 }

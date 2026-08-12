@@ -35,6 +35,11 @@ import { createWorkerBootstrapRuntime } from './bootstrap.js'
 import { DocumentExtractorRegistry } from './extractors/extractor-registry.js'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
 import { AgentMemoryRuntime } from './agents/agent-memory-runtime.js'
+import { MemoryEventProjectorCoordinator } from './agents/memory-event-projector-coordinator.js'
+import { createMemoryEventProjectorRuntime } from './agents/memory-event-projector-runtime.js'
+import { PrismaHumanCorrectionEventSource } from './agents/prisma-human-correction-event-source.js'
+import { PrismaXiweiCorrectionProjectionDependencies } from './agents/xiwei-correction-projection-dependencies.js'
+import { XiweiCorrectionProjector } from './agents/xiwei-correction-projector.js'
 import { createWorkerShutdownOptions, installWorkerShutdown } from './lifecycle/graceful-shutdown.js'
 import { runWorkerStartupBoundary } from './lifecycle/startup-boundary.js'
 import { UploadMaintenance } from './maintenance/upload-maintenance.js'
@@ -93,11 +98,15 @@ await runWorkerStartupBoundary(async () => {
   const llm = config.reliability.workerRoles.includes('processors')
     ? createLlmProvider(config)
     : undefined
-  const agentMemory = createAgentMemoryRuntime(config, reporter)
+  const memoryGateway = createMemoryGateway(config)
+  const agentMemory = memoryGateway ? createAgentMemoryRuntime(memoryGateway, reporter) : undefined
   const productParseRuntime = config.reliability.workerRoles.includes('processors')
     ? createProductParseRuntime(config, llm, agentMemory)
     : undefined
   const memoryRuntime = createMemoryRuntime(config, reporter)
+  const memoryEventProjector = memoryGateway
+    ? createMemoryEventProjectionRuntime(config, reporter, memoryGateway)
+    : undefined
   const textGeneration = llm ? createTextGenerationProcessor(config, llm) : undefined
   const runner = new JobRunner(
     createProcessorRegistry(config.appEnv, {
@@ -138,7 +147,7 @@ await runWorkerStartupBoundary(async () => {
     config,
     resources: [queueResource],
     health: dependencies,
-    workloads: [productParseRuntime, memoryRuntime].filter(
+    workloads: [productParseRuntime, memoryRuntime, memoryEventProjector].filter(
       (workload): workload is DependencyProbe => workload !== undefined,
     ),
     roles,
@@ -198,22 +207,48 @@ function createProductParseRuntime(
   }
 }
 
-function createAgentMemoryRuntime(config: NodeConfig, reporter: ErrorReporter): AgentMemoryRuntime | undefined {
+function createMemoryGateway(config: NodeConfig): DefaultMemoryGateway | undefined {
   const memory = config.memory
   if (!memory.enabled || !memory.hindsightBaseUrl) return undefined
-  return new AgentMemoryRuntime({
-    gateway: new DefaultMemoryGateway({
-      repository: new PrismaMemoryRepository(),
-      engine: new HindsightMemoryEngine({
-        baseUrl: memory.hindsightBaseUrl,
-        ...(memory.hindsightApiToken ? { apiToken: memory.hindsightApiToken } : {}),
-        timeoutMs: memory.timeoutMs,
-      }),
-      router: new MemoryBankRouter(memory.globalBankSeed),
-      businessFacts: new PrismaBusinessFactSource(),
+  return new DefaultMemoryGateway({
+    repository: new PrismaMemoryRepository(),
+    engine: new HindsightMemoryEngine({
+      baseUrl: memory.hindsightBaseUrl,
+      ...(memory.hindsightApiToken ? { apiToken: memory.hindsightApiToken } : {}),
+      timeoutMs: memory.timeoutMs,
     }),
+    router: new MemoryBankRouter(memory.globalBankSeed),
+    businessFacts: new PrismaBusinessFactSource(),
+  })
+}
+
+function createAgentMemoryRuntime(gateway: DefaultMemoryGateway, reporter: ErrorReporter): AgentMemoryRuntime {
+  return new AgentMemoryRuntime({
+    gateway,
     onError: (error) => reporter.capture(new Error(error.code), error),
   })
+}
+
+function createMemoryEventProjectionRuntime(
+  config: NodeConfig,
+  reporter: ErrorReporter,
+  gateway: DefaultMemoryGateway,
+): DependencyProbe {
+  const dependencies = new PrismaXiweiCorrectionProjectionDependencies({
+    leaseOwner: `memory-projector-${randomUUID()}`,
+  })
+  return createMemoryEventProjectorRuntime(new MemoryEventProjectorCoordinator({
+    tenants: new ActiveTenantCatalog(),
+    events: new PrismaHumanCorrectionEventSource(),
+    projector: new XiweiCorrectionProjector({
+      receipts: dependencies,
+      corrections: dependencies,
+      gateway,
+    }),
+    batchSize: Math.min(config.reliability.eventBatchSize, 100),
+    intervalMs: config.memory.consolidationIntervalMs,
+    onError: (error) => reporter.capture(new Error(error.code), error),
+  }))
 }
 
 function createMemoryRuntime(config: NodeConfig, reporter: ErrorReporter): DependencyProbe | undefined {
