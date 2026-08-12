@@ -57,13 +57,24 @@ describe('buyer discovery schedule contracts', () => {
   it.each([
     ['asia/shanghai', 'Asia/Shanghai'],
     ['US/Eastern', 'America/New_York'],
+    ['UTC', 'UTC'],
+    ['Etc/UTC', 'UTC'],
+    ['Etc/GMT', 'UTC'],
   ])('canonicalizes the accepted IANA zone %s', (input, expected) => {
     expect(buyerDiscoveryScheduleDefinitionSchema.parse({
       kind: 'DAILY', timeZone: input, localTime: '09:30',
     })).toEqual({ kind: 'DAILY', timeZone: expected, localTime: '09:30' })
   })
 
-  it.each(['+08:00', 'CST'])('rejects the non-IANA time-zone identifier %s', (timeZone) => {
+  it.each(['DAILY', 'WEEKLY'] as const)('accepts a UTC %s schedule', (kind) => {
+    const parsed = buyerDiscoveryScheduleDefinitionSchema.parse(kind === 'DAILY'
+      ? { kind, timeZone: 'UTC', localTime: '09:30' }
+      : { kind, timeZone: 'Etc/UTC', localTime: '09:30', isoWeekdays: [1, 5] })
+
+    expect(parsed.timeZone).toBe('UTC')
+  })
+
+  it.each(['+08:00', 'CST', 'cst'])('rejects the non-IANA time-zone identifier %s', (timeZone) => {
     expect(() => buyerDiscoveryScheduleDefinitionSchema.parse({
       kind: 'DAILY', timeZone, localTime: '09:30',
     })).toThrow()

@@ -437,14 +437,16 @@ function memoryTransaction(options: Readonly<{
     async $executeRaw() { return 0 },
     async $queryRaw(query: any) {
       transaction.rawQueryCount += 1
-      if (!query?.strings?.join('').includes('clock_timestamp')) return []
+      if (query?.strings?.join('').includes('clock_timestamp')) {
+        const [leaseUntil] = query.values
+        return [{ active: leaseUntil.getTime() > transaction.databaseNow.getTime() }]
+      }
       const row = state.schedule
       const [tenantId, scheduleId, revision, scheduledFor, leaseOwner, leaseToken, leaseUntil] = query.values
       if (!row || row.tenantId !== tenantId || row.id !== scheduleId || row.status !== 'ACTIVE'
         || row.revision !== revision || row.nextOccurrenceAt?.getTime() !== scheduledFor.getTime()
         || row.leaseOwner !== leaseOwner || row.leaseToken !== leaseToken
-        || row.leaseUntil?.getTime() !== leaseUntil.getTime()
-        || row.leaseUntil.getTime() <= transaction.databaseNow.getTime()) return []
+        || row.leaseUntil?.getTime() !== leaseUntil.getTime()) return []
       return [{ id: row.id }]
     },
     membership: {

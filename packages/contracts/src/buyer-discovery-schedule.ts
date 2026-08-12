@@ -9,13 +9,14 @@ import {
 const localTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/u)
 
 const timeZoneSchema = z.string().min(1).max(128).transform((timeZone, context) => {
-  if (!timeZone.includes('/')) {
+  if (/^[+-]\d{2}:\d{2}$/u.test(timeZone)
+    || (!timeZone.includes('/') && timeZone.toUpperCase() !== 'UTC')) {
     context.addIssue({ code: 'custom', message: 'timeZone must be a valid IANA time zone' })
     return z.NEVER
   }
   try {
     const canonical = new Intl.DateTimeFormat(undefined, { timeZone }).resolvedOptions().timeZone
-    if (!canonical.includes('/')) {
+    if (canonical !== 'UTC' && !canonical.includes('/')) {
       context.addIssue({ code: 'custom', message: 'timeZone must be a valid IANA time zone' })
       return z.NEVER
     }

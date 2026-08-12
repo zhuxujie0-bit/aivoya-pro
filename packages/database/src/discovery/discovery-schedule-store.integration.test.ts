@@ -267,6 +267,43 @@ describe('DiscoveryScheduleStore PostgreSQL 16 lifecycle and security', () => {
     ))).rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_LEASE_LOST' })
   })
 
+  it('rejects settlement when its lease expires while waiting for the row lock', async () => {
+    const seeded = await seedTenant()
+    await create(seeded, createInput(seeded.context))
+    const [claimed] = await transact(seeded.context, (tx) => store.claimDue(tx, {
+      tenantId: seeded.context.tenantId, owner: 'lock-wait-scheduler',
+      now: new Date('2035-08-12T02:00:00.000Z'), leaseMs: 60_000, limit: 1,
+    }))
+    let releaseLock!: () => void
+    const holdLock = new Promise<void>((resolve) => { releaseLock = resolve })
+    let lockAcquired!: (leaseUntil: Date) => void
+    const acquired = new Promise<Date>((resolve) => { lockAcquired = resolve })
+    const blocker = admin.$transaction(async (tx) => {
+      const [row] = await tx.$queryRaw<Array<{ leaseUntil: Date }>>`
+        UPDATE buyer_discovery_schedules
+        SET lease_until = date_trunc('milliseconds', clock_timestamp() + interval '300 milliseconds')
+        WHERE tenant_id = ${seeded.context.tenantId}::uuid AND id = ${claimed!.scheduleId}::uuid
+        RETURNING lease_until AS "leaseUntil"
+      `
+      lockAcquired(row!.leaseUntil)
+      await holdLock
+    }, { timeout: 5_000 })
+    const leaseUntil = await acquired
+    const blockedClaim = { ...claimed!, leaseUntil }
+    const settlement = transact(seeded.context, (tx) => store.settlePolicyFailure(
+      tx, blockedClaim, 'DISCOVERY_FEATURE_DISABLED', new Date('2000-01-01T00:00:00.000Z'),
+    ))
+    const settlementExpectation = expect(settlement)
+      .rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_LEASE_LOST' })
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    releaseLock()
+    await blocker
+
+    await settlementExpectation
+    await expect(transact(seeded.context, (tx) => store.findById(tx, identity(seeded, claimed!.scheduleId))))
+      .resolves.toMatchObject({ status: 'ACTIVE', pauseCode: null, leaseToken: claimed!.leaseToken })
+  })
+
   it('pauses, resumes with active requester, disables terminally, and completes one-time skips exactly', async () => {
     const recurringTenant = await seedTenant()
     const recurring = await create(recurringTenant, createInput(recurringTenant.context))

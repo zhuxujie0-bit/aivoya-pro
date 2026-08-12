@@ -51,6 +51,17 @@ describe('nextDiscoveryScheduleOccurrence', () => {
     expect(result?.toISOString()).toBe('2026-08-12T01:30:00.000Z')
   })
 
+  it('calculates daily and weekly schedules in canonical UTC', () => {
+    expect(nextDiscoveryScheduleOccurrence(
+      definition({ kind: 'DAILY', timeZone: 'UTC', localTime: '09:30' }),
+      new Date('2026-08-12T09:00:00.000Z'),
+    )?.toISOString()).toBe('2026-08-12T09:30:00.000Z')
+    expect(nextDiscoveryScheduleOccurrence(
+      definition({ kind: 'WEEKLY', timeZone: 'Etc/UTC', localTime: '09:30', isoWeekdays: [5] }),
+      new Date('2026-08-12T09:00:00.000Z'),
+    )?.toISOString()).toBe('2026-08-14T09:30:00.000Z')
+  })
+
   it('uses the next configured New York weekday in a normal week', () => {
     const result = nextDiscoveryScheduleOccurrence(
       definition({ kind: 'WEEKLY', timeZone: 'America/New_York', localTime: '08:15', isoWeekdays: [1, 3, 5] }),

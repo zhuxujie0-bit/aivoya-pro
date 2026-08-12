@@ -503,10 +503,13 @@ export class DiscoveryScheduleStore {
         AND lease_owner = ${claim.leaseOwner}
         AND lease_token = ${claim.leaseToken}::uuid
         AND lease_until = ${claim.leaseUntil}
-        AND lease_until > clock_timestamp()
       FOR UPDATE
     `)
     if (rows.length !== 1) throw failure('DISCOVERY_SCHEDULE_LEASE_LOST')
+    const [lease] = await tx.$queryRaw<Array<{ active: boolean }>>(Prisma.sql`
+      SELECT ${claim.leaseUntil} > clock_timestamp() AS active
+    `)
+    if (lease?.active !== true) throw failure('DISCOVERY_SCHEDULE_LEASE_LOST')
   }
 }
 
