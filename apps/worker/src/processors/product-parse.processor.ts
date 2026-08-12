@@ -287,7 +287,7 @@ function structuredCompletionInput(
             description: product.description?.slice(0, 4000) ?? null,
           },
           currentEvidenceSegments: segments.map(({ id, text }) => ({ id, text })),
-          historicalExperienceGuidance: memory.memories.map((item) => ({
+          historicalExperienceGuidance: uniqueSourceMemories(memory.memories).map((item) => ({
             memoryId: item.sourceRecordId,
             sourceEventId: item.sourceEventId ?? null,
             guidance: item.text,
@@ -344,7 +344,10 @@ const KNOWLEDGE_EXTRACTION_JSON_SCHEMA = Object.freeze({
         properties: {
           kind: { type: 'string', enum: ['TOLERANCE_EVIDENCE_CONFIRMATION'] },
           field: { type: 'string', minLength: 1, maxLength: 240 },
-          appliedMemoryIds: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'string', format: 'uuid' } },
+          appliedMemoryIds: {
+            type: 'array', minItems: 1, maxItems: 20,
+            items: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },
+          },
           evidenceSegmentIds: {
             type: 'array', minItems: 1, maxItems: 100,
             items: { type: 'string', pattern: '^segment-[0-9]{6}$' },
@@ -502,6 +505,15 @@ function hasExactKeys(value: Record<string, unknown>, expected: readonly string[
 function stringArray(value: unknown, minimum: number, maximum: number): value is string[] {
   return Array.isArray(value) && value.length >= minimum && value.length <= maximum
     && value.every((item) => typeof item === 'string' && item.trim().length > 0)
+}
+
+function uniqueSourceMemories(memories: ContextPack['memories']): ContextPack['memories'] {
+  const bySource = new Map<string, ContextPack['memories'][number]>()
+  for (const memory of memories) {
+    const existing = bySource.get(memory.sourceRecordId)
+    if (!existing || existing.score < memory.score) bySource.set(memory.sourceRecordId, memory)
+  }
+  return [...bySource.values()]
 }
 
 function emptyContextPack(source: ParseSource, context: ProcessorContext): ContextPack {

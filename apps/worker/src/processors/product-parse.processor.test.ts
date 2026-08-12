@@ -154,6 +154,28 @@ describe('ProductParseProcessor', () => {
     expect(prompt).toContain('"historicalExperienceGuidance":[]')
   })
 
+  it('injects one guidance item when Hindsight returns Experience and Observation for the same source memory', async () => {
+    const sourceRecordId = randomUUID()
+    const recalled = {
+      bankId: 'private-bank',
+      sourceRecordId,
+      sourceEventId: randomUUID(),
+      evidenceRefs: [],
+      text: 'Confirm tolerance fields from current Evidence rather than transferring old values.',
+      score: 0.99,
+    }
+    const fixture = createFixture({ memories: [
+      { ...recalled, id: 'experience-unit', type: 'experience' },
+      { ...recalled, id: 'observation-unit', type: 'observation', score: 0.98 },
+    ] })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))
+
+    const prompt = JSON.parse(fixture.llm.completeStructured.mock.calls[0]![0].messages[1]!.content)
+    expect(prompt.historicalExperienceGuidance).toEqual([expect.objectContaining({ memoryId: sourceRecordId })])
+  })
+
   it('rejects a decision path that claims an un-recalled memory or non-current Evidence', async () => {
     const fixture = createFixture({
       modelValue: {
