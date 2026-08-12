@@ -16,11 +16,11 @@ The verified implementation is a pure `competitive-displacement/v1` shadow compa
 | --- | --- |
 | `npm test --workspace @aivoya/contracts` | Passed: 19 files, 96 tests. |
 | `npm test --workspace @aivoya/buyer-qualification` | Passed: 21 files, 183 tests. |
-| `npm run test --workspaces --if-present` | Current full workspace rerun is pending controller recording. The previously recorded broader run had three unrelated five-second timeouts in the web workspace: Inbox CRM-preservation, WhatsApp Unibox email-reply, and lead-score Prisma idempotency-history tests. |
+| `npm run test --workspaces --if-present` | Passed: contracts 96, config 14, observability 25, provider SDK 17, database 49, API client 20, agent contracts 16, buyer qualification 183, web 960, API 82, and worker 199. |
 | `npm run test` | Previously recorded non-green before workspace suites: 157/159 script tests passed; Docker was unavailable (`spawn docker ENOENT`) and the security smoke reported `SECURITY_BASE_REF_INVALID`. |
-| `npm run lint` | Previously recorded as passing with zero errors. Web reported eight pre-existing unused `eslint-disable` warnings. |
-| `npm run typecheck` | Previously recorded as passing for every workspace. |
-| `npm run build` | Previously recorded as passing for every workspace, including database Prisma generation and the web Vite build. |
+| `npm run lint` | Passed for every workspace with 0 errors and 8 pre-existing web warnings. |
+| `npm run typecheck` | Passed for every workspace. |
+| `npm run build --workspaces --if-present` | Passed for every workspace, including database Prisma generation and the web Vite build. |
 | `git diff --check origin/main...HEAD` and `git diff --check` | Both passed. |
 
 ## Prohibited-behavior scans
@@ -46,8 +46,8 @@ Whole-branch review covered every VALUE-002 file against the implementation plan
 
 ## Limitations and handoff
 
-VALUE-002 accepts only explicit structured evidence and exact compatible units/bases. It performs no conversion, fuzzy/semantic inference, provider retrieval, persistence, calibration, recommendation, or production activation. The current full workspace rerun still needs to be recorded later by the controller. The next action is `CAL-001`, which requires a human-reviewed qualification dataset. `CAL-002` is a separate later slice and additionally requires sufficient real attributed outcomes after CAL-001. This task does not implement either calibration slice.
+VALUE-002 accepts only explicit structured evidence and exact compatible units/bases. It performs no conversion, fuzzy/semantic inference, provider retrieval, persistence, calibration, recommendation, or production activation. The next action is `CAL-001`, which requires a human-reviewed qualification dataset. `CAL-002` is a separate later slice and additionally requires sufficient real attributed outcomes after CAL-001. This task does not implement either calibration slice.
 
 ## Concerns
 
-The current focused post-review suites are green at contracts 19 files/96 tests and buyer qualification 21 files/183 tests. A current full workspace rerun is not recorded in this slice and remains for the controller. Previously recorded broader limitations include three unrelated web timeouts, and the root script suite remains externally blocked by missing Docker plus `SECURITY_BASE_REF_INVALID`. These failures are unrelated to the VALUE-002 diff and were not changed in this documentation-only update.
+The fresh 2026-08-12 focused and full-workspace verification is green: contracts 19 files/96 tests, buyer qualification 21 files/183 tests, workspace build passed, workspace tests passed the exact package counts above, all workspace typechecks passed, all workspace lints passed with 0 errors and 8 pre-existing web warnings, and both diff checks passed. The separate root script suite remains externally limited by missing Docker (`spawn docker ENOENT`) and `SECURITY_BASE_REF_INVALID`; these root limitations do not change the green workspace verification.
