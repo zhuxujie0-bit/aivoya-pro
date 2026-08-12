@@ -10,8 +10,8 @@
 
 - Normalizes and sorts evidence, criteria, fact set values, and evidence references before comparison or fingerprinting.
 - Rejects duplicate evidence IDs; cross-tenant, unstructured, future, invalid-confidence, offset-less/malformed, reversed-freshness, and unresolved-reference evidence.
-- Applies the reviewed rules exactly: boolean true is better; numeric comparison uses exact matching units; seller set/range coverage is compared against incumbent requirements; equal compatible values are parity.
-- Produces `GAP` for unresolved, stale, contradicted, not-applicable, or unit-incompatible sides. Missing incumbent evidence is a gap, never a seller disadvantage.
+- Applies the reviewed rules exactly: boolean true is better; individually valid numeric/range facts with differing units or bases remain valid criterion inputs for comparator GAP classification, while compatible numeric/range comparison requires exact matching units and bases; seller set/range coverage is compared against incumbent requirements; equal compatible values are parity.
+- Produces `GAP` for unresolved, stale, contradicted, not-applicable, or unit/basis-incompatible sides. Missing incumbent evidence is a gap, never a seller disadvantage.
 - Produces `CONSTRAINT` only for an explicit seller `false` when the boolean comparison is otherwise satisfied.
 - Uses the contract's exact four factor names — `incumbentDetected`, `incumbentEvidenceFresh`, `incumbentSwitchingFriction`, and `incumbentRelationshipStrength` — to derive `STABLE`, `NOT_STABLE`, or `UNKNOWN`, while retaining all factor evidence references.
 - Uses only the supplied `evaluatedAt`; minimum supporting evidence confidence is retained in canonical normalized facts for deterministic fingerprinting without emitting a score or activating any downstream workflow.
@@ -167,8 +167,8 @@ This fix is limited to the buyer-qualification comparator and its direct tests. 
 
 ### Verification
 
-- Focused comparator suite: `26/26` tests passed.
-- Full buyer-qualification suite: `21` files, `190` tests passed.
+- Focused comparator suite: `27/27` tests passed.
+- Full buyer-qualification suite: `21` files, `191` tests passed.
 - Buyer-qualification typecheck: passed after the runtime-array guard narrowing correction.
 - Buyer-qualification lint: passed.
 - `git diff --check`: passed.
