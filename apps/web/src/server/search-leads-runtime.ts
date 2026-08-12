@@ -7,6 +7,8 @@ import {
   type SearchLeadsServerEnv,
 } from "./search-leads-api"
 import { createDevelopmentActorResolver, type ActorResolver, type DevelopmentActorEnv } from "./request-actor"
+import { createMarketSearchStrategyRepository, type MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
+import { prisma } from "./db"
 
 export interface SearchLeadsRuntimeOptions {
   env?: SearchLeadsServerEnv & DevelopmentActorEnv
@@ -14,6 +16,7 @@ export interface SearchLeadsRuntimeOptions {
   now?: () => string
   actorResolver?: ActorResolver
   repositoryFactory?: SearchLeadsRepositoryFactory
+  marketSearchStrategyRepository?: MarketSearchStrategyRepository
 }
 
 export interface SearchLeadsRuntime {
@@ -39,6 +42,7 @@ export function createSearchLeadsRuntime(options: SearchLeadsRuntimeOptions = {}
     ...options.env,
   })
   const repositoryFactory = options.repositoryFactory ?? createInMemorySearchLeadsRepositoryFactory()
+  const marketSearchStrategyRepository = options.marketSearchStrategyRepository ?? createMarketSearchStrategyRepository(prisma)
 
   return {
     async handle(request) {
@@ -50,6 +54,7 @@ export function createSearchLeadsRuntime(options: SearchLeadsRuntimeOptions = {}
           fetch: options.fetch,
           now: options.now,
           repository: repositoryFactory.forTenant(actor.tenantId),
+          marketSearchStrategyRepository,
         }))
       } catch {
         return new Response(JSON.stringify({

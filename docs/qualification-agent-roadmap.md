@@ -49,6 +49,19 @@ This roadmap governs the backend-only buyer intelligence and qualification loop.
 | DISCOVERY-HANDOFF | Immutable credential-free discovery request accepted atomically before its job; validated worker loading and optional one-to-one completed-run binding | DISCOVERY-003, DISCOVERY-004, DISCOVERY-005 | PASSED |
 | LIEYING-LIVE | Controlled live-shadow executors, polling/timeouts, tenant flags, quotas, schedules, progress/cancellation, legacy comparison, real-tenant validation, company resolution, adapter expansion, and activation report | DISCOVERY-HANDOFF | IN_PROGRESS |
 
+## Market/search strategy and feedback lineage
+
+This slice is implemented in an isolated backend branch. It defines provider-neutral market/search artifacts and a reviewed handoff boundary; it does not activate provider execution, campaigns, CRM transitions, sending, scoring, or autonomous learning.
+
+| Task | Deliverable | Dependency | Status |
+| --- | --- | --- | --- |
+| MARKET-001 | Strict market brief, buyer search strategy, and signal-change contracts | QUAL-005 | PASSED |
+| MARKET-002 | Deterministic builders with full evidence-closure freshness checks | MARKET-001 | PASSED |
+| MARKET-003 | Guanlan schemas, typed lineage inputs, stop fixtures, and semantic validation | MARKET-001; MARKET-002 | PASSED |
+| MARKET-004 | Tenant-scoped immutable brief/strategy versions and discovery bindings | MARKET-001 | PASSED |
+| MARKET-005 | Strict strategy compiler and read→compile→bind discovery handoff | MARKET-004 | PASSED |
+| MARKET-006 | Append-only qualification feedback and normalized outcome lineage | MARKET-004 | PASSED |
+
 ## Product and buyer understanding
 
 | Task | Deliverable | Dependency | Status |
@@ -70,7 +83,15 @@ This roadmap governs the backend-only buyer intelligence and qualification loop.
 | Task | Deliverable | Dependency | Status |
 | --- | --- | --- | --- |
 | VALUE-001 | Evidence-supported opportunity value ranges | Stable product, account, and trade facts | PASSED |
-| VALUE-002 | Explainable competitive displacement intelligence | VALUE-001, MATCH-003, TRADE-003 | NOT_STARTED |
+| VALUE-002 | Explainable competitive displacement intelligence | VALUE-001, MATCH-003, TRADE-003 | PASSED |
+
+### VALUE-002 verification evidence and boundary
+
+VALUE-002 is a pure, versioned shadow comparator over caller-supplied, structured seller and incumbent facts. It binds the tenant, buyer, product-profile version/fingerprint, caller evaluation timestamp, normalized evidence metadata, comparison results, and stable fingerprints. It has no provider, persistence, production-scoring, UI, CRM, campaign, lifecycle, outreach, or send integration. It emits only deterministic `ADVANTAGE`, `DISADVANTAGE`, `PARITY`, `GAP`, or `CONSTRAINT` findings plus the four-factor incumbent-stability state; it cannot emit a recommendation, action, eligibility decision, probability, score, rank, or point estimate.
+
+Fresh post-review and focused package evidence on 2026-08-12: contracts passed 19 files/100 tests and buyer qualification passed 21 files/192 tests. The latest tests include contract finding/state semantic invariants, runtime comparator rejection of unknown evidence keys, strict nested-array hardening that rejects sparse and enumerable-augmented arrays, and timestamp validation that rejects sub-millisecond precision. Millisecond timestamp semantics are bound into the model fingerprint. The most recent controller workspace verification remains unchanged: `npm run build --workspaces --if-present` passed; `npm run test --workspaces --if-present` passed contracts 96, config 14, observability 25, provider SDK 17, database 49, API client 20, agent contracts 16, buyer qualification 183, web 960, API 82, and worker 199; all workspace typechecks passed; all workspace lints passed with 0 errors and 8 pre-existing web warnings; and both `git diff --check origin/main...HEAD` and `git diff --check` passed. The workspace aggregate counts have not been rerun after the latest focused tests. The separate root `npm run test` limitations remain: Docker was unavailable (`spawn docker ENOENT`) and the security smoke reported `SECURITY_BASE_REF_INVALID`.
+
+Limitations: the comparator accepts only explicit, structured evidence and exact compatible units/bases; it performs no conversion, fuzzy/semantic inference, provider retrieval, persistence, or commercial calibration. `CAL-001` must create a human-reviewed qualification dataset before any calibration work; `CAL-002` additionally requires real attributed outcomes. Neither is authorized by this slice.
 
 ## Calibration and activation
 

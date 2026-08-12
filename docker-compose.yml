@@ -72,6 +72,40 @@ services:
       timeout: 2s
       retries: 30
 
+  hindsight-postgres:
+    image: pgvector/pgvector:pg16
+    profiles: [memory]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: hindsight
+      POSTGRES_USER: hindsight
+      POSTGRES_PASSWORD: ${HINDSIGHT_DB_PASSWORD}
+    volumes: ["hindsight-postgres-data:/var/lib/postgresql/data"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hindsight -d hindsight"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  hindsight:
+    image: ghcr.io/vectorize-io/hindsight:0.9.0
+    profiles: [memory]
+    restart: unless-stopped
+    depends_on:
+      hindsight-postgres: { condition: service_healthy }
+    environment:
+      HINDSIGHT_API_DATABASE_URL: ${HINDSIGHT_API_DATABASE_URL}
+      HINDSIGHT_API_LLM_API_KEY: ${OPENAI_API_KEY}
+    ports: ["127.0.0.1:8888:8888", "127.0.0.1:9999:9999"]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8888/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 30s
+
 networks:
   backend: { internal: false }
 
@@ -79,3 +113,4 @@ volumes:
   postgres-data:
   redis-data:
   minio-data:
+  hindsight-postgres-data:

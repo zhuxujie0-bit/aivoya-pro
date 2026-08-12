@@ -1,11 +1,26 @@
 # Qualification Agent Project State
 
 - Last updated: 2026-08-12 (Asia/Shanghai)
-- Branch: `feat/lieying-discovery-quotas-20260812`
-- Worktree: `.worktrees/lieying-discovery-quotas-20260812`
-- Current phase: Lieying live buyer discovery readiness; tenant rollout flags and quota admission are complete but inactive, and production activation remains a separate approval boundary.
-- Current task: Discovery quota/rate-limit admission is complete — it default-denies absent provisioning, but no production worker registration activates the path.
-- Next eligible task: Define scheduled and recurring discovery before any live-shadow trial.
+- Branch: `feat/lieying-tenant-flags-20260812`
+- Worktree: `.worktrees/lieying-tenant-flags-20260812`
+- Current phase: Lieying live buyer discovery readiness continues with tenant rollout flags and quota admission complete but inactive; competitive displacement intelligence is also verified in backend shadow mode.
+- Current task: Discovery quota/rate-limit admission is complete — it default-denies absent provisioning, but no production worker registration activates the path. `VALUE-002` is complete independently.
+- Next eligible tasks: Define scheduled and recurring discovery before any live-shadow trial; independently, `CAL-001 — Human-reviewed qualification dataset` is the next calibration task. CAL-002 is a separate later boundary and additionally requires sufficient real attributed outcomes.
+
+## Parallel market/search strategy slice
+
+Implemented and review-approved in the isolated worktree `/Users/winstonsu/aivoya-pro/.worktrees/market-search-strategy` on branch `feat/market-search-strategy-20260810`. This branch is intentionally separate from the active Discovery 001 worktree.
+
+| Deliverable | Status | Evidence |
+| --- | --- | --- |
+| Market brief/search strategy/signal proposal contracts | PASSED | Strict schemas, fingerprint bindings, evidence/freshness rules, and 60 contract tests passed. |
+| Deterministic market/search builders | PASSED | Focused builder tests 23/23 and full buyer-qualification suite 144/144 passed; nested evidence closure is enforced. |
+| Guanlan domain boundary | PASSED | 16 agent-contract tests passed; 8 agents, 24 skills, and 48 fixtures validated. |
+| Durable market/search persistence | PASSED | Prisma-backed append-only version repository tests 2/2 passed; migration diff is empty and Prisma schema validates. |
+| Discovery handoff | PASSED | Compiler/handoff tests 16/16 passed; strict freshness/evidence/budget/lineage gates and no-provider-fetch handoff verified. |
+| Feedback lineage | PASSED | Domain/repository tests 5/5 passed; all 13 normalized outcome types including `UNKNOWN`, raw payload preservation, tenant isolation, and append-only database guards verified. |
+
+This slice is not production learning. Feedback records are append-only evidence for future human-reviewed calibration; no live scoring, campaign, CRM, send, or automatic recalibration path consumes them.
 
 ## Completed tasks
 
@@ -27,6 +42,7 @@
 | ACCOUNT-002 | PASSED | A versioned explicit buying-committee map assigns canonical contacts to procurement, economic, technical, operations, quality/compliance, and executive roles with current-employment evidence, multiple roles, gaps, stale/conflicting facts, and deterministic provenance. No outreach state exists. |
 | ACCOUNT-003 | PASSED | A versioned explicit account-accessibility model separates known contact reachability, channel breadth, procurement access, suppression/vendor friction, and incumbent lock-in. Sparse contacts and missing suppression remain UNKNOWN; stale/conflicting evidence stays visible; no outreach eligibility or execution state is produced. |
 | VALUE-001 | PASSED | A versioned pure range model reports annual category demand, probable order size, repeat-purchase frequency, and seller-addressable share using explicit same-tenant structured evidence. Compatible intervals intersect conservatively; incompatible bases or disjoint ranges remain contradictions; UNKNOWN never becomes zero and no point estimate is emitted. |
+| VALUE-002 | PASSED | A pure `competitive-displacement/v1` comparator and strict contracts compare explicit structured seller/incumbent facts with caller-supplied time, exact units and bases, same-tenant structured evidence, deterministic fingerprints, canonical output order, provenance, gaps, constraints, and four-factor stability. Fresh 2026-08-12 focused evidence: contracts 19 files/100 tests and buyer qualification 21 files/192 tests. The latest tests include contract finding/state semantic invariants, runtime comparator rejection of unknown evidence keys, strict nested-array hardening that rejects sparse and enumerable-augmented arrays, and rejection of sub-millisecond timestamp precision; millisecond timestamp semantics are fingerprint-bound. The most recent controller workspace verification remains contracts 96, config 14, observability 25, database 49, API client 20, agent contracts 16, buyer qualification 183, web 960, API 82, and worker 199, with build/typechecks/lints/diff checks green; workspace aggregate counts have not been rerun after the latest focused tests. Root `npm test` limitations remain separately recorded: Docker ENOENT and `SECURITY_BASE_REF_INVALID`. |
 | DISCOVERY-001 | PASSED | Pure provider-neutral contracts/builders now create immutable raw discovery evidence, discovery runs, and candidate-company snapshots with deterministic fingerprints, strict tenant/evidence provenance, collision-safe canonical ordering, explicit UNKNOWN/false semantics, stale/contradicted facts, and no runtime side effects. |
 | DISCOVERY-002 | PASSED | Pure ImportYeti and Outscraper/Google Maps adapters normalize only explicit provider facts into D001 raw evidence and candidate snapshots. Legacy route behavior is unchanged because it lacks the product-profile/search-strategy binding required for a truthful canonical run. |
 | DISCOVERY-003 | PASSED | Append-only PostgreSQL persistence retains tenant-scoped raw evidence, canonical runs, candidates, provider identities, facts, conflicts, and explicit evidence/provenance links. Forced RLS, composite tenant foreign keys, role grants, and immutable-row triggers protect the graph. |
@@ -164,6 +180,7 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 - PostgreSQL discovery writes remain opt-in through an explicit persistence port that wraps the existing `DiscoveryStore` in one caller-scoped tenant transaction. No route or worker constructs that port by default.
 - The live-buyer-discovery tenant flag is a worker-read, default-deny policy boundary. A missing, false, foreign-tenant, or inactive-tenant flag cannot enable execution; no production composition root constructs or registers the gate.
 - Discovery admission is a second inactive, default-deny boundary. It reads only the current active tenant's hard-coded live-discovery flag through a least-privilege predicate, requires explicitly provisioned monthly and hourly buckets, reserves one monthly run for later JobRunner settlement, and consumes hourly provider-request capacity atomically at request acceptance. No new request, replay, retry, polling cycle, manual recovery, or duplicate delivery can create a second hourly allocation.
+- VALUE-002 is a pure shadow-model boundary: it receives only explicit structured inputs, uses only the caller-supplied evaluation timestamp, produces deterministic comparison/stability evidence, and is not wired to providers, persistence, qualification activation, UI, CRM, campaigns, outreach, or sends.
 
 ## Known limitations
 
@@ -184,6 +201,7 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 - Live discovery has real provider executor implementations, deliberately inactive durable polling/timeout policy, default-deny tenant feature flags, and default-deny quota admission, but no production registration. Numeric entitlement, plan, subscription, and bucket provisioning remain an explicit commercial/runtime decision outside this slice.
 - DISCOVERY-005 does not persist canonical trade evidence because no trade persistence store exists yet; its trade payload and relationship timelines are explicitly labeled non-durable.
 - The `buyer.discovery.v1` durable worker remains unregistered. DISCOVERY-005 and the request-first handoff provide shadow substrate only; they do not activate live provider execution, legacy shadow comparison, or commercial quota/scheduling policy.
+- VALUE-002 has no human-reviewed calibration dataset or real attributed outcomes. Its exact rules and evidence provenance are not a recommendation, win probability, point estimate, or commercial action. CAL-001 requires the human-reviewed qualification dataset; only after CAL-001 does CAL-002 additionally require sufficient real attributed outcomes.
 
 ## Remaining assumptions
 
@@ -194,4 +212,4 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 
 ## Next action
 
-Continue Lieying live discovery with scheduled and recurring discovery before any live-shadow trial. Tenant flags, quota admission, real ImportYeti and Outscraper executors, the durable checkpoint adapter, and polling policy remain explicitly constructed but unregistered and inactive. This phase must remain incapable of CRM mutation, campaign enrollment, outreach, or sending. `VALUE-002` remains an independent eligible backend task.
+Continue Lieying live discovery with scheduled and recurring discovery before any live-shadow trial. Tenant flags, quota admission, real ImportYeti and Outscraper executors, the durable checkpoint adapter, and polling policy remain explicitly constructed but unregistered and inactive. This phase must remain incapable of CRM mutation, campaign enrollment, outreach, or sending. Independently, VALUE-002 is complete as an explicitly invoked backend shadow comparator; the next calibration action is `CAL-001`, with CAL-002 remaining a later boundary that additionally requires sufficient real attributed outcomes. Do not activate qualification, provider retrieval, persistence, UI, CRM, campaigns, outreach, or sends without explicit human approval.

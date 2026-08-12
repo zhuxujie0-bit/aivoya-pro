@@ -2,17 +2,18 @@
   "status": "stopped",
   "skill_id": "guanlan/design-buyer-search",
   "data": {
-    "reason_code": "insufficient_or_stale_evidence",
-    "summary": "Stopped design-buyer-search without side effects."
+    "reason_code": "budget_overflow",
+    "failure_categories": ["budget_overflow"],
+    "summary": "Stopped because the estimated provider-call and credit budgets exceeded the configured limits; no provider call or side effect occurred."
   },
   "evidence_refs": [
     {
-      "id": "ev-stop-guanlan-design-buyer-search",
-      "source_type": "human",
-      "source_id": "source-guanlan-design-buyer-search",
-      "claim": "Evidence is insufficient to complete buyer_search_strategy.",
-      "captured_at": "2026-08-07T03:00:00Z",
-      "confidence": 0.45
+      "id": "ev-search-budget-limit",
+      "source_type": "tenant_document",
+      "source_id": "tenant-acme-search-policy-v3",
+      "claim": "The proposed search exceeds the tenant's configured provider-call and credit ceilings.",
+      "captured_at": "2026-08-09T09:05:00Z",
+      "confidence": 1
     }
   ],
   "telemetry": {
