@@ -359,6 +359,65 @@ describe('competitive displacement comparator', () => {
     }
   })
 
+  it('rejects unknown RANGE value and stability-factor fields at the runtime boundary', () => {
+    const rangeWithUnknownValue = criterion({
+      key: 'range-unknown-value',
+      rule: 'RANGE_COVERAGE',
+      sellerFact: {
+        key: 'seller-range-unknown-value', kind: 'RANGE', state: 'OBSERVED',
+        value: { lowerBound: 10, upperBound: 100, prose: 'narrative' } as unknown as { lowerBound: number; upperBound: number },
+        unit: 'units/month', basis: 'audited-capacity-report-v1', evidenceRefs: ['ev-seller'], reason: 'Seller capacity range.',
+      },
+      incumbentFact: { key: 'incumbent-range-unknown-value', kind: 'RANGE', state: 'OBSERVED', value: { lowerBound: 20, upperBound: 90 }, unit: 'units/month', basis: 'audited-capacity-report-v1', evidenceRefs: ['ev-incumbent'], reason: 'Incumbent capacity range.' },
+    })
+    const stabilityWithUnknownField = input()
+    stabilityWithUnknownField.stabilityFactors.incumbentDetected = {
+      ...stabilityWithUnknownField.stabilityFactors.incumbentDetected,
+      prose: 'narrative',
+    } as unknown as typeof stabilityWithUnknownField.stabilityFactors.incumbentDetected
+
+    expect(() => resolveCompetitiveDisplacement(input({ criteria: [rangeWithUnknownValue] }))).toThrow(CompetitiveDisplacementError)
+    expect(() => resolveCompetitiveDisplacement(stabilityWithUnknownField)).toThrow(CompetitiveDisplacementError)
+  })
+
+  it('rejects malformed reference collections with CompetitiveDisplacementError', () => {
+    const directRefs = booleanFact('seller-malformed-refs', true, ['ev-seller']) as Record<string, unknown>
+    directRefs.evidenceRefs = null
+    const derivationRefs = booleanFact('seller-malformed-derivation-refs', true, []) as Record<string, unknown>
+    derivationRefs.state = 'INFERRED'
+    derivationRefs.derivation = { ruleId: 'malformed-refs/v1', inputEvidenceRefs: 'ev-seller' }
+    const contradictionRefs = booleanFact('seller-malformed-contradiction-refs', undefined, [], 'CONTRADICTED') as Record<string, unknown>
+    contradictionRefs.contradiction = { reason: 'Conflicting records.', evidenceRefs: null }
+    const stabilityRefs = input()
+    stabilityRefs.stabilityFactors.incumbentDetected = {
+      ...stabilityRefs.stabilityFactors.incumbentDetected,
+      evidenceRefs: 'ev-stability',
+    } as unknown as typeof stabilityRefs.stabilityFactors.incumbentDetected
+
+    for (const invalid of [
+      input({ criteria: [criterion({ sellerFact: directRefs as unknown as CompetitiveDisplacementCriterionInput['sellerFact'] })] }),
+      input({ criteria: [criterion({ sellerFact: derivationRefs as unknown as CompetitiveDisplacementCriterionInput['sellerFact'] })] }),
+      input({ criteria: [criterion({ sellerFact: contradictionRefs as unknown as CompetitiveDisplacementCriterionInput['sellerFact'] })] }),
+      stabilityRefs,
+    ]) {
+      expect(() => resolveCompetitiveDisplacement(invalid)).toThrow(CompetitiveDisplacementError)
+    }
+  })
+
+  it('rejects malformed outer input, profile, criteria, and stability shapes with CompetitiveDisplacementError', () => {
+    const base = input()
+    for (const invalid of [
+      null,
+      { ...base, productProfile: null },
+      { ...base, productProfile: 'profile' },
+      { ...base, evidence: {} },
+      { ...base, criteria: {} },
+      { ...base, stabilityFactors: null },
+    ]) {
+      expect(() => resolveCompetitiveDisplacement(invalid as unknown as ResolveCompetitiveDisplacementInput)).toThrow(CompetitiveDisplacementError)
+    }
+  })
+
   it('turns missing, blank, and non-string numeric/range unit or basis into CompetitiveDisplacementError', () => {
     const numberFact = { key: 'seller-rate-runtime-validation', kind: 'NUMBER' as const, state: 'OBSERVED' as const, value: 98, unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' }
     const rangeFact = { key: 'seller-volume-runtime-validation', kind: 'RANGE' as const, state: 'OBSERVED' as const, value: { lowerBound: 10, upperBound: 100 }, unit: 'units/month', basis: 'audited-capacity-report-v1', evidenceRefs: ['ev-seller'], reason: 'Seller capacity range.' }
@@ -404,6 +463,35 @@ describe('competitive displacement comparator', () => {
     expect(reorderedResult).toEqual(canonical)
     expect(metadataChangedResult.inputFingerprint).not.toBe(canonical.inputFingerprint)
     expect(JSON.stringify(canonical)).not.toMatch(/"(?:action|probability|winProbability|score)"/i)
+  })
+
+  it('preserves exact evidence confidence precision in the input fingerprint', () => {
+    const first = resolveCompetitiveDisplacement(input({ evidence: [
+      evidence('ev-seller', { confidence: 0.12345678901234 }), evidence('ev-incumbent'), evidence('ev-stability'),
+    ] }))
+    const second = resolveCompetitiveDisplacement(input({ evidence: [
+      evidence('ev-seller', { confidence: 0.12345678901235 }), evidence('ev-incumbent'), evidence('ev-stability'),
+    ] }))
+
+    expect(first.inputFingerprint).not.toBe(second.inputFingerprint)
+  })
+
+  it('changes the fingerprint when both numeric fact bases change while findings remain equivalent', () => {
+    const canonical = resolveCompetitiveDisplacement(input({ criteria: [criterion({
+      key: 'matching-basis-fingerprint',
+      rule: 'HIGHER_IS_BETTER',
+      sellerFact: { key: 'seller-matching-basis', kind: 'NUMBER', state: 'OBSERVED', value: 98, unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' },
+      incumbentFact: { key: 'incumbent-matching-basis', kind: 'NUMBER', state: 'OBSERVED', value: 95, unit: 'percent', basis: 'delivery-performance-report-v1', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent rate.' },
+    })] }))
+    const changed = resolveCompetitiveDisplacement(input({ criteria: [criterion({
+      key: 'matching-basis-fingerprint',
+      rule: 'HIGHER_IS_BETTER',
+      sellerFact: { key: 'seller-matching-basis', kind: 'NUMBER', state: 'OBSERVED', value: 98, unit: 'percent', basis: 'seller-audit-v2', evidenceRefs: ['ev-seller'], reason: 'Measured seller rate.' },
+      incumbentFact: { key: 'incumbent-matching-basis', kind: 'NUMBER', state: 'OBSERVED', value: 95, unit: 'percent', basis: 'seller-audit-v2', evidenceRefs: ['ev-incumbent'], reason: 'Measured incumbent rate.' },
+    })] }))
+
+    expect(changed.findings).toEqual(canonical.findings)
+    expect(changed.inputFingerprint).not.toBe(canonical.inputFingerprint)
   })
 
   it('changes the input fingerprint when only a numeric fact basis changes', () => {

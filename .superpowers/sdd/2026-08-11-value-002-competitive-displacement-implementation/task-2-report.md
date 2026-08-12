@@ -125,3 +125,28 @@ This fix is limited to the buyer-qualification comparator and its direct tests. 
 - Buyer-qualification typecheck: passed.
 - Buyer-qualification lint: passed.
 - `git diff --check`: passed.
+
+## Final Boundary-Hardening Review Fix — Runtime Shapes and Fingerprint Precision
+
+### TDD evidence
+
+- Added regressions for unknown RANGE value keys and unknown stability-factor object keys. Before the fix, those fields were discarded and resolution succeeded.
+- Added regressions for null/string reference collections across direct facts, derivations, contradictions, and stability factors. Before the fix, malformed collections reached `.map` and produced native `TypeError`.
+- Added regressions for null input, invalid profile shapes, and non-array evidence/criteria/stability values. Before the fix, malformed outer shapes produced native property-access or `.map` errors.
+- Added a precision regression using two finite confidence values that collide under 12-decimal rounding. Before the fix, both inputs produced the same fingerprint.
+- Added direct basis-only fingerprint sensitivity with matching numeric bases changed together; findings remain equivalent while the input fingerprint changes.
+
+### Implementation
+
+- Added runtime shape/key guards for the outer input, product profile, evidence/criteria collections, facts, nested derivation/contradiction metadata, RANGE values, and all four stability-factor objects. Invalid runtime data now consistently raises `CompetitiveDisplacementError`.
+- Reference normalization now validates that every reference collection is an array before mapping it.
+- Evidence normalization retains the exact finite confidence supplied by the caller; the previous 12-decimal rounding step was removed. The model fingerprint descriptor records this precision semantics.
+- Existing strict evidence, timestamp, unit/basis, canonical ordering, provenance closure, stale-state, and comparator semantic behavior is preserved.
+
+### Verification
+
+- Focused comparator suite: `26/26` tests passed.
+- Full buyer-qualification suite: `21` files, `190` tests passed.
+- Buyer-qualification typecheck: passed after the runtime-array guard narrowing correction.
+- Buyer-qualification lint: passed.
+- `git diff --check`: passed.
