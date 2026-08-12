@@ -113,6 +113,20 @@ describe('DiscoveryJobStore PostgreSQL quota admission', () => {
     await expect(admin.usageLedger.count({ where: { tenantId: seeded.context.tenantId } })).resolves.toBe(0)
   })
 
+  it('rejects a different later request after committed hourly usage exhausts capacity', async () => {
+    const seeded = await seedTenant({ monthlyLimit: 5n, hourlyLimit: 2n })
+    const firstJobId = randomUUID()
+    await admit(seeded, { jobId: firstJobId, providerCount: 2 })
+    const before = await durableState(seeded)
+
+    await expect(admit(seeded, {
+      jobId: randomUUID(), discoveryRequestId: randomUUID(), providerCount: 1,
+    })).rejects.toMatchObject({ code: 'DISCOVERY_RATE_LIMITED' })
+
+    await expect(durableState(seeded)).resolves.toEqual(before)
+    await expect(admissionLedger(seeded.context.tenantId, firstJobId)).resolves.toHaveLength(3)
+  })
+
   it.each([
     ['monthly', { monthlyBucket: false }, 'DISCOVERY_QUOTA_NOT_CONFIGURED'],
     ['hourly', { hourlyBucket: false }, 'DISCOVERY_RATE_LIMIT_NOT_CONFIGURED'],
