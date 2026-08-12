@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import { parseExpression } from 'cron-parser'
+import cronParser from 'cron-parser'
 
 import {
   buyerDiscoveryRequestPayloadSchema,
@@ -15,6 +15,8 @@ export type DiscoveryScheduleOccurrenceIdentityInput = Readonly<{
   revision: number
   scheduledFor: Date
 }>
+
+const { parseExpression } = cronParser
 
 export function nextDiscoveryScheduleOccurrence(
   definition: BuyerDiscoveryScheduleDefinition,
@@ -33,7 +35,21 @@ export function nextDiscoveryScheduleOccurrence(
     ? `${minute} ${hour} * * *`
     : `${minute} ${hour} * * ${definition.isoWeekdays.map(toCronWeekday).join(',')}`
 
-  return parseExpression(expression, { currentDate: after, tz: definition.timeZone }).next().toDate()
+  const candidate = parseExpression(expression, {
+    currentDate: after,
+    tz: definition.timeZone,
+  }).next().toDate()
+
+  // cron-parser can return the second copy of an overlapping wall-clock minute
+  // when `after` falls between the two copies. A schedule owns only the first
+  // occurrence of a local slot, so move to the next cron slot in that case.
+  if (hasEarlierMatchingWallMinute(candidate, definition.timeZone)) {
+    return parseExpression(expression, {
+      currentDate: candidate,
+      tz: definition.timeZone,
+    }).next().toDate()
+  }
+  return candidate
 }
 
 export function materializeDiscoverySchedulePayload(
@@ -75,6 +91,21 @@ function localTimeParts(localTime: string): readonly [number, number] {
 
 function toCronWeekday(isoWeekday: number): number {
   return isoWeekday % 7
+}
+
+function hasEarlierMatchingWallMinute(candidate: Date, timeZone: string): boolean {
+  const formatter = new Intl.DateTimeFormat('en-US-u-ca-iso8601-nu-latn', {
+    timeZone,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  })
+  const candidateMinute = formatter.format(candidate)
+  for (let minutes = 1; minutes <= 180; minutes += 1) {
+    if (formatter.format(new Date(candidate.getTime() - minutes * 60_000)) === candidateMinute) {
+      return true
+    }
+  }
+  return false
 }
 
 function deterministicUuid(kind: string, input: DiscoveryScheduleOccurrenceIdentityInput): string {

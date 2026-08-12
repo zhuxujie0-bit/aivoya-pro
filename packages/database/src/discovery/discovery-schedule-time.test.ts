@@ -78,6 +78,15 @@ describe('nextDiscoveryScheduleOccurrence', () => {
     expect(result?.toISOString()).toBe('2026-11-01T05:30:00.000Z')
   })
 
+  it('skips the second New York fall-back occurrence after the first one has passed', () => {
+    const result = nextDiscoveryScheduleOccurrence(
+      definition({ kind: 'DAILY', timeZone: 'America/New_York', localTime: '01:30' }),
+      new Date('2026-11-01T06:00:00.000Z'),
+    )
+
+    expect(result?.toISOString()).toBe('2026-11-02T06:30:00.000Z')
+  })
+
   it('returns a future one-time instant and null when it is no longer future', () => {
     const once = definition({ kind: 'ONCE', runAt: '2026-08-20T01:00:00.000Z' })
 
@@ -98,6 +107,15 @@ describe('materializeDiscoverySchedulePayload', () => {
 })
 
 describe('discoveryScheduleOccurrenceIdentities', () => {
+  it('rejects an invalid scheduled date before hashing identities', () => {
+    expect(() => discoveryScheduleOccurrenceIdentities({
+      tenantId: TENANT_ID,
+      scheduleId: SCHEDULE_ID,
+      revision: 0,
+      scheduledFor: new Date('invalid'),
+    })).toThrow('scheduledFor must be a valid Date')
+  })
+
   it('derives stable, distinct RFC-4122 UUIDs for one schedule occurrence', () => {
     const input = {
       tenantId: TENANT_ID,

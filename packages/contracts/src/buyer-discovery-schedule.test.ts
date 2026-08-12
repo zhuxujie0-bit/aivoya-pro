@@ -55,6 +55,27 @@ describe('buyer discovery schedule contracts', () => {
   })
 
   it.each([
+    ['asia/shanghai', 'Asia/Shanghai'],
+    ['US/Eastern', 'America/New_York'],
+  ])('canonicalizes the accepted IANA zone %s', (input, expected) => {
+    expect(buyerDiscoveryScheduleDefinitionSchema.parse({
+      kind: 'DAILY', timeZone: input, localTime: '09:30',
+    })).toEqual({ kind: 'DAILY', timeZone: expected, localTime: '09:30' })
+  })
+
+  it.each(['+08:00', 'CST'])('rejects the non-IANA time-zone identifier %s', (timeZone) => {
+    expect(() => buyerDiscoveryScheduleDefinitionSchema.parse({
+      kind: 'DAILY', timeZone, localTime: '09:30',
+    })).toThrow()
+  })
+
+  it('rejects one-time instants with sub-millisecond precision', () => {
+    expect(() => buyerDiscoveryScheduleDefinitionSchema.parse({
+      kind: 'ONCE', runAt: '2036-08-20T01:00:00.0001Z',
+    })).toThrow()
+  })
+
+  it.each([
     { kind: 'DAILY', timeZone: 'Asia/Shanghai', localTime: '09:30', cron: '* * * * *' },
     { kind: 'DAILY', timeZone: 'Not/AZone', localTime: '09:30' },
     { kind: 'DAILY', timeZone: 'Asia/Shanghai', localTime: '9:30' },

@@ -95,7 +95,9 @@ type ScheduleIdentity = Readonly<{ tenantId: string; scheduleId: string }>
 
 const timeIndependentOnceDefinitionSchema = z.object({
   kind: z.literal('ONCE'),
-  runAt: z.string().datetime({ offset: true }),
+  runAt: z.string().datetime({ offset: true }).regex(
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/u,
+  ),
 }).strict()
 
 const timeIndependentScheduleCreateBaseSchema = z.object({

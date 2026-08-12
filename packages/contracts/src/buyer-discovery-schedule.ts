@@ -8,17 +8,30 @@ import {
 
 const localTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/u)
 
-const timeZoneSchema = z.string().min(1).max(128).superRefine((timeZone, context) => {
+const timeZoneSchema = z.string().min(1).max(128).transform((timeZone, context) => {
+  if (!timeZone.includes('/')) {
+    context.addIssue({ code: 'custom', message: 'timeZone must be a valid IANA time zone' })
+    return z.NEVER
+  }
   try {
-    new Intl.DateTimeFormat(undefined, { timeZone })
+    const canonical = new Intl.DateTimeFormat(undefined, { timeZone }).resolvedOptions().timeZone
+    if (!canonical.includes('/')) {
+      context.addIssue({ code: 'custom', message: 'timeZone must be a valid IANA time zone' })
+      return z.NEVER
+    }
+    return canonical
   } catch {
     context.addIssue({ code: 'custom', message: 'timeZone must be a valid IANA time zone' })
+    return z.NEVER
   }
 })
 
 const onceDefinitionSchema = z.object({
   kind: z.literal('ONCE'),
-  runAt: z.string().datetime({ offset: true }).refine(
+  runAt: z.string().datetime({ offset: true }).regex(
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/u,
+    'runAt must have at most millisecond precision',
+  ).refine(
     (runAt) => new Date(runAt).getTime() > Date.now(),
     'runAt must be a future instant',
   ),
