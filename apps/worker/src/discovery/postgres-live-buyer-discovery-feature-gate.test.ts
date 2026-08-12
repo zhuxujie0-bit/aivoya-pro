@@ -102,7 +102,8 @@ describe('PostgreSQL live buyer discovery feature gate', () => {
   it('converges hostile lookup failures to the stable availability error without retaining details', async () => {
     const transaction = { marker: 'tenant transaction' }
     const transactionRunner = vi.fn(async (_context, callback) => callback(transaction as never))
-    const isEnabled = vi.fn().mockRejectedValue(hostileLookupError())
+    const hostileError = hostileLookupError()
+    const isEnabled = vi.fn().mockRejectedValue(hostileError.error)
     const gate = createPostgresLiveBuyerDiscoveryFeatureGate(CONTEXT, {
       store: { isEnabled },
       transactionRunner,
@@ -115,8 +116,10 @@ describe('PostgreSQL live buyer discovery feature gate', () => {
       code: 'DISCOVERY_FEATURE_GATE_UNAVAILABLE',
       message: 'DISCOVERY_FEATURE_GATE_UNAVAILABLE',
     })
+    expect(received).not.toBe(hostileError.error)
     expect(received).not.toHaveProperty('cause')
     expect(JSON.stringify(received)).not.toContain('secret')
+    expect(hostileError.getterReads()).toEqual({ name: 0, message: 0, cause: 0 })
   })
 })
 
@@ -129,17 +132,32 @@ function input(signal = new AbortController().signal, tenantId = TENANT_ID) {
   }
 }
 
-function hostileLookupError(): object {
-  return Object.defineProperties(Object.create(null), {
+function hostileLookupError(): {
+  error: object
+  getterReads: () => { name: number; message: number; cause: number }
+} {
+  let name = 0
+  let message = 0
+  let cause = 0
+  const error = Object.defineProperties(Object.create(null), {
+    name: {
+      get() {
+        name += 1
+        return 'AbortError'
+      },
+    },
     message: {
       get() {
+        message += 1
         throw new Error('secret message getter')
       },
     },
     cause: {
       get() {
+        cause += 1
         throw new Error('secret cause getter')
       },
     },
   })
+  return { error, getterReads: () => ({ name, message, cause }) }
 }

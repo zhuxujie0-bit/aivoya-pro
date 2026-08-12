@@ -8,6 +8,8 @@ import {
 
 import type { LiveBuyerDiscoveryFeatureGate } from './live-buyer-discovery-feature-gate.js'
 
+const domExceptionNameGetter = Object.getOwnPropertyDescriptor(DOMException.prototype, 'name')?.get
+
 export class LiveBuyerDiscoveryFeatureGateError extends Error {
   constructor(readonly code: 'DISCOVERY_FEATURE_GATE_UNAVAILABLE') {
     super(code)
@@ -60,10 +62,10 @@ export function createPostgresLiveBuyerDiscoveryFeatureGate(
   }
 }
 
-function isAbortError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false
+function isAbortError(error: unknown): error is DOMException {
+  if (domExceptionNameGetter === undefined) return false
   try {
-    return (error as { name?: unknown }).name === 'AbortError'
+    return error instanceof DOMException && domExceptionNameGetter.call(error) === 'AbortError'
   } catch {
     return false
   }
