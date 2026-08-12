@@ -126,6 +126,28 @@ This fix is limited to the buyer-qualification comparator and its direct tests. 
 - Buyer-qualification lint: passed.
 - `git diff --check`: passed.
 
+## Final Runtime-Array Hardening Fix — Dense Own Indices and Enumerable-Key Closure
+
+### TDD evidence
+
+- Added sparse-array regressions for evidence, criteria, SET values, direct evidence references, derivation references, contradiction references, and stability references. Before the fix, sparse evidence reached item property access and produced native `TypeError`.
+- Added enumerable `array.prose` regressions for each of those runtime array boundaries. Before the fix, the extra property was silently ignored.
+- The focused suite went RED with the expected native error before production changes, then GREEN after the shared validator was applied.
+
+### Implementation
+
+- Added reusable `strictArray`, which requires an actual array, verifies every index from `0` through `length - 1` is an own property, and rejects enumerable own properties that are not canonical in-range numeric indices.
+- Applied it before map/iteration for evidence, criteria, SET values, direct references, derivation references, contradiction references, and stability references. Malformed arrays now consistently raise `CompetitiveDisplacementError`.
+- Existing object-key, nested-shape, timestamp, evidence, provenance, compatibility, ordering, semantic, and exact-fingerprint behavior is unchanged.
+
+### Verification
+
+- Focused comparator suite: `27/27` tests passed.
+- Full buyer-qualification suite: `21` files, `191` tests passed.
+- Buyer-qualification typecheck: passed.
+- Buyer-qualification lint: passed.
+- `git diff --check`: passed.
+
 ## Final Boundary-Hardening Review Fix — Runtime Shapes and Fingerprint Precision
 
 ### TDD evidence

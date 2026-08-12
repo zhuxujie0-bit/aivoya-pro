@@ -165,7 +165,7 @@ function normalizeEvidence(
   tenantId: string,
   evaluatedAt: Date,
 ): CompetitiveDisplacementEvidence[] {
-  if (!Array.isArray(evidence as unknown)) throw new CompetitiveDisplacementError('evidence must be an array')
+  strictArray<CompetitiveDisplacementEvidence>(evidence, 'evidence')
   const normalized = evidence.map((item) => {
     if (!item || typeof item !== 'object') throw new CompetitiveDisplacementError('Evidence must be an object')
     const unknownKeys = Object.keys(item).filter((key) => !EVIDENCE_KEYS.has(key))
@@ -191,7 +191,7 @@ function normalizeCriteria(
   evidenceById: ReadonlyMap<string, CompetitiveDisplacementEvidence>,
   evaluatedAt: Date,
 ): NormalizedCriterion[] {
-  if (!Array.isArray(criteria as unknown)) throw new CompetitiveDisplacementError('criteria must be an array')
+  strictArray<CompetitiveDisplacementCriterionInput>(criteria, 'criteria')
   const normalized = criteria.map((criterion, index) => {
     assertKnownKeys(criterion, CRITERION_KEYS, `criteria[${index}]`)
     assertKnownKeys(criterion.sellerFact, FACT_KEYS, `criteria[${index}].sellerFact`)
@@ -274,8 +274,9 @@ function parseFact(value: unknown, label: string): CompetitiveDisplacementFact {
 
 function normalizeValue(input: CompetitiveDisplacementFactInput): boolean | number | string[] | { lowerBound: number; upperBound: number } {
   if (input.kind === 'SET') {
-    if (!Array.isArray(input.value)) throw new CompetitiveDisplacementError(`${input.key} SET facts require string values`)
-    return uniqueSorted(input.value.map((item) => requiredText(item, `${input.key}.value`)))
+    const value = input.value
+    strictArray<string>(value, `${input.key}.value`)
+    return uniqueSorted(value.map((item) => requiredText(item, `${input.key}.value`)))
   }
   if (input.kind === 'RANGE') {
     if (!input.value || typeof input.value !== 'object' || Array.isArray(input.value)) throw new CompetitiveDisplacementError(`${input.key} RANGE facts require bounds`)
@@ -398,8 +399,21 @@ function assertKnownKeys(value: unknown, allowedKeys: ReadonlySet<string>, label
   if (unknownKeys.length > 0) throw new CompetitiveDisplacementError(`${label} contains unknown fields: ${unknownKeys.join(', ')}`)
 }
 
+function strictArray<T>(value: unknown, label: string): asserts value is T[] {
+  if (!Array.isArray(value)) throw new CompetitiveDisplacementError(`${label} must be an array`)
+  for (const key of Object.keys(value)) {
+    const index = /^(0|[1-9]\d*)$/.test(key) ? Number(key) : Number.NaN
+    if (!Number.isSafeInteger(index) || index < 0 || index >= value.length || String(index) !== key) {
+      throw new CompetitiveDisplacementError(`${label} contains an unexpected enumerable property: ${key}`)
+    }
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    if (!Object.prototype.hasOwnProperty.call(value, index)) throw new CompetitiveDisplacementError(`${label} must be a dense array`)
+  }
+}
+
 function references(ids: readonly string[], label: string, evidenceById: ReadonlyMap<string, CompetitiveDisplacementEvidence>): string[] {
-  if (!Array.isArray(ids)) throw new CompetitiveDisplacementError(`${label} must be an array`)
+  strictArray<string>(ids, label)
   const refs = uniqueSorted(ids.map((id) => requiredText(id, label)))
   for (const ref of refs) if (!evidenceById.has(ref)) throw new CompetitiveDisplacementError(`${label} references missing evidence: ${ref}`)
   return refs

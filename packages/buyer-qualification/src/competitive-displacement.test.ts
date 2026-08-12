@@ -70,6 +70,18 @@ const input = (
   ...overrides,
 })
 
+const sparseArray = <T>(items: readonly T[]): T[] => {
+  const copy = [...items]
+  delete copy[0]
+  return copy
+}
+
+const augmentedArray = <T>(items: readonly T[]): T[] => {
+  const copy = [...items] as T[] & { prose?: string }
+  copy.prose = 'narrative'
+  return copy
+}
+
 describe('competitive displacement comparator', () => {
   it('resolves boolean advantage, constraint, and parity from explicit structured evidence', () => {
     const advantage = resolveCompetitiveDisplacement(input())
@@ -399,6 +411,54 @@ describe('competitive displacement comparator', () => {
       input({ criteria: [criterion({ sellerFact: derivationRefs as unknown as CompetitiveDisplacementCriterionInput['sellerFact'] })] }),
       input({ criteria: [criterion({ sellerFact: contradictionRefs as unknown as CompetitiveDisplacementCriterionInput['sellerFact'] })] }),
       stabilityRefs,
+    ]) {
+      expect(() => resolveCompetitiveDisplacement(invalid)).toThrow(CompetitiveDisplacementError)
+    }
+  })
+
+  it('rejects sparse and enumerable-augmented runtime arrays at every comparator boundary', () => {
+    const sparseEvidence = input({ evidence: sparseArray(input().evidence) })
+    const augmentedEvidence = input({ evidence: augmentedArray(input().evidence) })
+    const sparseCriteria = input({ criteria: sparseArray([criterion()]) })
+    const augmentedCriteria = input({ criteria: augmentedArray([criterion()]) })
+
+    const setCriterion = (value: string[]) => criterion({
+      key: 'array-boundary-set',
+      rule: 'SET_COVERAGE',
+      sellerFact: { key: 'seller-array-boundary-set', kind: 'SET', state: 'OBSERVED', value, evidenceRefs: ['ev-seller'], reason: 'Seller set.' },
+      incumbentFact: { key: 'incumbent-array-boundary-set', kind: 'SET', state: 'OBSERVED', value: ['steel'], evidenceRefs: ['ev-incumbent'], reason: 'Incumbent set.' },
+    })
+    const sparseSet = input({ criteria: [setCriterion(sparseArray(['steel', 'aluminum']))] })
+    const augmentedSet = input({ criteria: [setCriterion(augmentedArray(['steel']))] })
+
+    const directRefs = (refs: string[]) => criterion({ sellerFact: booleanFact('seller-array-boundary-refs', true, refs) })
+    const sparseRefs = input({ criteria: [directRefs(sparseArray(['ev-seller']))] })
+    const augmentedRefs = input({ criteria: [directRefs(augmentedArray(['ev-seller']))] })
+
+    const derived = (refs: string[]) => criterion({ sellerFact: {
+      key: 'seller-array-boundary-derivation', kind: 'BOOLEAN', state: 'INFERRED', value: true, evidenceRefs: [], reason: 'Derived seller fact.',
+      derivation: { ruleId: 'array-boundary/v1', inputEvidenceRefs: refs },
+    } })
+    const sparseDerivationRefs = input({ criteria: [derived(sparseArray(['ev-seller']))] })
+    const augmentedDerivationRefs = input({ criteria: [derived(augmentedArray(['ev-seller']))] })
+
+    const contradicted = (refs: string[]) => criterion({ sellerFact: {
+      key: 'seller-array-boundary-contradiction', kind: 'BOOLEAN', state: 'CONTRADICTED', evidenceRefs: [], reason: 'Conflicting seller fact.',
+      contradiction: { reason: 'Conflicting records.', evidenceRefs: refs },
+    } })
+    const sparseContradictionRefs = input({ criteria: [contradicted(sparseArray(['ev-seller']))] })
+    const augmentedContradictionRefs = input({ criteria: [contradicted(augmentedArray(['ev-seller']))] })
+
+    const stabilityWithSparseRefs = input()
+    stabilityWithSparseRefs.stabilityFactors.incumbentDetected.evidenceRefs = sparseArray(['ev-stability'])
+    const stabilityWithAugmentedRefs = input()
+    stabilityWithAugmentedRefs.stabilityFactors.incumbentDetected.evidenceRefs = augmentedArray(['ev-stability'])
+
+    for (const invalid of [
+      sparseEvidence, augmentedEvidence, sparseCriteria, augmentedCriteria,
+      sparseSet, augmentedSet, sparseRefs, augmentedRefs,
+      sparseDerivationRefs, augmentedDerivationRefs, sparseContradictionRefs, augmentedContradictionRefs,
+      stabilityWithSparseRefs, stabilityWithAugmentedRefs,
     ]) {
       expect(() => resolveCompetitiveDisplacement(invalid)).toThrow(CompetitiveDisplacementError)
     }
