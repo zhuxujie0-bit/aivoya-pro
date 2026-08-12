@@ -4,7 +4,7 @@ import type { MemoryGateway } from '@aivoya/memory'
 import { describe, expect, it, vi } from 'vitest'
 
 import { AgentMemoryEventProjector } from './agent-memory-event-projector.js'
-import { AgentMemoryRegistry } from './memory-profile-registry.js'
+import { AgentMemoryRegistry, profileVersionFor } from './memory-profile-registry.js'
 import type { ExperienceCandidate, UnifiedSystemEvent } from './memory-profile.js'
 import { registrationWithReads } from './profile-scoped-memory-router.test.js'
 
@@ -134,7 +134,7 @@ describe('AgentMemoryEventProjector', () => {
     )
   })
 
-  it('detects retry drift in Candidate content even when Candidate keys are unchanged', async () => {
+  it('allows Candidate content reconstruction when stable Candidate identities are unchanged', async () => {
     const original = candidate('field-a', 95)
     const initial = projectorFixture([original])
     await initial.project()
@@ -147,15 +147,43 @@ describe('AgentMemoryEventProjector', () => {
       status: 'ENUMERATED', candidateCount: 1, candidateManifestHash: hash,
     })
 
-    await expect(changed.project()).rejects.toMatchObject({ code: 'ADAPTER_OUTPUT_DRIFT' })
+    await expect(changed.project()).resolves.toMatchObject({ enumerated: 1, completed: 1 })
+  })
+
+  it('does not admit duplicate Evidence references as distinct authoritative Evidence', async () => {
+    const duplicated = { ...candidate('field-a', 95), evidenceRefs: ['evidence:a', 'evidence:a'] }
+    const base = registrationWithReads(['TASK', 'AGENT'])
+    const rule = base.profile.experienceAdmissionPolicy.rules[0]!
+    const profileBase = {
+      ...base.profile,
+      profileVersion: 'placeholder',
+      experienceAdmissionPolicy: { rules: [{
+        ...rule, evidence: { ...rule.evidence, minimumEvidenceCount: 2 },
+      }] },
+    }
+    const registration = {
+      ...base,
+      profile: { ...profileBase, profileVersion: profileVersionFor(profileBase, '1.0.0') },
+      eventAdapters: [{ ...base.eventAdapters[0]!, loadCandidates: vi.fn(async () => [duplicated]) }],
+    }
+    const fixture = projectorFixture([duplicated], registration)
+
+    await expect(fixture.project()).resolves.toEqual({ enumerated: 1, completed: 0, ignored: 1, failed: 0 })
+    expect(fixture.candidates.ignore).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'EVIDENCE_COUNT_INVALID' }),
+    )
   })
 })
 
-function projectorFixture(loaded: readonly ExperienceCandidate[]) {
-  const base = registrationWithReads(['TASK', 'AGENT'])
+function projectorFixture(
+  loaded: readonly ExperienceCandidate[],
+  inputRegistration = registrationWithReads(['TASK', 'AGENT']),
+) {
   const registration = {
-    ...base,
-    eventAdapters: [{ ...base.eventAdapters[0]!, loadCandidates: vi.fn(async () => loaded) }],
+    ...inputRegistration,
+    eventAdapters: [{
+      ...inputRegistration.eventAdapters[0]!, loadCandidates: vi.fn(async () => loaded),
+    }],
   }
   const registry = new AgentMemoryRegistry([registration], ['knowledge-evidence'])
   const registered = registry.get('analysis-agent')

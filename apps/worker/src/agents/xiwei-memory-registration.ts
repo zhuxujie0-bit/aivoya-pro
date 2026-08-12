@@ -1,12 +1,13 @@
 import { KnowledgeCorrectionMemoryAdapter, type KnowledgeCorrectionSourceLoader } from './knowledge-correction-memory-adapter.js'
-import { profileVersionFor } from './memory-profile-registry.js'
 import type { AgentMemoryProfile, AgentMemoryRegistration } from './memory-profile.js'
+
+export const XIWEI_MEMORY_PROFILE_VERSION = '1.0.0+sha256.e4d9cc640651'
 
 export function createXiweiMemoryRegistration(
   source: KnowledgeCorrectionSourceLoader,
 ): AgentMemoryRegistration {
   const base: AgentMemoryProfile = {
-    agentId: 'xiwei', profileVersion: 'placeholder',
+    agentId: 'xiwei', profileVersion: XIWEI_MEMORY_PROFILE_VERSION,
     scopePolicy: {
       writableScopes: ['AGENT'],
       readableScopes: ['TASK', 'AGENT', 'TENANT', 'GLOBAL'],
@@ -32,9 +33,8 @@ export function createXiweiMemoryRegistration(
       mayReceiveBusinessFacts: true, mayReceiveRecalledMemory: true, maxDelegationDepth: 1,
     },
   }
-  const profile = { ...base, profileVersion: profileVersionFor(base, '1.0.0') }
   return {
-    profile,
+    profile: base,
     tuning: {
       tuningVersion: '1.0.0', contextMaxTokens: 2_048, recallTopK: 8,
       importanceThreshold: 80, subagentContextMaxTokens: 768, subagentRecallTopK: 3,

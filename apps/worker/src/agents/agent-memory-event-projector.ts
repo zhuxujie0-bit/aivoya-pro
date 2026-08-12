@@ -268,20 +268,9 @@ export class AgentMemoryEventProjector {
 
 function candidateManifest(candidates: readonly ExperienceCandidate[]): { duplicate: boolean; hash: string } {
   const keys = candidates.map(({ admissionRuleId, candidateKey }) => `${admissionRuleId}\u0000${candidateKey}`)
-  const serialized = candidates.map((candidate) => canonicalJson(candidate)).sort()
+  const sorted = [...keys].sort()
   return {
     duplicate: new Set(keys).size !== keys.length,
-    hash: createHash('sha256').update(serialized.join('\n')).digest('hex'),
+    hash: createHash('sha256').update(sorted.join('\n')).digest('hex'),
   }
-}
-
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
-  if (value && typeof value === 'object') {
-    return `{${Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
-      .join(',')}}`
-  }
-  return JSON.stringify(value)
 }

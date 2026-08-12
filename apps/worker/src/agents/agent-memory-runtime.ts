@@ -63,6 +63,7 @@ export type PrepareAgentContextInput = Readonly<{
 export type AgentMemoryRuntimePolicyErrorCode =
   | 'AGENT_MEMORY_PROFILE_NOT_REGISTERED'
   | 'AGENT_MEMORY_ENTITY_FORBIDDEN'
+  | 'AGENT_MEMORY_CONTEXT_IDENTITY_MISMATCH'
   | 'SUBAGENT_MEMORY_POLICY_VIOLATION'
 
 export class AgentMemoryRuntimePolicyError extends Error {
@@ -126,6 +127,7 @@ export class AgentMemoryRuntime {
         ...(input.entity === undefined ? {} : { entity: input.entity }),
         ...(workingMemory.length === 0 ? {} : { workingMemory }),
       })
+      assertContextIdentity(pack, input)
       const allowedBanks = binding.router.allowedBankIds(context, recallInput)
       const memories = pack.memories.filter(({ bankId }) => allowedBanks.has(bankId))
       const filteredByScopeCount = pack.memories.length - memories.length
@@ -252,6 +254,14 @@ export class AgentMemoryRuntime {
 
   private gatewayFor(agentId: string): GatewayBinding {
     return this.dependencies.gatewayFor(agentId)
+  }
+}
+
+function assertContextIdentity(pack: ContextPack, input: PrepareAgentContextInput): void {
+  const sameEntity = pack.entity?.type === input.entity?.type && pack.entity?.id === input.entity?.id
+  if (pack.tenantId !== input.tenantId || pack.agentId !== input.agentId
+    || pack.taskId !== input.taskId || pack.projectId !== input.projectId || !sameEntity) {
+    throw new AgentMemoryRuntimePolicyError('AGENT_MEMORY_CONTEXT_IDENTITY_MISMATCH')
   }
 }
 

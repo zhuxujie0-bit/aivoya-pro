@@ -107,6 +107,24 @@ describe('AgentMemoryRuntime', () => {
     expect(fixture.onTelemetry).toHaveBeenCalledWith(expect.objectContaining({ filteredByScopeCount: 1 }))
   })
 
+  it('fails closed when a Gateway returns a ContextPack for another identity', async () => {
+    const tenantId = randomUUID()
+    const productId = randomUUID()
+    const pack = contextPack({
+      tenantId: randomUUID(), agentId: 'other-agent', taskId: randomUUID(), productId,
+    })
+    const onError = vi.fn()
+    const fixture = runtimeFixture(gatewayWithBuild(vi.fn(async () => pack)), onError)
+
+    const result = await fixture.runtime.prepare({
+      tenantId, agentId: 'analysis-agent', actorId: randomUUID(), requestId: randomUUID(),
+      taskId: randomUUID(), entity: { type: 'product', id: productId }, goal: 'Extract product knowledge.',
+    })
+
+    expect(result).toMatchObject({ tenantId, agentId: 'analysis-agent', businessFacts: [], memories: [] })
+    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'AGENT_MEMORY_CONTEXT_UNAVAILABLE' }))
+  })
+
   it('rejects unknown Agents and irrelevant Entities instead of degrading policy', async () => {
     const fixture = runtimeFixture(gatewayWithBuild(vi.fn()))
     const input = {

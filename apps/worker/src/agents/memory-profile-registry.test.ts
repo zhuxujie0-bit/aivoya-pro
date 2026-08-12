@@ -21,7 +21,26 @@ describe('AgentMemoryRegistry', () => {
     expect(Object.isFrozen(stored.profile.experienceAdmissionPolicy.rules)).toBe(true)
     expect(Object.isFrozen(stored.tuning)).toBe(true)
     expect(Object.isFrozen(stored.eventAdapters)).toBe(true)
+    expect(Object.isFrozen(stored.eventAdapters[0])).toBe(true)
+    expect(Object.isFrozen(stored.eventAdapters[0]!.selector)).toBe(true)
     expect(Object.isFrozen(stored.eventAdapters[0]!.loadCandidates)).toBe(false)
+  })
+
+  it('snapshots Adapter security fields so post-registration mutation cannot change routing', () => {
+    const registration = validRegistration()
+    const adapter = registration.eventAdapters[0] as {
+      adapterId: string
+      selector: { eventName: string; aggregateType: string }
+    }
+    const stored = new AgentMemoryRegistry([registration], ['knowledge-evidence']).get('analysis-agent')
+
+    adapter.adapterId = 'mutated-adapter'
+    adapter.selector.eventName = 'mutated.event'
+
+    expect(stored.eventAdapters[0]).toMatchObject({
+      adapterId: 'knowledge-correction',
+      selector: { eventName: 'knowledge.updated', aggregateType: 'knowledge_entry' },
+    })
   })
 
   it.each([

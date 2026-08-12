@@ -184,7 +184,12 @@ function validateRegistration(
   return Object.freeze({
     profile: deepFreeze(profile),
     tuning: deepFreeze(tuningResult.data),
-    eventAdapters: Object.freeze([...input.eventAdapters]),
+    eventAdapters: Object.freeze(input.eventAdapters.map((adapter) => Object.freeze({
+      adapterId: adapter.adapterId,
+      adapterVersion: adapter.adapterVersion,
+      selector: Object.freeze({ ...adapter.selector }),
+      loadCandidates: adapter.loadCandidates.bind(adapter),
+    }))),
     profileDigest: digest,
   }) as RegisteredAgentMemoryProfile
 }

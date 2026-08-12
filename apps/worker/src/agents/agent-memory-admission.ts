@@ -58,9 +58,10 @@ export class AgentMemoryAdmission {
     if (candidate.importance < registration.tuning.importanceThreshold) {
       return ignored('IMPORTANCE_BELOW_THRESHOLD')
     }
+    const evidenceCount = new Set(candidate.evidenceRefs).size
     if ((rule.evidence.requirement === 'REQUIRED'
-        && candidate.evidenceRefs.length < (rule.evidence.minimumEvidenceCount ?? 1))
-      || (rule.evidence.requirement === 'FORBIDDEN' && candidate.evidenceRefs.length > 0)) {
+        && evidenceCount < (rule.evidence.minimumEvidenceCount ?? 1))
+      || (rule.evidence.requirement === 'FORBIDDEN' && evidenceCount > 0)) {
       return ignored('EVIDENCE_COUNT_INVALID')
     }
     if (Object.keys(candidate.metadata).some((key) => TRUSTED_METADATA_KEYS.has(key))) {
