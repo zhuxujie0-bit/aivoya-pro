@@ -62,8 +62,12 @@ describe('AgentMemoryEventProjectionStore', () => {
     await withAgentMemoryTransaction(context(), (tx) => store.ignore(tx, {
       ...secondKey, reason: 'IMPORTANCE_BELOW_THRESHOLD',
     }))
+    const retryPolicy = {
+      ...policy, profileVersion: '1.1.0+sha256.bbbbbbbbbbbb', profileDigest: 'b'.repeat(64),
+      tuningVersion: '1.1.0', importanceThreshold: 90,
+    }
     await expect(withAgentMemoryTransaction(context(), (tx) => store.claim(tx, {
-      ...firstKey, ...policy, leaseOwner: 'worker-b',
+      ...firstKey, ...retryPolicy, leaseOwner: 'worker-b',
       now: new Date('2026-08-12T06:01:00.000Z'),
     }))).resolves.toEqual({ status: 'CLAIMED' })
 
@@ -78,7 +82,11 @@ describe('AgentMemoryEventProjectionStore', () => {
 
     await expect(admin.agentMemoryEventProjection.findMany({ where: { tenantId, sourceEventId: eventId } }))
       .resolves.toEqual(expect.arrayContaining([
-        expect.objectContaining({ ...firstKey, status: 'COMPLETED', attempts: 2, memoryRecordId }),
+        expect.objectContaining({
+          ...firstKey, status: 'COMPLETED', attempts: 2, memoryRecordId,
+          profileVersion: retryPolicy.profileVersion, profileDigest: retryPolicy.profileDigest,
+          tuningVersion: retryPolicy.tuningVersion, importanceThreshold: retryPolicy.importanceThreshold,
+        }),
         expect.objectContaining({ ...secondKey, status: 'IGNORED', attempts: 1 }),
       ]))
   })

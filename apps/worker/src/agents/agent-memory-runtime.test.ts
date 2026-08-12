@@ -58,6 +58,7 @@ describe('AgentMemoryRuntime', () => {
     const fixture = runtimeFixture(gatewayWithBuild(vi.fn(async () => { throw new Error('provider secret') })), onError)
     const tenantId = randomUUID()
     const requestId = randomUUID()
+    const productId = randomUUID()
 
     const pack = await fixture.runtime.prepare({
       tenantId,
@@ -65,6 +66,7 @@ describe('AgentMemoryRuntime', () => {
       actorId: randomUUID(),
       requestId,
       taskId: requestId,
+      entity: { type: 'product', id: productId },
       goal: 'Extract product knowledge.',
       workingMemory: ['current evidence remains authoritative'],
     })
@@ -73,6 +75,7 @@ describe('AgentMemoryRuntime', () => {
       tenantId,
       agentId: 'analysis-agent',
       taskId: requestId,
+      entity: { type: 'product', id: productId },
       businessFacts: [],
       memories: [],
       workingMemory: ['current evidence remains authoritative'],
@@ -115,6 +118,15 @@ describe('AgentMemoryRuntime', () => {
       ...input, agentId: 'analysis-agent', entity: { type: 'customer', id: randomUUID() },
     })).rejects.toMatchObject({ code: 'AGENT_MEMORY_ENTITY_FORBIDDEN' })
     expect(fixture.onError).not.toHaveBeenCalled()
+  })
+
+  it('requires a relevant Entity when the Profile recall policy requires one', async () => {
+    const fixture = runtimeFixture(gatewayWithBuild(vi.fn()))
+
+    await expect(fixture.runtime.prepare({
+      tenantId: randomUUID(), agentId: 'analysis-agent', actorId: randomUUID(),
+      requestId: randomUUID(), goal: 'Extract product knowledge.',
+    })).rejects.toMatchObject({ code: 'AGENT_MEMORY_ENTITY_FORBIDDEN' })
   })
 
   it('gives a dynamic subagent only an audited frozen bounded context view', () => {

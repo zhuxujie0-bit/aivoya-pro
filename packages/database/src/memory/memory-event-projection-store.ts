@@ -71,6 +71,10 @@ export class AgentMemoryEventProjectionStore {
       data: {
         status: 'PROCESSING', attempts: { increment: 1 }, leaseOwner: input.leaseOwner,
         leaseUntil, failureCode: null,
+        profileVersion: input.profileVersion, profileDigest: input.profileDigest,
+        tuningVersion: input.tuningVersion, importanceThreshold: input.importanceThreshold,
+        adapterId: input.adapterId, adapterVersion: input.adapterVersion,
+        evidenceAuthorityId: input.evidenceAuthorityId,
       },
     })
     if (claimed.count === 1) return { status: 'CLAIMED' }

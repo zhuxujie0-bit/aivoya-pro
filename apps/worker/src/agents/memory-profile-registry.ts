@@ -181,10 +181,10 @@ function validateRegistration(
     }
   }
   validateScopes(profile)
-  return deepFreeze({
-    profile,
-    tuning: tuningResult.data,
-    eventAdapters: [...input.eventAdapters],
+  return Object.freeze({
+    profile: deepFreeze(profile),
+    tuning: deepFreeze(tuningResult.data),
+    eventAdapters: Object.freeze([...input.eventAdapters]),
     profileDigest: digest,
   }) as RegisteredAgentMemoryProfile
 }

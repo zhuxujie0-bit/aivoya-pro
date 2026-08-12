@@ -39,7 +39,7 @@ export class AgentMemoryAdmission {
     if (rule.adapterId !== adapterId) return ignored('ADAPTER_RULE_MISMATCH')
     if (!rule.allowedScopes.includes(candidate.scope)) return ignored('SCOPE_FORBIDDEN')
     if (!rule.allowedReasons.includes(candidate.reason)) return ignored('REASON_FORBIDDEN')
-    if (candidate.entity && !rule.allowedEntityTypes.includes(candidate.entity.type)) {
+    if (!candidate.entity || !rule.allowedEntityTypes.includes(candidate.entity.type)) {
       return ignored('ENTITY_FORBIDDEN')
     }
     if (candidate.scope === 'PROJECT'
@@ -73,4 +73,3 @@ export class AgentMemoryAdmission {
 function ignored(reason: AgentMemoryAdmissionIgnoredReason): AgentMemoryAdmissionDecision {
   return { status: 'IGNORED', reason }
 }
-

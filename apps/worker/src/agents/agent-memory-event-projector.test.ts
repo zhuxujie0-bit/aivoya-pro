@@ -89,6 +89,66 @@ describe('AgentMemoryEventProjector', () => {
       expect.objectContaining({ reason: 'TRUSTED_METADATA_COLLISION' }),
     )
   })
+
+  it('rejects a Candidate without the entity required by its Profile rule', async () => {
+    const withoutEntity = { ...candidate('field-a', 95), entity: undefined }
+    const fixture = projectorFixture([withoutEntity])
+
+    await expect(fixture.project()).resolves.toEqual({ enumerated: 1, completed: 0, ignored: 1, failed: 0 })
+    expect(fixture.gateway.record_experience).not.toHaveBeenCalled()
+    expect(fixture.candidates.ignore).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'ENTITY_FORBIDDEN' }),
+    )
+  })
+
+  it('continues projecting sibling Candidates when one Candidate receipt fails', async () => {
+    const fixture = projectorFixture([candidate('field-a', 95), candidate('field-b', 95)])
+    fixture.candidates.claim
+      .mockRejectedValueOnce(new Error('temporary receipt failure'))
+      .mockResolvedValueOnce({ status: 'CLAIMED' })
+
+    await expect(fixture.project()).resolves.toEqual({ enumerated: 2, completed: 1, ignored: 0, failed: 1 })
+    expect(fixture.gateway.record_experience).toHaveBeenCalledOnce()
+    expect(fixture.candidates.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ candidateKey: 'field-b' }),
+    )
+  })
+
+  it('retries only a non-terminal Candidate after Event enumeration completed', async () => {
+    const candidates = [candidate('field-a', 95), candidate('field-b', 95)]
+    const initial = projectorFixture(candidates)
+    await initial.project()
+    const manifest = initial.evaluations.enumerated.mock.calls[0]![0].candidateManifestHash
+    const fixture = projectorFixture(candidates)
+    fixture.evaluations.claim.mockResolvedValueOnce({
+      status: 'ENUMERATED', candidateCount: 2, candidateManifestHash: manifest,
+    })
+    fixture.candidates.claim
+      .mockResolvedValueOnce({ status: 'COMPLETED', memoryId: randomUUID() })
+      .mockResolvedValueOnce({ status: 'CLAIMED' })
+
+    await expect(fixture.project()).resolves.toEqual({ enumerated: 2, completed: 2, ignored: 0, failed: 0 })
+    expect(fixture.gateway.record_experience).toHaveBeenCalledOnce()
+    expect(fixture.candidates.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ candidateKey: 'field-b' }),
+    )
+  })
+
+  it('detects retry drift in Candidate content even when Candidate keys are unchanged', async () => {
+    const original = candidate('field-a', 95)
+    const initial = projectorFixture([original])
+    await initial.project()
+    const hash = initial.evaluations.enumerated.mock.calls[0]![0].candidateManifestHash
+    const changed = projectorFixture([{
+      ...original,
+      transferableGuidance: 'Changed guidance must not be projected under the same stable Candidate key.',
+    }])
+    changed.evaluations.claim.mockResolvedValueOnce({
+      status: 'ENUMERATED', candidateCount: 1, candidateManifestHash: hash,
+    })
+
+    await expect(changed.project()).rejects.toMatchObject({ code: 'ADAPTER_OUTPUT_DRIFT' })
+  })
 })
 
 function projectorFixture(loaded: readonly ExperienceCandidate[]) {

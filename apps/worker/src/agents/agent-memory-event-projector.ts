@@ -122,7 +122,21 @@ export class AgentMemoryEventProjector {
 
     const result = { enumerated: candidates.length, completed: 0, ignored: 0, failed: 0 }
     for (const candidate of candidates) {
-      const outcome = await this.projectCandidate(registration, adapter, event, candidate)
+      let outcome: 'completed' | 'ignored' | 'failed'
+      try {
+        outcome = await this.projectCandidate(registration, adapter, event, candidate)
+      } catch {
+        outcome = 'failed'
+        this.emit({
+          code: 'MEMORY_CANDIDATE_PROJECTION_FAILED',
+          tenantId: event.tenantId, sourceEventId: event.eventId,
+          agentId: registration.profile.agentId,
+          profileVersion: registration.profile.profileVersion,
+          tuningVersion: registration.tuning.tuningVersion,
+          adapterId: adapter.adapterId, adapterVersion: adapter.adapterVersion,
+          admissionRuleId: candidate.admissionRuleId, candidateKey: candidate.candidateKey,
+        })
+      }
       result[outcome] += 1
     }
     return result
@@ -149,6 +163,7 @@ export class AgentMemoryEventProjector {
     if (claim.status === 'BUSY') return 'failed'
     if (decision.status === 'IGNORED') {
       await this.dependencies.candidates.ignore({ ...key, reason: decision.reason })
+      this.emit({ code: 'MEMORY_CANDIDATE_IGNORED', ...policy, ...key, reason: decision.reason })
       return 'ignored'
     }
 
@@ -163,10 +178,12 @@ export class AgentMemoryEventProjector {
       })
     } catch {
       await this.dependencies.candidates.fail({ ...key, failureCode: 'EVIDENCE_AUTHORITY_FAILED' })
+      this.emit({ code: 'MEMORY_CANDIDATE_FAILED', ...policy, ...key, failureCode: 'EVIDENCE_AUTHORITY_FAILED' })
       return 'failed'
     }
     if (verification.status === 'INVALID') {
       await this.dependencies.candidates.ignore({ ...key, reason: 'EVIDENCE_INVALID' })
+      this.emit({ code: 'MEMORY_CANDIDATE_IGNORED', ...policy, ...key, reason: 'EVIDENCE_INVALID' })
       return 'ignored'
     }
     try {
@@ -201,6 +218,7 @@ export class AgentMemoryEventProjector {
       return 'completed'
     } catch {
       await this.dependencies.candidates.fail({ ...key, failureCode: 'MEMORY_WRITE_FAILED' })
+      this.emit({ code: 'MEMORY_CANDIDATE_FAILED', ...policy, ...key, failureCode: 'MEMORY_WRITE_FAILED' })
       return 'failed'
     }
   }
@@ -250,9 +268,20 @@ export class AgentMemoryEventProjector {
 
 function candidateManifest(candidates: readonly ExperienceCandidate[]): { duplicate: boolean; hash: string } {
   const keys = candidates.map(({ admissionRuleId, candidateKey }) => `${admissionRuleId}\u0000${candidateKey}`)
-  const sorted = [...keys].sort()
+  const serialized = candidates.map((candidate) => canonicalJson(candidate)).sort()
   return {
     duplicate: new Set(keys).size !== keys.length,
-    hash: createHash('sha256').update(sorted.join('\n')).digest('hex'),
+    hash: createHash('sha256').update(serialized.join('\n')).digest('hex'),
   }
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalJson(child)}`)
+      .join(',')}}`
+  }
+  return JSON.stringify(value)
 }

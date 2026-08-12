@@ -10,10 +10,13 @@ import { getPostgres16Fixture } from '@aivoya/database/testing'
 import type { MemoryGateway } from '@aivoya/memory'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { PrismaXiweiCorrectionProjectionDependencies } from './xiwei-correction-projection-dependencies.js'
-import { XiweiCorrectionProjector } from './xiwei-correction-projector.js'
+import { AgentMemoryEventProjector } from './agent-memory-event-projector.js'
+import { KnowledgeEvidenceAuthority } from './knowledge-evidence-authority.js'
+import { AgentMemoryRegistry } from './memory-profile-registry.js'
+import { PrismaAgentMemoryReceipts, PrismaKnowledgeMemoryData } from './prisma-agent-memory-infrastructure.js'
+import { createXiweiMemoryRegistration } from './xiwei-memory-registration.js'
 
-describe('Xiwei correction Event projection', () => {
+describe('registered Agent correction Event projection', () => {
   let admin: DatabaseClient
   let app: DatabaseClient
   let worker: DatabaseClient
@@ -65,24 +68,33 @@ describe('Xiwei correction Event projection', () => {
     const gateway = {
       record_experience: vi.fn(async () => ({ id: memoryId, state: 'ACTIVE' as const, deduplicated: false })),
     } as unknown as Pick<MemoryGateway, 'record_experience'> & { record_experience: ReturnType<typeof vi.fn> }
-    const dependencies = new PrismaXiweiCorrectionProjectionDependencies({
-      database: worker,
-      leaseOwner: 'integration-worker',
-    })
-    const projector = new XiweiCorrectionProjector({
-      receipts: dependencies,
-      corrections: dependencies,
+    const data = new PrismaKnowledgeMemoryData('xiwei', worker)
+    const authority = new KnowledgeEvidenceAuthority(data)
+    const registration = new AgentMemoryRegistry(
+      [createXiweiMemoryRegistration(data)], [authority.authorityId],
+    ).get('xiwei')
+    const receipts = new PrismaAgentMemoryReceipts('integration-worker', worker)
+    const projector = new AgentMemoryEventProjector({
+      ...receipts.projectorDependencies(),
       gateway,
+      authorities: { get: () => authority },
+      onTelemetry: vi.fn(),
     })
     const input = {
       tenantId,
       eventId: event.eventId,
-      actorId,
+      actorId: event.actorId ?? actorId,
       occurredAt: event.occurredAt,
+      name: event.name,
+      aggregateType: event.aggregateType,
+      aggregateId: event.aggregateId,
+      publicPayload: isRecord(event.publicPayload) ? event.publicPayload : {},
     }
 
-    await expect(projector.project(input)).resolves.toEqual({ status: 'COMPLETED', memoryId })
-    await expect(projector.project(input)).resolves.toEqual({ status: 'COMPLETED', memoryId })
+    await expect(projector.project(registration, registration.eventAdapters[0]!, input))
+      .resolves.toMatchObject({ enumerated: 1, completed: 1, failed: 0 })
+    await expect(projector.project(registration, registration.eventAdapters[0]!, input))
+      .resolves.toMatchObject({ enumerated: 1, completed: 1, failed: 0 })
 
     expect(gateway.record_experience).toHaveBeenCalledOnce()
     const experience = gateway.record_experience.mock.calls[0]![1]
@@ -92,8 +104,25 @@ describe('Xiwei correction Event projection', () => {
       productId: source.productId,
       beforeVersionId: source.versionId,
       afterVersionId: revised.currentVersion.id,
+      memoryProfileVersion: registration.profile.profileVersion,
+      memoryTuningVersion: registration.tuning.tuningVersion,
+      memoryAdapterVersion: '1.0.0',
+      memoryAdmissionRuleId: 'human-knowledge-correction',
+      memoryEvidenceAuthorityId: 'knowledge-evidence',
     })
     expect(experience.content).not.toContain('±0.02 mm')
+    await expect(admin.agentMemoryEventEvaluation.findFirstOrThrow({ where: {
+      tenantId, sourceEventId: event.eventId, agentId: 'xiwei', adapterId: 'knowledge-correction',
+    } })).resolves.toMatchObject({ status: 'ENUMERATED', candidateCount: 1 })
+    await expect(admin.agentMemoryEventProjection.findFirstOrThrow({ where: {
+      tenantId, sourceEventId: event.eventId, agentId: 'xiwei',
+      admissionRuleId: 'human-knowledge-correction',
+    } })).resolves.toMatchObject({
+      status: 'COMPLETED', memoryRecordId: memoryId,
+      profileVersion: registration.profile.profileVersion,
+      tuningVersion: registration.tuning.tuningVersion,
+      importanceThreshold: registration.tuning.importanceThreshold,
+    })
   })
 
   async function seedAiKnowledge() {
@@ -147,4 +176,8 @@ async function setContext(
   await tx.$queryRaw`SELECT set_config('app.tenant_id', ${context.tenantId}, true)`
   await tx.$queryRaw`SELECT set_config('app.actor_id', ${context.actorId}, true)`
   await tx.$queryRaw`SELECT set_config('app.request_id', ${context.requestId}, true)`
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

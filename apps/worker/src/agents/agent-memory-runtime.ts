@@ -7,9 +7,7 @@ import type {
 
 import type { AgentMemoryRegistry } from './memory-profile-registry.js'
 import { AgentMemoryProfileRegistrationError } from './memory-profile-registry.js'
-import type { RegisteredAgentMemoryProfile } from './memory-profile.js'
 import type { ProfileScopedMemoryBankRouter } from './profile-scoped-memory-router.js'
-import { ProfileScopedMemoryBankRouter as ScopedRouter } from './profile-scoped-memory-router.js'
 
 export type AgentMemoryRuntimeError = Readonly<{
   code: 'AGENT_MEMORY_CONTEXT_UNAVAILABLE'
@@ -86,13 +84,8 @@ type RegistryDependencies = Readonly<{
   onTelemetry: (telemetry: AgentMemoryRuntimeTelemetry) => void
 }>
 
-type TransitionalDependencies = Readonly<{
-  gateway: MemoryGateway
-  onError: (error: AgentMemoryRuntimeError) => void
-}>
-
 export class AgentMemoryRuntime {
-  constructor(private readonly dependencies: RegistryDependencies | TransitionalDependencies) {}
+  constructor(private readonly dependencies: RegistryDependencies) {}
 
   async prepare(input: PrepareAgentContextInput): Promise<ContextPack> {
     const registration = this.registration(input.agentId)
@@ -120,7 +113,7 @@ export class AgentMemoryRuntime {
       ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
       ...(input.entity === undefined ? {} : { entity: input.entity }),
     }
-    const binding = this.gatewayFor(input.agentId, registration)
+    const binding = this.gatewayFor(input.agentId)
     try {
       const pack = await binding.gateway.build_context(context, {
         goal: input.goal,
@@ -243,7 +236,6 @@ export class AgentMemoryRuntime {
   }
 
   private registration(agentId: string) {
-    if (!('registry' in this.dependencies)) return transitionalRegistration(agentId)
     try {
       return this.dependencies.registry.get(agentId)
     } catch (error) {
@@ -255,13 +247,11 @@ export class AgentMemoryRuntime {
   }
 
   private emit(telemetry: AgentMemoryRuntimeTelemetry): void {
-    if (!('onTelemetry' in this.dependencies)) return
     try { this.dependencies.onTelemetry(telemetry) } catch { /* telemetry cannot affect execution */ }
   }
 
-  private gatewayFor(agentId: string, registration: RegisteredAgentMemoryProfile): GatewayBinding {
-    if ('gatewayFor' in this.dependencies) return this.dependencies.gatewayFor(agentId)
-    return { gateway: this.dependencies.gateway, router: new ScopedRouter(registration.profile) }
+  private gatewayFor(agentId: string): GatewayBinding {
+    return this.dependencies.gatewayFor(agentId)
   }
 }
 
@@ -269,7 +259,12 @@ function assertRecallEntity(
   profile: ReturnType<AgentMemoryRegistry['get']>['profile'],
   entity: MemoryEntityRef | undefined,
 ): void {
-  if (!entity) return
+  if (!entity) {
+    if (profile.recallPolicy.requireEntityMatch) {
+      throw new AgentMemoryRuntimePolicyError('AGENT_MEMORY_ENTITY_FORBIDDEN')
+    }
+    return
+  }
   const permitted = profile.relevantEntities.some(({ entityType, operations }) => (
     entityType === entity.type && operations.includes('RECALL')
   ))
@@ -296,42 +291,4 @@ function estimate(values: readonly string[]): number {
 function isAuditId(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f-]{27}$/iu.test(value)
     || /^[0-9A-HJKMNP-TV-Z]{26}$/iu.test(value)
-}
-
-function transitionalRegistration(agentId: string): RegisteredAgentMemoryProfile {
-  return {
-    profileDigest: 'transitional-runtime-registration',
-    profile: {
-      agentId,
-      profileVersion: '0.0.0+sha256.000000000000',
-      scopePolicy: {
-        writableScopes: ['TASK', 'AGENT', 'PROJECT', 'TENANT'],
-        readableScopes: ['TASK', 'AGENT', 'PROJECT', 'TENANT', 'GLOBAL'],
-      },
-      relevantEntities: [
-        { entityType: 'product', operations: ['RECALL'] },
-        { entityType: 'product-category', operations: ['RECORD'] },
-      ],
-      recallPolicy: {
-        requireEntityMatch: false,
-        allowTaskMemory: true,
-        allowProjectMemory: true,
-        allowTenantMemory: true,
-        allowGlobalMemory: true,
-      },
-      experienceAdmissionPolicy: { rules: [] },
-      evidenceAuthority: { allowedAuthorities: [] },
-      sharedMemoryPermissions: { project: 'READ_WRITE', tenant: 'READ_WRITE', global: 'READ' },
-      subagentPolicy: {
-        mayReceiveBusinessFacts: true,
-        mayReceiveRecalledMemory: true,
-        maxDelegationDepth: 1,
-      },
-    },
-    tuning: {
-      tuningVersion: '0.0.0', contextMaxTokens: 2_048, recallTopK: 8,
-      importanceThreshold: 1, subagentContextMaxTokens: 512, subagentRecallTopK: 2,
-    },
-    eventAdapters: [],
-  }
 }

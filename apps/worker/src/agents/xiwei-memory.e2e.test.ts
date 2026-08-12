@@ -26,9 +26,14 @@ import { DocumentExtractorRegistry } from '../extractors/extractor-registry.js'
 import { ProductParseProcessor } from '../processors/product-parse.processor.js'
 import { createLiveMemoryGateway } from '../../../../packages/memory/src/testing/live-memory-gateway.js'
 import { CORE_AGENTS } from './agent-catalog.js'
+import { AgentMemoryEventProjector } from './agent-memory-event-projector.js'
 import { AgentMemoryRuntime } from './agent-memory-runtime.js'
-import { PrismaXiweiCorrectionProjectionDependencies } from './xiwei-correction-projection-dependencies.js'
-import { XiweiCorrectionProjector } from './xiwei-correction-projector.js'
+import { KnowledgeEvidenceAuthority } from './knowledge-evidence-authority.js'
+import { AgentMemoryRegistry } from './memory-profile-registry.js'
+import type { UnifiedSystemEvent } from './memory-profile.js'
+import { PrismaAgentMemoryReceipts, PrismaKnowledgeMemoryData } from './prisma-agent-memory-infrastructure.js'
+import { ProfileScopedMemoryBankRouter } from './profile-scoped-memory-router.js'
+import { createXiweiMemoryRegistration } from './xiwei-memory-registration.js'
 
 const encoder = new TextEncoder()
 const live = process.env.XIWEI_MEMORY_LIVE_TEST === 'true'
@@ -63,7 +68,7 @@ describe('Xiwei Memory Integration E2E', () => {
 
   it('changes Xiwei behavior through correction Experience while grounding the new result in current Evidence', async () => {
     const gateway = memoryGateway()
-    const runtime = new AgentMemoryRuntime({ gateway, onError: vi.fn() })
+    const runtime = createMemoryRuntime(gateway)
 
     const productA = await seedParseTask('Precision recliner gear A', 'Drawing A: controlled tolerance ±0.02 mm.')
     const first = processor(runtime, adaptiveLlm())
@@ -99,27 +104,11 @@ describe('Xiwei Memory Integration E2E', () => {
     await expect(admin.knowledgeVersion.findFirstOrThrow({ where: { sourceParseJobId: baseline.parseJobId } }))
       .resolves.toMatchObject({ body: 'Default tolerance applies.' })
 
-    const projectionDependencies = new PrismaXiweiCorrectionProjectionDependencies({
-      database: worker,
-      leaseOwner: `xiwei-e2e-${randomUUID()}`,
-    })
-    const projector = new XiweiCorrectionProjector({
-      receipts: projectionDependencies,
-      corrections: projectionDependencies,
-      gateway,
-    })
-    const projected = await projector.project({
-      tenantId,
-      eventId: correctionEvent.eventId,
-      actorId,
-      occurredAt: correctionEvent.occurredAt,
-    })
-    expect(projected.status).toBe('COMPLETED')
-    if (projected.status !== 'COMPLETED') throw new Error('projection did not complete')
+    const projected = await projectCorrection(gateway, correctionEvent)
     const productB = await seedParseTask('Precision recliner gear B', 'Drawing B: controlled tolerance ±0.03 mm.')
     const recalled = await runtime.prepare({
       tenantId,
-      agent: CORE_AGENTS.xiwei,
+      agentId: CORE_AGENTS.xiwei.id,
       actorId,
       requestId: productB.jobId,
       taskId: productB.jobId,
@@ -162,7 +151,7 @@ describe('Xiwei Memory Integration E2E', () => {
     const counterfactual = await seedParseTask('Precision recliner gear C', 'Drawing C: controlled tolerance ±0.04 mm.')
     const afterInvalidation = await runtime.prepare({
       tenantId,
-      agent: CORE_AGENTS.xiwei,
+      agentId: CORE_AGENTS.xiwei.id,
       actorId,
       requestId: counterfactual.jobId,
       taskId: counterfactual.jobId,
@@ -182,14 +171,15 @@ describe('Xiwei Memory Integration E2E', () => {
   it.runIf(live)('runs the correction loop through real Hindsight and the configured LLM', async () => {
     const apiKey = process.env.OPENAI_API_KEY ?? process.env.LLM_API_KEY
     if (!apiKey) throw new Error('OPENAI_API_KEY or LLM_API_KEY is required for live Xiwei memory E2E')
+    const globalBankSeed = `xiwei-live-${randomUUID()}`
     const liveMemory = createLiveMemoryGateway({
       baseUrl: process.env.HINDSIGHT_BASE_URL ?? 'http://127.0.0.1:8888',
-      globalBankSeed: `xiwei-live-${randomUUID()}`,
+      globalBankSeed,
       timeoutMs: 120_000,
     })
     await liveMemory.probe()
     const gateway = liveMemory.gateway
-    const runtime = new AgentMemoryRuntime({ gateway, onError: vi.fn() })
+    const runtime = createMemoryRuntime(gateway, globalBankSeed)
     const llm = new OpenAiCompatibleLlmProvider({
       baseUrl: process.env.LLM_BASE_URL ?? 'https://api.openai.com/v1',
       apiKey,
@@ -223,25 +213,14 @@ describe('Xiwei Memory Integration E2E', () => {
     const correctionEvent = await admin.systemEvent.findFirstOrThrow({ where: {
       tenantId, aggregateId: aiA.entryId, resourceVersion: revisedA.version, name: 'knowledge.updated',
     } })
-    const projectionDependencies = new PrismaXiweiCorrectionProjectionDependencies({
-      database: worker, leaseOwner: `xiwei-live-${randomUUID()}`,
-    })
-    const projected = await new XiweiCorrectionProjector({
-      receipts: projectionDependencies,
-      corrections: projectionDependencies,
-      gateway,
-    }).project({
-      tenantId, eventId: correctionEvent.eventId, actorId, occurredAt: correctionEvent.occurredAt,
-    })
-    expect(projected.status).toBe('COMPLETED')
-    if (projected.status !== 'COMPLETED') throw new Error('live projection did not complete')
+    const projected = await projectCorrection(gateway, correctionEvent)
 
     const productB = await seedParseTask(
       'Live precision recliner gear B',
       'Current drawing B note: the controlled dimension has a bilateral tolerance of ±0.03 mm.',
     )
     const pack = await runtime.prepare({
-      tenantId, agent: CORE_AGENTS.xiwei, actorId, requestId: productB.jobId, taskId: productB.jobId,
+      tenantId, agentId: CORE_AGENTS.xiwei.id, actorId, requestId: productB.jobId, taskId: productB.jobId,
       entity: { type: 'product', id: productB.productId },
       goal: 'Extract evidence-grounded product knowledge from the current product document.',
       query: 'precision recliner gear controlled dimension tolerance',
@@ -271,21 +250,23 @@ describe('Xiwei Memory Integration E2E', () => {
       tenantId, agentId: CORE_AGENTS.xiwei.id, actorKind: 'LONG_LIVED', actorId, requestId: randomUUID(),
     }, { memoryId: projected.memoryId, reason: 'Live counterfactual verification' })
     const afterInvalidation = await runtime.prepare({
-      tenantId, agent: CORE_AGENTS.xiwei, actorId, requestId: randomUUID(),
+      tenantId, agentId: CORE_AGENTS.xiwei.id, actorId, requestId: randomUUID(),
+      entity: { type: 'product', id: productB.productId },
       goal: 'Extract evidence-grounded product knowledge.', query: 'controlled dimension tolerance',
     })
     expect(afterInvalidation.memories.some(({ sourceRecordId }) => sourceRecordId === projected.memoryId)).toBe(false)
   }, 300_000)
 
   it.runIf(hindsightLive)('runs the behavior-change loop through real Hindsight with a controlled LLM boundary', async () => {
+    const globalBankSeed = `xiwei-hindsight-e2e-${randomUUID()}`
     const liveMemory = createLiveMemoryGateway({
       baseUrl: process.env.HINDSIGHT_BASE_URL ?? 'http://127.0.0.1:8888',
-      globalBankSeed: `xiwei-hindsight-e2e-${randomUUID()}`,
+      globalBankSeed,
       timeoutMs: 120_000,
     })
     await liveMemory.probe()
     const gateway = liveMemory.gateway
-    const runtime = new AgentMemoryRuntime({ gateway, onError: vi.fn() })
+    const runtime = createMemoryRuntime(gateway, globalBankSeed)
     const productA = await seedParseTask(
       'Hindsight precision recliner gear A',
       'Drawing A: controlled dimension tolerance ±0.02 mm.',
@@ -309,23 +290,14 @@ describe('Xiwei Memory Integration E2E', () => {
     const event = await admin.systemEvent.findFirstOrThrow({ where: {
       tenantId, aggregateId: aiA.entryId, resourceVersion: revisedA.version, name: 'knowledge.updated',
     } })
-    const projectionDependencies = new PrismaXiweiCorrectionProjectionDependencies({
-      database: worker, leaseOwner: `xiwei-hindsight-${randomUUID()}`,
-    })
-    const projected = await new XiweiCorrectionProjector({
-      receipts: projectionDependencies,
-      corrections: projectionDependencies,
-      gateway,
-    }).project({ tenantId, eventId: event.eventId, actorId, occurredAt: event.occurredAt })
-    expect(projected.status).toBe('COMPLETED')
-    if (projected.status !== 'COMPLETED') throw new Error('Hindsight projection did not complete')
+    const projected = await projectCorrection(gateway, event)
 
     const productB = await seedParseTask(
       'Hindsight precision recliner gear B',
       'Drawing B: controlled dimension tolerance ±0.03 mm.',
     )
     const pack = await runtime.prepare({
-      tenantId, agent: CORE_AGENTS.xiwei, actorId, requestId: productB.jobId, taskId: productB.jobId,
+      tenantId, agentId: CORE_AGENTS.xiwei.id, actorId, requestId: productB.jobId, taskId: productB.jobId,
       entity: { type: 'product', id: productB.productId },
       goal: 'Extract evidence-grounded product knowledge from the current product document.',
       query: 'precision recliner gear tolerance',
@@ -353,7 +325,8 @@ describe('Xiwei Memory Integration E2E', () => {
       tenantId, agentId: CORE_AGENTS.xiwei.id, actorKind: 'LONG_LIVED', actorId, requestId: randomUUID(),
     }, { memoryId: projected.memoryId, reason: 'Hindsight E2E counterfactual' })
     const afterInvalidation = await runtime.prepare({
-      tenantId, agent: CORE_AGENTS.xiwei, actorId, requestId: randomUUID(),
+      tenantId, agentId: CORE_AGENTS.xiwei.id, actorId, requestId: randomUUID(),
+      entity: { type: 'product', id: productB.productId },
       goal: 'Extract evidence-grounded product knowledge.', query: 'precision recliner gear tolerance',
     })
     expect(afterInvalidation.memories.some(({ sourceRecordId }) => sourceRecordId === projected.memoryId)).toBe(false)
@@ -366,6 +339,64 @@ describe('Xiwei Memory Integration E2E', () => {
       router: new MemoryBankRouter(),
       businessFacts: new PrismaBusinessFactSource(),
     })
+  }
+
+  function memoryRegistration() {
+    const data = new PrismaKnowledgeMemoryData(CORE_AGENTS.xiwei.id, worker)
+    const authority = new KnowledgeEvidenceAuthority(data)
+    const declared = createXiweiMemoryRegistration(data)
+    const registry = new AgentMemoryRegistry([declared], [authority.authorityId])
+    return {
+      data,
+      authority,
+      registration: registry.get(CORE_AGENTS.xiwei.id),
+      registry,
+    }
+  }
+
+  function createMemoryRuntime(gateway: DefaultMemoryGateway, globalBankSeed?: string) {
+    const { registry, registration } = memoryRegistration()
+    return new AgentMemoryRuntime({
+      registry,
+      gatewayFor: () => ({
+        gateway,
+        router: new ProfileScopedMemoryBankRouter(registration.profile, globalBankSeed),
+      }),
+      onError: vi.fn(),
+      onTelemetry: vi.fn(),
+    })
+  }
+
+  async function projectCorrection(
+    gateway: DefaultMemoryGateway,
+    stored: Awaited<ReturnType<DatabaseClient['systemEvent']['findFirstOrThrow']>>,
+  ) {
+    const { authority, registration } = memoryRegistration()
+    const receipts = new PrismaAgentMemoryReceipts(`xiwei-e2e-${randomUUID()}`, worker)
+    const event: UnifiedSystemEvent = {
+      tenantId,
+      eventId: stored.eventId,
+      actorId: stored.actorId ?? actorId,
+      occurredAt: stored.occurredAt,
+      name: stored.name,
+      aggregateType: stored.aggregateType,
+      aggregateId: stored.aggregateId,
+      publicPayload: isRecord(stored.publicPayload) ? stored.publicPayload : {},
+    }
+    const result = await new AgentMemoryEventProjector({
+      ...receipts.projectorDependencies(),
+      gateway,
+      authorities: { get: () => authority },
+      onTelemetry: vi.fn(),
+    }).project(registration, registration.eventAdapters[0]!, event)
+    expect(result).toMatchObject({ enumerated: 1, completed: 1, failed: 0 })
+    const receipt = await admin.agentMemoryEventProjection.findFirstOrThrow({ where: {
+      tenantId, sourceEventId: stored.eventId, agentId: CORE_AGENTS.xiwei.id,
+      admissionRuleId: 'human-knowledge-correction',
+    } })
+    expect(receipt.status).toBe('COMPLETED')
+    if (!receipt.memoryRecordId) throw new Error('projection did not persist memory id')
+    return { memoryId: receipt.memoryRecordId }
   }
 
   function processor(memoryRuntime: AgentMemoryRuntime, llm: LlmProvider) {
@@ -525,4 +556,8 @@ function proxyFetch(proxyUrl: string): typeof fetch {
       ...init,
       dispatcher,
     } as Parameters<typeof undiciFetch>[1])) as typeof fetch
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
