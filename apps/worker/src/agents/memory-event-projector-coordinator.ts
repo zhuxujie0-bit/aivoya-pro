@@ -1,26 +1,48 @@
-import { CORE_AGENTS } from './agent-catalog.js'
-import type { KnowledgeCorrectionEvent, XiweiCorrectionProjector } from './xiwei-correction-projector.js'
+import type { AgentMemoryRegistry } from './memory-profile-registry.js'
+import type {
+  AgentMemoryEventAdapter,
+  RegisteredAgentMemoryProfile,
+  UnifiedSystemEvent,
+} from './memory-profile.js'
 
 export interface MemoryProjectorTenantCatalog {
   listActiveTenantIds(): Promise<readonly string[]>
 }
 
-export interface HumanCorrectionEventSource {
-  listHumanCorrections(tenantId: string, limit: number): Promise<readonly KnowledgeCorrectionEvent[]>
+export interface RegisteredMemoryEventSource {
+  listEvents(input: Readonly<{
+    tenantId: string
+    agentId: string
+    adapterId: string
+    adapterVersion: string
+    eventName: string
+    aggregateType: string
+    limit: number
+  }>): Promise<readonly UnifiedSystemEvent[]>
 }
 
 export type MemoryEventProjectionError = Readonly<{
   code: 'MEMORY_EVENT_PROJECTION_FAILED' | 'MEMORY_EVENT_TENANT_SCAN_FAILED' | 'MEMORY_EVENT_TICK_FAILED'
   tenantId?: string
   sourceEventId?: string
-  agentId: 'xiwei'
+  agentId?: string
+  profileVersion?: string
+  adapterId?: string
+  adapterVersion?: string
 }>
 
 export class MemoryEventProjectorCoordinator {
   constructor(private readonly dependencies: Readonly<{
     tenants: MemoryProjectorTenantCatalog
-    events: HumanCorrectionEventSource
-    projector: Pick<XiweiCorrectionProjector, 'project'>
+    registry: AgentMemoryRegistry
+    events: RegisteredMemoryEventSource
+    projector: Readonly<{
+      project(
+        registration: RegisteredAgentMemoryProfile,
+        adapter: AgentMemoryEventAdapter,
+        event: UnifiedSystemEvent,
+      ): Promise<unknown>
+    }>
     batchSize: number
     intervalMs: number
     onError: (error: MemoryEventProjectionError) => void
@@ -39,30 +61,39 @@ export class MemoryEventProjectorCoordinator {
     let events = 0
     let failedEvents = 0
     for (const tenantId of tenantIds) {
-      let corrections: readonly KnowledgeCorrectionEvent[]
-      try {
-        corrections = await this.dependencies.events.listHumanCorrections(
-          tenantId,
-          this.dependencies.batchSize,
-        )
-      } catch {
-        this.dependencies.onError({
-          code: 'MEMORY_EVENT_TENANT_SCAN_FAILED', tenantId, agentId: CORE_AGENTS.xiwei.id,
-        })
-        continue
-      }
-      for (const correction of corrections) {
-        events += 1
-        try {
-          await this.dependencies.projector.project(correction)
-        } catch {
-          failedEvents += 1
-          this.dependencies.onError({
-            code: 'MEMORY_EVENT_PROJECTION_FAILED',
-            tenantId,
-            sourceEventId: correction.eventId,
-            agentId: CORE_AGENTS.xiwei.id,
-          })
+      for (const registration of this.dependencies.registry.registrations()) {
+        for (const adapter of registration.eventAdapters) {
+          let selected: readonly UnifiedSystemEvent[]
+          try {
+            selected = await this.dependencies.events.listEvents({
+              tenantId, agentId: registration.profile.agentId,
+              adapterId: adapter.adapterId, adapterVersion: adapter.adapterVersion,
+              eventName: adapter.selector.eventName, aggregateType: adapter.selector.aggregateType,
+              limit: this.dependencies.batchSize,
+            })
+          } catch {
+            this.dependencies.onError({
+              code: 'MEMORY_EVENT_TENANT_SCAN_FAILED', tenantId,
+              agentId: registration.profile.agentId,
+              profileVersion: registration.profile.profileVersion,
+              adapterId: adapter.adapterId, adapterVersion: adapter.adapterVersion,
+            })
+            continue
+          }
+          for (const event of selected) {
+            events += 1
+            try {
+              await this.dependencies.projector.project(registration, adapter, event)
+            } catch {
+              failedEvents += 1
+              this.dependencies.onError({
+                code: 'MEMORY_EVENT_PROJECTION_FAILED', tenantId, sourceEventId: event.eventId,
+                agentId: registration.profile.agentId,
+                profileVersion: registration.profile.profileVersion,
+                adapterId: adapter.adapterId, adapterVersion: adapter.adapterVersion,
+              })
+            }
+          }
         }
       }
     }
@@ -71,10 +102,8 @@ export class MemoryEventProjectorCoordinator {
 
   async run(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
-      try {
-        await this.tick()
-      } catch {
-        this.dependencies.onError({ code: 'MEMORY_EVENT_TICK_FAILED', agentId: CORE_AGENTS.xiwei.id })
+      try { await this.tick() } catch {
+        this.dependencies.onError({ code: 'MEMORY_EVENT_TICK_FAILED' })
       }
       await abortableDelay(this.dependencies.intervalMs, signal)
     }

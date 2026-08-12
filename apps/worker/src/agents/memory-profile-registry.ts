@@ -228,7 +228,7 @@ function unique(values: readonly string[], code: AgentMemoryProfileRegistrationE
 }
 
 function deepFreeze<T>(value: T): T {
-  if (value && (typeof value === 'object' || typeof value === 'function') && !Object.isFrozen(value)) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child)
     Object.freeze(value)
   }

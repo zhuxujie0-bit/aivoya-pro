@@ -33,6 +33,11 @@ implements CorrectionProjectionReceipts, XiweiCorrectionSourceLoader {
       tenantId: event.tenantId,
       sourceEventId: event.eventId,
       agentId,
+      admissionRuleId: 'legacy-xiwei-correction', candidateKey: 'legacy-single-candidate',
+      profileVersion: '0.0.0+sha256.000000000000', profileDigest: '0'.repeat(64),
+      tuningVersion: '0.0.0', importanceThreshold: 1,
+      adapterId: 'legacy-xiwei-correction', adapterVersion: '0.0.0',
+      evidenceAuthorityId: 'knowledge-evidence',
       leaseOwner: this.leaseOwner,
       now: new Date(),
     }))
@@ -42,6 +47,8 @@ implements CorrectionProjectionReceipts, XiweiCorrectionSourceLoader {
     return this.transaction(event, agentId, (tx) => this.store.complete(tx, {
       sourceEventId: event.eventId,
       agentId,
+      tenantId: event.tenantId, admissionRuleId: 'legacy-xiwei-correction',
+      candidateKey: 'legacy-single-candidate',
       memoryRecordId,
     }))
   }
@@ -50,6 +57,8 @@ implements CorrectionProjectionReceipts, XiweiCorrectionSourceLoader {
     return this.transaction(event, agentId, (tx) => this.store.fail(tx, {
       sourceEventId: event.eventId,
       agentId,
+      tenantId: event.tenantId, admissionRuleId: 'legacy-xiwei-correction',
+      candidateKey: 'legacy-single-candidate',
       failureCode,
     }))
   }
@@ -58,6 +67,8 @@ implements CorrectionProjectionReceipts, XiweiCorrectionSourceLoader {
     return this.transaction(event, agentId, (tx) => this.store.ignore(tx, {
       sourceEventId: event.eventId,
       agentId,
+      tenantId: event.tenantId, admissionRuleId: 'legacy-xiwei-correction',
+      candidateKey: 'legacy-single-candidate',
       reason,
     }))
   }

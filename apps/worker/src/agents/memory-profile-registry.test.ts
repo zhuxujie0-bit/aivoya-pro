@@ -21,6 +21,7 @@ describe('AgentMemoryRegistry', () => {
     expect(Object.isFrozen(stored.profile.experienceAdmissionPolicy.rules)).toBe(true)
     expect(Object.isFrozen(stored.tuning)).toBe(true)
     expect(Object.isFrozen(stored.eventAdapters)).toBe(true)
+    expect(Object.isFrozen(stored.eventAdapters[0]!.loadCandidates)).toBe(false)
   })
 
   it.each([
