@@ -223,6 +223,12 @@ enum AgentMemoryProjectionStatus {
   IGNORED
 }
 
+enum AgentMemoryEvaluationStatus {
+  PROCESSING
+  ENUMERATED
+  FAILED
+}
+
 model User {
   id                String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   emailNormalized   String       @unique @map("email_normalized") @db.VarChar(320)
@@ -266,6 +272,7 @@ model Tenant {
   agentMemoryRecords AgentMemoryRecord[]
   agentMemoryFeedback AgentMemoryFeedback[]
   agentMemoryEventProjections AgentMemoryEventProjection[]
+  agentMemoryEventEvaluations AgentMemoryEventEvaluation[]
 
   @@unique([id, createdById])
   @@map("tenants")
@@ -335,6 +342,15 @@ model AgentMemoryEventProjection {
   tenantId        String                      @map("tenant_id") @db.Uuid
   sourceEventId   String                      @map("source_event_id") @db.Uuid
   agentId         String                      @map("agent_id") @db.VarChar(120)
+  admissionRuleId String                      @map("admission_rule_id") @db.VarChar(120)
+  candidateKey    String                      @map("candidate_key") @db.VarChar(160)
+  profileVersion  String                      @map("profile_version") @db.VarChar(80)
+  profileDigest   String                      @map("profile_digest") @db.Char(64)
+  tuningVersion   String                      @map("tuning_version") @db.VarChar(80)
+  importanceThreshold Int                     @map("importance_threshold")
+  adapterId       String                      @map("adapter_id") @db.VarChar(120)
+  adapterVersion  String                      @map("adapter_version") @db.VarChar(80)
+  evidenceAuthorityId String                  @map("evidence_authority_id") @db.VarChar(120)
   status          AgentMemoryProjectionStatus @default(PROCESSING)
   attempts        Int                         @default(0)
   leaseOwner      String?                     @map("lease_owner") @db.VarChar(120)
@@ -347,9 +363,33 @@ model AgentMemoryEventProjection {
   completedAt     DateTime?                   @map("completed_at") @db.Timestamptz(6)
   tenant          Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
 
-  @@unique([tenantId, sourceEventId, agentId])
+  @@unique([tenantId, sourceEventId, agentId, admissionRuleId, candidateKey])
   @@index([tenantId, status, leaseUntil])
   @@map("agent_memory_event_projections")
+}
+
+model AgentMemoryEventEvaluation {
+  id                    String                      @id @default(uuid()) @db.Uuid
+  tenantId              String                      @map("tenant_id") @db.Uuid
+  sourceEventId         String                      @map("source_event_id") @db.Uuid
+  agentId               String                      @map("agent_id") @db.VarChar(120)
+  adapterId             String                      @map("adapter_id") @db.VarChar(120)
+  adapterVersion        String                      @map("adapter_version") @db.VarChar(80)
+  status                AgentMemoryEvaluationStatus @default(PROCESSING)
+  attempts              Int                         @default(0)
+  leaseOwner            String?                     @map("lease_owner") @db.VarChar(120)
+  leaseUntil            DateTime?                   @map("lease_until") @db.Timestamptz(6)
+  failureCode           String?                     @map("failure_code") @db.VarChar(100)
+  candidateCount        Int?                        @map("candidate_count")
+  candidateManifestHash String?                     @map("candidate_manifest_hash") @db.Char(64)
+  enumeratedAt          DateTime?                   @map("enumerated_at") @db.Timestamptz(6)
+  createdAt             DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime                    @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant                Tenant                      @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, sourceEventId, agentId, adapterId, adapterVersion])
+  @@index([tenantId, status, leaseUntil])
+  @@map("agent_memory_event_evaluations")
 }
 
 model Membership {
