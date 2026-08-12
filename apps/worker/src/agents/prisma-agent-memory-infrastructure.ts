@@ -13,6 +13,9 @@ import type { UnifiedSystemEvent } from './memory-profile.js'
 import type { RegisteredMemoryEventSource } from './memory-event-projector-coordinator.js'
 import type { KnowledgeCorrectionSource, KnowledgeCorrectionSourceLoader } from './knowledge-correction-memory-adapter.js'
 import type { KnowledgeEvidenceVerifier } from './knowledge-evidence-authority.js'
+import type { RunReflectionCandidateSource } from './run-reflection-memory-adapter.js'
+import type { RunSummaryEvidenceVerifier } from './run-journal-evidence-authority.js'
+import type { ExperienceCandidate } from './memory-profile.js'
 
 const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
 
@@ -191,6 +194,45 @@ implements KnowledgeCorrectionSourceLoader, KnowledgeEvidenceVerifier {
   }
 }
 
+export class PrismaRunReflectionMemoryData
+implements RunReflectionCandidateSource, RunSummaryEvidenceVerifier {
+  constructor(
+    private readonly agentId: string,
+    private readonly database: DatabaseClient = getPrismaClient(),
+  ) {}
+
+  loadReflectionCandidates(event: UnifiedSystemEvent): Promise<readonly ExperienceCandidate[]> {
+    return this.database.$transaction(async (tx) => {
+      await setContext(tx, event.tenantId, this.agentId, event.actorId, event.eventId)
+      const reflection = await tx.agentReflection.findFirst({ where: {
+        tenantId: event.tenantId, id: event.aggregateId, status: 'COMPLETED',
+        run: { agentId: this.agentId },
+      }, include: { candidates: { orderBy: { candidateKey: 'asc' } } } })
+      if (!reflection) return []
+      return reflection.candidates.flatMap(({ candidate, candidateKey }): ExperienceCandidate[] => {
+        if (!isExperienceCandidate(candidate) || candidate.candidateKey !== candidateKey) return []
+        return [candidate]
+      })
+    })
+  }
+
+  verifyRunSummaryEvidence(input: Parameters<RunSummaryEvidenceVerifier['verifyRunSummaryEvidence']>[0]) {
+    return this.database.$transaction(async (tx) => {
+      await setContext(tx, input.tenantId, input.agentId, SYSTEM_ACTOR_ID, input.sourceEventId)
+      const event = await tx.systemEvent.findFirst({ where: {
+        tenantId: input.tenantId, eventId: input.sourceEventId,
+        name: 'agent.reflection.completed', aggregateType: 'agent_reflection', expiresAt: { gt: new Date() },
+      } })
+      if (!event) return false
+      const reflection = await tx.agentReflection.findFirst({ where: {
+        tenantId: input.tenantId, id: event.aggregateId, status: 'COMPLETED',
+        run: { agentId: input.agentId }, summaryId: { in: [...input.summaryIds] },
+      } })
+      return reflection !== null && input.summaryIds.length === 1
+    })
+  }
+}
+
 async function setContext(
   tx: Prisma.TransactionClient, tenantId: string, agentId: string, actorId: string, requestId: string,
 ): Promise<void> {
@@ -216,4 +258,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined
+}
+
+function isExperienceCandidate(value: unknown): value is ExperienceCandidate {
+  if (!isRecord(value)) return false
+  return typeof value.candidateKey === 'string' && typeof value.admissionRuleId === 'string'
+    && typeof value.transferableGuidance === 'string' && typeof value.importance === 'number'
+    && Array.isArray(value.evidenceRefs) && value.evidenceRefs.every((item) => typeof item === 'string')
+    && (value.scope === 'TASK' || value.scope === 'AGENT' || value.scope === 'PROJECT' || value.scope === 'TENANT')
+    && (value.reason === 'HUMAN_CORRECTION' || value.reason === 'REAL_OUTCOME'
+      || value.reason === 'IMPORTANT_SUCCESS' || value.reason === 'IMPORTANT_FAILURE'
+      || value.reason === 'ANOMALY' || value.reason === 'HIGH_VALUE_DECISION')
+    && isRecord(value.metadata)
 }

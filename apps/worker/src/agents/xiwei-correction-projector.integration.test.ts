@@ -71,7 +71,7 @@ describe('registered Agent correction Event projection', () => {
     const data = new PrismaKnowledgeMemoryData('xiwei', worker)
     const authority = new KnowledgeEvidenceAuthority(data)
     const registration = new AgentMemoryRegistry(
-      [createXiweiMemoryRegistration(data)], [authority.authorityId],
+      [createXiweiMemoryRegistration(data)], [authority.authorityId, 'run-journal-evidence'],
     ).get('xiwei')
     const receipts = new PrismaAgentMemoryReceipts('integration-worker', worker)
     const projector = new AgentMemoryEventProjector({

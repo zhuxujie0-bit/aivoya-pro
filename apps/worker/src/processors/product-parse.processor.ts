@@ -16,9 +16,15 @@ import {
   type ObjectStorageProvider,
 } from '@aivoya/provider-sdk'
 import type { ContextPack } from '@aivoya/memory'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { CORE_AGENTS } from '../agents/agent-catalog.js'
 import type { AgentMemoryRuntime } from '../agents/agent-memory-runtime.js'
+import type { AgentRunPipeline } from '../agents/agent-run-pipeline.js'
+import {
+  XIWEI_MEMORY_PROFILE_DIGEST,
+  XIWEI_MEMORY_PROFILE_VERSION,
+} from '../agents/xiwei-memory-registration.js'
 import { DocumentExtractorRegistry } from '../extractors/extractor-registry.js'
 import {
   DocumentExtractionError,
@@ -83,6 +89,7 @@ export type ProductParseProcessorDependencies = Readonly<{
   runTransaction?: TransactionRunner
   afterProviderResultBeforeCommit?: () => Promise<void>
   memoryRuntime?: Pick<AgentMemoryRuntime, 'prepare'>
+  runPipeline?: Pick<AgentRunPipeline, 'start' | 'captureContext' | 'complete' | 'load'>
 }>
 
 export class ProductParseProcessor implements JobProcessor {
@@ -93,6 +100,7 @@ export class ProductParseProcessor implements JobProcessor {
   private readonly runTransaction: TransactionRunner
   private readonly afterProviderResultBeforeCommit: () => Promise<void>
   private readonly memoryRuntime: Pick<AgentMemoryRuntime, 'prepare'> | undefined
+  private readonly runPipeline: Pick<AgentRunPipeline, 'start' | 'captureContext' | 'complete' | 'load'> | undefined
 
   constructor(dependencies: ProductParseProcessorDependencies) {
     this.storage = dependencies.storage
@@ -103,6 +111,7 @@ export class ProductParseProcessor implements JobProcessor {
     this.afterProviderResultBeforeCommit = dependencies.afterProviderResultBeforeCommit
       ?? (async () => undefined)
     this.memoryRuntime = dependencies.memoryRuntime
+    this.runPipeline = dependencies.runPipeline
   }
 
   async execute(rawInput: unknown, context: ProcessorContext): Promise<ProductParseProcessorResult> {
@@ -111,6 +120,7 @@ export class ProductParseProcessor implements JobProcessor {
 
     const systemContext = transactionContext(context, SYSTEM_ACTOR_ID)
     let source: ParseSource | undefined
+    let agentRun: Awaited<ReturnType<NonNullable<typeof this.runPipeline>['start']>> | undefined
     try {
       source = await this.runTransaction(systemContext, async (tx) => {
         const found = await tx.parseJob.findUnique({
@@ -127,6 +137,32 @@ export class ProductParseProcessor implements JobProcessor {
         })
         return found
       })
+      if (this.runPipeline) {
+        const runKey = jobRunKey(context)
+        try {
+          agentRun = await this.runPipeline.load(runKey, context.tenantId) ?? await this.runPipeline.start({
+            id: randomUUID(), tenantId: context.tenantId, agentId: CORE_AGENTS.xiwei.id,
+            actorId: source.requestedById, runKey, chainId: context.jobId,
+            jobId: context.jobId, jobGeneration: context.generation,
+            jobAttemptNumber: context.attemptNumber, taskId: context.jobId,
+            entityType: 'product', entityId: source.productId,
+            goal: 'Extract evidence-grounded product knowledge from the current product document.',
+            profileVersion: XIWEI_MEMORY_PROFILE_VERSION,
+            profileDigest: XIWEI_MEMORY_PROFILE_DIGEST,
+            tuningVersion: '1.0.0', runtimeVersion: 'agent-run-journal-v1', startedAt: new Date(),
+            inputRefs: [{
+              kind: 'product-file', id: source.productFileId,
+              contentHash: hashReference({
+                objectKey: source.productFile.objectKey, mimeType: source.productFile.mimeType,
+                status: source.productFile.status,
+              }),
+              capturedAt: new Date().toISOString(),
+            }],
+          })
+        } catch {
+          // Run journaling is an observability boundary and cannot block product parsing.
+        }
+      }
 
       context.signal.throwIfAborted()
       await context.reportProgress(5)
@@ -145,6 +181,13 @@ export class ProductParseProcessor implements JobProcessor {
 
       await context.reportProgress(45)
       const memory = await this.prepareMemory(source, document.segments, context)
+      if (agentRun) {
+        try {
+          await this.runPipeline!.captureContext(agentRun, memory)
+        } catch {
+          // Context capture degrades independently from the business task.
+        }
+      }
       const completionInput = structuredCompletionInput(source.product, document.segments, memory)
       await context.reportProgress(60)
       const completion = await this.llm.completeStructured(completionInput, providerContext)
@@ -168,11 +211,25 @@ export class ProductParseProcessor implements JobProcessor {
           parseJobId: source!.id,
           productId: source!.productId,
           productFileId: source!.productFileId,
+          ...(agentRun === undefined ? {} : { sourceAgentRunId: agentRun.id }),
           entries,
         })
         context.signal.throwIfAborted()
         return result
       })
+      if (agentRun) {
+        await this.safeCompleteRun(agentRun, {
+          status: 'SUCCEEDED', outcome: 'SUCCESS', signals: {},
+          outputRefs: [{
+            kind: 'product', id: committed.productId,
+            contentHash: hashReference({
+              productId: committed.productId, productFileId: committed.productFileId,
+              knowledgeVersionCount: committed.knowledgeVersionCount,
+            }),
+            capturedAt: new Date().toISOString(),
+          }],
+        })
+      }
       return {
         type: 'product.parse.v1',
         ...(modelExtraction.decisionTrace.length === 0 ? {} : { decisionTrace: modelExtraction.decisionTrace }),
@@ -187,7 +244,24 @@ export class ProductParseProcessor implements JobProcessor {
       if (source && shouldMarkFailed(normalized, context)) {
         await this.markFailed(transactionContext(context, source.requestedById), source.productFileId, context)
       }
+      if (agentRun) {
+        await this.safeCompleteRun(agentRun, {
+          status: 'FAILED', outcome: 'FAILURE', outputRefs: [], signals: {},
+          error: safeRunError(normalized),
+        })
+      }
       throw normalized
+    }
+  }
+
+  private async safeCompleteRun(
+    run: Awaited<ReturnType<NonNullable<typeof this.runPipeline>['start']>>,
+    terminal: Parameters<AgentRunPipeline['complete']>[1],
+  ): Promise<void> {
+    try {
+      await this.runPipeline?.complete(run, terminal)
+    } catch {
+      // Journal/Reflection is post-run observability and cannot replace business success or failure.
     }
   }
 
@@ -228,6 +302,23 @@ export class ProductParseProcessor implements JobProcessor {
       })
     })
   }
+}
+
+function jobRunKey(context: ProcessorContext): string {
+  return `job:${context.jobId}:${context.generation}:${context.attemptNumber}`
+}
+
+function hashReference(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
+}
+
+function safeRunError(value: unknown): Readonly<{ code: string; message: string }> {
+  if (value instanceof JobExecutionError
+    || value instanceof LlmProviderError || value instanceof StorageProviderError
+    || value instanceof KnowledgeStoreError) {
+    return { code: value.code, message: value.message.slice(0, 1_000) }
+  }
+  return { code: 'UNEXPECTED_JOB_ERROR', message: 'Job execution failed' }
 }
 
 function transactionContext(context: ProcessorContext, actorId: string): TenantTransactionContext {

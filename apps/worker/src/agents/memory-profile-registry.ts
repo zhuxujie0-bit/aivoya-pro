@@ -124,7 +124,14 @@ export function profileVersionFor(profile: AgentMemoryProfile, semanticVersion: 
   if (!/^\d+\.\d+\.\d+$/u.test(semanticVersion)) {
     throw new AgentMemoryProfileRegistrationError('MEMORY_PROFILE_SCHEMA_INVALID')
   }
-  return `${semanticVersion}+sha256.${profileDigest(profile).slice(0, 12)}`
+  return `${semanticVersion}+sha256.${profileDigestFor(profile).slice(0, 12)}`
+}
+
+export function profileDigestFor(profile: AgentMemoryProfile): string {
+  const securityContract = Object.fromEntries(
+    Object.entries(profile).filter(([key]) => key !== 'profileVersion'),
+  )
+  return createHash('sha256').update(canonicalJson(securityContract)).digest('hex')
 }
 
 function validateRegistration(
@@ -144,7 +151,7 @@ function validateRegistration(
     fail('MEMORY_PROFILE_SCHEMA_INVALID')
   }
   const profile = profileResult.data as AgentMemoryProfile
-  const digest = profileDigest(profile)
+  const digest = profileDigestFor(profile)
   if (!profile.profileVersion.endsWith(`+sha256.${digest.slice(0, 12)}`)) {
     fail('MEMORY_PROFILE_VERSION_DIGEST_MISMATCH')
   }
@@ -208,13 +215,6 @@ function validateScopes(profile: AgentMemoryProfile): void {
     || (profile.recallPolicy.allowTaskMemory !== readable.has('TASK'))) {
     fail('MEMORY_PROFILE_SCOPE_CONTRADICTION')
   }
-}
-
-function profileDigest(profile: AgentMemoryProfile): string {
-  const securityContract = Object.fromEntries(
-    Object.entries(profile).filter(([key]) => key !== 'profileVersion'),
-  )
-  return createHash('sha256').update(canonicalJson(securityContract)).digest('hex')
 }
 
 function canonicalJson(value: unknown): string {

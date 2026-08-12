@@ -28,12 +28,21 @@ import { createLiveMemoryGateway } from '../../../../packages/memory/src/testing
 import { CORE_AGENTS } from './agent-catalog.js'
 import { AgentMemoryEventProjector } from './agent-memory-event-projector.js'
 import { AgentMemoryRuntime } from './agent-memory-runtime.js'
+import { AgentRunPipeline } from './agent-run-pipeline.js'
+import { AgentRunSignalReflectionCoordinator } from './agent-run-signal-reflection.js'
 import { KnowledgeEvidenceAuthority } from './knowledge-evidence-authority.js'
 import { AgentMemoryRegistry } from './memory-profile-registry.js'
 import type { UnifiedSystemEvent } from './memory-profile.js'
-import { PrismaAgentMemoryReceipts, PrismaKnowledgeMemoryData } from './prisma-agent-memory-infrastructure.js'
+import {
+  PrismaAgentMemoryReceipts,
+  PrismaKnowledgeMemoryData,
+  PrismaRunReflectionMemoryData,
+} from './prisma-agent-memory-infrastructure.js'
+import { PrismaAgentRunPipelinePersistence } from './prisma-agent-run-pipeline-persistence.js'
 import { ProfileScopedMemoryBankRouter } from './profile-scoped-memory-router.js'
+import { RunJournalEvidenceAuthority } from './run-journal-evidence-authority.js'
 import { createXiweiMemoryRegistration } from './xiwei-memory-registration.js'
+import { createXiweiReflectionGenerator } from './xiwei-reflection-generator.js'
 
 const encoder = new TextEncoder()
 const live = process.env.XIWEI_MEMORY_LIVE_TEST === 'true'
@@ -76,7 +85,11 @@ describe('Xiwei Memory Integration E2E', () => {
     const runtime = createMemoryRuntime(gateway)
 
     const productA = await seedParseTask('Precision recliner gear A', 'Drawing A: controlled tolerance ±0.02 mm.')
-    const first = processor(runtime, adaptiveLlm())
+    const runPersistence = new PrismaAgentRunPipelinePersistence(
+      'xiwei', worker, undefined, { listActiveTenantIds: async () => [tenantId] } as never,
+    )
+    const runPipeline = new AgentRunPipeline({ persistence: runPersistence, generator: createXiweiReflectionGenerator() })
+    const first = processor(runtime, adaptiveLlm(), runPipeline)
     await first.execute({ parseJobId: productA.parseJobId }, processorContext(productA.jobId))
     const aiA = await admin.knowledgeVersion.findFirstOrThrow({
       where: { sourceParseJobId: productA.parseJobId }, include: { evidence: true },
@@ -100,6 +113,16 @@ describe('Xiwei Memory Integration E2E', () => {
       resourceVersion: revisedA.version,
       name: 'knowledge.updated',
     } })
+    const signalEvent = await admin.systemEvent.findFirstOrThrow({ where: {
+      tenantId, name: 'agent.run.signal_authorized', aggregateType: 'agent_run',
+    } })
+    await expect(new AgentRunSignalReflectionCoordinator({
+      source: runPersistence, pipeline: runPipeline, batchSize: 10,
+      intervalMs: 10_000, onError: (_eventId, error) => { throw error },
+    }).tick()).resolves.toEqual({ completed: 1, failed: 0 })
+    await expect(admin.agentReflection.findFirstOrThrow({ where: {
+      runId: signalEvent.aggregateId, reflectionKey: `signal:${signalEvent.eventId}`,
+    } })).resolves.toMatchObject({ status: 'COMPLETED', eligibilityCode: 'HUMAN_CORRECTION' })
 
     const baseline = await seedParseTask('Precision recliner gear B baseline', 'Drawing B0: controlled tolerance ±0.03 mm.')
     const baselineResult = await processor(runtime, adaptiveLlm()).execute(
@@ -171,6 +194,83 @@ describe('Xiwei Memory Integration E2E', () => {
     expect(counterfactualResult.decisionTrace ?? []).toEqual([])
     await expect(admin.knowledgeVersion.findFirstOrThrow({ where: { sourceParseJobId: counterfactual.parseJobId } }))
       .resolves.toMatchObject({ body: 'Default tolerance applies.' })
+  }, 120_000)
+
+  it('changes Xiwei behavior through the real failed Run Journal and Reflection pipeline', async () => {
+    const gateway = memoryGateway()
+    const reflectionData = new PrismaRunReflectionMemoryData('xiwei', worker)
+    const declared = createXiweiMemoryRegistration({ loadCorrection: async () => null }, reflectionData)
+    const registration = new AgentMemoryRegistry([
+      declared,
+    ], ['knowledge-evidence', 'run-journal-evidence']).get('xiwei')
+    const runtime = new AgentMemoryRuntime({
+      registry: new AgentMemoryRegistry([
+        declared,
+      ], ['knowledge-evidence', 'run-journal-evidence']),
+      gatewayFor: () => ({ gateway, router: new ProfileScopedMemoryBankRouter(registration.profile) }),
+      onError: vi.fn(), onTelemetry: vi.fn(),
+    })
+    const runPipeline = new AgentRunPipeline({
+      persistence: new PrismaAgentRunPipelinePersistence('xiwei', worker),
+      generator: createXiweiReflectionGenerator(),
+    })
+    const failed = await seedParseTask(
+      'Reflection source product', 'Drawing: tolerance value is not supported by the current segment.',
+    )
+    await expect(processor(runtime, invalidEvidenceLlm(), runPipeline).execute(
+      { parseJobId: failed.parseJobId }, processorContext(failed.jobId),
+    )).rejects.toMatchObject({ code: 'PARSE_INVALID_EVIDENCE' })
+
+    const storedRun = await admin.agentRun.findFirstOrThrow({ where: {
+      tenantId, agentId: 'xiwei', jobId: failed.jobId,
+    } })
+    const storedSummary = await admin.agentRunSummary.findFirstOrThrow({ where: {
+      tenantId, runId: storedRun.id, kind: 'FINAL',
+    } })
+    const storedReflection = await admin.agentReflection.findFirstOrThrow({ where: {
+      tenantId, runId: storedRun.id, status: 'COMPLETED', summaryId: storedSummary.id,
+    } })
+    const event = await admin.systemEvent.findFirstOrThrow({ where: {
+      tenantId, name: 'agent.reflection.completed', aggregateId: storedReflection.id,
+    } })
+    const receipts = new PrismaAgentMemoryReceipts(`xiwei-run-reflection-${randomUUID()}`, worker)
+    const sourceEvent: UnifiedSystemEvent = {
+      tenantId, eventId: event.eventId, actorId: event.actorId ?? actorId,
+      occurredAt: event.occurredAt, name: event.name, aggregateType: event.aggregateType,
+      aggregateId: event.aggregateId, publicPayload: isRecord(event.publicPayload) ? event.publicPayload : {},
+    }
+    await expect(new AgentMemoryEventProjector({
+      ...receipts.projectorDependencies(), gateway,
+      authorities: { get: () => new RunJournalEvidenceAuthority('xiwei', reflectionData) },
+      onTelemetry: vi.fn(),
+    }).project(registration, registration.eventAdapters[1]!, sourceEvent)).resolves.toMatchObject({
+      enumerated: 1, completed: 1, failed: 0,
+    })
+
+    const next = await seedParseTask(
+      'Reflection target product', 'Drawing B: controlled tolerance ±0.05 mm.',
+    )
+    const recalled = await runtime.prepare({
+      tenantId, agentId: 'xiwei', actorId, requestId: next.jobId, taskId: next.jobId,
+      entity: { type: 'product', id: next.productId }, goal: 'Extract evidence-grounded product knowledge.',
+      query: 'product extraction evidence tolerance',
+    })
+    expect(recalled.memories).toEqual([expect.objectContaining({
+      sourceEventId: event.eventId, evidenceRefs: [`run-summary:${storedSummary.id}`],
+    })])
+    const result = await processor(runtime, adaptiveLlm()).execute(
+      { parseJobId: next.parseJobId }, processorContext(next.jobId),
+    )
+    expect(result.decisionTrace).toEqual([expect.objectContaining({
+      kind: 'TOLERANCE_EVIDENCE_CONFIRMATION', evidenceSegmentIds: ['segment-000001'], outcome: 'CONFIRMED',
+    })])
+    const learned = await admin.knowledgeVersion.findFirstOrThrow({
+      where: { sourceParseJobId: next.parseJobId }, include: { evidence: true },
+    })
+    expect(learned.body).toBe('The controlled dimension tolerance is ±0.05 mm.')
+    expect(learned.evidence).toEqual([
+      expect.objectContaining({ productFileId: next.productFileId, excerpt: expect.stringContaining('±0.05 mm') }),
+    ])
   }, 120_000)
 
   it.runIf(live)('runs the correction loop through real Hindsight and the configured LLM', async () => {
@@ -360,7 +460,9 @@ describe('Xiwei Memory Integration E2E', () => {
     const data = new PrismaKnowledgeMemoryData(CORE_AGENTS.xiwei.id, worker)
     const authority = new KnowledgeEvidenceAuthority(data)
     const declared = createXiweiMemoryRegistration(data)
-    const registry = new AgentMemoryRegistry([declared], [authority.authorityId])
+    const registry = new AgentMemoryRegistry([
+      declared,
+    ], [authority.authorityId, 'run-journal-evidence'])
     return {
       data,
       authority,
@@ -414,7 +516,7 @@ describe('Xiwei Memory Integration E2E', () => {
     return { memoryId: receipt.memoryRecordId }
   }
 
-  function processor(memoryRuntime: AgentMemoryRuntime, llm: LlmProvider) {
+  function processor(memoryRuntime: AgentMemoryRuntime, llm: LlmProvider, runPipeline?: AgentRunPipeline) {
     return new ProductParseProcessor({
       storage: {
         getObject: vi.fn(async ({ key }: { key: string }) => {
@@ -429,8 +531,22 @@ describe('Xiwei Memory Integration E2E', () => {
       extractors: new DocumentExtractorRegistry(),
       llm,
       memoryRuntime,
+      ...(runPipeline ? { runPipeline } : {}),
       runTransaction: workerTransaction,
     })
+  }
+
+  function invalidEvidenceLlm(): LlmProvider {
+    return {
+      completeStructured: vi.fn(async (input) => ({
+        value: input.parse({
+          entries: [{ dimension: 'FACTS', title: 'Unsupported value', body: 'Tolerance is ±0.01 mm.',
+            confidence: 90, evidence: [{ segmentId: 'segment-999999', confidence: 90 }] }],
+          decisionTrace: [],
+        }),
+        usage: { inputTokens: 50, outputTokens: 20 },
+      })),
+    }
   }
 
   function adaptiveLlm(): LlmProvider {

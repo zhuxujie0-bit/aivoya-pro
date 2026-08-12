@@ -196,6 +196,47 @@ describe('KnowledgeStore', () => {
       .rejects.toThrow('knowledge_versions is append-only')
   })
 
+  it('atomically persists a human-correction signal even before the source Run closes asynchronously', async () => {
+    const source = await seedSource()
+    const job = await admin.parseJob.findUniqueOrThrow({ where: { id: source.parseJobId } })
+    const run = await admin.agentRun.create({ data: {
+      tenantId, agentId: 'xiwei', actorKind: 'LONG_LIVED', runKey: `knowledge:${randomUUID()}`,
+      chainId: randomUUID(), jobId: job.backgroundJobId, jobGeneration: 0, jobAttemptNumber: 1,
+      entityType: 'product', entityId: source.productId, goal: 'Extract knowledge.',
+      status: 'RUNNING', profileVersion: '2.0.0',
+      profileDigest: 'a'.repeat(64), tuningVersion: '1.0.0', runtimeVersion: 'journal-v1',
+      startedAt: new Date(),
+    } })
+    const committed = await commitExtraction({
+      parseJobId: source.parseJobId, productId: source.productId, productFileId: source.productFileId,
+      sourceAgentRunId: run.id,
+      entries: [{ dimension: 'FACTS', title: 'Original', body: 'AI value', confidence: 91,
+        evidence: [pageEvidence(1, 'Current evidence', 95)] }],
+    })
+    const version = await admin.knowledgeVersion.findUniqueOrThrow({
+      where: { id: committed.versionIds[0]! }, include: { evidence: true },
+    })
+    const current = await withTenantTransaction(context(), (tx) => store.get(tx, version.entryId))
+    const revised = await withTenantTransaction(context(), (tx) => store.revise(tx, context(), {
+      id: version.entryId, version: current!.version, title: 'Human correction', body: 'Corrected value',
+      evidenceIds: [version.evidence[0]!.id],
+    }))
+
+    await expect(admin.knowledgeVersion.findUniqueOrThrow({
+      where: { id: revised.currentVersion.id },
+    })).resolves.toMatchObject({ sourceAgentRunId: run.id, origin: 'HUMAN_REVISED' })
+
+    await expect(admin.systemEvent.findFirstOrThrow({ where: {
+      tenantId, name: 'agent.run.signal_authorized', aggregateType: 'agent_run', aggregateId: run.id,
+    } })).resolves.toMatchObject({
+      publicPayload: {
+        runId: run.id, agentId: 'xiwei', authority: 'HUMAN_REVISED_KNOWLEDGE',
+        reflectionSignals: ['humanCorrection'], knowledgeEntryId: version.entryId,
+        knowledgeVersionId: revised.currentVersion.id,
+      },
+    })
+  })
+
   it('doubts, excludes, soft-deletes, and restores the last non-deleted status', async () => {
     const source = await seedSource()
     const entryId = await commitOne(source, 'LIMITS')

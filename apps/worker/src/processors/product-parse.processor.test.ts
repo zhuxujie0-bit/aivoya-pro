@@ -10,6 +10,81 @@ import { ProductParseProcessor } from './product-parse.processor.js'
 const encoder = new TextEncoder()
 
 describe('ProductParseProcessor', () => {
+  it('wraps Xiwei execution in Run Journal, captures Context, and records the final outcome', async () => {
+    const fixture = createFixture()
+    const run = {
+      id: randomUUID(), tenantId: fixture.tenantId, agentId: 'xiwei', actorId: fixture.actorId,
+      profileVersion: '2.0.0', tuningVersion: '1.0.0',
+    }
+    const runPipeline = {
+      start: vi.fn(async () => run), captureContext: vi.fn(async () => undefined),
+      complete: vi.fn(async () => undefined), load: vi.fn(async () => null),
+    }
+    const processor = new ProductParseProcessor({ ...fixture.dependencies, runPipeline })
+
+    await processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))
+
+    expect(runPipeline.start).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: fixture.tenantId, agentId: 'xiwei', actorId: fixture.actorId,
+      jobId: fixture.jobId, entityType: 'product', entityId: fixture.productId,
+      inputRefs: [expect.objectContaining({
+        kind: 'product-file', id: fixture.productFileId,
+        contentHash: expect.stringMatching(/^[a-f0-9]{64}$/), capturedAt: expect.any(String),
+      })],
+    }))
+    expect(runPipeline.captureContext).toHaveBeenCalledWith(run, expect.objectContaining({ agentId: 'xiwei' }))
+    expect(runPipeline.complete).toHaveBeenCalledWith(run, expect.objectContaining({
+      status: 'SUCCEEDED', outcome: 'SUCCESS', signals: {},
+      outputRefs: [expect.objectContaining({ kind: 'product', id: fixture.productId })],
+    }))
+  })
+
+  it('closes the Xiwei Run as an important failure without replacing the business error', async () => {
+    const fixture = createFixture({ evidence: [{ segmentId: 'missing', confidence: 93 }] })
+    const run = { id: randomUUID(), tenantId: fixture.tenantId, agentId: 'xiwei', actorId: fixture.actorId,
+      profileVersion: '2.0.0', tuningVersion: '1.0.0' }
+    const runPipeline = {
+      start: vi.fn(async () => run), captureContext: vi.fn(async () => undefined),
+      complete: vi.fn(async () => undefined), load: vi.fn(async () => null),
+    }
+    const processor = new ProductParseProcessor({ ...fixture.dependencies, runPipeline })
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .rejects.toMatchObject({ code: 'PARSE_INVALID_EVIDENCE' })
+    expect(runPipeline.complete).toHaveBeenCalledWith(run, expect.objectContaining({
+      status: 'FAILED', outcome: 'FAILURE', error: expect.objectContaining({ code: 'PARSE_INVALID_EVIDENCE' }), signals: {},
+    }))
+  })
+
+  it('continues product parsing when Run Journal startup is unavailable', async () => {
+    const fixture = createFixture()
+    const runPipeline = {
+      start: vi.fn(async () => { throw new Error('journal unavailable') }),
+      captureContext: vi.fn(), complete: vi.fn(), load: vi.fn(async () => null),
+    }
+    const processor = new ProductParseProcessor({ ...fixture.dependencies, runPipeline })
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .resolves.toMatchObject({ type: 'product.parse.v1' })
+    expect(fixture.knowledgeStore.commitExtraction).toHaveBeenCalledOnce()
+    expect(runPipeline.complete).not.toHaveBeenCalled()
+  })
+
+  it('does not replace committed business success when Summary or Reflection fails', async () => {
+    const fixture = createFixture()
+    const run = { id: randomUUID(), tenantId: fixture.tenantId, agentId: 'xiwei', actorId: fixture.actorId,
+      profileVersion: '2.0.0', tuningVersion: '1.0.0' }
+    const runPipeline = {
+      start: vi.fn(async () => run), captureContext: vi.fn(async () => undefined),
+      complete: vi.fn(async () => { throw new Error('reflection unavailable') }), load: vi.fn(async () => null),
+    }
+    const processor = new ProductParseProcessor({ ...fixture.dependencies, runPipeline })
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .resolves.toMatchObject({ type: 'product.parse.v1' })
+    expect(fixture.knowledgeStore.commitExtraction).toHaveBeenCalledOnce()
+  })
+
   it('extracts grounded knowledge with strict schema and reports every stage', async () => {
     const fixture = createFixture()
     const processor = new ProductParseProcessor(fixture.dependencies)

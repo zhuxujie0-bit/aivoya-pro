@@ -45,6 +45,7 @@ export type CommitExtractionInput = Readonly<{
   parseJobId: string
   productId: string
   productFileId: string
+  sourceAgentRunId?: string
   entries: readonly ExtractionKnowledgeInput[]
 }>
 
@@ -287,6 +288,7 @@ export class KnowledgeStore {
         body: input.body.trim(),
         confidence: current.version.confidence,
         origin: 'HUMAN_REVISED',
+        sourceAgentRunId: current.version.sourceAgentRunId,
         createdById: context.actorId,
       },
     })
@@ -300,6 +302,26 @@ export class KnowledgeStore {
     await this.recordVersionCommand(tx, context, 'KNOWLEDGE_REVISED', result, current.version.id, created.id, {
       eventPayload: { beforeVersionId: current.version.id, origin: 'HUMAN_REVISED' },
     })
+    const [run] = await tx.$queryRaw<Array<{ runId: string; agentId: string }>>`
+      SELECT "runId", "agentId"
+      FROM app_private.source_agent_run_for_knowledge_version(
+        ${current.version.id}::uuid,
+        ${result.productId}::uuid
+      )
+    `
+    if (run) {
+      await this.events.append(tx, {
+        tenantId: context.tenantId, visibility: 'TENANT',
+        name: 'agent.run.signal_authorized', schemaVersion: 1,
+        aggregateType: 'agent_run', aggregateId: run.runId, resourceVersion: result.version,
+        publicPayload: {
+          runId: run.runId, agentId: run.agentId, reflectionSignals: ['humanCorrection'],
+          authority: 'HUMAN_REVISED_KNOWLEDGE', knowledgeEntryId: result.id,
+          knowledgeVersionId: created.id,
+        },
+        requestId: context.requestId, actorId: context.actorId, occurredAt: result.updatedAt,
+      })
+    }
     return result
   }
 
@@ -698,6 +720,7 @@ function extractedVersionData(
     confidence: candidate.confidence,
     origin: 'AI_EXTRACTED',
     sourceParseJobId: input.parseJobId,
+    ...(input.sourceAgentRunId === undefined ? {} : { sourceAgentRunId: input.sourceAgentRunId }),
     createdById: context.actorId,
   }
 }
