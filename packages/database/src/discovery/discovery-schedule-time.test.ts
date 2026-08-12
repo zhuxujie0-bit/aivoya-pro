@@ -110,9 +110,9 @@ describe('discoveryScheduleOccurrenceIdentities', () => {
     const second = discoveryScheduleOccurrenceIdentities(input)
 
     expect(first).toEqual(second)
-    expect(Object.values(first)).toEqual(expect.arrayContaining([
-      expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u),
-    ]))
+    expect(first.occurrenceId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)
+    expect(first.discoveryRequestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)
+    expect(first.jobId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u)
     expect(new Set(Object.values(first)).size).toBe(3)
   })
 
@@ -131,7 +131,11 @@ describe('discoveryScheduleOccurrenceIdentities', () => {
       scheduledFor: new Date('2026-08-13T01:30:00.000Z'),
     })
 
-    expect(revised).not.toEqual(identities)
-    expect(rescheduled).not.toEqual(identities)
+    expect(revised.occurrenceId).not.toBe(identities.occurrenceId)
+    expect(revised.discoveryRequestId).not.toBe(identities.discoveryRequestId)
+    expect(revised.jobId).not.toBe(identities.jobId)
+    expect(rescheduled.occurrenceId).not.toBe(identities.occurrenceId)
+    expect(rescheduled.discoveryRequestId).not.toBe(identities.discoveryRequestId)
+    expect(rescheduled.jobId).not.toBe(identities.jobId)
   })
 })
