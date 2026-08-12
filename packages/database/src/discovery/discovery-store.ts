@@ -12,6 +12,8 @@ import type { TenantTransactionContext } from '../tenant-transaction.js'
 export type DiscoveryStoreErrorCode =
   | 'DISCOVERY_SCOPE_MISMATCH'
   | 'DISCOVERY_RUN_NOT_FOUND'
+  | 'DISCOVERY_REQUEST_NOT_FOUND'
+  | 'DISCOVERY_REQUEST_RUN_MISMATCH'
   | 'DISCOVERY_RAW_EVIDENCE_CONFLICT'
   | 'DISCOVERY_CANDIDATE_RUN_MISMATCH'
 
@@ -23,6 +25,7 @@ export class DiscoveryStoreError extends Error {
 }
 
 export type PersistDiscoveryInput = Readonly<{
+  discoveryRequestId?: string
   evidence: readonly RawDiscoveryEvidence[]
   run: DiscoveryRunDefinition
   candidates: readonly CanonicalCandidateCompany[]
@@ -63,6 +66,33 @@ export class DiscoveryStore {
     assertScope(context, run, evidence, candidates)
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${context.tenantId}:${run.id}`}, ${0n}))`
 
+    if (input.discoveryRequestId) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${context.tenantId}:discovery-request:${input.discoveryRequestId}`}, ${0n}))`
+      const request = await tx.buyerDiscoveryRequest.findFirst({
+        where: { tenantId: context.tenantId, id: input.discoveryRequestId },
+        select: { id: true },
+      })
+      if (!request) throw new DiscoveryStoreError('DISCOVERY_REQUEST_NOT_FOUND')
+      const requestRun = await tx.buyerDiscoveryRun.findFirst({
+        where: { tenantId: context.tenantId, discoveryRequestId: input.discoveryRequestId },
+        select: { id: true },
+      })
+      if (requestRun && requestRun.id !== run.id) {
+        throw new DiscoveryStoreError('DISCOVERY_REQUEST_RUN_MISMATCH')
+      }
+    }
+
+    const existingRun = await tx.buyerDiscoveryRun.findFirst({
+      where: { tenantId: context.tenantId, id: run.id },
+      select: { fingerprint: true, discoveryRequestId: true },
+    })
+    if (existingRun) {
+      if (existingRun.fingerprint !== run.fingerprint) throw new DiscoveryStoreError('DISCOVERY_RAW_EVIDENCE_CONFLICT')
+      if (existingRun.discoveryRequestId !== (input.discoveryRequestId ?? null)) {
+        throw new DiscoveryStoreError('DISCOVERY_REQUEST_RUN_MISMATCH')
+      }
+    }
+
     let created = false
     for (const item of evidence) {
       const existing = await tx.buyerDiscoveryRawEvidence.findFirst({
@@ -80,14 +110,11 @@ export class DiscoveryStore {
       created = true
     }
 
-    const existingRun = await tx.buyerDiscoveryRun.findFirst({
-      where: { tenantId: context.tenantId, id: run.id }, select: { fingerprint: true },
-    })
-    if (existingRun) {
-      if (existingRun.fingerprint !== run.fingerprint) throw new DiscoveryStoreError('DISCOVERY_RAW_EVIDENCE_CONFLICT')
-    } else {
+    if (!existingRun) {
       await tx.buyerDiscoveryRun.create({ data: {
-        id: run.id, tenantId: context.tenantId, fingerprint: run.fingerprint,
+        id: run.id, tenantId: context.tenantId,
+        ...(input.discoveryRequestId ? { discoveryRequestId: input.discoveryRequestId } : {}),
+        fingerprint: run.fingerprint,
         productQualificationProfileVersion: run.productQualificationProfileVersion,
         productQualificationProfileFingerprint: run.productQualificationProfileFingerprint,
         searchStrategyVersion: run.searchStrategyVersion,

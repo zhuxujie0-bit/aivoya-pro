@@ -15,4 +15,3 @@ export class NoBusinessFacts implements BusinessFactSource {
     return []
   }
 }
-

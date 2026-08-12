@@ -40,4 +40,3 @@ export interface MemoryEngine {
   invalidate(bank: MemoryBank, externalMemoryIds: readonly string[], reason: string): Promise<void>
   consolidate(bank: MemoryBank, observationScopes: readonly (readonly string[])[]): Promise<void>
 }
-

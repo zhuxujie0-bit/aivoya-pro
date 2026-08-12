@@ -44,8 +44,10 @@ This roadmap governs the backend-only buyer intelligence and qualification loop.
 | DISCOVERY-001 | Immutable tenant-scoped discovery-run, raw-evidence, and canonical candidate-company contracts with pure deterministic builders | TRADE-001 evidence conventions | PASSED |
 | DISCOVERY-002 | Provider-neutral ImportYeti and Outscraper/Google Maps adapters operating in shadow mode alongside legacy search | DISCOVERY-001 | PASSED |
 | DISCOVERY-003 | Append-only PostgreSQL persistence for discovery runs, raw evidence, candidates, identities, and links | DISCOVERY-001 | PASSED |
-| DISCOVERY-004 | Durable `buyer.discovery.v1` job execution, polling, quotas, retries, cancellation, and idempotency | DISCOVERY-003 | PASSED |
+| DISCOVERY-004 | Durable `buyer.discovery.v1` job substrate with retryable pending results, cancellation/progress hooks, and idempotency; provider polling and commercial quotas are deferred | DISCOVERY-003 | PASSED |
 | DISCOVERY-005 | Read-only discovery orchestration from product strategy through canonical candidates and timing inputs | DISCOVERY-002, DISCOVERY-003, DISCOVERY-004 | PASSED |
+| DISCOVERY-HANDOFF | Immutable credential-free discovery request accepted atomically before its job; validated worker loading and optional one-to-one completed-run binding | DISCOVERY-003, DISCOVERY-004, DISCOVERY-005 | PASSED |
+| LIEYING-LIVE | Controlled live-shadow executors, polling/timeouts, tenant flags, quotas, schedules, progress/cancellation, legacy comparison, real-tenant validation, company resolution, adapter expansion, and activation report | DISCOVERY-HANDOFF | IN_PROGRESS |
 
 ## Market/search strategy and feedback lineage
 

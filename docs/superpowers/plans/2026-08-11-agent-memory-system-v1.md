@@ -130,4 +130,3 @@
 - [ ] Add configuration and a separate Hindsight service using its own PostgreSQL database.
 - [ ] Implement the boundary scanner and full persistence/reconstruction acceptance test.
 - [ ] Run memory tests, database integration tests, repository typecheck, lint, build, and final diff review.
-

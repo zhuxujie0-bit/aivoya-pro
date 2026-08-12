@@ -61,4 +61,3 @@ export class PrismaBusinessFactSource implements BusinessFactSource {
     })
   }
 }
-

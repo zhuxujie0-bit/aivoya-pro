@@ -38,7 +38,7 @@ export type CreateContentGenerationJobInput = Readonly<{
 
 export type CreateBuyerDiscoveryJobInput = Readonly<{
   jobId: string
-  discoveryRunId: string
+  discoveryRequestId: string
   tenantId: string
   actorId: string
   requestId: string
@@ -93,7 +93,7 @@ export class JobStore {
     return this.createJob(tx, {
       ...input,
       type: 'buyer.discovery.v1',
-      input: { discoveryRunId: input.discoveryRunId },
+      input: { discoveryRequestId: input.discoveryRequestId },
     })
   }
 

@@ -24,6 +24,7 @@ import {
   prepareOutscraperCanonicalCandidates,
   type PreparedOutscraperCanonicalCandidates,
 } from './outscraper-canonical-candidate-adapter.js'
+import type { LiveDiscoveryProviderErrorCode } from './live-discovery-provider-error.js'
 
 export type BuyerDiscoveryProviderId = 'importyeti' | 'outscraper'
 
@@ -40,6 +41,7 @@ export interface BuyerDiscoveryProviderRequest {
 
 export interface BuyerDiscoveryShadowRequest {
   tenantId: string
+  discoveryRequestId?: string
   startedAt: string
   completedAt: string
   productProfile: { version: string; fingerprint: string }
@@ -62,8 +64,10 @@ export type BuyerDiscoveryProviderResult =
 
 export interface BuyerDiscoveryProviderPort {
   providerId: BuyerDiscoveryProviderId
+  executionMode?: 'SYNCHRONOUS' | 'POLLABLE'
   execute(input: {
     tenantId: string
+    discoveryRequestId?: string
     providerRequestId: string
     requestFingerprint: string
     requestedAt: string
@@ -178,19 +182,28 @@ export class BuyerDiscoveryShadowError extends Error {
   readonly code: BuyerDiscoveryShadowErrorCode
   readonly providerId: BuyerDiscoveryProviderId | undefined
   readonly providerRequestId: string | undefined
+  readonly retryable: boolean
+  readonly providerErrorCode: string | undefined
 
   constructor(
     code: BuyerDiscoveryShadowErrorCode,
     providerId?: BuyerDiscoveryProviderId,
     providerRequestId?: string,
-    options?: { cause?: unknown },
+    options: Readonly<{ retryable?: boolean; providerErrorCode?: string }> = {},
   ) {
-    super(code, options)
+    super(code)
     this.name = 'BuyerDiscoveryShadowError'
     this.code = code
     this.providerId = providerId
     this.providerRequestId = providerRequestId
+    this.retryable = options.retryable ?? false
+    this.providerErrorCode = options.providerErrorCode
   }
+}
+
+type ProviderExecution = {
+  request: BuyerDiscoveryProviderRequest
+  result: BuyerDiscoveryProviderResult
 }
 
 type ProviderCompletion = {
@@ -236,55 +249,29 @@ export class BuyerDiscoveryShadowOrchestrator {
     const request = normalizeRequest(input, this.providers)
     assertNotCancelled(input.signal)
 
-    const providerResults = await Promise.all(request.providerRequests.map(async (providerRequest) => {
-      const provider = this.providers.get(providerRequest.providerId)
-      if (!provider) {
-        throw new BuyerDiscoveryShadowError(
-          'UNSUPPORTED_PROVIDER', providerRequest.providerId, providerRequest.providerRequestId,
-        )
-      }
-      try {
-        const result = await provider.execute({
-          tenantId: request.tenantId,
-          providerRequestId: providerRequest.providerRequestId,
-          requestFingerprint: providerRequest.requestFingerprint,
-          requestedAt: providerRequest.requestedAt,
-          request: providerRequest.request,
-          ...(input.signal ? { signal: input.signal } : {}),
-        })
-        if (result.tenantId.trim() !== request.tenantId) {
-          throw new BuyerDiscoveryShadowError(
-            'PROVIDER_SCOPE_MISMATCH', providerRequest.providerId, providerRequest.providerRequestId,
-          )
-        }
-        if (result.state === 'COMPLETED' && (!isTimestamp(result.retrievedAt)
-          || Date.parse(result.retrievedAt) < Date.parse(providerRequest.requestedAt)
-          || Date.parse(result.retrievedAt) > Date.parse(request.completedAt))) {
-          throw new BuyerDiscoveryShadowError(
-            'PROVIDER_EVIDENCE_OUTSIDE_RUN_WINDOW', providerRequest.providerId, providerRequest.providerRequestId,
-          )
-        }
-        return { request: providerRequest, result }
-      } catch (error) {
-        if (input.signal?.aborted) {
-          throw new BuyerDiscoveryShadowError('CANCELLED', undefined, undefined, { cause: input.signal.reason })
-        }
-        if (error instanceof BuyerDiscoveryShadowError) throw error
-        throw new BuyerDiscoveryShadowError(
-          'PROVIDER_EXECUTION_FAILED', providerRequest.providerId, providerRequest.providerRequestId, { cause: error },
-        )
-      }
-    }))
-
+    const pollableRequests = request.providerRequests.filter((providerRequest) =>
+      this.providers.get(providerRequest.providerId)?.executionMode === 'POLLABLE')
+    const synchronousRequests = request.providerRequests.filter((providerRequest) =>
+      this.providers.get(providerRequest.providerId)?.executionMode !== 'POLLABLE')
+    const pollableResults = pollableRequests.length > 0
+      ? await Promise.all(pollableRequests.map((providerRequest) =>
+        executeProviderRequest(request, providerRequest, this.providers, input.signal)))
+      : []
     assertNotCancelled(input.signal)
-    const pendingProviderRequests = providerResults
-      .filter((item) => item.result.state === 'PENDING')
-      .map(({ request: item }) => ({ providerId: item.providerId, providerRequestId: item.providerRequestId }))
-      .sort(compareProviderIdentity)
+    const pollablePending = pendingProviderIdentities(pollableResults)
+    if (pollablePending.length > 0) {
+      return { state: 'PENDING', tenantId: request.tenantId, pendingProviderRequests: pollablePending }
+    }
+
+    const synchronousResults = await Promise.all(synchronousRequests.map((providerRequest) =>
+      executeProviderRequest(request, providerRequest, this.providers, input.signal)))
+    assertNotCancelled(input.signal)
+    const providerResults = [...pollableResults, ...synchronousResults]
+      .sort((left, right) => compareProviderIdentity(left.request, right.request))
+    const pendingProviderRequests = pendingProviderIdentities(providerResults)
     if (pendingProviderRequests.length > 0) {
       return { state: 'PENDING', tenantId: request.tenantId, pendingProviderRequests }
     }
-
     const completions = providerResults as ProviderCompletion[]
     const preparedProviders = completions.map((completion) => {
       try {
@@ -618,6 +605,7 @@ function normalizeRequest(
 
   return {
     tenantId,
+    ...(input.discoveryRequestId !== undefined ? { discoveryRequestId: input.discoveryRequestId } : {}),
     startedAt: input.startedAt,
     completedAt: input.completedAt,
     productProfile: { version: input.productProfile.version.trim(), fingerprint: input.productProfile.fingerprint },
@@ -640,22 +628,126 @@ function distinctById<T extends { id: string }>(items: readonly T[]): T[] {
 }
 
 function assertNotCancelled(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) throw new BuyerDiscoveryShadowError('CANCELLED', undefined, undefined, { cause: signal.reason })
+  if (signal?.aborted) throw new BuyerDiscoveryShadowError('CANCELLED')
+}
+
+async function executeProviderRequest(
+  request: NormalizedRequest,
+  providerRequest: BuyerDiscoveryProviderRequest,
+  providers: ReadonlyMap<BuyerDiscoveryProviderId, BuyerDiscoveryProviderPort>,
+  signal: AbortSignal | undefined,
+): Promise<ProviderExecution> {
+  const provider = providers.get(providerRequest.providerId)
+  if (!provider) {
+    throw new BuyerDiscoveryShadowError(
+      'UNSUPPORTED_PROVIDER', providerRequest.providerId, providerRequest.providerRequestId,
+    )
+  }
+
+  assertNotCancelled(signal)
+  let result: BuyerDiscoveryProviderResult
+  try {
+    result = await provider.execute({
+      tenantId: request.tenantId,
+      ...(request.discoveryRequestId !== undefined ? { discoveryRequestId: request.discoveryRequestId } : {}),
+      providerRequestId: providerRequest.providerRequestId,
+      requestFingerprint: providerRequest.requestFingerprint,
+      requestedAt: providerRequest.requestedAt,
+      request: providerRequest.request,
+      ...(signal ? { signal } : {}),
+    })
+  } catch (caught) {
+    if (signal?.aborted) throw new BuyerDiscoveryShadowError('CANCELLED')
+    const providerError = sanitizedLiveProviderError(caught)
+    throw new BuyerDiscoveryShadowError(
+      'PROVIDER_EXECUTION_FAILED',
+      providerRequest.providerId,
+      providerRequest.providerRequestId,
+      providerError
+        ? { providerErrorCode: providerError.code, retryable: providerError.retryable }
+        : {},
+    )
+  }
+
+  assertNotCancelled(signal)
+  try {
+    if (result.tenantId.trim() !== request.tenantId) {
+      throw new BuyerDiscoveryShadowError(
+        'PROVIDER_SCOPE_MISMATCH', providerRequest.providerId, providerRequest.providerRequestId,
+      )
+    }
+    if (result.state === 'COMPLETED' && (!isTimestamp(result.retrievedAt)
+      || Date.parse(result.retrievedAt) < Date.parse(providerRequest.requestedAt)
+      || Date.parse(result.retrievedAt) > Date.parse(request.completedAt))) {
+      throw new BuyerDiscoveryShadowError(
+        'PROVIDER_EVIDENCE_OUTSIDE_RUN_WINDOW', providerRequest.providerId, providerRequest.providerRequestId,
+      )
+    }
+    return { request: providerRequest, result }
+  } catch (caught) {
+    if (caught instanceof BuyerDiscoveryShadowError) throw caught
+    throw new BuyerDiscoveryShadowError(
+      'PROVIDER_EXECUTION_FAILED', providerRequest.providerId, providerRequest.providerRequestId,
+    )
+  }
+}
+
+function pendingProviderIdentities(
+  executions: readonly ProviderExecution[],
+): Array<{ providerId: BuyerDiscoveryProviderId; providerRequestId: string }> {
+  return executions
+    .filter((item) => item.result.state === 'PENDING')
+    .map(({ request }) => ({ providerId: request.providerId, providerRequestId: request.providerRequestId }))
+    .sort(compareProviderIdentity)
+}
+
+const LIVE_DISCOVERY_PROVIDER_ERROR_CODES: ReadonlySet<string> = new Set<LiveDiscoveryProviderErrorCode>([
+  'PROVIDER_CONFIGURATION_INVALID',
+  'PROVIDER_REQUEST_INVALID',
+  'PROVIDER_AUTHENTICATION_FAILED',
+  'PROVIDER_AUTHORIZATION_FAILED',
+  'PROVIDER_CREDIT_EXHAUSTED',
+  'PROVIDER_RATE_LIMITED',
+  'PROVIDER_RESPONSE_INVALID',
+  'PROVIDER_UPSTREAM_FAILED',
+  'PROVIDER_REQUEST_TIMEOUT',
+  'PROVIDER_POLL_DEADLINE_EXCEEDED',
+  'PROVIDER_POLL_STATE_INVALID',
+  'PROVIDER_SUBMISSION_UNKNOWN',
+  'PROVIDER_REMOTE_FAILED',
+])
+
+function sanitizedLiveProviderError(
+  caught: unknown,
+): { code: LiveDiscoveryProviderErrorCode; retryable: boolean } | undefined {
+  if (typeof caught !== 'object' || caught === null) return undefined
+  try {
+    const candidate = caught as { name?: unknown; code?: unknown; retryable?: unknown }
+    const name = candidate.name
+    const code = candidate.code
+    const retryable = candidate.retryable
+    if (name !== 'LiveDiscoveryProviderError'
+      || typeof code !== 'string'
+      || !LIVE_DISCOVERY_PROVIDER_ERROR_CODES.has(code)
+      || typeof retryable !== 'boolean') return undefined
+    return { code: code as LiveDiscoveryProviderErrorCode, retryable }
+  } catch {
+    return undefined
+  }
 }
 
 function providerNormalizationError(
   completion: ProviderCompletion,
-  cause: unknown,
+  caught: unknown,
 ): BuyerDiscoveryShadowError {
-  if (cause instanceof BuyerDiscoveryShadowError
-    && cause.code === 'PROVIDER_NORMALIZATION_FAILED'
-    && cause.providerId === completion.request.providerId
-    && cause.providerRequestId === completion.request.providerRequestId) return cause
+  if (caught instanceof BuyerDiscoveryShadowError
+    && caught.code === 'PROVIDER_NORMALIZATION_FAILED'
+    && caught.providerId === completion.request.providerId
+    && caught.providerRequestId === completion.request.providerRequestId) return caught
   return new BuyerDiscoveryShadowError(
     'PROVIDER_NORMALIZATION_FAILED',
     completion.request.providerId,
     completion.request.providerRequestId,
-    { cause },
   )
 }
 
