@@ -103,7 +103,12 @@ export class DiscoveryScheduleCoordinator {
 
   async run(signal: AbortSignal): Promise<void> {
     while (!signal.aborted) {
-      await this.tick(signal)
+      try {
+        await this.tick(signal)
+      } catch {
+        // Catalog and transaction infrastructure can fail transiently. The
+        // durable schedules remain unchanged, so retry on the normal cadence.
+      }
       if (signal.aborted) return
       await this.delay(this.dependencies.intervalMs, signal)
     }

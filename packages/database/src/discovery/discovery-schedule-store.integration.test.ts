@@ -74,6 +74,16 @@ describe('DiscoveryScheduleStore PostgreSQL 16 lifecycle and security', () => {
         AND privilege.grantee = 0
     `
     expect(publicAcl).toEqual([{ count: 0n }])
+
+    const publicFunctionExecute = await admin.$queryRaw<Array<{ count: bigint }>>`
+      SELECT count(*)
+      FROM pg_proc AS routine
+      CROSS JOIN LATERAL aclexplode(COALESCE(routine.proacl, acldefault('f', routine.proowner))) AS privilege
+      WHERE routine.oid = 'app_private.reject_buyer_discovery_schedule_occurrence_mutation()'::regprocedure
+        AND privilege.grantee = 0
+        AND privilege.privilege_type = 'EXECUTE'
+    `
+    expect(publicFunctionExecute).toEqual([{ count: 0n }])
   })
 
   it('creates, canonically replays, conflicts, and rejects missing, inactive, foreign, or inactive-tenant requesters', async () => {
@@ -237,6 +247,26 @@ describe('DiscoveryScheduleStore PostgreSQL 16 lifecycle and security', () => {
     })
   })
 
+  it('uses PostgreSQL statement time to reject a lease at its exact expiry boundary', async () => {
+    const seeded = await seedTenant()
+    await create(seeded, createInput(seeded.context))
+    const [claimed] = await transact(seeded.context, (tx) => store.claimDue(tx, {
+      tenantId: seeded.context.tenantId, owner: 'boundary-scheduler',
+      now: new Date('2035-08-12T02:00:00.000Z'), leaseMs: 60_000, limit: 1,
+    }))
+    const [boundary] = await admin.$queryRaw<Array<{ leaseUntil: Date }>>`
+      UPDATE buyer_discovery_schedules
+      SET lease_until = date_trunc('milliseconds', clock_timestamp())
+      WHERE tenant_id = ${seeded.context.tenantId}::uuid AND id = ${claimed!.scheduleId}::uuid
+      RETURNING lease_until AS "leaseUntil"
+    `
+    const claim = { ...claimed!, leaseUntil: boundary!.leaseUntil }
+
+    await expect(transact(seeded.context, (tx) => store.settlePolicyFailure(
+      tx, claim, 'DISCOVERY_FEATURE_DISABLED', new Date('2000-01-01T00:00:00.000Z'),
+    ))).rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_LEASE_LOST' })
+  })
+
   it('pauses, resumes with active requester, disables terminally, and completes one-time skips exactly', async () => {
     const recurringTenant = await seedTenant()
     const recurring = await create(recurringTenant, createInput(recurringTenant.context))
@@ -271,6 +301,22 @@ describe('DiscoveryScheduleStore PostgreSQL 16 lifecycle and security', () => {
     ))
     await expect(transact(onceTenant.context, (tx) => store.findById(tx, identity(onceTenant, once.schedule.id))))
       .resolves.toMatchObject({ status: 'COMPLETED', nextOccurrenceAt: null, lastOccurrenceAt: claim!.scheduledFor })
+  })
+
+  it('serializes concurrent resume calls into one idempotent active result', async () => {
+    const seeded = await seedTenant()
+    const created = await create(seeded, createInput(seeded.context))
+    await transact(seeded.context, (tx) => store.pause(tx, identity(seeded, created.schedule.id)))
+    const resumeAt = new Date('2035-08-13T00:00:00.000Z')
+
+    const results = await Promise.all([
+      transact(seeded.context, (tx) => store.resume(tx, identity(seeded, created.schedule.id), resumeAt)),
+      transact(seeded.context, (tx) => store.resume(tx, identity(seeded, created.schedule.id), resumeAt)),
+    ])
+
+    expect(results).toHaveLength(2)
+    expect(results[0]).toMatchObject({ status: 'ACTIVE', nextOccurrenceAt: new Date('2035-08-13T01:30:00.000Z') })
+    expect(results[1]).toMatchObject({ status: 'ACTIVE', nextOccurrenceAt: new Date('2035-08-13T01:30:00.000Z') })
   })
 
   it('records an admitted one-time occurrence with deterministic request and job references', async () => {

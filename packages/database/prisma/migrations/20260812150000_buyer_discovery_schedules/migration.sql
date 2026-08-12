@@ -118,6 +118,8 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION app_private.reject_buyer_discovery_schedule_occurrence_mutation() FROM PUBLIC;
+
 CREATE TRIGGER buyer_discovery_schedule_occurrences_immutable
 BEFORE UPDATE OR DELETE ON buyer_discovery_schedule_occurrences
 FOR EACH ROW EXECUTE FUNCTION app_private.reject_buyer_discovery_schedule_occurrence_mutation();

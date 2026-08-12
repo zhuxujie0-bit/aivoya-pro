@@ -100,6 +100,26 @@ describe('DiscoveryScheduleStore create', () => {
       },
     }, CLOCK)).rejects.toMatchObject({ code: 'REQUESTER_INACTIVE' })
   })
+
+  it('creates a fall-back schedule after its first overlapping slot without choosing the second copy', async () => {
+    const result = await new DiscoveryScheduleStore().create(
+      memoryTransaction() as never,
+      context(),
+      createInput({ definition: { kind: 'DAILY', timeZone: 'America/New_York', localTime: '01:30' } }),
+      new Date('2026-11-01T06:00:00.000Z'),
+    )
+
+    expect(result.schedule.nextOccurrenceAt).toEqual(new Date('2026-11-02T06:30:00.000Z'))
+  })
+
+  it('rejects a one-time schedule with sub-millisecond precision', async () => {
+    await expect(new DiscoveryScheduleStore().create(
+      memoryTransaction() as never,
+      context(),
+      createInput({ definition: { kind: 'ONCE', runAt: '2036-08-20T01:00:00.0001Z' } }),
+      CLOCK,
+    )).rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_INVALID_INPUT' })
+  })
 })
 
 describe('DiscoveryScheduleStore claiming and lifecycle', () => {
@@ -146,6 +166,70 @@ describe('DiscoveryScheduleStore claiming and lifecycle', () => {
       nextOccurrenceAt: new Date('2026-08-12T01:30:00.000Z'),
     })
   })
+
+  it('resumes after a fall-back first slot without choosing the overlapping second copy', async () => {
+    const tx = memoryTransaction({ schedule: scheduleRecord({
+      status: 'PAUSED', nextOccurrenceAt: null,
+      definition: { kind: 'DAILY', timeZone: 'America/New_York', localTime: '01:30' },
+    }) })
+
+    const resumed = await new DiscoveryScheduleStore().resume(
+      tx as never, identity(), new Date('2026-11-01T06:00:00.000Z'),
+    )
+
+    expect(resumed.nextOccurrenceAt).toEqual(new Date('2026-11-02T06:30:00.000Z'))
+  })
+
+  it('advances after a fall-back first slot without choosing the overlapping second copy', async () => {
+    const tx = memoryTransaction({ schedule: claimedSchedule({
+      definition: { kind: 'DAILY', timeZone: 'America/New_York', localTime: '01:30' },
+      nextOccurrenceAt: new Date('2026-11-01T05:30:00.000Z'),
+      leaseUntil: new Date('2026-11-01T07:00:00.000Z'),
+    }) })
+
+    await new DiscoveryScheduleStore().settlePolicyFailure(
+      tx as never, claimFrom(tx.state.schedule!), 'DISCOVERY_QUOTA_EXCEEDED',
+      new Date('2026-11-01T06:00:00.000Z'),
+    )
+
+    expect(tx.state.schedule?.nextOccurrenceAt).toEqual(new Date('2026-11-02T06:30:00.000Z'))
+  })
+
+  it.each(['revision', 'scheduledFor', 'leaseOwner', 'leaseToken', 'exactExpiry', 'expiredTime'] as const)(
+    'fences an admitted settlement when %s does not match a live lease',
+    async (variant) => {
+      const tx = memoryTransaction({ schedule: claimedSchedule() })
+      const claim = claimFrom(tx.state.schedule!)
+      mutateLeaseCase(variant, tx.state.schedule!, claim)
+      if (variant === 'expiredTime') tx.databaseNow = new Date('2026-08-12T00:02:00.000Z')
+      const identities = discoveryScheduleOccurrenceIdentities({
+        tenantId: claim.tenantId, scheduleId: claim.scheduleId,
+        revision: claim.revision, scheduledFor: claim.scheduledFor,
+      })
+
+      await expect(new DiscoveryScheduleStore().recordAdmitted(
+        tx as never, claim, identities, variant === 'expiredTime'
+          ? new Date('2026-08-12T00:02:00.000Z') : CLOCK,
+      )).rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_LEASE_LOST' })
+      expect(tx.state.occurrences).toEqual([])
+    },
+  )
+
+  it.each(['revision', 'scheduledFor', 'leaseOwner', 'leaseToken', 'exactExpiry', 'expiredTime'] as const)(
+    'fences a policy settlement when %s does not match a live lease',
+    async (variant) => {
+      const tx = memoryTransaction({ schedule: claimedSchedule() })
+      const claim = claimFrom(tx.state.schedule!)
+      mutateLeaseCase(variant, tx.state.schedule!, claim)
+      if (variant === 'expiredTime') tx.databaseNow = new Date('2026-08-12T00:02:00.000Z')
+
+      await expect(new DiscoveryScheduleStore().settlePolicyFailure(
+        tx as never, claim, 'DISCOVERY_FEATURE_DISABLED', variant === 'expiredTime'
+          ? new Date('2026-08-12T00:02:00.000Z') : CLOCK,
+      )).rejects.toMatchObject({ code: 'DISCOVERY_SCHEDULE_LEASE_LOST' })
+      expect(tx.state.occurrences).toEqual([])
+    },
+  )
 
   it('clears every lease field on pause and clears the next occurrence on disable', async () => {
     const store = new DiscoveryScheduleStore()
@@ -292,11 +376,12 @@ function scheduleRecord(overrides: Partial<DiscoveryScheduleRecord> = {}): Disco
   }
 }
 
-function claimedSchedule(): DiscoveryScheduleRecord {
+function claimedSchedule(overrides: Partial<DiscoveryScheduleRecord> = {}): DiscoveryScheduleRecord {
   return scheduleRecord({
     leaseOwner: 'scheduler-a',
     leaseToken: '55555555-5555-4555-8555-555555555555',
     leaseUntil: new Date('2026-08-12T00:01:00.000Z'),
+    ...overrides,
   })
 }
 
@@ -319,6 +404,21 @@ function claimFrom(schedule: DiscoveryScheduleRecord) {
   }
 }
 
+function mutateLeaseCase(
+  variant: 'revision' | 'scheduledFor' | 'leaseOwner' | 'leaseToken' | 'exactExpiry' | 'expiredTime',
+  schedule: DiscoveryScheduleRecord,
+  claim: ReturnType<typeof claimFrom>,
+): void {
+  if (variant === 'revision') claim.revision += 1
+  if (variant === 'scheduledFor') claim.scheduledFor = new Date(claim.scheduledFor.getTime() + 1)
+  if (variant === 'leaseOwner') claim.leaseOwner = 'different-owner'
+  if (variant === 'leaseToken') claim.leaseToken = randomUUID()
+  if (variant === 'exactExpiry') {
+    Object.assign(schedule, { leaseUntil: CLOCK })
+    claim.leaseUntil = CLOCK
+  }
+}
+
 function memoryTransaction(options: Readonly<{
   requesterActive?: boolean
   requesterFailure?: unknown
@@ -333,8 +433,20 @@ function memoryTransaction(options: Readonly<{
     state,
     requesterActive: options.requesterActive ?? true,
     rawQueryCount: 0,
+    databaseNow: CLOCK,
     async $executeRaw() { return 0 },
-    async $queryRaw() { transaction.rawQueryCount += 1; return [] },
+    async $queryRaw(query: any) {
+      transaction.rawQueryCount += 1
+      if (!query?.strings?.join('').includes('clock_timestamp')) return []
+      const row = state.schedule
+      const [tenantId, scheduleId, revision, scheduledFor, leaseOwner, leaseToken, leaseUntil] = query.values
+      if (!row || row.tenantId !== tenantId || row.id !== scheduleId || row.status !== 'ACTIVE'
+        || row.revision !== revision || row.nextOccurrenceAt?.getTime() !== scheduledFor.getTime()
+        || row.leaseOwner !== leaseOwner || row.leaseToken !== leaseToken
+        || row.leaseUntil?.getTime() !== leaseUntil.getTime()
+        || row.leaseUntil.getTime() <= transaction.databaseNow.getTime()) return []
+      return [{ id: row.id }]
+    },
     membership: {
       async findFirst() {
         if (options.requesterFailure !== undefined) throw options.requesterFailure

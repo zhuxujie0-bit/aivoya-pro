@@ -76,6 +76,30 @@ describe('DiscoveryScheduleCoordinator', () => {
     expect(claimDue).not.toHaveBeenCalled()
     expect(delay).not.toHaveBeenCalled()
   })
+
+  it('delays and continues after a transient catalog failure until aborted', async () => {
+    const controller = new AbortController()
+    const listActiveTenantIds = vi.fn()
+      .mockRejectedValueOnce(new Error('catalog unavailable'))
+      .mockResolvedValueOnce([])
+    const delay = vi.fn(async () => {
+      if (delay.mock.calls.length === 2) controller.abort()
+    })
+    const coordinator = new DiscoveryScheduleCoordinator({
+      tenants: { listActiveTenantIds },
+      schedules: { claimDue: vi.fn().mockResolvedValue([]) },
+      materializer: { materialize: vi.fn().mockResolvedValue('ADMITTED') },
+      transactionRunner: async (_context, work) => work({} as never),
+      owner: 'schedule-worker', leaseMs: 45_000, claimLimit: 17, intervalMs: 10_000,
+      now: () => CLOCK,
+      delay,
+    })
+
+    await expect(coordinator.run(controller.signal)).resolves.toBeUndefined()
+
+    expect(listActiveTenantIds).toHaveBeenCalledTimes(2)
+    expect(delay).toHaveBeenCalledTimes(2)
+  })
 })
 
 type CoordinatorOptions = Readonly<{

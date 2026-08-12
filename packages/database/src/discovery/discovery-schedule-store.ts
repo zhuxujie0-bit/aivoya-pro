@@ -321,8 +321,9 @@ export class DiscoveryScheduleStore {
       assertValidDate(now)
       const pauseCode = policyPauseCode(code)
       if (pauseCode) {
+        await this.assertCurrentLease(tx, claim)
         const changed = await tx.buyerDiscoverySchedule.updateMany({
-          where: fencedClaimWhere(claim, now),
+          where: fencedClaimWhere(claim),
           data: {
             status: 'PAUSED', pauseCode,
             leaseOwner: null, leaseToken: null, leaseUntil: null,
@@ -387,6 +388,8 @@ export class DiscoveryScheduleStore {
   ): Promise<DiscoveryScheduleRecord> {
     try {
       assertValidDate(now)
+      assertIdentity(input)
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${scheduleIdentityLockKey(input)}, ${0n}))`
       const schedule = await this.requireSchedule(tx, input)
       if (schedule.status === 'DISABLED' || schedule.status === 'COMPLETED') {
         throw failure('DISCOVERY_SCHEDULE_NOT_RESUMABLE')
@@ -468,8 +471,9 @@ export class DiscoveryScheduleStore {
     const oneTime = claim.scheduleKind === 'ONCE'
     const nextOccurrenceAt = oneTime ? null : nextDiscoveryScheduleOccurrence(claim.definition, now)
     if (!oneTime && !nextOccurrenceAt) throw failure('DISCOVERY_SCHEDULE_UNAVAILABLE')
+    await this.assertCurrentLease(tx, claim)
     const changed = await tx.buyerDiscoverySchedule.updateMany({
-      where: fencedClaimWhere(claim, now),
+      where: fencedClaimWhere(claim),
       data: {
         status: oneTime ? 'COMPLETED' : 'ACTIVE',
         nextOccurrenceAt,
@@ -483,9 +487,30 @@ export class DiscoveryScheduleStore {
     })
     if (changed.count !== 1) throw failure('DISCOVERY_SCHEDULE_LEASE_LOST')
   }
+
+  private async assertCurrentLease(
+    tx: Prisma.TransactionClient,
+    claim: DiscoveryScheduleClaim,
+  ): Promise<void> {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      SELECT id
+      FROM buyer_discovery_schedules
+      WHERE tenant_id = ${claim.tenantId}::uuid
+        AND id = ${claim.scheduleId}::uuid
+        AND status = 'ACTIVE'
+        AND revision = ${claim.revision}
+        AND next_occurrence_at = ${claim.scheduledFor}
+        AND lease_owner = ${claim.leaseOwner}
+        AND lease_token = ${claim.leaseToken}::uuid
+        AND lease_until = ${claim.leaseUntil}
+        AND lease_until > clock_timestamp()
+      FOR UPDATE
+    `)
+    if (rows.length !== 1) throw failure('DISCOVERY_SCHEDULE_LEASE_LOST')
+  }
 }
 
-function fencedClaimWhere(claim: DiscoveryScheduleClaim, now: Date) {
+function fencedClaimWhere(claim: DiscoveryScheduleClaim) {
   return {
     tenantId: claim.tenantId,
     id: claim.scheduleId,
@@ -494,7 +519,7 @@ function fencedClaimWhere(claim: DiscoveryScheduleClaim, now: Date) {
     nextOccurrenceAt: { equals: claim.scheduledFor },
     leaseOwner: claim.leaseOwner,
     leaseToken: claim.leaseToken,
-    leaseUntil: { equals: claim.leaseUntil, gt: now },
+    leaseUntil: { equals: claim.leaseUntil },
   }
 }
 
@@ -587,6 +612,10 @@ function isPlainRecord(value: unknown): value is Record<string, Prisma.JsonValue
 
 function scheduleLockKey(input: BuyerDiscoveryScheduleCreate): string {
   return `buyer-discovery-schedule:${input.tenantId}:${input.id}`
+}
+
+function scheduleIdentityLockKey(input: ScheduleIdentity): string {
+  return `buyer-discovery-schedule:${input.tenantId}:${input.scheduleId}`
 }
 
 function policyPauseCode(code: DiscoverySchedulePolicyFailureCode): string | null {
