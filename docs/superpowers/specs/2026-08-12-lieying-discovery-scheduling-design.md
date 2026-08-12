@@ -1,7 +1,7 @@
 # Lieying Scheduled and Recurring Discovery Design
 
-**Date:** 2026-08-12  
-**Status:** Approved for implementation under the user's instruction to execute the previously outlined scheduling scope autonomously  
+**Date:** 2026-08-12
+**Status:** Approved for implementation under the user's instruction to execute the previously outlined scheduling scope autonomously
 **Branch:** `feat/lieying-discovery-scheduling-20260812`
 
 ## Objective
