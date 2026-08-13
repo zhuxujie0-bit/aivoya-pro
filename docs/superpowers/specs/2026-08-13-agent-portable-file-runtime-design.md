@@ -1,7 +1,7 @@
 # Agent Portable File Runtime Design
 
 **Date:** 2026-08-13
-**Status:** Implementation in progress; portable contracts and file adapters complete
+**Status:** Shared portable runtime complete; Xiwei conformance implementation next
 **Branch:** `codex/agents-runtime-foundation-20260813`
 
 ## Objective

@@ -133,25 +133,25 @@ git commit -m "feat(agents): add safe portable file adapters"
 - Produces `PortableAgentRunner.run({ caseRoot, outputRoot, moduleRegistry })`.
 - Produces `npm run agent:run-file -- --case <dir> --out <dir> --module <agent>`.
 
-- [ ] **Step 1: Write registry and runner RED tests**
+- [x] **Step 1: Write registry and runner RED tests**
 
 Assert exact Agent/Skill ownership, missing/duplicate module rejection, input parsing before module execution, explicit read-port injection, prepared-result validation before commit, exact replay, changed-input conflict, and no handoff dispatch. Poison adapters must prove invalid input causes no output writes.
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 ```bash
 npm test --workspace @aivoya/agent-portable-runtime -- src/module-registry.test.ts src/portable-agent-runner.test.ts
 ```
 
-- [ ] **Step 3: Implement registry and runner, then run GREEN**
+- [x] **Step 3: Implement registry and runner, then run GREEN**
 
 The runner performs parse → resolve → prepare → validate → atomic commit. It never interprets Agent-specific result data or domain mutations.
 
-- [ ] **Step 4: Write CLI RED tests and implement**
+- [x] **Step 4: Write CLI RED tests and implement**
 
 Test bounded argument parsing, explicit roots, non-zero exit on validation/conflict, compact JSON status on stdout, sanitized diagnostics on stderr, and no module selection from case-controlled executable paths.
 
-- [ ] **Step 5: Run package gates and commit**
+- [x] **Step 5: Run package gates and commit**
 
 ```bash
 npm test --workspace @aivoya/agent-portable-runtime
@@ -175,17 +175,17 @@ git commit -m "feat(agents): run portable agent cases"
 - Produces `expectPortableDatabaseParity(filePrepared, databasePrepared)` for Agent package integration tests.
 - Excludes only declared runtime/storage fields; it never removes Agent result data, evidence, versions, lineage, or native fingerprints.
 
-- [ ] **Step 1: Write parity RED tests**
+- [x] **Step 1: Write parity RED tests**
 
 Prove equality under different generated IDs, durations, tool counts, storage paths, and transaction timestamps. Prove failure for any changed status, result data, handoff intent, evidence ID/kind/tenant, artifact content/native fingerprint, domain object, source/predecessor lineage, model version, or contract version.
 
-- [ ] **Step 2: Run RED, implement, and rerun GREEN**
+- [x] **Step 2: Run RED, implement, and rerun GREEN**
 
 ```bash
 npm test --workspace @aivoya/agent-portable-runtime -- src/semantic-parity.test.ts
 ```
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add packages/agent-portable-runtime/src
@@ -255,15 +255,15 @@ git commit -m "test(xiwei): prove portable database parity"
 - Records the dependency order Xiwei → Guanlan → Lieying → Zhiyin → Zhibi → Shouheng → Feishu → Fupan.
 - Prevents a Draft PR from becoming Ready or mergeable until the Agent reaches file complete and persistence parity complete.
 
-- [ ] **Step 1: Add a conformance card for each remaining Agent**
+- [x] **Step 1: Add a conformance card for each remaining Agent**
 
 Each card names the three Skill IDs, exact upstream file artifact schemas, portable domain outputs, PostgreSQL parity repository, completed/needs-review/stopped/failed fixtures, one upstream-to-downstream composition fixture, and explicit production-activation exclusions.
 
-- [ ] **Step 2: Verify the cards do not copy shared mechanisms**
+- [x] **Step 2: Verify the cards do not copy shared mechanisms**
 
 Reject any Agent plan that reimplements case parsing, path handling, output commit, replay, registry, or parity. Agent packages own only contracts, pure decisions, domain ports, persistence/provider adapters, and cases.
 
-- [ ] **Step 3: Commit the queue update**
+- [x] **Step 3: Commit the queue update**
 
 ```bash
 git add docs/qualification-agent-roadmap.md docs/qualification-agent-state.md
@@ -282,7 +282,7 @@ git commit -m "docs(agents): sequence portable module conformance"
 - Defines the reusable acceptance line for the remaining seven Agents.
 - Adds the file-run command and canonical Node 24/npm 11 runtime requirement to project guidance so the new interface is discoverable and the currently drifted Node 20 note is corrected.
 
-- [ ] **Step 1: Run shared verification**
+- [x] **Step 1: Run shared verification**
 
 ```bash
 npm test --workspace @aivoya/contracts
@@ -294,11 +294,11 @@ npm run build --workspaces --if-present
 git diff --check
 ```
 
-- [ ] **Step 2: Self-review and independent read-only review**
+- [x] **Step 2: Self-review and independent read-only review**
 
 Verify the full branch diff against the design. A read-only Spark review checks path safety, secret boundaries, replay, semantic parity exclusions, and absence of production activation. Resolve every Critical or Important finding through focused RED→GREEN before delivery.
 
-- [ ] **Step 3: Update durable state and commit**
+- [x] **Step 3: Update durable state and commit**
 
 ```bash
 git add docs/qualification-agent-roadmap.md docs/qualification-agent-state.md
@@ -307,10 +307,10 @@ git commit -m "docs(agents): record portable runtime foundation"
 
 ## Self-Review Checklist
 
-- [ ] Every design invariant maps to a concrete task and test.
-- [ ] No Agent-specific decision appears in the shared runner or file adapters.
-- [ ] File mode never claims production authorization or replaces PostgreSQL security tests.
-- [ ] File and database parity excludes only runtime/storage noise, never business semantics.
-- [ ] Paths, replay, atomic output, secret rejection, and incomplete-write recovery are explicit.
-- [ ] Xiwei is the first conformance module; the remaining Agents reuse the package rather than copy it.
-- [ ] No `TODO`, `TBD`, placeholder, production registration, UI, dispatcher, Memory, knowledge-base, or send scope is introduced.
+- [x] Every design invariant maps to a concrete task and test.
+- [x] No Agent-specific decision appears in the shared runner or file adapters.
+- [x] File mode never claims production authorization or replaces PostgreSQL security tests.
+- [x] File and database parity excludes only runtime/storage noise, never business semantics.
+- [x] Paths, replay, atomic output, secret rejection, and incomplete-write recovery are explicit.
+- [x] Xiwei is the first conformance module; the remaining Agents reuse the package rather than copy it.
+- [x] No `TODO`, `TBD`, placeholder, production registration, UI, dispatcher, Memory, knowledge-base, or send scope is introduced.

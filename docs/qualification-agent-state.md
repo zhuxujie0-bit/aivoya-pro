@@ -4,8 +4,8 @@
 - Branch: `codex/agents-runtime-foundation-20260813`
 - Worktree: primary repository checkout
 - Current phase: The shared eight-Agent runtime foundation is complete on top of the merged inactive Lieying scheduling baseline. The reusable conformance queue for Guanlan through Fupan is frozen for later execution. No Agent workflow dispatcher, production provider registration, UI, CRM, campaign, outreach, or send path is activated.
-- Current task: Continue the shared portable Runner/Parity work, then `XIWEI-RUNTIME`; the seven-Agent queue below is durable sequencing guidance, not a claim that those runtimes are complete. The architecture reference is used only for runtime identity, provenance, and business-fact separation; no memory or knowledge-base framework is being added.
-- Next eligible tasks: Shared Runner/Parity verification, then `XIWEI-RUNTIME`, followed by `GUANLAN-RUNTIME` and the frozen cards below. Lieying progress/cancellation remains an independent inactive readiness lane. `CAL-001` remains the next calibration task and does not block the Agent runtime sequence.
+- Current task: Deliver `XIWEI-RUNTIME` through the shared portable Runner/File/Parity boundary; the seven-Agent queue below is durable sequencing guidance, not a claim that those runtimes are complete. The architecture reference is used only for runtime identity, provenance, and business-fact separation; no memory or knowledge-base framework is being added.
+- Next eligible tasks: Merge the verified shared portable runtime into the Xiwei branch, then implement Xiwei Core/File/PostgreSQL parity before `GUANLAN-RUNTIME`. Lieying progress/cancellation remains an independent inactive readiness lane. `CAL-001` remains the next calibration task and does not block the Agent runtime sequence.
 
 ## Eight-Agent runtime foundation
 
@@ -14,7 +14,9 @@
 | Runtime contracts and manifest bridge | PASSED | Frozen 8-Agent/24-Skill registry, strict provider-neutral input/result/evidence envelopes, safe errors, exact identity/provenance adapters, and legacy manifest compatibility; contracts 22 files/358 tests and agent-contracts 27/27 passed. |
 | Durable Agent run graph | PASSED | PostgreSQL `AgentRun`, `AgentSkillRun`, `AgentArtifact`, and normalized evidence rows are append-only/tenant-scoped with forced RLS, composite ownership, lifecycle, replay, parent, attempt, receipt, and claim fencing. Fresh PostgreSQL 16.14 full database integration passed 47 files/388 tests with six explicit external-fixture skips. |
 | AgentRunStore | PASSED | Canonical safe snapshots/hashes, tenant/actor/request/job provenance, Skill identity, atomic result/evidence persistence, replay/conflict, latest-attempt aggregation, and provider-neutral error sanitization are implemented. Focused Store unit 46/46 and Store integration 34/34 passed. |
-| Runtime activation | INACTIVE | `nextHandoffs` are persisted but not dispatched. No 24-Skill executor registry, worker registration, provider call, Web rendering, CRM/campaign mutation, outreach, or send is added by FOUNDATION-001. |
+| Portable file runtime | PASSED | Strict case graph, bounded/symlink-safe readers, explicit empty-by-default module registry, parse-resolve-prepare-validate-commit runner, atomic output, exact replay/conflict, sanitized CLI, immutable input snapshots, and module/Skill/version binding are implemented. Portable runtime passed 7 files/117 tests, typecheck, and lint. |
+| File/PostgreSQL semantic parity | PASSED | The shared harness compares status, Skill, result data, evidence identity/kind/tenant, handoff intent, artifact/domain canonical content, native fingerprints, versions, model/prompt identity, and declared lineage while excluding only named runtime/storage noise. Independent Spark pressure review returned zero actionable findings. |
+| Runtime activation | INACTIVE | `nextHandoffs` are persisted but not dispatched. The portable registry accepts only explicitly supplied harness modules and has no default production entries; no worker registration, provider call, Web rendering, CRM/campaign mutation, outreach, or send is added. |
 
 ## Frozen seven-Agent conformance queue
 
@@ -102,6 +104,7 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 
 | Timestamp | Scope | Result |
 | --- | --- | --- |
+| 2026-08-13 | Shared portable Runner/CLI/Parity delivery | Node 24/npm 11 runtime passed; contracts 22 files/364 tests, portable runtime 7 files/117 tests, agent-contracts 8 Agents/24 Skills/48 fixtures, every workspace build, portable typecheck/lint, and `git diff --check` passed. Spark thread `019ffad0-73e7-7791-b2ee-06b4ae492073` reviewed `3748a5a..HEAD` read-only and returned zero actionable findings. No default module, worker/provider registration, handoff dispatch, UI, CRM/campaign, outreach, send, Memory, or knowledge-base scope was activated. |
 | 2026-08-13 | Task 6 reusable seven-Agent queue | Roadmap/state cards statically reviewed against all seven AGENT.md/SKILL.md manifests and the portable-runtime design/plan; existing versus planned identifiers are labeled; `git diff --check` passed. This docs-only slice did not rerun package validators or runtime tests; no contract/code files were changed. |
 | 2026-08-13 | FOUNDATION-001 merged-main gate | Based on `origin/main` `d2f56d8`: workspace builds passed; database unit 15 files/162 tests, contracts 22/358, worker 35/457, agent-contracts 27/27, full PostgreSQL 16.14 database integration 47 files/388 tests with 6 external-fixture skips, and focused worker scheduling/quota integration 2/15 passed. Contracts/database/worker typechecks and lints, Prisma validate/generate, and both range/worktree diff checks passed. |
 | 2026-08-07 | Worktree/branch reconciliation | Correct linked worktree and requested feature branch; accumulated V2–V2.2 changes preserved and uncommitted. |
