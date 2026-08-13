@@ -2,8 +2,20 @@
   "status": "completed",
   "skill_id": "xiwei/refresh-product-profile",
   "data": {
-    "artifact_id": "artifact-xiwei-refresh-product-profile",
-    "artifact_type": "profile_recalibration_proposal",
+    "artifact": {
+      "artifact_id": "artifact-xiwei-refresh-product-profile",
+      "artifact_type": "product_qualification_profile_ref",
+      "schema_version": "product-qualification-profile-v2-2/1",
+      "version": "profile/2026-08-13",
+      "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "diff": {
+      "artifact_id": "artifact-xiwei-refresh-product-profile-diff",
+      "artifact_type": "product_profile_diff",
+      "schema_version": "xiwei-product-profile-diff/1",
+      "version": "diff/2026-08-13",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
     "summary": "Completed refresh-product-profile with traceable evidence."
   },
   "evidence_refs": [

@@ -6,6 +6,8 @@ import {
   jobEnvelopeSchema,
   jobViewSchema,
   systemEventEnvelopeSchema,
+  xiweiAgentJobInputSchema,
+  xiweiAgentJobResultSchema,
 } from '../index.js'
 
 const JOB_ID = '018f3df3-5bb0-7c24-a9e8-4d2435c66a10'
@@ -79,6 +81,66 @@ describe('reliable command contracts', () => {
       ...base,
       type: 'product.parse.v1',
       result: { assetId: ASSET_ID, assetVersionNumber: 1, generationRecordId: GENERATION_ID },
+    })).toThrow()
+  })
+
+  it('accepts the xiwei agent job type with its exact input and result contracts', () => {
+    const AGENT_RUN_ID = '018f3df3-5bb0-7c24-a9e8-4d2435c66a16'
+    const SKILL_RUN_ID = '018f3df3-5bb0-7c24-a9e8-4d2435c66a17'
+    const ARTIFACT_ID = '018f3df3-5bb0-7c24-a9e8-4d2435c66a18'
+    expect(jobEnvelopeSchema.parse({
+      jobId: JOB_ID,
+      tenantId: TENANT_ID,
+      generation: 0,
+      type: 'agent.xiwei.v1',
+      schemaVersion: 1,
+    }).type).toBe('agent.xiwei.v1')
+
+    expect(xiweiAgentJobInputSchema.parse({ agentRunId: AGENT_RUN_ID, skillRunId: SKILL_RUN_ID }))
+      .toEqual({ agentRunId: AGENT_RUN_ID, skillRunId: SKILL_RUN_ID })
+    expect(() => xiweiAgentJobInputSchema.parse({
+      agentRunId: AGENT_RUN_ID,
+      skillRunId: SKILL_RUN_ID,
+      tenantId: TENANT_ID,
+    })).toThrow()
+
+    expect(xiweiAgentJobResultSchema.parse({
+      agentRunId: AGENT_RUN_ID,
+      skillRunId: SKILL_RUN_ID,
+      status: 'completed',
+      primaryArtifactId: ARTIFACT_ID,
+    }).status).toBe('completed')
+    expect(() => xiweiAgentJobResultSchema.parse({
+      agentRunId: AGENT_RUN_ID,
+      skillRunId: SKILL_RUN_ID,
+      status: 'running',
+      primaryArtifactId: ARTIFACT_ID,
+    })).toThrow()
+
+    const base = {
+      id: JOB_ID,
+      status: 'SUCCEEDED',
+      generation: 0,
+      attempts: 1,
+      progress: 100,
+      errorCode: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+    }
+    expect(jobViewSchema.parse({
+      ...base,
+      type: 'agent.xiwei.v1',
+      result: {
+        agentRunId: AGENT_RUN_ID,
+        skillRunId: SKILL_RUN_ID,
+        status: 'needs_review',
+        primaryArtifactId: ARTIFACT_ID,
+      },
+    }).type).toBe('agent.xiwei.v1')
+    expect(() => jobViewSchema.parse({
+      ...base,
+      type: 'agent.xiwei.v1',
+      result: { echoed: 'wrong', completedAt: NOW },
     })).toThrow()
   })
 
