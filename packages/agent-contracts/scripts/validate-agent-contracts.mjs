@@ -1,13 +1,32 @@
 import { readFile, readdir } from "node:fs/promises"
+import { createHash } from "node:crypto"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 
 import Ajv2020 from "ajv/dist/2020.js"
 import addFormats from "ajv-formats"
 import { parse as parseYaml } from "yaml"
+import {
+  fromFupanClassifyOutcomeInputManifest,
+  fromFupanClassifyOutcomeResultManifest,
+  toFupanClassifyOutcomeResultManifest,
+} from "@aivoya/contracts"
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const expectedStages = new Set([1, 2, 3, 4, 5, 6, 7])
+const FUPAN_CLASSIFY_OUTCOME = "fupan/classify-outcome"
+const FUPAN_SOURCE_OUTCOMES = new Set([
+  "DELIVERED", "OPENED", "CLICKED", "REPLIED", "MEETING", "QUOTE", "WIN",
+  "REJECTION", "BOUNCE", "UNSUBSCRIBE", "COMPLAINT", "NO_RESPONSE", "UNKNOWN",
+])
+const FUPAN_OUTCOME_TYPES = new Set([...FUPAN_SOURCE_OUTCOMES, "POSITIVE_REPLY"])
+const FUPAN_PRINTABLE_ASCII = /^[\x20-\x7E]+$/
+const FUPAN_ARTIFACT_PRINTABLE_ASCII = /^[\x21-\x7E]+$/
+const FUPAN_SAFE_ERROR_PATTERNS = [
+  /https?:\/\/\S+\?\S*(?:api[-_]?key|access[-_]?token|refresh[-_]?token|session[-_]?token|private[-_]?key|token|secret|password|key|credentials?|sig(?:nature)?)=/i,
+  /authorization\s*[:=]\s*(?:bearer|basic|token)\s+[^\s,;]+/i,
+  /(?:api[-_]?key|access[-_]?token|refresh[-_]?token|session[-_]?token|private[-_]?key|client[-_]?secret|password|secret|token|credentials?|provider[-_]?payload|raw[-_]?provider[-_]?response|raw[-_]?prompt|prompt)\s*[=:]\s*[^\s&,;]+/i,
+]
 
 function fail(code, detail) {
   throw new Error(`${code}: ${detail}`)
@@ -54,6 +73,264 @@ function formatAjvErrors(errors = []) {
     const missing = error.params?.missingProperty ? `/${error.params.missingProperty}` : ""
     return `${error.instancePath}${missing} ${error.message ?? error.keyword}`.trim()
   }).join("; ")
+}
+
+function fupanCanonical(value) {
+  if (Array.isArray(value)) return value.map(fupanCanonical)
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, fupanCanonical(value[key])]))
+  }
+  return value
+}
+
+function fupanFingerprint(value) {
+  return createHash("sha256")
+    .update(JSON.stringify(fupanCanonical(value)), "utf8")
+    .digest("hex")
+}
+
+function fupanHasOwn(value, key) {
+  return value !== null && typeof value === "object" && Object.prototype.hasOwnProperty.call(value, key)
+}
+
+function fupanSortedUnique(values) {
+  if (!Array.isArray(values)) return false
+  const sorted = [...values].sort()
+  return new Set(values).size === values.length && values.every((value, index) => value === sorted[index])
+}
+
+function fupanUnique(values) {
+  return Array.isArray(values) && new Set(values).size === values.length
+}
+
+function fupanEqualSet(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false
+  const rightSet = new Set(right)
+  return new Set(left).size === left.length && left.every((value) => rightSet.has(value))
+}
+
+function fupanRuntimeArtifactSemantic(artifact) {
+  const semantic = {
+    schemaVersion: artifact.schema_version,
+    version: artifact.version,
+    tenantId: artifact.tenant_id,
+    sourceEventId: artifact.source_event_id,
+    sourceEventFingerprint: artifact.source_event_fingerprint,
+    leadId: artifact.lead_id,
+    channel: artifact.channel,
+    sourceOutcomeType: artifact.source_outcome_type,
+    outcomeType: artifact.outcome_type,
+    intentSignal: artifact.intent_signal,
+    language: artifact.language,
+    stopSequenceSignal: artifact.stop_sequence_signal,
+    confidence: artifact.confidence,
+    observedAt: artifact.observed_at,
+    evidenceIds: artifact.evidence_ids,
+    reviewRequired: artifact.review_required,
+    reviewReasonCodes: artifact.review_reason_codes,
+  }
+  for (const [publicKey, runtimeKey] of [
+    ["contact_id", "contactId"],
+    ["campaign_id", "campaignId"],
+    ["message_id", "messageId"],
+    ["sequence_step_id", "sequenceStepId"],
+    ["manual_override_evidence_id", "manualOverrideEvidenceId"],
+  ]) {
+    if (fupanHasOwn(artifact, publicKey)) semantic[runtimeKey] = artifact[publicKey]
+  }
+  return semantic
+}
+
+function fupanExpectedClassification(artifact) {
+  const source = artifact.source_outcome_type
+  const intent = artifact.intent_signal
+  if (source === "REPLIED" && intent === "POSITIVE") {
+    return { status: "completed", outcomeType: "POSITIVE_REPLY", reviewRequired: false, reasons: [] }
+  }
+  if (source === "REPLIED" && intent === "UNKNOWN") {
+    return { status: "needs_review", outcomeType: "REPLIED", reviewRequired: true, reasons: ["AMBIGUOUS_INTENT"] }
+  }
+  if (source === "UNKNOWN") {
+    return { status: "needs_review", outcomeType: "UNKNOWN", reviewRequired: true, reasons: ["UNKNOWN_OUTCOME"] }
+  }
+  if (source === "WIN") {
+    return { status: "needs_review", outcomeType: "WIN", reviewRequired: true, reasons: ["WIN_REQUIRES_HUMAN_REVIEW"] }
+  }
+  return { status: "completed", outcomeType: source, reviewRequired: false, reasons: [] }
+}
+
+function fupanSafeError(error) {
+  if (!error || typeof error !== "object" || Array.isArray(error)) return false
+  const keys = Object.keys(error)
+  const allowedKeys = new Set(["code", "message", "retryable", "retry_after_seconds"])
+  if (keys.some((key) => !allowedKeys.has(key)) || !keys.includes("code") || !keys.includes("message") || !keys.includes("retryable")) return false
+  if (typeof error.code !== "string" || error.code.trim().length < 1 || error.code.trim().length > 64) return false
+  if (typeof error.message !== "string" || error.message.length < 1 || error.message.length > 2_000) return false
+  if (FUPAN_SAFE_ERROR_PATTERNS.some((pattern) => pattern.test(error.message))) return false
+  if (typeof error.retryable !== "boolean") return false
+  return error.retry_after_seconds === undefined
+    || (Number.isInteger(error.retry_after_seconds) && error.retry_after_seconds >= 1)
+}
+
+function fupanIssue(issues, message) {
+  issues.push(message)
+}
+
+function fupanNormalizedInput(input) {
+  const runtime = fromFupanClassifyOutcomeInputManifest(input)
+  const context = runtime.context
+  const source = runtime.data
+  return {
+    context: {
+      agent_id: context.agentId,
+      tenant_id: context.tenantId,
+      product_profile_version: context.productProfileVersion,
+      idempotency_key: context.idempotencyKey,
+    },
+    data: {
+      tenant_id: source.tenantId,
+      source_event_id: source.sourceEventId,
+      evidence_ids: [...source.evidenceIds],
+      ...(source.manualOverrideEvidenceId === undefined
+        ? {}
+        : { manual_override_evidence_id: source.manualOverrideEvidenceId }),
+    },
+    evidence_refs: runtime.evidenceRefs.map((ref) => ({
+      id: ref.id,
+      tenant_id: ref.tenantId,
+      reference_kind: ref.referenceKind,
+      source_type: ref.sourceType,
+      source_id: ref.sourceId,
+    })),
+  }
+}
+
+function fupanNormalizedOutput(output) {
+  const runtime = fromFupanClassifyOutcomeResultManifest(output)
+  return toFupanClassifyOutcomeResultManifest(runtime)
+}
+
+/**
+ * Semantic checks for Fupan's strict public snake_case input. AJV checks the
+ * field types and nested shapes; this function closes tenant, event, evidence,
+ * and manual-review provenance that JSON Schema cannot express.
+ */
+export function validateFupanInputSemantics(skillId, input) {
+  if (skillId !== FUPAN_CLASSIFY_OUTCOME) return []
+  const issues = []
+  if (!input || typeof input !== "object") return ["input must be an object"]
+  let normalized
+  try {
+    normalized = fupanNormalizedInput(input)
+  } catch {
+    return ["Fupan input rejected by the runtime adapter"]
+  }
+  const context = normalized.context
+  const source = normalized.data
+  const refs = normalized.evidence_refs
+  if (context.agent_id !== "fupan") fupanIssue(issues, "agent_id must be fupan")
+  if (typeof context.product_profile_version !== "string" || context.product_profile_version.trim().length === 0) {
+    fupanIssue(issues, "product_profile_version must not be empty after trimming")
+  }
+  if (typeof context.idempotency_key !== "string" || !FUPAN_PRINTABLE_ASCII.test(context.idempotency_key)) {
+    fupanIssue(issues, "idempotency_key must contain printable ASCII")
+  }
+  if (context.tenant_id !== source.tenant_id) fupanIssue(issues, "source tenant_id must match context tenant_id")
+  const declaredIds = Array.isArray(source.evidence_ids) ? source.evidence_ids : []
+  const refIds = refs.map((ref) => ref?.id)
+  if (!fupanUnique(declaredIds)) fupanIssue(issues, "source evidence_ids must be unique")
+  if (!fupanUnique(refIds)) fupanIssue(issues, "evidence_refs ids must be unique")
+  if (!fupanEqualSet(declaredIds, refIds)) fupanIssue(issues, "evidence_refs must exactly match source evidence_ids")
+  if (refs.some((ref) => ref?.tenant_id !== context.tenant_id)) fupanIssue(issues, "evidence_refs tenant_id must match context tenant_id")
+
+  const manualId = source.manual_override_evidence_id
+  const interactionRefs = refs.filter((ref) => ref?.id !== manualId)
+  if (interactionRefs.length === 0) fupanIssue(issues, "at least one interaction-event evidence ref is required")
+  for (const ref of interactionRefs) {
+    if (ref?.reference_kind !== "interaction_event" || ref?.source_type !== "interaction_event" || ref?.source_id !== source.source_event_id) {
+      fupanIssue(issues, "interaction-event evidence must bind source_event_id")
+      break
+    }
+  }
+  if (manualId !== undefined && manualId !== null) {
+    const manual = refs.find((ref) => ref?.id === manualId)
+    if (!manual || manual.reference_kind !== "human_review" || manual.source_type !== "human") {
+      fupanIssue(issues, "manual_override_evidence_id must resolve to human-review evidence")
+    }
+  }
+  return issues
+}
+
+/** Semantic status, fingerprint, classification, and evidence closure checks for public Fupan output. */
+export function validateFupanOutputSemantics(skillId, output) {
+  if (skillId !== FUPAN_CLASSIFY_OUTCOME) return []
+  const issues = []
+  if (!output || typeof output !== "object") return ["output must be an object"]
+  let normalized
+  try {
+    normalized = fupanNormalizedOutput(output)
+  } catch {
+    return ["Fupan output rejected by the runtime adapter"]
+  }
+  output = normalized
+  if (output.skill_id !== FUPAN_CLASSIFY_OUTCOME) fupanIssue(issues, "skill_id must be fupan/classify-outcome")
+  if (!Array.isArray(output.next_handoffs) || output.next_handoffs.length !== 0) fupanIssue(issues, "next_handoffs must be empty")
+  const refs = Array.isArray(output.evidence_refs) ? output.evidence_refs : []
+  const refIds = refs.map((ref) => ref?.id)
+  if (!fupanSortedUnique(refIds)) fupanIssue(issues, "evidence_refs ids must be unique and sorted")
+  const status = output.status
+  const data = output.data
+  const hasArtifact = data && typeof data === "object" && !Array.isArray(data) && fupanHasOwn(data, "classified_outcome")
+  if (status === "stopped" || status === "failed") {
+    if (!data || typeof data !== "object" || Array.isArray(data) || Object.keys(data).length !== 0) fupanIssue(issues, `${status} data must be empty`)
+    if (refs.length !== 0) fupanIssue(issues, `${status} evidence_refs must be empty`)
+    if (status === "failed") {
+      if (!fupanSafeError(output.error)) fupanIssue(issues, "failed output must contain one safe error")
+    } else if (fupanHasOwn(output, "error")) {
+      fupanIssue(issues, "stopped output cannot contain error")
+    }
+    return issues
+  }
+  if (status !== "completed" && status !== "needs_review") {
+    fupanIssue(issues, "unknown Fupan result status")
+    return issues
+  }
+  if (!hasArtifact || Object.keys(data).length !== 1) {
+    fupanIssue(issues, `${status} data must contain exactly classified_outcome`)
+    return issues
+  }
+  if (fupanHasOwn(output, "error")) fupanIssue(issues, `${status} output cannot contain error`)
+  if (refs.length === 0) fupanIssue(issues, `${status} output requires evidence_refs`)
+  const artifact = data.classified_outcome
+  if (!artifact || typeof artifact !== "object" || Array.isArray(artifact)) return [...issues, "classified_outcome must be an object"]
+  if (typeof artifact.version !== "string" || !FUPAN_ARTIFACT_PRINTABLE_ASCII.test(artifact.version)) fupanIssue(issues, "artifact version must contain printable ASCII")
+  if (!FUPAN_OUTCOME_TYPES.has(artifact.outcome_type) || !FUPAN_SOURCE_OUTCOMES.has(artifact.source_outcome_type)) fupanIssue(issues, "artifact outcome types are invalid")
+  if (!fupanSortedUnique(artifact.evidence_ids)) fupanIssue(issues, "artifact evidence_ids must be unique and sorted")
+  if (!fupanSortedUnique(artifact.review_reason_codes)) fupanIssue(issues, "review_reason_codes must be unique and sorted")
+  const expected = fupanExpectedClassification(artifact)
+  if (artifact.outcome_type !== expected.outcomeType) fupanIssue(issues, "outcome_type/source intent mapping mismatch")
+  if (artifact.review_required !== expected.reviewRequired || status !== expected.status) fupanIssue(issues, "status/review_required classification mismatch")
+  if (JSON.stringify(artifact.review_reason_codes) !== JSON.stringify(expected.reasons)) fupanIssue(issues, "review_reason_codes classification mismatch")
+  const expectedFingerprint = fupanFingerprint(fupanRuntimeArtifactSemantic(artifact))
+  if (artifact.fingerprint !== expectedFingerprint) fupanIssue(issues, "fingerprint does not match semantic artifact fields")
+  if (!fupanEqualSet(artifact.evidence_ids, refIds)) fupanIssue(issues, "artifact evidence_ids must exactly match evidence_refs")
+  if (refs.some((ref) => ref?.tenant_id !== artifact.tenant_id)) fupanIssue(issues, "evidence_refs tenant_id must match artifact tenant_id")
+  const manualId = artifact.manual_override_evidence_id
+  const interactionRefs = refs.filter((ref) => ref?.id !== manualId)
+  if (interactionRefs.length === 0) fupanIssue(issues, "classified outcome requires interaction-event evidence")
+  for (const ref of interactionRefs) {
+    if (ref?.reference_kind !== "interaction_event" || ref?.source_type !== "interaction_event" || ref?.source_id !== artifact.source_event_id) {
+      fupanIssue(issues, "interaction-event evidence must bind artifact source_event_id")
+      break
+    }
+  }
+  if (manualId !== undefined && manualId !== null) {
+    const manual = refs.find((ref) => ref?.id === manualId)
+    if (!manual || manual.reference_kind !== "human_review" || manual.source_type !== "human") {
+      fupanIssue(issues, "manual override evidence must be human-review provenance")
+    }
+  }
+  return issues
 }
 
 export function validateGuanlanInputSemantics(skillId, input) {
@@ -180,6 +457,10 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
         }
         if (skillId.startsWith("guanlan/")) {
           const semanticIssues = validateGuanlanOutputSemantics(skillId, fixture)
+          if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
+        }
+        if (skillId === FUPAN_CLASSIFY_OUTCOME) {
+          const semanticIssues = validateFupanOutputSemantics(skillId, fixture)
           if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
         }
         if (fixture.skill_id !== skillId) fail("FIXTURE_SKILL_MISMATCH", `${skillId}/${fixtureFile}`)

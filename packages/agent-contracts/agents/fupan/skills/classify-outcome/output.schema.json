@@ -2,6 +2,157 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "fupan/classify-outcome output",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" }
-  ]
+    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "evidence_refs": {
+          "type": "array",
+          "maxItems": 100,
+          "items": { "$ref": "#/$defs/evidence_ref" }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "completed" } }, "required": ["status"] },
+          "then": {
+            "properties": {
+              "data": { "type": "object", "additionalProperties": false, "required": ["classified_outcome"], "properties": { "classified_outcome": { "$ref": "#/$defs/completed_classified_outcome" } } },
+              "evidence_refs": { "type": "array", "minItems": 1 },
+              "next_handoffs": { "type": "array", "maxItems": 0 },
+              "error": {}
+            },
+            "not": {
+              "required": ["error"],
+              "properties": { "error": {} }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "const": "needs_review" } }, "required": ["status"] },
+          "then": {
+            "properties": {
+              "data": { "type": "object", "additionalProperties": false, "required": ["classified_outcome"], "properties": { "classified_outcome": { "$ref": "#/$defs/review_classified_outcome" } } },
+              "evidence_refs": { "type": "array", "minItems": 1 },
+              "next_handoffs": { "type": "array", "maxItems": 0 },
+              "error": {}
+            },
+            "not": {
+              "required": ["error"],
+              "properties": { "error": {} }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "const": "stopped" } }, "required": ["status"] },
+          "then": {
+            "properties": {
+              "data": { "const": {} },
+              "evidence_refs": { "type": "array", "maxItems": 0 },
+              "next_handoffs": { "type": "array", "maxItems": 0 },
+              "error": {}
+            },
+            "not": {
+              "required": ["error"],
+              "properties": { "error": {} }
+            }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "const": "failed" } }, "required": ["status"] },
+          "then": {
+            "properties": {
+              "data": { "const": {} },
+              "evidence_refs": { "type": "array", "maxItems": 0 },
+              "next_handoffs": { "type": "array", "maxItems": 0 },
+              "error": { "$ref": "https://aivoya.local/agent-contracts/tool-error.schema.json" }
+            },
+            "required": ["error"]
+          }
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "uuid": { "type": "string", "format": "uuid" },
+    "id": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$" },
+    "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "dateTime": { "type": "string", "format": "date-time" },
+    "evidence_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "tenant_id", "reference_kind", "source_type", "source_id", "claim", "captured_at", "confidence"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "tenant_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reference_kind": { "enum": ["knowledge_evidence", "canonical_external", "legacy_scoped", "interaction_event", "human_review"] },
+        "source_type": { "enum": ["trade", "public_business", "public_web", "contact_provider", "email_verifier", "tenant_document", "human", "interaction_event"] },
+        "source_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "claim": { "type": "string", "minLength": 1, "maxLength": 10000 },
+        "captured_at": { "$ref": "#/$defs/dateTime" },
+        "observed_at": { "$ref": "#/$defs/dateTime" },
+        "expires_at": { "$ref": "#/$defs/dateTime" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "critical": { "type": "boolean" }
+      }
+    },
+    "classified_outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version", "version", "fingerprint", "tenant_id", "source_event_id", "source_event_fingerprint", "lead_id",
+        "channel", "source_outcome_type", "outcome_type", "intent_signal", "language", "stop_sequence_signal",
+        "confidence", "observed_at", "evidence_ids", "review_required", "review_reason_codes"
+      ],
+      "properties": {
+        "schema_version": { "const": "classified-outcome/v1" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[\\u0021-\\u007E]+$" },
+        "fingerprint": { "$ref": "#/$defs/fingerprint" },
+        "tenant_id": { "$ref": "#/$defs/uuid" },
+        "source_event_id": { "$ref": "#/$defs/id" },
+        "source_event_fingerprint": { "$ref": "#/$defs/fingerprint" },
+        "lead_id": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "contact_id": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "campaign_id": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "message_id": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "sequence_step_id": { "anyOf": [{ "$ref": "#/$defs/uuid" }, { "type": "null" }] },
+        "channel": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$" },
+        "source_outcome_type": { "enum": ["DELIVERED", "OPENED", "CLICKED", "REPLIED", "MEETING", "QUOTE", "WIN", "REJECTION", "BOUNCE", "UNSUBSCRIBE", "COMPLAINT", "NO_RESPONSE", "UNKNOWN"] },
+        "outcome_type": { "enum": ["DELIVERED", "OPENED", "CLICKED", "REPLIED", "MEETING", "QUOTE", "WIN", "REJECTION", "BOUNCE", "UNSUBSCRIBE", "COMPLAINT", "NO_RESPONSE", "UNKNOWN", "POSITIVE_REPLY"] },
+        "intent_signal": { "enum": ["POSITIVE", "NEGATIVE", "NEUTRAL", "UNKNOWN", "NOT_APPLICABLE"] },
+        "language": { "type": "string", "pattern": "^(?:und|[a-z]{2}(?:-[A-Z]{2})?)$" },
+        "stop_sequence_signal": { "enum": ["REQUIRED", "NOT_REQUIRED", "UNKNOWN"] },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "observed_at": { "$ref": "#/$defs/dateTime" },
+        "manual_override_evidence_id": { "anyOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+        "evidence_ids": { "type": "array", "minItems": 1, "maxItems": 100, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+        "review_required": { "type": "boolean" },
+        "review_reason_codes": { "type": "array", "maxItems": 32, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,63}$" } }
+      }
+    },
+    "completed_classified_outcome": {
+      "allOf": [
+        { "$ref": "#/$defs/classified_outcome" },
+        {
+          "type": "object",
+          "properties": {
+            "review_required": { "const": false },
+            "review_reason_codes": { "type": "array", "maxItems": 0 }
+          }
+        }
+      ]
+    },
+    "review_classified_outcome": {
+      "allOf": [
+        { "$ref": "#/$defs/classified_outcome" },
+        {
+          "type": "object",
+          "properties": {
+            "review_required": { "const": true },
+            "review_reason_codes": { "type": "array", "minItems": 1 }
+          }
+        }
+      ]
+    }
+  }
 }
