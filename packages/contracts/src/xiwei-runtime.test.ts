@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  XIWEI_COMPLETED_PROFILE_BINDING_ISSUE_PREFIX,
   XIWEI_PRODUCT_CRITERIA,
   XIWEI_SKILL_IDS,
   canonicalizeXiweiProductEvidenceBundle,
   xiweiArtifactRefSchema,
   xiweiBuildDataSchema,
+  xiweiCompletedProfileArtifactPayloadSchema,
   xiweiEvidenceBundleArtifactRefSchema,
   xiweiEvidenceBundleFingerprintInput,
   xiweiExtractDataSchema,
@@ -896,5 +898,176 @@ describe('xiweiSkillResultSchema', () => {
     expect(() => xiweiSkillResultSchema.parse(
       resultEnvelope('guanlan/research-target-market', 'completed', {}),
     )).toThrow()
+  })
+})
+
+// --- Completed profile artifact payload (shared upstream contract) ----------
+
+function validCompletedProfile() {
+  const groups: Record<string, Record<string, unknown>> = {}
+  for (const criterion of XIWEI_PRODUCT_CRITERIA) {
+    const [group, field] = criterion.split('.') as [string, string]
+    groups[group] ??= {}
+    groups[group]![field] = criterion === 'identity.canonicalName'
+      ? observedFact(criterion, ['ev-1'])
+      : unknownFact()
+  }
+  return {
+    tenantId: TENANT_ID,
+    productId: PRODUCT_ID,
+    profileVersion: 'profile/2',
+    ...groups,
+    evidenceRefs: ['ev-1'],
+    unstructuredEvidenceRefs: [],
+    profileFingerprint: FINGERPRINT,
+  }
+}
+
+function validCompletedPayload() {
+  return {
+    adapterId: 'xiwei.profile-store/1',
+    tenantId: TENANT_ID,
+    productId: PRODUCT_ID,
+    profileVersionId: PROFILE_VERSION_ID,
+    profileVersion: 'profile/2',
+    profileFingerprint: FINGERPRINT,
+    semanticFingerprint: OTHER_FINGERPRINT,
+    effectiveAt: NOW,
+    profile: validCompletedProfile(),
+    evidence: [{ id: 'ev-1', tenantId: TENANT_ID, referenceKind: 'KNOWLEDGE_EVIDENCE' }],
+    evidenceRefs: [evidenceRef('ev-1')],
+    sourceBundles: [bundleArtifactRef()],
+    predecessor: predecessorRef(),
+  }
+}
+
+describe('xiweiCompletedProfileArtifactPayloadSchema', () => {
+  it('accepts a complete payload with and without optional lineage fields', () => {
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse(validCompletedPayload())).not.toThrow()
+    const minimal = validCompletedPayload() as unknown as Record<string, unknown>
+    delete minimal['sourceBundles']
+    delete minimal['predecessor']
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse(minimal)).not.toThrow()
+  })
+
+  it('rejects a malformed or missing nested profile instead of accepting z.unknown()', () => {
+    const missing = validCompletedPayload() as unknown as Record<string, unknown>
+    delete missing['profile']
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse(missing)).toThrow()
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse({
+      ...validCompletedPayload(),
+      profile: {},
+    })).toThrow()
+    const missingCriterion = validCompletedPayload()
+    const identity = { ...(missingCriterion.profile as Record<string, unknown>)['identity'] } as Record<string, unknown>
+    delete identity['canonicalName']
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse({
+      ...missingCriterion,
+      profile: { ...missingCriterion.profile as Record<string, unknown>, identity },
+    })).toThrow()
+  })
+
+  it('rejects an OBSERVED profile fact without a value and unknown profile keys', () => {
+    const payload = validCompletedPayload()
+    const profile = structuredClone(payload.profile) as Record<string, unknown>
+    const identity = profile['identity'] as Record<string, Record<string, unknown>>
+    identity['canonicalName'] = { state: 'OBSERVED', evidenceRefs: ['ev-1'], reason: 'no value' }
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse({ ...payload, profile })).toThrow()
+    const withExtra = { ...structuredClone(payload.profile) as Record<string, unknown>, unexpected: true }
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse({ ...payload, profile: withExtra })).toThrow()
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse({
+      ...validCompletedPayload(),
+      unexpected: true,
+    })).toThrow()
+  })
+
+  it('rejects wrapper/profile native-binding drift on version and fingerprint', () => {
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse({
+      ...validCompletedPayload(),
+      profileFingerprint: OTHER_FINGERPRINT,
+    })).toThrow()
+    const profileVersionDrift = validCompletedPayload()
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse({
+      ...profileVersionDrift,
+      profile: { ...profileVersionDrift.profile, profileVersion: 'profile/999' },
+    })).toThrow()
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse({
+      ...validCompletedPayload(),
+      profile: { ...validCompletedPayload().profile, tenantId: OTHER_TENANT_ID },
+    })).toThrow()
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse({
+      ...validCompletedPayload(),
+      profile: { ...validCompletedPayload().profile, profileFingerprint: OTHER_FINGERPRINT },
+    })).toThrow()
+  })
+
+  it('rejects evidence drift against the profile dependency closure', () => {
+    const withEvidence = (mutate: (payload: ReturnType<typeof validCompletedPayload>) => void) => {
+      const payload = structuredClone(validCompletedPayload())
+      mutate(payload)
+      return xiweiCompletedProfileArtifactPayloadSchema.safeParse(payload)
+    }
+    // descriptor missing for a profile dependency
+    expect(withEvidence((payload) => { payload.evidence = [] }).success).toBe(false)
+    // extra descriptor beyond the dependency set
+    expect(withEvidence((payload) => {
+      payload.evidence.push({ id: 'ev-extra', tenantId: TENANT_ID, referenceKind: 'KNOWLEDGE_EVIDENCE' })
+    }).success).toBe(false)
+    // full ref missing for a profile dependency
+    expect(withEvidence((payload) => { payload.evidenceRefs = [] }).success).toBe(false)
+    // extra full ref beyond the dependency set
+    expect(withEvidence((payload) => {
+      payload.evidenceRefs.push(evidenceRef('ev-extra'))
+    }).success).toBe(false)
+    // duplicate descriptor identity
+    expect(withEvidence((payload) => {
+      payload.evidence.push({ ...payload.evidence[0]! })
+    }).success).toBe(false)
+    // descriptor tenant drift
+    expect(withEvidence((payload) => { payload.evidence[0]!.tenantId = OTHER_TENANT_ID }).success).toBe(false)
+    // full ref tenant drift
+    expect(withEvidence((payload) => {
+      payload.evidenceRefs = [evidenceRef('ev-1', OTHER_TENANT_ID)]
+    }).success).toBe(false)
+    // descriptor/referenceKind mapping drift
+    expect(withEvidence((payload) => {
+      payload.evidenceRefs = [{ ...evidenceRef('ev-1'), referenceKind: 'canonical_external' as const }]
+    }).success).toBe(false)
+  })
+
+  it('rejects a foreign adapter identity and malformed lineage refs', () => {
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse({
+      ...validCompletedPayload(),
+      adapterId: 'xiwei.profile-store/2',
+    })).toThrow()
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse({
+      ...validCompletedPayload(),
+      sourceBundles: [{ ...bundleArtifactRef(), artifactType: 'product_qualification_profile_ref' }],
+    })).toThrow()
+    expect(() => xiweiCompletedProfileArtifactPayloadSchema.parse({
+      ...validCompletedPayload(),
+      predecessor: { ...predecessorRef(), semanticFingerprint: 'not-a-sha' },
+    })).toThrow()
+  })
+
+  it('marks binding issues with the exported prefix and keeps closure issues under evidence paths', () => {
+    const bindingDrift = xiweiCompletedProfileArtifactPayloadSchema.safeParse({
+      ...validCompletedPayload(),
+      tenantId: OTHER_TENANT_ID,
+    })
+    expect(bindingDrift.success).toBe(false)
+    const bindingIssues = bindingDrift.error!.issues
+    expect(bindingIssues.length).toBeGreaterThan(0)
+    expect(bindingIssues.every((issue) => issue.code === 'custom')).toBe(true)
+    expect(bindingIssues.every((issue) => issue.message.startsWith(XIWEI_COMPLETED_PROFILE_BINDING_ISSUE_PREFIX))).toBe(true)
+
+    const closureDrift = xiweiCompletedProfileArtifactPayloadSchema.safeParse({
+      ...validCompletedPayload(),
+      evidenceRefs: [],
+    })
+    expect(closureDrift.success).toBe(false)
+    const closureIssues = closureDrift.error!.issues
+    expect(closureIssues.every((issue) => issue.code === 'custom')).toBe(true)
+    expect(closureIssues.every((issue) => issue.path[0] === 'evidence' || issue.path[0] === 'evidenceRefs')).toBe(true)
   })
 })

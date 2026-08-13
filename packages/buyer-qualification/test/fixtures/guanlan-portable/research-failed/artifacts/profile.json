@@ -1,0 +1,321 @@
+{
+  "artifactId": "xiwei-profile-ref-3dce52e122d2a5ff",
+  "artifactType": "product_qualification_profile_ref",
+  "schemaVersion": "product-qualification-profile-v2-2/1",
+  "version": "profile/2",
+  "fingerprint": "3dce52e122d2a5ff52efafa07fc51d1255b91e7e29ad2de7c8ce05002cac0609",
+  "contentFingerprint": "d2cfa6aef3fce6bdd73c8ecf8dee7bf4fc5f80bd00d0c045fe8f84f9fb50b163",
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "entityId": "33333333-3333-4333-8333-333333333333",
+  "canonicalJson": {
+    "adapterId": "xiwei.profile-store/1",
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "productId": "33333333-3333-4333-8333-333333333333",
+    "profileVersionId": "c8befdc3-ca89-476e-85ca-0d3c42673bba",
+    "profileVersion": "profile/2",
+    "profileFingerprint": "3dce52e122d2a5ff52efafa07fc51d1255b91e7e29ad2de7c8ce05002cac0609",
+    "semanticFingerprint": "27738e3a19d7635f31a18db047186d04d518f45b8ca515e0841f186e88fb7f32",
+    "effectiveAt": "2026-08-13T11:00:00.000Z",
+    "profile": {
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "productId": "33333333-3333-4333-8333-333333333333",
+      "profileVersion": "profile/2",
+      "identity": {
+        "canonicalName": {
+          "state": "OBSERVED",
+          "value": "Aurora 9000 Tampered",
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The datasheet names the product.",
+          "confidence": 0.9
+        },
+        "aliases": {
+          "state": "OBSERVED",
+          "value": [
+            "Aurora 5000 Industrial"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The datasheet lists the trade alias.",
+          "confidence": 0.9
+        },
+        "productFamilies": {
+          "state": "OBSERVED",
+          "value": [
+            "Industrial Filtration"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The datasheet assigns the product family.",
+          "confidence": 0.9
+        },
+        "hsCodes": {
+          "state": "OBSERVED",
+          "value": [
+            "842199"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The datasheet declares the HS code.",
+          "confidence": 0.9
+        },
+        "applications": {
+          "state": "OBSERVED",
+          "value": [
+            "Water Treatment"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The datasheet names the application.",
+          "confidence": 0.9
+        },
+        "industries": {
+          "state": "OBSERVED",
+          "value": [
+            "Industrial"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The datasheet names the industry.",
+          "confidence": 0.9
+        }
+      },
+      "capabilities": {
+        "certifications": {
+          "state": "OBSERVED",
+          "value": [
+            "ISO 9001"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The certificate register lists ISO 9001.",
+          "confidence": 0.9
+        },
+        "materials": {
+          "state": "OBSERVED",
+          "value": [
+            "Stainless Steel"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The datasheet lists the housing material.",
+          "confidence": 0.9
+        },
+        "specifications": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "oem": {
+          "state": "OBSERVED",
+          "value": true,
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The datasheet states that OEM service is supported.",
+          "confidence": 0.9
+        },
+        "odm": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "privateLabel": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "customization": {
+          "state": "OBSERVED",
+          "value": true,
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The datasheet states customization is supported.",
+          "confidence": 0.9
+        }
+      },
+      "commercial": {
+        "minimumOrderQuantity": {
+          "state": "OBSERVED",
+          "value": 100,
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The price list states the minimum order quantity.",
+          "confidence": 0.9
+        },
+        "viableOrderSize": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "annualCapacity": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "leadTimeDays": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        }
+      },
+      "markets": {
+        "targetCountries": {
+          "state": "OBSERVED",
+          "value": [
+            "DE",
+            "NL"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The sales policy targets Germany and the Netherlands.",
+          "confidence": 0.9
+        },
+        "excludedCountries": {
+          "state": "OBSERVED",
+          "value": [
+            "IR"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The compliance policy excludes sanctioned markets.",
+          "confidence": 0.9
+        },
+        "targetRegions": {
+          "state": "OBSERVED",
+          "value": [
+            "EU"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The sales policy targets the EU region.",
+          "confidence": 0.9
+        }
+      },
+      "buyerTargeting": {
+        "preferredArchetypes": {
+          "state": "OBSERVED",
+          "value": [
+            "DISTRIBUTOR"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The channel policy prefers distributors.",
+          "confidence": 0.9
+        },
+        "acceptableArchetypes": {
+          "state": "OBSERVED",
+          "value": [
+            "OEM"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The channel policy accepts OEM buyers.",
+          "confidence": 0.9
+        },
+        "excludedArchetypes": {
+          "state": "OBSERVED",
+          "value": [
+            "RETAILER"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The channel policy excludes retailers.",
+          "confidence": 0.9
+        }
+      },
+      "disqualifiers": {
+        "mandatoryCertifications": {
+          "state": "OBSERVED",
+          "value": [
+            "ISO 9001"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "Buyers must require ISO 9001 compliant supply.",
+          "confidence": 0.9
+        },
+        "unsupportedMarkets": {
+          "state": "OBSERVED",
+          "value": [
+            "IR"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The compliance policy excludes sanctioned markets.",
+          "confidence": 0.9
+        },
+        "incompatibleBuyerTypes": {
+          "state": "OBSERVED",
+          "value": [
+            "RETAILER"
+          ],
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The channel policy excludes retailers.",
+          "confidence": 0.9
+        },
+        "other": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        }
+      },
+      "evidenceRefs": [
+        "e1000000-0000-4000-8000-000000000001"
+      ],
+      "unstructuredEvidenceRefs": [],
+      "profileFingerprint": "3dce52e122d2a5ff52efafa07fc51d1255b91e7e29ad2de7c8ce05002cac0609"
+    },
+    "evidence": [
+      {
+        "id": "e1000000-0000-4000-8000-000000000001",
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "referenceKind": "KNOWLEDGE_EVIDENCE"
+      }
+    ],
+    "evidenceRefs": [
+      {
+        "id": "e1000000-0000-4000-8000-000000000001",
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "referenceKind": "knowledge_evidence",
+        "sourceType": "tenant_document",
+        "sourceId": "44444444-4444-4444-8444-444444444444",
+        "claim": "The datasheet names the product Aurora 5000.",
+        "capturedAt": "2026-08-01T00:00:00.000Z",
+        "confidence": 0.95
+      }
+    ],
+    "sourceBundles": [
+      {
+        "artifactId": "xiwei-evidence-bundle-build-1",
+        "artifactType": "product_evidence_bundle",
+        "schemaVersion": "xiwei-product-evidence-bundle/1",
+        "version": "bundle/1",
+        "fingerprint": "875ba6c99fb72d60e1ce16a1b8bcaa154f430e56d709a8c32873c8aa76ab30e1"
+      }
+    ]
+  },
+  "evidenceIds": [
+    "e1000000-0000-4000-8000-000000000001"
+  ]
+}

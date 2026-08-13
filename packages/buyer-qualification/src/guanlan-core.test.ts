@@ -55,11 +55,88 @@ const evidence = [
 const base = {
   tenantId: 'tenant-1', productId: 'product-1', asOf: '2026-08-10T00:00:00+00:00', profile,
   profileVersion: profile.profileVersion, profileFingerprint: profile.profileFingerprint,
+  targetMarketBriefVersion: 'market-brief/2.0.0',
   marketEvidence: [{ id: 'ev-profile', evidenceType: 'PRODUCT_PROFILE' }, { id: 'ev-market', evidenceType: 'PUBLIC_MARKET' }],
   targetGeographies: ['DE'], excludedGeographies: ['IR'],
 }
 
 describe('Guanlan pure runtime core', () => {
+  it('consumes the explicit research output version instead of a hard-coded default', () => {
+    const result = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence, targetMarketBriefVersion: 'market-brief/2026.8.14' })
+    expect(result.status).toBe('completed')
+    expect(result.data.kind).toBe('market_brief')
+    expect(result.data.brief.version).toBe('market-brief/2026.8.14')
+    expect(result.data.brief.version).not.toBe('market-brief/1.0.0')
+  })
+
+  it('echoes any explicit version shape accepted by the MarketBrief domain contract', () => {
+    for (const version of ['market-brief/0.0.1', 'market-brief/2.0.0', 'market-brief/2026.8.14']) {
+      const result = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence, targetMarketBriefVersion: version })
+      expect(result.status).toBe('completed')
+      expect(result.data.kind === 'market_brief' && result.data.brief.version).toBe(version)
+    }
+  })
+
+  it('completes with bounded opaque non-SemVer versions and echoes the exact caller-supplied version', () => {
+    for (const version of ['market-brief/rev-A', 'market-brief/2026-08-14', 'market-brief/1.0']) {
+      const result = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence, targetMarketBriefVersion: version })
+      expect(result.status).toBe('completed')
+      expect(result.data.kind === 'market_brief' && result.data.brief.version).toBe(version)
+    }
+  })
+
+  it('fails closed when the research output version is missing or malformed', () => {
+    const research = (overrides: Record<string, unknown>) => prepareGuanlanSkill({
+      ...base,
+      skillId: 'guanlan/research-target-market',
+      observations: [],
+      evidenceRefs: evidence,
+      ...overrides,
+    })
+    const missing = research({ targetMarketBriefVersion: undefined })
+    expect(missing.status).toBe('failed')
+    expect(missing.data.kind === 'failed' && missing.data.reasonCode).toBe('GUANLAN_INPUT_INVALID')
+    for (const version of ['', '   ', ' market-brief/rev-A', 'market-brief/rev-A ', '\tmarket-brief/rev-A', 'market-brief/rev-A\n', 'market-brief/rev-\rA', 'buyer-search-strategy/1.0.0', 'market-signal-change-proposal/1.0.0', 'xiwei-profile/1', 'profile/2', 'seller-profile/rev-A', 'product-profile/rev-A', 'product-v3:rev-A', 'market-brief/', 'rev-A', 'market-brief/1.\t0.0', 'market-brief/1.0.0\nextra', `market-brief/${'1'.repeat(130)}`]) {
+      const result = research({ targetMarketBriefVersion: version })
+      expect(result.status).toBe('failed')
+      expect(result.data.kind === 'failed' && result.data.reasonCode).toBe('GUANLAN_INPUT_INVALID')
+    }
+  })
+
+  it('echoes the accepted raw market-brief version byte-exactly', () => {
+    const version = 'market-brief/2026.8.14'
+    const result = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence, targetMarketBriefVersion: version })
+    expect(result.status).toBe('completed')
+    expect(result.data.kind === 'market_brief' && result.data.brief.version).toBe(version)
+  })
+
+  it('keeps the research-only output version rejected on design and monitor inputs', () => {
+    const brief = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence })
+    expect(brief.status).toBe('completed')
+    const shared = {
+      tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile,
+      profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint,
+      marketEvidence: base.marketEvidence, evidenceRefs: evidence,
+    }
+    const designInput = {
+      ...shared, skillId: 'guanlan/design-buyer-search' as const, marketBrief: brief.data.kind === 'market_brief' ? brief.data.brief : undefined,
+      policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 },
+    }
+    const design = prepareGuanlanSkill({ ...designInput, targetMarketBriefVersion: 'market-brief/9.9.9' } as never)
+    expect(design.status).toBe('failed')
+    expect(design.data.kind === 'failed' && design.data.reasonCode).toBe('GUANLAN_INPUT_INVALID')
+
+    const strategy = prepareGuanlanSkill(designInput as never)
+    expect(strategy.status).toBe('completed')
+    const monitor = prepareGuanlanSkill({
+      ...shared, skillId: 'guanlan/monitor-market-signals', marketBrief: designInput.marketBrief,
+      strategy: strategy.data.kind === 'strategy' ? strategy.data.strategy : undefined,
+      signals: [], materialityPolicy: { minimumScore: 0.7 }, targetMarketBriefVersion: 'market-brief/9.9.9',
+    } as never)
+    expect(monitor.status).toBe('failed')
+    expect(monitor.data.kind === 'failed' && monitor.data.reasonCode).toBe('GUANLAN_INPUT_INVALID')
+  })
+
   it('builds a deterministic research brief and preserves UNKNOWN rather than false', () => {
     const observations = [
       { id: 'obs-1', kind: 'buyer_archetype' as const, values: ['DISTRIBUTOR'], state: 'CONFIRMED' as const, reason: 'trade', evidenceRefs: ['ev-market'] },

@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest'
 import {
   buyerSearchStrategySchema,
   freshnessSchemaAt,
+  guanlanTargetMarketBriefVersionSchema,
   marketBriefSchema,
+  marketBriefVersionSchema,
   marketSignalChangeProposalSchema,
 } from '../index.js'
 
@@ -209,7 +211,6 @@ describe('market/search strategy contracts', () => {
   it('requires artifact-specific namespaces for version references', () => {
     expect(marketBriefSchema.safeParse({ ...baseBrief, version: 'buyer-search-strategy/1.0.0' }).success).toBe(false)
     expect(marketBriefSchema.safeParse({ ...baseBrief, productProfileVersion: 'market-brief/1.0.0' }).success).toBe(false)
-    expect(buyerSearchStrategySchema.safeParse({ ...baseStrategy, marketBriefVersion: 'product-profile/1.0.0' }).success).toBe(false)
     expect(marketSignalChangeProposalSchema.safeParse({
       schemaVersion: 'market-signal-change-proposal/v1', proposalId: 'proposal-1', status: 'REVIEW_REQUIRED',
       tenantId: 'tenant-1', productId: 'product-1', productProfileVersion: 'product-profile/1.0.0', productProfileFingerprint: OTHER_HASH,
@@ -218,6 +219,135 @@ describe('market/search strategy contracts', () => {
       changedAssumption: { before: 'UNKNOWN', after: 'UNKNOWN', statement: 'No change' }, affectedArtifacts: ['random/1.0.0'],
       evidenceRefs: [], uncertainty: 'No uncertainty', recommendedAction: 'Review', observedAt: '2026-08-10T00:00:00+00:00',
     }).success).toBe(false)
+  })
+
+  describe('market brief version parity with the Guanlan portable input contract', () => {
+    it('shares exactly one bounded opaque version schema with the Guanlan target version', () => {
+      // One validator, two names: drift between the portable input contract
+      // and the domain artifact contract is impossible by construction.
+      expect(marketBriefVersionSchema).toBe(guanlanTargetMarketBriefVersionSchema)
+    })
+
+    it.each([
+      'market-brief/rev-A',
+      'market-brief/2026-08-14',
+      'market-brief/1.0',
+      'market-brief/2.0.0',
+      'market-brief/2026.8.14',
+    ])('accepts bounded opaque brief versions across the artifact chain: %j', (version) => {
+      const brief = marketBriefSchema.parse({ ...baseBrief, version })
+      expect(brief.version).toBe(version)
+      const strategy = buyerSearchStrategySchema.parse({ ...baseStrategy, marketBriefVersion: version })
+      expect(strategy.marketBriefVersion).toBe(version)
+      const proposal = marketSignalChangeProposalSchema.parse({
+        schemaVersion: 'market-signal-change-proposal/v1',
+        proposalId: 'proposal-opaque-brief-version',
+        status: 'REVIEW_REQUIRED',
+        tenantId: 'tenant-1',
+        productId: 'product-1',
+        productProfileVersion: 'product-profile/1.0.0',
+        productProfileFingerprint: OTHER_HASH,
+        marketBriefVersion: version,
+        marketBriefFingerprint: HASH,
+        searchStrategyVersion: 'buyer-search-strategy/1.0.0',
+        searchStrategyFingerprint: HASH,
+        changedAssumption: { before: 'UNKNOWN', after: 'UNKNOWN', statement: 'No change' },
+        affectedArtifacts: [version],
+        evidenceRefs: [],
+        uncertainty: 'No uncertainty',
+        recommendedAction: 'Review',
+        observedAt: '2026-08-10T00:00:00+00:00',
+      })
+      expect(proposal.marketBriefVersion).toBe(version)
+    })
+
+    it.each([
+      '',
+      '   ',
+      ' market-brief/rev-A',
+      'market-brief/rev-A ',
+      '\tmarket-brief/rev-A',
+      'market-brief/rev-A\n',
+      'market-brief/rev-\rA',
+      'market-brief/rev-\u0000A',
+      'market-brief/',
+      'rev-A',
+      'MARKET-BRIEF/rev-A',
+      'seller-profile/rev-A',
+      'product-profile/rev-A',
+      'product-v3:rev-A',
+      'market-brief/1.\t0.0',
+      'market-brief/1.0.0\nextra',
+      `market-brief/${'1'.repeat(130)}`,
+      'buyer-search-strategy/1.0.0',
+      'market-signal-change-proposal/1.0.0',
+      'product-qualification-profile-v2-2/1',
+      'xiwei-profile/1',
+      'profile/2',
+    ])('rejects empty, control-character, over-long, and reserved-namespace brief versions: %j', (version) => {
+      expect(marketBriefSchema.safeParse({ ...baseBrief, version }).success).toBe(false)
+      expect(buyerSearchStrategySchema.safeParse({ ...baseStrategy, marketBriefVersion: version }).success).toBe(false)
+    })
+
+    it('preserves the raw market-brief version and rejects proposal identity aliases', () => {
+      const raw = 'market-brief/rev-A'
+      expect(marketBriefVersionSchema.parse(raw)).toBe(raw)
+      const proposal = {
+        schemaVersion: 'market-signal-change-proposal/v1' as const,
+        proposalId: 'proposal-alias',
+        status: 'REVIEW_REQUIRED' as const,
+        tenantId: 'tenant-1',
+        productId: 'product-1',
+        productProfileVersion: 'product-profile/1.0.0',
+        productProfileFingerprint: OTHER_HASH,
+        marketBriefVersion: raw,
+        marketBriefFingerprint: HASH,
+        searchStrategyVersion: 'buyer-search-strategy/1.0.0',
+        searchStrategyFingerprint: HASH,
+        changedAssumption: { before: 'UNKNOWN' as const, after: 'UNKNOWN' as const, statement: 'No change' },
+        evidenceRefs: [],
+        uncertainty: 'No uncertainty',
+        recommendedAction: 'Review',
+        observedAt: '2026-08-10T00:00:00+00:00',
+      }
+      expect(marketSignalChangeProposalSchema.safeParse({ ...proposal, affectedArtifacts: [raw] }).success).toBe(true)
+      expect(marketSignalChangeProposalSchema.safeParse({ ...proposal, productProfileVersion: raw, affectedArtifacts: [raw] }).success).toBe(false)
+      expect(marketSignalChangeProposalSchema.safeParse({ ...proposal, searchStrategyVersion: raw, affectedArtifacts: [raw] }).success).toBe(false)
+      expect(marketSignalChangeProposalSchema.safeParse({ ...proposal, affectedArtifacts: ['market-brief/rev-A', 'market-brief/rev-A'] }).success).toBe(false)
+    })
+
+    it('keeps top-level membership lineage authoritative over the now-overlapping opaque union', () => {
+      // Brief and profile versions share the opaque value space, so the
+      // proposal's explicit membership refinement — not the field schema — is
+      // what rejects undeclared versions.
+      const baseProposal = {
+        schemaVersion: 'market-signal-change-proposal/v1',
+        proposalId: 'proposal-opaque-membership',
+        status: 'REVIEW_REQUIRED',
+        tenantId: 'tenant-1',
+        productId: 'product-1',
+        productProfileVersion: 'product-profile/1.0.0',
+        productProfileFingerprint: OTHER_HASH,
+        marketBriefVersion: 'market-brief/rev-A',
+        marketBriefFingerprint: HASH,
+        searchStrategyVersion: 'buyer-search-strategy/1.0.0',
+        searchStrategyFingerprint: HASH,
+        changedAssumption: { before: 'UNKNOWN', after: 'UNKNOWN', statement: 'No change' },
+        evidenceRefs: [],
+        uncertainty: 'No uncertainty',
+        recommendedAction: 'Review',
+        observedAt: '2026-08-10T00:00:00+00:00',
+      }
+      expect(marketSignalChangeProposalSchema.safeParse({
+        ...baseProposal, affectedArtifacts: ['market-brief/rev-A'],
+      }).success).toBe(true)
+      expect(marketSignalChangeProposalSchema.safeParse({
+        ...baseProposal, affectedArtifacts: ['market-brief/undeclared'],
+      }).success).toBe(false)
+      expect(marketSignalChangeProposalSchema.safeParse({
+        ...baseProposal, affectedArtifacts: ['rev-A'],
+      }).success).toBe(false)
+    })
   })
 
   it('rejects impossible, inverted, and future freshness metadata', () => {

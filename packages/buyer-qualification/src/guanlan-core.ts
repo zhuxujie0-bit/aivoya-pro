@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import {
   guanlanSkillInputSchema,
   guanlanSkillResultSchema,
+  guanlanTargetMarketBriefVersionSchema,
   GUANLAN_SKILL_IDS,
   type GuanlanResearchObservation,
   type GuanlanSkillInput,
@@ -26,20 +27,37 @@ import {
 import type { ProductQualificationProfile } from './product-qualification-profile.js'
 
 type InputPayload = GuanlanSkillInput
-type InputWithProfile = InputPayload & { profile: ProductQualificationProfile }
+type InputWithProfile = InputPayload & {
+  profile: ProductQualificationProfile
+  // Explicit caller-supplied market-brief output version (research only). The
+  // core never hard-codes or derives it; anything else fails closed.
+  targetMarketBriefVersion?: string
+}
 export type GuanlanCoreInput = InputWithProfile
 type IndexedEvidence = MarketSearchEvidenceDescriptor & { agentRef: AgentEvidenceRef }
 
 export function prepareGuanlanSkill(input: GuanlanCoreInput): GuanlanSkillResult {
   try {
     const { profile, ...runtimeInput } = input as InputWithProfile
+    // The research-only output version takes part in Skill discrimination: it
+    // is never silently stripped before the Skill is known, so
+    // design-buyer-search and monitor-market-signals keep rejecting it at the
+    // strict boundary.
+    const inputSkillId = (runtimeInput as { skillId?: unknown }).skillId
+    if (inputSkillId !== 'guanlan/research-target-market' && 'targetMarketBriefVersion' in runtimeInput) {
+      throw new Error('GUANLAN_INPUT_INVALID:targetMarketBriefVersion is only accepted for guanlan/research-target-market')
+    }
     // The profile payload is deliberately supplied by the caller and is never
     // synthesized from prose. Runtime metadata is validated separately so the
     // contract remains provider-neutral and serializable.
-    const parsed = guanlanSkillInputSchema.parse(runtimeInput)
+    const { targetMarketBriefVersion, ...skillInput } = runtimeInput
+    const parsed = guanlanSkillInputSchema.parse(skillInput)
     assertProfileBinding(profile, parsed)
     const evidence = indexEvidence(parsed.evidenceRefs, parsed.marketEvidence)
-    if (parsed.skillId === 'guanlan/research-target-market') return research(parsed, profile, evidence)
+    if (parsed.skillId === 'guanlan/research-target-market') {
+      const briefVersion = guanlanTargetMarketBriefVersionSchema.parse(targetMarketBriefVersion)
+      return research(parsed, profile, evidence, briefVersion)
+    }
     if (parsed.skillId === 'guanlan/design-buyer-search') return design(parsed, profile, evidence)
     return monitor(parsed, profile, evidence)
   } catch (error) {
@@ -55,6 +73,7 @@ function research(
   input: Extract<InputPayload, { skillId: 'guanlan/research-target-market' }>,
   profile: ProductQualificationProfile,
   evidence: Map<string, IndexedEvidence>,
+  briefVersion: string,
 ): GuanlanSkillResult {
   if (input.targetGeographies.some((item) => profile.markets.excludedCountries.value?.includes(item))) {
     return stopped(input.skillId, 'EXCLUDED_GEOGRAPHY', ['target geography is excluded by the product profile'])
@@ -69,7 +88,7 @@ function research(
   const draft = buildBriefDraft(input, profile, stale)
   const brief = createMarketBrief({
     profile, evidence: [...evidence.values()], asOf: input.asOf,
-    version: 'market-brief/1.0.0', freshness: freshnessFor(input.asOf, evidence), draft,
+    version: briefVersion, freshness: freshnessFor(input.asOf, evidence), draft,
   })
   return result('guanlan/research-target-market', 'completed', { kind: 'market_brief', brief }, evidenceRefs(evidence), ['guanlan/design-buyer-search'])
 }
