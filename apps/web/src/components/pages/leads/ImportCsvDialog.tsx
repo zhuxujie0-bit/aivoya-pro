@@ -23,7 +23,7 @@ function downloadTemplate() {
 }
 
 /** 解析模板格式 CSV → Lead[]（新发现 / 三级待验证） */
-export function parseLeadsCsv(text: string): Lead[] {
+function parseLeadsCsv(text: string): Lead[] {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
   if (lines.length <= 1) return []
   return lines.slice(1).map((line, i) => {

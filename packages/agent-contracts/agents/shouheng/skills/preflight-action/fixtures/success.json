@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "shouheng/preflight-action",
+  "data": {
+    "artifact_id": "artifact-shouheng-preflight-action",
+    "artifact_type": "action_preflight",
+    "summary": "Completed preflight-action with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-shouheng-preflight-action",
+      "source_type": "human",
+      "source_id": "source-shouheng-preflight-action",
+      "claim": "Validated evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "shouheng/open-review-gate"
+  ]
+}

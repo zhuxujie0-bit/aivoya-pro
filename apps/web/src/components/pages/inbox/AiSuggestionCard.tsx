@@ -13,7 +13,7 @@ const TONES: readonly Tone[] = ['正式', '简洁', '关系']
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
 /** 语气变换后的段落 */
-export function tonedParagraphs(conv: Conversation, tone: Tone): string[] {
+function tonedParagraphs(conv: Conversation, tone: Tone): string[] {
   const base = [...conv.draft.paragraphs]
   if (tone === '简洁' && base.length > 1) return base.slice(0, -1)
   if (tone === '关系') {
@@ -40,17 +40,23 @@ function renderVars(text: string): ReactNode {
 function useTypewriter(text: string, nonce: number) {
   const [n, setN] = useState(0)
   useEffect(() => {
-    setN(0)
-    const timer = window.setInterval(() => {
-      setN((prev) => {
-        if (prev >= text.length) {
-          window.clearInterval(timer)
-          return prev
-        }
-        return Math.min(text.length, prev + 5)
-      })
-    }, 16)
-    return () => window.clearInterval(timer)
+    let timer = 0
+    const resetTimer = window.setTimeout(() => {
+      setN(0)
+      timer = window.setInterval(() => {
+        setN((prev) => {
+          if (prev >= text.length) {
+            window.clearInterval(timer)
+            return prev
+          }
+          return Math.min(text.length, prev + 5)
+        })
+      }, 16)
+    }, 0)
+    return () => {
+      window.clearTimeout(resetTimer)
+      if (timer) window.clearInterval(timer)
+    }
   }, [text, nonce])
   return { typed: text.slice(0, n), done: n >= text.length }
 }
@@ -66,11 +72,12 @@ interface AiSuggestionCardProps {
   onAdopt: (text: string) => void
   onEdit: (text: string) => void
   onDismiss: () => void
+  readOnly?: boolean
 }
 
 /** AI 建议回复卡（inbox.md §2：amber-50 底 + EvidenceChip 证据链 + 打字机 16ms/字符） */
 export function AiSuggestionCard({
-  conv, tone, onToneChange, nonce, regenerating, onRegenerate, onAdopt, onEdit, onDismiss,
+  conv, tone, onToneChange, nonce, regenerating, onRegenerate, onAdopt, onEdit, onDismiss, readOnly = false,
 }: AiSuggestionCardProps) {
   const paragraphs = useMemo(() => tonedParagraphs(conv, tone), [conv, tone])
   const fullText = useMemo(() => paragraphs.join('\n\n'), [paragraphs])
@@ -99,6 +106,7 @@ export function AiSuggestionCard({
                 <button
                   key={t}
                   type="button"
+                  disabled={readOnly}
                   onClick={() => onToneChange(t)}
                   className={cn(
                     'cursor-pointer rounded px-2 py-0.5 text-caption transition-colors duration-fast',
@@ -112,7 +120,7 @@ export function AiSuggestionCard({
             <button
               type="button"
               onClick={onRegenerate}
-              disabled={regenerating}
+              disabled={readOnly || regenerating}
               aria-label="重新生成"
               className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors duration-fast hover:bg-white hover:text-pine-700 disabled:opacity-50"
             >
@@ -134,15 +142,15 @@ export function AiSuggestionCard({
           <Button
             size="sm"
             className="bg-pine-800 text-white hover:bg-pine-700"
-            disabled={!done || regenerating}
+            disabled={readOnly || !done || regenerating}
             onClick={() => onAdopt(fullText)}
           >
             采用并发送
           </Button>
-          <Button size="sm" variant="outline" disabled={!done || regenerating} onClick={() => onEdit(fullText)}>
+          <Button size="sm" variant="outline" disabled={readOnly || !done || regenerating} onClick={() => onEdit(fullText)}>
             编辑后发送
           </Button>
-          <Button size="sm" variant="ghost" className="text-sand-500" onClick={onDismiss}>
+          <Button size="sm" variant="ghost" className="text-sand-500" disabled={readOnly} onClick={onDismiss}>
             忽略
           </Button>
           <span className="ml-auto text-caption text-sand-400">AI 生成 · 可溯源</span>
@@ -153,7 +161,7 @@ export function AiSuggestionCard({
 }
 
 /** AI 辅助关闭 / 已忽略时的折叠态（inbox.md §交互补充） */
-export function SuggestionCollapsed({ onGenerate }: { onGenerate: () => void }) {
+export function SuggestionCollapsed({ onGenerate, readOnly = false }: { onGenerate: () => void; readOnly?: boolean }) {
   return (
     <AnimatePresence>
       <motion.button
@@ -161,6 +169,7 @@ export function SuggestionCollapsed({ onGenerate }: { onGenerate: () => void }) 
         initial={{ opacity: 0, y: 4 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.2 }}
+        disabled={readOnly}
         onClick={onGenerate}
         className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-dashed border-amber-300 bg-amber-50/60 px-4 py-2.5 text-body-sm text-amber-600 transition-colors duration-fast hover:bg-amber-50"
       >

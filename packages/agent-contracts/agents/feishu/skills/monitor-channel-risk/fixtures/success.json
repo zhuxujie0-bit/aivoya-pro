@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "feishu/monitor-channel-risk",
+  "data": {
+    "artifact_id": "artifact-feishu-monitor-channel-risk",
+    "artifact_type": "channel_risk_state",
+    "summary": "Completed monitor-channel-risk with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-feishu-monitor-channel-risk",
+      "source_type": "human",
+      "source_id": "source-feishu-monitor-channel-risk",
+      "claim": "Validated evidence supports channel_risk_state.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "fupan/classify-outcome"
+  ]
+}

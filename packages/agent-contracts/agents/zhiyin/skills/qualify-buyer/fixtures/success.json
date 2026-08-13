@@ -1,0 +1,44 @@
+{
+  "status": "completed",
+  "skill_id": "zhiyin/qualify-buyer",
+  "data": {
+    "artifact_id": "artifact-zhiyin-qualify-buyer",
+    "artifact_type": "buyer_qualification",
+    "summary": "Completed qualify-buyer with traceable evidence.",
+    "qualification": {
+      "decision": "priority",
+      "buyer_product_fit": 88,
+      "purchase_timing": 72,
+      "company_identity": 91,
+      "contact_confidence": 76,
+      "evidence_confidence": 89,
+      "overall_opportunity": 86,
+      "hard_gates_passed": true,
+      "profile_version": "1.0.0",
+      "model_version": "buyer-acquisition-v2",
+      "reasons": [
+        "Direct product evidence and verified decision-maker pass every hard gate."
+      ],
+      "warnings": []
+    }
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-zhiyin-qualify-buyer",
+      "source_type": "human",
+      "source_id": "source-zhiyin-qualify-buyer",
+      "claim": "Validated evidence supports buyer_qualification.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "zhiyin/form-value-hypothesis"
+  ]
+}

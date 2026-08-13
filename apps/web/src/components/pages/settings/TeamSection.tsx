@@ -1,16 +1,18 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
-import { CircleAlert, Loader2, UserPlus } from 'lucide-react'
+import { CircleAlert, UserPlus } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { MEMBERS, type MemberRole } from './data'
+import type { Member, MemberRole } from './data'
 import { SettingsSection } from './Section'
 import { cn } from '@/lib/utils'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
+const leaveMemberMutationUnwired = () => undefined
+const EMPTY_MEMBERS: readonly Member[] = []
 
 const ROLE_BADGE: Record<MemberRole, string> = {
   管理员: 'bg-pine-800 text-white',
@@ -29,27 +31,18 @@ export function TeamSection() {
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState<MemberRole>('销售')
-  const [sending, setSending] = useState(false)
 
   const sendInvite = () => {
     if (!inviteEmail.trim() || !inviteEmail.includes('@')) {
       toast.error('请输入有效邮箱地址')
-      return
     }
-    setSending(true)
-    window.setTimeout(() => {
-      setSending(false)
-      setInviteOpen(false)
-      setInviteEmail('')
-      toast.success('邀请已发送', { description: `${inviteEmail} · 角色：${inviteRole} · 72 小时内有效` })
-    }, 800)
   }
 
   return (
     <SettingsSection
       id="team"
       title="团队与权限"
-      description="5 名成员 · 角色决定可见模块与授权范围"
+      description={`${EMPTY_MEMBERS.length} 名成员 · 角色决定可见模块与授权范围`}
       actions={
         <Button size="sm" className="bg-pine-800 text-white hover:bg-pine-700" onClick={() => setInviteOpen(true)}>
           <UserPlus size={14} />
@@ -70,7 +63,7 @@ export function TeamSection() {
             </tr>
           </thead>
           <tbody>
-            {MEMBERS.map((m, i) => (
+            {EMPTY_MEMBERS.map((m, i) => (
               <motion.tr
                 key={m.email}
                 initial={{ opacity: 0, y: 8 }}
@@ -113,7 +106,7 @@ export function TeamSection() {
                   {m.role !== '管理员' && (
                     <button
                       type="button"
-                      onClick={() => toast.success('已发起停用流程', { description: `${m.name} 的会话与任务将转接给张睿` })}
+                      onClick={leaveMemberMutationUnwired}
                       className="cursor-pointer text-caption text-sand-500 transition-colors duration-fast hover:text-danger"
                     >
                       停用
@@ -146,7 +139,7 @@ export function TeamSection() {
           variant="ghost"
           size="sm"
           className="text-danger hover:bg-danger-bg hover:text-danger"
-          onClick={() => toast.success('停用策略面板已打开', { description: '可配置会话转接人与数据保留周期' })}
+          onClick={leaveMemberMutationUnwired}
         >
           管理停用策略
         </Button>
@@ -185,8 +178,7 @@ export function TeamSection() {
           </div>
           <DialogFooter>
             <Button variant="ghost" onClick={() => setInviteOpen(false)}>取消</Button>
-            <Button className="bg-pine-800 text-white hover:bg-pine-700" disabled={sending} onClick={sendInvite}>
-              {sending && <Loader2 size={14} className="animate-spin" />}
+            <Button className="bg-pine-800 text-white hover:bg-pine-700" onClick={sendInvite}>
               发送邀请
             </Button>
           </DialogFooter>

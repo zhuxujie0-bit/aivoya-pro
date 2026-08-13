@@ -41,7 +41,15 @@ export type TextGenerationJobProcessorResult = Readonly<{
   }>
 }>
 
-export type JobProcessorResult = EchoJobProcessorResult | ProductParseJobProcessorResult | TextGenerationJobProcessorResult
+export type BuyerDiscoveryJobProcessorResult = Readonly<{
+  type: 'buyer.discovery.v1'
+  payload: Readonly<{
+    discoveryRunId: string
+    candidateCount: number
+  }>
+}>
+
+export type JobProcessorResult = EchoJobProcessorResult | ProductParseJobProcessorResult | TextGenerationJobProcessorResult | BuyerDiscoveryJobProcessorResult
 
 export interface JobProcessor {
   execute(input: unknown, context: ProcessorContext): Promise<JobProcessorResult>

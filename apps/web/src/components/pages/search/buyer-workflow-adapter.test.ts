@@ -23,7 +23,7 @@ describe('buyer workflow adapter dossiers', () => {
     expect(dossier.linkedin.titleQuery.toLowerCase()).toContain('procurement')
     expect(dossier.exportMarkdown).toContain(firstBuyer.name)
     expect(dossier.exportMarkdown).toContain('联系人筛选')
-    expect(dossier.exportMarkdown).toContain('职业网络检索')
+    expect(dossier.exportMarkdown).toContain('LinkedIn 检索')
     expect(dossier.exportMarkdown).not.toContain('ImportYeti')
     expect(dossier.exportMarkdown).not.toContain('Apollo')
     expect(dossier.exportMarkdown).not.toContain('Sales Navigator')

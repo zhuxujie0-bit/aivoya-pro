@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import {
+  assertLoopbackPostgres16TestUrl,
   fixtureHostPortExclusions,
   retryHostPortBinding,
   retryRyukPortBinding,
 } from './postgres16-fixture.js'
+
+describe('assertLoopbackPostgres16TestUrl', () => {
+  it('accepts only an explicit loopback aivoya database', () => {
+    expect(assertLoopbackPostgres16TestUrl('postgresql://postgres@127.0.0.1:55432/aivoya').port).toBe('55432')
+    expect(() => assertLoopbackPostgres16TestUrl('postgresql://postgres@example.com:5432/aivoya'))
+      .toThrow('AIVOYA_TEST_POSTGRES16_ADMIN_URL_MUST_BE_LOOPBACK')
+    expect(() => assertLoopbackPostgres16TestUrl('postgresql://postgres@127.0.0.1:55432/postgres'))
+      .toThrow('AIVOYA_TEST_POSTGRES16_ADMIN_URL_MUST_TARGET_AIVOYA')
+  })
+})
 
 describe('retryHostPortBinding', () => {
   it('retries an occupied host port with a newly generated port', async () => {

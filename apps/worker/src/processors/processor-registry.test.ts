@@ -37,4 +37,17 @@ describe('createProcessorRegistry', () => {
 
     expect(registry.get('content.generate-text.v1')).toBe(textGeneration)
   })
+
+  it('registers a supplied buyer-discovery processor without enabling one implicitly', () => {
+    const buyerDiscovery = { execute: async () => ({
+      type: 'buyer.discovery.v1' as const,
+      payload: {
+        discoveryRunId: 'discovery-run:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        candidateCount: 0,
+      },
+    }) } satisfies JobProcessor
+
+    expect(createProcessorRegistry('production').has('buyer.discovery.v1')).toBe(false)
+    expect(createProcessorRegistry('production', { buyerDiscovery }).get('buyer.discovery.v1')).toBe(buyerDiscovery)
+  })
 })

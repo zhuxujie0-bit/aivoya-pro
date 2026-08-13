@@ -1,0 +1,193 @@
+import { decryptEmailSecret, type ChannelAccountRecord } from "./email-service"
+import type { SalesEmailProcessingResult } from "./email/sales-email-processing"
+import { parseInboundEmail, type RawInboundEmail } from "./inbound-email-message"
+import type { EmailSyncStateRecord, InboundEmailRepository } from "./inbound-email-prisma-repository"
+
+export interface ImapFetchRequest {
+  since?: Date
+  uids: string[]
+  greaterThanUid?: string
+}
+
+export interface ImapMailboxSession {
+  uidValidity: string
+  fetch(request: ImapFetchRequest): AsyncIterable<RawInboundEmail>
+  close(): Promise<void>
+}
+
+export interface ImapTransport {
+  connect(account: ChannelAccountRecord, secret: string): Promise<ImapMailboxSession>
+}
+
+export interface EmailSyncSummary {
+  accountId: string
+  accepted?: number
+  uncertain?: number
+  excluded?: number
+  duplicate?: number
+  imported?: number
+  duplicates?: number
+  drafted?: number
+  failed: number
+  error?: string
+}
+
+export type SyncInboundEmailRepository = Pick<
+  InboundEmailRepository,
+  "getSyncState" | "commitSyncProgress"
+>
+
+export async function syncInboundEmail(input: {
+  tenantId: string
+  account: ChannelAccountRecord
+  repository: SyncInboundEmailRepository
+  transport: ImapTransport
+  credentialKey?: string
+  processEmail(input: {
+    tenantId: string
+    channelAccountId: string
+    message: Awaited<ReturnType<typeof parseInboundEmail>>
+  }): Promise<SalesEmailProcessingResult>
+  now: () => Date
+}): Promise<EmailSyncSummary> {
+  const summary: EmailSyncSummary = {
+    accountId: input.account.id,
+    accepted: 0,
+    uncertain: 0,
+    excluded: 0,
+    duplicate: 0,
+    failed: 0,
+  }
+  let session: ImapMailboxSession | undefined
+  try {
+    const secret = decryptEmailSecret(input.account.encryptedSecret, input.credentialKey)
+    session = await input.transport.connect(input.account, secret)
+    const previous = await input.repository.getSyncState(input.account.id, "INBOX")
+    const continuing = previous?.uidValidity === session.uidValidity
+    const initialRetryUids = new Set(continuing ? previous.retryUids : [])
+    const successfulRetryUids = new Set<string>()
+    const failedUids = new Set<string>()
+    const fetchedUids = new Set<string>()
+    let highestUid = continuing ? previous.highestUid : "0"
+    const request: ImapFetchRequest = continuing
+      ? {
+          uids: [...initialRetryUids].sort(compareUid),
+          ...(highestUid !== "0" ? { greaterThanUid: highestUid } : {}),
+        }
+      : {
+          since: subtractDays(input.now(), 7),
+          uids: [],
+        }
+
+    for await (const raw of session.fetch(request)) {
+      fetchedUids.add(raw.uid)
+      highestUid = maxUid(highestUid, raw.uid)
+      try {
+        const message = await parseInboundEmail({ ...raw, uidValidity: session.uidValidity })
+        const result = await input.processEmail({
+          tenantId: input.tenantId,
+          channelAccountId: input.account.id,
+          message,
+        })
+        incrementSummary(summary, result)
+        if (initialRetryUids.has(raw.uid)) successfulRetryUids.add(raw.uid)
+      } catch {
+        summary.failed += 1
+        failedUids.add(raw.uid)
+      }
+    }
+
+    const checkpoint = await input.repository.commitSyncProgress({
+      tenantId: input.tenantId,
+      channelAccountId: input.account.id,
+      mailboxName: "INBOX",
+      observedState: previous,
+      uidValidity: session.uidValidity,
+      highestUid,
+      successfulRetryUids: [...successfulRetryUids].sort(compareUid),
+      unrecoverableRetryUids: (
+        previous && previous.uidValidity !== session.uidValidity
+          ? previous.retryUids
+          : [...initialRetryUids].filter((uid) => !fetchedUids.has(uid))
+      ).sort(compareUid),
+      failedUids: [...failedUids].sort(compareUid),
+      lastSuccessAt: input.now(),
+      lastError: summary.failed ? "Inbound message processing failed" : null,
+    })
+    if (checkpoint.status === "stale") throw staleSyncCheckpoint()
+    return summary
+  } catch (error) {
+    logImapFailure(input.account, error)
+    return {
+      ...summary,
+      failed: summary.failed + 1,
+      error: safeImapError(error),
+    }
+  } finally {
+    await session?.close().catch(() => undefined)
+  }
+}
+
+function incrementSummary(
+  summary: EmailSyncSummary,
+  result: SalesEmailProcessingResult,
+): void {
+  if (result.status === "accepted") summary.accepted = (summary.accepted ?? 0) + 1
+  else if (result.status === "uncertain") summary.uncertain = (summary.uncertain ?? 0) + 1
+  else if (result.status === "excluded") summary.excluded = (summary.excluded ?? 0) + 1
+  else summary.duplicate = (summary.duplicate ?? 0) + 1
+}
+
+function subtractDays(value: Date, days: number): Date {
+  return new Date(value.getTime() - days * 24 * 60 * 60 * 1000)
+}
+
+function compareUid(left: string, right: string): number {
+  const leftValue = BigInt(left || "0")
+  const rightValue = BigInt(right || "0")
+  return leftValue < rightValue ? -1 : leftValue > rightValue ? 1 : 0
+}
+
+function maxUid(left: string, right: string): string {
+  return compareUid(left, right) >= 0 ? left : right
+}
+
+function safeImapError(error: unknown): string {
+  const code = error && typeof error === "object" ? String((error as Record<string, unknown>).code ?? "") : ""
+  if (code === "AUTHENTICATIONFAILED" || code === "EAUTH") return "IMAP authentication failed"
+  if (code === "STALE_SYNC_CHECKPOINT") return "Inbound email sync checkpoint became stale"
+  return "IMAP connection failed"
+}
+
+function staleSyncCheckpoint(): Error {
+  return Object.assign(new Error("Inbound email sync checkpoint became stale"), {
+    code: "STALE_SYNC_CHECKPOINT",
+  })
+}
+
+function logImapFailure(account: ChannelAccountRecord, error: unknown): void {
+  const record = error && typeof error === "object" ? error as Record<string, unknown> : {}
+  console.error("[email] IMAP synchronization failed", {
+    accountId: account.id,
+    provider: account.provider,
+    host: account.imapHost,
+    port: account.imapPort,
+    name: typeof record.name === "string" ? record.name : null,
+    code: typeof record.code === "string" ? record.code : null,
+    responseStatus: typeof record.responseStatus === "string" ? record.responseStatus : null,
+    authenticationFailed: record.authenticationFailed === true,
+    responseTextCode: typeof record.responseTextCode === "string" ? record.responseTextCode : null,
+    command: typeof record.command === "string" ? record.command : null,
+    detail: diagnosticMessage(record, account),
+  })
+}
+
+function diagnosticMessage(record: Record<string, unknown>, account: ChannelAccountRecord): string | null {
+  if (typeof record.message !== "string") return null
+  return record.message
+    .replaceAll(account.email, "[mailbox]")
+    .replaceAll(account.username, "[username]")
+    .slice(0, 240)
+}
+
+export type { EmailSyncStateRecord }

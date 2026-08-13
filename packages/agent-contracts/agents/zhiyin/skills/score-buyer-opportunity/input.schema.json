@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "zhiyin/score-buyer-opportunity input",
+  "allOf": [
+    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "object",
+          "required": ["qualification_input"],
+          "properties": { "qualification_input": { "$ref": "https://aivoya.local/agent-contracts/buyer-qualification-input.schema.json" } }
+        }
+      }
+    }
+  ]
+}

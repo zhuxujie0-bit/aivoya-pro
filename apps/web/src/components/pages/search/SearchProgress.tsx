@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Check, Database, FileSearch, Gauge, Link2, ListFilter, Radar, Search as SearchIcon, SquareCode, X } from 'lucide-react'
+import { Check, Database, FileSearch, Gauge, Linkedin, ListFilter, Radar, Search as SearchIcon, SquareCode, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { SEARCH_STATS } from './data'
+import { buildProgressCounterCopy } from './search-progress-copy'
 
 interface StepDef {
   label: string
@@ -24,14 +25,8 @@ const SOURCE_PULSE: readonly { icon: LucideIcon; label: string }[] = [
   { icon: Database, label: '买家信号' },
   { icon: SearchIcon, label: '公开核验' },
   { icon: Database, label: '联系人补全' },
-  { icon: Link2, label: '职业网络' },
+  { icon: Linkedin, label: 'LinkedIn' },
 ]
-
-function fmtRemain(sec: number): string {
-  const m = Math.floor(sec / 60)
-  const s = sec % 60
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-}
 
 interface SearchProgressProps {
   onComplete: () => void
@@ -71,6 +66,7 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
 
   /* 实时计数（每 400ms 递增）+ 剩余时间（随总进度收敛到 00:00） */
   useEffect(() => {
+    if (liveMode) return undefined
     const totalMs = STEPS.reduce((a, s) => a + s.duration, 0) + 600
     const startedAt = performance.now()
     const timer = window.setInterval(() => {
@@ -80,7 +76,14 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
       setRemain(Math.round(SEARCH_STATS.remainSeconds * (1 - fraction)))
     }, 400)
     return () => window.clearInterval(timer)
-  }, [])
+  }, [liveMode])
+
+  const counterCopy = buildProgressCounterCopy({
+    liveMode,
+    found,
+    deduped,
+    remainSeconds: remain,
+  })
 
   return (
     <motion.section
@@ -157,14 +160,8 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
 
         {/* 右侧实时计数 */}
         <div className="flex shrink-0 flex-col items-end gap-1 border-l border-sand-200 pl-6">
-          <p className="font-mono text-caption text-sand-700">
-            已发现 <span className="font-semibold text-pine-700">{found}</span>
-            <span className="mx-1.5 text-sand-300">·</span>
-            已去重 <span className="font-semibold text-sand-800">{deduped}</span>
-          </p>
-          <p className="font-mono text-caption text-sand-500">
-            预计剩余 <span className="text-amber-600">{fmtRemain(remain)}</span>
-          </p>
+          <p className="font-mono text-caption text-sand-700">{counterCopy.primary}</p>
+          <p className="font-mono text-caption text-sand-500">{counterCopy.secondary}</p>
           {statusMessage && (
             <p className="max-w-[260px] text-right text-caption text-sand-500">
               {statusMessage}

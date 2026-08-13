@@ -26,20 +26,26 @@ function useTypewriter(text: string, active: boolean, speed = 20) {
   useEffect(() => {
     if (!active) return
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setN(text.length)
-      return
+      const t0 = window.setTimeout(() => setN(text.length), 0)
+      return () => window.clearTimeout(t0)
     }
-    setN(0)
-    const timer = window.setInterval(() => {
-      setN((v) => {
-        if (v >= text.length) {
-          window.clearInterval(timer)
-          return v
-        }
-        return v + 1
-      })
-    }, speed)
-    return () => window.clearInterval(timer)
+    let timer = 0
+    const resetTimer = window.setTimeout(() => {
+      setN(0)
+      timer = window.setInterval(() => {
+        setN((v) => {
+          if (v >= text.length) {
+            window.clearInterval(timer)
+            return v
+          }
+          return v + 1
+        })
+      }, speed)
+    }, 0)
+    return () => {
+      window.clearTimeout(resetTimer)
+      if (timer) window.clearInterval(timer)
+    }
   }, [text, active, speed])
   return { display: text.slice(0, n), done: n >= text.length }
 }
@@ -137,9 +143,13 @@ export function ValueGeneratorModal({ open, onOpenChange, productName }: ValueGe
 
   useEffect(() => {
     if (open) {
-      setStage('config')
-      setRegens({})
+      const t0 = window.setTimeout(() => {
+        setStage('config')
+        setRegens({})
+      }, 0)
+      return () => window.clearTimeout(t0)
     }
+    return undefined
   }, [open])
 
   const props = useMemo<readonly ValueProp[]>(() => {

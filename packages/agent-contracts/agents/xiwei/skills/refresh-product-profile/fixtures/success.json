@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "xiwei/refresh-product-profile",
+  "data": {
+    "artifact_id": "artifact-xiwei-refresh-product-profile",
+    "artifact_type": "profile_recalibration_proposal",
+    "summary": "Completed refresh-product-profile with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-xiwei-refresh-product-profile",
+      "source_type": "human",
+      "source_id": "source-xiwei-refresh-product-profile",
+      "claim": "Validated evidence supports profile_recalibration_proposal.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "xiwei/build-product-profile"
+  ]
+}

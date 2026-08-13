@@ -93,6 +93,25 @@ export interface Postgres16FixtureOptions {
   readonly runPrisma?: PrismaCommandRunner
 }
 
+export function assertLoopbackPostgres16TestUrl(value: string): URL {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error('AIVOYA_TEST_POSTGRES16_ADMIN_URL_INVALID')
+  }
+  if (url.protocol !== 'postgresql:' && url.protocol !== 'postgres:') {
+    throw new Error('AIVOYA_TEST_POSTGRES16_ADMIN_URL_INVALID')
+  }
+  if (!new Set(['127.0.0.1', 'localhost', '[::1]']).has(url.hostname)) {
+    throw new Error('AIVOYA_TEST_POSTGRES16_ADMIN_URL_MUST_BE_LOOPBACK')
+  }
+  if (url.pathname !== '/aivoya') {
+    throw new Error('AIVOYA_TEST_POSTGRES16_ADMIN_URL_MUST_TARGET_AIVOYA')
+  }
+  return url
+}
+
 export async function executePrismaCommand(invocation: PrismaCommandInvocation): Promise<void> {
   await run(process.execPath, [prismaCli, ...invocation.args], invocation)
 }
@@ -104,6 +123,54 @@ export interface StartedPostgres16Fixture extends Postgres16FixtureView {
   verifyMigrateDevInTemporaryWorkspace(name: string): Promise<void>
   generatePrismaClient(): Promise<void>
   stop(): Promise<void>
+}
+
+export interface AttachedPostgres16Fixture extends Postgres16FixtureView {
+  stop(): Promise<void>
+}
+
+export async function attachPostgres16Fixture(databaseUrl: string): Promise<AttachedPostgres16Fixture> {
+  const adminUrl = assertLoopbackPostgres16TestUrl(databaseUrl)
+  const versionClient = new Client({ connectionString: adminUrl.toString() })
+  await versionClient.connect()
+  try {
+    const result = await versionClient.query<{ server_version_num: string }>('SHOW server_version_num')
+    const version = Number(result.rows[0]?.server_version_num)
+    if (!Number.isSafeInteger(version) || version < 160_000 || version >= 170_000) {
+      throw new Error(`AIVOYA_TEST_POSTGRES16_VERSION_REQUIRED:${result.rows[0]?.server_version_num ?? 'unknown'}`)
+    }
+  } finally {
+    await versionClient.end()
+  }
+
+  const migratorPassword = password()
+  const appPassword = password()
+  const workerPassword = password()
+  await bootstrapRuntimeRoles({
+    databaseUrl: adminUrl.toString(),
+    migratorPassword,
+    appPassword,
+    workerPassword,
+  })
+  const urls = {
+    admin: adminUrl.toString(),
+    migrator: withCredentials(adminUrl, 'aivoya_migrator', migratorPassword),
+    app: withCredentials(adminUrl, 'aivoya_app', appPassword),
+    worker: withCredentials(adminUrl, 'aivoya_worker', workerPassword),
+  }
+  await executePrismaCommand({
+    args: ['migrate', 'deploy', '--config', fileURLToPath(new URL('../../../../prisma.config.ts', import.meta.url))],
+    cwd: databaseRoot,
+    env: { DATABASE_URL: urls.migrator, PATH: process.env.PATH ?? '' },
+  })
+  return {
+    port: Number(adminUrl.port || '5432'),
+    urls,
+    createAdminClient: () => createDatabaseClient(urls.admin),
+    async stop() {
+      await resetPrismaClientForTesting()
+    },
+  }
 }
 
 class Fixture implements StartedPostgres16Fixture {
@@ -246,6 +313,13 @@ function databaseUrl(username: string, userPassword: string, host: string, port:
 function withDatabaseName(databaseUrl: string, databaseName: string): string {
   const url = new URL(databaseUrl)
   url.pathname = `/${databaseName}`
+  return url.toString()
+}
+
+function withCredentials(databaseUrl: URL, username: string, userPassword: string): string {
+  const url = new URL(databaseUrl)
+  url.username = username
+  url.password = userPassword
   return url.toString()
 }
 

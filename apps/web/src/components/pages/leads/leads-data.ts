@@ -8,7 +8,7 @@ import { getSavedBuyerLeads, type SavedBuyerLead } from '@/lib/buyer-intelligenc
 import { generateVoyaAivoyaLeads } from './voya-lead-library'
 
 export type LeadStageEx = LeadStage | '成交' | '高风险'
-export type LeadSource = '搜索' | '导入' | '转介绍' | '买家情报' | 'Voya'
+export type LeadSource = '搜索' | '导入' | '转介绍' | '买家情报' | 'Voya' | '手动添加'
 
 export interface PhoneCheck {
   number: string
@@ -419,7 +419,7 @@ export const STAGE_META: Record<LeadStageEx, { badge: string }> = {
 }
 
 export const ALL_STAGES: readonly LeadStageEx[] = ['新发现', '已验证', '已触达', '已回复', '询盘中', '成交', '高风险']
-export const ALL_SOURCES: readonly LeadSource[] = ['搜索', '导入', '转介绍', '买家情报', 'Voya']
+export const ALL_SOURCES: readonly LeadSource[] = ['搜索', '导入', '转介绍', '买家情报', 'Voya', '手动添加']
 export const ALL_COUNTRIES: readonly string[] = [...new Set(LEADS.map((l) => l.country))]
 
 export type ScoreBand = 'all' | 'high' | 'mid' | 'low'

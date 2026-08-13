@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "zhiyin/qualify-buyer output",
+  "allOf": [
+    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" },
+    {
+      "type": "object",
+      "if": { "type": "object", "properties": { "status": { "const": "completed" } }, "required": ["status"] },
+      "then": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": ["qualification"],
+            "properties": {
+              "qualification": { "$ref": "https://aivoya.local/agent-contracts/qualification-result.schema.json" }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

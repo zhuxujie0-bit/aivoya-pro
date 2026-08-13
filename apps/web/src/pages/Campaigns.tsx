@@ -13,7 +13,9 @@ import { PageHeader, StatCard } from '@/components/shared'
 import { CAMPAIGN_ITEMS } from '@/components/pages/campaigns/data'
 import { CampaignCard } from '@/components/pages/campaigns/CampaignCard'
 import { CreateCampaignWizard } from '@/components/pages/campaigns/CreateCampaignWizard'
+import { RESULT_PROFILES } from '@/components/pages/search/data'
 import { getBuyerCampaignHandoffs, removeBuyerCampaignHandoff, type BuyerCampaignHandoff } from '@/lib/buyer-intelligence'
+import { sendCampaignEmailNow, type EmailRecipientInput } from '@/lib/email/client'
 
 export default function Campaigns() {
   const navigate = useNavigate()
@@ -21,10 +23,32 @@ export default function Campaigns() {
   const [handoffs, setHandoffs] = useState<BuyerCampaignHandoff[]>(() => getBuyerCampaignHandoffs())
 
   const notify = (msg: string) => toast.success(msg)
-  const launchHandoff = (handoff: BuyerCampaignHandoff) => {
-    toast.success('活动草稿已进入审核队列', {
-      description: `${handoff.campaignDraft.name} · 守衡 Agent 预检后可授权发送`,
+  const launchHandoff = async (handoff: BuyerCampaignHandoff) => {
+    const recipient = recipientFromHandoff(handoff)
+    if (!recipient) {
+      toast.error('首封邮件未发送', {
+        description: '该活动草稿缺少可发送邮箱，请先在线索池补全联系人邮箱。',
+      })
+      return
+    }
+    const result = await sendCampaignEmailNow({
+      campaignId: handoff.id,
+      campaignName: handoff.campaignDraft.name,
+      subject: handoff.campaignDraft.firstEmail.subject,
+      body: handoff.campaignDraft.firstEmail.body,
+      recipients: [recipient],
+    }, {
+      idempotencyKey: `${handoff.id}-${recipient.email}-first-email`,
     })
+    if (result.ok && result.summary?.sent) {
+      toast.success('首封真实邮件已发送', {
+        description: `${recipient.company} · ${recipient.email}`,
+      })
+    } else {
+      toast.error('首封邮件未发送', {
+        description: result.error?.message ?? '请先在系统设置中连接可用的企业邮箱。',
+      })
+    }
   }
   const dismissHandoff = (id: string) => {
     setHandoffs(removeBuyerCampaignHandoff({ handoffId: id }))
@@ -155,9 +179,9 @@ export default function Campaigns() {
                   </span>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-sand-200 pt-3">
-                  <Button size="sm" className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => launchHandoff(handoff)}>
+                  <Button size="sm" className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => void launchHandoff(handoff)}>
                     <Send size={14} />
-                    进入审核队列
+                    发送首封邮件
                   </Button>
                   <Button size="sm" variant="outline" className="cursor-pointer border-sand-300 text-sand-700" onClick={() => setWizardOpen(true)}>
                     <Plus size={14} />
@@ -193,4 +217,16 @@ export default function Campaigns() {
       />
     </motion.div>
   )
+}
+
+function recipientFromHandoff(handoff: BuyerCampaignHandoff): EmailRecipientInput | null {
+  const profile = handoff.buyer.id ? RESULT_PROFILES[handoff.buyer.id] : undefined
+  const emailContact = profile?.contacts.find((contact) => contact.channel === 'email' && contact.value.includes('@'))
+  if (!emailContact) return null
+  return {
+    leadId: handoff.buyer.id ?? handoff.id,
+    email: emailContact.value,
+    fullName: emailContact.name,
+    company: handoff.buyer.name,
+  }
 }

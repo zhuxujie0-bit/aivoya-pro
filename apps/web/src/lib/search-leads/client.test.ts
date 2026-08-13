@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 
 import {
+  createManualCustomer,
   createSearchLeadJob,
   createTask3Lead,
   listTask3Leads,
@@ -105,6 +106,94 @@ describe("Task 3 search leads client", () => {
       "GET https://api.aivoya.test/api/v1/leads",
       "POST https://api.aivoya.test/api/v1/leads/lead-1/verify",
     ])
+  })
+
+  it("creates a manual customer with only the approved nested request fields", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe("https://api.aivoya.test/api/v1/leads")
+      expect(init?.method).toBe("POST")
+      expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json")
+      expect(JSON.parse(String(init?.body))).toEqual({
+        company: {
+          name: "Nordwind Automotive GmbH",
+          website: "https://nordwind.example",
+          category: "座椅系统制造商",
+          country: "德国",
+          state: "Bavaria",
+          city: "Munich",
+          address: "Industriestrasse 9",
+          phone: "+49 89 555 0100",
+        },
+        contact: {
+          fullName: "Jan Becker",
+          title: "采购经理",
+          email: "jan@nordwind.example",
+          phone: "+49 89 555 0101",
+          linkedinUrl: "https://linkedin.example/in/jan-becker",
+        },
+      })
+      return jsonResponse({ ok: true, lead: { id: "lead-1" }, duplicate: true, tenantId: "must-not-leak" }, 200)
+    })
+
+    const result = await createManualCustomer({
+      company: {
+        name: "Nordwind Automotive GmbH",
+        website: "https://nordwind.example",
+        category: "座椅系统制造商",
+        country: "德国",
+        state: "Bavaria",
+        city: "Munich",
+        address: "Industriestrasse 9",
+        phone: "+49 89 555 0100",
+      },
+      contact: {
+        fullName: "Jan Becker",
+        title: "采购经理",
+        email: "jan@nordwind.example",
+        phone: "+49 89 555 0101",
+        linkedinUrl: "https://linkedin.example/in/jan-becker",
+      },
+    }, { apiBaseUrl: "https://api.aivoya.test", fetch: fetchSpy })
+
+    expect(result).toEqual({ ok: true, lead: { id: "lead-1" }, duplicate: true })
+  })
+
+  it("returns the client malformed-response error when manual customer success is incomplete", async () => {
+    const result = await createManualCustomer({
+      company: { name: "Nordwind Automotive GmbH" },
+      contact: { fullName: "Jan Becker" },
+    }, {
+      fetch: async () => jsonResponse({ ok: true, lead: { id: "lead-1" } }, 201),
+    })
+
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        category: "malformed_provider_response",
+        message: "Task 3 API returned a non-JSON response.",
+        retryable: false,
+      },
+    })
+  })
+
+  it.each([
+    ["a JSON null body", null],
+    ["a JSON array body", []],
+    ["an array-shaped lead", { ok: true, lead: [], duplicate: false }],
+  ])("rejects %s instead of returning a phantom manual customer", async (_name, body) => {
+    await expect(createManualCustomer({
+      company: { name: "Nordwind Automotive GmbH" },
+      contact: { fullName: "Jan Becker" },
+    }, {
+      fetch: async () => jsonResponse(body, 201),
+    })).resolves.toEqual({
+      ok: false,
+      error: {
+        category: "malformed_provider_response",
+        message: "Task 3 API returned a non-JSON response.",
+        retryable: false,
+      },
+    })
   })
 })
 

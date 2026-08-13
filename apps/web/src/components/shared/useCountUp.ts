@@ -19,8 +19,8 @@ export function useCountUp<T extends HTMLElement = HTMLDivElement>(
   useEffect(() => {
     if (!inView) return
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      setValue(target)
-      return
+      const t0 = window.setTimeout(() => setValue(target), 0)
+      return () => window.clearTimeout(t0)
     }
     let raf = 0
     const start = performance.now()

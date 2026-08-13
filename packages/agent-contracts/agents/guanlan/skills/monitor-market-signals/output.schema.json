@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "guanlan/monitor-market-signals output",
+  "allOf": [
+    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" },
+    {
+      "type": "object",
+      "if": {
+        "properties": { "status": { "const": "completed" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": { "data": { "$ref": "#/$defs/market_signal_change_proposal" } }
+      }
+    },
+    {
+      "type": "object",
+      "if": { "properties": { "status": { "const": "stopped" } }, "required": ["status"] },
+      "then": { "properties": { "data": { "$ref": "#/$defs/stop_data" } } }
+    },
+    {
+      "type": "object",
+      "if": { "properties": { "status": { "const": "completed" }, "data": { "type": "object", "properties": { "changed_assumption": { "type": "object", "properties": { "after": { "enum": ["CONFIRMED", "CONTRADICTED"] } }, "required": ["after"] } }, "required": ["changed_assumption"] } }, "required": ["status", "data"] },
+      "then": { "properties": { "data": { "$ref": "#/$defs/proposal_with_evidence" } } }
+    }
+  ],
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+    "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "evidence_ref_ids": {
+      "type": "array",
+      "maxItems": 500,
+      "items": { "$ref": "#/$defs/id" }
+    },
+    "state": { "enum": ["CONFIRMED", "UNKNOWN", "CONTRADICTED", "STALE"] },
+    "stop_data": {
+      "type": "object", "additionalProperties": false,
+      "required": ["reason_code", "failure_categories", "summary"],
+      "properties": {
+        "reason_code": { "enum": ["missing_profile", "stale_evidence", "tenant_mismatch", "budget_overflow"] },
+        "failure_categories": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["missing_profile", "stale_evidence", "tenant_mismatch", "budget_overflow"] } },
+        "summary": { "$ref": "#/$defs/text" }
+      }
+    },
+    "market_signal_change_proposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_type",
+        "schema_version",
+        "proposal_id",
+        "status",
+        "tenant_id",
+        "product_id",
+        "product_profile_version",
+        "product_profile_fingerprint",
+        "market_brief_version",
+        "market_brief_fingerprint",
+        "search_strategy_version",
+        "search_strategy_fingerprint",
+        "changed_assumption",
+        "affected_artifacts",
+        "evidence_refs",
+        "uncertainty",
+        "recommended_action",
+        "observed_at"
+      ],
+      "properties": {
+        "artifact_type": { "const": "market_signal_change_proposal" },
+        "schema_version": { "const": "market-signal-change-proposal/v1" },
+        "proposal_id": { "$ref": "#/$defs/id" },
+        "status": { "const": "REVIEW_REQUIRED" },
+        "tenant_id": { "$ref": "#/$defs/id" },
+        "product_id": { "$ref": "#/$defs/id" },
+        "product_profile_version": { "type": "string", "pattern": "^product-profile/\\d+\\.\\d+\\.\\d+$" },
+        "product_profile_fingerprint": { "$ref": "#/$defs/fingerprint" },
+        "market_brief_version": { "type": "string", "pattern": "^market-brief/\\d+\\.\\d+\\.\\d+$" },
+        "market_brief_fingerprint": { "$ref": "#/$defs/fingerprint" },
+        "search_strategy_version": { "type": "string", "pattern": "^buyer-search-strategy/\\d+\\.\\d+\\.\\d+$" },
+        "search_strategy_fingerprint": { "$ref": "#/$defs/fingerprint" },
+        "changed_assumption": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["before", "after", "statement"],
+          "properties": {
+            "before": { "$ref": "#/$defs/state" },
+            "after": { "$ref": "#/$defs/state" },
+            "statement": { "$ref": "#/$defs/text" }
+          }
+        },
+        "affected_artifacts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "anyOf": [
+              { "pattern": "^product-profile/\\d+\\.\\d+\\.\\d+$" },
+              { "pattern": "^market-brief/\\d+\\.\\d+\\.\\d+$" },
+              { "pattern": "^buyer-search-strategy/\\d+\\.\\d+\\.\\d+$" }
+            ]
+          }
+        },
+        "evidence_refs": { "$ref": "#/$defs/evidence_ref_ids" },
+        "uncertainty": { "$ref": "#/$defs/text" },
+        "recommended_action": { "$ref": "#/$defs/text" },
+        "observed_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "proposal_with_evidence": {
+      "allOf": [
+        { "$ref": "#/$defs/market_signal_change_proposal" },
+        { "type": "object", "properties": { "evidence_refs": { "type": "array", "minItems": 1 } } }
+      ]
+    }
+  }
+}

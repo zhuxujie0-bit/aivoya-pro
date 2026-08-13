@@ -1,0 +1,26 @@
+{
+  "status": "stopped",
+  "skill_id": "guanlan/design-buyer-search",
+  "data": {
+    "reason_code": "budget_overflow",
+    "failure_categories": ["budget_overflow"],
+    "summary": "Stopped because the estimated provider-call and credit budgets exceeded the configured limits; no provider call or side effect occurred."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-search-budget-limit",
+      "source_type": "tenant_document",
+      "source_id": "tenant-acme-search-policy-v3",
+      "claim": "The proposed search exceeds the tenant's configured provider-call and credit ceilings.",
+      "captured_at": "2026-08-09T09:05:00Z",
+      "confidence": 1
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 40,
+    "tool_calls": 0,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": []
+}

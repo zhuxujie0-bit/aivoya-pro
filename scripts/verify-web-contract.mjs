@@ -18,7 +18,7 @@ export async function verifyWebContract(root) {
 
   const [viteConfig, main, app, manifest] = files
   if (!viteConfig.includes("base: './'")) errors.push("Vite base must remain './'")
-  if (!viteConfig.includes('plugins: [inspectAttr(), react(), viteSingleFile(), buyerIntelligenceApiPlugin(env)]')) {
+  if (!viteConfig.includes('plugins: [inspectAttr(), react(), viteSingleFile(), buyerIntelligenceApiPlugin(env, mode)]')) {
     errors.push('Vite plugin order changed')
   }
   if (!viteConfig.includes('port: 3344')) errors.push('Web port must be 3344')

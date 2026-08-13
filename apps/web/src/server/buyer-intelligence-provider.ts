@@ -454,11 +454,11 @@ function buildLiveStrategy(
       { provider: "买家信号", mode: "connected", purpose: "执行服务端买家进口记录搜索并标准化结果", expectedCalls: 1 },
       { provider: "公开网页核验", mode: "manual", purpose: "生成官网、采购页和近期信号核验查询", expectedCalls: buyerCount },
       { provider: "联系人补全", mode: "manual", purpose: "生成联系人筛选包，后续可接入联系人补全能力执行", expectedCalls: buyerCount },
-      { provider: "职业网络检索", mode: "manual", purpose: "生成职业网络人工搜索条件，不做未授权抓取", expectedCalls: buyerCount },
+      { provider: "LinkedIn 检索", mode: "manual", purpose: "生成 LinkedIn 人工搜索条件，不做未授权抓取", expectedCalls: buyerCount },
     ],
     notes: [
       "实时买家信号会先在服务端标准化，再返回 UI。",
-      "联系人、公开网页与职业网络能力在合规接入前保持手动包模式。",
+      "联系人、公开网页与 LinkedIn 能力在合规接入前保持手动包模式。",
     ],
   }
 }

@@ -133,6 +133,34 @@ enum EvidenceLocatorType {
   WHOLE_FILE
 }
 
+enum QualificationFactState {
+  OBSERVED
+  INFERRED
+  UNKNOWN
+  CONTRADICTED
+  STALE
+  NOT_APPLICABLE
+}
+
+enum ProfileEvidenceReferenceKind {
+  KNOWLEDGE_EVIDENCE
+  CANONICAL_EXTERNAL
+  LEGACY_SCOPED
+}
+
+enum ProfileEvidenceRole {
+  SUPPORTING
+  CONTRADICTING
+  DERIVATION_INPUT
+}
+
+enum DiscoveryEvidenceRole {
+  SUPPORTING
+  CONTRADICTING
+  DERIVATION_INPUT
+  PROVENANCE
+}
+
 enum AssetFolderStatus {
   ACTIVE
   ARCHIVED
@@ -175,6 +203,34 @@ enum GenerationStatus {
   RUNNING
   SUCCEEDED
   FAILED
+}
+
+enum BuyerDiscoveryProviderExecutionState {
+  SUBMITTING
+  POLLING
+  READY
+  FAILED
+  TIMED_OUT
+  SUBMISSION_UNKNOWN
+}
+
+enum BuyerDiscoveryScheduleStatus {
+  ACTIVE
+  PAUSED
+  DISABLED
+  COMPLETED
+}
+
+enum BuyerDiscoveryScheduleKind {
+  ONCE
+  DAILY
+  WEEKLY
+}
+
+enum BuyerDiscoveryScheduleOccurrenceOutcome {
+  ADMITTED
+  SKIPPED_CAPACITY
+  SKIPPED_RATE_LIMIT
 }
 
 enum AgentMemoryScope {
@@ -292,6 +348,8 @@ model User {
   createdTenants    Tenant[]     @relation("TenantCreator")
   memberships       Membership[]
   sessions          Session[]
+  buyerDiscoveryRequests BuyerDiscoveryRequest[]
+  buyerDiscoverySchedules BuyerDiscoverySchedule[]
 
   @@map("users")
 }
@@ -314,6 +372,15 @@ model Tenant {
   subscriptions     TenantSubscription[]
   quotaBuckets      QuotaBucket[]
   products          Product[]
+  productQualificationProfiles ProductQualificationProfile[]
+  buyerDiscoveryRuns BuyerDiscoveryRun[]
+  buyerDiscoveryRequests BuyerDiscoveryRequest[]
+  buyerDiscoverySchedules BuyerDiscoverySchedule[]
+  buyerDiscoveryScheduleOccurrences BuyerDiscoveryScheduleOccurrence[]
+  featureFlags       TenantFeatureFlag[]
+  buyerDiscoveryProviderExecutions BuyerDiscoveryProviderExecution[]
+  buyerDiscoveryRawEvidence BuyerDiscoveryRawEvidence[]
+  buyerDiscoveryCandidates BuyerDiscoveryCandidate[]
   fileUploads       FileUpload[]
   brandProfiles     BrandProfile[]
   assetFolders      AssetFolder[]
@@ -532,6 +599,18 @@ model AgentRunSignalReceipt {
   @@map("agent_run_signal_receipts")
 }
 
+model TenantFeatureFlag {
+  tenantId  String   @map("tenant_id") @db.Uuid
+  key       String   @db.VarChar(96)
+  enabled   Boolean  @default(false)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@id([tenantId, key])
+  @@map("tenant_feature_flags")
+}
+
 model AgentMemoryRecord {
   id                   String               @id @default(uuid()) @db.Uuid
   tenantId             String               @map("tenant_id") @db.Uuid
@@ -661,6 +740,7 @@ model Membership {
   user            User             @relation(fields: [userId], references: [id], onDelete: Restrict)
   sessions        Session[]
   membershipRoles MembershipRole[]
+  buyerDiscoverySchedules BuyerDiscoverySchedule[] @relation("BuyerDiscoveryScheduleCreatorMembership")
 
   @@unique([tenantId, userId])
   @@unique([tenantId, id])
@@ -934,6 +1014,8 @@ model BackgroundJob {
   echoResult       EchoJobResult?
   parseJob         ParseJob?
   generationRecord GenerationRecord?
+  buyerDiscoveryRequest BuyerDiscoveryRequest?
+  buyerDiscoveryScheduleOccurrences BuyerDiscoveryScheduleOccurrence[]
   outboxEvents     OutboxEvent[]
 
   @@unique([tenantId, type, businessKey])
@@ -1066,6 +1148,8 @@ model Product {
   files            ProductFile[]
   parseJobs        ParseJob[]
   knowledgeEntries KnowledgeEntry[]
+  qualificationProfile ProductQualificationProfile?
+  qualificationProfileVersions ProductQualificationProfileVersion[]
   contentAssets    ContentAsset[]
 
   @@unique([tenantId, id])
@@ -1234,11 +1318,459 @@ model KnowledgeEvidence {
   createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
   knowledgeVersion   KnowledgeVersion    @relation(fields: [tenantId, knowledgeVersionId], references: [tenantId, id], onDelete: Restrict)
   productFile        ProductFile         @relation(fields: [tenantId, productFileId], references: [tenantId, id], onDelete: Restrict)
+  profileAssertionLinks ProductQualificationProfileAssertionEvidence[]
 
   @@unique([tenantId, id])
   @@index([tenantId, knowledgeVersionId])
   @@index([tenantId, productFileId])
   @@map("knowledge_evidence")
+}
+
+model ProductQualificationProfile {
+  id                   String                               @id @default(uuid()) @db.Uuid
+  tenantId             String                               @map("tenant_id") @db.Uuid
+  productId            String                               @map("product_id") @db.Uuid
+  currentVersionNumber Int                                  @default(0) @map("current_version_number")
+  createdById          String                               @map("created_by_id") @db.Uuid
+  updatedById          String                               @map("updated_by_id") @db.Uuid
+  createdAt            DateTime                             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime                             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version              Int                                  @default(1)
+  tenant               Tenant                               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  product              Product                              @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
+  versions             ProductQualificationProfileVersion[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, productId])
+  @@map("product_qualification_profiles")
+}
+
+model ProductQualificationProfileVersion {
+  id                       String                                    @id @default(uuid()) @db.Uuid
+  tenantId                 String                                    @map("tenant_id") @db.Uuid
+  profileId                String                                    @map("profile_id") @db.Uuid
+  productId                String                                    @map("product_id") @db.Uuid
+  versionNumber            Int                                       @map("version_number")
+  profileVersion           String                                    @map("profile_version") @db.VarChar(128)
+  profileFingerprint       String                                    @map("profile_fingerprint") @db.Char(64)
+  semanticFingerprint      String                                    @map("semantic_fingerprint") @db.Char(64)
+  schemaVersion            String                                    @map("schema_version") @db.VarChar(64)
+  effectiveAt              DateTime                                  @map("effective_at") @db.Timestamptz(6)
+  supersedesProfileVersionId String?                                 @map("supersedes_profile_version_id") @db.Uuid
+  canonicalMetadata        Json                                      @default("{}") @map("canonical_metadata")
+  evidenceRefs             Json                                      @map("evidence_refs")
+  unstructuredEvidenceRefs Json                                      @map("unstructured_evidence_refs")
+  createdById              String                                    @map("created_by_id") @db.Uuid
+  createdAt                DateTime                                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  profile                  ProductQualificationProfile               @relation(fields: [tenantId, profileId], references: [tenantId, id], onDelete: Restrict, map: "pqp_versions_profile_fkey")
+  product                  Product                                   @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict, map: "pqp_versions_product_fkey")
+  supersedes               ProductQualificationProfileVersion?       @relation("ProductQualificationProfileSupersession", fields: [tenantId, supersedesProfileVersionId], references: [tenantId, id], onDelete: Restrict, map: "pqp_versions_supersedes_fkey")
+  supersededBy             ProductQualificationProfileVersion[]      @relation("ProductQualificationProfileSupersession")
+  assertions               ProductQualificationProfileAssertion[]
+
+  @@unique([tenantId, id], map: "product_qualification_profile_versions_tenant_id_id_key")
+  @@unique([tenantId, profileId, versionNumber], map: "product_qualification_profile_versions_number_key")
+  @@unique([tenantId, profileId, profileVersion], map: "product_qualification_profile_versions_name_key")
+  @@unique([tenantId, profileId, semanticFingerprint], map: "product_qualification_profile_versions_semantic_key")
+  @@index([tenantId, productId, effectiveAt(sort: Desc), createdAt(sort: Desc), versionNumber(sort: Desc)], map: "product_qualification_profile_versions_effective_idx")
+  @@index([tenantId, supersedesProfileVersionId], map: "product_qualification_profile_versions_supersedes_idx")
+  @@map("product_qualification_profile_versions")
+}
+
+model ProductQualificationProfileAssertion {
+  id                    String                                          @id @default(uuid()) @db.Uuid
+  tenantId              String                                          @map("tenant_id") @db.Uuid
+  profileVersionId      String                                          @map("profile_version_id") @db.Uuid
+  criterion             String                                          @db.VarChar(128)
+  state                 QualificationFactState
+  value                 Json?
+  confidence            Float?                                          @db.DoublePrecision
+  reason                String                                          @db.Text
+  suggestedEvidenceType String?                                         @map("suggested_evidence_type") @db.VarChar(128)
+  derivationRuleId      String?                                         @map("derivation_rule_id") @db.VarChar(128)
+  contradictionReason   String?                                         @map("contradiction_reason") @db.Text
+  observedAt            DateTime?                                       @map("observed_at") @db.Timestamptz(6)
+  expiresAt             DateTime?                                       @map("expires_at") @db.Timestamptz(6)
+  createdAt             DateTime                                        @default(now()) @map("created_at") @db.Timestamptz(6)
+  profileVersion        ProductQualificationProfileVersion              @relation(fields: [tenantId, profileVersionId], references: [tenantId, id], onDelete: Restrict, map: "pqp_assertions_version_fkey")
+  evidenceLinks         ProductQualificationProfileAssertionEvidence[]
+
+  @@unique([tenantId, id], map: "product_qualification_profile_assertions_tenant_id_id_key")
+  @@unique([tenantId, profileVersionId, criterion], map: "product_qualification_profile_assertions_criterion_key")
+  @@index([tenantId, profileVersionId], map: "product_qualification_profile_assertions_version_idx")
+  @@map("product_qualification_profile_assertions")
+}
+
+model ProductQualificationProfileAssertionEvidence {
+  id                  String                                        @id @default(uuid()) @db.Uuid
+  tenantId            String                                        @map("tenant_id") @db.Uuid
+  assertionId         String                                        @map("assertion_id") @db.Uuid
+  evidenceRef         String                                        @map("evidence_ref") @db.VarChar(256)
+  referenceKind       ProfileEvidenceReferenceKind                  @map("reference_kind")
+  role                ProfileEvidenceRole
+  knowledgeEvidenceId String?                                       @map("knowledge_evidence_id") @db.Uuid
+  createdAt           DateTime                                      @default(now()) @map("created_at") @db.Timestamptz(6)
+  assertion           ProductQualificationProfileAssertion          @relation(fields: [tenantId, assertionId], references: [tenantId, id], onDelete: Restrict, map: "pqp_assertion_evidence_assertion_fkey")
+  knowledgeEvidence   KnowledgeEvidence?                            @relation(fields: [tenantId, knowledgeEvidenceId], references: [tenantId, id], onDelete: Restrict, map: "pqp_assertion_evidence_knowledge_fkey")
+
+  @@unique([tenantId, id], map: "pqp_assertion_evidence_tenant_id_id_key")
+  @@unique([tenantId, assertionId, evidenceRef, role], map: "product_qualification_profile_assertion_evidence_link_key")
+  @@index([tenantId, assertionId], map: "product_qualification_profile_assertion_evidence_assertion_idx")
+  @@index([tenantId, knowledgeEvidenceId], map: "product_qualification_profile_assertion_evidence_knowledge_idx")
+  @@map("product_qualification_profile_assertion_evidence")
+}
+
+model BuyerDiscoveryRawEvidence {
+  id                    String                                  @id @db.VarChar(128)
+  tenantId              String                                  @map("tenant_id") @db.Uuid
+  providerId            String                                  @map("provider_id") @db.VarChar(256)
+  providerRecordId      String                                  @map("provider_record_id") @db.VarChar(256)
+  payload               Json
+  payloadSha256         String                                  @map("payload_sha256") @db.Char(64)
+  evidenceReferenceKind String                                  @map("evidence_reference_kind") @db.VarChar(32)
+  evidenceSourceType    String                                  @map("evidence_source_type") @db.VarChar(64)
+  evidenceSourceId      String                                  @map("evidence_source_id") @db.VarChar(256)
+  evidenceClaim         String                                  @map("evidence_claim") @db.Text
+  evidenceCapturedAt    DateTime                                @map("evidence_captured_at") @db.Timestamptz(6)
+  evidenceObservedAt    DateTime?                               @map("evidence_observed_at") @db.Timestamptz(6)
+  evidenceExpiresAt     DateTime?                               @map("evidence_expires_at") @db.Timestamptz(6)
+  evidenceConfidence    Float                                   @map("evidence_confidence") @db.DoublePrecision
+  evidenceCritical      Boolean                                 @default(false) @map("evidence_critical")
+  retrievedAt           DateTime                                @map("retrieved_at") @db.Timestamptz(6)
+  observedAt            DateTime?                               @map("observed_at") @db.Timestamptz(6)
+  sourceUri             String?                                 @map("source_uri") @db.VarChar(2000)
+  license               String?                                 @db.Text
+  createdAt             DateTime                                @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant                Tenant                                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  runRequestEvidence    BuyerDiscoveryRunRequestEvidence[]
+  candidateIdentityEvidence BuyerDiscoveryCandidateIdentityEvidence[]
+  candidateFactEvidence BuyerDiscoveryCandidateFactEvidence[]
+  candidateConflictEvidence BuyerDiscoveryCandidateConflictEvidence[]
+  candidateProvenanceEvidence BuyerDiscoveryCandidateProvenanceEvidence[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, providerId, providerRecordId, payloadSha256, retrievedAt])
+  @@index([tenantId, providerId, retrievedAt(sort: Desc)])
+  @@map("buyer_discovery_raw_evidence")
+}
+
+model BuyerDiscoveryRequest {
+  id                                     String        @id @db.Uuid
+  tenantId                               String        @map("tenant_id") @db.Uuid
+  backgroundJobId                        String        @map("background_job_id") @db.Uuid
+  requestedById                          String        @map("requested_by_id") @db.Uuid
+  schemaVersion                          String        @map("schema_version") @db.VarChar(64)
+  requestFingerprint                     String        @map("request_fingerprint") @db.Char(64)
+  productQualificationProfileVersion     String        @map("product_qualification_profile_version") @db.VarChar(128)
+  productQualificationProfileFingerprint String        @map("product_qualification_profile_fingerprint") @db.Char(64)
+  searchStrategyVersion                  String        @map("search_strategy_version") @db.VarChar(128)
+  searchStrategyFingerprint              String        @map("search_strategy_fingerprint") @db.Char(64)
+  requestedAt                            DateTime      @map("requested_at") @db.Timestamptz(6)
+  providerPlan                           Json          @map("provider_plan")
+  tradeTimeline                          Json?         @map("trade_timeline")
+  createdAt                              DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant                                 Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  backgroundJob                          BackgroundJob @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict)
+  requestedBy                            User          @relation(fields: [requestedById], references: [id], onDelete: Restrict)
+  discoveryRun                          BuyerDiscoveryRun?
+  providerExecutions                    BuyerDiscoveryProviderExecution[]
+  scheduleOccurrences                   BuyerDiscoveryScheduleOccurrence[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, backgroundJobId])
+  @@index([tenantId, requestedAt(sort: Desc), id(sort: Desc)])
+  @@map("buyer_discovery_requests")
+}
+
+model BuyerDiscoverySchedule {
+  id                         String                           @id @db.Uuid
+  tenantId                   String                           @map("tenant_id") @db.Uuid
+  createdById                String                           @map("created_by_id") @db.Uuid
+  status                     BuyerDiscoveryScheduleStatus     @default(ACTIVE)
+  scheduleKind               BuyerDiscoveryScheduleKind       @map("schedule_kind")
+  definition                 Json
+  definitionFingerprint      String                           @map("definition_fingerprint") @db.Char(64)
+  requestTemplate            Json                             @map("request_template")
+  requestTemplateFingerprint String                           @map("request_template_fingerprint") @db.Char(64)
+  maxAttempts                Int                              @map("max_attempts")
+  nextOccurrenceAt           DateTime?                        @map("next_occurrence_at") @db.Timestamptz(6)
+  lastOccurrenceAt           DateTime?                        @map("last_occurrence_at") @db.Timestamptz(6)
+  revision                   Int                              @default(0)
+  pauseCode                  String?                          @map("pause_code") @db.VarChar(64)
+  leaseOwner                 String?                          @map("lease_owner") @db.VarChar(120)
+  leaseToken                 String?                          @map("lease_token") @db.Uuid
+  leaseUntil                 DateTime?                        @map("lease_until") @db.Timestamptz(6)
+  createdAt                  DateTime                         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                  DateTime                         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant                     Tenant                           @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  creator                    User                             @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  creatorMembership          Membership                       @relation("BuyerDiscoveryScheduleCreatorMembership", fields: [tenantId, createdById], references: [tenantId, userId], onDelete: Restrict)
+  occurrences                BuyerDiscoveryScheduleOccurrence[]
+
+  @@unique([tenantId, id])
+  @@index([tenantId, status, nextOccurrenceAt])
+  @@index([status, nextOccurrenceAt, leaseUntil])
+  @@map("buyer_discovery_schedules")
+}
+
+model BuyerDiscoveryScheduleOccurrence {
+  id                         String                                  @id @db.Uuid
+  tenantId                   String                                  @map("tenant_id") @db.Uuid
+  scheduleId                 String                                  @map("schedule_id") @db.Uuid
+  revision                   Int
+  scheduledFor               DateTime                                @map("scheduled_for") @db.Timestamptz(6)
+  outcome                    BuyerDiscoveryScheduleOccurrenceOutcome
+  admittedDiscoveryRequestId String?                                 @map("admitted_discovery_request_id") @db.Uuid
+  admittedBackgroundJobId    String?                                 @map("admitted_background_job_id") @db.Uuid
+  definitionFingerprint      String                                  @map("definition_fingerprint") @db.Char(64)
+  requestTemplateFingerprint String                                  @map("request_template_fingerprint") @db.Char(64)
+  createdAt                  DateTime                                @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant                     Tenant                                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  schedule                   BuyerDiscoverySchedule                  @relation(fields: [tenantId, scheduleId], references: [tenantId, id], onDelete: Restrict)
+  admittedDiscoveryRequest   BuyerDiscoveryRequest?                  @relation(fields: [tenantId, admittedDiscoveryRequestId], references: [tenantId, id], onDelete: Restrict)
+  admittedBackgroundJob      BackgroundJob?                          @relation(fields: [tenantId, admittedBackgroundJobId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, scheduleId, scheduledFor])
+  @@unique([tenantId, admittedDiscoveryRequestId])
+  @@unique([tenantId, admittedBackgroundJobId])
+  @@index([tenantId, scheduleId, scheduledFor(sort: Desc)])
+  @@map("buyer_discovery_schedule_occurrences")
+}
+
+model BuyerDiscoveryProviderExecution {
+  id                       String                                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId                 String                                       @map("tenant_id") @db.Uuid
+  discoveryRequestId       String                                       @map("discovery_request_id") @db.Uuid
+  providerId               String                                       @map("provider_id") @db.VarChar(64)
+  providerRequestId        String                                       @map("provider_request_id") @db.VarChar(256)
+  requestFingerprint       String                                       @map("request_fingerprint") @db.Char(64)
+  state                    BuyerDiscoveryProviderExecutionState
+  remoteRequestId          String?                                      @map("remote_request_id") @db.VarChar(256)
+  submittedAt              DateTime?                                    @map("submitted_at") @db.Timestamptz(6)
+  nextPollAt               DateTime?                                    @map("next_poll_at") @db.Timestamptz(6)
+  deadlineAt               DateTime?                                    @map("deadline_at") @db.Timestamptz(6)
+  lastPolledAt             DateTime?                                    @map("last_polled_at") @db.Timestamptz(6)
+  pollCount                Int                                          @default(0) @map("poll_count")
+  failureCode              String?                                      @map("failure_code") @db.VarChar(128)
+  submissionLeaseToken     String?                                      @map("submission_lease_token") @db.Uuid
+  submissionLeaseExpiresAt DateTime?                                    @map("submission_lease_expires_at") @db.Timestamptz(6)
+  resourceVersion          Int                                          @default(0) @map("resource_version")
+  createdAt                DateTime                                     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime                                     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant                   Tenant                                       @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "buyer_discovery_provider_executions_tenant_fkey")
+  discoveryRequest         BuyerDiscoveryRequest                        @relation(fields: [tenantId, discoveryRequestId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction, map: "buyer_discovery_provider_executions_request_fkey")
+
+  @@unique([tenantId, id], map: "buyer_discovery_provider_executions_tenant_id_id_key")
+  @@unique([tenantId, discoveryRequestId, providerRequestId], map: "buyer_discovery_provider_executions_request_key")
+  @@index([tenantId, discoveryRequestId], map: "buyer_discovery_provider_executions_request_idx")
+  @@index([tenantId, state, nextPollAt], map: "buyer_discovery_provider_executions_poll_idx")
+  @@map("buyer_discovery_provider_executions")
+}
+
+model BuyerDiscoveryRun {
+  id                                   String                             @id @db.VarChar(128)
+  tenantId                             String                             @map("tenant_id") @db.Uuid
+  discoveryRequestId                   String?                            @map("discovery_request_id") @db.Uuid
+  fingerprint                          String                             @db.Char(64)
+  productQualificationProfileVersion   String                             @map("product_qualification_profile_version") @db.VarChar(128)
+  productQualificationProfileFingerprint String                           @map("product_qualification_profile_fingerprint") @db.Char(64)
+  searchStrategyVersion                String                             @map("search_strategy_version") @db.VarChar(128)
+  searchStrategyFingerprint            String                             @map("search_strategy_fingerprint") @db.Char(64)
+  startedAt                            DateTime                           @map("started_at") @db.Timestamptz(6)
+  completedAt                          DateTime?                          @map("completed_at") @db.Timestamptz(6)
+  warnings                             Json                               @default("[]")
+  createdAt                            DateTime                           @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant                               Tenant                             @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  discoveryRequest                     BuyerDiscoveryRequest?             @relation(fields: [tenantId, discoveryRequestId], references: [tenantId, id], onDelete: Restrict)
+  providerRequests                     BuyerDiscoveryRunRequest[]
+  candidates                           BuyerDiscoveryCandidate[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, fingerprint])
+  @@unique([tenantId, discoveryRequestId])
+  @@index([tenantId, startedAt(sort: Desc), id(sort: Desc)])
+  @@map("buyer_discovery_runs")
+}
+
+model BuyerDiscoveryRunRequest {
+  id                 String                             @id @default(uuid()) @db.Uuid
+  tenantId           String                             @map("tenant_id") @db.Uuid
+  discoveryRunId     String                             @map("discovery_run_id") @db.VarChar(128)
+  providerId         String                             @map("provider_id") @db.VarChar(256)
+  providerRequestId  String                             @map("provider_request_id") @db.VarChar(256)
+  requestFingerprint String                             @map("request_fingerprint") @db.Char(64)
+  requestedAt        DateTime                           @map("requested_at") @db.Timestamptz(6)
+  createdAt          DateTime                           @default(now()) @map("created_at") @db.Timestamptz(6)
+  discoveryRun       BuyerDiscoveryRun                  @relation(fields: [tenantId, discoveryRunId], references: [tenantId, id], onDelete: Restrict)
+  evidenceLinks      BuyerDiscoveryRunRequestEvidence[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, discoveryRunId, providerId, providerRequestId])
+  @@index([tenantId, discoveryRunId])
+  @@map("buyer_discovery_run_requests")
+}
+
+model BuyerDiscoveryRunRequestEvidence {
+  id                    String                         @id @default(uuid()) @db.Uuid
+  tenantId              String                         @map("tenant_id") @db.Uuid
+  discoveryRunRequestId String                         @map("discovery_run_request_id") @db.Uuid
+  rawEvidenceId         String                         @map("raw_evidence_id") @db.VarChar(128)
+  createdAt             DateTime                       @default(now()) @map("created_at") @db.Timestamptz(6)
+  request               BuyerDiscoveryRunRequest       @relation(fields: [tenantId, discoveryRunRequestId], references: [tenantId, id], onDelete: Restrict)
+  rawEvidence           BuyerDiscoveryRawEvidence      @relation(fields: [tenantId, rawEvidenceId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, discoveryRunRequestId, rawEvidenceId])
+  @@index([tenantId, rawEvidenceId])
+  @@map("buyer_discovery_run_request_evidence")
+}
+
+model BuyerDiscoveryCandidate {
+  id                String                                  @id @db.VarChar(128)
+  tenantId          String                                  @map("tenant_id") @db.Uuid
+  discoveryRunId    String                                  @map("discovery_run_id") @db.VarChar(128)
+  fingerprint       String                                  @db.Char(64)
+  resolvedCompanyId String?                                 @map("resolved_company_id") @db.VarChar(256)
+  discoveredAt      DateTime                                @map("discovered_at") @db.Timestamptz(6)
+  warnings          Json                                    @default("[]")
+  createdAt         DateTime                                @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant            Tenant                                  @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  discoveryRun      BuyerDiscoveryRun                       @relation(fields: [tenantId, discoveryRunId], references: [tenantId, id], onDelete: Restrict)
+  providerIdentities BuyerDiscoveryCandidateProviderIdentity[]
+  facts             BuyerDiscoveryCandidateFact[]
+  conflicts         BuyerDiscoveryCandidateConflict[]
+  provenanceEvidence BuyerDiscoveryCandidateProvenanceEvidence[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, fingerprint])
+  @@index([tenantId, discoveryRunId, discoveredAt(sort: Desc), id(sort: Desc)])
+  @@map("buyer_discovery_candidates")
+}
+
+model BuyerDiscoveryCandidateProviderIdentity {
+  id                   String                                          @id @default(uuid()) @db.Uuid
+  tenantId             String                                          @map("tenant_id") @db.Uuid
+  candidateId          String                                          @map("candidate_id") @db.VarChar(128)
+  providerId           String                                          @map("provider_id") @db.VarChar(256)
+  state                QualificationFactState
+  confidence           Float                                           @db.DoublePrecision
+  providerCompanyId    String?                                         @map("provider_company_id") @db.VarChar(256)
+  providerListingId    String?                                         @map("provider_listing_id") @db.VarChar(256)
+  providerTradeBuyerId String?                                         @map("provider_trade_buyer_id") @db.VarChar(256)
+  derivationRuleId     String?                                         @map("derivation_rule_id") @db.VarChar(256)
+  contradictionReason  String?                                         @map("contradiction_reason") @db.Text
+  createdAt            DateTime                                        @default(now()) @map("created_at") @db.Timestamptz(6)
+  candidate            BuyerDiscoveryCandidate                         @relation(fields: [tenantId, candidateId], references: [tenantId, id], onDelete: Restrict)
+  evidenceLinks        BuyerDiscoveryCandidateIdentityEvidence[]
+
+  @@unique([tenantId, id])
+  // PostgreSQL enforces normalized nullable identifier uniqueness with a COALESCE expression index.
+  @@index([tenantId, candidateId, providerId, providerCompanyId, providerListingId, providerTradeBuyerId], map: "buyer_discovery_candidate_provider_identity_nullable_idx")
+  @@index([tenantId, candidateId], map: "buyer_discovery_candidate_provider_identity_candidate_idx")
+  @@map("buyer_discovery_candidate_provider_identities")
+}
+
+model BuyerDiscoveryCandidateFact {
+  id                  String                                      @id @default(uuid()) @db.Uuid
+  tenantId            String                                      @map("tenant_id") @db.Uuid
+  candidateId         String                                      @map("candidate_id") @db.VarChar(128)
+  key                 String                                      @db.VarChar(128)
+  state               QualificationFactState
+  hasValue            Boolean                                     @default(false) @map("has_value")
+  value               Json?
+  explanation         String                                      @db.Text
+  derivationRuleId    String?                                     @map("derivation_rule_id") @db.VarChar(256)
+  contradictionReason String?                                     @map("contradiction_reason") @db.Text
+  createdAt           DateTime                                    @default(now()) @map("created_at") @db.Timestamptz(6)
+  candidate           BuyerDiscoveryCandidate                     @relation(fields: [tenantId, candidateId], references: [tenantId, id], onDelete: Restrict)
+  evidenceLinks       BuyerDiscoveryCandidateFactEvidence[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, candidateId, key])
+  @@index([tenantId, candidateId])
+  @@map("buyer_discovery_candidate_facts")
+}
+
+model BuyerDiscoveryCandidateConflict {
+  id          String                                     @id @default(uuid()) @db.Uuid
+  tenantId    String                                     @map("tenant_id") @db.Uuid
+  candidateId String                                     @map("candidate_id") @db.VarChar(128)
+  field       String                                     @db.VarChar(128)
+  severity    String                                     @db.VarChar(16)
+  resolution  String                                     @db.VarChar(32)
+  explanation String                                     @db.Text
+  createdAt   DateTime                                   @default(now()) @map("created_at") @db.Timestamptz(6)
+  candidate   BuyerDiscoveryCandidate                    @relation(fields: [tenantId, candidateId], references: [tenantId, id], onDelete: Restrict)
+  evidenceLinks BuyerDiscoveryCandidateConflictEvidence[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, candidateId, field])
+  @@index([tenantId, candidateId])
+  @@map("buyer_discovery_candidate_conflicts")
+}
+
+model BuyerDiscoveryCandidateIdentityEvidence {
+  id         String                                      @id @default(uuid()) @db.Uuid
+  tenantId   String                                      @map("tenant_id") @db.Uuid
+  identityId String                                      @map("identity_id") @db.Uuid
+  rawEvidenceId String                                   @map("raw_evidence_id") @db.VarChar(128)
+  role       DiscoveryEvidenceRole
+  createdAt  DateTime                                    @default(now()) @map("created_at") @db.Timestamptz(6)
+  identity   BuyerDiscoveryCandidateProviderIdentity     @relation(fields: [tenantId, identityId], references: [tenantId, id], onDelete: Restrict)
+  rawEvidence BuyerDiscoveryRawEvidence                  @relation(fields: [tenantId, rawEvidenceId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, identityId, rawEvidenceId, role])
+  @@index([tenantId, rawEvidenceId])
+  @@map("buyer_discovery_candidate_identity_evidence")
+}
+
+model BuyerDiscoveryCandidateFactEvidence {
+  id         String                          @id @default(uuid()) @db.Uuid
+  tenantId   String                          @map("tenant_id") @db.Uuid
+  factId     String                          @map("fact_id") @db.Uuid
+  rawEvidenceId String                       @map("raw_evidence_id") @db.VarChar(128)
+  role       DiscoveryEvidenceRole
+  createdAt  DateTime                        @default(now()) @map("created_at") @db.Timestamptz(6)
+  fact       BuyerDiscoveryCandidateFact     @relation(fields: [tenantId, factId], references: [tenantId, id], onDelete: Restrict)
+  rawEvidence BuyerDiscoveryRawEvidence      @relation(fields: [tenantId, rawEvidenceId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, factId, rawEvidenceId, role])
+  @@index([tenantId, rawEvidenceId])
+  @@map("buyer_discovery_candidate_fact_evidence")
+}
+
+model BuyerDiscoveryCandidateConflictEvidence {
+  id          String                             @id @default(uuid()) @db.Uuid
+  tenantId    String                             @map("tenant_id") @db.Uuid
+  conflictId  String                             @map("conflict_id") @db.Uuid
+  rawEvidenceId String                           @map("raw_evidence_id") @db.VarChar(128)
+  role        DiscoveryEvidenceRole
+  createdAt   DateTime                           @default(now()) @map("created_at") @db.Timestamptz(6)
+  conflict    BuyerDiscoveryCandidateConflict    @relation(fields: [tenantId, conflictId], references: [tenantId, id], onDelete: Restrict)
+  rawEvidence BuyerDiscoveryRawEvidence          @relation(fields: [tenantId, rawEvidenceId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, conflictId, rawEvidenceId, role])
+  @@index([tenantId, rawEvidenceId])
+  @@map("buyer_discovery_candidate_conflict_evidence")
+}
+
+model BuyerDiscoveryCandidateProvenanceEvidence {
+  id          String                         @id @default(uuid()) @db.Uuid
+  tenantId    String                         @map("tenant_id") @db.Uuid
+  candidateId String                         @map("candidate_id") @db.VarChar(128)
+  rawEvidenceId String                       @map("raw_evidence_id") @db.VarChar(128)
+  createdAt   DateTime                       @default(now()) @map("created_at") @db.Timestamptz(6)
+  candidate   BuyerDiscoveryCandidate        @relation(fields: [tenantId, candidateId], references: [tenantId, id], onDelete: Restrict)
+  rawEvidence BuyerDiscoveryRawEvidence      @relation(fields: [tenantId, rawEvidenceId], references: [tenantId, id], onDelete: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, candidateId, rawEvidenceId])
+  @@index([tenantId, rawEvidenceId])
+  @@map("buyer_discovery_candidate_provenance_evidence")
 }
 
 model BrandProfile {

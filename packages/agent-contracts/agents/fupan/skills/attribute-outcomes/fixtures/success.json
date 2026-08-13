@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "skill_id": "fupan/attribute-outcomes",
+  "data": {
+    "artifact_id": "artifact-fupan-attribute-outcomes",
+    "artifact_type": "outcome_attribution",
+    "summary": "Completed attribute-outcomes with traceable evidence."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-fupan-attribute-outcomes",
+      "source_type": "interaction_event",
+      "source_id": "source-fupan-attribute-outcomes",
+      "claim": "Validated evidence supports outcome_attribution.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "fupan/propose-recalibration"
+  ]
+}

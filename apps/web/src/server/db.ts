@@ -1,0 +1,53 @@
+import { PrismaClient } from "@prisma/client"
+import { PrismaLibSql } from "@prisma/adapter-libsql"
+
+// Prisma 7 requires a driver adapter. libSQL ships prebuilt binaries and
+// points at the local SQLite file, so no database server is needed.
+const globalForPrisma = globalThis as unknown as {
+  prisma: PrismaClient | undefined
+}
+
+export function createPrismaClient(databaseUrl: string): PrismaClient {
+  const url = databaseUrl.trim()
+  if (!url) throw new Error("DATABASE_URL must be configured for Prisma")
+  const adapter = new PrismaLibSql({
+    url,
+  })
+  return new PrismaClient({ adapter })
+}
+
+export function databaseUrlFromEnvironment(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.DATABASE_URL?.trim()
+  if (configured) return configured
+  if (env.NODE_ENV === "production") throw new Error("Production requires DATABASE_URL for Prisma")
+  return "file:./dev.db"
+}
+
+export function createLazyPrismaClient(createClient: () => PrismaClient): PrismaClient {
+  let client: PrismaClient | undefined
+  const resolveClient = (): PrismaClient => {
+    if (!client) client = createClient()
+    return client
+  }
+  return new Proxy({} as PrismaClient, {
+    get(_target, property) {
+      const resolved = resolveClient()
+      const value = Reflect.get(resolved, property)
+      return typeof value === "function" ? value.bind(resolved) : value
+    },
+  })
+}
+
+let defaultClient: PrismaClient | undefined
+
+function defaultPrismaClient(): PrismaClient {
+  if (defaultClient) return defaultClient
+  defaultClient = globalForPrisma.prisma ?? createPrismaClient(databaseUrlFromEnvironment())
+  if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = defaultClient
+  return defaultClient
+}
+
+// Importing a repository must not bind DATABASE_URL before Vite has loaded its
+// mode-specific environment. The proxy preserves existing Prisma call sites and
+// constructs the default client only on its first actual use.
+export const prisma = createLazyPrismaClient(defaultPrismaClient)

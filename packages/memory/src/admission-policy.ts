@@ -17,7 +17,6 @@ export class MemoryPolicyError extends Error {
     this.name = 'MemoryPolicyError'
   }
 }
-
 export function assertExperienceAdmitted(
   context: MemoryAccessContext,
   input: RecordExperienceInput,
@@ -38,4 +37,3 @@ export function assertExperienceAdmitted(
     throw new MemoryPolicyError('MEMORY_SCOPE_KEY_REQUIRED')
   }
 }
-

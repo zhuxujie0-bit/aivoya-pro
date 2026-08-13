@@ -86,4 +86,3 @@ Invalidation verifies ownership/access, soft-invalidates every remote unit, then
 ## End-to-end acceptance
 
 An integration test creates a tenant and long-lived agent context, records an important experience, reconstructs the Gateway as a new task, builds a context pack, and proves that the prior experience is recalled and selected within the context budget. Separate tests prove tenant isolation, private-agent isolation, subagent write denial, global write denial, invalidation exclusion, feedback isolation, and compact context construction.
-

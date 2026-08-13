@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { Inbox as InboxIcon, Sparkles, UserPlus } from 'lucide-react'
 import { motion } from 'framer-motion'
@@ -13,16 +13,22 @@ import {
 import { CHANNEL_MAP, type ChannelKey } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
-  CONVERSATIONS, customerOf, TODAY_PENDING,
+  customerOf, TODAY_PENDING,
   type ChatMessage, type Conversation, type Intent,
 } from '@/components/pages/inbox/inbox-data'
 import { ConversationList } from '@/components/pages/inbox/ConversationList'
 import { MessageThread } from '@/components/pages/inbox/MessageThread'
 import { CustomerPanel } from '@/components/pages/inbox/CustomerPanel'
 import { SendConfirmDialog } from '@/components/pages/inbox/SendConfirmDialog'
+import { sendConversationReply } from '@/lib/email/client'
+import { generateConversationDraft, listLiveConversations } from '@/lib/email/inbox-client'
+import { mapLiveConversation, preserveSelectedConversation } from '@/components/pages/inbox/live-data'
+import { formatAttachmentSize, selectComposerAttachments } from '@/components/pages/inbox/attachment-selection'
 import type { Tone } from '@/components/pages/inbox/AiSuggestionCard'
+import type { AttachmentKind } from '@/lib/email/attachment-rules'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
+const leaveCrmMutationUnwired = () => undefined
 
 type SugState = 'visible' | 'collapsed' | 'sent'
 
@@ -31,9 +37,14 @@ function nowTime(): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+function replySubject(subject: string): string {
+  return /^\s*re\s*:/i.test(subject) ? subject : `Re: ${subject}`
+}
+
 export default function Inbox() {
   const navigate = useNavigate()
-  const [selectedId, setSelectedId] = useState<string | null>('bayern')
+  const [conversations, setConversations] = useState<Conversation[]>([])
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [intent, setIntent] = useState<Intent | 'all'>('all')
   const [channelFilter, setChannelFilter] = useState<'all' | ChannelKey>('all')
@@ -43,25 +54,42 @@ export default function Inbox() {
   const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(new Set())
   const [showTranslated, setShowTranslated] = useState(false)
   const [aiMode, setAiMode] = useState(true)
-  const [threads, setThreads] = useState<Record<string, ChatMessage[]>>(() =>
-    Object.fromEntries(CONVERSATIONS.map((c) => [c.customerId, [...c.messages]])),
-  )
+  const [threads, setThreads] = useState<Record<string, ChatMessage[]>>({})
   const [sugStates, setSugStates] = useState<Record<string, SugState>>({})
   const [tones, setTones] = useState<Record<string, Tone>>({})
   const [nonces, setNonces] = useState<Record<string, number>>({})
   const [regenerating, setRegenerating] = useState(false)
   const [input, setInput] = useState('')
+  const [pendingAttachments, setPendingAttachments] = useState<File[]>([])
   const [confirmText, setConfirmText] = useState<string | null>(null)
+  const [sendingReply, setSendingReply] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
 
+  const refreshConversations = useCallback(async () => {
+    const result = await listLiveConversations()
+    if (!result.ok || !result.conversations) return
+    const live = result.conversations.map(mapLiveConversation)
+    setConversations(live)
+    setThreads(Object.fromEntries(live.map((conversation) => [conversation.customerId, [...conversation.messages]])))
+    setSelectedId((current) => preserveSelectedConversation(current, live))
+  }, [])
+
+  useEffect(() => {
+    void Promise.resolve().then(refreshConversations)
+    const interval = window.setInterval(() => void refreshConversations(), 15_000)
+    return () => {
+      window.clearInterval(interval)
+    }
+  }, [refreshConversations])
+
   const selectedConv = useMemo(
-    () => CONVERSATIONS.find((c) => c.customerId === selectedId && !hiddenIds.has(c.customerId)) ?? null,
-    [selectedId, hiddenIds],
+    () => conversations.find((c) => c.customerId === selectedId && !hiddenIds.has(c.customerId)) ?? null,
+    [conversations, selectedId, hiddenIds],
   )
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return CONVERSATIONS.filter((c) => {
+    return conversations.filter((c) => {
       if (hiddenIds.has(c.customerId)) return false
       const customer = customerOf(c)
       if (q && !`${customer.contact.name} ${customer.company} ${c.preview}`.toLowerCase().includes(q)) return false
@@ -70,7 +98,7 @@ export default function Inbox() {
       if (unreadOnly && (c.unread === 0 || readIds.has(c.customerId))) return false
       return true
     })
-  }, [search, intent, channelFilter, unreadOnly, readIds, hiddenIds])
+  }, [conversations, search, intent, channelFilter, unreadOnly, readIds, hiddenIds])
 
   /* '/' 聚焦搜索（inbox.md §交互补充） */
   useEffect(() => {
@@ -86,45 +114,152 @@ export default function Inbox() {
   }, [])
 
   const selectConversation = (conv: Conversation) => {
+    if (conv.customerId !== selectedId) setPendingAttachments([])
     setSelectedId(conv.customerId)
     setReadIds((prev) => new Set(prev).add(conv.customerId))
   }
 
   /* ---------------- 发送流（AI 辅助开启 → 先人工授权） ---------------- */
-  const doSend = (text: string) => {
+  const doSend = async (text: string, attachments: File[] = pendingAttachments) => {
     if (!selectedConv) return
-    const msg: ChatMessage = { id: `local-${Date.now()}`, from: 'me', time: nowTime(), text }
-    setThreads((t) => ({ ...t, [selectedConv.customerId]: [...(t[selectedConv.customerId] ?? []), msg] }))
+    if (sendingReply || selectedConv.canReply === false) return
+
+    const customer = customerOf(selectedConv)
+    const recipientEmail = selectedConv.customerHandle
+    if (selectedConv.channel === 'email' && !recipientEmail?.includes('@')) {
+      toast.error('无法发送真实邮件', { description: '该会话缺少可发送邮箱，请先在线索池补全邮箱。' })
+      return
+    }
+
+    setSendingReply(true)
+    const result = await sendConversationReply({
+      conversationId: selectedConv.customerId,
+      subject: selectedConv.channel === 'email' ? replySubject(selectedConv.subject || customer.company) : selectedConv.subject ?? '',
+      body: text,
+      recipients: selectedConv.channel === 'email' ? [{
+        leadId: selectedConv.customerId,
+        email: recipientEmail!,
+        fullName: customer.contact.name,
+        company: customer.company,
+      }] : [],
+      ...(attachments.length ? { attachments } : {}),
+    }, {
+      idempotencyKey: `reply-${selectedConv.customerId}-${Date.now()}`,
+    })
+    const directSendFailed = (selectedConv.channel === 'email' || selectedConv.channel === 'linkedin')
+      && (!result.summary || result.summary.sent <= 0)
+    if (!result.ok || directSendFailed) {
+      setSendingReply(false)
+      const failureTitle = selectedConv.channel === 'email'
+        ? '真实邮件未发送'
+        : selectedConv.channel === 'linkedin'
+          ? 'LinkedIn 消息未发送'
+          : 'WhatsApp 回复未提交'
+      const fallbackMessage = selectedConv.channel === 'email'
+        ? '请先在系统设置中连接可用的企业邮箱。'
+        : selectedConv.channel === 'linkedin'
+          ? '请先在系统设置中连接 LinkedIn 账号。'
+          : '请检查 WhatsApp 商务账号连接状态。'
+      toast.error(failureTitle, {
+        description: result.error?.message ?? fallbackMessage,
+      })
+      return
+    }
+
     setInput('')
+    setPendingAttachments([])
     setSugStates((s) => ({ ...s, [selectedConv.customerId]: 'sent' }))
     setReadIds((prev) => new Set(prev).add(selectedConv.customerId))
     setConfirmText(null)
-    toast.success('已发送', {
+    if (selectedConv.channel !== 'whatsapp') {
+      const msg: ChatMessage = {
+        id: `local-${Date.now()}`,
+        from: 'me',
+        time: nowTime(),
+        text,
+        ...(attachments.length ? { attachments: attachments.map((file) => ({
+          name: file.name,
+          size: formatAttachmentSize(file.size),
+          mimeType: file.type || undefined,
+        })) } : {}),
+      }
+      setThreads((t) => ({ ...t, [selectedConv.customerId]: [...(t[selectedConv.customerId] ?? []), msg] }))
+    } else {
+      await refreshConversations()
+    }
+    setSendingReply(false)
+    toast.success(selectedConv.channel === 'whatsapp' ? 'WhatsApp 回复已提交' : '已发送', {
       description: `已通过 ${CHANNEL_MAP[selectedConv.channel].label} 发送至 ${customerOf(selectedConv).contact.name}`,
     })
   }
 
   const requestSend = (text: string) => {
-    if (!text.trim()) {
-      toast.info('请输入回复内容')
+    if (selectedConv?.canReply === false) {
+      toast.info('此会话当前不可回复')
+      return
+    }
+    if (!text.trim() && pendingAttachments.length === 0) {
+      toast.info('请输入回复内容或添加附件')
       return
     }
     if (aiMode) setConfirmText(text)
-    else doSend(text)
+    else void doSend(text)
+  }
+
+  const addAttachments = (files: File[], kind: AttachmentKind) => {
+    const result = selectComposerAttachments(pendingAttachments, files, kind)
+    if (result.errorMessage) {
+      toast.error('无法添加附件', { description: result.errorMessage })
+      return
+    }
+    setPendingAttachments(result.files)
   }
 
   const sugState: SugState = selectedConv ? (sugStates[selectedConv.customerId] ?? 'visible') : 'collapsed'
   const tone: Tone = selectedConv ? (tones[selectedConv.customerId] ?? '正式') : '正式'
   const nonce = selectedConv ? (nonces[selectedConv.customerId] ?? 0) : 0
 
-  const regenerate = () => {
+  const generateSuggestion = async (force: boolean) => {
     if (!selectedConv || regenerating) return
+    if (!force && selectedConv.draft.paragraphs.length > 0) {
+      setSugStates((states) => ({ ...states, [selectedConv.customerId]: 'visible' }))
+      setNonces((values) => ({ ...values, [selectedConv.customerId]: (values[selectedConv.customerId] ?? 0) + 1 }))
+      return
+    }
+
     setRegenerating(true)
-    window.setTimeout(() => {
-      setRegenerating(false)
-      setNonces((n) => ({ ...n, [selectedConv.customerId]: (n[selectedConv.customerId] ?? 0) + 1 }))
-      toast.info('已重新生成建议回复', { description: '执笔 Agent 基于最新客户画像优化了措辞' })
-    }, 800)
+    const result = await generateConversationDraft(selectedConv.customerId)
+    setRegenerating(false)
+    if (!result.ok || !result.draft) {
+      toast.info('暂时无法生成建议回复', {
+        description: result.error?.message ?? '请稍后重试。',
+      })
+      return
+    }
+
+    const generated = result.draft
+    setConversations((items) => items.map((item) => item.customerId === selectedConv.customerId
+      ? {
+          ...item,
+          intent: generated.intent,
+          language: generated.language,
+          aiNote: generated.aiNote,
+          draft: {
+            basedOn: generated.evidence.length ? '已验证客户与产品证据' : '邮件上下文',
+            paragraphs: generated.paragraphs,
+            evidence: generated.evidence.map((evidence) => ({
+              file: evidence.providerId,
+              type: 'record' as const,
+              summary: evidence.claim,
+              confidence: Math.round(evidence.confidence * 100),
+              time: '刚刚',
+            })),
+          },
+        }
+      : item))
+    setSugStates((states) => ({ ...states, [selectedConv.customerId]: 'visible' }))
+    setNonces((values) => ({ ...values, [selectedConv.customerId]: (values[selectedConv.customerId] ?? 0) + 1 }))
+    toast.success(force ? '已重新生成建议回复' : '已生成建议回复')
   }
 
   return (
@@ -191,7 +326,7 @@ export default function Inbox() {
                 <DropdownMenuItem
                   key={m}
                   className="cursor-pointer"
-                  onSelect={() => toast.success('批量分配完成', { description: `未读会话已按渠道均衡分配给 ${m}` })}
+                  onSelect={leaveCrmMutationUnwired}
                 >
                   分配给 {m}
                 </DropdownMenuItem>
@@ -221,7 +356,7 @@ export default function Inbox() {
       </div>
 
       {/* 三栏 */}
-      <div className="flex min-h-0 flex-1">
+      <div data-lenis-prevent className="flex min-h-0 flex-1">
         {/* 左栏：会话列表 */}
         <motion.div
           initial={{ opacity: 0, y: 12 }}
@@ -264,7 +399,7 @@ export default function Inbox() {
                   return next
                 })
               }
-              onAssign={(m) => toast.success('已分配', { description: `会话已分配给 ${m}` })}
+              onAssign={leaveCrmMutationUnwired}
               onMarkUnread={() => {
                 setReadIds((prev) => {
                   const next = new Set(prev)
@@ -276,6 +411,7 @@ export default function Inbox() {
               onArchive={() => {
                 setHiddenIds((prev) => new Set(prev).add(selectedConv.customerId))
                 setSelectedId(null)
+                setPendingAttachments([])
                 toast.success('会话已归档', {
                   action: {
                     label: '撤销',
@@ -289,12 +425,12 @@ export default function Inbox() {
                 })
               }}
               onView360={() => navigate('/leads')}
-              suggestionVisible={sugState === 'visible'}
+              suggestionVisible={sugState === 'visible' && selectedConv.draft.paragraphs.length > 0}
               tone={tone}
               onToneChange={(t) => setTones((prev) => ({ ...prev, [selectedConv.customerId]: t }))}
               nonce={nonce}
               regenerating={regenerating}
-              onRegenerate={regenerate}
+              onRegenerate={() => void generateSuggestion(true)}
               onAdopt={(text) => requestSend(text)}
               onEditDraft={(text) => {
                 setInput(text)
@@ -303,11 +439,13 @@ export default function Inbox() {
               }}
               onDismissSuggestion={() => setSugStates((s) => ({ ...s, [selectedConv.customerId]: 'collapsed' }))}
               onGenerateSuggestion={() => {
-                setSugStates((s) => ({ ...s, [selectedConv.customerId]: 'visible' }))
-                setNonces((n) => ({ ...n, [selectedConv.customerId]: (n[selectedConv.customerId] ?? 0) + 1 }))
+                void generateSuggestion(false)
               }}
               input={input}
               onInputChange={setInput}
+              attachments={pendingAttachments}
+              onAddAttachments={addAttachments}
+              onRemoveAttachment={(index) => setPendingAttachments((files) => files.filter((_, itemIndex) => itemIndex !== index))}
               onSend={() => requestSend(input)}
             />
           ) : (
@@ -332,12 +470,8 @@ export default function Inbox() {
             <CustomerPanel
               conv={selectedConv}
               onView360={() => navigate('/leads')}
-              onCreateQuote={() =>
-                toast.success('报价任务已创建', {
-                  description: `执笔 Agent 正在为 ${customerOf(selectedConv).company} 生成报价单`,
-                })
-              }
-              onTransfer={() => toast.success('已移交', { description: '会话与客户资料已移交给 李婷（欧洲区）' })}
+              onCreateQuote={leaveCrmMutationUnwired}
+              onTransfer={leaveCrmMutationUnwired}
             />
           </motion.div>
         )}
@@ -347,9 +481,10 @@ export default function Inbox() {
       <SendConfirmDialog
         conv={selectedConv}
         text={confirmText ?? ''}
+        attachments={pendingAttachments}
         open={confirmText !== null}
         onOpenChange={(open) => !open && setConfirmText(null)}
-        onConfirm={() => confirmText && doSend(confirmText)}
+        onConfirm={() => confirmText !== null && void doSend(confirmText, pendingAttachments)}
       />
     </motion.div>
   )

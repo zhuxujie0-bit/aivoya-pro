@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aivoya.local/agent-contracts/run-context.schema.json",
+  "title": "Agent run context",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["tenant_id", "actor_id", "workflow_run_id", "skill_run_id", "product_profile_version", "idempotency_key"],
+  "properties": {
+    "tenant_id": { "type": "string", "minLength": 1 },
+    "actor_id": { "type": "string", "minLength": 1 },
+    "workflow_run_id": { "type": "string", "minLength": 1 },
+    "skill_run_id": { "type": "string", "minLength": 1 },
+    "product_profile_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "idempotency_key": { "type": "string", "minLength": 8 },
+    "as_of": { "type": "string", "format": "date-time" },
+    "parent_skill_run_id": { "type": "string", "minLength": 1 }
+  }
+}

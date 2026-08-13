@@ -6,19 +6,75 @@ import { defineConfig, loadEnv } from "vite"
 import { inspectAttr } from 'plugin-inspect-react-code'
 import { viteSingleFile } from 'vite-plugin-singlefile'
 import { createBuyerIntelligenceRuntime } from "./src/server/buyer-intelligence-runtime"
-import { createSearchLeadsRuntime, isSearchLeadsApiPath } from "./src/server/search-leads-runtime"
+import { createCrmRuntime, isCrmRuntimePath } from "./src/server/crm/crm-runtime"
+import { createEmailRuntime, isEmailApiPath, type EmailRuntime, type EmailRuntimeEnv } from "./src/server/email-runtime"
+import { createPrismaInboundEmailRepository } from "./src/server/inbound-email-prisma-repository"
+import { createPrismaEmailRepository } from "./src/server/email-prisma-repository"
+import { createPrismaClient } from "./src/server/db"
+import {
+  cleanupStagedConversationReply,
+  ConversationReplyMultipartError,
+  registerStagedConversationReply,
+  stageConversationReplyMultipart,
+} from "./src/server/conversation-reply-multipart"
+import {
+  createSearchLeadsRuntime,
+  isSearchLeadsApiPath,
+  type SearchLeadsRuntimeOptions,
+} from "./src/server/search-leads-runtime"
+import { createPrismaSearchLeadsRepositoryFactory } from "./src/server/search-leads-prisma-repository"
+import {
+  createInMemorySearchLeadsRepositoryFactory,
+  type SearchLeadsRepositoryFactory,
+} from "./src/server/search-leads-api"
+import { createLinkedInRuntime, isLinkedInApiPath } from "./src/server/linkedin-runtime"
+import { createPrismaLinkedInRepository } from "./src/server/linkedin-prisma-repository"
+import { createMediaRuntime, isMediaApiPath } from "./src/server/aivo-media-runtime"
+import { createPrismaMediaRepository } from "./src/server/aivo-media-prisma-repository"
+import { PRODUCTS } from "./src/data/mock"
+import { createDevelopmentActorResolver } from "./src/server/request-actor"
+import { assertWhatsAppApiServeConfiguration, parseWhatsAppHeartbeatConfiguration } from "./src/server/whatsapp-worker-entry"
 
 const BUYER_INTELLIGENCE_API_PREFIX = "/api/v1/buyer-intelligence"
+const MAX_JSON_REQUEST_BODY_BYTES = 1024 * 1024
+const MAX_MULTIPART_REQUEST_BODY_BYTES = 64 * 1024 * 1024
+
+interface ApiRuntime { handle(request: Request): Promise<Response> }
+
+export function selectApiRuntime(pathname: string, runtimes: {
+  buyerIntelligence: ApiRuntime
+  email: ApiRuntime
+  crm: ApiRuntime
+  searchLeads: ApiRuntime
+}): ApiRuntime | undefined {
+  return pathname.startsWith(BUYER_INTELLIGENCE_API_PREFIX)
+    ? runtimes.buyerIntelligence
+    : isEmailApiPath(pathname)
+      ? runtimes.email
+      : isCrmRuntimePath(pathname)
+        ? runtimes.crm
+        : isSearchLeadsApiPath(pathname)
+          ? runtimes.searchLeads
+          : undefined
+}
+
+export class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super("Request body too large")
+    this.name = "RequestBodyTooLargeError"
+  }
+}
 
 // https://vite.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const env = { ...process.env, ...loadEnv(mode, process.cwd(), "") }
+  if (command === "serve") assertWhatsAppApiServeConfiguration({ ...env, NODE_ENV: mode === "production" ? "production" : env.NODE_ENV })
 
   return {
     // 相对 base + 单文件内联：预览/下载场景在任意子路径（甚至无末尾斜杠）下都能加载，
     // JS/CSS 全部内联进 index.html，彻底消除静态资源 404 白屏风险。
     base: './',
-    plugins: [inspectAttr(), react(), viteSingleFile(), buyerIntelligenceApiPlugin(env)],
+    plugins: [inspectAttr(), react(), viteSingleFile(), buyerIntelligenceApiPlugin(env, mode)],
     server: {
       host: '127.0.0.1',
       port: 3344,
@@ -32,12 +88,169 @@ export default defineConfig(({ mode }) => {
   }
 });
 
-function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>): Plugin {
+export function createEmailRuntimeEnv(
+  env: Record<string, string | undefined>,
+  mode: string,
+): EmailRuntimeEnv {
+  const nodeEnv = mode === "production" ? "production" : env.NODE_ENV ?? "development"
+  const heartbeat = parseWhatsAppHeartbeatConfiguration(env)
+  return {
+    EMAIL_CREDENTIAL_KEY: env.EMAIL_CREDENTIAL_KEY,
+    OPENAI_API_KEY: env.OPENAI_API_KEY,
+    OPENAI_MODEL: env.OPENAI_MODEL,
+    OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+    IMAP_SYNC_INTERVAL_SECONDS: env.IMAP_SYNC_INTERVAL_SECONDS,
+    WHATSAPP_WORKER_HEARTBEAT_STALE_AFTER_MS: heartbeat.heartbeatStaleAfterMs,
+    NODE_ENV: nodeEnv,
+    DEVELOPMENT_TENANT_ID: env.DEVELOPMENT_TENANT_ID ?? (nodeEnv === "production" ? undefined : "default"),
+    DEVELOPMENT_USER_ID: env.DEVELOPMENT_USER_ID ?? (nodeEnv === "production" ? undefined : "development-user"),
+    DEVELOPMENT_USER_ROLE: env.DEVELOPMENT_USER_ROLE ?? (nodeEnv === "production" ? undefined : "sales"),
+  }
+}
+
+function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mode: string): Plugin {
   const buyerIntelligenceRuntime = createBuyerIntelligenceRuntime({
     env,
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
-  const searchLeadsRuntime = createSearchLeadsRuntime({
+  const emailEnv = createEmailRuntimeEnv(env, mode)
+  const searchLeadsRuntimeOptions = createSearchLeadsRuntimeOptions(env, mode)
+  const searchLeadsRuntime = createSearchLeadsRuntime(searchLeadsRuntimeOptions)
+  const searchLeadsRepository = searchLeadsRuntimeOptions.repositoryFactory?.forTenant(
+    emailEnv.DEVELOPMENT_TENANT_ID ?? "default",
+  )
+  const linkedinRuntime = createLinkedInRuntime({
+    repository: env.DATABASE_URL ? createPrismaLinkedInRepository() : undefined,
+    searchLeadsRepository,
+    env: {
+      LINKEDIN_PROVIDER: env.LINKEDIN_PROVIDER,
+      LINKEDIN_SIDECAR_URL: env.LINKEDIN_SIDECAR_URL,
+      EMAIL_CREDENTIAL_KEY: env.EMAIL_CREDENTIAL_KEY,
+      LINKEDIN_SYNC_INTERVAL_SECONDS: env.LINKEDIN_SYNC_INTERVAL_SECONDS,
+      LINKEDIN_ATTACHMENT_ROOT: env.LINKEDIN_ATTACHMENT_ROOT,
+    },
+    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+  })
+  const mediaRuntime = createMediaRuntime({
+    repository: env.DATABASE_URL ? createPrismaMediaRepository() : undefined,
+    env: {
+      AIVO_MEDIA_PROVIDER: env.AIVO_MEDIA_PROVIDER,
+      AIVO_API_BASE_URL: env.AIVO_API_BASE_URL,
+      AIVO_SERVICE_TOKEN: env.AIVO_SERVICE_TOKEN,
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      OPENAI_MODEL: env.OPENAI_MODEL,
+      OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+    },
+    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    productName: (productId) => PRODUCTS.find((product) => product.id === productId)?.name ?? productId,
+  })
+  const crmRuntime = createCrmRuntime()
+  let emailRuntime: EmailRuntime | undefined
+  const getEmailRuntime = (): EmailRuntime => {
+    if (emailRuntime) return emailRuntime
+    const actorResolver = createDevelopmentActorResolver(emailEnv)
+    emailRuntime = createEmailRuntime({
+      repository: env.DATABASE_URL ? createPrismaEmailRepository() : undefined,
+      inboundRepository: env.DATABASE_URL ? createPrismaInboundEmailRepository() : undefined,
+      enableRolloutJobs: Boolean(env.DATABASE_URL),
+      actorResolver,
+      env: emailEnv,
+      linkedinReply: (conversationId, request) => linkedinRuntime.handleReply(conversationId, request),
+    })
+    return emailRuntime
+  }
+  const middleware = async (request: IncomingMessage, response: ServerResponse, next: () => void) => {
+    const pathname = request.url?.split("?")[0] ?? ""
+    const runtime = pathname.startsWith(BUYER_INTELLIGENCE_API_PREFIX)
+      ? buyerIntelligenceRuntime
+      : isLinkedInApiPath(pathname)
+        ? linkedinRuntime
+      : isMediaApiPath(pathname)
+        ? mediaRuntime
+      : isCrmRuntimePath(pathname)
+        ? crmRuntime
+      : isEmailApiPath(pathname)
+        ? getEmailRuntime()
+      : isSearchLeadsApiPath(pathname)
+        ? searchLeadsRuntime
+        : undefined
+
+    if (!runtime) {
+      next()
+      return
+    }
+
+    try {
+      const apiResponse = await withWebRequest(request, (converted) => runtime.handle(converted))
+      response.statusCode = apiResponse.status
+      apiResponse.headers.forEach((value, key) => response.setHeader(key, value))
+      response.end(Buffer.from(await apiResponse.arrayBuffer()))
+    } catch (error) {
+      if (error instanceof ConversationReplyMultipartError) {
+        response.statusCode = error.status
+        response.setHeader("Content-Type", "application/json")
+        response.end(JSON.stringify({ ok: false, error: { message: error.safeMessage } }))
+        return
+      }
+      if (error instanceof RequestBodyTooLargeError) {
+        response.statusCode = 413
+        response.setHeader("Content-Type", "application/json")
+        response.end(JSON.stringify({ ok: false, error: { message: "上传内容过大，请减少附件后重试。" } }))
+        return
+      }
+      if (isEmailApiPath(pathname)) {
+        response.statusCode = 503
+        response.setHeader("Content-Type", "application/json")
+        response.end(JSON.stringify({ ok: false, error: { message: "会话服务暂时不可用，请稍后重试。" } }))
+        return
+      }
+      response.statusCode = 500
+      response.setHeader("Content-Type", "application/json")
+      response.end(JSON.stringify({
+        ok: false,
+        error: {
+          category: "unknown_provider_error",
+          message: error instanceof Error ? error.message : "Buyer intelligence API runtime failed.",
+        },
+      }))
+    }
+  }
+
+  return {
+    name: "aivoya-buyer-intelligence-api",
+    configureServer(server) {
+      const runtime = getEmailRuntime()
+      runtime.start()
+      if (env.DATABASE_URL) linkedinRuntime.start()
+      server.httpServer?.once("close", () => {
+        void runtime.stop()
+        void linkedinRuntime.stop()
+      })
+      server.middlewares.use(middleware)
+    },
+    configurePreviewServer(server) {
+      const runtime = getEmailRuntime()
+      runtime.start()
+      if (env.DATABASE_URL) linkedinRuntime.start()
+      server.httpServer?.once("close", () => {
+        void runtime.stop()
+        void linkedinRuntime.stop()
+      })
+      server.middlewares.use(middleware)
+    },
+  }
+}
+
+export function createSearchLeadsRuntimeOptions(
+  env: Record<string, string | undefined>,
+  mode: string,
+  factories: {
+    createPrismaFactory?: () => SearchLeadsRepositoryFactory
+    createInMemoryFactory?: () => SearchLeadsRepositoryFactory
+  } = {},
+): SearchLeadsRuntimeOptions {
+  const actorEnv = createEmailRuntimeEnv(env, mode)
+  return {
     env: {
       TRADE_DATA_PROVIDER: env.TRADE_DATA_PROVIDER,
       IMPORTYETI_API_KEY: env.IMPORTYETI_API_KEY,
@@ -56,62 +269,73 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>): Pl
       OPENAI_API_KEY: env.OPENAI_API_KEY,
       OPENAI_MODEL: env.OPENAI_MODEL,
       OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+      ...actorEnv,
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
-  })
-  const middleware = async (request: IncomingMessage, response: ServerResponse, next: () => void) => {
-    const pathname = request.url?.split("?")[0] ?? ""
-    const runtime = pathname.startsWith(BUYER_INTELLIGENCE_API_PREFIX)
-      ? buyerIntelligenceRuntime
-      : isSearchLeadsApiPath(pathname)
-        ? searchLeadsRuntime
-        : undefined
-
-    if (!runtime) {
-      next()
-      return
-    }
-
-    try {
-      const apiResponse = await runtime.handle(await toWebRequest(request))
-      response.statusCode = apiResponse.status
-      apiResponse.headers.forEach((value, key) => response.setHeader(key, value))
-      response.end(Buffer.from(await apiResponse.arrayBuffer()))
-    } catch (error) {
-      response.statusCode = 500
-      response.setHeader("Content-Type", "application/json")
-      response.end(JSON.stringify({
-        ok: false,
-        error: {
-          category: "unknown_provider_error",
-          message: error instanceof Error ? error.message : "Buyer intelligence API runtime failed.",
-        },
-      }))
-    }
-  }
-
-  return {
-    name: "aivoya-buyer-intelligence-api",
-    configureServer(server) {
-      server.middlewares.use(middleware)
+    actorResolver: {
+      resolve(request) {
+        return createDevelopmentActorResolver(actorEnv).resolve(request)
+      },
     },
-    configurePreviewServer(server) {
-      server.middlewares.use(middleware)
-    },
+    repositoryFactory: env.DATABASE_URL
+      ? (factories.createPrismaFactory ?? (() => createPrismaSearchLeadsRepositoryFactory(
+        createPrismaClient(env.DATABASE_URL!),
+      )))()
+      : (factories.createInMemoryFactory ?? createInMemorySearchLeadsRepositoryFactory)(),
   }
 }
 
-async function toWebRequest(request: IncomingMessage): Promise<Request> {
+export async function withWebRequest<T>(
+  request: IncomingMessage,
+  handle: (converted: Request) => Promise<T>,
+): Promise<T> {
+  const converted = await toWebRequest(request)
+  try {
+    return await handle(converted)
+  } finally {
+    await cleanupStagedConversationReply(converted)
+  }
+}
+
+export async function toWebRequest(
+  request: IncomingMessage,
+  maxBodyBytes = requestBodyLimit(request),
+): Promise<Request> {
   const protocol = firstHeader(request.headers["x-forwarded-proto"]) ?? "http"
   const host = firstHeader(request.headers.host) ?? "localhost"
   const url = `${protocol}://${host}${request.url ?? "/"}`
   const method = request.method ?? "GET"
+  const headers = toWebHeaders(request)
+
+  if (isMultipartConversationReply(request, method)) {
+    const staged = await stageConversationReplyMultipart(request)
+    const converted = new Request(url, { method, headers })
+    registerStagedConversationReply(converted, staged)
+    return converted
+  }
 
   return new Request(url, {
     method,
-    headers: toWebHeaders(request),
-    body: method === "GET" || method === "HEAD" ? undefined : await readRequestBody(request),
+    headers,
+    body: method === "GET" || method === "HEAD"
+      ? undefined
+      : await readRequestBody(request, maxBodyBytes),
   })
+}
+
+function isMultipartConversationReply(request: IncomingMessage, method: string): boolean {
+  const pathname = request.url?.split("?")[0] ?? ""
+  const contentType = firstHeader(request.headers["content-type"])?.toLowerCase() ?? ""
+  return method === "POST"
+    && /^\/api\/v1\/conversations\/[^/]+\/reply$/.test(pathname)
+    && contentType.startsWith("multipart/form-data")
+}
+
+function requestBodyLimit(request: IncomingMessage): number {
+  const contentType = firstHeader(request.headers["content-type"])?.toLowerCase() ?? ""
+  return contentType.startsWith("multipart/form-data")
+    ? MAX_MULTIPART_REQUEST_BODY_BYTES
+    : MAX_JSON_REQUEST_BODY_BYTES
 }
 
 function toWebHeaders(request: IncomingMessage): Headers {
@@ -130,14 +354,42 @@ function firstHeader(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value
 }
 
-function readRequestBody(request: IncomingMessage): Promise<ArrayBuffer> {
+function readRequestBody(request: IncomingMessage, maxBodyBytes: number): Promise<ArrayBuffer> {
+  const declaredLength = Number.parseInt(firstHeader(request.headers["content-length"]) ?? "", 10)
+  if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+    request.destroy()
+    return Promise.reject(new RequestBodyTooLargeError())
+  }
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
-    request.on("data", (chunk: Buffer | string) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-    request.on("end", () => {
+    let size = 0
+    const cleanup = () => {
+      request.off("data", onData)
+      request.off("end", onEnd)
+      request.off("error", onError)
+    }
+    const onData = (chunk: Buffer | string) => {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      size += buffer.length
+      if (size > maxBodyBytes) {
+        cleanup()
+        request.destroy()
+        reject(new RequestBodyTooLargeError())
+        return
+      }
+      chunks.push(buffer)
+    }
+    const onEnd = () => {
+      cleanup()
       const buffer = Buffer.concat(chunks)
       resolve(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength))
-    })
-    request.on("error", reject)
+    }
+    const onError = (error: Error) => {
+      cleanup()
+      reject(error)
+    }
+    request.on("data", onData)
+    request.on("end", onEnd)
+    request.on("error", onError)
   })
 }

@@ -20,10 +20,10 @@ const SOURCE_ICONS: Record<string, LucideIcon> = {
 }
 
 const SOURCE_MODE_LABELS: Record<string, string> = {
-  importyeti: '演示数据',
-  google: '手动包',
-  apollo: '手动包',
-  linkedin: '手动包',
+  importyeti: '已接入',
+  google: '可核验',
+  apollo: '可补全',
+  linkedin: '可复核',
 }
 
 const colVariants = {
@@ -117,7 +117,7 @@ export function StrategyCard({ strategy, usageEstimate, onStart, onAdjust }: Str
                 )
               })}
             </div>
-            <p className="mt-2 text-caption text-success">演示不消耗 live credits · 可生成联系人、公开网页与职业网络查询包</p>
+            <p className="mt-2 text-caption text-success">执行前先确认策略 · 开始后进入真实数据闭环</p>
           </motion.div>
 
           {/* 关键词矩阵 */}
@@ -170,7 +170,7 @@ export function StrategyCard({ strategy, usageEstimate, onStart, onAdjust }: Str
                   </>
                 ) : (
                   <>
-                    演示消耗 <span className="font-mono font-medium text-sand-800">0</span> live credits
+                    点击开始后 <span className="font-mono font-medium text-sand-800">实时</span> 检索
                   </>
                 )}
               </li>
@@ -193,7 +193,7 @@ export function StrategyCard({ strategy, usageEstimate, onStart, onAdjust }: Str
                 </Button>
               </TooltipTrigger>
               <TooltipContent className="bg-pine-950 text-caption text-white">
-                当前使用演示数据能力，不消耗外部 credits
+                使用当前已配置的数据连接开始搜索
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>

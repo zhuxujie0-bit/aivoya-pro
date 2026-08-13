@@ -1,0 +1,63 @@
+# Aivoya Pro
+
+B2B outbound/sales-engagement platform: lead search, buyer intelligence, email + WhatsApp + LinkedIn outreach, unified inbox (Unibox), campaigns, analytics.
+
+## Stack
+
+- **Frontend**: React 19 + TypeScript + Vite 7, Tailwind CSS v3 + shadcn/ui (40+ components in `src/components/ui`), react-router 7, react-hook-form + zod, recharts, framer-motion. Path alias `@/` → `src/`.
+- **Backend**: in-app server layer under `src/server/` (service / repository / provider / runtime modules), runs via `tsx`.
+- **Database**: Prisma 7 + SQLite (`dev.db` at repo root, `@prisma/adapter-libsql`). Schema in `prisma/schema.prisma`.
+- **Sidecar**: `linkedin-sidecar/` — separate Python/FastAPI service (uvicorn, port 8100) wrapping an unofficial LinkedIn API. Has its own venv, deps (`requirements.txt`), and tests. Do not refactor it as part of TS work.
+- Node.js 20, npm (package-lock.json — do not switch to pnpm/yarn).
+
+## Commands
+
+- `npm run dev` — Vite dev server
+- `npm run build` — `prisma generate` + `tsc -b` + `vite build`
+- `npm run lint` — ESLint
+- `npm test` — Vitest (jsdom; config in `vite.config.test.ts`)
+- `npm run validate --workspace @aivoya/agent-contracts` — validate all Aivoya agent manifests, skills, schemas, fixtures, tool boundaries, and workflow handoffs
+- `npm run db:generate` / `db:migrate` / `db:studio` — Prisma client generate / migrate dev / studio
+- `npm run dev:whatsapp` — WhatsApp worker entry (`src/server/whatsapp-worker-entry.ts`, uses whatsapp-web.js)
+- LinkedIn sidecar: `cd linkedin-sidecar && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100`
+
+## Layout
+
+- `src/pages/` — route pages (Dashboard, Leads, Campaigns, Inbox, Analytics, Agents, Content, Login)
+- `src/components/` — `ui/` (shadcn, generated — prefer editing wrappers in `shared/`), `layout/`, `pages/`, `shared/`
+- `src/lib/` — client-side domain logic: `buyer-intelligence/`, `email/`, `linkedin/`, `search-leads/`, `whatsapp/`
+- `src/server/` — server-side services; naming convention `feature-service.ts`, `feature-repository.ts` (Prisma), `feature-provider.ts` (external API), `feature-runtime.ts`, `feature-api.ts`
+- `src/data/mock.ts` — demo/mock data
+- `prisma/migrations/` — managed by `prisma migrate`; never hand-edit applied migrations
+- `docs/` — architecture diagram (`architecture/aivoya-current-system-flow.mmd`), backend task runbooks/summaries, API catalogs (`aivoya-api-catalog.md`), ops docs
+- `packages/agent-contracts/` — versioned `AGENT.md` and `SKILL.md` contracts for the buyer-acquisition workflow; these contracts extend existing domain services and must not embed vendor-specific provider payloads
+
+## Environment / providers
+
+Without provider env vars the app serves **demo data** — this is by design, don't "fix" it. Key vars (root `.env`):
+
+- `DATABASE_URL` — required for account persistence and Unibox sync
+- `LINKEDIN_PROVIDER=live` enables real LinkedIn (otherwise demo); `LINKEDIN_SIDECAR_URL=http://127.0.0.1:8100`, `LINKEDIN_SYNC_INTERVAL_SECONDS=300`
+- `WHATSAPP_ATTACHMENT_ROOT` — where inbound WhatsApp media is stored on disk (default `<WHATSAPP_SESSION_ROOT>/attachments`); bytes are served via `GET /api/v1/attachments/:id/content`
+- `LINKEDIN_ATTACHMENT_ROOT` — where inbound LinkedIn message media (files/photos) downloaded at sync time is stored (default `.linkedin-attachments/`); same content route. LinkedIn CDN URLs expire — only bytes are persisted, never URLs
+- After changing `prisma/schema.prisma`: run `npm run db:migrate` (or at minimum `db:generate`).
+
+## Conventions
+
+- Tests are **colocated** with source as `*.test.ts` and run with Vitest. Add/extend tests for server-layer changes; run `npm test` before considering work done.
+- TypeScript strict; build runs `tsc -b` — keep it green. Also run `npm run lint`.
+- UI is bilingual (some Chinese labels, e.g. Settings → API 集成) — preserve existing language conventions in the area you're editing.
+- Commit `AGENTS.md`-relevant changes: if you change commands, structure, or conventions, update this file.
+
+## Warnings
+
+- The LinkedIn sidecar uses an **unofficial API that violates LinkedIn ToS**; accounts can be restricted/banned. It enforces daily caps (default 40/day) and delay throttles — do not remove them.
+- `dev.db`, `.env`, and `linkedin-sidecar/.session/` contain real data/credentials — never commit or exfiltrate them.
+- `README.md` is mostly the stock Vite template; trust this file and `docs/` over it.
+
+## Qualification-agent autonomous backend work
+
+- Treat `docs/qualification-agent-roadmap.md` as the task/dependency ledger and `docs/qualification-agent-state.md` as durable session state.
+- After each eligible slice: inspect actual state, use TDD, run focused and regression tests, typecheck, lint, applicable schema/migration checks, `git diff --check`, self-review, fix defects, update state, and continue to the next eligible task.
+- Preserve deterministic historical replay, explicit model/profile versions, immutable evidence provenance, tenant isolation, `UNKNOWN != FALSE`, and the separation between read-only evaluation and explicit profile authoring.
+- Stop for user approval before UI/customer-workflow changes, production qualification activation, CRM/campaign/send mutations, destructive migrations, unresolved security or tenant-isolation risks, material commercial choices, or the production-activation boundary.

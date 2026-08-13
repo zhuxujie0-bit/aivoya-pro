@@ -1,0 +1,94 @@
+{
+  "status": "completed",
+  "skill_id": "guanlan/research-target-market",
+  "data": {
+    "artifact_type": "market_brief",
+    "schema_version": "market-brief/v1",
+    "version": "market-brief/1.0.0",
+    "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "tenant_id": "tenant-acme",
+    "product_id": "product-industrial-pumps",
+    "product_profile_version": "product-profile/1.0.0",
+    "product_profile_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "target_geographies": ["DE", "NL"],
+    "excluded_geographies": ["RU"],
+    "buyer_archetypes": ["Industrial pump distributor", "Food processing equipment integrator"],
+    "applications": ["Sanitary fluid transfer", "Clean-in-place processing"],
+    "demand_patterns": ["Replacement demand rises before annual maintenance shutdowns"],
+    "vocabulary": {
+      "exact_terms": ["sanitary centrifugal pump"],
+      "synonyms": ["hygienic process pump"],
+      "local_language_terms": [
+        {
+          "language": "de-DE",
+          "terms": ["Hygienekreiselpumpe"]
+        }
+      ],
+      "hs_codes": ["841370"]
+    },
+    "negative_terms": ["consumer aquarium pump"],
+    "disqualifiers": ["Retail-only consumer seller"],
+    "timing_hypotheses": [
+      {
+        "state": "CONFIRMED",
+        "reason": "Recent trade evidence shows purchases before scheduled maintenance periods.",
+        "evidence_refs": ["ev-trade-pump-demand"]
+      }
+    ],
+    "constraints": [
+      {
+        "state": "UNKNOWN",
+        "reason": "Local certification requirements need buyer-level confirmation.",
+        "evidence_refs": []
+      }
+    ],
+    "assumptions": [
+      {
+        "state": "CONFIRMED",
+        "statement": "Food processing integrators are a relevant buyer archetype.",
+        "reason": "Public business and trade evidence agree.",
+        "evidence_refs": ["ev-trade-pump-demand", "ev-public-integrators"]
+      }
+    ],
+    "inclusion_rules": ["Company serves industrial food or beverage processing"],
+    "exclusion_rules": ["Exclude consumer-only retailers and marketplaces"],
+    "freshness": {
+      "captured_at": "2026-08-09T08:00:00Z",
+      "observed_from": "2026-06-01",
+      "observed_to": "2026-08-08",
+      "max_age_days": 30
+    },
+    "evidence_refs": ["ev-trade-pump-demand", "ev-public-integrators"]
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-trade-pump-demand",
+      "source_type": "trade",
+      "source_id": "trade-record-2026-081",
+      "claim": "German and Dutch food processing buyers imported sanitary centrifugal pumps during the observed period.",
+      "captured_at": "2026-08-09T08:00:00Z",
+      "observed_at": "2026-08-08T00:00:00Z",
+      "expires_at": "2026-09-08T08:00:00Z",
+      "confidence": 0.92
+    },
+    {
+      "id": "ev-public-integrators",
+      "source_type": "public_business",
+      "source_id": "business-registry-integrators-2026-08",
+      "claim": "Industrial food processing integrators publicly describe hygienic pump installation services.",
+      "captured_at": "2026-08-09T07:30:00Z",
+      "observed_at": "2026-08-07T00:00:00Z",
+      "expires_at": "2026-09-08T07:30:00Z",
+      "confidence": 0.88
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 120,
+    "tool_calls": 1,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": [
+    "guanlan/design-buyer-search"
+  ]
+}

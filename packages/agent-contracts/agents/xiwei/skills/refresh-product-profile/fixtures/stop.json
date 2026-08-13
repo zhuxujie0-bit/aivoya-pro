@@ -1,0 +1,25 @@
+{
+  "status": "stopped",
+  "skill_id": "xiwei/refresh-product-profile",
+  "data": {
+    "reason_code": "insufficient_or_stale_evidence",
+    "summary": "Stopped refresh-product-profile without side effects."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-stop-xiwei-refresh-product-profile",
+      "source_type": "human",
+      "source_id": "source-xiwei-refresh-product-profile",
+      "claim": "Evidence is insufficient to complete profile_recalibration_proposal.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.45
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 40,
+    "tool_calls": 0,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "1.0.0"
+  },
+  "next_handoffs": []
+}

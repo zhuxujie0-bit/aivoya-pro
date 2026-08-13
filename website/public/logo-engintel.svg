@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 64" fill="none">
+  <!-- Engintel: three interwoven orange rings + wordmark -->
+  <g stroke="#D97B2B" fill="none">
+    <circle cx="32" cy="32" r="22" stroke-width="4"/>
+    <ellipse cx="32" cy="32" rx="22" ry="9.5" stroke-width="4" transform="rotate(-30 32 32)"/>
+    <ellipse cx="32" cy="32" rx="22" ry="9.5" stroke-width="4" transform="rotate(30 32 32)"/>
+  </g>
+  <circle cx="32" cy="32" r="4.5" fill="#D97B2B"/>
+  <text x="66" y="41" font-family="'Space Grotesk','Noto Sans SC',sans-serif" font-size="26" font-weight="700" letter-spacing="0.5" fill="#1A2420">Engintel</text>
+</svg>

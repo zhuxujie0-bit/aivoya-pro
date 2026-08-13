@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "guanlan/design-buyer-search input",
+  "allOf": [
+    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["profile_ref", "market_brief_ref"],
+          "properties": {
+            "profile_ref": { "$ref": "#/$defs/profile_ref" },
+            "market_brief_ref": { "$ref": "#/$defs/market_brief_ref" }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "profile_ref": {
+      "type": "object", "additionalProperties": false,
+      "required": ["artifact_type", "tenant_id", "product_id", "version", "fingerprint"],
+      "properties": { "artifact_type": { "const": "product_profile" }, "tenant_id": { "type": "string", "minLength": 1, "maxLength": 256 }, "product_id": { "type": "string", "minLength": 1, "maxLength": 256 }, "version": { "type": "string", "pattern": "^product-profile/\\d+\\.\\d+\\.\\d+$" }, "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+    },
+    "market_brief_ref": {
+      "type": "object", "additionalProperties": false,
+      "required": ["artifact_type", "tenant_id", "product_id", "version", "fingerprint"],
+      "properties": { "artifact_type": { "const": "market_brief" }, "tenant_id": { "type": "string", "minLength": 1, "maxLength": 256 }, "product_id": { "type": "string", "minLength": 1, "maxLength": 256 }, "version": { "type": "string", "pattern": "^market-brief/\\d+\\.\\d+\\.\\d+$" }, "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+    }
+  }
+}

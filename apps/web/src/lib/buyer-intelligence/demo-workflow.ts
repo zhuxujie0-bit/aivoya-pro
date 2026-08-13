@@ -31,7 +31,7 @@ export interface BuyerSearchRegion {
 }
 
 export interface BuyerSearchSourcePlan {
-  provider: "买家信号" | "公开网页核验" | "联系人补全" | "职业网络检索"
+  provider: "买家信号" | "公开网页核验" | "联系人补全" | "LinkedIn 检索"
   mode: "demo" | "manual" | "connected"
   purpose: string
   expectedCalls: number
@@ -282,7 +282,7 @@ function buildStrategy(
       { provider: "买家信号", mode: "demo", purpose: "验证美国买家的进口记录、采购品类和供应商集中度", expectedCalls: 1 },
       { provider: "公开网页核验", mode: "manual", purpose: "生成官网、采购页和近期信号核验查询", expectedCalls: buyerCount },
       { provider: "联系人补全", mode: "manual", purpose: "生成联系人筛选包，后续可接入联系人补全能力执行", expectedCalls: buyerCount },
-      { provider: "职业网络检索", mode: "manual", purpose: "生成职业网络人工搜索条件，不做未授权抓取", expectedCalls: buyerCount },
+      { provider: "LinkedIn 检索", mode: "manual", purpose: "生成 LinkedIn 人工搜索条件，不做未授权抓取", expectedCalls: buyerCount },
     ],
     notes: [
       "演示模式使用同一套买家情报服务；接入实时买家信号后替换数据来源，不需要改前端。",

@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "shouheng/validate-claims input",
+  "allOf": [
+    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" }
+  ]
+}

@@ -22,10 +22,12 @@
     "lint": "eslint src"
   },
   "dependencies": {
+    "@aivoya/buyer-qualification": "0.0.0",
     "@aivoya/contracts": "0.0.0",
     "@prisma/adapter-pg": "^7.0.0",
     "@prisma/client": "^7.0.0",
     "argon2": "^0.45.1",
+    "cron-parser": "4.9.0",
     "dotenv": "^17.2.3",
     "pg": "^8.16.3",
     "zod": "^4.3.5"
