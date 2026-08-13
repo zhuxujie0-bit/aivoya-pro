@@ -1,0 +1,36 @@
+{
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "xiwei",
+    "agentRunId": "66666666-6666-4666-8666-666666666666",
+    "skillRunId": "77777777-7777-4777-8777-777777777777",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "2cb0568b29fb41b10d899ce5acef6ce978f203dd4357834f26f09ed7054116d0",
+    "idempotencyKey": "xiwei-portable-case",
+    "asOf": "2026-08-13T09:00:00.000Z"
+  },
+  "data": {
+    "operation": "refresh-product-profile",
+    "productId": "33333333-3333-4333-8333-333333333333",
+    "predecessor": {
+      "profileVersionId": "99999999-9999-4999-8999-999999999991",
+      "profileVersion": "profile/1",
+      "profileFingerprint": "2cb0568b29fb41b10d899ce5acef6ce978f203dd4357834f26f09ed7054116d0",
+      "semanticFingerprint": "3f1ca461c02c4a14279919b2c20707b66d79a0281f90065a3f08b72a1a1b3a10"
+    },
+    "evidenceBundles": [
+      {
+        "artifactId": "xiwei-evidence-bundle-refresh-1",
+        "artifactType": "product_evidence_bundle",
+        "schemaVersion": "xiwei-product-evidence-bundle/1",
+        "version": "bundle/2",
+        "fingerprint": "d2b0aeef36f9cbbb8443801a1838b14780d6bb41a55c98d180b03914afff65df"
+      }
+    ],
+    "targetProfileVersion": "profile/2",
+    "effectiveAt": "2026-08-13T11:00:00.000Z",
+    "reviewPolicy": "AUTO_COMMIT_IF_UNAMBIGUOUS"
+  },
+  "evidenceRefs": []
+}
