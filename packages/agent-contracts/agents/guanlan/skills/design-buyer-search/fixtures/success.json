@@ -8,7 +8,7 @@
     "fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
     "tenant_id": "tenant-acme",
     "product_id": "product-industrial-pumps",
-    "product_profile_version": "product-profile/1.0.0",
+    "product_profile_version": "seller-profile/rev-A",
     "product_profile_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "market_brief_version": "market-brief/1.0.0",
     "market_brief_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",

@@ -67,7 +67,7 @@ export function validateGuanlanInputSemantics(skillId, input) {
   if (tenantIds.size > 1 || [...tenantIds].some((tenantId) => tenantId !== input.context.tenant_id)) issues.push("tenant_id lineage mismatch")
   if (productIds.size > 1) issues.push("product_id lineage mismatch")
   const profileRef = input.data.profile_ref
-  if (profileRef && profileRef.version !== `product-profile/${input.context.product_profile_version}`) issues.push("product_profile_version lineage mismatch")
+  if (profileRef && profileRef.version !== input.context.product_profile_version) issues.push("product_profile_version lineage mismatch")
   return issues
 }
 
@@ -76,6 +76,15 @@ export function validateGuanlanOutputSemantics(skillId, output) {
   const issues = []
   const freshness = output.data.freshness
   if (freshness?.observed_from && freshness?.observed_to && freshness.observed_from > freshness.observed_to) issues.push("observed_from must not be after observed_to")
+  if (skillId === "guanlan/monitor-market-signals" && Array.isArray(output.data.affected_artifacts)) {
+    const declaredVersions = new Set([
+      output.data.product_profile_version,
+      output.data.market_brief_version,
+      output.data.search_strategy_version,
+    ])
+    const undeclared = [...new Set(output.data.affected_artifacts)].filter((version) => !declaredVersions.has(version))
+    if (undeclared.length > 0) issues.push(`affected_artifacts reference undeclared versions: ${undeclared.join(",")}`)
+  }
   const envelopeEvidenceIds = new Set((output.evidence_refs ?? []).map((ref) => ref.id))
   const referencedIds = []
   if (Array.isArray(output.data.evidence_refs)) referencedIds.push(...output.data.evidence_refs)

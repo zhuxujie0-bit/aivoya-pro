@@ -52,7 +52,7 @@ function inputEnvelope(data) {
       actor_id: "actor-1",
       workflow_run_id: "workflow-1",
       skill_run_id: "skill-run-1",
-      product_profile_version: "1.0.0",
+      product_profile_version: "seller-profile/rev-A",
       idempotency_key: "guanlan-input-1",
       as_of: "2026-08-10T08:00:00Z",
     },
@@ -65,7 +65,7 @@ const profileRef = {
   artifact_type: "product_profile",
   tenant_id: "tenant-acme",
   product_id: "product-industrial-pumps",
-  version: "product-profile/1.0.0",
+  version: "seller-profile/rev-A",
   fingerprint: HASHES.profile,
 }
 const marketBriefRef = {
@@ -143,6 +143,117 @@ test("compiles all Guanlan market schemas and accepts typed inputs and fixtures"
       assert.deepEqual(outputSemanticIssues(`guanlan/${skillName}`, fixture), [])
     }
   }
+})
+
+test("accepts opaque product profile versions across Guanlan inputs and outputs", () => {
+  const version = "seller-profile/rev-A"
+  for (const skillName of skillNames) {
+    const input = structuredClone(validInputs[skillName])
+    input.context.product_profile_version = version
+    input.data.profile_ref.version = version
+    assertValid(validators.get(`${skillName}/input`), input)
+
+    const output = structuredClone(outputFixtures[`${skillName}/success`])
+    output.data.product_profile_version = version
+    if (skillName === "monitor-market-signals") output.data.affected_artifacts[0] = version
+    assertValid(validators.get(`${skillName}/output`), output)
+  }
+})
+
+test("retains legacy product-profile versions as opaque values when lineage matches exactly", () => {
+  const version = "product-profile/1.0.0"
+  for (const skillName of skillNames) {
+    const input = structuredClone(validInputs[skillName])
+    input.context.product_profile_version = version
+    input.data.profile_ref.version = version
+    assertValid(validators.get(`${skillName}/input`), input)
+    assert.deepEqual(inputSemanticIssues(`guanlan/${skillName}`, input), [])
+
+    const output = structuredClone(outputFixtures[`${skillName}/success`])
+    output.data.product_profile_version = version
+    if (skillName === "monitor-market-signals") output.data.affected_artifacts[0] = version
+    assertValid(validators.get(`${skillName}/output`), output)
+    assert.deepEqual(outputSemanticIssues(`guanlan/${skillName}`, output), [])
+  }
+})
+
+test("rejects invalid opaque product profile versions across Guanlan inputs and outputs", () => {
+  for (const version of ["", "   ", "x".repeat(129), "seller-profile/rev-\nA", "seller-profile/rev-\tA"]) {
+    for (const skillName of skillNames) {
+      const input = structuredClone(validInputs[skillName])
+      input.context.product_profile_version = version
+      input.data.profile_ref.version = version
+      assertInvalid(validators.get(`${skillName}/input`), input)
+
+      const output = structuredClone(outputFixtures[`${skillName}/success`])
+      output.data.product_profile_version = version
+      if (skillName === "monitor-market-signals") output.data.affected_artifacts[0] = version
+      assertInvalid(validators.get(`${skillName}/output`), output)
+    }
+  }
+})
+
+test("accepts any printable opaque profile namespace when it is declared by the proposal", () => {
+  const output = structuredClone(outputFixtures["monitor-market-signals/success"])
+  output.data.product_profile_version = "tenant-profile/rev-A"
+  output.data.affected_artifacts[0] = "tenant-profile/rev-A"
+  assertValid(validators.get("monitor-market-signals/output"), output)
+  assert.deepEqual(outputSemanticIssues("guanlan/monitor-market-signals", output), [])
+})
+
+test("rejects reserved market artifact namespaces as product profile versions", () => {
+  for (const version of ["market-brief/1.0.0", "buyer-search-strategy/1.0.0"]) {
+    for (const skillName of skillNames) {
+      const input = structuredClone(validInputs[skillName])
+      input.context.product_profile_version = version
+      input.data.profile_ref.version = version
+      assertInvalid(validators.get(`${skillName}/input`), input)
+
+      const output = structuredClone(outputFixtures[`${skillName}/success`])
+      output.data.product_profile_version = version
+      assertInvalid(validators.get(`${skillName}/output`), output)
+    }
+  }
+})
+
+test("accepts one, two, or all three declared monitor affected artifacts", () => {
+  const declared = [
+    "seller-profile/rev-A",
+    "market-brief/1.0.0",
+    "buyer-search-strategy/1.0.0",
+  ]
+  for (let mask = 1; mask < 8; mask += 1) {
+    const output = structuredClone(outputFixtures["monitor-market-signals/success"])
+    output.data.affected_artifacts = declared.filter((_, index) => mask & (1 << index))
+    assertValid(validators.get("monitor-market-signals/output"), output)
+    assert.deepEqual(outputSemanticIssues("guanlan/monitor-market-signals", output), [])
+  }
+})
+
+test("rejects affected artifacts with legal namespaces but undeclared versions", () => {
+  for (const wrongVersion of [
+    "seller-profile/rev-B",
+    "market-brief/2.0.0",
+    "buyer-search-strategy/2.0.0",
+  ]) {
+    const output = structuredClone(outputFixtures["monitor-market-signals/success"])
+    output.data.affected_artifacts[0] = wrongVersion
+    assertValid(validators.get("monitor-market-signals/output"), output)
+    assert.match(
+      outputSemanticIssues("guanlan/monitor-market-signals", output).join("; "),
+      /affected_artifacts/,
+    )
+  }
+})
+
+test("rejects unknown monitor affected artifact namespaces semantically", () => {
+  const output = structuredClone(outputFixtures["monitor-market-signals/success"])
+  output.data.affected_artifacts[0] = "unknown-profile/rev-A"
+  assertValid(validators.get("monitor-market-signals/output"), output)
+  assert.match(
+    outputSemanticIssues("guanlan/monitor-market-signals", output).join("; "),
+    /affected_artifacts/,
+  )
 })
 
 test("rejects loose, malformed, and incorrectly typed lineage references", () => {
