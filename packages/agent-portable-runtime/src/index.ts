@@ -1,3 +1,6 @@
 export * from './contracts.js'
 export * from './file-case-reader.js'
 export * from './file-output-store.js'
+export * from './module-registry.js'
+export * from './portable-agent-runner.js'
+export * from './cli.js'
