@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   expectPortableDatabaseParity,
   normalizePreparedAgentExecutionForParity,
-} from './semantic-parity.js'
+} from './index.js'
 import {
   makePreparedExecutionForParityTest,
   withRuntimeStorageNoise,
