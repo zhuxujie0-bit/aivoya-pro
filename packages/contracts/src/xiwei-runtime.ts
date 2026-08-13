@@ -253,7 +253,7 @@ export const xiweiArtifactRefSchema = z.object({
 
 export type XiweiArtifactRef = z.infer<typeof xiweiArtifactRefSchema>
 
-function exactArtifactRef(artifactType: string, schemaVersion: string) {
+function exactArtifactRef<A extends string, S extends string>(artifactType: A, schemaVersion: S) {
   return xiweiArtifactRefSchema.extend({
     artifactType: z.literal(artifactType),
     schemaVersion: z.literal(schemaVersion),
@@ -480,15 +480,12 @@ export const xiweiEvidenceDescriptorSchema = z.object({
   referenceKind: z.enum(['KNOWLEDGE_EVIDENCE', 'CANONICAL_EXTERNAL', 'LEGACY_SCOPED']),
 }).strict()
 
-export const xiweiProfileProposalSchema = z.object({
-  targetProfileVersion: opaqueVersionSchema,
-  effectiveAt: agentDateTimeSchema,
-  draft: xiweiProfileDraftSchema,
-  evidenceDescriptors: z.array(xiweiEvidenceDescriptorSchema).min(1).max(1_000),
-  reviewReasons: z.array(z.string().trim().min(1).max(512)).min(1).max(50),
-  sourceBundle: xiweiEvidenceBundleArtifactRefSchema,
-  predecessor: xiweiProfileVersionRefSchema.optional(),
-}).strict().superRefine((proposal, ctx) => {
+type ProposalClosureSubject = {
+  draft: XiweiProfileDraft
+  evidenceDescriptors: Array<z.infer<typeof xiweiEvidenceDescriptorSchema>>
+}
+
+function refineProposalClosure(proposal: ProposalClosureSubject, ctx: z.RefinementCtx) {
   const ids = new Set<string>()
   proposal.evidenceDescriptors.forEach((descriptor, index) => {
     if (ids.has(descriptor.id)) {
@@ -537,7 +534,51 @@ export const xiweiProfileProposalSchema = z.object({
         requireFactClosure(id, ['draft', group, field, 'contradiction', 'evidenceRefs', index]))
     }
   }
+}
+
+function refineUniqueArtifactIdentities(refs: readonly { artifactId: string }[], path: string, ctx: z.RefinementCtx) {
+  const seen = new Set<string>()
+  refs.forEach((ref, index) => {
+    if (seen.has(ref.artifactId)) {
+      ctx.addIssue({ code: 'custom', path: [path, index, 'artifactId'], message: 'duplicate source artifact identity' })
+    }
+    seen.add(ref.artifactId)
+  })
+}
+
+const proposalCommonShape = {
+  targetProfileVersion: opaqueVersionSchema,
+  effectiveAt: agentDateTimeSchema,
+  draft: xiweiProfileDraftSchema,
+  evidenceDescriptors: z.array(xiweiEvidenceDescriptorSchema).min(1).max(1_000),
+  reviewReasons: z.array(z.string().trim().min(1).max(512)).min(1).max(50),
+}
+
+export const xiweiBuildProfileProposalSchema = z.object({
+  operation: z.literal('build-product-profile'),
+  ...proposalCommonShape,
+  sourceBundles: z.tuple([xiweiEvidenceBundleArtifactRefSchema]),
+}).strict().superRefine(refineProposalClosure)
+
+export type XiweiBuildProfileProposal = z.infer<typeof xiweiBuildProfileProposalSchema>
+
+export const xiweiRefreshProfileProposalSchema = z.object({
+  operation: z.literal('refresh-product-profile'),
+  ...proposalCommonShape,
+  predecessor: xiweiProfileVersionRefSchema,
+  sourceBundles: z.array(xiweiEvidenceBundleArtifactRefSchema).min(1).max(20),
+  approvedRecalibration: xiweiApprovedRecalibrationArtifactRefSchema.optional(),
+}).strict().superRefine((proposal, ctx) => {
+  refineProposalClosure(proposal, ctx)
+  refineUniqueArtifactIdentities(proposal.sourceBundles, 'sourceBundles', ctx)
 })
+
+export type XiweiRefreshProfileProposal = z.infer<typeof xiweiRefreshProfileProposalSchema>
+
+export const xiweiProfileProposalSchema = z.discriminatedUnion('operation', [
+  xiweiBuildProfileProposalSchema,
+  xiweiRefreshProfileProposalSchema,
+])
 
 export type XiweiProfileProposal = z.infer<typeof xiweiProfileProposalSchema>
 
@@ -605,7 +646,9 @@ export const xiweiRefreshDataSchema = z.object({
   effectiveAt: agentDateTimeSchema,
   reviewPolicy: xiweiReviewPolicySchema,
   approvedRecalibration: xiweiApprovedRecalibrationArtifactRefSchema.optional(),
-}).strict()
+}).strict().superRefine((data, ctx) => {
+  refineUniqueArtifactIdentities(data.evidenceBundles, 'evidenceBundles', ctx)
+})
 export type XiweiRefreshData = z.infer<typeof xiweiRefreshDataSchema>
 
 export const xiweiSkillDataSchema = z.discriminatedUnion('operation', [

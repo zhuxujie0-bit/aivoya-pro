@@ -6,6 +6,8 @@ import test from "node:test"
 import Ajv2020 from "ajv/dist/2020.js"
 import addFormats from "ajv-formats"
 
+import { registerAivoyaKeywords } from "../scripts/ajv-keywords.mjs"
+
 const packageRoot = path.resolve(import.meta.dirname, "..")
 const HASH = "a".repeat(64)
 const OTHER_HASH = "b".repeat(64)
@@ -23,6 +25,7 @@ async function json(relativePath) {
 async function compileAll() {
   const ajv = new Ajv2020({ allErrors: true, strict: true })
   addFormats(ajv)
+  registerAivoyaKeywords(ajv)
   const sharedNames = (await readdir(path.join(packageRoot, "contracts")))
     .filter((name) => name.endsWith(".schema.json"))
     .sort()
@@ -356,12 +359,107 @@ test("skill input schemas constrain data to the exact operation payload", async 
   assert.equal(refresh(inputEnvelope({ ...refreshData, evidence_bundles: [] })), false)
   assert.equal(refresh(inputEnvelope({
     ...refreshData,
+    evidence_bundles: [bundleRef, { ...bundleRef, fingerprint: OTHER_HASH }],
+  })), false)
+  assert.equal(refresh(inputEnvelope({
+    ...refreshData,
     evidence_bundles: Array.from({ length: 21 }, (_, index) => ({ ...bundleRef, artifact_id: `a-${index}` })),
   })), false)
   assert.equal(refresh(inputEnvelope({
     ...refreshData,
     approved_recalibration: bundleRef,
   })), false)
+})
+
+test("skill output proposal content schemas enforce the exact build/refresh lineage union", async () => {
+  // The proposal artifact payload contract lives in each skill output schema's
+  // $defs so the needs_review artifact reference has an exact content shape.
+  const ajv = new Ajv2020({ allErrors: true, strict: true })
+  addFormats(ajv)
+  registerAivoyaKeywords(ajv)
+  const sharedNames = (await readdir(path.join(packageRoot, "contracts")))
+    .filter((name) => name.endsWith(".schema.json"))
+    .sort()
+  for (const name of sharedNames) ajv.addSchema(await json(`contracts/${name}`))
+  const compileProposal = async (skillName) => {
+    const schema = await json(`agents/xiwei/skills/${skillName}/output.schema.json`)
+    return ajv.compile({
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      $ref: "#/$defs/proposal_content",
+      $defs: schema.$defs ?? {},
+    })
+  }
+  const buildProposal = await compileProposal("build-product-profile")
+  const refreshProposal = await compileProposal("refresh-product-profile")
+
+  const draft = validV22Profile()
+  delete draft.profile_fingerprint
+  const predecessor = {
+    profile_version_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    profile_version: "profile/2026-08-01",
+    profile_fingerprint: HASH,
+    semantic_fingerprint: OTHER_HASH,
+  }
+  const recalibrationRef = {
+    artifact_id: "artifact-recal-1",
+    artifact_type: "approved_recalibration",
+    schema_version: "xiwei-approved-recalibration/1",
+    version: "recal/1",
+    fingerprint: OTHER_HASH,
+  }
+  const baseProposal = {
+    target_profile_version: "profile/2026-08-13",
+    effective_at: "2026-08-13T09:00:00Z",
+    draft,
+    evidence_descriptors: [{ id: "ev-1", tenant_id: "tenant-acme", reference_kind: "KNOWLEDGE_EVIDENCE" }],
+    review_reasons: ["contradictory evidence"],
+  }
+  const buildContent = {
+    ...baseProposal,
+    operation: "build-product-profile",
+    source_bundles: [bundleRef],
+  }
+  const refreshContent = {
+    ...baseProposal,
+    operation: "refresh-product-profile",
+    predecessor,
+    source_bundles: [bundleRef],
+  }
+
+  // build variant: exactly one source bundle, no predecessor, no recalibration
+  assert.equal(buildProposal(buildContent), true, JSON.stringify(buildProposal.errors))
+  assert.equal(buildProposal({ ...buildContent, source_bundles: [] }), false)
+  assert.equal(buildProposal({
+    ...buildContent,
+    source_bundles: [bundleRef, { ...bundleRef, artifact_id: "artifact-bundle-2" }],
+  }), false)
+  assert.equal(buildProposal({ ...buildContent, predecessor }), false)
+  assert.equal(buildProposal({ ...buildContent, approved_recalibration: recalibrationRef }), false)
+  assert.equal(buildProposal(refreshContent), false)
+
+  // refresh variant: required predecessor, one-to-twenty unique source bundles
+  assert.equal(refreshProposal(refreshContent), true, JSON.stringify(refreshProposal.errors))
+  const missingPredecessor = { ...refreshContent }
+  delete missingPredecessor.predecessor
+  assert.equal(refreshProposal(missingPredecessor), false)
+  assert.equal(refreshProposal({ ...refreshContent, source_bundles: [] }), false)
+  assert.equal(refreshProposal({ ...refreshContent, source_bundles: [bundleRef, bundleRef] }), false)
+  assert.equal(refreshProposal({
+    ...refreshContent,
+    source_bundles: [bundleRef, { ...bundleRef, fingerprint: OTHER_HASH }],
+  }), false)
+  assert.equal(refreshProposal({
+    ...refreshContent,
+    source_bundles: Array.from({ length: 20 }, (_, index) => ({ ...bundleRef, artifact_id: `a-${index}` })),
+  }), true)
+  assert.equal(refreshProposal({
+    ...refreshContent,
+    source_bundles: Array.from({ length: 21 }, (_, index) => ({ ...bundleRef, artifact_id: `a-${index}` })),
+  }), false)
+  // the approved recalibration round-trips as an exact reference only
+  assert.equal(refreshProposal({ ...refreshContent, approved_recalibration: recalibrationRef }), true)
+  assert.equal(refreshProposal({ ...refreshContent, approved_recalibration: bundleRef }), false)
+  assert.equal(refreshProposal(buildContent), false)
 })
 
 test("skill output schemas bind data and handoffs to the exact status", async () => {

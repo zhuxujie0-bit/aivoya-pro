@@ -6,6 +6,7 @@ import test from "node:test"
 import Ajv2020 from "ajv/dist/2020.js"
 import addFormats from "ajv-formats"
 
+import { registerAivoyaKeywords } from "../scripts/ajv-keywords.mjs"
 import * as contractValidator from "../scripts/validate-agent-contracts.mjs"
 
 const packageRoot = path.resolve(import.meta.dirname, "..")
@@ -27,6 +28,7 @@ async function json(relativePath) {
 async function compileSchemas() {
   const ajv = new Ajv2020({ allErrors: true, strict: true })
   addFormats(ajv)
+  registerAivoyaKeywords(ajv)
   const contractRoot = path.join(packageRoot, "contracts")
   const sharedSchemas = (await readdir(contractRoot))
     .filter((name) => name.endsWith(".schema.json"))
