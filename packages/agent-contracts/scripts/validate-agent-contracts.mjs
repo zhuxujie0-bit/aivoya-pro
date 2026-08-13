@@ -6,13 +6,23 @@ import { fileURLToPath } from "node:url"
 import Ajv2020 from "ajv/dist/2020.js"
 import addFormats from "ajv-formats"
 import { parse as parseYaml } from "yaml"
+import {
+  canonicalizeQualificationV21Input,
+  qualificationV21InputSchema,
+} from "@aivoya/contracts"
 
 import { registerAivoyaKeywords } from "./ajv-keywords.mjs"
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+
+// Public semantic validation imports only the built contracts authority.  The
+// contracts package owns the V2.1 input schema/canonicalizer; this validator
+// must not load evaluator source or reproduce model decisions locally.
 const expectedStages = new Set([1, 2, 3, 4, 5, 6, 7])
 const LIEYING_MODEL_VERSION = "qualification-v2.1/2.1.0"
 const LIEYING_MODEL_FINGERPRINT = "83a8e56d3168bd2067486ff22a71e98b246b63daa2d1508bad03c2a382556be7"
+const ZHIYIN_MODEL_VERSION = LIEYING_MODEL_VERSION
+const ZHIYIN_MODEL_FINGERPRINT = LIEYING_MODEL_FINGERPRINT
 const SHA256_PATTERN = /^[a-f0-9]{64}$/
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
@@ -128,6 +138,24 @@ function stableCanonicalValue(value) {
 
 function computeCanonicalFingerprint(value) {
   return createHash("sha256").update(JSON.stringify(stableCanonicalValue(value)), "utf8").digest("hex")
+}
+
+function authoritativeQualificationInputFingerprint(input, issues, label) {
+  if (!input || typeof input !== "object") {
+    issues.push(`${label} canonical input is missing`)
+    return null
+  }
+  const parsed = qualificationV21InputSchema.safeParse(input)
+  if (!parsed.success) {
+    issues.push(`${label} canonical input does not satisfy the authoritative V2.1 input schema`)
+    return null
+  }
+  try {
+    return computeCanonicalFingerprint(canonicalizeQualificationV21Input(parsed.data))
+  } catch (error) {
+    issues.push(`${label} authoritative V2.1 canonicalizer rejected canonical input: ${error instanceof Error ? error.message : String(error)}`)
+    return null
+  }
 }
 
 function duplicateIds(values) {
@@ -307,6 +335,504 @@ export function validateLieyingVerifyInputSemantics(skillId, input) {
   return issues
 }
 
+const ZHIYIN_SCORE_SKILL_ID = "zhiyin/score-buyer-opportunity"
+const ZHIYIN_QUALIFY_SKILL_ID = "zhiyin/qualify-buyer"
+const ZHIYIN_SCORE_STOPPED_REASONS = new Set(["no_usable_current_evidence", "critical_evidence_stale"])
+const ZHIYIN_QUALIFY_STOPPED_REASONS = new Set(["score_as_of_not_applicable", "score_profile_not_applicable"])
+const ZHIYIN_EVALUATOR_DECISION_BINDING_SCHEMA_VERSION = "qualification-v2.1/decision-binding/v1"
+const ZHIYIN_IDENTITY_FIELDS = new Set([
+  "artifactId", "artifactType", "schemaVersion", "version", "fingerprint",
+  "contentFingerprint", "tenantId", "entityId",
+])
+
+function sortedUtf16(values) {
+  return [...values].sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
+}
+
+function sameSortedIds(left, right) {
+  const a = sortedUtf16(left)
+  const b = sortedUtf16(right)
+  return a.length === b.length && a.every((value, index) => value === b[index])
+}
+
+function artifactContent(artifact) {
+  const content = { ...artifact }
+  for (const field of ZHIYIN_IDENTITY_FIELDS) delete content[field]
+  return content
+}
+
+function normalizeInstant(value) {
+  const timestamp = Date.parse(value ?? "")
+  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null
+}
+
+function refValue(ref, snake, camel = snake) {
+  return ref?.[snake] ?? ref?.[camel]
+}
+
+function pushSelfBindingIssue(artifact, prefix, label, issues) {
+  if (!artifact || typeof artifact !== "object") {
+    issues.push(`${label} artifact is missing`)
+    return
+  }
+  const recomputed = computeCanonicalFingerprint(artifactContent(artifact))
+  if (artifact.fingerprint !== recomputed || artifact.contentFingerprint !== recomputed) {
+    issues.push(`${label} fingerprints do not match canonical content`)
+  }
+  if (artifact.artifactId !== `${prefix}:${recomputed}`) {
+    issues.push(`${label} artifact id does not bind canonical content`)
+  }
+}
+
+function collectSignalEvidenceIds(signals) {
+  const ids = []
+  const walk = (value) => {
+    if (Array.isArray(value)) {
+      value.forEach(walk)
+      return
+    }
+    if (!value || typeof value !== "object") return
+    for (const [key, nested] of Object.entries(value)) {
+      if (key === "evidenceIds" || key === "evidenceRefs" || key === "inputEvidenceIds") {
+        if (Array.isArray(nested)) ids.push(...nested)
+      } else {
+        walk(nested)
+      }
+    }
+  }
+  walk(signals)
+  return ids
+}
+
+function validateFutureEvidence(evidence, asOf, issues, label = "evidence") {
+  const asOfMs = Date.parse(asOf ?? "")
+  for (const entry of evidence ?? []) {
+    for (const field of ["capturedAt", "observedAt"]) {
+      const value = entry?.[field] ?? entry?.[field === "capturedAt" ? "captured_at" : "observed_at"]
+      if (value && Date.parse(value) > asOfMs) {
+        issues.push(`${label} ${entry.id ?? "<unknown>"} has future ${field}`)
+      }
+    }
+  }
+}
+
+function normalizePublicEvidenceRef(ref) {
+  if (!ref || typeof ref !== "object") return null
+  const normalized = {
+    id: ref.id,
+    tenantId: ref.tenant_id ?? ref.tenantId,
+    referenceKind: ref.reference_kind ?? ref.referenceKind,
+    sourceType: ref.source_type ?? ref.sourceType,
+    sourceId: ref.source_id ?? ref.sourceId,
+    claim: ref.claim,
+    capturedAt: ref.captured_at ?? ref.capturedAt,
+    confidence: ref.confidence,
+  }
+  // `critical` is optional on Foundation AgentEvidenceRef. Preserve its
+  // presence exactly: omitted and explicit false are distinct evidence bytes.
+  if (Object.hasOwn(ref, "critical")) normalized.critical = ref.critical
+  for (const [key, value] of [
+    ["observedAt", ref.observed_at ?? ref.observedAt],
+    ["expiresAt", ref.expires_at ?? ref.expiresAt],
+  ]) {
+    if (value !== undefined) normalized[key] = value
+  }
+  return normalized
+}
+
+// The canonical input stores a reduced evidence descriptor.  This explicit
+// mapping is only for closure comparison; every Foundation AgentEvidenceRef
+// field remains present and is compared without flattening reference kind.
+function foundationEvidenceRefForCanonicalEvidence(entry) {
+  const expected = {
+    id: entry.id,
+    tenantId: entry.tenantId,
+    referenceKind: entry.referenceKind === "canonical" ? "canonical_external" : "legacy_scoped",
+    sourceType: entry.sourceType,
+    sourceId: entry.sourceId,
+    claim: entry.claim,
+    capturedAt: entry.capturedAt,
+    ...(entry.observedAt !== undefined ? { observedAt: entry.observedAt } : {}),
+    ...(entry.expiresAt !== undefined ? { expiresAt: entry.expiresAt } : {}),
+    confidence: entry.confidence,
+  }
+  if (Object.hasOwn(entry, "critical")) expected.critical = entry.critical
+  return expected
+}
+
+function validateEvidenceByteClosure(canonicalEvidence, envelopeEvidenceRefs, issues, label) {
+  const byId = new Map((envelopeEvidenceRefs ?? []).map((ref) => [ref?.id, normalizePublicEvidenceRef(ref)]))
+  for (const entry of canonicalEvidence ?? []) {
+    const actual = byId.get(entry?.id)
+    const expected = foundationEvidenceRefForCanonicalEvidence(entry)
+    if (!actual || !deeplyEqual(actual, expected)) {
+      issues.push(`${label} evidence ${entry?.id ?? "<unknown>"} does not match the full AgentEvidenceRef bytes`)
+    }
+  }
+}
+
+function validateScoreBindingReceipt(source, receipt, artifact, issues) {
+  if (!source || typeof source !== "object") {
+    issues.push("qualification source score identity is missing")
+    return
+  }
+  if (!receipt || typeof receipt !== "object") {
+    issues.push("qualification score binding receipt is missing")
+    return
+  }
+  const receiptContent = { ...receipt }
+  for (const field of ["receiptId", "schemaVersion", "fingerprint"]) delete receiptContent[field]
+  const receiptFingerprint = computeCanonicalFingerprint(receiptContent)
+  if (receipt.schemaVersion !== "zhiyin-score-binding-receipt/v1"
+    || receipt.fingerprint !== receiptFingerprint
+    || receipt.receiptId !== `zhiyin-score-binding-receipt:${receiptFingerprint}`) {
+    issues.push("qualification score binding receipt fingerprint/id does not bind canonical content")
+  }
+  if (source.artifactId !== artifact.sourceScore?.artifactId
+    || source.artifactType !== "buyer_opportunity_score"
+    || source.schemaVersion !== "buyer-opportunity-score/v1"
+    || source.version !== ZHIYIN_MODEL_VERSION
+    || source.contentFingerprint !== source.fingerprint
+    || source.tenantId !== artifact.tenantId
+    || source.entityId !== artifact.entityId) {
+    issues.push("qualification source score identity is invalid")
+  }
+  if (!deeplyEqual(receipt.sourceScore, source)) {
+    issues.push("qualification score binding receipt does not preserve the original score artifact identity")
+  }
+  const expectedSourceScoreFingerprint = computeCanonicalFingerprint({
+    ...(receipt.scoreProjection ?? {}),
+    evaluatorDecisionBinding: receipt.evaluatorDecisionBinding,
+    canonicalInput: receipt.canonicalInput,
+    upstream: receipt.upstream,
+    evidenceIds: receipt.evidenceIds,
+  })
+  if (source.artifactId !== `zhiyin-score:${expectedSourceScoreFingerprint}`
+    || source.fingerprint !== expectedSourceScoreFingerprint
+    || source.contentFingerprint !== expectedSourceScoreFingerprint) {
+    issues.push("qualification source score identity does not bind canonical score receipt content")
+  }
+  for (const [field, label] of [
+    ["canonicalInput", "canonical input"],
+    ["scoreProjection", "score projection"],
+    ["evaluatorDecisionBinding", "evaluator decision binding"],
+    ["evidenceIds", "evidence closure"],
+  ]) {
+    if (!deeplyEqual(receipt[field], artifact[field])) {
+      issues.push(`qualification score binding receipt ${label} does not match qualification artifact`)
+    }
+  }
+  if (!sameSortedIds(receipt.evidenceIds ?? [], artifact.evidenceIds ?? [])) {
+    issues.push("qualification score binding receipt evidence closure does not match qualification artifact")
+  }
+}
+
+function validateScoreArtifactSemantics(artifact, envelopeEvidenceRefs, issues) {
+  pushSelfBindingIssue(artifact, "zhiyin-score", "score artifact", issues)
+  if (!artifact || typeof artifact !== "object") return
+  if (artifact.version !== ZHIYIN_MODEL_VERSION || artifact.scoringModelVersion !== ZHIYIN_MODEL_VERSION) {
+    issues.push("score model version mismatch")
+  }
+  if (artifact.scoringModelFingerprint !== ZHIYIN_MODEL_FINGERPRINT) issues.push("score model fingerprint mismatch")
+  const decisionBinding = artifact.evaluatorDecisionBinding
+  if (!decisionBinding || typeof decisionBinding !== "object") {
+    issues.push("score evaluator decision binding is missing")
+  } else {
+    if (decisionBinding.schemaVersion !== ZHIYIN_EVALUATOR_DECISION_BINDING_SCHEMA_VERSION) issues.push("score evaluator decision binding schema mismatch")
+    if (!new Set(["completed", "needs_review"]).has(decisionBinding.status)) issues.push("score evaluator decision binding status is invalid")
+    if (!SHA256_PATTERN.test(decisionBinding.fingerprint ?? "")) issues.push("score evaluator decision binding fingerprint is invalid")
+    if (decisionBinding.evaluatorInputFingerprint !== artifact.inputFingerprint) issues.push("score evaluator decision binding input mismatch")
+  }
+  const input = artifact.canonicalInput
+  if (!input || typeof input !== "object") {
+    issues.push("score canonical input is missing")
+    return
+  }
+  if (artifact.tenantId !== input.tenantId || artifact.entityId !== input.companyId) issues.push("score scope does not bind canonical input")
+  if (artifact.evaluatedAt !== input.evaluatedAt) issues.push("score evaluatedAt does not bind canonical input")
+  if (artifact.productQualificationProfileVersion !== input.productQualificationProfileVersion
+    || artifact.productQualificationProfileFingerprint !== input.productQualificationProfileFingerprint) {
+    issues.push("score profile binding does not bind canonical input")
+  }
+  const inputEvidenceIds = (input.evidence ?? []).map((entry) => entry.id)
+  if (!sameSortedIds(artifact.evidenceIds ?? [], inputEvidenceIds)) issues.push("score artifact and canonical input evidence closure mismatch")
+  const envelopeIds = (envelopeEvidenceRefs ?? []).map((ref) => ref.id)
+  if (new Set(envelopeIds).size !== envelopeIds.length) issues.push("duplicate score envelope evidence id")
+  if (!sameSortedIds(envelopeIds, artifact.evidenceIds ?? [])) issues.push("score artifact and envelope evidence closure mismatch")
+  validateEvidenceByteClosure(input.evidence, envelopeEvidenceRefs, issues, "score")
+  const closed = new Set(artifact.evidenceIds ?? [])
+  for (const id of collectSignalEvidenceIds(input.signals)) {
+    if (!closed.has(id)) issues.push(`unresolved score signal evidence id: ${id}`)
+  }
+  for (const id of artifact.supportingEvidenceRefs ?? []) {
+    if (!closed.has(id)) issues.push(`unresolved score supporting evidence id: ${id}`)
+  }
+  for (const entry of artifact.ignoredEvidence ?? []) {
+    if (entry.reason !== "MISSING_REFERENCE" && !closed.has(entry.id)) issues.push(`unresolved score ignored evidence id: ${entry.id}`)
+  }
+  validateFutureEvidence(input.evidence, input.evaluatedAt, issues, "score evidence")
+  const profileRef = artifact.upstream?.profileRef
+  const identityRef = artifact.upstream?.companyIdentityRef
+  if (!profileRef || profileRef.tenantId !== input.tenantId || profileRef.entityId !== input.productId
+    || profileRef.version !== input.productQualificationProfileVersion
+    || profileRef.fingerprint !== input.productQualificationProfileFingerprint) {
+    issues.push("score profile upstream reference mismatch")
+  }
+  if (profileRef?.effectiveAt && normalizeInstant(profileRef.effectiveAt) > normalizeInstant(input.evaluatedAt)) {
+    issues.push("score profile upstream effectiveAt is newer than the canonical input as-of")
+  }
+  if (!identityRef || identityRef.tenantId !== input.tenantId || identityRef.entityId !== input.companyId) {
+    issues.push("score company identity upstream reference mismatch")
+  }
+  if (identityRef?.evaluatedAt && normalizeInstant(identityRef.evaluatedAt) > normalizeInstant(input.evaluatedAt)) {
+    issues.push("score company identity upstream evaluatedAt is newer than the canonical input as-of")
+  }
+  const authoritativeInputFingerprint = authoritativeQualificationInputFingerprint(input, issues, "score")
+  if (authoritativeInputFingerprint) {
+    if (artifact.inputFingerprint !== authoritativeInputFingerprint) {
+      issues.push("score authoritative input fingerprint mismatch")
+    }
+    if (decisionBinding?.evaluatorInputFingerprint !== authoritativeInputFingerprint) {
+      issues.push("score decision binding authoritative input fingerprint mismatch")
+    }
+  }
+}
+
+function expectedZhiyinHandoffsForDecision(decision) {
+  if (decision === "REJECTED") return []
+  if (decision === "QUALIFIED_COMPANY") return ["lieying/enrich-buyer-contacts", "zhiyin/form-value-hypothesis"]
+  if (["NURTURE", "OUTREACH_READY", "PRIORITY"].includes(decision)) return ["zhiyin/form-value-hypothesis"]
+  return []
+}
+
+function expectedZhiyinEnrichmentHandoffs(result) {
+  const identity = (result?.evidenceGaps ?? []).some((gap) => gap.pillar === "companyIdentity")
+    || (result?.conflicts ?? []).some((conflict) => conflict.resolution !== "visible")
+  const contact = (result?.evidenceGaps ?? []).some((gap) => gap.pillar === "contactConfidence")
+  return sortedUtf16([
+    ...(identity ? ["lieying/verify-company-identity"] : []),
+    ...(contact ? ["lieying/enrich-buyer-contacts"] : []),
+  ])
+}
+
+function validateZhiyinTerminalEnvelope(output, reasons, label) {
+  const issues = []
+  const data = output?.data
+  if (!data || typeof data !== "object") return [`${label} data must be an object`]
+  if (output.status === "failed" && !output.error) issues.push(`${label} failed output requires an error`)
+  if (output.status !== "failed" && output.error) issues.push(`${label} non-failed output cannot carry an error`)
+  if (output.status === "stopped" || output.status === "failed") {
+    if ((output.evidence_refs ?? []).length > 0) issues.push(`${label} stopped and failed cannot project evidence`)
+    if ((output.next_handoffs ?? []).length > 0) issues.push(`${label} stopped and failed cannot hand off`)
+    if (Object.keys(data).some((key) => !["reasonCode", "summary"].includes(key))) issues.push(`${label} terminal data cannot carry artifacts`)
+    if (output.status === "stopped" && !reasons.has(data.reasonCode)) issues.push(`${label} stopped reasonCode is invalid`)
+  }
+  return issues
+}
+
+export function validateZhiyinScoreOutputSemantics(skillId, output) {
+  if (skillId !== ZHIYIN_SCORE_SKILL_ID) return []
+  const issues = validateZhiyinTerminalEnvelope(output, ZHIYIN_SCORE_STOPPED_REASONS, "score")
+  if (output?.status === "completed" || output?.status === "needs_review") {
+    const artifact = output.data?.artifact
+    if (!artifact) return [...issues, "successful score output requires an artifact"]
+    if ((output.evidence_refs ?? []).length === 0) issues.push("successful score output must project evidence")
+    validateScoreArtifactSemantics(artifact, output.evidence_refs, issues)
+    if (artifact.evaluatorDecisionBinding?.status !== output.status) {
+      issues.push("score output status does not match evaluator decision binding")
+    }
+    if (output.status === "completed" && JSON.stringify(output.next_handoffs ?? []) !== JSON.stringify(["zhiyin/qualify-buyer"])) {
+      issues.push("completed score output requires only qualify-buyer intent")
+    }
+    if (output.status === "needs_review") {
+      const expected = expectedZhiyinEnrichmentHandoffs(artifact)
+      if (!sameSortedIds(output.next_handoffs ?? [], expected)) issues.push("needs_review score handoffs do not match enrichment gaps")
+    }
+  }
+  return issues
+}
+
+export function validateZhiyinQualifyOutputSemantics(skillId, output) {
+  if (skillId !== ZHIYIN_QUALIFY_SKILL_ID) return []
+  const issues = validateZhiyinTerminalEnvelope(output, ZHIYIN_QUALIFY_STOPPED_REASONS, "qualify")
+  if (output?.status === "completed" || output?.status === "needs_review") {
+    const artifact = output.data?.artifact
+    if (!artifact) return [...issues, "successful qualify output requires an artifact"]
+    if ((output.evidence_refs ?? []).length === 0) issues.push("successful qualify output must project evidence")
+    pushSelfBindingIssue(artifact, "zhiyin-qualification", "qualification", issues)
+    if (artifact.version !== ZHIYIN_MODEL_VERSION) issues.push("qualification model version mismatch")
+    const envelopeIds = (output.evidence_refs ?? []).map((ref) => ref.id)
+    if (new Set(envelopeIds).size !== envelopeIds.length) issues.push("duplicate qualification envelope evidence id")
+    if (!sameSortedIds(envelopeIds, artifact.evidenceIds ?? [])) issues.push("qualification artifact and envelope evidence closure mismatch")
+    validateEvidenceByteClosure(artifact.canonicalInput?.evidence, output.evidence_refs, issues, "qualification")
+    const closed = new Set(artifact.evidenceIds ?? [])
+    for (const id of artifact.result?.supportingEvidenceRefs ?? []) if (!closed.has(id)) issues.push(`unresolved qualification supporting evidence id: ${id}`)
+    for (const entry of artifact.result?.ignoredEvidence ?? []) if (entry.reason !== "MISSING_REFERENCE" && !closed.has(entry.id)) issues.push(`unresolved qualification ignored evidence id: ${entry.id}`)
+    const decision = artifact.result?.decision
+    if (output.status === "completed" && decision === "NEEDS_ENRICHMENT") issues.push("completed qualification cannot carry NEEDS_ENRICHMENT")
+    if (output.status === "needs_review" && decision !== "NEEDS_ENRICHMENT") issues.push("needs_review qualification requires NEEDS_ENRICHMENT")
+    const expected = output.status === "completed" ? expectedZhiyinHandoffsForDecision(decision) : expectedZhiyinEnrichmentHandoffs(artifact.result)
+    if (!sameSortedIds(output.next_handoffs ?? [], expected)) issues.push("qualification handoffs do not match adopted decision")
+    const source = artifact.sourceScore
+    const receipt = artifact.scoreBindingReceipt
+    validateScoreBindingReceipt(source, receipt, artifact, issues)
+    if (artifact.result?.scoringModelFingerprint !== ZHIYIN_MODEL_FINGERPRINT) issues.push("qualification model fingerprint mismatch")
+    const input = artifact.canonicalInput
+    if (input && (artifact.tenantId !== input.tenantId || artifact.entityId !== input.companyId)) {
+      issues.push("qualification canonical input scope mismatch")
+    }
+    if (input && receipt?.upstream) {
+      const profileRef = receipt.upstream.profileRef
+      const identityRef = receipt.upstream.companyIdentityRef
+      if (!profileRef || profileRef.tenantId !== input.tenantId || profileRef.entityId !== input.productId
+        || profileRef.version !== input.productQualificationProfileVersion
+        || profileRef.fingerprint !== input.productQualificationProfileFingerprint) {
+        issues.push("qualification profile upstream reference mismatch")
+      }
+      if (profileRef?.effectiveAt && normalizeInstant(profileRef.effectiveAt) > normalizeInstant(input.evaluatedAt)) {
+        issues.push("qualification profile upstream effectiveAt is newer than canonical input as-of")
+      }
+      if (!identityRef || identityRef.tenantId !== input.tenantId || identityRef.entityId !== input.companyId) {
+        issues.push("qualification company identity upstream reference mismatch")
+      }
+      if (identityRef?.evaluatedAt && normalizeInstant(identityRef.evaluatedAt) > normalizeInstant(input.evaluatedAt)) {
+        issues.push("qualification company identity upstream evaluatedAt is newer than canonical input as-of")
+      }
+    }
+    const authoritativeInputFingerprint = authoritativeQualificationInputFingerprint(input, issues, "qualification")
+    if (authoritativeInputFingerprint) {
+      if (artifact.result?.inputFingerprint !== authoritativeInputFingerprint) {
+        issues.push("qualification authoritative input fingerprint mismatch")
+      }
+      if (artifact.scoreProjection?.inputFingerprint !== authoritativeInputFingerprint) {
+        issues.push("qualification score projection authoritative input fingerprint mismatch")
+      }
+      if (artifact.evaluatorDecisionBinding?.evaluatorInputFingerprint !== authoritativeInputFingerprint) {
+        issues.push("qualification decision binding authoritative input fingerprint mismatch")
+      }
+      if (receipt?.scoreProjection?.inputFingerprint !== authoritativeInputFingerprint) {
+        issues.push("qualification score binding receipt authoritative input fingerprint mismatch")
+      }
+      if (receipt?.evaluatorDecisionBinding?.evaluatorInputFingerprint !== authoritativeInputFingerprint) {
+        issues.push("qualification score binding receipt decision binding authoritative input fingerprint mismatch")
+      }
+    }
+  }
+  return issues
+}
+
+export function validateZhiyinScoreInputSemantics(skillId, input) {
+  if (skillId !== ZHIYIN_SCORE_SKILL_ID) return []
+  const issues = []
+  const data = input?.data
+  const context = input?.context
+  if (!data || !context) return ["score input context/data are required"]
+  const qualification = data.qualification_input
+  const profileRef = data.profile_ref
+  const profileArtifact = data.profile_artifact
+  const identityRef = data.company_identity_ref
+  const identityArtifact = data.company_identity_artifact
+  const envelope = input.evidence_refs ?? []
+  const inputEvidence = qualification?.evidence ?? []
+  const inputIds = inputEvidence.map((entry) => entry.id)
+  if (new Set(inputIds).size !== inputIds.length) issues.push("score input evaluator evidence ids must be unique")
+  if (!sameSortedIds(inputIds, envelope.map((ref) => ref.id))) issues.push("score input evidence closure mismatch")
+  validateEvidenceByteClosure(inputEvidence, envelope, issues, "score input")
+  if (envelope.some((ref) => ref.tenant_id !== context.tenant_id)) issues.push("score input evidence tenant mismatch")
+  if (qualification?.tenantId !== context.tenant_id || qualification?.companyId !== refValue(identityRef, "entity_id", "entityId")) issues.push("score input scope mismatch")
+  if (!context.as_of) issues.push("score input context as-of is required")
+  else if (normalizeInstant(context.as_of) !== normalizeInstant(qualification?.evaluatedAt)) issues.push("score input context as-of does not bind qualification evaluatedAt")
+  if (!context.product_profile_version) issues.push("score input context profile version is required")
+  else if (context.product_profile_version !== qualification?.productQualificationProfileVersion
+    || context.product_profile_version !== refValue(profileRef, "version")) issues.push("score input context profile version does not bind qualification/profile reference")
+  if (!context.product_profile_fingerprint) issues.push("score input context profile fingerprint is required")
+  else if (context.product_profile_fingerprint !== qualification?.productQualificationProfileFingerprint
+    || context.product_profile_fingerprint !== refValue(profileRef, "fingerprint")) issues.push("score input context profile fingerprint does not bind qualification/profile reference")
+  validateFutureEvidence(inputEvidence, qualification?.evaluatedAt, issues, "score input evidence")
+  validateFutureEvidence(envelope, context.as_of ?? qualification?.evaluatedAt, issues, "score input envelope evidence")
+  if (profileRef && profileArtifact) {
+    if (refValue(profileRef, "tenant_id", "tenantId") !== context.tenant_id
+      || refValue(profileRef, "entity_id", "entityId") !== qualification?.productId
+      || refValue(profileRef, "version") !== qualification?.productQualificationProfileVersion
+      || refValue(profileRef, "fingerprint") !== qualification?.productQualificationProfileFingerprint) {
+      issues.push("score input profile reference identity mismatch")
+    }
+    if (profileArtifact.tenantId !== refValue(profileRef, "tenant_id", "tenantId")
+      || profileArtifact.productId !== refValue(profileRef, "entity_id", "entityId")
+      || profileArtifact.profileVersion !== refValue(profileRef, "version")
+      || profileArtifact.profileFingerprint !== refValue(profileRef, "fingerprint")) {
+      issues.push("score input profile artifact identity mismatch")
+    }
+    if (refValue(profileRef, "content_fingerprint", "contentFingerprint") !== computeCanonicalFingerprint(profileArtifact)) issues.push("score input profile content fingerprint mismatch")
+    const profileAsOf = context.as_of ?? qualification?.evaluatedAt
+    if (profileArtifact.effectiveAt && profileAsOf && normalizeInstant(profileArtifact.effectiveAt) > normalizeInstant(profileAsOf)) {
+      issues.push("score input Xiwei profile effectiveAt is newer than invocation as-of")
+    }
+    if (refValue(profileRef, "effective_at", "effectiveAt") && profileArtifact.effectiveAt
+      && normalizeInstant(refValue(profileRef, "effective_at", "effectiveAt")) !== normalizeInstant(profileArtifact.effectiveAt)) {
+      issues.push("score input profile effectiveAt reference mismatch")
+    }
+  } else {
+    issues.push("score input profile reference and artifact are required")
+  }
+  if (identityRef && identityArtifact) {
+    const identityFingerprint = computeCanonicalFingerprint(artifactContent(identityArtifact))
+    if (identityArtifact.fingerprint !== identityFingerprint || identityArtifact.contentFingerprint !== identityFingerprint) issues.push("score input company identity native fingerprint mismatch")
+    const identityMappings = [
+      ["artifact_id", "artifactId"], ["artifact_type", "artifactType"], ["schema_version", "schemaVersion"],
+      ["version", "version"], ["fingerprint", "fingerprint"], ["content_fingerprint", "contentFingerprint"],
+      ["tenant_id", "tenantId"], ["entity_id", "entityId"],
+    ]
+    for (const [snake, camel] of identityMappings) {
+      if (refValue(identityRef, snake, camel) !== identityArtifact[camel]) issues.push("score input company identity reference mismatch")
+    }
+    if (identityArtifact.tenantId !== context.tenant_id
+      || identityArtifact.entityId !== qualification?.companyId
+      || identityArtifact.resolvedCompanyId !== qualification?.companyId
+      || refValue(identityRef, "tenant_id", "tenantId") !== context.tenant_id
+      || refValue(identityRef, "entity_id", "entityId") !== qualification?.companyId) {
+      issues.push("score input company identity scope mismatch")
+    }
+    const closed = new Set(inputIds)
+    for (const id of identityArtifact.evidenceIds ?? []) if (!closed.has(id)) issues.push(`score input unresolved identity evidence id: ${id}`)
+    const evaluation = identityArtifact.evaluation
+    const referencedIdentityEvidenceIds = [
+      ...(evaluation?.components ?? []).flatMap((component) => [
+        ...(component?.evidenceRefs ?? []),
+        ...(component?.ignoredEvidence ?? []).map((entry) => entry?.id),
+      ]),
+      ...(evaluation?.conflicts ?? []).flatMap((conflict) => conflict?.evidenceIds ?? []),
+      ...(evaluation?.evidenceGaps ?? []).flatMap((gap) => gap?.evidenceRefs ?? []),
+      ...(evaluation?.supportingEvidenceIds ?? []),
+      ...(evaluation?.ignoredEvidenceIds ?? []),
+      ...(evaluation?.unmappedFacts ?? []).flatMap((fact) => fact?.evidenceRefs ?? []),
+    ]
+    for (const id of referencedIdentityEvidenceIds) if (!closed.has(id)) issues.push(`score input unresolved identity evaluation evidence id: ${id}`)
+    const identityAsOf = context.as_of ?? qualification?.evaluatedAt
+    if (identityArtifact.evaluatedAt && identityAsOf && normalizeInstant(identityArtifact.evaluatedAt) > normalizeInstant(identityAsOf)) {
+      issues.push("score input Lieying company identity evaluatedAt is newer than invocation as-of")
+    }
+    if (refValue(identityRef, "evaluated_at", "evaluatedAt") && identityArtifact.evaluatedAt
+      && normalizeInstant(refValue(identityRef, "evaluated_at", "evaluatedAt")) !== normalizeInstant(identityArtifact.evaluatedAt)) {
+      issues.push("score input company identity evaluatedAt reference mismatch")
+    }
+  } else {
+    issues.push("score input company identity reference and artifact are required")
+  }
+  return issues
+}
+
+export function validateZhiyinQualifyInputSemantics(skillId, input) {
+  if (skillId !== ZHIYIN_QUALIFY_SKILL_ID) return []
+  const issues = []
+  const score = input?.data?.score_artifact
+  if (!score) return ["qualify input score artifact is required"]
+  if (score.tenantId !== input?.context?.tenant_id) issues.push("qualify input score tenant mismatch")
+  if (!sameSortedIds(score.evidenceIds ?? [], (input.evidence_refs ?? []).map((ref) => ref.id))) issues.push("qualify input evidence closure mismatch")
+  validateScoreArtifactSemantics(score, input.evidence_refs, issues)
+  return issues
+}
+
 function canReach(graph, starts, goal) {
   const queue = [...starts]
   const visited = new Set()
@@ -423,6 +949,14 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
               fail("FIXTURE_INPUT_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${inputSemanticIssues.join("; ")}`)
             }
           }
+        }
+        if (skillId === ZHIYIN_SCORE_SKILL_ID) {
+          const semanticIssues = validateZhiyinScoreOutputSemantics(skillId, fixture)
+          if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
+        }
+        if (skillId === ZHIYIN_QUALIFY_SKILL_ID) {
+          const semanticIssues = validateZhiyinQualifyOutputSemantics(skillId, fixture)
+          if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
         }
         if (fixture.skill_id !== skillId) fail("FIXTURE_SKILL_MISMATCH", `${skillId}/${fixtureFile}`)
         if (fixtureFile === "success.json" && fixture.status !== "completed") fail("INVALID_SUCCESS_FIXTURE", skillId)

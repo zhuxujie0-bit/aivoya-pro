@@ -1,13 +1,22 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import test from "node:test"
 import Ajv2020 from "ajv/dist/2020.js"
 import addFormats from "ajv-formats"
+import { canonicalizeQualificationV21Input } from "@aivoya/contracts"
 
 import { validateAgentContracts } from "../scripts/validate-agent-contracts.mjs"
-import { validateLieyingVerifyInputSemantics, validateLieyingVerifyOutputSemantics } from "../scripts/validate-agent-contracts.mjs"
+import {
+  validateLieyingVerifyInputSemantics,
+  validateLieyingVerifyOutputSemantics,
+  validateZhiyinQualifyInputSemantics,
+  validateZhiyinQualifyOutputSemantics,
+  validateZhiyinScoreInputSemantics,
+  validateZhiyinScoreOutputSemantics,
+} from "../scripts/validate-agent-contracts.mjs"
 
 const packageRoot = path.resolve(import.meta.dirname, "..")
 
@@ -29,6 +38,27 @@ async function replace(root, relativePath, before, after) {
   await writeFile(file, source.replace(before, after))
 }
 
+function stableCanonicalValue(value) {
+  if (Array.isArray(value)) return value.map(stableCanonicalValue)
+  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stableCanonicalValue(value[key])]))
+  return value
+}
+
+function fingerprint(value) {
+  return createHash("sha256").update(JSON.stringify(stableCanonicalValue(value)), "utf8").digest("hex")
+}
+
+function authoritativeInputFingerprint(value) {
+  return fingerprint(canonicalizeQualificationV21Input(value))
+}
+
+function resignArtifact(artifact, prefix) {
+  const content = { ...artifact }
+  for (const field of ["artifactId", "artifactType", "schemaVersion", "version", "fingerprint", "contentFingerprint", "tenantId", "entityId"]) delete content[field]
+  const value = fingerprint(content)
+  return { ...artifact, artifactId: `${prefix}:${value}`, fingerprint: value, contentFingerprint: value }
+}
+
 async function lieyingOutputValidator() {
   const ajv = new Ajv2020({ allErrors: true, strict: true })
   addFormats(ajv)
@@ -46,7 +76,24 @@ async function lieyingOutputValidator() {
 test("validates the complete eight-agent, twenty-four-skill library", async () => {
   const result = await validateAgentContracts({ root: packageRoot })
 
-  assert.deepEqual(result, { agentCount: 8, skillCount: 24, fixtureCount: 48, sharedSchemaCount: 12 })
+  assert.deepEqual(result, { agentCount: 8, skillCount: 24, fixtureCount: 48, sharedSchemaCount: 14 })
+})
+
+test("loads Zhiyin authority from built contracts without buyer source or transpiler runtime", async () => {
+  const validatorSource = await readFile(
+    path.join(packageRoot, "scripts", "validate-agent-contracts.mjs"),
+    "utf8",
+  )
+  const packageJson = JSON.parse(await readFile(path.join(packageRoot, "package.json"), "utf8"))
+  const sourceTranspilerDependency = ["t", "sx"].join("")
+
+  assert.match(validatorSource, /@aivoya\/contracts/)
+  assert.equal(validatorSource.includes("buyer-qualification"), false)
+  assert.equal(validatorSource.includes(sourceTranspilerDependency), false)
+  assert.equal(packageJson.dependencies[sourceTranspilerDependency], undefined)
+  assert.equal(packageJson.dependencies["@aivoya/contracts"], "0.0.0")
+  assert.match(packageJson.scripts.prevalidate, /@aivoya\/contracts/)
+  assert.match(packageJson.scripts.pretest, /@aivoya\/contracts/)
 })
 
 test("requires completed build-profile results to use the V2.2 profile reference contract", async () => {
@@ -129,18 +176,18 @@ test("rejects undeclared handoff targets", async () => {
   })
 })
 
-test("rejects outreach-ready qualification when a hard threshold fails", async () => {
+test("requires the qualify-buyer success fixture to bind a sealed V2.1 qualification artifact", async () => {
   await withContractCopy(async (root) => {
     await replace(
       root,
       "agents/zhiyin/skills/qualify-buyer/fixtures/success.json",
-      '"contact_confidence": 76',
-      '"contact_confidence": 59',
+      '"artifactType": "buyer_qualification"',
+      '"artifactType": "buyer_opportunity_score"',
     )
 
     await assert.rejects(
       validateAgentContracts({ root }),
-      /FIXTURE_SCHEMA_INVALID.*qualify-buyer.*contact_confidence/,
+      /FIXTURE_SCHEMA_INVALID.*qualify-buyer.*artifactType/,
     )
   })
 })
@@ -334,4 +381,217 @@ test("enforces sorted unique Lieying Candidate raw evidence IDs at the Agent inp
     data: { candidate_artifact: { raw_evidence_ids: ["raw-a"] } },
     evidence_refs: [],
   }).join(";"), /exactly close/)
+})
+
+test("enforces Zhiyin public score and qualify semantic bindings", async () => {
+  const scoreRoot = path.join(packageRoot, "agents", "zhiyin", "skills", "score-buyer-opportunity", "fixtures")
+  const qualifyRoot = path.join(packageRoot, "agents", "zhiyin", "skills", "qualify-buyer", "fixtures")
+  const score = JSON.parse(await readFile(path.join(scoreRoot, "success.json"), "utf8"))
+  const qualify = JSON.parse(await readFile(path.join(qualifyRoot, "success.json"), "utf8"))
+  const scoreStop = JSON.parse(await readFile(path.join(scoreRoot, "stop.json"), "utf8"))
+  const qualifyStop = JSON.parse(await readFile(path.join(qualifyRoot, "stop.json"), "utf8"))
+
+  assert.deepEqual(validateZhiyinScoreOutputSemantics(score.skill_id, score), [])
+  assert.deepEqual(validateZhiyinQualifyOutputSemantics(qualify.skill_id, qualify), [])
+  assert.deepEqual(validateZhiyinScoreOutputSemantics(scoreStop.skill_id, scoreStop), [])
+  assert.deepEqual(validateZhiyinQualifyOutputSemantics(qualifyStop.skill_id, qualifyStop), [])
+
+  const duplicateEnvelope = structuredClone(score)
+  duplicateEnvelope.evidence_refs.push(structuredClone(score.evidence_refs[0]))
+  assert.match(validateZhiyinScoreOutputSemantics(score.skill_id, duplicateEnvelope).join(";"), /duplicate score envelope evidence id/)
+
+  const nativeFingerprintPoison = structuredClone(score)
+  nativeFingerprintPoison.data.artifact.upstream.companyIdentityRef.fingerprint = "0".repeat(64)
+  assert.match(validateZhiyinScoreOutputSemantics(score.skill_id, nativeFingerprintPoison).join(";"), /score artifact fingerprints|company identity upstream reference/)
+
+  const coordinatedInputClaimResign = structuredClone(score)
+  coordinatedInputClaimResign.data.artifact.canonicalInput.evidence[0].claim = "Coordinated claim drift."
+  coordinatedInputClaimResign.evidence_refs[0].claim = "Coordinated claim drift."
+  coordinatedInputClaimResign.data.artifact = resignArtifact(coordinatedInputClaimResign.data.artifact, "zhiyin-score")
+  assert.match(
+    validateZhiyinScoreOutputSemantics(score.skill_id, coordinatedInputClaimResign).join(";"),
+    /authoritative input fingerprint/,
+  )
+
+  const rawEvidenceOrderPoison = structuredClone(score)
+  const firstEvidence = rawEvidenceOrderPoison.data.artifact.canonicalInput.evidence[0]
+  const secondEvidence = { ...firstEvidence, id: "ev-2", sourceId: "source-2", claim: "Second evidence." }
+  rawEvidenceOrderPoison.data.artifact.canonicalInput.evidence = [secondEvidence, firstEvidence]
+  rawEvidenceOrderPoison.evidence_refs = [
+    { ...rawEvidenceOrderPoison.evidence_refs[0], id: "ev-2", source_id: "source-2", claim: "Second evidence." },
+    rawEvidenceOrderPoison.evidence_refs[0],
+  ]
+  rawEvidenceOrderPoison.data.artifact.evidenceIds = ["ev-1", "ev-2"]
+  const authorityFingerprint = authoritativeInputFingerprint(rawEvidenceOrderPoison.data.artifact.canonicalInput)
+  const rawFingerprint = fingerprint(rawEvidenceOrderPoison.data.artifact.canonicalInput)
+  assert.notEqual(rawFingerprint, authorityFingerprint)
+  rawEvidenceOrderPoison.data.artifact.inputFingerprint = rawFingerprint
+  rawEvidenceOrderPoison.data.artifact.evaluatorDecisionBinding.evaluatorInputFingerprint = rawFingerprint
+  rawEvidenceOrderPoison.data.artifact = resignArtifact(rawEvidenceOrderPoison.data.artifact, "zhiyin-score")
+  assert.match(
+    validateZhiyinScoreOutputSemantics(score.skill_id, rawEvidenceOrderPoison).join(";"),
+    /authoritative input fingerprint/,
+  )
+
+  const coordinatedQualificationClaimResign = structuredClone(qualify)
+  coordinatedQualificationClaimResign.data.artifact.canonicalInput.evidence[0].claim = "Coordinated qualification claim drift."
+  coordinatedQualificationClaimResign.data.artifact.scoreBindingReceipt.canonicalInput.evidence[0].claim = "Coordinated qualification claim drift."
+  coordinatedQualificationClaimResign.evidence_refs[0].claim = "Coordinated qualification claim drift."
+  coordinatedQualificationClaimResign.data.artifact = resignArtifact(
+    coordinatedQualificationClaimResign.data.artifact,
+    "zhiyin-qualification",
+  )
+  assert.match(
+    validateZhiyinQualifyOutputSemantics(qualify.skill_id, coordinatedQualificationClaimResign).join(";"),
+    /qualification authoritative input fingerprint/,
+  )
+
+  const sourceScoreCanonicalDrift = structuredClone(qualify)
+  sourceScoreCanonicalDrift.data.artifact.scoreBindingReceipt.canonicalInput.companyId = "company-rebound"
+  const receiptContent = { ...sourceScoreCanonicalDrift.data.artifact.scoreBindingReceipt }
+  for (const field of ["receiptId", "schemaVersion", "fingerprint"]) delete receiptContent[field]
+  const receiptFingerprint = fingerprint(receiptContent)
+  sourceScoreCanonicalDrift.data.artifact.scoreBindingReceipt = {
+    ...receiptContent,
+    receiptId: `zhiyin-score-binding-receipt:${receiptFingerprint}`,
+    schemaVersion: "zhiyin-score-binding-receipt/v1",
+    fingerprint: receiptFingerprint,
+  }
+  assert.match(validateZhiyinQualifyOutputSemantics(
+    qualify.skill_id,
+    sourceScoreCanonicalDrift,
+  ).join(";"), /source score identity|score binding receipt|canonical input|replay/)
+
+  const evidenceKindDrift = structuredClone(score)
+  evidenceKindDrift.evidence_refs[0].reference_kind = "knowledge_evidence"
+  assert.match(validateZhiyinScoreOutputSemantics(
+    score.skill_id,
+    evidenceKindDrift,
+  ).join(";"), /full AgentEvidenceRef bytes/)
+
+  const scoreNamespaceReceipt = structuredClone(qualify)
+  scoreNamespaceReceipt.data.artifact.scoreBindingReceipt.schemaVersion = "buyer-opportunity-score/v1"
+  assert.match(validateZhiyinQualifyOutputSemantics(
+    qualify.skill_id,
+    scoreNamespaceReceipt,
+  ).join(";"), /score binding receipt|canonical content/)
+
+  const scoreEvidenceByteDrift = structuredClone(score)
+  scoreEvidenceByteDrift.evidence_refs[0].claim = "tampered claim"
+  assert.match(validateZhiyinScoreOutputSemantics(
+    score.skill_id,
+    scoreEvidenceByteDrift,
+  ).join(";"), /full AgentEvidenceRef bytes/)
+
+  const qualifyEvidenceByteDrift = structuredClone(qualify)
+  qualifyEvidenceByteDrift.evidence_refs[0].captured_at = "2026-08-11T00:00:00.000Z"
+  assert.match(validateZhiyinQualifyOutputSemantics(
+    qualify.skill_id,
+    qualifyEvidenceByteDrift,
+  ).join(";"), /full AgentEvidenceRef bytes/)
+
+  const scoreCriticalPresenceDrift = structuredClone(score)
+  scoreCriticalPresenceDrift.data.artifact.canonicalInput.evidence[0].critical = false
+  delete scoreCriticalPresenceDrift.evidence_refs[0].critical
+  assert.match(validateZhiyinScoreOutputSemantics(
+    score.skill_id,
+    scoreCriticalPresenceDrift,
+  ).join(";"), /full AgentEvidenceRef bytes/)
+
+  const qualifyCriticalPresenceDrift = structuredClone(qualify)
+  qualifyCriticalPresenceDrift.data.artifact.canonicalInput.evidence[0].critical = false
+  delete qualifyCriticalPresenceDrift.evidence_refs[0].critical
+  assert.match(validateZhiyinQualifyOutputSemantics(
+    qualify.skill_id,
+    qualifyCriticalPresenceDrift,
+  ).join(";"), /full AgentEvidenceRef bytes/)
+
+  const scoreStatusDrift = structuredClone(score)
+  scoreStatusDrift.data.artifact.evaluatorDecisionBinding.status = "needs_review"
+  assert.match(validateZhiyinScoreOutputSemantics(score.skill_id, scoreStatusDrift).join(";"), /status does not match evaluator decision binding/)
+
+  const futureEvidence = structuredClone(score)
+  futureEvidence.data.artifact.canonicalInput.evidence[0].capturedAt = "2026-08-14T00:00:00.001Z"
+  assert.match(validateZhiyinScoreOutputSemantics(score.skill_id, futureEvidence).join(";"), /future capturedAt/)
+
+  const completedNeedsReview = structuredClone(qualify)
+  completedNeedsReview.data.artifact.result.decision = "NEEDS_ENRICHMENT"
+  assert.match(validateZhiyinQualifyOutputSemantics(qualify.skill_id, completedNeedsReview).join(";"), /completed qualification cannot carry NEEDS_ENRICHMENT/)
+
+  const reviewWithCompletedDecision = structuredClone(qualify)
+  reviewWithCompletedDecision.status = "needs_review"
+  reviewWithCompletedDecision.data.artifact.result.decision = "PRIORITY"
+  assert.match(validateZhiyinQualifyOutputSemantics(qualify.skill_id, reviewWithCompletedDecision).join(";"), /needs_review qualification requires NEEDS_ENRICHMENT/)
+
+  const failedWithArtifact = structuredClone(qualify)
+  failedWithArtifact.status = "failed"
+  failedWithArtifact.data = { artifact: qualify.data.artifact, summary: "unsafe" }
+  failedWithArtifact.evidence_refs = []
+  failedWithArtifact.next_handoffs = []
+  failedWithArtifact.error = { code: "FAILED", message: "safe", retryable: false }
+  assert.match(validateZhiyinQualifyOutputSemantics(qualify.skill_id, failedWithArtifact).join(";"), /terminal data cannot carry artifacts/)
+
+  assert.ok(qualify.data.artifact.canonicalInput, "qualification output must carry canonical V2.1 input for authority binding")
+
+  const validScoreInput = {
+    context: {
+      tenant_id: score.data.artifact.tenantId,
+      as_of: score.data.artifact.evaluatedAt,
+      product_profile_version: score.data.artifact.productQualificationProfileVersion,
+      product_profile_fingerprint: score.data.artifact.productQualificationProfileFingerprint,
+    },
+    data: {
+      profile_ref: score.data.artifact.upstream.profileRef,
+      profile_artifact: {},
+      company_identity_ref: score.data.artifact.upstream.companyIdentityRef,
+      company_identity_artifact: {},
+      qualification_input: score.data.artifact.canonicalInput,
+    },
+    evidence_refs: score.evidence_refs,
+  }
+  // The compact public fixture does not carry the full Xiwei/Lieying payloads;
+  // input validators therefore report the intentionally absent content rather
+  // than silently treating the output identity refs as authoritative.
+  assert.match(validateZhiyinScoreInputSemantics(score.skill_id, validScoreInput).join(";"), /profile content fingerprint|native fingerprint/)
+  const scoreInputCriticalPresenceDrift = structuredClone(validScoreInput)
+  scoreInputCriticalPresenceDrift.data.qualification_input.evidence[0].critical = false
+  delete scoreInputCriticalPresenceDrift.evidence_refs[0].critical
+  assert.match(validateZhiyinScoreInputSemantics(
+    score.skill_id,
+    scoreInputCriticalPresenceDrift,
+  ).join(";"), /full AgentEvidenceRef bytes/)
+  const contextAsOfDrift = structuredClone(validScoreInput)
+  contextAsOfDrift.context.as_of = "2026-08-15T00:00:00.000Z"
+  assert.match(validateZhiyinScoreInputSemantics(score.skill_id, contextAsOfDrift).join(";"), /as-of|as_of/)
+
+  const contextProfileDrift = structuredClone(validScoreInput)
+  contextProfileDrift.context.product_profile_version = "profile/other"
+  assert.match(validateZhiyinScoreInputSemantics(score.skill_id, contextProfileDrift).join(";"), /context profile|profile.*binding/)
+
+  const futureUpstream = structuredClone(validScoreInput)
+  futureUpstream.data.profile_artifact = { effectiveAt: "2026-08-15T00:00:00.000Z" }
+  futureUpstream.data.company_identity_artifact = { evaluatedAt: "2026-08-15T00:00:00.000Z" }
+  assert.match(validateZhiyinScoreInputSemantics(score.skill_id, futureUpstream).join(";"), /future.*effectiveAt|future.*evaluatedAt|newer.*as-of/)
+  assert.deepEqual(validateZhiyinQualifyInputSemantics(qualify.skill_id, {
+    context: { tenant_id: qualify.data.artifact.tenantId },
+    data: { score_artifact: score.data.artifact },
+    evidence_refs: qualify.evidence_refs,
+  }), [])
+})
+
+test("keeps Zhiyin Skill documents delegated to the authoritative V2.1 evaluator", async () => {
+  const files = [
+    path.join(packageRoot, "agents", "zhiyin", "skills", "score-buyer-opportunity", "SKILL.md"),
+    path.join(packageRoot, "agents", "zhiyin", "skills", "qualify-buyer", "SKILL.md"),
+  ]
+  const source = (await Promise.all(files.map((file) => readFile(file, "utf8")))).join("\n")
+  assert.match(source, /qualification-v2\.1\/2\.1\.0/)
+  assert.match(source, /evaluator/)
+  for (const literal of [
+    "35%", "25%", "20%", "12 points", "8 points", "5 points", "3 points", "2 points",
+    "at least 70", "at least 75", "at least 60", "at least 80", "at least 65",
+    "90 days", "180 days", "365 days",
+  ]) {
+    assert.equal(source.includes(literal), false, `copied scoring literal: ${literal}`)
+  }
 })

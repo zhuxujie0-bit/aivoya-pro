@@ -2,6 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "zhiyin/qualify-buyer input",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" }
+    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["score_artifact"],
+          "properties": {
+            "score_artifact": { "$ref": "https://aivoya.local/agent-contracts/zhiyin-buyer-opportunity-score.schema.json" }
+          }
+        }
+      }
+    }
   ]
 }
