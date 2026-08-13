@@ -48,6 +48,38 @@ export type CommitExtractionInput = Readonly<{
   entries: readonly ExtractionKnowledgeInput[]
 }>
 
+export type ReadExtractionEvidenceInput = Readonly<{
+  parseJobId: string
+  productId: string
+  productFileId: string
+}>
+
+export type ReadExtractionEvidenceResult = Readonly<{
+  tenantId: string
+  productId: string
+  productFileId: string
+  parseJobId: string
+  versions: readonly Readonly<{
+    id: string
+    entryId: string
+    dimension: KnowledgeDimension
+    title: string
+    body: string
+    confidence: number
+    origin: 'AI_EXTRACTED' | 'HUMAN_REVISED' | 'ROLLBACK'
+    createdAt: Date
+    evidence: readonly Readonly<{
+      id: string
+      productFileId: string
+      locator: KnowledgeEvidenceLocator
+      excerpt: string
+      excerptSha256: string
+      confidence: number
+      createdAt: Date
+    }>[]
+  }>[]
+}>
+
 export type KnowledgeStoreErrorCode =
   | 'KNOWLEDGE_NOT_FOUND'
   | 'KNOWLEDGE_VERSION_CONFLICT'
@@ -150,6 +182,111 @@ export class KnowledgeStore {
       metadata: { parseJobId: input.parseJobId, versionIds },
     })
     return extractionResult(input, versionIds, false)
+  }
+
+  async readExtractionEvidence(
+    tx: Prisma.TransactionClient,
+    input: ReadExtractionEvidenceInput,
+  ): Promise<ReadExtractionEvidenceResult> {
+    const [source] = await tx.$queryRaw<Array<{
+      id: string
+      tenantId: string
+      productId: string
+      productFileId: string
+      fileProductId: string
+      fileStatus: string
+      fileDeletedAt: Date | null
+    }>>`
+      SELECT pj.id,
+             pj.tenant_id AS "tenantId",
+             pj.product_id AS "productId",
+             pj.product_file_id AS "productFileId",
+             pf.product_id AS "fileProductId",
+             pf.status::text AS "fileStatus",
+             pf.deleted_at AS "fileDeletedAt"
+      FROM parse_jobs pj
+      JOIN products p
+        ON p.tenant_id = pj.tenant_id AND p.id = pj.product_id
+      JOIN product_files pf
+        ON pf.tenant_id = pj.tenant_id AND pf.id = pj.product_file_id
+      WHERE pj.tenant_id = app_private.current_tenant_id()
+        AND pj.id = ${input.parseJobId}::uuid
+      FOR UPDATE OF pj, pf
+    `
+    if (!source) throw new KnowledgeStoreError('KNOWLEDGE_EXTRACTION_SOURCE_NOT_FOUND')
+    if (source.productId !== input.productId
+      || source.productFileId !== input.productFileId
+      || source.fileProductId !== source.productId
+      || source.fileStatus === 'DELETED'
+      || source.fileDeletedAt !== null) {
+      throw new KnowledgeStoreError('KNOWLEDGE_EXTRACTION_SOURCE_MISMATCH')
+    }
+
+    const versions = await tx.knowledgeVersion.findMany({
+      where: { tenantId: source.tenantId, sourceParseJobId: input.parseJobId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        entryId: true,
+        title: true,
+        body: true,
+        confidence: true,
+        origin: true,
+        createdAt: true,
+        entry: { select: { productId: true, dimension: true } },
+        evidence: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            productFileId: true,
+            locatorType: true,
+            pageNumber: true,
+            slideNumber: true,
+            sheetName: true,
+            cellRange: true,
+            startOffset: true,
+            endOffset: true,
+            startMs: true,
+            endMs: true,
+            excerpt: true,
+            excerptSha256: true,
+            confidence: true,
+            createdAt: true,
+          },
+        },
+      },
+    })
+    if (versions.length === 0) throw new KnowledgeStoreError('KNOWLEDGE_EXTRACTION_SOURCE_NOT_FOUND')
+    if (versions.some((version) => version.entry.productId !== input.productId
+      || version.evidence.some((evidence) => evidence.productFileId !== input.productFileId))) {
+      throw new KnowledgeStoreError('KNOWLEDGE_EXTRACTION_SOURCE_MISMATCH')
+    }
+
+    return {
+      tenantId: source.tenantId,
+      productId: input.productId,
+      productFileId: input.productFileId,
+      parseJobId: input.parseJobId,
+      versions: versions.map((version) => ({
+        id: version.id,
+        entryId: version.entryId,
+        dimension: version.entry.dimension,
+        title: version.title,
+        body: version.body,
+        confidence: version.confidence,
+        origin: version.origin,
+        createdAt: version.createdAt,
+        evidence: version.evidence.map((evidence) => ({
+          id: evidence.id,
+          productFileId: evidence.productFileId,
+          locator: evidenceLocator(evidence),
+          excerpt: evidence.excerpt,
+          excerptSha256: evidence.excerptSha256,
+          confidence: evidence.confidence,
+          createdAt: evidence.createdAt,
+        })),
+      })),
+    }
   }
 
   async get(tx: Prisma.TransactionClient, id: string) {
