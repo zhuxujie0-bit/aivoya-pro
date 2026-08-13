@@ -10,9 +10,12 @@ import {
   agentSkillInputSchema,
   agentSkillResultSchema,
   agentToolErrorSchema,
+  computeAgentCanonicalFingerprint,
+  computeAgentInputFingerprint,
   fromAgentSkillResultManifest,
   sanitizeAgentErrorMessage,
   skillResultStatusSchema,
+  toSafeAgentInputSnapshot,
   toAgentSkillResultManifest,
   toQualificationV2EvidenceRef,
 } from '../index.js'
@@ -77,6 +80,47 @@ function completedResult() {
 function evidenceRefs(count: number) {
   return Array.from({ length: count }, (_, i) => ({ ...VALID_EVIDENCE_REF, id: `evidence-${i}` }))
 }
+
+describe('agent canonical fingerprints', () => {
+  it('produces the same content fingerprint for equivalent object key ordering', () => {
+    expect(computeAgentCanonicalFingerprint({
+      b: 2,
+      a: 1,
+      nested: { z: 3, y: 4 },
+      rows: [{ b: 2, a: 1 }],
+    })).toBe('0bcacfcfe675458d74de1fb61d5a7bbd98425efc6794b518fe6b6466ae8aedfa')
+    expect(computeAgentCanonicalFingerprint({
+      rows: [{ a: 1, b: 2 }],
+      nested: { y: 4, z: 3 },
+      a: 1,
+      b: 2,
+    })).toBe('0bcacfcfe675458d74de1fb61d5a7bbd98425efc6794b518fe6b6466ae8aedfa')
+  })
+
+  it('normalizes replay-mutable input identity before hashing', () => {
+    const safe = toSafeAgentInputSnapshot({
+      ...VALID_INPUT,
+      context: {
+        ...VALID_INPUT.context,
+        asOf: '2026-08-12T16:00:00.000+08:00',
+      },
+    })
+
+    expect(safe.context).toEqual({
+      tenantId: TENANT_ID,
+      actorId: ACTOR_ID,
+      agentId: 'lieying',
+      productProfileVersion: 'profile/1',
+      productProfileFingerprint: FINGERPRINT,
+      asOf: NOW,
+    })
+    expect(computeAgentInputFingerprint(safe)).toBe(computeAgentInputFingerprint(
+      toSafeAgentInputSnapshot(VALID_INPUT),
+    ))
+    expect(computeAgentInputFingerprint({ ...safe, data: { query: 'changed', region: 'US' } }))
+      .not.toBe(computeAgentInputFingerprint(safe))
+  })
+})
 
 describe('agent runtime contract API surface', () => {
   it('exports frozen agent and skill id constants', () => {

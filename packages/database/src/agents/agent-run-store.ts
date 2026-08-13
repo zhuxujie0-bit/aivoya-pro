@@ -3,10 +3,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
   AGENT_IDS,
   AGENT_SKILL_IDS,
+  agentStableStringify,
   agentEvidenceRefSchema,
   agentSkillInputSchema,
   agentSkillResultSchema,
+  computeAgentCanonicalFingerprint,
+  computeAgentInputFingerprint as computeSharedAgentInputFingerprint,
   sanitizeAgentErrorMessage,
+  toSafeAgentInputSnapshot as toSharedSafeAgentInputSnapshot,
   type AgentEvidenceRef,
   type AgentSkillInput,
   type AgentSkillResult,
@@ -52,27 +56,6 @@ type TerminalStatus = (typeof TERMINAL_STATUSES)[number]
 
 const SNAPSHOT_LIMIT_BYTES = 1_048_576
 
-// ---------------------------------------------------------------------------
-// Canonical JSON helpers
-// ---------------------------------------------------------------------------
-
-function sortKeysRecursively(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortKeysRecursively)
-  if (value !== null && typeof value === 'object') {
-    const source = value as Record<string, unknown>
-    const sorted: Record<string, unknown> = {}
-    for (const key of Object.keys(source).sort()) {
-      sorted[key] = sortKeysRecursively(source[key])
-    }
-    return sorted
-  }
-  return value
-}
-
-function stableStringify(value: unknown): string {
-  return JSON.stringify(sortKeysRecursively(value))
-}
-
 function sha256Hex(value: string): string {
   return createHash('sha256').update(value, 'utf8').digest('hex')
 }
@@ -82,12 +65,12 @@ function sha256Hex(value: string): string {
  * stable key ordering. Array order stays significant.
  */
 export function computeAgentArtifactFingerprint(canonicalJson: unknown): string {
-  return sha256Hex(stableStringify(canonicalJson))
+  return computeAgentCanonicalFingerprint(canonicalJson)
 }
 
 /** Fingerprint of the provider-neutral safe input snapshot. */
 export function computeAgentInputFingerprint(snapshot: unknown): string {
-  return sha256Hex(stableStringify(snapshot))
+  return computeSharedAgentInputFingerprint(snapshot)
 }
 
 function normalizeInstant(value: string): string {
@@ -115,16 +98,7 @@ function normalizeEvidenceRefs(refs: readonly AgentEvidenceRef[]): AgentEvidence
  * UTC milliseconds and evidence refs sorted by id.
  */
 export function toSafeAgentInputSnapshot(input: AgentSkillInput) {
-  const context = { ...input.context, asOf: normalizeInstant(input.context.asOf) }
-  const snapshotContext = context as Record<string, unknown>
-  delete snapshotContext.idempotencyKey
-  delete snapshotContext.agentRunId
-  delete snapshotContext.skillRunId
-  return {
-    context,
-    data: input.data,
-    evidenceRefs: normalizeEvidenceRefs(input.evidenceRefs),
-  }
+  return toSharedSafeAgentInputSnapshot(input)
 }
 
 export interface AgentRunRequestIdentity {
@@ -141,7 +115,7 @@ export interface AgentRunRequestIdentity {
  */
 export function computeAgentRunRequestHash(identity: AgentRunRequestIdentity, input: unknown): string {
   const parsed = agentSkillInputSchema.parse(input)
-  return sha256Hex(stableStringify({
+  return computeAgentCanonicalFingerprint({
     actorId: identity.actorId,
     agentId: parsed.context.agentId,
     contractVersion: identity.contractVersion,
@@ -150,7 +124,7 @@ export function computeAgentRunRequestHash(identity: AgentRunRequestIdentity, in
     asOf: normalizeInstant(parsed.context.asOf),
     data: parsed.data,
     evidenceRefs: normalizeEvidenceRefs(parsed.evidenceRefs),
-  }))
+  })
 }
 
 // ---------------------------------------------------------------------------
@@ -699,7 +673,7 @@ export class AgentRunStore {
         artifact
         && skillRun.status === result.status
         && skillRun.completedAt?.getTime() === completedAt.getTime()
-        && stableStringify(artifact.canonicalJson) === stableStringify(storedResult)
+        && agentStableStringify(artifact.canonicalJson) === agentStableStringify(storedResult)
       ) {
         return { replayed: true, primaryArtifactId: artifact.id }
       }
@@ -897,7 +871,7 @@ export class AgentRunStore {
         && (existing.parentArtifactId ?? null) === (draft.parentArtifactId ?? null)
         && (existing.nativeFingerprint ?? null) === nativeFingerprint
         && existing.contentFingerprint === contentFingerprint
-        && stableStringify(existing.canonicalJson) === stableStringify(canonicalJson)
+        && agentStableStringify(existing.canonicalJson) === agentStableStringify(canonicalJson)
         && evidenceRowsMatchRefs(existingEvidence, evidenceRefs)
       if (!matches) fail('AGENT_ARTIFACT_CONFLICT', 'artifact replay carries changed content')
       return { replayed: true, artifactId: existing.id }
@@ -1032,5 +1006,5 @@ function evidenceRowsMatchRefs(rows: EvidenceRowView[], refs: readonly AgentEvid
   })
   const left = rows.map(normalizeRow).sort((a, b) => (a.id < b.id ? -1 : 1))
   const right = refs.map(normalizeRef).sort((a, b) => (a.id < b.id ? -1 : 1))
-  return stableStringify(left) === stableStringify(right)
+  return agentStableStringify(left) === agentStableStringify(right)
 }

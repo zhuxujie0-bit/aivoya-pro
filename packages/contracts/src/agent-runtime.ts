@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import { z } from 'zod'
 
 import { idempotencyKeySchema } from './idempotency.js'
@@ -273,6 +275,29 @@ export const agentJsonObjectSchema = z.record(z.string(), z.unknown())
 
 export const AGENT_SNAPSHOT_LIMIT_BYTES = 1_048_576
 
+function agentCanonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(agentCanonicalValue)
+  if (value !== null && typeof value === 'object') {
+    const source = value as Record<string, unknown>
+    return Object.fromEntries(
+      Object.keys(source).sort().map((key) => [key, agentCanonicalValue(source[key])]),
+    )
+  }
+  return value
+}
+
+export function agentStableStringify(value: unknown): string {
+  return JSON.stringify(agentCanonicalValue(value))
+}
+
+export function computeAgentCanonicalFingerprint(value: unknown): string {
+  return createHash('sha256').update(agentStableStringify(value), 'utf8').digest('hex')
+}
+
+export function computeAgentInputFingerprint(snapshot: unknown): string {
+  return computeAgentCanonicalFingerprint(snapshot)
+}
+
 export function agentSerializedSizeWithin(value: unknown, limit = AGENT_SNAPSHOT_LIMIT_BYTES): boolean {
   try {
     return Buffer.byteLength(JSON.stringify(value), 'utf8') <= limit
@@ -302,6 +327,32 @@ export const agentSkillInputSchema = z.object({
 })
 
 export type AgentSkillInput = z.infer<typeof agentSkillInputSchema>
+
+function normalizeAgentInstant(value: string): string {
+  return new Date(value).toISOString()
+}
+
+export function toSafeAgentInputSnapshot(input: AgentSkillInput) {
+  const parsed = agentSkillInputSchema.parse(input)
+  const context = {
+    tenantId: parsed.context.tenantId,
+    actorId: parsed.context.actorId,
+    agentId: parsed.context.agentId,
+    productProfileVersion: parsed.context.productProfileVersion,
+    productProfileFingerprint: parsed.context.productProfileFingerprint,
+    asOf: normalizeAgentInstant(parsed.context.asOf),
+    ...(parsed.context.parentSkillRunId ? { parentSkillRunId: parsed.context.parentSkillRunId } : {}),
+  }
+  const evidenceRefs = parsed.evidenceRefs
+    .map((ref) => ({
+      ...ref,
+      capturedAt: normalizeAgentInstant(ref.capturedAt),
+      ...(ref.observedAt ? { observedAt: normalizeAgentInstant(ref.observedAt) } : {}),
+      ...(ref.expiresAt ? { expiresAt: normalizeAgentInstant(ref.expiresAt) } : {}),
+    }))
+    .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+  return { context, data: parsed.data, evidenceRefs }
+}
 
 export const agentToolErrorSchema = z.object({
   code: z.string().trim().min(1).max(64),
