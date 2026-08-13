@@ -1,0 +1,62 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "guanlan-research-failed",
+  "agentId": "guanlan",
+  "skillId": "guanlan/research-target-market",
+  "moduleVersion": "guanlan-portable-module/1",
+  "contractVersion": "guanlan-portable/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "guanlan",
+    "agentRunId": "66666666-6666-4666-8666-666666666666",
+    "skillRunId": "77777777-7777-4777-8777-777777777777",
+    "productProfileVersion": "profile/2",
+    "productProfileFingerprint": "34e20ebb82c1e2357b094c39c37ee66bdceb1146a9ee37191006dd4dec850591",
+    "idempotencyKey": "guanlan-portable-case",
+    "asOf": "2026-08-14T09:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "06057f8a6341c3018018c5cfe7d1d85c94e38c932fca7c5aa5fee5cab2d04854"
+  },
+  "artifacts": [
+    {
+      "id": "xiwei-profile-ref-3dce52e122d2a5ff",
+      "artifactType": "product_qualification_profile_ref",
+      "schemaVersion": "product-qualification-profile-v2-2/1",
+      "version": "profile/2",
+      "fingerprint": "3dce52e122d2a5ff52efafa07fc51d1255b91e7e29ad2de7c8ce05002cac0609",
+      "contentFingerprint": "d2cfa6aef3fce6bdd73c8ecf8dee7bf4fc5f80bd00d0c045fe8f84f9fb50b163",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "33333333-3333-4333-8333-333333333333",
+      "path": "artifacts/profile.json"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "e1000000-0000-4000-8000-000000000001",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "90c97d1a105683301ea28b821bcb83041a3710052fb741b93442932697df56d7",
+      "path": "evidence/e1000000-0000-4000-8000-000000000001.json"
+    },
+    {
+      "id": "e2000000-0000-4000-8000-000000000001",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "22d870927cf3f2f6fae68c857b4a15827e18a0061bb3e14fa3f591548cf0dd56",
+      "path": "evidence/e2000000-0000-4000-8000-000000000001.json"
+    },
+    {
+      "id": "e2000000-0000-4000-8000-000000000002",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "c26fefd3fe68b1e755283df29773e2c78504df2e72546a195cf6e39c83354240",
+      "path": "evidence/e2000000-0000-4000-8000-000000000002.json"
+    }
+  ],
+  "sources": [],
+  "providerFixtures": [],
+  "output": {
+    "identity": "guanlan-research-failed-output",
+    "idempotencyFingerprint": "537d9df96ccd37f56b4d54aed522344a2e576603ba782404cb44ed5c18a54666"
+  }
+}

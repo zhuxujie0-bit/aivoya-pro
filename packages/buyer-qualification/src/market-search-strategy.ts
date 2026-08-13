@@ -129,7 +129,11 @@ export function createMarketBrief(input: MarketBriefInput): MarketBrief {
   assertEvidence(effectiveEvidenceRefs, evidence)
   const withoutFingerprint = {
     schemaVersion: 'market-brief/v1' as const,
-    version: input.version.trim(),
+    // MarketBrief version has already been validated as a raw, bounded
+    // identity at the contract/core boundary. Never normalize it here: the
+    // caller-supplied bytes must flow unchanged into artifact and domain
+    // identities.
+    version: input.version,
     tenantId: input.profile.tenantId.trim(),
     productId: input.profile.productId.trim(),
     productProfileVersion: input.profile.profileVersion.trim(),

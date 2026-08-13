@@ -4,7 +4,46 @@ import { agentOpaqueVersionSchema } from './agent-runtime.js'
 
 const idSchema = z.string().trim().min(1).max(256)
 const textSchema = z.string().trim().min(1).max(1_000)
-const marketBriefVersionSchema = z.string().regex(/^market-brief\/\d+\.\d+\.\d+$/)
+
+/**
+ * The one bounded, opaque market-brief version validator, shared with the
+ * Guanlan portable input contract (exported there as
+ * guanlanTargetMarketBriefVersionSchema) so the two layers cannot drift. The
+ * value stays opaque — no SemVer shape is required — but the artifact owns a
+ * disjoint `market-brief/` namespace. The raw caller string is validated
+ * without trim/transform so an accepted value is echoed byte-for-byte. Empty
+ * suffixes, boundary spaces, controls, overlong values, and every reserved
+ * non-brief artifact namespace are rejected. Where brief and profile versions
+ * share the opaque value space (e.g. proposal affectedArtifacts), explicit
+ * top-level membership/lineage refinements stay authoritative.
+ */
+const RESERVED_NON_BRIEF_VERSION_NAMESPACES = [
+  'buyer-search-strategy/',
+  'market-signal-change-proposal/',
+  'product-qualification-profile-v2-2/',
+  'xiwei-profile/',
+  'xiwei-product-',
+  'seller-profile/',
+  'product-profile/',
+  'product-v3:',
+  'profile/',
+] as const
+
+export const marketBriefVersionSchema = z.string()
+  .min(1)
+  .max(128)
+  .regex(/^[\x20-\x7E]+$/, { message: 'must be printable ASCII without control characters' })
+  .refine((value) => value[0] !== ' ' && value[value.length - 1] !== ' ', {
+    message: 'must not have boundary whitespace',
+  })
+  .refine((value) => value.startsWith('market-brief/') && value.length > 'market-brief/'.length, {
+    message: 'must use the market-brief namespace with a nonempty suffix',
+  })
+  .refine(
+    (value) => !RESERVED_NON_BRIEF_VERSION_NAMESPACES.some((namespace) => value.startsWith(namespace)),
+    { message: 'must not reuse a reserved non-brief artifact namespace' },
+  )
+
 const buyerSearchStrategyVersionSchema = z.string().regex(/^buyer-search-strategy\/\d+\.\d+\.\d+$/)
 const productProfileVersionSchema = agentOpaqueVersionSchema
   .regex(/^[\x20-\x7E]+$/)
@@ -184,6 +223,13 @@ export const marketSignalChangeProposalSchema = z.object({
     context.addIssue({ code: 'custom', path: ['evidenceRefs'], message: 'Confirmed or contradicted changes require evidence' })
   }
   const knownVersions = new Set([value.productProfileVersion, value.marketBriefVersion, value.searchStrategyVersion])
+  if (knownVersions.size !== 3) {
+    context.addIssue({ code: 'custom', path: ['marketBriefVersion'], message: 'proposal artifact identities must be distinct' })
+  }
+  const affectedVersions = new Set(value.affectedArtifacts)
+  if (affectedVersions.size !== value.affectedArtifacts.length) {
+    context.addIssue({ code: 'custom', path: ['affectedArtifacts'], message: 'affectedArtifacts must not contain duplicate identities' })
+  }
   value.affectedArtifacts.forEach((artifact, index) => {
     if (!knownVersions.has(artifact)) {
       context.addIssue({ code: 'custom', path: ['affectedArtifacts', index], message: 'affectedArtifacts must reference a version carried by this proposal' })
