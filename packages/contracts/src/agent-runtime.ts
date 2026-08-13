@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import { z } from 'zod'
 
 import { idempotencyKeySchema } from './idempotency.js'
@@ -51,10 +53,13 @@ export type SkillResultStatus = z.infer<typeof skillResultStatusSchema>
 
 const RFC3339_MS_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/
 
-const agentDateTimeSchema = z.string().datetime({ offset: true }).refine(
+export const agentDateTimeSchema = z.string().datetime({ offset: true }).refine(
   (value) => RFC3339_MS_PATTERN.test(value),
   { message: 'must be RFC 3339 with offset and 0-3 fractional digits' },
 )
+
+export const agentOpaqueVersionSchema = z.string().trim().min(1).max(128)
+export const agentSha256Schema = z.string().regex(/^[0-9a-f]{64}$/)
 
 export const agentRunContextSchema = z.object({
   tenantId: z.string().uuid(),
@@ -62,8 +67,8 @@ export const agentRunContextSchema = z.object({
   agentId: agentIdSchema,
   agentRunId: z.string().uuid(),
   skillRunId: z.string().uuid(),
-  productProfileVersion: z.string().trim().min(1).max(128),
-  productProfileFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  productProfileVersion: agentOpaqueVersionSchema,
+  productProfileFingerprint: agentSha256Schema,
   idempotencyKey: idempotencyKeySchema,
   asOf: agentDateTimeSchema,
   parentSkillRunId: z.string().uuid().optional(),
@@ -121,6 +126,25 @@ const SENSITIVE_KEY_PATTERN = new RegExp(
     'provider[-_]?payload',
     'provider[-_]?response',
   ].join('|') + ')$',
+  'i',
+)
+
+const SENSITIVE_KEY_SEGMENT_PATTERN = new RegExp(
+  '(^|[-_])(' + [
+    'api[-_]?key',
+    'access[-_]?token',
+    'refresh[-_]?token',
+    'session[-_]?token',
+    'private[-_]?key',
+    'authorization',
+    'cookie',
+    'password',
+    'secret',
+    'credentials?',
+    'prompt',
+    'system[-_]?prompt',
+    'provider[-_]?(payload|response)',
+  ].join('|') + ')($|[-_])',
   'i',
 )
 
@@ -238,18 +262,43 @@ function containsSensitiveChannel(value: unknown, seen: Set<object>): boolean {
   }
   if (!isPlainObject(value)) return false
   return Object.entries(value).some(([key, entry]) =>
-    SENSITIVE_KEY_PATTERN.test(key) || containsSensitiveChannel(entry, seen))
+    SENSITIVE_KEY_PATTERN.test(key)
+    || SENSITIVE_KEY_SEGMENT_PATTERN.test(key)
+    || containsSensitiveChannel(entry, seen))
 }
 
-const jsonSafeDataSchema = z.record(z.string(), z.unknown())
+export const agentJsonObjectSchema = z.record(z.string(), z.unknown())
   .refine((value) => isJsonSafe(value, new Set()), { message: 'data must be JSON-safe' })
   .refine((value) => !containsSensitiveChannel(value, new Set()), {
     message: 'data must not carry credentials, prompts, or provider payloads',
   })
 
-const SNAPSHOT_LIMIT_BYTES = 1_048_576
+export const AGENT_SNAPSHOT_LIMIT_BYTES = 1_048_576
 
-function serializedSizeWithin(value: unknown, limit: number): boolean {
+function agentCanonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(agentCanonicalValue)
+  if (value !== null && typeof value === 'object') {
+    const source = value as Record<string, unknown>
+    return Object.fromEntries(
+      Object.keys(source).sort().map((key) => [key, agentCanonicalValue(source[key])]),
+    )
+  }
+  return value
+}
+
+export function agentStableStringify(value: unknown): string {
+  return JSON.stringify(agentCanonicalValue(value))
+}
+
+export function computeAgentCanonicalFingerprint(value: unknown): string {
+  return createHash('sha256').update(agentStableStringify(value), 'utf8').digest('hex')
+}
+
+export function computeAgentInputFingerprint(snapshot: unknown): string {
+  return computeAgentCanonicalFingerprint(snapshot)
+}
+
+export function agentSerializedSizeWithin(value: unknown, limit = AGENT_SNAPSHOT_LIMIT_BYTES): boolean {
   try {
     return Buffer.byteLength(JSON.stringify(value), 'utf8') <= limit
   } catch {
@@ -259,7 +308,7 @@ function serializedSizeWithin(value: unknown, limit: number): boolean {
 
 export const agentSkillInputSchema = z.object({
   context: agentRunContextSchema,
-  data: jsonSafeDataSchema,
+  data: agentJsonObjectSchema,
   evidenceRefs: z.array(agentEvidenceRefSchema).max(100),
 }).strict().superRefine((input, ctx) => {
   const ids = new Set<string>()
@@ -272,12 +321,38 @@ export const agentSkillInputSchema = z.object({
       ctx.addIssue({ code: 'custom', path: ['evidenceRefs', index, 'tenantId'], message: 'cross-tenant evidence' })
     }
   })
-  if (!serializedSizeWithin(input, SNAPSHOT_LIMIT_BYTES)) {
+  if (!agentSerializedSizeWithin(input)) {
     ctx.addIssue({ code: 'custom', path: [], message: 'input exceeds the 1 MiB foundation limit' })
   }
 })
 
 export type AgentSkillInput = z.infer<typeof agentSkillInputSchema>
+
+function normalizeAgentInstant(value: string): string {
+  return new Date(value).toISOString()
+}
+
+export function toSafeAgentInputSnapshot(input: AgentSkillInput) {
+  const parsed = agentSkillInputSchema.parse(input)
+  const context = {
+    tenantId: parsed.context.tenantId,
+    actorId: parsed.context.actorId,
+    agentId: parsed.context.agentId,
+    productProfileVersion: parsed.context.productProfileVersion,
+    productProfileFingerprint: parsed.context.productProfileFingerprint,
+    asOf: normalizeAgentInstant(parsed.context.asOf),
+    ...(parsed.context.parentSkillRunId ? { parentSkillRunId: parsed.context.parentSkillRunId } : {}),
+  }
+  const evidenceRefs = parsed.evidenceRefs
+    .map((ref) => ({
+      ...ref,
+      capturedAt: normalizeAgentInstant(ref.capturedAt),
+      ...(ref.observedAt ? { observedAt: normalizeAgentInstant(ref.observedAt) } : {}),
+      ...(ref.expiresAt ? { expiresAt: normalizeAgentInstant(ref.expiresAt) } : {}),
+    }))
+    .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+  return { context, data: parsed.data, evidenceRefs }
+}
 
 export const agentToolErrorSchema = z.object({
   code: z.string().trim().min(1).max(64),
@@ -289,7 +364,7 @@ export const agentToolErrorSchema = z.object({
 export const agentSkillResultSchema = z.object({
   status: skillResultStatusSchema,
   skillId: agentSkillIdSchema,
-  data: jsonSafeDataSchema,
+  data: agentJsonObjectSchema,
   evidenceRefs: z.array(agentEvidenceRefSchema).max(100),
   telemetry: z.object({
     durationMs: z.number().int().min(0),
@@ -316,7 +391,7 @@ export const agentSkillResultSchema = z.object({
   if ((result.status === 'completed' || result.status === 'needs_review') && result.evidenceRefs.length === 0) {
     ctx.addIssue({ code: 'custom', path: ['evidenceRefs'], message: 'terminal success states require evidence' })
   }
-  if (!serializedSizeWithin(result, SNAPSHOT_LIMIT_BYTES)) {
+  if (!agentSerializedSizeWithin(result)) {
     ctx.addIssue({ code: 'custom', path: [], message: 'result exceeds the 1 MiB foundation limit' })
   }
 })
