@@ -79,14 +79,14 @@ git commit -m "feat(agents): define portable file runtime contracts"
 
 **Interfaces:**
 - Produces `FileCaseReader.open(caseRoot): Promise<PortableCaseSnapshot>`.
-- Produces `FileOutputStore.commit(outputRoot, prepared): Promise<PortableRunRecord>`.
+- Produces `FileOutputStore.commit({ outputRoot, portableCase, prepared }): Promise<PortableRunRecord>`.
 - Resolves artifact/evidence/source IDs through validated manifests; callers never construct paths from untrusted IDs.
 
-- [ ] **Step 1: Write reader RED tests**
+- [x] **Step 1: Write reader RED tests**
 
-Use temporary synthetic directories. Prove exact JSON read-back and rejection of missing files, content/manifest identity mismatch, duplicate IDs, invalid UTF-8, oversized input, traversal, absolute paths, symlink escape, and case-insensitive path collision.
+Use temporary synthetic directories. Prove exact JSON read-back and rejection of missing files, content/manifest identity mismatch, duplicate IDs, invalid UTF-8, per-file or aggregate oversized JSON, traversal, absolute paths, symlink escape, and case-insensitive path collision. Prove artifact native/content identity, evidence content fingerprints, artifact-to-evidence closure, and bounded lazy source reads.
 
-- [ ] **Step 2: Run reader RED**
+- [x] **Step 2: Run reader RED**
 
 ```bash
 npm test --workspace @aivoya/agent-portable-runtime -- src/file-case-reader.test.ts
@@ -94,21 +94,21 @@ npm test --workspace @aivoya/agent-portable-runtime -- src/file-case-reader.test
 
 Expected: reader module is missing.
 
-- [ ] **Step 3: Implement the minimum reader and rerun GREEN**
+- [x] **Step 3: Implement the minimum reader and rerun GREEN**
 
-Open roots with realpath containment checks, validate before exposing content, sort logical IDs deterministically, and never return raw filesystem handles.
+Open roots with realpath containment checks, validate the complete JSON graph before exposing content, sort logical IDs deterministically, and never return raw filesystem handles. Validate source metadata at open time but read bounded source bytes lazily through the port.
 
-- [ ] **Step 4: Write output-store RED tests**
+- [x] **Step 4: Write output-store RED tests**
 
-Cover sibling temporary directory writes, final atomic rename, exact replay without mutation, changed-input conflict, interrupted temporary output, deterministic ordering/fingerprints, and refusal to overwrite an unrelated existing directory. Assert no absolute path is persisted.
+Cover sibling temporary directory writes, final atomic rename, exact replay without mutation, changed-input or changed-lineage conflict, interrupted temporary output, deterministic ordering/fingerprints, tampered/symlinked replay data, bounded sequential replay reads across the complete output graph, and refusal to overwrite an unrelated existing directory. Assert no absolute path is persisted.
 
-- [ ] **Step 5: Implement the minimum output store and run GREEN**
+- [x] **Step 5: Implement the minimum output store and run GREEN**
 
 ```bash
 npm test --workspace @aivoya/agent-portable-runtime -- src/file-case-reader.test.ts src/file-output-store.test.ts
 ```
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add packages/agent-portable-runtime/src

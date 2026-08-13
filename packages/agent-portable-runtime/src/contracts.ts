@@ -14,6 +14,7 @@ import {
   agentSkillIdSchema,
   agentSkillInputSchema,
   agentSkillResultSchema,
+  computeAgentCanonicalFingerprint,
   skillResultStatusSchema,
   type AgentEvidenceRef,
   type AgentId,
@@ -80,6 +81,7 @@ const portableArtifactIndexEntrySchema = z.object({
   schemaVersion: portableVersionIdentifierSchema,
   version: agentOpaqueVersionSchema,
   fingerprint: agentSha256Schema,
+  contentFingerprint: agentSha256Schema,
   tenantId: z.string().uuid(),
   entityId: portableIdentifierSchema,
   path: portableRelativePathSchema,
@@ -88,6 +90,7 @@ const portableArtifactIndexEntrySchema = z.object({
 const portableEvidenceIndexEntrySchema = z.object({
   id: portableIdentifierSchema,
   tenantId: z.string().uuid(),
+  fingerprint: agentSha256Schema,
   path: portableRelativePathSchema,
 }).strict()
 
@@ -215,8 +218,31 @@ export const agentPortableCaseSchema = z.object({
 
 export type AgentPortableCase = z.infer<typeof agentPortableCaseSchema>
 
+export function computePortableCaseInputFingerprint(value: AgentPortableCase): string {
+  const portableCase = agentPortableCaseSchema.parse(value)
+  const byId = <T extends { id: string }>(entries: readonly T[]) =>
+    [...entries].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+  const withoutPath = <T extends { path: string }>(entry: T) => {
+    const identity: Record<string, unknown> = { ...entry }
+    delete identity.path
+    return identity
+  }
+  return computeAgentCanonicalFingerprint({
+    agentId: portableCase.agentId,
+    skillId: portableCase.skillId,
+    moduleVersion: portableCase.moduleVersion,
+    contractVersion: portableCase.contractVersion,
+    inputFingerprint: portableCase.input.fingerprint,
+    artifacts: byId(portableCase.artifacts).map(withoutPath),
+    evidence: byId(portableCase.evidence).map(withoutPath),
+    sources: byId(portableCase.sources).map(withoutPath),
+    providerFixtures: byId(portableCase.providerFixtures).map(withoutPath),
+  })
+}
+
 export const preparedAgentArtifactSchema = z.object({
   artifactId: portableIdentifierSchema,
+  entityId: portableIdentifierSchema,
   artifactType: portableVersionIdentifierSchema,
   schemaVersion: portableVersionIdentifierSchema,
   version: agentOpaqueVersionSchema,
@@ -326,11 +352,13 @@ const portableSourceLineageSchema = z.object({
   schemaVersion: portableVersionIdentifierSchema,
   version: agentOpaqueVersionSchema,
   fingerprint: agentSha256Schema,
+  contentFingerprint: agentSha256Schema,
 }).strict()
 
 export const agentPortableRunSchema = z.object({
   schemaVersion: z.literal(PORTABLE_RUN_SCHEMA_VERSION),
   caseId: portableIdentifierSchema,
+  tenantId: z.string().uuid(),
   agentId: agentIdSchema,
   skillId: agentSkillIdSchema,
   moduleVersion: portableVersionIdentifierSchema,
@@ -367,12 +395,19 @@ export type PortableArtifactIdentity = {
   schemaVersion: string
   version: string
   fingerprint: string
+  contentFingerprint: string
   tenantId: string
   entityId?: string
 }
 
+export interface PortableResolvedArtifact {
+  readonly identity: PortableArtifactIdentity
+  readonly canonicalJson: Record<string, unknown>
+  readonly evidenceIds: readonly string[]
+}
+
 export interface PortableReadPorts {
-  readArtifact(identity: PortableArtifactIdentity): Promise<Record<string, unknown>>
+  readArtifact(identity: PortableArtifactIdentity): Promise<PortableResolvedArtifact>
   readEvidence(evidenceId: string): Promise<AgentEvidenceRef>
   readSource(sourceId: string): Promise<Uint8Array>
   readProviderFixture(fixtureId: string): Promise<Record<string, unknown>>

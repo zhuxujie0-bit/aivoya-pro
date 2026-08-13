@@ -1,7 +1,7 @@
 # Agent Portable File Runtime Design
 
 **Date:** 2026-08-13
-**Status:** Implementation in progress; portable contracts complete
+**Status:** Implementation in progress; portable contracts and file adapters complete
 **Branch:** `codex/agents-runtime-foundation-20260813`
 
 ## Objective
@@ -101,6 +101,8 @@ Paths must be normalized relative paths beneath the case root. Absolute paths, p
 
 All referenced JSON is strict, size-bounded, UTF-8, and validated before the module runs. Artifact filenames are storage details; identity always comes from validated content and must match the manifest entry.
 
+The complete JSON graph shares one aggregate 1 MiB UTF-8 budget. Source files use a separate declared-size and SHA-256 boundary, are validated when the case opens, and are read lazily through the source port so a snapshot does not retain every source byte in memory. Artifact entries carry both their domain-native fingerprint and a canonical content fingerprint; evidence entries carry a canonical content fingerprint. The reader verifies both content hashes and artifact-to-evidence closure before exposing ports.
+
 ## Portable Output Format
 
 The runner writes to a separate output directory:
@@ -117,9 +119,9 @@ output/
     <evidence-id>.json
 ```
 
-`run.json` uses `agent-portable-run/1` and records the output identity, output idempotency fingerprint, exact input fingerprint, module version, semantic output fingerprint, status, relative output paths, source lineage, and replay identity. The idempotency fingerprint binds the declared output slot; the semantic fingerprint binds normalized prepared output, so they are distinct values rather than aliases. It does not include raw prompts, Provider responses, secrets, or unstable absolute paths.
+`run.json` uses `agent-portable-run/1` and records the tenant, output identity, output idempotency fingerprint, exact input fingerprint, module version, semantic output fingerprint, status, relative output paths, source lineage, and replay identity. The input fingerprint binds the normalized case semantics—including artifact native/content fingerprints, evidence, source, and Provider-fixture identities—while excluding storage paths. The idempotency fingerprint binds the declared output slot; the semantic fingerprint binds normalized prepared output while excluding non-semantic telemetry such as duration and tool-call count. These are distinct values rather than aliases. It does not include raw prompts, Provider responses, secrets, or unstable absolute paths.
 
-Writes use a sibling temporary directory followed by an atomic rename. An exact replay validates the existing semantic fingerprint and returns it without rewriting history. Reusing the same case/output identity with different normalized input or lineage is a conflict. Cleanup is limited to the runner-owned temporary directory; existing user data is never recursively deleted.
+Writes use a sibling temporary directory followed by an atomic rename. The emitted and replayed output JSON graph has a fixed 2 MiB aggregate ceiling in addition to the 1 MiB per-document contract limit, and replay validation reads files sequentially. An exact replay validates the existing semantic fingerprint and returns it without rewriting history. Reusing the same case/output identity with different normalized input or lineage is a conflict. Cleanup is limited to the runner-owned temporary directory; existing user data is never recursively deleted.
 
 ## File and Database Parity
 

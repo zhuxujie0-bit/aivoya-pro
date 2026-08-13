@@ -11,6 +11,7 @@ import {
   PORTABLE_RUN_SCHEMA_VERSION,
   agentPortableCaseSchema,
   agentPortableRunSchema,
+  computePortableCaseInputFingerprint,
   portableRelativePathSchema,
   preparedAgentExecutionSchema,
   type PortableAgentModule,
@@ -76,11 +77,17 @@ function portableCase() {
       schemaVersion: 'xiwei-product-evidence-bundle/1',
       version: 'bundle/1',
       fingerprint: FINGERPRINT,
+      contentFingerprint: 'b'.repeat(64),
       tenantId: TENANT_ID,
       entityId: 'product-1',
       path: 'artifacts/bundle-1.json',
     }],
-    evidence: [{ id: evidence.id, tenantId: TENANT_ID, path: 'evidence/evidence-1.json' }],
+    evidence: [{
+      id: evidence.id,
+      tenantId: TENANT_ID,
+      fingerprint: 'c'.repeat(64),
+      path: 'evidence/evidence-1.json',
+    }],
     sources: [{
       id: 'source-1',
       path: 'sources/product.txt',
@@ -104,6 +111,7 @@ function preparedExecution() {
     result,
     artifacts: [{
       artifactId: 'profile-artifact-1',
+      entityId: 'product-1',
       artifactType: 'product_qualification_profile_ref',
       schemaVersion: 'product-qualification-profile-v2-2/1',
       version: 'profile/1',
@@ -200,6 +208,7 @@ describe('portable case contract', () => {
       ...original,
       evidence: [...original.evidence, {
         id: 'evidence-2', tenantId: TENANT_ID, path: 'Artifacts/BUNDLE-1.json',
+        fingerprint: 'd'.repeat(64),
       }],
     })).toThrow()
   })
@@ -226,11 +235,42 @@ describe('portable case contract', () => {
       caseId: '界'.repeat(400_000),
     })).toThrow()
   })
+
+  it('fingerprints semantic case inputs while ignoring storage-only relative paths', () => {
+    const original = agentPortableCaseSchema.parse(portableCase())
+    const pathOnly = agentPortableCaseSchema.parse({
+      ...portableCase(),
+      input: { ...portableCase().input, path: 'renamed-input.json' },
+      artifacts: [{ ...portableCase().artifacts[0], path: 'renamed/artifact.json' }],
+      evidence: [{ ...portableCase().evidence[0], path: 'renamed/evidence.json' }],
+      sources: [{ ...portableCase().sources[0], path: 'renamed/source.txt' }],
+      providerFixtures: [{ ...portableCase().providerFixtures[0], path: 'renamed/provider.json' }],
+    })
+    const changedSource = agentPortableCaseSchema.parse({
+      ...portableCase(),
+      sources: [{ ...portableCase().sources[0], sha256: 'e'.repeat(64) }],
+    })
+
+    expect(computePortableCaseInputFingerprint(pathOnly)).toBe(computePortableCaseInputFingerprint(original))
+    expect(computePortableCaseInputFingerprint(changedSource)).not.toBe(
+      computePortableCaseInputFingerprint(original),
+    )
+  })
 })
 
 describe('prepared Agent execution contract', () => {
   it('accepts a completed result with typed artifacts, domain mutations, and closed evidence', () => {
     expect(preparedAgentExecutionSchema.parse(preparedExecution())).toEqual(preparedExecution())
+  })
+
+  it('requires every prepared artifact to declare its downstream entity binding', () => {
+    const execution = preparedExecution()
+    const unbound: Record<string, unknown> = { ...execution.artifacts[0]! }
+    delete unbound.entityId
+    expect(() => preparedAgentExecutionSchema.parse({
+      ...execution,
+      artifacts: [unbound],
+    })).toThrow(/entity/i)
   })
 
   it.each(['needs_review', 'stopped', 'failed'] as const)(
@@ -340,6 +380,7 @@ describe('portable run record contract', () => {
     const run = {
       schemaVersion: PORTABLE_RUN_SCHEMA_VERSION,
       caseId: 'xiwei-build-completed',
+      tenantId: TENANT_ID,
       agentId: 'xiwei',
       skillId: 'xiwei/build-product-profile',
       moduleVersion: 'xiwei-runtime/1',
@@ -362,9 +403,13 @@ describe('portable run record contract', () => {
         schemaVersion: 'xiwei-product-evidence-bundle/1',
         version: 'bundle/1',
         fingerprint: FINGERPRINT,
+        contentFingerprint: 'b'.repeat(64),
       }],
     }
     expect(agentPortableRunSchema.parse(run)).toEqual(run)
+    const unscopedRun: Record<string, unknown> = { ...run }
+    delete unscopedRun.tenantId
+    expect(() => agentPortableRunSchema.parse(unscopedRun)).toThrow(/tenant/i)
     expect(() => agentPortableRunSchema.parse({
       ...run,
       outputPaths: { ...run.outputPaths, result: '/tmp/result.json' },
