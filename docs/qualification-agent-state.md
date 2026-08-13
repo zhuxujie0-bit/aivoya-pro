@@ -1,11 +1,20 @@
 # Qualification Agent Project State
 
-- Last updated: 2026-08-12 (Asia/Shanghai)
-- Branch: `feat/lieying-discovery-scheduling-20260812`
-- Worktree: `.worktrees/lieying-discovery-scheduling-20260812`
-- Current phase: Lieying live buyer discovery readiness includes durable one-time and recurring scheduling, tenant rollout flags, and quota admission, all complete but inactive; competitive displacement intelligence is also verified in backend shadow mode.
-- Current task: Scheduled and recurring discovery is complete — it materializes through the existing default-deny admission path when explicitly constructed, but no production worker registration activates it. `VALUE-002` is complete independently.
-- Next eligible tasks: Add richer discovery progress and cancellation before any live-shadow trial; independently, `CAL-001 — Human-reviewed qualification dataset` is the next calibration task. CAL-002 is a separate later boundary and additionally requires sufficient real attributed outcomes.
+- Last updated: 2026-08-13 (Asia/Shanghai)
+- Branch: `codex/agents-runtime-foundation-20260813`
+- Worktree: primary repository checkout
+- Current phase: The shared eight-Agent runtime foundation is complete on top of the merged inactive Lieying scheduling baseline. No Agent workflow dispatcher, production provider registration, UI, CRM, campaign, outreach, or send path is activated.
+- Current task: Close `FOUNDATION-001`, then implement the agreed dependency order beginning with Xiwei's product evidence/profile runtime boundary and Guanlan's market/search handoff. The architecture reference is used only for runtime identity, provenance, and business-fact separation; no memory or knowledge-base framework is being added.
+- Next eligible tasks: `XIWEI-RUNTIME` first; `GUANLAN-RUNTIME` after its product-profile input boundary is stable. Lieying progress/cancellation remains an independent inactive readiness lane. `CAL-001` remains the next calibration task and does not block the Agent runtime sequence.
+
+## Eight-Agent runtime foundation
+
+| Deliverable | Status | Evidence |
+| --- | --- | --- |
+| Runtime contracts and manifest bridge | PASSED | Frozen 8-Agent/24-Skill registry, strict provider-neutral input/result/evidence envelopes, safe errors, exact identity/provenance adapters, and legacy manifest compatibility; contracts 22 files/358 tests and agent-contracts 27/27 passed. |
+| Durable Agent run graph | PASSED | PostgreSQL `AgentRun`, `AgentSkillRun`, `AgentArtifact`, and normalized evidence rows are append-only/tenant-scoped with forced RLS, composite ownership, lifecycle, replay, parent, attempt, receipt, and claim fencing. Fresh PostgreSQL 16.14 full database integration passed 47 files/388 tests with six explicit external-fixture skips. |
+| AgentRunStore | PASSED | Canonical safe snapshots/hashes, tenant/actor/request/job provenance, Skill identity, atomic result/evidence persistence, replay/conflict, latest-attempt aggregation, and provider-neutral error sanitization are implemented. Focused Store unit 46/46 and Store integration 34/34 passed. |
+| Runtime activation | INACTIVE | `nextHandoffs` are persisted but not dispatched. No 24-Skill executor registry, worker registration, provider call, Web rendering, CRM/campaign mutation, outreach, or send is added by FOUNDATION-001. |
 
 ## Parallel market/search strategy slice
 
@@ -26,6 +35,7 @@ This slice is not production learning. Feedback records are append-only evidence
 
 | Task | Status | Evidence |
 | --- | --- | --- |
+| FOUNDATION-001 | PASSED (inactive) | Shared contracts, manifest parity, four-table PostgreSQL runtime graph, RLS/grants/triggers, and AgentRunStore passed the full merged-main verification above. It is execution substrate only and does not create a memory platform or activate any Agent business workflow. |
 | QUAL-001 | PASSED | V2 deterministic scorer, assembler, shadow comparison, historical execution, and hard-gate tests passed in the fresh foundation gate. |
 | QUAL-002 | PASSED | V2.1 semantic states, UNKNOWN/false distinction, coverage/confidence, gaps, deterministic fingerprints, and regression tests passed. |
 | QUAL-003 | PASSED | V2.2 pure builder, append-only schema/store, durable read resolution, reconstructed fallback, and unit/read-model replay tests passed; its runtime persistence/security acceptance was validated separately under QUAL-004. |
@@ -69,6 +79,7 @@ None. Disposable loopback PostgreSQL 16.14 clusters are used only for migration 
 
 | Timestamp | Scope | Result |
 | --- | --- | --- |
+| 2026-08-13 | FOUNDATION-001 merged-main gate | Based on `origin/main` `d2f56d8`: workspace builds passed; database unit 15 files/162 tests, contracts 22/358, worker 35/457, agent-contracts 27/27, full PostgreSQL 16.14 database integration 47 files/388 tests with 6 external-fixture skips, and focused worker scheduling/quota integration 2/15 passed. Contracts/database/worker typechecks and lints, Prisma validate/generate, and both range/worktree diff checks passed. |
 | 2026-08-07 | Worktree/branch reconciliation | Correct linked worktree and requested feature branch; accumulated V2–V2.2 changes preserved and uncommitted. |
 | 2026-08-07 | Initial infrastructure inspection | PostgreSQL client/server 17.10 present; PostgreSQL 16 and supported container runtimes absent. |
 | 2026-08-07 | Contracts tests | 6 files, 26 tests passed. |

@@ -22,11 +22,27 @@ This roadmap governs the backend-only buyer intelligence and qualification loop.
 
 | Task | Deliverable | Dependency | Current status |
 | --- | --- | --- | --- |
+| FOUNDATION-001 | Shared provider-neutral Agent runtime contracts, manifest bridge, tenant-scoped Run/Skill/Artifact/Evidence persistence, replay, provenance, and lifecycle store; no dispatcher or production activation | Existing BackgroundJob/Outbox/SystemEvent and PostgreSQL RLS substrate | PASSED |
 | QUAL-001 | Deterministic, explainable, read-only Qualification V2 shadow engine | — | PASSED |
 | QUAL-002 | V2.1 structured product profile, evidence states, coverage/confidence separation, evidence gaps | QUAL-001 | PASSED |
 | QUAL-003 | Append-only tenant-scoped ProductQualificationProfile persistence and durable historical reads | QUAL-002 | PASSED |
 | QUAL-004 | PostgreSQL 16 runtime, security, concurrency, replay, and query-plan validation | QUAL-003 | PASSED |
 | QUAL-005 | Explicit structured seller-profile ingestion service; no prose inference or public API | QUAL-003; persistence readiness depends on QUAL-004 | PASSED |
+
+## Eight-Agent runtime delivery
+
+This sequence wires the existing verified domain modules through `FOUNDATION-001`. It does not create a memory or knowledge-base framework. Business facts remain in canonical PostgreSQL domain tables; Agent runtime rows record execution identity, safe snapshots, evidence links, artifacts, replay, and handoff intent. Production providers, UI, CRM/campaign mutation, outreach, and sending remain outside these tasks unless separately authorized.
+
+| Task | Deliverable | Dependency | Status |
+| --- | --- | --- | --- |
+| XIWEI-RUNTIME | Product-document/knowledge evidence to immutable product-evidence and qualification-profile artifacts, with explicit authoring and no buyer/outreach access | FOUNDATION-001; QUAL-005 | NOT_STARTED |
+| GUANLAN-RUNTIME | Version-bound product profile to market brief and executable-or-draft buyer-search strategy artifacts; read/compile/bind only, no provider fetch | XIWEI-RUNTIME; MARKET-001–005 | NOT_STARTED |
+| LIEYING-RUNTIME | Strategy-bound durable discovery, canonical company identity, and contact-enrichment artifacts through AgentRunStore; live providers remain default-deny and unregistered | GUANLAN-RUNTIME; DISCOVERY-HANDOFF; LIEYING-LIVE substrate | IN_PROGRESS |
+| ZHIYIN-RUNTIME | Read-only canonical assembly and deterministic V2/V2.1 qualification, evidence gaps, opportunity value, and value-hypothesis artifacts | XIWEI-RUNTIME; LIEYING-RUNTIME; QUAL-001–005 | NOT_STARTED |
+| ZHIBI-RUNTIME | Immutable evidence-cited outreach and inbox draft artifacts bound to buyer/contact/channel without sending | ZHIYIN-RUNTIME | NOT_STARTED |
+| SHOUHENG-RUNTIME | Deterministic claim validation, action preflight, and immutable human-review request; never self-approve or mint authorization | ZHIBI-RUNTIME | NOT_STARTED |
+| FEISHU-RUNTIME | Approved-review-token scheduling, idempotent demo transport receipt, and normalized channel-risk outcomes; real external sending remains a human hard stop | SHOUHENG-RUNTIME | NOT_STARTED |
+| FUPAN-RUNTIME | Normalized outcome classification, versioned attribution, and review-only recalibration proposal; no silent promotion or retraining | FEISHU-RUNTIME lineage; MARKET-006 | NOT_STARTED |
 
 ## Trade intelligence
 
