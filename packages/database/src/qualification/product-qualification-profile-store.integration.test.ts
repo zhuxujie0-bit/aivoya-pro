@@ -247,7 +247,7 @@ describe('ProductQualificationProfileStore PostgreSQL persistence', () => {
           has_table_privilege(current_user, 'product_qualification_profile_versions', 'DELETE') AS "canDelete"
       `))
       expect(privileges[0]?.[0]).toEqual({ role: 'aivoya_app', canSelect: true, canInsert: true, canUpdate: false, canDelete: false })
-      expect(privileges[1]?.[0]).toEqual({ role: 'aivoya_worker', canSelect: true, canInsert: false, canUpdate: false, canDelete: false })
+      expect(privileges[1]?.[0]).toEqual({ role: 'aivoya_worker', canSelect: true, canInsert: true, canUpdate: false, canDelete: false })
 
       const foreignKeys = await admin.$queryRaw<Array<{ conname: string; definition: string }>>`
         SELECT conname, pg_get_constraintdef(oid) AS definition

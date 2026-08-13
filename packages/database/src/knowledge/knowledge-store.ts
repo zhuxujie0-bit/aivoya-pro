@@ -59,6 +59,7 @@ export type ReadExtractionEvidenceResult = Readonly<{
   productId: string
   productFileId: string
   parseJobId: string
+  sourceFileSha256: string
   versions: readonly Readonly<{
     id: string
     entryId: string
@@ -196,6 +197,7 @@ export class KnowledgeStore {
       fileProductId: string
       fileStatus: string
       fileDeletedAt: Date | null
+      sourceFileSha256: string
     }>>`
       SELECT pj.id,
              pj.tenant_id AS "tenantId",
@@ -203,7 +205,8 @@ export class KnowledgeStore {
              pj.product_file_id AS "productFileId",
              pf.product_id AS "fileProductId",
              pf.status::text AS "fileStatus",
-             pf.deleted_at AS "fileDeletedAt"
+             pf.deleted_at AS "fileDeletedAt",
+             pf.sha256 AS "sourceFileSha256"
       FROM parse_jobs pj
       JOIN products p
         ON p.tenant_id = pj.tenant_id AND p.id = pj.product_id
@@ -267,6 +270,7 @@ export class KnowledgeStore {
       productId: input.productId,
       productFileId: input.productFileId,
       parseJobId: input.parseJobId,
+      sourceFileSha256: source.sourceFileSha256,
       versions: versions.map((version) => ({
         id: version.id,
         entryId: version.entryId,

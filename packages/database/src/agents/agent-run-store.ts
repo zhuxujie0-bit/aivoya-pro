@@ -947,6 +947,43 @@ export class AgentRunStore {
       ...(row.correlation_id ? { correlationId: row.correlation_id } : {}),
     }
   }
+
+  /**
+   * Commit-time claim fence for worker-owned domain writes. The stable
+   * provenance function above deliberately performs a read-only lookup; it
+   * is not sufficient once preparation can race a reclaim. The owner-owned
+   * SECURITY DEFINER fence locks the exact BackgroundJob and unfinished
+   * JobAttempt rows and checks every claim field while those locks are held
+   * until the surrounding transaction commits. The worker receives only the
+   * narrow function EXECUTE grant; it never receives table UPDATE privilege.
+   */
+  async fenceJobExecutionContext(tx: Tx, claim: AgentJobClaim): Promise<AgentJobExecutionContext> {
+    if (!Number.isInteger(claim.generation) || claim.generation < 0
+      || !Number.isInteger(claim.attemptNumber) || claim.attemptNumber < 1) {
+      fail('AGENT_RUN_JOB_MISMATCH', 'claim identity must be a valid generation and attempt')
+    }
+    assertUuid(claim.jobId, 'jobId')
+    const rows = await tx.$queryRaw<Array<{
+      tenant_id: string
+      actor_id: string
+      request_id: string
+      correlation_id: string | null
+    }>>`
+      SELECT * FROM app_private.agent_job_execution_fence(
+        ${claim.jobId}::uuid, ${claim.generation}, ${claim.attemptNumber}
+      )
+    `
+    if (rows.length !== 1) {
+      fail('AGENT_RUN_JOB_MISMATCH', 'no claimed running job matches the locked commit fence')
+    }
+    const row = rows[0]!
+    return {
+      tenantId: row.tenant_id,
+      actorId: row.actor_id,
+      requestId: row.request_id,
+      ...(row.correlation_id ? { correlationId: row.correlation_id } : {}),
+    }
+  }
 }
 
 function parseArtifactEvidenceRefs(value: unknown): AgentEvidenceRef[] {
