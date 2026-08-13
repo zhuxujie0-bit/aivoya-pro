@@ -25,22 +25,22 @@
 **Files:**
 - Create: `packages/agent-portable-runtime/package.json`
 - Create: `packages/agent-portable-runtime/tsconfig.json`
-- Create: `packages/agent-portable-runtime/eslint.config.js`
 - Create: `packages/agent-portable-runtime/src/contracts.ts`
 - Create: `packages/agent-portable-runtime/src/contracts.test.ts`
 - Create: `packages/agent-portable-runtime/src/index.ts`
+- Modify: `packages/contracts/src/agent-runtime.ts`
 - Modify: `package-lock.json`
 
 **Interfaces:**
-- Produces `PortableAgentModule`, `PortableExecutionContext`, `PortableReadPorts`, and `PreparedAgentExecution`.
+- Produces `PortableAgentModule`, `PortableExecutionContext`, `PortableReadPorts`, and tenant-anchored `PreparedAgentExecution`.
 - Produces `agentPortableCaseSchema` (`agent-portable-case/1`) and `agentPortableRunSchema` (`agent-portable-run/1`).
-- Reuses Foundation Agent/Skill registries, input/result/evidence schemas, safe JSON rules, timestamps, and fingerprint helpers; it does not fork them.
+- Reuses Foundation Agent/Skill registries, input/result/evidence schemas, safe JSON rules, timestamps, and fingerprint helpers; any currently private Foundation helper needed for reuse is exported without changing its accepted behavior. It does not fork them.
 
-- [ ] **Step 1: Write contract RED tests**
+- [x] **Step 1: Write contract RED tests**
 
-Test exact 8-Agent/24-Skill ownership, strict case/run objects, required `asOf`, opaque versions, lowercase SHA-256 fingerprints, unique artifact/evidence IDs, relative paths, allowed Provider fixture declarations, and four-status mutation rules. Add negative cases for unknown/wrong-owner skills, duplicate IDs, `../`, absolute paths, symlink-declared paths, recursive secrets/provider payloads, NaN/BigInt/cycles, and UTF-8 payloads over 1 MiB.
+Test exact 8-Agent/24-Skill ownership, strict case/run objects, required `asOf`, opaque versions, lowercase SHA-256 fingerprints, tenant-anchored evidence closure, distinct output-idempotency and semantic-output fingerprints, unique artifact/evidence IDs, relative paths, allowed Provider fixture declarations, and four-status mutation rules. Add negative cases for unknown/wrong-owner skills, duplicate IDs, `../`, absolute paths, symlink-declared paths, recursive secrets/provider payloads, NaN/BigInt/cycles, and UTF-8 payloads over 1 MiB.
 
-- [ ] **Step 2: Run RED**
+- [x] **Step 2: Run RED**
 
 ```bash
 npm test --workspace @aivoya/agent-portable-runtime -- src/contracts.test.ts
@@ -48,11 +48,11 @@ npm test --workspace @aivoya/agent-portable-runtime -- src/contracts.test.ts
 
 Expected: workspace/package or exports are missing.
 
-- [ ] **Step 3: Implement the minimum strict contracts**
+- [x] **Step 3: Implement the minimum strict contracts**
 
 Export only the contracts required by the tests. `PreparedAgentExecution` must require a parsed Foundation result, typed secondary artifacts, typed domain mutations, and evidence projections. Reject domain mutations unless status is `completed`; do not silently strip them.
 
-- [ ] **Step 4: Run GREEN and package gates**
+- [x] **Step 4: Run GREEN and package gates**
 
 ```bash
 npm test --workspace @aivoya/agent-portable-runtime -- src/contracts.test.ts
@@ -61,7 +61,7 @@ npm run lint --workspace @aivoya/agent-portable-runtime
 git diff --check
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add packages/agent-portable-runtime package-lock.json

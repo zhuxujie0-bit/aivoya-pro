@@ -407,6 +407,8 @@ describe('agent skill input envelope contract', () => {
   it.each([
     { nested: { apiKey: 'secret' } },
     { access_token: 'secret' },
+    { x_api_key: 'secret' },
+    { nested: { 'my-secret-token': 'secret' } },
     { headers: { Authorization: 'Bearer secret' } },
     { cookie: 'session=value' },
     { private_key: 'secret' },
@@ -525,6 +527,8 @@ describe('agent skill result envelope contract', () => {
 
   it.each([
     { nested: { apiKey: 'secret' } },
+    { nested: { x_api_key: 'secret' } },
+    { nested: { 'my-secret-token': 'secret' } },
     { headers: { Authorization: 'Bearer secret' } },
     { prompt: 'You are a sales assistant.' },
     { providerPayload: { rows: [] } },

@@ -1,7 +1,7 @@
 # Agent Portable File Runtime Design
 
 **Date:** 2026-08-13
-**Status:** Approved direction; written design pending implementation
+**Status:** Implementation in progress; portable contracts complete
 **Branch:** `codex/agents-runtime-foundation-20260813`
 
 ## Objective
@@ -62,6 +62,7 @@ interface PortableAgentModule {
 
 `PreparedAgentExecution` contains:
 
+- the exact tenant identity that anchors every projected evidence reference;
 - one validated Foundation `AgentSkillResult`;
 - zero or more typed secondary Agent artifacts;
 - zero or more typed, module-owned domain mutations;
@@ -116,7 +117,7 @@ output/
     <evidence-id>.json
 ```
 
-`run.json` uses `agent-portable-run/1` and records the exact input fingerprint, module version, semantic output fingerprint, status, relative output paths, source lineage, and replay identity. It does not include raw prompts, Provider responses, secrets, or unstable absolute paths.
+`run.json` uses `agent-portable-run/1` and records the output identity, output idempotency fingerprint, exact input fingerprint, module version, semantic output fingerprint, status, relative output paths, source lineage, and replay identity. The idempotency fingerprint binds the declared output slot; the semantic fingerprint binds normalized prepared output, so they are distinct values rather than aliases. It does not include raw prompts, Provider responses, secrets, or unstable absolute paths.
 
 Writes use a sibling temporary directory followed by an atomic rename. An exact replay validates the existing semantic fingerprint and returns it without rewriting history. Reusing the same case/output identity with different normalized input or lineage is a conflict. Cleanup is limited to the runner-owned temporary directory; existing user data is never recursively deleted.
 
