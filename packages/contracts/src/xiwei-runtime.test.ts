@@ -438,87 +438,207 @@ describe('xiweiProductEvidenceBundleSchema', () => {
   })
 })
 
-describe('xiwei proposal and diff schemas', () => {
-  it('accepts a non-authoritative proposal with review reasons and source bundle', () => {
-    const proposal = {
+describe('xiwei proposal schemas (exact build/refresh union)', () => {
+  const proposalDraft = {
+    tenantId: TENANT_ID,
+    productId: PRODUCT_ID,
+    profileVersion: 'profile/2026-08-13',
+    identity: {
+      canonicalName: observedFact('identity.canonicalName'),
+      aliases: unknownFact(),
+      productFamilies: unknownFact(),
+      hsCodes: unknownFact(),
+      applications: unknownFact(),
+      industries: unknownFact(),
+    },
+    capabilities: {
+      certifications: unknownFact(),
+      materials: unknownFact(),
+      specifications: unknownFact(),
+      oem: unknownFact(),
+      odm: unknownFact(),
+      privateLabel: unknownFact(),
+      customization: unknownFact(),
+    },
+    commercial: {
+      minimumOrderQuantity: unknownFact(),
+      viableOrderSize: unknownFact(),
+      annualCapacity: unknownFact(),
+      leadTimeDays: unknownFact(),
+    },
+    markets: {
+      targetCountries: unknownFact(),
+      excludedCountries: unknownFact(),
+      targetRegions: unknownFact(),
+    },
+    buyerTargeting: {
+      preferredArchetypes: unknownFact(),
+      acceptableArchetypes: unknownFact(),
+      excludedArchetypes: unknownFact(),
+    },
+    disqualifiers: {
+      mandatoryCertifications: unknownFact(),
+      unsupportedMarkets: unknownFact(),
+      incompatibleBuyerTypes: unknownFact(),
+      other: unknownFact(),
+    },
+    evidenceRefs: ['ev-1'],
+    unstructuredEvidenceRefs: [],
+  }
+  const descriptors = [{ id: 'ev-1', tenantId: TENANT_ID, referenceKind: 'KNOWLEDGE_EVIDENCE' }]
+
+  function buildProposal() {
+    return {
+      operation: 'build-product-profile',
       targetProfileVersion: 'profile/2026-08-13',
       effectiveAt: LATER,
-      draft: {
-        tenantId: TENANT_ID,
-        productId: PRODUCT_ID,
-        profileVersion: 'profile/2026-08-13',
-        identity: {
-          canonicalName: observedFact('identity.canonicalName'),
-          aliases: unknownFact(),
-          productFamilies: unknownFact(),
-          hsCodes: unknownFact(),
-          applications: unknownFact(),
-          industries: unknownFact(),
-        },
-        capabilities: {
-          certifications: unknownFact(),
-          materials: unknownFact(),
-          specifications: unknownFact(),
-          oem: unknownFact(),
-          odm: unknownFact(),
-          privateLabel: unknownFact(),
-          customization: unknownFact(),
-        },
-        commercial: {
-          minimumOrderQuantity: unknownFact(),
-          viableOrderSize: unknownFact(),
-          annualCapacity: unknownFact(),
-          leadTimeDays: unknownFact(),
-        },
-        markets: {
-          targetCountries: unknownFact(),
-          excludedCountries: unknownFact(),
-          targetRegions: unknownFact(),
-        },
-        buyerTargeting: {
-          preferredArchetypes: unknownFact(),
-          acceptableArchetypes: unknownFact(),
-          excludedArchetypes: unknownFact(),
-        },
-        disqualifiers: {
-          mandatoryCertifications: unknownFact(),
-          unsupportedMarkets: unknownFact(),
-          incompatibleBuyerTypes: unknownFact(),
-          other: unknownFact(),
-        },
-        evidenceRefs: ['ev-1'],
-        unstructuredEvidenceRefs: [],
-      },
-      evidenceDescriptors: [
-        { id: 'ev-1', tenantId: TENANT_ID, referenceKind: 'KNOWLEDGE_EVIDENCE' },
-      ],
+      draft: structuredClone(proposalDraft),
+      evidenceDescriptors: structuredClone(descriptors),
       reviewReasons: ['review policy requires proposal only'],
-      sourceBundle: bundleArtifactRef(),
+      sourceBundles: [bundleArtifactRef()],
     }
-    expect(xiweiProfileProposalSchema.parse(proposal).reviewReasons).toHaveLength(1)
-    expect(() => xiweiProfileProposalSchema.parse({ ...proposal, reviewReasons: [] })).toThrow()
+  }
+
+  function refreshProposal() {
+    return {
+      ...buildProposal(),
+      operation: 'refresh-product-profile',
+      reviewReasons: ['contradictory evidence'],
+      predecessor: predecessorRef(),
+    }
+  }
+
+  function recalibrationRef() {
+    return {
+      artifactId: 'artifact-recal-1',
+      artifactType: 'approved_recalibration',
+      schemaVersion: 'xiwei-approved-recalibration/1',
+      version: 'recal/1',
+      fingerprint: OTHER_FINGERPRINT,
+    }
+  }
+
+  it('accepts the exact build and refresh proposal variants', () => {
+    const build = xiweiProfileProposalSchema.parse(buildProposal())
+    expect(build.operation).toBe('build-product-profile')
+    expect(build.sourceBundles).toHaveLength(1)
+    const refresh = xiweiProfileProposalSchema.parse(refreshProposal())
+    expect(refresh.operation).toBe('refresh-product-profile')
+    expect(refresh.predecessor).toEqual(predecessorRef())
+    expect(() => xiweiProfileProposalSchema.parse({ ...buildProposal(), reviewReasons: [] })).toThrow()
+  })
+
+  it('build proposals carry exactly one source bundle and no predecessor or recalibration lineage', () => {
+    expect(() => xiweiProfileProposalSchema.parse({ ...buildProposal(), sourceBundles: [] })).toThrow()
     expect(() => xiweiProfileProposalSchema.parse({
-      ...proposal,
-      evidenceDescriptors: [{ id: 'ev-1', tenantId: OTHER_TENANT_ID, referenceKind: 'KNOWLEDGE_EVIDENCE' }],
+      ...buildProposal(),
+      sourceBundles: [bundleArtifactRef(), { ...bundleArtifactRef(), artifactId: 'artifact-bundle-2' }],
+    })).toThrow()
+    expect(() => xiweiProfileProposalSchema.parse({ ...buildProposal(), predecessor: predecessorRef() })).toThrow()
+    expect(() => xiweiProfileProposalSchema.parse({
+      ...buildProposal(),
+      approvedRecalibration: recalibrationRef(),
+    })).toThrow()
+  })
+
+  it('refresh proposals require the exact predecessor and one-to-twenty unique source bundles', () => {
+    const withoutPredecessor = refreshProposal() as Record<string, unknown>
+    delete withoutPredecessor.predecessor
+    expect(() => xiweiProfileProposalSchema.parse(withoutPredecessor)).toThrow()
+    expect(() => xiweiProfileProposalSchema.parse({ ...refreshProposal(), sourceBundles: [] })).toThrow()
+    expect(xiweiProfileProposalSchema.parse({
+      ...refreshProposal(),
+      sourceBundles: Array.from({ length: 20 }, (_, index) => ({
+        ...bundleArtifactRef(),
+        artifactId: `artifact-bundle-${index}`,
+      })),
+    }).sourceBundles).toHaveLength(20)
+    expect(() => xiweiProfileProposalSchema.parse({
+      ...refreshProposal(),
+      sourceBundles: Array.from({ length: 21 }, (_, index) => ({
+        ...bundleArtifactRef(),
+        artifactId: `artifact-bundle-${index}`,
+      })),
+    })).toThrow()
+  })
+
+  it('refresh proposals reject duplicate source artifact identities', () => {
+    expect(() => xiweiProfileProposalSchema.parse({
+      ...refreshProposal(),
+      sourceBundles: [bundleArtifactRef(), bundleArtifactRef()],
+    })).toThrow()
+    // same artifact identity with a conflicting fingerprint claim is still a duplicate
+    expect(() => xiweiProfileProposalSchema.parse({
+      ...refreshProposal(),
+      sourceBundles: [bundleArtifactRef(), { ...bundleArtifactRef(), fingerprint: OTHER_FINGERPRINT }],
+    })).toThrow()
+    expect(xiweiProfileProposalSchema.parse({
+      ...refreshProposal(),
+      sourceBundles: [bundleArtifactRef(), { ...bundleArtifactRef(), artifactId: 'artifact-bundle-2' }],
+    }).sourceBundles).toHaveLength(2)
+  })
+
+  it('refresh proposals carry the optional approved recalibration as an exact reference only', () => {
+    const parsed = xiweiProfileProposalSchema.parse({
+      ...refreshProposal(),
+      approvedRecalibration: recalibrationRef(),
+    })
+    expect(parsed.operation).toBe('refresh-product-profile')
+    if (parsed.operation !== 'refresh-product-profile') throw new Error('unreachable')
+    expect(parsed.approvedRecalibration).toEqual(recalibrationRef())
+    expect(() => xiweiProfileProposalSchema.parse({
+      ...refreshProposal(),
+      approvedRecalibration: bundleArtifactRef(),
+    })).toThrow()
+  })
+
+  it('build and refresh proposal variants cannot be confused', () => {
+    expect(() => xiweiProfileProposalSchema.parse({
+      ...refreshProposal(),
+      operation: 'build-product-profile',
     })).toThrow()
     expect(() => xiweiProfileProposalSchema.parse({
-      ...proposal,
-      draft: { ...proposal.draft, evidenceRefs: ['ev-orphan'] },
+      ...buildProposal(),
+      operation: 'refresh-product-profile',
     })).toThrow()
     expect(() => xiweiProfileProposalSchema.parse({
-      ...proposal,
-      draft: {
-        ...proposal.draft,
-        identity: {
-          ...proposal.draft.identity,
-          canonicalName: observedFact('identity.canonicalName', ['ev-orphan']),
+      ...buildProposal(),
+      operation: 'extract-product-evidence',
+    })).toThrow()
+  })
+
+  it('keeps evidence descriptor closure and tenant scope on both variants', () => {
+    for (const proposal of [buildProposal(), refreshProposal()]) {
+      expect(() => xiweiProfileProposalSchema.parse({
+        ...proposal,
+        evidenceDescriptors: [{ id: 'ev-1', tenantId: OTHER_TENANT_ID, referenceKind: 'KNOWLEDGE_EVIDENCE' }],
+      })).toThrow()
+      expect(() => xiweiProfileProposalSchema.parse({
+        ...proposal,
+        draft: { ...proposal.draft, evidenceRefs: ['ev-orphan'] },
+      })).toThrow()
+      expect(() => xiweiProfileProposalSchema.parse({
+        ...proposal,
+        draft: {
+          ...proposal.draft,
+          identity: {
+            ...proposal.draft.identity,
+            canonicalName: observedFact('identity.canonicalName', ['ev-orphan']),
+          },
         },
-      },
-    })).toThrow()
-    expect(() => xiweiProfileProposalSchema.parse({
-      ...proposal,
-      draft: { ...proposal.draft, unstructuredEvidenceRefs: ['ev-orphan'] },
-    })).toThrow()
+      })).toThrow()
+      expect(() => xiweiProfileProposalSchema.parse({
+        ...proposal,
+        draft: { ...proposal.draft, unstructuredEvidenceRefs: ['ev-orphan'] },
+      })).toThrow()
+      expect(() => xiweiProfileProposalSchema.parse({
+        ...proposal,
+        evidenceDescriptors: [
+          { id: 'ev-1', tenantId: TENANT_ID, referenceKind: 'KNOWLEDGE_EVIDENCE' },
+          { id: 'ev-1', tenantId: TENANT_ID, referenceKind: 'KNOWLEDGE_EVIDENCE' },
+        ],
+      })).toThrow()
+    }
   })
 
   it('accepts a criterion-level semantic diff bound to the predecessor', () => {
@@ -588,6 +708,22 @@ describe('xiwei skill data schemas', () => {
       ...REFRESH_DATA,
       approvedRecalibration: bundleArtifactRef(),
     })).toThrow()
+  })
+
+  it('rejects duplicate refresh evidence bundle artifact identities', () => {
+    expect(() => xiweiRefreshDataSchema.parse({
+      ...REFRESH_DATA,
+      evidenceBundles: [bundleArtifactRef(), bundleArtifactRef()],
+    })).toThrow()
+    // same artifact identity with a conflicting version/fingerprint claim is still a duplicate
+    expect(() => xiweiRefreshDataSchema.parse({
+      ...REFRESH_DATA,
+      evidenceBundles: [bundleArtifactRef(), { ...bundleArtifactRef(), fingerprint: OTHER_FINGERPRINT }],
+    })).toThrow()
+    expect(xiweiRefreshDataSchema.parse({
+      ...REFRESH_DATA,
+      evidenceBundles: [bundleArtifactRef(), { ...bundleArtifactRef(), artifactId: 'artifact-bundle-2' }],
+    }).evidenceBundles).toHaveLength(2)
   })
 })
 

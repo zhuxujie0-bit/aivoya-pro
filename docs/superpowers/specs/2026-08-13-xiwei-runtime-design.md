@@ -179,6 +179,7 @@ The criterion-level overlay is deterministic and fail-closed:
 
 - every bundle must match the same tenant/product, its exact artifact reference, its native fingerprint, and its full evidence closure;
 - duplicate artifact identities are rejected; repeated evidence IDs are allowed only when their normalized evidence content is identical;
+- Agent JSON Schemas use the Aivoya `x-aivoya-uniqueBy` validator keyword when uniqueness is defined by `artifact_id`, because standard `uniqueItems` compares complete reference objects rather than immutable artifact identity;
 - a new `UNKNOWN` never erases a supported predecessor fact;
 - an active predecessor fact participates in the same merge as active new facts; stale new evidence cannot replace an active predecessor;
 - set-valued facts use canonical union, dedupe, and sort; keyed specifications merge by normalized key and unit, while different values for the same key/unit become `CONTRADICTED`;

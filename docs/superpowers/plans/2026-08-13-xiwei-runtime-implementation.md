@@ -213,8 +213,13 @@ git commit -m "feat(xiwei): assemble evidence backed profiles"
 **Files:**
 - Modify: `packages/contracts/src/xiwei-runtime.ts`
 - Modify: `packages/contracts/src/xiwei-runtime.test.ts`
+- Modify: `packages/agent-contracts/agents/xiwei/skills/refresh-product-profile/input.schema.json`
 - Modify: `packages/agent-contracts/agents/xiwei/skills/build-product-profile/output.schema.json`
 - Modify: `packages/agent-contracts/agents/xiwei/skills/refresh-product-profile/output.schema.json`
+- Create: `packages/agent-contracts/scripts/ajv-keywords.mjs`
+- Modify: `packages/agent-contracts/scripts/validate-agent-contracts.mjs`
+- Modify: `packages/agent-contracts/test/guanlan-market-schemas.test.mjs`
+- Modify: `packages/agent-contracts/test/runtime-parity.test.mjs`
 - Modify: `packages/agent-contracts/test/xiwei-runtime-schemas.test.mjs`
 - Modify: `packages/buyer-qualification/src/xiwei-profile-assembly.ts`
 - Modify: `packages/buyer-qualification/src/xiwei-profile-assembly.test.ts`
@@ -226,11 +231,11 @@ git commit -m "feat(xiwei): assemble evidence backed profiles"
 - Refresh proposals carry `operation: 'refresh-product-profile'`, required predecessor, all one-to-twenty unique `sourceBundles`, and optional `approvedRecalibration` lineage.
 - Produces the pure `assembleXiweiRefresh` overlay; `assembleXiweiProfile` remains the single-bundle build core and is reused rather than copied.
 
-- [ ] **Step 1: Write contract RED tests**
+- [x] **Step 1: Write contract RED tests**
 
 Require unique refresh bundle references and exact source lineage. Reject refresh proposals without predecessor, with a subset/reordered-mismatch of source bundle identities, or with duplicate bundle identities. Assert build and refresh proposal variants cannot be confused. Assert the optional approved-recalibration reference round-trips without being interpreted as content.
 
-- [ ] **Step 2: Run contract RED**
+- [x] **Step 2: Run contract RED**
 
 ```bash
 npm test --workspace @aivoya/contracts -- xiwei-runtime.test.ts
@@ -239,13 +244,13 @@ node --test packages/agent-contracts/test/xiwei-runtime-schemas.test.mjs
 
 Expected: FAIL because the proposal is still single-source and the refresh bundle list is not uniqueness-checked.
 
-- [ ] **Step 3: Write pure overlay RED tests**
+- [x] **Step 3: Write pure overlay RED tests**
 
 Cover one, two, and twenty bundles; reordered-bundle stability; cross-tenant/product/reference/fingerprint mismatch; identical duplicate evidence versus conflicting duplicate evidence; `UNKNOWN` preserving predecessor; active predecessor versus stale new evidence; compatible scalar merge; incompatible scalar contradiction; canonical set union; keyed specification conflict; observed versus inferred precedence; `NOT_APPLICABLE` conflict; conservative confidence/time; target/exclusion overlap; hard-exclusion weakening; exact proposal lineage; and no predecessor mutation.
 
 When `approvedRecalibration` is present but no typed payload is available, assert `REVIEW_REQUIRED`, reason `RECALIBRATION_CONTENT_UNAVAILABLE`, exact lineage preservation, and zero committable domain mutation.
 
-- [ ] **Step 4: Run overlay RED**
+- [x] **Step 4: Run overlay RED**
 
 ```bash
 npm test --workspace @aivoya/buyer-qualification -- xiwei-profile-assembly.test.ts
@@ -253,11 +258,11 @@ npm test --workspace @aivoya/buyer-qualification -- xiwei-profile-assembly.test.
 
 Expected: FAIL because only single-bundle assembly exists.
 
-- [ ] **Step 5: Implement the minimum deterministic overlay**
+- [x] **Step 5: Implement the minimum deterministic overlay**
 
 Validate and sort each `{ bundle, sourceBundle }` pair; never fabricate one aggregate bundle. Merge facts through an explicit criterion merge registry. Use no input-order precedence. Preserve the exact predecessor and source list. Any semantic state the V2.2 fact shape cannot represent without loss returns review rather than guessing.
 
-- [ ] **Step 6: Run GREEN gates and commit**
+- [x] **Step 6: Run GREEN gates and commit**
 
 ```bash
 npm test --workspace @aivoya/contracts -- xiwei-runtime.test.ts
