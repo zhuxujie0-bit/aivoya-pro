@@ -4,6 +4,7 @@
 **Status:** Approved for implementation inside the isolated Xiwei worktree
 **Branch:** `codex/xiwei-runtime-20260813`
 **Base:** `codex/agents-runtime-foundation-20260813` at `d4c42c1`
+**Required before portable conformance:** merge Foundation `d393f40` or later without rewriting Xiwei history
 
 ## Objective
 
@@ -172,9 +173,28 @@ On completed, one transaction appends or replays the canonical profile and write
 - `targetProfileVersion`, `effectiveAt`, and the same review policy;
 - optional approved recalibration artifact reference. Absence remains explicit; no model invents learning evidence.
 
-The pure refresh assembler loads the predecessor and applies only facts supported by the new bundles or an explicit versioned deterministic rule. It emits a criterion-level semantic diff with `ADDED`, `REMOVED`, `CHANGED`, `CONTRADICTED`, `STALE`, or `UNCHANGED` entries and preserves predecessor identity.
+The pure refresh assembler loads the predecessor and all referenced bundles. It validates every bundle independently, sorts them by exact artifact identity, and computes one overlay without synthesizing a fake combined bundle or using input order as precedence.
 
-Completed refresh atomically appends/replays a canonical profile version and writes a profile reference plus diff artifact. Needs-review writes the proposal/diff only and never advances the canonical current profile. A missing or changed predecessor, tenant mismatch, weakened hard exclusion, or insufficient recalibration evidence stops without domain writes.
+The criterion-level overlay is deterministic and fail-closed:
+
+- every bundle must match the same tenant/product, its exact artifact reference, its native fingerprint, and its full evidence closure;
+- duplicate artifact identities are rejected; repeated evidence IDs are allowed only when their normalized evidence content is identical;
+- a new `UNKNOWN` never erases a supported predecessor fact;
+- an active predecessor fact participates in the same merge as active new facts; stale new evidence cannot replace an active predecessor;
+- set-valued facts use canonical union, dedupe, and sort; keyed specifications merge by normalized key and unit, while different values for the same key/unit become `CONTRADICTED`;
+- scalar, boolean, range, and other structured facts merge only when canonically equal; incompatible values become `CONTRADICTED` rather than last-writer-wins;
+- compatible `OBSERVED` evidence outranks `INFERRED`; incompatible observed/inferred values remain a contradiction;
+- `NOT_APPLICABLE` versus an applicable value is a contradiction;
+- merged evidence references are unique and sorted, confidence is the minimum supporting confidence, and fact-level observation/expiry time is conservative. If the V2.2 fact shape cannot preserve the meaning of a partial-freshness merge, the decision is `needs_review` rather than a lossy fact;
+- an existing hard exclusion is never removed automatically. A target/exclusion overlap or any attempted weakening is `needs_review`.
+
+The refresh proposal is refresh-specific: it always carries `operation: 'refresh-product-profile'`, the required exact predecessor, every source-bundle reference, and the optional approved-recalibration reference. Build proposals use `operation: 'build-product-profile'` and one source-bundle reference. The proposal schema never makes the refresh predecessor optional.
+
+The current approved-recalibration input is only an artifact reference; no typed Fupan recalibration payload exists yet. Xiwei records that exact lineage reference but does not infer or apply a policy change from it. When the reference is present before typed recalibration content is available, refresh returns `needs_review` with `RECALIBRATION_CONTENT_UNAVAILABLE` and performs no canonical write.
+
+The assembler emits a criterion-level semantic diff with `ADDED`, `REMOVED`, `CHANGED`, `CONTRADICTED`, `STALE`, or `UNCHANGED` entries and preserves predecessor identity.
+
+Completed refresh atomically appends/replays a canonical profile version and writes a profile reference plus diff artifact. Needs-review writes the proposal/diff only and never advances the canonical current profile. A missing or changed predecessor, tenant mismatch, duplicate/conflicting bundle identity, weakened hard exclusion, or unrepresentable overlay stops or requests review according to the explicit reason code, always without domain writes.
 
 ## Review and Activation Semantics
 
@@ -203,6 +223,16 @@ Xiwei does not reuse `shouheng/open-review-gate`; that contract is tied to immut
 - Needs-review, stopped, and failed paths never call canonical ingestion.
 
 ## Standalone Execution Surface
+
+### Portable file surface
+
+Xiwei also implements the shared `PortableAgentModule` contract from the Agent Portable File Runtime. The same three Skill inputs can be executed from a synthetic case directory containing bounded source files, strict Provider fixtures, upstream artifacts, and normalized evidence. The runner writes the same validated Skill result, typed artifacts, profile/diff domain objects, evidence closure, and fingerprints to an atomic output directory.
+
+The file adapter calls the same extraction normalization, multi-bundle overlay, profile assembly, diff, and prepared-execution functions as the PostgreSQL runtime. It contains no profile-building or refresh business rule. The PostgreSQL adapter persists the prepared domain object; the file adapter serializes it. Golden parity tests compare their prepared semantics before generated database identities and runtime telemetry.
+
+File execution is an acceptance and composition surface only. Synthetic tenant/actor/job identities do not prove authentication, membership, RLS, or a claimed BackgroundJob. The file runner does not dispatch `nextHandoffs`, register Xiwei in production, call a live Provider, or become a second product-profile source of truth.
+
+### Injected job surface
 
 Add job type `agent.xiwei.v1` with a small input containing only `agentRunId` and `skillRunId`. The job result contains `agentRunId`, `skillRunId`, terminal status, and primary artifact ID.
 
@@ -244,8 +274,18 @@ The BackgroundJob retry generation reuses the still-running SkillRun. A manual r
 - observed, contradicted, stale, inferred, and not-applicable semantics;
 - incompatible value types and missing evidence fail closed;
 - deterministic canonicalization/fingerprints under reordered input;
+- one-to-twenty bundle overlays, exact source-bundle lineage, no last-writer-wins, conservative freshness, and hard-exclusion protection;
+- refresh proposal requires predecessor and every source bundle; untyped recalibration lineage fails closed to review;
 - exact criterion-level refresh diff and predecessor binding;
 - review policy separates completed from needs-review without persistence.
+
+### Portable file parity
+
+- completed, needs-review, stopped, and failed cases for all three skills;
+- safe case paths, atomic output, exact replay, changed-input conflict, and no live Provider/network access;
+- upstream artifact files validate by type/schema/version/fingerprint/tenant/product before use;
+- file and PostgreSQL adapters produce identical normalized result data, artifact native fingerprints, evidence closure, profile/diff objects, and lineage;
+- no copied extraction, profile, refresh, replay, path, or parity algorithm exists in Xiwei adapters.
 
 ### Database and worker
 
@@ -267,6 +307,7 @@ The BackgroundJob retry generation reuses the still-running SkillRun. A manual r
 ## Completion Criteria
 
 - All three Xiwei skills are executable through one injected standalone processor and direct test harness.
+- All three Xiwei skills are executable from file data through the shared portable runner, and their prepared semantic outputs match PostgreSQL execution.
 - A synthetic tenant-owned raw product document can produce canonical KnowledgeEvidence and a strict product-evidence bundle.
 - Build and refresh preserve every V2.2 fact state and cannot silently flatten or guess facts.
 - Completed writes are atomic with Agent receipts; all non-completed statuses have no canonical profile side effect.

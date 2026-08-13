@@ -149,6 +149,7 @@ git commit -m "feat(xiwei): define runtime contracts"
 **Interfaces:**
 - Produces `normalizeXiweiObservations(input): XiweiProductEvidenceBundleDraft`.
 - Produces `assembleXiweiProfile(input): XiweiProfileAssemblyDecision`.
+- Produces `assembleXiweiRefresh(input): XiweiProfileAssemblyDecision`, accepting the exact predecessor and one-to-twenty `{ bundle, sourceBundle }` pairs.
 - Produces `diffXiweiProfiles(previous, next): XiweiProfileDiff`.
 - `XiweiProfileAssemblyDecision` is exactly `{ status: 'COMMITTABLE'; draft; evidence; warnings } | { status: 'REVIEW_REQUIRED'; proposal; reasons } | { status: 'STOPPED'; reasonCode; summary }`.
 - All functions are pure: no database, Provider, clock, random ID, environment, or model access.
@@ -205,6 +206,73 @@ npm run lint --workspace @aivoya/buyer-qualification
 git diff --check
 git add packages/buyer-qualification/src
 git commit -m "feat(xiwei): assemble evidence backed profiles"
+```
+
+### Task 2A: Deterministic Multi-Bundle Refresh Overlay
+
+**Files:**
+- Modify: `packages/contracts/src/xiwei-runtime.ts`
+- Modify: `packages/contracts/src/xiwei-runtime.test.ts`
+- Modify: `packages/agent-contracts/agents/xiwei/skills/build-product-profile/output.schema.json`
+- Modify: `packages/agent-contracts/agents/xiwei/skills/refresh-product-profile/output.schema.json`
+- Modify: `packages/agent-contracts/test/xiwei-runtime-schemas.test.mjs`
+- Modify: `packages/buyer-qualification/src/xiwei-profile-assembly.ts`
+- Modify: `packages/buyer-qualification/src/xiwei-profile-assembly.test.ts`
+- Modify: `packages/buyer-qualification/src/index.ts`
+
+**Interfaces:**
+- Changes the proposal contract to an exact build/refresh discriminated union.
+- Build proposals carry `operation: 'build-product-profile'` and exactly one `sourceBundles` entry.
+- Refresh proposals carry `operation: 'refresh-product-profile'`, required predecessor, all one-to-twenty unique `sourceBundles`, and optional `approvedRecalibration` lineage.
+- Produces the pure `assembleXiweiRefresh` overlay; `assembleXiweiProfile` remains the single-bundle build core and is reused rather than copied.
+
+- [ ] **Step 1: Write contract RED tests**
+
+Require unique refresh bundle references and exact source lineage. Reject refresh proposals without predecessor, with a subset/reordered-mismatch of source bundle identities, or with duplicate bundle identities. Assert build and refresh proposal variants cannot be confused. Assert the optional approved-recalibration reference round-trips without being interpreted as content.
+
+- [ ] **Step 2: Run contract RED**
+
+```bash
+npm test --workspace @aivoya/contracts -- xiwei-runtime.test.ts
+node --test packages/agent-contracts/test/xiwei-runtime-schemas.test.mjs
+```
+
+Expected: FAIL because the proposal is still single-source and the refresh bundle list is not uniqueness-checked.
+
+- [ ] **Step 3: Write pure overlay RED tests**
+
+Cover one, two, and twenty bundles; reordered-bundle stability; cross-tenant/product/reference/fingerprint mismatch; identical duplicate evidence versus conflicting duplicate evidence; `UNKNOWN` preserving predecessor; active predecessor versus stale new evidence; compatible scalar merge; incompatible scalar contradiction; canonical set union; keyed specification conflict; observed versus inferred precedence; `NOT_APPLICABLE` conflict; conservative confidence/time; target/exclusion overlap; hard-exclusion weakening; exact proposal lineage; and no predecessor mutation.
+
+When `approvedRecalibration` is present but no typed payload is available, assert `REVIEW_REQUIRED`, reason `RECALIBRATION_CONTENT_UNAVAILABLE`, exact lineage preservation, and zero committable domain mutation.
+
+- [ ] **Step 4: Run overlay RED**
+
+```bash
+npm test --workspace @aivoya/buyer-qualification -- xiwei-profile-assembly.test.ts
+```
+
+Expected: FAIL because only single-bundle assembly exists.
+
+- [ ] **Step 5: Implement the minimum deterministic overlay**
+
+Validate and sort each `{ bundle, sourceBundle }` pair; never fabricate one aggregate bundle. Merge facts through an explicit criterion merge registry. Use no input-order precedence. Preserve the exact predecessor and source list. Any semantic state the V2.2 fact shape cannot represent without loss returns review rather than guessing.
+
+- [ ] **Step 6: Run GREEN gates and commit**
+
+```bash
+npm test --workspace @aivoya/contracts -- xiwei-runtime.test.ts
+node --test packages/agent-contracts/test/xiwei-runtime-schemas.test.mjs
+npm run validate --workspace @aivoya/agent-contracts
+npm test --workspace @aivoya/buyer-qualification -- xiwei-profile-assembly.test.ts xiwei-product-evidence.test.ts structured-profile-ingestion.test.ts product-qualification-profile.test.ts
+npm run typecheck --workspace @aivoya/contracts
+npm run lint --workspace @aivoya/contracts
+npm run typecheck --workspace @aivoya/buyer-qualification
+npm run lint --workspace @aivoya/buyer-qualification
+git diff --check
+git add packages/contracts/src/xiwei-runtime.ts packages/contracts/src/xiwei-runtime.test.ts \
+  packages/agent-contracts/agents/xiwei packages/agent-contracts/test/xiwei-runtime-schemas.test.mjs \
+  packages/buyer-qualification/src
+git commit -m "feat(xiwei): merge refresh evidence bundles"
 ```
 
 ### Task 3: Transactional Build and Refresh Runtime
@@ -413,7 +481,52 @@ git add packages/database/src/agents packages/database/src/jobs/job-store.ts pac
 git commit -m "feat(xiwei): add standalone agent processor"
 ```
 
-### Task 6: Full Xiwei Four-Status, Security, Replay, and Regression Acceptance
+### Task 6: Portable File Module and File-to-PostgreSQL Parity
+
+**Prerequisite:** Foundation portable runtime at `d393f40` or later is merged into this branch after its implementation commits; do not copy shared runner/path/replay/parity code into Xiwei.
+
+**Files:**
+- Create: `packages/buyer-qualification/src/xiwei-portable-module.ts`
+- Create: `packages/buyer-qualification/src/xiwei-portable-module.test.ts`
+- Create: `packages/buyer-qualification/test/fixtures/xiwei-portable/`
+- Modify: `packages/buyer-qualification/src/index.ts`
+- Modify: `packages/database/src/agents/xiwei-profile-runtime.integration.test.ts`
+
+**Interfaces:**
+- Produces `XiweiPortableModule implements PortableAgentModule` for all three Skills.
+- File and PostgreSQL adapters consume the same prepared extraction/profile/refresh decisions.
+- The module writes profile domain objects under `domain/product-qualification-profile/` and never dispatches handoffs.
+
+- [ ] **Step 1: Write file-run RED cases**
+
+Cover completed extraction/build/refresh; multi-bundle contradiction review; recalibration-content-unavailable review; stale/insufficient stopped; sanitized failed; exact replay; changed-input conflict; and build output consumed by a downstream synthetic artifact reader. Use only synthetic bounded sources and deterministic Provider fixtures.
+
+- [ ] **Step 2: Run RED, implement the thin adapter, and run GREEN**
+
+```bash
+npm test --workspace @aivoya/buyer-qualification -- xiwei-portable-module.test.ts
+portable_run_dir="$(mktemp -d)"
+npm run agent:run-file -- --module xiwei --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-completed --out "$portable_run_dir"
+```
+
+Keep the task-scoped output for inspection. Do not add a `fileMode` branch or duplicate a Xiwei business rule.
+
+- [ ] **Step 3: Write and run PostgreSQL semantic parity**
+
+Run the same business cases through the real Xiwei PostgreSQL runtime with synthetic tenant/worker provenance. Compare prepared semantics before generated IDs, storage paths, transaction timestamps, and telemetry.
+
+```bash
+npm run test:integration --workspace @aivoya/database -- --run src/agents/xiwei-profile-runtime.integration.test.ts
+```
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add packages/buyer-qualification packages/database/src/agents/xiwei-profile-runtime.integration.test.ts
+git commit -m "test(xiwei): prove portable database parity"
+```
+
+### Task 7: Full Xiwei Four-Status, Security, Replay, and Regression Acceptance
 
 **Files:**
 - Create: `apps/worker/src/agents/xiwei-agent.acceptance.integration.test.ts`
@@ -449,6 +562,7 @@ Do not weaken assertions. For each failure, identify the smallest responsible la
 ```bash
 npm run build --workspaces --if-present
 npm test --workspace @aivoya/contracts
+npm test --workspace @aivoya/agent-portable-runtime
 npm test --workspace @aivoya/buyer-qualification
 npm test --workspace @aivoya/database
 npm run test:integration --workspace @aivoya/database
@@ -481,7 +595,7 @@ git add apps/worker/src/agents/xiwei-agent.acceptance.integration.test.ts \
 git commit -m "test(xiwei): verify standalone agent runtime"
 ```
 
-### Task 7: GitHub Delivery Record
+### Task 8: GitHub Delivery Record
 
 **Files:**
 - No production files; only branch/PR metadata and the ignored personal verification ledger.
