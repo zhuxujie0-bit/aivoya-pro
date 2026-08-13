@@ -137,6 +137,60 @@ describe('structured ProductQualificationProfile ingestion preparation', () => {
 
     expect(right).toEqual(left)
   })
+
+  it('accepts a Xiwei-produced NOT_APPLICABLE fact that carries its cited evidence closure', () => {
+    const profile = draft()
+    profile.capabilities.odm = {
+      state: 'NOT_APPLICABLE',
+      evidenceRefs: ['ev-na'],
+      reason: 'The offer sheet explicitly states ODM does not apply.',
+      confidence: 0.8,
+      observedAt: '2026-07-01T00:00:00.000Z',
+      expiresAt: '2027-01-01T00:00:00.000Z',
+    }
+    profile.evidenceRefs.push('ev-na')
+
+    const prepared = prepareStructuredProductQualificationProfileIngestion({
+      profile,
+      effectiveAt: '2026-08-07T00:00:00.000Z',
+      evidence: evidenceCatalog(profile),
+    })
+
+    expect(prepared.draft.capabilities.odm).toMatchObject({
+      state: 'NOT_APPLICABLE',
+      evidenceRefs: ['ev-na'],
+      confidence: 0.8,
+      observedAt: '2026-07-01T00:00:00.000Z',
+      expiresAt: '2027-01-01T00:00:00.000Z',
+    })
+    expect('value' in prepared.draft.capabilities.odm).toBe(false)
+  })
+
+  it('still rejects NOT_APPLICABLE facts that carry a value, derivation, or contradiction', () => {
+    const withValue = draft()
+    withValue.capabilities.odm = {
+      state: 'NOT_APPLICABLE', value: true, evidenceRefs: ['ev-na'], reason: 'A value is ambiguous.',
+    }
+    const withDerivation = draft()
+    withDerivation.capabilities.odm = {
+      state: 'NOT_APPLICABLE', evidenceRefs: ['ev-na'], reason: 'A derivation is ambiguous.',
+      derivation: { ruleId: 'rule/1', inputEvidenceRefs: ['ev-na'] },
+    }
+    const withContradiction = draft()
+    withContradiction.capabilities.odm = {
+      state: 'NOT_APPLICABLE', evidenceRefs: ['ev-na'], reason: 'A contradiction is ambiguous.',
+      contradiction: { evidenceRefs: ['ev-na'], reason: 'Conflicting.' },
+    }
+
+    for (const profile of [withValue, withDerivation, withContradiction]) {
+      profile.evidenceRefs.push('ev-na')
+      expect(() => prepareStructuredProductQualificationProfileIngestion({
+        profile,
+        effectiveAt: '2026-08-07T00:00:00.000Z',
+        evidence: evidenceCatalog(profile),
+      })).toThrow('STRUCTURED_PROFILE_NOT_APPLICABLE_METADATA_FORBIDDEN')
+    }
+  })
 })
 
 function evidenceCatalog(profile: ProductQualificationProfileDraft) {
