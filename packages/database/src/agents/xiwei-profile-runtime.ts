@@ -20,7 +20,6 @@ import {
   XIWEI_PROFILE_STORE_ADAPTER_ID,
 } from '@aivoya/buyer-qualification'
 import {
-  preparedAgentExecutionSchema,
   type PortableAgentModule,
   type PortableReadPorts,
   type PortableResolvedArtifact,
@@ -44,6 +43,10 @@ import {
   AgentRunStore,
   type AgentJobClaim,
 } from './agent-run-store.js'
+import {
+  PortableAgentExecutionStore,
+  PortableAgentExecutionStoreError,
+} from './portable-agent-execution-store.js'
 
 type Tx = Prisma.TransactionClient
 
@@ -567,25 +570,6 @@ export class XiweiPostgresReadPorts implements PortableReadPorts {
   }
 }
 
-/**
- * Re-parses the module output at the database adapter boundary. The accepted
- * default module already validates its prepared value; this second parse keeps
- * injected modules honest and aborts the claimed-worker transaction on any
- * invalid closure instead of persisting a partial execution.
- */
-function parsePreparedExecutionAtBoundary(value: unknown): PreparedAgentExecution {
-  try {
-    const prepared = preparedAgentExecutionSchema.parse(value)
-    xiweiSkillResultSchema.parse(prepared.result)
-    return prepared
-  } catch {
-    return fail(
-      'POSTGRES_XIWEI_PREPARED_INVALID',
-      'prepared execution violates the portable execution contract',
-    )
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Claimed-worker runtime
 // ---------------------------------------------------------------------------
@@ -704,6 +688,7 @@ export class XiweiProfileRuntime {
   private readonly knowledge: KnowledgeStore
   private readonly profiles: ProductQualificationProfileStore
   private readonly ingestion: ProductQualificationProfileIngestionService
+  private readonly executions: PortableAgentExecutionStore<{ versionId: string, replayed: boolean }>
 
   constructor(options: XiweiProfileRuntimeOptions) {
     this.prisma = options.prisma
@@ -713,114 +698,71 @@ export class XiweiProfileRuntime {
     this.knowledge = options.knowledge ?? new KnowledgeStore()
     this.profiles = options.profiles ?? new ProductQualificationProfileStore()
     this.ingestion = options.ingestion ?? new ProductQualificationProfileIngestionService()
+    this.executions = new PortableAgentExecutionStore({
+      prisma: this.prisma,
+      runs: this.runs,
+      module: this.module,
+      adapter: {
+        reconstructInput: (snapshot, identity) => reconstructXiweiSkillInput(snapshot, identity),
+        resolveSkillId: (input) => {
+          const operation = (input.data as { operation?: unknown }).operation
+          if (operation !== 'extract-product-evidence'
+            && operation !== 'build-product-profile'
+            && operation !== 'refresh-product-profile') {
+            return fail('POSTGRES_XIWEI_INPUT_INVALID', 'persisted Xiwei operation is not supported')
+          }
+          return SKILL_ID_BY_OPERATION[operation]
+        },
+        buildReadPorts: (tx, context, input) => this.buildReadPorts(tx, context.tenantId, input),
+        validatePrepared: (context, input, prepared) => {
+          try {
+            xiweiSkillResultSchema.parse(prepared.result)
+          } catch {
+            return fail('POSTGRES_XIWEI_PREPARED_INVALID', 'prepared result violates the Xiwei Skill contract')
+          }
+          this.assertPreparedExecutionClosure(context.tenantId, input, prepared)
+        },
+        commitDomainMutations: (tx, context, input, prepared) =>
+          this.commitDomainMutations(tx, context, input, prepared),
+      },
+    })
   }
 
   async executeClaimedRun(execution: XiweiClaimedRunExecution): Promise<XiweiProfileRunOutcome> {
-    // The requested skill attempt must be exactly the trusted persisted claim
-    // attempt; reject before any transaction, skill start, or write.
-    if (execution.attempt !== execution.claim.attemptNumber) {
-      fail('POSTGRES_XIWEI_CLAIM_MISMATCH', 'execution attempt disagrees with the trusted claim attempt')
-    }
-    return this.prisma.$transaction(async (tx) => {
-      const trusted = await this.runs.jobExecutionContext(tx, execution.claim)
-      await tx.$queryRaw`SELECT set_config('app.tenant_id', ${trusted.tenantId}, true)`
-      await tx.$queryRaw`SELECT set_config('app.actor_id', ${trusted.actorId}, true)`
-      await tx.$queryRaw`SELECT set_config('app.request_id', ${trusted.requestId}, true)`
-      const context: TenantTransactionContext = {
-        tenantId: trusted.tenantId,
-        actorId: trusted.actorId,
-        requestId: trusted.requestId,
-      }
-
-      const run = await this.runs.getRun(tx, execution.agentRunId)
-      if (!run || run.backgroundJobId !== execution.claim.jobId || run.agentId !== this.module.agentId) {
-        fail('POSTGRES_XIWEI_RUN_MISMATCH', 'agent run is not bound to the claimed job for this agent')
-      }
-
-      const input = reconstructXiweiSkillInput(run.safeInputSnapshot, {
+    try {
+      const outcome = await this.executions.executeClaimedRun({
+        claim: execution.claim,
         agentRunId: execution.agentRunId,
         skillRunId: execution.skillRunId,
-      })
-      const operation = input.data.operation as XiweiOperation
-      const skillId = SKILL_ID_BY_OPERATION[operation]
-
-      const ports = await this.buildReadPorts(tx, context.tenantId, input)
-      // M1: parse the prepared value again at the adapter boundary and abort
-      // on any invalid closure, even though the accepted default module
-      // already parses it.
-      const prepared = parsePreparedExecutionAtBoundary(await this.module.prepare(
-        structuredClone(input.context),
-        structuredClone(input),
-        ports,
-      ))
-      this.assertPreparedExecutionClosure(trusted.tenantId, input, prepared)
-
-      // Preparation and exact reads can outlive the initial claim check; the
-      // trusted claim must still resolve to the same execution context before
-      // any domain mutation, artifact, or terminal write.
-      const revalidated = await this.runs.jobExecutionContext(tx, execution.claim)
-      if (revalidated.tenantId !== trusted.tenantId
-        || revalidated.actorId !== trusted.actorId
-        || revalidated.requestId !== trusted.requestId
-        || (revalidated.correlationId ?? null) !== (trusted.correlationId ?? null)) {
-        fail('POSTGRES_XIWEI_CLAIM_MISMATCH', 'claimed job execution context changed during preparation')
-      }
-
-      // The read-only revalidation above closes provenance drift before the
-      // fence, while this locked lookup closes the reclaim race itself. The
-      // exact BackgroundJob and unfinished JobAttempt row locks are retained
-      // by this transaction through every domain/artifact/terminal write and
-      // the final commit.
-      const fenced = await this.runs.fenceJobExecutionContext(tx, execution.claim)
-      if (fenced.tenantId !== trusted.tenantId
-        || fenced.actorId !== trusted.actorId
-        || fenced.requestId !== trusted.requestId
-        || (fenced.correlationId ?? null) !== (trusted.correlationId ?? null)) {
-        fail('POSTGRES_XIWEI_CLAIM_MISMATCH', 'locked claimed job execution context changed')
-      }
-
-      // Do not create a SkillRun until the complete prepared closure has
-      // passed the adapter checks above. This keeps profile tampering from
-      // reaching any Skill/artifact/domain/terminal write path.
-      const started = await this.runs.startSkillRun(tx, context, {
-        agentRunId: execution.agentRunId,
-        skillRunId: execution.skillRunId,
-        skillId,
-        skillVersion: this.module.moduleVersion,
-        attempt: execution.attempt,
-        input,
         startedAt: execution.startedAt,
-      })
-
-      const profileStorage = await this.commitDomainMutations(tx, context, input, prepared)
-      const artifactStorage = await this.appendPreparedArtifacts(tx, context, execution, prepared)
-
-      const finishedSkill = await this.runs.finishSkillRun(tx, context, {
-        agentRunId: execution.agentRunId,
-        skillRunId: execution.skillRunId,
-        result: prepared.result,
         completedAt: execution.completedAt,
       })
-      await this.runs.finishRun(tx, context, {
-        agentRunId: execution.agentRunId,
-        status: prepared.result.status,
-        completedAt: execution.completedAt,
-        ...(prepared.result.error ? { error: prepared.result.error } : {}),
-      })
-
       return {
-        prepared,
+        prepared: outcome.prepared,
         storage: {
-          skillRunReplayed: started.replayed,
-          primaryArtifactId: finishedSkill.primaryArtifactId,
-          artifactRowIds: artifactStorage.rowIds,
-          artifactsReplayed: artifactStorage.allReplayed,
-          ...(profileStorage
-            ? { profileVersionId: profileStorage.versionId, profileReplayed: profileStorage.replayed }
+          skillRunReplayed: outcome.storage.skillRunReplayed,
+          primaryArtifactId: outcome.storage.primaryArtifactId,
+          artifactRowIds: outcome.storage.artifactRowIds,
+          artifactsReplayed: outcome.storage.artifactsReplayed,
+          ...(outcome.storage.domain
+            ? {
+                profileVersionId: outcome.storage.domain.versionId,
+                profileReplayed: outcome.storage.domain.replayed,
+              }
             : {}),
         },
       }
-    })
+    } catch (error) {
+      if (!(error instanceof PortableAgentExecutionStoreError)) throw error
+      switch (error.code) {
+        case 'PORTABLE_EXECUTION_RUN_MISMATCH':
+          return fail('POSTGRES_XIWEI_RUN_MISMATCH', error.message)
+        case 'PORTABLE_EXECUTION_CLAIM_MISMATCH':
+          return fail('POSTGRES_XIWEI_CLAIM_MISMATCH', error.message)
+        default:
+          return fail('POSTGRES_XIWEI_PREPARED_INVALID', error.message)
+      }
+    }
   }
 
   private async buildReadPorts(
@@ -1746,46 +1688,4 @@ export class XiweiProfileRuntime {
     }
   }
 
-  private async appendPreparedArtifacts(
-    tx: Tx,
-    context: TenantTransactionContext,
-    execution: XiweiClaimedRunExecution,
-    prepared: PreparedAgentExecution,
-  ): Promise<{ rowIds: Record<string, string>, allReplayed: boolean }> {
-    const rowIds: Record<string, string> = {}
-    let allReplayed = true
-    for (const artifact of prepared.artifacts) {
-      const closedIds = new Set(artifact.evidenceIds)
-      // Never silently filter away a missing projection: the boundary parse
-      // already rejects unclosed ids, and this keeps the invariant explicit.
-      const evidenceRefs = prepared.evidenceProjections.filter((ref) => closedIds.has(ref.id))
-      if (evidenceRefs.length !== closedIds.size) {
-        fail(
-          'POSTGRES_XIWEI_PREPARED_INVALID',
-          'artifact evidence projection is missing from the prepared closure',
-        )
-      }
-      const appended = await this.runs.appendArtifact(tx, context, {
-        artifactId: xiweiArtifactStorageId(
-          context.tenantId,
-          execution.agentRunId,
-          artifact.artifactId,
-          artifact.version,
-        ),
-        agentRunId: execution.agentRunId,
-        skillRunId: execution.skillRunId,
-        artifactKey: artifact.artifactId,
-        artifactType: artifact.artifactType,
-        artifactVersion: artifact.version,
-        schemaVersion: artifact.schemaVersion,
-        status: 'final',
-        canonicalJson: artifact.canonicalJson,
-        nativeFingerprint: artifact.fingerprint,
-        evidenceRefs,
-      })
-      rowIds[artifact.artifactId] = appended.artifactId
-      allReplayed = allReplayed && appended.replayed
-    }
-    return { rowIds, allReplayed }
-  }
 }

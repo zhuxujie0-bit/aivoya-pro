@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import {
   FileCaseReader,
   expectPortableDatabaseParity,
+  portableArtifactStorageId,
   type PortableAgentModule,
   type PreparedAgentExecution,
 } from '@aivoya/agent-portable-runtime'
@@ -151,7 +152,12 @@ describe('XiweiProfileRuntime PostgreSQL parity', () => {
       where: { tenantId: TENANT_ID, artifactKey: artifact.artifactId },
     })
     expect(stored).toMatchObject({
-      id: xiweiArtifactStorageId(TENANT_ID, run.agentRunId, artifact.artifactId, artifact.version),
+      id: portableArtifactStorageId({
+        tenantId: TENANT_ID,
+        agentRunId: run.agentRunId,
+        artifactKey: artifact.artifactId,
+        artifactVersion: artifact.version,
+      }),
       agentRunId: run.agentRunId,
       agentSkillRunId: run.skillRunId,
       artifactType: artifact.artifactType,
@@ -426,6 +432,58 @@ describe('XiweiProfileRuntime PostgreSQL parity', () => {
     expect(head.currentVersionNumber).toBe(1)
   })
 
+  it('replays an accepted legacy Xiwei artifact UUID without creating the new shared-namespace UUID', async () => {
+    await seedKnowledgeVersions([
+      { versionId: VERSION_1, entryNumber: 1, evidenceIds: [EVIDENCE_1] },
+      { versionId: VERSION_2, entryNumber: 2, evidenceIds: [EVIDENCE_2] },
+    ])
+    await seedBundleArtifact('build-completed', 'xiwei-evidence-bundle-build-1')
+    const run = await seedAgentRun('build-completed')
+    class LegacyXiweiArtifactRunStore extends AgentRunStore {
+      override async appendArtifact(...args: Parameters<AgentRunStore['appendArtifact']>) {
+        const [tx, context, draft] = args
+        return super.appendArtifact(tx, context, {
+          ...draft,
+          artifactId: xiweiArtifactStorageId(
+            context.tenantId,
+            draft.agentRunId,
+            draft.artifactKey,
+            draft.artifactVersion,
+          ),
+        })
+      }
+    }
+
+    const first = await runtime(undefined, undefined, undefined, new LegacyXiweiArtifactRunStore())
+      .executeClaimedRun({
+        claim: run.claim,
+        agentRunId: run.agentRunId,
+        skillRunId: run.skillRunId,
+        attempt: 1,
+        startedAt: STARTED_AT,
+        completedAt: COMPLETED_AT,
+      })
+    const legacyId = xiweiArtifactStorageId(
+      TENANT_ID,
+      run.agentRunId,
+      first.prepared.artifacts[0]!.artifactId,
+      first.prepared.artifacts[0]!.version,
+    )
+    expect(first.storage.artifactRowIds[first.prepared.artifacts[0]!.artifactId]).toBe(legacyId)
+
+    const replayed = await executeClaimed(run)
+    expect(replayed.storage.artifactRowIds[first.prepared.artifacts[0]!.artifactId]).toBe(legacyId)
+    expect(replayed.storage.artifactsReplayed).toBe(true)
+    expect(await admin.agentArtifact.count({
+      where: {
+        tenantId: TENANT_ID,
+        agentRunId: run.agentRunId,
+        artifactKey: first.prepared.artifacts[0]!.artifactId,
+        artifactVersion: first.prepared.artifacts[0]!.version,
+      },
+    })).toBe(1)
+  })
+
   // -------------------------------------------------------------------------
   // TDD 9: changed semantic input conflicts; a tampered snapshot aborts
   // -------------------------------------------------------------------------
@@ -548,6 +606,71 @@ describe('XiweiProfileRuntime PostgreSQL parity', () => {
       startedAt: STARTED_AT,
       completedAt: COMPLETED_AT,
     })).rejects.toMatchObject({ code: 'POSTGRES_XIWEI_PREPARED_INVALID' })
+
+    const runRow = await admin.agentRun.findUniqueOrThrow({ where: { id: run.agentRunId } })
+    expect(runRow.status).toBe('running')
+    expect(runRow.completedAt).toBeNull()
+    expect(await admin.agentSkillRun.count({ where: { tenantId: TENANT_ID, agentRunId: run.agentRunId } })).toBe(0)
+    expect(await admin.agentArtifact.count({ where: { tenantId: TENANT_ID, agentRunId: run.agentRunId } })).toBe(0)
+    expect(await admin.agentArtifactEvidence.count({
+      where: { tenantId: TENANT_ID, artifact: { agentRunId: run.agentRunId } },
+    })).toBe(0)
+    expect(await admin.productQualificationProfile.count({ where: { tenantId: TENANT_ID } })).toBe(0)
+    expect(await admin.productQualificationProfileVersion.count({ where: { tenantId: TENANT_ID } })).toBe(0)
+  })
+
+  it.each([
+    'after-domain',
+    'after-artifact',
+    'after-finish-skill',
+    'after-finish-run',
+  ] as const)('%s injected PostgreSQL failure rolls back domain, artifact, evidence, Skill, Run, and terminal writes', async (stage) => {
+    await seedKnowledgeVersions([
+      { versionId: VERSION_1, entryNumber: 1, evidenceIds: [EVIDENCE_1] },
+      { versionId: VERSION_2, entryNumber: 2, evidenceIds: [EVIDENCE_2] },
+    ])
+    await seedBundleArtifact('build-completed', 'xiwei-evidence-bundle-build-1')
+    const run = await seedAgentRun('build-completed')
+    class FailingIngestion extends ProductQualificationProfileIngestionService {
+      override async ingest(...args: Parameters<ProductQualificationProfileIngestionService['ingest']>) {
+        await super.ingest(...args)
+        throw new Error('INJECTED_AFTER_DOMAIN')
+      }
+    }
+    class FailingRunStore extends AgentRunStore {
+      override async appendArtifact(...args: Parameters<AgentRunStore['appendArtifact']>) {
+        const result = await super.appendArtifact(...args)
+        if (stage === 'after-artifact') throw new Error('INJECTED_AFTER_ARTIFACT')
+        return result
+      }
+
+      override async finishSkillRun(...args: Parameters<AgentRunStore['finishSkillRun']>) {
+        const result = await super.finishSkillRun(...args)
+        if (stage === 'after-finish-skill') throw new Error('INJECTED_AFTER_FINISH_SKILL')
+        return result
+      }
+
+      override async finishRun(...args: Parameters<AgentRunStore['finishRun']>) {
+        const result = await super.finishRun(...args)
+        if (stage === 'after-finish-run') throw new Error('INJECTED_AFTER_FINISH_RUN')
+        return result
+      }
+    }
+    const subject = runtime(
+      undefined,
+      undefined,
+      stage === 'after-domain' ? new FailingIngestion() : undefined,
+      stage === 'after-domain' ? undefined : new FailingRunStore(),
+    )
+
+    await expect(subject.executeClaimedRun({
+      claim: run.claim,
+      agentRunId: run.agentRunId,
+      skillRunId: run.skillRunId,
+      attempt: 1,
+      startedAt: STARTED_AT,
+      completedAt: COMPLETED_AT,
+    })).rejects.toThrow(/^INJECTED_AFTER_/)
 
     const runRow = await admin.agentRun.findUniqueOrThrow({ where: { id: run.agentRunId } })
     expect(runRow.status).toBe('running')
@@ -766,27 +889,39 @@ describe('XiweiProfileRuntime PostgreSQL parity', () => {
   })
 
   // -------------------------------------------------------------------------
-  // Acceptance corrections: I3 claimed attempt binding
+  // Job attempts and persisted Skill attempts are independent sequences.
   // -------------------------------------------------------------------------
-  it('rejects an execution attempt that disagrees with the persisted claim attempt', async () => {
+  it('reclaimed job attempt 2 starts persisted Skill attempt 1 when no SkillRun committed', async () => {
     await seedKnowledgeVersions([
       { versionId: VERSION_1, entryNumber: 1, evidenceIds: [EVIDENCE_1] },
       { versionId: VERSION_2, entryNumber: 2, evidenceIds: [EVIDENCE_2] },
     ])
     await seedBundleArtifact('build-completed', 'xiwei-evidence-bundle-build-1')
     const run = await seedAgentRun('build-completed')
+    await admin.backgroundJob.update({
+      where: { id: run.claim.jobId },
+      data: { generation: 2, attemptCount: 2 },
+    })
+    await admin.jobAttempt.create({ data: {
+      tenantId: TENANT_ID,
+      backgroundJobId: run.claim.jobId,
+      generation: 2,
+      attemptNumber: 2,
+      workerId: 'worker-xiwei-reclaimed-test',
+      startedAt: new Date(STARTED_AT),
+    } })
     await expect(runtime().executeClaimedRun({
-      claim: run.claim,
+      claim: { ...run.claim, generation: 2, attemptNumber: 2 },
       agentRunId: run.agentRunId,
       skillRunId: run.skillRunId,
       attempt: 99,
       startedAt: STARTED_AT,
       completedAt: COMPLETED_AT,
-    })).rejects.toMatchObject({ code: 'POSTGRES_XIWEI_CLAIM_MISMATCH' })
+    })).resolves.toMatchObject({ prepared: { result: { status: 'completed' } } })
     const runRow = await admin.agentRun.findUniqueOrThrow({ where: { id: run.agentRunId } })
-    expect(runRow.status).toBe('running')
-    expect(await admin.agentSkillRun.count({ where: { tenantId: TENANT_ID, agentRunId: run.agentRunId } })).toBe(0)
-    expect(await admin.agentArtifact.count({ where: { tenantId: TENANT_ID, agentRunId: run.agentRunId } })).toBe(0)
+    expect(runRow.status).toBe('completed')
+    const skillRun = await admin.agentSkillRun.findUniqueOrThrow({ where: { id: run.skillRunId } })
+    expect(skillRun.attempt).toBe(1)
   })
 
   it('aborts when the claimed job is reclaimed while preparation is in flight', async () => {
@@ -1270,12 +1405,14 @@ describe('XiweiProfileRuntime PostgreSQL parity', () => {
     snapshots?: XiweiExtractionSnapshotPort,
     module?: PortableAgentModule,
     ingestion?: ProductQualificationProfileIngestionService,
+    runStore?: AgentRunStore,
   ): XiweiProfileRuntime {
     return new XiweiProfileRuntime({
       prisma: worker,
       snapshots: snapshots ?? { readExtractionSnapshot: async () => null },
       ...(module ? { module } : {}),
       ...(ingestion ? { ingestion } : {}),
+      ...(runStore ? { runs: runStore } : {}),
     })
   }
 

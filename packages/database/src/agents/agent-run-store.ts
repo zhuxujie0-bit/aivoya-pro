@@ -380,6 +380,8 @@ export interface AgentSkillRunStart {
   readonly parentSkillRunId?: string
 }
 
+export type AgentSkillRunStartWithoutAttempt = Omit<AgentSkillRunStart, 'attempt'>
+
 export interface AgentSkillRunFinish {
   readonly agentRunId: string
   readonly skillRunId: string
@@ -524,6 +526,41 @@ export class AgentRunStore {
 
   async getRun(tx: Tx, agentRunId: string) {
     return tx.agentRun.findFirst({ where: { id: agentRunId } })
+  }
+
+  async startOrReplaySkillRun(
+    tx: Tx,
+    context: AgentRunContextScope,
+    start: AgentSkillRunStartWithoutAttempt,
+  ): Promise<{ replayed: boolean, skillRunId: string, attempt: number }> {
+    assertUuid(start.agentRunId, 'agentRunId')
+    assertUuid(start.skillRunId, 'skillRunId')
+
+    await tx.$queryRaw`
+      SELECT pg_advisory_xact_lock(
+        hashtextextended(${`${context.tenantId}:${start.agentRunId}:${start.skillId}`}, 0)
+      ) IS NULL AS locked
+    `
+
+    const existing = await tx.agentSkillRun.findFirst({
+      where: { tenantId: context.tenantId, id: start.skillRunId },
+      select: { agentRunId: true, skillId: true, attempt: true },
+    })
+    if (existing && (existing.agentRunId !== start.agentRunId || existing.skillId !== start.skillId)) {
+      fail('AGENT_RUN_CONFLICT', 'skill run id is already bound to another run or skill')
+    }
+    const latest = existing ?? await tx.agentSkillRun.findFirst({
+      where: {
+        tenantId: context.tenantId,
+        agentRunId: start.agentRunId,
+        skillId: start.skillId,
+      },
+      orderBy: { attempt: 'desc' },
+      select: { attempt: true },
+    })
+    const attempt = existing?.attempt ?? ((latest?.attempt ?? 0) + 1)
+    const result = await this.startSkillRun(tx, context, { ...start, attempt })
+    return { ...result, attempt }
   }
 
   async startSkillRun(
@@ -796,6 +833,30 @@ export class AgentRunStore {
       return { replayed: true }
     }
     fail('AGENT_RUN_CONFLICT', 'concurrent run finish settled with a different outcome')
+  }
+
+  async findArtifactStorageId(
+    tx: Tx,
+    context: AgentRunContextScope,
+    identity: {
+      readonly agentRunId: string
+      readonly artifactKey: string
+      readonly artifactVersion: string
+    },
+  ): Promise<string | null> {
+    assertUuid(identity.agentRunId, 'agentRunId')
+    const artifactKey = assertBoundedString(identity.artifactKey, 'artifactKey', 160)
+    const artifactVersion = assertBoundedString(identity.artifactVersion, 'artifactVersion', 128)
+    const artifact = await tx.agentArtifact.findFirst({
+      where: {
+        tenantId: context.tenantId,
+        agentRunId: identity.agentRunId,
+        artifactKey,
+        artifactVersion,
+      },
+      select: { id: true },
+    })
+    return artifact?.id ?? null
   }
 
   async appendArtifact(

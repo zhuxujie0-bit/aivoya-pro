@@ -487,6 +487,15 @@ describe('reconstructXiweiSkillInput', () => {
 })
 
 describe('xiweiArtifactStorageId', () => {
+  it('keeps the accepted 69b719f legacy namespace golden UUID stable for replay lookup', () => {
+    expect(xiweiArtifactStorageId(
+      TENANT_ID,
+      RUN_ID,
+      'xiwei-evidence-bundle-build-1',
+      'bundle/1',
+    )).toBe('bc9b4011-2682-44cd-8945-f0cb42a15d62')
+  })
+
   it('is deterministic, uuid-shaped, and sensitive to every part', () => {
     const id = xiweiArtifactStorageId(TENANT_ID, RUN_ID, 'xiwei-evidence-bundle-build-1', 'bundle/1')
     expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
@@ -596,12 +605,12 @@ describe('xiwei profile runtime error codes', () => {
 })
 
 describe('claimed attempt binding', () => {
-  it('rejects an execution attempt that disagrees with the trusted claim before opening any transaction', async () => {
+  it('does not treat the processor job attempt as the persisted Skill attempt', async () => {
     let transactionOpened = false
     const prisma = {
       $transaction: () => {
         transactionOpened = true
-        throw new Error('must not open a transaction for a mismatched attempt')
+        throw new Error('transaction-opened')
       },
     }
     const runtime = new XiweiProfileRuntime({
@@ -615,7 +624,7 @@ describe('claimed attempt binding', () => {
       attempt: 99,
       startedAt: '2026-08-13T09:30:00.000Z',
       completedAt: '2026-08-13T09:30:01.000Z',
-    })).rejects.toMatchObject({ code: 'POSTGRES_XIWEI_CLAIM_MISMATCH' })
-    expect(transactionOpened).toBe(false)
+    })).rejects.toThrow('transaction-opened')
+    expect(transactionOpened).toBe(true)
   })
 })
