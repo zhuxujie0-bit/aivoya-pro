@@ -7,6 +7,10 @@ import Ajv2020 from "ajv/dist/2020.js"
 import addFormats from "ajv-formats"
 import { parse as parseYaml } from "yaml"
 import {
+  computeOutcomeAttributionFingerprint,
+  containsForbiddenAttributionLanguage,
+  deriveAttributionArtifactClosure,
+  fromFupanAttributeOutcomesResultManifest,
   fromFupanClassifyOutcomeInputManifest,
   fromFupanClassifyOutcomeResultManifest,
   toFupanClassifyOutcomeResultManifest,
@@ -15,6 +19,7 @@ import {
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const expectedStages = new Set([1, 2, 3, 4, 5, 6, 7])
 const FUPAN_CLASSIFY_OUTCOME = "fupan/classify-outcome"
+const FUPAN_ATTRIBUTE_OUTCOMES = "fupan/attribute-outcomes"
 const FUPAN_SOURCE_OUTCOMES = new Set([
   "DELIVERED", "OPENED", "CLICKED", "REPLIED", "MEETING", "QUOTE", "WIN",
   "REJECTION", "BOUNCE", "UNSUBSCRIBE", "COMPLAINT", "NO_RESPONSE", "UNKNOWN",
@@ -107,6 +112,10 @@ function fupanEqualSet(left, right) {
   if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false
   const rightSet = new Set(right)
   return new Set(left).size === left.length && left.every((value) => rightSet.has(value))
+}
+
+function fupanSemanticEqual(left, right) {
+  return JSON.stringify(fupanCanonical(left)) === JSON.stringify(fupanCanonical(right))
 }
 
 function fupanRuntimeArtifactSemantic(artifact) {
@@ -333,6 +342,116 @@ export function validateFupanOutputSemantics(skillId, output) {
   return issues
 }
 
+function fupanAttributionSemanticStrings(artifact) {
+  const strings = [
+    ...(artifact.reviewReasonCodes ?? []),
+    ...(artifact.observations ?? []).flatMap((observation) => [
+      observation.level,
+      ...(observation.uncertaintyReasons ?? []),
+    ]),
+  ]
+  for (const entry of artifact.exposureLineage ?? []) {
+    for (const dimension of Object.values(entry.dimensions ?? {})) {
+      if (dimension?.value !== undefined) strings.push(dimension.value)
+    }
+    for (const ref of entry.evidenceRefs ?? []) {
+      if (ref?.claim !== undefined) strings.push(ref.claim)
+    }
+    for (const outcome of entry.outcomes ?? []) {
+      strings.push(...(outcome.classifiedOutcome?.reviewReasonCodes ?? []))
+    }
+  }
+  return strings
+}
+
+/**
+ * Semantic closure checks for Fupan's strict public attribution output. AJV
+ * checks shapes; the shared runtime adapter enforces tenant, evidence, review,
+ * and fingerprint closure; this function re-asserts the descriptive-only
+ * boundary and ledger coherence on the normalized result.
+ */
+export function validateFupanAttributionOutputSemantics(skillId, output) {
+  if (skillId !== FUPAN_ATTRIBUTE_OUTCOMES) return []
+  const issues = []
+  if (!output || typeof output !== "object") return ["output must be an object"]
+  let runtime
+  try {
+    runtime = fromFupanAttributeOutcomesResultManifest(output)
+  } catch {
+    return ["Fupan attribution output rejected by the runtime adapter"]
+  }
+  if (runtime.skillId !== FUPAN_ATTRIBUTE_OUTCOMES) fupanIssue(issues, "skill_id must be fupan/attribute-outcomes")
+  if (runtime.nextHandoffs.length !== 0) fupanIssue(issues, "next_handoffs must be empty")
+  const status = runtime.status
+  if (status === "stopped" || status === "failed") {
+    if (Object.keys(runtime.data).length !== 0) fupanIssue(issues, `${status} data must be empty`)
+    if (runtime.evidenceRefs.length !== 0) fupanIssue(issues, `${status} evidence_refs must be empty`)
+    if (status === "failed" && !runtime.error) fupanIssue(issues, "failed output must contain one safe error")
+    return issues
+  }
+  const artifact = runtime.data.outcomeAttribution
+  if (artifact.analysisMode !== "DESCRIPTIVE_ASSOCIATION") fupanIssue(issues, "analysisMode must be DESCRIPTIVE_ASSOCIATION")
+  if (artifact.causalClaimAllowed !== false) fupanIssue(issues, "causalClaimAllowed must be false")
+  if (artifact.reviewRequired !== (status === "needs_review")) fupanIssue(issues, "status/reviewRequired mismatch")
+  let closure
+  try {
+    closure = deriveAttributionArtifactClosure(artifact.exposureLineage, artifact.policy)
+  } catch {
+    fupanIssue(issues, "attribution aggregate closure could not be derived")
+  }
+  if (closure) {
+    if (!fupanSemanticEqual(artifact.sampleLedger, closure.ledger)) {
+      fupanIssue(issues, "sample_ledger must be deterministically derived from exposure_lineage")
+    }
+    if (!fupanSemanticEqual(artifact.outcomeCounts, closure.outcomeCounts)) {
+      fupanIssue(issues, "outcome_counts must be deterministically derived from exposure_lineage")
+    }
+    if (!fupanSemanticEqual(artifact.observations, closure.observations)) {
+      fupanIssue(issues, "observations must be deterministically derived from exposure_lineage and policy")
+    }
+    if (!fupanSemanticEqual(artifact.missingnessByField, closure.missingnessByField)) {
+      fupanIssue(issues, "missingness_by_field must be deterministically derived from exposure_lineage")
+    }
+    if (!fupanSemanticEqual(artifact.reviewReasonCodes, closure.reviewReasonCodes)
+      || artifact.reviewRequired !== closure.reviewRequired) {
+      fupanIssue(issues, "review_required/review_reason_codes must be deterministically derived from exposure_lineage")
+    }
+    const expectedCategories = new Map(closure.categories.map((entry) => [entry.exposureId, entry]))
+    for (const entry of artifact.exposureLineage) {
+      const expected = expectedCategories.get(entry.exposureId)
+      if (!expected || entry.ledgerCategory !== expected.ledgerCategory) {
+        fupanIssue(issues, "ledger_category must be deterministically derived from exposure_lineage")
+        break
+      }
+    }
+  }
+  if (artifact.fingerprint !== computeOutcomeAttributionFingerprint(artifact)) {
+    fupanIssue(issues, "fingerprint does not match semantic artifact fields")
+  }
+  const ledger = artifact.sampleLedger
+  if (Object.values(ledger).some((value) => !Number.isInteger(value) || value < 0)) {
+    fupanIssue(issues, "ledger values must be non-negative integers")
+  }
+  if (artifact.outcomeCounts.length !== FUPAN_OUTCOME_TYPES.size) {
+    fupanIssue(issues, "outcomeCounts must cover every classified outcome type")
+  }
+  const lineageIds = [...new Set(artifact.exposureLineage.flatMap((entry) => entry.evidenceIds))].sort()
+  const refIds = runtime.evidenceRefs.map((ref) => ref.id).sort()
+  if (JSON.stringify(lineageIds) !== JSON.stringify(refIds)) {
+    fupanIssue(issues, "evidence_refs must close per-exposure lineage evidenceIds")
+  }
+  if (runtime.evidenceRefs.some((ref) => ref.tenantId !== artifact.tenantId)) {
+    fupanIssue(issues, "evidence_refs tenant_id must match artifact tenant_id")
+  }
+  for (const value of fupanAttributionSemanticStrings(artifact)) {
+    if (containsForbiddenAttributionLanguage(value)) {
+      fupanIssue(issues, "attribution output must not carry causal, lift, winner, promotion, or recommendation language")
+      break
+    }
+  }
+  return issues
+}
+
 export function validateGuanlanInputSemantics(skillId, input) {
   if (!skillId.startsWith("guanlan/") || !input?.context || !input?.data) return []
   const issues = []
@@ -461,6 +580,10 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
         }
         if (skillId === FUPAN_CLASSIFY_OUTCOME) {
           const semanticIssues = validateFupanOutputSemantics(skillId, fixture)
+          if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
+        }
+        if (skillId === FUPAN_ATTRIBUTE_OUTCOMES) {
+          const semanticIssues = validateFupanAttributionOutputSemantics(skillId, fixture)
           if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
         }
         if (fixture.skill_id !== skillId) fail("FIXTURE_SKILL_MISMATCH", `${skillId}/${fixtureFile}`)

@@ -10,6 +10,7 @@ import addFormats from "ajv-formats"
 
 import {
   validateAgentContracts,
+  validateFupanAttributionOutputSemantics,
   validateFupanInputSemantics,
   validateFupanOutputSemantics,
 } from "../scripts/validate-agent-contracts.mjs"
@@ -202,7 +203,7 @@ function fupanOutput(status, overrides = {}) {
 test("validates the complete eight-agent, twenty-four-skill library", async () => {
   const result = await validateAgentContracts({ root: packageRoot })
 
-  assert.deepEqual(result, { agentCount: 8, skillCount: 24, fixtureCount: 48, sharedSchemaCount: 10 })
+  assert.deepEqual(result, { agentCount: 8, skillCount: 24, fixtureCount: 48, sharedSchemaCount: 12 })
 })
 
 test("requires explicit exclusions in every completed product qualification profile", async () => {
@@ -451,6 +452,102 @@ test("anchors the static success and stop fixtures to the deterministic public c
     model_version: "deterministic",
     prompt_version: "fupan/classify-outcome/v1",
   })
+})
+
+test("anchors the static attribute-outcomes fixtures to the deterministic public contract", async () => {
+  const ajv = new Ajv2020({ allErrors: true, strict: true })
+  addFormats(ajv)
+  const contractsRoot = path.join(packageRoot, "contracts")
+  for (const name of (await readdir(contractsRoot)).filter((entry) => entry.endsWith(".schema.json")).sort()) {
+    ajv.addSchema(await json(packageRoot, `contracts/${name}`))
+  }
+  const skillRoot = "agents/fupan/skills/attribute-outcomes"
+  const output = ajv.compile(await json(packageRoot, `${skillRoot}/output.schema.json`))
+  const success = await json(packageRoot, `${skillRoot}/fixtures/success.json`)
+  const stop = await json(packageRoot, `${skillRoot}/fixtures/stop.json`)
+  assert.equal(output(success), true, JSON.stringify(output.errors))
+  assert.equal(output(stop), true, JSON.stringify(output.errors))
+  assert.deepEqual(validateFupanAttributionOutputSemantics("fupan/attribute-outcomes", success), [])
+  assert.deepEqual(validateFupanAttributionOutputSemantics("fupan/attribute-outcomes", stop), [])
+  const artifact = success.data.outcome_attribution
+  assert.equal(artifact.fingerprint, "cdb24869fd52eed50d5828817d6533396ea6cf1395b11a0269b010bb99abbde8")
+  assert.equal(artifact.analysis_mode, "DESCRIPTIVE_ASSOCIATION")
+  assert.equal(artifact.causal_claim_allowed, false)
+  assert.deepEqual(stop, {
+    status: "stopped",
+    skill_id: "fupan/attribute-outcomes",
+    data: {},
+    evidence_refs: [],
+    telemetry: {
+      duration_ms: 0,
+      tool_calls: 0,
+      model_version: "deterministic",
+      prompt_version: "fupan/attribute-outcomes/v1",
+    },
+    next_handoffs: [],
+  })
+})
+
+test("rejects mutated attribute-outcomes fixtures that break semantic closure", async () => {
+  const success = await json(packageRoot, "agents/fupan/skills/attribute-outcomes/fixtures/success.json")
+  const cases = [
+    ["fingerprint mutation", (output) => { output.data.outcome_attribution.fingerprint = "f".repeat(64) }],
+    ["ledger sum mutation", (output) => { output.data.outcome_attribution.sample_ledger.total_exposures = 9 }],
+    ["self-hashed dataset mutation", (output) => {
+      const artifact = output.data.outcome_attribution
+      artifact.dataset.dataset_fingerprint = "f".repeat(64)
+      artifact.fingerprint = sha256({ ...artifact, fingerprint: undefined })
+    }],
+    ["self-hashed ledger mutation", (output) => {
+      const artifact = output.data.outcome_attribution
+      artifact.sample_ledger.pending_review = 1
+      artifact.review_required = true
+      artifact.review_reason_codes = ["PENDING_REVIEW_OUTCOMES"]
+      artifact.fingerprint = sha256({ ...artifact, fingerprint: undefined })
+    }],
+    ["self-hashed lineage category mutation", (output) => {
+      const artifact = output.data.outcome_attribution
+      artifact.exposure_lineage[0].ledger_category = "UNATTRIBUTED"
+      artifact.fingerprint = sha256({ ...artifact, fingerprint: undefined })
+    }],
+    ["self-hashed observation mutation", (output) => {
+      const artifact = output.data.outcome_attribution
+      artifact.observations[0].numerator = 0
+      artifact.observations[0].observed_rate = 0
+      artifact.fingerprint = sha256({ ...artifact, fingerprint: undefined })
+    }],
+    ["self-hashed missingness mutation", (output) => {
+      const artifact = output.data.outcome_attribution
+      artifact.missingness_by_field[0].missing_count = 1
+      artifact.fingerprint = sha256({ ...artifact, fingerprint: undefined })
+    }],
+    ["self-hashed coordinated review mutation", (output) => {
+      const artifact = output.data.outcome_attribution
+      artifact.review_required = true
+      artifact.review_reason_codes = ["UNCERTAIN_OBSERVATIONS"]
+      artifact.fingerprint = sha256({ ...artifact, fingerprint: undefined })
+    }],
+    ["APPROVED interaction-event review evidence", (output) => {
+      const artifact = output.data.outcome_attribution
+      const outcome = artifact.exposure_lineage[0].outcomes[0]
+      outcome.review_resolution = "APPROVED"
+      outcome.review_evidence_id = "evidence-e1"
+    }],
+    ["evidence content mutation", (output) => {
+      output.evidence_refs[0].claim = "mutated envelope claim"
+    }],
+    ["causal mode mutation", (output) => { output.data.outcome_attribution.analysis_mode = "CAUSAL_EFFECT" }],
+    ["review mismatch", (output) => { output.data.outcome_attribution.review_required = true }],
+    ["causal language", (output) => {
+      output.data.outcome_attribution.observations[0].level = "winner-segment"
+      output.data.outcome_attribution.fingerprint = sha256({ ...output.data.outcome_attribution, fingerprint: undefined })
+    }],
+  ]
+  for (const [label, mutate] of cases) {
+    const output = structuredClone(success)
+    mutate(output)
+    assert.notDeepEqual(validateFupanAttributionOutputSemantics("fupan/attribute-outcomes", output), [], label)
+  }
 })
 
 test("keeps idempotency and artifact version printable ASCII while profile versions remain opaque", async () => {
