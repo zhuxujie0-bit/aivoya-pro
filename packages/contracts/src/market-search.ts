@@ -1,10 +1,17 @@
 import { z } from 'zod'
 
+import { agentOpaqueVersionSchema } from './agent-runtime.js'
+
 const idSchema = z.string().trim().min(1).max(256)
 const textSchema = z.string().trim().min(1).max(1_000)
 const marketBriefVersionSchema = z.string().regex(/^market-brief\/\d+\.\d+\.\d+$/)
 const buyerSearchStrategyVersionSchema = z.string().regex(/^buyer-search-strategy\/\d+\.\d+\.\d+$/)
-const productProfileVersionSchema = z.string().regex(/^product-profile\/\d+\.\d+\.\d+$/)
+const productProfileVersionSchema = agentOpaqueVersionSchema
+  .regex(/^[\x20-\x7E]+$/)
+  .refine(
+    (value) => !value.startsWith('market-brief/') && !value.startsWith('buyer-search-strategy/'),
+    { message: 'product profile versions cannot use another artifact namespace' },
+  )
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/)
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 const dateTimeSchema = z.string().datetime({ offset: true })
@@ -176,6 +183,12 @@ export const marketSignalChangeProposalSchema = z.object({
   if ((value.changedAssumption.after === 'CONFIRMED' || value.changedAssumption.after === 'CONTRADICTED') && value.evidenceRefs.length === 0) {
     context.addIssue({ code: 'custom', path: ['evidenceRefs'], message: 'Confirmed or contradicted changes require evidence' })
   }
+  const knownVersions = new Set([value.productProfileVersion, value.marketBriefVersion, value.searchStrategyVersion])
+  value.affectedArtifacts.forEach((artifact, index) => {
+    if (!knownVersions.has(artifact)) {
+      context.addIssue({ code: 'custom', path: ['affectedArtifacts', index], message: 'affectedArtifacts must reference a version carried by this proposal' })
+    }
+  })
 })
 
 export type MarketBrief = z.infer<typeof marketBriefSchema>

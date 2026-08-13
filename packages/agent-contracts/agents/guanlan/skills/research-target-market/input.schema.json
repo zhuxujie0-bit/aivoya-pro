@@ -30,7 +30,7 @@
         "artifact_type": { "const": "product_profile" },
         "tenant_id": { "type": "string", "minLength": 1, "maxLength": 256 },
         "product_id": { "type": "string", "minLength": 1, "maxLength": 256 },
-        "version": { "type": "string", "pattern": "^product-profile/\\d+\\.\\d+\\.\\d+$" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?!market-brief/|buyer-search-strategy/)[\\x20-\\x7E]*[!-~][\\x20-\\x7E]*$" },
         "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
       }
     }

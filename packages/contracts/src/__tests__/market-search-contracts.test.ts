@@ -80,6 +80,65 @@ const baseStrategy = {
 }
 
 describe('market/search strategy contracts', () => {
+  it('accepts an opaque product profile version across the Guanlan artifact chain', () => {
+    const opaqueVersion = 'seller-profile/rev-A'
+    const brief = marketBriefSchema.parse({ ...baseBrief, productProfileVersion: opaqueVersion })
+    const strategy = buyerSearchStrategySchema.parse({ ...baseStrategy, productProfileVersion: opaqueVersion })
+    const proposal = marketSignalChangeProposalSchema.parse({
+      schemaVersion: 'market-signal-change-proposal/v1',
+      proposalId: 'proposal-opaque-version',
+      status: 'REVIEW_REQUIRED',
+      tenantId: 'tenant-1',
+      productId: 'product-1',
+      productProfileVersion: opaqueVersion,
+      productProfileFingerprint: OTHER_HASH,
+      marketBriefVersion: brief.version,
+      marketBriefFingerprint: brief.fingerprint,
+      searchStrategyVersion: strategy.version,
+      searchStrategyFingerprint: strategy.fingerprint,
+      changedAssumption: { before: 'UNKNOWN', after: 'UNKNOWN', statement: 'No change' },
+      affectedArtifacts: [opaqueVersion, brief.version, strategy.version],
+      evidenceRefs: [],
+      uncertainty: 'No uncertainty',
+      recommendedAction: 'Review',
+      observedAt: '2026-08-10T00:00:00+00:00',
+    })
+
+    expect(brief.productProfileVersion).toBe(opaqueVersion)
+    expect(strategy.productProfileVersion).toBe(opaqueVersion)
+    expect(proposal.productProfileVersion).toBe(opaqueVersion)
+    expect(proposal.affectedArtifacts).toEqual([opaqueVersion, brief.version, strategy.version])
+  })
+
+  it.each([
+    '',
+    'x'.repeat(129),
+    'seller-profile/rev-\nA',
+    'seller-profile/rev-\tA',
+  ])('rejects invalid opaque product profile versions: %j', (version) => {
+    expect(marketBriefSchema.safeParse({ ...baseBrief, productProfileVersion: version }).success).toBe(false)
+    expect(buyerSearchStrategySchema.safeParse({ ...baseStrategy, productProfileVersion: version }).success).toBe(false)
+    expect(marketSignalChangeProposalSchema.safeParse({
+      schemaVersion: 'market-signal-change-proposal/v1',
+      proposalId: 'proposal-invalid-opaque-version',
+      status: 'REVIEW_REQUIRED',
+      tenantId: 'tenant-1',
+      productId: 'product-1',
+      productProfileVersion: version,
+      productProfileFingerprint: OTHER_HASH,
+      marketBriefVersion: 'market-brief/1.0.0',
+      marketBriefFingerprint: HASH,
+      searchStrategyVersion: 'buyer-search-strategy/1.0.0',
+      searchStrategyFingerprint: HASH,
+      changedAssumption: { before: 'UNKNOWN', after: 'UNKNOWN', statement: 'No change' },
+      affectedArtifacts: [version],
+      evidenceRefs: [],
+      uncertainty: 'No uncertainty',
+      recommendedAction: 'Review',
+      observedAt: '2026-08-10T00:00:00+00:00',
+    }).success).toBe(false)
+  })
+
   it('accepts a strict, tenant-bound market brief', () => {
     const parsed = marketBriefSchema.parse(baseBrief)
     expect(parsed.productProfileFingerprint).toBe(OTHER_HASH)

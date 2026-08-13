@@ -118,7 +118,7 @@
         "fingerprint": { "$ref": "#/$defs/fingerprint" },
         "tenant_id": { "$ref": "#/$defs/id" },
         "product_id": { "$ref": "#/$defs/id" },
-        "product_profile_version": { "type": "string", "pattern": "^product-profile/\\d+\\.\\d+\\.\\d+$" },
+        "product_profile_version": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^(?!market-brief/|buyer-search-strategy/)[\\x20-\\x7E]*[!-~][\\x20-\\x7E]*$" },
         "product_profile_fingerprint": { "$ref": "#/$defs/fingerprint" },
         "market_brief_version": { "type": "string", "pattern": "^market-brief/\\d+\\.\\d+\\.\\d+$" },
         "market_brief_fingerprint": { "$ref": "#/$defs/fingerprint" },
