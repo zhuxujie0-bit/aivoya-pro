@@ -1,0 +1,59 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "xiwei-extract-completed",
+  "agentId": "xiwei",
+  "skillId": "xiwei/extract-product-evidence",
+  "moduleVersion": "xiwei-portable-module/1",
+  "contractVersion": "xiwei-runtime/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "xiwei",
+    "agentRunId": "66666666-6666-4666-8666-666666666666",
+    "skillRunId": "77777777-7777-4777-8777-777777777777",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "2cb0568b29fb41b10d899ce5acef6ce978f203dd4357834f26f09ed7054116d0",
+    "idempotencyKey": "xiwei-portable-case",
+    "asOf": "2026-08-13T09:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "d99932bfefaf8643e2837fd00a6d81f59a7b1b8e5bfe991a32f14ad135983ee9"
+  },
+  "artifacts": [],
+  "evidence": [
+    {
+      "id": "e1000000-0000-4000-8000-000000000001",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "90c97d1a105683301ea28b821bcb83041a3710052fb741b93442932697df56d7",
+      "path": "evidence/e1000000-0000-4000-8000-000000000001.json"
+    },
+    {
+      "id": "e1000000-0000-4000-8000-000000000002",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "dba6610c43c5d5228bc6bdceb2530ac2270529e7e7785852fb24634c355136a3",
+      "path": "evidence/e1000000-0000-4000-8000-000000000002.json"
+    }
+  ],
+  "sources": [
+    {
+      "id": "44444444-4444-4444-8444-444444444444",
+      "path": "sources/product.txt",
+      "mediaType": "text/plain",
+      "sha256": "2a948a582bdfe5c7d16b00512b7e8bf2db3af3c374425bc9ec32741d0850105f",
+      "sizeBytes": 59
+    }
+  ],
+  "providerFixtures": [
+    {
+      "id": "55555555-5555-4555-8555-555555555555",
+      "adapterId": "xiwei.extraction/1",
+      "path": "providers/55555555-5555-4555-8555-555555555555.json",
+      "fingerprint": "84112dd8564f2d96ccd35d9a723dc9e9dda41774c4fda9d0d57a82db822af200"
+    }
+  ],
+  "output": {
+    "identity": "xiwei-extract-completed-output",
+    "idempotencyFingerprint": "aaa2fa94a5048ba0f7c905783160016dbf8863f68fe9a8c7916f928cc4a41383"
+  }
+}
