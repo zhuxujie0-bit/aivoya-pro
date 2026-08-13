@@ -1,6 +1,7 @@
 export * from './qualification-v2.js'
 export * from './canonical-input-assembler.js'
 export * from './historical-shadow-runner.js'
+export * from './zhiyin-shadow-evaluation.js'
 export * from './product-qualification-profile.js'
 export * from './qualification-v2-1.js'
 export * from './canonical-input-assembler-v2-1.js'
