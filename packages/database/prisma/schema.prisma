@@ -330,6 +330,9 @@ model Tenant {
   agentSkillRuns     AgentSkillRun[]
   agentArtifacts     AgentArtifact[]
   agentArtifactEvidence AgentArtifactEvidence[]
+  guanlanMarketEvidence GuanlanMarketEvidence[]
+  guanlanMarketBriefVersions GuanlanMarketBriefVersion[]
+  guanlanBuyerSearchStrategyVersions GuanlanBuyerSearchStrategyVersion[]
 
   @@unique([id, createdById])
   @@map("tenants")
@@ -833,6 +836,8 @@ model Product {
   qualificationProfile ProductQualificationProfile?
   qualificationProfileVersions ProductQualificationProfileVersion[]
   contentAssets    ContentAsset[]
+  guanlanMarketBriefVersions GuanlanMarketBriefVersion[]
+  guanlanBuyerSearchStrategyVersions GuanlanBuyerSearchStrategyVersion[]
 
   @@unique([tenantId, id])
   @@index([tenantId, status, updatedAt(sort: Desc)])
@@ -1046,6 +1051,8 @@ model ProductQualificationProfileVersion {
   supersedes               ProductQualificationProfileVersion?       @relation("ProductQualificationProfileSupersession", fields: [tenantId, supersedesProfileVersionId], references: [tenantId, id], onDelete: Restrict, map: "pqp_versions_supersedes_fkey")
   supersededBy             ProductQualificationProfileVersion[]      @relation("ProductQualificationProfileSupersession")
   assertions               ProductQualificationProfileAssertion[]
+  guanlanMarketBriefVersions GuanlanMarketBriefVersion[]
+  guanlanBuyerSearchStrategyVersions GuanlanBuyerSearchStrategyVersion[]
 
   @@unique([tenantId, id], map: "product_qualification_profile_versions_tenant_id_id_key")
   @@unique([tenantId, profileId, versionNumber], map: "product_qualification_profile_versions_number_key")
@@ -1646,6 +1653,9 @@ model AgentRun {
   backgroundJob BackgroundJob @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict, map: "agent_runs_background_job_fkey")
   skillRuns     AgentSkillRun[]
   artifacts     AgentArtifact[]
+  guanlanEvidenceProduced GuanlanMarketEvidence[]
+  guanlanBriefsProduced GuanlanMarketBriefVersion[]
+  guanlanStrategiesProduced GuanlanBuyerSearchStrategyVersion[]
 
   @@unique([tenantId, id], map: "agent_runs_tenant_id_key")
   @@unique([tenantId, idempotencyScope, idempotencyKeyHash], map: "agent_runs_idempotency_unique")
@@ -1681,6 +1691,9 @@ model AgentSkillRun {
   children   AgentSkillRun[] @relation("AgentSkillRunParent")
   artifacts  AgentArtifact[] @relation("AgentSkillRunArtifacts")
   primaryArtifact AgentArtifact? @relation("AgentSkillRunPrimaryArtifact", fields: [tenantId, agentRunId, id, primaryArtifactId], references: [tenantId, agentRunId, agentSkillRunId, id], onDelete: Restrict, map: "agent_skill_runs_primary_artifact_fkey")
+  guanlanEvidenceProduced GuanlanMarketEvidence[]
+  guanlanBriefsProduced GuanlanMarketBriefVersion[]
+  guanlanStrategiesProduced GuanlanBuyerSearchStrategyVersion[]
 
   @@unique([tenantId, id], map: "agent_skill_runs_tenant_id_key")
   @@unique([tenantId, agentRunId, id], map: "agent_skill_runs_run_id_key")
@@ -1713,6 +1726,7 @@ model AgentArtifact {
   parent         AgentArtifact?          @relation("AgentArtifactLineage", fields: [tenantId, parentArtifactId], references: [tenantId, id], onDelete: Restrict, map: "agent_artifacts_parent_fkey")
   children       AgentArtifact[]         @relation("AgentArtifactLineage")
   evidence       AgentArtifactEvidence[]
+  guanlanMarketEvidenceProduced GuanlanMarketEvidence[]
 
   @@unique([tenantId, id], map: "agent_artifacts_tenant_id_key")
   @@unique([tenantId, agentRunId, artifactKey, artifactVersion], map: "agent_artifacts_key_version_unique")
@@ -1741,4 +1755,87 @@ model AgentArtifactEvidence {
   @@unique([tenantId, id], map: "agent_artifact_evidence_tenant_id_key")
   @@unique([tenantId, artifactId, evidenceId], map: "agent_artifact_evidence_evidence_id_key")
   @@map("agent_artifact_evidence")
+}
+
+/// Independent, append-only market evidence authority. These rows are never
+/// reconstructed from AgentRun.safeInputSnapshot.
+model GuanlanMarketEvidence {
+  id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId              String   @map("tenant_id") @db.Uuid
+  evidenceId            String   @map("evidence_id") @db.VarChar(256)
+  evidenceFingerprint   String   @map("evidence_fingerprint") @db.Char(64)
+  canonicalJson         Json     @map("canonical_json")
+  sourceIdentity        Json     @map("source_identity")
+  producerAgentRunId    String?  @map("producer_agent_run_id") @db.Uuid
+  producerAgentSkillRunId String? @map("producer_agent_skill_run_id") @db.Uuid
+  producerArtifactRowId String?  @map("producer_artifact_row_id") @db.Uuid
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant        Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "guanlan_market_evidence_tenant_fkey")
+  producerRun   AgentRun?      @relation(fields: [tenantId, producerAgentRunId], references: [tenantId, id], onDelete: Restrict, map: "guanlan_market_evidence_run_fkey")
+  producerSkill AgentSkillRun? @relation(fields: [tenantId, producerAgentRunId, producerAgentSkillRunId], references: [tenantId, agentRunId, id], onDelete: Restrict, map: "guanlan_market_evidence_skill_fkey")
+  producerArtifact AgentArtifact? @relation(fields: [tenantId, producerAgentRunId, producerAgentSkillRunId, producerArtifactRowId], references: [tenantId, agentRunId, agentSkillRunId, id], onDelete: Restrict, map: "guanlan_market_evidence_artifact_fkey")
+
+  @@unique([tenantId, id], map: "guanlan_market_evidence_tenant_id_key")
+  @@unique([tenantId, evidenceId], map: "guanlan_market_evidence_logical_key")
+  @@index([tenantId, producerAgentRunId, producerAgentSkillRunId], map: "guanlan_market_evidence_producer_idx")
+  @@map("guanlan_market_evidence")
+}
+
+model GuanlanMarketBriefVersion {
+  id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId              String   @map("tenant_id") @db.Uuid
+  productId             String   @map("product_id") @db.Uuid
+  briefVersion          String   @map("brief_version") @db.VarChar(128)
+  schemaVersion         String   @map("schema_version") @db.VarChar(128)
+  nativeFingerprint     String   @map("native_fingerprint") @db.Char(64)
+  contentFingerprint    String   @map("content_fingerprint") @db.Char(64)
+  canonicalJson         Json     @map("canonical_json")
+  evidenceLineage       Json     @map("evidence_lineage")
+  profileVersionId      String   @map("profile_version_id") @db.Uuid
+  agentRunId            String   @map("agent_run_id") @db.Uuid
+  agentSkillRunId       String   @map("agent_skill_run_id") @db.Uuid
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant        Tenant                                     @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "guanlan_market_briefs_tenant_fkey")
+  product       Product                                    @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict, map: "guanlan_market_briefs_product_fkey")
+  profileVersion ProductQualificationProfileVersion        @relation(fields: [tenantId, profileVersionId], references: [tenantId, id], onDelete: Restrict, map: "guanlan_market_briefs_profile_fkey")
+  agentRun      AgentRun                                   @relation(fields: [tenantId, agentRunId], references: [tenantId, id], onDelete: Restrict, map: "guanlan_market_briefs_run_fkey")
+  agentSkillRun AgentSkillRun                              @relation(fields: [tenantId, agentRunId, agentSkillRunId], references: [tenantId, agentRunId, id], onDelete: Restrict, map: "guanlan_market_briefs_skill_fkey")
+  strategies    GuanlanBuyerSearchStrategyVersion[]
+
+  @@unique([tenantId, id], map: "guanlan_market_briefs_tenant_id_key")
+  @@unique([tenantId, productId, briefVersion], map: "guanlan_market_briefs_logical_key")
+  @@index([tenantId, agentRunId, agentSkillRunId], map: "guanlan_market_briefs_producer_idx")
+  @@map("guanlan_market_brief_versions")
+}
+
+model GuanlanBuyerSearchStrategyVersion {
+  id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId              String   @map("tenant_id") @db.Uuid
+  productId             String   @map("product_id") @db.Uuid
+  strategyVersion       String   @map("strategy_version") @db.VarChar(128)
+  schemaVersion         String   @map("schema_version") @db.VarChar(128)
+  nativeFingerprint     String   @map("native_fingerprint") @db.Char(64)
+  contentFingerprint    String   @map("content_fingerprint") @db.Char(64)
+  canonicalJson         Json     @map("canonical_json")
+  evidenceLineage       Json     @map("evidence_lineage")
+  profileVersionId      String   @map("profile_version_id") @db.Uuid
+  marketBriefVersionId  String   @map("market_brief_version_id") @db.Uuid
+  agentRunId            String   @map("agent_run_id") @db.Uuid
+  agentSkillRunId       String   @map("agent_skill_run_id") @db.Uuid
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant        Tenant                              @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "guanlan_strategies_tenant_fkey")
+  product       Product                             @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict, map: "guanlan_strategies_product_fkey")
+  profileVersion ProductQualificationProfileVersion @relation(fields: [tenantId, profileVersionId], references: [tenantId, id], onDelete: Restrict, map: "guanlan_strategies_profile_fkey")
+  marketBrief   GuanlanMarketBriefVersion           @relation(fields: [tenantId, marketBriefVersionId], references: [tenantId, id], onDelete: Restrict, map: "guanlan_strategies_brief_fkey")
+  agentRun      AgentRun                            @relation(fields: [tenantId, agentRunId], references: [tenantId, id], onDelete: Restrict, map: "guanlan_strategies_run_fkey")
+  agentSkillRun AgentSkillRun                       @relation(fields: [tenantId, agentRunId, agentSkillRunId], references: [tenantId, agentRunId, id], onDelete: Restrict, map: "guanlan_strategies_skill_fkey")
+
+  @@unique([tenantId, id], map: "guanlan_strategies_tenant_id_key")
+  @@unique([tenantId, productId, strategyVersion], map: "guanlan_strategies_logical_key")
+  @@index([tenantId, marketBriefVersionId], map: "guanlan_strategies_brief_idx")
+  @@index([tenantId, agentRunId, agentSkillRunId], map: "guanlan_strategies_producer_idx")
+  @@map("guanlan_buyer_search_strategy_versions")
 }

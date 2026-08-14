@@ -707,6 +707,10 @@ export const xiweiCompletedProfileArtifactPayloadSchema = z.object({
   profile: xiweiCompletedProfileSchema,
   evidence: z.array(xiweiEvidenceDescriptorSchema).min(1).max(1_000),
   evidenceRefs: z.array(agentEvidenceRefSchema).max(1_000),
+  // Accepted PostgreSQL Xiwei receipts expose the exact merged source graph,
+  // while the earlier File contract exposes the contributing bundle refs.
+  // Preserve both versioned lineage forms during the stacked Guanlan compose.
+  sourceLineage: xiweiSourceLineageSchema.optional(),
   sourceBundles: z.array(xiweiEvidenceBundleArtifactRefSchema).min(1).max(20).optional(),
   predecessor: xiweiProfileVersionRefSchema.optional(),
 }).strict().superRefine((payload, ctx) => {
