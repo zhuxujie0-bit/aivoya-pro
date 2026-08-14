@@ -1,7 +1,343 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aivoya.local/agent-contracts/zhiyin-form-value-hypothesis-output.schema.json",
   "title": "zhiyin/form-value-hypothesis output",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" }
-  ]
+    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" },
+    {
+      "type": "object",
+      "required": ["skill_id"],
+      "properties": {
+        "skill_id": { "const": "zhiyin/form-value-hypothesis" },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "captured_at": { "$ref": "#/$defs/canonical_utc_ms" },
+              "observed_at": { "$ref": "#/$defs/canonical_utc_ms" },
+              "expires_at": { "$ref": "#/$defs/canonical_utc_ms" }
+            }
+          }
+        },
+        "data": {
+          "oneOf": [
+            { "$ref": "#/$defs/completed_data" },
+            { "$ref": "#/$defs/review_data" },
+            { "$ref": "#/$defs/terminal_data" }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "completed" } }, "required": ["status"] },
+          "then": {
+            "not": { "required": ["error"], "properties": { "error": { "$ref": "https://aivoya.local/agent-contracts/tool-error.schema.json" } } },
+            "properties": { "data": { "$ref": "#/$defs/completed_data" }, "evidence_refs": { "type": "array", "minItems": 1 }, "next_handoffs": { "const": [] }, "error": { "$ref": "https://aivoya.local/agent-contracts/tool-error.schema.json" } }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "const": "needs_review" } }, "required": ["status"] },
+          "then": {
+            "not": { "required": ["error"], "properties": { "error": { "$ref": "https://aivoya.local/agent-contracts/tool-error.schema.json" } } },
+            "properties": { "data": { "$ref": "#/$defs/review_data" }, "evidence_refs": { "type": "array", "minItems": 1 }, "next_handoffs": { "const": [] }, "error": { "$ref": "https://aivoya.local/agent-contracts/tool-error.schema.json" } }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "enum": ["stopped", "failed"] } }, "required": ["status"] },
+          "then": {
+            "properties": { "data": { "$ref": "#/$defs/terminal_data" }, "evidence_refs": { "type": "array", "maxItems": 0 }, "next_handoffs": { "const": [] }, "error": { "$ref": "https://aivoya.local/agent-contracts/tool-error.schema.json" } }
+          }
+        },
+        {
+          "if": { "properties": { "status": { "const": "stopped" } }, "required": ["status"] },
+          "then": { "not": { "required": ["error"], "properties": { "error": { "$ref": "https://aivoya.local/agent-contracts/tool-error.schema.json" } } }, "properties": { "error": { "$ref": "https://aivoya.local/agent-contracts/tool-error.schema.json" } } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "failed" } }, "required": ["status"] },
+          "then": { "required": ["error"], "properties": { "error": { "$ref": "https://aivoya.local/agent-contracts/tool-error.schema.json" } } }
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "canonical_utc_ms": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "format": "date-time"
+    },
+    "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "sorted_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": { "$ref": "#/$defs/id" },
+      "uniqueItems": true
+    },
+    "qualification_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact_id", "artifact_type", "schema_version", "version", "fingerprint", "content_fingerprint", "tenant_id", "entity_id", "decision", "input_fingerprint"],
+      "properties": {
+        "artifact_id": { "type": "string", "pattern": "^zhiyin-qualification:[a-f0-9]{64}$" },
+        "artifact_type": { "const": "buyer_qualification" },
+        "schema_version": { "const": "buyer-qualification/v1" },
+        "version": { "const": "qualification-v2.1/2.1.0" },
+        "fingerprint": { "$ref": "#/$defs/sha256" },
+        "content_fingerprint": { "$ref": "#/$defs/sha256" },
+        "tenant_id": { "type": "string", "format": "uuid" },
+        "entity_id": { "$ref": "#/$defs/id" },
+        "decision": { "enum": ["REJECTED", "NEEDS_ENRICHMENT", "QUALIFIED_COMPANY", "NURTURE", "OUTREACH_READY", "PRIORITY"] },
+        "input_fingerprint": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "product_profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["product_id", "profile_version", "profile_fingerprint"],
+      "properties": {
+        "product_id": { "$ref": "#/$defs/id" },
+        "profile_version": { "$ref": "#/$defs/id" },
+        "profile_fingerprint": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "basis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["MONETARY", "QUANTITY", "FREQUENCY", "RATIO"] },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "currency": { "type": "string", "pattern": "^[A-Z]{3}$" }
+      }
+    },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metric", "state", "evidence_refs", "reason", "limitations"],
+      "properties": {
+        "metric": { "enum": ["ANNUAL_CATEGORY_DEMAND", "PROBABLE_ORDER_SIZE", "REPEAT_PURCHASE_FREQUENCY", "SELLER_ADDRESSABLE_SHARE"] },
+        "state": { "enum": ["OBSERVED", "INFERRED", "NOT_APPLICABLE", "UNKNOWN", "STALE", "CONTRADICTED"] },
+        "basis": { "$ref": "#/$defs/basis" },
+        "lower_bound": { "type": "number", "minimum": 0 },
+        "upper_bound": { "type": "number", "minimum": 0 },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "evidence_refs": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/id" }, "uniqueItems": true },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "limitations": { "type": "array", "maxItems": 100, "items": { "type": "string", "minLength": 1, "maxLength": 1000 } },
+        "derivation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rule_id", "input_evidence_refs"],
+          "properties": { "rule_id": { "$ref": "#/$defs/id" }, "input_evidence_refs": { "$ref": "#/$defs/sorted_ids" } }
+        },
+        "contradiction": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reason", "evidence_refs", "candidate_ranges"],
+          "properties": {
+            "reason": { "type": "string", "minLength": 1, "maxLength": 1000 },
+            "evidence_refs": { "type": "array", "minItems": 2, "maxItems": 200, "items": { "$ref": "#/$defs/id" }, "uniqueItems": true },
+            "candidate_ranges": { "type": "array", "minItems": 2, "maxItems": 100, "items": { "$ref": "#/$defs/candidate_range" } }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "state": { "enum": ["OBSERVED", "INFERRED", "STALE"] } }, "required": ["state"] },
+          "then": {
+            "required": ["basis", "lower_bound", "upper_bound", "confidence"],
+            "properties": { "basis": {}, "lower_bound": {}, "upper_bound": {}, "confidence": {}, "evidence_refs": { "type": "array", "minItems": 1 } }
+          }
+        },
+        {
+          "if": { "properties": { "state": { "const": "INFERRED" } }, "required": ["state"] },
+          "then": { "required": ["derivation"], "properties": { "derivation": {} } }
+        },
+        {
+          "if": { "properties": { "state": { "const": "OBSERVED" } }, "required": ["state"] },
+          "then": { "not": { "required": ["derivation"], "properties": { "derivation": {} } }, "properties": { "derivation": {} } }
+        },
+        {
+          "if": { "properties": { "state": { "const": "CONTRADICTED" } }, "required": ["state"] },
+          "then": {
+            "required": ["contradiction"],
+            "properties": { "contradiction": {}, "basis": {}, "lower_bound": {}, "upper_bound": {}, "confidence": {} },
+            "not": { "anyOf": [
+              { "required": ["basis"], "properties": { "basis": {} } },
+              { "required": ["lower_bound"], "properties": { "lower_bound": {} } },
+              { "required": ["upper_bound"], "properties": { "upper_bound": {} } },
+              { "required": ["confidence"], "properties": { "confidence": {} } }
+            ] }
+          }
+        },
+        {
+          "if": { "properties": { "state": { "enum": ["UNKNOWN", "NOT_APPLICABLE", "STALE", "OBSERVED", "INFERRED"] } }, "required": ["state"] },
+          "then": { "not": { "required": ["contradiction"], "properties": { "contradiction": {} } }, "properties": { "contradiction": {} } }
+        },
+        {
+          "if": { "properties": { "state": { "enum": ["UNKNOWN", "NOT_APPLICABLE"] } }, "required": ["state"] },
+          "then": {
+            "properties": { "basis": {}, "lower_bound": {}, "upper_bound": {}, "confidence": {} },
+            "not": { "anyOf": [
+              { "required": ["basis"], "properties": { "basis": {} } },
+              { "required": ["lower_bound"], "properties": { "lower_bound": {} } },
+              { "required": ["upper_bound"], "properties": { "upper_bound": {} } },
+              { "required": ["confidence"], "properties": { "confidence": {} } }
+            ] }
+          }
+        }
+      ]
+    },
+    "candidate_range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["basis", "lower_bound", "upper_bound", "evidence_refs", "reason"],
+      "properties": {
+        "basis": { "$ref": "#/$defs/basis" },
+        "lower_bound": { "type": "number", "minimum": 0 },
+        "upper_bound": { "type": "number", "minimum": 0 },
+        "evidence_refs": { "$ref": "#/$defs/sorted_ids" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      }
+    },
+    "opportunity_value": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model_version", "model_fingerprint", "input_fingerprint", "tenant_id", "buyer_company_id", "product_profile", "evaluated_at", "ranges", "evidence_gaps", "warnings"],
+      "properties": {
+        "model_version": { "const": "opportunity-value/evidence-ranges-v1" },
+        "model_fingerprint": { "$ref": "#/$defs/sha256" },
+        "input_fingerprint": { "$ref": "#/$defs/sha256" },
+        "tenant_id": { "type": "string", "format": "uuid" },
+        "buyer_company_id": { "$ref": "#/$defs/id" },
+        "product_profile": { "$ref": "#/$defs/product_profile" },
+        "evaluated_at": { "$ref": "#/$defs/canonical_utc_ms" },
+        "ranges": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["annual_category_demand", "probable_order_size", "repeat_purchase_frequency", "seller_addressable_share"],
+          "properties": {
+            "annual_category_demand": { "allOf": [ { "$ref": "#/$defs/range" }, { "type": "object", "properties": { "metric": { "const": "ANNUAL_CATEGORY_DEMAND" } } } ] },
+            "probable_order_size": { "allOf": [ { "$ref": "#/$defs/range" }, { "type": "object", "properties": { "metric": { "const": "PROBABLE_ORDER_SIZE" } } } ] },
+            "repeat_purchase_frequency": { "allOf": [ { "$ref": "#/$defs/range" }, { "type": "object", "properties": { "metric": { "const": "REPEAT_PURCHASE_FREQUENCY" } } } ] },
+            "seller_addressable_share": { "allOf": [ { "$ref": "#/$defs/range" }, { "type": "object", "properties": { "metric": { "const": "SELLER_ADDRESSABLE_SHARE" } } } ] }
+          }
+        },
+        "evidence_gaps": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["metric", "state", "impact", "reason", "suggested_evidence_type"],
+            "properties": {
+              "metric": { "enum": ["ANNUAL_CATEGORY_DEMAND", "PROBABLE_ORDER_SIZE", "REPEAT_PURCHASE_FREQUENCY", "SELLER_ADDRESSABLE_SHARE"] },
+              "state": { "enum": ["UNKNOWN", "CONTRADICTED", "STALE"] },
+              "impact": { "enum": ["HIGH", "MEDIUM", "LOW"] },
+              "reason": { "type": "string", "minLength": 1, "maxLength": 1000 },
+              "suggested_evidence_type": { "$ref": "#/$defs/id" }
+            }
+          }
+        },
+        "warnings": { "type": "array", "maxItems": 200, "items": { "type": "string", "minLength": 1, "maxLength": 1000 } }
+      }
+    },
+    "cited_statement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "evidence_ids"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "evidence_ids": { "$ref": "#/$defs/sorted_ids" }
+      }
+    },
+    "approved_text": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "evidence_ids", "approval_evidence_ids"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "evidence_ids": { "$ref": "#/$defs/sorted_ids" },
+        "approval_evidence_ids": { "$ref": "#/$defs/sorted_ids" }
+      }
+    },
+    "invalidation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["condition", "evidence_ids"],
+      "properties": { "condition": { "type": "string", "minLength": 1, "maxLength": 1000 }, "evidence_ids": { "$ref": "#/$defs/sorted_ids" } }
+    },
+    "value_artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact_id", "artifact_type", "schema_version", "version", "fingerprint", "content_fingerprint", "tenant_id", "entity_id", "qualification", "qualification_evidence_ids", "product_profile", "evaluated_at", "opportunity_value", "hypothesis", "buyer_need", "seller_capability", "outcome", "approved_proof", "approved_cta", "language", "channel", "channel_context", "invalidation_conditions", "evidence_ids"],
+      "properties": {
+        "artifact_id": { "type": "string", "pattern": "^zhiyin-value-hypothesis:[a-f0-9]{64}$" },
+        "artifact_type": { "const": "value_hypothesis" },
+        "schema_version": { "const": "value-hypothesis/v1" },
+        "version": { "const": "zhiyin-form-value-hypothesis/1" },
+        "fingerprint": { "$ref": "#/$defs/sha256" },
+        "content_fingerprint": { "$ref": "#/$defs/sha256" },
+        "tenant_id": { "type": "string", "format": "uuid" },
+        "entity_id": { "$ref": "#/$defs/id" },
+        "qualification": { "$ref": "#/$defs/qualification_binding" },
+        "qualification_evidence_ids": { "$ref": "#/$defs/sorted_ids" },
+        "product_profile": { "$ref": "#/$defs/product_profile" },
+        "evaluated_at": { "$ref": "#/$defs/canonical_utc_ms" },
+        "opportunity_value": { "$ref": "#/$defs/opportunity_value" },
+        "hypothesis": { "$ref": "#/$defs/cited_statement" },
+        "buyer_need": { "$ref": "#/$defs/cited_statement" },
+        "seller_capability": { "$ref": "#/$defs/cited_statement" },
+        "outcome": { "$ref": "#/$defs/cited_statement" },
+        "approved_proof": { "$ref": "#/$defs/approved_text" },
+        "approved_cta": { "$ref": "#/$defs/approved_text" },
+        "language": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "channel": { "enum": ["email", "linkedin", "whatsapp", "unknown"] },
+        "channel_context": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "invalidation_conditions": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/invalidation" } },
+        "evidence_ids": { "$ref": "#/$defs/sorted_ids" }
+      }
+    },
+    "review_artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact_id", "artifact_type", "schema_version", "version", "fingerprint", "content_fingerprint", "tenant_id", "entity_id", "qualification", "qualification_evidence_ids", "product_profile", "evaluated_at", "review_reasons", "evidence_ids"],
+      "properties": {
+        "artifact_id": { "type": "string", "pattern": "^zhiyin-value-hypothesis-review:[a-f0-9]{64}$" },
+        "artifact_type": { "const": "value_hypothesis_review" },
+        "schema_version": { "const": "value-hypothesis-review/v1" },
+        "version": { "const": "zhiyin-form-value-hypothesis/1" },
+        "fingerprint": { "$ref": "#/$defs/sha256" },
+        "content_fingerprint": { "$ref": "#/$defs/sha256" },
+        "tenant_id": { "type": "string", "format": "uuid" },
+        "entity_id": { "$ref": "#/$defs/id" },
+        "qualification": { "$ref": "#/$defs/qualification_binding" },
+        "qualification_evidence_ids": { "$ref": "#/$defs/sorted_ids" },
+        "product_profile": { "$ref": "#/$defs/product_profile" },
+        "evaluated_at": { "$ref": "#/$defs/canonical_utc_ms" },
+        "review_reasons": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string", "minLength": 1, "maxLength": 1000 } },
+        "evidence_ids": { "$ref": "#/$defs/sorted_ids" }
+      }
+    },
+    "completed_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact", "summary"],
+      "properties": { "artifact": { "$ref": "#/$defs/value_artifact" }, "summary": { "type": "string", "minLength": 1, "maxLength": 1000 } }
+    },
+    "review_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["review_artifact", "summary"],
+      "properties": { "review_artifact": { "$ref": "#/$defs/review_artifact" }, "summary": { "type": "string", "minLength": 1, "maxLength": 1000 } }
+    },
+    "terminal_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason_code", "summary"],
+      "properties": { "reason_code": { "$ref": "#/$defs/id" }, "summary": { "type": "string", "minLength": 1, "maxLength": 1000 } }
+    }
+  }
 }

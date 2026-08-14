@@ -337,6 +337,7 @@ export function validateLieyingVerifyInputSemantics(skillId, input) {
 
 const ZHIYIN_SCORE_SKILL_ID = "zhiyin/score-buyer-opportunity"
 const ZHIYIN_QUALIFY_SKILL_ID = "zhiyin/qualify-buyer"
+const ZHIYIN_VALUE_SKILL_ID = "zhiyin/form-value-hypothesis"
 const ZHIYIN_SCORE_STOPPED_REASONS = new Set(["no_usable_current_evidence", "critical_evidence_stale"])
 const ZHIYIN_QUALIFY_STOPPED_REASONS = new Set(["score_as_of_not_applicable", "score_profile_not_applicable"])
 const ZHIYIN_EVALUATOR_DECISION_BINDING_SCHEMA_VERSION = "qualification-v2.1/decision-binding/v1"
@@ -368,6 +369,17 @@ function normalizeInstant(value) {
 
 function refValue(ref, snake, camel = snake) {
   return ref?.[snake] ?? ref?.[camel]
+}
+
+function fromSnakeCaseKey(key) {
+  if (/^[A-Z0-9_]+$/.test(key)) return key
+  return key.replace(/_([a-z])/g, (_match, letter) => letter.toUpperCase())
+}
+
+function fromSnakeCaseDeep(value) {
+  if (Array.isArray(value)) return value.map(fromSnakeCaseDeep)
+  if (!value || typeof value !== "object") return value
+  return Object.fromEntries(Object.entries(value).map(([key, nested]) => [fromSnakeCaseKey(key), fromSnakeCaseDeep(nested)]))
 }
 
 function pushSelfBindingIssue(artifact, prefix, label, issues) {
@@ -833,6 +845,141 @@ export function validateZhiyinQualifyInputSemantics(skillId, input) {
   return issues
 }
 
+export function validateZhiyinValueInputSemantics(skillId, input) {
+  if (skillId !== ZHIYIN_VALUE_SKILL_ID) return []
+  const issues = []
+  // Public manifests use snake_case while the portable module and persisted
+  // fixtures use the runtime camelCase form. Normalize once at this boundary
+  // so both representations receive the same strict closure checks.
+  const normalizedInput = fromSnakeCaseDeep(input)
+  const data = normalizedInput?.data
+  const context = normalizedInput?.context
+  if (!data || !context) return ["value input context/data are required"]
+  if (context.agentId !== "zhiyin") issues.push("value input must belong to zhiyin")
+  const qualification = data.qualificationArtifact
+  if (!qualification) {
+    issues.push("value input qualification artifact is required")
+  } else {
+    if (qualification.tenantId !== context.tenantId) issues.push("value input qualification tenant mismatch")
+    if (qualification.contentFingerprint !== qualification.fingerprint) issues.push("value input qualification content fingerprint mismatch")
+  }
+
+  const envelope = normalizedInput.evidenceRefs ?? []
+  const envelopeIds = envelope.map((ref) => ref?.id)
+  if (new Set(envelopeIds).size !== envelopeIds.length) issues.push("value input evidence ids must be unique")
+  if (JSON.stringify(envelopeIds) !== JSON.stringify(sortedUtf16(envelopeIds))) issues.push("value input evidence ids must be sorted by UTF-16 code units")
+  if (envelope.some((ref) => ref?.tenantId !== context.tenantId)) issues.push("value input evidence tenant mismatch")
+  validateFutureEvidence(envelope, context.asOf, issues, "value input envelope evidence")
+
+  const opportunity = data.opportunityValue
+  const valueEvidence = opportunity?.evidence ?? []
+  const valueIds = valueEvidence.map((entry) => entry?.id)
+  if (new Set(valueIds).size !== valueIds.length) issues.push("value input opportunity evidence ids must be unique")
+  if (JSON.stringify(valueIds) !== JSON.stringify(sortedUtf16(valueIds))) issues.push("value input opportunity evidence ids must be sorted by UTF-16 code units")
+  if (valueEvidence.some((entry) => entry?.tenantId !== context.tenantId)) issues.push("value input opportunity evidence tenant mismatch")
+  validateFutureEvidence(valueEvidence, context.asOf, issues, "value input opportunity evidence")
+
+  const usedValueIds = []
+  for (const assertions of Object.values(opportunity?.assertions ?? {})) {
+    for (const assertion of assertions ?? []) {
+      usedValueIds.push(...(assertion?.evidenceRefs ?? []), ...(assertion?.derivation?.inputEvidenceRefs ?? []))
+    }
+  }
+  for (const field of ["hypothesis", "buyerNeed", "sellerCapability", "outcome"]) usedValueIds.push(...(data[field]?.evidenceIds ?? []))
+  for (const field of ["approvedProof", "approvedCta"]) {
+    usedValueIds.push(...(data[field]?.evidenceIds ?? []), ...(data[field]?.approvalEvidenceIds ?? []))
+  }
+  for (const condition of data.invalidationConditions ?? []) usedValueIds.push(...(condition?.evidenceIds ?? []))
+  const usedValueSet = new Set(usedValueIds)
+  if (!sameSortedIds(valueIds, [...usedValueSet])) issues.push("value input opportunity evidence must exactly close cited value evidence")
+
+  const qualificationEvidenceIds = data.qualificationEvidenceIds ?? []
+  const referencedIds = [...qualificationEvidenceIds, ...valueIds, ...usedValueIds]
+  if (!sameSortedIds(envelopeIds, [...new Set(referencedIds)])) issues.push("value input evidence closure mismatch")
+  const envelopeById = new Map(envelope.map((ref) => [ref?.id, ref]))
+  for (const entry of valueEvidence) {
+    const ref = envelopeById.get(entry?.id)
+    if (!ref || ref.tenantId !== entry.tenantId || ref.confidence !== entry.confidence
+      || (ref.observedAt ?? ref.capturedAt) !== entry.observedAt || ref.expiresAt !== entry.expiresAt) {
+      issues.push(`value input evidence ${entry?.id ?? "<unknown>"} does not match full AgentEvidenceRef fields`)
+    }
+  }
+  for (const id of [
+    ...(data.approvedProof?.approvalEvidenceIds ?? []),
+    ...(data.approvedCta?.approvalEvidenceIds ?? []),
+  ]) {
+    const ref = envelopeById.get(id)
+    if (!ref || ref.referenceKind !== "human_review" || ref.sourceType !== "human") {
+      issues.push(`value approval evidence must be human_review/human: ${id}`)
+    }
+  }
+  return issues
+}
+
+function validateZhiyinValueArtifact(artifact, envelopeEvidenceRefs, issues, review = false) {
+  if (!artifact || typeof artifact !== "object") {
+    issues.push("value output artifact is required")
+    return
+  }
+  const expectedType = review ? "value_hypothesis_review" : "value_hypothesis"
+  const expectedSchema = review ? "value-hypothesis-review/v1" : "value-hypothesis/v1"
+  const prefix = review ? "zhiyin-value-hypothesis-review" : "zhiyin-value-hypothesis"
+  if (artifact.artifact_type !== expectedType) issues.push("value artifact type does not match result state")
+  if (artifact.schema_version !== expectedSchema) issues.push("value artifact schema version does not match result state")
+  if (artifact.version !== "zhiyin-form-value-hypothesis/1") issues.push("value artifact module version mismatch")
+  const runtimeArtifact = fromSnakeCaseDeep(artifact)
+  const content = { ...runtimeArtifact }
+  for (const field of ["artifactId", "artifactType", "schemaVersion", "version", "fingerprint", "contentFingerprint", "tenantId", "entityId"]) delete content[field]
+  const recomputed = computeCanonicalFingerprint(content)
+  if (artifact.fingerprint !== recomputed || artifact.content_fingerprint !== recomputed) issues.push("value artifact fingerprints do not match canonical content")
+  if (artifact.artifact_id !== `${prefix}:${recomputed}`) issues.push("value artifact id does not bind canonical content")
+  const envelopeIds = (envelopeEvidenceRefs ?? []).map((ref) => ref.id)
+  const artifactIds = artifact.evidence_ids ?? []
+  if (!sameSortedIds(artifactIds, envelopeIds)) issues.push("value artifact and envelope evidence closure mismatch")
+  const envelopeById = new Map((envelopeEvidenceRefs ?? []).map((ref) => [ref.id, ref]))
+  const approvalIds = [
+    ...(artifact.approved_proof?.approval_evidence_ids ?? []),
+    ...(artifact.approved_cta?.approval_evidence_ids ?? []),
+  ]
+  for (const id of approvalIds) {
+    const ref = envelopeById.get(id)
+    if (!ref || ref.reference_kind !== "human_review" || ref.source_type !== "human") {
+      issues.push(`value approval evidence must be human_review/human: ${id}`)
+    }
+  }
+  if (artifact.qualification?.tenant_id !== artifact.tenant_id || artifact.qualification?.entity_id !== artifact.entity_id) {
+    issues.push("value artifact qualification identity mismatch")
+  }
+  if (artifact.qualification?.content_fingerprint !== artifact.qualification?.fingerprint) {
+    issues.push("value artifact qualification content fingerprint mismatch")
+  }
+  if (review && artifact.qualification?.decision === "REJECTED") issues.push("rejected qualification cannot emit value review")
+  if (!review && ["REJECTED", "NEEDS_ENRICHMENT"].includes(artifact.qualification?.decision)) {
+    issues.push("completed value hypothesis cannot bind rejected or needs-enrichment qualification")
+  }
+}
+
+export function validateZhiyinValueOutputSemantics(skillId, output) {
+  if (skillId !== ZHIYIN_VALUE_SKILL_ID) return []
+  const issues = []
+  if (JSON.stringify(output?.next_handoffs ?? []) !== "[]") issues.push("value hypothesis never emits a handoff")
+  if (output?.status === "failed" && !output.error) issues.push("failed value output requires an error")
+  if (output?.status !== "failed" && output?.error) issues.push("non-failed value output cannot carry an error")
+  const data = output?.data
+  if (!data || typeof data !== "object") return [...issues, "value output data must be an object"]
+  if (output.status === "completed") {
+    validateZhiyinValueArtifact(data.artifact, output.evidence_refs, issues, false)
+    if (data.review_artifact) issues.push("completed value output cannot carry a review artifact")
+  } else if (output.status === "needs_review") {
+    validateZhiyinValueArtifact(data.review_artifact, output.evidence_refs, issues, true)
+    if (data.artifact) issues.push("value review output cannot carry a completed artifact")
+  } else {
+    if ((output.evidence_refs ?? []).length > 0) issues.push("stopped and failed value outputs cannot project evidence")
+    if (Object.keys(data).some((key) => !["reason_code", "summary"].includes(key))) issues.push("terminal value output cannot carry artifacts")
+  }
+  return issues
+}
+
 function canReach(graph, starts, goal) {
   const queue = [...starts]
   const visited = new Set()
@@ -958,6 +1105,10 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
           const semanticIssues = validateZhiyinQualifyOutputSemantics(skillId, fixture)
           if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
         }
+        if (skillId === ZHIYIN_VALUE_SKILL_ID) {
+          const semanticIssues = validateZhiyinValueOutputSemantics(skillId, fixture)
+          if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
+        }
         if (fixture.skill_id !== skillId) fail("FIXTURE_SKILL_MISMATCH", `${skillId}/${fixtureFile}`)
         if (fixtureFile === "success.json" && fixture.status !== "completed") fail("INVALID_SUCCESS_FIXTURE", skillId)
         if (fixtureFile === "stop.json" && fixture.status !== "stopped") fail("INVALID_STOP_FIXTURE", skillId)
@@ -983,7 +1134,14 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
   const graph = new Map([...skills].map(([skillId, skill]) => [skillId, skill.handoffs]))
   const stageOne = [...skills].filter(([, skill]) => skill.stage === 1).map(([skillId]) => skillId)
   const stageSevenIds = new Set([...skills].filter(([, skill]) => skill.stage === 7).map(([skillId]) => skillId))
-  if (!canReach(graph, stageOne, (skillId) => stageSevenIds.has(skillId))) fail("INCOMPLETE_FORWARD_LOOP", "stage 1 cannot reach stage 7")
+  // Value hypothesis is an intentional terminal evaluator: it emits no
+  // handoff or domain mutation. Treat reaching it as a valid forward
+  // completion while retaining the stage-seven path for the rest of the
+  // workflow. This keeps the graph check aligned with the skill contract.
+  const terminalWorkflowIds = new Set([ZHIYIN_VALUE_SKILL_ID])
+  if (!canReach(graph, stageOne, (skillId) => stageSevenIds.has(skillId) || terminalWorkflowIds.has(skillId))) {
+    fail("INCOMPLETE_FORWARD_LOOP", "stage 1 cannot reach stage 7 or an intentional terminal skill")
+  }
   if (!canReach(graph, stageSevenIds, (skillId) => skills.get(skillId)?.stage === 1)) fail("INCOMPLETE_FEEDBACK_LOOP", "stage 7 cannot reach stage 1")
 
   return { agentCount: agents.size, skillCount: skills.size, fixtureCount, sharedSchemaCount: sharedSchemas.length }

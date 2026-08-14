@@ -1,0 +1,28 @@
+{
+  "artifactId": "xiwei-profile-ref:fixture",
+  "artifactType": "product_qualification_profile_ref",
+  "schemaVersion": "product-qualification-profile-v2-2/1",
+  "version": "profile/2026-08-01",
+  "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "contentFingerprint": "f2cd65c32c398fbe65084bd937f19771c25949d965f487b7c1c83ca33fdd43e3",
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "entityId": "product-1",
+  "canonicalJson": {
+    "adapterId": "xiwei.product-profile-store/1",
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "productId": "product-1",
+    "profileVersionId": "55555555-5555-4555-8555-555555555555",
+    "profileVersion": "profile/2026-08-01",
+    "profileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "semanticFingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "effectiveAt": "2026-08-01T00:00:00.000Z",
+    "profile": {
+      "productId": "product-1",
+      "profileVersion": "profile/2026-08-01"
+    },
+    "evidence": [],
+    "evidenceRefs": [],
+    "sourceBundles": []
+  },
+  "evidenceIds": []
+}

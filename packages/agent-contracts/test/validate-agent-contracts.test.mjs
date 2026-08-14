@@ -16,6 +16,8 @@ import {
   validateZhiyinQualifyOutputSemantics,
   validateZhiyinScoreInputSemantics,
   validateZhiyinScoreOutputSemantics,
+  validateZhiyinValueInputSemantics,
+  validateZhiyinValueOutputSemantics,
 } from "../scripts/validate-agent-contracts.mjs"
 
 const packageRoot = path.resolve(import.meta.dirname, "..")
@@ -577,6 +579,49 @@ test("enforces Zhiyin public score and qualify semantic bindings", async () => {
     data: { score_artifact: score.data.artifact },
     evidence_refs: qualify.evidence_refs,
   }), [])
+})
+
+test("enforces Zhiyin value-hypothesis artifact, approval, and terminal semantics", async () => {
+  const root = path.join(packageRoot, "agents", "zhiyin", "skills", "form-value-hypothesis", "fixtures")
+  const success = JSON.parse(await readFile(path.join(root, "success.json"), "utf8"))
+  const stop = JSON.parse(await readFile(path.join(root, "stop.json"), "utf8"))
+
+  assert.deepEqual(validateZhiyinValueOutputSemantics(success.skill_id, success), [])
+  assert.deepEqual(validateZhiyinValueOutputSemantics(stop.skill_id, stop), [])
+
+  const approvalDrift = structuredClone(success)
+  approvalDrift.evidence_refs[1].reference_kind = "canonical_external"
+  assert.match(validateZhiyinValueOutputSemantics(success.skill_id, approvalDrift).join(";"), /approval evidence/)
+
+  const evidenceClosureDrift = structuredClone(success)
+  evidenceClosureDrift.data.artifact.evidence_ids = ["ev-1"]
+  assert.match(validateZhiyinValueOutputSemantics(success.skill_id, evidenceClosureDrift).join(";"), /artifact and envelope evidence closure/)
+
+  const reviewArtifactOnCompleted = structuredClone(success)
+  reviewArtifactOnCompleted.data.review_artifact = structuredClone(success.data.artifact)
+  assert.match(validateZhiyinValueOutputSemantics(success.skill_id, reviewArtifactOnCompleted).join(";"), /review artifact/)
+
+  const stoppedWithError = structuredClone(stop)
+  stoppedWithError.error = { code: "UNSAFE", message: "should be rejected", retryable: false }
+  assert.match(validateZhiyinValueOutputSemantics(stop.skill_id, stoppedWithError).join(";"), /value output data|handoff|evidence|error/)
+})
+
+test("enforces Zhiyin value-hypothesis input evidence and tenant closure", async () => {
+  const inputFile = path.resolve(packageRoot, "../buyer-qualification/test/fixtures/zhiyin-portable/value-priority/input.json")
+  const input = JSON.parse(await readFile(inputFile, "utf8"))
+  assert.deepEqual(validateZhiyinValueInputSemantics("zhiyin/form-value-hypothesis", input), [])
+
+  const tenantDrift = structuredClone(input)
+  tenantDrift.data.opportunityValue.evidence[0].tenantId = "22222222-2222-4222-8222-222222222222"
+  assert.match(validateZhiyinValueInputSemantics("zhiyin/form-value-hypothesis", tenantDrift).join(";"), /tenant/)
+
+  const approvalDrift = structuredClone(input)
+  approvalDrift.evidenceRefs[1].referenceKind = "canonical_external"
+  assert.match(validateZhiyinValueInputSemantics("zhiyin/form-value-hypothesis", approvalDrift).join(";"), /approval evidence/)
+
+  const missingValueEvidence = structuredClone(input)
+  missingValueEvidence.data.opportunityValue.evidence = missingValueEvidence.data.opportunityValue.evidence.filter(({ id }) => id !== "ev-1")
+  assert.match(validateZhiyinValueInputSemantics("zhiyin/form-value-hypothesis", missingValueEvidence).join(";"), /exactly close/)
 })
 
 test("keeps Zhiyin Skill documents delegated to the authoritative V2.1 evaluator", async () => {
