@@ -1,0 +1,10 @@
+{
+  "id": "evidence-inbox-stopped",
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "referenceKind": "knowledge_evidence",
+  "sourceType": "tenant_document",
+  "sourceId": "source-evidence-inbox-stopped",
+  "claim": "Synthetic evidence for evidence-inbox-stopped.",
+  "capturedAt": "2026-08-14T09:00:00.000Z",
+  "confidence": 0.95
+}

@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "revise-needs-review",
+  "agentId": "zhibi",
+  "skillId": "zhibi/revise-content",
+  "moduleVersion": "zhibi-portable-module/1",
+  "contractVersion": "zhibi-portable/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "zhibi",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444444",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotencyKey": "zhibi-portable-revise-needs-review",
+    "asOf": "2026-08-14T09:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "442f3bc72366e1110f1382beb75aa33f7359500acb9dddf400de23552cdeaee5"
+  },
+  "artifacts": [
+    {
+      "id": "qualification-1",
+      "artifactType": "upstream-qualification",
+      "schemaVersion": "qualification-result/v1",
+      "version": "qualification/1",
+      "fingerprint": "831b4fa6d5fb5e12535ce5f434c5310a22a86afbd25c13eef541bcdb8a8fa475",
+      "contentFingerprint": "3f90222b76cddda140841f475ad99495252d99271e643130095ca30373f2d430",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "content-1",
+      "path": "artifacts/upstream.json"
+    },
+    {
+      "id": "content:6a4f5f2a3cd9754c8dc64e06e66eb72cbd7b140af85404c5e1853bcb9c7614e0",
+      "artifactType": "outreach_draft",
+      "schemaVersion": "outreach-draft/v1",
+      "version": "content/1",
+      "fingerprint": "6a4f5f2a3cd9754c8dc64e06e66eb72cbd7b140af85404c5e1853bcb9c7614e0",
+      "contentFingerprint": "f0fc62f08ab9da254da3e5e4433192617a24fb18d5e09a89f12ab2f6a0a40be1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "content-1",
+      "path": "artifacts/predecessor.json"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "evidence-revise-needs-review",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "9a791a60bcaa2be959d0e0c38c8a596cce492cfb2691555187642a104fce807f",
+      "path": "evidence/ref.json"
+    }
+  ],
+  "sources": [],
+  "providerFixtures": [],
+  "output": {
+    "identity": "revise-needs-review-output",
+    "idempotencyFingerprint": "e285fc8e2b49e80e32e0df90437a8f7a9c6cd4201731fcf1511c2684b0e1c435"
+  }
+}
