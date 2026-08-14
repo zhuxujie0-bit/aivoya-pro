@@ -2,13 +2,142 @@
   "status": "completed",
   "skill_id": "zhibi/draft-inbox-reply",
   "data": {
-    "artifact_id": "artifact-zhibi-draft-inbox-reply",
+    "schema_version": "inbox-reply-draft/v1",
+    "artifact_id": "content:ca06056d25f563d70cc4f0e975d0cc62772470a7f6a0c1dbb1ef758900ac62bd",
     "artifact_type": "inbox_reply_draft",
-    "summary": "Completed draft-inbox-reply with traceable evidence."
+    "tenant_id": "tenant-zhibi",
+    "logical_content_id": "logical-content-1",
+    "content_version": "content/1",
+    "native_fingerprint": "ca06056d25f563d70cc4f0e975d0cc62772470a7f6a0c1dbb1ef758900ac62bd",
+    "content_fingerprint": "65cfda6d86ef50c963c075fbfe8db327151f0feb09340641e841739afb2331d8",
+    "as_of": "2026-08-07T03:00:00Z",
+    "channel": "EMAIL",
+    "language": "en",
+    "subject": "Re: Inquiry",
+    "body": "A versioned reply.",
+    "render_blocks": [
+      {
+        "block_id": "context",
+        "kind": "CONTEXT",
+        "text": "A versioned reply.",
+        "provenance": "VERSIONED_TEMPLATE",
+        "claim_ids": [],
+        "evidence_ids": [
+          "ev-zhibi-draft-inbox-reply"
+        ]
+      }
+    ],
+    "audience": {
+      "buyer_id": "buyer-1",
+      "company_id": "company-1",
+      "contact_id": "contact-1",
+      "recipient_identity_state": "VERIFIED",
+      "recipient_address_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "audience_hash": "18203cde7c12f96fd4f65122439c90d1fb0d70c0d59f82c9f2c03b6216ebb396"
+    },
+    "schedule_constraint_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "attachments": [],
+    "template": {
+      "id": "template-1",
+      "version": "template/1",
+      "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "renderer_version": "renderer/1",
+    "source_lineage": [
+      {
+        "id": "conversation-1",
+        "version": "conversation/1",
+        "fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "role": "CONVERSATION",
+        "state": "CURRENT",
+        "evidence_ids": [
+          "ev-zhibi-draft-inbox-reply"
+        ]
+      }
+    ],
+    "used_claims": [],
+    "intent_ref": {
+      "intent_id": "intent-zhibi-draft-inbox-reply",
+      "version": "zhibi-content-intent/v1",
+      "fingerprint": "953fa989444b061b86440db4896ff4b1a581769e56dcfb1327cd8bcb2e6b41ee"
+    },
+    "claim_bundle_ref": {
+      "bundle_id": "claims-zhibi-001",
+      "version": "zhibi-approved-claim-bundle/v1",
+      "fingerprint": "be91595d676a1facecfc79cd838f16b5f17563942737295bb4a20d6d095c8c8e"
+    },
+    "citation_ids": [
+      "ev-zhibi-draft-inbox-reply"
+    ],
+    "evidence_ids": [
+      "ev-zhibi-draft-inbox-reply"
+    ],
+    "authorization_evidence_ids": [
+      "ev-zhibi-draft-inbox-reply"
+    ],
+    "binding_evidence": {
+      "audience_evidence_ids": [
+        "ev-zhibi-draft-inbox-reply"
+      ],
+      "channel_evidence_ids": [
+        "ev-zhibi-draft-inbox-reply"
+      ],
+      "schedule_evidence_ids": [
+        "ev-zhibi-draft-inbox-reply"
+      ],
+      "template_evidence_ids": [
+        "ev-zhibi-draft-inbox-reply"
+      ],
+      "attachment_evidence_ids": [
+        "ev-zhibi-draft-inbox-reply"
+      ],
+      "predecessor_evidence_ids": []
+    },
+    "predecessor_ref": null,
+    "inbox_binding": {
+      "conversation": {
+        "artifact_id": "conversation-1",
+        "tenant_id": "tenant-zhibi",
+        "version": "conversation/1",
+        "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "evidence_ids": [
+          "ev-zhibi-draft-inbox-reply"
+        ]
+      },
+      "trigger": {
+        "artifact_id": "message-1",
+        "tenant_id": "tenant-zhibi",
+        "fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "evidence_ids": [
+          "ev-zhibi-draft-inbox-reply"
+        ]
+      },
+      "trusted_reply_intent": {
+        "state": "CONFIRMED",
+        "tenant_id": "tenant-zhibi",
+        "classifier_artifact_id": "classifier-1",
+        "classifier_artifact_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+        "evidence_ids": [
+          "ev-zhibi-draft-inbox-reply"
+        ],
+        "fingerprint": "349b9241465733a623e53dfa15361bf04707d1e8b705bec4d2efaf9e8b795fef"
+      },
+      "inbound_fingerprint": "8116949d733aa2d51bf4feab7fdbe76ddc05c361f36aa33593e132e2a48c6512",
+      "embedded_directive_state": "DETECTED",
+      "ignored": true
+    },
+    "revision_binding": null,
+    "revision_receipt": null,
+    "review_intent": {
+      "target": "shouheng/validate-claims",
+      "state": "PENDING_CLAIM_VALIDATION"
+    }
   },
   "evidence_refs": [
     {
       "id": "ev-zhibi-draft-inbox-reply",
+      "tenant_id": "tenant-zhibi",
+      "reference_kind": "interaction_event",
       "source_type": "human",
       "source_id": "source-zhibi-draft-inbox-reply",
       "claim": "Validated evidence supports inbox_reply_draft.",
@@ -18,9 +147,9 @@
   ],
   "telemetry": {
     "duration_ms": 120,
-    "tool_calls": 1,
-    "model_version": "deterministic-or-configured",
-    "prompt_version": "1.0.0"
+    "tool_calls": 0,
+    "model_version": "zhibi-deterministic-content-core/v1",
+    "prompt_version": "none"
   },
   "next_handoffs": [
     "shouheng/validate-claims"

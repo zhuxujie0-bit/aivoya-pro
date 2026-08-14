@@ -2,13 +2,345 @@
   "status": "completed",
   "skill_id": "zhibi/revise-content",
   "data": {
-    "artifact_id": "artifact-zhibi-revise-content",
+    "schema_version": "content-revision/v1",
+    "artifact_id": "content:cbcf3365b49c8c16825c93b1bc9c8172877b406e8346fbbb4e57acf7a1500f39",
     "artifact_type": "content_revision",
-    "summary": "Completed revise-content with traceable evidence."
+    "tenant_id": "tenant-zhibi",
+    "logical_content_id": "logical-content-1",
+    "content_version": "content/2",
+    "native_fingerprint": "cbcf3365b49c8c16825c93b1bc9c8172877b406e8346fbbb4e57acf7a1500f39",
+    "content_fingerprint": "156ca6dbdfda36217d0e24accefcca8380d83c6c2e8bc99ff9caf3c9e041eaa1",
+    "as_of": "2026-08-07T03:00:00Z",
+    "channel": "EMAIL",
+    "language": "en",
+    "subject": "Revised introduction",
+    "body": "A revised versioned message.",
+    "render_blocks": [
+      {
+        "block_id": "context",
+        "kind": "CONTEXT",
+        "text": "A revised versioned message.",
+        "provenance": "VERSIONED_TEMPLATE",
+        "claim_ids": [],
+        "evidence_ids": [
+          "ev-zhibi-revise-content"
+        ]
+      }
+    ],
+    "audience": {
+      "buyer_id": "buyer-1",
+      "company_id": "company-1",
+      "contact_id": "contact-1",
+      "recipient_identity_state": "VERIFIED",
+      "recipient_address_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "audience_hash": "18203cde7c12f96fd4f65122439c90d1fb0d70c0d59f82c9f2c03b6216ebb396"
+    },
+    "schedule_constraint_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "attachments": [],
+    "template": {
+      "id": "template-1",
+      "version": "template/1",
+      "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "renderer_version": "renderer/1",
+    "source_lineage": [
+      {
+        "id": "content-1",
+        "version": "content/1",
+        "fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "role": "PREDECESSOR",
+        "state": "CURRENT",
+        "evidence_ids": [
+          "ev-zhibi-revise-content"
+        ]
+      }
+    ],
+    "used_claims": [],
+    "intent_ref": {
+      "intent_id": "intent-zhibi-revise-content",
+      "version": "zhibi-content-intent/v1",
+      "fingerprint": "0248a116f039f2ed02e69c640771d70a0ffe195e41326eb87759bc3534724cca"
+    },
+    "claim_bundle_ref": {
+      "bundle_id": "claims-zhibi-001",
+      "version": "zhibi-approved-claim-bundle/v1",
+      "fingerprint": "be91595d676a1facecfc79cd838f16b5f17563942737295bb4a20d6d095c8c8e"
+    },
+    "citation_ids": [
+      "ev-zhibi-revise-content"
+    ],
+    "evidence_ids": [
+      "ev-zhibi-revise-content"
+    ],
+    "authorization_evidence_ids": [
+      "ev-zhibi-revise-content"
+    ],
+    "binding_evidence": {
+      "audience_evidence_ids": [
+        "ev-zhibi-revise-content"
+      ],
+      "channel_evidence_ids": [
+        "ev-zhibi-revise-content"
+      ],
+      "schedule_evidence_ids": [
+        "ev-zhibi-revise-content"
+      ],
+      "template_evidence_ids": [
+        "ev-zhibi-revise-content"
+      ],
+      "attachment_evidence_ids": [
+        "ev-zhibi-revise-content"
+      ],
+      "predecessor_evidence_ids": [
+        "ev-zhibi-revise-content"
+      ]
+    },
+    "predecessor_ref": {
+      "artifact_id": "content:23d135bc85cda4939a4c7361c7d754526436a7628eccc307395a683fd5f42626",
+      "content_version": "content/1",
+      "native_fingerprint": "23d135bc85cda4939a4c7361c7d754526436a7628eccc307395a683fd5f42626",
+      "content_fingerprint": "b0f9d2e379d30d232a6aeb7272ced19e8a64f1a15e4845a8844811b873176af0",
+      "subject_fingerprint": "3d8ebba814c39a18678feb6015bc971c5603aaf487b51f141fd911ac77481409",
+      "snapshot_fingerprint": "5d85f9bb8d9ce79effad7318d56735c324b43b67f6efe946bd57778d34722ecb",
+      "intent_fingerprint": "5d2be60f77c648b3d32065b9c01dbf579295d70ab92111d6238f81cfc9f8ac57",
+      "feedback_fingerprint": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "review_history_fingerprint": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+    },
+    "inbox_binding": null,
+    "revision_binding": {
+      "feedback": {
+        "feedback_id": "feedback-1",
+        "tenant_id": "tenant-zhibi",
+        "authenticated": true,
+        "predecessor_artifact_id": "content:23d135bc85cda4939a4c7361c7d754526436a7628eccc307395a683fd5f42626",
+        "predecessor_native_fingerprint": "23d135bc85cda4939a4c7361c7d754526436a7628eccc307395a683fd5f42626",
+        "predecessor_subject_fingerprint": "3d8ebba814c39a18678feb6015bc971c5603aaf487b51f141fd911ac77481409",
+        "source": "HUMAN_REVIEW",
+        "reasons": [
+          "CHANGE_BODY"
+        ],
+        "evidence_ids": [
+          "ev-zhibi-revise-content"
+        ],
+        "conflicts": false,
+        "fingerprint": "6da6b578d6233ead837319eeeda673e5ea40d14bfe536f454bdfc52e1838138f"
+      },
+      "review_history_fingerprint": "a4a827859f897f71a0d75fa901276bbf2a06aa80f539016517f64e55b9c7581c",
+      "review_history_evidence_ids": [
+        "ev-zhibi-revise-content"
+      ],
+      "review_history_review_ids": [
+        "review-1"
+      ],
+      "invalidated_review_ids": [
+        "review-1"
+      ]
+    },
+    "revision_receipt": {
+      "predecessor_artifact": {
+        "schema_version": "outreach-draft/v1",
+        "artifact_id": "content:23d135bc85cda4939a4c7361c7d754526436a7628eccc307395a683fd5f42626",
+        "artifact_type": "outreach_draft",
+        "tenant_id": "tenant-zhibi",
+        "logical_content_id": "logical-content-1",
+        "content_version": "content/1",
+        "native_fingerprint": "23d135bc85cda4939a4c7361c7d754526436a7628eccc307395a683fd5f42626",
+        "content_fingerprint": "b0f9d2e379d30d232a6aeb7272ced19e8a64f1a15e4845a8844811b873176af0",
+        "as_of": "2026-08-07T03:00:00Z",
+        "channel": "EMAIL",
+        "language": "en",
+        "subject": "Introduction",
+        "body": "A versioned introduction.",
+        "render_blocks": [
+          {
+            "block_id": "context",
+            "kind": "CONTEXT",
+            "text": "A versioned introduction.",
+            "provenance": "VERSIONED_TEMPLATE",
+            "claim_ids": [],
+            "evidence_ids": [
+              "ev-zhibi-draft-outreach-message"
+            ]
+          }
+        ],
+        "audience": {
+          "buyer_id": "buyer-1",
+          "company_id": "company-1",
+          "contact_id": "contact-1",
+          "recipient_identity_state": "VERIFIED",
+          "recipient_address_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "audience_hash": "18203cde7c12f96fd4f65122439c90d1fb0d70c0d59f82c9f2c03b6216ebb396"
+        },
+        "schedule_constraint_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "attachments": [],
+        "template": {
+          "id": "template-1",
+          "version": "template/1",
+          "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "renderer_version": "renderer/1",
+        "source_lineage": [
+          {
+            "id": "qualification-1",
+            "version": "qualification/1",
+            "fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "role": "QUALIFICATION",
+            "state": "CURRENT",
+            "evidence_ids": [
+              "ev-zhibi-draft-outreach-message"
+            ]
+          }
+        ],
+        "used_claims": [],
+        "intent_ref": {
+          "intent_id": "intent-zhibi-draft-outreach-message",
+          "version": "zhibi-content-intent/v1",
+          "fingerprint": "5d2be60f77c648b3d32065b9c01dbf579295d70ab92111d6238f81cfc9f8ac57"
+        },
+        "claim_bundle_ref": {
+          "bundle_id": "claims-zhibi-001",
+          "version": "zhibi-approved-claim-bundle/v1",
+          "fingerprint": "be91595d676a1facecfc79cd838f16b5f17563942737295bb4a20d6d095c8c8e"
+        },
+        "citation_ids": [
+          "ev-zhibi-draft-outreach-message"
+        ],
+        "evidence_ids": [
+          "ev-zhibi-draft-outreach-message"
+        ],
+        "authorization_evidence_ids": [
+          "ev-zhibi-draft-outreach-message"
+        ],
+        "binding_evidence": {
+          "audience_evidence_ids": [
+            "ev-zhibi-draft-outreach-message"
+          ],
+          "channel_evidence_ids": [
+            "ev-zhibi-draft-outreach-message"
+          ],
+          "schedule_evidence_ids": [
+            "ev-zhibi-draft-outreach-message"
+          ],
+          "template_evidence_ids": [
+            "ev-zhibi-draft-outreach-message"
+          ],
+          "attachment_evidence_ids": [
+            "ev-zhibi-draft-outreach-message"
+          ],
+          "predecessor_evidence_ids": []
+        },
+        "predecessor_ref": null,
+        "inbox_binding": null,
+        "revision_binding": null,
+        "revision_receipt": null,
+        "review_intent": {
+          "target": "shouheng/validate-claims",
+          "state": "PENDING_CLAIM_VALIDATION"
+        }
+      },
+      "predecessor_snapshot": {
+        "channel": "EMAIL",
+        "language": "en",
+        "subject": "Introduction",
+        "body": "A versioned introduction.",
+        "render_blocks": [
+          {
+            "block_id": "context",
+            "kind": "CONTEXT",
+            "text": "A versioned introduction.",
+            "provenance": "VERSIONED_TEMPLATE",
+            "claim_ids": [],
+            "evidence_ids": [
+              "ev-zhibi-draft-outreach-message"
+            ]
+          }
+        ],
+        "used_claim_ids": [],
+        "audience_hash": "18203cde7c12f96fd4f65122439c90d1fb0d70c0d59f82c9f2c03b6216ebb396",
+        "schedule_constraint_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "attachments": [],
+        "template_fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "renderer_version": "renderer/1",
+        "source_lineage_hash": "5ee081c7458bbf4c8da1c23af570543a70d4cc53acd6c0573674f0f3613c069e",
+        "authorization_evidence_hash": "7ea6c988b1e7df90c874dee92849b116ce10fb639f51d6cb53ffef5a05635e33",
+        "claim_bundle_fingerprint": "be91595d676a1facecfc79cd838f16b5f17563942737295bb4a20d6d095c8c8e",
+        "intent_fingerprint": "5d2be60f77c648b3d32065b9c01dbf579295d70ab92111d6238f81cfc9f8ac57",
+        "feedback_fingerprint": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+        "review_history_fingerprint": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+      },
+      "review_history": {
+        "tenant_id": "tenant-zhibi",
+        "predecessor_artifact_id": "content:23d135bc85cda4939a4c7361c7d754526436a7628eccc307395a683fd5f42626",
+        "reviews": [
+          {
+            "review_id": "review-1",
+            "content_native_fingerprint": "23d135bc85cda4939a4c7361c7d754526436a7628eccc307395a683fd5f42626",
+            "state": "REJECTED",
+            "evidence_ids": [
+              "ev-zhibi-revise-content"
+            ]
+          }
+        ],
+        "fingerprint": "a4a827859f897f71a0d75fa901276bbf2a06aa80f539016517f64e55b9c7581c"
+      }
+    },
+    "structural_diff": {
+      "material": true,
+      "changed_fields": [
+        "authorization_evidence_hash",
+        "body",
+        "feedback_fingerprint",
+        "intent_fingerprint",
+        "render_blocks",
+        "review_history_fingerprint",
+        "source_lineage_hash",
+        "subject"
+      ],
+      "old_content_fingerprint": "b0f9d2e379d30d232a6aeb7272ced19e8a64f1a15e4845a8844811b873176af0",
+      "new_content_fingerprint": "156ca6dbdfda36217d0e24accefcca8380d83c6c2e8bc99ff9caf3c9e041eaa1",
+      "changed_binding_hashes": [
+        {
+          "field": "authorization_evidence_hash",
+          "old_hash": "7ea6c988b1e7df90c874dee92849b116ce10fb639f51d6cb53ffef5a05635e33",
+          "new_hash": "dbe12457559c0151be4c56da530a3c3568f8e65a56618b91dede0d5dbba1833e"
+        },
+        {
+          "field": "feedback_fingerprint",
+          "old_hash": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "new_hash": "6da6b578d6233ead837319eeeda673e5ea40d14bfe536f454bdfc52e1838138f"
+        },
+        {
+          "field": "intent_fingerprint",
+          "old_hash": "5d2be60f77c648b3d32065b9c01dbf579295d70ab92111d6238f81cfc9f8ac57",
+          "new_hash": "0248a116f039f2ed02e69c640771d70a0ffe195e41326eb87759bc3534724cca"
+        },
+        {
+          "field": "review_history_fingerprint",
+          "old_hash": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "new_hash": "a4a827859f897f71a0d75fa901276bbf2a06aa80f539016517f64e55b9c7581c"
+        },
+        {
+          "field": "source_lineage_hash",
+          "old_hash": "5ee081c7458bbf4c8da1c23af570543a70d4cc53acd6c0573674f0f3613c069e",
+          "new_hash": "83cf644caeb53f94d4fffd01441d6d711a9eb6a99617afa91451975338ce5998"
+        }
+      ],
+      "claim_additions": [],
+      "claim_removals": [],
+      "invalidated_review_ids": [
+        "review-1"
+      ]
+    },
+    "review_intent": {
+      "target": "shouheng/validate-claims",
+      "state": "PENDING_CLAIM_VALIDATION"
+    }
   },
   "evidence_refs": [
     {
       "id": "ev-zhibi-revise-content",
+      "tenant_id": "tenant-zhibi",
+      "reference_kind": "human_review",
       "source_type": "human",
       "source_id": "source-zhibi-revise-content",
       "claim": "Validated evidence supports content_revision.",
@@ -18,9 +350,9 @@
   ],
   "telemetry": {
     "duration_ms": 120,
-    "tool_calls": 1,
-    "model_version": "deterministic-or-configured",
-    "prompt_version": "1.0.0"
+    "tool_calls": 0,
+    "model_version": "zhibi-deterministic-content-core/v1",
+    "prompt_version": "none"
   },
   "next_handoffs": [
     "shouheng/validate-claims"

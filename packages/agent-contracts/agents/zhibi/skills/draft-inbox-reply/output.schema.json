@@ -2,6 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "zhibi/draft-inbox-reply output",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" }
+    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" },
+    { "if": { "type": "object", "properties": { "status": { "const": "completed" } }, "required": ["status"] }, "then": { "type": "object", "properties": { "data": { "allOf": [{ "$ref": "https://aivoya.local/agent-contracts/zhibi-content.schema.json#/$defs/content_artifact" }, { "type": "object", "required": ["schema_version", "inbox_binding", "revision_binding", "revision_receipt"], "properties": { "schema_version": { "const": "inbox-reply-draft/v1" }, "artifact_type": { "const": "inbox_reply_draft" }, "inbox_binding": { "type": "object" }, "revision_binding": { "type": "null" }, "revision_receipt": { "type": "null" } } }] }, "next_handoffs": { "const": ["shouheng/validate-claims"] } } } },
+    { "if": { "type": "object", "properties": { "status": { "enum": ["stopped", "failed"] } }, "required": ["status"] }, "then": { "type": "object", "properties": { "data": { "$ref": "https://aivoya.local/agent-contracts/zhibi-content.schema.json#/$defs/diagnostic" }, "evidence_refs": { "const": [] }, "next_handoffs": { "const": [] } } } },
+    { "if": { "type": "object", "properties": { "status": { "const": "needs_review" } }, "required": ["status"] }, "then": { "type": "object", "properties": { "data": { "$ref": "https://aivoya.local/agent-contracts/zhibi-content.schema.json#/$defs/review_diagnostic" }, "evidence_refs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "https://aivoya.local/agent-contracts/zhibi-content.schema.json#/$defs/foundation_evidence_ref" } }, "next_handoffs": { "const": [] } } } }
   ]
 }
