@@ -413,6 +413,11 @@ export interface PortableReadPorts {
   readProviderFixture(fixtureId: string): Promise<Record<string, unknown>>
 }
 
+export type PortableModuleInvocation = Readonly<{
+  agentId: AgentId
+  skillId: AgentSkillId
+}>
+
 export interface PortableAgentModule {
   readonly agentId: AgentId
   readonly moduleVersion: string
@@ -421,6 +426,7 @@ export interface PortableAgentModule {
     context: PortableExecutionContext,
     input: AgentSkillInput,
     ports: PortableReadPorts,
+    invocation?: PortableModuleInvocation,
   ): Promise<PreparedAgentExecution>
 }
 
