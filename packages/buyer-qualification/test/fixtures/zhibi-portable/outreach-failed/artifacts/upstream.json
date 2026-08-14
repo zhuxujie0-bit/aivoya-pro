@@ -1,0 +1,20 @@
+{
+  "artifactId": "qualification-first_touch",
+  "artifactType": "upstream-qualification",
+  "schemaVersion": "qualification-result/v1",
+  "version": "qualification/1",
+  "fingerprint": "da1bb5ffb6d1eb1ee24d55233c7b8dc00902857a37e2aa2faa3c9cb33688b174",
+  "contentFingerprint": "533156ef9c336017c4b2447fef25a5e5384c015e4b98860c79c12d4838eb2d6a",
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "entityId": "content-1",
+  "canonicalJson": {
+    "artifactKind": "opaque-upstream-fixture",
+    "artifactId": "qualification-first_touch",
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "entityId": "content-1",
+    "version": "qualification/1",
+    "lineage": "FIRST_TOUCH",
+    "evidenceIds": ["evidence-outreach-failed"]
+  },
+  "evidenceIds": ["evidence-outreach-failed"]
+}

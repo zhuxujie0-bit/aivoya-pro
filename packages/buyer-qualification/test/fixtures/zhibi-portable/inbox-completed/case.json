@@ -1,0 +1,50 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "inbox-completed",
+  "agentId": "zhibi",
+  "skillId": "zhibi/draft-inbox-reply",
+  "moduleVersion": "zhibi-portable-module/1",
+  "contractVersion": "zhibi-portable/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "zhibi",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444444",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotencyKey": "zhibi-portable-inbox-completed",
+    "asOf": "2026-08-14T09:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "a44a10e18fa2fcac6b7c4e98ff059ab7acec6398b537b3d3a52f284907ddf283"
+  },
+  "artifacts": [
+    {
+      "id": "qualification-inbox_reply",
+      "artifactType": "upstream-qualification",
+      "schemaVersion": "qualification-result/v1",
+      "version": "qualification/1",
+      "fingerprint": "4fa197c369b8692636a9e3d4e446ba5ad7c7b281b8b10e42c6e7c55a4a75e903",
+      "contentFingerprint": "836292b1f4d4e9b3842e6f294805636bee07ebc85b8b2367e74b7a903e3e52e1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "content-1",
+      "path": "artifacts/upstream.json"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "evidence-inbox-completed",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "5a5f94acb1ff5a1f602f6e846df0896a6fa936e2ad41e9035b4162f6776e5aca",
+      "path": "evidence/ref.json"
+    }
+  ],
+  "sources": [],
+  "providerFixtures": [],
+  "output": {
+    "identity": "inbox-completed-output",
+    "idempotencyFingerprint": "577e984364472305f63d97c4f3a1938dd3c75d34e48fc7592bcae8c6384350e1"
+  }
+}

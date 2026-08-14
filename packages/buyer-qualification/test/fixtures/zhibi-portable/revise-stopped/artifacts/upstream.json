@@ -1,0 +1,20 @@
+{
+  "artifactId": "qualification-1",
+  "artifactType": "upstream-qualification",
+  "schemaVersion": "qualification-result/v1",
+  "version": "qualification/1",
+  "fingerprint": "831b4fa6d5fb5e12535ce5f434c5310a22a86afbd25c13eef541bcdb8a8fa475",
+  "contentFingerprint": "0a61f244c51171365ec01abafd12ef8090a1b496e0843b9eab6870291a424aac",
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "entityId": "content-1",
+  "canonicalJson": {
+    "artifactKind": "opaque-upstream-fixture",
+    "artifactId": "qualification-1",
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "entityId": "content-1",
+    "version": "qualification/1",
+    "lineage": "REVISION",
+    "evidenceIds": ["evidence-revise-stopped"]
+  },
+  "evidenceIds": ["evidence-revise-stopped"]
+}
