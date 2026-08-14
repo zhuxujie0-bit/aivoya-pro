@@ -77,6 +77,10 @@ export class PortableAgentRunner {
         structuredClone(snapshot.manifest.context),
         structuredClone(snapshot.input),
         snapshot.ports,
+        Object.freeze({
+          agentId: snapshot.manifest.agentId,
+          skillId: snapshot.manifest.skillId,
+        }),
       )
     } catch {
       throw new PortableAgentRunnerError('portable module execution failed')
