@@ -18,6 +18,7 @@ const textSchema = z.string().trim().min(1).max(1_000)
  * top-level membership/lineage refinements stay authoritative.
  */
 const RESERVED_NON_BRIEF_VERSION_NAMESPACES = [
+  'market-brief/',
   'buyer-search-strategy/',
   'market-signal-change-proposal/',
   'product-qualification-profile-v2-2/',
@@ -27,6 +28,15 @@ const RESERVED_NON_BRIEF_VERSION_NAMESPACES = [
   'product-profile/',
   'product-v3:',
   'profile/',
+  'xiwei-approved-recalibration/',
+  'product-profile-diff/',
+  'product-profile-proposal/',
+  'approved-recalibration/',
+  'trade-evidence/',
+  'candidate-company/',
+  'discovery-evidence/',
+  'buyer-discovery/',
+  'buyer-discovery-request/',
 ] as const
 
 export const marketBriefVersionSchema = z.string()
@@ -40,11 +50,55 @@ export const marketBriefVersionSchema = z.string()
     message: 'must use the market-brief namespace with a nonempty suffix',
   })
   .refine(
-    (value) => !RESERVED_NON_BRIEF_VERSION_NAMESPACES.some((namespace) => value.startsWith(namespace)),
+    (value) => {
+      const suffix = value.slice('market-brief/'.length)
+      return !RESERVED_NON_BRIEF_VERSION_NAMESPACES.some((namespace) => suffix.startsWith(namespace))
+    },
     { message: 'must not reuse a reserved non-brief artifact namespace' },
   )
 
-const buyerSearchStrategyVersionSchema = z.string().regex(/^buyer-search-strategy\/\d+\.\d+\.\d+$/)
+/**
+ * Strategy versions are opaque caller-owned identities in a disjoint
+ * namespace. Keep this as the single transform-free validator shared by the
+ * domain artifact, proposals, Guanlan core and Portable input boundary.
+ */
+export const buyerSearchStrategyVersionSchema = z.string()
+  .min(1)
+  .max(128)
+  .regex(/^[\x20-\x7E]+$/, { message: 'must be printable ASCII without control characters' })
+  .refine((value) => value[0] !== ' ' && value[value.length - 1] !== ' ', {
+    message: 'must not have boundary whitespace',
+  })
+  .refine((value) => value.startsWith('buyer-search-strategy/') && value.length > 'buyer-search-strategy/'.length, {
+    message: 'must use the buyer-search-strategy namespace with a nonempty suffix',
+  })
+  .refine(
+    (value) => {
+      const suffix = value.slice('buyer-search-strategy/'.length)
+      return ![
+        'market-brief/',
+        'buyer-search-strategy/',
+        'market-signal-change-proposal/',
+        'product-qualification-profile-v2-2/',
+        'xiwei-profile/',
+        'xiwei-product-',
+        'xiwei-approved-recalibration/',
+        'seller-profile/',
+        'product-profile/',
+        'product-profile-diff/',
+        'product-profile-proposal/',
+        'approved-recalibration/',
+        'trade-evidence/',
+        'candidate-company/',
+        'discovery-evidence/',
+        'buyer-discovery/',
+        'buyer-discovery-request/',
+        'product-v3:',
+        'profile/',
+      ].some((namespace) => suffix.startsWith(namespace))
+    },
+    { message: 'must not reuse a reserved non-strategy artifact namespace' },
+  )
 const productProfileVersionSchema = agentOpaqueVersionSchema
   .regex(/^[\x20-\x7E]+$/)
   .refine(

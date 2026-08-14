@@ -84,12 +84,16 @@ async function readResult(outputRoot: string, run: AgentPortableRun) {
 }
 
 describe('createGuanlanPortableModule', () => {
-  it('declares exactly the research skill with a frozen module version', () => {
+  it('declares exactly the three Guanlan skills with a frozen module version', () => {
     const module = createGuanlanPortableModule()
     expect(module.agentId).toBe('guanlan')
     expect(module.moduleVersion).toBe(GUANLAN_PORTABLE_MODULE_VERSION)
     expect(module.moduleVersion).toBe('guanlan-portable-module/1')
-    expect(module.skillIds).toEqual(['guanlan/research-target-market'])
+    expect(module.skillIds).toEqual([
+      'guanlan/research-target-market',
+      'guanlan/design-buyer-search',
+      'guanlan/monitor-market-signals',
+    ])
   })
 })
 
@@ -403,6 +407,86 @@ async function copyCaseWithArtifactChange(
   return caseRoot
 }
 
+async function copyCaseWithUpstreamArtifactChange(
+  caseName: string,
+  artifactIndex: number,
+  inputIdentityKey: 'marketBriefArtifact' | 'strategyArtifact',
+  change: (payload: Record<string, unknown>) => void,
+): Promise<string> {
+  const parent = await mkdtemp(join(tmpdir(), 'guanlan-portable-upstream-conflict-'))
+  roots.push(parent)
+  const caseRoot = join(parent, 'case')
+  await cp(fixtureCase(caseName), caseRoot, { recursive: true })
+  const manifest = JSON.parse(await readFile(join(caseRoot, 'case.json'), 'utf8')) as CaseManifestFile & MutableCaseManifest & {
+    artifacts: Array<StoredArtifactFile & { path: string }>
+  }
+  const entry = manifest.artifacts[artifactIndex]!
+  const artifactPath = entry.path
+  const artifact = JSON.parse(await readFile(join(caseRoot, artifactPath), 'utf8')) as StoredArtifactFile
+  const canonicalJson = structuredClone(artifact.canonicalJson)
+  delete canonicalJson.fingerprint
+  change(canonicalJson)
+  const fingerprint = computeAgentCanonicalFingerprint(canonicalJson)
+  canonicalJson.fingerprint = fingerprint
+  artifact.fingerprint = fingerprint
+  artifact.contentFingerprint = computeAgentCanonicalFingerprint(canonicalJson)
+  artifact.canonicalJson = canonicalJson
+  entry.fingerprint = artifact.fingerprint
+  entry.contentFingerprint = artifact.contentFingerprint
+  await writeFile(join(caseRoot, artifactPath), `${JSON.stringify(artifact, null, 2)}\n`, 'utf8')
+  const input = JSON.parse(await readFile(join(caseRoot, 'input.json'), 'utf8')) as MutableCaseInput
+  const identity = (input.data as Record<string, Record<string, unknown>>)[inputIdentityKey]
+  identity.fingerprint = artifact.fingerprint
+  identity.contentFingerprint = artifact.contentFingerprint
+  manifest.input.fingerprint = computeAgentInputFingerprint(
+    toSafeAgentInputSnapshot(input as unknown as AgentSkillInput),
+  )
+  await writeFile(join(caseRoot, 'input.json'), `${JSON.stringify(input, null, 2)}\n`, 'utf8')
+  await writeFile(join(caseRoot, 'case.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+  return caseRoot
+}
+
+async function copyCaseWithPreparedArtifact(
+  caseName: string,
+  artifactIndex: number,
+  inputIdentityKey: 'marketBriefArtifact' | 'strategyArtifact',
+  prepared: StoredArtifactFile,
+): Promise<string> {
+  const parent = await mkdtemp(join(tmpdir(), 'guanlan-portable-composition-'))
+  roots.push(parent)
+  const caseRoot = join(parent, 'case')
+  await cp(fixtureCase(caseName), caseRoot, { recursive: true })
+  const manifest = JSON.parse(await readFile(join(caseRoot, 'case.json'), 'utf8')) as CaseManifestFile & MutableCaseManifest & {
+    artifacts: Array<StoredArtifactFile & { path: string }>
+  }
+  const entry = manifest.artifacts[artifactIndex]!
+  await writeFile(join(caseRoot, entry.path), `${JSON.stringify(prepared, null, 2)}\n`, 'utf8')
+  entry.id = prepared.artifactId
+  entry.artifactType = prepared.artifactType
+  entry.schemaVersion = prepared.schemaVersion
+  entry.version = prepared.version
+  entry.fingerprint = prepared.fingerprint
+  entry.contentFingerprint = prepared.contentFingerprint
+  entry.tenantId = prepared.tenantId
+  entry.entityId = prepared.entityId
+  const input = JSON.parse(await readFile(join(caseRoot, 'input.json'), 'utf8')) as MutableCaseInput
+  const identity = (input.data as Record<string, Record<string, unknown>>)[inputIdentityKey]
+  identity.artifactId = prepared.artifactId
+  identity.artifactType = prepared.artifactType
+  identity.schemaVersion = prepared.schemaVersion
+  identity.version = prepared.version
+  identity.fingerprint = prepared.fingerprint
+  identity.contentFingerprint = prepared.contentFingerprint
+  identity.tenantId = prepared.tenantId
+  identity.entityId = prepared.entityId
+  manifest.input.fingerprint = computeAgentInputFingerprint(
+    toSafeAgentInputSnapshot(input as unknown as AgentSkillInput),
+  )
+  await writeFile(join(caseRoot, 'input.json'), `${JSON.stringify(input, null, 2)}\n`, 'utf8')
+  await writeFile(join(caseRoot, 'case.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+  return caseRoot
+}
+
 // --- In-memory prepare harness -----------------------------------------------
 //
 // These tests drive module.prepare directly with ports stubbed from the real
@@ -486,6 +570,111 @@ function stubPorts(parts: CaseParts, seenIdentities?: unknown[]): PortableReadPo
 
 async function prepareCase(parts: CaseParts): Promise<PreparedAgentExecution> {
   return createGuanlanPortableModule().prepare(parts.input.context, parts.input, stubPorts(parts))
+}
+
+function preparedArtifactToStored(artifact: PreparedAgentExecution['artifacts'][number]): StoredArtifactFile {
+  const canonical = artifact.canonicalJson as { tenantId?: string }
+  return {
+    artifactId: artifact.artifactId,
+    artifactType: artifact.artifactType,
+    schemaVersion: artifact.schemaVersion,
+    version: artifact.version,
+    fingerprint: artifact.fingerprint,
+    contentFingerprint: computeAgentCanonicalFingerprint(artifact.canonicalJson),
+    tenantId: canonical.tenantId ?? '11111111-1111-4111-8111-111111111111',
+    entityId: artifact.entityId,
+    canonicalJson: structuredClone(artifact.canonicalJson),
+    evidenceIds: [...artifact.evidenceIds],
+  }
+}
+
+interface ComposedDesign {
+  parts: CaseParts
+  input: AgentSkillInput
+  marketBriefArtifactId: string
+}
+
+async function composeDesignInput(): Promise<ComposedDesign> {
+  const parts = await loadCaseParts('research-completed')
+  const research = await prepareCase(parts)
+  const marketArtifact = research.artifacts[0]
+  if (!marketArtifact) throw new Error('research did not prepare a market brief artifact')
+  const stored = preparedArtifactToStored(marketArtifact)
+  parts.artifacts.set(stored.artifactId, stored)
+  const researchInput = parts.input.data as unknown as MutableResearchData
+  const input = structuredClone(parts.input)
+  input.data = {
+    operation: 'design-buyer-search',
+    productId: researchInput.productId,
+    profileArtifact: structuredClone(researchInput.profileArtifact),
+    marketBriefArtifact: {
+      artifactId: stored.artifactId,
+      artifactType: stored.artifactType,
+      schemaVersion: stored.schemaVersion,
+      version: stored.version,
+      fingerprint: stored.fingerprint,
+      contentFingerprint: stored.contentFingerprint,
+      tenantId: stored.tenantId,
+      entityId: stored.entityId,
+    },
+    targetBuyerSearchStrategyVersion: 'buyer-search-strategy/rev-A',
+    policy: {
+      maxResults: 250,
+      maxProviderCalls: 12,
+      maxCredits: 500,
+      freshnessWindowDays: 30,
+      requiredEvidenceTypes: ['PUBLIC_MARKET'],
+      minimumEvidenceRefs: 1,
+    },
+    marketEvidence: structuredClone(researchInput.marketEvidence),
+    evidenceRefs: structuredClone(researchInput.evidenceRefs),
+  }
+  return { parts, input, marketBriefArtifactId: stored.artifactId }
+}
+
+interface ComposedMonitor {
+  parts: CaseParts
+  input: AgentSkillInput
+  strategyArtifactId: string
+}
+
+async function composeMonitorInput(): Promise<ComposedMonitor> {
+  const composed = await composeDesignInput()
+  const module = createGuanlanPortableModule()
+  const design = await module.prepare(composed.input.context, composed.input, stubPorts(composed.parts))
+  const strategyArtifact = design.artifacts[0]
+  if (!strategyArtifact) throw new Error('design did not prepare a strategy artifact')
+  const stored = preparedArtifactToStored(strategyArtifact)
+  composed.parts.artifacts.set(stored.artifactId, stored)
+  const designData = composed.input.data as unknown as {
+    productId: string
+    profileArtifact: Record<string, unknown>
+    marketBriefArtifact: Record<string, unknown>
+    marketEvidence: unknown[]
+    evidenceRefs: AgentEvidenceRef[]
+  }
+  const input = structuredClone(composed.input)
+  input.data = {
+    operation: 'monitor-market-signals',
+    productId: designData.productId,
+    profileArtifact: structuredClone(designData.profileArtifact),
+    marketBriefArtifact: structuredClone(designData.marketBriefArtifact),
+    strategyArtifact: {
+      artifactId: stored.artifactId,
+      artifactType: stored.artifactType,
+      schemaVersion: stored.schemaVersion,
+      version: stored.version,
+      fingerprint: stored.fingerprint,
+      contentFingerprint: stored.contentFingerprint,
+      tenantId: stored.tenantId,
+      entityId: stored.entityId,
+    },
+    signals: [],
+    materialityPolicy: { minimumScore: 0.7 },
+    marketEvidence: structuredClone(designData.marketEvidence),
+    evidenceRefs: structuredClone(designData.evidenceRefs),
+  }
+  return { parts: composed.parts, input, strategyArtifactId: stored.artifactId }
 }
 
 interface MutableResearchData {
@@ -629,6 +818,278 @@ describe('guanlan portable artifact identity binding', () => {
   })
 })
 
+describe('guanlan portable design and monitor composition', () => {
+  it('treats an explicit invocation Skill as authority over a conflicting valid operation', async () => {
+    const monitor = await composeMonitorInput()
+    const execution = await createGuanlanPortableModule().prepare(
+      monitor.input.context,
+      monitor.input,
+      stubPorts(monitor.parts),
+      { agentId: 'guanlan', skillId: 'guanlan/design-buyer-search' },
+    )
+    expect(execution.result.skillId).toBe('guanlan/design-buyer-search')
+    expect(execution.result.status).toBe('failed')
+    expect(execution.result.error?.code).toBe('GUANLAN_PORTABLE_INPUT_INVALID')
+    expect(execution.artifacts).toEqual([])
+    expect(execution.domainMutations).toEqual([])
+    expect(execution.evidenceProjections).toEqual([])
+  })
+
+  it('composes research output into design with one strategy artifact, mutation, projection, and handoff', async () => {
+    const composed = await composeDesignInput()
+    const execution = await createGuanlanPortableModule().prepare(
+      composed.input.context,
+      composed.input,
+      stubPorts(composed.parts),
+    )
+    expect(execution.result.status).toBe('completed')
+    expect(execution.result.skillId).toBe('guanlan/design-buyer-search')
+    expect(execution.artifacts).toHaveLength(1)
+    expect(execution.domainMutations).toHaveLength(1)
+    expect(execution.evidenceProjections).toHaveLength(3)
+    expect(execution.result.nextHandoffs).toEqual(['lieying/discover-buyers'])
+    const strategy = (execution.result.data as { kind: 'strategy'; strategy: Record<string, unknown> }).strategy
+    expect(strategy.version).toBe('buyer-search-strategy/rev-A')
+    expect(execution.artifacts[0]!.version).toBe(strategy.version)
+    expect(execution.domainMutations[0]!.fingerprint).toBe(strategy.fingerprint)
+  })
+
+  it('routes design review/stopped/failed to exact zero-output terminal cells', async () => {
+    const review = await composeDesignInput()
+    const reviewBrief = review.parts.artifacts.get(review.marketBriefArtifactId)!
+    const reviewPayload = reviewBrief.canonicalJson as Record<string, unknown>
+    reviewPayload.exclusionRules = []
+    reviewPayload.excludedGeographies = []
+    delete reviewPayload.fingerprint
+    reviewBrief.fingerprint = computeAgentCanonicalFingerprint(reviewPayload)
+    reviewPayload.fingerprint = reviewBrief.fingerprint
+    reviewBrief.contentFingerprint = computeAgentCanonicalFingerprint(reviewPayload)
+    ;(review.input.data as Record<string, unknown>).marketBriefArtifact = {
+      ...(review.input.data as Record<string, Record<string, unknown>>).marketBriefArtifact,
+      fingerprint: reviewBrief.fingerprint,
+      contentFingerprint: reviewBrief.contentFingerprint,
+    }
+    const reviewExecution = await createGuanlanPortableModule().prepare(review.input.context, review.input, stubPorts(review.parts))
+    expect(reviewExecution.result.status).toBe('needs_review')
+    expect(reviewExecution.artifacts).toEqual([])
+    expect(reviewExecution.domainMutations).toEqual([])
+    expect(reviewExecution.result.nextHandoffs).toEqual([])
+
+    const stopped = await composeDesignInput()
+    ;((stopped.input.data as Record<string, unknown>).policy as Record<string, unknown>).maxResults = 100_001
+    const stoppedExecution = await createGuanlanPortableModule().prepare(stopped.input.context, stopped.input, stubPorts(stopped.parts))
+    expect(stoppedExecution.result.status).toBe('stopped')
+    expect(stoppedExecution.artifacts).toEqual([])
+    expect(stoppedExecution.domainMutations).toEqual([])
+    expect(stoppedExecution.evidenceProjections).toEqual([])
+
+    const failed = await composeDesignInput()
+    ;(failed.input.data as Record<string, unknown>).targetBuyerSearchStrategyVersion = ' buyer-search-strategy/rev-A'
+    const failedExecution = await createGuanlanPortableModule().prepare(failed.input.context, failed.input, stubPorts(failed.parts))
+    expect(failedExecution.result.status).toBe('failed')
+    expect(failedExecution.artifacts).toEqual([])
+    expect(failedExecution.domainMutations).toEqual([])
+    expect(failedExecution.evidenceProjections).toEqual([])
+  })
+
+  it('composes design output into monitor receipt and material-change proposal cells', async () => {
+    const noChange = await composeMonitorInput()
+    const noChangeExecution = await createGuanlanPortableModule().prepare(
+      noChange.input.context,
+      noChange.input,
+      stubPorts(noChange.parts),
+    )
+    expect(noChangeExecution.result.status).toBe('completed')
+    expect(noChangeExecution.result.data).toEqual({ kind: 'no_material_change', proposal: null })
+    expect(noChangeExecution.artifacts).toEqual([])
+    expect(noChangeExecution.domainMutations).toEqual([])
+    expect(noChangeExecution.result.nextHandoffs).toEqual([])
+
+    const changed = await composeMonitorInput()
+    ;(changed.input.data as Record<string, unknown>).signals = [{
+      id: 'signal-material',
+      signalType: 'demand',
+      state: 'CONFIRMED',
+      score: 0.95,
+      baselineScore: 0.1,
+      statement: 'Demand shifted materially in the target segment.',
+      evidenceRefs: [EV_MARKET_DE_ID],
+      observedAt: changed.input.context.asOf,
+    }]
+    const changedExecution = await createGuanlanPortableModule().prepare(changed.input.context, changed.input, stubPorts(changed.parts))
+    expect(changedExecution.result.status).toBe('needs_review')
+    expect(changedExecution.artifacts).toHaveLength(1)
+    expect(changedExecution.domainMutations).toEqual([])
+    expect(changedExecution.result.nextHandoffs).toEqual(['guanlan/design-buyer-search', 'fupan/propose-recalibration'])
+    const proposal = (changedExecution.result.data as { kind: 'market_signal_change_proposal'; proposal: Record<string, unknown> }).proposal
+    expect(changedExecution.artifacts[0]!.artifactType).toBe('market_signal_change_proposal')
+    expect(changedExecution.artifacts[0]!.canonicalJson).toEqual(proposal)
+    expect(changedExecution.artifacts[0]!.evidenceIds).toEqual([EV_MARKET_DE_ID])
+  })
+
+  it('routes monitor stale and malformed signal cells to stopped and failed with no outputs', async () => {
+    const stopped = await composeMonitorInput()
+    ;(stopped.input.data as Record<string, unknown>).signals = [{
+      id: 'signal-stale',
+      signalType: 'demand',
+      state: 'STALE',
+      score: 0.9,
+      baselineScore: 0.1,
+      statement: 'Expired signal.',
+      evidenceRefs: [EV_MARKET_DE_ID],
+      observedAt: stopped.input.context.asOf,
+    }]
+    const stoppedExecution = await createGuanlanPortableModule().prepare(stopped.input.context, stopped.input, stubPorts(stopped.parts))
+    expect(stoppedExecution.result.status).toBe('stopped')
+    expect(stoppedExecution.artifacts).toEqual([])
+    expect(stoppedExecution.domainMutations).toEqual([])
+    expect(stoppedExecution.evidenceProjections).toEqual([])
+
+    const failed = await composeMonitorInput()
+    ;(failed.input.data as Record<string, unknown>).signals = [{
+      id: 'signal-duplicate',
+      signalType: 'demand',
+      state: 'CONFIRMED',
+      score: 0.9,
+      baselineScore: 0.1,
+      statement: 'Duplicate evidence closure must fail.',
+      evidenceRefs: [EV_MARKET_DE_ID, EV_MARKET_DE_ID],
+      observedAt: failed.input.context.asOf,
+    }]
+    const failedExecution = await createGuanlanPortableModule().prepare(failed.input.context, failed.input, stubPorts(failed.parts))
+    expect(failedExecution.result.status).toBe('failed')
+    expect(failedExecution.artifacts).toEqual([])
+    expect(failedExecution.domainMutations).toEqual([])
+    expect(failedExecution.evidenceProjections).toEqual([])
+  })
+})
+
+describe('guanlan portable design and monitor File cases', () => {
+  it.each([
+    ['design-completed', 'guanlan/design-buyer-search', 'completed', 1, 1, 3],
+    ['design-needs-review', 'guanlan/design-buyer-search', 'needs_review', 0, 0, 3],
+    ['design-stopped', 'guanlan/design-buyer-search', 'stopped', 0, 0, 0],
+    ['design-failed', 'guanlan/design-buyer-search', 'failed', 0, 0, 0],
+    ['monitor-completed', 'guanlan/monitor-market-signals', 'completed', 0, 0, 3],
+    ['monitor-needs-review', 'guanlan/monitor-market-signals', 'needs_review', 1, 0, 3],
+    ['monitor-stopped', 'guanlan/monitor-market-signals', 'stopped', 0, 0, 0],
+    ['monitor-failed', 'guanlan/monitor-market-signals', 'failed', 0, 0, 0],
+  ] as const)('runs the real File case %s through the shared runner with exact terminal counts', async (caseName, skillId, status, artifactCount, domainCount, evidenceCount) => {
+    const outputRoot = await freshOutputRoot()
+    const run = await runCase(fixtureCase(caseName), outputRoot)
+    expect(run.skillId).toBe(skillId)
+    expect(run.status).toBe(status)
+    expect(run.outputPaths.artifacts).toHaveLength(artifactCount)
+    expect(run.outputPaths.domain).toHaveLength(domainCount)
+    expect(run.outputPaths.evidence).toHaveLength(evidenceCount)
+    const result = await readResult(outputRoot, run)
+    expect(result.status).toBe(status)
+    if (status === 'stopped' || status === 'failed') {
+      expect(result.nextHandoffs).toEqual([])
+      expect(result.evidenceRefs).toEqual([])
+    }
+  })
+
+  it.each([
+    ['design-completed', 'guanlan/design-buyer-search'],
+    ['monitor-completed', 'guanlan/monitor-market-signals'],
+  ] as const)('safe-fails a File case with missing marketEvidence under the requested Skill %s', async (caseName, skillId) => {
+    const changed = await copyCaseWithInputChange(caseName, (input) => {
+      delete input.data.marketEvidence
+    })
+    const outputRoot = await freshOutputRoot()
+    const run = await runCase(changed, outputRoot)
+    expect(run.skillId).toBe(skillId)
+    expect(run.status).toBe('failed')
+    expect(run.outputPaths.artifacts).toHaveLength(0)
+    expect(run.outputPaths.domain).toHaveLength(0)
+    expect(run.outputPaths.evidence).toHaveLength(0)
+    const result = await readResult(outputRoot, run)
+    expect(result.skillId).toBe(skillId)
+    expect(result.error?.code).toBe('GUANLAN_PORTABLE_INPUT_INVALID')
+  })
+
+  it.each([
+    ['design-completed', 'guanlan/design-buyer-search', 'unknown-operation'],
+    ['design-completed', 'guanlan/design-buyer-search', undefined],
+    ['monitor-completed', 'guanlan/monitor-market-signals', 'unknown-operation'],
+    ['monitor-completed', 'guanlan/monitor-market-signals', undefined],
+  ] as const)('uses the File case requested Skill for malformed operation %s', async (caseName, skillId, operation) => {
+    const changed = await copyCaseWithInputChange(caseName, (input) => {
+      if (operation === undefined) delete input.data.operation
+      else input.data.operation = operation
+    })
+    const outputRoot = await freshOutputRoot()
+    const run = await runCase(changed, outputRoot)
+    expect(run.skillId).toBe(skillId)
+    expect(run.status).toBe('failed')
+    expect(run.outputPaths.artifacts).toHaveLength(0)
+    expect(run.outputPaths.domain).toHaveLength(0)
+    expect(run.outputPaths.evidence).toHaveLength(0)
+    const result = await readResult(outputRoot, run)
+    expect(result.skillId).toBe(skillId)
+    expect(result.error?.code).toBe('GUANLAN_PORTABLE_INPUT_INVALID')
+  })
+
+  it('replays a design completed File case byte-identically', async () => {
+    const outputRoot = await freshOutputRoot()
+    const first = await runCase(fixtureCase('design-completed'), outputRoot)
+    const committed = await readFile(join(outputRoot, 'run.json'))
+    const second = await runCase(fixtureCase('design-completed'), outputRoot)
+    expect(second).toEqual({ ...first, replayed: true })
+    expect(await readFile(join(outputRoot, 'run.json'))).toEqual(committed)
+  })
+
+  it('replays a monitor material-change File case byte-identically', async () => {
+    const outputRoot = await freshOutputRoot()
+    const first = await runCase(fixtureCase('monitor-needs-review'), outputRoot)
+    const committed = await readFile(join(outputRoot, 'run.json'))
+    const second = await runCase(fixtureCase('monitor-needs-review'), outputRoot)
+    expect(second).toEqual({ ...first, replayed: true })
+    expect(await readFile(join(outputRoot, 'run.json'))).toEqual(committed)
+  })
+
+  it('conflicts when a design File case changes its explicit strategy version under the same output identity', async () => {
+    const outputRoot = await freshOutputRoot()
+    await runCase(fixtureCase('design-completed'), outputRoot)
+    const committed = await readFile(join(outputRoot, 'run.json'))
+    const changed = await copyCaseWithInputChange('design-completed', (input) => {
+      ;(input.data as { targetBuyerSearchStrategyVersion: string }).targetBuyerSearchStrategyVersion = 'buyer-search-strategy/rev-B'
+    })
+    await expect(runCase(changed, outputRoot)).rejects.toThrow(/conflict/i)
+    expect(await readFile(join(outputRoot, 'run.json'))).toEqual(committed)
+  })
+
+  it('conflicts when a monitor File case changes the upstream strategy canonical payload', async () => {
+    const outputRoot = await freshOutputRoot()
+    await runCase(fixtureCase('monitor-completed'), outputRoot)
+    const committed = await readFile(join(outputRoot, 'run.json'))
+    const changed = await copyCaseWithUpstreamArtifactChange('monitor-completed', 2, 'strategyArtifact', (payload) => {
+      const rules = payload.inclusionRules as string[]
+      payload.inclusionRules = [...rules, 'preserve-the-upstream-lineage']
+    })
+    await expect(runCase(changed, outputRoot)).rejects.toThrow(/conflict/i)
+    expect(await readFile(join(outputRoot, 'run.json'))).toEqual(committed)
+  })
+
+  it('composes research and design Prepared artifacts through real File cases before running monitor', async () => {
+    const researchOutput = await freshOutputRoot()
+    const researchRun = await runCase(fixtureCase('research-completed'), researchOutput)
+    const researchArtifact = await readOutputJson(researchOutput, researchRun.outputPaths.artifacts[0]!) as unknown as StoredArtifactFile
+    const designCase = await copyCaseWithPreparedArtifact('design-completed', 1, 'marketBriefArtifact', researchArtifact)
+    const designOutput = await freshOutputRoot()
+    const designRun = await runCase(designCase, designOutput)
+    expect(designRun.status).toBe('completed')
+    const designArtifact = await readOutputJson(designOutput, designRun.outputPaths.artifacts[0]!) as unknown as StoredArtifactFile
+    const monitorCase = await copyCaseWithPreparedArtifact('monitor-completed', 2, 'strategyArtifact', designArtifact)
+    const monitorOutput = await freshOutputRoot()
+    const monitorRun = await runCase(monitorCase, monitorOutput)
+    expect(monitorRun.status).toBe('completed')
+    expect(monitorRun.outputPaths.artifacts).toHaveLength(0)
+    expect(monitorRun.outputPaths.domain).toHaveLength(0)
+  })
+})
+
 describe('guanlan portable payload verification', () => {
   it('rejects payload scope drift hidden behind a recomputed content fingerprint', async () => {
     const parts = await loadCaseParts('research-completed')
@@ -699,8 +1160,12 @@ function tamperedReadPorts(
   return { ...base, readArtifact: async (identity) => tamper(await base.readArtifact(identity)) }
 }
 
-async function prepareWithPorts(parts: CaseParts, ports: PortableReadPorts): Promise<PreparedAgentExecution> {
-  return createGuanlanPortableModule().prepare(parts.input.context, parts.input, ports)
+async function prepareWithPorts(
+  parts: CaseParts,
+  ports: PortableReadPorts,
+  input: AgentSkillInput = parts.input,
+): Promise<PreparedAgentExecution> {
+  return createGuanlanPortableModule().prepare(input.context, input, ports)
 }
 
 describe('guanlan portable resolved artifact boundary', () => {
@@ -765,6 +1230,118 @@ describe('guanlan portable resolved artifact boundary', () => {
       evidenceIds: [...resolved.evidenceIds].reverse(),
     })))
     expectFailedWithoutOutputs(execution, 'GUANLAN_PORTABLE_ARTIFACT_EVIDENCE_IDS_MISMATCH')
+  })
+
+  it.each([
+    'artifactId',
+    'artifactType',
+    'schemaVersion',
+    'version',
+    'fingerprint',
+    'tenantId',
+    'entityId',
+    'contentFingerprint',
+  ] as const)('rejects a returned market brief identity drift in field %s', async (field) => {
+    const composed = await composeDesignInput()
+    const execution = await prepareWithPorts(composed.parts, tamperedReadPorts(composed.parts, (resolved) => {
+      if (resolved.identity.artifactType !== 'market_brief') return resolved
+      return { ...resolved, identity: { ...resolved.identity, [field]: field === 'contentFingerprint' ? '1'.repeat(64) : 'tampered-brief' } }
+    }), composed.input)
+    expectFailedWithoutOutputs(execution, 'GUANLAN_PORTABLE_MARKET_BRIEF_ARTIFACT_IDENTITY_MISMATCH')
+  })
+
+  it.each([
+    'artifactId',
+    'artifactType',
+    'schemaVersion',
+    'version',
+    'fingerprint',
+    'tenantId',
+    'entityId',
+    'contentFingerprint',
+  ] as const)('rejects a returned buyer strategy identity drift in field %s', async (field) => {
+    const composed = await composeMonitorInput()
+    const execution = await prepareWithPorts(composed.parts, tamperedReadPorts(composed.parts, (resolved) => {
+      if (resolved.identity.artifactType !== 'buyer_search_strategy') return resolved
+      return { ...resolved, identity: { ...resolved.identity, [field]: field === 'contentFingerprint' ? '1'.repeat(64) : 'tampered-strategy' } }
+    }), composed.input)
+    expectFailedWithoutOutputs(execution, 'GUANLAN_PORTABLE_STRATEGY_ARTIFACT_IDENTITY_MISMATCH')
+  })
+
+  it('rejects a stale requested market brief content fingerprint before trusting the read port', async () => {
+    const composed = await composeDesignInput()
+    ;(composed.input.data as { marketBriefArtifact: { contentFingerprint: string } }).marketBriefArtifact.contentFingerprint = '1'.repeat(64)
+    const execution = await prepareWithPorts(composed.parts, stubPorts(composed.parts), composed.input)
+    expectFailedWithoutOutputs(execution, 'GUANLAN_PORTABLE_MARKET_BRIEF_CONTENT_FINGERPRINT_MISMATCH')
+  })
+
+  it('rejects a stale requested buyer strategy content fingerprint before trusting the read port', async () => {
+    const composed = await composeMonitorInput()
+    ;(composed.input.data as { strategyArtifact: { contentFingerprint: string } }).strategyArtifact.contentFingerprint = '1'.repeat(64)
+    const execution = await prepareWithPorts(composed.parts, stubPorts(composed.parts), composed.input)
+    expectFailedWithoutOutputs(execution, 'GUANLAN_PORTABLE_STRATEGY_CONTENT_FINGERPRINT_MISMATCH')
+  })
+
+  it.each([
+    ['empty', () => []],
+    ['extra', (ids: readonly string[]) => [...ids, EV_PROFILE_SECOND_ID]],
+    ['duplicate', (ids: readonly string[]) => [...ids, ids[0]!]],
+    ['unsorted', (ids: readonly string[]) => [...ids].reverse()],
+  ] as const)('rejects %s wrapper evidenceIds for a returned market brief', async (_name, mutate) => {
+    const composed = await composeDesignInput()
+    const execution = await prepareWithPorts(composed.parts, tamperedReadPorts(composed.parts, (resolved) => {
+      if (resolved.identity.artifactType !== 'market_brief') return resolved
+      return { ...resolved, evidenceIds: mutate(resolved.evidenceIds) }
+    }), composed.input)
+    expectFailedWithoutOutputs(execution, 'GUANLAN_PORTABLE_ARTIFACT_EVIDENCE_IDS_MISMATCH')
+  })
+
+  it.each([
+    ['empty', () => []],
+    ['extra', (ids: readonly string[]) => [...ids, EV_PROFILE_SECOND_ID]],
+    ['duplicate', (ids: readonly string[]) => [...ids, ids[0]!]],
+    ['unsorted', (ids: readonly string[]) => [...ids].reverse()],
+  ] as const)('rejects %s wrapper evidenceIds for a returned buyer strategy', async (_name, mutate) => {
+    const composed = await composeMonitorInput()
+    const execution = await prepareWithPorts(composed.parts, tamperedReadPorts(composed.parts, (resolved) => {
+      if (resolved.identity.artifactType !== 'buyer_search_strategy') return resolved
+      return { ...resolved, evidenceIds: mutate(resolved.evidenceIds) }
+    }), composed.input)
+    expectFailedWithoutOutputs(execution, 'GUANLAN_PORTABLE_ARTIFACT_EVIDENCE_IDS_MISMATCH')
+  })
+
+  it('rejects native fingerprint tamper for a returned market brief', async () => {
+    const composed = await composeDesignInput()
+    const original = composed.parts.artifacts.get(composed.marketBriefArtifactId)!
+    const canonicalJson = { ...original.canonicalJson, fingerprint: '0'.repeat(64) }
+    const contentFingerprint = computeAgentCanonicalFingerprint(canonicalJson)
+    ;(composed.input.data as { marketBriefArtifact: { contentFingerprint: string } }).marketBriefArtifact.contentFingerprint = contentFingerprint
+    const execution = await prepareWithPorts(composed.parts, tamperedReadPorts(composed.parts, (resolved) => {
+      if (resolved.identity.artifactType !== 'market_brief') return resolved
+      return {
+        ...resolved,
+        identity: { ...resolved.identity, contentFingerprint },
+        canonicalJson,
+      }
+    }), composed.input)
+    expectFailedWithoutOutputs(execution, 'GUANLAN_PORTABLE_MARKET_BRIEF_FINGERPRINT_MISMATCH')
+  })
+
+  it('rejects native fingerprint tamper for a returned buyer strategy', async () => {
+    const composed = await composeMonitorInput()
+    const original = composed.parts.artifacts.get(composed.strategyArtifactId)!
+    const canonicalJson = { ...original.canonicalJson, fingerprint: '0'.repeat(64) }
+    const contentFingerprint = computeAgentCanonicalFingerprint(canonicalJson)
+    ;(composed.input.data as { strategyArtifact: { contentFingerprint: string } }).strategyArtifact.contentFingerprint = contentFingerprint
+    const execution = await prepareWithPorts(composed.parts, tamperedReadPorts(composed.parts, (resolved) => {
+      if (resolved.identity.artifactType !== 'buyer_search_strategy') return resolved
+      return {
+        ...resolved,
+        identity: { ...resolved.identity, contentFingerprint },
+        canonicalJson,
+      }
+    }), composed.input)
+    expectFailedWithoutOutputs(execution, 'GUANLAN_PORTABLE_STRATEGY_FINGERPRINT_MISMATCH')
   })
 })
 

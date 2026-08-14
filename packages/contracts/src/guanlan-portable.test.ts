@@ -2,10 +2,15 @@ import { describe, expect, it } from 'vitest'
 
 import {
   GUANLAN_PORTABLE_CONTRACT_VERSION,
+  guanlanPortableDesignDataSchema,
+  guanlanPortableMonitorDataSchema,
   guanlanPortableProfileArtifactIdentitySchema,
+  guanlanPortableMarketBriefArtifactIdentitySchema,
+  guanlanPortableStrategyArtifactIdentitySchema,
   guanlanPortableResearchDataSchema,
   guanlanPortableSkillInputSchema,
   guanlanTargetMarketBriefVersionSchema,
+  guanlanTargetBuyerSearchStrategyVersionSchema,
 } from './guanlan-portable.js'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -43,6 +48,32 @@ function validIdentity() {
   } as const
 }
 
+function validMarketBriefIdentity() {
+  return {
+    artifactId: 'guanlan-market-brief-1',
+    artifactType: 'market_brief',
+    schemaVersion: 'market-brief/v1',
+    version: 'market-brief/2.0.0',
+    fingerprint: 'c'.repeat(64),
+    contentFingerprint: 'd'.repeat(64),
+    tenantId: TENANT_ID,
+    entityId: PRODUCT_ID,
+  } as const
+}
+
+function validStrategyIdentity() {
+  return {
+    artifactId: 'guanlan-strategy-1',
+    artifactType: 'buyer_search_strategy',
+    schemaVersion: 'buyer-search-strategy/v1',
+    version: 'buyer-search-strategy/1.0.0',
+    fingerprint: 'e'.repeat(64),
+    contentFingerprint: 'f'.repeat(64),
+    tenantId: TENANT_ID,
+    entityId: PRODUCT_ID,
+  } as const
+}
+
 function validObservation(overrides: Record<string, unknown> = {}) {
   return {
     id: 'obs-1',
@@ -64,6 +95,49 @@ function validData() {
     targetGeographies: ['DE', 'NL'],
     excludedGeographies: ['IR'],
     observations: [validObservation()],
+    marketEvidence: [{ id: 'ev-1', evidenceType: 'PUBLIC_MARKET' }],
+    evidenceRefs: [evidenceRef('ev-1')],
+  }
+}
+
+function validDesignData() {
+  return {
+    operation: 'design-buyer-search',
+    productId: PRODUCT_ID,
+    profileArtifact: validIdentity(),
+    marketBriefArtifact: validMarketBriefIdentity(),
+    targetBuyerSearchStrategyVersion: 'buyer-search-strategy/1.0.0',
+    policy: {
+      maxResults: 250,
+      maxProviderCalls: 12,
+      maxCredits: 500,
+      freshnessWindowDays: 30,
+      requiredEvidenceTypes: ['PUBLIC_MARKET'],
+      minimumEvidenceRefs: 1,
+    },
+    marketEvidence: [{ id: 'ev-1', evidenceType: 'PUBLIC_MARKET' }],
+    evidenceRefs: [evidenceRef('ev-1')],
+  }
+}
+
+function validMonitorData() {
+  return {
+    operation: 'monitor-market-signals',
+    productId: PRODUCT_ID,
+    profileArtifact: validIdentity(),
+    marketBriefArtifact: validMarketBriefIdentity(),
+    strategyArtifact: validStrategyIdentity(),
+    signals: [{
+      id: 'signal-1',
+      signalType: 'demand',
+      state: 'CONFIRMED',
+      score: 0.9,
+      baselineScore: 0.1,
+      statement: 'Demand increased in the target segment.',
+      evidenceRefs: ['ev-1'],
+      observedAt: NOW,
+    }],
+    materialityPolicy: { minimumScore: 0.5 },
     marketEvidence: [{ id: 'ev-1', evidenceType: 'PUBLIC_MARKET' }],
     evidenceRefs: [evidenceRef('ev-1')],
   }
@@ -233,6 +307,38 @@ describe('guanlanPortableResearchDataSchema', () => {
   })
 })
 
+describe('guanlan Portable design and monitor contracts', () => {
+  it('accepts strict design and monitor inputs and exact artifact identities', () => {
+    expect(() => guanlanPortableMarketBriefArtifactIdentitySchema.parse(validMarketBriefIdentity())).not.toThrow()
+    expect(() => guanlanPortableStrategyArtifactIdentitySchema.parse(validStrategyIdentity())).not.toThrow()
+    expect(() => guanlanPortableDesignDataSchema.parse(validDesignData())).not.toThrow()
+    expect(() => guanlanPortableMonitorDataSchema.parse(validMonitorData())).not.toThrow()
+    expect(guanlanTargetBuyerSearchStrategyVersionSchema.parse('buyer-search-strategy/1.0.0')).toBe('buyer-search-strategy/1.0.0')
+  })
+
+  it('requires explicit market evidence on design and monitor inputs', () => {
+    const design = validDesignData() as Record<string, unknown>
+    delete design.marketEvidence
+    expect(() => guanlanPortableDesignDataSchema.parse(design)).toThrow()
+
+    const monitor = validMonitorData() as Record<string, unknown>
+    delete monitor.marketEvidence
+    expect(() => guanlanPortableMonitorDataSchema.parse(monitor)).toThrow()
+  })
+
+  it('rejects unsupported operations, invalid artifact identity, duplicate signal evidence, and aliased versions', () => {
+    expect(() => guanlanPortableDesignDataSchema.parse({ ...validDesignData(), operation: 'research-target-market' })).toThrow()
+    expect(() => guanlanPortableMarketBriefArtifactIdentitySchema.parse({ ...validMarketBriefIdentity(), artifactType: 'buyer_search_strategy' })).toThrow()
+    expect(() => guanlanPortableStrategyArtifactIdentitySchema.parse({ ...validStrategyIdentity(), schemaVersion: 'market-brief/v1' })).toThrow()
+    expect(() => guanlanPortableMonitorDataSchema.parse({
+      ...validMonitorData(),
+      signals: [{ ...validMonitorData().signals[0], evidenceRefs: ['ev-1', 'ev-1'] }],
+    })).toThrow()
+    expect(() => guanlanTargetBuyerSearchStrategyVersionSchema.parse(' buyer-search-strategy/1.0.0')).toThrow()
+    expect(() => guanlanTargetBuyerSearchStrategyVersionSchema.parse('buyer-search-strategy/market-brief/rev-A')).toThrow()
+  })
+})
+
 describe('guanlanPortableSkillInputSchema', () => {
   it('accepts a guanlan envelope carrying portable research data', () => {
     expect(() => guanlanPortableSkillInputSchema.parse(validSkillInput())).not.toThrow()
@@ -258,5 +364,10 @@ describe('guanlanPortableSkillInputSchema', () => {
 
   it('declares a frozen portable contract version', () => {
     expect(GUANLAN_PORTABLE_CONTRACT_VERSION).toBe('guanlan-portable/1')
+  })
+
+  it('accepts design and monitor envelopes while preserving research compatibility', () => {
+    expect(() => guanlanPortableSkillInputSchema.parse({ ...validSkillInput(), data: validDesignData() })).not.toThrow()
+    expect(() => guanlanPortableSkillInputSchema.parse({ ...validSkillInput(), data: validMonitorData() })).not.toThrow()
   })
 })

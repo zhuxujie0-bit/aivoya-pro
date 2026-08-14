@@ -221,6 +221,37 @@ export const guanlanSkillResultSchema = agentSkillResultSchema.superRefine((resu
   result.nextHandoffs.forEach((handoff, index) => {
     if (!allowedHandoffs[result.skillId as GuanlanSkillId]?.includes(handoff)) context.addIssue({ code: 'custom', path: ['nextHandoffs', index], message: 'handoff is not declared Guanlan intent' })
   })
+
+  if (result.skillId === 'guanlan/design-buyer-search') {
+    if (result.status === 'completed'
+      && (kind !== 'strategy'
+        || result.nextHandoffs.length !== 1
+        || result.nextHandoffs[0] !== 'lieying/discover-buyers')) {
+      context.addIssue({ code: 'custom', path: ['nextHandoffs'], message: 'completed design results require the exact lieying/discover-buyers handoff' })
+    }
+    if (result.status !== 'completed' && result.nextHandoffs.length > 0) {
+      context.addIssue({ code: 'custom', path: ['nextHandoffs'], message: 'design review and terminal results must not carry handoffs' })
+    }
+  }
+
+  if (result.skillId === 'guanlan/monitor-market-signals') {
+    if (result.status === 'completed'
+      && (kind !== 'no_material_change'
+        || (result.data as { proposal?: unknown }).proposal !== null
+        || result.nextHandoffs.length > 0)) {
+      context.addIssue({ code: 'custom', path: ['data'], message: 'completed monitor results must be no_material_change with no proposal or handoff' })
+    }
+    if (result.status === 'needs_review'
+      && (kind !== 'market_signal_change_proposal'
+        || result.nextHandoffs.length !== 2
+        || result.nextHandoffs[0] !== 'guanlan/design-buyer-search'
+        || result.nextHandoffs[1] !== 'fupan/propose-recalibration')) {
+      context.addIssue({ code: 'custom', path: ['nextHandoffs'], message: 'material monitor changes require the exact review handoffs' })
+    }
+    if ((result.status === 'stopped' || result.status === 'failed') && result.nextHandoffs.length > 0) {
+      context.addIssue({ code: 'custom', path: ['nextHandoffs'], message: 'monitor terminal results must not carry handoffs' })
+    }
+  }
 })
 
 export type GuanlanSkillResult = z.infer<typeof guanlanSkillResultSchema>

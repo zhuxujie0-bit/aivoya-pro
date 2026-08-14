@@ -34,3 +34,4 @@ Stop when the target definition is broader than the product profile, excludes no
 ## Output
 
 Return a versioned search strategy that existing Aivoya buyer-search services can execute without vendor-specific instructions.
+Completed results carry one canonical `buyer_search_strategy` identity and its evidence closure. `needs_review` carries only a bounded review reason; `stopped` and `failed` carry no artifact, evidence projection, or handoff. A material strategy result may hand off only to `lieying/discover-buyers`.

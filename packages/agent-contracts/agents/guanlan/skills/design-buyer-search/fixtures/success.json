@@ -5,13 +5,13 @@
     "artifact_type": "buyer_search_strategy",
     "schema_version": "buyer-search-strategy/v1",
     "version": "buyer-search-strategy/1.0.0",
-    "fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "fingerprint": "860dca31eb85b024e5cb7bc7a93b7763eb230f470e95aec0a94da1c9eb452664",
     "tenant_id": "tenant-acme",
     "product_id": "product-industrial-pumps",
     "product_profile_version": "seller-profile/rev-A",
-    "product_profile_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "product_profile_fingerprint": "aba618aecae6c35c14e67614dda992115719ec90ce5fe2134ddfe83cbfa7b4bb",
     "market_brief_version": "market-brief/1.0.0",
-    "market_brief_fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "market_brief_fingerprint": "171e581790f84ee4e22265b35a6b00edf2558a8f36f49662c8099478487cc157",
     "query_families": [
       {
         "type": "EXACT",
@@ -64,6 +64,8 @@
   "evidence_refs": [
     {
       "id": "ev-trade-pump-demand",
+      "tenant_id": "tenant-acme",
+      "reference_kind": "canonical_external",
       "source_type": "trade",
       "source_id": "trade-record-2026-081",
       "claim": "German and Dutch food processing buyers imported sanitary centrifugal pumps during the observed period.",
@@ -74,6 +76,8 @@
     },
     {
       "id": "ev-public-integrators",
+      "tenant_id": "tenant-acme",
+      "reference_kind": "canonical_external",
       "source_type": "public_business",
       "source_id": "business-registry-integrators-2026-08",
       "claim": "Industrial food processing integrators publicly describe hygienic pump installation services.",
