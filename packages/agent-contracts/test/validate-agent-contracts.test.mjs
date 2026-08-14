@@ -7,7 +7,7 @@ import Ajv2020 from "ajv/dist/2020.js"
 import addFormats from "ajv-formats"
 
 import { validateAgentContracts } from "../scripts/validate-agent-contracts.mjs"
-import { validateLieyingVerifyInputSemantics, validateLieyingVerifyOutputSemantics } from "../scripts/validate-agent-contracts.mjs"
+import { validateLieyingDiscoverEnrichInputSemantics, validateLieyingDiscoverEnrichOutputSemantics, validateLieyingVerifyInputSemantics, validateLieyingVerifyOutputSemantics } from "../scripts/validate-agent-contracts.mjs"
 
 const packageRoot = path.resolve(import.meta.dirname, "..")
 
@@ -245,6 +245,23 @@ test("enforces Lieying four-state output evidence and handoff semantics", async 
     error: { code: "LIEYING_CONTENT_FINGERPRINT_MISMATCH", message: "safe", retryable: false },
   }
   assert.deepEqual(validateLieyingVerifyOutputSemantics(failed.skill_id, failed), [])
+})
+
+test("enforces Lieying P2 diagnostic and terminal evidence/handoff semantics", async () => {
+  const success = JSON.parse(await readFile(path.join(packageRoot, "agents", "lieying", "skills", "discover-buyers", "fixtures", "success.json"), "utf8"))
+  assert.deepEqual(validateLieyingDiscoverEnrichOutputSemantics(success.skill_id, success), [])
+  const noEvidence = structuredClone(success)
+  noEvidence.data.artifact.evidence_ids = []
+  assert.match(validateLieyingDiscoverEnrichOutputSemantics(success.skill_id, noEvidence).join(";"), /must project evidence/)
+  const terminal = JSON.parse(await readFile(path.join(packageRoot, "agents", "lieying", "skills", "enrich-buyer-contacts", "fixtures", "stop.json"), "utf8"))
+  assert.deepEqual(validateLieyingDiscoverEnrichOutputSemantics(terminal.skill_id, terminal), [])
+  const terminalWithHandoff = structuredClone(terminal)
+  terminalWithHandoff.next_handoffs = ["zhiyin/score-buyer-opportunity"]
+  assert.match(validateLieyingDiscoverEnrichOutputSemantics(terminal.skill_id, terminalWithHandoff).join(";"), /cannot hand off/)
+  assert.deepEqual(validateLieyingDiscoverEnrichInputSemantics("lieying/discover-buyers", {
+    data: { strategy_artifact: { tenant_id: "tenant-1" }, response_fixture_ids: ["response-1"] },
+    evidence_refs: [{ id: "ev-1", tenant_id: "tenant-1" }],
+  }), [])
 })
 
 test("validates Lieying success and stop fixtures with the strict output schema", async () => {
