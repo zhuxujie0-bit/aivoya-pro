@@ -6,6 +6,16 @@ import Ajv2020 from "ajv/dist/2020.js"
 import addFormats from "ajv-formats"
 import { parse as parseYaml } from "yaml"
 
+import {
+  createTrustedActionPreflightReceipt,
+  fromActionPreflightManifest,
+  fromShouhengEvidenceRefManifest,
+  fromTrustedActionPreflightReceiptManifest,
+  shouhengCanonicalHash,
+  toActionPreflightManifest,
+  toTrustedActionPreflightReceiptManifest,
+} from "../../contracts/dist/index.js"
+
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const expectedStages = new Set([1, 2, 3, 4, 5, 6, 7])
 
@@ -85,6 +95,604 @@ export function validateGuanlanOutputSemantics(skillId, output) {
   return issues
 }
 
+const SHOUHENG_CONTROL_KEYS = [
+  "CLAIM_VALIDATION", "BUYER_QUALIFICATION", "COMPANY_IDENTITY", "CONTACT_CHANNEL_OWNERSHIP",
+  "SUPPRESSION", "UNSUBSCRIBE", "COMPLAINT", "HARD_BOUNCE", "REPLY_STOP", "CONSENT",
+  "ACCOUNT_HEALTH", "TRANSPORT_AVAILABILITY", "DAILY_CAP", "QUIET_HOURS", "SCHEDULE",
+  "ATTACHMENTS", "AUDIENCE_SCOPE", "CHANNEL_POLICY",
+]
+const sha256 = /^[a-f0-9]{64}$/u
+const forbiddenShouhengKeys = /(?:approval|approved|rejected|revoked|token|send|provider|payload|credential|secret)/iu
+function compareUtf16(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+function isSortedUnique(values) {
+  if (!Array.isArray(values)) return false
+  for (let index = 1; index < values.length; index += 1) {
+    if (typeof values[index - 1] !== "string" || typeof values[index] !== "string" || compareUtf16(values[index - 1], values[index]) >= 0) return false
+  }
+  return true
+}
+function isNumberSortedUnique(values) {
+  if (!Array.isArray(values)) return false
+  for (let index = 1; index < values.length; index += 1) if (values[index - 1] >= values[index]) return false
+  return true
+}
+function attachmentCompositeKey(attachment) {
+  return `${attachment.id}\u0000${attachment.version}\u0000${attachment.sha256}`
+}
+function isAttachmentSortedUnique(values) {
+  if (!Array.isArray(values)) return false
+  for (let index = 1; index < values.length; index += 1) {
+    if (compareUtf16(attachmentCompositeKey(values[index - 1]), attachmentCompositeKey(values[index])) >= 0) return false
+  }
+  return true
+}
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]))
+  return value
+}
+function hash(value) {
+  return shouhengCanonicalHash(value)
+}
+function toCamelSchedule(schedule) {
+  return {
+    kind: schedule.kind,
+    ...(schedule.run_at !== undefined ? { runAt: schedule.run_at } : {}),
+    ...(schedule.time_zone !== undefined ? { timeZone: schedule.time_zone } : {}),
+    ...(schedule.local_time !== undefined ? { localTime: schedule.local_time } : {}),
+    ...(schedule.iso_weekdays !== undefined ? { isoWeekdays: schedule.iso_weekdays } : {}),
+    ...(schedule.window_start !== undefined ? { windowStart: schedule.window_start } : {}),
+    ...(schedule.window_end !== undefined ? { windowEnd: schedule.window_end } : {}),
+  }
+}
+function toCamelSubject(subject) {
+  return {
+    schemaVersion: subject.schema_version,
+    tenantId: subject.tenant_id,
+    actionKind: subject.action_kind,
+    contentArtifact: {
+      artifactId: subject.content_artifact.artifact_id,
+      schemaVersion: subject.content_artifact.schema_version,
+      version: subject.content_artifact.version,
+      contentFingerprint: subject.content_artifact.content_fingerprint,
+    },
+    audience: { buyerIds: subject.audience.buyer_ids, contactIds: subject.audience.contact_ids },
+    audienceHash: subject.audience_hash,
+    channel: subject.channel,
+    schedule: toCamelSchedule(subject.schedule),
+    scheduleHash: subject.schedule_hash,
+    attachments: subject.attachments,
+    attachmentsHash: subject.attachments_hash,
+    idempotencyKeyHash: subject.idempotency_key_hash,
+    subjectFingerprint: subject.subject_fingerprint,
+  }
+}
+function toCamelControl(control) {
+  const base = { key: control.key, state: control.state }
+  if (control.state === "CURRENT") return { ...base, decision: control.decision, evidenceRefs: control.evidence_refs, observedAt: control.observed_at, ...(control.expires_at !== undefined ? { expiresAt: control.expires_at } : {}) }
+  if (control.state === "UNKNOWN") return { ...base, evidenceRefs: [], ...(control.reason !== undefined ? { reason: control.reason } : {}) }
+  if (control.state === "STALE") return { ...base, evidenceRefs: control.evidence_refs, observedAt: control.observed_at, expiresAt: control.expires_at }
+  return { ...base, error: control.error }
+}
+function toCamelPreflight(preflight) {
+  return {
+    schemaVersion: preflight.schema_version,
+    artifactType: preflight.artifact_type,
+    tenantId: preflight.tenant_id,
+    subjectFingerprint: preflight.subject_fingerprint,
+    status: preflight.status,
+    controls: preflight.controls.map(toCamelControl),
+    blockedControls: preflight.blocked_controls,
+    evidenceRefs: preflight.evidence_refs,
+    ...(preflight.summary !== undefined ? { summary: preflight.summary } : {}),
+    ...(preflight.error !== undefined ? { error: preflight.error } : {}),
+    ...(preflight.risk_policy_version !== undefined ? { riskPolicyVersion: preflight.risk_policy_version } : {}),
+    preflightFingerprint: preflight.preflight_fingerprint,
+  }
+}
+function toCamelItem(item) {
+  return {
+    schemaVersion: item.schema_version,
+    artifactType: item.artifact_type,
+    id: item.id,
+    tenantId: item.tenant_id,
+    state: item.state,
+    subjectFingerprint: item.subject_fingerprint,
+    reviewSubject: toCamelSubject(item.review_subject),
+    preflightFingerprint: item.preflight_fingerprint,
+    trustedEvaluationFingerprint: item.trusted_evaluation_fingerprint,
+    evidenceRefs: item.evidence_refs,
+    ...(item.risk_summary !== undefined ? { riskSummary: item.risk_summary } : {}),
+    reviewItemFingerprint: item.review_item_fingerprint,
+  }
+}
+
+function parseTime(value) {
+  if (typeof value !== "string") return Number.NaN
+  const parsed = Date.parse(value)
+  return Number.isFinite(parsed) ? parsed : Number.NaN
+}
+
+function isCanonicalAsOf(value) {
+  return typeof value === "string"
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value)
+    && new Date(value).toISOString() === value
+}
+
+function expectedPreflightStatus(preflight) {
+  const controls = preflight.controls ?? []
+  if (controls.some((control) => control.state === "ERROR")) return "FAILED"
+  if (controls.some((control) => control.state !== "CURRENT" || control.decision === "BLOCK")) return "STOPPED"
+  if (preflight.risk_policy_version !== undefined) return "NEEDS_REVIEW"
+  return "PASSED"
+}
+
+function validateSubjectSemantics(subject, issues, pathPrefix = "subject") {
+  if (!subject || subject.schema_version !== "review-subject/v1") return
+  if (!isSortedUnique(subject.audience?.buyer_ids)) issues.push(`${pathPrefix} buyer_ids must be unique and UTF-16 sorted`)
+  if (!isSortedUnique(subject.audience?.contact_ids)) issues.push(`${pathPrefix} contact_ids must be unique and UTF-16 sorted`)
+  if (!isAttachmentSortedUnique(subject.attachments)) issues.push(`${pathPrefix} attachments must be unique and composite UTF-16 sorted`)
+  if (subject.schedule?.iso_weekdays !== undefined && !isNumberSortedUnique(subject.schedule.iso_weekdays)) issues.push(`${pathPrefix} iso_weekdays must be unique and sorted`)
+  if (!sha256.test(subject.subject_fingerprint)) issues.push(`${pathPrefix} fingerprint is invalid`)
+  const camelSubject = toCamelSubject(subject)
+  if (hash(camelSubject.audience) !== subject.audience_hash) issues.push(`${pathPrefix} audience hash mismatch`)
+  if (hash(camelSubject.schedule) !== subject.schedule_hash) issues.push(`${pathPrefix} schedule hash mismatch`)
+  if (hash(subject.attachments) !== subject.attachments_hash) issues.push(`${pathPrefix} attachments hash mismatch`)
+  if (hash(Object.fromEntries(Object.entries(camelSubject).filter(([key]) => key !== "subjectFingerprint"))) !== subject.subject_fingerprint) issues.push(`${pathPrefix} fingerprint mismatch`)
+}
+
+function validateFullEvidenceRefs(refs, tenantId, asOf, issues, pathPrefix = "evidence_refs") {
+  if (!Array.isArray(refs)) {
+    issues.push(`${pathPrefix} must be a full evidence reference array`)
+    return new Map()
+  }
+  const byId = new Map()
+  const ids = refs.map((ref) => ref?.id)
+  if (!isSortedUnique(ids)) issues.push(`${pathPrefix} ids must be unique and UTF-16 sorted`)
+  const allowedKeys = new Set(["id", "tenant_id", "reference_kind", "source_type", "source_id", "claim", "captured_at", "observed_at", "expires_at", "confidence", "critical"])
+  const referenceKinds = new Set(["knowledge_evidence", "canonical_external", "legacy_scoped", "interaction_event", "human_review"])
+  const sourceTypes = new Set(["trade", "public_business", "public_web", "contact_provider", "email_verifier", "tenant_document", "human", "interaction_event"])
+  for (const [index, ref] of refs.entries()) {
+    if (!ref || typeof ref !== "object") {
+      issues.push(`${pathPrefix}[${index}] must be a full evidence reference`)
+      continue
+    }
+    if (typeof ref.id !== "string" || ref.id.length === 0) issues.push(`${pathPrefix}[${index}] missing id`)
+    const unknown = Object.keys(ref).filter((key) => !allowedKeys.has(key)).sort(compareUtf16)
+    if (unknown.length > 0) issues.push(`${pathPrefix}[${index}] contains unknown fields: ${unknown.join(", ")}`)
+    if (ref.tenant_id !== tenantId) issues.push(`${pathPrefix}[${index}] tenant mismatch`)
+    for (const key of ["source_type", "source_id", "claim", "captured_at"]) {
+      if (typeof ref[key] !== "string" || ref[key].length === 0) issues.push(`${pathPrefix}[${index}] missing ${key}`)
+    }
+    if (typeof ref.confidence !== "number" || ref.confidence < 0 || ref.confidence > 1) issues.push(`${pathPrefix}[${index}] confidence is invalid`)
+    if (ref.reference_kind !== undefined && !referenceKinds.has(ref.reference_kind)) issues.push(`${pathPrefix}[${index}] reference_kind is invalid`)
+    if (!sourceTypes.has(ref.source_type)) issues.push(`${pathPrefix}[${index}] source_type is invalid`)
+    if (ref.observed_at !== undefined && !Number.isFinite(parseTime(ref.observed_at))) issues.push(`${pathPrefix}[${index}] observed_at is invalid`)
+    if (ref.expires_at !== undefined && !Number.isFinite(parseTime(ref.expires_at))) issues.push(`${pathPrefix}[${index}] expires_at is invalid`)
+    if (ref.critical !== undefined && typeof ref.critical !== "boolean") issues.push(`${pathPrefix}[${index}] critical is invalid`)
+    const capturedAt = parseTime(ref.captured_at)
+    if (!Number.isFinite(capturedAt)) issues.push(`${pathPrefix}[${index}] captured_at is invalid`)
+    const observedAt = ref.observed_at === undefined ? capturedAt : parseTime(ref.observed_at)
+    const expiresAt = ref.expires_at === undefined ? Number.POSITIVE_INFINITY : parseTime(ref.expires_at)
+    if (Number.isFinite(asOf) && Number.isFinite(capturedAt) && capturedAt > asOf) issues.push(`${pathPrefix}[${index}] is future evidence relative to as_of`)
+    if (Number.isFinite(asOf) && Number.isFinite(observedAt) && observedAt > asOf) issues.push(`${pathPrefix}[${index}] observed_at is future evidence relative to as_of`)
+    if (Number.isFinite(capturedAt) && Number.isFinite(expiresAt) && expiresAt < capturedAt) issues.push(`${pathPrefix}[${index}] expires before captured_at`)
+    if (Number.isFinite(observedAt) && Number.isFinite(expiresAt) && expiresAt < observedAt) issues.push(`${pathPrefix}[${index}] expires before observed_at`)
+    if (typeof ref.id === "string") {
+      if (byId.has(ref.id)) issues.push(`${pathPrefix} contains duplicate id ${ref.id}`)
+      byId.set(ref.id, ref)
+    }
+  }
+  return byId
+}
+
+function validateEvidenceRefsExact(expectedRefs, actualRefs, issues, label) {
+  if (!Array.isArray(expectedRefs) || !Array.isArray(actualRefs)) {
+    issues.push(`${label} requires two full evidence reference arrays`)
+    return
+  }
+  const expectedById = new Map(expectedRefs.filter((ref) => ref && typeof ref.id === "string").map((ref) => [ref.id, ref]))
+  const actualById = new Map(actualRefs.filter((ref) => ref && typeof ref.id === "string").map((ref) => [ref.id, ref]))
+  for (const [refs, side] of [[expectedRefs, "expected"], [actualRefs, "actual"]]) {
+    if (!isSortedUnique(refs.map((ref) => ref?.id))) issues.push(`${label} ${side} evidence ids must be unique and UTF-16 sorted`)
+    const seen = new Set()
+    for (const ref of refs) {
+      if (!ref || typeof ref.id !== "string") continue
+      if (seen.has(ref.id)) issues.push(`${label} ${side} evidence contains duplicate id ${ref.id}`)
+      seen.add(ref.id)
+    }
+  }
+  const expectedIds = [...expectedById.keys()].sort(compareUtf16)
+  const actualIds = [...actualById.keys()].sort(compareUtf16)
+  if (JSON.stringify(expectedIds) !== JSON.stringify(actualIds)) {
+    issues.push(`${label} evidence id closure mismatch`)
+  }
+  for (const id of expectedIds) {
+    if (!actualById.has(id)) continue
+    if (JSON.stringify(canonical(expectedById.get(id))) !== JSON.stringify(canonical(actualById.get(id)))) {
+      issues.push(`${label} evidence ${id} must be a full-object exact match`)
+    }
+  }
+}
+
+function validateTrustedReceipt(receipt, issues, contextTenant, contextAsOf, expectedReceiptId) {
+  let parsed
+  try {
+    parsed = fromTrustedActionPreflightReceiptManifest(receipt)
+    const canonicalManifest = toTrustedActionPreflightReceiptManifest(parsed)
+    if (JSON.stringify(canonical(canonicalManifest)) !== JSON.stringify(canonical(receipt))) {
+      issues.push("paired trusted receipt does not exactly round-trip through the canonical contracts adapter")
+    }
+  } catch (error) {
+    issues.push(`paired trusted receipt is invalid: ${error instanceof Error ? error.message : String(error)}`)
+    return null
+  }
+  if (typeof expectedReceiptId !== "string" || !/^trusted-evaluation:[a-f0-9]{64}$/u.test(expectedReceiptId)) {
+    issues.push("independently paired expected receipt identity is required")
+  } else if (parsed.receiptId !== expectedReceiptId) {
+    issues.push("paired trusted receipt does not match the independently expected receipt identity")
+  }
+  if (contextTenant !== undefined && parsed.tenantId !== contextTenant) issues.push("paired trusted preflight tenant does not match outer context")
+  if (typeof contextAsOf !== "string" || parsed.asOf !== contextAsOf) issues.push("paired trusted preflight as_of does not exactly match canonical outer context bytes")
+  const preflight = receipt.preflight
+  validatePreflightAuthority(preflight, issues, {
+    outerEvidenceRefs: receipt.evidence_refs,
+    contextTenant: parsed.tenantId,
+    asOf: parseTime(parsed.asOf),
+    requirePassed: true,
+  })
+  return preflight
+}
+
+function validatePreflightAuthority(preflight, issues, {
+  outerEvidenceRefs = [],
+  contextTenant,
+  asOf,
+  requirePassed = false,
+} = {}) {
+  if (!preflight || preflight.schema_version !== "action-preflight/v1") return new Map()
+  try {
+    const canonicalPreflight = toActionPreflightManifest(fromActionPreflightManifest(preflight))
+    if (JSON.stringify(canonical(canonicalPreflight)) !== JSON.stringify(canonical(preflight))) {
+      issues.push("preflight does not exactly round-trip through the canonical contracts adapter")
+    }
+  } catch (error) {
+    const detail = Array.isArray(error?.issues)
+      ? error.issues.map((issue) => issue.message).join("; ")
+      : error instanceof Error ? error.message : String(error)
+    issues.push(`preflight canonical contract is invalid: ${detail}`)
+  }
+  if (contextTenant !== undefined && preflight.tenant_id !== contextTenant) issues.push("preflight tenant does not match context tenant")
+  if (!Array.isArray(preflight.controls)) {
+    issues.push("preflight controls must be an array")
+    return new Map()
+  }
+  if (preflight.controls.length !== SHOUHENG_CONTROL_KEYS.length) issues.push("preflight control cardinality mismatch")
+  const keys = preflight.controls.map((control) => control.key)
+  if (new Set(keys).size !== SHOUHENG_CONTROL_KEYS.length || SHOUHENG_CONTROL_KEYS.some((key) => !keys.includes(key))) issues.push("preflight control key closure mismatch")
+  if (!isSortedUnique(keys)) issues.push("preflight controls must be UTF-16 sorted")
+  const controlEvidenceIds = []
+  for (const control of preflight.controls) {
+    if (control.state === "CURRENT") {
+      if (!control.decision || !Array.isArray(control.evidence_refs) || control.evidence_refs.length === 0) issues.push(`CURRENT control ${control.key} is incomplete`)
+    } else if (control.state === "UNKNOWN") {
+      if (control.decision !== undefined || (control.evidence_refs ?? []).length > 0) issues.push(`UNKNOWN control ${control.key} must not carry decision/evidence`)
+    } else if (control.state === "STALE") {
+      if (!control.expires_at || !Number.isFinite(parseTime(control.expires_at))) issues.push(`STALE control ${control.key} must carry expiry`)
+    } else if (control.state === "ERROR") {
+      if (!control.error?.code || !control.error?.summary) issues.push(`ERROR control ${control.key} must carry a sanitized error`)
+    }
+    if (Array.isArray(control.evidence_refs) && !isSortedUnique(control.evidence_refs)) {
+      issues.push(`control ${control.key} evidence_refs must be unique and UTF-16 sorted`)
+    }
+    controlEvidenceIds.push(...(control.evidence_refs ?? []))
+  }
+  if (new Set(controlEvidenceIds).size !== controlEvidenceIds.length) issues.push("preflight contains duplicate internal evidence_refs")
+  const blocked = preflight.controls.filter((control) => control.state !== "CURRENT" || control.decision === "BLOCK").map((control) => control.key).sort(compareUtf16)
+  if (!isSortedUnique(preflight.blocked_controls)) issues.push("preflight blocked_controls must be unique and UTF-16 sorted")
+  if (JSON.stringify(blocked) !== JSON.stringify(preflight.blocked_controls)) issues.push("preflight blocked controls mismatch")
+  if (preflight.status === "PASSED" && blocked.length > 0) issues.push("PASSED preflight has blocked controls")
+  const expectedStatus = expectedPreflightStatus(preflight)
+  if (preflight.status !== expectedStatus) issues.push(`preflight status ${preflight.status} does not match derived status ${expectedStatus}`)
+  if (requirePassed && preflight.status !== "PASSED") issues.push("open-review input requires a PASSED preflight")
+  if (preflight.status === "NEEDS_REVIEW" && (!preflight.risk_policy_version || typeof preflight.summary !== "string" || preflight.summary.length === 0)) issues.push("NEEDS_REVIEW requires complete risk version and reason")
+  if (preflight.status === "NEEDS_REVIEW" && typeof preflight.summary === "string" && /(?:https?:\/\/|provider|payload|response|authorization|bearer|password|secret|credential|api[_-]?key|stack\s*trace)/iu.test(preflight.summary)) issues.push("NEEDS_REVIEW reason must be sanitized and provider-neutral")
+  if (preflight.status !== "NEEDS_REVIEW" && preflight.risk_policy_version !== undefined) issues.push("risk policy is only valid for NEEDS_REVIEW")
+  const errorControl = preflight.controls.find((control) => control.state === "ERROR")
+  if (preflight.status === "FAILED") {
+    if (!errorControl || JSON.stringify(canonical(preflight.error)) !== JSON.stringify(canonical(errorControl.error))) issues.push("FAILED preflight error does not match ERROR control")
+  } else if (preflight.error !== undefined) issues.push("only FAILED preflights may carry an error")
+  const camelPreflight = toCamelPreflight(preflight)
+  const expectedPreflightFingerprint = hash(Object.fromEntries(Object.entries(camelPreflight).filter(([key]) => key !== "preflightFingerprint")))
+  if (preflight.preflight_fingerprint !== expectedPreflightFingerprint) issues.push("preflight fingerprint mismatch")
+  const outerById = validateFullEvidenceRefs(outerEvidenceRefs, preflight.tenant_id, asOf, issues)
+  const expectedEvidence = [...new Set(controlEvidenceIds)].sort(compareUtf16)
+  const outerIds = [...outerById.keys()].sort(compareUtf16)
+  if (!isSortedUnique(preflight.evidence_refs)) issues.push("preflight evidence_refs must be unique and UTF-16 sorted")
+  if (JSON.stringify(expectedEvidence) !== JSON.stringify(preflight.evidence_refs ?? [])) issues.push("preflight evidence_refs do not close over control evidence")
+  if (JSON.stringify(outerIds) !== JSON.stringify(expectedEvidence)) issues.push("outer evidence_refs must exactly equal the internal evidence union")
+  if (Number.isFinite(asOf)) {
+    for (const control of preflight.controls) {
+      if (control.state === "CURRENT" && control.expires_at !== undefined && parseTime(control.expires_at) <= asOf) issues.push(`CURRENT control ${control.key} is stale for context as_of`)
+      if (control.state === "STALE" && parseTime(control.expires_at) > asOf) issues.push(`STALE control ${control.key} is not stale for context as_of`)
+    }
+    for (const evidenceId of controlEvidenceIds) {
+      const ref = outerById.get(evidenceId)
+      if (ref?.expires_at !== undefined && parseTime(ref.expires_at) <= asOf) issues.push(`evidence ${evidenceId} is stale for context as_of`)
+    }
+  }
+  return outerById
+}
+
+function validatePreflightInputSemantics(input, issues) {
+  const context = input.context ?? {}
+  const data = input.data ?? {}
+  if (typeof context.tenant_id !== "string" || context.tenant_id.length === 0) issues.push("preflight input context tenant_id is required")
+  const asOf = parseTime(context.as_of)
+  if (!Number.isFinite(asOf)) issues.push("preflight input context as_of is required")
+  else if (!isCanonicalAsOf(context.as_of)) issues.push("preflight input context as_of must use canonical UTC millisecond bytes")
+  const subject = data.review_subject
+  validateSubjectSemantics(subject, issues, "review_subject")
+  if (subject?.tenant_id !== context.tenant_id) issues.push("preflight input subject tenant does not match context tenant")
+  const controls = data.controls
+  if (!Array.isArray(controls)) {
+    issues.push("preflight input controls must be an array")
+    return
+  }
+  if (controls.length !== SHOUHENG_CONTROL_KEYS.length) issues.push("preflight input control cardinality mismatch")
+  const controlKeys = controls.map((control) => control?.key)
+  if (new Set(controlKeys).size !== SHOUHENG_CONTROL_KEYS.length || SHOUHENG_CONTROL_KEYS.some((key) => !controlKeys.includes(key))) issues.push("preflight input control key closure mismatch")
+  if (!isSortedUnique(controlKeys)) issues.push("preflight input controls must be UTF-16 sorted")
+  const controlEvidenceIds = []
+  for (const [index, control] of controls.entries()) {
+    if (!control || typeof control !== "object") {
+      issues.push(`preflight input controls[${index}] must be an object`)
+      continue
+    }
+    const allowed = control.state === "CURRENT"
+      ? new Set(["key", "state", "decision", "evidence_refs", "observed_at", "expires_at"])
+      : control.state === "UNKNOWN"
+        ? new Set(["key", "state", "evidence_refs", "reason"])
+        : control.state === "STALE"
+          ? new Set(["key", "state", "evidence_refs", "observed_at", "expires_at"])
+          : new Set(["key", "state", "error"])
+    const unknown = Object.keys(control).filter((key) => !allowed.has(key))
+    if (unknown.length > 0) issues.push(`preflight input controls[${index}] contains unknown fields: ${unknown.join(", ")}`)
+    if (!Array.isArray(control.evidence_refs)) {
+      if (control.state !== "ERROR") issues.push(`preflight input control ${control.key} evidence_refs must be an array`)
+    } else {
+      controlEvidenceIds.push(...control.evidence_refs)
+      if (!isSortedUnique(control.evidence_refs)) issues.push(`preflight input control ${control.key} evidence_refs must be unique and UTF-16 sorted`)
+      if (control.state === "CURRENT" && control.evidence_refs.length === 0) issues.push(`CURRENT control ${control.key} is incomplete`)
+      if (control.state === "UNKNOWN" && control.evidence_refs.length > 0) issues.push(`UNKNOWN control ${control.key} must not carry evidence`)
+    }
+    if (control.state === "CURRENT" || control.state === "STALE") {
+      const observedAt = parseTime(control.observed_at)
+      const expiresAt = parseTime(control.expires_at)
+      if (!Number.isFinite(observedAt)) issues.push(`preflight input control ${control.key} observed_at is invalid`)
+      if (control.state === "STALE" && !Number.isFinite(expiresAt)) issues.push(`preflight input control ${control.key} expires_at is invalid`)
+      if (control.state === "CURRENT" && control.expires_at !== undefined && !Number.isFinite(expiresAt)) issues.push(`preflight input control ${control.key} expires_at is invalid`)
+      if (Number.isFinite(asOf) && Number.isFinite(observedAt) && observedAt > asOf) issues.push(`preflight input control ${control.key} is future evidence`)
+      if (Number.isFinite(observedAt) && Number.isFinite(expiresAt) && expiresAt < observedAt) issues.push(`preflight input control ${control.key} expires before observed_at`)
+      if (control.state === "CURRENT" && Number.isFinite(asOf) && Number.isFinite(expiresAt) && expiresAt <= asOf) issues.push(`CURRENT control ${control.key} is stale for context as_of`)
+      if (control.state === "STALE" && Number.isFinite(asOf) && Number.isFinite(expiresAt) && expiresAt > asOf) issues.push(`STALE control ${control.key} is not stale for context as_of`)
+    }
+    if (control.state === "ERROR" && (!control.error?.code || !control.error?.summary || /(?:https?:\/\/|provider|payload|response|authorization|bearer|password|secret|credential|api[_-]?key|stack\s*trace)/iu.test(`${control.error?.code ?? ""} ${control.error?.summary ?? ""}`))) issues.push(`ERROR control ${control.key} must carry a sanitized error`)
+  }
+  if (new Set(controlEvidenceIds).size !== controlEvidenceIds.length) issues.push("preflight input controls contain duplicate evidence_refs")
+  const expectedEvidence = [...new Set(controlEvidenceIds)].sort(compareUtf16)
+  if (!isSortedUnique(data.evidence_refs)) issues.push("preflight input data evidence_refs must be unique and UTF-16 sorted")
+  const declaredEvidence = Array.isArray(data.evidence_refs) ? data.evidence_refs : []
+  if (JSON.stringify(declaredEvidence) !== JSON.stringify(expectedEvidence)) issues.push("preflight input data evidence_refs do not close over controls")
+  const outerById = validateFullEvidenceRefs(input.evidence_refs, context.tenant_id, asOf, issues, "preflight input evidence_refs")
+  const outerIds = [...outerById.keys()].sort(compareUtf16)
+  if (JSON.stringify(outerIds) !== JSON.stringify(expectedEvidence)) issues.push("preflight input outer evidence_refs must exactly equal the control evidence union")
+  if (data.elevated_risk !== undefined) {
+    const elevatedRisk = data.elevated_risk
+    if (!elevatedRisk || typeof elevatedRisk !== "object" || Array.isArray(elevatedRisk)) issues.push("preflight input elevated_risk must be an object")
+    else {
+      const unknown = Object.keys(elevatedRisk).filter((key) => key !== "version" && key !== "reason").sort(compareUtf16)
+      if (unknown.length > 0) issues.push(`preflight input elevated_risk contains unknown fields: ${unknown.join(", ")}`)
+      if (typeof elevatedRisk.version !== "string" || elevatedRisk.version.length === 0) issues.push("preflight input elevated_risk version is required")
+      if (typeof elevatedRisk.reason !== "string" || elevatedRisk.reason.length === 0) issues.push("preflight input elevated_risk reason is required")
+      else if (/(?:https?:\/\/|provider|payload|response|authorization|bearer|password|secret|credential|api[_-]?key|stack\s*trace)/iu.test(elevatedRisk.reason)) issues.push("preflight input elevated_risk reason must be sanitized and provider-neutral")
+    }
+  }
+}
+
+function derivePreflightProjectionFromInput(input) {
+  const controls = input.data.controls
+  const errorControl = controls.find((control) => control.state === "ERROR")
+  const blockedControls = controls
+    .filter((control) => control.state !== "CURRENT" || control.decision === "BLOCK")
+    .map((control) => control.key)
+    .sort(compareUtf16)
+  const evidenceRefs = [...new Set(controls.flatMap((control) => control.evidence_refs ?? []))].sort(compareUtf16)
+  const elevatedRisk = input.data.elevated_risk
+  const status = errorControl ? "FAILED" : blockedControls.length > 0 ? "STOPPED" : elevatedRisk ? "NEEDS_REVIEW" : "PASSED"
+  const summary = errorControl
+    ? errorControl.error.summary
+    : blockedControls.length > 0
+      ? "Preflight stopped because one or more required controls are not current and allowed."
+      : elevatedRisk
+        ? elevatedRisk.reason
+        : "All required controls are current and allowed."
+  return {
+    schema_version: "action-preflight/v1",
+    artifact_type: "action_preflight",
+    tenant_id: input.context.tenant_id,
+    subject_fingerprint: input.data.review_subject.subject_fingerprint,
+    status,
+    controls,
+    blocked_controls: blockedControls,
+    evidence_refs: evidenceRefs,
+    summary,
+    ...(errorControl ? { error: errorControl.error } : {}),
+    ...(elevatedRisk ? { risk_policy_version: elevatedRisk.version } : {}),
+  }
+}
+
+/** Validate Shouheng inputs against raw snake_case schemas and an independent trusted receipt. */
+export function validateShouhengInputSemantics(skillId, input, trustedReceipt, expectedReceiptId) {
+  if (skillId !== "shouheng/open-review-gate" && skillId !== "shouheng/preflight-action") return []
+  const issues = []
+  if (!input?.context || !input?.data) {
+    issues.push(`${skillId} input requires context and data`)
+    return issues
+  }
+  if (skillId === "shouheng/preflight-action") {
+    validatePreflightInputSemantics(input, issues)
+    return issues
+  }
+  const context = input.context
+  const subject = input.data.review_subject
+  const submittedPreflight = input.data.preflight
+  const asOf = parseTime(context.as_of)
+  validateSubjectSemantics(subject, issues, "review_subject")
+  if (subject?.tenant_id !== context.tenant_id) issues.push("open-review subject tenant does not match outer context tenant")
+  if (input.data.risk_summary !== undefined && (typeof input.data.risk_summary !== "string" || input.data.risk_summary.trim().length === 0)) issues.push("open-review risk_summary must be a non-empty string")
+  if (typeof input.data.risk_summary === "string" && /(?:https?:\/\/|provider|payload|response|authorization|bearer|password|secret|credential|api[_-]?key|stack\s*trace)/iu.test(input.data.risk_summary)) issues.push("open-review risk_summary must be sanitized and provider-neutral")
+  const trustedPreflight = validateTrustedReceipt(trustedReceipt, issues, context.tenant_id, context.as_of, expectedReceiptId)
+  validatePreflightAuthority(submittedPreflight, issues, {
+    outerEvidenceRefs: input.evidence_refs,
+    contextTenant: context.tenant_id,
+    asOf,
+    requirePassed: true,
+  })
+  if (!trustedPreflight) return issues
+  if (JSON.stringify(canonical(submittedPreflight)) !== JSON.stringify(canonical(trustedPreflight))) issues.push("submitted preflight does not exactly match paired trusted preflight")
+  validateEvidenceRefsExact(input.evidence_refs, trustedReceipt.evidence_refs, issues, "open-review trusted pairing")
+  if (subject?.subject_fingerprint !== submittedPreflight?.subject_fingerprint) issues.push("open-review subject/preflight fingerprint mismatch")
+  return issues
+}
+
+/** Compare two workflow outputs by complete evidence object, not merely by id. */
+export function validateShouhengEvidencePair(preflightOutput, openReviewOutput) {
+  const issues = []
+  validateEvidenceRefsExact(preflightOutput?.evidence_refs, openReviewOutput?.evidence_refs, issues, "preflight/open-review")
+  return issues
+}
+
+export function validateShouhengOutputSemantics(skillId, output, pairedInput, trustedReceipt, expectedReceiptId) {
+  if (!skillId.startsWith("shouheng/") || !output?.data) return []
+  const issues = []
+  const rejectForbiddenKeys = (value, currentPath = "data") => {
+    if (Array.isArray(value)) value.forEach((item, index) => rejectForbiddenKeys(item, `${currentPath}[${index}]`))
+    else if (value && typeof value === "object") for (const [key, nested] of Object.entries(value)) {
+      if (forbiddenShouhengKeys.test(key)) issues.push(`forbidden field ${currentPath}/${key}`)
+      rejectForbiddenKeys(nested, `${currentPath}/${key}`)
+    }
+  }
+  rejectForbiddenKeys(output.data)
+  const data = output.data
+  const subject = data.review_subject ?? (data.schema_version === "review-subject/v1" ? data : null)
+  validateSubjectSemantics(subject, issues)
+  const preflight = data.schema_version === "action-preflight/v1" ? data : data.preflight
+  const outputAsOf = parseTime(output.context?.as_of ?? pairedInput?.context?.as_of ?? trustedReceipt?.as_of)
+  if (output.context?.as_of !== undefined && !isCanonicalAsOf(output.context.as_of)) {
+    issues.push("public output context as_of must use canonical UTC millisecond bytes")
+  }
+  if (preflight?.schema_version === "action-preflight/v1") {
+    validatePreflightAuthority(preflight, issues, {
+      outerEvidenceRefs: output.evidence_refs,
+      contextTenant: preflight.tenant_id,
+      asOf: outputAsOf,
+      requirePassed: skillId === "shouheng/open-review-gate",
+    })
+  }
+  if (data.schema_version === "human-review-item/v1" && data.state === "PENDING" && data.review_subject) {
+    if (data.tenant_id !== data.review_subject.tenant_id || data.subject_fingerprint !== data.review_subject.subject_fingerprint) issues.push("review item lineage mismatch")
+    if (data.risk_summary !== undefined && (typeof data.risk_summary !== "string" || data.risk_summary.trim().length === 0)) issues.push("review item risk_summary must be a non-empty string")
+    if (typeof data.risk_summary === "string" && /(?:https?:\/\/|provider|payload|response|authorization|bearer|password|secret|credential|api[_-]?key|stack\s*trace)/iu.test(data.risk_summary)) issues.push("review item risk_summary must be sanitized and provider-neutral")
+    const camelItem = toCamelItem(data)
+    const expectedItemFingerprint = hash(Object.fromEntries(Object.entries(camelItem).filter(([key]) => key !== "reviewItemFingerprint")))
+    if (data.review_item_fingerprint !== expectedItemFingerprint) issues.push("review item fingerprint mismatch")
+    if (!sha256.test(data.trusted_evaluation_fingerprint)) issues.push("review item trusted evaluation fingerprint is invalid")
+    const expectedId = `review-item:${hash({ tenantId: data.tenant_id, subjectFingerprint: data.subject_fingerprint, preflightFingerprint: data.preflight_fingerprint, trustedEvaluationFingerprint: data.trusted_evaluation_fingerprint })}`
+    if (data.id !== expectedId) issues.push("review item identity mismatch")
+  }
+
+  const artifactStatus = preflight?.schema_version === "action-preflight/v1"
+    ? expectedPreflightStatus(preflight)
+    : (data.schema_version === "human-review-item/v1" ? data.state : undefined)
+  const expectedOuterStatus = skillId === "shouheng/preflight-action"
+    ? ({ PASSED: "completed", STOPPED: "stopped", FAILED: "failed", NEEDS_REVIEW: "needs_review" }[artifactStatus])
+    : skillId === "shouheng/open-review-gate"
+      ? (data.schema_version === "human-review-item/v1" && data.state === "PENDING" ? "completed" : data.status === "STOPPED" ? "stopped" : undefined)
+      : undefined
+  if (expectedOuterStatus && output.status !== expectedOuterStatus) issues.push(`artifact status ${artifactStatus} must map to outer status ${expectedOuterStatus}`)
+  if (preflight?.schema_version === "action-preflight/v1" && preflight.status === "FAILED") {
+    const expectedOuterError = preflight.error
+      ? { code: preflight.error.code, message: preflight.error.summary, retryable: false }
+      : undefined
+    if (!expectedOuterError || JSON.stringify(canonical(output.error)) !== JSON.stringify(canonical(expectedOuterError))) {
+      issues.push("FAILED preflight outer result.error must exactly close to data.error and the ERROR control")
+    }
+  }
+
+  if (skillId === "shouheng/preflight-action" || skillId === "shouheng/open-review-gate") {
+    const internalEvidenceIds = []
+    const preflightControlEvidenceIds = preflight?.schema_version === "action-preflight/v1"
+      ? preflight.controls.flatMap((control) => control.evidence_refs ?? [])
+      : []
+    if (preflight?.schema_version === "action-preflight/v1") internalEvidenceIds.push(...preflight.evidence_refs, ...preflightControlEvidenceIds)
+    if (data.schema_version === "human-review-item/v1") internalEvidenceIds.push(...(data.evidence_refs ?? []))
+    const outerRefs = output.evidence_refs ?? []
+    validateFullEvidenceRefs(outerRefs, data.tenant_id, outputAsOf, issues)
+    const outerIds = outerRefs.map((ref) => ref?.id)
+    if (outerIds.some((id) => typeof id !== "string" || id.length === 0)) issues.push("outer evidence_refs must contain full refs with ids")
+    if (new Set(outerIds).size !== outerIds.length) issues.push("outer evidence_refs contain duplicate ids")
+    if (outerRefs.some((ref) => ref?.tenant_id !== data.tenant_id)) issues.push("outer evidence_refs require an exact tenant_id")
+    if (preflight?.schema_version === "action-preflight/v1" && !isSortedUnique(preflight.evidence_refs)) issues.push("preflight evidence_refs must be unique and UTF-16 sorted")
+    if (new Set(preflightControlEvidenceIds).size !== preflightControlEvidenceIds.length) issues.push("control evidence_refs contain duplicate ids")
+    if (data.schema_version === "human-review-item/v1" && !isSortedUnique(data.evidence_refs ?? [])) issues.push("review item evidence_refs must be unique and UTF-16 sorted")
+    const expectedEvidence = [...new Set(internalEvidenceIds)].sort(compareUtf16)
+    const actualEvidence = [...new Set(outerIds.filter((id) => typeof id === "string"))].sort(compareUtf16)
+    if (JSON.stringify(actualEvidence) !== JSON.stringify(expectedEvidence)) issues.push("outer evidence_refs must exactly equal the internal evidence union")
+  }
+  if (skillId === "shouheng/preflight-action" && pairedInput !== undefined) {
+    const inputIssues = validateShouhengInputSemantics(skillId, pairedInput)
+    issues.push(...inputIssues.map((issue) => `paired input: ${issue}`))
+    if (inputIssues.length === 0) {
+      const expectedProjection = derivePreflightProjectionFromInput(pairedInput)
+      const actualProjection = Object.fromEntries(Object.entries(data).filter(([key]) => key !== "preflight_fingerprint"))
+      if (JSON.stringify(canonical(actualProjection)) !== JSON.stringify(canonical(expectedProjection))) {
+        issues.push(`paired input derives ${expectedProjection.status}; preflight output does not exactly match the derived projection`)
+      }
+      validateEvidenceRefsExact(pairedInput.evidence_refs, output.evidence_refs, issues, "paired preflight input/output")
+    }
+  }
+  if (skillId === "shouheng/open-review-gate" && pairedInput !== undefined) {
+    const inputIssues = validateShouhengInputSemantics(skillId, pairedInput, trustedReceipt, expectedReceiptId)
+    issues.push(...inputIssues.map((issue) => `paired input: ${issue}`))
+    if (inputIssues.length === 0 && data.schema_version === "human-review-item/v1") {
+      const expectedItemBinding = {
+        tenant_id: pairedInput.context.tenant_id,
+        subject_fingerprint: pairedInput.data.review_subject.subject_fingerprint,
+        review_subject: pairedInput.data.review_subject,
+        preflight_fingerprint: pairedInput.data.preflight.preflight_fingerprint,
+        trusted_evaluation_fingerprint: trustedReceipt.receipt_fingerprint,
+        evidence_refs: pairedInput.data.preflight.evidence_refs,
+        ...(pairedInput.data.risk_summary !== undefined ? { risk_summary: pairedInput.data.risk_summary } : {}),
+      }
+      const actualItemBinding = {
+        tenant_id: data.tenant_id,
+        subject_fingerprint: data.subject_fingerprint,
+        review_subject: data.review_subject,
+        preflight_fingerprint: data.preflight_fingerprint,
+        trusted_evaluation_fingerprint: data.trusted_evaluation_fingerprint,
+        evidence_refs: data.evidence_refs,
+        ...(data.risk_summary !== undefined ? { risk_summary: data.risk_summary } : {}),
+      }
+      if (JSON.stringify(canonical(actualItemBinding)) !== JSON.stringify(canonical(expectedItemBinding))) issues.push("pending review item does not exactly bind the paired trusted preflight identity")
+      validateEvidenceRefsExact(pairedInput.evidence_refs, output.evidence_refs, issues, "paired open-review input/output")
+    }
+  }
+  return issues
+}
+
 function canReach(graph, starts, goal) {
   const queue = [...starts]
   const visited = new Set()
@@ -119,6 +727,8 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
   const agentIds = await directories(agentsRoot)
   const agents = new Map()
   const skills = new Map()
+  const shouhengSuccessFixtures = new Map()
+  const shouhengInputValidators = new Map()
   let fixtureCount = 0
 
   for (const agentId of agentIds) {
@@ -168,6 +778,7 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
         fail("INVALID_SKILL_SCHEMA", `${skillId}: ${error instanceof Error ? error.message : String(error)}`)
       }
       if (!validateInput || !validateOutput) fail("INVALID_SKILL_SCHEMA", skillId)
+      if (skillId.startsWith("shouheng/")) shouhengInputValidators.set(skillId, validateInput)
 
       const fixtureRoot = path.join(skillRoot, skillName, "fixtures")
       const fixtureFiles = (await readdir(fixtureRoot)).filter((name) => name.endsWith(".json")).sort()
@@ -182,12 +793,55 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
           const semanticIssues = validateGuanlanOutputSemantics(skillId, fixture)
           if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
         }
+        if (skillId.startsWith("shouheng/")) {
+          const semanticIssues = validateShouhengOutputSemantics(skillId, fixture)
+          if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
+          if (fixtureFile === "success.json") shouhengSuccessFixtures.set(skillId, fixture)
+        }
         if (fixture.skill_id !== skillId) fail("FIXTURE_SKILL_MISMATCH", `${skillId}/${fixtureFile}`)
         if (fixtureFile === "success.json" && fixture.status !== "completed") fail("INVALID_SUCCESS_FIXTURE", skillId)
         if (fixtureFile === "stop.json" && fixture.status !== "stopped") fail("INVALID_STOP_FIXTURE", skillId)
       }
       skills.set(skillId, skill)
     }
+  }
+
+  const preflightSuccess = shouhengSuccessFixtures.get("shouheng/preflight-action")
+  const openReviewSuccess = shouhengSuccessFixtures.get("shouheng/open-review-gate")
+  if (preflightSuccess && openReviewSuccess) {
+    const pairIssues = validateShouhengEvidencePair(preflightSuccess, openReviewSuccess)
+    if (pairIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `shouheng evidence pairing: ${pairIssues.join("; ")}`)
+    const pairedAuthority = await json(path.join(agentsRoot, "shouheng/skills/open-review-gate/fixtures/paired/authority.json"))
+    const receipt = createTrustedActionPreflightReceipt({
+      tenantId: pairedAuthority.context.tenant_id,
+      asOf: pairedAuthority.context.as_of,
+      preflight: fromActionPreflightManifest(preflightSuccess.data),
+      evidenceRefs: preflightSuccess.evidence_refs.map(fromShouhengEvidenceRefManifest),
+    })
+    const receiptManifest = toTrustedActionPreflightReceiptManifest(receipt)
+    if (receipt.receiptId !== pairedAuthority.expected_receipt_id) {
+      fail("FIXTURE_SEMANTIC_INVALID", "shouheng paired preflight output does not match its frozen expected receipt identity")
+    }
+    const openInput = {
+      context: pairedAuthority.context,
+      data: {
+        review_subject: openReviewSuccess.data.review_subject,
+        preflight: preflightSuccess.data,
+      },
+      evidence_refs: preflightSuccess.evidence_refs,
+    }
+    const validateOpenInput = shouhengInputValidators.get("shouheng/open-review-gate")
+    if (!validateOpenInput?.(openInput)) {
+      fail("FIXTURE_SCHEMA_INVALID", `shouheng/open-review-gate paired input: ${formatAjvErrors(validateOpenInput?.errors)}`)
+    }
+    const openPairIssues = validateShouhengOutputSemantics(
+      "shouheng/open-review-gate",
+      openReviewSuccess,
+      openInput,
+      receiptManifest,
+      pairedAuthority.expected_receipt_id,
+    )
+    if (openPairIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `shouheng open-review pairing: ${openPairIssues.join("; ")}`)
   }
 
   for (const [agentId, agent] of agents) {
@@ -207,7 +861,10 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
   const graph = new Map([...skills].map(([skillId, skill]) => [skillId, skill.handoffs]))
   const stageOne = [...skills].filter(([, skill]) => skill.stage === 1).map(([skillId]) => skillId)
   const stageSevenIds = new Set([...skills].filter(([, skill]) => skill.stage === 7).map(([skillId]) => skillId))
-  if (!canReach(graph, stageOne, (skillId) => stageSevenIds.has(skillId))) fail("INCOMPLETE_FORWARD_LOOP", "stage 1 cannot reach stage 7")
+  // The only intentionally terminal stage-5 node is Shouheng's immutable
+  // PENDING review gate. It is a narrow boundary exception, not a general
+  // early-terminal allowance; all other stage-5 nodes still require stage 7.
+  if (!canReach(graph, stageOne, (skillId) => stageSevenIds.has(skillId) || skillId === "shouheng/open-review-gate")) fail("INCOMPLETE_FORWARD_LOOP", "stage 1 cannot reach stage 7 or the Shouheng pending review gate")
   if (!canReach(graph, stageSevenIds, (skillId) => skills.get(skillId)?.stage === 1)) fail("INCOMPLETE_FEEDBACK_LOOP", "stage 7 cannot reach stage 1")
 
   return { agentCount: agents.size, skillCount: skills.size, fixtureCount, sharedSchemaCount: sharedSchemas.length }

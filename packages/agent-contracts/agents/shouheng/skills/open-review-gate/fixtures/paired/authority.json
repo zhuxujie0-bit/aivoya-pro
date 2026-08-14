@@ -1,0 +1,13 @@
+{
+  "context": {
+    "tenant_id": "tenant-shouheng",
+    "actor_id": "actor-shouheng",
+    "workflow_run_id": "workflow-shouheng-boundary",
+    "skill_run_id": "open-review-success",
+    "product_profile_version": "product-profile/v1",
+    "idempotency_key": "open-review-success",
+    "agent_id": "shouheng",
+    "as_of": "2026-08-14T00:00:00.000Z"
+  },
+  "expected_receipt_id": "trusted-evaluation:23597e7c9dc698e380da6335ff947d0a2f483ac5792f4fcdd60a905164e31d5a"
+}
