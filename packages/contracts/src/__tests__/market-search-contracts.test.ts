@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buyerSearchStrategySchema,
+  buyerSearchStrategyVersionSchema,
   freshnessSchemaAt,
   guanlanTargetMarketBriefVersionSchema,
   marketBriefSchema,
@@ -110,6 +111,39 @@ describe('market/search strategy contracts', () => {
     expect(strategy.productProfileVersion).toBe(opaqueVersion)
     expect(proposal.productProfileVersion).toBe(opaqueVersion)
     expect(proposal.affectedArtifacts).toEqual([opaqueVersion, brief.version, strategy.version])
+  })
+
+  it('accepts raw opaque buyer-search strategy versions and preserves exact bytes', () => {
+    for (const version of ['buyer-search-strategy/rev-A', 'buyer-search-strategy/2026-08-14', 'buyer-search-strategy/1.0.0']) {
+      expect(buyerSearchStrategyVersionSchema.parse(version)).toBe(version)
+      expect(buyerSearchStrategySchema.parse({ ...baseStrategy, version }).version).toBe(version)
+    }
+  })
+
+  it.each([
+    '',
+    ' ',
+    ' buyer-search-strategy/rev-A',
+    'buyer-search-strategy/rev-A ',
+    'buyer-search-strategy/rev-\nA',
+    'buyer-search-strategy/',
+    'market-brief/rev-A',
+    'profile/2',
+    `buyer-search-strategy/${'x'.repeat(129)}`,
+  ])('rejects malformed or aliased strategy versions: %j', (version) => {
+    expect(buyerSearchStrategyVersionSchema.safeParse(version).success).toBe(false)
+    expect(buyerSearchStrategySchema.safeParse({ ...baseStrategy, version }).success).toBe(false)
+  })
+
+  it.each([
+    'buyer-search-strategy/market-brief/rev-A',
+    'buyer-search-strategy/market-signal-change-proposal/rev-A',
+    'buyer-search-strategy/profile/rev-A',
+    'buyer-search-strategy/buyer-discovery/rev-A',
+    'buyer-search-strategy/xiwei-product-rev-A',
+  ])('rejects nested reserved strategy namespaces: %j', (version) => {
+    expect(buyerSearchStrategyVersionSchema.safeParse(version).success).toBe(false)
+    expect(buyerSearchStrategySchema.safeParse({ ...baseStrategy, version }).success).toBe(false)
   })
 
   it.each([

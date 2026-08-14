@@ -5,7 +5,7 @@ import {
   guanlanSkillInputSchema,
   guanlanSkillResultSchema,
 } from '../guanlan-runtime.js'
-import { buyerSearchStrategySchema, marketBriefSchema } from '../market-search.js'
+import { buyerSearchStrategySchema, marketBriefSchema, marketSignalChangeProposalSchema } from '../market-search.js'
 
 const evidence = {
   id: 'ev-1', tenantId: 'tenant-1', referenceKind: 'canonical_external' as const,
@@ -130,5 +130,47 @@ describe('Guanlan runtime contracts', () => {
       skillId: 'guanlan/monitor-market-signals', status: 'completed',
       data: { kind: 'market_signal_change_proposal', proposal: { status: 'REVIEW_REQUIRED' } }, evidenceRefs: [evidence], nextHandoffs: [], telemetry,
     })).toThrow()
+  })
+
+  it('enforces skill-specific completion and handoff semantics', () => {
+    expect(() => guanlanSkillResultSchema.parse({
+      skillId: 'guanlan/design-buyer-search', status: 'completed',
+      data: { kind: 'strategy', strategy: monitorStrategy }, evidenceRefs: [evidence],
+      nextHandoffs: [], telemetry,
+    })).toThrow(/handoff/i)
+    expect(guanlanSkillResultSchema.parse({
+      skillId: 'guanlan/design-buyer-search', status: 'completed',
+      data: { kind: 'strategy', strategy: monitorStrategy }, evidenceRefs: [evidence],
+      nextHandoffs: ['lieying/discover-buyers'], telemetry,
+    })).toMatchObject({ status: 'completed' })
+    expect(() => guanlanSkillResultSchema.parse({
+      skillId: 'guanlan/design-buyer-search', status: 'needs_review',
+      data: { kind: 'strategy_review', reasons: ['Needs adjudication.'] }, evidenceRefs: [evidence],
+      nextHandoffs: ['lieying/discover-buyers'], telemetry,
+    })).toThrow(/handoff/i)
+
+    const proposal = marketSignalChangeProposalSchema.parse({
+      schemaVersion: 'market-signal-change-proposal/v1',
+      proposalId: 'proposal-1', status: 'REVIEW_REQUIRED', tenantId: 'tenant-1', productId: 'product-1',
+      productProfileVersion: 'seller-profile/rev-A', productProfileFingerprint: 'a'.repeat(64),
+      marketBriefVersion: monitorBrief.version, marketBriefFingerprint: monitorBrief.fingerprint,
+      searchStrategyVersion: monitorStrategy.version, searchStrategyFingerprint: monitorStrategy.fingerprint,
+      changedAssumption: { before: 'UNKNOWN', after: 'CONFIRMED', statement: 'Demand changed.' },
+      affectedArtifacts: [monitorBrief.version, monitorStrategy.version], evidenceRefs: ['ev-1'],
+      uncertainty: 'The signal needs human review.', recommendedAction: 'Review the strategy.', observedAt: '2026-08-10T00:00:00+00:00',
+    })
+    expect(() => guanlanSkillResultSchema.parse({
+      skillId: 'guanlan/monitor-market-signals', status: 'completed',
+      data: { kind: 'market_signal_change_proposal', proposal }, evidenceRefs: [evidence], nextHandoffs: [], telemetry,
+    })).toThrow(/completed|no.material/i)
+    expect(() => guanlanSkillResultSchema.parse({
+      skillId: 'guanlan/monitor-market-signals', status: 'completed',
+      data: { kind: 'no_material_change', proposal: null }, evidenceRefs: [evidence],
+      nextHandoffs: ['guanlan/design-buyer-search'], telemetry,
+    })).toThrow(/handoff/i)
+    expect(() => guanlanSkillResultSchema.parse({
+      skillId: 'guanlan/monitor-market-signals', status: 'needs_review',
+      data: { kind: 'market_signal_change_proposal', proposal }, evidenceRefs: [evidence], nextHandoffs: [], telemetry,
+    })).toThrow(/handoff/i)
   })
 })

@@ -7,7 +7,7 @@ import {
   agentSha256Schema,
   agentSkillInputSchema,
 } from './agent-runtime.js'
-import { marketBriefVersionSchema } from './market-search.js'
+import { buyerSearchStrategyVersionSchema, marketBriefVersionSchema } from './market-search.js'
 
 // Guanlan's portable boundary for the file/PostgreSQL portable runtime. It
 // owns only the provider-neutral research input contract: no worker,
@@ -18,12 +18,24 @@ import { marketBriefVersionSchema } from './market-search.js'
 
 export const GUANLAN_PORTABLE_AGENT_ID = 'guanlan' as const
 export const GUANLAN_PORTABLE_RESEARCH_SKILL_ID = 'guanlan/research-target-market' as const
+export const GUANLAN_PORTABLE_DESIGN_SKILL_ID = 'guanlan/design-buyer-search' as const
+export const GUANLAN_PORTABLE_MONITOR_SKILL_ID = 'guanlan/monitor-market-signals' as const
 export const GUANLAN_PORTABLE_CONTRACT_VERSION = 'guanlan-portable/1' as const
 
 const dateTimeSchema = agentRunContextSchema.shape.asOf
 const idSchema = z.string().trim().min(1).max(256)
 const textSchema = z.string().trim().min(1).max(2_000)
 const evidenceIdListSchema = z.array(idSchema).max(500)
+
+/**
+ * Strategy versions are caller-owned identities. They use a disjoint
+ * namespace, reject raw boundary whitespace/control characters, and are
+ * intentionally not transformed or constrained to SemVer so a caller's exact
+ * version bytes survive the core, artifact, and domain layers.
+ */
+export const guanlanTargetBuyerSearchStrategyVersionSchema = buyerSearchStrategyVersionSchema
+
+export type GuanlanTargetBuyerSearchStrategyVersion = z.infer<typeof guanlanTargetBuyerSearchStrategyVersionSchema>
 
 /**
  * The bounded, opaque market-brief output version. It is always an explicit
@@ -59,6 +71,34 @@ export const guanlanPortableProfileArtifactIdentitySchema = z.object({
 
 export type GuanlanPortableProfileArtifactIdentity = z.infer<typeof guanlanPortableProfileArtifactIdentitySchema>
 
+const portableArtifactIdentityShape = {
+  artifactId: z.string().trim().min(1).max(256),
+  fingerprint: agentSha256Schema,
+  contentFingerprint: agentSha256Schema,
+  tenantId: z.string().uuid(),
+  entityId: z.string().uuid(),
+} as const
+
+/** Full identity of a completed market brief read through the Portable port. */
+export const guanlanPortableMarketBriefArtifactIdentitySchema = z.object({
+  ...portableArtifactIdentityShape,
+  artifactType: z.literal('market_brief'),
+  schemaVersion: z.literal('market-brief/v1'),
+  version: guanlanTargetMarketBriefVersionSchema,
+}).strict()
+
+export type GuanlanPortableMarketBriefArtifactIdentity = z.infer<typeof guanlanPortableMarketBriefArtifactIdentitySchema>
+
+/** Full identity of a completed buyer-search strategy read through the Portable port. */
+export const guanlanPortableStrategyArtifactIdentitySchema = z.object({
+  ...portableArtifactIdentityShape,
+  artifactType: z.literal('buyer_search_strategy'),
+  schemaVersion: z.literal('buyer-search-strategy/v1'),
+  version: guanlanTargetBuyerSearchStrategyVersionSchema,
+}).strict()
+
+export type GuanlanPortableStrategyArtifactIdentity = z.infer<typeof guanlanPortableStrategyArtifactIdentitySchema>
+
 /**
  * A normalized, provider-neutral research observation. Raw vendor payloads
  * and live research results never cross this boundary.
@@ -82,10 +122,12 @@ export const guanlanPortableResearchObservationSchema = z.object({
 
 export type GuanlanPortableResearchObservation = z.infer<typeof guanlanPortableResearchObservationSchema>
 
-const marketEvidenceMetadataSchema = z.object({
+export const guanlanPortableMarketEvidenceMetadataSchema = z.object({
   id: idSchema,
   evidenceType: textSchema,
 }).strict()
+
+export type GuanlanPortableMarketEvidenceMetadata = z.infer<typeof guanlanPortableMarketEvidenceMetadataSchema>
 
 export const guanlanPortableResearchDataSchema = z.object({
   operation: z.literal('research-target-market'),
@@ -95,7 +137,7 @@ export const guanlanPortableResearchDataSchema = z.object({
   targetGeographies: z.array(textSchema).max(500),
   excludedGeographies: z.array(textSchema).max(500),
   observations: z.array(guanlanPortableResearchObservationSchema).max(500),
-  marketEvidence: z.array(marketEvidenceMetadataSchema).max(500).default([]),
+  marketEvidence: z.array(guanlanPortableMarketEvidenceMetadataSchema).max(500).default([]),
   evidenceRefs: z.array(agentEvidenceRefSchema).max(500),
 }).strict().superRefine((data, ctx) => {
   // Tenant binding of evidence is enforced against the run context by the
@@ -150,18 +192,111 @@ export const guanlanPortableResearchDataSchema = z.object({
 
 export type GuanlanPortableResearchData = z.infer<typeof guanlanPortableResearchDataSchema>
 
+const designPolicySchema = z.object({
+  maxResults: z.number().int().positive().max(1_000_000),
+  maxProviderCalls: z.number().int().positive().max(100_000),
+  maxCredits: z.number().int().nonnegative().max(100_000_000),
+  freshnessWindowDays: z.number().int().nonnegative().max(3_650),
+  requiredEvidenceTypes: z.array(textSchema).max(100).default([]),
+  minimumEvidenceRefs: z.number().int().nonnegative().max(500).default(0),
+}).strict()
+
+export const guanlanPortableDesignDataSchema = z.object({
+  operation: z.literal('design-buyer-search'),
+  productId: z.string().uuid(),
+  profileArtifact: guanlanPortableProfileArtifactIdentitySchema,
+  marketBriefArtifact: guanlanPortableMarketBriefArtifactIdentitySchema,
+  targetBuyerSearchStrategyVersion: guanlanTargetBuyerSearchStrategyVersionSchema,
+  policy: designPolicySchema,
+  marketEvidence: z.array(guanlanPortableMarketEvidenceMetadataSchema).max(500),
+  evidenceRefs: z.array(agentEvidenceRefSchema).max(500),
+}).strict().superRefine((data, ctx) => {
+  const evidenceIds = new Set<string>()
+  data.evidenceRefs.forEach((ref, index) => {
+    if (evidenceIds.has(ref.id)) ctx.addIssue({ code: 'custom', path: ['evidenceRefs', index, 'id'], message: 'duplicate evidence id' })
+    evidenceIds.add(ref.id)
+  })
+  const metadataIds = new Set<string>()
+  data.marketEvidence.forEach((entry, index) => {
+    if (metadataIds.has(entry.id)) ctx.addIssue({ code: 'custom', path: ['marketEvidence', index, 'id'], message: 'duplicate market evidence id' })
+    if (!evidenceIds.has(entry.id)) ctx.addIssue({ code: 'custom', path: ['marketEvidence', index, 'id'], message: 'market evidence id is not closed over evidenceRefs' })
+    metadataIds.add(entry.id)
+  })
+})
+
+export type GuanlanPortableDesignData = z.infer<typeof guanlanPortableDesignDataSchema>
+
+export const guanlanPortableNormalizedSignalSchema = z.object({
+  id: idSchema,
+  signalType: z.enum(['demand', 'shipment_cadence', 'buyer_archetype', 'geography', 'regulation', 'channel']),
+  state: z.enum(['CONFIRMED', 'UNKNOWN', 'CONTRADICTED', 'STALE']),
+  score: z.number().finite().min(0).max(1),
+  baselineScore: z.number().finite().min(0).max(1),
+  statement: textSchema,
+  evidenceRefs: evidenceIdListSchema,
+  observedAt: dateTimeSchema,
+  expiresAt: dateTimeSchema.optional(),
+}).strict()
+
+export type GuanlanPortableNormalizedSignal = z.infer<typeof guanlanPortableNormalizedSignalSchema>
+
+export const guanlanPortableMonitorDataSchema = z.object({
+  operation: z.literal('monitor-market-signals'),
+  productId: z.string().uuid(),
+  profileArtifact: guanlanPortableProfileArtifactIdentitySchema,
+  marketBriefArtifact: guanlanPortableMarketBriefArtifactIdentitySchema,
+  strategyArtifact: guanlanPortableStrategyArtifactIdentitySchema,
+  signals: z.array(guanlanPortableNormalizedSignalSchema).max(500),
+  materialityPolicy: z.object({ minimumScore: z.number().finite().min(0).max(1) }).strict(),
+  marketEvidence: z.array(guanlanPortableMarketEvidenceMetadataSchema).max(500),
+  evidenceRefs: z.array(agentEvidenceRefSchema).max(500),
+}).strict().superRefine((data, ctx) => {
+  const evidenceIds = new Set<string>()
+  data.evidenceRefs.forEach((ref, index) => {
+    if (evidenceIds.has(ref.id)) ctx.addIssue({ code: 'custom', path: ['evidenceRefs', index, 'id'], message: 'duplicate evidence id' })
+    evidenceIds.add(ref.id)
+  })
+  const signalIds = new Set<string>()
+  data.signals.forEach((signal, index) => {
+    if (signalIds.has(signal.id)) ctx.addIssue({ code: 'custom', path: ['signals', index, 'id'], message: 'duplicate signal id' })
+    signalIds.add(signal.id)
+    signal.evidenceRefs.forEach((id, evidenceIndex) => {
+      if (signal.evidenceRefs.indexOf(id) !== evidenceIndex) ctx.addIssue({ code: 'custom', path: ['signals', index, 'evidenceRefs', evidenceIndex], message: 'duplicate signal evidence id' })
+      if (!evidenceIds.has(id)) ctx.addIssue({ code: 'custom', path: ['signals', index, 'evidenceRefs', evidenceIndex], message: 'signal evidence is not closed over evidenceRefs' })
+    })
+  })
+  const metadataIds = new Set<string>()
+  data.marketEvidence.forEach((entry, index) => {
+    if (metadataIds.has(entry.id)) ctx.addIssue({ code: 'custom', path: ['marketEvidence', index, 'id'], message: 'duplicate market evidence id' })
+    if (!evidenceIds.has(entry.id)) ctx.addIssue({ code: 'custom', path: ['marketEvidence', index, 'id'], message: 'market evidence id is not closed over evidenceRefs' })
+    metadataIds.add(entry.id)
+  })
+})
+
+export type GuanlanPortableMonitorData = z.infer<typeof guanlanPortableMonitorDataSchema>
+
+export const guanlanPortableDataSchema = z.discriminatedUnion('operation', [
+  guanlanPortableResearchDataSchema,
+  guanlanPortableDesignDataSchema,
+  guanlanPortableMonitorDataSchema,
+])
+
+export type GuanlanPortableData = z.infer<typeof guanlanPortableDataSchema>
+
 /**
  * Envelope-first portable skill input: the run context must belong to
- * Guanlan and the data payload must match the exact portable research input.
+ * Guanlan and the data payload must match exactly one of the three portable
+ * Skill inputs. Research remains unchanged; design and monitor are strict
+ * additions to the discriminated operation union.
  */
 export const guanlanPortableSkillInputSchema = agentSkillInputSchema.superRefine((input, ctx) => {
   if (input.context.agentId !== GUANLAN_PORTABLE_AGENT_ID) {
     ctx.addIssue({ code: 'custom', path: ['context', 'agentId'], message: 'skill input must belong to guanlan' })
     return
   }
-  const parsed = guanlanPortableResearchDataSchema.safeParse(input.data)
+  const parsed = guanlanPortableDataSchema.safeParse(input.data)
   if (!parsed.success) {
-    ctx.addIssue({ code: 'custom', path: ['data'], message: 'data does not match the guanlan portable research input' })
+    ctx.addIssue({ code: 'custom', path: ['data'], message: 'data does not match a Guanlan portable Skill input' })
   }
 })
 

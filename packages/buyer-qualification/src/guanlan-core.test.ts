@@ -120,7 +120,7 @@ describe('Guanlan pure runtime core', () => {
     }
     const designInput = {
       ...shared, skillId: 'guanlan/design-buyer-search' as const, marketBrief: brief.data.kind === 'market_brief' ? brief.data.brief : undefined,
-      policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 },
+      policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 }, targetBuyerSearchStrategyVersion: 'buyer-search-strategy/1.0.0',
     }
     const design = prepareGuanlanSkill({ ...designInput, targetMarketBriefVersion: 'market-brief/9.9.9' } as never)
     expect(design.status).toBe('failed')
@@ -135,6 +135,50 @@ describe('Guanlan pure runtime core', () => {
     } as never)
     expect(monitor.status).toBe('failed')
     expect(monitor.data.kind === 'failed' && monitor.data.reasonCode).toBe('GUANLAN_INPUT_INVALID')
+  })
+
+  it('accepts and echoes an explicit raw buyer-search strategy version for design', () => {
+    const brief = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence })
+    const version = 'buyer-search-strategy/rev-A'
+    const result = prepareGuanlanSkill({
+      tenantId: base.tenantId,
+      productId: base.productId,
+      asOf: base.asOf,
+      profile: base.profile,
+      profileVersion: base.profileVersion,
+      profileFingerprint: base.profileFingerprint,
+      skillId: 'guanlan/design-buyer-search',
+      marketBrief: brief.data.kind === 'market_brief' ? brief.data.brief : undefined,
+      marketEvidence: base.marketEvidence,
+      evidenceRefs: evidence,
+      policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 },
+      targetBuyerSearchStrategyVersion: version,
+    } as never)
+    expect(result.status).toBe('completed')
+    expect(result.data.kind === 'strategy' && result.data.strategy.version).toBe(version)
+  })
+
+  it('rejects a missing, aliased, or boundary-whitespace buyer-search strategy version', () => {
+    const brief = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence })
+    const design = (version: unknown) => prepareGuanlanSkill({
+      tenantId: base.tenantId,
+      productId: base.productId,
+      asOf: base.asOf,
+      profile: base.profile,
+      profileVersion: base.profileVersion,
+      profileFingerprint: base.profileFingerprint,
+      skillId: 'guanlan/design-buyer-search',
+      marketBrief: brief.data.kind === 'market_brief' ? brief.data.brief : undefined,
+      marketEvidence: base.marketEvidence,
+      evidenceRefs: evidence,
+      policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 },
+      ...(version === undefined ? {} : { targetBuyerSearchStrategyVersion: version }),
+    } as never)
+    for (const version of [undefined, '', ' buyer-search-strategy/rev-A', 'buyer-search-strategy/rev-A ', 'buyer-search-strategy/rev-\nA', 'buyer-search-strategy/']) {
+      const result = design(version)
+      expect(result.status).toBe('failed')
+      expect(result.data.kind === 'failed' && result.data.reasonCode).toBe('GUANLAN_INPUT_INVALID')
+    }
   })
 
   it('builds a deterministic research brief and preserves UNKNOWN rather than false', () => {
@@ -160,7 +204,7 @@ describe('Guanlan pure runtime core', () => {
   it('returns no material change without a proposal, and review for a confirmed material change', () => {
     const brief = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence })
     expect(brief.status).toBe('completed')
-    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 } })
+    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 }, targetBuyerSearchStrategyVersion: 'buyer-search-strategy/1.0.0' })
     expect(strategy.status).toBe('completed')
     const unchanged = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/monitor-market-signals', marketBrief: brief.data.brief, strategy: strategy.data.strategy, signals: [], materialityPolicy: { minimumScore: 0.7 }, marketEvidence: base.marketEvidence, evidenceRefs: evidence })
     expect(unchanged).toMatchObject({ status: 'completed', data: { kind: 'no_material_change', proposal: null } })
@@ -202,14 +246,14 @@ describe('Guanlan pure runtime core', () => {
 
   it('fails closed when a monitor signal references evidence outside the input closure', () => {
     const brief = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence })
-    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 } })
+    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 }, targetBuyerSearchStrategyVersion: 'buyer-search-strategy/1.0.0' })
     const result = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/monitor-market-signals', marketBrief: brief.data.brief, strategy: strategy.data.strategy, signals: [{ id: 'sig-gap', signalType: 'demand', state: 'CONFIRMED', score: 0.9, baselineScore: 0.1, statement: 'Demand changed', evidenceRefs: ['missing'], observedAt: base.asOf }], materialityPolicy: { minimumScore: 0.7 }, marketEvidence: base.marketEvidence, evidenceRefs: evidence })
     expect(result.status).toBe('failed')
   })
 
   it('revalidates native artifact fingerprints before monitor decisions', () => {
     const brief = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence })
-    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 } })
+    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 }, targetBuyerSearchStrategyVersion: 'buyer-search-strategy/1.0.0' })
     const forgedBrief = { ...brief.data.brief, fingerprint: HASH }
     const forgedStrategy = { ...strategy.data.strategy, marketBriefFingerprint: HASH }
     const result = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/monitor-market-signals', marketBrief: forgedBrief, strategy: forgedStrategy, signals: [], materialityPolicy: { minimumScore: 0.7 }, marketEvidence: base.marketEvidence, evidenceRefs: evidence })
@@ -218,7 +262,7 @@ describe('Guanlan pure runtime core', () => {
 
   it('stops on monitor artifact tenant or product mismatch', () => {
     const brief = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence })
-    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 } })
+    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 }, targetBuyerSearchStrategyVersion: 'buyer-search-strategy/1.0.0' })
     const mismatchedBrief = { ...brief.data.brief, tenantId: 'tenant-other' }
     const result = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/monitor-market-signals', marketBrief: mismatchedBrief, strategy: strategy.data.strategy, signals: [], materialityPolicy: { minimumScore: 0.7 }, marketEvidence: base.marketEvidence, evidenceRefs: evidence })
     expect(result.status).toBe('stopped')
@@ -226,7 +270,7 @@ describe('Guanlan pure runtime core', () => {
 
   it('stops when monitor has no supporting evidence and when a signal expires at asOf', () => {
     const brief = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence })
-    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 } })
+    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 }, targetBuyerSearchStrategyVersion: 'buyer-search-strategy/1.0.0' })
     const noEvidence = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/monitor-market-signals', marketBrief: brief.data.brief, strategy: strategy.data.strategy, signals: [], materialityPolicy: { minimumScore: 0.7 }, marketEvidence: base.marketEvidence, evidenceRefs: [] })
     expect(noEvidence.status).toBe('failed')
     const expired = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/monitor-market-signals', marketBrief: brief.data.brief, strategy: strategy.data.strategy, signals: [{ id: 'sig-expired', signalType: 'demand', state: 'CONFIRMED', score: 0.1, baselineScore: 0.1, statement: 'No change', evidenceRefs: ['ev-market'], observedAt: '2026-08-09T00:00:00+00:00', expiresAt: base.asOf }], materialityPolicy: { minimumScore: 0.7 }, marketEvidence: base.marketEvidence, evidenceRefs: evidence })
@@ -235,7 +279,7 @@ describe('Guanlan pure runtime core', () => {
 
   it('is stable when material signals are reordered', () => {
     const brief = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence })
-    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 } })
+    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 }, targetBuyerSearchStrategyVersion: 'buyer-search-strategy/1.0.0' })
     const signals = [
       { id: '信号-b', signalType: 'demand', state: 'CONFIRMED' as const, score: 0.95, baselineScore: 0.1, statement: 'B changed', evidenceRefs: ['ev-market'], observedAt: '2026-08-10T00:00:00+00:00' },
       { id: '信号-a', signalType: 'demand', state: 'CONFIRMED' as const, score: 0.9, baselineScore: 0.1, statement: 'A changed', evidenceRefs: ['ev-market'], observedAt: '2026-08-10T00:00:00+00:00' },

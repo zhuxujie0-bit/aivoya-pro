@@ -4,6 +4,7 @@ import {
   guanlanSkillInputSchema,
   guanlanSkillResultSchema,
   guanlanTargetMarketBriefVersionSchema,
+  buyerSearchStrategyVersionSchema,
   GUANLAN_SKILL_IDS,
   type GuanlanResearchObservation,
   type GuanlanSkillInput,
@@ -32,6 +33,10 @@ type InputWithProfile = InputPayload & {
   // Explicit caller-supplied market-brief output version (research only). The
   // core never hard-codes or derives it; anything else fails closed.
   targetMarketBriefVersion?: string
+  // Explicit caller-supplied strategy output version (design only). It is
+  // validated as a raw, opaque identity and never derived from clock or
+  // runtime state.
+  targetBuyerSearchStrategyVersion?: string
 }
 export type GuanlanCoreInput = InputWithProfile
 type IndexedEvidence = MarketSearchEvidenceDescriptor & { agentRef: AgentEvidenceRef }
@@ -47,10 +52,13 @@ export function prepareGuanlanSkill(input: GuanlanCoreInput): GuanlanSkillResult
     if (inputSkillId !== 'guanlan/research-target-market' && 'targetMarketBriefVersion' in runtimeInput) {
       throw new Error('GUANLAN_INPUT_INVALID:targetMarketBriefVersion is only accepted for guanlan/research-target-market')
     }
+    if (inputSkillId !== 'guanlan/design-buyer-search' && 'targetBuyerSearchStrategyVersion' in runtimeInput) {
+      throw new Error('GUANLAN_INPUT_INVALID:targetBuyerSearchStrategyVersion is only accepted for guanlan/design-buyer-search')
+    }
     // The profile payload is deliberately supplied by the caller and is never
     // synthesized from prose. Runtime metadata is validated separately so the
     // contract remains provider-neutral and serializable.
-    const { targetMarketBriefVersion, ...skillInput } = runtimeInput
+    const { targetMarketBriefVersion, targetBuyerSearchStrategyVersion, ...skillInput } = runtimeInput
     const parsed = guanlanSkillInputSchema.parse(skillInput)
     assertProfileBinding(profile, parsed)
     const evidence = indexEvidence(parsed.evidenceRefs, parsed.marketEvidence)
@@ -58,7 +66,10 @@ export function prepareGuanlanSkill(input: GuanlanCoreInput): GuanlanSkillResult
       const briefVersion = guanlanTargetMarketBriefVersionSchema.parse(targetMarketBriefVersion)
       return research(parsed, profile, evidence, briefVersion)
     }
-    if (parsed.skillId === 'guanlan/design-buyer-search') return design(parsed, profile, evidence)
+    if (parsed.skillId === 'guanlan/design-buyer-search') {
+      const strategyVersion = buyerSearchStrategyVersionSchema.parse(targetBuyerSearchStrategyVersion)
+      return design(parsed, profile, evidence, strategyVersion)
+    }
     return monitor(parsed, profile, evidence)
   } catch (error) {
     const requestedSkillId = (input as { skillId?: unknown }).skillId
@@ -97,6 +108,7 @@ function design(
   input: Extract<InputPayload, { skillId: 'guanlan/design-buyer-search' }>,
   profile: ProductQualificationProfile,
   evidence: Map<string, IndexedEvidence>,
+  strategyVersion: string,
 ): GuanlanSkillResult {
   const stale = staleEvidence(evidence, input.asOf)
   if (stale.size > 0) return stopped(input.skillId, 'MARKET_EVIDENCE_STALE', ['market evidence is stale for strategy compilation'])
@@ -126,7 +138,7 @@ function design(
     budgets: { maxResults: input.policy.maxResults, maxProviderCalls: input.policy.maxProviderCalls, maxCredits: input.policy.maxCredits },
     deduplicationKeys: ['DOMAIN'],
   }
-  const strategy = createBuyerSearchStrategy({ profile, marketBrief: brief, evidence: [...evidence.values()], asOf: input.asOf, version: 'buyer-search-strategy/1.0.0', freshness: freshnessFor(input.asOf, evidence, input.policy.freshnessWindowDays), draft })
+  const strategy = createBuyerSearchStrategy({ profile, marketBrief: brief, evidence: [...evidence.values()], asOf: input.asOf, version: strategyVersion, freshness: freshnessFor(input.asOf, evidence, input.policy.freshnessWindowDays), draft })
   return result('guanlan/design-buyer-search', 'completed', { kind: 'strategy', strategy }, evidenceRefs(evidence), ['lieying/discover-buyers'])
 }
 
