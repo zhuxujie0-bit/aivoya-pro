@@ -14,6 +14,7 @@
     "packages/memory",
     "packages/api-client",
     "packages/agent-contracts",
+    "packages/agent-ports",
     "packages/agent-portable-runtime",
     "packages/buyer-qualification",
     "apps/web",
