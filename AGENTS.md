@@ -17,7 +17,9 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 - `npm run lint` — ESLint
 - `npm test` — Vitest (jsdom; config in `vite.config.test.ts`)
 - `npm run validate --workspace @aivoya/agent-contracts` — validate all Aivoya agent manifests, skills, schemas, fixtures, tool boundaries, and workflow handoffs
-- `npm run db:generate` / `db:migrate` / `db:studio` — Prisma client generate / migrate dev / studio
+- `npm run db:generate` / `db:migrate` / `db:deploy` — Prisma client generate / migrate dev / migrate deploy. There is no `db:studio` script. **Migrations must authenticate as `aivoya_migrator`**, not the least-privilege `aivoya_app` role that `DATABASE_URL` carries, so pass the migrator URL explicitly:
+  `DATABASE_URL="$DATABASE_DIRECT_URL" npm run db:deploy`. Running them with the app role fails with `permission denied for schema public`. This mirrors the test fixture, which invokes Prisma with `env: { DATABASE_URL: urls.migrator }` (`packages/database/src/testing/postgres16-fixture.ts:164`)
+- `npm run infra:up` / `infra:wait` / `infra:down` — start the Compose stack and bootstrap runtime roles / wait for readiness / tear down
 - `npm run dev:whatsapp` — WhatsApp worker entry (`src/server/whatsapp-worker-entry.ts`, uses whatsapp-web.js)
 - LinkedIn sidecar: `cd linkedin-sidecar && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100`
 
@@ -40,7 +42,7 @@ Without provider env vars the app serves **demo data** — this is by design, do
 - `LINKEDIN_PROVIDER=live` enables real LinkedIn (otherwise demo); `LINKEDIN_SIDECAR_URL=http://127.0.0.1:8100`, `LINKEDIN_SYNC_INTERVAL_SECONDS=300`
 - `WHATSAPP_ATTACHMENT_ROOT` — where inbound WhatsApp media is stored on disk (default `<WHATSAPP_SESSION_ROOT>/attachments`); bytes are served via `GET /api/v1/attachments/:id/content`
 - `LINKEDIN_ATTACHMENT_ROOT` — where inbound LinkedIn message media (files/photos) downloaded at sync time is stored (default `.linkedin-attachments/`); same content route. LinkedIn CDN URLs expire — only bytes are persisted, never URLs
-- After changing `prisma/schema.prisma`: run `npm run db:migrate` (or at minimum `db:generate`).
+- After changing `prisma/schema.prisma`: run `DATABASE_URL="$DATABASE_DIRECT_URL" npm run db:migrate` (or at minimum `db:generate`). See the migrator-role note under Commands.
 
 ## Conventions
 

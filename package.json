@@ -49,7 +49,7 @@
     "db:validate": "npm run db:validate --workspace @aivoya/database --if-present",
     "db:bootstrap-roles": "npm run db:bootstrap-roles --workspace @aivoya/database",
     "db:migrate-legacy-roles": "npm run db:migrate-legacy-roles --workspace @aivoya/database",
-    "infra:up": "docker compose up -d --wait && npm run db:bootstrap-roles",
+    "infra:up": "docker compose up -d && docker compose up -d --wait postgres redis minio mailpit && npm run db:bootstrap-roles",
     "infra:down": "docker compose down",
     "infra:wait": "node scripts/wait-for-infra.mjs"
   },
