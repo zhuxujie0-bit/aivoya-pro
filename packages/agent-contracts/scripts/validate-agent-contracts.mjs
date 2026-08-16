@@ -6,6 +6,8 @@ import Ajv2020 from "ajv/dist/2020.js"
 import addFormats from "ajv-formats"
 import { parse as parseYaml } from "yaml"
 
+import { registerAivoyaKeywords } from "./ajv-keywords.mjs"
+
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const expectedStages = new Set([1, 2, 3, 4, 5, 6, 7])
 
@@ -107,6 +109,7 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
   const sharedSchemas = await Promise.all(sharedSchemaFiles.map((name) => json(path.join(contractsRoot, name))))
   const ajv = new Ajv2020({ allErrors: true, strict: true })
   addFormats(ajv)
+  registerAivoyaKeywords(ajv)
   for (const schema of sharedSchemas) {
     if (!ajv.validateSchema(schema)) fail("INVALID_SHARED_SCHEMA", formatAjvErrors(ajv.errors))
     ajv.addSchema(schema)

@@ -1,0 +1,46 @@
+{
+  "adapterId": "xiwei.extraction/1",
+  "fingerprint": "84112dd8564f2d96ccd35d9a723dc9e9dda41774c4fda9d0d57a82db822af200",
+  "canonicalJson": {
+    "adapterId": "xiwei.extraction/1",
+    "modelVersion": "xiwei-extraction-model/1",
+    "promptVersion": "xiwei-extraction-prompt/1",
+    "capturedAt": "2026-08-02T00:00:00.000Z",
+    "sourceId": "44444444-4444-4444-8444-444444444444",
+    "observations": [
+      {
+        "criterion": "identity.canonicalName",
+        "assertionKind": "VALUE",
+        "value": "Aurora 5000",
+        "reason": "The datasheet names the product.",
+        "confidence": 0.95,
+        "segmentIds": [
+          "seg-name"
+        ]
+      },
+      {
+        "criterion": "capabilities.oem",
+        "assertionKind": "VALUE",
+        "value": true,
+        "reason": "The datasheet states OEM support.",
+        "confidence": 0.9,
+        "segmentIds": [
+          "seg-oem"
+        ]
+      }
+    ],
+    "segments": [
+      {
+        "segmentId": "seg-name",
+        "evidenceId": "e1000000-0000-4000-8000-000000000001",
+        "knowledgeVersionId": "88888888-8888-4888-8888-888888888881"
+      },
+      {
+        "segmentId": "seg-oem",
+        "evidenceId": "e1000000-0000-4000-8000-000000000002",
+        "knowledgeVersionId": "88888888-8888-4888-8888-888888888882"
+      }
+    ],
+    "warnings": []
+  }
+}

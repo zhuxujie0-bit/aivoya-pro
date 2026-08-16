@@ -29,21 +29,21 @@ async function replace(root, relativePath, before, after) {
 test("validates the complete eight-agent, twenty-four-skill library", async () => {
   const result = await validateAgentContracts({ root: packageRoot })
 
-  assert.deepEqual(result, { agentCount: 8, skillCount: 24, fixtureCount: 48, sharedSchemaCount: 10 })
+  assert.deepEqual(result, { agentCount: 8, skillCount: 24, fixtureCount: 48, sharedSchemaCount: 12 })
 })
 
-test("requires explicit exclusions in every completed product qualification profile", async () => {
+test("requires completed build-profile results to use the V2.2 profile reference contract", async () => {
   await withContractCopy(async (root) => {
     await replace(
       root,
       "agents/xiwei/skills/build-product-profile/fixtures/success.json",
-      '"exclusions": {',
-      '"removed_exclusions": {',
+      '"artifact_type": "product_qualification_profile_ref"',
+      '"artifact_type": "product_qualification_profile"',
     )
 
     await assert.rejects(
       validateAgentContracts({ root }),
-      /FIXTURE_SCHEMA_INVALID.*build-product-profile.*exclusions/,
+      /FIXTURE_SCHEMA_INVALID.*build-product-profile.*artifact_type/,
     )
   })
 })

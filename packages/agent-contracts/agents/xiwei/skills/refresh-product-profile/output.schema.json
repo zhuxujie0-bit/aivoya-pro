@@ -2,6 +2,449 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "xiwei/refresh-product-profile output",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" }
-  ]
+    {
+      "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json"
+    },
+    {
+      "type": "object",
+      "if": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "completed"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "artifact",
+              "diff",
+              "summary"
+            ],
+            "properties": {
+              "artifact": {
+                "$ref": "#/$defs/profile_ref"
+              },
+              "diff": {
+                "$ref": "#/$defs/diff_ref"
+              },
+              "summary": {
+                "$ref": "#/$defs/summary"
+              }
+            }
+          },
+          "next_handoffs": {
+            "type": "array",
+            "maxItems": 1,
+            "items": {
+              "const": "xiwei/build-product-profile"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "if": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "needs_review"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "proposal",
+              "review_reasons",
+              "summary"
+            ],
+            "properties": {
+              "proposal": {
+                "$ref": "#/$defs/proposal_ref"
+              },
+              "diff": {
+                "$ref": "#/$defs/diff_ref"
+              },
+              "review_reasons": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 50,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              },
+              "summary": {
+                "$ref": "#/$defs/summary"
+              }
+            }
+          },
+          "next_handoffs": {
+            "type": "array",
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "if": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "stopped"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/stop_data"
+          },
+          "next_handoffs": {
+            "type": "array",
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "if": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "const": "failed"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "maxProperties": 0
+          },
+          "next_handoffs": {
+            "type": "array",
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "opaque_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "stop_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reason_code",
+        "summary"
+      ],
+      "properties": {
+        "reason_code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "summary": {
+          "$ref": "#/$defs/summary"
+        }
+      }
+    },
+    "artifact_ref_base": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_id",
+        "artifact_type",
+        "schema_version",
+        "version",
+        "fingerprint"
+      ],
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "artifact_type": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "string"
+        },
+        "version": {
+          "$ref": "#/$defs/opaque_version"
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "profile_ref": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/artifact_ref_base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "artifact_type": {
+              "const": "product_qualification_profile_ref"
+            },
+            "schema_version": {
+              "const": "product-qualification-profile-v2-2/1"
+            }
+          }
+        }
+      ]
+    },
+    "proposal_ref": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/artifact_ref_base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "artifact_type": {
+              "const": "product_profile_proposal"
+            },
+            "schema_version": {
+              "const": "xiwei-product-profile-proposal/1"
+            }
+          }
+        }
+      ]
+    },
+    "diff_ref": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/artifact_ref_base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "artifact_type": {
+              "const": "product_profile_diff"
+            },
+            "schema_version": {
+              "const": "xiwei-product-profile-diff/1"
+            }
+          }
+        }
+      ]
+    },
+    "bundle_ref": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/artifact_ref_base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "artifact_type": {
+              "const": "product_evidence_bundle"
+            },
+            "schema_version": {
+              "const": "xiwei-product-evidence-bundle/1"
+            }
+          }
+        }
+      ]
+    },
+    "recalibration_ref": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/artifact_ref_base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "artifact_type": {
+              "const": "approved_recalibration"
+            },
+            "schema_version": {
+              "const": "xiwei-approved-recalibration/1"
+            }
+          }
+        }
+      ]
+    },
+    "predecessor_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profile_version_id",
+        "profile_version",
+        "profile_fingerprint",
+        "semantic_fingerprint"
+      ],
+      "properties": {
+        "profile_version_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "profile_version": {
+          "$ref": "#/$defs/opaque_version"
+        },
+        "profile_fingerprint": {
+          "$ref": "#/$defs/sha256"
+        },
+        "semantic_fingerprint": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "evidence_descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "tenant_id",
+        "reference_kind"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "tenant_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "reference_kind": {
+          "enum": [
+            "KNOWLEDGE_EVIDENCE",
+            "CANONICAL_EXTERNAL",
+            "LEGACY_SCOPED"
+          ]
+        }
+      }
+    },
+    "proposal_draft": {
+      "allOf": [
+        {
+          "$ref": "https://aivoya.local/agent-contracts/product-qualification-profile-v2-2.schema.json"
+        },
+        {
+          "not": {
+            "type": "object",
+            "properties": {
+              "profile_fingerprint": true
+            },
+            "required": [
+              "profile_fingerprint"
+            ]
+          }
+        }
+      ]
+    },
+    "proposal_content": {
+      "title": "xiwei refresh product profile proposal (xiwei-product-profile-proposal/1)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "target_profile_version",
+        "effective_at",
+        "draft",
+        "evidence_descriptors",
+        "review_reasons",
+        "predecessor",
+        "source_bundles"
+      ],
+      "properties": {
+        "operation": {
+          "const": "refresh-product-profile"
+        },
+        "target_profile_version": {
+          "$ref": "#/$defs/opaque_version"
+        },
+        "effective_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "draft": {
+          "$ref": "#/$defs/proposal_draft"
+        },
+        "evidence_descriptors": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/evidence_descriptor"
+          }
+        },
+        "review_reasons": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "predecessor": {
+          "$ref": "#/$defs/predecessor_ref"
+        },
+        "source_bundles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "x-aivoya-uniqueBy": "artifact_id",
+          "items": {
+            "$ref": "#/$defs/bundle_ref"
+          }
+        },
+        "approved_recalibration": {
+          "$ref": "#/$defs/recalibration_ref"
+        }
+      }
+    }
+  }
 }

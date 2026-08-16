@@ -6,6 +6,8 @@ import test from "node:test"
 import Ajv2020 from "ajv/dist/2020.js"
 import addFormats from "ajv-formats"
 
+import { registerAivoyaKeywords } from "../scripts/ajv-keywords.mjs"
+
 import {
   AGENT_IDS,
   AGENT_SKILL_IDS,
@@ -91,6 +93,7 @@ async function manifestRegistry() {
 async function compiledContract(id) {
   const ajv = new Ajv2020({ allErrors: true, strict: true })
   addFormats(ajv)
+  registerAivoyaKeywords(ajv)
   const contractRoot = path.join(packageRoot, "contracts")
   for (const file of await readdir(contractRoot)) {
     if (file.endsWith(".schema.json")) {

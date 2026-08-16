@@ -2,49 +2,14 @@
   "status": "completed",
   "skill_id": "xiwei/build-product-profile",
   "data": {
-    "artifact_id": "artifact-xiwei-build-product-profile",
-    "artifact_type": "product_qualification_profile",
-    "summary": "Completed build-product-profile with traceable evidence.",
-    "profile": {
-      "version": "1.0.0",
-      "product_id": "industrial-bearing-001",
-      "status": "proposed",
-      "canonical_names": ["industrial bearing"],
-      "synonyms": ["precision bearing"],
-      "hs_codes": ["848210"],
-      "applications": ["industrial motion systems"],
-      "technical_requirements": ["documented load rating"],
-      "required_capabilities": ["export-grade quality traceability"],
-      "compatible_alternatives": ["adjacent bearing assemblies"],
-      "exclusions": {
-        "products": ["consumer toy bearings"],
-        "buyer_types": ["freight forwarder"],
-        "geographies": [],
-        "applications": ["unapproved medical implants"]
-      },
-      "buyer_archetypes": ["industrial distributor", "equipment OEM"],
-      "commercial_envelope": {
-        "minimum_order_quantity": 100,
-        "target_annual_volume": 1200,
-        "price_position": "mid-market"
-      },
-      "operational_constraints": {
-        "maximum_lead_time_days": 45,
-        "supported_geographies": ["US"],
-        "capacity_notes": "Subject to confirmed production slot."
-      },
-      "approved_claim_ids": ["claim-quality-traceability"],
-      "evidence_refs": [
-        {
-          "id": "ev-xiwei-build-product-profile",
-          "source_type": "human",
-          "source_id": "source-xiwei-build-product-profile",
-          "claim": "Validated evidence supports product_qualification_profile.",
-          "captured_at": "2026-08-07T03:00:00Z",
-          "confidence": 0.9
-        }
-      ]
-    }
+    "artifact": {
+      "artifact_id": "artifact-xiwei-build-product-profile",
+      "artifact_type": "product_qualification_profile_ref",
+      "schema_version": "product-qualification-profile-v2-2/1",
+      "version": "profile/2026-08-13",
+      "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "summary": "Completed build-product-profile with traceable evidence."
   },
   "evidence_refs": [
     {
