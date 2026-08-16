@@ -187,7 +187,18 @@ export interface PortResponseEnvelope<TResponse> {
 
 export interface PortBackend {
   readonly providerKey: string
-  fetch(requestFingerprint: string, portId: PortId): Promise<Record<string, unknown> | undefined>
+  /**
+   * The request is passed alongside its fingerprint because the two backend families need
+   * different things: a `recorded` backend looks the answer up by fingerprint and ignores the
+   * request, while a generating `fake` derives the answer from the request and ignores the
+   * fingerprint. Handing over only the fingerprint would make the second kind impossible to write
+   * without a side channel.
+   */
+  fetch(
+    requestFingerprint: string,
+    portId: PortId,
+    request: unknown,
+  ): Promise<Record<string, unknown> | undefined>
 }
 
 /**
@@ -306,7 +317,7 @@ export async function invokePort<TRequest, TResponse>(
   }
 
   const requestFingerprint = computePortRequestFingerprint(port, context, request)
-  const raw = await backend.fetch(requestFingerprint, port.portId)
+  const raw = await backend.fetch(requestFingerprint, port.portId, request)
   if (raw === undefined) {
     throw new PortError('PORT_FIXTURE_NOT_FOUND', false, port.portId)
   }
