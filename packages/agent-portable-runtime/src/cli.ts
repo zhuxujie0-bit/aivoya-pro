@@ -184,10 +184,16 @@ export async function runPortableAgentCli(
   }
 }
 
+// Writes go straight to the process streams rather than through `console`.
+// `console.*` is a banned production sink (PRODUCTION_CONSOLE_CALL in
+// scripts/verify-phase-one-security.mjs), and a CLI entrypoint is not exempt.
+// Everything above this point already routes output through the injected
+// PortableAgentCliIo port, so this composition root is the only place that
+// touches a stream directly.
 async function main(): Promise<void> {
   process.exitCode = await runPortableAgentCli(process.argv.slice(2), {
-    stdout: (line) => console.log(line),
-    stderr: (line) => console.error(line),
+    stdout: (line) => { process.stdout.write(`${line}\n`) },
+    stderr: (line) => { process.stderr.write(`${line}\n`) },
   })
 }
 
