@@ -77,7 +77,10 @@ async function pairedZhibiInput(skill, fixture = "success") {
 test("validates the complete eight-agent, twenty-four-skill library", async () => {
   const result = await validateAgentContracts({ root: packageRoot })
 
-  assert.deepEqual(result, { agentCount: 8, skillCount: 24, fixtureCount: 48, sharedSchemaCount: 12 })
+  // 13, not 12: this branch adds contracts/zhibi-content.schema.json as a shared schema.
+  // The count is deliberately hardcoded so that adding a shared schema cannot pass unnoticed —
+  // it is a canary, and this is the intended way to answer it.
+  assert.deepEqual(result, { agentCount: 8, skillCount: 24, fixtureCount: 48, sharedSchemaCount: 13 })
 })
 
 test("requires completed build-profile results to use the V2.2 profile reference contract", async () => {
