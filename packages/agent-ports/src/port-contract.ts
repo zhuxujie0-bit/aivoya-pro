@@ -66,6 +66,10 @@ export function portSideEffect(portId: PortId): PortSideEffect {
 
 export type PortErrorCode =
   | 'PORT_ABORTED'
+  /** Generated content exceeded the word budget the request declared. */
+  | 'PORT_CONTENT_BUDGET_EXCEEDED'
+  /** Generated content asserted a claim outside the approved set. */
+  | 'PORT_CONTENT_CLAIM_NOT_APPROVED'
   | 'PORT_EVIDENCE_TAMPERED'
   | 'PORT_FIXTURE_NOT_FOUND'
   | 'PORT_FIXTURE_NOT_PROVIDER_SHAPED'
