@@ -126,7 +126,13 @@ export interface PortDefinition<TRequest, TResponse> {
   readonly requestSchema: z.ZodType<TRequest>
   /** The normalized domain value the Agent receives. Never the raw provider payload. */
   readonly responseSchema: z.ZodType<TResponse>
-  parseResponse(raw: Record<string, unknown>): TResponse
+  /**
+   * The request is passed back in because a raw payload is not always self-describing. A send
+   * response, for instance, only says which vendor produced it by accident of shape; the channel
+   * is already known from the request, and guessing it from the payload would be both fragile and
+   * unnecessary.
+   */
+  parseResponse(raw: Record<string, unknown>, request: TRequest): TResponse
 }
 
 export function definePort<TRequest, TResponse>(
@@ -306,7 +312,7 @@ export async function invokePort<TRequest, TResponse>(
     throw new PortError('PORT_TENANT_MISMATCH', false, port.portId)
   }
 
-  const parsed = port.responseSchema.safeParse(port.parseResponse(raw))
+  const parsed = port.responseSchema.safeParse(port.parseResponse(raw, request))
   if (!parsed.success) {
     // The parser produced something outside the frozen response contract. Fail rather than hand the
     // Agent a value its own contract says cannot exist.

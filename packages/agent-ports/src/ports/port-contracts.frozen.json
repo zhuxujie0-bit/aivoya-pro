@@ -1,4 +1,19 @@
 {
   "schemaVersion": 1,
-  "ports": []
+  "ports": [
+    {
+      "portId": "lead.read",
+      "requestVersion": "lead.read/request/1",
+      "responseVersion": "lead.read/response/1",
+      "fieldTruthSource": "owner-existing",
+      "contractFingerprint": "b834c5dea3e4c5dbd34f647ee0d94ae15a767d65056f93855f0f0d5984fb6c52"
+    },
+    {
+      "portId": "outreach.send",
+      "requestVersion": "outreach.send/request/1",
+      "responseVersion": "outreach.send/response/1",
+      "fieldTruthSource": "official-doc",
+      "contractFingerprint": "717bb1d78ebd014903539ac60cc4c032ebfdeeaef4d7524169055589a1ecf56a"
+    }
+  ]
 }
