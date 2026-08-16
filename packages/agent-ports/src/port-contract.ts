@@ -66,6 +66,7 @@ export function portSideEffect(portId: PortId): PortSideEffect {
 
 export type PortErrorCode =
   | 'PORT_ABORTED'
+  | 'PORT_EVIDENCE_TAMPERED'
   | 'PORT_FIXTURE_NOT_FOUND'
   | 'PORT_FIXTURE_NOT_PROVIDER_SHAPED'
   | 'PORT_IDEMPOTENCY_CONFLICT'

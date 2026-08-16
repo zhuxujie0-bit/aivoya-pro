@@ -23,6 +23,7 @@ import { CONTRACTED_PORTS, computePortContractFingerprint } from '../dist/index.
 const FIELD_TRUTH_SOURCES = {
   'lead.read': 'owner-existing',
   'outreach.send': 'official-doc',
+  'product.read-evidence': 'owner-existing',
 }
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')

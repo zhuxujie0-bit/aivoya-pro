@@ -14,6 +14,13 @@
       "responseVersion": "outreach.send/response/1",
       "fieldTruthSource": "official-doc",
       "contractFingerprint": "717bb1d78ebd014903539ac60cc4c032ebfdeeaef4d7524169055589a1ecf56a"
+    },
+    {
+      "portId": "product.read-evidence",
+      "requestVersion": "product.read-evidence/request/1",
+      "responseVersion": "product.read-evidence/response/1",
+      "fieldTruthSource": "owner-existing",
+      "contractFingerprint": "48968dbeab841c891f8b2c1cbddc5364bff4acb9de38690cefdcdc9d2724a484"
     }
   ]
 }

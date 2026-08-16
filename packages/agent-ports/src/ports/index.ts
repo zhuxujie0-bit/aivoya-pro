@@ -1,9 +1,11 @@
 import type { PortContractSummary } from '../port-contract.js'
 import { leadReadPort } from './lead-read.port.js'
 import { outreachSendPort } from './outreach-send.port.js'
+import { productReadEvidencePort } from './product-read-evidence.port.js'
 
 export * from './lead-read.port.js'
 export * from './outreach-send.port.js'
+export * from './product-read-evidence.port.js'
 
 /**
  * Every port whose field contract is frozen.
@@ -20,4 +22,5 @@ export * from './outreach-send.port.js'
 export const CONTRACTED_PORTS: readonly PortContractSummary[] = [
   leadReadPort,
   outreachSendPort,
+  productReadEvidencePort,
 ]
