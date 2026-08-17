@@ -54,6 +54,28 @@ const CANDIDATE_INCLUDE = {
   provenanceEvidence: { orderBy: { rawEvidenceId: 'asc' } },
 } satisfies PrismaTypes.BuyerDiscoveryCandidateInclude
 
+const RAW_EVIDENCE_SELECT = {
+  id: true,
+  tenantId: true,
+  providerId: true,
+  providerRecordId: true,
+  payload: true,
+  payloadSha256: true,
+  evidenceReferenceKind: true,
+  evidenceSourceType: true,
+  evidenceSourceId: true,
+  evidenceClaim: true,
+  evidenceCapturedAt: true,
+  evidenceObservedAt: true,
+  evidenceExpiresAt: true,
+  evidenceConfidence: true,
+  evidenceCritical: true,
+  retrievedAt: true,
+  observedAt: true,
+  sourceUri: true,
+  license: true,
+} satisfies PrismaTypes.BuyerDiscoveryRawEvidenceSelect
+
 export class DiscoveryStore {
   async persist(
     tx: PrismaTypes.TransactionClient,
@@ -160,6 +182,28 @@ export class DiscoveryStore {
       where: { discoveryRunId }, orderBy: { id: 'asc' }, include: CANDIDATE_INCLUDE,
     })
     return rows.map(hydrateCandidate)
+  }
+
+  async getCandidateSnapshot(
+    tx: PrismaTypes.TransactionClient,
+    candidateId: string,
+  ): Promise<{ candidate: CanonicalCandidateCompany; evidence: RawDiscoveryEvidence[] } | null> {
+    const row = await tx.buyerDiscoveryCandidate.findFirst({
+      where: { id: candidateId },
+      include: CANDIDATE_INCLUDE,
+    })
+    if (!row) return null
+
+    const candidate = hydrateCandidate(row)
+    const evidenceIds = candidateEvidenceIds(candidate)
+    const evidenceRows = await tx.buyerDiscoveryRawEvidence.findMany({
+      where: { tenantId: row.tenantId, id: { in: [...evidenceIds] } },
+      select: RAW_EVIDENCE_SELECT,
+    })
+    const evidence = evidenceRows
+      .map(hydrateRawEvidence)
+      .sort((left, right) => compareCodeUnits(left.id, right.id))
+    return { candidate, evidence }
   }
 
   async countCandidates(tx: PrismaTypes.TransactionClient, discoveryRunId: string): Promise<number> {
@@ -277,6 +321,58 @@ function hydrateRun(row: PrismaTypes.BuyerDiscoveryRunGetPayload<{ include: type
       rawEvidenceRefs: references(row.tenantId, request.evidenceLinks),
     })), warnings: row.warnings,
   })
+}
+
+function hydrateRawEvidence(
+  row: PrismaTypes.BuyerDiscoveryRawEvidenceGetPayload<{ select: typeof RAW_EVIDENCE_SELECT }>,
+): RawDiscoveryEvidence {
+  return rawDiscoveryEvidenceSchema.parse({
+    schemaVersion: 'discovery-evidence/raw-v1',
+    id: row.id,
+    tenantId: row.tenantId,
+    providerId: row.providerId,
+    providerRecordId: row.providerRecordId,
+    payload: row.payload,
+    payloadSha256: row.payloadSha256,
+    retrievedAt: row.retrievedAt.toISOString(),
+    ...(row.observedAt ? { observedAt: row.observedAt.toISOString() } : {}),
+    ...(row.sourceUri ? { sourceUri: row.sourceUri } : {}),
+    ...(row.license ? { license: row.license } : {}),
+    evidence: {
+      id: row.id,
+      tenantId: row.tenantId,
+      referenceKind: row.evidenceReferenceKind,
+      sourceType: row.evidenceSourceType,
+      sourceId: row.evidenceSourceId,
+      claim: row.evidenceClaim,
+      capturedAt: row.evidenceCapturedAt.toISOString(),
+      ...(row.evidenceObservedAt ? { observedAt: row.evidenceObservedAt.toISOString() } : {}),
+      ...(row.evidenceExpiresAt ? { expiresAt: row.evidenceExpiresAt.toISOString() } : {}),
+      confidence: row.evidenceConfidence,
+      critical: row.evidenceCritical,
+    },
+  })
+}
+
+function candidateEvidenceIds(candidate: CanonicalCandidateCompany): Set<string> {
+  const ids = new Set<string>()
+  const add = (references: readonly { rawEvidenceId: string }[]) => {
+    for (const reference of references) ids.add(reference.rawEvidenceId)
+  }
+  add(candidate.provenance.evidenceRefs)
+  for (const identity of candidate.providerIdentities) {
+    add(identity.evidenceRefs)
+    add(identity.provenance.evidenceRefs)
+    if (identity.derivation) add(identity.derivation.inputEvidenceRefs)
+    if (identity.contradiction) add(identity.contradiction.evidenceRefs)
+  }
+  for (const fact of candidate.facts) {
+    add(fact.evidenceRefs)
+    if (fact.derivation) add(fact.derivation.inputEvidenceRefs)
+    if (fact.contradiction) add(fact.contradiction.evidenceRefs)
+  }
+  for (const conflict of candidate.conflicts) add(conflict.evidenceRefs)
+  return ids
 }
 
 function hydrateCandidate(row: PrismaTypes.BuyerDiscoveryCandidateGetPayload<{ include: typeof CANDIDATE_INCLUDE }>): CanonicalCandidateCompany {

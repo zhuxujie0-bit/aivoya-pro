@@ -6,4 +6,8 @@ describe('DiscoveryStore', () => {
   it('exposes an explicit persistence boundary for canonical discovery artifacts', () => {
     expect(DiscoveryStore).toBeTypeOf('function')
   })
+
+  it('exposes an exact candidate snapshot read boundary', () => {
+    expect(DiscoveryStore.prototype.getCandidateSnapshot).toBeTypeOf('function')
+  })
 })

@@ -1,4 +1,5 @@
 import { readFile, readdir } from "node:fs/promises"
+import { createHash } from "node:crypto"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { isDeepStrictEqual } from "node:util"
@@ -11,6 +12,10 @@ import { registerAivoyaKeywords } from "./ajv-keywords.mjs"
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const expectedStages = new Set([1, 2, 3, 4, 5, 6, 7])
+const LIEYING_MODEL_VERSION = "qualification-v2.1/2.1.0"
+const LIEYING_MODEL_FINGERPRINT = "83a8e56d3168bd2067486ff22a71e98b246b63daa2d1508bad03c2a382556be7"
+const SHA256_PATTERN = /^[a-f0-9]{64}$/
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 function fail(code, detail) {
   throw new Error(`${code}: ${detail}`)
@@ -256,6 +261,221 @@ export function validateGuanlanOutputSemantics(skillId, output, normalizedInput)
   return issues
 }
 
+const LIEYING_COMPONENT_KEYS = [
+  "provider_identifiers",
+  "name_agreement",
+  "domain_agreement",
+  "phone_agreement",
+  "address_agreement",
+  "geography_agreement",
+  "operating_status",
+  "website_ownership",
+  "business_category",
+]
+
+function deeplyEqual(left, right) {
+  if (Object.is(left, right)) return true
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right)
+      && left.length === right.length
+      && left.every((value, index) => deeplyEqual(value, right[index]))
+  }
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false
+  const leftKeys = Object.keys(left)
+  const rightKeys = Object.keys(right)
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every((key) => Object.hasOwn(right, key) && deeplyEqual(left[key], right[key]))
+}
+
+function stableCanonicalValue(value) {
+  if (Array.isArray(value)) return value.map(stableCanonicalValue)
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stableCanonicalValue(value[key])]))
+  }
+  return value
+}
+
+function computeCanonicalFingerprint(value) {
+  return createHash("sha256").update(JSON.stringify(stableCanonicalValue(value)), "utf8").digest("hex")
+}
+
+function duplicateIds(values) {
+  const seen = new Set()
+  const duplicates = new Set()
+  for (const value of values ?? []) {
+    if (seen.has(value)) duplicates.add(value)
+    seen.add(value)
+  }
+  return [...duplicates]
+}
+
+function validateLieyingEvaluationEvidence(evaluation, envelopeEvidenceIds, label, issues) {
+  if (!evaluation || typeof evaluation !== "object") return
+  for (const [field, values] of [
+    ["supportingEvidenceIds", evaluation.supportingEvidenceIds],
+    ["ignoredEvidenceIds", evaluation.ignoredEvidenceIds],
+  ]) {
+    const duplicates = duplicateIds(values)
+    if (duplicates.length > 0) issues.push(`duplicate ${label} ${field}: ${duplicates.join(",")}`)
+    for (const id of values ?? []) {
+      if (!envelopeEvidenceIds.has(id)) issues.push(`unresolved ${label} ${field} id: ${id}`)
+    }
+  }
+  const components = evaluation.components ?? []
+  const componentKeys = components.map((component) => component?.key)
+  if (JSON.stringify(componentKeys) !== JSON.stringify(LIEYING_COMPONENT_KEYS)) {
+    issues.push(`${label} components must use the fixed nine keys in order`)
+  }
+  for (const component of components) {
+    const refs = component?.evidenceRefs ?? []
+    const refDuplicates = duplicateIds(refs)
+    if (refDuplicates.length > 0) issues.push(`duplicate ${label} component evidence id: ${refDuplicates.join(",")}`)
+    for (const id of refs) {
+      if (!envelopeEvidenceIds.has(id)) {
+        issues.push(label === "top-level evaluation"
+          ? `unresolved component evidence id (${label}): ${id}`
+          : `unresolved ${label} evidence id: ${id}`)
+      }
+    }
+    const ignored = component?.ignoredEvidence ?? []
+    const ignoredDuplicates = duplicateIds(ignored.map((entry) => entry?.id))
+    if (ignoredDuplicates.length > 0) issues.push(`duplicate ${label} component ignored evidence id: ${ignoredDuplicates.join(",")}`)
+    for (const entry of ignored) {
+      if (!envelopeEvidenceIds.has(entry?.id)) issues.push(`unresolved ${label} component ignored evidence id: ${entry?.id}`)
+    }
+  }
+  for (const gap of evaluation.evidenceGaps ?? []) {
+    const refs = gap?.evidenceRefs ?? []
+    const duplicates = duplicateIds(refs)
+    if (duplicates.length > 0) issues.push(`duplicate ${label} gap evidence id: ${duplicates.join(",")}`)
+    for (const id of refs) {
+      if (!envelopeEvidenceIds.has(id)) issues.push(`unresolved ${label} gap evidence id: ${id}`)
+    }
+  }
+  for (const conflict of evaluation.conflicts ?? []) {
+    const ids = conflict?.evidenceIds ?? []
+    const duplicates = duplicateIds(ids)
+    if (duplicates.length > 0) issues.push(`duplicate ${label} conflict evidence id: ${duplicates.join(",")}`)
+    for (const id of ids) {
+      if (!envelopeEvidenceIds.has(id)) issues.push(`unresolved ${label} conflict evidence id: ${id}`)
+    }
+  }
+  for (const fact of evaluation.unmappedFacts ?? []) {
+    const refs = fact?.evidenceRefs ?? []
+    const duplicates = duplicateIds(refs)
+    if (duplicates.length > 0) issues.push(`duplicate ${label} unmapped fact evidence id: ${duplicates.join(",")}`)
+    for (const id of refs) {
+      if (!envelopeEvidenceIds.has(id)) issues.push(`unresolved ${label} unmapped fact evidence id: ${id}`)
+    }
+  }
+}
+
+export function validateLieyingVerifyOutputSemantics(skillId, output) {
+  if (skillId !== "lieying/verify-company-identity") return []
+  const issues = []
+  const envelopeEvidenceRefs = output?.evidence_refs ?? []
+  const duplicateEnvelopeIds = duplicateIds(envelopeEvidenceRefs.map((ref) => ref.id))
+  if (duplicateEnvelopeIds.length > 0) issues.push(`duplicate envelope evidence id: ${duplicateEnvelopeIds.join(",")}`)
+  const evidenceIds = new Set(envelopeEvidenceRefs.map((ref) => ref.id))
+  const data = output?.data
+  if (!data || typeof data !== "object") return ["data must be an object"]
+  if (output.status === "completed" || output.status === "needs_review") {
+    if (envelopeEvidenceRefs.length === 0) issues.push("successful verification must project evidence")
+    if (output.status === "completed" && JSON.stringify(output.next_handoffs ?? []) !== JSON.stringify(["lieying/enrich-buyer-contacts"])) {
+      issues.push("completed verification requires the enrich-buyer-contacts output intent")
+    }
+    if (output.status === "needs_review" && (output.next_handoffs ?? []).length > 0) {
+      issues.push("review verification cannot hand off")
+    }
+    const artifact = output.status === "completed" ? data.artifact : data.reviewArtifact
+    const artifactEvidenceValues = artifact?.evidenceIds ?? []
+    const duplicateArtifactIds = duplicateIds(artifactEvidenceValues)
+    if (duplicateArtifactIds.length > 0) issues.push(`duplicate artifact evidence id: ${duplicateArtifactIds.join(",")}`)
+    if (artifactEvidenceValues.length === 0) issues.push("successful verification artifact must project evidence")
+    const artifactEvidenceIds = new Set(artifactEvidenceValues)
+    const evaluation = data.evaluation
+    if (!UUID_PATTERN.test(artifact?.tenantId ?? "")) issues.push("artifact tenant identity must be a UUID")
+    if (artifact?.artifactType !== (output.status === "completed" ? "verified_company_identity" : "company_identity_review")) {
+      issues.push("artifact type does not match verification state")
+    }
+    if (artifact?.schemaVersion !== (output.status === "completed" ? "verified-company-identity/v1" : "company-identity-review/v1")) {
+      issues.push("artifact schema version does not match verification state")
+    }
+    if (artifact?.scoringModelVersion !== LIEYING_MODEL_VERSION) issues.push("artifact scoring model version mismatch")
+    if (artifact?.scoringModelFingerprint !== LIEYING_MODEL_FINGERPRINT) issues.push("artifact scoring model fingerprint mismatch")
+    for (const [label, value] of [
+      ["artifact fingerprint", artifact?.fingerprint],
+      ["artifact content fingerprint", artifact?.contentFingerprint],
+      ["candidate fingerprint", data.candidateFingerprint],
+      ["artifact candidate fingerprint", artifact?.candidateFingerprint],
+    ]) {
+      if (typeof value !== "string" || !SHA256_PATTERN.test(value)) issues.push(`${label} must be a lowercase SHA-256 fingerprint`)
+    }
+    if (artifact && typeof artifact === "object") {
+      const contentPayload = { ...artifact }
+      for (const identityField of ["artifactId", "artifactType", "schemaVersion", "version", "fingerprint", "contentFingerprint", "tenantId", "entityId"]) {
+        delete contentPayload[identityField]
+      }
+      const recomputed = computeCanonicalFingerprint(contentPayload)
+      if (artifact.fingerprint !== recomputed || artifact.contentFingerprint !== recomputed) {
+        issues.push("artifact fingerprints do not match canonical content")
+      }
+    }
+    const evidenceTenants = new Set(envelopeEvidenceRefs.map((ref) => ref.tenant_id).filter((tenantId) => typeof tenantId === "string"))
+    if (evidenceTenants.size > 0 && (evidenceTenants.size !== 1 || !evidenceTenants.has(artifact?.tenantId))) {
+      issues.push("artifact and envelope tenant identity mismatch")
+    }
+    if (artifact?.candidateId !== data.candidateId) issues.push("artifact candidate identity mismatch")
+    if (artifact?.candidateFingerprint !== data.candidateFingerprint) issues.push("artifact candidate fingerprint mismatch")
+    if (output.status === "completed" && artifact?.resolvedCompanyId !== data.resolvedCompanyId) issues.push("verified artifact resolved company mismatch")
+    if (output.status === "completed" && artifact?.entityId !== data.resolvedCompanyId) issues.push("verified artifact entity mismatch")
+    if (output.status === "needs_review" && artifact?.entityId !== data.candidateId) issues.push("review artifact entity must remain the Candidate")
+    if (artifact?.evaluation && !deeplyEqual(artifact.evaluation, evaluation)) {
+      issues.push("artifact evaluation must match top-level evaluation")
+    }
+    if (data.identityStrength !== evaluation?.identityStrength) issues.push("top-level evaluation score mismatch")
+    if (data.evidenceCoverage !== evaluation?.evidenceCoverage) issues.push("top-level evaluation coverage mismatch")
+    if (data.evidenceConfidence !== evaluation?.evidenceConfidence) issues.push("top-level evaluation confidence mismatch")
+    for (const id of artifactEvidenceValues) {
+      if (!evidenceIds.has(id)) issues.push(`unresolved artifact evidence id: ${id}`)
+    }
+    validateLieyingEvaluationEvidence(evaluation, evidenceIds, "top-level evaluation", issues)
+    validateLieyingEvaluationEvidence(artifact?.evaluation, evidenceIds, "artifact evaluation", issues)
+    if (artifactEvidenceIds.size !== evidenceIds.size || [...artifactEvidenceIds].some((id) => !evidenceIds.has(id))) {
+      issues.push("artifact and envelope evidence closure mismatch")
+    }
+  }
+  if (output.status === "stopped" || output.status === "failed") {
+    if ((output.evidence_refs ?? []).length > 0) issues.push("stopped and failed verification cannot project evidence")
+    if ((output.next_handoffs ?? []).length > 0) issues.push("stopped and failed verification cannot hand off")
+    if (Object.keys(data).some((key) => !["reasonCode", "summary"].includes(key))) issues.push("terminal verification data cannot carry identity artifacts")
+  }
+  return issues
+}
+
+export function validateLieyingVerifyInputSemantics(skillId, input) {
+  if (skillId !== "lieying/verify-company-identity") return []
+  const ids = input?.data?.candidate_artifact?.raw_evidence_ids
+  if (!Array.isArray(ids) || ids.length === 0) return ["candidate raw_evidence_ids must be non-empty"]
+  if (new Set(ids).size !== ids.length) return ["candidate raw_evidence_ids must be unique"]
+  const sorted = [...ids].sort()
+  const issues = ids.some((id, index) => id !== sorted[index])
+    ? ["candidate raw_evidence_ids must be sorted by UTF-16 code units"]
+    : []
+  const declaredEvidenceIds = (input?.evidence_refs ?? []).map((ref) => ref.id)
+  if (new Set(declaredEvidenceIds).size !== declaredEvidenceIds.length) issues.push("input evidence_refs must be unique")
+  const declaredSorted = [...declaredEvidenceIds].sort()
+  if (JSON.stringify(declaredSorted) !== JSON.stringify(sorted)) issues.push("candidate raw_evidence_ids must exactly close input evidence_refs")
+  const tenantId = input?.data?.candidate_artifact?.tenant_id
+  if (tenantId) {
+    const tenantById = new Map((input.evidence_refs ?? []).map((ref) => [ref.id, ref.tenant_id]))
+    if ([...new Set(tenantById.values())].some((refTenantId) => refTenantId !== tenantId)) {
+      issues.push("candidate and input evidence tenant lineage mismatch")
+    }
+  }
+  return issues
+}
+
 function canReach(graph, starts, goal) {
   const queue = [...starts]
   const visited = new Set()
@@ -379,6 +599,25 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
           }
           const semanticIssues = validateGuanlanOutputSemantics(skillId, fixture, normalizedInput)
           if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
+        }
+        if (skillId === "lieying/verify-company-identity") {
+          const semanticIssues = validateLieyingVerifyOutputSemantics(skillId, fixture)
+          if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
+          const artifact = fixture.status === "completed" ? fixture.data?.artifact : fixture.data?.reviewArtifact
+          if (artifact && Array.isArray(fixture.evidence_refs) && fixture.evidence_refs.length > 0) {
+            const inputSemanticIssues = validateLieyingVerifyInputSemantics(skillId, {
+              data: {
+                candidate_artifact: {
+                  tenant_id: artifact.tenantId,
+                  raw_evidence_ids: artifact.evidenceIds,
+                },
+              },
+              evidence_refs: fixture.evidence_refs,
+            })
+            if (inputSemanticIssues.length > 0) {
+              fail("FIXTURE_INPUT_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${inputSemanticIssues.join("; ")}`)
+            }
+          }
         }
         if (fixture.skill_id !== skillId) fail("FIXTURE_SKILL_MISMATCH", `${skillId}/${fixtureFile}`)
         if (fixtureFile === "success.json" && fixture.status !== "completed") fail("INVALID_SUCCESS_FIXTURE", skillId)

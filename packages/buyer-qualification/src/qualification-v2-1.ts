@@ -10,6 +10,10 @@ import {
   type QualificationV21Signal,
   type QualificationV2Evidence,
 } from '@aivoya/contracts'
+import {
+  QUALIFICATION_V21_COMPANY_IDENTITY_COMPONENTS,
+  scoreCompanyIdentityV21,
+} from './company-identity-evaluator.js'
 
 export const QUALIFICATION_V21_MODEL_VERSION = 'qualification-v2.1/2.1.0' as const
 
@@ -44,18 +48,6 @@ const TIMING_COMPONENTS = Object.freeze([
   ['supplier_change_potential', 10, 'supplierChangePotential'],
 ] as const)
 
-const IDENTITY_COMPONENTS = Object.freeze([
-  ['provider_identifiers', 15, 'providerIdentifiers'],
-  ['name_agreement', 10, 'nameAgreement'],
-  ['domain_agreement', 20, 'domainAgreement'],
-  ['phone_agreement', 10, 'phoneAgreement'],
-  ['address_agreement', 10, 'addressAgreement'],
-  ['geography_agreement', 5, 'geographyAgreement'],
-  ['operating_status', 15, 'operatingStatus'],
-  ['website_ownership', 10, 'websiteOwnership'],
-  ['business_category', 5, 'businessCategory'],
-] as const)
-
 const CONTACT_COMPONENTS = Object.freeze([
   ['purchasing_influence', 25, 'purchasingInfluence'],
   ['seniority', 15, 'seniority'],
@@ -70,7 +62,7 @@ const MODEL_CONFIGURATION = Object.freeze({
   pillarWeights: QUALIFICATION_V21_PILLAR_WEIGHTS,
   product: PRODUCT_COMPONENTS,
   timing: TIMING_COMPONENTS,
-  identity: IDENTITY_COMPONENTS,
+  identity: QUALIFICATION_V21_COMPANY_IDENTITY_COMPONENTS,
   contact: CONTACT_COMPONENTS,
   coverage: {
     OBSERVED: 1,
@@ -120,7 +112,7 @@ export function evaluateQualificationV21(rawInput: QualificationV21Input): Quali
   const dimensions = {
     buyerProductFit: scoreDimension('buyerProductFit', PRODUCT_COMPONENTS, input.signals.buyerProductFit, evidenceById, expiredIds),
     purchaseTiming: scoreDimension('purchaseTiming', TIMING_COMPONENTS, input.signals.purchaseTiming, evidenceById, expiredIds),
-    companyIdentity: scoreDimension('companyIdentity', IDENTITY_COMPONENTS, input.signals.companyIdentity, evidenceById, expiredIds),
+    companyIdentity: scoreCompanyIdentityV21(input.signals.companyIdentity, evidenceById, expiredIds),
     contactConfidence: scoreDimension('contactConfidence', CONTACT_COMPONENTS, input.signals.contactConfidence, evidenceById, expiredIds),
   }
   const auxiliaryGaps = [
@@ -468,7 +460,7 @@ function ignoredRefsForAuxiliaryFacts(
 function signalForComponent(input: QualificationV21Input, pillar: Pillar, key: string): QualificationV21Signal {
   const definitions = pillar === 'buyerProductFit' ? PRODUCT_COMPONENTS
     : pillar === 'purchaseTiming' ? TIMING_COMPONENTS
-      : pillar === 'companyIdentity' ? IDENTITY_COMPONENTS
+      : pillar === 'companyIdentity' ? QUALIFICATION_V21_COMPANY_IDENTITY_COMPONENTS
         : CONTACT_COMPONENTS
   const property = definitions.find(([criterion]) => criterion === key)?.[2]
   if (!property) throw new Error(`QUALIFICATION_V21_COMPONENT_NOT_FOUND:${pillar}:${key}`)

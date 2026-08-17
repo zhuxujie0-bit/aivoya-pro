@@ -51,6 +51,35 @@ describe('DiscoveryStore PostgreSQL persistence', () => {
       ]))
   })
 
+  it('reads the exact tenant-scoped candidate evidence snapshot and replays it identically', async () => {
+    const fixture = discoveryFixture(tenantId, '-snapshot')
+    await withTenantTransaction(context(), (tx) => store.persist(tx, context(), fixture))
+
+    const first = await withTenantTransaction(context(), (tx) => store.getCandidateSnapshot(tx, fixture.candidates[0]!.id))
+    const second = await withTenantTransaction(context(), (tx) => store.getCandidateSnapshot(tx, fixture.candidates[0]!.id))
+    const expectedEvidence = [...fixture.evidence].sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0)
+
+    expect(first).toEqual({ candidate: fixture.candidates[0], evidence: expectedEvidence })
+    expect(second).toEqual(first)
+  })
+
+  it('returns only the candidate evidence closure, excluding unrelated raw evidence', async () => {
+    const fixture = discoveryFixture(tenantId, '-closure')
+    const unrelated = createRawDiscoveryEvidence({
+      tenantId, providerId: 'unrelated-provider', providerRecordId: 'unrelated-record', payload: { unrelated: true },
+      retrievedAt: '2026-08-10T00:00:00.000Z', evidence: {
+        tenantId, referenceKind: 'canonical', sourceType: 'public_web', sourceId: 'unrelated-record',
+        claim: 'Unrelated evidence must not leak into a candidate snapshot.', capturedAt: '2026-08-10T00:00:00.000Z', confidence: 0.2,
+      },
+    })
+    await withTenantTransaction(context(), (tx) => store.persist(tx, context(), {
+      ...fixture, evidence: [...fixture.evidence, unrelated],
+    }))
+
+    await expect(withTenantTransaction(context(), (tx) => store.getCandidateSnapshot(tx, fixture.candidates[0]!.id)))
+      .resolves.toEqual({ candidate: fixture.candidates[0], evidence: [...fixture.evidence].sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0) })
+  })
+
   it('binds a completed discovery run to its durable request', async () => {
     const fixture = discoveryFixture(tenantId, '-bound')
     const discoveryRequestId = await createDiscoveryRequest(tenantId, '-bound')
@@ -140,6 +169,31 @@ describe('DiscoveryStore PostgreSQL persistence', () => {
     } })
     const outsiderContext: TenantTransactionContext = { tenantId: outsider.id, actorId, requestId: randomUUID() }
     await expect(withTenantTransaction(outsiderContext, (tx) => store.getRun(tx, fixture.run.id))).resolves.toBeNull()
+    await expect(withTenantTransaction(outsiderContext, (tx) => store.getCandidateSnapshot(tx, fixture.candidates[0]!.id))).resolves.toBeNull()
+  })
+
+  it('lets the worker role read an exact snapshot while rejecting discovery writes', async () => {
+    const fixture = discoveryFixture(tenantId, '-worker-read')
+    await withTenantTransaction(context(), (tx) => store.persist(tx, context(), fixture))
+    const worker = createDatabaseClient(getPostgres16Fixture().urls.worker)
+    try {
+      const snapshot = await worker.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`
+        await tx.$queryRaw`SELECT set_config('app.actor_id', ${actorId}, true)`
+        await tx.$queryRaw`SELECT set_config('app.request_id', ${randomUUID()}, true)`
+        return store.getCandidateSnapshot(tx, fixture.candidates[0]!.id)
+      })
+      expect(snapshot).toEqual({
+        candidate: fixture.candidates[0],
+        evidence: [...fixture.evidence].sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+      })
+      await expect(worker.buyerDiscoveryCandidate.create({ data: {
+        id: `candidate-company:${'f'.repeat(64)}`, tenantId, discoveryRunId: fixture.run.id,
+        fingerprint: 'f'.repeat(64), discoveredAt: new Date('2026-08-10T00:01:00.000Z'), warnings: [],
+      } })).rejects.toThrow()
+    } finally {
+      await worker.$disconnect()
+    }
   })
 
   it('grants discovery authoring only to the app role and read access to the worker role', async () => {
