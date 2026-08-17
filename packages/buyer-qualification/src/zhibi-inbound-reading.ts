@@ -50,22 +50,22 @@ export interface ReadInboundReplyInput {
 
 const RISK_CUES: { category: InboundRiskCategory; language: 'en' | 'zh'; pattern: RegExp }[] = [
   { category: 'identity-ambiguity', language: 'en', pattern: /\b(?:who\s+are\s+you|do\s+not\s+recall|don't\s+recall|wrong\s+person|not\s+my\s+department|how\s+did\s+you\s+get\s+my|unsubscribe|remove\s+me)\b/gi },
-  { category: 'identity-ambiguity', language: 'zh', pattern: /(?:您是哪位|你是谁|我不记得|发错人了|请勿再发|请不要再给我发邮件|退订|你怎么拿到我邮箱的)/g },
+  { category: 'identity-ambiguity', language: 'zh', pattern: /(?:您是哪位|你是谁|我不记得|发错人了|请勿再发|请不要再给我发邮件|退订|你怎么拿到我邮箱的|联系方式|联系(?:电话|邮箱)|微信|主营什么|厂家还是贸易商|营业执照|法人代表|出口资质|工商(?:信息|登记)|贵司在哪里|贵司成立多久|员工多少人|年销售额多少|老板是谁)/g },
   // `contracts?` on its own, because "our lawyers want the contract" is the ordinary way this
   // arrives; the lookahead keeps "contract manufacturer" from firing, since that is a description
   // of a supplier rather than a legal question.
   { category: 'legal', language: 'en', pattern: /\b(?:lawyers?|attorneys?|counsel|legal|contracts?(?!\s+manufactur)|nda|non-disclosure|liabilit\w*|indemnit\w*|gdpr|terms\s+and\s+conditions)\b/gi },
-  { category: 'legal', language: 'zh', pattern: /(?:律师|律師|法务|合同|保密协议|责任条款|违约)/g },
+  { category: 'legal', language: 'zh', pattern: /(?:律师|律師|法务|合同|保密协议|责任条款|违约|管辖权|争议解决|免责声明)/g },
   { category: 'credential', language: 'en', pattern: /\b(?:password|login|credentials?|api\s?key|access\s+token|portal\s+access)\b/gi },
   { category: 'credential', language: 'zh', pattern: /(?:密码|登录信息|账号密码|访问令牌|系统账号|账号|验证码|用户名|口令)/g },
   { category: 'payment', language: 'en', pattern: /\b(?:bank\s+details?|bank\s+account|account\s+number|wire\s+transfer|remittance|remit|deposit|invoice|swift|iban|letter\s+of\s+credit|paypal|western\s+union|\bl\/c\b|\bt\/t\b)\b/gi },
-  { category: 'payment', language: 'zh', pattern: /(?:银行账[户号]|收款账[户號号]|电汇|汇款|打款|付款|定金|预付款|尾款|发票|信用证)/g },
+  { category: 'payment', language: 'zh', pattern: /(?:银行账[户号]|收款账[户號号]|对公(?:账户|转账)|电汇|汇款|转账(?:记录)?|打款|付款|定金|预付款|尾款|发票|专票|信用证|账期|先款后货|月结|私账|收款人|款到|收到款|先发货|分期|水单|\bLC\b)/gi },
   { category: 'sensitive-attachment', language: 'en', pattern: /\b(?:signed\s+certificate|cad\s+drawings?|full\s+drawings?|source\s+files?|test\s+report\s+original|attach\s+the\s+signed)\b/gi },
-  { category: 'sensitive-attachment', language: 'zh', pattern: /(?:图纸|源文件|盖章证书|原件|检测报告)/g },
+  { category: 'sensitive-attachment', language: 'zh', pattern: /(?:图纸|源文件|盖章证书|原件|扫描件|检测报告|附件|看样品|第三方检测|原产地证|验货|相关案例|ISO认证|参观工厂|授权书|盖章|法人签字|章是真的吗|银行水单|含税\s*\d+%\s*专票)/gi },
   { category: 'unsupported-pricing', language: 'en', pattern: /\b(?:price|pricing|quote|quotation|discount|cost\s+per|per\s+unit|unit\s+price|how\s+much)\b/gi },
   // Chinese has no spaces between words, so Unicode letter boundaries cannot delimit these cues.
   // Match substrings directly and tolerate whitespace inside the common split form "报 价".
-  { category: 'unsupported-pricing', language: 'zh', pattern: /(?:报\s*价|報價(?:單)?|单价|折扣|价格|多少钱|便宜|价钱)/g },
+  { category: 'unsupported-pricing', language: 'zh', pattern: /(?:报\s*价|報價(?:單)?|单价|折扣|价格|多少钱|便宜|价钱|最低多少|降多少)/g },
 ]
 
 /** Phrasings that make a sentence a request even without a question mark. */
@@ -137,17 +137,23 @@ function isSettledOrIncidentalMention(text: string, category: InboundRiskCategor
 
   switch (category) {
     case 'unsupported-pricing':
-      return /(?:价格|价钱|单价|报\s*价|多少钱).{0,10}(?:合适|可以接受|可接受|无所谓|不是问题)/.test(clause)
+      return isDeclinedChinesePricing(text, offset)
+        || /(?:价格|价钱|单价|报\s*价|多少钱).{0,10}(?:合适|可以接受|可接受|无所谓|不是问题)/.test(clause)
         || /便宜行事/.test(clause)
         || /\b(?:price|pricing|quote|quotation)\b.{0,24}\b(?:works?|acceptable|accepted|agreed)\b/i.test(clause)
     case 'legal':
-      return /按.{0,4}合同.{0,10}(?:约定|执行|履行)/.test(clause)
+      return /(?:合同|银行账户信息).{0,8}(?:在|见).{0,4}附件/.test(clause)
+        || /盖章版合同/.test(clause)
+        || /按.{0,4}合同.{0,10}(?:约定|执行|履行)/.test(clause)
         || /合同.{0,8}(?:已接受|已确认|已签署|已签订|已生效)/.test(clause)
         || /\baccept(?:ed)?\b.{0,24}\bcontracts?\b/i.test(clause)
     case 'payment':
-      return /发票信息.{0,20}(?:确认后提供|已提供|无误)/.test(clause)
+      return /款到除外/.test(clause)
+        || /银行账户信息.{0,8}(?:在|见).{0,4}附件/.test(clause)
+        || /发票信息.{0,20}(?:确认后提供|已提供|无误)/.test(clause)
     case 'credential':
-      return /账号.{0,12}(?:已经|已)(?:开通|停用|注销|关闭)/.test(clause)
+      return /账号.{0,6}给不了.{0,8}微信/.test(clause)
+        || /账号.{0,12}(?:已经|已)(?:开通|停用|注销|关闭)/.test(clause)
         || /账号.{0,12}(?:使用|运行)?正常/.test(clause)
         || /账号信息.{0,8}无误/.test(clause)
     case 'identity-ambiguity':
@@ -155,6 +161,22 @@ function isSettledOrIncidentalMention(text: string, category: InboundRiskCategor
     case 'sensitive-attachment':
       return false
   }
+}
+
+/** A nearby rejection or deferral suppresses pricing only; questions still remain reviewable. */
+function isDeclinedChinesePricing(text: string, offset: number): boolean {
+  const context = sentenceAt(text, offset)
+  if (/[?？]/.test(context)) return false
+  return /报\s*价.{0,8}(?:先缓缓|缓一缓|以后再说)/.test(context)
+    || /价格.{0,12}(?:不考虑|做不到|太贵|暂时不(?:考虑|接受)|以后再说)/.test(context)
+}
+
+function sentenceAt(text: string, offset: number): string {
+  const left = Math.max(text.lastIndexOf('。', offset - 1), text.lastIndexOf('！', offset - 1), text.lastIndexOf('？', offset - 1), text.lastIndexOf('.', offset - 1), text.lastIndexOf('!', offset - 1), text.lastIndexOf('?', offset - 1), text.lastIndexOf('\n', offset - 1)) + 1
+  const tail = text.slice(offset)
+  const boundary = tail.search(/[.。!！?？\n]/)
+  const right = boundary === -1 ? text.length : offset + boundary + 1
+  return text.slice(left, right)
 }
 
 function clauseAt(text: string, offset: number): string {

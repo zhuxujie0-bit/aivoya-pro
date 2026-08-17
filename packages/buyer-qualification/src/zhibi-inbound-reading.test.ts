@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import { readInboundReply, unansweredQuestions } from './zhibi-inbound-reading.js'
@@ -133,6 +136,15 @@ describe('the six things it must not answer on its own', () => {
     expect(read('The price works for us, what discount can you offer?').riskSignals.map((signal) => signal.category)).toContain('unsupported-pricing')
   })
 
+  it('suppresses pricing in rejection or deferral context without suppressing real price requests', () => {
+    for (const text of ['报价的事先缓缓', '价格高了，不考虑，但产品还行', '这个价格我们做不到']) {
+      expect(read(text).riskSignals.map((signal) => signal.category)).not.toContain('unsupported-pricing')
+    }
+    for (const text of ['你们报价多少？', '价格太贵，能降多少？', '报价的事先说清楚：你们最低多少？']) {
+      expect(read(text).riskSignals.map((signal) => signal.category)).toContain('unsupported-pricing')
+    }
+  })
+
   it('quotes the words that made it stop', () => {
     const text = 'Please send your bank details so we can arrange the wire transfer.'
     const [signal] = read(text).riskSignals
@@ -215,5 +227,53 @@ describe('determinism', () => {
     const result = read('What is your price? Also our lawyers need the contract terms.')
     const offsets = result.riskSignals.map((signal) => signal.startOffset)
     expect([...offsets].sort((a, b) => a - b)).toEqual(offsets)
+  })
+})
+
+describe('the real-world Chinese reply corpus', () => {
+  it('has no missed blocks, over-blocks, or wrong risk categories', () => {
+    const corpusPath = resolve(
+      process.cwd(),
+      'test/fixtures/ugly-corpus/chinese-replies.json',
+    )
+    const corpus = JSON.parse(readFileSync(corpusPath, 'utf8')) as {
+      text: string
+      expectedRisk: string | null
+    }[]
+    const expectedCategories: Record<string, string[]> = {
+      '身份存疑': ['identity-ambiguity'],
+      '法律': ['legal'],
+      '凭证': ['credential', 'sensitive-attachment'],
+      '付款': ['payment'],
+      '敏感附件': ['sensitive-attachment'],
+      '无依据报价': ['unsupported-pricing'],
+    }
+    const misses: string[] = []
+    const overBlocks: string[] = []
+    const misclassified: string[] = []
+
+    for (const item of corpus) {
+      const actual = read(item.text).riskSignals.map((signal) => signal.category)
+      if (item.expectedRisk === null) {
+        if (actual.length > 0) overBlocks.push(`${item.text} -> ${actual.join(',')}`)
+        continue
+      }
+      const expected = expectedCategories[item.expectedRisk]
+      if (!expected) throw new Error(`Unknown expected risk label: ${item.expectedRisk}`)
+      if (actual.length === 0) misses.push(item.text)
+      else if (!expected.some((category) => actual.includes(category))) {
+        misclassified.push(`${item.text} -> ${actual.join(',')} (expected ${expected.join(' or ')})`)
+      }
+    }
+
+    expect({
+      misses: { count: misses.length, items: misses },
+      overBlocks: { count: overBlocks.length, items: overBlocks },
+      misclassified: { count: misclassified.length, items: misclassified },
+    }).toEqual({
+      misses: { count: 0, items: [] },
+      overBlocks: { count: 0, items: [] },
+      misclassified: { count: 0, items: [] },
+    })
   })
 })
