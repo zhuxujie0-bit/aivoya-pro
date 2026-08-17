@@ -68,16 +68,24 @@ const DESIGN = [
   ] },
 ]
 
-/** Cross-family adversarial review, which is a separate axis from whether the code runs. */
+/**
+ * Cross-family adversarial review, which is a separate axis from whether the code runs.
+ *
+ * Hand-written, and therefore the part of this file most able to drift. It drifted once already:
+ * 复盘 sat here as `0C / 0I ✓` after a review that had covered one slice of one Skill, and stayed
+ * that way while the other two Skills were built from nothing. A later review found two Importants.
+ * A count that is only ever revised upward is not a count. Each entry now carries the commit it was
+ * measured against, so a stale one can be spotted instead of believed.
+ */
 const REVIEW = {
-  xiwei: '0C · 4 Important',
-  guanlan: '1 Critical · 3 Important',
-  lieying: '重做后待复检',
-  zhiyin: '0C / 0I ✓',
-  zhibi: '0C，Important 已修待复检',
-  shouheng: '2 Critical · 7 Important',
-  feishu: '未复核',
-  fupan: '0C / 0I ✓',
+  xiwei: '复检进行中（上一份报告已随 /tmp 丢失）',
+  guanlan: '1 Critical · 5 Important · 1 Minor  @8eef7a1',
+  lieying: '2 Critical · 3 Important · 4 Minor  @4ce221c',
+  zhiyin: '0C / 0I ✓  @08-17 17:25，其后代码变动未核',
+  zhibi: '1 Critical · 6 Important · 1 Minor  @3943ca0',
+  shouheng: '自查 4 条已修，换家复核未做  @97600c8',
+  feishu: '3 Critical · 3 Important · 2 Minor  @7814cf1（Q6 已修 @e2cebfe）',
+  fupan: '0C · 2 Important · 5 Minor  @38f0fd6',
 }
 
 const runtime = join(WT, 'zhibi-baseline-20260817', 'packages', 'agent-portable-runtime', 'dist', 'index.js')
@@ -212,6 +220,13 @@ for (const agent of DESIGN) {
 
 line('═')
 console.log(`  ${total} 个 Skill：跑通 ${running} · 未接入或无模块 ${unbuilt} · 本次测不了（工作树忙）${busy}`)
-console.log('  达成条件 4（每 Agent 一条 0C/0I 换家复核）：知音 ✓ 复盘 ✓ 其余进行中')
+// Counted from the table above rather than asserted, so it cannot say ✓ for an Agent whose entry
+// says otherwise. That is the disagreement that let 2/8 stand while it was not true.
+{
+  const clear = Object.entries(REVIEW).filter(([, verdict]) => verdict.includes('0C / 0I ✓'))
+  const label = clear.length === 0 ? '无' : clear.map(([agent]) => agent).join(' ')
+  console.log(`  达成条件 4（每 Agent 一条 0C/0I 换家复核）：${clear.length}/8 —— ${label}`)
+  console.log('  「跑通」＝模块被注入真实注册表后能用仓库用例答出来。不等于产品里有东西在装配它——目前没有。')
+}
 line('═')
 console.log()
