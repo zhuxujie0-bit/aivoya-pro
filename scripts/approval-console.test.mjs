@@ -205,6 +205,39 @@ test('existing invalid Keychain entries are never overwritten and show recovery 
   assert.equal(decisions(dir).length, 0)
 })
 
+test('the console is not blocked by the public-key copy it wrote itself', async () => {
+  // Recovering from a bad key pair means clearing the Keychain entries, because they are never
+  // overwritten. The run after that used to find the display copy this console leaves in the queue,
+  // read it as half of a leftover key pair, and refuse to create anything — naming no file, so
+  // there was nothing to act on. The queue would stay unusable for good.
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  await run(['--dir', dir], `${HUMAN}\ns\n`)
+  assert.ok(existsSync(join(dir, 'console-public-key.pem')))
+
+  writeFileSync(join(dir, '.test-keychain.json'), JSON.stringify({}), { mode: 0o600 })
+
+  const result = await run(['--dir', dir], `${HUMAN}\na\nchecked\n24\n`)
+  assert.equal(result.code, 0)
+  assert.doesNotMatch(result.stdout, /不完整的旧密钥文件/)
+  assert.match(result.stdout, /已在 macOS 钥匙串生成审批台签名密钥对/)
+  assert.equal(decisions(dir).length, 1)
+})
+
+test('a genuinely half-present legacy key pair is refused, and the file is named', async () => {
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  // A real leftover public key: no display-copy notice, so it is not this console's own artifact.
+  writeFileSync(join(dir, 'console-public-key.pem'), generateKeyPairSync('ed25519').publicKey
+    .export({ type: 'spki', format: 'pem' }).toString())
+
+  const result = await run(['--dir', dir], `${HUMAN}\na\nchecked\n24\n`)
+  assert.equal(result.code, 0)
+  assert.match(result.stdout, /不完整的旧密钥文件/)
+  assert.match(result.stdout, /rm .*console-public-key\.pem/)
+  assert.equal(decisions(dir).length, 0)
+})
+
 test('a request whose id is a path decides nothing and writes nowhere', async () => {
   // A review supplied a pending record with an id of ../../../tmp/whatever. A person approved it in
   // the ordinary way and the decision landed outside the queue, while the request still showed as

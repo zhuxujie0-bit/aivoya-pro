@@ -51,6 +51,22 @@ const PUBLIC_KEY_NOTICE = [
   '# Verification never reads this file; the trust anchor is read only from macOS Keychain.',
 ].join('\n')
 
+/**
+ * Whether the public-key file in the queue is the copy this console writes for reading.
+ *
+ * It has to be asked, because that copy and a genuine leftover key file are the same path. Without
+ * the question the console deadlocks itself: clear the Keychain entries to recover from a bad pair
+ * and the next run finds its own display copy, reads it as half of a legacy pair, and refuses to
+ * create anything — with a message naming no file.
+ */
+function isDisplayCopy(path) {
+  try {
+    return readFileSync(path, 'utf8').includes('DISPLAY COPY ONLY')
+  } catch {
+    return false
+  }
+}
+
 function explainKeychainRecovery(problem) {
   console.log(`${RED}${problem}${RESET}`)
   console.log(`${YELLOW}不会覆盖现有条目。请确认无需保留旧审批密钥后，手动删除这两个钥匙串条目再重开审批台：${RESET}`)
@@ -90,10 +106,12 @@ async function consoleSigningKey(contracts, ask) {
     }
   } else {
     const hasLegacyPrivate = existsSync(PRIVATE_KEY_PATH)
-    const hasLegacyPublic = existsSync(PUBLIC_KEY_PATH)
+    const hasLegacyPublic = existsSync(PUBLIC_KEY_PATH) && !isDisplayCopy(PUBLIC_KEY_PATH)
     if (hasLegacyPrivate || hasLegacyPublic) {
       if (!hasLegacyPrivate || !hasLegacyPublic) {
         console.log(`${RED}发现不完整的旧密钥文件，已拒绝导入。${RESET}`)
+        console.log(`${YELLOW}确认无需保留后删除它，再重开审批台：${RESET}`)
+        console.log(`  rm ${hasLegacyPrivate ? PRIVATE_KEY_PATH : PUBLIC_KEY_PATH}`)
         return null
       }
       console.log(`${YELLOW}检测到旧版队列密钥。它们尚未被钥匙串信任。${RESET}`)
