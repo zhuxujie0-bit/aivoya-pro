@@ -78,7 +78,7 @@ const DESIGN = [
  * measured against, so a stale one can be spotted instead of believed.
  */
 const REVIEW = {
-  xiwei: '复检进行中（上一份报告已随 /tmp 丢失）',
+  xiwei: '0C · 5 Important · 3 Minor  @ef59a41',
   guanlan: '1 Critical · 5 Important · 1 Minor  @8eef7a1',
   lieying: '2 Critical · 3 Important · 4 Minor  @4ce221c',
   zhiyin: '0C / 0I ✓  @08-17 17:25，其后代码变动未核',
