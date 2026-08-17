@@ -1,0 +1,37 @@
+{
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "fupan",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444444",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "idempotencyKey": "fupan-fixture-completed",
+    "asOf": "2026-08-13T10:00:00.000Z"
+  },
+  "data": {
+    "schemaVersion": "normalized-outcome-source/v1",
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "sourceEventId": "event-1",
+    "sourceEventFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "leadId": null,
+    "contactId": null,
+    "campaignId": null,
+    "messageId": null,
+    "sequenceStepId": null,
+    "channel": "email",
+    "sourceOutcomeType": "OPENED",
+    "intentSignal": "NOT_APPLICABLE",
+    "language": "und",
+    "stopSequenceSignal": "UNKNOWN",
+    "confidence": 0.8,
+    "observedAt": "2026-08-13T10:00:00.000Z",
+    "manualOverrideEvidenceId": null,
+    "evidenceIds": ["e-1", "e-2"]
+  },
+  "evidenceRefs": [
+    { "id": "e-1", "tenantId": "11111111-1111-4111-8111-111111111111", "referenceKind": "interaction_event", "sourceType": "interaction_event", "sourceId": "event-1", "claim": "Normalized interaction event outcome.", "capturedAt": "2026-08-13T10:00:00.000Z", "confidence": 1 },
+    { "id": "e-2", "tenantId": "11111111-1111-4111-8111-111111111111", "referenceKind": "interaction_event", "sourceType": "interaction_event", "sourceId": "event-1", "claim": "Normalized interaction event outcome.", "capturedAt": "2026-08-13T10:00:00.000Z", "confidence": 1 }
+  ]
+}

@@ -2,27 +2,1150 @@
   "status": "completed",
   "skill_id": "fupan/attribute-outcomes",
   "data": {
-    "artifact_id": "artifact-fupan-attribute-outcomes",
-    "artifact_type": "outcome_attribution",
-    "summary": "Completed attribute-outcomes with traceable evidence."
+    "outcome_attribution": {
+      "schema_version": "outcome-attribution/v1",
+      "version": "attribution/1",
+      "fingerprint": "cdb24869fd52eed50d5828817d6533396ea6cf1395b11a0269b010bb99abbde8",
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "evaluated_at": "2026-08-13T10:00:00.000Z",
+      "window": {
+        "start": "2026-08-01T00:00:00.000Z",
+        "end": "2026-08-13T00:00:00.000Z"
+      },
+      "analysis_mode": "DESCRIPTIVE_ASSOCIATION",
+      "causal_claim_allowed": false,
+      "dataset": {
+        "dataset_kind": "SYNTHETIC_CONFORMANCE",
+        "exposure_count": 4,
+        "dataset_fingerprint": "9f9997ddc7c9b734f24274c52d65e3bc0027b7cee7572b62a3b01e9c019e794f"
+      },
+      "policy": {
+        "version": "policy/1",
+        "fingerprint": "9cad683018f56d07c5bfa6e8109fbe899138b8aa813e6a8d61d5cc884ef5a996",
+        "minimum_confirmed_sample": 2,
+        "required_dimensions": [
+          "buyerSegment",
+          "channel"
+        ],
+        "uncertainty_method": "DESCRIPTIVE_REASON_CODES"
+      },
+      "sample_ledger": {
+        "total_exposures": 4,
+        "confirmed_included": 4,
+        "unattributed": 0,
+        "missing_outcome": 0,
+        "unknown_outcome": 0,
+        "pending_review": 0,
+        "rejected_review": 0,
+        "historically_stale": 0
+      },
+      "outcome_counts": [
+        {
+          "outcome_type": "BOUNCE",
+          "count": 0
+        },
+        {
+          "outcome_type": "CLICKED",
+          "count": 2
+        },
+        {
+          "outcome_type": "COMPLAINT",
+          "count": 0
+        },
+        {
+          "outcome_type": "DELIVERED",
+          "count": 0
+        },
+        {
+          "outcome_type": "MEETING",
+          "count": 0
+        },
+        {
+          "outcome_type": "NO_RESPONSE",
+          "count": 1
+        },
+        {
+          "outcome_type": "OPENED",
+          "count": 0
+        },
+        {
+          "outcome_type": "POSITIVE_REPLY",
+          "count": 0
+        },
+        {
+          "outcome_type": "QUOTE",
+          "count": 0
+        },
+        {
+          "outcome_type": "REJECTION",
+          "count": 0
+        },
+        {
+          "outcome_type": "REPLIED",
+          "count": 2
+        },
+        {
+          "outcome_type": "UNKNOWN",
+          "count": 0
+        },
+        {
+          "outcome_type": "UNSUBSCRIBE",
+          "count": 0
+        },
+        {
+          "outcome_type": "WIN",
+          "count": 0
+        }
+      ],
+      "observations": [
+        {
+          "dimension": "buyerSegment",
+          "level": "segment-a",
+          "outcome_type": "CLICKED",
+          "denominator": 2,
+          "numerator": 1,
+          "observed_rate": 0.5,
+          "coverage": 0.5,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "buyerSegment",
+          "level": "segment-a",
+          "outcome_type": "REPLIED",
+          "denominator": 2,
+          "numerator": 2,
+          "observed_rate": 1,
+          "coverage": 0.5,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "buyerSegment",
+          "level": "segment-b",
+          "outcome_type": "CLICKED",
+          "denominator": 2,
+          "numerator": 1,
+          "observed_rate": 0.5,
+          "coverage": 0.5,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "buyerSegment",
+          "level": "segment-b",
+          "outcome_type": "NO_RESPONSE",
+          "denominator": 2,
+          "numerator": 1,
+          "observed_rate": 0.5,
+          "coverage": 0.5,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "channel",
+          "level": "email",
+          "outcome_type": "CLICKED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "channel",
+          "level": "email",
+          "outcome_type": "NO_RESPONSE",
+          "denominator": 4,
+          "numerator": 1,
+          "observed_rate": 0.25,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "channel",
+          "level": "email",
+          "outcome_type": "REPLIED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "contentVariant",
+          "level": "variant-a",
+          "outcome_type": "CLICKED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "contentVariant",
+          "level": "variant-a",
+          "outcome_type": "NO_RESPONSE",
+          "denominator": 4,
+          "numerator": 1,
+          "observed_rate": 0.25,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "contentVariant",
+          "level": "variant-a",
+          "outcome_type": "REPLIED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "evidenceQualityBand",
+          "level": "band-high",
+          "outcome_type": "CLICKED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "evidenceQualityBand",
+          "level": "band-high",
+          "outcome_type": "NO_RESPONSE",
+          "denominator": 4,
+          "numerator": 1,
+          "observed_rate": 0.25,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "evidenceQualityBand",
+          "level": "band-high",
+          "outcome_type": "REPLIED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "offer",
+          "level": "offer-1",
+          "outcome_type": "CLICKED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "offer",
+          "level": "offer-1",
+          "outcome_type": "NO_RESPONSE",
+          "denominator": 4,
+          "numerator": 1,
+          "observed_rate": 0.25,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "offer",
+          "level": "offer-1",
+          "outcome_type": "REPLIED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "productProfile",
+          "level": "profile-a",
+          "outcome_type": "CLICKED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "productProfile",
+          "level": "profile-a",
+          "outcome_type": "NO_RESPONSE",
+          "denominator": 4,
+          "numerator": 1,
+          "observed_rate": 0.25,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "productProfile",
+          "level": "profile-a",
+          "outcome_type": "REPLIED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "scheduleBucket",
+          "level": "weekday-am",
+          "outcome_type": "CLICKED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "scheduleBucket",
+          "level": "weekday-am",
+          "outcome_type": "NO_RESPONSE",
+          "denominator": 4,
+          "numerator": 1,
+          "observed_rate": 0.25,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "scheduleBucket",
+          "level": "weekday-am",
+          "outcome_type": "REPLIED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "scoreBand",
+          "level": "band-60-80",
+          "outcome_type": "CLICKED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "scoreBand",
+          "level": "band-60-80",
+          "outcome_type": "NO_RESPONSE",
+          "denominator": 4,
+          "numerator": 1,
+          "observed_rate": 0.25,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "scoreBand",
+          "level": "band-60-80",
+          "outcome_type": "REPLIED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "sequenceStep",
+          "level": "step-1",
+          "outcome_type": "CLICKED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "sequenceStep",
+          "level": "step-1",
+          "outcome_type": "NO_RESPONSE",
+          "denominator": 4,
+          "numerator": 1,
+          "observed_rate": 0.25,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        },
+        {
+          "dimension": "sequenceStep",
+          "level": "step-1",
+          "outcome_type": "REPLIED",
+          "denominator": 4,
+          "numerator": 2,
+          "observed_rate": 0.5,
+          "coverage": 1,
+          "uncertainty_reasons": []
+        }
+      ],
+      "missingness_by_field": [
+        {
+          "field": "buyerSegment",
+          "missing_count": 0,
+          "total_count": 4
+        },
+        {
+          "field": "channel",
+          "missing_count": 0,
+          "total_count": 4
+        },
+        {
+          "field": "contentVariant",
+          "missing_count": 0,
+          "total_count": 4
+        },
+        {
+          "field": "evidenceQualityBand",
+          "missing_count": 0,
+          "total_count": 4
+        },
+        {
+          "field": "offer",
+          "missing_count": 0,
+          "total_count": 4
+        },
+        {
+          "field": "productProfile",
+          "missing_count": 0,
+          "total_count": 4
+        },
+        {
+          "field": "scheduleBucket",
+          "missing_count": 0,
+          "total_count": 4
+        },
+        {
+          "field": "scoreBand",
+          "missing_count": 0,
+          "total_count": 4
+        },
+        {
+          "field": "sequenceStep",
+          "missing_count": 0,
+          "total_count": 4
+        }
+      ],
+      "exposure_lineage": [
+        {
+          "exposure_id": "exposure-e1",
+          "lead_id": "22222222-2222-4222-8222-222222222222",
+          "contact_id": "33333333-3333-4333-8333-333333333333",
+          "exposed_at": "2026-08-05T09:00:00.000Z",
+          "ledger_category": "CONFIRMED_INCLUDED",
+          "outcomes": [
+            {
+              "classified_outcome": {
+                "schema_version": "classified-outcome/v1",
+                "version": "outcome/1",
+                "fingerprint": "c6f2cedfe0c04211ef78a0e3437326a65de43af091f291c08281e584c6b8c952",
+                "tenant_id": "11111111-1111-4111-8111-111111111111",
+                "source_event_id": "event-e1",
+                "source_event_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+                "lead_id": "22222222-2222-4222-8222-222222222222",
+                "contact_id": "33333333-3333-4333-8333-333333333333",
+                "channel": "email",
+                "source_outcome_type": "REPLIED",
+                "outcome_type": "REPLIED",
+                "intent_signal": "POSITIVE",
+                "language": "und",
+                "stop_sequence_signal": "UNKNOWN",
+                "confidence": 1,
+                "observed_at": "2026-08-06T09:00:00.000Z",
+                "evidence_ids": [
+                  "evidence-e1"
+                ],
+                "review_required": false,
+                "review_reason_codes": []
+              },
+              "schema_version": "classified-outcome/v1",
+              "version": "outcome/1",
+              "fingerprint": "c6f2cedfe0c04211ef78a0e3437326a65de43af091f291c08281e584c6b8c952",
+              "outcome_type": "REPLIED",
+              "observed_at": "2026-08-06T09:00:00.000Z",
+              "review_resolution": "NOT_REQUIRED"
+            }
+          ],
+          "dimensions": {
+            "product_profile": {
+              "value": "profile-a",
+              "version": "profile/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "buyer_segment": {
+              "value": "segment-a",
+              "version": "segment-a/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "score_band": {
+              "value": "band-60-80",
+              "version": "band-60-80/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "evidence_quality_band": {
+              "value": "band-high",
+              "version": "band-high/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "offer": {
+              "value": "offer-1",
+              "version": "offer-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "content_variant": {
+              "value": "variant-a",
+              "version": "variant-a/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "sequence_step": {
+              "value": "step-1",
+              "version": "step-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "channel": {
+              "value": "email",
+              "version": "channel/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "schedule_bucket": {
+              "value": "weekday-am",
+              "version": "weekday-am/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          },
+          "dimension_bindings": [
+            {
+              "dimension": "buyerSegment",
+              "version": "segment-a/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "channel",
+              "version": "channel/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "contentVariant",
+              "version": "variant-a/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "evidenceQualityBand",
+              "version": "band-high/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "offer",
+              "version": "offer-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "productProfile",
+              "version": "profile/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "scheduleBucket",
+              "version": "weekday-am/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "scoreBand",
+              "version": "band-60-80/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "sequenceStep",
+              "version": "step-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ],
+          "approval": {
+            "id": "approval-e1",
+            "version": "approval/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "send": {
+            "id": "send-e1",
+            "version": "send/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "evidence_ids": [
+            "evidence-e1"
+          ],
+          "evidence_refs": [
+            {
+              "id": "evidence-e1",
+              "tenant_id": "11111111-1111-4111-8111-111111111111",
+              "reference_kind": "interaction_event",
+              "source_type": "interaction_event",
+              "source_id": "event-e1",
+              "claim": "Synthetic conformance interaction evidence.",
+              "captured_at": "2026-08-06T09:00:00.000Z",
+              "confidence": 1
+            }
+          ]
+        },
+        {
+          "exposure_id": "exposure-e2",
+          "lead_id": "22222222-2222-4222-8222-222222222222",
+          "contact_id": "33333333-3333-4333-8333-333333333333",
+          "exposed_at": "2026-08-05T09:00:00.000Z",
+          "ledger_category": "CONFIRMED_INCLUDED",
+          "outcomes": [
+            {
+              "classified_outcome": {
+                "schema_version": "classified-outcome/v1",
+                "version": "outcome/1",
+                "fingerprint": "95376b0c164dbd5dd8fd5bed97fbe0495960b3256a6c5fa10de72fd8025f92dd",
+                "tenant_id": "11111111-1111-4111-8111-111111111111",
+                "source_event_id": "event-e2",
+                "source_event_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+                "lead_id": "22222222-2222-4222-8222-222222222222",
+                "contact_id": "33333333-3333-4333-8333-333333333333",
+                "channel": "email",
+                "source_outcome_type": "CLICKED",
+                "outcome_type": "CLICKED",
+                "intent_signal": "NOT_APPLICABLE",
+                "language": "und",
+                "stop_sequence_signal": "UNKNOWN",
+                "confidence": 1,
+                "observed_at": "2026-08-06T09:00:00.000Z",
+                "evidence_ids": [
+                  "evidence-e2"
+                ],
+                "review_required": false,
+                "review_reason_codes": []
+              },
+              "schema_version": "classified-outcome/v1",
+              "version": "outcome/1",
+              "fingerprint": "95376b0c164dbd5dd8fd5bed97fbe0495960b3256a6c5fa10de72fd8025f92dd",
+              "outcome_type": "CLICKED",
+              "observed_at": "2026-08-06T09:00:00.000Z",
+              "review_resolution": "NOT_REQUIRED"
+            },
+            {
+              "classified_outcome": {
+                "schema_version": "classified-outcome/v1",
+                "version": "outcome/1",
+                "fingerprint": "a529b02ca480c19d697d7da1fa5585f44c680b85050c63a21b04efe2f99a0f24",
+                "tenant_id": "11111111-1111-4111-8111-111111111111",
+                "source_event_id": "event-e2",
+                "source_event_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+                "lead_id": "22222222-2222-4222-8222-222222222222",
+                "contact_id": "33333333-3333-4333-8333-333333333333",
+                "channel": "email",
+                "source_outcome_type": "REPLIED",
+                "outcome_type": "REPLIED",
+                "intent_signal": "POSITIVE",
+                "language": "und",
+                "stop_sequence_signal": "UNKNOWN",
+                "confidence": 1,
+                "observed_at": "2026-08-06T09:00:00.000Z",
+                "evidence_ids": [
+                  "evidence-e2"
+                ],
+                "review_required": false,
+                "review_reason_codes": []
+              },
+              "schema_version": "classified-outcome/v1",
+              "version": "outcome/1",
+              "fingerprint": "a529b02ca480c19d697d7da1fa5585f44c680b85050c63a21b04efe2f99a0f24",
+              "outcome_type": "REPLIED",
+              "observed_at": "2026-08-06T09:00:00.000Z",
+              "review_resolution": "NOT_REQUIRED"
+            }
+          ],
+          "dimensions": {
+            "product_profile": {
+              "value": "profile-a",
+              "version": "profile/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "buyer_segment": {
+              "value": "segment-a",
+              "version": "segment-a/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "score_band": {
+              "value": "band-60-80",
+              "version": "band-60-80/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "evidence_quality_band": {
+              "value": "band-high",
+              "version": "band-high/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "offer": {
+              "value": "offer-1",
+              "version": "offer-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "content_variant": {
+              "value": "variant-a",
+              "version": "variant-a/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "sequence_step": {
+              "value": "step-1",
+              "version": "step-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "channel": {
+              "value": "email",
+              "version": "channel/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "schedule_bucket": {
+              "value": "weekday-am",
+              "version": "weekday-am/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          },
+          "dimension_bindings": [
+            {
+              "dimension": "buyerSegment",
+              "version": "segment-a/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "channel",
+              "version": "channel/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "contentVariant",
+              "version": "variant-a/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "evidenceQualityBand",
+              "version": "band-high/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "offer",
+              "version": "offer-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "productProfile",
+              "version": "profile/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "scheduleBucket",
+              "version": "weekday-am/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "scoreBand",
+              "version": "band-60-80/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "sequenceStep",
+              "version": "step-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ],
+          "approval": {
+            "id": "approval-e2",
+            "version": "approval/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "send": {
+            "id": "send-e2",
+            "version": "send/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "evidence_ids": [
+            "evidence-e2"
+          ],
+          "evidence_refs": [
+            {
+              "id": "evidence-e2",
+              "tenant_id": "11111111-1111-4111-8111-111111111111",
+              "reference_kind": "interaction_event",
+              "source_type": "interaction_event",
+              "source_id": "event-e2",
+              "claim": "Synthetic conformance interaction evidence.",
+              "captured_at": "2026-08-06T09:00:00.000Z",
+              "confidence": 1
+            }
+          ]
+        },
+        {
+          "exposure_id": "exposure-e3",
+          "lead_id": "22222222-2222-4222-8222-222222222222",
+          "contact_id": "33333333-3333-4333-8333-333333333333",
+          "exposed_at": "2026-08-05T09:00:00.000Z",
+          "ledger_category": "CONFIRMED_INCLUDED",
+          "outcomes": [
+            {
+              "classified_outcome": {
+                "schema_version": "classified-outcome/v1",
+                "version": "outcome/1",
+                "fingerprint": "a1d3374800e37e1c16845029fd893456085b0c0c6c5277bae3e9eb181e5c4a66",
+                "tenant_id": "11111111-1111-4111-8111-111111111111",
+                "source_event_id": "event-e3",
+                "source_event_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+                "lead_id": "22222222-2222-4222-8222-222222222222",
+                "contact_id": "33333333-3333-4333-8333-333333333333",
+                "channel": "email",
+                "source_outcome_type": "NO_RESPONSE",
+                "outcome_type": "NO_RESPONSE",
+                "intent_signal": "NOT_APPLICABLE",
+                "language": "und",
+                "stop_sequence_signal": "UNKNOWN",
+                "confidence": 1,
+                "observed_at": "2026-08-06T09:00:00.000Z",
+                "evidence_ids": [
+                  "evidence-e3"
+                ],
+                "review_required": false,
+                "review_reason_codes": []
+              },
+              "schema_version": "classified-outcome/v1",
+              "version": "outcome/1",
+              "fingerprint": "a1d3374800e37e1c16845029fd893456085b0c0c6c5277bae3e9eb181e5c4a66",
+              "outcome_type": "NO_RESPONSE",
+              "observed_at": "2026-08-06T09:00:00.000Z",
+              "review_resolution": "NOT_REQUIRED"
+            }
+          ],
+          "dimensions": {
+            "product_profile": {
+              "value": "profile-a",
+              "version": "profile/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "buyer_segment": {
+              "value": "segment-b",
+              "version": "segment-b/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "score_band": {
+              "value": "band-60-80",
+              "version": "band-60-80/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "evidence_quality_band": {
+              "value": "band-high",
+              "version": "band-high/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "offer": {
+              "value": "offer-1",
+              "version": "offer-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "content_variant": {
+              "value": "variant-a",
+              "version": "variant-a/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "sequence_step": {
+              "value": "step-1",
+              "version": "step-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "channel": {
+              "value": "email",
+              "version": "channel/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "schedule_bucket": {
+              "value": "weekday-am",
+              "version": "weekday-am/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          },
+          "dimension_bindings": [
+            {
+              "dimension": "buyerSegment",
+              "version": "segment-b/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "channel",
+              "version": "channel/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "contentVariant",
+              "version": "variant-a/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "evidenceQualityBand",
+              "version": "band-high/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "offer",
+              "version": "offer-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "productProfile",
+              "version": "profile/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "scheduleBucket",
+              "version": "weekday-am/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "scoreBand",
+              "version": "band-60-80/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "sequenceStep",
+              "version": "step-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ],
+          "approval": {
+            "id": "approval-e3",
+            "version": "approval/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "send": {
+            "id": "send-e3",
+            "version": "send/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "evidence_ids": [
+            "evidence-e3"
+          ],
+          "evidence_refs": [
+            {
+              "id": "evidence-e3",
+              "tenant_id": "11111111-1111-4111-8111-111111111111",
+              "reference_kind": "interaction_event",
+              "source_type": "interaction_event",
+              "source_id": "event-e3",
+              "claim": "Synthetic conformance interaction evidence.",
+              "captured_at": "2026-08-06T09:00:00.000Z",
+              "confidence": 1
+            }
+          ]
+        },
+        {
+          "exposure_id": "exposure-e4",
+          "lead_id": "22222222-2222-4222-8222-222222222222",
+          "contact_id": "33333333-3333-4333-8333-333333333333",
+          "exposed_at": "2026-08-05T09:00:00.000Z",
+          "ledger_category": "CONFIRMED_INCLUDED",
+          "outcomes": [
+            {
+              "classified_outcome": {
+                "schema_version": "classified-outcome/v1",
+                "version": "outcome/1",
+                "fingerprint": "af592390f1976b710969a5262d915436c8c4aab56e1858933e26cf942187c941",
+                "tenant_id": "11111111-1111-4111-8111-111111111111",
+                "source_event_id": "event-e4",
+                "source_event_fingerprint": "1111111111111111111111111111111111111111111111111111111111111111",
+                "lead_id": "22222222-2222-4222-8222-222222222222",
+                "contact_id": "33333333-3333-4333-8333-333333333333",
+                "channel": "email",
+                "source_outcome_type": "CLICKED",
+                "outcome_type": "CLICKED",
+                "intent_signal": "NOT_APPLICABLE",
+                "language": "und",
+                "stop_sequence_signal": "UNKNOWN",
+                "confidence": 1,
+                "observed_at": "2026-08-06T09:00:00.000Z",
+                "evidence_ids": [
+                  "evidence-e4"
+                ],
+                "review_required": false,
+                "review_reason_codes": []
+              },
+              "schema_version": "classified-outcome/v1",
+              "version": "outcome/1",
+              "fingerprint": "af592390f1976b710969a5262d915436c8c4aab56e1858933e26cf942187c941",
+              "outcome_type": "CLICKED",
+              "observed_at": "2026-08-06T09:00:00.000Z",
+              "review_resolution": "NOT_REQUIRED"
+            }
+          ],
+          "dimensions": {
+            "product_profile": {
+              "value": "profile-a",
+              "version": "profile/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "buyer_segment": {
+              "value": "segment-b",
+              "version": "segment-b/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "score_band": {
+              "value": "band-60-80",
+              "version": "band-60-80/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "evidence_quality_band": {
+              "value": "band-high",
+              "version": "band-high/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "offer": {
+              "value": "offer-1",
+              "version": "offer-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "content_variant": {
+              "value": "variant-a",
+              "version": "variant-a/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "sequence_step": {
+              "value": "step-1",
+              "version": "step-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "channel": {
+              "value": "email",
+              "version": "channel/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "schedule_bucket": {
+              "value": "weekday-am",
+              "version": "weekday-am/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          },
+          "dimension_bindings": [
+            {
+              "dimension": "buyerSegment",
+              "version": "segment-b/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "channel",
+              "version": "channel/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "contentVariant",
+              "version": "variant-a/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "evidenceQualityBand",
+              "version": "band-high/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "offer",
+              "version": "offer-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "productProfile",
+              "version": "profile/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "scheduleBucket",
+              "version": "weekday-am/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "scoreBand",
+              "version": "band-60-80/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            {
+              "dimension": "sequenceStep",
+              "version": "step-1/1",
+              "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ],
+          "approval": {
+            "id": "approval-e4",
+            "version": "approval/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "send": {
+            "id": "send-e4",
+            "version": "send/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "evidence_ids": [
+            "evidence-e4"
+          ],
+          "evidence_refs": [
+            {
+              "id": "evidence-e4",
+              "tenant_id": "11111111-1111-4111-8111-111111111111",
+              "reference_kind": "interaction_event",
+              "source_type": "interaction_event",
+              "source_id": "event-e4",
+              "claim": "Synthetic conformance interaction evidence.",
+              "captured_at": "2026-08-06T09:00:00.000Z",
+              "confidence": 1
+            }
+          ]
+        }
+      ],
+      "review_required": false,
+      "review_reason_codes": []
+    }
   },
   "evidence_refs": [
     {
-      "id": "ev-fupan-attribute-outcomes",
+      "id": "evidence-e1",
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "reference_kind": "interaction_event",
       "source_type": "interaction_event",
-      "source_id": "source-fupan-attribute-outcomes",
-      "claim": "Validated evidence supports outcome_attribution.",
-      "captured_at": "2026-08-07T03:00:00Z",
-      "confidence": 0.9
+      "source_id": "event-e1",
+      "claim": "Synthetic conformance interaction evidence.",
+      "captured_at": "2026-08-06T09:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-e2",
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "reference_kind": "interaction_event",
+      "source_type": "interaction_event",
+      "source_id": "event-e2",
+      "claim": "Synthetic conformance interaction evidence.",
+      "captured_at": "2026-08-06T09:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-e3",
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "reference_kind": "interaction_event",
+      "source_type": "interaction_event",
+      "source_id": "event-e3",
+      "claim": "Synthetic conformance interaction evidence.",
+      "captured_at": "2026-08-06T09:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-e4",
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "reference_kind": "interaction_event",
+      "source_type": "interaction_event",
+      "source_id": "event-e4",
+      "claim": "Synthetic conformance interaction evidence.",
+      "captured_at": "2026-08-06T09:00:00.000Z",
+      "confidence": 1
     }
   ],
   "telemetry": {
-    "duration_ms": 120,
-    "tool_calls": 1,
-    "model_version": "deterministic-or-configured",
-    "prompt_version": "1.0.0"
+    "duration_ms": 0,
+    "tool_calls": 0,
+    "model_version": "deterministic",
+    "prompt_version": "fupan/attribute-outcomes/v1"
   },
-  "next_handoffs": [
-    "fupan/propose-recalibration"
-  ]
+  "next_handoffs": []
 }
