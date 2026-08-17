@@ -1,0 +1,1206 @@
+[
+  {
+    "module": "xiwei",
+    "case": "build-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "xiwei/build-product-profile",
+    "produced": [
+      "artifacts",
+      "domain",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/build-completed --module xiwei"
+  },
+  {
+    "module": "xiwei",
+    "case": "build-conflict-changed-input",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "xiwei/build-product-profile",
+    "produced": [
+      "artifacts",
+      "domain",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-conflict-changed-input --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/build-conflict-changed-input --module xiwei"
+  },
+  {
+    "module": "xiwei",
+    "case": "build-insufficient-evidence-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "xiwei/build-product-profile",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-insufficient-evidence-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/build-insufficient-evidence-stopped --module xiwei"
+  },
+  {
+    "module": "xiwei",
+    "case": "build-propose-only-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "needs_review",
+    "skillId": "xiwei/build-product-profile",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-propose-only-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/build-propose-only-review --module xiwei"
+  },
+  {
+    "module": "xiwei",
+    "case": "extract-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "xiwei/extract-product-evidence",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/extract-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/extract-completed --module xiwei"
+  },
+  {
+    "module": "xiwei",
+    "case": "extract-ungrounded-segment-failed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "failed",
+    "skillId": "xiwei/extract-product-evidence",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/extract-ungrounded-segment-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/extract-ungrounded-segment-failed --module xiwei"
+  },
+  {
+    "module": "xiwei",
+    "case": "refresh-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "xiwei/refresh-product-profile",
+    "produced": [
+      "artifacts",
+      "domain",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/refresh-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/refresh-completed --module xiwei"
+  },
+  {
+    "module": "xiwei",
+    "case": "refresh-contradiction-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "needs_review",
+    "skillId": "xiwei/refresh-product-profile",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/refresh-contradiction-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/refresh-contradiction-review --module xiwei"
+  },
+  {
+    "module": "guanlan",
+    "case": "design-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "guanlan/design-buyer-search",
+    "produced": [
+      "artifacts",
+      "domain",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/design-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/design-completed --module guanlan"
+  },
+  {
+    "module": "guanlan",
+    "case": "design-failed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "failed",
+    "skillId": "guanlan/design-buyer-search",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/design-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/design-failed --module guanlan"
+  },
+  {
+    "module": "guanlan",
+    "case": "design-needs-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "needs_review",
+    "skillId": "guanlan/design-buyer-search",
+    "produced": [
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/design-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/design-needs-review --module guanlan"
+  },
+  {
+    "module": "guanlan",
+    "case": "design-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "guanlan/design-buyer-search",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/design-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/design-stopped --module guanlan"
+  },
+  {
+    "module": "guanlan",
+    "case": "monitor-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "guanlan/monitor-market-signals",
+    "produced": [
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/monitor-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/monitor-completed --module guanlan"
+  },
+  {
+    "module": "guanlan",
+    "case": "monitor-failed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "failed",
+    "skillId": "guanlan/monitor-market-signals",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/monitor-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/monitor-failed --module guanlan"
+  },
+  {
+    "module": "guanlan",
+    "case": "monitor-needs-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "needs_review",
+    "skillId": "guanlan/monitor-market-signals",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/monitor-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/monitor-needs-review --module guanlan"
+  },
+  {
+    "module": "guanlan",
+    "case": "monitor-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "guanlan/monitor-market-signals",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/monitor-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/monitor-stopped --module guanlan"
+  },
+  {
+    "module": "guanlan",
+    "case": "research-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "guanlan/research-target-market",
+    "produced": [
+      "artifacts",
+      "domain",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/research-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/research-completed --module guanlan"
+  },
+  {
+    "module": "guanlan",
+    "case": "research-failed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "failed",
+    "skillId": "guanlan/research-target-market",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/research-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/research-failed --module guanlan"
+  },
+  {
+    "module": "guanlan",
+    "case": "research-needs-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "needs_review",
+    "skillId": "guanlan/research-target-market",
+    "produced": [
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/research-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/research-needs-review --module guanlan"
+  },
+  {
+    "module": "guanlan",
+    "case": "research-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "guanlan/research-target-market",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/research-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/research-stopped --module guanlan"
+  },
+  {
+    "module": "lieying",
+    "case": "discover-buyers/discover-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "lieying/discover-buyers",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-buyers/discover-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/discover-buyers__discover-completed --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "discover-completed",
+    "rc": 5,
+    "status": "error",
+    "code": "invalid_module_output",
+    "runStatus": null,
+    "skillId": null,
+    "produced": [],
+    "message": "module output failed validation",
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/discover-completed --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "discover-failed",
+    "rc": 5,
+    "status": "error",
+    "code": "invalid_module_output",
+    "runStatus": null,
+    "skillId": null,
+    "produced": [],
+    "message": "module output failed validation",
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/discover-failed --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "discover-needs-review",
+    "rc": 5,
+    "status": "error",
+    "code": "invalid_module_output",
+    "runStatus": null,
+    "skillId": null,
+    "produced": [],
+    "message": "module output failed validation",
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/discover-needs-review --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "discover-stopped",
+    "rc": 5,
+    "status": "error",
+    "code": "invalid_module_output",
+    "runStatus": null,
+    "skillId": null,
+    "produced": [],
+    "message": "module output failed validation",
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/discover-stopped --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "enrich-buyer-contacts/enrich-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "lieying/enrich-buyer-contacts",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-buyer-contacts/enrich-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/enrich-buyer-contacts__enrich-completed --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "enrich-buyer-contacts/enrich-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "lieying/enrich-buyer-contacts",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-buyer-contacts/enrich-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/enrich-buyer-contacts__enrich-stopped --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "enrich-completed",
+    "rc": 5,
+    "status": "error",
+    "code": "invalid_module_output",
+    "runStatus": null,
+    "skillId": null,
+    "produced": [],
+    "message": "module output failed validation",
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/enrich-completed --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "enrich-failed",
+    "rc": 5,
+    "status": "error",
+    "code": "invalid_module_output",
+    "runStatus": null,
+    "skillId": null,
+    "produced": [],
+    "message": "module output failed validation",
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/enrich-failed --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "enrich-needs-review",
+    "rc": 5,
+    "status": "error",
+    "code": "invalid_module_output",
+    "runStatus": null,
+    "skillId": null,
+    "produced": [],
+    "message": "module output failed validation",
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/enrich-needs-review --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "enrich-stopped",
+    "rc": 5,
+    "status": "error",
+    "code": "invalid_module_output",
+    "runStatus": null,
+    "skillId": null,
+    "produced": [],
+    "message": "module output failed validation",
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/enrich-stopped --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "verify-company-identity/verify-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "lieying/verify-company-identity",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/verify-company-identity/verify-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/verify-company-identity__verify-completed --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "verify-company-identity/verify-failed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "failed",
+    "skillId": "lieying/verify-company-identity",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/verify-company-identity/verify-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/verify-company-identity__verify-failed --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "verify-company-identity/verify-needs-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "needs_review",
+    "skillId": "lieying/verify-company-identity",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/verify-company-identity/verify-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/verify-company-identity__verify-needs-review --module lieying"
+  },
+  {
+    "module": "lieying",
+    "case": "verify-company-identity/verify-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "lieying/verify-company-identity",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/verify-company-identity/verify-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/verify-company-identity__verify-stopped --module lieying"
+  },
+  {
+    "module": "zhiyin",
+    "case": "qualify-needs",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "needs_review",
+    "skillId": "zhiyin/qualify-buyer",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/qualify-needs --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/qualify-needs --module zhiyin"
+  },
+  {
+    "module": "zhiyin",
+    "case": "qualify-priority",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "zhiyin/qualify-buyer",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/qualify-priority --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/qualify-priority --module zhiyin"
+  },
+  {
+    "module": "zhiyin",
+    "case": "qualify-rejected",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "zhiyin/qualify-buyer",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/qualify-rejected --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/qualify-rejected --module zhiyin"
+  },
+  {
+    "module": "zhiyin",
+    "case": "qualify-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "zhiyin/qualify-buyer",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/qualify-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/qualify-stopped --module zhiyin"
+  },
+  {
+    "module": "zhiyin",
+    "case": "score-needs",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "needs_review",
+    "skillId": "zhiyin/score-buyer-opportunity",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/score-needs --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/score-needs --module zhiyin"
+  },
+  {
+    "module": "zhiyin",
+    "case": "score-priority",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "zhiyin/score-buyer-opportunity",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/score-priority --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/score-priority --module zhiyin"
+  },
+  {
+    "module": "zhiyin",
+    "case": "score-rejected",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "zhiyin/score-buyer-opportunity",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/score-rejected --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/score-rejected --module zhiyin"
+  },
+  {
+    "module": "zhiyin",
+    "case": "score-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "zhiyin/score-buyer-opportunity",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/score-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/score-stopped --module zhiyin"
+  },
+  {
+    "module": "zhiyin",
+    "case": "value-failed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "failed",
+    "skillId": "zhiyin/form-value-hypothesis",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/value-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/value-failed --module zhiyin"
+  },
+  {
+    "module": "zhiyin",
+    "case": "value-needs-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "needs_review",
+    "skillId": "zhiyin/form-value-hypothesis",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/value-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/value-needs-review --module zhiyin"
+  },
+  {
+    "module": "zhiyin",
+    "case": "value-priority",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "zhiyin/form-value-hypothesis",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/value-priority --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/value-priority --module zhiyin"
+  },
+  {
+    "module": "zhiyin",
+    "case": "value-rejected",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "zhiyin/form-value-hypothesis",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/value-rejected --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/value-rejected --module zhiyin"
+  },
+  {
+    "module": "zhibi",
+    "case": "inbox-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "zhibi/draft-inbox-reply",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/inbox-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/inbox-completed --module zhibi"
+  },
+  {
+    "module": "zhibi",
+    "case": "inbox-failed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "failed",
+    "skillId": "zhibi/draft-inbox-reply",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/inbox-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/inbox-failed --module zhibi"
+  },
+  {
+    "module": "zhibi",
+    "case": "inbox-needs-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "zhibi/draft-inbox-reply",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/inbox-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/inbox-needs-review --module zhibi"
+  },
+  {
+    "module": "zhibi",
+    "case": "inbox-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "zhibi/draft-inbox-reply",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/inbox-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/inbox-stopped --module zhibi"
+  },
+  {
+    "module": "zhibi",
+    "case": "outreach-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "zhibi/draft-outreach-message",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/outreach-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/outreach-completed --module zhibi"
+  },
+  {
+    "module": "zhibi",
+    "case": "outreach-failed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "failed",
+    "skillId": "zhibi/draft-outreach-message",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/outreach-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/outreach-failed --module zhibi"
+  },
+  {
+    "module": "zhibi",
+    "case": "outreach-needs-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "zhibi/draft-outreach-message",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/outreach-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/outreach-needs-review --module zhibi"
+  },
+  {
+    "module": "zhibi",
+    "case": "outreach-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "zhibi/draft-outreach-message",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/outreach-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/outreach-stopped --module zhibi"
+  },
+  {
+    "module": "zhibi",
+    "case": "revise-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "zhibi/revise-content",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/revise-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/revise-completed --module zhibi"
+  },
+  {
+    "module": "zhibi",
+    "case": "revise-failed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "failed",
+    "skillId": "zhibi/revise-content",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/revise-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/revise-failed --module zhibi"
+  },
+  {
+    "module": "zhibi",
+    "case": "revise-needs-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "zhibi/revise-content",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/revise-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/revise-needs-review --module zhibi"
+  },
+  {
+    "module": "zhibi",
+    "case": "revise-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "zhibi/revise-content",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/revise-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/revise-stopped --module zhibi"
+  },
+  {
+    "module": "shouheng",
+    "case": "claims-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "shouheng/validate-claims",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/claims-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/claims-completed --module shouheng"
+  },
+  {
+    "module": "shouheng",
+    "case": "claims-failed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "failed",
+    "skillId": "shouheng/validate-claims",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/claims-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/claims-failed --module shouheng"
+  },
+  {
+    "module": "shouheng",
+    "case": "claims-needs-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "needs_review",
+    "skillId": "shouheng/validate-claims",
+    "produced": [
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/claims-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/claims-needs-review --module shouheng"
+  },
+  {
+    "module": "shouheng",
+    "case": "claims-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "shouheng/validate-claims",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/claims-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/claims-stopped --module shouheng"
+  },
+  {
+    "module": "shouheng",
+    "case": "preflight-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "shouheng/preflight-action",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/preflight-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/preflight-completed --module shouheng"
+  },
+  {
+    "module": "shouheng",
+    "case": "preflight-failed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "failed",
+    "skillId": "shouheng/preflight-action",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/preflight-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/preflight-failed --module shouheng"
+  },
+  {
+    "module": "shouheng",
+    "case": "preflight-needs-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "needs_review",
+    "skillId": "shouheng/preflight-action",
+    "produced": [
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/preflight-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/preflight-needs-review --module shouheng"
+  },
+  {
+    "module": "shouheng",
+    "case": "preflight-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "shouheng/preflight-action",
+    "produced": [
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/preflight-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/preflight-stopped --module shouheng"
+  },
+  {
+    "module": "shouheng",
+    "case": "review-completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "shouheng/open-review-gate",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/review-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/review-completed --module shouheng"
+  },
+  {
+    "module": "shouheng",
+    "case": "review-failed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "failed",
+    "skillId": "shouheng/open-review-gate",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/review-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/review-failed --module shouheng"
+  },
+  {
+    "module": "shouheng",
+    "case": "review-needs-review",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "needs_review",
+    "skillId": "shouheng/open-review-gate",
+    "produced": [
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/review-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/review-needs-review --module shouheng"
+  },
+  {
+    "module": "shouheng",
+    "case": "review-stopped",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "stopped",
+    "skillId": "shouheng/open-review-gate",
+    "produced": [
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/review-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/review-stopped --module shouheng"
+  },
+  {
+    "module": "feishu",
+    "case": "execute-channel-send/completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "feishu/execute-channel-send",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/yida-portable/execute-channel-send/completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/feishu/execute-channel-send__completed --module feishu"
+  },
+  {
+    "module": "feishu",
+    "case": "monitor-channel-risk/completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "feishu/monitor-channel-risk",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/yida-portable/monitor-channel-risk/completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/feishu/monitor-channel-risk__completed --module feishu"
+  },
+  {
+    "module": "feishu",
+    "case": "schedule-approved-outreach/completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "feishu/schedule-approved-outreach",
+    "produced": [
+      "artifacts",
+      "domain",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/yida-portable/schedule-approved-outreach/completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/feishu/schedule-approved-outreach__completed --module feishu"
+  },
+  {
+    "module": "fupan",
+    "case": "attribute-outcomes/completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "fupan/attribute-outcomes",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/fupan-portable/attribute-outcomes/completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/fupan/attribute-outcomes__completed --module fupan"
+  },
+  {
+    "module": "fupan",
+    "case": "classify-outcome/completed",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "fupan/classify-outcome",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/fupan-portable/classify-outcome/completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/fupan/classify-outcome__completed --module fupan"
+  },
+  {
+    "module": "fupan",
+    "case": "propose-recalibration/insufficient-sample",
+    "rc": 0,
+    "status": "ok",
+    "code": null,
+    "runStatus": "completed",
+    "skillId": "fupan/propose-recalibration",
+    "produced": [
+      "artifacts",
+      "evidence",
+      "result.json",
+      "run.json"
+    ],
+    "message": null,
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/fupan-portable/propose-recalibration/insufficient-sample --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/fupan/propose-recalibration__insufficient-sample --module fupan"
+  }
+]
