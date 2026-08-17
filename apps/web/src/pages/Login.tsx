@@ -8,6 +8,7 @@ import {
 import { ACTIVITY_POOL, CURRENT_USER, KPI, fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
+import { ownerSession, resolveLogin, setSession } from '@/lib/team/session'
 
 const EASE_EXPO = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -164,6 +165,10 @@ export default function Login() {
 
   /** 登录成功过渡：logo mark 居中 scale 1→1.2 opacity→0 500ms，随后进入 / */
   const enterWorkspace = () => {
+    // Resolve the entered email into a session: the owner admin, or one of the
+    // admin's sub-accounts (scoped to its granted functions). Unknown emails fall
+    // back to the demo owner so the demo entry never dead-ends.
+    setSession(resolveLogin(email) ?? ownerSession())
     setLeaving(true)
     window.setTimeout(() => navigate('/'), 550)
   }
