@@ -23,6 +23,20 @@ import { z } from 'zod'
  */
 
 const identifierSchema = z.string().trim().min(1).max(256)
+
+/**
+ * An identifier that is safe to build a filename from.
+ *
+ * The review supplied a pending request whose review id was `../../../tmp/whatever`. A person then
+ * approved it in the ordinary way, and the console wrote the decision outside the queue entirely
+ * while the request still showed as waiting. Two things allowed that; this is one of them, and the
+ * console no longer building paths out of caller text is the other. Both, because either alone
+ * would leave the trap for the next person to build a path from an id.
+ */
+const safeIdentifierSchema = identifierSchema
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, 'must start alphanumeric and contain only letters, digits, dot, dash or underscore')
+  .refine((value) => !value.includes('..'), { message: 'must not contain a parent-directory segment' })
 const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, 'must be a lowercase SHA-256 hex digest')
 const dateTimeSchema = z.string().datetime()
 
@@ -47,7 +61,7 @@ export const pendingApprovalSummarySchema = z.object({
 
 export const pendingApprovalSchema = z.object({
   schemaVersion: z.literal('pending-approval/v1'),
-  reviewId: identifierSchema,
+  reviewId: safeIdentifierSchema,
   tenantId: z.string().uuid(),
   requestedAt: dateTimeSchema,
   /** The Skill that asked. Recorded so the ask is attributable, never so it can answer. */
@@ -76,7 +90,7 @@ const humanSignatureSchema = z.string().trim().min(2).max(256).refine(
 /** A person's answer. */
 export const humanApprovalDecisionSchema = z.object({
   schemaVersion: z.literal('human-approval-decision/v1'),
-  reviewId: identifierSchema,
+  reviewId: safeIdentifierSchema,
   tenantId: z.string().uuid(),
   decision: z.enum(['approved', 'rejected']),
   approvedBy: humanSignatureSchema,

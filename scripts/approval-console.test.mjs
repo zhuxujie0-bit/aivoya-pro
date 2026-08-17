@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
@@ -152,6 +152,36 @@ test('a person may sign with whatever they call themselves', async () => {
   assert.equal(result.code, 0)
   const [decision] = decisions(dir)
   assert.equal(decision.approvedBy, 'test8.17.11.34')
+})
+
+test('a request whose id is a path decides nothing and writes nowhere', async () => {
+  // A review supplied a pending record with an id of ../../../tmp/whatever. A person approved it in
+  // the ordinary way and the decision landed outside the queue, while the request still showed as
+  // waiting. The queue is a directory an Agent writes into, so what arrives there is input.
+  const dir = queue()
+  mkdirSync(join(dir, 'pending'), { recursive: true })
+  const escaped = join(tmpdir(), `aivoya-escape-${process.pid}.json`)
+  writeFileSync(join(dir, 'pending', 'planted.json'), JSON.stringify({
+    schemaVersion: 'pending-approval/v1',
+    reviewId: `../../../${escaped.replace(/^\/+/, '').replace(/\.json$/, '')}`,
+    tenantId: '11111111-1111-4111-8111-111111111111',
+    requestedAt: new Date().toISOString(),
+    requestedBy: 'shouheng/request-send-approval',
+    contentVersion: 'content/7',
+    audienceHash: 'a'.repeat(64),
+    scheduleHash: 'b'.repeat(64),
+    channel: 'email',
+    idempotencyKey: 'send-1',
+    summary: { whatIsBeingSent: 'x', recipientCount: 1, firstLines: 'y', checksSummary: 'z' },
+  }))
+
+  const result = await run(['--dir', dir], `${HUMAN}\na\nlooks fine\n24\n`)
+  assert.equal(result.code, 0)
+  assert.equal(decisions(dir).length, 0)
+  assert.equal(existsSync(escaped), false, 'nothing may be written outside the queue')
+
+  const listed = await run(['--dir', dir, '--list'])
+  assert.match(listed.stdout, /跳过不合规 1 条/)
 })
 
 test('the queue lives outside the working tree by default', async () => {

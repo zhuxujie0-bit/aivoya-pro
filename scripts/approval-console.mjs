@@ -158,10 +158,14 @@ function render(pending, index, total) {
  * finishing an approval and getting back a record the system silently refuses is worse than being
  * told at the time. That happened on the first real use.
  */
-async function loadDecisionSchema() {
+async function loadContracts() {
   try {
     const contracts = await import('@aivoya/contracts')
-    return contracts.humanApprovalDecisionSchema ?? null
+    if (!contracts.humanApprovalDecisionSchema || !contracts.pendingApprovalSchema) return null
+    return {
+      decision: contracts.humanApprovalDecisionSchema,
+      pending: contracts.pendingApprovalSchema,
+    }
   } catch {
     return null
   }
@@ -192,7 +196,11 @@ function writeDecision(pending, verdict, reason, approvedBy, validForHours, sign
 }
 
 function commitDecision(decision) {
-  const file = join(DECISIONS, `${decision.reviewId}.json`)
+  // The name comes from a digest, not from the review id. A review supplied an id of
+  // `../../../tmp/whatever`, a person approved it in the ordinary way, and the decision landed
+  // outside the queue while the request still showed as waiting. An id that is checked today can
+  // stop being checked tomorrow; a digest cannot become a path.
+  const file = join(DECISIONS, `${createHash('sha256').update(decision.reviewId).digest('hex').slice(0, 32)}.json`)
   writeFileSync(file, `${JSON.stringify(decision, null, 2)}\n`)
   return file
 }
@@ -252,13 +260,24 @@ function seed() {
   console.log(`已放入一条示例待批：${file}`)
 }
 
-function list() {
+async function list() {
   ensureDirs()
+  const contracts = await loadContracts()
   const decided = decidedReviewIds()
-  const waiting = readJsonFiles(PENDING).filter(({ record }) => !decided.has(record.reviewId))
+  const waiting = []
+  let malformed = 0
+  for (const { record } of readJsonFiles(PENDING)) {
+    // Same check as the deciding path. A malformed request that still reads as waiting is how the
+    // queue starts disagreeing with itself.
+    if (contracts && !contracts.pending.safeParse(record).success) {
+      malformed += 1
+      continue
+    }
+    if (!decided.has(record.reviewId)) waiting.push(record)
+  }
   console.log(`队列目录：${ROOT}`)
-  console.log(`待批 ${waiting.length} 条，已决定 ${decided.size} 条`)
-  for (const { record } of waiting) {
+  console.log(`待批 ${waiting.length} 条，已决定 ${decided.size} 条${malformed ? `，跳过不合规 ${malformed} 条` : ''}`)
+  for (const record of waiting) {
     console.log(`  ${record.reviewId}  ${record.summary?.whatIsBeingSent ?? ''}`)
   }
 }
@@ -271,8 +290,28 @@ function endedEarly() {
 
 async function run() {
   ensureDirs()
+  const contracts = await loadContracts()
+  if (!contracts) {
+    // Refusing here rather than writing anyway. A person finishing an approval and getting back a
+    // record the system will not read is worse than being told up front that it cannot be checked —
+    // and now that a decision must be signed and validated, an unchecked write is worse still.
+    console.log(`\n${RED}契约包没构建，无法校验将要写出的内容，因此不受理审批。${RESET}`)
+    console.log(`${DIM}先在仓库根目录跑一次 npm run build，再回来。${RESET}\n`)
+    return
+  }
+  const signingKey = consoleSigningKey()
   const decided = decidedReviewIds()
-  const waiting = readJsonFiles(PENDING).filter(({ record }) => !decided.has(record.reviewId))
+  // Anything an Agent wrote is checked before a person is asked to look at it. The queue is a
+  // directory an Agent writes into, so what arrives there is input, not fact.
+  const waiting = []
+  for (const { name, record } of readJsonFiles(PENDING)) {
+    const checked = contracts.pending.safeParse(record)
+    if (!checked.success) {
+      console.log(`${YELLOW}跳过一条不合规的待批（${name}）：${describeSchemaIssues(checked.error)[0] ?? '形状不符'}${RESET}`)
+      continue
+    }
+    if (!decided.has(checked.data.reviewId)) waiting.push({ record: checked.data })
+  }
 
   if (waiting.length === 0) {
     console.log(`\n队列里没有待批的内容。${DIM}（--seed 可以放一条示例进去）${RESET}`)
@@ -280,8 +319,6 @@ async function run() {
     return
   }
 
-  const schema = await loadDecisionSchema()
-  const signingKey = consoleSigningKey()
   const rl = createInterface({ input: process.stdin, output: process.stdout })
   const ask = asker(rl)
   try {
@@ -331,8 +368,8 @@ async function run() {
 
       const decision = writeDecision(record, verdict, reason || undefined, approvedBy, validForHours, signingKey)
 
-      if (schema) {
-        const checked = schema.safeParse(decision)
+      {
+        const checked = contracts.decision.safeParse(decision)
         if (!checked.success) {
           // Do not write it. A decision the system will refuse is worse than no decision, because
           // the person walks away believing they answered.
@@ -341,8 +378,6 @@ async function run() {
           console.log(`  ${DIM}这一条仍在队列里，改好上面这些再来一次。${RESET}`)
           continue
         }
-      } else {
-        console.log(`  ${YELLOW}提示：契约包没构建，这次没能校验写出来的内容。${RESET}`)
       }
 
       const file = commitDecision(decision)
@@ -357,5 +392,5 @@ async function run() {
 }
 
 if (flag('seed')) seed()
-else if (flag('list')) list()
+else if (flag('list')) await list()
 else await run()
