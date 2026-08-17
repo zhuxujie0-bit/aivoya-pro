@@ -11,6 +11,11 @@ export * from './xiwei-profile-assembly.js'
 export * from './xiwei-portable-module.js'
 export * from './canonical-trade-evidence.js'
 export * from './canonical-candidate-company.js'
+// Provider payload normalisation. These live here rather than in the worker because turning a
+// vendor's raw response into a candidate company is domain logic, and the discovery Skill needs
+// exactly the same mapping the background job uses — duplicating it would let the two drift.
+export * from './importyeti-canonical-candidate-adapter.js'
+export * from './outscraper-canonical-candidate-adapter.js'
 export * from './company-identity-evaluator.js'
 export * from './candidate-company-identity-mapper.js'
 export * from './lieying-company-identity-core.js'
