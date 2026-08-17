@@ -321,7 +321,7 @@ test("existing v1 result fixtures still validate and their validator semantics a
 
 test("from-adapters reject v1 manifests that lack foundation provenance instead of fabricating it", async () => {
   const v1ResultFixture = JSON.parse(await readFile(
-    path.join(packageRoot, "agents", "lieying", "skills", "discover-buyers", "fixtures", "success.json"),
+    path.join(packageRoot, "agents", "fupan", "skills", "classify-outcome", "fixtures", "success.json"),
     "utf8",
   ))
   assert.throws(() => fromAgentSkillResultManifest(v1ResultFixture))

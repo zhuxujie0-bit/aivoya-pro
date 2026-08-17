@@ -1,0 +1,57 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "lieying-discover-completed",
+  "agentId": "lieying",
+  "skillId": "lieying/discover-buyers",
+  "moduleVersion": "lieying-discover-enrich-portable/1",
+  "contractVersion": "lieying-discover-enrich/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "lieying",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444444",
+    "productProfileVersion": "product-profile/1.0.0",
+    "productProfileFingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "idempotencyKey": "discover-fixture",
+    "asOf": "2026-08-14T00:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "e3c692a9b5baf2ed884de2587421c975f04f809dab33ed87f019cceefdc7ea85"
+  },
+  "artifacts": [
+    {
+      "artifactType": "buyer_search_strategy",
+      "schemaVersion": "buyer-search-strategy/v1",
+      "version": "buyer-search-strategy/1.0.0",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "contentFingerprint": "2b8b0f20a9dd3f628a06235bea52392b98b18b67a0d6402559c659565a3a9d4b",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "product-1",
+      "id": "strategy-artifact-1",
+      "path": "artifacts/strategy-artifact-1.json"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "raw-discovery:39b46cce9db7f5b5bf2f6cf0c688b9e8e4bcb362261bdb95a279d8a672eba8d7",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "272a3028b8e9e3c8da8c1f9fe4ff3317e6f2ea4156e40f1220b5f9bae3168aba",
+      "path": "evidence/raw-discovery-1.json"
+    }
+  ],
+  "sources": [],
+  "providerFixtures": [
+    {
+      "id": "response-fixture-1",
+      "adapterId": "trade-index-normalized/1",
+      "fingerprint": "7431e943d2b285e16cc051d2f8ba002a876384682c377fefdfb25321afa9de30",
+      "path": "provider-fixtures/response-fixture-1.json"
+    }
+  ],
+  "output": {
+    "identity": "discover-completed-output",
+    "idempotencyFingerprint": "a4ba5246877b8180b0e63a35b37873dd409c470fcccc9ac77211f71841f115b0"
+  }
+}

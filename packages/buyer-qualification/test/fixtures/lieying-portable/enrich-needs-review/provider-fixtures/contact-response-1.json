@@ -1,0 +1,81 @@
+{
+  "adapterId": "contact-index-normalized/1",
+  "fingerprint": "348c6c393fa7afd011690ae3d8c17de511cfacab29e49615daa37ea08b61e68d",
+  "canonicalJson": {
+    "schemaVersion": "lieying-contact-enrichment-response/v1",
+    "responseFingerprint": "45979fcb297bc829b92d340ca31b88554a51d0b324d7e8ae1e820cfc5e803daa",
+    "responseId": "contact-response-1",
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "adapter": {
+      "adapterId": "contact-index-normalized/1",
+      "adapterVersion": "1.0.0"
+    },
+    "request": {
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "providerId": "contact-index",
+      "providerRequestId": "contact-request-1",
+      "requestFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "requestedAt": "2026-08-13T00:00:00.000Z",
+      "idempotencyKey": "enrich-fixture-1"
+    },
+    "strategyVersion": "profile/1",
+    "strategyFingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "capturedAt": "2026-08-13T00:00:00.000Z",
+    "license": {
+      "state": "ALLOWED",
+      "policyVersion": "license/1"
+    },
+    "usage": {
+      "providerCalls": 1,
+      "resultCount": 1,
+      "credits": 1,
+      "state": "PARTIAL"
+    },
+    "evidenceRefs": [
+      {
+        "id": "raw-discovery:39b46cce9db7f5b5bf2f6cf0c688b9e8e4bcb362261bdb95a279d8a672eba8d7",
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "referenceKind": "canonical_external",
+        "sourceType": "public_business",
+        "sourceId": "importyeti",
+        "claim": "Buyer listing.",
+        "capturedAt": "2026-08-13T00:00:00.000Z",
+        "confidence": 0.2,
+        "critical": false
+      }
+    ],
+    "status": "PARTIAL",
+    "verifiedCompanyId": "company-1",
+    "verifiedCompanyFingerprint": "5c9e57e609001f03d405e6e02e330837c57f8c16256f9290309177c323e93947",
+    "companyDomain": "buyer.example",
+    "contacts": [
+      {
+        "contactId": "contact-1",
+        "providerContactId": "provider-contact-1",
+        "displayName": "Riley Chen",
+        "title": "Procurement Director",
+        "role": "purchasing",
+        "employerState": "CURRENT",
+        "employerCompanyId": "company-1",
+        "employerDomain": "buyer.example",
+        "channels": [
+          {
+            "type": "email",
+            "addressFingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "state": "STALE",
+            "verified": false,
+            "evidenceIds": [
+              "raw-discovery:39b46cce9db7f5b5bf2f6cf0c688b9e8e4bcb362261bdb95a279d8a672eba8d7"
+            ]
+          }
+        ],
+        "evidenceIds": [
+          "raw-discovery:39b46cce9db7f5b5bf2f6cf0c688b9e8e4bcb362261bdb95a279d8a672eba8d7"
+        ],
+        "warnings": [
+          "reachability evidence is stale"
+        ]
+      }
+    ]
+  }
+}
