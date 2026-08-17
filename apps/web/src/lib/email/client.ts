@@ -93,9 +93,11 @@ export async function sendCampaignEmailNow(
     body: string
     recipients: EmailRecipientInput[]
     channelAccountId?: string
+    /** Fan the batch out across every connected mailbox (ignored when a mailbox is pinned). */
+    rotate?: boolean
   },
   config: EmailClientConfig = {},
-): Promise<EmailApiResponse<{ summary: { sent: number; skipped: number; failed: number; duplicate: boolean } }>> {
+): Promise<EmailApiResponse<{ summary: { sent: number; skipped: number; failed: number; duplicate: boolean; deferred?: number; mailboxesUsed?: number } }>> {
   return requestEmailApi(`/api/v1/campaigns/${encodeURIComponent(input.campaignId)}/send-now`, {
     method: "POST",
     headers: {
@@ -108,6 +110,7 @@ export async function sendCampaignEmailNow(
       body: input.body,
       recipients: input.recipients,
       channelAccountId: input.channelAccountId,
+      ...(input.rotate ? { rotate: true } : {}),
     }),
   }, config)
 }

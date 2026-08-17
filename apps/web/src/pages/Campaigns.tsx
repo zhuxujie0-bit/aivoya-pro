@@ -37,6 +37,9 @@ export default function Campaigns() {
       subject: handoff.campaignDraft.firstEmail.subject,
       body: handoff.campaignDraft.firstEmail.body,
       recipients: [recipient],
+      // Outreach-agent sends fan out across all connected mailboxes so no single
+      // address gets overloaded and warming/daily caps are respected.
+      rotate: true,
     }, {
       idempotencyKey: `${handoff.id}-${recipient.email}-first-email`,
     })
