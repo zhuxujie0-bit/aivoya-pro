@@ -38,6 +38,15 @@ describe('Shouheng send crosschecks', () => {
       })
       expect(result.decision).toBe('ALLOW')
     })
+
+    it('blocks an empty or ambiguous quiet-hours window', () => {
+      const result = crosscheckScheduleAgainstQuietHours({
+        sendAt: '2026-08-18T02:00:00.000Z',
+        recipientTimeZone: 'Asia/Shanghai',
+        quietHours: { start: '07:00', end: '07:00' },
+      })
+      expect(result.decision).toBe('BLOCK')
+    })
   })
 
   describe('recipients × approved audience scope', () => {
@@ -56,6 +65,14 @@ describe('Shouheng send crosschecks', () => {
         recipients: { buyerIds: ['buyer-a'], contactIds: [] },
       })
       expect(result.decision).toBe('ALLOW')
+    })
+
+    it('blocks an empty actual recipient set', () => {
+      const result = crosscheckRecipientsAgainstApprovedScope({
+        approved: { buyerIds: ['buyer-a'], contactIds: ['contact-a'] },
+        recipients: { buyerIds: [], contactIds: [] },
+      })
+      expect(result.decision).toBe('BLOCK')
     })
   })
 
@@ -85,6 +102,18 @@ describe('Shouheng send crosschecks', () => {
         attachments: [{ materialId: 'material-a', conclusion: 'delivery in 7 days' }],
       })
       expect(result.decision).toBe('ALLOW')
+    })
+
+    it('blocks duplicate attachment material ids instead of letting the last one win', () => {
+      const result = crosscheckCitationsAgainstAttachments({
+        citations: [{ materialId: 'material-a', conclusion: 'delivery in 7 days' }],
+        attachments: [
+          { materialId: 'material-a', conclusion: 'delivery in 7 days' },
+          { materialId: 'material-a', conclusion: 'delivery in 30 days' },
+        ],
+      })
+      expect(result.decision).toBe('BLOCK')
+      expect(result.reason).toContain('more than once')
     })
   })
 })

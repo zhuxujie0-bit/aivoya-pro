@@ -1,14 +1,21 @@
 import { generateKeyPairSync, sign as signBytes } from 'node:crypto'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
+  approvalAttachmentsHash,
+  approvalContentHash,
+  approvalReplyToHash,
   approvalSigningPayload,
   evaluateApprovalForAction,
   humanApprovalDecisionSchema,
   pendingApprovalSchema,
   verifyApprovalSignature,
 } from './approval-state.js'
+
+vi.mock('./approval-keychain.js', () => ({
+  readApprovalConsolePublicKeyFromKeychain: () => CONSOLE_PUBLIC_PEM,
+}))
 
 /** Stands in for the approval console: it holds the private key, the verifier only gets the public one. */
 const CONSOLE = generateKeyPairSync('ed25519')
@@ -45,25 +52,30 @@ function bindings(overrides: Record<string, unknown> = {}) {
 }
 
 function pending(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const summary = {
+    whatIsBeingSent: 'First contact email to 12 buyers in the cement filtration segment.',
+    recipientCount: 12,
+    checksSummary: '18 of 18 pre-send checks current, none blocking.',
+    content: {
+      subject: 'Cartridge filters rated for cement kiln dust',
+      body: 'We supply dust collector cartridges tested to 220 g/Nm3 inlet loading.',
+    },
+    attachments: [{ name: 'third-party-test-report.pdf', contentHash: '5'.repeat(64) }],
+    senderAddress: 'sales@yuanhe.example',
+    replyToAddress: 'sales@yuanhe.example',
+  }
   return {
     schemaVersion: 'pending-approval/v1',
     reviewId: 'review-1',
     tenantId: TENANT,
     requestedAt: '2026-08-17T09:00:00.000Z',
     requestedBy: 'shouheng/request-send-approval',
-    ...bindings(),
-    summary: {
-      whatIsBeingSent: 'First contact email to 12 buyers in the cement filtration segment.',
-      recipientCount: 12,
-      checksSummary: '18 of 18 pre-send checks current, none blocking.',
-      content: {
-        subject: 'Cartridge filters rated for cement kiln dust',
-        body: 'We supply dust collector cartridges tested to 220 g/Nm3 inlet loading.',
-      },
-      attachmentNames: ['third-party-test-report.pdf'],
-      senderAddress: 'sales@yuanhe.example',
-      replyToAddress: 'sales@yuanhe.example',
-    },
+    ...bindings({
+      contentHash: approvalContentHash(summary.content),
+      replyToHash: approvalReplyToHash(summary.replyToAddress),
+      attachmentsHash: approvalAttachmentsHash(summary.attachments),
+    }),
+    summary,
     ...overrides,
   }
 }
@@ -94,7 +106,6 @@ function evaluate(overrides: { decision?: Record<string, unknown>; action?: Reco
     ),
     action: { tenantId: TENANT, ...bindings(), ...overrides.action },
     asOf: overrides.asOf ?? NOW,
-    consolePublicKeyPem: CONSOLE_PUBLIC_PEM,
   })
 }
 
@@ -116,6 +127,7 @@ describe('only a person can produce an approval', () => {
   it('refuses a decision that names an Agent rather than a person', () => {
     expect(humanApprovalDecisionSchema.safeParse(decision({ approvedBy: 'shouheng/request-send-approval' })).success).toBe(false)
     expect(humanApprovalDecisionSchema.safeParse(decision({ approvedBy: 'yida/execute-channel-send' })).success).toBe(false)
+    expect(humanApprovalDecisionSchema.safeParse(decision({ approvedBy: 'shouheng／request-send-approval' })).success).toBe(false)
   })
 
   it('accepts whatever a person actually calls themselves', () => {
@@ -178,6 +190,13 @@ describe('an approval covers exactly what was shown to the person', () => {
 })
 
 describe('an approval is a window and can be taken back', () => {
+  it('does not apply before the approval was actually given', () => {
+    expect(evaluate({ asOf: '2026-08-17T09:59:59.999Z' })).toMatchObject({
+      applicable: false,
+      reasonCode: 'NOT_YET_VALID',
+    })
+  })
+
   it('stops applying once it has expired', () => {
     expect(evaluate({ asOf: '2026-08-19T00:00:00.000Z' })).toMatchObject({
       applicable: false,
@@ -229,7 +248,6 @@ describe('a decision has to have come from the console', () => {
       decision: humanApprovalDecisionSchema.parse(forged),
       action: { tenantId: TENANT, ...bindings() },
       asOf: NOW,
-      consolePublicKeyPem: CONSOLE_PUBLIC_PEM,
     })).toMatchObject({ applicable: false, reasonCode: 'UNSIGNED_OR_FORGED' })
   })
 
@@ -239,7 +257,6 @@ describe('a decision has to have come from the console', () => {
       decision: humanApprovalDecisionSchema.parse(elsewhere),
       action: { tenantId: TENANT, ...bindings() },
       asOf: NOW,
-      consolePublicKeyPem: CONSOLE_PUBLIC_PEM,
     })).toMatchObject({ applicable: false, reasonCode: 'UNSIGNED_OR_FORGED' })
   })
 
@@ -251,7 +268,6 @@ describe('a decision has to have come from the console', () => {
       decision: humanApprovalDecisionSchema.parse(edited),
       action: { tenantId: TENANT, ...bindings({ audienceHash: 'f'.repeat(64) }) },
       asOf: NOW,
-      consolePublicKeyPem: CONSOLE_PUBLIC_PEM,
     })).toMatchObject({ applicable: false, reasonCode: 'UNSIGNED_OR_FORGED' })
   })
 
@@ -268,8 +284,18 @@ describe('a decision has to have come from the console', () => {
       decision: humanApprovalDecisionSchema.parse(forged),
       action: { tenantId: TENANT, ...bindings() },
       asOf: '2030-01-01T00:00:00.000Z',
-      consolePublicKeyPem: CONSOLE_PUBLIC_PEM,
     })).toMatchObject({ reasonCode: 'UNSIGNED_OR_FORGED' })
+  })
+
+  it('rechecks the human identity after signature verification when a caller bypasses schema parsing', () => {
+    const agentSigned = signedBy(CONSOLE.privateKey, unsignedDecision({
+      approvedBy: 'shouheng/request-send-approval',
+    }))
+    expect(evaluateApprovalForAction({
+      decision: agentSigned as never,
+      action: { tenantId: TENANT, ...bindings() },
+      asOf: NOW,
+    })).toMatchObject({ applicable: false, reasonCode: 'UNSIGNED_OR_FORGED' })
   })
 })
 
@@ -305,5 +331,42 @@ describe('everything that decides what actually arrives is bound', () => {
     const described = pending() as { summary: Record<string, unknown> }
     delete described.summary.content
     expect(pendingApprovalSchema.safeParse(described).success).toBe(false)
+  })
+
+  it('refuses to display content whose rendered characters do not match contentHash', () => {
+    expect(pendingApprovalSchema.safeParse(pending({ contentHash: '9'.repeat(64) }))).toMatchObject({
+      success: false,
+    })
+  })
+
+  it('binds the subject as part of the exact rendered content', () => {
+    const request = pending() as { summary: { content: { subject: string } } }
+    request.summary.content.subject = 'A different subject'
+    expect(pendingApprovalSchema.safeParse(request).success).toBe(false)
+  })
+
+  it('refuses bodies that the console would have to truncate', () => {
+    const request = pending() as { summary: { content: { body: string } } }
+    request.summary.content.body = 'x'.repeat(4_001)
+    request.contentHash = approvalContentHash(request.summary.content)
+    expect(pendingApprovalSchema.safeParse(request).success).toBe(false)
+  })
+
+  it('refuses terminal control sequences before anything is rendered', () => {
+    const request = pending() as { summary: { content: { body: string } } }
+    request.summary.content.body = 'safe\u001b[2Jforged screen'
+    request.contentHash = approvalContentHash(request.summary.content)
+    expect(pendingApprovalSchema.safeParse(request).success).toBe(false)
+  })
+
+  it('refuses terminal control sequences in displayed identifier fields', () => {
+    expect(pendingApprovalSchema.safeParse(pending({ requestedBy: 'agent\u001b[2J' })).success).toBe(false)
+  })
+
+  it('uses separate canonical digests for replies and attachment bytes', () => {
+    const sameText = 'sales@yuanhe.example'
+    const attachmentDigest = approvalAttachmentsHash([{ name: sameText, contentHash: '5'.repeat(64) }])
+    expect(approvalReplyToHash(sameText)).not.toBe(attachmentDigest)
+    expect(approvalAttachmentsHash([{ name: sameText, contentHash: '6'.repeat(64) }])).not.toBe(attachmentDigest)
   })
 })

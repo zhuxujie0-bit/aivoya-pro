@@ -81,7 +81,7 @@ export function crosscheckScheduleAgainstQuietHours(input: ShouhengQuietHoursCro
   const end = localTimeMinutes(input.quietHours.end, 'quietHours.end')
   const startText = input.quietHours.start.trim()
   const endText = input.quietHours.end.trim()
-  if (start === end) return allow(`Quiet window ${startText}-${endText} is empty; the planned send at ${sendAt} is not restricted.`)
+  if (start === end) return block(`Quiet window ${startText}-${endText} is empty or ambiguous; the planned send at ${sendAt} cannot be checked safely.`)
   const local = recipientLocalMinutes(sendAt, timeZone)
   const inside = start < end
     ? local.minutes >= start && local.minutes < end
@@ -108,6 +108,9 @@ export function crosscheckRecipientsAgainstApprovedScope(input: ShouhengAudience
   const approvedContacts = new Set(input.approved.contactIds.map((id, index) => requiredText(id, `approved.contactIds[${index}]`)))
   const recipientBuyers = input.recipients.buyerIds.map((id, index) => requiredText(id, `recipients.buyerIds[${index}]`))
   const recipientContacts = input.recipients.contactIds.map((id, index) => requiredText(id, `recipients.contactIds[${index}]`))
+  if (recipientBuyers.length + recipientContacts.length === 0) {
+    return block('The actual recipient set is empty, so there is no send audience to compare with the approved scope.')
+  }
   const outOfScope = [
     ...recipientBuyers.filter((id) => !approvedBuyers.has(id)),
     ...recipientContacts.filter((id) => !approvedContacts.has(id)),
@@ -130,11 +133,17 @@ export interface ShouhengCitationCrosscheckInput {
 
 /** Body-cited conclusions × the conclusions of the attached materials.  A missing material counts as inconsistent. */
 export function crosscheckCitationsAgainstAttachments(input: ShouhengCitationCrosscheckInput): ShouhengCrosscheckResult {
-  const attachments = new Map(input.attachments.map((attachment, index) => [
-    requiredText(attachment.materialId, `attachments[${index}].materialId`),
-    requiredText(attachment.conclusion, `attachments[${index}].conclusion`),
-  ]))
   const mismatches: string[] = []
+  const attachments = new Map<string, string>()
+  input.attachments.forEach((attachment, index) => {
+    const materialId = requiredText(attachment.materialId, `attachments[${index}].materialId`)
+    const conclusion = requiredText(attachment.conclusion, `attachments[${index}].conclusion`)
+    if (attachments.has(materialId)) {
+      mismatches.push(`material '${materialId}' appears more than once in the attached materials`)
+      return
+    }
+    attachments.set(materialId, conclusion)
+  })
   input.citations.forEach((citation, index) => {
     const materialId = requiredText(citation.materialId, `citations[${index}].materialId`)
     const conclusion = requiredText(citation.conclusion, `citations[${index}].conclusion`)

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -8,6 +9,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const CONSOLE = fileURLToPath(new URL('./approval-console.mjs', import.meta.url))
+const KEYCHAIN_PRELOAD = fileURLToPath(new URL('./approval-keychain-test-preload.mjs', import.meta.url))
 const REPO = dirname(dirname(CONSOLE))
 
 function queue() {
@@ -16,7 +18,12 @@ function queue() {
 
 function run(args, input = '') {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [CONSOLE, ...args], { cwd: REPO })
+    const directoryIndex = args.indexOf('--dir')
+    const directory = directoryIndex >= 0 ? args[directoryIndex + 1] : tmpdir()
+    const child = spawn(process.execPath, ['--import', KEYCHAIN_PRELOAD, CONSOLE, ...args], {
+      cwd: REPO,
+      env: { ...process.env, AIVOYA_TEST_KEYCHAIN_STORE: join(directory, '.test-keychain.json') },
+    })
     let stdout = ''
     let stderr = ''
     child.stdout.on('data', (chunk) => { stdout += chunk })
@@ -192,4 +199,107 @@ test('the queue lives outside the working tree by default', async () => {
   assert.ok(line, 'the console reports where its queue lives')
   const path = line.replace('队列目录：', '').trim()
   assert.ok(!path.startsWith(REPO), `queue must not sit inside the repository, got ${path}`)
+})
+
+test('content that does not match its binding is rejected before display or approval', async () => {
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  const [request] = pendingRecords(dir)
+  request.contentHash = createHash('sha256').update('unseen payload').digest('hex')
+  writeFileSync(join(dir, 'pending', `${request.reviewId}.json`), JSON.stringify(request))
+
+  const result = await run(['--dir', dir], `${HUMAN}\na\n\n24\n`)
+  assert.equal(result.code, 0)
+  assert.match(result.stdout, /这条记录的正文与它声称的 contentHash 不一致/)
+  assert.doesNotMatch(result.stdout, /正文（这就是要发出去的内容）/)
+  assert.equal(decisions(dir).length, 0)
+})
+
+test('a forged decision cannot hide a pending request', async () => {
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  const [request] = pendingRecords(dir)
+  mkdirSync(join(dir, 'decisions'), { recursive: true })
+  writeFileSync(join(dir, 'decisions', 'planted.json'), JSON.stringify({
+    ...request,
+    schemaVersion: 'human-approval-decision/v1',
+    decision: 'approved',
+    approvedBy: HUMAN,
+    approvedAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    signature: 'ZmFrZQ==',
+    summary: undefined,
+    requestedAt: undefined,
+    requestedBy: undefined,
+  }, (_key, value) => value === undefined ? undefined : value))
+
+  const listed = await run(['--dir', dir, '--list'])
+  assert.match(listed.stdout, /待批 1 条，已决定 0 条/)
+})
+
+test('duplicate review ids are all refused instead of overwriting each other', async () => {
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  const [request] = pendingRecords(dir)
+  writeFileSync(join(dir, 'pending', 'duplicate.json'), JSON.stringify(request))
+
+  const result = await run(['--dir', dir], `${HUMAN}\na\n\n24\n`)
+  assert.match(result.stdout, /跳过重复审核编号/)
+  assert.equal(decisions(dir).length, 0)
+})
+
+test('terminal control bytes are rejected before display', async () => {
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  const [request] = pendingRecords(dir)
+  request.summary.content.body = 'safe\u001b[2Jforged approval screen'
+  request.contentHash = createHash('sha256')
+    .update(`主题：${request.summary.content.subject}\n${request.summary.content.body}`)
+    .digest('hex')
+  writeFileSync(join(dir, 'pending', `${request.reviewId}.json`), JSON.stringify(request))
+
+  const result = await run(['--dir', dir], `${HUMAN}\na\n\n24\n`)
+  assert.match(result.stdout, /terminal control characters/)
+  assert.doesNotMatch(result.stdout, /forged approval screen/)
+  assert.equal(decisions(dir).length, 0)
+})
+
+test('an extreme approval duration cannot crash the console', async () => {
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  const result = await run(['--dir', dir], `${HUMAN}\na\n\n1e308\n`)
+  assert.equal(result.code, 0)
+  assert.match(result.stdout, /无效的有效期，已使用 24 小时/)
+  assert.equal(decisions(dir).length, 1)
+})
+
+test('concurrent consoles never overwrite an existing decision', async () => {
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  await run(['--dir', dir], `${HUMAN}\ns\n`)
+
+  const [approved, rejected] = await Promise.all([
+    run(['--dir', dir], `${HUMAN}\na\n\n24\n`),
+    run(['--dir', dir], `bob\nr\nnot right\n`),
+  ])
+  assert.equal(approved.code, 0)
+  assert.equal(rejected.code, 0)
+  assert.equal(decisions(dir).length, 1)
+  assert.match(`${approved.stdout}\n${rejected.stdout}`, /不会覆盖/)
+})
+
+test('legacy queue keys require one explicit human confirmation before Keychain import', async () => {
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  const keyPair = generateKeyPairSync('ed25519')
+  writeFileSync(join(dir, '.console-key.pem'), keyPair.privateKey.export({ type: 'pkcs8', format: 'pem' }))
+  writeFileSync(join(dir, 'console-public-key.pem'), keyPair.publicKey.export({ type: 'spki', format: 'pem' }))
+
+  const refused = await run(['--dir', dir], 'NO\n')
+  assert.match(refused.stdout, /未获得人工确认，不导入、不审批/)
+  assert.equal(existsSync(join(dir, '.test-keychain.json')), false)
+
+  const imported = await run(['--dir', dir], `IMPORT\n${HUMAN}\ns\n`)
+  assert.match(imported.stdout, /已经人工确认并导入 macOS 钥匙串/)
+  assert.match(readFileSync(join(dir, 'console-public-key.pem'), 'utf8'), /验证不使用此文件/)
 })

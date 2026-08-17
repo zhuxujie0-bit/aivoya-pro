@@ -1,6 +1,8 @@
-import { createPublicKey, verify as verifySignature } from 'node:crypto'
+import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto'
 
 import { z } from 'zod'
+
+import { readApprovalConsolePublicKeyFromKeychain } from './approval-keychain.js'
 
 /**
  * The approval state source: what an Agent may ask, what only a person may answer, and whether a
@@ -22,7 +24,20 @@ import { z } from 'zod'
  * could not be scoped to anyone.
  */
 
-const identifierSchema = z.string().trim().min(1).max(256)
+function hasTerminalControl(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0
+    if (code <= 8 || (code >= 11 && code <= 31) || (code >= 127 && code <= 159)
+      || (code >= 0x200b && code <= 0x200f) || (code >= 0x202a && code <= 0x202e)
+      || (code >= 0x2066 && code <= 0x2069)) return true
+  }
+  return false
+}
+
+const identifierSchema = z.string().trim().min(1).max(256).refine(
+  (value) => !hasTerminalControl(value),
+  { message: 'must not contain terminal control characters' },
+)
 
 /**
  * An identifier that is safe to build a filename from.
@@ -39,6 +54,34 @@ const safeIdentifierSchema = identifierSchema
   .refine((value) => !value.includes('..'), { message: 'must not contain a parent-directory segment' })
 const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, 'must be a lowercase SHA-256 hex digest')
 const dateTimeSchema = z.string().datetime()
+const displayText = (maximum: number) => z.string().trim().min(1).max(maximum).refine(
+  (value) => !hasTerminalControl(value),
+  { message: 'must not contain terminal control characters' },
+)
+
+export interface ApprovalAttachmentSummary {
+  name: string
+  contentHash: string
+}
+
+export function renderedApprovalContent(content: { subject?: string | undefined; body: string }): string {
+  return content.subject ? `主题：${content.subject}\n${content.body}` : content.body
+}
+
+export function approvalContentHash(content: { subject?: string | undefined; body: string }): string {
+  return createHash('sha256').update(renderedApprovalContent(content), 'utf8').digest('hex')
+}
+
+export function approvalReplyToHash(replyToAddress: string): string {
+  return createHash('sha256').update(`aivoya:approval:reply-to:v1\0${replyToAddress}`, 'utf8').digest('hex')
+}
+
+export function approvalAttachmentsHash(attachments: ApprovalAttachmentSummary[]): string {
+  const canonical = attachments.map(({ name, contentHash }) => ({ contentHash, name }))
+  return createHash('sha256')
+    .update(`aivoya:approval:attachments:v1\0${JSON.stringify(canonical)}`, 'utf8')
+    .digest('hex')
+}
 
 /**
  * Everything the approval is pinned to. A change in any of these is a different send.
@@ -78,16 +121,19 @@ const actionBindingShape = {
  * decision to the words that were actually read.
  */
 export const pendingApprovalSummarySchema = z.object({
-  whatIsBeingSent: z.string().trim().min(1).max(2_000),
+  whatIsBeingSent: displayText(2_000),
   recipientCount: z.number().int().min(0).max(1_000_000),
-  checksSummary: z.string().trim().min(1).max(2_000),
+  checksSummary: displayText(2_000),
   content: z.object({
-    subject: z.string().trim().max(2_000).optional(),
-    body: z.string().trim().min(1).max(100_000),
+    subject: displayText(2_000).optional(),
+    body: displayText(4_000),
   }).strict(),
-  attachmentNames: z.array(z.string().trim().min(1).max(512)).max(100),
-  senderAddress: z.string().trim().min(1).max(512),
-  replyToAddress: z.string().trim().min(1).max(512),
+  attachments: z.array(z.object({
+    name: displayText(512),
+    contentHash: sha256Schema,
+  }).strict()).max(100),
+  senderAddress: displayText(512),
+  replyToAddress: displayText(512),
 }).strict()
 
 export const pendingApprovalSchema = z.object({
@@ -99,7 +145,21 @@ export const pendingApprovalSchema = z.object({
   requestedBy: identifierSchema,
   ...actionBindingShape,
   summary: pendingApprovalSummarySchema,
-}).strict()
+}).strict().superRefine((value, context) => {
+  if (value.contentHash !== approvalContentHash(value.summary.content)) {
+    context.addIssue({
+      code: 'custom',
+      path: ['summary', 'content'],
+      message: '这条记录的正文与它声称的 contentHash 不一致',
+    })
+  }
+  if (value.replyToHash !== approvalReplyToHash(value.summary.replyToAddress)) {
+    context.addIssue({ code: 'custom', path: ['summary', 'replyToAddress'], message: 'does not match replyToHash' })
+  }
+  if (value.attachmentsHash !== approvalAttachmentsHash(value.summary.attachments)) {
+    context.addIssue({ code: 'custom', path: ['summary', 'attachments'], message: 'does not match attachmentsHash' })
+  }
+})
 
 export type PendingApproval = z.infer<typeof pendingApprovalSchema>
 
@@ -114,7 +174,7 @@ export type PendingApproval = z.infer<typeof pendingApprovalSchema>
  * Tighten this to a real account identity when there is one to tighten it to.
  */
 const humanSignatureSchema = z.string().trim().min(2).max(256).refine(
-  (value) => !value.includes('/'),
+  (value) => !value.normalize('NFKC').includes('/'),
   { message: 'an approval must be signed by a person, not by a Skill' },
 )
 
@@ -191,6 +251,7 @@ export const approvalInapplicableReasonSchema = z.enum([
   'NOT_APPROVED',
   'REVOKED',
   'EXPIRED',
+  'NOT_YET_VALID',
   'WRONG_TENANT',
   'CONTENT_CHANGED',
   'AUDIENCE_CHANGED',
@@ -227,12 +288,6 @@ export interface EvaluateApprovalInput {
     idempotencyKey: string
   }
   asOf: string
-  /**
-   * The console's public key. Required, not optional: an approval whose origin is not checked is
-   * indistinguishable from one a file-writing process invented, which is exactly what a review
-   * demonstrated.
-   */
-  consolePublicKeyPem: string
 }
 
 /** Whether this answer still covers this send, at this moment. */
@@ -243,11 +298,23 @@ export function evaluateApprovalForAction(input: EvaluateApprovalInput): Approva
 
   // Origin before anything else. Everything below this line reasons about what a person decided, so
   // establishing that a person decided it comes first.
-  if (!verifyApprovalSignature(decision, input.consolePublicKeyPem)) {
+  const consolePublicKeyPem = readApprovalConsolePublicKeyFromKeychain()
+  if (!consolePublicKeyPem || !verifyApprovalSignature(decision, consolePublicKeyPem)) {
     return {
       applicable: false,
       reasonCode: 'UNSIGNED_OR_FORGED',
       detail: 'This decision does not carry a valid signature from the approval console.',
+    }
+  }
+
+  // Keep the signature check first. Once origin is established, still refuse an Agent-shaped
+  // identity even if a caller bypassed the Zod parser before reaching this function.
+  const identity = humanSignatureSchema.safeParse(decision.approvedBy)
+  if (!identity.success) {
+    return {
+      applicable: false,
+      reasonCode: 'UNSIGNED_OR_FORGED',
+      detail: 'The signed decision does not identify a permitted human approver.',
     }
   }
 
@@ -259,6 +326,9 @@ export function evaluateApprovalForAction(input: EvaluateApprovalInput): Approva
   }
   if (decision.revokedAt && at >= Date.parse(decision.revokedAt)) {
     return { applicable: false, reasonCode: 'REVOKED', detail: `The approval was taken back at ${decision.revokedAt}.` }
+  }
+  if (at < Date.parse(decision.approvedAt)) {
+    return { applicable: false, reasonCode: 'NOT_YET_VALID', detail: `The approval starts at ${decision.approvedAt}.` }
   }
   if (at >= Date.parse(decision.expiresAt)) {
     return { applicable: false, reasonCode: 'EXPIRED', detail: `The approval ran to ${decision.expiresAt}.` }
