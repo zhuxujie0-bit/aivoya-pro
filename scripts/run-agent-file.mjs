@@ -1,6 +1,6 @@
-// Static Xiwei conformance composition for the shared portable file CLI.
+// Static conformance composition for the shared portable file CLI.
 //
-// This harness is the only composition that injects a module into a
+// This harness is the only composition that injects modules into a
 // conformance registry. It is not production registration: the shared
 // portable CLI default registry remains empty and fails closed, no worker,
 // API, UI, provider, or dispatcher is constructed, and no dynamic import,
@@ -11,17 +11,17 @@ import {
   PortableAgentModuleRegistry,
   runPortableAgentCli,
 } from '@aivoya/agent-portable-runtime'
-import { createXiweiPortableModule } from '@aivoya/buyer-qualification'
+import { createLieyingPortableModule, createXiweiPortableModule } from '@aivoya/buyer-qualification'
 
-export function createXiweiConformanceRegistry() {
-  return new PortableAgentModuleRegistry([createXiweiPortableModule()])
+export function createConformanceRegistry() {
+  return new PortableAgentModuleRegistry([createXiweiPortableModule(), createLieyingPortableModule()])
 }
 
 async function main() {
   process.exitCode = await runPortableAgentCli(process.argv.slice(2), {
     stdout: (line) => console.log(line),
     stderr: (line) => console.error(line),
-  }, { moduleRegistry: createXiweiConformanceRegistry() })
+  }, { moduleRegistry: createConformanceRegistry() })
 }
 
 const entrypoint = process.argv[1]
