@@ -253,6 +253,29 @@ export const xiweiArtifactRefSchema = z.object({
 
 export type XiweiArtifactRef = z.infer<typeof xiweiArtifactRefSchema>
 
+/**
+ * Exact PostgreSQL provenance required when Xiwei consumes a persisted
+ * upstream artifact. The portable artifact identity remains provider-neutral;
+ * this input-only extension prevents the database adapter from guessing a
+ * producer from a logical artifact tuple.
+ */
+export const xiweiArtifactProducerSchema = z.object({
+  artifactRowId: z.string().uuid(),
+  agentRunId: z.string().uuid(),
+  agentSkillRunId: z.string().uuid(),
+  contentFingerprint: sha256Schema,
+}).strict()
+
+export type XiweiArtifactProducer = z.infer<typeof xiweiArtifactProducerSchema>
+
+export const xiweiPersistedEvidenceBundleArtifactRefSchema = xiweiArtifactRefSchema.extend({
+  producer: xiweiArtifactProducerSchema,
+}).strict()
+
+export type XiweiPersistedEvidenceBundleArtifactRef = z.infer<
+  typeof xiweiPersistedEvidenceBundleArtifactRefSchema
+>
+
 function exactArtifactRef<A extends string, S extends string>(artifactType: A, schemaVersion: S) {
   return xiweiArtifactRefSchema.extend({
     artifactType: z.literal(artifactType),
@@ -273,7 +296,7 @@ export const xiweiEvidenceBundleArtifactRefSchema = exactArtifactRef(
 export const xiweiProfileRefArtifactRefSchema = exactArtifactRef(
   'product_qualification_profile_ref',
   XIWEI_PROFILE_REF_SCHEMA_VERSION,
-)
+).extend({ profileVersionId: z.string().uuid() }).strict()
 export const xiweiProfileProposalArtifactRefSchema = exactArtifactRef(
   'product_profile_proposal',
   XIWEI_PROFILE_PROPOSAL_SCHEMA_VERSION,
@@ -287,6 +310,21 @@ export const xiweiApprovedRecalibrationArtifactRefSchema = exactArtifactRef(
   XIWEI_APPROVED_RECALIBRATION_SCHEMA_VERSION,
 )
 
+/**
+ * Input-only PostgreSQL binding for a persisted approved recalibration,
+ * mirroring the persisted evidence bundle reference: the producer pins the
+ * exact artifact row while the portable artifact identity stays
+ * provider-neutral for proposals and replay.
+ */
+export const xiweiPersistedApprovedRecalibrationArtifactRefSchema =
+  xiweiApprovedRecalibrationArtifactRefSchema.extend({
+    producer: xiweiArtifactProducerSchema,
+  }).strict()
+
+export type XiweiPersistedApprovedRecalibrationArtifactRef = z.infer<
+  typeof xiweiPersistedApprovedRecalibrationArtifactRefSchema
+>
+
 export const xiweiProfileVersionRefSchema = z.object({
   profileVersionId: z.string().uuid(),
   profileVersion: opaqueVersionSchema,
@@ -295,6 +333,19 @@ export const xiweiProfileVersionRefSchema = z.object({
 }).strict()
 
 export type XiweiProfileVersionRef = z.infer<typeof xiweiProfileVersionRefSchema>
+
+export const xiweiSourceLineageSchema = z.object({
+  productFileId: z.string().uuid(),
+  parseJobId: z.string().uuid(),
+  sourceFileSha256: sha256Schema,
+  knowledgeVersionIds: z.array(z.string().uuid()).max(1_000),
+}).strict().superRefine((lineage, ctx) => {
+  if (new Set(lineage.knowledgeVersionIds).size !== lineage.knowledgeVersionIds.length) {
+    ctx.addIssue({ code: 'custom', path: ['knowledgeVersionIds'], message: 'duplicate knowledge version id' })
+  }
+})
+
+export type XiweiSourceLineage = z.infer<typeof xiweiSourceLineageSchema>
 
 // --- Product evidence bundle artifact payload ---
 
@@ -613,6 +664,160 @@ export const xiweiProfileDiffSchema = z.object({
 
 export type XiweiProfileDiff = z.infer<typeof xiweiProfileDiffSchema>
 
+// --- Completed profile artifact payload (shared downstream contract) ---
+
+/**
+ * Adapter identity stamped into every completed profile store payload written
+ * by the Xiwei portable module.
+ */
+export const XIWEI_PROFILE_STORE_ADAPTER_ID = 'xiwei.profile-store/1'
+
+/**
+ * Stable prefix carried by wrapper/profile native-binding issues. Portable
+ * modules map issues with this prefix to their own scope-binding failure codes
+ * instead of re-implementing the contract.
+ */
+export const XIWEI_COMPLETED_PROFILE_BINDING_ISSUE_PREFIX = 'xiwei completed profile binding:'
+
+/**
+ * The strict nested profile carried by a completed profile artifact: the full
+ * V2.2 draft plus its native profile fingerprint — never z.unknown().
+ */
+export const xiweiCompletedProfileSchema = xiweiProfileDraftSchema.extend({
+  profileFingerprint: sha256Schema,
+})
+
+export type XiweiCompletedProfile = z.infer<typeof xiweiCompletedProfileSchema>
+
+type CompletedProfileEvidenceRefKind = z.infer<typeof agentEvidenceRefSchema>['referenceKind']
+type CompletedProfileDescriptorKind = z.infer<typeof xiweiEvidenceDescriptorSchema>['referenceKind']
+
+// Mirrors the profile store's supported-kind mapping; full ref kinds outside
+// this map cannot be preserved by the store and fail the closure check.
+const COMPLETED_PROFILE_DESCRIPTOR_KIND_BY_REF_KIND: Partial<Record<
+  CompletedProfileEvidenceRefKind,
+  CompletedProfileDescriptorKind
+>> = {
+  knowledge_evidence: 'KNOWLEDGE_EVIDENCE',
+  canonical_external: 'CANONICAL_EXTERNAL',
+  legacy_scoped: 'LEGACY_SCOPED',
+}
+
+/**
+ * The complete payload of a completed `product_qualification_profile_ref`
+ * artifact as written by Xiwei and consumed downstream (e.g. by Guanlan). The
+ * nested profile is validated strictly, the wrapper/profile native binding is
+ * enforced, and the profile dependency ids, descriptor ids, and full
+ * AgentEvidenceRef ids must form one exact closure bound to the wrapper tenant.
+ * Binding issues carry XIWEI_COMPLETED_PROFILE_BINDING_ISSUE_PREFIX; closure
+ * issues are reported under the evidence/evidenceRefs paths so portable modules
+ * can map both classes deterministically.
+ */
+export const xiweiCompletedProfileArtifactPayloadSchema = z.object({
+  adapterId: z.literal(XIWEI_PROFILE_STORE_ADAPTER_ID),
+  tenantId: z.string().uuid(),
+  productId: z.string().uuid(),
+  profileVersionId: z.string().uuid(),
+  profileVersion: opaqueVersionSchema,
+  profileFingerprint: sha256Schema,
+  semanticFingerprint: sha256Schema,
+  effectiveAt: agentDateTimeSchema,
+  profile: xiweiCompletedProfileSchema,
+  evidence: z.array(xiweiEvidenceDescriptorSchema).min(1).max(1_000),
+  evidenceRefs: z.array(agentEvidenceRefSchema).max(1_000),
+  // Accepted PostgreSQL Xiwei receipts expose the exact merged source graph,
+  // while the earlier File contract exposes the contributing bundle refs.
+  // Preserve both versioned lineage forms during the stacked Guanlan compose.
+  sourceLineage: xiweiSourceLineageSchema.optional(),
+  sourceBundles: z.array(xiweiEvidenceBundleArtifactRefSchema).min(1).max(20).optional(),
+  predecessor: xiweiProfileVersionRefSchema.optional(),
+}).strict().superRefine((payload, ctx) => {
+  const binding = (path: (string | number)[], message: string) => {
+    ctx.addIssue({
+      code: 'custom',
+      path,
+      message: `${XIWEI_COMPLETED_PROFILE_BINDING_ISSUE_PREFIX} ${message}`,
+    })
+  }
+  if (payload.profile.tenantId !== payload.tenantId) {
+    binding(['tenantId'], 'nested profile tenant does not match the wrapper tenant')
+  }
+  if (payload.profile.productId !== payload.productId) {
+    binding(['productId'], 'nested profile product does not match the wrapper product')
+  }
+  if (payload.profile.profileVersion !== payload.profileVersion) {
+    binding(['profileVersion'], 'nested profile version does not match the wrapper version')
+  }
+  if (payload.profile.profileFingerprint !== payload.profileFingerprint) {
+    binding(['profileFingerprint'], 'nested profile fingerprint does not match the wrapper fingerprint')
+  }
+  payload.evidence.forEach((descriptor, index) => {
+    if (descriptor.tenantId !== payload.tenantId) {
+      binding(['evidence', index, 'tenantId'], 'evidence descriptor tenant does not match the wrapper tenant')
+    }
+  })
+  payload.evidenceRefs.forEach((ref, index) => {
+    if (ref.tenantId !== payload.tenantId) {
+      binding(['evidenceRefs', index, 'tenantId'], 'evidence ref tenant does not match the wrapper tenant')
+    }
+  })
+
+  const closure = (path: (string | number)[], message: string) => {
+    ctx.addIssue({ code: 'custom', path, message })
+  }
+  const profileEvidence = payload.profile as unknown as {
+    evidenceRefs: string[]
+    unstructuredEvidenceRefs: string[]
+  }
+  const dependencyIds = new Set<string>([
+    ...profileEvidence.evidenceRefs,
+    ...profileEvidence.unstructuredEvidenceRefs,
+  ])
+  const profileGroups = payload.profile as unknown as Record<string, Record<string, {
+    evidenceRefs: string[]
+    derivation?: { inputEvidenceRefs: string[] }
+    contradiction?: { evidenceRefs: string[] }
+  }>>
+  for (const [group, mapping] of Object.entries(CRITERION_BY_GROUP)) {
+    const facts = profileGroups[group]
+    for (const field of Object.keys(mapping)) {
+      const fact = facts?.[field]
+      if (!fact) continue
+      for (const id of fact.evidenceRefs) dependencyIds.add(id)
+      for (const id of fact.derivation?.inputEvidenceRefs ?? []) dependencyIds.add(id)
+      for (const id of fact.contradiction?.evidenceRefs ?? []) dependencyIds.add(id)
+    }
+  }
+  const descriptorIds = new Set<string>()
+  payload.evidence.forEach((descriptor, index) => {
+    if (descriptorIds.has(descriptor.id)) {
+      closure(['evidence', index, 'id'], 'duplicate evidence descriptor identity')
+    }
+    descriptorIds.add(descriptor.id)
+  })
+  const fullRefIds = new Set<string>()
+  payload.evidenceRefs.forEach((ref, index) => {
+    if (fullRefIds.has(ref.id)) {
+      closure(['evidenceRefs', index, 'id'], 'duplicate evidence ref identity')
+    }
+    fullRefIds.add(ref.id)
+  })
+  const sameIds = (left: Set<string>, right: Set<string>) =>
+    left.size === right.size && [...left].every((id) => right.has(id))
+  if (!sameIds(dependencyIds, descriptorIds) || !sameIds(dependencyIds, fullRefIds)) {
+    closure(['evidenceRefs'], 'profile dependency, descriptor, and full ref identity sets differ')
+  }
+  const refById = new Map(payload.evidenceRefs.map((ref) => [ref.id, ref]))
+  payload.evidence.forEach((descriptor, index) => {
+    const ref = refById.get(descriptor.id)
+    if (ref && descriptor.referenceKind !== COMPLETED_PROFILE_DESCRIPTOR_KIND_BY_REF_KIND[ref.referenceKind]) {
+      closure(['evidence', index, 'referenceKind'], 'descriptor referenceKind does not map to its full ref kind')
+    }
+  })
+})
+
+export type XiweiCompletedProfileArtifactPayload = z.infer<typeof xiweiCompletedProfileArtifactPayloadSchema>
+
 // --- Skill input data ---
 
 export const xiweiReviewPolicySchema = z.enum(['AUTO_COMMIT_IF_UNAMBIGUOUS', 'PROPOSE_ONLY'])
@@ -630,7 +835,7 @@ export type XiweiExtractData = z.infer<typeof xiweiExtractDataSchema>
 export const xiweiBuildDataSchema = z.object({
   operation: z.literal('build-product-profile'),
   productId: z.string().uuid(),
-  evidenceBundle: xiweiEvidenceBundleArtifactRefSchema,
+  evidenceBundle: xiweiPersistedEvidenceBundleArtifactRefSchema,
   targetProfileVersion: opaqueVersionSchema,
   effectiveAt: agentDateTimeSchema,
   reviewPolicy: xiweiReviewPolicySchema,
@@ -641,11 +846,11 @@ export const xiweiRefreshDataSchema = z.object({
   operation: z.literal('refresh-product-profile'),
   productId: z.string().uuid(),
   predecessor: xiweiProfileVersionRefSchema,
-  evidenceBundles: z.array(xiweiEvidenceBundleArtifactRefSchema).min(1).max(20),
+  evidenceBundles: z.array(xiweiPersistedEvidenceBundleArtifactRefSchema).min(1).max(20),
   targetProfileVersion: opaqueVersionSchema,
   effectiveAt: agentDateTimeSchema,
   reviewPolicy: xiweiReviewPolicySchema,
-  approvedRecalibration: xiweiApprovedRecalibrationArtifactRefSchema.optional(),
+  approvedRecalibration: xiweiPersistedApprovedRecalibrationArtifactRefSchema.optional(),
 }).strict().superRefine((data, ctx) => {
   refineUniqueArtifactIdentities(data.evidenceBundles, 'evidenceBundles', ctx)
 })
