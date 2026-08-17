@@ -17,7 +17,7 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 - `npm run lint` — ESLint
 - `npm test` — Vitest (jsdom; config in `vite.config.test.ts`)
 - `npm run validate --workspace @aivoya/agent-contracts` — validate all Aivoya agent manifests, skills, schemas, fixtures, tool boundaries, and workflow handoffs
-- `npm run agent:run-file -- --case <dir> --out <dir> --module <agent>` — portable file CLI entry; it fails closed while the default registry is empty and does not activate production modules
+- `npm run agent:run-file -- --case <dir> --out <dir> --module feishu` — static Yida/Feishu portable conformance entry; its registry is fake-only and does not activate production modules, while the shared runtime's default registry remains empty
 - `npm run db:generate` / `db:migrate` / `db:studio` — Prisma client generate / migrate dev / studio
 - `npm run dev:whatsapp` — WhatsApp worker entry (`src/server/whatsapp-worker-entry.ts`, uses whatsapp-web.js)
 - LinkedIn sidecar: `cd linkedin-sidecar && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100`

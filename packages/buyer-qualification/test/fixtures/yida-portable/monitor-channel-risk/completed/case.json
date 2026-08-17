@@ -1,0 +1,38 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "yida-monitor-channel-risk-completed",
+  "agentId": "feishu",
+  "skillId": "feishu/monitor-channel-risk",
+  "moduleVersion": "yida-portable-module/1",
+  "contractVersion": "agent-runtime/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "feishu",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444443",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotencyKey": "yida-monitor-case-1",
+    "asOf": "2026-08-17T03:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "7ce0b409dd467bc9bc23f22394c75b5d4ff72f374882b1f5d349c6faa655d69a"
+  },
+  "artifacts": [],
+  "evidence": [
+    {
+      "id": "risk-evidence-1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "86cf2df3c5c4829dda63509f1216bc7cad1c7bd694800018e4c0b382efb48bd0",
+      "path": "evidence/risk-evidence-1.json"
+    }
+  ],
+  "sources": [],
+  "providerFixtures": [],
+  "output": {
+    "identity": "yida-monitor-channel-risk-completed-output",
+    "idempotencyFingerprint": "3333333333333333333333333333333333333333333333333333333333333333"
+  }
+}

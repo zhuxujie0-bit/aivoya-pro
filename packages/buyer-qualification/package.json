@@ -11,6 +11,9 @@
     "lint": "eslint src"
   },
   "dependencies": {
-    "@aivoya/contracts": "0.0.0"
+    "@aivoya/agent-portable-runtime": "0.0.0",
+    "@aivoya/contracts": "0.0.0",
+    "@aivoya/outreach-execution-core": "0.0.0",
+    "zod": "^4.3.5"
   }
 }

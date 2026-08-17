@@ -217,7 +217,7 @@ describe('PortableAgentRunner', () => {
   it('runs parse, registry resolve, explicit port injection, validation, and atomic commit', async () => {
     const caseRoot = await createCaseRoot()
     const outputRoot = await createOutputRoot()
-    const prepare = vi.fn(async (executionContext: unknown, parsedInput: unknown, ports: PortableReadPorts) => {
+    const prepare = vi.fn(async (executionContext: unknown, parsedInput: unknown, ports: PortableReadPorts, invocation?: unknown) => {
       expect(executionContext).toEqual(context())
       expect(parsedInput).toEqual(input())
       expect(Object.getOwnPropertyNames(ports).sort()).toEqual([
@@ -228,6 +228,7 @@ describe('PortableAgentRunner', () => {
       ])
       expect(JSON.stringify({ executionContext, parsedInput })).not.toContain(caseRoot)
       expect(JSON.stringify({ executionContext, parsedInput })).not.toContain(outputRoot)
+      expect(invocation).toEqual({ agentId: 'xiwei', skillId: 'xiwei/build-product-profile' })
       await expect(ports.readSource('source-1')).resolves.toEqual(
         new Uint8Array(await readFile(join(caseRoot, 'sources/product.txt'))),
       )
