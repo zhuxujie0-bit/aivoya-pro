@@ -1,0 +1,159 @@
+import { z } from 'zod'
+
+/**
+ * The approval state source: what an Agent may ask, what only a person may answer, and whether a
+ * given answer still covers the send in front of us.
+ *
+ * The approval credential's shape already existed. What did not exist was anywhere to keep one, any
+ * way to read one back, and any place for a person to make the decision — so the approval chain was
+ * a form nobody filled in. Three things follow from that and are enforced here.
+ *
+ * An Agent may ask and may not answer. The request shape has no field a decision could occupy, so
+ * an Agent cannot approve its own send even by accident.
+ *
+ * An approval covers exactly what the person was shown. It is bound to the content, the audience,
+ * the send time, the channel and the specific send. Change any of them and the approval stops
+ * applying by itself, which is the revocation that was missing: an approval granted for one draft
+ * used to stay valid while the draft was rewritten underneath it.
+ *
+ * An approval belongs to one account. The credential had no account field at all, so an approval
+ * could not be scoped to anyone.
+ */
+
+const identifierSchema = z.string().trim().min(1).max(256)
+const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, 'must be a lowercase SHA-256 hex digest')
+const dateTimeSchema = z.string().datetime()
+
+/** Everything the approval is pinned to. A change in any of these is a different send. */
+const actionBindingShape = {
+  /** The final content a person reviews and that will be sent. */
+  contentVersion: identifierSchema,
+  audienceHash: sha256Schema,
+  scheduleHash: sha256Schema,
+  channel: identifierSchema,
+  idempotencyKey: identifierSchema,
+} as const
+
+/** What a person needs on screen to decide, written for reading rather than for machines. */
+export const pendingApprovalSummarySchema = z.object({
+  whatIsBeingSent: z.string().trim().min(1).max(2_000),
+  recipientCount: z.number().int().min(0).max(1_000_000),
+  subjectLine: z.string().trim().max(2_000).optional(),
+  firstLines: z.string().trim().min(1).max(4_000),
+  checksSummary: z.string().trim().min(1).max(2_000),
+}).strict()
+
+export const pendingApprovalSchema = z.object({
+  schemaVersion: z.literal('pending-approval/v1'),
+  reviewId: identifierSchema,
+  tenantId: z.string().uuid(),
+  requestedAt: dateTimeSchema,
+  /** The Skill that asked. Recorded so the ask is attributable, never so it can answer. */
+  requestedBy: identifierSchema,
+  ...actionBindingShape,
+  summary: pendingApprovalSummarySchema,
+}).strict()
+
+export type PendingApproval = z.infer<typeof pendingApprovalSchema>
+
+/**
+ * A person's answer. `approvedBy` must be a person's account identifier; a Skill identity is
+ * rejected, because a request that could sign itself is not an approval chain.
+ */
+export const humanApprovalDecisionSchema = z.object({
+  schemaVersion: z.literal('human-approval-decision/v1'),
+  reviewId: identifierSchema,
+  tenantId: z.string().uuid(),
+  decision: z.enum(['approved', 'rejected']),
+  approvedBy: z.string().uuid(),
+  approvedAt: dateTimeSchema,
+  expiresAt: dateTimeSchema,
+  revokedAt: dateTimeSchema.optional(),
+  reason: z.string().trim().min(1).max(4_000).optional(),
+  ...actionBindingShape,
+}).strict().superRefine((value, context) => {
+  if (Date.parse(value.expiresAt) <= Date.parse(value.approvedAt)) {
+    context.addIssue({ code: 'custom', path: ['expiresAt'], message: 'an approval window must have width' })
+  }
+  if (value.decision === 'rejected' && !value.reason) {
+    // A rejection with no reason leaves the next draft nothing to answer.
+    context.addIssue({ code: 'custom', path: ['reason'], message: 'a rejection must say why' })
+  }
+  if (value.revokedAt && Date.parse(value.revokedAt) < Date.parse(value.approvedAt)) {
+    context.addIssue({ code: 'custom', path: ['revokedAt'], message: 'an approval cannot be revoked before it was given' })
+  }
+})
+
+export type HumanApprovalDecision = z.infer<typeof humanApprovalDecisionSchema>
+
+export const approvalInapplicableReasonSchema = z.enum([
+  'NOT_APPROVED',
+  'REVOKED',
+  'EXPIRED',
+  'WRONG_TENANT',
+  'CONTENT_CHANGED',
+  'AUDIENCE_CHANGED',
+  'SCHEDULE_CHANGED',
+  'CHANNEL_CHANGED',
+  'IDEMPOTENCY_MISMATCH',
+])
+
+export type ApprovalInapplicableReason = z.infer<typeof approvalInapplicableReasonSchema>
+
+export interface ApprovalApplicability {
+  applicable: boolean
+  reasonCode?: ApprovalInapplicableReason
+  detail?: string
+}
+
+export interface EvaluateApprovalInput {
+  decision: HumanApprovalDecision
+  action: {
+    tenantId: string
+    contentVersion: string
+    audienceHash: string
+    scheduleHash: string
+    channel: string
+    idempotencyKey: string
+  }
+  asOf: string
+}
+
+/** Whether this answer still covers this send, at this moment. */
+export function evaluateApprovalForAction(input: EvaluateApprovalInput): ApprovalApplicability {
+  const { decision, action } = input
+  const at = Date.parse(input.asOf)
+  if (Number.isNaN(at)) throw new TypeError('asOf must be a parsable timestamp')
+
+  if (decision.tenantId !== action.tenantId) {
+    return { applicable: false, reasonCode: 'WRONG_TENANT', detail: 'The approval was given in a different account.' }
+  }
+  if (decision.decision !== 'approved') {
+    return { applicable: false, reasonCode: 'NOT_APPROVED', detail: 'This send was rejected.' }
+  }
+  if (decision.revokedAt && at >= Date.parse(decision.revokedAt)) {
+    return { applicable: false, reasonCode: 'REVOKED', detail: `The approval was taken back at ${decision.revokedAt}.` }
+  }
+  if (at >= Date.parse(decision.expiresAt)) {
+    return { applicable: false, reasonCode: 'EXPIRED', detail: `The approval ran to ${decision.expiresAt}.` }
+  }
+
+  // Each of these is a thing the person read before saying yes. If it moved, they did not see it.
+  if (decision.contentVersion !== action.contentVersion) {
+    return { applicable: false, reasonCode: 'CONTENT_CHANGED', detail: 'The content has changed since it was approved.' }
+  }
+  if (decision.audienceHash !== action.audienceHash) {
+    return { applicable: false, reasonCode: 'AUDIENCE_CHANGED', detail: 'The recipients have changed since approval.' }
+  }
+  if (decision.scheduleHash !== action.scheduleHash) {
+    return { applicable: false, reasonCode: 'SCHEDULE_CHANGED', detail: 'The send time has changed since approval.' }
+  }
+  if (decision.channel !== action.channel) {
+    return { applicable: false, reasonCode: 'CHANNEL_CHANGED', detail: `Approved for ${decision.channel}, not ${action.channel}.` }
+  }
+  if (decision.idempotencyKey !== action.idempotencyKey) {
+    return { applicable: false, reasonCode: 'IDEMPOTENCY_MISMATCH', detail: 'This is not the send the approval was given for.' }
+  }
+
+  return { applicable: true }
+}
