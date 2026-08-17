@@ -15,7 +15,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/build-completed --module xiwei"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/xiwei/build-completed --module xiwei"
   },
   {
     "module": "xiwei",
@@ -33,7 +33,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-conflict-changed-input --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/build-conflict-changed-input --module xiwei"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-conflict-changed-input --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/xiwei/build-conflict-changed-input --module xiwei"
   },
   {
     "module": "xiwei",
@@ -48,7 +48,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-insufficient-evidence-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/build-insufficient-evidence-stopped --module xiwei"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-insufficient-evidence-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/xiwei/build-insufficient-evidence-stopped --module xiwei"
   },
   {
     "module": "xiwei",
@@ -65,7 +65,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-propose-only-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/build-propose-only-review --module xiwei"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/build-propose-only-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/xiwei/build-propose-only-review --module xiwei"
   },
   {
     "module": "xiwei",
@@ -82,7 +82,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/extract-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/extract-completed --module xiwei"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/extract-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/xiwei/extract-completed --module xiwei"
   },
   {
     "module": "xiwei",
@@ -97,7 +97,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/extract-ungrounded-segment-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/extract-ungrounded-segment-failed --module xiwei"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/extract-ungrounded-segment-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/xiwei/extract-ungrounded-segment-failed --module xiwei"
   },
   {
     "module": "xiwei",
@@ -115,7 +115,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/refresh-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/refresh-completed --module xiwei"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/refresh-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/xiwei/refresh-completed --module xiwei"
   },
   {
     "module": "xiwei",
@@ -132,7 +132,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/refresh-contradiction-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/xiwei/refresh-contradiction-review --module xiwei"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/xiwei-portable/refresh-contradiction-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/xiwei/refresh-contradiction-review --module xiwei"
   },
   {
     "module": "guanlan",
@@ -150,7 +150,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/design-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/design-completed --module guanlan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/design-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/guanlan/design-completed --module guanlan"
   },
   {
     "module": "guanlan",
@@ -165,7 +165,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/design-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/design-failed --module guanlan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/design-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/guanlan/design-failed --module guanlan"
   },
   {
     "module": "guanlan",
@@ -181,7 +181,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/design-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/design-needs-review --module guanlan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/design-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/guanlan/design-needs-review --module guanlan"
   },
   {
     "module": "guanlan",
@@ -196,7 +196,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/design-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/design-stopped --module guanlan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/design-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/guanlan/design-stopped --module guanlan"
   },
   {
     "module": "guanlan",
@@ -212,7 +212,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/monitor-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/monitor-completed --module guanlan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/monitor-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/guanlan/monitor-completed --module guanlan"
   },
   {
     "module": "guanlan",
@@ -227,7 +227,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/monitor-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/monitor-failed --module guanlan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/monitor-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/guanlan/monitor-failed --module guanlan"
   },
   {
     "module": "guanlan",
@@ -244,7 +244,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/monitor-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/monitor-needs-review --module guanlan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/monitor-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/guanlan/monitor-needs-review --module guanlan"
   },
   {
     "module": "guanlan",
@@ -259,7 +259,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/monitor-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/monitor-stopped --module guanlan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/monitor-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/guanlan/monitor-stopped --module guanlan"
   },
   {
     "module": "guanlan",
@@ -277,7 +277,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/research-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/research-completed --module guanlan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/research-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/guanlan/research-completed --module guanlan"
   },
   {
     "module": "guanlan",
@@ -292,7 +292,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/research-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/research-failed --module guanlan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/research-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/guanlan/research-failed --module guanlan"
   },
   {
     "module": "guanlan",
@@ -308,7 +308,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/research-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/research-needs-review --module guanlan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/research-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/guanlan/research-needs-review --module guanlan"
   },
   {
     "module": "guanlan",
@@ -323,7 +323,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/research-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/guanlan/research-stopped --module guanlan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/guanlan-portable/research-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/guanlan/research-stopped --module guanlan"
   },
   {
     "module": "lieying",
@@ -340,7 +340,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-buyers/discover-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/discover-buyers__discover-completed --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-buyers/discover-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/discover-buyers__discover-completed --module lieying"
   },
   {
     "module": "lieying",
@@ -352,7 +352,7 @@
     "skillId": null,
     "produced": [],
     "message": "module output failed validation",
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/discover-completed --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/discover-completed --module lieying"
   },
   {
     "module": "lieying",
@@ -364,7 +364,7 @@
     "skillId": null,
     "produced": [],
     "message": "module output failed validation",
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/discover-failed --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/discover-failed --module lieying"
   },
   {
     "module": "lieying",
@@ -376,7 +376,7 @@
     "skillId": null,
     "produced": [],
     "message": "module output failed validation",
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/discover-needs-review --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/discover-needs-review --module lieying"
   },
   {
     "module": "lieying",
@@ -388,7 +388,7 @@
     "skillId": null,
     "produced": [],
     "message": "module output failed validation",
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/discover-stopped --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/discover-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/discover-stopped --module lieying"
   },
   {
     "module": "lieying",
@@ -405,7 +405,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-buyer-contacts/enrich-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/enrich-buyer-contacts__enrich-completed --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-buyer-contacts/enrich-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/enrich-buyer-contacts__enrich-completed --module lieying"
   },
   {
     "module": "lieying",
@@ -420,7 +420,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-buyer-contacts/enrich-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/enrich-buyer-contacts__enrich-stopped --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-buyer-contacts/enrich-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/enrich-buyer-contacts__enrich-stopped --module lieying"
   },
   {
     "module": "lieying",
@@ -432,7 +432,7 @@
     "skillId": null,
     "produced": [],
     "message": "module output failed validation",
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/enrich-completed --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/enrich-completed --module lieying"
   },
   {
     "module": "lieying",
@@ -444,7 +444,7 @@
     "skillId": null,
     "produced": [],
     "message": "module output failed validation",
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/enrich-failed --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/enrich-failed --module lieying"
   },
   {
     "module": "lieying",
@@ -456,7 +456,7 @@
     "skillId": null,
     "produced": [],
     "message": "module output failed validation",
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/enrich-needs-review --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/enrich-needs-review --module lieying"
   },
   {
     "module": "lieying",
@@ -468,7 +468,7 @@
     "skillId": null,
     "produced": [],
     "message": "module output failed validation",
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/enrich-stopped --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/enrich-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/enrich-stopped --module lieying"
   },
   {
     "module": "lieying",
@@ -485,7 +485,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/verify-company-identity/verify-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/verify-company-identity__verify-completed --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/verify-company-identity/verify-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/verify-company-identity__verify-completed --module lieying"
   },
   {
     "module": "lieying",
@@ -500,7 +500,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/verify-company-identity/verify-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/verify-company-identity__verify-failed --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/verify-company-identity/verify-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/verify-company-identity__verify-failed --module lieying"
   },
   {
     "module": "lieying",
@@ -517,7 +517,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/verify-company-identity/verify-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/verify-company-identity__verify-needs-review --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/verify-company-identity/verify-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/verify-company-identity__verify-needs-review --module lieying"
   },
   {
     "module": "lieying",
@@ -532,7 +532,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/verify-company-identity/verify-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/lieying/verify-company-identity__verify-stopped --module lieying"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/lieying-portable/verify-company-identity/verify-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/lieying/verify-company-identity__verify-stopped --module lieying"
   },
   {
     "module": "zhiyin",
@@ -549,7 +549,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/qualify-needs --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/qualify-needs --module zhiyin"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/qualify-needs --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhiyin/qualify-needs --module zhiyin"
   },
   {
     "module": "zhiyin",
@@ -566,7 +566,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/qualify-priority --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/qualify-priority --module zhiyin"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/qualify-priority --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhiyin/qualify-priority --module zhiyin"
   },
   {
     "module": "zhiyin",
@@ -583,7 +583,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/qualify-rejected --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/qualify-rejected --module zhiyin"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/qualify-rejected --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhiyin/qualify-rejected --module zhiyin"
   },
   {
     "module": "zhiyin",
@@ -598,7 +598,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/qualify-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/qualify-stopped --module zhiyin"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/qualify-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhiyin/qualify-stopped --module zhiyin"
   },
   {
     "module": "zhiyin",
@@ -615,7 +615,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/score-needs --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/score-needs --module zhiyin"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/score-needs --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhiyin/score-needs --module zhiyin"
   },
   {
     "module": "zhiyin",
@@ -632,7 +632,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/score-priority --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/score-priority --module zhiyin"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/score-priority --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhiyin/score-priority --module zhiyin"
   },
   {
     "module": "zhiyin",
@@ -649,7 +649,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/score-rejected --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/score-rejected --module zhiyin"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/score-rejected --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhiyin/score-rejected --module zhiyin"
   },
   {
     "module": "zhiyin",
@@ -664,7 +664,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/score-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/score-stopped --module zhiyin"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/score-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhiyin/score-stopped --module zhiyin"
   },
   {
     "module": "zhiyin",
@@ -679,7 +679,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/value-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/value-failed --module zhiyin"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/value-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhiyin/value-failed --module zhiyin"
   },
   {
     "module": "zhiyin",
@@ -696,7 +696,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/value-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/value-needs-review --module zhiyin"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/value-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhiyin/value-needs-review --module zhiyin"
   },
   {
     "module": "zhiyin",
@@ -713,7 +713,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/value-priority --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/value-priority --module zhiyin"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/value-priority --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhiyin/value-priority --module zhiyin"
   },
   {
     "module": "zhiyin",
@@ -728,7 +728,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/value-rejected --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhiyin/value-rejected --module zhiyin"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhiyin-portable/value-rejected --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhiyin/value-rejected --module zhiyin"
   },
   {
     "module": "zhibi",
@@ -736,14 +736,17 @@
     "rc": 0,
     "status": "ok",
     "code": null,
-    "runStatus": "stopped",
+    "runStatus": "completed",
     "skillId": "zhibi/draft-inbox-reply",
     "produced": [
+      "artifacts",
+      "domain",
+      "evidence",
       "result.json",
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/inbox-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/inbox-completed --module zhibi"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/inbox-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhibi/inbox-completed --module zhibi"
   },
   {
     "module": "zhibi",
@@ -758,7 +761,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/inbox-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/inbox-failed --module zhibi"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/inbox-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhibi/inbox-failed --module zhibi"
   },
   {
     "module": "zhibi",
@@ -766,14 +769,15 @@
     "rc": 0,
     "status": "ok",
     "code": null,
-    "runStatus": "stopped",
+    "runStatus": "needs_review",
     "skillId": "zhibi/draft-inbox-reply",
     "produced": [
+      "evidence",
       "result.json",
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/inbox-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/inbox-needs-review --module zhibi"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/inbox-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhibi/inbox-needs-review --module zhibi"
   },
   {
     "module": "zhibi",
@@ -788,7 +792,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/inbox-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/inbox-stopped --module zhibi"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/inbox-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhibi/inbox-stopped --module zhibi"
   },
   {
     "module": "zhibi",
@@ -796,14 +800,17 @@
     "rc": 0,
     "status": "ok",
     "code": null,
-    "runStatus": "stopped",
+    "runStatus": "completed",
     "skillId": "zhibi/draft-outreach-message",
     "produced": [
+      "artifacts",
+      "domain",
+      "evidence",
       "result.json",
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/outreach-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/outreach-completed --module zhibi"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/outreach-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhibi/outreach-completed --module zhibi"
   },
   {
     "module": "zhibi",
@@ -818,7 +825,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/outreach-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/outreach-failed --module zhibi"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/outreach-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhibi/outreach-failed --module zhibi"
   },
   {
     "module": "zhibi",
@@ -826,14 +833,15 @@
     "rc": 0,
     "status": "ok",
     "code": null,
-    "runStatus": "stopped",
+    "runStatus": "needs_review",
     "skillId": "zhibi/draft-outreach-message",
     "produced": [
+      "evidence",
       "result.json",
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/outreach-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/outreach-needs-review --module zhibi"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/outreach-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhibi/outreach-needs-review --module zhibi"
   },
   {
     "module": "zhibi",
@@ -848,7 +856,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/outreach-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/outreach-stopped --module zhibi"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/outreach-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhibi/outreach-stopped --module zhibi"
   },
   {
     "module": "zhibi",
@@ -856,14 +864,17 @@
     "rc": 0,
     "status": "ok",
     "code": null,
-    "runStatus": "stopped",
+    "runStatus": "completed",
     "skillId": "zhibi/revise-content",
     "produced": [
+      "artifacts",
+      "domain",
+      "evidence",
       "result.json",
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/revise-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/revise-completed --module zhibi"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/revise-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhibi/revise-completed --module zhibi"
   },
   {
     "module": "zhibi",
@@ -878,7 +889,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/revise-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/revise-failed --module zhibi"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/revise-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhibi/revise-failed --module zhibi"
   },
   {
     "module": "zhibi",
@@ -886,14 +897,15 @@
     "rc": 0,
     "status": "ok",
     "code": null,
-    "runStatus": "stopped",
+    "runStatus": "needs_review",
     "skillId": "zhibi/revise-content",
     "produced": [
+      "evidence",
       "result.json",
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/revise-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/revise-needs-review --module zhibi"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/revise-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhibi/revise-needs-review --module zhibi"
   },
   {
     "module": "zhibi",
@@ -908,7 +920,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/revise-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/zhibi/revise-stopped --module zhibi"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/zhibi-portable/revise-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/zhibi/revise-stopped --module zhibi"
   },
   {
     "module": "shouheng",
@@ -925,7 +937,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/claims-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/claims-completed --module shouheng"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/claims-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/shouheng/claims-completed --module shouheng"
   },
   {
     "module": "shouheng",
@@ -940,7 +952,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/claims-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/claims-failed --module shouheng"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/claims-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/shouheng/claims-failed --module shouheng"
   },
   {
     "module": "shouheng",
@@ -956,7 +968,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/claims-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/claims-needs-review --module shouheng"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/claims-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/shouheng/claims-needs-review --module shouheng"
   },
   {
     "module": "shouheng",
@@ -971,7 +983,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/claims-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/claims-stopped --module shouheng"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/claims-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/shouheng/claims-stopped --module shouheng"
   },
   {
     "module": "shouheng",
@@ -988,7 +1000,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/preflight-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/preflight-completed --module shouheng"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/preflight-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/shouheng/preflight-completed --module shouheng"
   },
   {
     "module": "shouheng",
@@ -1003,7 +1015,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/preflight-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/preflight-failed --module shouheng"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/preflight-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/shouheng/preflight-failed --module shouheng"
   },
   {
     "module": "shouheng",
@@ -1019,7 +1031,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/preflight-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/preflight-needs-review --module shouheng"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/preflight-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/shouheng/preflight-needs-review --module shouheng"
   },
   {
     "module": "shouheng",
@@ -1035,7 +1047,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/preflight-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/preflight-stopped --module shouheng"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/preflight-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/shouheng/preflight-stopped --module shouheng"
   },
   {
     "module": "shouheng",
@@ -1052,7 +1064,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/review-completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/review-completed --module shouheng"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/review-completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/shouheng/review-completed --module shouheng"
   },
   {
     "module": "shouheng",
@@ -1067,7 +1079,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/review-failed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/review-failed --module shouheng"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/review-failed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/shouheng/review-failed --module shouheng"
   },
   {
     "module": "shouheng",
@@ -1083,7 +1095,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/review-needs-review --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/review-needs-review --module shouheng"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/review-needs-review --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/shouheng/review-needs-review --module shouheng"
   },
   {
     "module": "shouheng",
@@ -1098,7 +1110,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/review-stopped --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/shouheng/review-stopped --module shouheng"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/shouheng-portable/review-stopped --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/shouheng/review-stopped --module shouheng"
   },
   {
     "module": "feishu",
@@ -1115,7 +1127,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/yida-portable/execute-channel-send/completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/feishu/execute-channel-send__completed --module feishu"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/yida-portable/execute-channel-send/completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/feishu/execute-channel-send__completed --module feishu"
   },
   {
     "module": "feishu",
@@ -1132,7 +1144,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/yida-portable/monitor-channel-risk/completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/feishu/monitor-channel-risk__completed --module feishu"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/yida-portable/monitor-channel-risk/completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/feishu/monitor-channel-risk__completed --module feishu"
   },
   {
     "module": "feishu",
@@ -1150,7 +1162,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/yida-portable/schedule-approved-outreach/completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/feishu/schedule-approved-outreach__completed --module feishu"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/yida-portable/schedule-approved-outreach/completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/feishu/schedule-approved-outreach__completed --module feishu"
   },
   {
     "module": "fupan",
@@ -1167,7 +1179,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/fupan-portable/attribute-outcomes/completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/fupan/attribute-outcomes__completed --module fupan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/fupan-portable/attribute-outcomes/completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/fupan/attribute-outcomes__completed --module fupan"
   },
   {
     "module": "fupan",
@@ -1184,7 +1196,7 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/fupan-portable/classify-outcome/completed --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/fupan/classify-outcome__completed --module fupan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/fupan-portable/classify-outcome/completed --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/fupan/classify-outcome__completed --module fupan"
   },
   {
     "module": "fupan",
@@ -1201,6 +1213,6 @@
       "run.json"
     ],
     "message": null,
-    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/fupan-portable/propose-recalibration/insufficient-sample --out /Users/eric-mingle-69/.claude/jobs/5e90983c/tmp/agent-runs/fupan/propose-recalibration__insufficient-sample --module fupan"
+    "command": "node scripts/run-agent-file.mjs --case packages/buyer-qualification/test/fixtures/fupan-portable/propose-recalibration/insufficient-sample --out /Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees/integration-local-20260817/docs/integration-20260818/runs/fupan/propose-recalibration__insufficient-sample --module fupan"
   }
 ]

@@ -380,7 +380,14 @@ async function resolvePredecessorArtifact(
   assertIdentity(identity, resolved.identity)
   assertCanonicalObject(resolved.canonicalJson, 'ZHIBI_PORTABLE_PREDECESSOR_CANONICAL_INVALID')
   assertContentFingerprint(identity, resolved.canonicalJson)
-  if (!isDeepStrictEqual(resolved.canonicalJson, predecessor)) {
+  // Compared by value, not by prototype. The port hands back objects built with
+  // Object.create(null) — that is deliberate, it is how the strict reader keeps a
+  // `__proto__` key in a case file from becoming a prototype — while `predecessor`
+  // arrives through Zod and is an ordinary object. isDeepStrictEqual weighs
+  // prototypes, so those two never compare equal no matter what they contain, and
+  // every revision would report its predecessor as altered. structuredClone gives
+  // both sides the same prototype and changes nothing else about them.
+  if (!isDeepStrictEqual(structuredClone(resolved.canonicalJson), structuredClone(predecessor))) {
     throw new ZhibiPortableError('ZHIBI_PORTABLE_PREDECESSOR_CONTENT_MISMATCH', 'predecessor canonical content changed')
   }
   const evidenceIds = assertWrapperEvidence(resolved.evidenceIds, predecessor.evidenceIds)

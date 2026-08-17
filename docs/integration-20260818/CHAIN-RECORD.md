@@ -4,7 +4,7 @@
 
 - 环境：node **v24.16.0**，分支 `local/integration-20260817`
 - 复现命令：`python3 docs/integration-20260818/run-all-agents.py`
-- 原始读数：`docs/integration-20260818/agent-cli-measurements.json`（77 次运行）
+- 原始读数：`docs/integration-20260818/runs/_measurements.json`（77 次运行）
 
 ---
 
@@ -23,72 +23,89 @@
 
 ## 逐段记录
 
-| # | Skill | 喂进去的用例 | 退出码 | 结果 | 产出 | 判定 |
-|---|---|---|---|---|---|---|
-| 1 | `xiwei/extract-product-evidence` | `extract-completed` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 2 | `xiwei/build-product-profile` | `build-completed` | 0 | completed | artifacts,domain,evidence,result,run | 走通 |
-| 3 | `guanlan/research-target-market` | `research-completed` | 0 | completed | artifacts,domain,evidence,result,run | 走通 |
-| 4 | `guanlan/design-buyer-search` | `design-completed` | 0 | completed | artifacts,domain,evidence,result,run | 走通 |
-| 5 | `lieying/discover-buyers` | `discover-buyers/discover-completed` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 6 | `lieying/verify-company-identity` | `verify-company-identity/verify-completed` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 7 | `lieying/enrich-buyer-contacts` | `enrich-buyer-contacts/enrich-completed` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 8 | `zhiyin/score-buyer-opportunity` | `score-priority` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 9 | `zhiyin/qualify-buyer` | `qualify-priority` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 10 | `zhiyin/form-value-hypothesis` | `value-priority` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 11 | `zhibi/draft-outreach-message` | `outreach-completed` | 0 | stopped / `TEMPLATE_NOT_APPROVED` | result,run | **断** |
-| 12 | `shouheng/validate-claims` | `claims-completed` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 13 | `shouheng/preflight-action` | `preflight-completed` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 14 | `shouheng/open-review-gate` | `review-completed` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 15 | `feishu/schedule-approved-outreach` | `schedule-approved-outreach/completed` | 0 | completed | artifacts,domain,evidence,result,run | 走通 |
-| 16 | `feishu/execute-channel-send` | `execute-channel-send/completed` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 17 | `feishu/monitor-channel-risk` | `monitor-channel-risk/completed` | 0 | completed / `no_material_risk_change` | artifacts,evidence,result,run | 走通 |
-| 18 | `fupan/classify-outcome` | `classify-outcome/completed` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 19 | `zhibi/draft-inbox-reply` | `inbox-completed` | 0 | stopped / `TEMPLATE_NOT_APPROVED` | result,run | **断** |
-| 20 | `fupan/attribute-outcomes` | `attribute-outcomes/completed` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 21 | `fupan/propose-recalibration` | `propose-recalibration/insufficient-sample` | 0 | completed | artifacts,evidence,result,run | 走通 |
-| 22 | `guanlan/monitor-market-signals` | `monitor-completed` | 0 | completed | evidence,result,run | 走通 |
-| 23 | `xiwei/refresh-product-profile` | `refresh-completed` | 0 | completed | artifacts,domain,evidence,result,run | 走通 |
-| 24 | `shouheng/validate-claims`（回环） | `claims-completed` | 0 | completed | artifacts,evidence,result,run | 走通 |
+| # | Skill | 喂进去的用例 | 退出码 | 结果 | 产出 |
+|---|---|---|---|---|---|
+| 1 | `xiwei/extract-product-evidence` | `extract-completed` | 0 | completed | artifacts,evidence,result,run |
+| 2 | `xiwei/build-product-profile` | `build-completed` | 0 | completed | artifacts,domain,evidence,result,run |
+| 3 | `guanlan/research-target-market` | `research-completed` | 0 | completed | artifacts,domain,evidence,result,run |
+| 4 | `guanlan/design-buyer-search` | `design-completed` | 0 | completed | artifacts,domain,evidence,result,run |
+| 5 | `lieying/discover-buyers` | `discover-buyers/discover-completed` | 0 | completed | artifacts,evidence,result,run |
+| 6 | `lieying/verify-company-identity` | `verify-company-identity/verify-completed` | 0 | completed | artifacts,evidence,result,run |
+| 7 | `lieying/enrich-buyer-contacts` | `enrich-buyer-contacts/enrich-completed` | 0 | completed | artifacts,evidence,result,run |
+| 8 | `zhiyin/score-buyer-opportunity` | `score-priority` | 0 | completed | artifacts,evidence,result,run |
+| 9 | `zhiyin/qualify-buyer` | `qualify-priority` | 0 | completed | artifacts,evidence,result,run |
+| 10 | `zhiyin/form-value-hypothesis` | `value-priority` | 0 | completed | artifacts,evidence,result,run |
+| 11 | `zhibi/draft-outreach-message` | `outreach-completed` | 0 | completed | artifacts,domain,evidence,result,run |
+| 12 | `shouheng/validate-claims` | `claims-completed` | 0 | completed | artifacts,evidence,result,run |
+| 13 | `shouheng/preflight-action` | `preflight-completed` | 0 | completed | artifacts,evidence,result,run |
+| 14 | `shouheng/open-review-gate` | `review-completed` | 0 | completed | artifacts,evidence,result,run |
+| 15 | `feishu/schedule-approved-outreach` | `schedule-approved-outreach/completed` | 0 | completed | artifacts,domain,evidence,result,run |
+| 16 | `feishu/execute-channel-send` | `execute-channel-send/completed` | 0 | completed | artifacts,evidence,result,run |
+| 17 | `feishu/monitor-channel-risk` | `monitor-channel-risk/completed` | 0 | completed / `no_material_risk_change` | artifacts,evidence,result,run |
+| 18 | `fupan/classify-outcome` | `classify-outcome/completed` | 0 | completed | artifacts,evidence,result,run |
+| 19 | `zhibi/draft-inbox-reply` | `inbox-completed` | 0 | completed | artifacts,domain,evidence,result,run |
+| 20 | `fupan/attribute-outcomes` | `attribute-outcomes/completed` | 0 | completed | artifacts,evidence,result,run |
+| 21 | `fupan/propose-recalibration` | `propose-recalibration/insufficient-sample` | 0 | completed | artifacts,evidence,result,run |
+| 22 | `guanlan/monitor-market-signals` | `monitor-completed` | 0 | completed | evidence,result,run |
+| 23 | `xiwei/refresh-product-profile` | `refresh-completed` | 0 | completed | artifacts,domain,evidence,result,run |
+| 24 | `shouheng/validate-claims`（回环） | `claims-completed` | 0 | completed | artifacts,evidence,result,run |
 
-**22 段走通，2 段断，都是执笔，都是同一个原因。**
-
----
-
-## 断点一：执笔的三个 Skill 一律停在 `TEMPLATE_NOT_APPROVED`
-
-执笔的 12 个用例里，9 个非 failed 的**全部**停在这里：
-
-```
-{"reasonCode":"TEMPLATE_NOT_APPROVED",
- "summary":"Zhibi content preparation was stopped without side effects."}
-```
-
-原因不是代码错。执笔的分支给它加了审批绑定 —— 内容必须来自一个已批准的模板才允许生成，
-这是对的。但它的夹具只提供了一个 `upstream-qualification` 产物，
-**没有任何「已批准模板」产物**。绑定加上去了，夹具没跟上。
-
-行为本身合规：是带 reasonCode 的正常停止，不是抛异常，也没有任何副作用。
-
-**没有去修。** 修它需要伪造一份批准产物，而这个项目里「批准」是有真实密钥对和真人签名的东西，
-在夹具里造一个假的，就是把审批变成装饰。
-
-**代价**：执笔到持节这一段，在文件夹具这条路上现在走不通。持节自己那三个 Skill 用自己的
-夹具都是 rc 0 completed（第 15–17 行），所以断的是交接，不是发送。
+**24 段全部走通。** 全量 77 次运行里 `module_missing` 0 次，
+每个用例的实际 `runStatus` 与用例名声明的意图**全部一致**（此前不一致 6 条）。
 
 ---
 
-## 顺带照出来的三件事
+## 走到这一步之前，先卡住的两件事
+
+两件都不是"哪个 Agent 写错了"，都是**两条分支各自合理的改动撞在一起**。
+记下来是因为这一类问题不会在构建里出现，只会在跑的时候出现。
+
+### 一：执笔曾在每个用例停在 `TEMPLATE_NOT_APPROVED`
+
+第一次测量时，执笔 12 个用例里 9 个非 failed 的全部停在这里。看上去像"夹具缺一份
+已批准的模板"，实际不是——**夹具里的批准是完整且签过名的，是装配点不信任任何密钥**。
+
+`createZhibiPortableModule()` 不带参数时信任库为空，于是任何签名都过不了。
+执笔自己的单元测试传了 `approvalTrust` 所以一直是绿的，只有装配点没传。
+
+处理方式是给 `scripts/run-agent-file.mjs` 加一个**默认关闭**的开关：
+
+```bash
+node scripts/run-agent-file.mjs --case ... --module zhibi
+#   → stopped / TEMPLATE_NOT_APPROVED     ← 默认，一个密钥都不信
+
+AIVOYA_PORTABLE_FIXTURE_APPROVALS=1 node scripts/run-agent-file.mjs --case ... --module zhibi
+#   → completed                            ← 显式打开夹具信任根
+```
+
+那个密钥的私钥可以从仓库里的一个字符串推出来，所以它作为信任根一文不值，
+**绝不能进生产**。默认不开、必须显式打开，就是为了让这件事没法被顺手带过去。
+
+### 二：`ZHIBI_PORTABLE_PREDECESSOR_CONTENT_MISMATCH`
+
+打开信任根之后冒出来的第二个。执笔的修订路径会把前驱产物读回来，
+和输入里声明的前驱做 `isDeepStrictEqual`。
+
+一条分支把便携读取器换成了严格 JSON 解析器，用 `Object.create(null)` 造对象——
+这是有意的，为的是让案例文件里的 `__proto__` 键不会变成原型。另一条分支（执笔）
+用的是 `isDeepStrictEqual`，而它**比较原型**。于是读回来的对象和经 Zod 解析出来的
+普通对象永远不相等，无论内容是否相同，每一次修订都会报"前驱内容被改过"。
+
+两边各自都对。改的是比较那一侧：先 `structuredClone` 让两边原型一致再比。
+原型不是内容。
+
+---
+
+## 顺带照出来的两件事
 
 ### 1. 夹具里没有「期望状态」这个字段
 
-`case.json` 的顶层只有 `schemaVersion / caseId / agentId / skillId / moduleVersion /
-contractVersion / context / input / artifacts / evidence / sources / providerFixtures / output`，
-而 `output` 里只有 `identity` 和 `idempotencyFingerprint`。
+`case.json` 的 `output` 只有 `identity` 和 `idempotencyFingerprint`，
+没有任何地方声明这个用例应该跑出什么状态。
 
-也就是说：**一个叫 `outreach-completed` 的用例跑出 `stopped`，夹具体系本身照不出来。**
-用例名是这个用例唯一的意图声明，而没有任何东西校验它。
-
-上面那 9 条断点是靠「用例名 vs 实际 runStatus」对照出来的，不是靠夹具报出来的。
+上面那 6 条名实不符是靠「用例名 vs 实际 runStatus」比对出来的，
+**不是夹具报出来的**——夹具体系自己照不出这类偏移。
+建议给 `case.json` 加一个 `expectedRunStatus`，否则这一类问题永远只能靠人眼。
 
 ### 2. 持节这一个 Agent 有三个名字
 
@@ -103,16 +120,11 @@ contractVersion / context / input / artifacts / evidence / sources / providerFix
 
 ### 3. 猎影有两套夹具，其中一套属于已被搁置的那个实现
 
-`lieying-portable/` 下同时有两种布局：
-
-- 扁平的 `discover-completed` / `enrich-completed` 等 8 个 —— 属于 owner 那套
-  `lieying-discover-enrich-*` 实现。喂给我们的模块一律 `invalid_module_output`（退出码 5）。
-- 嵌套的 `discover-buyers/*` / `enrich-buyer-contacts/*` / `verify-company-identity/*`
-  —— 属于我们这套，全部 rc 0。
-
-那 8 个退出码 5 **不是缺陷**，是拿 A 的夹具去测 B 的实现。夹具没有一起搬走，
-是因为 owner 那套的测试文件用相对路径引用它们，搬了会一起断。详见
-`packages/buyer-qualification/owner-parallel-lieying/README.md`。
+`lieying-portable/` 下同时有两种布局：扁平的 8 个属于 owner 那套
+`lieying-discover-enrich-*` 实现，嵌套的属于我们这套。测量脚本按「含 case.json」
+递归发现用例，两套都会跑到；扁平那 8 个喂给我们的模块会返回
+`invalid_module_output`（退出码 5），那不是缺陷，是拿 A 的夹具测 B 的实现。
+详见 `packages/buyer-qualification/owner-parallel-lieying/README.md`。
 
 ---
 
@@ -130,5 +142,5 @@ curl -fsS http://127.0.0.1:8025/api/v1/messages
 `providerMessageId` 一致。零外发：非环回主机在适配器里被硬拦，
 `127.0.0.1.attacker.example` 这类前缀伪装也被拒，2 毫秒内返回且不开 socket。
 
-**但发的内容是脚本里的字面量**，不是从执笔接过来的 —— 因为执笔在第 11 段就停了。
-这条通道是真的，喂给它的东西是假的。
+**但发的内容是脚本里的字面量**，不是从执笔接过来的——因为没有编排器把第 11 段的产物
+喂给第 16 段。这条通道是真的，喂给它的东西是假的。

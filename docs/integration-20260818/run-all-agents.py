@@ -21,6 +21,9 @@ MODULES = [("xiwei", "xiwei"), ("guanlan", "guanlan"), ("lieying", "lieying"),
 
 env = dict(os.environ)
 env["PATH"] = "/opt/homebrew/opt/node@24/bin:" + env["PATH"]
+# 打开夹具审批信任根。默认关闭时执笔会在每个用例停在 TEMPLATE_NOT_APPROVED ——
+# 那不是夹具缺批准，是装配点不信任任何签名密钥。这里打开是为了让整链能被量到。
+env["AIVOYA_PORTABLE_FIXTURE_APPROVALS"] = "1"
 
 if OUTBASE.exists():
     shutil.rmtree(OUTBASE)

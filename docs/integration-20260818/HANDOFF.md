@@ -50,7 +50,7 @@ npm run validate --workspace @aivoya/agent-contracts   ; echo "RC=$?"   # 1，IN
 | PostgreSQL 16 / Redis / MinIO / Mailpit 容器 | **真** | 四个容器 healthy（`docker compose ps`） |
 | 发出去那封信的**内容** | **假** | 收件人、正文、审批证据都是脚本里的字面量 |
 | 内容/受众指纹的绑定校验 | **假**（自洽但闭环） | 两个指纹函数是这次新写的，上游没有任何生产者产出它们，所以校验目前只跟自己对 |
-| 执笔 → 持节 的交接 | **断** | 执笔一律停在 `TEMPLATE_NOT_APPROVED`，见 `CHAIN-RECORD.md` |
+| 二十四段各自能跑 | **真** | 77 次运行、0 次 module_missing、0 处名实不符 |
 | 端到端数据流（第 1 段产物喂给第 2 段） | **不存在** | 24 段各跑各的夹具；仓库里没有编排器 |
 | LinkedIn 买家发现 | **假**（mock） | 无登录态，属 R3，未接 |
 | 贸易数据 ImportYeti | **假**（mock） | 无 key，属 R3，未接 |
@@ -142,7 +142,7 @@ sharedSchemaCount: 20 })` 从来没有真正校验过。
 
 | 事项 | 现状 | 影响 |
 |---|---|---|
-| 执笔的「已批准模板」夹具 | 缺失，9 个用例一律 `TEMPLATE_NOT_APPROVED` | 执笔→持节 在文件这条路上走不通 |
+| 装配点的审批信任根 | 只有一个夹具密钥，且默认关闭 | 真实运行必须自带信任根，否则执笔一律拒发 |
 | 内容/受众指纹的上游生产者 | 没有，指纹函数只跟自己对 | 任何真实调用方必须改用这两个函数，否则一律 `content_binding_mismatch` |
 | 持节的幂等 | 没有 | 重复执行会重复发信；卡在 `PortableReadPorts` 只给读端口 |
 | 编排器 | 没有 | 没有端到端数据流 |
