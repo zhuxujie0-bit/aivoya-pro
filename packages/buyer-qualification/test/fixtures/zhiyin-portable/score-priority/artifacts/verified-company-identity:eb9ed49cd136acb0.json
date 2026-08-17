@@ -1,10 +1,10 @@
 {
-  "artifactId": "verified-company-identity:eb9ed49cd136acb0",
+  "artifactId": "verified-company-identity:18d20fdb75b0ab9f",
   "artifactType": "verified_company_identity",
   "schemaVersion": "verified-company-identity/v1",
   "version": "1.0.0",
-  "fingerprint": "eb9ed49cd136acb01f4739c1942737843dbad7db9fa55049e802fe1753e2d0dd",
-  "contentFingerprint": "eb9ed49cd136acb01f4739c1942737843dbad7db9fa55049e802fe1753e2d0dd",
+  "fingerprint": "18d20fdb75b0ab9f435edeacbddf8bd835fd9ef1f8ae3e32faa4a894a1a18ede",
+  "contentFingerprint": "18d20fdb75b0ab9f435edeacbddf8bd835fd9ef1f8ae3e32faa4a894a1a18ede",
   "tenantId": "11111111-1111-4111-8111-111111111111",
   "entityId": "company-1",
   "canonicalJson": {
@@ -16,22 +16,22 @@
     "scoringModelVersion": "qualification-v2.1/2.1.0",
     "scoringModelFingerprint": "83a8e56d3168bd2067486ff22a71e98b246b63daa2d1508bad03c2a382556be7",
     "evaluation": {
-      "identityStrength": 90,
+      "identityStrength": 100,
       "evidenceCoverage": 100,
       "evidenceConfidence": 90,
       "components": [
         {
           "key": "provider_identifiers",
           "state": "OBSERVED",
-          "score": 10,
-          "maxScore": 10,
+          "score": 15,
+          "maxScore": 15,
           "coverage": 100,
           "confidence": 90,
           "evidenceRefs": [
             "ev-1"
           ],
           "ignoredEvidence": [],
-          "explanation": "Observed identity fixture."
+          "explanation": "Stable provider identifiers."
         },
         {
           "key": "name_agreement",
@@ -44,20 +44,20 @@
             "ev-1"
           ],
           "ignoredEvidence": [],
-          "explanation": "Observed identity fixture."
+          "explanation": "Company name agreement."
         },
         {
           "key": "domain_agreement",
           "state": "OBSERVED",
-          "score": 10,
-          "maxScore": 10,
+          "score": 20,
+          "maxScore": 20,
           "coverage": 100,
           "confidence": 90,
           "evidenceRefs": [
             "ev-1"
           ],
           "ignoredEvidence": [],
-          "explanation": "Observed identity fixture."
+          "explanation": "Company domain agreement."
         },
         {
           "key": "phone_agreement",
@@ -70,7 +70,7 @@
             "ev-1"
           ],
           "ignoredEvidence": [],
-          "explanation": "Observed identity fixture."
+          "explanation": "Company phone agreement."
         },
         {
           "key": "address_agreement",
@@ -83,33 +83,33 @@
             "ev-1"
           ],
           "ignoredEvidence": [],
-          "explanation": "Observed identity fixture."
+          "explanation": "Company address agreement."
         },
         {
           "key": "geography_agreement",
           "state": "OBSERVED",
-          "score": 10,
-          "maxScore": 10,
+          "score": 5,
+          "maxScore": 5,
           "coverage": 100,
           "confidence": 90,
           "evidenceRefs": [
             "ev-1"
           ],
           "ignoredEvidence": [],
-          "explanation": "Observed identity fixture."
+          "explanation": "Company geography agreement."
         },
         {
           "key": "operating_status",
           "state": "OBSERVED",
-          "score": 10,
-          "maxScore": 10,
+          "score": 15,
+          "maxScore": 15,
           "coverage": 100,
           "confidence": 90,
           "evidenceRefs": [
             "ev-1"
           ],
           "ignoredEvidence": [],
-          "explanation": "Observed identity fixture."
+          "explanation": "Stored operating status."
         },
         {
           "key": "website_ownership",
@@ -122,20 +122,20 @@
             "ev-1"
           ],
           "ignoredEvidence": [],
-          "explanation": "Observed identity fixture."
+          "explanation": "Stored website ownership verification."
         },
         {
           "key": "business_category",
           "state": "OBSERVED",
-          "score": 10,
-          "maxScore": 10,
+          "score": 5,
+          "maxScore": 5,
           "coverage": 100,
           "confidence": 90,
           "evidenceRefs": [
             "ev-1"
           ],
           "ignoredEvidence": [],
-          "explanation": "Observed identity fixture."
+          "explanation": "Company business category."
         }
       ],
       "conflicts": [],

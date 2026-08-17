@@ -30,7 +30,7 @@ export const ZHIYIN_SCORE_BUYER_OPPORTUNITY_SKILL_ID = 'zhiyin/score-buyer-oppor
 export const ZHIYIN_QUALIFY_BUYER_SKILL_ID = 'zhiyin/qualify-buyer' as const
 export const ZHIYIN_FORM_VALUE_HYPOTHESIS_SKILL_ID = 'zhiyin/form-value-hypothesis' as const
 export const ZHIYIN_RUNTIME_CONTRACT_VERSION = 'zhiyin-runtime/1' as const
-export const ZHIYIN_SCORE_MODULE_VERSION = 'zhiyin-score-buyer-opportunity/1' as const
+export const ZHIYIN_SCORE_MODULE_VERSION = 'zhiyin-score-buyer-opportunity/2' as const
 export const ZHIYIN_QUALIFY_MODULE_VERSION = 'zhiyin-qualify-buyer/1' as const
 export const ZHIYIN_VALUE_HYPOTHESIS_MODULE_VERSION = 'zhiyin-form-value-hypothesis/1' as const
 
@@ -391,6 +391,142 @@ const zhiyinQualificationV21InputSchema = z.unknown().transform((raw, ctx) => {
   return { ...parsed.data, evidence }
 })
 
+const zhiyinQualificationDerivationInputBaseSchema = qualificationV21InputSchema
+  .omit({ signals: true })
+  .extend({ signals: qualificationV21InputSchema.shape.signals.optional() })
+  .strict()
+
+/**
+ * Score callers may still send the historical judgement binder during a
+ * migration window, but it is optional and never authoritative. Zhiyin
+ * derives a fresh canonical input from the bound profile, buyer facts, and
+ * source evidence. Preserving `critical` presence keeps Foundation evidence
+ * byte semantics intact before that derivation.
+ */
+const zhiyinQualificationDerivationInputSchema = z.unknown().transform((raw, ctx) => {
+  const parsed = zhiyinQualificationDerivationInputBaseSchema.safeParse(raw)
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) {
+      ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message })
+    }
+    return z.NEVER
+  }
+  const rawEvidence = raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).evidence)
+    ? (raw as { evidence: unknown[] }).evidence
+    : []
+  const evidence = parsed.data.evidence.map((entry, index) => {
+    const rawEntry = rawEvidence[index]
+    if (rawEntry && typeof rawEntry === 'object' && !Object.hasOwn(rawEntry, 'critical')) {
+      const restored = { ...entry } as Record<string, unknown>
+      delete restored.critical
+      return restored as typeof entry
+    }
+    return entry
+  })
+  return { ...parsed.data, evidence }
+})
+
+const evidenceKeySchema = portableIdentifierSchema
+
+function provenancedValueSchema<T extends z.ZodTypeAny>(value: T) {
+  return z.object({
+    value,
+    evidenceKeys: z.array(evidenceKeySchema).min(1).max(100),
+  }).strict()
+}
+
+const zhiyinCanonicalCompanySourceSchema = z.object({
+  id: portableIdentifierSchema,
+  name: provenancedValueSchema(z.string()).optional(),
+  aliases: provenancedValueSchema(z.array(z.string()).max(200)).optional(),
+  domain: provenancedValueSchema(z.string()).optional(),
+  phone: provenancedValueSchema(z.string()).optional(),
+  address: provenancedValueSchema(z.string()).optional(),
+  geography: provenancedValueSchema(z.string()).optional(),
+  category: provenancedValueSchema(z.string()).optional(),
+  buyerType: provenancedValueSchema(z.string()).optional(),
+  operatingStatus: provenancedValueSchema(z.string()).optional(),
+  websiteOwned: provenancedValueSchema(z.boolean()).optional(),
+  providerIdentifiers: provenancedValueSchema(z.array(z.string()).max(200)).optional(),
+  parentCompanyId: provenancedValueSchema(z.string()).optional(),
+  conflicts: z.array(z.object({
+    field: portableIdentifierSchema,
+    severity: z.enum(['low', 'medium', 'high']),
+    resolution: z.enum(['visible', 'needs_enrichment', 'irreconcilable']),
+    evidenceKeys: z.array(evidenceKeySchema).min(2).max(100),
+    explanation: z.string().trim().min(1).max(1_000),
+  }).strict()).max(50),
+}).strict()
+
+const zhiyinCanonicalTradeSourceSchema = z.object({
+  matchedProductNames: provenancedValueSchema(z.array(z.string()).max(200)).optional(),
+  matchedHsCodes: provenancedValueSchema(z.array(z.string()).max(200)).optional(),
+  keywordOnlyMatch: provenancedValueSchema(z.boolean()).optional(),
+  applications: provenancedValueSchema(z.array(z.string()).max(200)).optional(),
+  technicalRequirements: provenancedValueSchema(z.array(z.string()).max(200)).optional(),
+  requiredCertifications: provenancedValueSchema(z.array(z.string()).max(200)).optional(),
+  requiredMinimumOrderQuantity: provenancedValueSchema(z.number().finite().min(0)).optional(),
+  requiredAnnualVolume: provenancedValueSchema(z.number().finite().min(0)).optional(),
+  destinationGeography: provenancedValueSchema(z.string()).optional(),
+  latestImportAt: provenancedValueSchema(agentDateTimeSchema).optional(),
+  currentShipmentCount: provenancedValueSchema(z.number().finite().min(0)).optional(),
+  previousShipmentCount: provenancedValueSchema(z.number().finite().min(0)).optional(),
+  replenishmentCadenceDays: provenancedValueSchema(z.number().finite().min(0)).optional(),
+  sourcingTrigger: provenancedValueSchema(z.boolean()).optional(),
+  supplierAdditions: provenancedValueSchema(z.number().finite().min(0)).optional(),
+  supplierRemovals: provenancedValueSchema(z.number().finite().min(0)).optional(),
+}).strict()
+
+const zhiyinCanonicalContactSourceSchema = z.object({
+  id: portableIdentifierSchema,
+  fullName: provenancedValueSchema(z.string()).optional(),
+  title: provenancedValueSchema(z.string()).optional(),
+  employmentDomainMatch: provenancedValueSchema(z.boolean()).optional(),
+  email: provenancedValueSchema(z.string()).optional(),
+  phone: provenancedValueSchema(z.string()).optional(),
+  linkedinUrl: provenancedValueSchema(z.string()).optional(),
+  emailVerification: provenancedValueSchema(z.enum(['verified', 'risky', 'undeliverable', 'unknown'])).optional(),
+  verifiedAt: provenancedValueSchema(agentDateTimeSchema).optional(),
+  sourceCount: provenancedValueSchema(z.number().int().min(0)).optional(),
+}).strict()
+
+export const zhiyinCanonicalBuyerSourceSchema = z.object({
+  tenantId: z.string().uuid(),
+  buyerId: portableIdentifierSchema,
+  leadId: portableIdentifierSchema.optional(),
+  company: zhiyinCanonicalCompanySourceSchema,
+  trade: zhiyinCanonicalTradeSourceSchema.optional(),
+  contact: zhiyinCanonicalContactSourceSchema.optional(),
+  suppression: z.array(z.object({
+    kind: z.enum(['unsubscribe', 'hard_bounce', 'complaint', 'manual_suppression', 'channel_block']),
+    channel: portableIdentifierSchema,
+    evidenceKey: evidenceKeySchema,
+  }).strict()).max(100),
+}).strict()
+
+export type ZhiyinCanonicalBuyerSource = z.infer<typeof zhiyinCanonicalBuyerSourceSchema>
+
+export const zhiyinCanonicalSourceEvidenceSchema = z.object({
+  key: evidenceKeySchema,
+  tenantId: z.string().uuid(),
+  canonicalId: portableIdentifierSchema.optional(),
+  legacyId: portableIdentifierSchema.optional(),
+  providerId: portableIdentifierSchema,
+  sourceId: portableIdentifierSchema,
+  claim: z.string().trim().min(1).max(10_000),
+  capturedAt: agentDateTimeSchema,
+  observedAt: agentDateTimeSchema.optional(),
+  expiresAt: agentDateTimeSchema.optional(),
+  confidence: z.number().finite().min(0).max(1),
+  critical: z.boolean().optional(),
+  freshnessRequired: z.boolean().optional(),
+}).strict().refine(
+  (evidence) => evidence.canonicalId !== undefined || evidence.legacyId !== undefined,
+  { message: 'source evidence requires a canonical or legacy identity' },
+)
+
+export type ZhiyinCanonicalSourceEvidence = z.infer<typeof zhiyinCanonicalSourceEvidenceSchema>
+
 /**
  * The qualification artifact keeps the exact identity of the upstream score
  * artifact.  It is intentionally only an identity view: the replayable
@@ -527,7 +663,9 @@ export const zhiyinScoreDataSchema = z.object({
   profileArtifact: zhiyinProfileArtifactPayloadSchema,
   companyIdentityRef: zhiyinCompanyIdentityRefSchema,
   companyIdentityArtifact: lieyingVerifiedCompanyIdentityArtifactSchema,
-  qualificationInput: zhiyinQualificationV21InputSchema,
+  qualificationInput: zhiyinQualificationDerivationInputSchema,
+  buyer: zhiyinCanonicalBuyerSourceSchema,
+  sourceEvidence: z.array(zhiyinCanonicalSourceEvidenceSchema).min(1).max(5_000),
 }).strict().superRefine((data, ctx) => {
   const input = data.qualificationInput
   const profileRef = data.profileRef
@@ -611,6 +749,19 @@ export const zhiyinScoreDataSchema = z.object({
   if (Date.parse(identityArtifact.evaluatedAt) > Date.parse(input.evaluatedAt)) {
     ctx.addIssue({ code: 'custom', path: ['companyIdentityArtifact', 'evaluatedAt'], message: 'company identity evaluatedAt must not be later than the evaluator as-of' })
   }
+  if (data.buyer.tenantId !== input.tenantId || data.buyer.company.id !== input.companyId) {
+    ctx.addIssue({ code: 'custom', path: ['buyer'], message: 'buyer source does not bind the evaluator tenant/company' })
+  }
+  const evidenceKeys = new Set<string>()
+  data.sourceEvidence.forEach((evidence, index) => {
+    if (evidence.tenantId !== input.tenantId) {
+      ctx.addIssue({ code: 'custom', path: ['sourceEvidence', index, 'tenantId'], message: 'source evidence tenant mismatch' })
+    }
+    if (evidenceKeys.has(evidence.key)) {
+      ctx.addIssue({ code: 'custom', path: ['sourceEvidence', index, 'key'], message: 'source evidence keys must be unique' })
+    }
+    evidenceKeys.add(evidence.key)
+  })
 })
 
 export type ZhiyinScoreData = z.infer<typeof zhiyinScoreDataSchema>
@@ -1057,6 +1208,8 @@ export function toZhiyinScoreBuyerOpportunityInputManifest(input: ZhiyinScoreBuy
       company_identity_ref: toManifestRef(parsed.data.companyIdentityRef),
       company_identity_artifact: parsed.data.companyIdentityArtifact,
       qualification_input: parsed.data.qualificationInput,
+      buyer: parsed.data.buyer,
+      source_evidence: parsed.data.sourceEvidence,
     },
   }
 }
@@ -1070,6 +1223,8 @@ export function fromZhiyinScoreBuyerOpportunityInputManifest(manifest: unknown):
       company_identity_ref: manifestRefSchema,
       company_identity_artifact: z.looseObject({}),
       qualification_input: z.looseObject({}),
+      buyer: z.looseObject({}),
+      source_evidence: z.array(z.looseObject({})),
     }).strict(),
   }).loose().parse(manifest)
   const runtimeManifest = {
@@ -1080,6 +1235,8 @@ export function fromZhiyinScoreBuyerOpportunityInputManifest(manifest: unknown):
       companyIdentityRef: fromManifestRef(raw.data.company_identity_ref),
       companyIdentityArtifact: raw.data.company_identity_artifact,
       qualificationInput: raw.data.qualification_input,
+      buyer: raw.data.buyer,
+      sourceEvidence: raw.data.source_evidence,
     },
   }
   return zhiyinScoreBuyerOpportunityInputSchema.parse(fromAgentSkillInputManifest(runtimeManifest))

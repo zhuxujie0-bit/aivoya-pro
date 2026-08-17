@@ -22,6 +22,8 @@ import {
   type AgentEvidenceRef,
   type QualificationV21Input,
   type QualificationV21Result,
+  type ZhiyinCanonicalBuyerSource,
+  type ZhiyinCanonicalSourceEvidence,
   type ZhiyinBuyerOpportunityScoreArtifact,
   type ZhiyinQualifyBuyerInput,
   type ZhiyinScoreBuyerOpportunityInput,
@@ -34,9 +36,19 @@ import {
 
 import {
   QualificationV21InputError,
-  canonicalizeQualificationV21Input,
   evaluateQualificationV21,
 } from './qualification-v2-1.js'
+import {
+  CanonicalQualificationAssemblyError,
+  type CanonicalBuyerSource,
+  type CanonicalSourceEvidence,
+} from './canonical-input-assembler.js'
+import { assembleCanonicalQualificationV21Input } from './canonical-input-assembler-v2-1.js'
+import {
+  createProductQualificationProfile,
+  type ProductQualificationProfile,
+  type ProductQualificationProfileDraft,
+} from './product-qualification-profile.js'
 
 export const ZHIYIN_SCORE_CORE_VERSION = ZHIYIN_SCORE_MODULE_VERSION
 export const ZHIYIN_QUALIFY_CORE_VERSION = ZHIYIN_QUALIFY_MODULE_VERSION
@@ -176,6 +188,138 @@ function restoreRawEvidenceCriticalPresence(
   }
 }
 
+function productProfileFromBoundArtifact(input: ZhiyinScoreBuyerOpportunityInput): ProductQualificationProfile {
+  const rawProfile = input.data.profileArtifact.profile
+  if (!rawProfile || typeof rawProfile !== 'object' || Array.isArray(rawProfile)) {
+    throw new ZhiyinAgentCoreError('ZHIYIN_PROFILE_DERIVATION_SOURCE_INVALID', 'bound profile artifact does not contain a structured product profile')
+  }
+  try {
+    const stored = rawProfile as ProductQualificationProfile
+    const rebuilt = createProductQualificationProfile(stored as ProductQualificationProfileDraft)
+    if (stored.profileFingerprint !== rebuilt.profileFingerprint
+      || rebuilt.tenantId !== input.context.tenantId
+      || rebuilt.productId !== input.data.profileRef.entityId
+      || rebuilt.profileVersion !== input.data.profileRef.version
+      || rebuilt.profileFingerprint !== input.data.profileRef.fingerprint) {
+      throw new ZhiyinAgentCoreError('ZHIYIN_PROFILE_DERIVATION_SOURCE_INVALID', 'structured product profile does not match its bound artifact lineage')
+    }
+    return rebuilt
+  } catch (error) {
+    if (error instanceof ZhiyinAgentCoreError) throw error
+    throw new ZhiyinAgentCoreError(
+      'ZHIYIN_PROFILE_DERIVATION_SOURCE_INVALID',
+      error instanceof Error ? error.message : 'structured product profile is invalid',
+    )
+  }
+}
+
+function derivedInputFromBoundSources(input: ZhiyinScoreBuyerOpportunityInput): QualificationV21Input {
+  try {
+    const assembly = assembleCanonicalQualificationV21Input({
+      tenantId: input.context.tenantId,
+      evaluatedAt: input.data.qualificationInput.evaluatedAt,
+      profile: productProfileFromBoundArtifact(input),
+      buyer: input.data.buyer as ZhiyinCanonicalBuyerSource as CanonicalBuyerSource,
+      evidence: input.data.sourceEvidence as ZhiyinCanonicalSourceEvidence[] as CanonicalSourceEvidence[],
+    })
+    if (assembly.warnings.some((warning) => warning.startsWith('evidence_reference_missing:'))) {
+      throw new ZhiyinAgentCoreError('ZHIYIN_DERIVATION_EVIDENCE_UNCLOSED', 'a buyer or profile fact references undeclared source evidence')
+    }
+    const canonicalInput = restoreRawEvidenceCriticalPresence(input.data.qualificationInput, assembly.input)
+    const declared = input.data.qualificationInput
+    const derivedBinding = {
+      tenantId: canonicalInput.tenantId,
+      companyId: canonicalInput.companyId,
+      productId: canonicalInput.productId,
+      productQualificationProfileVersion: canonicalInput.productQualificationProfileVersion,
+      productQualificationProfileFingerprint: canonicalInput.productQualificationProfileFingerprint,
+      evaluatedAt: canonicalInput.evaluatedAt,
+      evidence: canonicalInput.evidence,
+    }
+    const declaredBinding = {
+      tenantId: declared.tenantId,
+      companyId: declared.companyId,
+      productId: declared.productId,
+      productQualificationProfileVersion: declared.productQualificationProfileVersion,
+      productQualificationProfileFingerprint: declared.productQualificationProfileFingerprint,
+      evaluatedAt: declared.evaluatedAt,
+      evidence: declared.evidence,
+    }
+    if (agentStableStringify(derivedBinding) !== agentStableStringify(declaredBinding)) {
+      throw new ZhiyinAgentCoreError('ZHIYIN_DERIVATION_BINDING_MISMATCH', 'derived evaluator binding does not match the declared evidence and lineage')
+    }
+    return canonicalInput
+  } catch (error) {
+    if (error instanceof ZhiyinAgentCoreError) throw error
+    if (error instanceof CanonicalQualificationAssemblyError) {
+      throw new ZhiyinAgentCoreError('ZHIYIN_DERIVATION_SOURCE_INVALID', error.message)
+    }
+    throw error
+  }
+}
+
+function identityJudgementProjection(source: {
+  score: number | null
+  coverage: number
+  confidence: number
+  components: readonly {
+    key: string
+    state: string
+    score: number | null
+    maxScore: number
+    coverage: number
+    confidence: number
+    evidenceRefs: readonly string[]
+    ignoredEvidence: readonly { id: string; reason: string }[]
+  }[]
+}) {
+  return {
+    identityStrength: source.score,
+    evidenceCoverage: source.coverage,
+    evidenceConfidence: source.confidence,
+    components: source.components.map((component) => ({
+      key: component.key,
+      state: component.state,
+      score: component.score,
+      maxScore: component.maxScore,
+      coverage: component.coverage,
+      confidence: component.confidence,
+      evidenceRefs: component.evidenceRefs,
+      ignoredEvidence: component.ignoredEvidence,
+    })),
+  }
+}
+
+function assertIdentityDerivationMatchesArtifact(
+  input: ZhiyinScoreBuyerOpportunityInput,
+  result: QualificationV21Result,
+): void {
+  const artifactEvaluation = input.data.companyIdentityArtifact.evaluation
+  const expected = {
+    identityStrength: artifactEvaluation.identityStrength,
+    evidenceCoverage: artifactEvaluation.evidenceCoverage,
+    evidenceConfidence: artifactEvaluation.evidenceConfidence,
+    components: artifactEvaluation.components.map((component) => ({
+      key: component.key,
+      state: component.state,
+      score: component.score,
+      maxScore: component.maxScore,
+      coverage: component.coverage,
+      confidence: component.confidence,
+      evidenceRefs: component.evidenceRefs,
+      ignoredEvidence: component.ignoredEvidence,
+    })),
+  }
+  const derived = identityJudgementProjection(result.dimensions.companyIdentity)
+  if (agentStableStringify(derived) !== agentStableStringify(expected)
+    || agentStableStringify(result.conflicts) !== agentStableStringify(artifactEvaluation.conflicts)) {
+    throw new ZhiyinAgentCoreError(
+      'ZHIYIN_IDENTITY_DERIVATION_MISMATCH',
+      'derived company identity judgements contradict the verified identity artifact',
+    )
+  }
+}
+
 export function executeZhiyinScoreBuyerOpportunity(rawInput: unknown): PreparedAgentExecution {
   const tenantId = safeTenantId(rawInput)
   let input: ZhiyinScoreBuyerOpportunityInput
@@ -191,11 +335,7 @@ export function executeZhiyinScoreBuyerOpportunity(rawInput: unknown): PreparedA
     )
   }
   try {
-    const rawQualificationInput = input.data.qualificationInput
-    const canonicalInput = restoreRawEvidenceCriticalPresence(
-      rawQualificationInput,
-      canonicalizeQualificationV21Input(rawQualificationInput),
-    )
+    const canonicalInput = derivedInputFromBoundSources(input)
     const evaluatedAtMs = Date.parse(canonicalInput.evaluatedAt)
     const isExpired = (evidence: { expiresAt?: string | undefined }) =>
       evidence.expiresAt !== undefined && Date.parse(evidence.expiresAt) < evaluatedAtMs
@@ -220,6 +360,7 @@ export function executeZhiyinScoreBuyerOpportunity(rawInput: unknown): PreparedA
     // The evaluator is invoked exactly once; every projection below is derived
     // from this single result.
     const result = evaluateQualificationV21(canonicalInput)
+    assertIdentityDerivationMatchesArtifact(input, result)
 
     const evidenceIds = uniqueSorted(canonicalInput.evidence.map(({ id }) => id))
     const content = {

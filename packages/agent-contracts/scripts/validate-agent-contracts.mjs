@@ -416,6 +416,24 @@ function collectSignalEvidenceIds(signals) {
   return ids
 }
 
+function collectBuyerEvidenceKeys(buyer) {
+  const keys = []
+  const walk = (value) => {
+    if (Array.isArray(value)) {
+      value.forEach(walk)
+      return
+    }
+    if (!value || typeof value !== "object") return
+    for (const [key, nested] of Object.entries(value)) {
+      if (key === "evidenceKeys" && Array.isArray(nested)) keys.push(...nested)
+      else if (key === "evidenceKey" && typeof nested === "string") keys.push(nested)
+      else walk(nested)
+    }
+  }
+  walk(buyer)
+  return keys
+}
+
 function validateFutureEvidence(evidence, asOf, issues, label = "evidence") {
   const asOfMs = Date.parse(asOf ?? "")
   for (const entry of evidence ?? []) {
@@ -744,6 +762,8 @@ export function validateZhiyinScoreInputSemantics(skillId, input) {
   const profileArtifact = data.profile_artifact
   const identityRef = data.company_identity_ref
   const identityArtifact = data.company_identity_artifact
+  const buyer = data.buyer
+  const sourceEvidence = data.source_evidence
   const envelope = input.evidence_refs ?? []
   const inputEvidence = qualification?.evidence ?? []
   const inputIds = inputEvidence.map((entry) => entry.id)
@@ -752,6 +772,20 @@ export function validateZhiyinScoreInputSemantics(skillId, input) {
   validateEvidenceByteClosure(inputEvidence, envelope, issues, "score input")
   if (envelope.some((ref) => ref.tenant_id !== context.tenant_id)) issues.push("score input evidence tenant mismatch")
   if (qualification?.tenantId !== context.tenant_id || qualification?.companyId !== refValue(identityRef, "entity_id", "entityId")) issues.push("score input scope mismatch")
+  if (!buyer || !Array.isArray(sourceEvidence) || sourceEvidence.length === 0) {
+    issues.push("score input raw buyer and source evidence are required for judgement derivation")
+  } else {
+    if (buyer.tenantId !== context.tenant_id || buyer.company?.id !== qualification?.companyId) {
+      issues.push("score input raw buyer scope mismatch")
+    }
+    const sourceKeys = sourceEvidence.map((entry) => entry?.key)
+    if (new Set(sourceKeys).size !== sourceKeys.length) issues.push("score input source evidence keys must be unique")
+    if (sourceEvidence.some((entry) => entry?.tenantId !== context.tenant_id)) issues.push("score input source evidence tenant mismatch")
+    const declaredKeys = new Set(sourceKeys)
+    for (const key of collectBuyerEvidenceKeys(buyer)) {
+      if (!declaredKeys.has(key)) issues.push(`score input unresolved raw evidence key: ${key}`)
+    }
+  }
   if (!context.as_of) issues.push("score input context as-of is required")
   else if (normalizeInstant(context.as_of) !== normalizeInstant(qualification?.evaluatedAt)) issues.push("score input context as-of does not bind qualification evaluatedAt")
   if (!context.product_profile_version) issues.push("score input context profile version is required")
@@ -763,6 +797,9 @@ export function validateZhiyinScoreInputSemantics(skillId, input) {
   validateFutureEvidence(inputEvidence, qualification?.evaluatedAt, issues, "score input evidence")
   validateFutureEvidence(envelope, context.as_of ?? qualification?.evaluatedAt, issues, "score input envelope evidence")
   if (profileRef && profileArtifact) {
+    if (!profileArtifact.profile || typeof profileArtifact.profile !== "object" || Array.isArray(profileArtifact.profile)) {
+      issues.push("score input profile artifact must contain the derivation profile")
+    }
     if (refValue(profileRef, "tenant_id", "tenantId") !== context.tenant_id
       || refValue(profileRef, "entity_id", "entityId") !== qualification?.productId
       || refValue(profileRef, "version") !== qualification?.productQualificationProfileVersion

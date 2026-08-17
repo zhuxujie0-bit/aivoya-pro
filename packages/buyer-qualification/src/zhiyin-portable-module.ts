@@ -34,7 +34,7 @@ import {
   executeZhiyinValueHypothesis,
 } from './zhiyin-value-hypothesis-core.js'
 
-export const ZHIYIN_PORTABLE_MODULE_VERSION = 'zhiyin-portable-module/1' as const
+export const ZHIYIN_PORTABLE_MODULE_VERSION = 'zhiyin-portable-module/2' as const
 export const ZHIYIN_PORTABLE_ARTIFACT_STORE_ADAPTER_ID = 'zhiyin.artifact-store/1' as const
 export const ZHIYIN_PORTABLE_EVIDENCE_STORE_ADAPTER_ID = 'zhiyin.evidence-store/1' as const
 
