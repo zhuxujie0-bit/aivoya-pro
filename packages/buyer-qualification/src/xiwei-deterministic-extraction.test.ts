@@ -168,6 +168,99 @@ describe('ambiguous or malformed values resolve to silence', () => {
   })
 })
 
+describe('a certification is read together with what the document says about it', () => {
+  function certifications(documentText: string) {
+    return observationFor(documentText, 'capabilities.certifications')?.value
+  }
+
+  it('reads a designation nobody taught it, by the shape a designation has', () => {
+    // The alternative is a list of full designations, which is only ever as long as the last
+    // document someone read. A body plus the number it assigned is checkable without the list.
+    expect(certifications('Certification: JIS G4304')).toEqual(['JIS G4304'])
+    expect(certifications('Certification: ASTM A240/A240M')).toEqual(['ASTM A240/A240M'])
+    expect(certifications('Certification: CE marked under PED 2014/68/EU')).toEqual(['CE', 'PED 2014/68/EU'])
+  })
+
+  it('keeps two grades of the same standard apart', () => {
+    // EN 10204 3.1 and 3.2 are different certificates. Merging them reports one the mill never issued.
+    expect(certifications('Certification: EN 10204 3.1 and EN 10204 3.2')).toEqual([
+      'EN 10204 3.1',
+      'EN 10204 3.2',
+    ])
+  })
+
+  it('drops the edition year from the label and leaves it checkable in the source', () => {
+    const result = extract('认证：GB/T 19001-2016')
+    const observation = result.observations.find((item) => item.criterion === 'capabilities.certifications')
+    expect(observation?.value).toEqual(['GB/T 19001'])
+    expect(result.segments.find((segment) => segment.segmentId === observation?.segmentIds[0])?.text)
+      .toContain('2016')
+  })
+
+  it.each([
+    ['still being applied for', '正在申请 ISO 14001 认证，预计 2026 年底取得。', '正在申请'],
+    ['expired', 'ISO 9001 认证已过期，正在换证。', '已过期'],
+    ['superseded', 'Certifications: ISO 9001:2008 (superseded)', 'superseded'],
+    ['merely planned', '计划于明年导入 IATF 16949 体系。', '计划'],
+    ['not applicable', 'CE marking is not applicable to this product.', 'not applicable'],
+  ])('does not report a certification the document says is %s, and quotes the words', (_name, documentText, quoted) => {
+    // Withholding a certification costs a buyer a phone call. Releasing one the supplier does not
+    // hold sends them into a tender with it. The two are not comparable, so this resolves to silence.
+    const result = extract(documentText)
+    expect(result.observations.find((item) => item.criterion === 'capabilities.certifications')).toBeUndefined()
+    expect(result.warnings.join(' ')).toContain(quoted)
+  })
+
+  it('reads an absent substance as the compliance claim it is', () => {
+    // "不含 RoHS 限制物质" contains 不. What it denies is a substance, not the certification, and a
+    // reader that only counts negations would throw away a claim the document plainly makes.
+    expect(certifications('本产品不含 RoHS 限制物质。')).toEqual(['RoHS'])
+    expect(certifications('Unlike most competitors, we do not rely on ISO 9001 alone.')).toBeUndefined()
+  })
+
+  it.each([
+    ['a part number', 'Model: DIN-17440-A, ISO-9001-B are internal part numbers.'],
+    ['printed wording', 'The carton is printed with the wording "CE marking" for reference only.'],
+    ['a measurement method', 'Surface roughness measured per ISO 4287 during internal QC only.'],
+    ["someone else's requirement", 'Our customers usually require ISO 9001 from their suppliers.'],
+  ])('does not read %s as a certification held', (_name, documentText) => {
+    const result = extract(documentText)
+    expect(result.observations.find((item) => item.criterion === 'capabilities.certifications')).toBeUndefined()
+    expect(result.warnings.length).toBeGreaterThan(0)
+  })
+
+  it('reads a bare mark only where the line is talking about certification', () => {
+    expect(certifications('Certification: CE')).toEqual(['CE'])
+    expect(certifications('Packing: 20 units per ISO container, 40HQ available.')).toBeUndefined()
+    expect(certifications('Tel: +86-574-8888-9001')).toBeUndefined()
+  })
+
+  it('follows a certification list past the line that opens it', () => {
+    // The bullets carry no label of their own; read line by line, "- CE" is two stray letters.
+    expect(certifications(['Certifications:', '- ISO 9001:2015', '- CE', '- RoHS'].join('\n')))
+      .toEqual(['CE', 'ISO 9001', 'RoHS'])
+  })
+
+  it('keeps a certification the document limits, and says what the limit was', () => {
+    const result = extract('仅出口欧盟型号通过 CE 认证，其余型号未认证。')
+    expect(result.observations.find((item) => item.criterion === 'capabilities.certifications')?.value)
+      .toEqual(['CE'])
+    expect(result.warnings.join(' ')).toContain('仅')
+  })
+
+  it('says something where a line talks about certification and nothing could be read from it', () => {
+    // Silence here is indistinguishable from a page that mentioned no certification at all, and the
+    // reader downstream has no way to tell that anything went unread.
+    const result = extract('Certificate No. 2015/9001 issued by SGS on 2021-03-04.')
+    expect(result.observations.find((item) => item.criterion === 'capabilities.certifications')).toBeUndefined()
+    expect(result.warnings.join(' ')).toContain('Certificate No.')
+  })
+
+  it('leaves a page it read cleanly without anything to complain about', () => {
+    expect(extract(CATALOGUE).warnings).toEqual([])
+  })
+})
+
 describe('every observation can be traced back to the words it came from', () => {
   it('cites a segment that really contains the text it read', () => {
     const result = extract(CATALOGUE)
