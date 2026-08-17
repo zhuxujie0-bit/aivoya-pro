@@ -32,13 +32,13 @@ const DESIGN = [
     { id: 'xiwei/refresh-product-profile', note: '', blockedBy: '', eta: '已完成' },
   ] },
   { agent: 'guanlan', label: '观澜 · 市场研究', worktree: 'guanlan-owner-first-20260817', factory: 'createGuanlanPortableModule', skills: [
-    { id: 'guanlan/research-target-market', note: '停止条件整层未修', blockedBy: '排除项改结果侧过滤', eta: '今日内' },
-    { id: 'guanlan/design-buyer-search', note: '国家写法 USA/UK/长名可绕过', blockedBy: '同上', eta: '今日内' },
+    { id: 'guanlan/research-target-market', note: '零观测发成 completed', blockedBy: '产品语义待 captain 定', eta: '待定' },
+    { id: 'guanlan/design-buyer-search', note: '自由文本守卫 16 变体放行 12', blockedBy: '查询语料在建', eta: '今日内' },
     { id: 'guanlan/monitor-market-signals', note: '', blockedBy: '', eta: '已完成' },
   ] },
   { agent: 'lieying', label: '猎影 · 买家发现', worktree: 'lieying-baseline-20260817', factory: 'createLieyingPortableModule', skills: [
     { id: 'lieying/verify-company-identity', note: '', blockedBy: '', eta: '已完成' },
-    { id: 'lieying/discover-buyers', note: '判据已倒过来重做', blockedBy: '', eta: '待复检' },
+    { id: 'lieying/discover-buyers', note: '判据按语料重做 118/119', blockedBy: '', eta: '待复检' },
     { id: 'lieying/enrich-buyer-contacts', note: '', blockedBy: '', eta: '已完成' },
   ] },
   { agent: 'zhiyin', label: '知音 · 买家评分', worktree: 'zhiyin-baseline-20260817', factory: 'createZhiyinPortableModule', skills: [
@@ -53,8 +53,8 @@ const DESIGN = [
   ] },
   { agent: 'shouheng', label: '守衡 · 审批闸门', worktree: 'shouheng-baseline-20260817', factory: 'createShouhengPortableModule', skills: [
     { id: 'shouheng/validate-claims', note: '', blockedBy: '', eta: '已完成' },
-    { id: 'shouheng/preflight-action', note: '公钥可替换（信任锚）', blockedBy: '', eta: '进行中' },
-    { id: 'shouheng/open-review-gate', note: '展示正文与绑定正文可分叉', blockedBy: '', eta: '进行中' },
+    { id: 'shouheng/preflight-action', note: '', blockedBy: '', eta: '已完成' },
+    { id: 'shouheng/open-review-gate', note: '', blockedBy: '', eta: '已完成' },
   ] },
   { agent: 'feishu', label: '驿达 · 发送', worktree: 'feishu-baseline-20260817', factory: 'createYidaPortableModule', skills: [
     { id: 'feishu/schedule-approved-outreach', note: '只做假传输档', blockedBy: '真实传输属 R3，需 captain 授权', eta: '已完成（假档）' },
@@ -78,12 +78,12 @@ const DESIGN = [
  * measured against, so a stale one can be spotted instead of believed.
  */
 const REVIEW = {
-  xiwei: '0C · 5 Important · 3 Minor  @ef59a41',
+  xiwei: '0C · 5I 其中 1 已修 @52f2d09 · 3 Minor  @ef59a41',
   guanlan: '1C（已修 @8cef513）· 5 Important · 1 Minor  @8eef7a1',
-  lieying: '2 Critical · 3 Important · 4 Minor  @4ce221c',
+  lieying: '2C 已修 @c5d6179（语料 118/119）· 3 Important · 4 Minor  @4ce221c',
   zhiyin: '0C / 0I ✓  @08-17 17:25，其后代码变动未核',
-  zhibi: '1 Critical · 6 Important · 1 Minor  @3943ca0',
-  shouheng: '0C · 3 Important · 3 Minor  @a3459d7（钥匙串四修无新洞）',
+  zhibi: '1C 已修 @08b51cd · 6 Important · 1 Minor  @3943ca0',
+  shouheng: '0C · 3I 其中 2 已修 @e194b6d · 3 Minor  @a3459d7',
   feishu: '3 Critical · 3 Important · 2 Minor  @7814cf1（Q6 已修 @e2cebfe）',
   fupan: '0C · 2 Important · 5 Minor  @38f0fd6',
 }
