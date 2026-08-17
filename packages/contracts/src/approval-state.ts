@@ -40,23 +40,54 @@ const safeIdentifierSchema = identifierSchema
 const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/, 'must be a lowercase SHA-256 hex digest')
 const dateTimeSchema = z.string().datetime()
 
-/** Everything the approval is pinned to. A change in any of these is a different send. */
+/**
+ * Everything the approval is pinned to. A change in any of these is a different send.
+ *
+ * A review found the first version bound five things and left out four that decide what actually
+ * arrives: the attachments, which account it is sent from, where a reply goes, and how it is
+ * rendered. Swapping any of them left the approval untouched and applicable. It also pointed out
+ * that the content was bound by a version *label* — an arbitrary string — so content could change
+ * without the label changing and nothing would notice.
+ */
 const actionBindingShape = {
-  /** The final content a person reviews and that will be sent. */
+  /** A human-readable label for the content. Bound, but not what proves the content. */
   contentVersion: identifierSchema,
+  /** The content itself. A label can go stale against its own text; a digest cannot. */
+  contentHash: sha256Schema,
   audienceHash: sha256Schema,
   scheduleHash: sha256Schema,
   channel: identifierSchema,
+  /** Which account it goes out from. `channel` only says email or whatsapp, never whose. */
+  senderAccountId: identifierSchema,
+  /** Where a reply lands. Changing it redirects the conversation without touching the message. */
+  replyToHash: sha256Schema,
+  /** What travels with it. */
+  attachmentsHash: sha256Schema,
+  /** Template and renderer. The same words rendered differently are not the same message. */
+  renderingFingerprint: sha256Schema,
   idempotencyKey: identifierSchema,
 } as const
 
-/** What a person needs on screen to decide, written for reading rather than for machines. */
+/**
+ * What a person needs on screen to decide.
+ *
+ * `content` is the message itself, not a description of it. A review pointed out that the person was
+ * reading Agent-written prose while the approval bound hashes they could not check — so a summary
+ * that lied got a genuine yes, and every binding still matched. Whoever builds the request must put
+ * the real text here, and `contentHash` in the binding is the digest of it, which is what ties the
+ * decision to the words that were actually read.
+ */
 export const pendingApprovalSummarySchema = z.object({
   whatIsBeingSent: z.string().trim().min(1).max(2_000),
   recipientCount: z.number().int().min(0).max(1_000_000),
-  subjectLine: z.string().trim().max(2_000).optional(),
-  firstLines: z.string().trim().min(1).max(4_000),
   checksSummary: z.string().trim().min(1).max(2_000),
+  content: z.object({
+    subject: z.string().trim().max(2_000).optional(),
+    body: z.string().trim().min(1).max(100_000),
+  }).strict(),
+  attachmentNames: z.array(z.string().trim().min(1).max(512)).max(100),
+  senderAddress: z.string().trim().min(1).max(512),
+  replyToAddress: z.string().trim().min(1).max(512),
 }).strict()
 
 export const pendingApprovalSchema = z.object({
@@ -165,6 +196,10 @@ export const approvalInapplicableReasonSchema = z.enum([
   'AUDIENCE_CHANGED',
   'SCHEDULE_CHANGED',
   'CHANNEL_CHANGED',
+  'SENDER_CHANGED',
+  'REPLY_TO_CHANGED',
+  'ATTACHMENTS_CHANGED',
+  'RENDERING_CHANGED',
   'IDEMPOTENCY_MISMATCH',
 ])
 
@@ -181,9 +216,14 @@ export interface EvaluateApprovalInput {
   action: {
     tenantId: string
     contentVersion: string
+    contentHash: string
     audienceHash: string
     scheduleHash: string
     channel: string
+    senderAccountId: string
+    replyToHash: string
+    attachmentsHash: string
+    renderingFingerprint: string
     idempotencyKey: string
   }
   asOf: string
@@ -225,7 +265,7 @@ export function evaluateApprovalForAction(input: EvaluateApprovalInput): Approva
   }
 
   // Each of these is a thing the person read before saying yes. If it moved, they did not see it.
-  if (decision.contentVersion !== action.contentVersion) {
+  if (decision.contentHash !== action.contentHash || decision.contentVersion !== action.contentVersion) {
     return { applicable: false, reasonCode: 'CONTENT_CHANGED', detail: 'The content has changed since it was approved.' }
   }
   if (decision.audienceHash !== action.audienceHash) {
@@ -236,6 +276,18 @@ export function evaluateApprovalForAction(input: EvaluateApprovalInput): Approva
   }
   if (decision.channel !== action.channel) {
     return { applicable: false, reasonCode: 'CHANNEL_CHANGED', detail: `Approved for ${decision.channel}, not ${action.channel}.` }
+  }
+  if (decision.senderAccountId !== action.senderAccountId) {
+    return { applicable: false, reasonCode: 'SENDER_CHANGED', detail: 'It would go out from a different account than the one approved.' }
+  }
+  if (decision.replyToHash !== action.replyToHash) {
+    return { applicable: false, reasonCode: 'REPLY_TO_CHANGED', detail: 'Replies would land somewhere other than what was approved.' }
+  }
+  if (decision.attachmentsHash !== action.attachmentsHash) {
+    return { applicable: false, reasonCode: 'ATTACHMENTS_CHANGED', detail: 'The attachments have changed since approval.' }
+  }
+  if (decision.renderingFingerprint !== action.renderingFingerprint) {
+    return { applicable: false, reasonCode: 'RENDERING_CHANGED', detail: 'The template or renderer has changed since approval.' }
   }
   if (decision.idempotencyKey !== action.idempotencyKey) {
     return { applicable: false, reasonCode: 'IDEMPOTENCY_MISMATCH', detail: 'This is not the send the approval was given for.' }

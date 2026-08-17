@@ -31,9 +31,14 @@ const NOW = '2026-08-17T12:00:00.000Z'
 function bindings(overrides: Record<string, unknown> = {}) {
   return {
     contentVersion: 'content/7',
+    contentHash: '1'.repeat(64),
     audienceHash: 'a'.repeat(64),
     scheduleHash: 'b'.repeat(64),
     channel: 'email',
+    senderAccountId: 'sales-outbound-01',
+    replyToHash: '2'.repeat(64),
+    attachmentsHash: '3'.repeat(64),
+    renderingFingerprint: '4'.repeat(64),
     idempotencyKey: 'send-2026-08-17-batch-3',
     ...overrides,
   }
@@ -50,9 +55,14 @@ function pending(overrides: Record<string, unknown> = {}): Record<string, unknow
     summary: {
       whatIsBeingSent: 'First contact email to 12 buyers in the cement filtration segment.',
       recipientCount: 12,
-      subjectLine: 'Cartridge filters rated for cement kiln dust',
-      firstLines: 'We supply dust collector cartridges tested to 220 g/Nm3 inlet loading.',
       checksSummary: '18 of 18 pre-send checks current, none blocking.',
+      content: {
+        subject: 'Cartridge filters rated for cement kiln dust',
+        body: 'We supply dust collector cartridges tested to 220 g/Nm3 inlet loading.',
+      },
+      attachmentNames: ['third-party-test-report.pdf'],
+      senderAddress: 'sales@yuanhe.example',
+      replyToAddress: 'sales@yuanhe.example',
     },
     ...overrides,
   }
@@ -260,5 +270,40 @@ describe('a decision has to have come from the console', () => {
       asOf: '2030-01-01T00:00:00.000Z',
       consolePublicKeyPem: CONSOLE_PUBLIC_PEM,
     })).toMatchObject({ reasonCode: 'UNSIGNED_OR_FORGED' })
+  })
+})
+
+describe('everything that decides what actually arrives is bound', () => {
+  // A review found four things that change the message and left the approval untouched. Each is
+  // now its own refusal, so a reader is told which one moved rather than being told "content".
+  const moved: [string, Record<string, unknown>, string][] = [
+    ['the sending account', { senderAccountId: 'marketing-blast-09' }, 'SENDER_CHANGED'],
+    ['where replies land', { replyToHash: '9'.repeat(64) }, 'REPLY_TO_CHANGED'],
+    ['the attachments', { attachmentsHash: '9'.repeat(64) }, 'ATTACHMENTS_CHANGED'],
+    ['the template or renderer', { renderingFingerprint: '9'.repeat(64) }, 'RENDERING_CHANGED'],
+  ]
+
+  for (const [what, action, reasonCode] of moved) {
+    it(`stops applying when ${what} changed`, () => {
+      expect(evaluate({ action })).toMatchObject({ applicable: false, reasonCode })
+    })
+  }
+
+  it('notices content changing even when its version label did not', () => {
+    // The label was the only thing bound before, and a label can go stale against its own text.
+    expect(evaluate({ action: { contentHash: '9'.repeat(64) } })).toMatchObject({
+      applicable: false,
+      reasonCode: 'CONTENT_CHANGED',
+    })
+  })
+
+  it('puts the message itself in front of the person, not a description of it', () => {
+    // The person was reading Agent-written prose while the approval bound hashes they could not
+    // check. A summary that lied got a genuine yes and every binding still matched.
+    const shape = pendingApprovalSchema.parse(pending())
+    expect(shape.summary.content.body).toContain('220 g/Nm3')
+    const described = pending() as { summary: Record<string, unknown> }
+    delete described.summary.content
+    expect(pendingApprovalSchema.safeParse(described).success).toBe(false)
   })
 })

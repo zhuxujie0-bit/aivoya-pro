@@ -131,16 +131,33 @@ function render(pending, index, total) {
     `  ${BOLD}要发什么${RESET}    ${summary.whatIsBeingSent ?? '(未说明)'}`,
     `  收件人数    ${summary.recipientCount ?? '(未说明)'}`,
   ]
-  if (summary.subjectLine) lines.push(`  主题行      ${summary.subjectLine}`)
-  if (summary.firstLines) lines.push(`  正文开头    ${summary.firstLines}`)
   if (summary.checksSummary) lines.push(`  检查情况    ${summary.checksSummary}`)
+  lines.push(
+    `  发件账号    ${summary.senderAddress ?? '(未说明)'}`,
+    `  回信到      ${summary.replyToAddress ?? '(未说明)'}`,
+    `  附件        ${(summary.attachmentNames ?? []).join('、') || '无'}`,
+  )
+
+  // The message itself, not a description of it. A review pointed out that a person was deciding on
+  // Agent-written prose while the approval bound hashes nobody could check — so a summary that lied
+  // got a genuine yes. What is on screen is now the text whose digest is bound.
+  const content = summary.content ?? {}
+  lines.push('', `  ${BOLD}── 正文（这就是要发出去的内容）──${RESET}`)
+  if (content.subject) lines.push(`  主题：${content.subject}`)
+  const body = String(content.body ?? '')
+  const shown = body.length > 4_000 ? `${body.slice(0, 4_000)}\n  … 正文过长，已截断 ${body.length - 4_000} 字，完整内容见待批文件` : body
+  for (const line of shown.split('\n')) lines.push(`  ${line}`)
+
   lines.push(
     '',
     `  ${DIM}这次批准将绑定到：${RESET}`,
-    `  ${DIM}  内容版本    ${pending.contentVersion}${RESET}`,
+    `  ${DIM}  内容        ${pending.contentVersion} · ${shortHash(pending.contentHash)}${RESET}`,
     `  ${DIM}  受众        ${shortHash(pending.audienceHash)}${RESET}`,
     `  ${DIM}  排程        ${shortHash(pending.scheduleHash)}${RESET}`,
-    `  ${DIM}  渠道        ${pending.channel}${RESET}`,
+    `  ${DIM}  渠道        ${pending.channel} · 账号 ${pending.senderAccountId}${RESET}`,
+    `  ${DIM}  回信地址    ${shortHash(pending.replyToHash)}${RESET}`,
+    `  ${DIM}  附件        ${shortHash(pending.attachmentsHash)}${RESET}`,
+    `  ${DIM}  渲染        ${shortHash(pending.renderingFingerprint)}${RESET}`,
     `  ${DIM}  这一次发送  ${pending.idempotencyKey}${RESET}`,
     `  ${DIM}  以上任何一项在批准后发生变化，本次批准自动失效。${RESET}`,
     '',
@@ -183,9 +200,14 @@ function writeDecision(pending, verdict, reason, approvedBy, validForHours, sign
     approvedAt: approvedAt.toISOString(),
     expiresAt: expiresAt.toISOString(),
     contentVersion: pending.contentVersion,
+    contentHash: pending.contentHash,
     audienceHash: pending.audienceHash,
     scheduleHash: pending.scheduleHash,
     channel: pending.channel,
+    senderAccountId: pending.senderAccountId,
+    replyToHash: pending.replyToHash,
+    attachmentsHash: pending.attachmentsHash,
+    renderingFingerprint: pending.renderingFingerprint,
     idempotencyKey: pending.idempotencyKey,
     ...(reason ? { reason } : {}),
   }
@@ -233,6 +255,15 @@ function asker(rl) {
   }
 }
 
+const SAMPLE_BODY = [
+  '您好，',
+  '',
+  '我们生产的除尘滤芯在入口含尘 220 g/Nm³ 工况下完成过测试，随附第三方检测报告。',
+  '如果贵司的窑尾工况接近这个区间，或许值得聊十分钟。',
+  '',
+  '袁和过滤',
+].join('\n')
+
 function seed() {
   ensureDirs()
   const reviewId = `review-${randomUUID().slice(0, 8)}`
@@ -243,16 +274,23 @@ function seed() {
     requestedAt: new Date().toISOString(),
     requestedBy: 'shouheng/request-send-approval',
     contentVersion: 'content/7',
+    contentHash: createHash('sha256').update(SAMPLE_BODY).digest('hex'),
     audienceHash: createHash('sha256').update('audience:12-cement-buyers').digest('hex'),
     scheduleHash: createHash('sha256').update('schedule:2026-08-18T09:00+08:00').digest('hex'),
     channel: 'email',
+    senderAccountId: 'sales-outbound-01',
+    replyToHash: createHash('sha256').update('sales@yuanhe.example').digest('hex'),
+    attachmentsHash: createHash('sha256').update('third-party-test-report.pdf').digest('hex'),
+    renderingFingerprint: createHash('sha256').update('template:first-contact/industrial@1.0.0').digest('hex'),
     idempotencyKey: `send-${new Date().toISOString().slice(0, 10)}-batch-3`,
     summary: {
       whatIsBeingSent: '面向水泥与金属加工板块 12 家买家的首次触达邮件',
       recipientCount: 12,
-      subjectLine: '适配水泥窑尾工况的除尘滤芯',
-      firstLines: '我们生产的除尘滤芯在入口含尘 220 g/Nm³ 工况下完成过测试，随附第三方检测报告。',
       checksSummary: '18 项发送前检查全部有效，无阻断项；静默时段、受众范围、附件结论三项交叉核对通过。',
+      content: { subject: '适配水泥窑尾工况的除尘滤芯', body: SAMPLE_BODY },
+      attachmentNames: ['third-party-test-report.pdf'],
+      senderAddress: 'sales@yuanhe.example',
+      replyToAddress: 'sales@yuanhe.example',
     },
   }
   const file = join(PENDING, `${reviewId}.json`)
