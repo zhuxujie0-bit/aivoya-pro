@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { createHash, generateKeyPairSync } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -159,6 +159,50 @@ test('a person may sign with whatever they call themselves', async () => {
   assert.equal(result.code, 0)
   const [decision] = decisions(dir)
   assert.equal(decision.approvedBy, 'test8.17.11.34')
+})
+
+test('Keychain writes use an isolated input stream instead of queued human answers', async () => {
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+
+  const result = await run(['--dir', dir], 'test000000\na\nchecked\n24\n')
+  assert.equal(result.code, 0)
+  const [decision] = decisions(dir)
+  assert.equal(decision.approvedBy, 'test000000')
+
+  // Stored as base64 DER, not base64 PEM: a Keychain password is cut off past 128 characters with
+  // no error, and base64 of a PEM is longer than that.
+  const stored = JSON.parse(readFileSync(join(dir, '.test-keychain.json'), 'utf8'))
+  for (const value of Object.values(stored)) assert.ok(value.length <= 128)
+  const privateKey = createPrivateKey({
+    key: Buffer.from(stored['ed25519-private-key'], 'base64'), format: 'der', type: 'pkcs8',
+  })
+  const publicKey = createPublicKey({
+    key: Buffer.from(stored['ed25519-public-key'], 'base64'), format: 'der', type: 'spki',
+  })
+  const probe = Buffer.from('queued-human-input-must-not-become-a-key')
+  assert.equal(publicKey.asymmetricKeyType, 'ed25519')
+  assert.equal(verify(null, probe, publicKey, sign(null, probe, privateKey)), true)
+})
+
+test('existing invalid Keychain entries are never overwritten and show recovery commands', async () => {
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  const storePath = join(dir, '.test-keychain.json')
+  const broken = {
+    'ed25519-private-key': Buffer.from('invalid private key').toString('base64'),
+    'ed25519-public-key': Buffer.from('invalid public key').toString('base64'),
+  }
+  writeFileSync(storePath, JSON.stringify(broken), { mode: 0o600 })
+
+  const result = await run(['--dir', dir], 'test000000\na\nchecked\n24\n')
+  assert.equal(result.code, 0)
+  assert.match(result.stdout, /审批密钥无效或不匹配/)
+  assert.match(result.stdout, /不会覆盖现有条目/)
+  assert.match(result.stdout, /security delete-generic-password .*ed25519-private-key/)
+  assert.match(result.stdout, /security delete-generic-password .*ed25519-public-key/)
+  assert.deepEqual(JSON.parse(readFileSync(storePath, 'utf8')), broken)
+  assert.equal(decisions(dir).length, 0)
 })
 
 test('a request whose id is a path decides nothing and writes nowhere', async () => {

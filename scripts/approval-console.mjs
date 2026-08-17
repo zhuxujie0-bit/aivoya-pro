@@ -51,6 +51,13 @@ const PUBLIC_KEY_NOTICE = [
   '# Verification never reads this file; the trust anchor is read only from macOS Keychain.',
 ].join('\n')
 
+function explainKeychainRecovery(problem) {
+  console.log(`${RED}${problem}${RESET}`)
+  console.log(`${YELLOW}不会覆盖现有条目。请确认无需保留旧审批密钥后，手动删除这两个钥匙串条目再重开审批台：${RESET}`)
+  console.log('  security delete-generic-password -s com.aivoya.approval-console -a ed25519-private-key')
+  console.log('  security delete-generic-password -s com.aivoya.approval-console -a ed25519-public-key')
+}
+
 /**
  * The console's signing key, created once and kept in macOS Keychain.
  *
@@ -67,12 +74,21 @@ async function consoleSigningKey(contracts, ask) {
   let privateKeyPem = contracts.readApprovalConsolePrivateKeyFromKeychain()
   let publicKeyPem = contracts.readApprovalConsolePublicKeyFromKeychain()
 
-  if ((privateKeyPem && !publicKeyPem) || (!privateKeyPem && publicKeyPem)) {
-    console.log(`${RED}钥匙串中的审批密钥对不完整，已拒绝运行；不会回退读取队列文件。${RESET}`)
+  const hasPrivateKeyEntry = privateKeyPem !== null
+  const hasPublicKeyEntry = publicKeyPem !== null
+  if (hasPrivateKeyEntry !== hasPublicKeyEntry) {
+    explainKeychainRecovery('钥匙串中的审批密钥对不完整，已拒绝运行；不会回退读取队列文件。')
     return null
   }
 
-  if (!privateKeyPem && !publicKeyPem) {
+  if (hasPrivateKeyEntry && hasPublicKeyEntry) {
+    try {
+      contracts.validateApprovalConsoleKeyPair({ privateKeyPem, publicKeyPem })
+    } catch (error) {
+      explainKeychainRecovery(`钥匙串中的审批密钥无效或不匹配，已拒绝运行：${error.message}`)
+      return null
+    }
+  } else {
     const hasLegacyPrivate = existsSync(PRIVATE_KEY_PATH)
     const hasLegacyPublic = existsSync(PUBLIC_KEY_PATH)
     if (hasLegacyPrivate || hasLegacyPublic) {
@@ -98,8 +114,10 @@ async function consoleSigningKey(contracts, ask) {
       }
       try {
         contracts.storeApprovalConsoleKeyPairInKeychain({ privateKeyPem, publicKeyPem })
-      } catch {
-        console.log(`${RED}无法把旧密钥对导入 macOS 钥匙串，已拒绝审批。${RESET}`)
+        privateKeyPem = contracts.readApprovalConsolePrivateKeyFromKeychain()
+        publicKeyPem = contracts.readApprovalConsolePublicKeyFromKeychain()
+      } catch (error) {
+        console.log(`${RED}无法把旧密钥对导入 macOS 钥匙串，已拒绝审批：${error.message}${RESET}`)
         return null
       }
       console.log(`${GREEN}已经人工确认并导入 macOS 钥匙串。${RESET}`)
@@ -109,12 +127,19 @@ async function consoleSigningKey(contracts, ask) {
       publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString()
       try {
         contracts.storeApprovalConsoleKeyPairInKeychain({ privateKeyPem, publicKeyPem })
-      } catch {
-        console.log(`${RED}无法在 macOS 钥匙串保存审批密钥对，已拒绝审批。${RESET}`)
+        privateKeyPem = contracts.readApprovalConsolePrivateKeyFromKeychain()
+        publicKeyPem = contracts.readApprovalConsolePublicKeyFromKeychain()
+      } catch (error) {
+        console.log(`${RED}无法在 macOS 钥匙串保存并校验审批密钥对，已拒绝审批：${error.message}${RESET}`)
         return null
       }
       console.log(`${DIM}已在 macOS 钥匙串生成审批台签名密钥对。${RESET}`)
     }
+  }
+
+  if (privateKeyPem === null || publicKeyPem === null) {
+    explainKeychainRecovery('钥匙串写入后无法回读完整审批密钥对，已拒绝运行。')
+    return null
   }
 
   const displayTemporary = join(ROOT, `.${randomUUID()}.public-key.tmp`)
@@ -237,6 +262,7 @@ async function loadContracts() {
       || !contracts.readApprovalConsolePublicKeyFromKeychain
       || !contracts.readApprovalConsolePrivateKeyFromKeychain
       || !contracts.storeApprovalConsoleKeyPairInKeychain
+      || !contracts.validateApprovalConsoleKeyPair
       || !contracts.verifyApprovalSignature
       || !contracts.renderedApprovalContent
       || !contracts.approvalContentHash
@@ -248,6 +274,7 @@ async function loadContracts() {
       readApprovalConsolePublicKeyFromKeychain: contracts.readApprovalConsolePublicKeyFromKeychain,
       readApprovalConsolePrivateKeyFromKeychain: contracts.readApprovalConsolePrivateKeyFromKeychain,
       storeApprovalConsoleKeyPairInKeychain: contracts.storeApprovalConsoleKeyPairInKeychain,
+      validateApprovalConsoleKeyPair: contracts.validateApprovalConsoleKeyPair,
       verifyApprovalSignature: contracts.verifyApprovalSignature,
       renderedApprovalContent: contracts.renderedApprovalContent,
       approvalContentHash: contracts.approvalContentHash,
@@ -395,7 +422,20 @@ async function list() {
     console.log(`\n${RED}契约包没构建，无法可信地列出待批与决定。${RESET}\n`)
     return
   }
+  const privateKeyPem = contracts.readApprovalConsolePrivateKeyFromKeychain()
   const publicKeyPem = contracts.readApprovalConsolePublicKeyFromKeychain()
+  if ((privateKeyPem === null) !== (publicKeyPem === null)) {
+    explainKeychainRecovery('钥匙串中的审批密钥对不完整，无法可信地统计决定。')
+    return
+  }
+  if (privateKeyPem !== null && publicKeyPem !== null) {
+    try {
+      contracts.validateApprovalConsoleKeyPair({ privateKeyPem, publicKeyPem })
+    } catch (error) {
+      explainKeychainRecovery(`钥匙串中的审批密钥无效或不匹配，无法可信地统计决定：${error.message}`)
+      return
+    }
+  }
   const decided = decidedReviewIds(contracts, publicKeyPem)
   const waiting = []
   let malformed = 0
