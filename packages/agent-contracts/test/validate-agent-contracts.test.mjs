@@ -29,7 +29,47 @@ async function replace(root, relativePath, before, after) {
 test("validates the complete eight-agent, twenty-four-skill library", async () => {
   const result = await validateAgentContracts({ root: packageRoot })
 
-  assert.deepEqual(result, { agentCount: 8, skillCount: 24, fixtureCount: 48, sharedSchemaCount: 12 })
+  assert.deepEqual(result, { agentCount: 8, skillCount: 24, fixtureCount: 52, sharedSchemaCount: 12 })
+})
+
+test("requires a schema-valid paired normalized input for every Design and Monitor output fixture", async () => {
+  await withContractCopy(async (root) => {
+    await rm(path.join(root, "agents/guanlan/skills/design-buyer-search/fixtures/inputs/needs-review.json"), { force: true })
+    await assert.rejects(
+      validateAgentContracts({ root }),
+      /INVALID_GUANLAN_INPUT_FIXTURE_SET.*guanlan\/design-buyer-search/,
+    )
+  })
+})
+
+test("schema-validates paired Design and Monitor input fixtures before output semantics", async () => {
+  await withContractCopy(async (root) => {
+    await replace(
+      root,
+      "agents/guanlan/skills/monitor-market-signals/fixtures/inputs/success.json",
+      '"tenant_id": "tenant-acme"',
+      '"tenant_id": 7',
+    )
+    await assert.rejects(
+      validateAgentContracts({ root }),
+      /GUANLAN_INPUT_FIXTURE_SCHEMA_INVALID.*guanlan\/monitor-market-signals\/success\.json.*tenant_id/,
+    )
+  })
+})
+
+test("binds Design needs-review and Monitor completed output evidence tenants to their paired inputs", async () => {
+  for (const fixture of [
+    "agents/guanlan/skills/design-buyer-search/fixtures/needs-review.json",
+    "agents/guanlan/skills/monitor-market-signals/fixtures/success.json",
+  ]) {
+    await withContractCopy(async (root) => {
+      await replace(root, fixture, '"tenant_id": "tenant-acme"', '"tenant_id": "tenant-other"')
+      await assert.rejects(
+        validateAgentContracts({ root }),
+        /FIXTURE_SEMANTIC_INVALID.*cross-tenant output evidence/,
+      )
+    })
+  }
 })
 
 test("requires completed build-profile results to use the V2.2 profile reference contract", async () => {

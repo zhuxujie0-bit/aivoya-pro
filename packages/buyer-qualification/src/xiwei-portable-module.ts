@@ -4,18 +4,19 @@ import { isDeepStrictEqual } from 'node:util'
 import { ZodError, z } from 'zod'
 
 import {
+  XIWEI_COMPLETED_PROFILE_BINDING_ISSUE_PREFIX,
   XIWEI_EVIDENCE_BUNDLE_SCHEMA_VERSION,
   XIWEI_PROFILE_DIFF_SCHEMA_VERSION,
   XIWEI_PROFILE_PROPOSAL_SCHEMA_VERSION,
   XIWEI_PROFILE_REF_SCHEMA_VERSION,
+  XIWEI_PROFILE_STORE_ADAPTER_ID,
   XIWEI_SKILL_IDS,
   agentEvidenceRefSchema,
   agentRunContextSchema,
   computeAgentCanonicalFingerprint,
   sanitizeAgentErrorMessage,
-  xiweiEvidenceDescriptorSchema,
+  xiweiCompletedProfileArtifactPayloadSchema,
   xiweiProductEvidenceBundleSchema,
-  xiweiProfileDraftSchema,
   xiweiSkillDataSchema,
   xiweiSkillInputSchema,
   xiweiSkillResultSchema,
@@ -23,6 +24,7 @@ import {
   type AgentSkillResult,
   type XiweiArtifactRef,
   type XiweiBuildData,
+  type XiweiCompletedProfileArtifactPayload,
   type XiweiExtractData,
   type XiweiProfileVersionRef,
   type XiweiRefreshData,
@@ -67,7 +69,10 @@ export const XIWEI_PORTABLE_MODULE_VERSION = 'xiwei-portable-module/1'
  */
 export const XIWEI_EXTRACTION_FIXTURE_ADAPTER_ID = 'xiwei.extraction/1'
 export const XIWEI_EVIDENCE_BUNDLE_STORE_ADAPTER_ID = 'xiwei.evidence-bundle-store/1'
-export const XIWEI_PROFILE_STORE_ADAPTER_ID = 'xiwei.profile-store/1'
+
+// The profile-store adapter identity is owned by the shared Xiwei contracts so
+// producers and downstream consumers (e.g. Guanlan) validate the same literal.
+export { XIWEI_PROFILE_STORE_ADAPTER_ID } from '@aivoya/contracts'
 
 const DETERMINISTIC_TELEMETRY = {
   durationMs: 0,
@@ -79,7 +84,6 @@ const DETERMINISTIC_TELEMETRY = {
 const dateTimeSchema = agentRunContextSchema.shape.asOf
 const opaqueVersionSchema = z.string().trim().min(1).max(128)
 const portableIdSchema = z.string().trim().min(1).max(256).regex(/^[a-z0-9][a-z0-9._:-]*$/i)
-const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/)
 
 const extractionFixtureSchema = z.object({
   adapterId: z.literal(XIWEI_EXTRACTION_FIXTURE_ADAPTER_ID),
@@ -101,19 +105,33 @@ const bundleStoreFixtureSchema = z.object({
   bundle: z.unknown(),
 }).strict()
 
-const profileStoreFixtureSchema = z.object({
-  adapterId: z.literal(XIWEI_PROFILE_STORE_ADAPTER_ID),
-  tenantId: z.string().uuid(),
-  productId: z.string().uuid(),
-  profileVersionId: z.string().uuid(),
-  profileVersion: opaqueVersionSchema,
-  profileFingerprint: sha256Schema,
-  semanticFingerprint: sha256Schema,
-  effectiveAt: dateTimeSchema,
-  profile: z.unknown(),
-  evidence: z.array(xiweiEvidenceDescriptorSchema).min(1).max(1_000),
-  evidenceRefs: z.array(agentEvidenceRefSchema).max(1_000),
-}).strict()
+/**
+ * Parses a completed profile store payload through the shared upstream Xiwei
+ * contract and maps its two custom issue classes back onto the historical
+ * module failure codes: evidence-closure issues (reported under the
+ * evidence/evidenceRefs paths) become XIWEI_PREDECESSOR_EVIDENCE_UNCLOSED and
+ * wrapper/profile binding issues (carrying the exported binding prefix) become
+ * XIWEI_SCOPE_BINDING_MISMATCH. Structural violations rethrow the ZodError,
+ * which the safe-failure mapping surfaces as XIWEI_PORTABLE_FIXTURE_INVALID.
+ */
+function parseCompletedProfilePayload(raw: unknown): XiweiCompletedProfileArtifactPayload {
+  try {
+    return xiweiCompletedProfileArtifactPayloadSchema.parse(raw)
+  } catch (error) {
+    if (error instanceof ZodError) {
+      const issues = error.issues
+      const allCustom = issues.length > 0 && issues.every((issue) => issue.code === 'custom')
+      if (allCustom && issues.every((issue) => issue.path[0] === 'evidence' || issue.path[0] === 'evidenceRefs')) {
+        throw new Error(`XIWEI_PREDECESSOR_EVIDENCE_UNCLOSED:${issues[0]!.message}`)
+      }
+      if (allCustom && issues.every((issue) =>
+        issue.message.startsWith(XIWEI_COMPLETED_PROFILE_BINDING_ISSUE_PREFIX))) {
+        throw new Error('XIWEI_SCOPE_BINDING_MISMATCH:predecessor payload binding')
+      }
+    }
+    throw error
+  }
+}
 
 type XiweiSkillId = (typeof XIWEI_SKILL_IDS)[number]
 
@@ -229,94 +247,6 @@ function assertPredecessorBinding(
   }
   if (fixture.semanticFingerprint !== data.predecessor.semanticFingerprint) {
     throw new Error('XIWEI_SCOPE_BINDING_MISMATCH:predecessor semanticFingerprint')
-  }
-}
-
-// Mirrors the assembler's supported-kind mapping; full ref kinds outside this
-// map cannot be preserved by the profile store and fail the closure check.
-const DESCRIPTOR_KIND_BY_REF_KIND: Partial<Record<
-  AgentEvidenceRef['referenceKind'],
-  ProductQualificationEvidenceDescriptor['referenceKind']
->> = {
-  knowledge_evidence: 'KNOWLEDGE_EVIDENCE',
-  canonical_external: 'CANONICAL_EXTERNAL',
-  legacy_scoped: 'LEGACY_SCOPED',
-}
-
-const PROFILE_FACT_GROUPS = [
-  'identity',
-  'capabilities',
-  'commercial',
-  'markets',
-  'buyerTargeting',
-  'disqualifiers',
-] as const
-
-/**
- * The predecessor profile's complete evidence dependency set: profile-level
- * and unstructured refs plus every fact, derivation, and contradiction ref,
- * mirroring the existing ProductQualificationProfile closure semantics — never
- * a reduced subset.
- */
-function collectProfileEvidenceDependencyIds(profile: ProductQualificationProfile): Set<string> {
-  const ids = new Set<string>([...profile.evidenceRefs, ...profile.unstructuredEvidenceRefs])
-  for (const group of PROFILE_FACT_GROUPS) {
-    for (const fact of Object.values(profile[group])) {
-      for (const id of fact.evidenceRefs) ids.add(id)
-      for (const id of fact.derivation?.inputEvidenceRefs ?? []) ids.add(id)
-      for (const id of fact.contradiction?.evidenceRefs ?? []) ids.add(id)
-    }
-  }
-  return ids
-}
-
-function sameIdSet(left: Set<string>, right: Set<string>): boolean {
-  return left.size === right.size && [...left].every((id) => right.has(id))
-}
-
-/**
- * Binds the predecessor fixture's three evidence identity representations into
- * one exact closure before the pure refresh assembler runs: the profile
- * dependency ids, the descriptor ids, and the full AgentEvidenceRef ids must
- * be exactly equal; every descriptor and every full ref must belong to the run
- * tenant, and each descriptor referenceKind must map exactly to the kind of
- * the full ref sharing its id. The opaque profile payload is shape-validated
- * through the shared profile draft contract first, so a malformed store
- * fixture safe-fails here instead of throwing through the runner. Nothing is
- * synthesized, mapped over, or rewritten — any deviation fails closed.
- */
-function assertPredecessorEvidenceClosure(
-  context: PortableExecutionContext,
-  fixture: {
-    profile: unknown
-    evidence: ProductQualificationEvidenceDescriptor[]
-    evidenceRefs: AgentEvidenceRef[]
-  },
-): void {
-  const profile = xiweiProfileDraftSchema.strip().parse(fixture.profile) as unknown as ProductQualificationProfile
-  const dependencyIds = collectProfileEvidenceDependencyIds(profile)
-  const descriptorIds = new Set(fixture.evidence.map((descriptor) => descriptor.id))
-  const fullRefIds = new Set(fixture.evidenceRefs.map((ref) => ref.id))
-  if (descriptorIds.size !== fixture.evidence.length || fullRefIds.size !== fixture.evidenceRefs.length) {
-    throw new Error('XIWEI_PREDECESSOR_EVIDENCE_UNCLOSED:duplicate evidence identity')
-  }
-  if (!sameIdSet(dependencyIds, descriptorIds) || !sameIdSet(dependencyIds, fullRefIds)) {
-    throw new Error('XIWEI_PREDECESSOR_EVIDENCE_UNCLOSED:identity sets differ')
-  }
-  const refById = new Map(fixture.evidenceRefs.map((ref) => [ref.id, ref]))
-  for (const descriptor of fixture.evidence) {
-    if (descriptor.tenantId !== context.tenantId) {
-      throw new Error('XIWEI_PREDECESSOR_EVIDENCE_UNCLOSED:descriptor tenant mismatch')
-    }
-    const ref = refById.get(descriptor.id)
-    if (!ref || descriptor.referenceKind !== DESCRIPTOR_KIND_BY_REF_KIND[ref.referenceKind]) {
-      throw new Error('XIWEI_PREDECESSOR_EVIDENCE_UNCLOSED:descriptor referenceKind mismatch')
-    }
-  }
-  for (const ref of fixture.evidenceRefs) {
-    if (ref.tenantId !== context.tenantId) {
-      throw new Error('XIWEI_PREDECESSOR_EVIDENCE_UNCLOSED:full ref tenant mismatch')
-    }
   }
 }
 
@@ -825,15 +755,14 @@ async function prepareRefresh(
 ): Promise<PreparedAgentExecution> {
   const skillId = SKILL_ID_BY_OPERATION[data.operation]
   try {
-    const predecessorFixture = profileStoreFixtureSchema.parse(
+    const predecessorFixture = parseCompletedProfilePayload(
       await ports.readProviderFixture(data.predecessor.profileVersionId),
     )
     assertPredecessorBinding(context, data, predecessorFixture)
-    assertPredecessorEvidenceClosure(context, predecessorFixture)
     await assertEvidenceDeclared(ports, predecessorFixture.evidenceRefs)
     const predecessor = {
       ref: data.predecessor,
-      profile: predecessorFixture.profile as ProductQualificationProfile,
+      profile: predecessorFixture.profile as unknown as ProductQualificationProfile,
       evidence: predecessorFixture.evidence,
     }
 

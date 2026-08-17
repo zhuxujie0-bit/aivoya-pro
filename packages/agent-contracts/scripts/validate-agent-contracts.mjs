@@ -1,6 +1,7 @@
 import { readFile, readdir } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { isDeepStrictEqual } from "node:util"
 
 import Ajv2020 from "ajv/dist/2020.js"
 import addFormats from "ajv-formats"
@@ -66,24 +67,192 @@ export function validateGuanlanInputSemantics(skillId, input) {
   const productIds = new Set(refs.map(([, ref]) => ref.product_id))
   if (tenantIds.size > 1 || [...tenantIds].some((tenantId) => tenantId !== input.context.tenant_id)) issues.push("tenant_id lineage mismatch")
   if (productIds.size > 1) issues.push("product_id lineage mismatch")
+  for (const [refName, ref] of refs) {
+    if (typeof ref.entity_id === "string" && ref.entity_id !== ref.product_id) {
+      issues.push(`entity_id lineage mismatch: ${refName}`)
+    }
+  }
   const profileRef = input.data.profile_ref
-  if (profileRef && profileRef.version !== `product-profile/${input.context.product_profile_version}`) issues.push("product_profile_version lineage mismatch")
+  if (profileRef && profileRef.version !== input.context.product_profile_version) issues.push("product_profile_version lineage mismatch")
+  if (profileRef && input.context.product_profile_fingerprint && profileRef.fingerprint !== input.context.product_profile_fingerprint) {
+    issues.push("product_profile_fingerprint lineage mismatch")
+  }
+  const declaredEvidenceIds = new Set((input.evidence_refs ?? []).map((ref) => ref.id))
+  const unresolvedEvidence = (input.data.evidence_refs ?? []).filter((id) => !declaredEvidenceIds.has(id))
+  if (unresolvedEvidence.length > 0) issues.push(`unresolved evidence_refs: ${[...new Set(unresolvedEvidence)].join(",")}`)
+  if (skillId === "guanlan/design-buyer-search" || skillId === "guanlan/monitor-market-signals") {
+    const envelopeRefs = Array.isArray(input.evidence_refs) ? input.evidence_refs : []
+    const envelopeSeen = new Map()
+    for (const ref of envelopeRefs) {
+      const existing = envelopeSeen.get(ref.id)
+      if (existing !== undefined) {
+        issues.push(isDeepStrictEqual(existing, ref)
+          ? `duplicate envelope evidence id: ${ref.id}`
+          : `duplicate envelope evidence content mismatch: ${ref.id}`)
+      } else {
+        envelopeSeen.set(ref.id, ref)
+      }
+      if (ref.tenant_id !== input.context.tenant_id) {
+        issues.push(`cross-tenant envelope evidence: ${ref.id}`)
+      }
+      if (typeof ref.reference_kind !== "string") issues.push(`missing reference_kind: ${ref.id}`)
+    }
+
+    const referencedIds = []
+    const collectIds = (label, values) => {
+      if (!Array.isArray(values)) return
+      const seen = new Set()
+      for (const id of values) {
+        if (seen.has(id)) issues.push(`duplicate ${label} evidence id: ${id}`)
+        seen.add(id)
+        referencedIds.push(id)
+      }
+    }
+    collectIds("input", input.data.evidence_refs)
+    collectIds("market_evidence", (input.data.market_evidence ?? []).map((entry) => entry.id))
+    if (skillId === "guanlan/monitor-market-signals") {
+      for (const signal of input.data.signals ?? []) collectIds(`signal ${signal.id}`, signal.evidence_refs)
+    }
+
+    const referencedSet = new Set(referencedIds)
+    const missing = [...referencedSet].filter((id) => !envelopeSeen.has(id))
+    if (missing.length > 0) issues.push(`missing envelope evidence_refs: ${missing.join(",")}`)
+    const extra = [...envelopeSeen.keys()].filter((id) => !referencedSet.has(id))
+    if (extra.length > 0) issues.push(`extra envelope evidence_refs: ${extra.join(",")}`)
+  }
+  if (skillId === "guanlan/monitor-market-signals") {
+    const brief = input.data.market_brief_ref
+    const strategy = input.data.search_strategy_ref
+    if (brief && strategy && (
+      strategy.version === brief.version ||
+      strategy.fingerprint === brief.fingerprint
+    )) {
+      issues.push("market brief and strategy identities must remain distinct")
+    }
+  }
   return issues
 }
 
-export function validateGuanlanOutputSemantics(skillId, output) {
-  if (!skillId.startsWith("guanlan/") || output?.status !== "completed" || !output.data) return []
+export function validateGuanlanOutputSemantics(skillId, output, normalizedInput) {
+  if (!skillId.startsWith("guanlan/") || !output?.data) return []
   const issues = []
-  const freshness = output.data.freshness
+  const strictEvidenceBoundary = skillId === "guanlan/design-buyer-search"
+    || skillId === "guanlan/monitor-market-signals"
+  const expectedTenantId = strictEvidenceBoundary ? normalizedInput?.context?.tenant_id : undefined
+  if (strictEvidenceBoundary && typeof expectedTenantId !== "string") {
+    issues.push("paired normalized input required for output tenant scope")
+  }
+  const monitorPayload = skillId === "guanlan/monitor-market-signals"
+    ? output.data.proposal ?? output.data
+    : output.data
+  const payloadTenantId = skillId === "guanlan/design-buyer-search" && output.status === "completed"
+    ? output.data.tenant_id
+    : skillId === "guanlan/monitor-market-signals" && output.status === "needs_review"
+      ? monitorPayload.tenant_id
+      : undefined
+  if (typeof expectedTenantId === "string" && payloadTenantId !== undefined && payloadTenantId !== expectedTenantId) {
+    issues.push("output payload tenant_id does not match paired input")
+  }
+  const envelopeRefs = Array.isArray(output.evidence_refs) ? output.evidence_refs : []
+  if (strictEvidenceBoundary) {
+    const dataEvidenceRefs = []
+    const visitDataEvidenceRefs = (value) => {
+      if (!value || typeof value !== "object") return
+      if (!Array.isArray(value) && typeof value.id === "string" && (
+        Object.hasOwn(value, "reference_kind")
+        || (Object.hasOwn(value, "source_type") && Object.hasOwn(value, "source_id") && Object.hasOwn(value, "claim"))
+      )) {
+        dataEvidenceRefs.push(value)
+      }
+      for (const nested of Array.isArray(value) ? value : Object.values(value)) visitDataEvidenceRefs(nested)
+    }
+    visitDataEvidenceRefs(output.data)
+    for (const ref of [...envelopeRefs, ...dataEvidenceRefs]) {
+      if (typeof expectedTenantId === "string" && ref.tenant_id !== expectedTenantId) {
+        issues.push(`cross-tenant output evidence: ${ref.id}`)
+      }
+    }
+  }
+  if ((output.status === "stopped" || output.status === "failed") && skillId !== "guanlan/research-target-market") {
+    if ((output.next_handoffs ?? []).length > 0 || (output.evidence_refs ?? []).length > 0) {
+      issues.push("terminal stopped/failed results must not carry evidence or handoffs")
+    }
+    return issues
+  }
+  const envelopeById = new Map()
+  if (strictEvidenceBoundary) {
+    const observedTenants = new Set()
+    for (const ref of envelopeRefs) {
+      const existing = envelopeById.get(ref.id)
+      if (existing !== undefined) {
+        issues.push(isDeepStrictEqual(existing, ref)
+          ? `duplicate output evidence id: ${ref.id}`
+          : `duplicate output evidence content mismatch: ${ref.id}`)
+      } else {
+        envelopeById.set(ref.id, ref)
+      }
+      if (typeof ref.tenant_id !== "string") issues.push(`missing output evidence tenant_id: ${ref.id}`)
+      else observedTenants.add(ref.tenant_id)
+      if (typeof ref.reference_kind !== "string") issues.push(`missing output evidence reference_kind: ${ref.id}`)
+    }
+    if (observedTenants.size > 1) issues.push("output evidence_refs must belong to one tenant")
+  } else {
+    for (const ref of envelopeRefs) {
+      if (!envelopeById.has(ref.id)) envelopeById.set(ref.id, ref)
+    }
+  }
+  if (skillId === "guanlan/design-buyer-search" && output.status === "needs_review" && output.data.kind !== "strategy_review") {
+    issues.push("design needs_review must use strategy_review data")
+  }
+  if (skillId === "guanlan/design-buyer-search" && output.status === "completed") {
+    if (output.data.artifact_type !== "buyer_search_strategy" && output.data.kind !== "strategy") {
+      issues.push("design completed must carry a buyer search strategy")
+    }
+    if (JSON.stringify(output.next_handoffs ?? []) !== JSON.stringify(["lieying/discover-buyers"])) {
+      issues.push("design completed must carry the exact lieying/discover-buyers handoff")
+    }
+  }
+  if (skillId === "guanlan/design-buyer-search" && output.status === "needs_review" && (output.next_handoffs ?? []).length > 0) {
+    issues.push("design needs_review must not carry handoffs")
+  }
+  if (skillId === "guanlan/monitor-market-signals" && output.status === "completed") {
+    if (output.data.kind !== "no_material_change" || output.data.proposal !== null) {
+      issues.push("monitor completed must be no_material_change without a proposal")
+    }
+    if ((output.next_handoffs ?? []).length > 0) issues.push("no_material_change must not carry handoffs")
+  }
+  if (skillId === "guanlan/monitor-market-signals" && output.status === "needs_review") {
+    if (output.data.kind !== "market_signal_change_proposal") issues.push("monitor needs_review must carry a change proposal")
+    if (JSON.stringify(output.next_handoffs ?? []) !== JSON.stringify(["guanlan/design-buyer-search", "fupan/propose-recalibration"])) {
+      issues.push("monitor material change must carry the two accepted handoff intents")
+    }
+  }
+  const freshness = monitorPayload.freshness
   if (freshness?.observed_from && freshness?.observed_to && freshness.observed_from > freshness.observed_to) issues.push("observed_from must not be after observed_to")
-  const envelopeEvidenceIds = new Set((output.evidence_refs ?? []).map((ref) => ref.id))
+  if (skillId === "guanlan/monitor-market-signals" && Array.isArray(monitorPayload.affected_artifacts)) {
+    const declaredVersions = new Set([
+      monitorPayload.product_profile_version,
+      monitorPayload.market_brief_version,
+      monitorPayload.search_strategy_version,
+    ])
+    const undeclared = [...new Set(monitorPayload.affected_artifacts)].filter((version) => !declaredVersions.has(version))
+    if (undeclared.length > 0) issues.push(`affected_artifacts reference undeclared versions: ${undeclared.join(",")}`)
+  }
+  const envelopeEvidenceIds = new Set(envelopeById.keys())
   const referencedIds = []
-  if (Array.isArray(output.data.evidence_refs)) referencedIds.push(...output.data.evidence_refs)
+  if (Array.isArray(monitorPayload.evidence_refs)) referencedIds.push(...monitorPayload.evidence_refs)
   for (const collectionName of ["timing_hypotheses", "constraints", "assumptions"]) {
-    for (const item of output.data[collectionName] ?? []) referencedIds.push(...(item.evidence_refs ?? []))
+    for (const item of monitorPayload[collectionName] ?? []) referencedIds.push(...(item.evidence_refs ?? []))
   }
   const unresolved = [...new Set(referencedIds)].filter((id) => !envelopeEvidenceIds.has(id))
   if (unresolved.length > 0) issues.push(`unresolved evidence_refs: ${unresolved.join(",")}`)
+  const requiresExactClosure = (skillId === "guanlan/design-buyer-search" && output.status === "completed")
+    || (skillId === "guanlan/monitor-market-signals" && output.status === "needs_review")
+  if (requiresExactClosure) {
+    const referencedSet = new Set(referencedIds)
+    const extra = [...envelopeEvidenceIds].filter((id) => !referencedSet.has(id))
+    if (extra.length > 0) issues.push(`extra output evidence_refs outside exact closure: ${extra.join(",")}`)
+  }
   return issues
 }
 
@@ -174,7 +343,22 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
 
       const fixtureRoot = path.join(skillRoot, skillName, "fixtures")
       const fixtureFiles = (await readdir(fixtureRoot)).filter((name) => name.endsWith(".json")).sort()
-      if (fixtureFiles.join(",") !== "stop.json,success.json") fail("INVALID_FIXTURE_SET", skillId)
+      const expectedFixtureSet = skillId === "guanlan/design-buyer-search" || skillId === "guanlan/monitor-market-signals"
+        ? "failed.json,needs-review.json,stop.json,success.json"
+        : "stop.json,success.json"
+      if (fixtureFiles.join(",") !== expectedFixtureSet) fail("INVALID_FIXTURE_SET", skillId)
+      const requiresPairedInput = skillId === "guanlan/design-buyer-search" || skillId === "guanlan/monitor-market-signals"
+      let pairedInputFiles = []
+      if (requiresPairedInput) {
+        try {
+          pairedInputFiles = (await readdir(path.join(fixtureRoot, "inputs")))
+            .filter((name) => name.endsWith(".json"))
+            .sort()
+        } catch {
+          fail("INVALID_GUANLAN_INPUT_FIXTURE_SET", skillId)
+        }
+        if (pairedInputFiles.join(",") !== expectedFixtureSet) fail("INVALID_GUANLAN_INPUT_FIXTURE_SET", skillId)
+      }
       for (const fixtureFile of fixtureFiles) {
         fixtureCount += 1
         const fixture = await json(path.join(fixtureRoot, fixtureFile))
@@ -182,12 +366,25 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
           fail("FIXTURE_SCHEMA_INVALID", `${skillId}/${fixtureFile}: ${formatAjvErrors(validateOutput.errors)}`)
         }
         if (skillId.startsWith("guanlan/")) {
-          const semanticIssues = validateGuanlanOutputSemantics(skillId, fixture)
+          let normalizedInput
+          if (requiresPairedInput) {
+            normalizedInput = await json(path.join(fixtureRoot, "inputs", fixtureFile))
+            if (!validateInput(normalizedInput)) {
+              fail("GUANLAN_INPUT_FIXTURE_SCHEMA_INVALID", `${skillId}/${fixtureFile}: ${formatAjvErrors(validateInput.errors)}`)
+            }
+            const inputSemanticIssues = validateGuanlanInputSemantics(skillId, normalizedInput)
+            if (inputSemanticIssues.length > 0) {
+              fail("GUANLAN_INPUT_FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${inputSemanticIssues.join("; ")}`)
+            }
+          }
+          const semanticIssues = validateGuanlanOutputSemantics(skillId, fixture, normalizedInput)
           if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
         }
         if (fixture.skill_id !== skillId) fail("FIXTURE_SKILL_MISMATCH", `${skillId}/${fixtureFile}`)
         if (fixtureFile === "success.json" && fixture.status !== "completed") fail("INVALID_SUCCESS_FIXTURE", skillId)
+        if (fixtureFile === "needs-review.json" && fixture.status !== "needs_review") fail("INVALID_REVIEW_FIXTURE", skillId)
         if (fixtureFile === "stop.json" && fixture.status !== "stopped") fail("INVALID_STOP_FIXTURE", skillId)
+        if (fixtureFile === "failed.json" && fixture.status !== "failed") fail("INVALID_FAILED_FIXTURE", skillId)
       }
       skills.set(skillId, skill)
     }
