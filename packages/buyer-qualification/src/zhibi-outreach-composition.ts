@@ -205,7 +205,15 @@ export function composeOutreachBlocks(input: OutreachCompositionInput): Outreach
   }
 }
 
-function templateFingerprint(template: Pick<OutreachTemplate, 'id' | 'version' | 'subject' | 'greeting' | 'contextLead' | 'callToAction'>): string {
+/**
+ * The digest a template carries so that changing its words invalidates its approval.
+ *
+ * Exported because whoever approves a template has to be able to compute it — without that there is
+ * no way to produce an approved template at all, and the gate below could only ever refuse. The test
+ * for this module had already written a second copy of it for exactly that reason, which is the
+ * shape of the problem: two implementations of one digest is a mismatch waiting to happen.
+ */
+export function templateFingerprint(template: Pick<OutreachTemplate, 'id' | 'version' | 'subject' | 'greeting' | 'contextLead' | 'callToAction'>): string {
   const text = [template.id, template.version, template.subject, template.greeting, template.contextLead, template.callToAction]
   return createHash('sha256').update(JSON.stringify(text)).digest('hex')
 }
