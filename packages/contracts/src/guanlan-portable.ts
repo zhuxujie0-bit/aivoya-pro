@@ -7,7 +7,7 @@ import {
   agentSha256Schema,
   agentSkillInputSchema,
 } from './agent-runtime.js'
-import { buyerSearchStrategyVersionSchema, marketBriefVersionSchema } from './market-search.js'
+import { buyerSearchStrategyVersionSchema, deduplicationKeySchema, marketBriefVersionSchema } from './market-search.js'
 
 // Guanlan's portable boundary for the file/PostgreSQL portable runtime. It
 // owns only the provider-neutral research input contract: no worker,
@@ -199,6 +199,9 @@ const designPolicySchema = z.object({
   freshnessWindowDays: z.number().int().nonnegative().max(3_650),
   requiredEvidenceTypes: z.array(textSchema).max(100).default([]),
   minimumEvidenceRefs: z.number().int().nonnegative().max(500).default(0),
+  // Kept in exact parity with the runtime design policy in
+  // guanlan-runtime.ts so file/PostgreSQL inputs accept the same shape.
+  deduplicationKeys: z.array(deduplicationKeySchema).min(1).max(20).optional(),
 }).strict()
 
 export const guanlanPortableDesignDataSchema = z.object({

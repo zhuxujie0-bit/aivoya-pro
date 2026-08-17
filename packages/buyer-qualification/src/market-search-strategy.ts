@@ -67,6 +67,7 @@ export interface QueryFamilyDraft {
   terms: string[]
   geographyCodes: string[]
   language?: string
+  discoverySource?: 'TRADE_RECORD' | 'PUBLIC_REGISTRY'
 }
 
 export interface EvidenceAwareHypothesisDraft {
@@ -283,7 +284,7 @@ function canonicalBriefDraft(draft: MarketBriefDraft, staleRefs: Set<string>): C
 
 function canonicalStrategyDraft(draft: BuyerSearchStrategyDraft, staleRefs: Set<string>): CanonicalStrategyDraft {
   return {
-    queryFamilies: draft.queryFamilies.map((family) => ({ type: family.type, terms: sortedUnique(family.terms), geographyCodes: sortedUnique(family.geographyCodes), ...(family.language ? { language: family.language.trim() } : {}) })),
+    queryFamilies: draft.queryFamilies.map((family) => ({ type: family.type, terms: sortedUnique(family.terms), geographyCodes: sortedUnique(family.geographyCodes), ...(family.language ? { language: family.language.trim() } : {}), ...(family.discoverySource ? { discoverySource: family.discoverySource } : {}) })),
     inclusionRules: sortedUnique(draft.inclusionRules), exclusionRules: sortedUnique(draft.exclusionRules), executionMode: draft.executionMode,
     evidenceRequirements: { requiredTypes: sortedUnique(draft.evidenceRequirements.requiredTypes), minimumEvidenceRefs: draft.evidenceRequirements.minimumEvidenceRefs, freshnessWindowDays: draft.evidenceRequirements.freshnessWindowDays },
     assumptions: draft.assumptions.map((value) => canonicalStatement(value, staleRefs)), evidenceRefs: sortedUnique(draft.evidenceRefs), budgets: draft.budgets,

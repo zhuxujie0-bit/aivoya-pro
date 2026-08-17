@@ -22,6 +22,7 @@ import {
   createMarketSignalChangeProposal,
   type BuyerSearchStrategyDraft,
   type MarketBriefDraft,
+  type QueryFamilyDraft,
   type EvidenceAwareStatementDraft,
   type MarketSearchEvidenceDescriptor,
 } from './market-search-strategy.js'
@@ -40,6 +41,10 @@ type InputWithProfile = InputPayload & {
 }
 export type GuanlanCoreInput = InputWithProfile
 type IndexedEvidence = MarketSearchEvidenceDescriptor & { agentRef: AgentEvidenceRef }
+
+// Obvious intermediary buyer types a search plan excludes unless the product
+// profile explicitly targets them as preferred or acceptable buyers.
+const OBVIOUS_INTERMEDIARY_TYPES = ['TRADER', 'PLATFORM', 'LOGISTICS'] as const
 
 export function prepareGuanlanSkill(input: GuanlanCoreInput): GuanlanSkillResult {
   try {
@@ -119,12 +124,59 @@ function design(
   if (brief.tenantId !== input.tenantId || brief.productId !== input.productId) throw new Error('GUANLAN_MARKET_BRIEF_TENANT_OR_PRODUCT_MISMATCH')
   const terms = [...brief.vocabulary.exactTerms, ...brief.vocabulary.synonyms]
   const queryTerms = terms.length > 0 ? terms : profile.identity.aliases.value ?? [profile.identity.canonicalName.value ?? '']
+  // The plan must not target markets the product profile excludes; a target
+  // definition broader than the manual stops compilation.
+  const profileExcludedMarkets = new Set([...(profile.markets.excludedCountries.value ?? []), ...(profile.disqualifiers.unsupportedMarkets.value ?? [])])
+  if (brief.targetGeographies.some((geo) => profileExcludedMarkets.has(geo))) {
+    return stopped(input.skillId, 'SEARCH_SCOPE_EXCEEDS_PROFILE', ['search plan targets geographies the product profile excludes'])
+  }
+  // Obvious intermediaries (traders, platforms, logistics providers) are
+  // excluded unless the profile explicitly targets them, alongside every
+  // buyer type the manual already excludes. A plan that ends up excluding no
+  // intermediary at all is stopped.
+  const targetedTypes = new Set([...(profile.buyerTargeting.preferredArchetypes.value ?? []), ...(profile.buyerTargeting.acceptableArchetypes.value ?? [])])
+  const excludedIntermediaries = [...new Set([
+    ...(profile.buyerTargeting.excludedArchetypes.value ?? []),
+    ...(profile.disqualifiers.incompatibleBuyerTypes.value ?? []),
+    ...OBVIOUS_INTERMEDIARY_TYPES.filter((type) => !targetedTypes.has(type)),
+  ])].sort(compareStable)
+  if (excludedIntermediaries.length === 0) {
+    return stopped(input.skillId, 'INTERMEDIARY_EXCLUSION_MISSING', ['search plan excludes no obvious intermediaries'])
+  }
   if (queryTerms.length === 0 || brief.exclusionRules.length === 0 && brief.excludedGeographies.length === 0) {
     return review(input.skillId, 'strategy_review', ['search plan is ambiguous or lacks exclusion controls'], evidenceRefs(evidence))
   }
+  // Trade-record discovery and public business registry discovery stay
+  // separate query groups so downstream agreement and conflicts between the
+  // two source classes remain visible. The trade-record group needs an HS
+  // code; without one the plan cannot be compiled and goes to review.
+  const hsCodes = brief.vocabulary.hsCodes.length > 0 ? brief.vocabulary.hsCodes : (profile.identity.hsCodes.value ?? [])
+  if (hsCodes.length === 0) {
+    return review(input.skillId, 'strategy_review', ['no HS code is available for trade-record discovery'], evidenceRefs(evidence))
+  }
+  const queryFamilies: QueryFamilyDraft[] = [
+    { type: 'HS_CODE', terms: [...hsCodes], geographyCodes: brief.targetGeographies, discoverySource: 'TRADE_RECORD' },
+    { type: 'EXACT', terms: queryTerms, geographyCodes: brief.targetGeographies, discoverySource: 'PUBLIC_REGISTRY' },
+    ...brief.vocabulary.localLanguageTerms.map((entry) => ({ type: 'EXACT' as const, terms: entry.terms, geographyCodes: brief.targetGeographies, language: entry.language, discoverySource: 'PUBLIC_REGISTRY' as const })),
+  ]
+  // Negative terms narrow retrieval before broadening: the brief's negative
+  // list and its inapplicable (excluded) markets both become `not:` keywords.
+  const negativeRules = [...brief.negativeTerms, ...brief.excludedGeographies].map((value) => `not:${value}`)
+  // Deduplication is caller-selectable; DOMAIN-only selection gains the
+  // NORMALIZED_NAME_COUNTRY fallback so companies without a domain still dedupe.
+  const requestedDedupKeys = input.policy.deduplicationKeys?.length ? [...input.policy.deduplicationKeys] : ['DOMAIN' as const]
+  const deduplicationKeys = requestedDedupKeys.includes('DOMAIN') && !requestedDedupKeys.includes('NORMALIZED_NAME_COUNTRY')
+    ? [...requestedDedupKeys, 'NORMALIZED_NAME_COUNTRY' as const]
+    : requestedDedupKeys
   const draft: BuyerSearchStrategyDraft = {
-    queryFamilies: [{ type: 'EXACT', terms: queryTerms, geographyCodes: brief.targetGeographies }],
-    inclusionRules: brief.inclusionRules, exclusionRules: [...brief.exclusionRules, ...brief.excludedGeographies.map((geo) => `exclude:${geo}`)],
+    queryFamilies,
+    inclusionRules: brief.inclusionRules,
+    exclusionRules: [
+      ...brief.exclusionRules,
+      ...brief.excludedGeographies.map((geo) => `exclude:${geo}`),
+      ...negativeRules,
+      ...excludedIntermediaries.map((type) => `exclude-buyer-type:${type}`),
+    ],
     executionMode: 'EXECUTABLE',
     evidenceRequirements: {
       requiredTypes: input.policy.requiredEvidenceTypes?.length
@@ -136,7 +188,7 @@ function design(
     assumptions: brief.assumptions.map((item) => ({ ...item, reason: item.reason ?? 'market brief assumption' })),
     evidenceRefs: brief.evidenceRefs,
     budgets: { maxResults: input.policy.maxResults, maxProviderCalls: input.policy.maxProviderCalls, maxCredits: input.policy.maxCredits },
-    deduplicationKeys: ['DOMAIN'],
+    deduplicationKeys,
   }
   const strategy = createBuyerSearchStrategy({ profile, marketBrief: brief, evidence: [...evidence.values()], asOf: input.asOf, version: strategyVersion, freshness: freshnessFor(input.asOf, evidence, input.policy.freshnessWindowDays), draft })
   return result('guanlan/design-buyer-search', 'completed', { kind: 'strategy', strategy }, evidenceRefs(evidence), ['lieying/discover-buyers'])
