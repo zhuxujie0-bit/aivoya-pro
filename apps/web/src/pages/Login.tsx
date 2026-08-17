@@ -8,7 +8,7 @@ import {
 import { ACTIVITY_POOL, CURRENT_USER, KPI, fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
-import { ownerSession, resolveLogin, setSession } from '@/lib/team/session'
+import { enterpriseSession, ownerSession, resolveLogin, setSession, type EnterpriseProvider, type WorkspaceSession } from '@/lib/team/session'
 
 const EASE_EXPO = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -164,13 +164,23 @@ export default function Login() {
   const [leaving, setLeaving] = useState(false)
 
   /** 登录成功过渡：logo mark 居中 scale 1→1.2 opacity→0 500ms，随后进入 / */
+  const enterWith = (session: WorkspaceSession) => {
+    setSession(session)
+    setLeaving(true)
+    window.setTimeout(() => navigate('/'), 550)
+  }
+
   const enterWorkspace = () => {
     // Resolve the entered email into a session: the owner admin, or one of the
     // admin's sub-accounts (scoped to its granted functions). Unknown emails fall
     // back to the demo owner so the demo entry never dead-ends.
-    setSession(resolveLogin(email) ?? ownerSession())
-    setLeaving(true)
-    window.setTimeout(() => navigate('/'), 550)
+    enterWith(resolveLogin(email) ?? ownerSession())
+  }
+
+  /** Enterprise SSO sign-in (企业微信 / 钉钉) → admin session tagged with the provider. */
+  const enterpriseLogin = (provider: EnterpriseProvider) => {
+    if (loading || leaving) return
+    enterWith(enterpriseSession(provider))
   }
 
   const submit = (e?: FormEvent) => {
@@ -432,6 +442,7 @@ export default function Login() {
           >
             <button
               type="button"
+              onClick={() => enterpriseLogin('wecom')}
               className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-md border border-sand-300 bg-white text-body-sm text-sand-700 transition-colors duration-fast hover:bg-sand-100"
             >
               <MessageSquare size={15} className="text-pine-600" />
@@ -439,6 +450,7 @@ export default function Login() {
             </button>
             <button
               type="button"
+              onClick={() => enterpriseLogin('dingtalk')}
               className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-md border border-sand-300 bg-white text-body-sm text-sand-700 transition-colors duration-fast hover:bg-sand-100"
             >
               <Zap size={15} className="text-pine-600" />

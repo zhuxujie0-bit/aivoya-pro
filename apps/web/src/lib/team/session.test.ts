@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vitest"
 import { createSubAccount, type TeamStorage } from "./sub-account-store"
 import {
   OWNER_EMAIL,
+  enterpriseSession,
   getSession,
   isAdminSession,
   resolveLogin,
@@ -67,6 +68,23 @@ describe("session persistence", () => {
     expect(getSession(storage)).toBeNull()
     storage.setItem("aivoya.team.session.v1", "not json")
     expect(getSession(storage)).toBeNull()
+  })
+})
+
+describe("enterpriseSession", () => {
+  it("signs in as the owner admin tagged with the SSO provider", () => {
+    const wecom = enterpriseSession("wecom")
+    expect(wecom.role).toBe("admin")
+    expect(wecom.authMethod).toBe("wecom")
+    expect(wecom.functions).toEqual(allFunctionIds())
+    expect(enterpriseSession("dingtalk").authMethod).toBe("dingtalk")
+  })
+
+  it("persists and reads back the auth method", () => {
+    setSession(enterpriseSession("dingtalk"), storage)
+    const restored = getSession(storage)
+    expect(restored?.authMethod).toBe("dingtalk")
+    expect(isAdminSession(restored)).toBe(true)
   })
 })
 

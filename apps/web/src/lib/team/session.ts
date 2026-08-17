@@ -18,12 +18,22 @@ import { findActiveSubAccountByEmail, type TeamStorage } from "./sub-account-sto
 
 export const SESSION_STORAGE_KEY = "aivoya.team.session.v1"
 
+/** How a session was established. Enterprise SSO providers sign in as the admin. */
+export type AuthMethod = "password" | "wecom" | "dingtalk"
+export type EnterpriseProvider = Exclude<AuthMethod, "password">
+
+export const ENTERPRISE_PROVIDERS: readonly { id: EnterpriseProvider; label: string }[] = [
+  { id: "wecom", label: "企业微信" },
+  { id: "dingtalk", label: "钉钉" },
+]
+
 export interface WorkspaceSession {
   userId: string
   email: string
   displayName: string
   role: WorkspaceRole
   functions: WorkspaceFunctionId[]
+  authMethod?: AuthMethod
 }
 
 /** The primary admin account for the workspace (the demo owner). */
@@ -37,6 +47,14 @@ export function ownerSession(): WorkspaceSession {
     role: "admin",
     functions: allFunctionIds(),
   }
+}
+
+/**
+ * Enterprise SSO login (企业微信 / 钉钉). At this tier the enterprise identity
+ * maps to the workspace owner admin; the provider is recorded on the session.
+ */
+export function enterpriseSession(provider: EnterpriseProvider): WorkspaceSession {
+  return { ...ownerSession(), authMethod: provider }
 }
 
 function getBrowserStorage(): TeamStorage | null {
@@ -86,6 +104,10 @@ export function getSession(storage: TeamStorage | null = getBrowserStorage()): W
     ) {
       return null
     }
+    const authMethod =
+      parsed.authMethod === "password" || parsed.authMethod === "wecom" || parsed.authMethod === "dingtalk"
+        ? parsed.authMethod
+        : undefined
     return {
       userId: parsed.userId,
       email: parsed.email,
@@ -95,6 +117,7 @@ export function getSession(storage: TeamStorage | null = getBrowserStorage()): W
         parsed.role === "admin"
           ? allFunctionIds()
           : sanitizeGrantedFunctions(parsed.functions as WorkspaceFunctionId[]),
+      ...(authMethod ? { authMethod } : {}),
     }
   } catch {
     return null
