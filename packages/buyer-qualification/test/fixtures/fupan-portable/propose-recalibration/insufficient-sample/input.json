@@ -1,0 +1,130 @@
+{
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "fupan",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444444",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "idempotencyKey": "fupan-portable-new-skills",
+    "asOf": "2026-08-13T10:00:00.000Z"
+  },
+  "data": {
+    "schemaVersion": "recalibration-proposal-request/v1",
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "target": {
+      "targetType": "channel_selection",
+      "dimension": "channel",
+      "outcomeType": "POSITIVE_REPLY",
+      "activeLevel": "email",
+      "candidateLevel": "linkedin",
+      "activeVersion": "channel-policy/7",
+      "activeFingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    },
+    "minimumSamplePerLevel": 30,
+    "maximumIntervalWidth": 0.25,
+    "developmentAttribution": {
+      "artifactId": "fupan-outcome-attribution:development:c758aceefed48d67746fd75a6671d899851ef8793b9a6e036d69f6a6e39d7c26",
+      "artifactType": "outcome_attribution",
+      "schemaVersion": "outcome-attribution/v1",
+      "version": "attribution/1",
+      "fingerprint": "5b72e27514ff230d6662a58ddf7b2e716a2022c711b55d3f084a57f138ef21e3",
+      "contentFingerprint": "69536243ff64bcc9cff7bbed56ee9316a92851200f5521aa9b87421618f19888",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "development:c758aceefed48d67746fd75a6671d899851ef8793b9a6e036d69f6a6e39d7c26"
+    },
+    "heldOutAttribution": {
+      "artifactId": "fupan-outcome-attribution:held-out:0344b2ad5846b355ff24fa7ee8acf4405c6d8bc4caa201144aaba4afb3e46674",
+      "artifactType": "outcome_attribution",
+      "schemaVersion": "outcome-attribution/v1",
+      "version": "attribution/1",
+      "fingerprint": "287560858f1765b5641043b6a521a9e6715fcfaffdb2f1c6cabc72641b3bc827",
+      "contentFingerprint": "a4a37c4367ad13493d3b3edf87d2003b2e5f65ee202130fa0b4cd0d941f40014",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "held-out:0344b2ad5846b355ff24fa7ee8acf4405c6d8bc4caa201144aaba4afb3e46674"
+    }
+  },
+  "evidenceRefs": [
+    {
+      "id": "evidence-development-1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "interaction_event",
+      "sourceType": "interaction_event",
+      "sourceId": "event-development-1",
+      "claim": "Synthetic attributed outcome evidence.",
+      "capturedAt": "2026-08-12T10:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-development-2",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "interaction_event",
+      "sourceType": "interaction_event",
+      "sourceId": "event-development-2",
+      "claim": "Synthetic attributed outcome evidence.",
+      "capturedAt": "2026-08-12T10:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-development-3",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "interaction_event",
+      "sourceType": "interaction_event",
+      "sourceId": "event-development-3",
+      "claim": "Synthetic attributed outcome evidence.",
+      "capturedAt": "2026-08-12T10:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-development-4",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "interaction_event",
+      "sourceType": "interaction_event",
+      "sourceId": "event-development-4",
+      "claim": "Synthetic attributed outcome evidence.",
+      "capturedAt": "2026-08-12T10:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-held-out-101",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "interaction_event",
+      "sourceType": "interaction_event",
+      "sourceId": "event-held-out-101",
+      "claim": "Synthetic attributed outcome evidence.",
+      "capturedAt": "2026-08-12T10:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-held-out-102",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "interaction_event",
+      "sourceType": "interaction_event",
+      "sourceId": "event-held-out-102",
+      "claim": "Synthetic attributed outcome evidence.",
+      "capturedAt": "2026-08-12T10:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-held-out-103",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "interaction_event",
+      "sourceType": "interaction_event",
+      "sourceId": "event-held-out-103",
+      "claim": "Synthetic attributed outcome evidence.",
+      "capturedAt": "2026-08-12T10:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-held-out-104",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "interaction_event",
+      "sourceType": "interaction_event",
+      "sourceId": "event-held-out-104",
+      "claim": "Synthetic attributed outcome evidence.",
+      "capturedAt": "2026-08-12T10:00:00.000Z",
+      "confidence": 1
+    }
+  ]
+}
