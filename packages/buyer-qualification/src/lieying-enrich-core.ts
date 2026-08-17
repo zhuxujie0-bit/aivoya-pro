@@ -7,37 +7,43 @@ import type {
   LieyingPossibleContact,
 } from '@aivoya/contracts'
 
+import {
+  assessPersonName,
+  canonicalizeDomain,
+  gradeDomain,
+  isConfusableWithZone,
+  isInsideZone,
+  isUnattendedSystemMailbox,
+  mailboxNamesPerson,
+  namesSameCompany,
+  readProfileUrl,
+  sharesDistinctiveWord,
+  type LieyingCanonicalDomain,
+} from './lieying-identity-evidence.js'
+
 /**
  * Contact enrichment, fake tier: deterministic, offline, and deliberately hard to satisfy.
  *
  * A contact assertion attaches a mailbox to a real person at a real company, and a wrong one is
  * used as if it were right. So the rule mirrors the company identity rule: only structural
- * evidence asserts. For a person that evidence is a personal email on the verified company's own
- * domain. A matching name proves nothing — every country has thousands of them — and social
- * profile pages, aggregator pages, and shared mailboxes (info@, sales@) are not personal identity
- * evidence either. Rows that cannot be asserted are reported as POSSIBLE with the exact basis, and
- * a run with no assertable row stops with an empty result and an explanation instead of shipping
- * the closest-looking contact.
+ * evidence asserts. For a person that evidence is a personal mailbox on a domain only the verified
+ * company can control — and each half of that has to hold on its own. A matching name proves
+ * nothing (every country has thousands of them); a domain that merely *contains* the company's
+ * domain is a separate registration a stranger can hold; and a local part that does not spell this
+ * person's name is a company channel, not a person.
+ *
+ * Two rules govern everything below, and neither can be traded away:
+ *
+ *  - Independence raises confidence in a claim; it never converts a claim into a proof. No count of
+ *    weak evidence, from however many separate sources, releases a channel.
+ *  - What decides a row is what its strings can prove, not which field they arrived in. `email`,
+ *    `company_domain` and `profile_url` are all graded by the same yardstick as the anchor itself.
+ *
+ * Rows that cannot be asserted are reported as POSSIBLE with the exact basis and no channels; rows
+ * that are about somebody else, or about nobody, are excluded with a reason. A run with no
+ * assertable row stops with an empty result — and still reports every row-level verdict, so
+ * "possible" and "dropped" never become indistinguishable.
  */
-
-export const LIEYING_ENRICH_SHARED_MAILBOX_LOCAL_PARTS = Object.freeze([
-  'admin',
-  'careers',
-  'contact',
-  'enquiries',
-  'hello',
-  'help',
-  'hr',
-  'info',
-  'mail',
-  'marketing',
-  'office',
-  'orders',
-  'sales',
-  'service',
-  'support',
-  'team',
-] as const)
 
 const HIGH_ROLE_PATTERN = /purchas|procurement|sourcing|supply[\s-]?chain|category|buyer|owner|founder|principal/i
 const MEDIUM_ROLE_PATTERN = /engineer|operations|logistics|general\s+manager|managing\s+director|ceo|cto|coo|director/i
@@ -80,6 +86,14 @@ export interface LieyingEnrichmentStopped {
   readonly status: 'STOPPED'
   readonly reasonCode: LieyingEnrichmentStopReason
   readonly detail: string
+  /**
+   * The row-level verdicts, reported even though the run produced nothing assertable. A stop is a
+   * statement about the run; it must not erase what was decided about each row, or "this row is a
+   * possible contact" and "this row was dropped" become the same observation.
+   */
+  readonly possibleContacts: LieyingPossibleContact[]
+  readonly excluded: LieyingExcludedContact[]
+  readonly warnings: string[]
 }
 
 export interface LieyingEnrichmentCompleted {
@@ -104,6 +118,7 @@ interface ContactRow {
   readonly phone?: string
   readonly profileUrl?: string
   readonly companyDomain?: string
+  readonly companyName?: string
   readonly rawPayload: Record<string, unknown>
 }
 
@@ -168,6 +183,7 @@ function toContactRow(response: LieyingContactProviderResponse, record: Record<s
   const phone = firstString(record, ['phone', 'phone_number', 'phoneNumber'])
   const profileUrl = firstString(record, ['profile_url', 'profileUrl', 'linkedin_url', 'linkedinUrl'])
   const companyDomain = firstString(record, ['company_domain', 'companyDomain', 'employer_domain', 'employerDomain'])
+  const companyName = firstString(record, ['company_name', 'companyName', 'employer', 'employer_name', 'employerName', 'organization', 'organisation'])
   return {
     providerId: response.providerId,
     providerRecordId,
@@ -179,27 +195,22 @@ function toContactRow(response: LieyingContactProviderResponse, record: Record<s
     ...(phone ? { phone } : {}),
     ...(profileUrl ? { profileUrl } : {}),
     ...(companyDomain ? { companyDomain } : {}),
+    ...(companyName ? { companyName } : {}),
     rawPayload: record,
   }
 }
 
-function normalizeDomain(value: string): string | undefined {
-  const normalized = value.trim().toLowerCase().replace(/\.+$/, '')
-  return normalized.length > 0 ? normalized : undefined
-}
-
-function emailParts(email: string): { localPart: string; domain: string } | undefined {
-  const at = email.lastIndexOf('@')
-  if (at <= 0 || at === email.length - 1) return undefined
-  const localPart = email.slice(0, at).trim().toLowerCase()
-  const domain = normalizeDomain(email.slice(at + 1))
-  if (!domain) return undefined
-  return { localPart, domain }
-}
-
-function isSharedMailbox(localPart: string): boolean {
-  const bare = localPart.split('+', 1)[0]!
-  return (LIEYING_ENRICH_SHARED_MAILBOX_LOCAL_PARTS as readonly string[]).includes(bare)
+/**
+ * Split an address into the part that may name a person and the part that may prove a company. The
+ * split is at the last `@`, because that is where a mail transport splits it: an address carrying a
+ * second `@` delivers to the *last* domain, and reading the first one is how `victim.example` ends
+ * up standing in for `attacker.net`.
+ */
+function emailParts(email: string): { localPart: string; domainRaw: string } | undefined {
+  const trimmed = email.trim()
+  const at = trimmed.lastIndexOf('@')
+  if (at <= 0 || at === trimmed.length - 1) return undefined
+  return { localPart: trimmed.slice(0, at).toLowerCase(), domainRaw: trimmed.slice(at + 1) }
 }
 
 function roleRelevance(title: string | undefined): 'HIGH' | 'MEDIUM' | 'LOW' {
@@ -260,16 +271,39 @@ export function enrichBuyerContacts(input: LieyingEnrichBuyerContactsInput): Lie
       status: 'STOPPED',
       reasonCode: 'UNRESOLVED_COMPANY_IDENTITY',
       detail: 'The company artifact carries no resolved company identity; contact lookup cannot be bound to it.',
+      possibleContacts: [],
+      excluded: [],
+      warnings: [],
     }
   }
-  const companyDomain = input.company.domain ? normalizeDomain(input.company.domain) : undefined
-  if (!companyDomain) {
+  if (!input.company.domain || input.company.domain.trim().length === 0) {
     return {
       status: 'STOPPED',
       reasonCode: 'INSUFFICIENT_OR_STALE_EVIDENCE',
       detail: 'The company artifact carries no observed domain; no contact can be structurally bound to this company.',
+      possibleContacts: [],
+      excluded: [],
+      warnings: [],
     }
   }
+
+  // The anchor is graded before any row is read, by the same rule a row's domain is graded by. If
+  // the company was pinned to gmail.com, to a marketplace, to a hosting slug or to a placeholder,
+  // then no string in this run can prove exclusive control by *this* company — a row matching that
+  // anchor matches a stranger. There is no proof standard to apply, so nothing may be asserted.
+  const anchorGrade = gradeDomain(input.company.domain)
+  const anchor: LieyingCanonicalDomain | undefined =
+    anchorGrade.authority === 'ORGANIZATION' && anchorGrade.ascii && anchorGrade.labels
+      ? { ascii: anchorGrade.ascii, labels: anchorGrade.labels }
+      : undefined
+  const companyDomain = anchor?.ascii ?? input.company.domain.trim().toLowerCase()
+  const anchorDefect = anchor
+    ? undefined
+    : anchorGrade.authority === 'MALFORMED'
+      ? `The company artifact's domain ("${input.company.domain.trim()}") is not a well-formed domain name`
+      : anchorGrade.authority === 'PLACEHOLDER'
+        ? `The company artifact's domain ("${input.company.domain.trim()}") is a reserved or placeholder name that identifies no company`
+        : `The company artifact's domain (${companyDomain}) is a ${anchorGrade.authority === 'FREE_MAIL' ? 'consumer mail host' : anchorGrade.authority === 'PLATFORM' ? 'platform operator' : 'slug inside somebody else\'s hosting zone'}, not a domain this company controls`
 
   const rows: ContactRow[] = []
   for (const response of [...input.responses].sort((left, right) => compareCodeUnits(left.providerId, right.providerId))) {
@@ -278,86 +312,50 @@ export function enrichBuyerContacts(input: LieyingEnrichBuyerContactsInput): Lie
     }
   }
 
-  const excluded: LieyingExcludedContact[] = []
-  const bound: { row: ContactRow; boundByEmail: boolean }[] = []
-  for (const row of rows) {
-    if (!row.fullName) {
-      excluded.push({
-        providerId: row.providerId,
-        providerRecordId: row.providerRecordId,
-        reasonCode: 'UNIDENTIFIABLE_PERSON',
-        detail: 'The row carries no person name; a contact without a name is not a person.',
-      })
-      continue
-    }
-    const email = row.email ? emailParts(row.email) : undefined
-    const rowCompanyDomain = row.companyDomain ? normalizeDomain(row.companyDomain) : undefined
-    const emailBinds = email !== undefined && email.domain === companyDomain
-    const domainBinds = rowCompanyDomain !== undefined && rowCompanyDomain === companyDomain
-    if (!emailBinds && !domainBinds) {
-      // A row that names another company (or no company at all) is not evidence about this one.
-      // Same name at a different company is a different person; it is excluded, never merged.
-      excluded.push({
-        providerId: row.providerId,
-        providerRecordId: row.providerRecordId,
-        fullName: row.fullName,
-        reasonCode: email || rowCompanyDomain ? 'OTHER_COMPANY_DOMAIN' : 'NO_COMPANY_BINDING',
-        detail: email || rowCompanyDomain
-          ? `The row's domain (${email?.domain ?? rowCompanyDomain ?? 'unknown'}) does not match the verified company domain ${companyDomain}; the same name at another company is not the same person.`
-          : 'The row carries no email or employer domain, so it cannot be bound to the verified company.',
-      })
-      continue
-    }
-    bound.push({ row, boundByEmail: emailBinds })
-  }
+  const verdicts = rows.map((row) => ({ row, verdict: judgeRow(row, input.company, anchor, anchorDefect) }))
+  resolveEmployerConflicts(verdicts)
 
+  const excluded: LieyingExcludedContact[] = []
   const warnings: string[] = []
   const evidence: LieyingContactEvidence[] = []
   const assertedByEmail = new Map<string, { row: ContactRow; evidenceId: string }>()
   const possible: LieyingPossibleContact[] = []
 
-  for (const { row, boundByEmail } of bound) {
+  for (const { row, verdict } of verdicts) {
+    if (verdict.kind === 'EXCLUDE') {
+      excluded.push({
+        providerId: row.providerId,
+        providerRecordId: row.providerRecordId,
+        ...(row.fullName ? { fullName: row.fullName } : {}),
+        reasonCode: verdict.reasonCode,
+        detail: verdict.detail,
+      })
+      continue
+    }
+    if (verdict.warning) warnings.push(verdict.warning)
     const record = mintContactEvidence(row, input.tenantId)
     evidence.push(record)
-    const email = row.email ? emailParts(row.email) : undefined
-    const personalCompanyEmail = boundByEmail && email !== undefined && !isSharedMailbox(email.localPart)
-    if (personalCompanyEmail && email) {
-      const normalizedEmail = `${email.localPart}@${email.domain}`
-      const existing = assertedByEmail.get(normalizedEmail)
+    if (verdict.kind === 'ASSERT') {
+      const existing = assertedByEmail.get(verdict.mailbox)
       if (existing) {
-        // Same mailbox, same person. Conflicting titles or employers stay visible as warnings.
+        // Same mailbox, same person. Conflicting titles stay visible as warnings.
         if (existing.row.title !== row.title) {
-          warnings.push(`Duplicate contact row for ${normalizedEmail} carries a conflicting title ("${existing.row.title ?? 'unknown'}" vs "${row.title ?? 'unknown'}"); both rows are kept as one contact.`)
+          warnings.push(`Duplicate contact row for ${verdict.mailbox} carries a conflicting title ("${existing.row.title ?? 'unknown'}" vs "${row.title ?? 'unknown'}"); both rows are kept as one contact.`)
         }
         continue
       }
-      assertedByEmail.set(normalizedEmail, { row, evidenceId: record.id })
+      assertedByEmail.set(verdict.mailbox, { row, evidenceId: record.id })
       continue
     }
-
-    const basis: LieyingPossibleContact['identityBasis'][number][] = []
-    if (email && isSharedMailbox(email.localPart)) {
-      basis.push('shared_mailbox_only')
-    } else if (email && email.domain !== companyDomain) {
-      basis.push('foreign_or_unknown_email_domain')
-    } else if (!email) {
-      basis.push('provider_claim_only')
-    }
-    if (row.profileUrl) basis.push('profile_page_not_identity')
-    if (basis.length === 0) basis.push('provider_claim_only')
     possible.push({
       contactId: `possible-contact:${sha256(canonicalJson({ tenantId: input.tenantId, providerId: row.providerId, providerRecordId: row.providerRecordId }))}`,
       identityState: 'POSSIBLE',
-      identityBasis: basis,
+      identityBasis: verdict.basis,
       fullName: row.fullName!,
       ...(row.title ? { title: row.title } : {}),
       roleRelevance: roleRelevance(row.title),
       channels: [],
-      reason: basis.includes('shared_mailbox_only')
-        ? 'The only company-domain channel is a shared mailbox, which is not personal identity evidence.'
-        : basis.includes('foreign_or_unknown_email_domain')
-          ? 'The row is bound to the company only by a declared employer domain; its email belongs to another domain and proves nothing about this person.'
-          : 'The provider claims this person at this company, but no structural evidence (a personal company-domain email) proves it.',
+      reason: verdict.reason,
       providerId: row.providerId,
       providerRecordId: row.providerRecordId,
       evidenceRefs: [record.id],
@@ -381,30 +379,240 @@ export function enrichBuyerContacts(input: LieyingEnrichBuyerContactsInput): Lie
     evidenceRefs: [evidenceId],
   }))
 
+  const sortedPossible = sortContacts(possible)
+  const sortedExcluded = [...excluded].sort((left, right) =>
+    compareCodeUnits(left.providerId, right.providerId)
+    || compareCodeUnits(left.providerRecordId, right.providerRecordId))
+  const sortedWarnings = uniqueSorted(warnings)
+
   if (contacts.length === 0) {
     // An empty candidate set with an explanation is processable; a wrong contact would be used as
-    // if it were right. Nothing here was assertable, so the run stops instead of guessing.
+    // if it were right. Nothing here was assertable, so the run stops instead of guessing — and it
+    // still carries every row-level verdict, because a stop must not hide what was decided.
     const shared = possible.filter((contact) => contact.identityBasis.includes('shared_mailbox_only')).length
-    const parts = [
-      `${rows.length} contact row(s) were retrieved, ${bound.length} could be bound to ${companyDomain}, and none carried a personal email on the company domain.`,
-    ]
+    const parts = anchorDefect ? [`${anchorDefect}, so no row can be bound to it.`] : []
+    parts.push(`${rows.length} contact row(s) were retrieved, ${possible.length} could be named as possible contacts at ${companyDomain}, and none carried a personal email on the company domain.`)
     if (shared > 0) parts.push(`${shared} row(s) offered only a shared mailbox (info@/sales@-style), which is a company channel, not a person.`)
-    if (possible.length > shared) parts.push('Remaining bound rows rest on provider claims or profile pages alone.')
+    if (possible.length > shared) parts.push('Remaining rows rest on provider claims or profile pages alone.')
+    if (sortedExcluded.length > 0) parts.push(`${sortedExcluded.length} row(s) were dropped as being about another company or about no identifiable person.`)
     return {
       status: 'STOPPED',
       reasonCode: 'INSUFFICIENT_OR_STALE_EVIDENCE',
       detail: parts.join(' '),
+      possibleContacts: sortedPossible,
+      excluded: sortedExcluded,
+      warnings: sortedWarnings,
     }
   }
 
   return {
     status: 'COMPLETED',
     contacts: rankAsserted(contacts),
-    possibleContacts: sortContacts(possible),
-    excluded: [...excluded].sort((left, right) =>
-      compareCodeUnits(left.providerId, right.providerId)
-      || compareCodeUnits(left.providerRecordId, right.providerRecordId)),
-    warnings: uniqueSorted(warnings),
+    possibleContacts: sortedPossible,
+    excluded: sortedExcluded,
+    warnings: sortedWarnings,
     evidence: [...evidence].sort((left, right) => compareCodeUnits(left.id, right.id)),
+  }
+}
+
+// --- Row-level judgment ---------------------------------------------------------------------------
+
+type RowVerdict =
+  | { readonly kind: 'ASSERT'; readonly mailbox: string; readonly warning?: string }
+  | {
+    readonly kind: 'POSSIBLE'
+    readonly basis: LieyingPossibleContact['identityBasis'][number][]
+    readonly reason: string
+    readonly warning?: string
+  }
+  | {
+    readonly kind: 'EXCLUDE'
+    readonly reasonCode: LieyingExcludedContact['reasonCode']
+    readonly detail: string
+    readonly warning?: undefined
+  }
+
+function possibleVerdict(
+  basis: LieyingPossibleContact['identityBasis'][number][],
+  reason: string,
+  profilePage: boolean,
+): RowVerdict {
+  return {
+    kind: 'POSSIBLE',
+    basis: profilePage ? [...basis, 'profile_page_not_identity'] : basis,
+    reason,
+  }
+}
+
+/**
+ * Decide one row on what its own strings can prove. The order is the argument: who the row is
+ * about, then which company it is about, then — only for a row about a person at this company —
+ * whether the mailbox is that person's.
+ */
+function judgeRow(
+  row: ContactRow,
+  company: LieyingEnrichCompanyAnchor,
+  anchor: LieyingCanonicalDomain | undefined,
+  anchorDefect: string | undefined,
+): RowVerdict {
+  const nameKind = assessPersonName(row.fullName)
+  if (nameKind !== 'PERSON') {
+    return {
+      kind: 'EXCLUDE',
+      reasonCode: 'UNIDENTIFIABLE_PERSON',
+      detail: nameKind === 'ABSENT'
+        ? 'The row carries no person name; a contact without a name is not a person.'
+        : nameKind === 'PLACEHOLDER'
+          ? `The row's name ("${row.fullName}") is a placeholder, so the row identifies no human even where the company is proven.`
+          : `The row's name ("${row.fullName}") names an organisational unit rather than a person, so there is no individual to bind.`,
+    }
+  }
+  if (!anchor) {
+    return { kind: 'EXCLUDE', reasonCode: 'NO_COMPANY_BINDING', detail: `${anchorDefect}, so nothing in this row can be tied to this company.` }
+  }
+  if (row.companyName && !namesSameCompany(row.companyName, company.companyName)) {
+    return {
+      kind: 'EXCLUDE',
+      reasonCode: 'OTHER_COMPANY_DOMAIN',
+      detail: `The row states its employer is "${row.companyName}", not ${company.companyName ?? 'the verified company'}; a row about another employer is evidence about somebody else.`,
+    }
+  }
+
+  const profile = row.profileUrl ? readProfileUrl(row.profileUrl, anchor) : undefined
+  if (profile?.fabricatesCompanyReference) {
+    return {
+      kind: 'EXCLUDE',
+      reasonCode: 'NO_COMPANY_BINDING',
+      detail: `The only reference to ${anchor.ascii} is inside a URL on ${profile.hostAscii ?? 'a third-party host'}, which that host's owner writes at will; a string an outsider can author is not a link to this company.`,
+    }
+  }
+  const profilePage = profile !== undefined
+
+  const declared = row.companyDomain ? gradeDomain(row.companyDomain) : undefined
+  const declaredIsForeignOrganization = declared !== undefined
+    && declared.authority === 'ORGANIZATION'
+    && declared.ascii !== undefined
+    && !isInsideZone(declared.ascii, anchor.ascii)
+
+  const email = row.email ? emailParts(row.email) : undefined
+  if (email) {
+    const graded = gradeDomain(email.domainRaw)
+    if (graded.authority === 'MALFORMED' || !graded.ascii || !graded.labels) {
+      return {
+        kind: 'EXCLUDE',
+        reasonCode: 'OTHER_COMPANY_DOMAIN',
+        detail: `The address "${row.email}" does not sit on a well-formed domain — mixed scripts, invisible characters or an unusable label — so it is a different name that merely renders like one, and anyone may hold it.`,
+      }
+    }
+    if (isInsideZone(graded.ascii, anchor.ascii)) {
+      if (isUnattendedSystemMailbox(email.localPart)) {
+        return {
+          kind: 'EXCLUDE',
+          reasonCode: 'UNIDENTIFIABLE_PERSON',
+          detail: `"${email.localPart}@" is an unattended system address that no human reads, so pairing it with a person's name identifies no reachable person.`,
+        }
+      }
+      if (declaredIsForeignOrganization) {
+        return possibleVerdict(
+          ['provider_claim_only'],
+          `The row carries a mailbox on ${anchor.ascii} but declares ${declared!.ascii} as the employer; the two contradict each other, and an unresolved dispute about who employs someone is not resolved by taking the convenient side.`,
+          profilePage,
+        )
+      }
+      if (mailboxNamesPerson(email.localPart, row.fullName!)) {
+        return { kind: 'ASSERT', mailbox: `${email.localPart}@${graded.ascii}` }
+      }
+      return possibleVerdict(
+        ['shared_mailbox_only'],
+        'The only company-domain channel is a mailbox that does not spell this person\'s name, so it shows the company runs the address, not that this person reads it.',
+        profilePage,
+      )
+    }
+    if (graded.authority === 'ORGANIZATION') {
+      // A name that reads like the company's own registrable name, but is not inside its zone, is a
+      // separate registration a stranger can hold. Only names that *could* have been the company's
+      // are tested this way: a hosting slug or a consumer mail host is already known not to be one,
+      // and it stays a possible contact rather than becoming an impersonation finding.
+      if (isConfusableWithZone(graded.ascii, anchor)) {
+        return {
+          kind: 'EXCLUDE',
+          reasonCode: 'OTHER_COMPANY_DOMAIN',
+          detail: `The address sits on ${graded.ascii}, which reads like ${anchor.ascii} without being inside it; that is a separate registration a stranger can hold, and containment is not identity.`,
+        }
+      }
+      if (sharesDistinctiveWord(graded.labels, anchor, company.companyName)) {
+        return possibleVerdict(
+          ['foreign_or_unknown_email_domain'],
+          `The address sits on ${graded.ascii}, which shares a word with the company but is not the verified domain; a corporate relationship has to be proven, not inferred from a shared word.`,
+          profilePage,
+        )
+      }
+      return {
+        kind: 'EXCLUDE',
+        reasonCode: 'OTHER_COMPANY_DOMAIN',
+        detail: `The address sits on ${graded.ascii}, another organisation's domain; the same name at another company is not the same person.`,
+      }
+    }
+    return possibleVerdict(
+      ['foreign_or_unknown_email_domain'],
+      `The address sits on ${graded.ascii}, a ${graded.authority === 'FREE_MAIL' ? 'consumer mail host' : graded.authority === 'PLATFORM' ? 'platform operator' : graded.authority === 'HOSTED_SUBDOMAIN' ? 'slug in a shared hosting zone' : 'reserved or placeholder'} domain open to anyone, so it cannot show that this company vouched for this person.`,
+      profilePage,
+    )
+  }
+
+  if (declared && declared.authority === 'ORGANIZATION' && declared.ascii) {
+    if (isConfusableWithZone(declared.ascii, anchor)) {
+      return {
+        kind: 'EXCLUDE',
+        reasonCode: 'NO_COMPANY_BINDING',
+        detail: `The declared employer domain ${declared.ascii} embeds ${anchor.ascii} inside a zone somebody else controls; the field says "employer", the value proves control by another party.`,
+      }
+    }
+    if (declaredIsForeignOrganization && !sharesDistinctiveWord(declared.labels!, anchor, company.companyName)) {
+      return {
+        kind: 'EXCLUDE',
+        reasonCode: 'OTHER_COMPANY_DOMAIN',
+        detail: `The declared employer domain ${declared.ascii} is another organisation's; a row bound to another company is not evidence about this one.`,
+      }
+    }
+  }
+
+  return possibleVerdict(
+    ['provider_claim_only'],
+    'The provider claims this person at this company, but no structural evidence (a personal company-domain email) proves it.',
+    profilePage,
+  )
+}
+
+/**
+ * A person cannot hold two employers at once in one answer. When rows sharing a provider record id
+ * disagree about who employs the person, the disagreement is the finding: the row that would have
+ * asserted is demoted rather than picked, because picking would resolve the conflict by convenience.
+ */
+function resolveEmployerConflicts(verdicts: { row: ContactRow; verdict: RowVerdict }[]): void {
+  const conflicted = new Set<string>()
+  const byRecord = new Map<string, { row: ContactRow; verdict: RowVerdict }[]>()
+  for (const entry of verdicts) {
+    const group = byRecord.get(entry.row.providerRecordId)
+    if (group) group.push(entry)
+    else byRecord.set(entry.row.providerRecordId, [entry])
+  }
+  for (const [recordId, group] of byRecord) {
+    const asserts = group.some((entry) => entry.verdict.kind === 'ASSERT')
+    const elsewhere = group.some((entry) =>
+      entry.verdict.kind === 'EXCLUDE' && entry.verdict.reasonCode === 'OTHER_COMPANY_DOMAIN')
+    if (asserts && elsewhere) conflicted.add(recordId)
+  }
+  for (const [index, entry] of verdicts.entries()) {
+    if (entry.verdict.kind !== 'ASSERT' || !conflicted.has(entry.row.providerRecordId)) continue
+    verdicts[index] = {
+      row: entry.row,
+      verdict: {
+        kind: 'POSSIBLE',
+        basis: ['provider_claim_only'],
+        reason: 'Another row for the same person places them at a different employer, so this mailbox is disputed; an unresolved conflict about who employs someone must not be settled by picking the convenient row.',
+        warning: `Contact rows for provider record ${entry.row.providerRecordId} disagree about the employer; the company-domain mailbox is reported as possible rather than asserted.`,
+      },
+    }
   }
 }

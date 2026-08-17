@@ -98,6 +98,82 @@ describe('enrichBuyerContacts fake-tier core', () => {
     expect(decision.detail).toMatch(/shared mailbox/)
   })
 
+  it('still reports every row verdict when the run stops, so a stop never stands in for a judgment', () => {
+    const decision = enrichBuyerContacts(inputFor([response({
+      contacts: [
+        { person_id: 'p-1', full_name: 'Pat Sourcing', title: 'Sourcing Lead', email: 'info@acme-hvac.example' },
+        { person_id: 'p-2', full_name: 'Sam Buyer', title: 'Buyer', profile_url: 'https://www.linkedin.com/in/sam-buyer-example' },
+        { person_id: 'p-3', full_name: 'Rio Vendor', title: 'Sales', email: 'rio.vendor@other-corp.example' },
+      ],
+    })]))
+    expect(decision.status).toBe('STOPPED')
+    if (decision.status !== 'STOPPED') return
+    // "this row is a possible contact" and "this row was dropped" have to stay distinguishable when
+    // nothing was assertable; otherwise a hard-enough input set makes every verdict look identical.
+    const byName = new Map(decision.possibleContacts.map((contact) => [contact.fullName, contact]))
+    expect([...byName.keys()].sort()).toEqual(['Pat Sourcing', 'Sam Buyer'])
+    expect(byName.get('Pat Sourcing')!.identityBasis).toEqual(['shared_mailbox_only'])
+    expect(byName.get('Sam Buyer')!.identityBasis).toEqual(['provider_claim_only', 'profile_page_not_identity'])
+    expect(decision.possibleContacts.every((contact) => contact.channels.length === 0)).toBe(true)
+    expect(decision.excluded).toHaveLength(1)
+    expect(decision.excluded[0]).toMatchObject({ fullName: 'Rio Vendor', reasonCode: 'OTHER_COMPANY_DOMAIN' })
+  })
+
+  it('judges a domain by what it proves, not by the field it arrives in', () => {
+    const impersonating = 'acme-hvac.example.contractors.example'
+    const asEmail = enrichBuyerContacts(inputFor([response({
+      contacts: [{ person_id: 'p-1', full_name: 'Dana Buyer', email: `dana.buyer@${impersonating}` }],
+    })]))
+    const asEmployerField = enrichBuyerContacts(inputFor([response({
+      contacts: [{ person_id: 'p-1', full_name: 'Dana Buyer', company_domain: impersonating }],
+    })]))
+    for (const decision of [asEmail, asEmployerField]) {
+      expect(decision.status).toBe('STOPPED')
+      if (decision.status !== 'STOPPED') return
+      expect(decision.possibleContacts).toHaveLength(0)
+      expect(decision.excluded).toHaveLength(1)
+    }
+  })
+
+  it('does not let independent weak signals add up to a proof', () => {
+    const decision = enrichBuyerContacts(inputFor([
+      response({ contacts: [{ person_id: 'p-1', full_name: 'Dana Buyer', title: 'Purchasing Manager', company_name: 'Acme HVAC Supply', company_domain: 'acme-hvac.example' }] }),
+      response({ contacts: [{ person_id: 'p-1', full_name: 'Dana Buyer', title: 'Purchasing Manager', profile_url: 'https://www.linkedin.com/in/dana-buyer-example' }] }, 'other-contacts'),
+    ]))
+    // Two providers, a matching employer name, a matching employer domain and a profile page still
+    // describe the same kind of evidence. Independence raises confidence; it does not change what
+    // any of these strings can prove.
+    expect(decision.status).toBe('STOPPED')
+    if (decision.status !== 'STOPPED') return
+    expect(decision.possibleContacts).toHaveLength(2)
+    expect(decision.possibleContacts.every((contact) => contact.identityState === 'POSSIBLE')).toBe(true)
+  })
+
+  it('grades the company anchor by the same rule as a row, and keeps the rows observable', () => {
+    const decision = enrichBuyerContacts(inputFor([response({
+      contacts: [{ person_id: 'p-1', full_name: 'Dana Buyer', title: 'Purchasing Manager', email: 'dana.buyer@gmail.com' }],
+    })], { domain: 'gmail.com' }))
+    // Matching a consumer mail host matches a stranger, so no proof standard exists to apply here.
+    expect(decision.status).toBe('STOPPED')
+    if (decision.status !== 'STOPPED') return
+    expect(decision.detail).toMatch(/consumer mail host/)
+    expect(decision.excluded).toHaveLength(1)
+    expect(decision.excluded[0]!.reasonCode).toBe('NO_COMPANY_BINDING')
+  })
+
+  it('asserts on a mailbox that spells the person and refuses one that does not, role words aside', () => {
+    const decision = enrichBuyerContacts(inputFor([response({
+      contacts: [
+        { person_id: 'p-1', full_name: 'Dana Buyer', title: 'Purchasing Manager', email: 'dbuyer@acme-hvac.example' },
+        { person_id: 'p-2', full_name: 'Kim Procure', title: 'Category Manager', email: 'x7f2@acme-hvac.example' },
+      ],
+    })]))
+    expect(decision.status).toBe('COMPLETED')
+    if (decision.status !== 'COMPLETED') return
+    expect(decision.contacts.map((contact) => contact.fullName)).toEqual(['Dana Buyer'])
+    expect(decision.possibleContacts[0]).toMatchObject({ fullName: 'Kim Procure', identityBasis: ['shared_mailbox_only'] })
+  })
+
   it('stops when the company identity is unresolved', () => {
     const decision = enrichBuyerContacts(inputFor([response({ contacts: [] })], { resolvedCompanyId: undefined }))
     expect(decision).toMatchObject({ status: 'STOPPED', reasonCode: 'UNRESOLVED_COMPANY_IDENTITY' })
