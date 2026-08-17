@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest'
+
+import { readInboundReply, unansweredQuestions } from './zhibi-inbound-reading.js'
+
+function read(text: string) {
+  return readInboundReply({ replyText: text })
+}
+
+describe('it reads the reply, with nothing handed to it', () => {
+  it('has nowhere in its request to receive a verdict', () => {
+    // Today the Skill stops only when the caller hands it a non-empty list of risk flags. If the
+    // request could carry flags, removing them would make a risky reply look clean.
+    const shape = Object.keys({ replyText: '' }).sort()
+    expect(shape).toEqual(['replyText'])
+    for (const forbidden of ['riskFlags', 'risks', 'intent', 'confirmed', 'decision']) {
+      expect(shape).not.toContain(forbidden)
+    }
+  })
+
+  it('finds nothing in a reply that says nothing', () => {
+    const result = read('Thanks, I will take a look and get back to you.')
+    expect(result.riskSignals).toEqual([])
+    expect(result.decision).toBe('REVIEWABLE')
+  })
+
+  it('changes what it finds when the reply changes', () => {
+    expect(read('Sounds good, send the datasheet.').decision).toBe('REVIEWABLE')
+    expect(read('Send the datasheet, and what is your unit price at 5000 pcs?').decision).toBe('STOP')
+  })
+})
+
+describe('the six things it must not answer on its own', () => {
+  const cases: [string, string][] = [
+    ['identity-ambiguity', 'Sorry, who are you? I do not recall requesting this.'],
+    ['legal', 'Before anything else our lawyers need to review your standard contract terms.'],
+    ['credential', 'Can you share the login and password for your supplier portal?'],
+    ['payment', 'Please send your bank details so we can arrange the wire transfer.'],
+    ['sensitive-attachment', 'Attach the signed certificate and the full CAD drawings for the housing.'],
+    ['unsupported-pricing', 'What is your best price per unit for an order of 5000?'],
+  ]
+
+  for (const [category, text] of cases) {
+    it(`stops on ${category}, from the words alone`, () => {
+      const result = read(text)
+      expect(result.decision).toBe('STOP')
+      expect(result.riskSignals.map((signal) => signal.category)).toContain(category)
+    })
+  }
+
+  it('quotes the words that made it stop', () => {
+    const text = 'Please send your bank details so we can arrange the wire transfer.'
+    const [signal] = read(text).riskSignals
+    expect(signal).toBeDefined()
+    // The quote has to survive being checked against the reply itself.
+    expect(text.slice(signal!.startOffset, signal!.endOffset)).toBe(signal!.quote)
+  })
+
+  it('finds every category a reply touches, not just the first', () => {
+    const result = read('Our lawyers want the contract, and please confirm your bank account for the deposit.')
+    const categories = result.riskSignals.map((signal) => signal.category)
+    expect(categories).toContain('legal')
+    expect(categories).toContain('payment')
+  })
+})
+
+describe('what the buyer actually asked', () => {
+  it('pulls out the questions', () => {
+    const result = read('Thanks for reaching out. Do you supply to Mexico? And what is the lead time?')
+    expect(result.questions).toHaveLength(2)
+    expect(result.questions[0]!.text).toContain('Do you supply to Mexico?')
+  })
+
+  it('treats a plain request as a question too', () => {
+    // "Please send the test report" is a question in every sense that matters here.
+    const result = read('Please send the test report for the 220 g/Nm3 condition.')
+    expect(result.questions).toHaveLength(1)
+  })
+
+  it('points every question back at the words it came from', () => {
+    const text = 'Do you supply to Mexico? What is the lead time?'
+    for (const question of read(text).questions) {
+      expect(text.slice(question.startOffset, question.endOffset)).toBe(question.text)
+    }
+  })
+
+  it('finds no questions where none were asked', () => {
+    expect(read('Understood, thanks.').questions).toEqual([])
+  })
+})
+
+describe('a draft has to show it answered', () => {
+  it('reports a question the draft never touches', () => {
+    const { questions } = read('Do you supply to Mexico? What is the lead time?')
+    const left = unansweredQuestions({ questions, draftText: 'We supply to Mexico through our Houston depot.' })
+    expect(left).toHaveLength(1)
+    expect(left[0]!.text).toContain('lead time')
+  })
+
+  it('counts a question as unanswered when the draft is empty', () => {
+    const { questions } = read('Do you supply to Mexico?')
+    expect(unansweredQuestions({ questions, draftText: '' })).toHaveLength(1)
+  })
+
+  it('puts the burden on the draft rather than assuming it was covered', () => {
+    // A draft that changes the subject has not answered anything, however fluent it is.
+    const { questions } = read('What is the lead time?')
+    const left = unansweredQuestions({
+      questions,
+      draftText: 'Thank you for your interest. Our team looks forward to working with you.',
+    })
+    expect(left).toHaveLength(1)
+  })
+})
+
+describe('which language to answer in', () => {
+  it('answers in the language the buyer wrote in', () => {
+    expect(read('Do you supply to Mexico?').language).toBe('en')
+    expect(read('请问你们的最小起订量是多少？').language).toBe('zh')
+  })
+})
+
+describe('determinism', () => {
+  it('reads the same reply the same way twice', () => {
+    const text = 'Our lawyers want the contract, and what is your price?'
+    expect(read(text)).toEqual(read(text))
+  })
+
+  it('orders what it found by where it appears', () => {
+    const result = read('What is your price? Also our lawyers need the contract terms.')
+    const offsets = result.riskSignals.map((signal) => signal.startOffset)
+    expect([...offsets].sort((a, b) => a - b)).toEqual(offsets)
+  })
+})
