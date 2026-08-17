@@ -23,13 +23,23 @@ import {
 } from '@aivoya/agent-portable-runtime'
 
 import {
+  BUYER_DISCOVERY_RUN_SCHEMA_VERSION,
+  LIEYING_DISCOVER_BUYERS_SKILL_ID,
   LIEYING_VERIFY_COMPANY_IDENTITY_SKILL_ID,
   LIEYING_VERIFY_MODULE_VERSION,
+  lieyingDiscoverBuyersInputSchema,
+  lieyingDiscoverBuyersResultSchema,
   lieyingVerifyCompanyIdentityInputSchema,
   lieyingVerifyCompanyIdentityResultSchema,
   type LieyingVerifyCompanyIdentityResult,
   type LieyingCandidateArtifactIdentity,
 } from '@aivoya/contracts'
+import {
+  discoverBuyerCandidates,
+  type LieyingDiscoveryDecision,
+  type LieyingDiscoveryProduced,
+  type LieyingDiscoveryProviderResponse,
+} from './lieying-discovery-core.js'
 import {
   mapCandidateCompanyToQualificationV21Identity,
   CandidateCompanyIdentityMappingError,
@@ -45,6 +55,13 @@ import {
 
 export const LIEYING_VERIFY_PORTABLE_MODULE_VERSION = LIEYING_VERIFY_MODULE_VERSION
 export const LIEYING_VERIFY_PORTABLE_ADAPTER_ID = 'lieying.candidate-company-store/1'
+
+/**
+ * One module serves the whole Agent, so its version names the module rather than any single Skill.
+ * It moved off the verification Skill's own version when discovery joined; a version that names one
+ * Skill would be a lie about what the module now covers.
+ */
+export const LIEYING_PORTABLE_MODULE_VERSION = 'lieying-agent-module/2'
 
 const DETERMINISTIC_TELEMETRY = {
   durationMs: 0,
@@ -444,14 +461,230 @@ async function prepareVerify(context: PortableExecutionContext, input: ReturnTyp
   }
 }
 
+const DISCOVERY_TELEMETRY = {
+  durationMs: 0,
+  toolCalls: 0,
+  modelVersion: 'lieying-discover-buyers/1',
+  promptVersion: 'none/1',
+} as const
+
+function discoveryTelemetry(): AgentSkillResult['telemetry'] {
+  return { ...DISCOVERY_TELEMETRY }
+}
+
+function discoveryTerminalExecution(
+  context: PortableExecutionContext,
+  status: 'stopped' | 'failed',
+  reasonCode: string,
+  summary: string,
+  message?: string,
+): PreparedAgentExecution {
+  return preparedAgentExecutionSchema.parse({
+    tenantId: context.tenantId,
+    result: {
+      status,
+      skillId: LIEYING_DISCOVER_BUYERS_SKILL_ID,
+      data: { reasonCode, summary },
+      evidenceRefs: [],
+      telemetry: discoveryTelemetry(),
+      nextHandoffs: [],
+      ...(status === 'failed'
+        ? { error: { code: reasonCode, message: sanitizeAgentErrorMessage(message ?? summary).slice(0, 2_000), retryable: false } }
+        : {}),
+    },
+    artifacts: [],
+    domainMutations: [],
+    evidenceProjections: [],
+  })
+}
+
+function buildDiscoveryArtifact(
+  decision: LieyingDiscoveryProduced,
+  context: PortableExecutionContext,
+  evidenceIds: string[],
+): PreparedAgentArtifact {
+  const content = {
+    discoveryRunId: decision.run.id,
+    discoveryRunFingerprint: decision.run.fingerprint,
+    discoveryRun: decision.run,
+    // The candidates themselves, in full. The result envelope carries only their identities; this
+    // is where a reader goes to see what each provider actually said.
+    candidates: decision.discovered.map((entry) => ({
+      candidate: entry.candidate,
+      dedupKey: entry.dedupKey,
+      dedupBasis: entry.dedupBasis,
+      matchKeys: entry.matchKeys,
+      familyId: entry.familyId,
+      providerId: entry.providerId,
+    })),
+    excluded: decision.excluded.map((entry) => ({
+      candidateId: entry.candidate.id,
+      dedupKey: entry.dedupKey,
+      reasonCode: entry.reasonCode,
+      detail: entry.detail,
+    })),
+    duplicateGroups: decision.duplicateGroups,
+    providerUsage: decision.providerUsage,
+    warnings: decision.warnings,
+    reviewReasons: decision.reasons,
+    discoveredAt: context.asOf,
+    evidenceIds,
+  }
+  const fingerprint = computeAgentCanonicalFingerprint(content)
+  const artifactId = `buyer-discovery-run:${fingerprint}`
+  return {
+    artifactId,
+    entityId: decision.run.id,
+    artifactType: 'buyer_discovery_run',
+    schemaVersion: BUYER_DISCOVERY_RUN_SCHEMA_VERSION,
+    version: '1.0.0',
+    fingerprint,
+    canonicalJson: {
+      ...content,
+      artifactId,
+      artifactType: 'buyer_discovery_run',
+      schemaVersion: BUYER_DISCOVERY_RUN_SCHEMA_VERSION,
+      version: '1.0.0',
+      fingerprint,
+      contentFingerprint: fingerprint,
+      tenantId: context.tenantId,
+      entityId: decision.run.id,
+    },
+    evidenceIds,
+  }
+}
+
+async function prepareDiscover(
+  context: PortableExecutionContext,
+  input: ReturnType<typeof lieyingDiscoverBuyersInputSchema.parse>,
+  ports: PortableReadPorts,
+): Promise<PreparedAgentExecution> {
+  try {
+    // The request names provider responses; the bodies are read here. A caller cannot reach past
+    // this and hand the Skill a finished answer.
+    const responses: LieyingDiscoveryProviderResponse[] = []
+    for (const reference of input.data.providerResponses) {
+      let payload: Record<string, unknown>
+      try {
+        payload = await ports.readProviderFixture(reference.fixtureId)
+      } catch {
+        throw new LieyingPortableFixtureError('LIEYING_PROVIDER_RESPONSE_UNAVAILABLE', 'a named provider response could not be read')
+      }
+      responses.push({
+        familyId: reference.familyId,
+        providerId: reference.providerId,
+        payload,
+        retrievedAt: reference.retrievedAt,
+        sourceConfidence: reference.sourceConfidence,
+        ...(reference.sourceUri ? { sourceUri: reference.sourceUri } : {}),
+        ...(reference.license ? { license: reference.license } : {}),
+      })
+    }
+
+    const decision: LieyingDiscoveryDecision = discoverBuyerCandidates({
+      tenantId: context.tenantId,
+      discoveredAt: context.asOf,
+      startedAt: context.asOf,
+      binding: input.data.binding,
+      budget: input.data.budget,
+      queryFamilies: input.data.queryFamilies.map((family) => ({
+        familyId: family.familyId,
+        providerId: family.providerId,
+        terms: [...family.terms],
+        geographyCodes: [...family.geographyCodes],
+      })),
+      exclusions: {
+        excludedGeographyCodes: [...input.data.exclusions.excludedGeographyCodes],
+        intermediaryNamePatterns: [...input.data.exclusions.intermediaryNamePatterns],
+      },
+      responses,
+    })
+
+    if (decision.status === 'STOPPED') {
+      return discoveryTerminalExecution(context, 'stopped', decision.reasonCode.toLowerCase(), decision.detail)
+    }
+
+    // A run that survived every check but found nobody has nothing to hand to verification. Say so
+    // rather than completing on an empty result.
+    if (decision.discovered.length === 0 && decision.excluded.length === 0) {
+      return discoveryTerminalExecution(context, 'stopped', 'no_provider_rows', 'No candidate company could be derived from any provider response.')
+    }
+
+    const evidenceRefs = decision.evidence.map(projectRawEvidence).sort((a, b) => compareUtf16CodeUnits(a.id, b.id))
+    const evidenceIds = evidenceRefs.map(({ id }) => id)
+    const artifact = buildDiscoveryArtifact(decision, context, evidenceIds)
+    const artifactData = JSON.parse(JSON.stringify(artifact.canonicalJson)) as Record<string, unknown>
+
+    const outcome = {
+      discoveryRunId: decision.run.id,
+      discoveryRunFingerprint: decision.run.fingerprint,
+      candidates: decision.discovered.map((entry) => ({
+        candidateId: entry.candidate.id,
+        candidateFingerprint: entry.candidate.fingerprint,
+        dedupKey: entry.dedupKey,
+        dedupBasis: entry.dedupBasis,
+        matchKeys: entry.matchKeys,
+        familyId: entry.familyId,
+        providerId: entry.providerId,
+      })),
+      excluded: decision.excluded.map((entry) => ({
+        candidateId: entry.candidate.id,
+        dedupKey: entry.dedupKey,
+        reasonCode: entry.reasonCode,
+        detail: entry.detail,
+      })),
+      duplicateGroups: decision.duplicateGroups,
+      providerUsage: decision.providerUsage,
+      warnings: decision.warnings,
+      artifact: artifactData,
+    }
+
+    const reviewRequired = decision.status === 'REVIEW_REQUIRED'
+    const result = lieyingDiscoverBuyersResultSchema.parse({
+      status: reviewRequired ? 'needs_review' : 'completed',
+      skillId: LIEYING_DISCOVER_BUYERS_SKILL_ID,
+      data: reviewRequired
+        ? { ...outcome, discoveryState: 'REVIEW_REQUIRED', reviewReasons: decision.reasons }
+        : { ...outcome, discoveryState: 'DISCOVERED', reviewReasons: [] },
+      evidenceRefs,
+      telemetry: discoveryTelemetry(),
+      nextHandoffs: reviewRequired ? [] : ['lieying/verify-company-identity'],
+    })
+
+    return preparedAgentExecutionSchema.parse(JSON.parse(JSON.stringify({
+      tenantId: context.tenantId,
+      result,
+      artifacts: [artifact],
+      domainMutations: [],
+      evidenceProjections: evidenceRefs,
+    })))
+  } catch (error) {
+    if (error instanceof LieyingPortableFixtureError || error instanceof PortableCaseReadError || error instanceof ZodError) {
+      return discoveryTerminalExecution(
+        context,
+        'failed',
+        error instanceof LieyingPortableFixtureError ? error.code : 'LIEYING_DISCOVERY_INPUT_INVALID',
+        'Lieying discovery input was rejected safely.',
+        error instanceof Error ? error.message : 'invalid Lieying discovery input',
+      )
+    }
+    throw error
+  }
+}
+
 export function createLieyingPortableModule(): PortableAgentModule {
   return {
     agentId: 'lieying',
-    moduleVersion: LIEYING_VERIFY_PORTABLE_MODULE_VERSION,
-    skillIds: [LIEYING_VERIFY_COMPANY_IDENTITY_SKILL_ID],
+    moduleVersion: LIEYING_PORTABLE_MODULE_VERSION,
+    skillIds: [LIEYING_VERIFY_COMPANY_IDENTITY_SKILL_ID, LIEYING_DISCOVER_BUYERS_SKILL_ID],
     async prepare(context, input, ports) {
-      const parsed = lieyingVerifyCompanyIdentityInputSchema.parse(input)
-      return prepareVerify(context, parsed, ports)
+      // The run envelope does not name the Skill, so the two request shapes distinguish themselves.
+      // They are strict and disjoint: only discovery names provider responses.
+      const data = (input as { data?: Record<string, unknown> }).data
+      if (data && Object.hasOwn(data, 'providerResponses')) {
+        return prepareDiscover(context, lieyingDiscoverBuyersInputSchema.parse(input), ports)
+      }
+      return prepareVerify(context, lieyingVerifyCompanyIdentityInputSchema.parse(input), ports)
     },
   }
 }

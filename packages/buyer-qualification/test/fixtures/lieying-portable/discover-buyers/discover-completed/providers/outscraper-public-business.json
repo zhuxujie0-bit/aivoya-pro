@@ -1,0 +1,32 @@
+{
+  "adapterId": "lieying.provider-response/1",
+  "fingerprint": "91d60c4859744101c527f1fc5d5069b237ad36fed482d0b703660f3e3faccfcb",
+  "canonicalJson": {
+    "data": [
+      {
+        "place_id": "ChIJ-acme",
+        "name": "Acme HVAC Supply",
+        "site": "https://www.acme.example/",
+        "phone": "+1 555 0100",
+        "full_address": "1 Main St",
+        "category": "HVAC contractor",
+        "country": "United States",
+        "state": "Illinois",
+        "city": "Chicago",
+        "business_status": "OPERATIONAL"
+      },
+      {
+        "place_id": "ChIJ-northwind",
+        "name": "Northwind Climate Systems",
+        "site": "https://northwind.example/",
+        "phone": "+1 555 0199",
+        "full_address": "5 Lake Rd",
+        "category": "HVAC contractor",
+        "country": "United States",
+        "state": "Ohio",
+        "city": "Columbus",
+        "business_status": "OPERATIONAL"
+      }
+    ]
+  }
+}
