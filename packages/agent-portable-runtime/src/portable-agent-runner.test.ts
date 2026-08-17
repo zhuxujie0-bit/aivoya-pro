@@ -238,6 +238,7 @@ describe('PortableAgentRunner', () => {
       ])
       expect(JSON.stringify({ executionContext, parsedInput })).not.toContain(caseRoot)
       expect(JSON.stringify({ executionContext, parsedInput })).not.toContain(outputRoot)
+      expect(invocation).toEqual({ agentId: 'xiwei', skillId: 'xiwei/build-product-profile' })
       await expect(ports.readSource('source-1')).resolves.toEqual(
         new Uint8Array(await readFile(join(caseRoot, 'sources/product.txt'))),
       )

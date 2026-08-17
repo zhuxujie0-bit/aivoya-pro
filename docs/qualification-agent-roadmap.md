@@ -41,7 +41,7 @@ This sequence wires the existing verified domain modules through `FOUNDATION-001
 | ZHIYIN-RUNTIME | Read-only canonical assembly and deterministic V2/V2.1 qualification, evidence gaps, opportunity value, and value-hypothesis artifacts | XIWEI-RUNTIME; LIEYING-RUNTIME; QUAL-001–005 | NOT_STARTED |
 | ZHIBI-RUNTIME | Immutable evidence-cited outreach and inbox draft artifacts bound to buyer/contact/channel without sending | ZHIYIN-RUNTIME | NOT_STARTED |
 | SHOUHENG-RUNTIME | Deterministic claim validation, action preflight, and immutable human-review request; never self-approve or mint authorization | ZHIBI-RUNTIME | NOT_STARTED |
-| FEISHU-RUNTIME | Approved-review-token scheduling, idempotent demo transport receipt, and normalized channel-risk outcomes; real external sending remains a human hard stop | SHOUHENG-RUNTIME | NOT_STARTED |
+| FEISHU-RUNTIME | Approved-review-token scheduling, idempotent demo transport receipt, and normalized channel-risk outcomes; real external sending remains a human hard stop | SHOUHENG-RUNTIME | IN_PROGRESS |
 | FUPAN-RUNTIME | Normalized outcome classification, versioned attribution, and review-only recalibration proposal; no silent promotion or retraining | FEISHU-RUNTIME lineage; MARKET-006 | NOT_STARTED |
 
 ## Reusable portable conformance queue (Task 6)
