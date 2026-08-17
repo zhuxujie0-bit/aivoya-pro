@@ -84,6 +84,55 @@ describe('the six things it must not answer on its own', () => {
     expect(result.decision).toBe('REVIEWABLE')
   })
 
+  const affirmativeNegativeQuestions: [string, string][] = [
+    ['unsupported-pricing', '要不要报价？'],
+    ['unsupported-pricing', '需不需要报价？'],
+    ['unsupported-pricing', '需要不需要报价？'],
+    ['unsupported-pricing', '有没有报价？'],
+    ['payment', '是不是要先付款？'],
+    ['credential', '能不能把账号发我'],
+    ['legal', '你们能不能提供合同？'],
+  ]
+
+  for (const [category, text] of affirmativeNegativeQuestions) {
+    it(`treats a Chinese X-not-X form as a question, not a negation: ${text}`, () => {
+      const result = read(text)
+      expect(result.decision).toBe('STOP')
+      expect(result.riskSignals.map((signal) => signal.category)).toContain(category)
+    })
+  }
+
+  it('keeps a true Chinese negation suppressed beside X-not-X questions', () => {
+    for (const text of ['我们不需要报价', '我们不提供合同', '未通过合同审批']) {
+      expect(read(text)).toMatchObject({ decision: 'REVIEWABLE', riskSignals: [] })
+    }
+  })
+
+  const settledBusinessMentions = [
+    '价格合适我们就安排试单',
+    '这个价格我们可以接受，请安排样品',
+    '我们按合同约定执行就行',
+    '发票信息等我们财务确认后提供',
+    '多少钱无所谓，质量第一',
+    '你是谁都可以，重点是产品靠谱',
+    '此事可由贵司便宜行事',
+    '价钱不是问题，交期才是关键',
+    '账号已经开通，目前使用正常',
+    'The price works for us, please proceed.',
+    'We accept your contract as drafted.',
+  ]
+
+  for (const text of settledBusinessMentions) {
+    it(`does not stop on a settled or incidental business mention: ${text}`, () => {
+      expect(read(text)).toMatchObject({ decision: 'REVIEWABLE', riskSignals: [] })
+    })
+  }
+
+  it('keeps later risky clauses visible after a settled business mention', () => {
+    expect(read('合同已签署，但请审查新合同').riskSignals.map((signal) => signal.category)).toContain('legal')
+    expect(read('The price works for us, what discount can you offer?').riskSignals.map((signal) => signal.category)).toContain('unsupported-pricing')
+  })
+
   it('quotes the words that made it stop', () => {
     const text = 'Please send your bank details so we can arrange the wire transfer.'
     const [signal] = read(text).riskSignals

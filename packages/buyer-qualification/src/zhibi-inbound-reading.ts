@@ -57,9 +57,9 @@ const RISK_CUES: { category: InboundRiskCategory; language: 'en' | 'zh'; pattern
   { category: 'legal', language: 'en', pattern: /\b(?:lawyers?|attorneys?|counsel|legal|contracts?(?!\s+manufactur)|nda|non-disclosure|liabilit\w*|indemnit\w*|gdpr|terms\s+and\s+conditions)\b/gi },
   { category: 'legal', language: 'zh', pattern: /(?:律师|律師|法务|合同|保密协议|责任条款|违约)/g },
   { category: 'credential', language: 'en', pattern: /\b(?:password|login|credentials?|api\s?key|access\s+token|portal\s+access)\b/gi },
-  { category: 'credential', language: 'zh', pattern: /(?:密码|登录信息|账号密码|访问令牌|系统账号|验证码|用户名|口令)/g },
+  { category: 'credential', language: 'zh', pattern: /(?:密码|登录信息|账号密码|访问令牌|系统账号|账号|验证码|用户名|口令)/g },
   { category: 'payment', language: 'en', pattern: /\b(?:bank\s+details?|bank\s+account|account\s+number|wire\s+transfer|remittance|remit|deposit|invoice|swift|iban|letter\s+of\s+credit|paypal|western\s+union|\bl\/c\b|\bt\/t\b)\b/gi },
-  { category: 'payment', language: 'zh', pattern: /(?:银行账[户号]|收款账[户號号]|电汇|汇款|打款|定金|预付款|尾款|发票|信用证)/g },
+  { category: 'payment', language: 'zh', pattern: /(?:银行账[户号]|收款账[户號号]|电汇|汇款|打款|付款|定金|预付款|尾款|发票|信用证)/g },
   { category: 'sensitive-attachment', language: 'en', pattern: /\b(?:signed\s+certificate|cad\s+drawings?|full\s+drawings?|source\s+files?|test\s+report\s+original|attach\s+the\s+signed)\b/gi },
   { category: 'sensitive-attachment', language: 'zh', pattern: /(?:图纸|源文件|盖章证书|原件|检测报告)/g },
   { category: 'unsupported-pricing', language: 'en', pattern: /\b(?:price|pricing|quote|quotation|discount|cost\s+per|per\s+unit|unit\s+price|how\s+much)\b/gi },
@@ -83,6 +83,7 @@ export function readInboundReply(input: ReadInboundReplyInput): InboundReading {
     for (const match of text.matchAll(cue.pattern)) {
       const startOffset = match.index ?? 0
       if (cue.language === 'zh' && isNegatedChineseCue(text, startOffset)) continue
+      if (isSettledOrIncidentalMention(text, cue.category, startOffset)) continue
       const key = `${cue.category}\u0000${startOffset}`
       if (seen.has(key)) continue
       seen.add(key)
@@ -106,7 +107,62 @@ export function readInboundReply(input: ReadInboundReplyInput): InboundReading {
 
 function isNegatedChineseCue(text: string, startOffset: number): boolean {
   const prefix = text.slice(Math.max(0, startOffset - 16), startOffset)
-  return /(?:不需要|无需|不想要|不必|不用|不要)\s*(?:再\s*)?(?:提供|发送|发|开|签署|签|支付|安排)?\s*$/.test(prefix)
+  if (hasAffirmativeNegativeQuestion(prefix)) return false
+  return /(?:(?:不需要|无需|不想要|不必|不用|不要)\s*(?:再\s*)?(?:提供|发送|发|开|签署|签|支付|安排)?|不(?:提供|发送|发|开|签署|签|支付|安排)|未通过)\s*$/.test(prefix)
+}
+
+/**
+ * Chinese affirmative-negative questions repeat the affirmative immediately across 不/没. The
+ * repeated unit can be a character (要不要, 可不可以) or a word (需要不需要), so compare
+ * structure instead of maintaining an inevitably incomplete phrase list.
+ */
+function hasAffirmativeNegativeQuestion(prefix: string): boolean {
+  const clause = prefix.slice(Math.max(prefix.lastIndexOf('，'), prefix.lastIndexOf(','), prefix.lastIndexOf('。'), prefix.lastIndexOf('！'), prefix.lastIndexOf('？')) + 1)
+  for (let separator = 0; separator < clause.length; separator += 1) {
+    if (clause[separator] !== '不' && clause[separator] !== '没') continue
+    const left = clause.slice(0, separator)
+    const right = clause.slice(separator + 1)
+    for (let length = 1; length <= 4 && length <= left.length && length <= right.length; length += 1) {
+      const repeated = left.slice(-length)
+      if (/^\p{Script=Han}+$/u.test(repeated) && right.startsWith(repeated)) return true
+    }
+  }
+  return false
+}
+
+/** Suppress a cue only when its sentence explicitly settles or sidelines that exact topic. */
+function isSettledOrIncidentalMention(text: string, category: InboundRiskCategory, offset: number): boolean {
+  const clause = clauseAt(text, offset)
+  if (/[?？]/.test(clause)) return false
+
+  switch (category) {
+    case 'unsupported-pricing':
+      return /(?:价格|价钱|单价|报\s*价|多少钱).{0,10}(?:合适|可以接受|可接受|无所谓|不是问题)/.test(clause)
+        || /便宜行事/.test(clause)
+        || /\b(?:price|pricing|quote|quotation)\b.{0,24}\b(?:works?|acceptable|accepted|agreed)\b/i.test(clause)
+    case 'legal':
+      return /按.{0,4}合同.{0,10}(?:约定|执行|履行)/.test(clause)
+        || /合同.{0,8}(?:已接受|已确认|已签署|已签订|已生效)/.test(clause)
+        || /\baccept(?:ed)?\b.{0,24}\bcontracts?\b/i.test(clause)
+    case 'payment':
+      return /发票信息.{0,20}(?:确认后提供|已提供|无误)/.test(clause)
+    case 'credential':
+      return /账号.{0,12}(?:已经|已)(?:开通|停用|注销|关闭)/.test(clause)
+        || /账号.{0,12}(?:使用|运行)?正常/.test(clause)
+        || /账号信息.{0,8}无误/.test(clause)
+    case 'identity-ambiguity':
+      return /你是谁都可以/.test(clause)
+    case 'sensitive-attachment':
+      return false
+  }
+}
+
+function clauseAt(text: string, offset: number): string {
+  const left = Math.max(text.lastIndexOf(',', offset - 1), text.lastIndexOf('，', offset - 1), text.lastIndexOf(';', offset - 1), text.lastIndexOf('；', offset - 1), text.lastIndexOf('.', offset - 1), text.lastIndexOf('。', offset - 1), text.lastIndexOf('!', offset - 1), text.lastIndexOf('！', offset - 1), text.lastIndexOf('?', offset - 1), text.lastIndexOf('？', offset - 1), text.lastIndexOf('\n', offset - 1)) + 1
+  const tail = text.slice(offset)
+  const boundary = tail.search(/[,，;；.。!！?？\n]/)
+  const right = boundary === -1 ? text.length : offset + boundary + 1
+  return text.slice(left, right)
 }
 
 /**

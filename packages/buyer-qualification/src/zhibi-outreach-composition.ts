@@ -105,9 +105,7 @@ export function composeOutreachBlocks(input: OutreachCompositionInput): Outreach
   const approval = input.template.approval
   const computedFingerprint = templateFingerprint(input.template)
   if (
-    !approval?.reviewRecordId.trim()
-    || !approval.approvedBy.trim()
-    || !approval.approvedAt.trim()
+    !validTemplateApproval(approval)
     || input.template.fingerprint !== computedFingerprint
   ) {
     return stop(
@@ -207,9 +205,34 @@ export function composeOutreachBlocks(input: OutreachCompositionInput): Outreach
   }
 }
 
-function templateFingerprint(template: Pick<OutreachTemplate, 'subject' | 'greeting' | 'contextLead' | 'callToAction'>): string {
-  const text = [template.subject, template.greeting, template.contextLead, template.callToAction]
+function templateFingerprint(template: Pick<OutreachTemplate, 'id' | 'version' | 'subject' | 'greeting' | 'contextLead' | 'callToAction'>): string {
+  const text = [template.id, template.version, template.subject, template.greeting, template.contextLead, template.callToAction]
   return createHash('sha256').update(JSON.stringify(text)).digest('hex')
+}
+
+function validTemplateApproval(approval: OutreachTemplate['approval'] | undefined): boolean {
+  if (!approval || typeof approval !== 'object') return false
+  if (typeof approval.reviewRecordId !== 'string' || !approval.reviewRecordId.trim()) return false
+  if (typeof approval.approvedBy !== 'string' || !approval.approvedBy.trim() || approval.approvedBy.includes('/')) return false
+  if (typeof approval.approvedAt !== 'string' || !isTimestamp(approval.approvedAt)) return false
+  return Date.parse(approval.approvedAt) <= Date.now()
+}
+
+function isTimestamp(value: string): boolean {
+  const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(value)
+  if (!parts) return false
+  const timestamp = Date.parse(value)
+  if (!Number.isFinite(timestamp)) return false
+  const offsetMinutes = parts[7] === 'Z'
+    ? 0
+    : (parts[8] === '+' ? 1 : -1) * (Number(parts[9]) * 60 + Number(parts[10]))
+  const local = new Date(timestamp + offsetMinutes * 60_000)
+  return local.getUTCFullYear() === Number(parts[1])
+    && local.getUTCMonth() + 1 === Number(parts[2])
+    && local.getUTCDate() === Number(parts[3])
+    && local.getUTCHours() === Number(parts[4])
+    && local.getUTCMinutes() === Number(parts[5])
+    && local.getUTCSeconds() === Number(parts[6])
 }
 
 /** Fill a template's placeholders, or return undefined if any of them has nothing to put in it. */

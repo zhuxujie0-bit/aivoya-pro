@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
 
 import {
   composeOutreachBlocks,
@@ -14,7 +15,7 @@ const TEMPLATE: OutreachTemplate = {
   greeting: 'Hello {{buyerCompany}} team,',
   contextLead: 'We saw that {{buyerCompany}} {{need}}.',
   callToAction: 'Would a short call next week be useful?',
-  fingerprint: 'f15a9f3e6eb15abed103b5b97b043382aad1d7d9757854b13d726e830bb2d942',
+  fingerprint: '8cb8f24ab54c1a4e4263aec9fab9d86131ab30c91c411052be53f822305f5913',
   approval: {
     reviewRecordId: 'template-review-001',
     approvedBy: 'reviewer@example.com',
@@ -60,6 +61,17 @@ function input(overrides: Partial<OutreachCompositionInput> = {}): OutreachCompo
     template: TEMPLATE,
     ...overrides,
   }
+}
+
+function fingerprint(template: Pick<OutreachTemplate, 'id' | 'version' | 'subject' | 'greeting' | 'contextLead' | 'callToAction'>): string {
+  return createHash('sha256').update(JSON.stringify([
+    template.id,
+    template.version,
+    template.subject,
+    template.greeting,
+    template.contextLead,
+    template.callToAction,
+  ])).digest('hex')
 }
 
 function composed(overrides: Partial<OutreachCompositionInput> = {}) {
@@ -124,6 +136,35 @@ describe('it will not say something it cannot support', () => {
         greeting: 'Our factory is ISO 9001 certified and supplies Siemens.',
       },
     }))
+    expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_NOT_APPROVED' })
+  })
+
+  it('stops when an approved template id or version is relabelled', () => {
+    for (const relabelled of [
+      { ...TEMPLATE, id: 'first-contact/other' },
+      { ...TEMPLATE, version: '9.9.9' },
+    ]) {
+      const result = composeOutreachBlocks(input({ template: relabelled }))
+      expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_NOT_APPROVED' })
+    }
+  })
+
+  it('stops when approval time is invalid or in the future', () => {
+    for (const approvedAt of ['not-a-timestamp', '2026-02-31T00:00:00.000Z', '2999-01-01T00:00:00.000Z']) {
+      const template = { ...TEMPLATE, approval: { ...TEMPLATE.approval, approvedAt } }
+      template.fingerprint = fingerprint(template)
+      const result = composeOutreachBlocks(input({ template }))
+      expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_NOT_APPROVED' })
+    }
+  })
+
+  it('stops when approval claims an Agent identity', () => {
+    const template = {
+      ...TEMPLATE,
+      approval: { ...TEMPLATE.approval, approvedBy: 'agent/zhibi' },
+    }
+    template.fingerprint = fingerprint(template)
+    const result = composeOutreachBlocks(input({ template }))
     expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_NOT_APPROVED' })
   })
 
