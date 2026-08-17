@@ -2,6 +2,39 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "shouheng/preflight-action input",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" }
+    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" },
+    {
+      "type": "object",
+      "required": ["context", "data"],
+      "properties": {
+        "context": {
+          "type": "object",
+          "required": ["tenant_id", "as_of"],
+          "properties": {
+            "tenant_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "as_of": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$" }
+          }
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["review_subject", "controls", "evidence_refs"],
+          "properties": {
+            "review_subject": { "$ref": "https://aivoya.local/agent-contracts/review-subject.schema.json" },
+            "controls": { "type": "array", "minItems": 18, "maxItems": 18, "items": { "$ref": "https://aivoya.local/agent-contracts/action-preflight.schema.json#/$defs/control" } },
+            "evidence_refs": { "type": "array", "maxItems": 500, "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+            "elevated_risk": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["version", "reason"],
+              "properties": {
+                "version": { "type": "string", "minLength": 1, "maxLength": 128 },
+                "reason": { "type": "string", "minLength": 1, "maxLength": 1000, "not": { "pattern": "https?://|provider|payload|response|authorization|bearer|password|secret|credential|api[_-]?key|stack\\s*trace" } }
+              }
+            }
+          }
+        }
+      }
+    }
   ]
 }

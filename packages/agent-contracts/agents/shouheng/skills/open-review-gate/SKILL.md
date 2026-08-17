@@ -14,19 +14,17 @@ allowed_tools:
 input_schema: input.schema.json
 output_schema: output.schema.json
 handoffs:
-  - feishu/schedule-approved-outreach
-  - zhibi/revise-content
+  []
 ---
 
 # Open Review Gate
 
 ## Procedure
 
-1. Require a passed preflight result and complete review subject hashes.
-2. Create one idempotent review item with human-readable impact, evidence, risks, content preview, audience, channel, schedule, and attachments.
-3. Bind any eventual approval to the exact immutable values and authenticated reviewer.
-4. Invalidate applicability if a bound value changes, the review expires, or the reviewer revokes it.
-5. Record the review ID and wait; never approve, reject, or mint an approval token.
+1. Require the outer run context's tenant/canonical as-of bytes and the submitted immutable `action-preflight/v1` identity. Inject a separately loaded, schema-valid `trusted-action-preflight/v1` receipt plus its independently paired expected receipt identity from the caller/read port, never as editable authority in this manifest; bind its tenant/as-of bytes exactly to the outer context, re-derive the submitted preflight, and accept only an exact `PASSED` match with complete review-subject hashes. `NEEDS_REVIEW`, `STOPPED`, and `FAILED` results are rejected.
+2. Create one deterministic `human-review-item/v1` in `PENDING` state with the exact subject, preflight fingerprint, trusted-evaluation fingerprint, evidence closure, and optional risk summary.
+3. Replay the same tenant/subject/preflight lineage to the same immutable item identity; changed lineage creates a different identity.
+4. Keep the item pending. Authenticated human decisions are external events outside this kernel.
 
 ## Stop or Review
 
@@ -34,4 +32,4 @@ Stop when the preflight is stale, the reviewer identity boundary is unavailable,
 
 ## Output
 
-Return the open review item and permitted human decisions. Only an authenticated external decision may proceed to scheduling.
+Return only the pending review item. No decision, token, scheduling, provider, or transport data is created by this skill.
