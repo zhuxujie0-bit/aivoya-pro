@@ -18,7 +18,7 @@
   },
   "input": {
     "path": "input.json",
-    "fingerprint": "24600e8a192fee0350c5c109c84d911f7bb4b67a348ff0ed01a665384e676027"
+    "fingerprint": "fcee9f74b6ed13b034c511b4b11b484250c8b7cb3fde4459bd89cb65c1b0400d"
   },
   "artifacts": [],
   "evidence": [
@@ -47,7 +47,7 @@
       "id": "99999999-9999-4999-8999-999999999991",
       "adapterId": "xiwei.profile-store/1",
       "path": "providers/99999999-9999-4999-8999-999999999991.json",
-      "fingerprint": "035806b86ec8030f1d03a8a1e66603eb717b89cb0ff47398d58d98df0f093fe6"
+      "fingerprint": "ceb8f9342b23690ecba6cc22cfc70c4fe683df9c2a0b5d18cf1c3f60572556e3"
     },
     {
       "id": "xiwei-evidence-bundle-capacity-a",

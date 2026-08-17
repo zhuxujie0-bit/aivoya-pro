@@ -20,6 +20,7 @@ import {
   xiweiSkillDataSchema,
   xiweiSkillInputSchema,
   xiweiSkillResultSchema,
+  xiweiSourceLineageSchema,
   type AgentEvidenceRef,
   type AgentSkillResult,
   type XiweiArtifactRef,
@@ -28,6 +29,7 @@ import {
   type XiweiExtractData,
   type XiweiProfileVersionRef,
   type XiweiRefreshData,
+  type XiweiSourceLineage,
 } from '@aivoya/contracts'
 import {
   preparedAgentExecutionSchema,
@@ -175,6 +177,46 @@ function toSafeFailure(error: unknown): SafeFailure | undefined {
  */
 function compareUtf16CodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0
+}
+
+function portableBundleRef(reference: XiweiArtifactRef): XiweiArtifactRef {
+  // Producer identity is an input-only PostgreSQL binding. Keep it out of
+  // provider-neutral proposal/profile artifacts so file and database replay
+  // remain byte-identical while the adapter still verifies the exact row.
+  return {
+    artifactId: reference.artifactId,
+    artifactType: reference.artifactType,
+    schemaVersion: reference.schemaVersion,
+    version: reference.version,
+    fingerprint: reference.fingerprint,
+  }
+}
+
+function sourceLineageFromBundle(bundle: XiweiProductEvidenceBundleDraft): XiweiSourceLineage {
+  return xiweiSourceLineageSchema.parse({
+    productFileId: bundle.productFileId,
+    parseJobId: bundle.parseJobId,
+    sourceFileSha256: bundle.sourceFileSha256,
+    knowledgeVersionIds: [...bundle.knowledgeVersionIds].sort(compareUtf16CodeUnits),
+  })
+}
+
+function mergeSourceLineages(lineages: readonly XiweiSourceLineage[]): XiweiSourceLineage {
+  const first = lineages[0]
+  if (!first) throw new Error('XIWEI_SOURCE_LINEAGE_MISSING')
+  const parsed = lineages.map((lineage) => xiweiSourceLineageSchema.parse(lineage))
+  for (const lineage of parsed.slice(1)) {
+    if (lineage.productFileId !== first.productFileId
+      || lineage.parseJobId !== first.parseJobId
+      || lineage.sourceFileSha256 !== first.sourceFileSha256) {
+      throw new Error('XIWEI_SOURCE_LINEAGE_CONFLICT')
+    }
+  }
+  return xiweiSourceLineageSchema.parse({
+    ...first,
+    knowledgeVersionIds: [...new Set(parsed.flatMap((lineage) => lineage.knowledgeVersionIds))]
+      .sort(compareUtf16CodeUnits),
+  })
 }
 
 /**
@@ -463,6 +505,7 @@ interface ProfileStorePayload {
   evidence: ProductQualificationEvidenceDescriptor[]
   evidenceRefs: AgentEvidenceRef[]
   sourceBundles: XiweiArtifactRef[]
+  sourceLineage: XiweiSourceLineage
   predecessor?: XiweiProfileVersionRef
 }
 
@@ -475,11 +518,13 @@ interface AssemblyOutcomeInput {
   decision: XiweiProfileAssemblyDecision
   evidenceRefs: readonly AgentEvidenceRef[]
   sourceBundles: XiweiArtifactRef[]
+  sourceLineage?: XiweiSourceLineage
   predecessor?: { ref: XiweiProfileVersionRef; profile: ProductQualificationProfile; evidence: ProductQualificationEvidenceDescriptor[] }
 }
 
 function committableOutcome(input: AssemblyOutcomeInput & {
   decision: Extract<XiweiProfileAssemblyDecision, { status: 'COMMITTABLE' }>
+  sourceLineage: XiweiSourceLineage
 }): PreparedAgentExecution {
   const profile = createProductQualificationProfile(input.decision.draft)
   const semanticFingerprint = computeProductQualificationProfileSemanticFingerprint(profile, input.decision.evidence)
@@ -505,6 +550,7 @@ function committableOutcome(input: AssemblyOutcomeInput & {
     evidence: input.decision.evidence,
     evidenceRefs,
     sourceBundles: input.sourceBundles,
+    sourceLineage: xiweiSourceLineageSchema.parse(input.sourceLineage),
     ...(input.predecessor ? { predecessor: input.predecessor.ref } : {}),
   }
 
@@ -527,6 +573,7 @@ function committableOutcome(input: AssemblyOutcomeInput & {
       schemaVersion: profileRefArtifact.schemaVersion,
       version: profileRefArtifact.version,
       fingerprint: profileRefArtifact.fingerprint,
+      profileVersionId,
     },
     summary: `Committed product qualification profile ${input.targetProfileVersion}.`,
   }
@@ -569,8 +616,10 @@ function committableOutcome(input: AssemblyOutcomeInput & {
       effectiveAt: input.effectiveAt,
       profile: profile as unknown as Record<string, unknown>,
       evidence: input.decision.evidence,
+      evidenceRefs,
       evidenceIds,
       sourceBundles: input.sourceBundles,
+      sourceLineage: xiweiSourceLineageSchema.parse(input.sourceLineage),
       ...(input.predecessor ? { predecessor: input.predecessor.ref } : {}),
     },
     evidenceIds,
@@ -688,7 +737,10 @@ function mapDecision(input: AssemblyOutcomeInput): PreparedAgentExecution {
   if (input.decision.status === 'REVIEW_REQUIRED') {
     return reviewOutcome({ ...input, decision: input.decision })
   }
-  return committableOutcome({ ...input, decision: input.decision })
+  if (!input.sourceLineage) {
+    throw new Error('XIWEI_SOURCE_LINEAGE_MISSING')
+  }
+  return committableOutcome({ ...input, decision: input.decision, sourceLineage: input.sourceLineage })
 }
 
 // --- build-product-profile ---
@@ -727,7 +779,7 @@ async function prepareBuild(
       targetProfileVersion: data.targetProfileVersion,
       effectiveAt: data.effectiveAt,
       reviewPolicy: data.reviewPolicy,
-      sourceBundle: data.evidenceBundle,
+      sourceBundle: portableBundleRef(data.evidenceBundle),
     })
     return mapDecision({
       context,
@@ -737,7 +789,8 @@ async function prepareBuild(
       effectiveAt: data.effectiveAt,
       decision,
       evidenceRefs: bundle.evidenceRefs,
-      sourceBundles: [data.evidenceBundle],
+      sourceBundles: [portableBundleRef(data.evidenceBundle)],
+      sourceLineage: sourceLineageFromBundle(bundle.typed),
     })
   } catch (error) {
     const failure = toSafeFailure(error)
@@ -772,7 +825,7 @@ async function prepareRefresh(
     for (const reference of data.evidenceBundles) {
       const bundle = await readBundleFixture(ports, reference, scope)
       bundleEvidenceRefs.push(...bundle.evidenceRefs)
-      bundles.push({ bundle: bundle.typed, sourceBundle: reference })
+      bundles.push({ bundle: bundle.typed, sourceBundle: portableBundleRef(reference) })
     }
 
     const decision = assembleXiweiRefresh({
@@ -791,10 +844,14 @@ async function prepareRefresh(
       effectiveAt: data.effectiveAt,
       decision,
       evidenceRefs: mergeXiweiEvidenceRefs([...predecessorFixture.evidenceRefs, ...bundleEvidenceRefs]),
-      sourceBundles: [...data.evidenceBundles].sort((left, right) =>
+      sourceBundles: [...data.evidenceBundles].map(portableBundleRef).sort((left, right) =>
         compareUtf16CodeUnits(left.artifactId, right.artifactId)
         || compareUtf16CodeUnits(left.version, right.version)
         || compareUtf16CodeUnits(left.fingerprint, right.fingerprint)),
+      sourceLineage: mergeSourceLineages([
+        predecessorFixture.sourceLineage,
+        ...bundles.map(({ bundle }) => sourceLineageFromBundle(bundle)),
+      ]),
       predecessor,
     })
   } catch (error) {

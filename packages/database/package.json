@@ -22,6 +22,7 @@
     "lint": "eslint src"
   },
   "dependencies": {
+    "@aivoya/agent-portable-runtime": "0.0.0",
     "@aivoya/buyer-qualification": "0.0.0",
     "@aivoya/contracts": "0.0.0",
     "@prisma/adapter-pg": "^7.0.0",

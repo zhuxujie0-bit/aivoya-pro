@@ -254,6 +254,25 @@ export const xiweiArtifactRefSchema = z.object({
 
 export type XiweiArtifactRef = z.infer<typeof xiweiArtifactRefSchema>
 
+/**
+ * Exact PostgreSQL provenance required when Xiwei consumes a persisted
+ * evidence bundle. The portable artifact identity remains provider-neutral;
+ * this input-only extension prevents the database adapter from guessing a
+ * producer from a logical artifact tuple.
+ */
+export const xiweiPersistedEvidenceBundleArtifactRefSchema = xiweiArtifactRefSchema.extend({
+  producer: z.object({
+    artifactRowId: z.string().uuid(),
+    agentRunId: z.string().uuid(),
+    agentSkillRunId: z.string().uuid(),
+    contentFingerprint: sha256Schema,
+  }).strict(),
+}).strict()
+
+export type XiweiPersistedEvidenceBundleArtifactRef = z.infer<
+  typeof xiweiPersistedEvidenceBundleArtifactRefSchema
+>
+
 function exactArtifactRef<A extends string, S extends string>(artifactType: A, schemaVersion: S) {
   return xiweiArtifactRefSchema.extend({
     artifactType: z.literal(artifactType),
@@ -274,7 +293,7 @@ export const xiweiEvidenceBundleArtifactRefSchema = exactArtifactRef(
 export const xiweiProfileRefArtifactRefSchema = exactArtifactRef(
   'product_qualification_profile_ref',
   XIWEI_PROFILE_REF_SCHEMA_VERSION,
-)
+).extend({ profileVersionId: z.string().uuid() }).strict()
 export const xiweiProfileProposalArtifactRefSchema = exactArtifactRef(
   'product_profile_proposal',
   XIWEI_PROFILE_PROPOSAL_SCHEMA_VERSION,
@@ -296,6 +315,19 @@ export const xiweiProfileVersionRefSchema = z.object({
 }).strict()
 
 export type XiweiProfileVersionRef = z.infer<typeof xiweiProfileVersionRefSchema>
+
+export const xiweiSourceLineageSchema = z.object({
+  productFileId: z.string().uuid(),
+  parseJobId: z.string().uuid(),
+  sourceFileSha256: sha256Schema,
+  knowledgeVersionIds: z.array(z.string().uuid()).max(1_000),
+}).strict().superRefine((lineage, ctx) => {
+  if (new Set(lineage.knowledgeVersionIds).size !== lineage.knowledgeVersionIds.length) {
+    ctx.addIssue({ code: 'custom', path: ['knowledgeVersionIds'], message: 'duplicate knowledge version id' })
+  }
+})
+
+export type XiweiSourceLineage = z.infer<typeof xiweiSourceLineageSchema>
 
 // --- Product evidence bundle artifact payload ---
 
@@ -781,7 +813,7 @@ export type XiweiExtractData = z.infer<typeof xiweiExtractDataSchema>
 export const xiweiBuildDataSchema = z.object({
   operation: z.literal('build-product-profile'),
   productId: z.string().uuid(),
-  evidenceBundle: xiweiEvidenceBundleArtifactRefSchema,
+  evidenceBundle: xiweiPersistedEvidenceBundleArtifactRefSchema,
   targetProfileVersion: opaqueVersionSchema,
   effectiveAt: agentDateTimeSchema,
   reviewPolicy: xiweiReviewPolicySchema,
@@ -792,7 +824,7 @@ export const xiweiRefreshDataSchema = z.object({
   operation: z.literal('refresh-product-profile'),
   productId: z.string().uuid(),
   predecessor: xiweiProfileVersionRefSchema,
-  evidenceBundles: z.array(xiweiEvidenceBundleArtifactRefSchema).min(1).max(20),
+  evidenceBundles: z.array(xiweiPersistedEvidenceBundleArtifactRefSchema).min(1).max(20),
   targetProfileVersion: opaqueVersionSchema,
   effectiveAt: agentDateTimeSchema,
   reviewPolicy: xiweiReviewPolicySchema,

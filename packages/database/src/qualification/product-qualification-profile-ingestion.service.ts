@@ -14,13 +14,19 @@ export class ProductQualificationProfileIngestionService {
   async ingest(
     tx: Prisma.TransactionClient,
     context: TenantTransactionContext,
-    input: StructuredProductQualificationProfileIngestionInput,
+    input: StructuredProductQualificationProfileIngestionInput & {
+      profileVersionId?: string
+      canonicalMetadata?: Prisma.InputJsonValue
+    },
   ) {
     const prepared = prepareStructuredProductQualificationProfileIngestion(input)
-    return this.profiles.append(tx, context, {
+    const appended = await this.profiles.append(tx, context, {
       draft: prepared.draft,
       effectiveAt: prepared.effectiveAt,
       evidence: prepared.evidence,
+      ...(input.profileVersionId ? { profileVersionId: input.profileVersionId } : {}),
+      ...(input.canonicalMetadata ? { canonicalMetadata: input.canonicalMetadata } : {}),
     })
+    return { ...appended, evidence: prepared.evidence }
   }
 }

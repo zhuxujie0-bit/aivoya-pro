@@ -780,7 +780,11 @@ async function prepareTwoBundleRefresh(ids: [string, string], reverse: boolean) 
   }
   const originalId = data.evidenceBundles[0]!.artifactId
   parts.fixtures.set('xiwei-second-bundle', structuredClone(parts.fixtures.get(originalId)!))
-  data.evidenceBundles.push({ ...data.evidenceBundles[0]!, artifactId: 'xiwei-second-bundle' })
+  data.evidenceBundles.push({
+    ...data.evidenceBundles[0]!,
+    artifactId: 'xiwei-second-bundle',
+    producer: structuredClone(data.evidenceBundles[0]!.producer),
+  })
   renameBundle(parts, originalId, ids[0])
   renameBundle(parts, 'xiwei-second-bundle', ids[1])
   if (reverse) data.evidenceBundles = [...data.evidenceBundles].reverse()

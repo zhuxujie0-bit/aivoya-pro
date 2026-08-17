@@ -45,6 +45,7 @@ export interface PersistedProductQualificationProfileVersionRow {
   schemaVersion: string
   effectiveAt: Date
   createdAt: Date
+  canonicalMetadata: unknown
   evidenceRefs: unknown
   unstructuredEvidenceRefs: unknown
   assertions: SerializedProductQualificationProfileAssertion[]
@@ -59,6 +60,7 @@ export interface HydratedProductQualificationProfileVersion {
   schemaVersion: string
   effectiveAt: string
   createdAt: string
+  canonicalMetadata: unknown
   profile: ProductQualificationProfile
 }
 
@@ -66,6 +68,7 @@ export type ProductQualificationProfileStoreErrorCode =
   | 'PRODUCT_NOT_FOUND'
   | 'PROFILE_SCOPE_MISMATCH'
   | 'PROFILE_VERSION_CONFLICT'
+  | 'PROFILE_PREDECESSOR_CONFLICT'
   | 'PROFILE_EVIDENCE_NOT_FOUND'
   | 'PROFILE_EFFECTIVE_AT_INVALID'
 
@@ -92,6 +95,15 @@ export class ProductQualificationProfileStore {
       effectiveAt: string
       evidence: ProductQualificationEvidenceDescriptor[]
       schemaVersion?: string
+      /**
+       * Optional caller-owned row identity. Xiwei's prepared receipt derives
+       * this UUID before the transaction; when supplied we persist that exact
+       * identity instead of allocating a second PostgreSQL id. Other callers
+       * retain Prisma's default UUID allocation.
+       */
+      profileVersionId?: string
+      /** Immutable, caller-owned lineage metadata carried with the row. */
+      canonicalMetadata?: Prisma.InputJsonValue
     },
   ): Promise<{ replayed: boolean; version: HydratedProductQualificationProfileVersion }> {
     if (input.draft.tenantId !== context.tenantId) {
@@ -149,6 +161,7 @@ export class ProductQualificationProfileStore {
     try {
       created = await tx.productQualificationProfileVersion.create({
         data: {
+        ...(input.profileVersionId ? { id: input.profileVersionId } : {}),
         tenantId: context.tenantId,
         profileId: head.id,
         productId: product.id,
@@ -159,7 +172,7 @@ export class ProductQualificationProfileStore {
         schemaVersion: input.schemaVersion ?? PRODUCT_QUALIFICATION_PROFILE_SCHEMA_VERSION,
         effectiveAt,
         ...(previous ? { supersedesProfileVersionId: previous.id } : {}),
-        canonicalMetadata: {},
+        canonicalMetadata: input.canonicalMetadata ?? {},
         evidenceRefs: built.profile.evidenceRefs as Prisma.InputJsonValue,
         unstructuredEvidenceRefs: built.profile.unstructuredEvidenceRefs as Prisma.InputJsonValue,
         createdById: context.actorId,
@@ -232,6 +245,48 @@ export class ProductQualificationProfileStore {
       where: { productId }, orderBy: { versionNumber: 'desc' }, include: VERSION_INCLUDE,
     })
     return row ? hydrateProductQualificationProfileVersion(asPersistedRow(row)) : null
+  }
+
+  /**
+   * Expected-head fence for refresh lineage: locks the product profile head
+   * (same `FOR UPDATE` serialization point as `append`) and fails unless the
+   * current latest version is exactly the declared predecessor — row id,
+   * profileVersion, native profile fingerprint, and semantic fingerprint.
+   * A caller that prepared its diff against an older predecessor can never
+   * silently rebuild lineage against a newer head; it aborts instead.
+   */
+  async assertExpectedPredecessor(
+    tx: Prisma.TransactionClient,
+    context: TenantTransactionContext,
+    input: {
+      productId: string
+      predecessor: {
+        profileVersionId: string
+        profileVersion: string
+        profileFingerprint: string
+        semanticFingerprint: string
+      }
+    },
+  ): Promise<void> {
+    const product = await tx.product.findFirst({
+      where: { tenantId: context.tenantId, id: input.productId }, select: { id: true },
+    })
+    if (!product) throw new ProductQualificationProfileStoreError('PRODUCT_NOT_FOUND')
+    const [head] = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id
+      FROM product_qualification_profiles
+      WHERE tenant_id = ${context.tenantId}::uuid
+        AND product_id = ${product.id}::uuid
+      FOR UPDATE
+    `
+    const latest = head ? await this.getLatest(tx, product.id) : null
+    if (!latest
+      || latest.id !== input.predecessor.profileVersionId
+      || latest.profile.profileVersion !== input.predecessor.profileVersion
+      || latest.profile.profileFingerprint !== input.predecessor.profileFingerprint
+      || latest.semanticFingerprint !== input.predecessor.semanticFingerprint) {
+      throw new ProductQualificationProfileStoreError('PROFILE_PREDECESSOR_CONFLICT')
+    }
   }
 }
 
@@ -317,6 +372,7 @@ export function hydrateProductQualificationProfileVersion(
     schemaVersion: row.schemaVersion,
     effectiveAt: row.effectiveAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
+    canonicalMetadata: structuredClone(row.canonicalMetadata),
     profile,
   }
 }

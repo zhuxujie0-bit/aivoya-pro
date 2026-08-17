@@ -1,10 +1,8 @@
-import { sanitizeAgentErrorMessage, type AgentId } from '@aivoya/contracts'
+import { type AgentId } from '@aivoya/contracts'
 import { ZodError } from 'zod'
 
 import {
-  preparedAgentExecutionSchema,
   type AgentPortableRun,
-  type PreparedAgentExecution,
 } from './contracts.js'
 import {
   FileCaseReader,
@@ -13,6 +11,10 @@ import {
 } from './file-case-reader.js'
 import { FileOutputStore } from './file-output-store.js'
 import type { PortableAgentModuleRegistry } from './module-registry.js'
+import {
+  parsePreparedAgentExecutionForScope,
+  PortablePreparedResultValidationError,
+} from './prepared-execution-validation.js'
 
 export interface PortableAgentRunRequest {
   readonly caseRoot: string
@@ -30,15 +32,6 @@ export class PortableAgentRunnerError extends Error {
   }
 }
 
-export class PortablePreparedResultValidationError extends Error {
-  readonly code = 'invalid_module_output'
-
-  constructor(message: string) {
-    super(message)
-    this.name = 'PortablePreparedResultValidationError'
-  }
-}
-
 export class PortableModuleSelectionMismatchError extends Error {
   readonly code = 'module_selection_mismatch'
 
@@ -46,12 +39,6 @@ export class PortableModuleSelectionMismatchError extends Error {
     super('selected module does not match the portable case Agent')
     this.name = 'PortableModuleSelectionMismatchError'
   }
-}
-
-function zodIssueSummary(error: ZodError): string {
-  return error.issues
-    .map((issue) => `${issue.path.join('.') || 'value'}: ${issue.message}`)
-    .join('; ')
 }
 
 export class PortableAgentRunner {
@@ -86,23 +73,10 @@ export class PortableAgentRunner {
       throw new PortableAgentRunnerError('portable module execution failed')
     }
 
-    let prepared: PreparedAgentExecution
-    try {
-      prepared = preparedAgentExecutionSchema.parse(moduleOutput)
-    } catch (error) {
-      if (error instanceof ZodError) {
-        throw new PortablePreparedResultValidationError(
-          `prepared module output failed validation: ${sanitizeAgentErrorMessage(zodIssueSummary(error))}`,
-        )
-      }
-      throw error
-    }
-    if (prepared.tenantId !== snapshot.manifest.context.tenantId) {
-      throw new PortablePreparedResultValidationError('prepared tenant scope does not match the portable case')
-    }
-    if (prepared.result.skillId !== snapshot.manifest.skillId) {
-      throw new PortablePreparedResultValidationError('prepared Skill scope does not match the portable case')
-    }
+    const prepared = parsePreparedAgentExecutionForScope(moduleOutput, {
+      tenantId: snapshot.manifest.context.tenantId,
+      skillId: snapshot.manifest.skillId,
+    })
 
     return FileOutputStore.commit({
       outputRoot: request.outputRoot,
@@ -111,3 +85,5 @@ export class PortableAgentRunner {
     })
   }
 }
+
+export { PortablePreparedResultValidationError }

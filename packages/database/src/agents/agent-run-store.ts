@@ -380,6 +380,8 @@ export interface AgentSkillRunStart {
   readonly parentSkillRunId?: string
 }
 
+export type AgentSkillRunStartWithoutAttempt = Omit<AgentSkillRunStart, 'attempt'>
+
 export interface AgentSkillRunFinish {
   readonly agentRunId: string
   readonly skillRunId: string
@@ -524,6 +526,41 @@ export class AgentRunStore {
 
   async getRun(tx: Tx, agentRunId: string) {
     return tx.agentRun.findFirst({ where: { id: agentRunId } })
+  }
+
+  async startOrReplaySkillRun(
+    tx: Tx,
+    context: AgentRunContextScope,
+    start: AgentSkillRunStartWithoutAttempt,
+  ): Promise<{ replayed: boolean, skillRunId: string, attempt: number }> {
+    assertUuid(start.agentRunId, 'agentRunId')
+    assertUuid(start.skillRunId, 'skillRunId')
+
+    await tx.$queryRaw`
+      SELECT pg_advisory_xact_lock(
+        hashtextextended(${`${context.tenantId}:${start.agentRunId}:${start.skillId}`}, 0)
+      ) IS NULL AS locked
+    `
+
+    const existing = await tx.agentSkillRun.findFirst({
+      where: { tenantId: context.tenantId, id: start.skillRunId },
+      select: { agentRunId: true, skillId: true, attempt: true },
+    })
+    if (existing && (existing.agentRunId !== start.agentRunId || existing.skillId !== start.skillId)) {
+      fail('AGENT_RUN_CONFLICT', 'skill run id is already bound to another run or skill')
+    }
+    const latest = existing ?? await tx.agentSkillRun.findFirst({
+      where: {
+        tenantId: context.tenantId,
+        agentRunId: start.agentRunId,
+        skillId: start.skillId,
+      },
+      orderBy: { attempt: 'desc' },
+      select: { attempt: true },
+    })
+    const attempt = existing?.attempt ?? ((latest?.attempt ?? 0) + 1)
+    const result = await this.startSkillRun(tx, context, { ...start, attempt })
+    return { ...result, attempt }
   }
 
   async startSkillRun(
@@ -798,6 +835,30 @@ export class AgentRunStore {
     fail('AGENT_RUN_CONFLICT', 'concurrent run finish settled with a different outcome')
   }
 
+  async findArtifactStorageId(
+    tx: Tx,
+    context: AgentRunContextScope,
+    identity: {
+      readonly agentRunId: string
+      readonly artifactKey: string
+      readonly artifactVersion: string
+    },
+  ): Promise<string | null> {
+    assertUuid(identity.agentRunId, 'agentRunId')
+    const artifactKey = assertBoundedString(identity.artifactKey, 'artifactKey', 160)
+    const artifactVersion = assertBoundedString(identity.artifactVersion, 'artifactVersion', 128)
+    const artifact = await tx.agentArtifact.findFirst({
+      where: {
+        tenantId: context.tenantId,
+        agentRunId: identity.agentRunId,
+        artifactKey,
+        artifactVersion,
+      },
+      select: { id: true },
+    })
+    return artifact?.id ?? null
+  }
+
   async appendArtifact(
     tx: Tx,
     context: AgentRunContextScope,
@@ -938,6 +999,43 @@ export class AgentRunStore {
     `
     if (rows.length !== 1) {
       fail('AGENT_RUN_JOB_MISMATCH', 'no claimed running job matches the claim identity')
+    }
+    const row = rows[0]!
+    return {
+      tenantId: row.tenant_id,
+      actorId: row.actor_id,
+      requestId: row.request_id,
+      ...(row.correlation_id ? { correlationId: row.correlation_id } : {}),
+    }
+  }
+
+  /**
+   * Commit-time claim fence for worker-owned domain writes. The stable
+   * provenance function above deliberately performs a read-only lookup; it
+   * is not sufficient once preparation can race a reclaim. The owner-owned
+   * SECURITY DEFINER fence locks the exact BackgroundJob and unfinished
+   * JobAttempt rows and checks every claim field while those locks are held
+   * until the surrounding transaction commits. The worker receives only the
+   * narrow function EXECUTE grant; it never receives table UPDATE privilege.
+   */
+  async fenceJobExecutionContext(tx: Tx, claim: AgentJobClaim): Promise<AgentJobExecutionContext> {
+    if (!Number.isInteger(claim.generation) || claim.generation < 0
+      || !Number.isInteger(claim.attemptNumber) || claim.attemptNumber < 1) {
+      fail('AGENT_RUN_JOB_MISMATCH', 'claim identity must be a valid generation and attempt')
+    }
+    assertUuid(claim.jobId, 'jobId')
+    const rows = await tx.$queryRaw<Array<{
+      tenant_id: string
+      actor_id: string
+      request_id: string
+      correlation_id: string | null
+    }>>`
+      SELECT * FROM app_private.agent_job_execution_fence(
+        ${claim.jobId}::uuid, ${claim.generation}, ${claim.attemptNumber}
+      )
+    `
+    if (rows.length !== 1) {
+      fail('AGENT_RUN_JOB_MISMATCH', 'no claimed running job matches the locked commit fence')
     }
     const row = rows[0]!
     return {
