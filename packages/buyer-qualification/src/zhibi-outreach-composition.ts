@@ -247,7 +247,13 @@ export function templateApprovalPayload(approval: TemplateApprovalSignedFields):
   ])
 }
 
-function validTemplateApproval(approval: OutreachTemplate['approval'] | undefined, contentFingerprint: string, trust: TemplateApprovalTrust): boolean {
+/**
+ * The one verification of a human approval record: shape, fingerprint binding and Ed25519
+ * signature against deployment-configured keys. Exported because the registered content path
+ * (`composeZhibiContent`) must run the same check on the template and the claim bundle it
+ * receives — a second implementation of this check is a mismatch waiting to happen.
+ */
+export function validTemplateApproval(approval: OutreachTemplate['approval'] | undefined, contentFingerprint: string, trust: TemplateApprovalTrust): boolean {
   if (!approval || typeof approval !== 'object') return false
   if (typeof approval.reviewRecordId !== 'string' || !approval.reviewRecordId.trim()) return false
   if (typeof approval.approvedBy !== 'string' || !approval.approvedBy.trim()) return false
