@@ -39,7 +39,7 @@ const DESIGN = [
   { agent: 'lieying', label: '猎影 · 买家发现', worktree: 'lieying-baseline-20260817', factory: 'createLieyingPortableModule', skills: [
     { id: 'lieying/verify-company-identity', note: '', blockedBy: '', eta: '已完成' },
     { id: 'lieying/discover-buyers', note: '判据已倒过来重做', blockedBy: '', eta: '待复检' },
-    { id: 'lieying/enrich-buyer-contacts', note: '从零实现中', blockedBy: '', eta: '进行中' },
+    { id: 'lieying/enrich-buyer-contacts', note: '', blockedBy: '', eta: '已完成' },
   ] },
   { agent: 'zhiyin', label: '知音 · 买家评分', worktree: 'zhiyin-baseline-20260817', factory: 'createZhiyinPortableModule', skills: [
     { id: 'zhiyin/score-buyer-opportunity', note: '', blockedBy: '', eta: '已完成' },

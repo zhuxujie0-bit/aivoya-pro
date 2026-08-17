@@ -80,10 +80,18 @@ const verifyModelProposals = await resolveCapability('buyer-qualification', 'ver
 const OpenAiCompatibleLlmProvider = await resolveCapability('provider-sdk', 'OpenAiCompatibleLlmProvider', 'Provider SDK')
 
 let pendingApprovalSchema = null
+let approvalContentHash = null
+let approvalReplyToHash = null
+let approvalAttachmentsHash = null
 for (const root of CANDIDATE_ROOTS) {
   const contracts = await loadPackage(root, 'contracts')
   if (contracts?.pendingApprovalSchema) {
     pendingApprovalSchema = contracts.pendingApprovalSchema
+    // The contract cross-checks each of these against what the record shows, so computing them here
+    // with anything other than its own functions would only ever produce a record it rejects.
+    approvalContentHash = contracts.approvalContentHash
+    approvalReplyToHash = contracts.approvalReplyToHash
+    approvalAttachmentsHash = contracts.approvalAttachmentsHash
     break
   }
 }
@@ -463,13 +471,13 @@ if (composition.status !== 'COMPOSED') {
     requestedAt: new Date().toISOString(),
     requestedBy: 'zhibi/compose-outreach',
     contentVersion: `${composition.templateId}@${composition.templateVersion}`,
-    contentHash: sha256(body),
+    contentHash: approvalContentHash({ subject: composition.subject, body }),
     audienceHash: sha256(JSON.stringify([buyer.companyName])),
     scheduleHash: sha256('immediate'),
     channel: 'email',
     senderAccountId: senderAccount,
-    replyToHash: sha256(replyTo),
-    attachmentsHash: sha256(JSON.stringify([])),
+    replyToHash: approvalReplyToHash(replyTo),
+    attachmentsHash: approvalAttachmentsHash([]),
     renderingFingerprint: template.fingerprint,
     idempotencyKey: `outreach-${reviewId}`,
     summary: {
@@ -477,7 +485,7 @@ if (composition.status !== 'COMPOSED') {
       recipientCount: 1,
       checksSummary: '话术均在批准有效期内；模板指纹与批准记录一致；无附件。',
       content: { subject: composition.subject, body },
-      attachmentNames: [],
+      attachments: [],
       senderAddress: senderAccount,
       replyToAddress: replyTo,
     },
