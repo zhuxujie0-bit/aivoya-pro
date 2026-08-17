@@ -48,22 +48,24 @@ export interface ReadInboundReplyInput {
   replyText: string
 }
 
-const RISK_CUES: { category: InboundRiskCategory; pattern: RegExp }[] = [
-  { category: 'identity-ambiguity', pattern: /\b(?:who\s+are\s+you|do\s+not\s+recall|don't\s+recall|wrong\s+person|not\s+my\s+department|how\s+did\s+you\s+get\s+my|unsubscribe|remove\s+me)\b/gi },
-  { category: 'identity-ambiguity', pattern: /(?:您是哪位|你是谁|我不记得|发错人了|请勿再发)/g },
+const RISK_CUES: { category: InboundRiskCategory; language: 'en' | 'zh'; pattern: RegExp }[] = [
+  { category: 'identity-ambiguity', language: 'en', pattern: /\b(?:who\s+are\s+you|do\s+not\s+recall|don't\s+recall|wrong\s+person|not\s+my\s+department|how\s+did\s+you\s+get\s+my|unsubscribe|remove\s+me)\b/gi },
+  { category: 'identity-ambiguity', language: 'zh', pattern: /(?:您是哪位|你是谁|我不记得|发错人了|请勿再发|请不要再给我发邮件|退订|你怎么拿到我邮箱的)/g },
   // `contracts?` on its own, because "our lawyers want the contract" is the ordinary way this
   // arrives; the lookahead keeps "contract manufacturer" from firing, since that is a description
   // of a supplier rather than a legal question.
-  { category: 'legal', pattern: /\b(?:lawyers?|attorneys?|counsel|legal|contracts?(?!\s+manufactur)|nda|non-disclosure|liabilit\w*|indemnit\w*|gdpr|terms\s+and\s+conditions)\b/gi },
-  { category: 'legal', pattern: /(?:律师|法务|合同条款|保密协议|责任条款)/g },
-  { category: 'credential', pattern: /\b(?:password|login|credentials?|api\s?key|access\s+token|portal\s+access)\b/gi },
-  { category: 'credential', pattern: /(?:密码|登录信息|账号密码|访问令牌)/g },
-  { category: 'payment', pattern: /\b(?:bank\s+details?|bank\s+account|wire\s+transfer|remittance|remit|deposit|invoice|swift|iban|letter\s+of\s+credit|\bl\/c\b|\bt\/t\b)\b/gi },
-  { category: 'payment', pattern: /(?:银行账[户号]|电汇|汇款|定金|预付款|发票)/g },
-  { category: 'sensitive-attachment', pattern: /\b(?:signed\s+certificate|cad\s+drawings?|full\s+drawings?|source\s+files?|test\s+report\s+original|attach\s+the\s+signed)\b/gi },
-  { category: 'sensitive-attachment', pattern: /(?:图纸|源文件|盖章证书|原件)/g },
-  { category: 'unsupported-pricing', pattern: /\b(?:price|pricing|quote|quotation|discount|cost\s+per|per\s+unit|unit\s+price)\b/gi },
-  { category: 'unsupported-pricing', pattern: /(?:报价|单价|折扣|价格)/g },
+  { category: 'legal', language: 'en', pattern: /\b(?:lawyers?|attorneys?|counsel|legal|contracts?(?!\s+manufactur)|nda|non-disclosure|liabilit\w*|indemnit\w*|gdpr|terms\s+and\s+conditions)\b/gi },
+  { category: 'legal', language: 'zh', pattern: /(?:律师|律師|法务|合同|保密协议|责任条款|违约)/g },
+  { category: 'credential', language: 'en', pattern: /\b(?:password|login|credentials?|api\s?key|access\s+token|portal\s+access)\b/gi },
+  { category: 'credential', language: 'zh', pattern: /(?:密码|登录信息|账号密码|访问令牌|系统账号|验证码|用户名|口令)/g },
+  { category: 'payment', language: 'en', pattern: /\b(?:bank\s+details?|bank\s+account|account\s+number|wire\s+transfer|remittance|remit|deposit|invoice|swift|iban|letter\s+of\s+credit|paypal|western\s+union|\bl\/c\b|\bt\/t\b)\b/gi },
+  { category: 'payment', language: 'zh', pattern: /(?:银行账[户号]|收款账[户號号]|电汇|汇款|打款|定金|预付款|尾款|发票|信用证)/g },
+  { category: 'sensitive-attachment', language: 'en', pattern: /\b(?:signed\s+certificate|cad\s+drawings?|full\s+drawings?|source\s+files?|test\s+report\s+original|attach\s+the\s+signed)\b/gi },
+  { category: 'sensitive-attachment', language: 'zh', pattern: /(?:图纸|源文件|盖章证书|原件|检测报告)/g },
+  { category: 'unsupported-pricing', language: 'en', pattern: /\b(?:price|pricing|quote|quotation|discount|cost\s+per|per\s+unit|unit\s+price|how\s+much)\b/gi },
+  // Chinese has no spaces between words, so Unicode letter boundaries cannot delimit these cues.
+  // Match substrings directly and tolerate whitespace inside the common split form "报 价".
+  { category: 'unsupported-pricing', language: 'zh', pattern: /(?:报\s*价|報價(?:單)?|单价|折扣|价格|多少钱|便宜|价钱)/g },
 ]
 
 /** Phrasings that make a sentence a request even without a question mark. */
@@ -80,6 +82,7 @@ export function readInboundReply(input: ReadInboundReplyInput): InboundReading {
     cue.pattern.lastIndex = 0
     for (const match of text.matchAll(cue.pattern)) {
       const startOffset = match.index ?? 0
+      if (cue.language === 'zh' && isNegatedChineseCue(text, startOffset)) continue
       const key = `${cue.category}\u0000${startOffset}`
       if (seen.has(key)) continue
       seen.add(key)
@@ -99,6 +102,11 @@ export function readInboundReply(input: ReadInboundReplyInput): InboundReading {
     riskSignals,
     decision: riskSignals.length > 0 ? 'STOP' : 'REVIEWABLE',
   }
+}
+
+function isNegatedChineseCue(text: string, startOffset: number): boolean {
+  const prefix = text.slice(Math.max(0, startOffset - 16), startOffset)
+  return /(?:不需要|无需|不想要|不必|不用|不要)\s*(?:再\s*)?(?:提供|发送|发|开|签署|签|支付|安排)?\s*$/.test(prefix)
 }
 
 /**

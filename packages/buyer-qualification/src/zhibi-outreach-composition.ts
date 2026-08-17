@@ -8,12 +8,16 @@
  * The block shape the Skill already audits settles what writing means here: every block declares
  * whether its words came from a versioned template or from an approved claim. There is no third
  * option, and no room for prose that came from neither. So this composes by selecting and slotting.
- * It never authors a factual sentence — an approved claim appears word for word or not at all.
+ * Factual sentences come either from approved claim wording or from a fingerprint-bound approved
+ * template. Both sources pass review before this function receives them; this function authors
+ * neither one.
  *
  * The consequence is that it can and does refuse. With no approved wording that speaks to the
  * buyer's need, there is no honest offer to make, and silence is the correct output. Writing
  * something plausible instead is the failure this step exists to prevent.
  */
+
+import { createHash } from 'node:crypto'
 
 export type ComposedBlockKind = 'GREETING' | 'CONTEXT' | 'PROOF' | 'CALL_TO_ACTION'
 export type ComposedBlockProvenance = 'VERSIONED_TEMPLATE' | 'APPROVED_CLAIM'
@@ -42,6 +46,12 @@ export interface OutreachTemplate {
   greeting: string
   contextLead: string
   callToAction: string
+  fingerprint: string
+  approval: {
+    reviewRecordId: string
+    approvedBy: string
+    approvedAt: string
+  }
 }
 
 export interface OutreachBuyer {
@@ -68,6 +78,7 @@ export type OutreachCompositionStopReason =
   | 'NO_LANGUAGE'
   | 'NO_MATCHED_NEED'
   | 'NO_SUPPORTING_CLAIM'
+  | 'TEMPLATE_NOT_APPROVED'
   | 'TEMPLATE_SLOT_UNFILLED'
 
 export interface OutreachCompositionStopped {
@@ -91,6 +102,20 @@ export interface OutreachCompositionComposed {
 export type OutreachComposition = OutreachCompositionComposed | OutreachCompositionStopped
 
 export function composeOutreachBlocks(input: OutreachCompositionInput): OutreachComposition {
+  const approval = input.template.approval
+  const computedFingerprint = templateFingerprint(input.template)
+  if (
+    !approval?.reviewRecordId.trim()
+    || !approval.approvedBy.trim()
+    || !approval.approvedAt.trim()
+    || input.template.fingerprint !== computedFingerprint
+  ) {
+    return stop(
+      'TEMPLATE_NOT_APPROVED',
+      'The template has no complete approval record or its text does not match the approved fingerprint.',
+    )
+  }
+
   const language = input.language.trim()
   if (!language) {
     return stop('NO_LANGUAGE', 'No language was settled for this recipient.')
@@ -180,6 +205,11 @@ export function composeOutreachBlocks(input: OutreachCompositionInput): Outreach
     templateVersion: input.template.version,
     evidenceIds: [...new Set([...need.evidenceIds, ...proof.evidenceIds])].sort(compareCodeUnits),
   }
+}
+
+function templateFingerprint(template: Pick<OutreachTemplate, 'subject' | 'greeting' | 'contextLead' | 'callToAction'>): string {
+  const text = [template.subject, template.greeting, template.contextLead, template.callToAction]
+  return createHash('sha256').update(JSON.stringify(text)).digest('hex')
 }
 
 /** Fill a template's placeholders, or return undefined if any of them has nothing to put in it. */

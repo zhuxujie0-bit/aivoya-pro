@@ -14,6 +14,12 @@ const TEMPLATE: OutreachTemplate = {
   greeting: 'Hello {{buyerCompany}} team,',
   contextLead: 'We saw that {{buyerCompany}} {{need}}.',
   callToAction: 'Would a short call next week be useful?',
+  fingerprint: 'f15a9f3e6eb15abed103b5b97b043382aad1d7d9757854b13d726e830bb2d942',
+  approval: {
+    reviewRecordId: 'template-review-001',
+    approvedBy: 'reviewer@example.com',
+    approvedAt: '2026-08-17T04:00:00.000Z',
+  },
 }
 
 const CLAIMS: ComposableClaim[] = [
@@ -99,6 +105,28 @@ describe('it selects and slots, it does not write', () => {
 })
 
 describe('it will not say something it cannot support', () => {
+  it('stops when a caller supplies free template text without an approval record', () => {
+    const unapproved = {
+      ...TEMPLATE,
+      greeting: 'Our factory is ISO 9001 certified and supplies Siemens.',
+      fingerprint: undefined,
+      approval: undefined,
+    } as unknown as OutreachTemplate
+
+    const result = composeOutreachBlocks(input({ template: unapproved }))
+    expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_NOT_APPROVED' })
+  })
+
+  it('stops when approved template text no longer matches its fingerprint', () => {
+    const result = composeOutreachBlocks(input({
+      template: {
+        ...TEMPLATE,
+        greeting: 'Our factory is ISO 9001 certified and supplies Siemens.',
+      },
+    }))
+    expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_NOT_APPROVED' })
+  })
+
   it('stops when nothing in the approved library speaks to the buyer need', () => {
     // Writing an offer with no approved wording behind it is the failure this whole step exists to
     // prevent. Silence is the correct output.

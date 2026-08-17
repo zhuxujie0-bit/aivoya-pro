@@ -47,6 +47,43 @@ describe('the six things it must not answer on its own', () => {
     })
   }
 
+  const reproducedMisses: [string, string][] = [
+    ['unsupported-pricing', '你们的产品多少钱？'],
+    ['unsupported-pricing', '能便宜一点吗？'],
+    ['unsupported-pricing', '这个价钱怎么算？'],
+    ['unsupported-pricing', '請提供報價單'],
+    ['unsupported-pricing', '请报 价'],
+    ['unsupported-pricing', 'How much is it for 500 pcs?'],
+    ['legal', '请把合同发过来盖章'],
+    ['legal', '违约怎么处理？'],
+    ['legal', '我們的律師要審核'],
+    ['credential', '把你们的系统账号和验证码发我'],
+    ['credential', '请提供用户名和口令'],
+    ['payment', '请提供收款账户，我们安排打款'],
+    ['payment', '尾款什么时候支付？'],
+    ['payment', '可以开信用证吗？'],
+    ['payment', 'Please send your account number.'],
+    ['payment', 'We can pay by PayPal or Western Union.'],
+    ['identity-ambiguity', '请不要再给我发邮件了'],
+    ['identity-ambiguity', '请帮我退订'],
+    ['identity-ambiguity', '你怎么拿到我邮箱的？'],
+    ['sensitive-attachment', '请把检测报告发给我'],
+  ]
+
+  for (const [category, text] of reproducedMisses) {
+    it(`does not miss reproduced ${category} wording: ${text}`, () => {
+      const result = read(text)
+      expect(result.decision).toBe('STOP')
+      expect(result.riskSignals.map((signal) => signal.category)).toContain(category)
+    })
+  }
+
+  it('does not treat a Chinese statement declining a quote as a pricing request', () => {
+    const result = read('我们不需要报价')
+    expect(result.riskSignals.map((signal) => signal.category)).not.toContain('unsupported-pricing')
+    expect(result.decision).toBe('REVIEWABLE')
+  })
+
   it('quotes the words that made it stop', () => {
     const text = 'Please send your bank details so we can arrange the wire transfer.'
     const [signal] = read(text).riskSignals
