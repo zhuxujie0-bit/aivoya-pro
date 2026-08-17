@@ -59,6 +59,8 @@ describe('Lieying discover-buyers through the Agent module', () => {
     expect(result.data.duplicateGroups).toEqual([])
     expect(result.data.possibleDuplicateGroups).toHaveLength(1)
     expect(result.data.possibleDuplicateGroups[0]!.candidateIds).toHaveLength(2)
+    expect(result.data).toHaveProperty('manualReviewSignals')
+    expect((result.data as unknown as { manualReviewSignals: unknown[] }).manualReviewSignals).toHaveLength(1)
     expect(result.data.candidates).toHaveLength(3)
   })
 

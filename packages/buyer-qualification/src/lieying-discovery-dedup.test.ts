@@ -111,8 +111,8 @@ describe('a page on a platform is not a company identity', () => {
   it('keeps grouping companies that share an ordinary company website', () => {
     const decision = produced({
       responses: [response('directory', 'outscraper', [
-        placeRow({ place_id: 'p1', name: 'Acme HVAC Supply', site: 'https://www.acme.example/' }),
-        placeRow({ place_id: 'p2', name: 'Acme Heating', site: 'https://acme.example/branch' }),
+        placeRow({ place_id: 'p1', name: 'Acme HVAC Supply', site: 'https://www.acme.example/', company_domain: 'acme.example' }),
+        placeRow({ place_id: 'p2', name: 'Acme Heating', site: 'https://acme.example/branch', company_domain: 'acme.example' }),
       ])],
     })
     expect(decision.duplicateGroups).toHaveLength(1)
@@ -142,14 +142,16 @@ describe('a structural path prefix is not a company either', () => {
     })
   }
 
-  it('still links two records pointing at the same platform page', () => {
+  it('keeps two records pointing at the same platform page as a possibility only', () => {
     const decision = produced({
       responses: [response('directory', 'outscraper', [
         placeRow({ place_id: 'p1', name: 'Acme Retail', site: 'https://linkedin.com/company/acme-retail' }),
         placeRow({ place_id: 'p2', name: 'Acme Retail Ltd', site: 'https://www.linkedin.com/company/acme-retail/' }),
       ])],
     })
-    expect(decision.duplicateGroups).toHaveLength(1)
+    expect(decision.duplicateGroups).toEqual([])
+    expect(decision.possibleDuplicateGroups.map((group) => group.dedupKey))
+      .toContain('page:linkedin.com/company/acme-retail')
   })
 })
 
@@ -173,11 +175,92 @@ describe('a website shared by unrelated names is a shared host, not a shared com
     // key does not already do.
     const decision = produced({
       responses: [response('directory', 'outscraper', [
-        placeRow({ place_id: 'p1', name: 'Acme Retail', site: 'https://acme-retail.example/' }),
-        placeRow({ place_id: 'p2', name: 'Acme Retail Ltd', site: 'https://acme-retail.example/contact' }),
+        placeRow({ place_id: 'p1', name: 'Acme Retail', site: 'https://acme-retail.example/', company_domain: 'acme-retail.example' }),
+        placeRow({ place_id: 'p2', name: 'Acme Retail Ltd', site: 'https://acme-retail.example/contact', company_domain: 'acme-retail.example' }),
       ])],
     })
     expect(decision.duplicateGroups).toHaveLength(1)
+  })
+})
+
+describe('identity assertions use an evidence whitelist', () => {
+  const unownedWebsiteCases: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+    ['a bare Facebook host',
+      { place_id: 'facebook-1', name: 'Atlantic Trading', site: 'https://facebook.com' },
+      { place_id: 'facebook-2', name: 'Pacific Trading', site: 'https://facebook.com/' }],
+    ['LinkedIn company pages',
+      { place_id: 'linkedin-1', name: 'Atlantic Trading', site: 'https://linkedin.com/company/atlantic' },
+      { place_id: 'linkedin-2', name: 'Pacific Trading', site: 'https://linkedin.com/company/pacific' }],
+    ['Google Sites pages',
+      { place_id: 'sites-1', name: 'Atlantic Trading', site: 'https://sites.google.com/view/atlantic' },
+      { place_id: 'sites-2', name: 'Pacific Trading', site: 'https://sites.google.com/view/pacific' }],
+    ['YouTube channels',
+      { place_id: 'youtube-1', name: 'Atlantic Trading', site: 'https://youtube.com/channel/UCaaaa' },
+      { place_id: 'youtube-2', name: 'Pacific Trading', site: 'https://youtube.com/channel/UCbbbb' }],
+    ['query-string pages',
+      { place_id: 'query-1', name: 'Atlantic Trading', site: 'https://facebook.com/profile.php?id=100001' },
+      { place_id: 'query-2', name: 'Pacific Trading', site: 'https://facebook.com/profile.php?id=200002' }],
+    ['an unclassified multi-tenant host with generic names',
+      { place_id: 'unknown-1', name: 'Atlantic Trading', site: 'https://unknown-host.example/atlantic' },
+      { place_id: 'unknown-2', name: 'Pacific Trading', site: 'https://unknown-host.example/pacific' }],
+    ['an unclassified host with an unnamed member',
+      { place_id: 'unnamed-1', name: undefined, site: 'https://unknown-host.example/one' },
+      { place_id: 'unnamed-2', name: 'Globex Tools', site: 'https://unknown-host.example/two' }],
+  ]
+
+  for (const [surface, first, second] of unownedWebsiteCases) {
+    it(`never asserts identity from ${surface}`, () => {
+      const decision = produced({
+        responses: [response('directory', 'outscraper', [
+          placeRow({ country: 'United States', ...first }),
+          placeRow({ country: 'Germany', ...second }),
+        ])],
+      })
+      expect(decision.duplicateGroups).toEqual([])
+    })
+  }
+
+  it('asserts a shared domain only when the provider explicitly identifies it as company-owned', () => {
+    const decision = produced({
+      responses: [response('directory', 'outscraper', [
+        placeRow({ place_id: 'owned-1', name: 'Huawei Technologies', site: undefined, company_domain: 'huawei.example' }),
+        placeRow({ place_id: 'owned-2', name: '华为技术有限公司', site: undefined, company_domain: 'huawei.example' }),
+      ])],
+    })
+    expect(decision.duplicateGroups).toHaveLength(1)
+    expect(decision.duplicateGroups[0]!.dedupKey).toBe('domain:huawei.example')
+  })
+})
+
+describe('weak identity evidence needs independent corroboration', () => {
+  it('upgrades a cross-language duplicate when two providers agree on phone and address', () => {
+    const decision = produced({
+      responses: [
+        response('customs', 'importyeti', [tradeRow({
+          id: 'iy-huawei', company_name: '华为技术有限公司', phone: '+86 755 2878 0808', address: 'Huawei Base, Shenzhen',
+        })]),
+        response('directory', 'outscraper', [placeRow({
+          place_id: 'os-huawei', name: 'Huawei Technologies', site: undefined,
+          phone: '+86 755 2878 0808', full_address: 'Huawei Base, Shenzhen',
+        })]),
+      ],
+    })
+    expect(decision.duplicateGroups).toHaveLength(1)
+    expect(decision.duplicateGroups[0]!.candidateIds).toHaveLength(2)
+  })
+
+  it('does not count two weak keys from one provider as independent evidence', () => {
+    const decision = produced({
+      responses: [response('directory', 'outscraper', [
+        placeRow({ place_id: 'one-source-1', name: '华为技术有限公司', site: undefined, phone: '+86 755 2878 0808', full_address: 'Huawei Base, Shenzhen' }),
+        placeRow({ place_id: 'one-source-2', name: 'Huawei Technologies', site: undefined, phone: '+86 755 2878 0808', full_address: 'Huawei Base, Shenzhen' }),
+      ])],
+    })
+    expect(decision.duplicateGroups).toEqual([])
+    expect(decision.possibleDuplicateGroups.length).toBeGreaterThan(0)
+    expect(decision).toHaveProperty('manualReviewSignals')
+    expect((decision as unknown as { manualReviewSignals: unknown[] }).manualReviewSignals.length).toBeGreaterThan(0)
+    expect((decision as unknown as { manualReviewSignals: unknown[] }).manualReviewSignals).toHaveLength(1)
   })
 })
 

@@ -31,6 +31,8 @@ handoffs:
 
 Fail closed on missing provider configuration, exhausted budget, challenge, rate limit, or unverifiable response ownership. Never fabricate live results.
 
+Read `possibleDuplicateGroups` as unresolved identity work, not as an informational appendix. Emit one `manualReviewSignals` entry with reason code `POSSIBLE_DUPLICATE_REQUIRES_REVIEW` for every group that lacks either an explicit company-owned registrable domain or two different structured weak facts corroborated by independent providers. A company name is only a weak signal and must never promote or demote an identity assertion by itself.
+
 ## Output
 
-Return deduplicable candidate companies, discovery evidence, provider usage, and the identity-verification handoff.
+Return deduplicable candidate companies, discovery evidence, provider usage, explicit manual-review signals, and the identity-verification handoff.

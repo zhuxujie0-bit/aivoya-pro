@@ -182,8 +182,8 @@ describe('deduplicable, not deduplicated', () => {
   it('prefers the website domain as the key when one is available', () => {
     const decision = discoverBuyerCandidates(input({
       responses: [placeResponse([
-        placeRow({ place_id: 'p1', name: 'Acme HVAC Supply', site: 'https://www.acme.example/' }),
-        placeRow({ place_id: 'p2', name: 'Acme Heating and Cooling', site: 'https://acme.example/branch' }),
+        placeRow({ place_id: 'p1', name: 'Acme HVAC Supply', site: 'https://www.acme.example/', company_domain: 'acme.example' }),
+        placeRow({ place_id: 'p2', name: 'Acme Heating and Cooling', site: 'https://acme.example/branch', company_domain: 'acme.example' }),
       ])],
     }))
     if (decision.status === 'STOPPED') expect.unreachable('expected candidates')

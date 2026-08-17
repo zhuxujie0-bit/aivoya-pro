@@ -115,6 +115,13 @@ export const lieyingDuplicateGroupSchema = z.object({
   candidateIds: z.array(identifierSchema).min(2).max(1_000),
 }).strict()
 
+export const lieyingManualReviewSignalSchema = z.object({
+  reasonCode: z.literal('POSSIBLE_DUPLICATE_REQUIRES_REVIEW'),
+  dedupKey: shortTextSchema,
+  candidateIds: z.array(identifierSchema).min(2).max(1_000),
+  detail: shortTextSchema,
+}).strict()
+
 export const lieyingProviderUsageSchema = z.object({
   providerId: identifierSchema,
   familyId: identifierSchema,
@@ -154,6 +161,8 @@ const discoveryOutcomeBaseSchema = z.object({
    * treating weak agreement as proof.
    */
   possibleDuplicateGroups: z.array(lieyingDuplicateGroupSchema).max(10_000),
+  /** Concrete manual work emitted for every possible group that cannot be upgraded safely. */
+  manualReviewSignals: z.array(lieyingManualReviewSignalSchema).max(10_000),
   /** Exclusion entries that matched no candidate. Reported so a broken exclusion is not silent. */
   unmatchedExclusions: z.array(shortTextSchema).max(1_000),
   providerUsage: z.array(lieyingProviderUsageSchema).min(1).max(100),
