@@ -134,6 +134,32 @@ describe('OpenAiCompatibleLlmProvider', () => {
       maxInputCharacters: 1_000, maxOutputTokens: 100,
     })).toThrow(/base URL/i)
   })
+  it('passes vendor fields through and refuses ones that would change what is being asked', async () => {
+    // A reasoning model that thinks unless told not to needs somewhere to be told, and the switch is
+    // named differently at every vendor.
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ finish_reason: 'stop', message: { content: '{"entries":[]}', refusal: null } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    }), { status: 200 }))
+    const provider = new OpenAiCompatibleLlmProvider({
+      baseUrl: 'https://llm.invalid/v1', apiKey: 'secret', model: 'model', timeoutMs: 1_000,
+      maxInputCharacters: 1_000, maxOutputTokens: 100, fetch: fetcher,
+      vendorRequestFields: { thinking: { type: 'disabled' } },
+    })
+    await provider.completeStructured(input, context())
+    const sent = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))
+    expect(sent.thinking).toEqual({ type: 'disabled' })
+    expect(sent.response_format.json_schema.strict).toBe(true)
+
+    // Refused when the provider is constructed, not when a request is sent: a schema that could be
+    // overwritten from configuration would leave every type in this package claiming a guarantee it
+    // no longer has.
+    expect(() => new OpenAiCompatibleLlmProvider({
+      baseUrl: 'https://llm.invalid/v1', apiKey: 'secret', model: 'model', timeoutMs: 1_000,
+      maxInputCharacters: 1_000, maxOutputTokens: 100,
+      vendorRequestFields: { response_format: { type: 'text' } },
+    })).toThrow(/response_format/)
+  })
 })
 
 function createProvider(fetcher: typeof fetch, overrides: { timeoutMs?: number; maxInputCharacters?: number } = {}) {

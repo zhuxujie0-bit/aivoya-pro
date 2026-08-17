@@ -35,7 +35,9 @@
           "fingerprint": "831b4fa6d5fb5e12535ce5f434c5310a22a86afbd25c13eef541bcdb8a8fa475",
           "role": "QUALIFICATION",
           "state": "CURRENT",
-          "evidenceIds": ["evidence-revise-stopped"]
+          "evidenceIds": [
+            "evidence-revise-stopped"
+          ]
         }
       ],
       "renderBlocks": [
@@ -45,7 +47,9 @@
           "text": "A stopped revised body.",
           "provenance": "VERSIONED_TEMPLATE",
           "claimIds": [],
-          "evidenceIds": ["evidence-revise-stopped"]
+          "evidenceIds": [
+            "evidence-revise-stopped"
+          ]
         }
       ],
       "attachments": [],
@@ -53,27 +57,55 @@
       "template": {
         "id": "template-1",
         "version": "template/1",
-        "fingerprint": "dae1a374ddaefa22ba8c71598ad98c02147631f5867f0ed3386ea06e5d8d8d4b"
+        "fingerprint": "21065f3411a6e7172d95f9a56877f5a0d7bc6fb524c5bcd6abc5df43f1a6ef81"
       },
       "rendererVersion": "renderer/1",
-      "authorizationEvidenceIds": ["evidence-revise-stopped"],
+      "authorizationEvidenceIds": [
+        "evidence-revise-stopped"
+      ],
       "subject": "A concise introduction",
       "bindingEvidence": {
-        "audienceEvidenceIds": ["evidence-revise-stopped"],
-        "channelEvidenceIds": ["evidence-revise-stopped"],
-        "scheduleEvidenceIds": ["evidence-revise-stopped"],
-        "templateEvidenceIds": ["evidence-revise-stopped"],
-        "attachmentEvidenceIds": ["evidence-revise-stopped"],
-        "predecessorEvidenceIds": ["evidence-revise-stopped"]
+        "audienceEvidenceIds": [
+          "evidence-revise-stopped"
+        ],
+        "channelEvidenceIds": [
+          "evidence-revise-stopped"
+        ],
+        "scheduleEvidenceIds": [
+          "evidence-revise-stopped"
+        ],
+        "templateEvidenceIds": [
+          "evidence-revise-stopped"
+        ],
+        "attachmentEvidenceIds": [
+          "evidence-revise-stopped"
+        ],
+        "predecessorEvidenceIds": [
+          "evidence-revise-stopped"
+        ]
       },
-      "fingerprint": "b49bea6b51c64ca690ab70acb923593c014640e961d08c6d265636613e1fea1f"
+      "fingerprint": "457dcceee492f8bc444ee5b5d68a4fdca3fca2ee36001028b73f84f91c287f84"
     },
     "claimBundle": {
       "bundleId": "claims-1",
       "tenantId": "11111111-1111-4111-8111-111111111111",
       "version": "zhibi-approved-claim-bundle/v1",
       "claims": [],
-      "fingerprint": "d057a9d7708663942298023752e6aed051c60dc137f5b0d7c186c2e9381f58dc"
+      "fingerprint": "d057a9d7708663942298023752e6aed051c60dc137f5b0d7c186c2e9381f58dc",
+      "approval": {
+        "reviewRecordId": "review-claims-1",
+        "approvedBy": "fixture-reviewer@example.com",
+        "approvedAt": "2026-08-01T00:00:00.000Z",
+        "contentFingerprint": "d057a9d7708663942298023752e6aed051c60dc137f5b0d7c186c2e9381f58dc",
+        "reviewerType": "HUMAN",
+        "authenticated": true,
+        "authenticationEvidenceId": "human-review-fixture-1",
+        "signature": {
+          "algorithm": "Ed25519",
+          "keyId": "zhibi-fixture-review-key",
+          "value": "8eroOMpYJqEuKXpPRNS8P2jd3/L1+Iqc3H2hTl9U5bvZigd4PLC2mlA0bYZLKtnnWB27yS82MIv0ovH3ZJ5cCw=="
+        }
+      }
     },
     "upstreamArtifacts": [
       {
@@ -106,7 +138,9 @@
           "text": "Original completed body.",
           "provenance": "VERSIONED_TEMPLATE",
           "claimIds": [],
-          "evidenceIds": ["evidence-revise-stopped"]
+          "evidenceIds": [
+            "evidence-revise-stopped"
+          ]
         }
       ],
       "usedClaims": [],
@@ -120,8 +154,12 @@
         "version": "zhibi-approved-claim-bundle/v1",
         "fingerprint": "d057a9d7708663942298023752e6aed051c60dc137f5b0d7c186c2e9381f58dc"
       },
-      "citationIds": ["evidence-revise-stopped"],
-      "evidenceIds": ["evidence-revise-stopped"],
+      "citationIds": [
+        "evidence-revise-stopped"
+      ],
+      "evidenceIds": [
+        "evidence-revise-stopped"
+      ],
       "audience": {
         "buyerId": "buyer-1",
         "companyId": "company-1",
@@ -145,16 +183,30 @@
           "fingerprint": "da1bb5ffb6d1eb1ee24d55233c7b8dc00902857a37e2aa2faa3c9cb33688b174",
           "role": "QUALIFICATION",
           "state": "CURRENT",
-          "evidenceIds": ["evidence-revise-stopped"]
+          "evidenceIds": [
+            "evidence-revise-stopped"
+          ]
         }
       ],
-      "authorizationEvidenceIds": ["evidence-revise-stopped"],
+      "authorizationEvidenceIds": [
+        "evidence-revise-stopped"
+      ],
       "bindingEvidence": {
-        "audienceEvidenceIds": ["evidence-revise-stopped"],
-        "channelEvidenceIds": ["evidence-revise-stopped"],
-        "scheduleEvidenceIds": ["evidence-revise-stopped"],
-        "templateEvidenceIds": ["evidence-revise-stopped"],
-        "attachmentEvidenceIds": ["evidence-revise-stopped"],
+        "audienceEvidenceIds": [
+          "evidence-revise-stopped"
+        ],
+        "channelEvidenceIds": [
+          "evidence-revise-stopped"
+        ],
+        "scheduleEvidenceIds": [
+          "evidence-revise-stopped"
+        ],
+        "templateEvidenceIds": [
+          "evidence-revise-stopped"
+        ],
+        "attachmentEvidenceIds": [
+          "evidence-revise-stopped"
+        ],
         "predecessorEvidenceIds": []
       },
       "predecessorRef": null,
@@ -186,8 +238,12 @@
       "predecessorNativeFingerprint": "a9be30e2491eac41a4eb50a370365e53ff4078c0ad5212f63c5564c1787bda84",
       "predecessorSubjectFingerprint": "eb7d111c43cbc912a3a931b8aeb0be7eee0d8aecbcd786960be37da14a17576d",
       "source": "HUMAN_REVIEW",
-      "reasons": ["HIDDEN_TRACKING"],
-      "evidenceIds": ["evidence-revise-stopped"],
+      "reasons": [
+        "HIDDEN_TRACKING"
+      ],
+      "evidenceIds": [
+        "evidence-revise-stopped"
+      ],
       "conflicts": false,
       "fingerprint": "2e9d5f09635e52cc26d95782d0c6a43c9c6dc2cee6515ec0ff73f342409048bb"
     },
@@ -199,10 +255,35 @@
           "reviewId": "review-revise-stopped",
           "contentNativeFingerprint": "a9be30e2491eac41a4eb50a370365e53ff4078c0ad5212f63c5564c1787bda84",
           "state": "REJECTED",
-          "evidenceIds": ["evidence-revise-stopped"]
+          "evidenceIds": [
+            "evidence-revise-stopped"
+          ]
         }
       ],
       "fingerprint": "a8dcb260461470cef345f9f4997b24c32d2dd57643f9ebfdb0b9ac1c31dc2bb6"
+    },
+    "template": {
+      "id": "template-1",
+      "version": "template/1",
+      "subject": "A concise introduction",
+      "greeting": "Hello team,",
+      "contextLead": "A {{summary}} body.",
+      "callToAction": "Would a short call next week help?",
+      "fingerprint": "21065f3411a6e7172d95f9a56877f5a0d7bc6fb524c5bcd6abc5df43f1a6ef81",
+      "approval": {
+        "reviewRecordId": "review-template-1",
+        "approvedBy": "fixture-reviewer@example.com",
+        "approvedAt": "2026-08-01T00:00:00.000Z",
+        "contentFingerprint": "21065f3411a6e7172d95f9a56877f5a0d7bc6fb524c5bcd6abc5df43f1a6ef81",
+        "reviewerType": "HUMAN",
+        "authenticated": true,
+        "authenticationEvidenceId": "human-review-fixture-1",
+        "signature": {
+          "algorithm": "Ed25519",
+          "keyId": "zhibi-fixture-review-key",
+          "value": "JL3eZW/6zh8+aipud1AzHH9Lvbp5yJOH/1VkqBLcik+nFDBVNNSKj5cRM8uuMya14B+jzl4+Yxn+8Z8BUxmzDQ=="
+        }
+      }
     }
   },
   "evidenceRefs": [

@@ -15,6 +15,46 @@ import { validateZhiyinQualifyInputSemantics, validateZhiyinQualifyOutputSemanti
 
 const packageRoot = path.resolve(import.meta.dirname, "..")
 
+function publicSemanticHash(value) {
+  const setKeys = new Set(["authorizationEvidenceIds", "evidenceIds", "claimIds", "sourceArtifactIds", "attachments", "sourceLineage", "usedClaims", "reviews"])
+  const camel = (item) => {
+    if (Array.isArray(item)) return item.map(camel)
+    if (!item || typeof item !== "object") return item
+    return Object.fromEntries(Object.entries(item).map(([key, nested]) => [key.replace(/_([a-z])/g, (_match, letter) => letter.toUpperCase()), camel(nested)]))
+  }
+  const canonical = (item, parentKey = "") => {
+    if (Array.isArray(item)) {
+      const values = item.map((nested) => canonical(nested))
+      return setKeys.has(parentKey) ? values.sort((left, right) => JSON.stringify(left) < JSON.stringify(right) ? -1 : JSON.stringify(left) > JSON.stringify(right) ? 1 : 0) : values
+    }
+    if (!item || typeof item !== "object") return item
+    return Object.fromEntries(Object.keys(item).sort().map((key) => [key, canonical(item[key], key)]))
+  }
+  return createHash("sha256").update(JSON.stringify(canonical(camel(value)))).digest("hex")
+}
+
+function publicRevisionSnapshot(artifact) {
+  return {
+    channel: artifact.channel,
+    language: artifact.language,
+    subject: artifact.subject,
+    body: artifact.body,
+    render_blocks: artifact.render_blocks,
+    used_claim_ids: (artifact.used_claims ?? []).map(({ id }) => id).sort(),
+    audience_hash: artifact.audience?.audience_hash,
+    schedule_constraint_hash: artifact.schedule_constraint_hash,
+    attachments: artifact.attachments,
+    template_fingerprint: artifact.template?.fingerprint,
+    renderer_version: artifact.renderer_version,
+    source_lineage_hash: publicSemanticHash(artifact.source_lineage),
+    authorization_evidence_hash: publicSemanticHash(artifact.authorization_evidence_ids),
+    claim_bundle_fingerprint: artifact.claim_bundle_ref?.fingerprint,
+    intent_fingerprint: artifact.intent_ref?.fingerprint,
+    feedback_fingerprint: artifact.revision_binding?.feedback?.fingerprint ?? publicSemanticHash(null),
+    review_history_fingerprint: artifact.revision_binding?.review_history_fingerprint ?? publicSemanticHash(null),
+  }
+}
+
 async function withContractCopy(run) {
   const root = await mkdtemp(path.join(os.tmpdir(), "aivoya-agent-contracts-"))
   await cp(path.join(packageRoot, "agents"), path.join(root, "agents"), { recursive: true })
