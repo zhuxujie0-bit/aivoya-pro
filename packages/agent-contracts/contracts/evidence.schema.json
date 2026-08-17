@@ -9,6 +9,11 @@
       "required": ["id", "source_type", "source_id", "claim", "captured_at", "confidence"],
       "properties": {
         "id": { "type": "string", "minLength": 1 },
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "reference_kind": {
+          "type": "string",
+          "enum": ["knowledge_evidence", "canonical_external", "legacy_scoped", "interaction_event", "human_review"]
+        },
         "source_type": {
           "enum": ["trade", "public_business", "public_web", "contact_provider", "email_verifier", "tenant_document", "human", "interaction_event"]
         },
@@ -17,7 +22,8 @@
         "captured_at": { "type": "string", "format": "date-time" },
         "observed_at": { "type": "string", "format": "date-time" },
         "expires_at": { "type": "string", "format": "date-time" },
-        "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "critical": { "type": "boolean" }
       }
     },
     "evidence_refs": {
