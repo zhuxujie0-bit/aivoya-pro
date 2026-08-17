@@ -215,6 +215,12 @@ export const deduplicationKeySchema = z.enum(['CANONICAL_COMPANY_ID', 'DOMAIN', 
  */
 export const discoverySourceSchema = z.enum(['TRADE_RECORD', 'PUBLIC_REGISTRY'])
 
+export const buyerSearchRequiredCapabilitySchema = z.enum([
+  'STRUCTURED_EXCLUSIONS',
+  'SOURCE_SEPARATED_QUERIES',
+  'SELECTABLE_DEDUPLICATION',
+])
+
 const queryFamilySchema = z.object({
   type: z.enum(['EXACT', 'SYNONYM', 'HS_CODE', 'CATEGORY', 'REGIONAL']),
   terms: z.array(textSchema).min(1).max(500),
@@ -255,6 +261,7 @@ export const buyerSearchStrategySchema = z.object({
   evidenceRefs: evidenceRefsSchema,
   budgets: budgetsSchema,
   deduplicationKeys: z.array(deduplicationKeySchema).min(1).max(20),
+  requiredCapabilities: z.array(buyerSearchRequiredCapabilitySchema).min(1).max(20).optional(),
 }).strict().superRefine((value, context) => {
   if (value.executionMode === 'EXECUTABLE' && (
     value.evidenceRefs.length === 0 ||

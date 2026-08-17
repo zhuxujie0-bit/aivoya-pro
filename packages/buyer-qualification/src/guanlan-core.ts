@@ -27,6 +27,7 @@ import {
   type MarketSearchEvidenceDescriptor,
 } from './market-search-strategy.js'
 import type { ProductQualificationProfile } from './product-qualification-profile.js'
+import { sameCountry } from './country-identity.js'
 
 type InputPayload = GuanlanSkillInput
 type InputWithProfile = InputPayload & {
@@ -126,18 +127,21 @@ function design(
   const queryTerms = terms.length > 0 ? terms : profile.identity.aliases.value ?? [profile.identity.canonicalName.value ?? '']
   // The plan must not target markets the product profile excludes; a target
   // definition broader than the manual stops compilation.
-  const profileExcludedMarkets = new Set([...(profile.markets.excludedCountries.value ?? []), ...(profile.disqualifiers.unsupportedMarkets.value ?? [])])
-  if (brief.targetGeographies.some((geo) => profileExcludedMarkets.has(geo))) {
+  const profileExcludedMarkets = [...(profile.markets.excludedCountries.value ?? []), ...(profile.disqualifiers.unsupportedMarkets.value ?? [])]
+  if (brief.targetGeographies.some((geo) => profileExcludedMarkets.some((excluded) => sameCountry(geo, excluded)))) {
     return stopped(input.skillId, 'SEARCH_SCOPE_EXCEEDS_PROFILE', ['search plan targets geographies the product profile excludes'])
+  }
+  if (brief.targetGeographies.some((target) => brief.excludedGeographies.some((excluded) => sameCountry(target, excluded)))) {
+    return stopped(input.skillId, 'SEARCH_SCOPE_CONTRADICTORY', ['search plan targets and excludes the same geography'])
   }
   // Obvious intermediaries (traders, platforms, logistics providers) are
   // excluded unless the profile explicitly targets them, alongside every
   // buyer type the manual already excludes. A plan that ends up excluding no
   // intermediary at all is stopped.
-  const targetedTypes = new Set([...(profile.buyerTargeting.preferredArchetypes.value ?? []), ...(profile.buyerTargeting.acceptableArchetypes.value ?? [])])
+  const targetedTypes = new Set([...(profile.buyerTargeting.preferredArchetypes.value ?? []), ...(profile.buyerTargeting.acceptableArchetypes.value ?? [])].map(normalizeBuyerType))
   const excludedIntermediaries = [...new Set([
-    ...(profile.buyerTargeting.excludedArchetypes.value ?? []),
-    ...(profile.disqualifiers.incompatibleBuyerTypes.value ?? []),
+    ...(profile.buyerTargeting.excludedArchetypes.value ?? []).map(normalizeBuyerType),
+    ...(profile.disqualifiers.incompatibleBuyerTypes.value ?? []).map(normalizeBuyerType),
     ...OBVIOUS_INTERMEDIARY_TYPES.filter((type) => !targetedTypes.has(type)),
   ])].sort(compareStable)
   if (excludedIntermediaries.length === 0) {
@@ -189,6 +193,7 @@ function design(
     evidenceRefs: brief.evidenceRefs,
     budgets: { maxResults: input.policy.maxResults, maxProviderCalls: input.policy.maxProviderCalls, maxCredits: input.policy.maxCredits },
     deduplicationKeys,
+    requiredCapabilities: ['STRUCTURED_EXCLUSIONS', 'SOURCE_SEPARATED_QUERIES', 'SELECTABLE_DEDUPLICATION'],
   }
   const strategy = createBuyerSearchStrategy({ profile, marketBrief: brief, evidence: [...evidence.values()], asOf: input.asOf, version: strategyVersion, freshness: freshnessFor(input.asOf, evidence, input.policy.freshnessWindowDays), draft })
   return result('guanlan/design-buyer-search', 'completed', { kind: 'strategy', strategy }, evidenceRefs(evidence), ['lieying/discover-buyers'])
@@ -317,6 +322,10 @@ function compareStable(left: string, right: string): number {
     if (difference !== 0) return difference
   }
   return left.length - right.length
+}
+
+function normalizeBuyerType(value: string): string {
+  return value.trim().toUpperCase()
 }
 
 const GUANLAN_TELEMETRY = {

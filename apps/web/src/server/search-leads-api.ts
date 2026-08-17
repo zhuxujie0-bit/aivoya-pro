@@ -2140,6 +2140,9 @@ function parseSearchJobInputResult(value: unknown): { ok: true; input: SearchJob
   const body = recordValue(value)
   const query = cleanString(body.query)
   if (!query) return { ok: false, error: providerError("task3", "validation_failed", "Search query is required.", false) }
+  if (/(?:^|\s|\|)(?:include|exclude|not):/i.test(query)) {
+    return { ok: false, error: providerError("task3", "validation_failed", "Structured search controls are not supported inside the free-text query; use downstream screening or manual review.", false) }
+  }
   return {
     ok: true,
     input: {

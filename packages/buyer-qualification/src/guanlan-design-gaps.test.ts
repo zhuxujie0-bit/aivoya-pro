@@ -185,6 +185,16 @@ describe('design-buyer-search plan gaps', () => {
     expect(registry.some((family) => family.terms.includes('industrial filter'))).toBe(true)
   })
 
+  it('declares the downstream capabilities required to honor the strategy', () => {
+    const profile = makeProfile()
+    const strategy = strategyOf(designWith(profile, makeBrief(profile)))
+    expect(strategy.requiredCapabilities).toEqual([
+      'SELECTABLE_DEDUPLICATION',
+      'SOURCE_SEPARATED_QUERIES',
+      'STRUCTURED_EXCLUSIONS',
+    ])
+  })
+
   it('escalates to review when no HS code is available for the trade-record group', () => {
     const profile = makeProfile({
       identity: {
@@ -196,5 +206,57 @@ describe('design-buyer-search plan gaps', () => {
     const result = designWith(profile, brief)
     expect(result.status).toBe('needs_review')
     expect(result.data.kind).toBe('strategy_review')
+  })
+
+  it.each([
+    ['code versus English name', ['IR'], ['Iran']],
+    ['case-insensitive code', ['IR'], ['ir']],
+    ['simplified versus traditional Chinese name', ['中国'], ['中國']],
+  ])('stops excluded geography represented as %s', (_label, excluded, target) => {
+    const profile = makeProfile({
+      markets: {
+        ...baseProfileDraft.markets,
+        excludedCountries: { state: 'OBSERVED', value: excluded, evidenceRefs: ['ev-profile'], reason: 'policy' },
+      },
+      disqualifiers: {
+        ...baseProfileDraft.disqualifiers,
+        unsupportedMarkets: { state: 'OBSERVED', value: excluded, evidenceRefs: ['ev-profile'], reason: 'policy' },
+      },
+    })
+    const result = designWith(profile, makeBrief(profile, { targetGeographies: target }))
+    expect(result).toMatchObject({ status: 'stopped', data: { kind: 'stopped', reasonCode: 'SEARCH_SCOPE_EXCEEDS_PROFILE' } })
+  })
+
+  it('treats targeted intermediary types case-insensitively when applying the stop condition', () => {
+    const profile = makeProfile({
+      buyerTargeting: {
+        preferredArchetypes: { state: 'OBSERVED', value: ['distributor', 'trader', 'platform', 'logistics'], evidenceRefs: ['ev-profile'], reason: 'policy' },
+        acceptableArchetypes: { state: 'UNKNOWN', evidenceRefs: [], reason: 'not assessed' },
+        excludedArchetypes: { state: 'UNKNOWN', evidenceRefs: [], reason: 'not assessed' },
+      },
+      disqualifiers: {
+        ...baseProfileDraft.disqualifiers,
+        incompatibleBuyerTypes: { state: 'UNKNOWN', evidenceRefs: [], reason: 'not assessed' },
+      },
+    })
+    const result = designWith(profile, makeBrief(profile))
+    expect(result).toMatchObject({ status: 'stopped', data: { kind: 'stopped', reasonCode: 'INTERMEDIARY_EXCLUSION_MISSING' } })
+  })
+
+  it('stops a self-contradictory target and excluded geography overlap', () => {
+    const profile = makeProfile()
+    const result = designWith(profile, makeBrief(profile, { targetGeographies: ['DE'], excludedGeographies: ['de'] }))
+    expect(result).toMatchObject({ status: 'stopped', data: { kind: 'stopped', reasonCode: 'SEARCH_SCOPE_CONTRADICTORY' } })
+  })
+
+  it('keeps the brief fingerprint stable when a search term is repeated with different case', () => {
+    const profile = makeProfile()
+    const baseline = makeBrief(profile, {
+      vocabulary: { ...baseBriefDraft.vocabulary, exactTerms: ['filter', 'pump'] },
+    })
+    const withCaseDuplicate = makeBrief(profile, {
+      vocabulary: { ...baseBriefDraft.vocabulary, exactTerms: ['pump', 'Filter', 'filter'] },
+    })
+    expect(withCaseDuplicate.fingerprint).toBe(baseline.fingerprint)
   })
 })

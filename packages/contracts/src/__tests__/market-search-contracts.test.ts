@@ -185,6 +185,12 @@ describe('market/search strategy contracts', () => {
     expect(parsed.queryFamilies.map((family) => family.type)).toEqual(['EXACT', 'SYNONYM', 'HS_CODE', 'CATEGORY', 'REGIONAL'])
   })
 
+  it('carries closed required downstream capabilities and rejects invented capabilities', () => {
+    const requiredCapabilities = ['STRUCTURED_EXCLUSIONS', 'SOURCE_SEPARATED_QUERIES', 'SELECTABLE_DEDUPLICATION']
+    expect(buyerSearchStrategySchema.parse({ ...baseStrategy, requiredCapabilities }).requiredCapabilities).toEqual(requiredCapabilities)
+    expect(buyerSearchStrategySchema.safeParse({ ...baseStrategy, requiredCapabilities: ['FREE_TEXT_EXCLUSION_MAGIC'] }).success).toBe(false)
+  })
+
   it('accepts a signal change proposal without activating it', () => {
     const parsed = marketSignalChangeProposalSchema.parse({
       schemaVersion: 'market-signal-change-proposal/v1',
