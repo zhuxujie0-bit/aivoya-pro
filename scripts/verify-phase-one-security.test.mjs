@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import {
   changedPhaseOneWebFiles,
   formatSecurityViolations,
+  resolvePhaseOneBaseRef,
   scanSecuritySnapshot,
   trackedSecurityFiles,
   verifyPhaseOneSecurity,
@@ -755,4 +756,32 @@ test('current repository security smoke and exact package script', async () => {
   assert.equal(result.violationCount, 0)
   const packageJson = JSON.parse(await readFile(path.join(repositoryRoot, 'package.json'), 'utf8'))
   assert.equal(packageJson.scripts['verify:phase-one:security'], 'node scripts/verify-phase-one-security.mjs')
+})
+
+test('base ref resolution prefers env var, then legacy branch, then fork point with main', async () => {
+  const root = await initGitRepo()
+  await put(root, 'apps/web/src/base.ts', 'base\n')
+  execFileSync('git', ['add', '.'], { cwd: root })
+  execFileSync('git', ['commit', '-qm', 'base'], { cwd: root })
+  execFileSync('git', ['branch', '-M', 'main'], { cwd: root })
+  execFileSync('git', ['checkout', '-qb', 'feature'], { cwd: root })
+  await put(root, 'apps/web/src/feature.ts', 'feature\n')
+  execFileSync('git', ['add', '.'], { cwd: root })
+  execFileSync('git', ['commit', '-qm', 'feature work'], { cwd: root })
+
+  const forkPoint = execFileSync('git', ['merge-base', 'HEAD', 'main'], { cwd: root, encoding: 'utf8' }).trim()
+  assert.equal(resolvePhaseOneBaseRef(root, ''), forkPoint)
+  assert.equal(resolvePhaseOneBaseRef(root, 'custom/explicit-ref'), 'custom/explicit-ref')
+
+  execFileSync('git', ['branch', 'feat/phase-0-core-foundation'], { cwd: root })
+  assert.equal(resolvePhaseOneBaseRef(root, ''), 'feat/phase-0-core-foundation')
+})
+
+test('base ref resolution fails closed when env, legacy branch, main, and origin/main all miss', async () => {
+  const root = await initGitRepo()
+  await put(root, 'a.ts', 'x\n')
+  execFileSync('git', ['add', '.'], { cwd: root })
+  execFileSync('git', ['commit', '-qm', 'base'], { cwd: root })
+  execFileSync('git', ['branch', '-M', 'trunkless'], { cwd: root })
+  assert.throws(() => resolvePhaseOneBaseRef(root, ''), /SECURITY_BASE_REF_INVALID/u)
 })

@@ -190,7 +190,29 @@ export async function runPortableAgentCli(
 // Everything above this point already routes output through the injected
 // PortableAgentCliIo port, so this composition root is the only place that
 // touches a stream directly.
+//
+// Direct stream writes lose one thing `console.*` provided for free:
+// tolerance for a reader that closes the pipe early. A closed pipe surfaces
+// as EPIPE on the stream's error event, and with no listener Node treats it
+// as an uncaught error. Measured on Node v24.16.0 (200k lines | head -2):
+//
+//   write style           | exit code | stderr
+//   ----------------------+-----------+---------------------------------
+//   console.*             | 0         | 0 bytes
+//   direct stream writes  | 1         | 1189-byte uncaught error stack
+//
+// So each process stream gets an error listener: EPIPE means the reader left
+// and is ignored; any other error is rethrown. Do not remove these handlers.
+export function ignorePipeClosureErrors(stream: NodeJS.WritableStream): void {
+  stream.on('error', (error: NodeJS.ErrnoException) => {
+    if (error && error.code === 'EPIPE') return
+    throw error
+  })
+}
+
 async function main(): Promise<void> {
+  ignorePipeClosureErrors(process.stdout)
+  ignorePipeClosureErrors(process.stderr)
   process.exitCode = await runPortableAgentCli(process.argv.slice(2), {
     stdout: (line) => { process.stdout.write(`${line}\n`) },
     stderr: (line) => { process.stderr.write(`${line}\n`) },

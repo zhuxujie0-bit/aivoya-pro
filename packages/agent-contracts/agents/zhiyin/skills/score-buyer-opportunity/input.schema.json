@@ -14,20 +14,237 @@
             "profile_artifact",
             "company_identity_ref",
             "company_identity_artifact",
-            "qualification_input"
+            "qualification_input",
+            "buyer",
+            "source_evidence"
           ],
           "properties": {
             "profile_ref": { "$ref": "#/$defs/profile_ref" },
             "profile_artifact": { "$ref": "#/$defs/profile_artifact" },
             "company_identity_ref": { "$ref": "#/$defs/company_identity_ref" },
             "company_identity_artifact": { "$ref": "#/$defs/company_identity_artifact" },
-            "qualification_input": { "$ref": "https://aivoya.local/agent-contracts/zhiyin-buyer-opportunity-score.schema.json#/$defs/canonicalInput" }
+            "qualification_input": { "$ref": "#/$defs/derivation_input" },
+            "buyer": { "$ref": "#/$defs/buyer" },
+            "source_evidence": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 5000,
+              "items": { "$ref": "#/$defs/source_evidence" }
+            }
           }
         }
       }
     }
   ],
   "$defs": {
+    "derivation_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tenantId",
+        "companyId",
+        "productId",
+        "productQualificationProfileVersion",
+        "productQualificationProfileFingerprint",
+        "evaluatedAt",
+        "evidence"
+      ],
+      "properties": {
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "companyId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "productQualificationProfileVersion": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productQualificationProfileFingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "evaluatedAt": { "type": "string", "format": "date-time" },
+        "evidence": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": { "$ref": "https://aivoya.local/agent-contracts/zhiyin-buyer-opportunity-score.schema.json#/$defs/evaluatorEvidence" }
+        },
+        "signals": { "$ref": "https://aivoya.local/agent-contracts/zhiyin-buyer-opportunity-score.schema.json#/$defs/canonicalInput/properties/signals" }
+      }
+    },
+    "evidence_key": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "provenanced_string": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "evidenceKeys"],
+      "properties": {
+        "value": { "type": "string" },
+        "evidenceKeys": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/evidence_key" } }
+      }
+    },
+    "provenanced_string_array": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "evidenceKeys"],
+      "properties": {
+        "value": { "type": "array", "maxItems": 200, "items": { "type": "string" } },
+        "evidenceKeys": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/evidence_key" } }
+      }
+    },
+    "provenanced_boolean": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "evidenceKeys"],
+      "properties": {
+        "value": { "type": "boolean" },
+        "evidenceKeys": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/evidence_key" } }
+      }
+    },
+    "provenanced_number": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "evidenceKeys"],
+      "properties": {
+        "value": { "type": "number", "minimum": 0 },
+        "evidenceKeys": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/evidence_key" } }
+      }
+    },
+    "provenanced_date_time": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "evidenceKeys"],
+      "properties": {
+        "value": { "type": "string", "format": "date-time" },
+        "evidenceKeys": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/evidence_key" } }
+      }
+    },
+    "provenanced_email_verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "evidenceKeys"],
+      "properties": {
+        "value": { "enum": ["verified", "risky", "undeliverable", "unknown"] },
+        "evidenceKeys": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/evidence_key" } }
+      }
+    },
+    "buyer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tenantId", "buyerId", "company", "suppression"],
+      "properties": {
+        "tenantId": { "type": "string", "format": "uuid" },
+        "buyerId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "leadId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "company": { "$ref": "#/$defs/buyer_company" },
+        "trade": { "$ref": "#/$defs/buyer_trade" },
+        "contact": { "$ref": "#/$defs/buyer_contact" },
+        "suppression": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "channel", "evidenceKey"],
+            "properties": {
+              "kind": { "enum": ["unsubscribe", "hard_bounce", "complaint", "manual_suppression", "channel_block"] },
+              "channel": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "evidenceKey": { "$ref": "#/$defs/evidence_key" }
+            }
+          }
+        }
+      }
+    },
+    "buyer_company": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "conflicts"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "name": { "$ref": "#/$defs/provenanced_string" },
+        "aliases": { "$ref": "#/$defs/provenanced_string_array" },
+        "domain": { "$ref": "#/$defs/provenanced_string" },
+        "phone": { "$ref": "#/$defs/provenanced_string" },
+        "address": { "$ref": "#/$defs/provenanced_string" },
+        "geography": { "$ref": "#/$defs/provenanced_string" },
+        "category": { "$ref": "#/$defs/provenanced_string" },
+        "buyerType": { "$ref": "#/$defs/provenanced_string" },
+        "operatingStatus": { "$ref": "#/$defs/provenanced_string" },
+        "websiteOwned": { "$ref": "#/$defs/provenanced_boolean" },
+        "providerIdentifiers": { "$ref": "#/$defs/provenanced_string_array" },
+        "parentCompanyId": { "$ref": "#/$defs/provenanced_string" },
+        "conflicts": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["field", "severity", "resolution", "evidenceKeys", "explanation"],
+            "properties": {
+              "field": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "severity": { "enum": ["low", "medium", "high"] },
+              "resolution": { "enum": ["visible", "needs_enrichment", "irreconcilable"] },
+              "evidenceKeys": { "type": "array", "minItems": 2, "maxItems": 100, "items": { "$ref": "#/$defs/evidence_key" } },
+              "explanation": { "type": "string", "minLength": 1, "maxLength": 1000 }
+            }
+          }
+        }
+      }
+    },
+    "buyer_trade": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "matchedProductNames": { "$ref": "#/$defs/provenanced_string_array" },
+        "matchedHsCodes": { "$ref": "#/$defs/provenanced_string_array" },
+        "keywordOnlyMatch": { "$ref": "#/$defs/provenanced_boolean" },
+        "applications": { "$ref": "#/$defs/provenanced_string_array" },
+        "technicalRequirements": { "$ref": "#/$defs/provenanced_string_array" },
+        "requiredCertifications": { "$ref": "#/$defs/provenanced_string_array" },
+        "requiredMinimumOrderQuantity": { "$ref": "#/$defs/provenanced_number" },
+        "requiredAnnualVolume": { "$ref": "#/$defs/provenanced_number" },
+        "destinationGeography": { "$ref": "#/$defs/provenanced_string" },
+        "latestImportAt": { "$ref": "#/$defs/provenanced_date_time" },
+        "currentShipmentCount": { "$ref": "#/$defs/provenanced_number" },
+        "previousShipmentCount": { "$ref": "#/$defs/provenanced_number" },
+        "replenishmentCadenceDays": { "$ref": "#/$defs/provenanced_number" },
+        "sourcingTrigger": { "$ref": "#/$defs/provenanced_boolean" },
+        "supplierAdditions": { "$ref": "#/$defs/provenanced_number" },
+        "supplierRemovals": { "$ref": "#/$defs/provenanced_number" }
+      }
+    },
+    "buyer_contact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "fullName": { "$ref": "#/$defs/provenanced_string" },
+        "title": { "$ref": "#/$defs/provenanced_string" },
+        "employmentDomainMatch": { "$ref": "#/$defs/provenanced_boolean" },
+        "email": { "$ref": "#/$defs/provenanced_string" },
+        "phone": { "$ref": "#/$defs/provenanced_string" },
+        "linkedinUrl": { "$ref": "#/$defs/provenanced_string" },
+        "emailVerification": { "$ref": "#/$defs/provenanced_email_verification" },
+        "verifiedAt": { "$ref": "#/$defs/provenanced_date_time" },
+        "sourceCount": { "$ref": "#/$defs/provenanced_number" }
+      }
+    },
+    "source_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "tenantId", "providerId", "sourceId", "claim", "capturedAt", "confidence"],
+      "anyOf": [
+        { "required": ["canonicalId"], "properties": { "canonicalId": {} } },
+        { "required": ["legacyId"], "properties": { "legacyId": {} } }
+      ],
+      "properties": {
+        "key": { "$ref": "#/$defs/evidence_key" },
+        "tenantId": { "type": "string", "format": "uuid" },
+        "canonicalId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "legacyId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "providerId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "sourceId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "claim": { "type": "string", "minLength": 1, "maxLength": 10000 },
+        "capturedAt": { "type": "string", "format": "date-time" },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "critical": { "type": "boolean" },
+        "freshnessRequired": { "type": "boolean" }
+      }
+    },
     "profile_ref": {
       "type": "object",
       "additionalProperties": false,
@@ -46,14 +263,15 @@
     },
     "profile_artifact": {
       "type": "object",
-      "required": ["tenantId", "productId", "profileVersion", "profileFingerprint", "semanticFingerprint", "effectiveAt"],
+      "required": ["tenantId", "productId", "profileVersion", "profileFingerprint", "semanticFingerprint", "effectiveAt", "profile"],
       "properties": {
         "tenantId": { "type": "string", "format": "uuid" },
         "productId": { "type": "string", "minLength": 1, "maxLength": 256 },
         "profileVersion": { "type": "string", "minLength": 1, "maxLength": 128 },
         "profileFingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "semanticFingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-        "effectiveAt": { "type": "string", "format": "date-time" }
+        "effectiveAt": { "type": "string", "format": "date-time" },
+        "profile": { "type": "object" }
       }
     },
     "company_identity_ref": {

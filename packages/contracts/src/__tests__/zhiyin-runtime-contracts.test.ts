@@ -264,9 +264,73 @@ function scoreInput(overrides: { context?: Record<string, unknown>; data?: Recor
       companyIdentityRef: companyIdentityRef(identityArtifact),
       companyIdentityArtifact: identityArtifact,
       qualificationInput: qualificationInput(),
+      buyer: canonicalBuyerSource(),
+      sourceEvidence: [canonicalSourceEvidence()],
       ...overrides.data,
     },
     evidenceRefs: overrides.evidenceRefs ?? [{ ...envelopeEvidenceRef }],
+  }
+}
+
+function canonicalBuyerSource() {
+  const fact = <T>(value: T) => ({ value, evidenceKeys: [EVIDENCE_ID] })
+  return {
+    tenantId: TENANT,
+    buyerId: 'buyer-1',
+    company: {
+      id: COMPANY_ID,
+      name: fact('Acme Bearings'),
+      domain: fact('acme.example'),
+      phone: fact('+1 555 0100'),
+      address: fact('1 Main St'),
+      geography: fact('US'),
+      category: fact('distributor'),
+      buyerType: fact('distributor'),
+      operatingStatus: fact('operating'),
+      websiteOwned: fact(true),
+      providerIdentifiers: fact(['outscraper:1']),
+      conflicts: [],
+    },
+    trade: {
+      matchedProductNames: fact(['industrial bearing']),
+      matchedHsCodes: fact(['848210']),
+      applications: fact(['industrial motion']),
+      requiredCertifications: fact(['iso 9001']),
+      requiredMinimumOrderQuantity: fact(500),
+      requiredAnnualVolume: fact(10_000),
+      destinationGeography: fact('US'),
+      latestImportAt: fact('2026-07-20T00:00:00.000Z'),
+      currentShipmentCount: fact(24),
+      previousShipmentCount: fact(16),
+      replenishmentCadenceDays: fact(30),
+      sourcingTrigger: fact(true),
+      supplierAdditions: fact(1),
+      supplierRemovals: fact(1),
+    },
+    contact: {
+      id: 'contact-1',
+      title: fact('Procurement Director'),
+      employmentDomainMatch: fact(true),
+      email: fact('pat@acme.example'),
+      emailVerification: fact('verified'),
+      verifiedAt: fact('2026-08-01T00:00:00.000Z'),
+      sourceCount: fact(2),
+    },
+    suppression: [],
+  }
+}
+
+function canonicalSourceEvidence() {
+  return {
+    key: EVIDENCE_ID,
+    tenantId: TENANT,
+    canonicalId: EVIDENCE_ID,
+    providerId: 'importyeti',
+    sourceId: evaluatorEvidence.sourceId,
+    claim: evaluatorEvidence.claim,
+    capturedAt: evaluatorEvidence.capturedAt,
+    confidence: evaluatorEvidence.confidence,
+    critical: evaluatorEvidence.critical,
   }
 }
 
