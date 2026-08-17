@@ -28,9 +28,11 @@ import {
 export const ZHIYIN_AGENT_ID = 'zhiyin' as const
 export const ZHIYIN_SCORE_BUYER_OPPORTUNITY_SKILL_ID = 'zhiyin/score-buyer-opportunity' as const
 export const ZHIYIN_QUALIFY_BUYER_SKILL_ID = 'zhiyin/qualify-buyer' as const
+export const ZHIYIN_FORM_VALUE_HYPOTHESIS_SKILL_ID = 'zhiyin/form-value-hypothesis' as const
 export const ZHIYIN_RUNTIME_CONTRACT_VERSION = 'zhiyin-runtime/1' as const
 export const ZHIYIN_SCORE_MODULE_VERSION = 'zhiyin-score-buyer-opportunity/1' as const
 export const ZHIYIN_QUALIFY_MODULE_VERSION = 'zhiyin-qualify-buyer/1' as const
+export const ZHIYIN_VALUE_HYPOTHESIS_MODULE_VERSION = 'zhiyin-form-value-hypothesis/1' as const
 
 /** The only scoring model Zhiyin artifacts may bind to; V2 is historical-only. */
 export const ZHIYIN_QUALIFICATION_MODEL_VERSION = 'qualification-v2.1/2.1.0' as const
@@ -39,6 +41,10 @@ export const BUYER_OPPORTUNITY_SCORE_ARTIFACT_TYPE = 'buyer_opportunity_score' a
 export const BUYER_OPPORTUNITY_SCORE_SCHEMA_VERSION = 'buyer-opportunity-score/v1' as const
 export const BUYER_QUALIFICATION_ARTIFACT_TYPE = 'buyer_qualification' as const
 export const BUYER_QUALIFICATION_SCHEMA_VERSION = 'buyer-qualification/v1' as const
+export const VALUE_HYPOTHESIS_ARTIFACT_TYPE = 'value_hypothesis' as const
+export const VALUE_HYPOTHESIS_SCHEMA_VERSION = 'value-hypothesis/v1' as const
+export const VALUE_HYPOTHESIS_REVIEW_ARTIFACT_TYPE = 'value_hypothesis_review' as const
+export const VALUE_HYPOTHESIS_REVIEW_SCHEMA_VERSION = 'value-hypothesis-review/v1' as const
 
 export const ZHIYIN_PROFILE_REF_ARTIFACT_TYPE = 'product_qualification_profile_ref' as const
 export const ZHIYIN_PROFILE_REF_SCHEMA_VERSION = 'product-qualification-profile-v2-2/1' as const
@@ -403,6 +409,20 @@ export const zhiyinScoreArtifactIdentitySchema = z.object({
 }).strict()
 
 export type ZhiyinScoreArtifactIdentity = z.infer<typeof zhiyinScoreArtifactIdentitySchema>
+
+/** Identity-only view of a qualification snapshot consumed by value formation. */
+export const zhiyinQualificationArtifactIdentitySchema = z.object({
+  artifactId: z.string().regex(/^zhiyin-qualification:[a-f0-9]{64}$/, 'source qualification id must bind the qualification artifact identity'),
+  artifactType: z.literal(BUYER_QUALIFICATION_ARTIFACT_TYPE),
+  schemaVersion: z.literal(BUYER_QUALIFICATION_SCHEMA_VERSION),
+  version: z.literal(ZHIYIN_QUALIFICATION_MODEL_VERSION),
+  fingerprint: agentSha256Schema,
+  contentFingerprint: agentSha256Schema,
+  tenantId: z.string().uuid(),
+  entityId: portableIdentifierSchema,
+}).strict()
+
+export type ZhiyinQualificationArtifactIdentity = z.infer<typeof zhiyinQualificationArtifactIdentitySchema>
 
 /**
  * A non-artifact binding receipt for the score snapshot consumed by
