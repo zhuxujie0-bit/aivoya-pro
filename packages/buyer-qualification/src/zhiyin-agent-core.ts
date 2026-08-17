@@ -270,21 +270,41 @@ function derivedInputFromBoundSources(input: ZhiyinScoreBuyerOpportunityInput): 
   }
 }
 
-function identityJudgementProjection(source: {
-  score: number | null
-  coverage: number
-  confidence: number
-  components: readonly {
-    key: string
-    state: string
+/**
+ * Everything about a verified identity record that this Skill can independently derive.
+ *
+ * It used to be the numeric skeleton alone, with component explanations stripped out. A
+ * cross-family review walked a record through that had all nine components reading OBSERVED while
+ * also claiming the domain was never verified at HIGH impact, inventing evidence that supported it,
+ * and rewriting why each component scored — all of it endorsed and bound into the output. The
+ * record is a persistent credential downstream consumes, so passing contradictory content silently
+ * is an endorsement of it.
+ *
+ * What is deliberately not compared for equality: the identity Skill's warnings and unmapped facts,
+ * its evidence gaps, and its component explanations. Those come from that Skill's own evaluator, not
+ * from this one, and two evaluators construct them differently for the same honest record — so
+ * demanding equality would reject records that are perfectly correct. They are checked for
+ * self-consistency instead, which does not require knowing who wrote them.
+ */
+function identityJudgementProjection(
+  source: {
     score: number | null
-    maxScore: number
     coverage: number
     confidence: number
+    components: readonly {
+      key: string
+      state: string
+      score: number | null
+      maxScore: number
+      coverage: number
+      confidence: number
+      evidenceRefs: readonly string[]
+      ignoredEvidence: readonly { id: string; reason: string }[]
+    }[]
     evidenceRefs: readonly string[]
     ignoredEvidence: readonly { id: string; reason: string }[]
-  }[]
-}) {
+  },
+) {
   return {
     identityStrength: source.score,
     evidenceCoverage: source.coverage,
@@ -299,6 +319,8 @@ function identityJudgementProjection(source: {
       evidenceRefs: component.evidenceRefs,
       ignoredEvidence: component.ignoredEvidence,
     })),
+    supportingEvidenceIds: source.evidenceRefs,
+    ignoredEvidenceIds: source.ignoredEvidence.map(({ id }) => id),
   }
 }
 
@@ -321,7 +343,24 @@ function assertIdentityDerivationMatchesArtifact(
       evidenceRefs: component.evidenceRefs,
       ignoredEvidence: component.ignoredEvidence,
     })),
+    supportingEvidenceIds: artifactEvaluation.supportingEvidenceIds ?? [],
+    ignoredEvidenceIds: artifactEvaluation.ignoredEvidenceIds ?? [],
   }
+  // A record cannot both say a component was observed and claim a gap on that same component. This
+  // holds whichever evaluator wrote it, so it catches what equality cannot: the review walked
+  // through a record whose nine components all read OBSERVED while it also claimed, at HIGH impact,
+  // that the domain had never been verified. Scoring read it, endorsed it, and bound it into what
+  // it produced.
+  const componentStateByKey = new Map(artifactEvaluation.components.map((component) => [component.key, component.state]))
+  for (const gap of artifactEvaluation.evidenceGaps ?? []) {
+    if (componentStateByKey.get(gap.criterion as (typeof artifactEvaluation.components)[number]['key']) === 'OBSERVED') {
+      throw new ZhiyinAgentCoreError(
+        'ZHIYIN_IDENTITY_DERIVATION_MISMATCH',
+        'verified identity record claims a gap on a component it also reports as observed',
+      )
+    }
+  }
+
   const derived = identityJudgementProjection(result.dimensions.companyIdentity)
   if (agentStableStringify(derived) !== agentStableStringify(expected)
     || agentStableStringify(result.conflicts) !== agentStableStringify(artifactEvaluation.conflicts)) {

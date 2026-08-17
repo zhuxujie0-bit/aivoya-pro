@@ -126,6 +126,43 @@ describe('the declared copy cannot overrule the evidence on what is critical', (
     expect(execution.artifacts).toEqual([])
   })
 
+  it('refuses an identity record claiming a gap the derivation never found', () => {
+    // The review's attack: a record whose nine components all read OBSERVED while it also claims
+    // the domain was never verified, at HIGH impact. Scoring read it, endorsed it, and bound it
+    // into what it produced.
+    const execution = executeZhiyinScoreBuyerOpportunity(scoreInput({
+      tamperIdentityEvaluation: (evaluation) => {
+        // Named after a component the record itself reports as observed, which is what makes it a
+        // contradiction rather than merely extra information.
+        const observed = (evaluation.components as { key: string; state: string }[])
+          .find((component) => component.state === 'OBSERVED')
+        ;(evaluation.evidenceGaps as unknown[]).push({
+          criterion: observed?.key ?? 'domain_agreement',
+          state: 'UNKNOWN',
+          impact: 'HIGH',
+          reason: 'This was never verified against any source.',
+          evidenceRefs: [],
+        })
+      },
+    }))
+    expect(execution.result.status).toBe('failed')
+    expect(execution.result.data).toMatchObject({ reasonCode: 'ZHIYIN_IDENTITY_DERIVATION_MISMATCH' })
+    expect(execution.artifacts).toEqual([])
+  })
+
+  it('refuses an identity record that invents which evidence supported it', () => {
+    // Caught one gate earlier than the others: naming evidence that is not in the declared set
+    // fails the input shape before the cross-check runs. Which gate stops it matters less than that
+    // it is stopped and nothing is produced.
+    const execution = executeZhiyinScoreBuyerOpportunity(scoreInput({
+      tamperIdentityEvaluation: (evaluation) => {
+        (evaluation.supportingEvidenceIds as string[]).push('ev-sanctions-screening')
+      },
+    }))
+    expect(execution.result.status).toBe('failed')
+    expect(execution.artifacts).toEqual([])
+  })
+
   it('does not freeze the fact as non-critical for whatever replays this later', () => {
     // The frozen snapshot is what downstream qualification replays. A downgraded copy there
     // outlives the run that produced it.
@@ -146,6 +183,8 @@ interface ScoreInputOptions {
   mutateEvidence?: (evidence: CanonicalSourceEvidence[]) => void
   /** Drop the `critical` key from the declared copy of the evidence, leaving the raw source alone. */
   stripDeclaredCritical?: boolean
+  /** Rewrite the bound identity record's evaluation before it is fingerprinted. */
+  tamperIdentityEvaluation?: (evaluation: Record<string, unknown>) => void
 }
 
 function scoreInput(options: ScoreInputOptions = {}) {
@@ -169,7 +208,7 @@ function scoreInput(options: ScoreInputOptions = {}) {
     : assembly.input.evidence
   const declaredInput = { ...assembly.input, evidence: declaredEvidence }
   const evaluated = evaluateQualificationV21(declaredInput)
-  const identityArtifact = companyIdentityArtifact(evaluated)
+  const identityArtifact = companyIdentityArtifact(evaluated, options.tamperIdentityEvaluation)
   const profileArtifact = {
     adapterId: 'xiwei.product-profile-store/1',
     tenantId: TENANT,
@@ -355,7 +394,10 @@ function evidence(key: string, canonicalId: string, providerId: string, sourceId
   }
 }
 
-function companyIdentityArtifact(result: QualificationV21Result) {
+function companyIdentityArtifact(
+  result: QualificationV21Result,
+  tamper?: (evaluation: Record<string, unknown>) => void,
+) {
   const dimension = result.dimensions.companyIdentity
   const content = {
     candidateId: 'candidate-1',
@@ -388,6 +430,9 @@ function companyIdentityArtifact(result: QualificationV21Result) {
     verificationState: 'VERIFIED' as const,
     evidenceIds: ['ev-company'],
   }
+  // Tampering happens before fingerprinting, so the record stays internally consistent and its
+  // own integrity checks cannot be what catches it.
+  tamper?.(content.evaluation as unknown as Record<string, unknown>)
   const fingerprint = computeAgentCanonicalFingerprint(content)
   return {
     artifactId: `verified-company-identity:${fingerprint.slice(0, 16)}`,
