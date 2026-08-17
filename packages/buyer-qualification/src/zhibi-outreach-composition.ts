@@ -1,0 +1,205 @@
+/**
+ * Composing a first-contact message.
+ *
+ * Nothing in the system produced the message plan that the drafting Skill consumes. Paragraphs,
+ * subject lines and template choices existed only in test fixtures, so "writing" had no owner and
+ * three Skills that claim to cite approved copy had nothing to cite.
+ *
+ * The block shape the Skill already audits settles what writing means here: every block declares
+ * whether its words came from a versioned template or from an approved claim. There is no third
+ * option, and no room for prose that came from neither. So this composes by selecting and slotting.
+ * It never authors a factual sentence — an approved claim appears word for word or not at all.
+ *
+ * The consequence is that it can and does refuse. With no approved wording that speaks to the
+ * buyer's need, there is no honest offer to make, and silence is the correct output. Writing
+ * something plausible instead is the failure this step exists to prevent.
+ */
+
+export type ComposedBlockKind = 'GREETING' | 'CONTEXT' | 'PROOF' | 'CALL_TO_ACTION'
+export type ComposedBlockProvenance = 'VERSIONED_TEMPLATE' | 'APPROVED_CLAIM'
+
+export interface ComposedBlock {
+  blockId: string
+  kind: ComposedBlockKind
+  text: string
+  provenance: ComposedBlockProvenance
+  claimIds: string[]
+  evidenceIds: string[]
+}
+
+/** An approved claim, reduced to what composing needs. Resolving usability happens upstream. */
+export interface ComposableClaim {
+  claimId: string
+  text: string
+  scope: string
+  evidenceIds: string[]
+}
+
+export interface OutreachTemplate {
+  id: string
+  version: string
+  subject: string
+  greeting: string
+  contextLead: string
+  callToAction: string
+}
+
+export interface OutreachBuyer {
+  companyName: string
+  country?: string
+  /** What this buyer needs, and the evidence that says so. Without it there is nothing to open on. */
+  matchedNeed?: {
+    key: string
+    statement: string
+    evidenceIds: string[]
+  }
+}
+
+export interface OutreachCompositionInput {
+  /** Settled from the recipient upstream. An unsettled language is a stop, not a default. */
+  language: string
+  buyer: OutreachBuyer
+  seller: { companyName: string }
+  claims: ComposableClaim[]
+  template: OutreachTemplate
+}
+
+export type OutreachCompositionStopReason =
+  | 'NO_LANGUAGE'
+  | 'NO_MATCHED_NEED'
+  | 'NO_SUPPORTING_CLAIM'
+  | 'TEMPLATE_SLOT_UNFILLED'
+
+export interface OutreachCompositionStopped {
+  status: 'STOPPED'
+  reasonCode: OutreachCompositionStopReason
+  detail: string
+}
+
+export interface OutreachCompositionComposed {
+  status: 'COMPOSED'
+  language: string
+  subject: string
+  blocks: ComposedBlock[]
+  usedClaimIds: string[]
+  templateId: string
+  templateVersion: string
+  /** Evidence behind every claim used, plus the evidence behind the buyer need it opens on. */
+  evidenceIds: string[]
+}
+
+export type OutreachComposition = OutreachCompositionComposed | OutreachCompositionStopped
+
+export function composeOutreachBlocks(input: OutreachCompositionInput): OutreachComposition {
+  const language = input.language.trim()
+  if (!language) {
+    return stop('NO_LANGUAGE', 'No language was settled for this recipient.')
+  }
+
+  const need = input.buyer.matchedNeed
+  if (!need || !need.statement.trim()) {
+    return stop('NO_MATCHED_NEED', 'This buyer has no matched need, so there is nothing to open on.')
+  }
+
+  // Pick the approved wording that speaks to this need. Nothing that speaks to it means there is no
+  // honest offer to make here.
+  const supporting = [...input.claims]
+    .filter((claim) => claim.scope === need.key)
+    .sort((left, right) => compareCodeUnits(left.claimId, right.claimId))
+  const proof = supporting[0]
+  if (!proof) {
+    return stop(
+      'NO_SUPPORTING_CLAIM',
+      `No approved claim covers "${need.key}", so nothing can be offered against this need.`,
+    )
+  }
+
+  const slots = {
+    buyerCompany: input.buyer.companyName.trim(),
+    sellerCompany: input.seller.companyName.trim(),
+    need: need.statement.trim(),
+    country: input.buyer.country?.trim() ?? '',
+  }
+
+  const subject = fill(input.template.subject, slots)
+  const greeting = fill(input.template.greeting, slots)
+  const context = fill(input.template.contextLead, slots)
+  const callToAction = fill(input.template.callToAction, slots)
+
+  for (const [label, text] of [['subject', subject], ['greeting', greeting], ['context', context], ['call to action', callToAction]] as const) {
+    if (text === undefined) {
+      // A template with an unfilled hole in it goes out reading "Hello {{buyerCompany}} team".
+      // Stopping is the only honest option; there is no sensible value to invent.
+      return stop('TEMPLATE_SLOT_UNFILLED', `The ${label} has a placeholder with nothing to put in it.`)
+    }
+  }
+
+  const blocks: ComposedBlock[] = [
+    {
+      blockId: 'greeting',
+      kind: 'GREETING',
+      text: greeting!,
+      provenance: 'VERSIONED_TEMPLATE',
+      claimIds: [],
+      evidenceIds: [],
+    },
+    {
+      blockId: 'context',
+      kind: 'CONTEXT',
+      text: context!,
+      provenance: 'VERSIONED_TEMPLATE',
+      claimIds: [],
+      evidenceIds: [...need.evidenceIds].sort(compareCodeUnits),
+    },
+    {
+      // Word for word. Anything else is a rewrite nobody approved.
+      blockId: 'proof',
+      kind: 'PROOF',
+      text: proof.text,
+      provenance: 'APPROVED_CLAIM',
+      claimIds: [proof.claimId],
+      evidenceIds: [...proof.evidenceIds].sort(compareCodeUnits),
+    },
+    {
+      blockId: 'call-to-action',
+      kind: 'CALL_TO_ACTION',
+      text: callToAction!,
+      provenance: 'VERSIONED_TEMPLATE',
+      claimIds: [],
+      evidenceIds: [],
+    },
+  ]
+
+  return {
+    status: 'COMPOSED',
+    language,
+    subject: subject!,
+    blocks,
+    usedClaimIds: [proof.claimId],
+    templateId: input.template.id,
+    templateVersion: input.template.version,
+    evidenceIds: [...new Set([...need.evidenceIds, ...proof.evidenceIds])].sort(compareCodeUnits),
+  }
+}
+
+/** Fill a template's placeholders, or return undefined if any of them has nothing to put in it. */
+function fill(template: string, slots: Record<string, string>): string | undefined {
+  let unfilled = false
+  const filled = template.replace(/\{\{(\w+)\}\}/g, (_match, name: string) => {
+    const value = slots[name]
+    if (!value) {
+      unfilled = true
+      return ''
+    }
+    return value
+  })
+  return unfilled ? undefined : filled
+}
+
+function stop(reasonCode: OutreachCompositionStopReason, detail: string): OutreachCompositionStopped {
+  return { status: 'STOPPED', reasonCode, detail }
+}
+
+function compareCodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}

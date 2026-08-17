@@ -1,0 +1,184 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  composeOutreachBlocks,
+  type ComposableClaim,
+  type OutreachCompositionInput,
+  type OutreachTemplate,
+} from './zhibi-outreach-composition.js'
+
+const TEMPLATE: OutreachTemplate = {
+  id: 'first-contact/industrial',
+  version: '1.0.0',
+  subject: '{{need}}',
+  greeting: 'Hello {{buyerCompany}} team,',
+  contextLead: 'We saw that {{buyerCompany}} {{need}}.',
+  callToAction: 'Would a short call next week be useful?',
+}
+
+const CLAIMS: ComposableClaim[] = [
+  {
+    claimId: 'claim-iso',
+    text: 'Our cartridges are certified to ISO 9001:2015.',
+    scope: 'certification',
+    evidenceIds: ['evidence-iso'],
+  },
+  {
+    claimId: 'claim-dust',
+    text: 'Our cartridges were tested at 220 g/Nm3 inlet dust loading.',
+    scope: 'performance',
+    evidenceIds: ['evidence-test-report'],
+  },
+  {
+    claimId: 'claim-capacity',
+    text: 'We produce 1,200,000 cartridges a year.',
+    scope: 'capacity',
+    evidenceIds: ['evidence-capacity'],
+  },
+]
+
+function input(overrides: Partial<OutreachCompositionInput> = {}): OutreachCompositionInput {
+  return {
+    language: 'en',
+    buyer: {
+      companyName: 'Great Lakes Cement',
+      country: 'United States',
+      matchedNeed: {
+        key: 'performance',
+        statement: 'runs kilns with high inlet dust loading',
+        evidenceIds: ['evidence-trade-1'],
+      },
+    },
+    seller: { companyName: 'Yuanhe Filtration' },
+    claims: CLAIMS,
+    template: TEMPLATE,
+    ...overrides,
+  }
+}
+
+function composed(overrides: Partial<OutreachCompositionInput> = {}) {
+  const result = composeOutreachBlocks(input(overrides))
+  if (result.status === 'STOPPED') expect.unreachable(`expected a composition, stopped: ${result.reasonCode}`)
+  return result
+}
+
+describe('it selects and slots, it does not write', () => {
+  it('produces every block with a declared source', () => {
+    const result = composed()
+    expect(result.blocks.length).toBeGreaterThan(0)
+    for (const block of result.blocks) {
+      expect(['VERSIONED_TEMPLATE', 'APPROVED_CLAIM']).toContain(block.provenance)
+    }
+  })
+
+  it('reproduces an approved claim word for word', () => {
+    const result = composed()
+    const proof = result.blocks.find((block) => block.provenance === 'APPROVED_CLAIM')
+    expect(proof).toBeDefined()
+    const claim = CLAIMS.find((candidate) => candidate.claimId === proof!.claimIds[0])
+    // Not "based on" the approved wording. The approved wording.
+    expect(proof!.text).toBe(claim!.text)
+  })
+
+  it('carries the evidence behind every claim it used', () => {
+    const result = composed()
+    const proof = result.blocks.find((block) => block.provenance === 'APPROVED_CLAIM')!
+    expect(proof.evidenceIds).toEqual(['evidence-test-report'])
+  })
+
+  it('emits no sentence that came from neither the template nor an approved claim', () => {
+    const result = composed()
+    const templateText = [TEMPLATE.greeting, TEMPLATE.contextLead, TEMPLATE.callToAction]
+    const claimText = CLAIMS.map((claim) => claim.text)
+    for (const block of result.blocks) {
+      const fromTemplate = templateText.some((text) => block.text.includes(text.split('{{')[0]!.trim()))
+      const fromClaim = claimText.includes(block.text)
+      expect(fromTemplate || fromClaim).toBe(true)
+    }
+  })
+})
+
+describe('it will not say something it cannot support', () => {
+  it('stops when nothing in the approved library speaks to the buyer need', () => {
+    // Writing an offer with no approved wording behind it is the failure this whole step exists to
+    // prevent. Silence is the correct output.
+    const result = composeOutreachBlocks(input({ claims: [CLAIMS[2]!] }))
+    expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'NO_SUPPORTING_CLAIM' })
+  })
+
+  it('stops when the buyer has no matched need to open with', () => {
+    const result = composeOutreachBlocks(input({
+      buyer: { companyName: 'Great Lakes Cement', country: 'United States' },
+    }))
+    expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'NO_MATCHED_NEED' })
+  })
+
+  it('stops rather than send a template with a hole in it', () => {
+    const result = composeOutreachBlocks(input({
+      buyer: {
+        companyName: '',
+        matchedNeed: { key: 'performance', statement: 'runs hot kilns', evidenceIds: ['e1'] },
+      },
+    }))
+    expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_SLOT_UNFILLED' })
+  })
+
+  it('stops when no language was settled for the recipient', () => {
+    const result = composeOutreachBlocks(input({ language: '' }))
+    expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'NO_LANGUAGE' })
+  })
+
+  it('has nowhere in its request to receive a finished message', () => {
+    const shape = Object.keys(input()).sort()
+    expect(shape).toEqual(['buyer', 'claims', 'language', 'seller', 'template'])
+    for (const forbidden of ['blocks', 'body', 'message', 'draft', 'text']) {
+      expect(shape).not.toContain(forbidden)
+    }
+  })
+})
+
+describe('what it says follows who it is writing to', () => {
+  it('picks the claim that speaks to this buyer need', () => {
+    expect(composed().usedClaimIds).toEqual(['claim-dust'])
+  })
+
+  it('picks a different claim when the need is different', () => {
+    const result = composed({
+      buyer: {
+        companyName: 'Great Lakes Cement',
+        matchedNeed: { key: 'certification', statement: 'requires certified suppliers', evidenceIds: ['e2'] },
+      },
+    })
+    expect(result.usedClaimIds).toEqual(['claim-iso'])
+  })
+
+  it('writes the buyer situation into the opening rather than a generic line', () => {
+    const context = composed().blocks.find((block) => block.kind === 'CONTEXT')!
+    expect(context.text).toContain('Great Lakes Cement')
+    expect(context.text).toContain('runs kilns with high inlet dust loading')
+    expect(context.text).not.toContain('{{')
+  })
+
+  it('carries the language it was told to use', () => {
+    expect(composed({ language: 'de' }).language).toBe('de')
+  })
+
+  it('leaves the subject line filled from the buyer need, not left as a placeholder', () => {
+    const result = composed()
+    expect(result.subject).toContain('runs kilns with high inlet dust loading')
+    expect(result.subject).not.toContain('{{')
+  })
+})
+
+describe('determinism', () => {
+  it('composes the same message twice', () => {
+    expect(composeOutreachBlocks(input())).toEqual(composeOutreachBlocks(input()))
+  })
+
+  it('does not depend on the order the approved claims arrived in', () => {
+    const forward = composed()
+    const reversed = composed({ claims: [...CLAIMS].reverse() })
+    expect(reversed.usedClaimIds).toEqual(forward.usedClaimIds)
+    expect(reversed.blocks.map((block) => block.text)).toEqual(forward.blocks.map((block) => block.text))
+  })
+})
