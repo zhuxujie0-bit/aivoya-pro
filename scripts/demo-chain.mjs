@@ -8,26 +8,87 @@
  * the two is the thing that becomes unfixable later. If a stage here cannot be driven by real code,
  * it does not appear.
  *
- * The Skills currently live on separate delivery branches, so the modules are loaded from their own
- * worktrees. That is scaffolding, not architecture: when the branches merge this collapses into
- * ordinary package imports and nothing else about the file changes.
+ * On a tree that carries all the Skills this runs against that tree's own packages. While they are
+ * still arriving on separate branches it will look in sibling checkouts for the ones this branch
+ * does not have, and say which branch carries anything it cannot find. That fallback is scaffolding
+ * and is expected to stop mattering once the branches land together.
  *
  * The inbound side — WeCom, Apollo and the trade-data providers — is verified separately and is
  * taken as given here. What this shows is what happens after a payload has been received.
  */
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const WORKTREES = '/Users/eric-mingle-69/Documents/Local send/NB引擎数智/00_Aivoya/.claude/worktrees'
-const from = (worktree, pkg) => `${WORKTREES}/${worktree}/packages/${pkg}/dist/index.js`
+/**
+ * Where the Skills are.
+ *
+ * On a tree that has them all — which is what the integration branch is for — they are simply this
+ * repository's packages and nothing below matters. While they are still being delivered on separate
+ * branches, one checkout holds only some of them, so sibling worktrees are consulted as a fallback.
+ * A capability that is on none of them is named along with the branch that carries it, rather than
+ * failing on an import line that says nothing about why.
+ */
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const SIBLINGS = join(REPO, '..')
 
-const xiwei = await import(from('xiwei-owner-first-20260817', 'buyer-qualification'))
-const zhibi = await import(from('zhibi-baseline-20260817', 'buyer-qualification'))
-const shouhengContracts = await import(from('shouheng-baseline-20260817', 'contracts'))
-const providerSdk = await import(from('zhibi-baseline-20260817', 'provider-sdk'))
+const CANDIDATE_ROOTS = [REPO]
+if (existsSync(SIBLINGS)) {
+  for (const name of readdirSync(SIBLINGS).sort()) {
+    const path = join(SIBLINGS, name)
+    if (path !== REPO && existsSync(join(path, 'packages'))) CANDIDATE_ROOTS.push(path)
+  }
+}
+
+const loaded = new Map()
+async function loadPackage(root, pkg) {
+  const key = `${root}::${pkg}`
+  if (loaded.has(key)) return loaded.get(key)
+  const entry = join(root, 'packages', pkg, 'dist', 'index.js')
+  let module = null
+  if (existsSync(entry)) {
+    try {
+      module = await import(pathToFileURL(entry).href)
+    } catch {
+      module = null
+    }
+  }
+  loaded.set(key, module)
+  return module
+}
+
+/** The first checkout whose build actually exports this capability. */
+async function resolveCapability(pkg, exportName, carriedBy) {
+  for (const root of CANDIDATE_ROOTS) {
+    const module = await loadPackage(root, pkg)
+    if (module && typeof module[exportName] === 'function') return module[exportName]
+  }
+  throw new Error(`这台机器上没有找到「${exportName}」。它在 ${carriedBy} 那条分支上，还没有合进当前这棵树。`)
+}
+
+const extractProductObservations = await resolveCapability('buyer-qualification', 'extractProductObservations', '析微')
+const resolveUsableClaims = await resolveCapability('buyer-qualification', 'resolveUsableClaims', '析微')
+const composeOutreachBlocks = await resolveCapability('buyer-qualification', 'composeOutreachBlocks', '执笔')
+const templateFingerprint = await resolveCapability('buyer-qualification', 'templateFingerprint', '执笔')
+const readInboundReply = await resolveCapability('buyer-qualification', 'readInboundReply', '执笔')
+const unansweredQuestions = await resolveCapability('buyer-qualification', 'unansweredQuestions', '执笔')
+const verifyModelProposals = await resolveCapability('buyer-qualification', 'verifyModelProposals', '执笔')
+const OpenAiCompatibleLlmProvider = await resolveCapability('provider-sdk', 'OpenAiCompatibleLlmProvider', 'Provider SDK')
+
+let pendingApprovalSchema = null
+for (const root of CANDIDATE_ROOTS) {
+  const contracts = await loadPackage(root, 'contracts')
+  if (contracts?.pendingApprovalSchema) {
+    pendingApprovalSchema = contracts.pendingApprovalSchema
+    break
+  }
+}
+if (!pendingApprovalSchema) {
+  throw new Error('这台机器上没有找到待审批记录的契约。它在守衡那条分支上，还没有合进当前这棵树。')
+}
 
 // A digest of a string, which is what both the claim library and the approval binding store. Using
 // the primitive directly is not a second implementation of anything; there is no canonicalisation
@@ -65,7 +126,7 @@ const PRODUCT_DOC = [
 say('输入（卖方自己的产品说明，原样）：')
 for (const line of PRODUCT_DOC.split('\n')) say(`  │ ${line}`)
 
-const extraction = xiwei.extractProductObservations({
+const extraction = extractProductObservations({
   documentText: PRODUCT_DOC,
   asOf: NOW,
 })
@@ -100,7 +161,7 @@ try {
   const endpoint = JSON.parse(readFileSync(endpointFile, 'utf8'))
   const key = execFileSync('security', ['find-generic-password', '-a', process.env.USER ?? '', '-s', 'aivoya-minimax', '-w'], { encoding: 'utf8' }).trim()
 
-  const provider = new providerSdk.OpenAiCompatibleLlmProvider({
+  const provider = new OpenAiCompatibleLlmProvider({
     baseUrl: endpoint.base,
     apiKey: key,
     model: endpoint.model,
@@ -168,7 +229,7 @@ try {
   say(`\n模型读出 ${proposals.length} 条，用掉 ${completion.usage.inputTokens} + ${completion.usage.outputTokens} token。`)
   say('每一条都要在原文里找到出处，才算数：')
 
-  const verdict = zhibi.verifyModelProposals({ documentText: MESSY_DOC, proposals })
+  const verdict = verifyModelProposals({ documentText: MESSY_DOC, proposals })
   for (const item of verdict.accepted) {
     kv('  收下', `${item.criterion} = ${JSON.stringify(item.value)}`)
     say(`                        出处：「${item.quote}」`)
@@ -183,7 +244,7 @@ try {
   say('\n如果模型编一条呢？下面这条是我塞进去的，文档里没有这句话：')
   const injected = { criterion: 'capacity', value: '每月 50 万支', quote: '产能：每月 50 万支' }
   say(`  「${injected.quote}」`)
-  const injectedVerdict = zhibi.verifyModelProposals({ documentText: MESSY_DOC, proposals: [injected] })
+  const injectedVerdict = verifyModelProposals({ documentText: MESSY_DOC, proposals: [injected] })
   kv('  结果', `${injectedVerdict.rejected[0]?.reasonCode ?? '通过了——这不对'} · ${injectedVerdict.rejected[0]?.detail ?? ''}`)
   say('')
   say('  模型在链条里，但它编的东西进不来。')
@@ -242,7 +303,7 @@ const library = {
   ],
 }
 
-const resolved = xiwei.resolveUsableClaims({
+const resolved = resolveUsableClaims({
   library,
   requestedClaimIds: ['claim-iso-9001', 'claim-retention-995'],
   evidence: [
@@ -280,7 +341,7 @@ const templateDraft = {
 // definition of what "this template, unchanged" means.
 const template = {
   ...templateDraft,
-  fingerprint: zhibi.templateFingerprint(templateDraft),
+  fingerprint: templateFingerprint(templateDraft),
   approval: { reviewRecordId: 'rv-2026-0151', approvedBy: '市场部-李经理', approvedAt: '2026-08-01T02:00:00.000Z' },
 }
 
@@ -301,7 +362,7 @@ const composable = resolved.usable.map((usable) => ({
   evidenceIds: usable.supportingEvidenceIds,
 }))
 
-const composition = zhibi.composeOutreachBlocks({
+const composition = composeOutreachBlocks({
   language: 'en',
   buyer,
   seller: { companyName: '宁波精滤工业设备有限公司' },
@@ -338,7 +399,7 @@ const priceBuyer = {
   },
 }
 
-const refused = zhibi.composeOutreachBlocks({
+const refused = composeOutreachBlocks({
   language: 'en',
   buyer: priceBuyer,
   seller: { companyName: '宁波精滤工业设备有限公司' },
@@ -399,7 +460,7 @@ if (composition.status !== 'COMPOSED') {
 
   // Validated against the shipping contract before it is written, so a record the console would
   // refuse to show never reaches the queue.
-  const parsed = shouhengContracts.pendingApprovalSchema.safeParse(pending)
+  const parsed = pendingApprovalSchema.safeParse(pending)
   if (!parsed.success) {
     say('待审批记录不合约，未写入：')
     say(`  ${JSON.stringify(parsed.error.issues.slice(0, 3))}`)
@@ -446,7 +507,7 @@ const replies = [
 
 for (const reply of replies) {
   say(`\n  收到：${reply}`)
-  const read = zhibi.readInboundReply({ replyText: reply })
+  const read = readInboundReply({ replyText: reply })
   if (read.decision === 'STOP') {
     kv('  判定', `拦下，转人工 — ${read.riskSignals.map((s) => s.category).join(', ')}`)
   } else {
@@ -460,7 +521,7 @@ for (const reply of replies) {
   if (read.decision !== 'STOP' && read.questions.length > 0) {
     const draft = 'Thank you for your interest. Our MOQ is 2,000 pcs. We look forward to working with you.'
     say(`\n  我们的回信草稿：${draft}`)
-    const missed = zhibi.unansweredQuestions({ questions: read.questions, draftText: draft })
+    const missed = unansweredQuestions({ questions: read.questions, draftText: draft })
     if (missed.length === 0) {
       kv('  漏答', '无')
     } else {
