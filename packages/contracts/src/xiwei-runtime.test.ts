@@ -708,16 +708,29 @@ describe('xiwei skill data schemas', () => {
         artifactId: `artifact-bundle-${index}`,
       })),
     })).toThrow()
+    const persistedRecalibrationRef = {
+      artifactId: 'artifact-recal-1',
+      artifactType: 'approved_recalibration',
+      schemaVersion: 'xiwei-approved-recalibration/1',
+      version: 'recal/1',
+      fingerprint: FINGERPRINT,
+      producer: {
+        artifactRowId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        agentRunId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        agentSkillRunId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        contentFingerprint: FINGERPRINT,
+      },
+    }
     expect(xiweiRefreshDataSchema.parse({
       ...REFRESH_DATA,
-      approvedRecalibration: {
-        artifactId: 'artifact-recal-1',
-        artifactType: 'approved_recalibration',
-        schemaVersion: 'xiwei-approved-recalibration/1',
-        version: 'recal/1',
-        fingerprint: FINGERPRINT,
-      },
+      approvedRecalibration: persistedRecalibrationRef,
     }).approvedRecalibration?.artifactType).toBe('approved_recalibration')
+    // The persisted producer binding is mandatory on input, exactly like the
+    // persisted evidence bundle reference.
+    expect(() => xiweiRefreshDataSchema.parse({
+      ...REFRESH_DATA,
+      approvedRecalibration: { ...persistedRecalibrationRef, producer: undefined },
+    })).toThrow()
     expect(() => xiweiRefreshDataSchema.parse({
       ...REFRESH_DATA,
       approvedRecalibration: bundleArtifactRef(),
