@@ -83,10 +83,76 @@ describe('Zhiyin score judgement derivation', () => {
   })
 })
 
-function scoreInput() {
+/**
+ * A cross-family review found that the declared copy of the evidence could still overrule the raw
+ * evidence on one byte: whether a fact is critical. Omitting the flag from the declared copy turned
+ * an expired critical fact into no obstacle at all, and the qualification decision from rejected to
+ * priority — with a perfectly valid tamper-evident artifact on the way out.
+ */
+describe('the declared copy cannot overrule the evidence on what is critical', () => {
+  const EXPIRED = '2026-07-01T00:00:00.000Z'
+
+  /**
+   * The raw product evidence is critical and already expired at the moment being evaluated. The
+   * only thing that varies is whether the declared copy still says so.
+   */
+  function withExpiredCriticalProduct(stripDeclaredFlag: boolean) {
+    return scoreInput({
+      mutateEvidence: (evidence) => {
+        const product = evidence.find((entry) => entry.key === 'product')
+        if (product) (product as { expiresAt?: string }).expiresAt = EXPIRED
+      },
+      stripDeclaredCritical: stripDeclaredFlag,
+    })
+  }
+
+  it('stops on an expired critical fact when both copies agree it is critical', () => {
+    const execution = executeZhiyinScoreBuyerOpportunity(withExpiredCriticalProduct(false))
+    expect(execution.result.status).toBe('stopped')
+    expect(execution.result.data).toMatchObject({ reasonCode: 'critical_evidence_stale' })
+    expect(execution.artifacts).toEqual([])
+  })
+
+  it('refuses just as firmly when the declared copy simply omits the flag', () => {
+    // The finding itself. One missing key used to be enough to complete the run.
+    const execution = executeZhiyinScoreBuyerOpportunity(withExpiredCriticalProduct(true))
+    emitAcceptance('critical-stripped', {
+      status: execution.result.status,
+      reasonCode: (execution.result.data as { reasonCode?: string }).reasonCode,
+      errorCode: execution.result.error?.code,
+      artifactCount: execution.artifacts.length,
+    })
+    expect(execution.result.status).not.toBe('completed')
+    expect(execution.artifacts).toEqual([])
+  })
+
+  it('does not freeze the fact as non-critical for whatever replays this later', () => {
+    // The frozen snapshot is what downstream qualification replays. A downgraded copy there
+    // outlives the run that produced it.
+    const execution = executeZhiyinScoreBuyerOpportunity(withExpiredCriticalProduct(true))
+    const frozen = JSON.stringify(execution)
+    expect(frozen.includes('"id":"ev-product"') && frozen.includes('"critical":false')).toBe(false)
+  })
+})
+
+/**
+ * Options exist so an attack can be built the way it actually arrives: the raw evidence is mutated
+ * *before* derivation, and everything downstream — including the bound identity record — is then
+ * derived from what the executor will really evaluate. Mutating an already-assembled input instead
+ * makes the identity record disagree, and the run fails on that long before reaching the thing
+ * under test. That produced a passing test for the wrong reason once already.
+ */
+interface ScoreInputOptions {
+  mutateEvidence?: (evidence: CanonicalSourceEvidence[]) => void
+  /** Drop the `critical` key from the declared copy of the evidence, leaving the raw source alone. */
+  stripDeclaredCritical?: boolean
+}
+
+function scoreInput(options: ScoreInputOptions = {}) {
   const profile = productProfile()
   const buyer = buyerSource()
   const sourceEvidence = evidenceSource()
+  options.mutateEvidence?.(sourceEvidence)
   const assembly = assembleCanonicalQualificationV21Input({
     tenantId: TENANT,
     evaluatedAt: AS_OF,
@@ -94,7 +160,15 @@ function scoreInput() {
     buyer,
     evidence: sourceEvidence,
   })
-  const evaluated = evaluateQualificationV21(assembly.input)
+  const declaredEvidence = options.stripDeclaredCritical
+    ? assembly.input.evidence.map((entry) => {
+      const clone = { ...entry } as Record<string, unknown>
+      delete clone.critical
+      return clone as typeof entry
+    })
+    : assembly.input.evidence
+  const declaredInput = { ...assembly.input, evidence: declaredEvidence }
+  const evaluated = evaluateQualificationV21(declaredInput)
   const identityArtifact = companyIdentityArtifact(evaluated)
   const profileArtifact = {
     adapterId: 'xiwei.product-profile-store/1',
@@ -147,11 +221,12 @@ function scoreInput() {
         evaluatedAt: identityArtifact.evaluatedAt,
       },
       companyIdentityArtifact: identityArtifact,
-      qualificationInput: assembly.input,
+      qualificationInput: declaredInput,
       buyer,
       sourceEvidence,
     },
-    evidenceRefs: assembly.input.evidence.map((entry) => ({
+    // Built from the declared copy, because that is what a caller declaring that copy would send.
+    evidenceRefs: declaredInput.evidence.map((entry) => ({
       ...entry,
       referenceKind: entry.referenceKind === 'canonical' ? 'canonical_external' as const : 'legacy_scoped' as const,
     })),

@@ -160,6 +160,14 @@ function sortedEvidenceRefs(refs: readonly AgentEvidenceRef[]): AgentEvidenceRef
  * evidence presence bit in Zhiyin's frozen input snapshot so omitted and
  * explicit `false` remain distinct contract bytes.  Evidence is keyed by its
  * stable ID because canonicalization may reorder the evidence array.
+ *
+ * Restoring an omission is only ever safe downwards. A cross-family review showed why: when the
+ * declared copy left the key out and the derived value was `true`, this deleted the one byte that
+ * stops an expired critical fact. Same raw evidence, one key missing from a copy of it, and a
+ * stopped run became a completed one — rejected became priority, carrying a perfectly valid
+ * tamper-evident artifact, and the frozen snapshot recorded the fact as non-critical for whatever
+ * replayed it later. Adding the flag to the declared copy was already refused as a binding
+ * mismatch; removing it is the same disagreement and is refused the same way.
  */
 function restoreRawEvidenceCriticalPresence(
   rawInput: unknown,
@@ -178,12 +186,16 @@ function restoreRawEvidenceCriticalPresence(
     ...canonicalInput,
     evidence: canonicalInput.evidence.map((entry) => {
       const rawEntry = rawById.get(entry.id)
-      if (rawEntry && typeof rawEntry === 'object' && !Object.hasOwn(rawEntry, 'critical')) {
-        const restored = { ...entry } as Record<string, unknown>
-        delete restored.critical
-        return restored as typeof entry
+      if (!rawEntry || typeof rawEntry !== 'object' || Object.hasOwn(rawEntry, 'critical')) return entry
+      if (entry.critical === true) {
+        throw new ZhiyinAgentCoreError(
+          'ZHIYIN_DERIVATION_BINDING_MISMATCH',
+          'declared evidence omits a criticality the derived evidence carries',
+        )
       }
-      return entry
+      const restored = { ...entry } as Record<string, unknown>
+      delete restored.critical
+      return restored as typeof entry
     }),
   }
 }
