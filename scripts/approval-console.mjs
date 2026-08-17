@@ -311,6 +311,8 @@ function writeDecision(pending, verdict, reason, approvedBy, validForHours, sign
     schemaVersion: 'human-approval-decision/v1',
     reviewId: pending.reviewId,
     tenantId: pending.tenantId,
+    requestedAt: pending.requestedAt,
+    requestedBy: pending.requestedBy,
     decision: verdict,
     approvedBy,
     approvedAt: approvedAt.toISOString(),
@@ -325,6 +327,10 @@ function writeDecision(pending, verdict, reason, approvedBy, validForHours, sign
     attachmentsHash: pending.attachmentsHash,
     renderingFingerprint: pending.renderingFingerprint,
     idempotencyKey: pending.idempotencyKey,
+    whatIsBeingSent: pending.whatIsBeingSent,
+    recipientCount: pending.recipientCount,
+    checksSummary: pending.checksSummary,
+    senderAddress: pending.senderAddress,
     ...(reason ? { reason } : {}),
   }
   return {
@@ -333,7 +339,7 @@ function writeDecision(pending, verdict, reason, approvedBy, validForHours, sign
   }
 }
 
-function commitDecision(decision) {
+function commitDecision(decision, contracts, publicKeyPem) {
   // The name comes from a digest, not from the review id. A review supplied an id of
   // `../../../tmp/whatever`, a person approved it in the ordinary way, and the decision landed
   // outside the queue while the request still showed as waiting. An id that is checked today can
@@ -343,9 +349,21 @@ function commitDecision(decision) {
   writeFileSync(temporary, `${JSON.stringify(decision, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
   try {
     linkSync(temporary, file)
-    return file
+    return { status: 'written', file }
   } catch (error) {
-    if (error?.code === 'EEXIST') return null
+    if (error?.code === 'EEXIST') {
+      try {
+        const occupied = JSON.parse(readFileSync(file, 'utf8'))
+        const checked = contracts.decision.safeParse(occupied)
+        if (checked.success && checked.data.reviewId === decision.reviewId
+          && contracts.verifyApprovalSignature(checked.data, publicKeyPem)) {
+          return { status: 'existing-valid-decision' }
+        }
+      } catch {
+        // A missing, unreadable or malformed occupant is not an existing decision.
+      }
+      return { status: 'occupied' }
+    }
     throw error
   } finally {
     unlinkSync(temporary)
@@ -418,6 +436,10 @@ async function seed() {
     attachmentsHash: contracts.approvalAttachmentsHash(attachments),
     renderingFingerprint: createHash('sha256').update('template:first-contact/industrial@1.0.0').digest('hex'),
     idempotencyKey: `send-${new Date().toISOString().slice(0, 10)}-batch-3`,
+    whatIsBeingSent: '面向水泥与金属加工板块 12 家买家的首次触达邮件',
+    recipientCount: 12,
+    checksSummary: '18 项发送前检查全部有效，无阻断项；静默时段、受众范围、附件结论三项交叉核对通过。',
+    senderAddress: 'sales@yuanhe.example',
     summary: {
       whatIsBeingSent: '面向水泥与金属加工板块 12 家买家的首次触达邮件',
       recipientCount: 12,
@@ -604,14 +626,18 @@ async function run() {
         }
       }
 
-      const file = commitDecision(decision)
-      if (!file) {
-        console.log(`  ${RED}这个审核编号已有决定，本次不会覆盖。${RESET}`)
+      const committed = commitDecision(decision, contracts, publicKeyPem)
+      if (committed.status === 'existing-valid-decision') {
+        console.log(`  ${RED}这个审核编号已有一条合法且验签通过的决定，本次不会覆盖。${RESET}`)
+        continue
+      }
+      if (committed.status === 'occupied') {
+        console.log(`  ${RED}决定文件名已被占用；本次决定没有写入。这里没有可确认的合法既有决定，请处理占位文件后重新审批。${RESET}`)
         continue
       }
       console.log(verdict === 'approved'
-        ? `  ${GREEN}已批准${RESET}，${validForHours} 小时内有效。写入：${file}`
-        : `  ${RED}已驳回${RESET}。写入：${file}`)
+        ? `  ${GREEN}已批准${RESET}，${validForHours} 小时内有效。写入：${committed.file}`
+        : `  ${RED}已驳回${RESET}。写入：${committed.file}`)
     }
     console.log('\n队列处理完毕。\n')
   } finally {

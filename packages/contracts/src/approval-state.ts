@@ -58,6 +58,10 @@ const displayText = (maximum: number) => z.string().trim().min(1).max(maximum).r
   (value) => !hasTerminalControl(value),
   { message: 'must not contain terminal control characters' },
 )
+const whatIsBeingSentSchema = displayText(2_000)
+const recipientCountSchema = z.number().int().min(0).max(1_000_000)
+const checksSummarySchema = displayText(2_000)
+const senderAddressSchema = displayText(512)
 
 export interface ApprovalAttachmentSummary {
   name: string
@@ -109,6 +113,17 @@ const actionBindingShape = {
   /** Template and renderer. The same words rendered differently are not the same message. */
   renderingFingerprint: sha256Schema,
   idempotencyKey: identifierSchema,
+  /** Decision-relevant words and counts shown by the console, bound exactly as displayed. */
+  whatIsBeingSent: whatIsBeingSentSchema,
+  recipientCount: recipientCountSchema,
+  checksSummary: checksSummarySchema,
+  senderAddress: senderAddressSchema,
+} as const
+
+const reviewContextBindingShape = {
+  requestedAt: dateTimeSchema,
+  /** The Skill that asked. Recorded so the ask is attributable, never so it can answer. */
+  requestedBy: identifierSchema,
 } as const
 
 /**
@@ -121,9 +136,9 @@ const actionBindingShape = {
  * decision to the words that were actually read.
  */
 export const pendingApprovalSummarySchema = z.object({
-  whatIsBeingSent: displayText(2_000),
-  recipientCount: z.number().int().min(0).max(1_000_000),
-  checksSummary: displayText(2_000),
+  whatIsBeingSent: whatIsBeingSentSchema,
+  recipientCount: recipientCountSchema,
+  checksSummary: checksSummarySchema,
   content: z.object({
     subject: displayText(2_000).optional(),
     body: displayText(4_000),
@@ -132,7 +147,7 @@ export const pendingApprovalSummarySchema = z.object({
     name: displayText(512),
     contentHash: sha256Schema,
   }).strict()).max(100),
-  senderAddress: displayText(512),
+  senderAddress: senderAddressSchema,
   replyToAddress: displayText(512),
 }).strict()
 
@@ -140,9 +155,7 @@ export const pendingApprovalSchema = z.object({
   schemaVersion: z.literal('pending-approval/v1'),
   reviewId: safeIdentifierSchema,
   tenantId: z.string().uuid(),
-  requestedAt: dateTimeSchema,
-  /** The Skill that asked. Recorded so the ask is attributable, never so it can answer. */
-  requestedBy: identifierSchema,
+  ...reviewContextBindingShape,
   ...actionBindingShape,
   summary: pendingApprovalSummarySchema,
 }).strict().superRefine((value, context) => {
@@ -158,6 +171,11 @@ export const pendingApprovalSchema = z.object({
   }
   if (value.attachmentsHash !== approvalAttachmentsHash(value.summary.attachments)) {
     context.addIssue({ code: 'custom', path: ['summary', 'attachments'], message: 'does not match attachmentsHash' })
+  }
+  for (const field of ['whatIsBeingSent', 'recipientCount', 'checksSummary', 'senderAddress'] as const) {
+    if (value[field] !== value.summary[field]) {
+      context.addIssue({ code: 'custom', path: ['summary', field], message: `does not match bound ${field}` })
+    }
   }
 })
 
@@ -199,6 +217,7 @@ export const humanApprovalDecisionSchema = z.object({
    * a file. The signature is what turns that discipline into something checkable.
    */
   signature: z.string().trim().min(1).max(1_000),
+  ...reviewContextBindingShape,
   ...actionBindingShape,
 }).strict().superRefine((value, context) => {
   if (Date.parse(value.expiresAt) <= Date.parse(value.approvedAt)) {
@@ -262,6 +281,8 @@ export const approvalInapplicableReasonSchema = z.enum([
   'ATTACHMENTS_CHANGED',
   'RENDERING_CHANGED',
   'IDEMPOTENCY_MISMATCH',
+  'REVIEW_SUMMARY_CHANGED',
+  'REVIEW_CONTEXT_CHANGED',
 ])
 
 export type ApprovalInapplicableReason = z.infer<typeof approvalInapplicableReasonSchema>
@@ -286,6 +307,12 @@ export interface EvaluateApprovalInput {
     attachmentsHash: string
     renderingFingerprint: string
     idempotencyKey: string
+    whatIsBeingSent: string
+    recipientCount: number
+    checksSummary: string
+    senderAddress: string
+    requestedAt: string
+    requestedBy: string
   }
   asOf: string
 }
@@ -361,6 +388,18 @@ export function evaluateApprovalForAction(input: EvaluateApprovalInput): Approva
   }
   if (decision.idempotencyKey !== action.idempotencyKey) {
     return { applicable: false, reasonCode: 'IDEMPOTENCY_MISMATCH', detail: 'This is not the send the approval was given for.' }
+  }
+  if (decision.senderAddress !== action.senderAddress) {
+    return { applicable: false, reasonCode: 'SENDER_CHANGED', detail: 'The displayed sender address has changed since approval.' }
+  }
+  if (decision.recipientCount !== action.recipientCount) {
+    return { applicable: false, reasonCode: 'AUDIENCE_CHANGED', detail: 'The displayed recipient count has changed since approval.' }
+  }
+  if (decision.whatIsBeingSent !== action.whatIsBeingSent || decision.checksSummary !== action.checksSummary) {
+    return { applicable: false, reasonCode: 'REVIEW_SUMMARY_CHANGED', detail: 'Decision-relevant review text has changed since approval.' }
+  }
+  if (decision.requestedAt !== action.requestedAt || decision.requestedBy !== action.requestedBy) {
+    return { applicable: false, reasonCode: 'REVIEW_CONTEXT_CHANGED', detail: 'The approval request context has changed since approval.' }
   }
 
   return { applicable: true }

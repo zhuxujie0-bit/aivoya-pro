@@ -47,6 +47,12 @@ function bindings(overrides: Record<string, unknown> = {}) {
     attachmentsHash: '3'.repeat(64),
     renderingFingerprint: '4'.repeat(64),
     idempotencyKey: 'send-2026-08-17-batch-3',
+    whatIsBeingSent: 'First contact email to 12 buyers in the cement filtration segment.',
+    recipientCount: 12,
+    checksSummary: '18 of 18 pre-send checks current, none blocking.',
+    senderAddress: 'sales@yuanhe.example',
+    requestedAt: '2026-08-17T09:00:00.000Z',
+    requestedBy: 'shouheng/request-send-approval',
     ...overrides,
   }
 }
@@ -332,6 +338,37 @@ describe('everything that decides what actually arrives is bound', () => {
     delete described.summary.content
     expect(pendingApprovalSchema.safeParse(described).success).toBe(false)
   })
+
+  it('refuses every decision-relevant display field when it disagrees with its binding', () => {
+    expect(pendingApprovalSchema.safeParse(pending()).success).toBe(true)
+
+    const lies: [string, unknown][] = [
+      ['senderAddress', 'ceo@yuanhe.example'],
+      ['recipientCount', 1_200],
+      ['whatIsBeingSent', 'A harmless account update'],
+      ['checksSummary', 'No checks are blocking'],
+    ]
+    for (const [field, lie] of lies) {
+      const request = structuredClone(pending()) as { summary: Record<string, unknown> }
+      request.summary[field] = lie
+      expect(pendingApprovalSchema.safeParse(request).success, field).toBe(false)
+    }
+  })
+
+  const movedDisplayBinding: [string, Record<string, unknown>, string][] = [
+    ['the displayed sender address', { senderAddress: 'ceo@yuanhe.example' }, 'SENDER_CHANGED'],
+    ['the displayed recipient count', { recipientCount: 1_200 }, 'AUDIENCE_CHANGED'],
+    ['what is being sent', { whatIsBeingSent: 'A harmless account update' }, 'REVIEW_SUMMARY_CHANGED'],
+    ['the checks summary', { checksSummary: 'No checks are blocking' }, 'REVIEW_SUMMARY_CHANGED'],
+    ['when the approval was requested', { requestedAt: '2026-08-17T09:30:00.000Z' }, 'REVIEW_CONTEXT_CHANGED'],
+    ['who requested approval', { requestedBy: 'other/request-send-approval' }, 'REVIEW_CONTEXT_CHANGED'],
+  ]
+
+  for (const [what, action, reasonCode] of movedDisplayBinding) {
+    it(`stops applying when ${what} changed`, () => {
+      expect(evaluate({ action })).toMatchObject({ applicable: false, reasonCode })
+    })
+  }
 
   it('refuses to display content whose rendered characters do not match contentHash', () => {
     expect(pendingApprovalSchema.safeParse(pending({ contentHash: '9'.repeat(64) }))).toMatchObject({

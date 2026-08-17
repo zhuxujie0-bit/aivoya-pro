@@ -65,8 +65,11 @@ test('a person approving writes a decision pinned to exactly what they were show
   assert.equal(decision.reason, '看过检测报告')
   // Pinned to the send, not merely to the request: change any of these later and the approval
   // stops applying.
-  for (const field of ['reviewId', 'tenantId', 'contentVersion', 'audienceHash', 'scheduleHash', 'channel', 'idempotencyKey']) {
+  for (const field of ['reviewId', 'tenantId', 'requestedAt', 'requestedBy', 'contentVersion', 'audienceHash', 'scheduleHash', 'channel', 'idempotencyKey']) {
     assert.equal(decision[field], request[field], `${field} must be carried through from the request`)
+  }
+  for (const field of ['senderAddress', 'recipientCount', 'whatIsBeingSent', 'checksSummary']) {
+    assert.equal(decision[field], request.summary[field], `${field} must bind exactly what the person saw`)
   }
   assert.ok(Date.parse(decision.expiresAt) > Date.parse(decision.approvedAt))
 })
@@ -363,6 +366,24 @@ test('concurrent consoles never overwrite an existing decision', async () => {
   assert.equal(rejected.code, 0)
   assert.equal(decisions(dir).length, 1)
   assert.match(`${approved.stdout}\n${rejected.stdout}`, /不会覆盖/)
+})
+
+test('a preoccupied decision filename is reported as an unsaved decision, not an existing decision', async () => {
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  const [request] = pendingRecords(dir)
+  const filename = `${createHash('sha256').update(request.reviewId).digest('hex').slice(0, 32)}.json`
+  mkdirSync(join(dir, 'decisions'), { recursive: true })
+  const occupied = join(dir, 'decisions', filename)
+  writeFileSync(occupied, '{"not":"a valid signed decision"}')
+
+  const result = await run(['--dir', dir], `${HUMAN}\na\nchecked\n24\n`)
+
+  assert.equal(result.code, 0)
+  assert.match(result.stdout, /本次决定没有写入/)
+  assert.doesNotMatch(result.stdout, /已有决定/)
+  assert.equal(readFileSync(occupied, 'utf8'), '{"not":"a valid signed decision"}')
+  assert.equal(pendingRecords(dir).length, 1)
 })
 
 test('legacy queue keys require one explicit human confirmation before Keychain import', async () => {
