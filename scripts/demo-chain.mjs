@@ -15,6 +15,7 @@
  * The inbound side — WeCom, Apollo and the trade-data providers — is verified separately and is
  * taken as given here. What this shows is what happens after a payload has been received.
  */
+import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -26,6 +27,7 @@ const from = (worktree, pkg) => `${WORKTREES}/${worktree}/packages/${pkg}/dist/i
 const xiwei = await import(from('xiwei-owner-first-20260817', 'buyer-qualification'))
 const zhibi = await import(from('zhibi-baseline-20260817', 'buyer-qualification'))
 const shouhengContracts = await import(from('shouheng-baseline-20260817', 'contracts'))
+const providerSdk = await import(from('zhibi-baseline-20260817', 'provider-sdk'))
 
 // A digest of a string, which is what both the claim library and the approval binding store. Using
 // the primitive directly is not a second implementation of anything; there is no canonicalisation
@@ -75,6 +77,121 @@ for (const observation of extraction.observations) {
 if (extraction.warnings?.length) {
   say('\n读不准而没有硬猜的地方：')
   for (const warning of extraction.warnings) say(`  · ${warning.detail ?? JSON.stringify(warning)}`)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1b. The same document, read by a model, with every reading checked against the source.
+// ─────────────────────────────────────────────────────────────────────────────
+rule('一之二 · 同一份文档交给模型读，然后逐条回原文核对')
+
+// A real supplier sheet, not a tidy one: two certifications on a line, a range written with a dash,
+// a unit the rules tier was never taught. This is the input that made the case for a model tier.
+const MESSY_DOC = [
+  '产品：PP熔喷滤芯 / PP melt-blown filter cartridge',
+  '起订量 2,000 支起（旺季 3,000 支起）',
+  '交期：定金后 15-20 个工作日',
+  '认证：ISO 9001:2015、FDA 21 CFR 177.1520',
+  '精度：1 / 5 / 10 / 25 微米',
+].join('\n')
+
+const endpointFile = join(homedir(), '.aivoya-approvals', 'minimax-endpoint.json')
+let modelStageRan = false
+try {
+  const endpoint = JSON.parse(readFileSync(endpointFile, 'utf8'))
+  const key = execFileSync('security', ['find-generic-password', '-a', process.env.USER ?? '', '-s', 'aivoya-minimax', '-w'], { encoding: 'utf8' }).trim()
+
+  const provider = new providerSdk.OpenAiCompatibleLlmProvider({
+    baseUrl: endpoint.base,
+    apiKey: key,
+    model: endpoint.model,
+    // A reasoning model takes its time before the first token, and a sheet this short does not
+    // need much room to answer.
+    timeoutMs: 120_000,
+    maxInputCharacters: 20_000,
+    maxOutputTokens: 2_000,
+    // Reading a spec sheet is not a reasoning problem, and on this endpoint thinking is on unless
+    // it is turned off. Measured on the same sheet: with it on the model answers in prose and the
+    // structured request fails; with it off the answer parses.
+    vendorRequestFields: { thinking: { type: 'disabled' } },
+  })
+
+  say(`模型：${endpoint.model}　端点：${endpoint.base}`)
+  say('输入（比刚才那份乱：一行两个认证、区间交期、中文单位）：')
+  for (const line of MESSY_DOC.split('\n')) say(`  │ ${line}`)
+
+  const schema = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['observations'],
+    properties: {
+      observations: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['criterion', 'value', 'quote'],
+          properties: {
+            criterion: { type: 'string' },
+            // A single type, not a union. This endpoint rejects a type array outright, which at
+            // least fails loudly — unlike the strict flag above, which it accepts and ignores.
+            value: { type: 'string' },
+            quote: { type: 'string' },
+          },
+        },
+      },
+    },
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 60_000)
+  const completion = await provider.completeStructured(
+    {
+      schemaName: 'product_observations',
+      jsonSchema: schema,
+      // The instruction that matters is the last one: the quote has to be copied, not written. A
+      // model asked to "cite the source" will happily compose a sentence that sounds like the
+      // document, and a composed quote passes a human skim while failing the check below.
+      messages: [
+        { role: 'system', content: 'You read supplier product sheets and report only what the sheet states. Never infer, never round, never merge two lines into one reading. Output JSON only, with no prose and no code fence.' },
+        {
+          role: 'user',
+          content: `Read this product sheet and list what it states.\n\nReturn exactly this JSON shape:\n{"observations":[{"criterion":"...","value":"...","quote":"..."}]}\n\ncriterion must be one of: minimumOrderQuantity, leadTimeDays, certifications, micronRatings.\nquote must be copied from the sheet character for character and must contain the value.\nOne reading per criterion.\n\n---\n${MESSY_DOC}\n---`,
+        },
+      ],
+      parse: (value) => value,
+    },
+    { tenantId: TENANT, requestId: `demo-${Date.now()}`, signal: controller.signal },
+  )
+  clearTimeout(timer)
+
+  const proposals = completion.value?.observations ?? []
+  say(`\n模型读出 ${proposals.length} 条，用掉 ${completion.usage.inputTokens} + ${completion.usage.outputTokens} token。`)
+  say('每一条都要在原文里找到出处，才算数：')
+
+  const verdict = zhibi.verifyModelProposals({ documentText: MESSY_DOC, proposals })
+  for (const item of verdict.accepted) {
+    kv('  收下', `${item.criterion} = ${JSON.stringify(item.value)}`)
+    say(`                        出处：「${item.quote}」`)
+  }
+  for (const item of verdict.rejected) {
+    kv('  丢掉', `${item.proposal.criterion} = ${JSON.stringify(item.proposal.value)} — ${item.reasonCode}`)
+    say(`                        ${item.detail}`)
+  }
+
+  // Whether the model invents anything on this run is not something a demo can promise, so the
+  // check is shown working on a reading nobody produced. The sentence below is not in the sheet.
+  say('\n如果模型编一条呢？下面这条是我塞进去的，文档里没有这句话：')
+  const injected = { criterion: 'capacity', value: '每月 50 万支', quote: '产能：每月 50 万支' }
+  say(`  「${injected.quote}」`)
+  const injectedVerdict = zhibi.verifyModelProposals({ documentText: MESSY_DOC, proposals: [injected] })
+  kv('  结果', `${injectedVerdict.rejected[0]?.reasonCode ?? '通过了——这不对'} · ${injectedVerdict.rejected[0]?.detail ?? ''}`)
+  say('')
+  say('  模型在链条里，但它编的东西进不来。')
+  modelStageRan = true
+} catch (error) {
+  const reason = String(error?.message ?? error)
+  say(`这一段没跑：${reason.slice(0, 200)}`)
+  say('（密钥或端点没就绪时，这一段跳过，其余照跑。跑一次 scripts/setup-minimax-key.command 即可。）')
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
