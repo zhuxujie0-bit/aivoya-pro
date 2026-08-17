@@ -34,6 +34,16 @@ describe('what the shape refuses to represent', () => {
     expect(approvedClaimSchema.safeParse(claim()).success).toBe(true)
   })
 
+  it('preserves the exact approved wording, including edge whitespace', () => {
+    const text = '  Padded wording.  '
+    const parsed = approvedClaimSchema.parse(claim({ text }))
+    expect(parsed.text).toBe(text)
+  })
+
+  it('refuses wording that contains only whitespace without rewriting it', () => {
+    expect(approvedClaimSchema.safeParse(claim({ text: '   ' })).success).toBe(false)
+  })
+
   it('has no way to express an approval that never expires', () => {
     // An open-ended approval is a permanent licence to keep saying something after the evidence
     // behind it has moved on. Renewal has to be a decision someone makes again.

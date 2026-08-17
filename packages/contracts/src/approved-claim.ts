@@ -46,7 +46,10 @@ export const approvedClaimSchema = z.object({
   tenantId: z.string().uuid(),
   productId: identifierSchema,
   /** The exact wording that was approved. Nothing else may be sent in its name. */
-  text: z.string().trim().min(1).max(2_000),
+  text: z.string().min(1).max(2_000).refine(
+    (text) => text.trim().length > 0,
+    'approved wording must contain a non-whitespace character',
+  ),
   textFingerprint: sha256Schema,
   scope: approvedClaimScopeSchema,
   status: z.enum(['approved', 'revoked', 'superseded']),
@@ -108,7 +111,10 @@ export const claimUnusableReasonSchema = z.enum([
   'APPROVAL_NOT_YET_IN_EFFECT',
   'APPROVAL_WINDOW_CLOSED',
   'SUPPORTING_EVIDENCE_EXPIRED',
+  'SUPPORTING_EVIDENCE_INVALID',
   'SUPPORTING_EVIDENCE_MISSING',
+  'INVALID_APPROVAL_WINDOW',
+  'INVALID_WORDING_FINGERPRINT',
   'WRONG_TENANT',
   'WRONG_PRODUCT',
   'NOT_IN_LIBRARY',

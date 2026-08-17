@@ -27,6 +27,7 @@ export interface ExtractedSegment {
 export interface DeterministicExtraction {
   segments: ExtractedSegment[]
   observations: XiweiProductObservation[]
+  warnings: string[]
   modelVersion: string
   promptVersion: string
 }
@@ -45,7 +46,13 @@ interface Reading {
 }
 
 /** Phrasings that turn a mention into a denial. Finding the word is not the same as it being true. */
-const NEGATION = /\b(?:no|not|non|never|without|cannot|can't|excluded|unavailable|unsupported)\b/i
+const ENGLISH_NEGATION = /\b(?:no|not|non|never|without|cannot|can't|excluded|unavailable|unsupported)\b/i
+const CHINESE_NEGATIONS = [
+  '不', '未', '无', '無', '没有', '沒有', '暂不', '暫不', '尚未', '非', '禁止', '不再',
+  '不支持', '不支援', '不提供', '不可', '缺少',
+] as const
+const CLAUSE_BOUNDARY = /[，,、；;。.！!？?]+/
+const CERTIFICATION_REFERENCE = /\bcertificat(?:e|ion)s?\b|认证|認證/i
 
 const CERTIFICATIONS: { label: string; pattern: RegExp }[] = [
   { label: 'ISO 9001', pattern: /\bISO\s?9001\b/i },
@@ -69,17 +76,18 @@ const SERVICE_CRITERIA: { criterion: XiweiProductObservation['criterion']; patte
 export function extractProductObservations(input: ExtractProductObservationsInput): DeterministicExtraction {
   const segments = splitIntoSegments(input.documentText)
   const readings: Reading[] = []
+  const warnings: string[] = []
 
   readings.push(...readCertifications(segments))
   readings.push(...readCustomsCodes(segments))
-  readings.push(...readCount(segments, {
+  readings.push(...readCount(segments, warnings, {
     criterion: 'commercial.minimumOrderQuantity',
-    pattern: /\b(?:MOQ|minimum\s+order\s+(?:quantity|qty))\b\s*[:-]?\s*([\d,\s]+)/i,
+    pattern: /\b(?:MOQ|minimum\s+order\s+(?:quantity|qty))\b\s*[:-]?\s*([\d][\d.,\s\-–—~～]*)/i,
     label: 'MOQ',
   }))
-  readings.push(...readCount(segments, {
+  readings.push(...readCount(segments, warnings, {
     criterion: 'commercial.annualCapacity',
-    pattern: /\bannual\s+(?:capacity|output|production)\b\s*[:-]?\s*([\d,\s]+)/i,
+    pattern: /\bannual\s+(?:capacity|output|production)\b\s*[:-]?\s*([\d][\d.,\s\-–—~～]*)/i,
     label: 'annual capacity',
   }))
   readings.push(...readLeadTime(segments))
@@ -99,6 +107,7 @@ export function extractProductObservations(input: ExtractProductObservationsInpu
   return {
     segments,
     observations,
+    warnings: [...new Set(warnings)].sort(compareCodeUnits),
     modelVersion: DETERMINISTIC_EXTRACTION_MODEL_VERSION,
     promptVersion: DETERMINISTIC_EXTRACTION_PROMPT_VERSION,
   }
@@ -131,14 +140,20 @@ function splitIntoSegments(documentText: string): ExtractedSegment[] {
 }
 
 function readCertifications(segments: readonly ExtractedSegment[]): Reading[] {
+  const clauses = splitIntoClauses(segments)
+  const denied = new Set<string>()
   const found = new Map<string, string[]>()
-  for (const segment of segments) {
-    if (NEGATION.test(segment.text)) continue
+  for (const [index, clause] of clauses.entries()) {
     for (const certification of CERTIFICATIONS) {
-      if (!certification.pattern.test(segment.text)) continue
-      found.set(certification.label, [...(found.get(certification.label) ?? []), segment.segmentId])
+      if (!certification.pattern.test(clause.text)) continue
+      if (isNegated(clause.text) || hasAdjacentGenericCertificationDenial(clauses, index)) {
+        denied.add(certification.label)
+        continue
+      }
+      found.set(certification.label, [...(found.get(certification.label) ?? []), clause.segmentId])
     }
   }
+  for (const label of denied) found.delete(label)
   if (found.size === 0) return []
   const labels = [...found.keys()].sort(compareCodeUnits)
   return [{
@@ -155,7 +170,7 @@ function readCustomsCodes(segments: readonly ExtractedSegment[]): Reading[] {
   for (const segment of segments) {
     // Only a labelled code counts. A bare six-digit run in a catalogue is as likely to be a part
     // number, and guessing which would put an invented customs code into the record.
-    const matches = segment.text.matchAll(/\bHS(?:\s?code)?\b\s*[:-]?\s*((?:\d{6,10})(?:\s*[,/]\s*\d{6,10})*)/gi)
+    const matches = segment.text.matchAll(/\bHS(?:\s?code)?\b\s*[:-]?\s*((?:\d{6,10}(?!\d))(?:\s*[,/]\s*\d{6,10}(?!\d))*)/gi)
     for (const match of matches) {
       for (const code of match[1]!.split(/[,/]/).map((part) => part.trim()).filter(Boolean)) {
         codes.set(code, [...(codes.get(code) ?? []), segment.segmentId])
@@ -175,13 +190,22 @@ function readCustomsCodes(segments: readonly ExtractedSegment[]): Reading[] {
 
 function readCount(
   segments: readonly ExtractedSegment[],
+  warnings: string[],
   rule: { criterion: XiweiProductObservation['criterion']; pattern: RegExp; label: string },
 ): Reading[] {
   for (const segment of segments) {
     const match = rule.pattern.exec(segment.text)
     if (!match) continue
-    const count = toCount(match[1])
-    if (count === undefined) continue
+    const raw = match[1]?.trim()
+    if (raw && /[.\-–—~～]/.test(raw)) {
+      warnings.push(`${rule.criterion}: ambiguous numeric notation "${raw}" was not accepted.`)
+      continue
+    }
+    const count = toCount(raw)
+    if (count === undefined) {
+      if (raw) warnings.push(`${rule.criterion}: invalid or ambiguous numeric notation "${raw}" was not accepted.`)
+      continue
+    }
     return [{
       criterion: rule.criterion,
       value: count,
@@ -195,19 +219,23 @@ function readCount(
 
 function readLeadTime(segments: readonly ExtractedSegment[]): Reading[] {
   for (const segment of segments) {
-    const match = /\blead\s?time\b\s*[:-]?\s*(\d+)\s*(?:[-–~]\s*(\d+))?\s*(?:working\s+|business\s+)?days?\b/i.exec(segment.text)
+    const english = /\blead\s?time\b\s*[:-]?\s*(\d+)\s*(?:[-–~]\s*(\d+))?\s*((?:working|business)\s+)?days?\b/i.exec(segment.text)
+    const chinese = /(?:交期|交货期|交貨期)\s*[：:]?\s*(\d+)\s*(?:[-–~～至到]\s*(\d+))?\s*个?\s*(工作日|天)/.exec(segment.text)
+    const match = english ?? chinese
     if (!match) continue
     const minimum = Number(match[1])
     // A single figure is a promise of one duration, so it bounds the range from both sides rather
     // than being read as an open-ended "at least".
     const maximum = match[2] === undefined ? minimum : Number(match[2])
     if (!Number.isFinite(minimum) || !Number.isFinite(maximum) || maximum < minimum) continue
+    const isWorkingDays = english ? english[3] !== undefined : chinese?.[3] === '工作日'
+    const dayLabel = isWorkingDays ? 'working days' : 'days'
     return [{
       criterion: 'commercial.leadTimeDays',
       value: { minimum, maximum },
       reason: minimum === maximum
-        ? `The document states a lead time of ${minimum} days.`
-        : `The document states a lead time of ${minimum}-${maximum} days.`,
+        ? `The document states a lead time of ${minimum} ${dayLabel}.`
+        : `The document states a lead time of ${minimum}-${maximum} ${dayLabel}.`,
       confidence: 0.85,
       segmentIds: [segment.segmentId],
     }]
@@ -217,18 +245,19 @@ function readLeadTime(segments: readonly ExtractedSegment[]): Reading[] {
 
 function readServices(segments: readonly ExtractedSegment[]): Reading[] {
   const readings: Reading[] = []
+  const clauses = splitIntoClauses(segments)
   for (const service of SERVICE_CRITERIA) {
-    const citing = segments.filter((segment) => service.pattern.test(segment.text))
+    const citing = clauses.filter((clause) => service.pattern.test(clause.text))
     if (citing.length === 0) continue
     // A denial anywhere the term appears is enough to stop. Saying "offered" when the page said
     // "not offered" is the worst failure available here, so ambiguity resolves to silence.
-    if (citing.some((segment) => NEGATION.test(segment.text))) continue
+    if (citing.some((clause) => isNegated(clause.text))) continue
     readings.push({
       criterion: service.criterion,
       value: true,
       reason: `The document offers ${service.label}.`,
       confidence: 0.8,
-      segmentIds: citing.map((segment) => segment.segmentId),
+      segmentIds: citing.map((clause) => clause.segmentId),
     })
   }
   return readings
@@ -236,12 +265,39 @@ function readServices(segments: readonly ExtractedSegment[]): Reading[] {
 
 function toCount(raw: string | undefined): number | undefined {
   if (!raw) return undefined
+  const isPlain = /^\d+$/.test(raw)
+  const hasGroupedCommas = /^\d{1,3}(?:,\d{3})+$/.test(raw)
+  const hasGroupedSpaces = /^\d{1,3}(?:\s\d{3})+$/.test(raw)
+  if (!isPlain && !hasGroupedCommas && !hasGroupedSpaces) return undefined
   const digits = raw.replace(/[,\s]/g, '')
-  if (!/^\d+$/.test(digits)) return undefined
   const value = Number(digits)
   return Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
 
 function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0
+}
+
+interface ExtractedClause {
+  text: string
+  segmentId: string
+}
+
+function splitIntoClauses(segments: readonly ExtractedSegment[]): ExtractedClause[] {
+  return segments.flatMap((segment) => segment.text
+    .split(CLAUSE_BOUNDARY)
+    .map((text) => text.trim())
+    .filter(Boolean)
+    .map((text) => ({ text, segmentId: segment.segmentId })))
+}
+
+function isNegated(text: string): boolean {
+  return ENGLISH_NEGATION.test(text) || CHINESE_NEGATIONS.some((negation) => text.includes(negation))
+}
+
+function hasAdjacentGenericCertificationDenial(clauses: readonly ExtractedClause[], index: number): boolean {
+  return [clauses[index - 1], clauses[index + 1]].some((clause) => {
+    if (!clause || !isNegated(clause.text) || !CERTIFICATION_REFERENCE.test(clause.text)) return false
+    return !CERTIFICATIONS.some((certification) => certification.pattern.test(clause.text))
+  })
 }

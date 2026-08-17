@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { z } from 'zod'
 
 import type {
   ApprovedClaim,
@@ -52,9 +53,11 @@ export interface ResolvedClaims {
   unusable: UnusableClaim[]
 }
 
+const absoluteTimestampSchema = z.string().datetime({ offset: true })
+
 export function resolveUsableClaims(input: ResolveUsableClaimsInput): ResolvedClaims {
-  const at = Date.parse(input.asOf)
-  if (Number.isNaN(at)) throw new TypeError('asOf must be a parsable timestamp')
+  const at = parseAbsoluteTimestamp(input.asOf)
+  if (at === undefined) throw new TypeError('asOf must be a valid timestamp with a timezone')
 
   const claimsById = new Map(input.library.claims.map((claim) => [claim.id, claim]))
   const evidenceById = new Map(input.evidence.map((record) => [record.id, record]))
@@ -93,11 +96,34 @@ export function resolveUsableClaims(input: ResolveUsableClaimsInput): ResolvedCl
     }
 
     // The window itself, which is the whole reason this function exists.
-    if (at < Date.parse(claim.validFrom)) {
+    const validFrom = parseAbsoluteTimestamp(claim.validFrom)
+    const validUntil = parseAbsoluteTimestamp(claim.validUntil)
+    if (validFrom === undefined || validUntil === undefined || validUntil <= validFrom) {
+      unusable.push({
+        claimId,
+        reasonCode: 'INVALID_APPROVAL_WINDOW',
+        detail: 'The approval window is malformed or does not have positive width.',
+      })
+      continue
+    }
+
+    if (typeof claim.text !== 'string'
+      || typeof claim.textFingerprint !== 'string'
+      || !/^[0-9a-f]{64}$/.test(claim.textFingerprint)
+      || sha256(claim.text) !== claim.textFingerprint) {
+      unusable.push({
+        claimId,
+        reasonCode: 'INVALID_WORDING_FINGERPRINT',
+        detail: 'The stored approval does not fingerprint its own wording.',
+      })
+      continue
+    }
+
+    if (at < validFrom) {
       unusable.push({ claimId, reasonCode: 'APPROVAL_NOT_YET_IN_EFFECT', detail: `Approved from ${claim.validFrom}, which is later than the moment being run.` })
       continue
     }
-    if (at >= Date.parse(claim.validUntil)) {
+    if (at >= validUntil) {
       unusable.push({ claimId, reasonCode: 'APPROVAL_WINDOW_CLOSED', detail: `Approval ran to ${claim.validUntil} and has lapsed.` })
       continue
     }
@@ -113,10 +139,23 @@ export function resolveUsableClaims(input: ResolveUsableClaimsInput): ResolvedCl
       continue
     }
 
-    const expired = claim.supportingEvidenceIds.filter((id) => {
+    const invalidExpiry: string[] = []
+    const expired: string[] = []
+    for (const id of claim.supportingEvidenceIds) {
       const expiresAt = evidenceById.get(id)?.expiresAt
-      return expiresAt !== undefined && at >= Date.parse(expiresAt)
-    })
+      if (expiresAt === undefined) continue
+      const expiry = parseAbsoluteTimestamp(expiresAt)
+      if (expiry === undefined) invalidExpiry.push(id)
+      else if (at >= expiry) expired.push(id)
+    }
+    if (invalidExpiry.length > 0) {
+      unusable.push({
+        claimId,
+        reasonCode: 'SUPPORTING_EVIDENCE_INVALID',
+        detail: `Supporting evidence has an invalid expiry timestamp: ${invalidExpiry.sort(compareCodeUnits).join(', ')}.`,
+      })
+      continue
+    }
     if (expired.length > 0) {
       unusable.push({
         claimId,
@@ -163,4 +202,10 @@ function compareCodeUnits(left: string, right: string): number {
 
 function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex')
+}
+
+function parseAbsoluteTimestamp(value: string): number | undefined {
+  if (!absoluteTimestampSchema.safeParse(value).success) return undefined
+  const timestamp = Date.parse(value)
+  return Number.isNaN(timestamp) ? undefined : timestamp
 }

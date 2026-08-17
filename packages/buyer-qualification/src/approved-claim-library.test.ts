@@ -120,6 +120,35 @@ describe('the evidence behind the wording has to still hold', () => {
     const resolved = resolve({ evidence: [{ id: 'evidence-iso' }] })
     expect(resolved.usable).toHaveLength(1)
   })
+
+  it.each(['not-a-date', '', '2026-08-17T01:00:00'])('refuses an unreadable or timezone-free evidence expiry: %j', (expiresAt) => {
+    const resolved = resolve({ evidence: [{ id: 'evidence-iso', expiresAt }] })
+    expect(resolved.usable).toEqual([])
+    expect(resolved.unusable[0]!.reasonCode).toBe('SUPPORTING_EVIDENCE_INVALID')
+  })
+
+  it('accepts a valid evidence expiry with an explicit offset deterministically', () => {
+    const resolved = resolve({ evidence: [{ id: 'evidence-iso', expiresAt: '2026-08-17T09:00:00+08:00' }] })
+    expect(resolved.usable).toHaveLength(1)
+  })
+})
+
+describe('malformed approvals fail closed even when a caller bypasses the schema', () => {
+  it.each([
+    { validFrom: 'not-a-date' },
+    { validUntil: 'also-not-a-date' },
+    { validFrom: '2026-08-17T01:00:00', validUntil: '2027-01-01T00:00:00.000Z' },
+  ])('refuses an invalid approval window: %j', (overrides) => {
+    const resolved = resolve({ claims: [claim(overrides)] })
+    expect(resolved.usable).toEqual([])
+    expect(resolved.unusable[0]!.reasonCode).toBe('INVALID_APPROVAL_WINDOW')
+  })
+
+  it('refuses wording whose fingerprint does not describe the stored text', () => {
+    const resolved = resolve({ claims: [{ ...claim(), textFingerprint: fingerprint('something else') }] })
+    expect(resolved.usable).toEqual([])
+    expect(resolved.unusable[0]!.reasonCode).toBe('INVALID_WORDING_FINGERPRINT')
+  })
 })
 
 describe('scope and ownership', () => {

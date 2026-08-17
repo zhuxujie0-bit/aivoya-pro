@@ -81,6 +81,64 @@ describe('what it can read out of a real catalogue page', () => {
     expect(observationFor('We do not offer OEM services.', 'capabilities.oem')).toBeUndefined()
     expect(observationFor('OEM is not available for this line.', 'capabilities.oem')).toBeUndefined()
   })
+
+  it('does not turn a Chinese OEM denial into an affirmation', () => {
+    expect(observationFor('我们不提供 OEM 服务，暂不支持贴牌。', 'capabilities.oem')).toBeUndefined()
+  })
+
+  it('limits a Chinese denial to its clause', () => {
+    const result = extract('我们提供 OEM，不提供 ODM。')
+    expect(result.observations.find((item) => item.criterion === 'capabilities.oem')?.value).toBe(true)
+    expect(result.observations.find((item) => item.criterion === 'capabilities.odm')).toBeUndefined()
+  })
+
+  it('does not report a denied Chinese certification as held', () => {
+    expect(observationFor('该产品未通过 ISO 9001 认证。', 'capabilities.certifications')).toBeUndefined()
+    expect(observationFor('本產品尚未通過 ISO 14001 認證。', 'capabilities.certifications')).toBeUndefined()
+  })
+
+  it('silences ambiguous dotted counts and explains why', () => {
+    const result = extract('MOQ: 1.500 pcs')
+    expect(result.observations.find((item) => item.criterion === 'commercial.minimumOrderQuantity')).toBeUndefined()
+    expect(result.warnings.join(' ')).toMatch(/ambiguous|歧义/i)
+  })
+
+  it('preserves working-day semantics in the reason', () => {
+    const observation = observationFor('Lead time: 30 working days', 'commercial.leadTimeDays')
+    expect(observation?.value).toEqual({ minimum: 30, maximum: 30 })
+    expect(observation?.reason).toMatch(/working days/i)
+  })
+})
+
+describe('ambiguous or malformed values resolve to silence', () => {
+  it('does not truncate a dotted annual capacity or a MOQ range', () => {
+    const dotted = extract('Annual capacity: 1.200.000 units')
+    expect(dotted.observations.find((item) => item.criterion === 'commercial.annualCapacity')).toBeUndefined()
+    expect(dotted.warnings).toHaveLength(1)
+
+    const range = extract('MOQ: 500-1000 pcs')
+    expect(range.observations.find((item) => item.criterion === 'commercial.minimumOrderQuantity')).toBeUndefined()
+
+    const malformedGrouping = extract('MOQ: 1,50 pcs')
+    expect(malformedGrouping.observations.find((item) => item.criterion === 'commercial.minimumOrderQuantity')).toBeUndefined()
+  })
+
+  it('does not truncate an overlong HS code', () => {
+    expect(observationFor('HS code: 12345678901', 'identity.hsCodes')).toBeUndefined()
+  })
+
+  it('applies a certification denial on the following line', () => {
+    expect(observationFor(
+      'ISO 14001\nThis certification is not yet renewed.',
+      'capabilities.certifications',
+    )).toBeUndefined()
+  })
+
+  it('recognises Chinese working days without converting them to calendar days', () => {
+    const observation = observationFor('交期：30 个工作日', 'commercial.leadTimeDays')
+    expect(observation?.value).toEqual({ minimum: 30, maximum: 30 })
+    expect(observation?.reason).toMatch(/working days/i)
+  })
 })
 
 describe('every observation can be traced back to the words it came from', () => {
