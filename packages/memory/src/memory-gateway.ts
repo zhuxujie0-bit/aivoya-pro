@@ -77,7 +77,11 @@ export class DefaultMemoryGateway implements MemoryGateway {
       occurredAt: new Date(input.occurredAt),
       expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
       supersedesMemoryId: input.supersedesMemoryId ?? null,
-      metadata: (input.metadata ?? {}) as Prisma.InputJsonObject,
+      metadata: {
+        ...(input.metadata ?? {}),
+        ...(input.sourceEventId === undefined ? {} : { sourceEventId: input.sourceEventId }),
+        ...(input.evidenceRefs === undefined ? {} : { evidenceRefs: input.evidenceRefs }),
+      } as Prisma.InputJsonObject,
     })
     if (created.deduplicated && created.record.state === 'ACTIVE') {
       return { id: created.record.id, state: 'ACTIVE', deduplicated: true }
@@ -134,20 +138,26 @@ export class DefaultMemoryGateway implements MemoryGateway {
     }
 
     const mapped = await Promise.all(successful.map(async ({ bank, items }) => {
-      const sources = await this.repository.findSources(context, bank.bankId, items.map(({ id }) => id))
-      const sourceByExternalId = new Map(sources.map((source) => [source.externalMemoryId, source.recordId]))
-      return items.map((item, index): RecalledMemory => ({
-        id: item.id,
-        bankId: bank.bankId,
-        ...(sourceByExternalId.get(item.id)
-          ? { sourceRecordId: sourceByExternalId.get(item.id)! }
-          : {}),
-        type: item.type,
-        text: item.text,
-        ...(item.context === undefined ? {} : { context: item.context }),
-        ...(item.occurredAt === undefined ? {} : { occurredAt: item.occurredAt }),
-        score: item.score + 1 / (index + 1) / 100,
-      }))
+      const sourceIds = items.flatMap((item) => [item.id, ...item.sourceFactIds])
+      const sources = await this.repository.findSources(context, bank.bankId, sourceIds)
+      const sourceByExternalId = new Map(sources.map((source) => [source.externalMemoryId, source]))
+      return items.flatMap((item, index): RecalledMemory[] => {
+        const source = sourceByExternalId.get(item.id)
+          ?? item.sourceFactIds.map((id) => sourceByExternalId.get(id)).find(Boolean)
+        if (!source) return []
+        return [{
+          id: item.id,
+          bankId: bank.bankId,
+          sourceRecordId: source.recordId,
+          ...(source.sourceEventId === undefined ? {} : { sourceEventId: source.sourceEventId }),
+          evidenceRefs: source.evidenceRefs,
+          type: item.type,
+          text: item.text,
+          ...(item.context === undefined ? {} : { context: item.context }),
+          ...(item.occurredAt === undefined ? {} : { occurredAt: item.occurredAt }),
+          score: item.score + 1 / (index + 1) / 100,
+        }]
+      })
     }))
     const items = deduplicate(mapped.flat())
       .sort((left, right) => right.score - left.score)
@@ -179,6 +189,11 @@ export class DefaultMemoryGateway implements MemoryGateway {
         ...(input.entity === undefined ? {} : { entity: input.entity }),
         ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
         ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+      }).catch((error: unknown): RecallResult => {
+        if (error instanceof MemoryGatewayError && error.code === 'MEMORY_ENGINE_FAILED') {
+          return { items: [], estimatedTokens: 0 }
+        }
+        throw error
       }),
     ])
     return compactContext(context, input, goal, maxTokens, facts, recalled.items)
@@ -235,6 +250,8 @@ function retainContext(input: RecordExperienceInput): string {
     ...(input.projectId === undefined ? {} : { project: input.projectId }),
     ...(input.entity === undefined ? {} : { entity: input.entity }),
     ...(input.sourceSubagentId === undefined ? {} : { sourceSubagent: input.sourceSubagentId }),
+    ...(input.sourceEventId === undefined ? {} : { sourceEventId: input.sourceEventId }),
+    ...(input.evidenceRefs === undefined ? {} : { evidenceRefs: input.evidenceRefs }),
   })
 }
 

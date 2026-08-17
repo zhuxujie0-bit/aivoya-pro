@@ -100,7 +100,7 @@ class PersistentTestEngine implements MemoryEngine {
   }>): Promise<{ externalMemoryIds: readonly string[] }> {
     const id = `remote-${input.documentId}`
     const values = this.items.get(input.bank.bankId) ?? []
-    values.push({ id, text: input.content, type: 'experience', score: 0.95 })
+    values.push({ id, text: input.content, type: 'experience', sourceFactIds: [], score: 0.95 })
     this.items.set(input.bank.bankId, values)
     return { externalMemoryIds: [id] }
   }

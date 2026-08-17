@@ -133,148 +133,6 @@ describe('KnowledgeStore', () => {
     await expect(admin.knowledgeVersion.count({ where: { sourceParseJobId: inconsistent.id } })).resolves.toBe(0)
   })
 
-  it('reads the exact committed extraction versions and evidence in stable order', async () => {
-    const source = await seedSource()
-    await commitExtraction({
-      parseJobId: source.parseJobId,
-      productId: source.productId,
-      productFileId: source.productFileId,
-      entries: [
-        {
-          dimension: 'BENEFITS', title: 'Quiet adjustment', body: 'Reduced adjustment noise.', confidence: 82,
-          evidence: [
-            pageEvidence(3, 'Later evidence', 88),
-            pageEvidence(2, 'Earlier evidence', 89),
-          ],
-        },
-        {
-          dimension: 'FACTS', title: 'Precision geometry', body: 'Controlled tooth profile.', confidence: 94,
-          evidence: [pageEvidence(1, 'Fact evidence', 97)],
-        },
-      ],
-    })
-
-    const read = await withWorkerTransaction(context(), (tx) => store.readExtractionEvidence(tx, source))
-    expect(read).toMatchObject({
-      tenantId,
-      productId: source.productId,
-      productFileId: source.productFileId,
-      parseJobId: source.parseJobId,
-    })
-    expect(read.versions.map(({ id }) => id)).toEqual([...read.versions]
-      .sort(compareCreatedAtAndId).map(({ id }) => id))
-    expect(read.versions.map(({ dimension, title, origin }) => ({ dimension, title, origin }))).toEqual(expect.arrayContaining([
-      { dimension: 'BENEFITS', title: 'Quiet adjustment', origin: 'AI_EXTRACTED' },
-      { dimension: 'FACTS', title: 'Precision geometry', origin: 'AI_EXTRACTED' },
-    ]))
-    const benefits = read.versions.find(({ dimension }) => dimension === 'BENEFITS')!
-    expect(benefits.evidence.map(({ id }) => id)).toEqual([...benefits.evidence]
-      .sort(compareCreatedAtAndId).map(({ id }) => id))
-    expect(benefits.evidence.map(({ locator }) => locator)).toEqual(expect.arrayContaining([
-      { type: 'PAGE', pageNumber: 2 },
-      { type: 'PAGE', pageNumber: 3 },
-    ]))
-    const facts = read.versions.find(({ dimension }) => dimension === 'FACTS')!
-    expect(facts.evidence).toEqual([
-      expect.objectContaining({
-        productFileId: source.productFileId,
-        locator: { type: 'PAGE', pageNumber: 1 },
-        excerpt: 'Fact evidence',
-        excerptSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
-        confidence: 97,
-        createdAt: expect.any(Date),
-      }),
-    ])
-    const replay = await withWorkerTransaction(context(), (tx) => store.readExtractionEvidence(tx, source))
-    expect(replay).toEqual(read)
-    const encoded = JSON.stringify(read)
-    expect(encoded).not.toContain('objectKey')
-    expect(encoded).not.toContain('provider')
-    expect(encoded).not.toContain('prompt')
-    expect(encoded).not.toContain('credential')
-  })
-
-  it('holds the parse and file locks through worker read-back against concurrent deletion', async () => {
-    const source = await seedSource()
-    await commitOne(source, 'FACTS')
-    let signalReady!: () => void
-    const ready = new Promise<void>((resolve) => { signalReady = resolve })
-    let releaseRead!: () => void
-    const holdRead = new Promise<void>((resolve) => { releaseRead = resolve })
-
-    const readTransaction = worker.$transaction(async (tx) => {
-      const transactionContext = context()
-      await tx.$queryRaw`SELECT set_config('app.tenant_id', ${transactionContext.tenantId}, true)`
-      await tx.$queryRaw`SELECT set_config('app.actor_id', ${transactionContext.actorId}, true)`
-      await tx.$queryRaw`SELECT set_config('app.request_id', ${transactionContext.requestId}, true)`
-      const read = await store.readExtractionEvidence(tx, source)
-      signalReady()
-      await holdRead
-      return read
-    })
-
-    await ready
-    const deletionContext = context()
-    const deletion = worker.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT set_config('app.tenant_id', ${deletionContext.tenantId}, true)`
-      await tx.$queryRaw`SELECT set_config('app.actor_id', ${deletionContext.actorId}, true)`
-      await tx.$queryRaw`SELECT set_config('app.request_id', ${deletionContext.requestId}, true)`
-      await tx.$queryRaw`SELECT set_config('lock_timeout', '200ms', true)`
-      return tx.productFile.update({
-        where: { id: source.productFileId },
-        data: { status: 'DELETED', deletedAt: new Date() },
-      })
-    }).then(
-      () => { throw new Error('expected concurrent deletion to hit read lock') },
-      (error: unknown) => error,
-    )
-    try {
-      const error = await deletion
-      expect(error).toMatchObject({ meta: { driverAdapterError: { cause: { code: '55P03' } } } })
-    } finally {
-      releaseRead()
-    }
-
-    const read = await readTransaction
-    await withWorkerTransaction(context(), (tx) => tx.productFile.update({
-      where: { id: source.productFileId },
-      data: { status: 'DELETED', deletedAt: new Date() },
-    }))
-    expect(read.productFileId).toBe(source.productFileId)
-    expect(read.versions).toHaveLength(1)
-    await expect(admin.productFile.findUniqueOrThrow({ where: { id: source.productFileId } }))
-      .resolves.toMatchObject({ status: 'DELETED' })
-  })
-
-  it('rejects exact extraction read-back mismatches and hides other tenants', async () => {
-    const source = await seedSource()
-    await commitOne(source, 'FACTS')
-    const otherProduct = await admin.product.create({
-      data: { tenantId, name: `Mismatch ${randomUUID()}`, createdById: actorId, updatedById: actorId },
-    })
-    const otherSource = await seedSource(otherProduct.id)
-
-    await expect(withWorkerTransaction(context(), (tx) => store.readExtractionEvidence(tx, {
-      ...source,
-      productId: otherProduct.id,
-    }))).rejects.toMatchObject({ code: 'KNOWLEDGE_EXTRACTION_SOURCE_MISMATCH' })
-    await expect(withWorkerTransaction(context(), (tx) => store.readExtractionEvidence(tx, {
-      ...source,
-      productFileId: otherSource.productFileId,
-    }))).rejects.toMatchObject({ code: 'KNOWLEDGE_EXTRACTION_SOURCE_MISMATCH' })
-    await admin.productFile.update({ where: { id: source.productFileId }, data: { status: 'DELETED', deletedAt: new Date() } })
-    await expect(withWorkerTransaction(context(), (tx) => store.readExtractionEvidence(tx, source)))
-      .rejects.toMatchObject({ code: 'KNOWLEDGE_EXTRACTION_SOURCE_MISMATCH' })
-    await expect(withWorkerTransaction(context(otherTenantId), (tx) => store.readExtractionEvidence(tx, source)))
-      .rejects.toMatchObject({ code: 'KNOWLEDGE_EXTRACTION_SOURCE_NOT_FOUND' })
-  })
-
-  it('returns source-not-found for an uncommitted parse job', async () => {
-    const source = await seedSource()
-    await expect(withWorkerTransaction(context(), (tx) => store.readExtractionEvidence(tx, source)))
-      .rejects.toMatchObject({ code: 'KNOWLEDGE_EXTRACTION_SOURCE_NOT_FOUND' })
-  })
-
   it('creates immutable human revisions with only explicitly retained current evidence', async () => {
     const source = await seedSource()
     const committed = await commitExtraction({
@@ -312,11 +170,71 @@ describe('KnowledgeStore', () => {
     })
     expect(revised.currentVersion.evidence.map(({ id }) => id)).not.toContain(retainedId)
     expect(revised.currentVersion.evidence.map(({ excerpt }) => excerpt)).toEqual(['Second source excerpt'])
+    const revisionEvent = await admin.systemEvent.findFirstOrThrow({
+      where: {
+        tenantId,
+        name: 'knowledge.updated',
+        aggregateId: entryId,
+        resourceVersion: revised.version,
+      },
+    })
+    expect(revisionEvent.publicPayload).toEqual({
+      knowledgeEntryId: entryId,
+      productId: source.productId,
+      beforeVersionId: original!.currentVersion.id,
+      versionId: revised.currentVersion.id,
+      origin: 'HUMAN_REVISED',
+    })
+    await expect(admin.knowledgeVersion.findMany({
+      where: { id: { in: [original!.currentVersion.id, revised.currentVersion.id] } },
+      include: { evidence: true },
+    })).resolves.toHaveLength(2)
     await expect(withTenantTransaction(context(), (tx) => store.revise(tx, context(), {
       id: entryId, version: 1, title: 'Stale', body: 'Stale', evidenceIds: [],
     }))).rejects.toMatchObject({ code: 'KNOWLEDGE_VERSION_CONFLICT' })
     await expect(admin.knowledgeVersion.update({ where: { id: original!.currentVersion.id }, data: { body: 'mutated' } }))
       .rejects.toThrow('knowledge_versions is append-only')
+  })
+
+  it('atomically persists a human-correction signal even before the source Run closes asynchronously', async () => {
+    const source = await seedSource()
+    const job = await admin.parseJob.findUniqueOrThrow({ where: { id: source.parseJobId } })
+    const run = await admin.agentRun.create({ data: {
+      tenantId, agentId: 'xiwei', actorKind: 'LONG_LIVED', runKey: `knowledge:${randomUUID()}`,
+      chainId: randomUUID(), jobId: job.backgroundJobId, jobGeneration: 0, jobAttemptNumber: 1,
+      entityType: 'product', entityId: source.productId, goal: 'Extract knowledge.',
+      status: 'RUNNING', profileVersion: '2.0.0',
+      profileDigest: 'a'.repeat(64), tuningVersion: '1.0.0', runtimeVersion: 'journal-v1',
+      startedAt: new Date(),
+    } })
+    const committed = await commitExtraction({
+      parseJobId: source.parseJobId, productId: source.productId, productFileId: source.productFileId,
+      sourceAgentRunId: run.id,
+      entries: [{ dimension: 'FACTS', title: 'Original', body: 'AI value', confidence: 91,
+        evidence: [pageEvidence(1, 'Current evidence', 95)] }],
+    })
+    const version = await admin.knowledgeVersion.findUniqueOrThrow({
+      where: { id: committed.versionIds[0]! }, include: { evidence: true },
+    })
+    const current = await withTenantTransaction(context(), (tx) => store.get(tx, version.entryId))
+    const revised = await withTenantTransaction(context(), (tx) => store.revise(tx, context(), {
+      id: version.entryId, version: current!.version, title: 'Human correction', body: 'Corrected value',
+      evidenceIds: [version.evidence[0]!.id],
+    }))
+
+    await expect(admin.knowledgeVersion.findUniqueOrThrow({
+      where: { id: revised.currentVersion.id },
+    })).resolves.toMatchObject({ sourceAgentRunId: run.id, origin: 'HUMAN_REVISED' })
+
+    await expect(admin.systemEvent.findFirstOrThrow({ where: {
+      tenantId, name: 'agent.run.signal_authorized', aggregateType: 'agent_run', aggregateId: run.id,
+    } })).resolves.toMatchObject({
+      publicPayload: {
+        runId: run.id, agentId: 'xiwei', authority: 'HUMAN_REVISED_KNOWLEDGE',
+        reflectionSignals: ['humanCorrection'], knowledgeEntryId: version.entryId,
+        knowledgeVersionId: revised.currentVersion.id,
+      },
+    })
   })
 
   it('doubts, excludes, soft-deletes, and restores the last non-deleted status', async () => {
@@ -587,9 +505,4 @@ describe('KnowledgeStore', () => {
 
 function pageEvidence(pageNumber: number, excerpt: string, confidence: number) {
   return { locator: { type: 'PAGE' as const, pageNumber }, excerpt, confidence }
-}
-
-function compareCreatedAtAndId(left: { createdAt: Date; id: string }, right: { createdAt: Date; id: string }) {
-  const createdAt = left.createdAt.getTime() - right.createdAt.getTime()
-  return createdAt !== 0 ? createdAt : left.id.localeCompare(right.id)
 }

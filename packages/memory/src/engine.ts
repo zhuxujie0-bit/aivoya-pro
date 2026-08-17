@@ -19,6 +19,7 @@ export type EngineRecallItem = Readonly<{
   type: 'experience' | 'observation'
   context?: string
   occurredAt?: string
+  sourceFactIds: readonly string[]
   score: number
 }>
 

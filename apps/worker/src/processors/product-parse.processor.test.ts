@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { LlmProviderError, type LlmProvider, type ObjectStorageProvider } from '@aivoya/provider-sdk'
+import type { ContextPack } from '@aivoya/memory'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ExtractedDocument } from '../extractors/extractor.types.js'
@@ -9,6 +10,81 @@ import { ProductParseProcessor } from './product-parse.processor.js'
 const encoder = new TextEncoder()
 
 describe('ProductParseProcessor', () => {
+  it('wraps Xiwei execution in Run Journal, captures Context, and records the final outcome', async () => {
+    const fixture = createFixture()
+    const run = {
+      id: randomUUID(), tenantId: fixture.tenantId, agentId: 'xiwei', actorId: fixture.actorId,
+      profileVersion: '2.0.0', tuningVersion: '1.0.0',
+    }
+    const runPipeline = {
+      start: vi.fn(async () => run), captureContext: vi.fn(async () => undefined),
+      complete: vi.fn(async () => undefined), load: vi.fn(async () => null),
+    }
+    const processor = new ProductParseProcessor({ ...fixture.dependencies, runPipeline })
+
+    await processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))
+
+    expect(runPipeline.start).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: fixture.tenantId, agentId: 'xiwei', actorId: fixture.actorId,
+      jobId: fixture.jobId, entityType: 'product', entityId: fixture.productId,
+      inputRefs: [expect.objectContaining({
+        kind: 'product-file', id: fixture.productFileId,
+        contentHash: expect.stringMatching(/^[a-f0-9]{64}$/), capturedAt: expect.any(String),
+      })],
+    }))
+    expect(runPipeline.captureContext).toHaveBeenCalledWith(run, expect.objectContaining({ agentId: 'xiwei' }))
+    expect(runPipeline.complete).toHaveBeenCalledWith(run, expect.objectContaining({
+      status: 'SUCCEEDED', outcome: 'SUCCESS', signals: {},
+      outputRefs: [expect.objectContaining({ kind: 'product', id: fixture.productId })],
+    }))
+  })
+
+  it('closes the Xiwei Run as an important failure without replacing the business error', async () => {
+    const fixture = createFixture({ evidence: [{ segmentId: 'missing', confidence: 93 }] })
+    const run = { id: randomUUID(), tenantId: fixture.tenantId, agentId: 'xiwei', actorId: fixture.actorId,
+      profileVersion: '2.0.0', tuningVersion: '1.0.0' }
+    const runPipeline = {
+      start: vi.fn(async () => run), captureContext: vi.fn(async () => undefined),
+      complete: vi.fn(async () => undefined), load: vi.fn(async () => null),
+    }
+    const processor = new ProductParseProcessor({ ...fixture.dependencies, runPipeline })
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .rejects.toMatchObject({ code: 'PARSE_INVALID_EVIDENCE' })
+    expect(runPipeline.complete).toHaveBeenCalledWith(run, expect.objectContaining({
+      status: 'FAILED', outcome: 'FAILURE', error: expect.objectContaining({ code: 'PARSE_INVALID_EVIDENCE' }), signals: {},
+    }))
+  })
+
+  it('continues product parsing when Run Journal startup is unavailable', async () => {
+    const fixture = createFixture()
+    const runPipeline = {
+      start: vi.fn(async () => { throw new Error('journal unavailable') }),
+      captureContext: vi.fn(), complete: vi.fn(), load: vi.fn(async () => null),
+    }
+    const processor = new ProductParseProcessor({ ...fixture.dependencies, runPipeline })
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .resolves.toMatchObject({ type: 'product.parse.v1' })
+    expect(fixture.knowledgeStore.commitExtraction).toHaveBeenCalledOnce()
+    expect(runPipeline.complete).not.toHaveBeenCalled()
+  })
+
+  it('does not replace committed business success when Summary or Reflection fails', async () => {
+    const fixture = createFixture()
+    const run = { id: randomUUID(), tenantId: fixture.tenantId, agentId: 'xiwei', actorId: fixture.actorId,
+      profileVersion: '2.0.0', tuningVersion: '1.0.0' }
+    const runPipeline = {
+      start: vi.fn(async () => run), captureContext: vi.fn(async () => undefined),
+      complete: vi.fn(async () => { throw new Error('reflection unavailable') }), load: vi.fn(async () => null),
+    }
+    const processor = new ProductParseProcessor({ ...fixture.dependencies, runPipeline })
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .resolves.toMatchObject({ type: 'product.parse.v1' })
+    expect(fixture.knowledgeStore.commitExtraction).toHaveBeenCalledOnce()
+  })
+
   it('extracts grounded knowledge with strict schema and reports every stage', async () => {
     const fixture = createFixture()
     const processor = new ProductParseProcessor(fixture.dependencies)
@@ -83,6 +159,123 @@ describe('ProductParseProcessor', () => {
         }],
       }],
     })
+  })
+
+  it('uses recalled correction guidance to drive a current-evidence decision check', async () => {
+    const memoryRecordId = randomUUID()
+    const sourceEventId = randomUUID()
+    const fixture = createFixture({
+      memories: [{
+        id: 'hindsight-unit-1',
+        bankId: 'private-bank',
+        sourceRecordId: memoryRecordId,
+        sourceEventId,
+        evidenceRefs: [`knowledge-evidence:${randomUUID()}`],
+        type: 'experience',
+        text: 'When a tolerance expression appears, identify the controlled field and confirm the value from current product Evidence; never transfer a prior numeric value.',
+        score: 0.99,
+      }],
+      modelValue: {
+        entries: [modelEntry({
+          title: 'Controlled tolerance',
+          body: 'The controlled dimension tolerance is ±0.02 mm.',
+        })],
+        decisionTrace: [{
+          kind: 'TOLERANCE_EVIDENCE_CONFIRMATION',
+          field: 'controlled dimension tolerance',
+          appliedMemoryIds: [memoryRecordId],
+          evidenceSegmentIds: ['segment-000001'],
+          outcome: 'CONFIRMED',
+        }],
+      },
+      segmentText: 'Drawing note: controlled dimension tolerance ±0.02 mm.',
+    })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    const result = await processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))
+
+    expect(result.decisionTrace).toEqual([{
+      kind: 'TOLERANCE_EVIDENCE_CONFIRMATION',
+      field: 'controlled dimension tolerance',
+      appliedMemoryIds: [memoryRecordId],
+      evidenceSegmentIds: ['segment-000001'],
+      outcome: 'CONFIRMED',
+    }])
+    expect(fixture.memoryRuntime.prepare).toHaveBeenCalledWith(expect.objectContaining({
+      agentId: 'xiwei',
+      tenantId: fixture.tenantId,
+      taskId: fixture.jobId,
+      entity: { type: 'product', id: fixture.productId },
+    }))
+    const prompt = fixture.llm.completeStructured.mock.calls[0]![0].messages[1]!.content
+    expect(prompt).toContain('currentEvidenceSegments')
+    expect(prompt).toContain('historicalExperienceGuidance')
+    expect(prompt).toContain(memoryRecordId)
+    expect(prompt).toContain(sourceEventId)
+    expect(prompt).toContain('never transfer a prior numeric value')
+  })
+
+  it('returns no learned decision check when no Experience is recalled', async () => {
+    const fixture = createFixture({
+      modelValue: { entries: [modelEntry()], decisionTrace: [] },
+    })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    const result = await processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))
+
+    expect(result.decisionTrace ?? []).toEqual([])
+    const prompt = fixture.llm.completeStructured.mock.calls[0]![0].messages[1]!.content
+    expect(prompt).toContain('"historicalExperienceGuidance":[]')
+    expect(fixture.llm.completeStructured.mock.calls[0]![0].jsonSchema)
+      .toMatchObject({ properties: { decisionTrace: { maxItems: 0 } } })
+  })
+
+  it('injects one guidance item when Hindsight returns Experience and Observation for the same source memory', async () => {
+    const sourceRecordId = randomUUID()
+    const recalled = {
+      bankId: 'private-bank',
+      sourceRecordId,
+      sourceEventId: randomUUID(),
+      evidenceRefs: [],
+      text: 'Confirm tolerance fields from current Evidence rather than transferring old values.',
+      score: 0.99,
+    }
+    const fixture = createFixture({ memories: [
+      { ...recalled, id: 'experience-unit', type: 'experience' },
+      { ...recalled, id: 'observation-unit', type: 'observation', score: 0.98 },
+    ] })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))
+
+    const prompt = JSON.parse(fixture.llm.completeStructured.mock.calls[0]![0].messages[1]!.content)
+    expect(prompt.historicalExperienceGuidance).toEqual([expect.objectContaining({ memoryId: sourceRecordId })])
+    expect(fixture.llm.completeStructured.mock.calls[0]![0].jsonSchema).toMatchObject({
+      properties: { decisionTrace: {
+        maxItems: 1,
+        items: { properties: { appliedMemoryIds: { items: { enum: [sourceRecordId] } } } },
+      } },
+    })
+  })
+
+  it('rejects a decision path that claims an un-recalled memory or non-current Evidence', async () => {
+    const fixture = createFixture({
+      modelValue: {
+        entries: [modelEntry()],
+        decisionTrace: [{
+          kind: 'TOLERANCE_EVIDENCE_CONFIRMATION',
+          field: 'tolerance',
+          appliedMemoryIds: [randomUUID()],
+          evidenceSegmentIds: ['segment-999999'],
+          outcome: 'CONFIRMED',
+        }],
+      },
+    })
+    const processor = new ProductParseProcessor(fixture.dependencies)
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture)))
+      .rejects.toMatchObject({ code: 'PARSE_INVALID_EVIDENCE', retryable: false })
+    expect(fixture.knowledgeStore.commitExtraction).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -262,6 +455,8 @@ function createFixture(overrides: {
   segmentText?: string
   fileStatus?: 'READY' | 'PROCESSING' | 'PARSED' | 'FAILED' | 'DELETED'
   fenceOwned?: boolean
+  memories?: ContextPack['memories']
+  modelValue?: unknown
 } = {}) {
   const tenantId = randomUUID()
   const actorId = randomUUID()
@@ -291,7 +486,7 @@ function createFixture(overrides: {
   const extractors = { extract: vi.fn(async () => extracted) }
   const llm = {
     completeStructured: vi.fn(async () => ({
-      value: {
+      value: overrides.modelValue ?? {
         entries: [{
           dimension: 'FACTS',
           title: 'Grounded fact',
@@ -303,6 +498,20 @@ function createFixture(overrides: {
       usage: { inputTokens: 10, outputTokens: 10 },
     })),
   } as unknown as LlmProvider & { completeStructured: ReturnType<typeof vi.fn> }
+  const memoryRuntime = {
+    prepare: vi.fn(async (): Promise<ContextPack> => ({
+      tenantId,
+      agentId: 'xiwei',
+      taskId: jobId,
+      entity: { type: 'product', id: productId },
+      goal: 'Extract evidence-grounded product knowledge.',
+      workingMemory: [],
+      businessFacts: [],
+      memories: overrides.memories ?? [],
+      estimatedTokens: 100,
+      maxTokens: 2_048,
+    })),
+  }
   const knowledgeStore = {
     commitExtraction: vi.fn(async () => ({
       productId,
@@ -348,8 +557,8 @@ function createFixture(overrides: {
   const runTransaction = vi.fn(async (_transactionContext, callback) => callback(tx))
   return {
     tenantId, actorId, jobId, parseJobId, productId, productFileId, objectKey,
-    statuses, storage, extractors, llm, knowledgeStore,
-    dependencies: { storage, extractors, llm, knowledgeStore, runTransaction },
+    statuses, storage, extractors, llm, knowledgeStore, memoryRuntime,
+    dependencies: { storage, extractors, llm, knowledgeStore, memoryRuntime, runTransaction },
   }
 }
 
