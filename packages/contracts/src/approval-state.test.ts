@@ -1,10 +1,28 @@
+import { generateKeyPairSync, sign as signBytes } from 'node:crypto'
+
 import { describe, expect, it } from 'vitest'
 
 import {
+  approvalSigningPayload,
   evaluateApprovalForAction,
   humanApprovalDecisionSchema,
   pendingApprovalSchema,
+  verifyApprovalSignature,
 } from './approval-state.js'
+
+/** Stands in for the approval console: it holds the private key, the verifier only gets the public one. */
+const CONSOLE = generateKeyPairSync('ed25519')
+const CONSOLE_PUBLIC_PEM = CONSOLE.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+const OTHER_CONSOLE = generateKeyPairSync('ed25519')
+
+function signedBy(key: typeof CONSOLE.privateKey, content: Record<string, unknown>): Record<string, unknown> {
+  const signature = signBytes(
+    null,
+    Buffer.from(approvalSigningPayload(content as never), 'utf8'),
+    key,
+  ).toString('base64')
+  return { ...content, signature }
+}
 
 const TENANT = '11111111-1111-4111-8111-111111111111'
 const HUMAN = '22222222-2222-4222-8222-222222222222'
@@ -40,7 +58,7 @@ function pending(overrides: Record<string, unknown> = {}): Record<string, unknow
   }
 }
 
-function decision(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+function unsignedDecision(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     schemaVersion: 'human-approval-decision/v1',
     reviewId: 'review-1',
@@ -55,11 +73,18 @@ function decision(overrides: Record<string, unknown> = {}): Record<string, unkno
   }
 }
 
+function decision(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return signedBy(CONSOLE.privateKey, unsignedDecision(overrides))
+}
+
 function evaluate(overrides: { decision?: Record<string, unknown>; action?: Record<string, unknown>; asOf?: string } = {}) {
   return evaluateApprovalForAction({
-    decision: humanApprovalDecisionSchema.parse({ ...decision(), ...overrides.decision }),
+    decision: humanApprovalDecisionSchema.parse(
+      signedBy(CONSOLE.privateKey, { ...unsignedDecision(), ...overrides.decision }),
+    ),
     action: { tenantId: TENANT, ...bindings(), ...overrides.action },
     asOf: overrides.asOf ?? NOW,
+    consolePublicKeyPem: CONSOLE_PUBLIC_PEM,
   })
 }
 
@@ -181,5 +206,59 @@ describe('an approval belongs to one account', () => {
     const untenanted = decision()
     delete untenanted.tenantId
     expect(humanApprovalDecisionSchema.safeParse(untenanted).success).toBe(false)
+  })
+})
+
+describe('a decision has to have come from the console', () => {
+  it('refuses one that carries no valid signature', () => {
+    // The finding: a hand-written decision dropped straight into the queue parsed cleanly, said
+    // yes, and the console itself reported the request as decided. Nothing checked where it came
+    // from.
+    const forged = { ...unsignedDecision(), signature: Buffer.from('not-a-signature').toString('base64') }
+    expect(evaluateApprovalForAction({
+      decision: humanApprovalDecisionSchema.parse(forged),
+      action: { tenantId: TENANT, ...bindings() },
+      asOf: NOW,
+      consolePublicKeyPem: CONSOLE_PUBLIC_PEM,
+    })).toMatchObject({ applicable: false, reasonCode: 'UNSIGNED_OR_FORGED' })
+  })
+
+  it('refuses one signed by a different console', () => {
+    const elsewhere = signedBy(OTHER_CONSOLE.privateKey, unsignedDecision())
+    expect(evaluateApprovalForAction({
+      decision: humanApprovalDecisionSchema.parse(elsewhere),
+      action: { tenantId: TENANT, ...bindings() },
+      asOf: NOW,
+      consolePublicKeyPem: CONSOLE_PUBLIC_PEM,
+    })).toMatchObject({ applicable: false, reasonCode: 'UNSIGNED_OR_FORGED' })
+  })
+
+  it('refuses one whose content changed after it was signed', () => {
+    // An approval that could be edited afterwards would be no better than one never signed.
+    const signed = decision()
+    const edited = { ...signed, audienceHash: 'f'.repeat(64) }
+    expect(evaluateApprovalForAction({
+      decision: humanApprovalDecisionSchema.parse(edited),
+      action: { tenantId: TENANT, ...bindings({ audienceHash: 'f'.repeat(64) }) },
+      asOf: NOW,
+      consolePublicKeyPem: CONSOLE_PUBLIC_PEM,
+    })).toMatchObject({ applicable: false, reasonCode: 'UNSIGNED_OR_FORGED' })
+  })
+
+  it('accepts one the console really produced', () => {
+    expect(verifyApprovalSignature(
+      humanApprovalDecisionSchema.parse(decision()) as never,
+      CONSOLE_PUBLIC_PEM,
+    )).toBe(true)
+  })
+
+  it('checks origin before anything else, so a forgery is never reported as merely expired', () => {
+    const forged = { ...unsignedDecision(), signature: Buffer.from('nope').toString('base64') }
+    expect(evaluateApprovalForAction({
+      decision: humanApprovalDecisionSchema.parse(forged),
+      action: { tenantId: TENANT, ...bindings() },
+      asOf: '2030-01-01T00:00:00.000Z',
+      consolePublicKeyPem: CONSOLE_PUBLIC_PEM,
+    })).toMatchObject({ reasonCode: 'UNSIGNED_OR_FORGED' })
   })
 })

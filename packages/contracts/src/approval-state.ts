@@ -1,3 +1,5 @@
+import { createPublicKey, verify as verifySignature } from 'node:crypto'
+
 import { z } from 'zod'
 
 /**
@@ -82,6 +84,16 @@ export const humanApprovalDecisionSchema = z.object({
   expiresAt: dateTimeSchema,
   revokedAt: dateTimeSchema.optional(),
   reason: z.string().trim().min(1).max(4_000).optional(),
+  /**
+   * Proof that the console produced this, not something else with write access to the queue.
+   *
+   * A cross-family review dropped a hand-written decision into the directory: the shape parsed, the
+   * applicability check said yes, and the console itself reported the request as decided. Nothing
+   * about "only a person may send" was being enforced at the accepting end — it rested on the
+   * discipline that no Agent code writes decisions, and discipline stops no process that can write
+   * a file. The signature is what turns that discipline into something checkable.
+   */
+  signature: z.string().trim().min(1).max(1_000),
   ...actionBindingShape,
 }).strict().superRefine((value, context) => {
   if (Date.parse(value.expiresAt) <= Date.parse(value.approvedAt)) {
@@ -98,7 +110,39 @@ export const humanApprovalDecisionSchema = z.object({
 
 export type HumanApprovalDecision = z.infer<typeof humanApprovalDecisionSchema>
 
+/**
+ * The bytes a decision is signed over: everything except the signature itself, in a stable order.
+ * Changing any of them after signing invalidates the proof, which is the point — a decision that
+ * could be edited after approval would be no better than one that was never signed.
+ */
+export function approvalSigningPayload(decision: Omit<HumanApprovalDecision, 'signature'>): string {
+  const ordered: Record<string, unknown> = {}
+  for (const key of Object.keys(decision).sort()) {
+    ordered[key] = (decision as Record<string, unknown>)[key]
+  }
+  return JSON.stringify(ordered)
+}
+
+/** Whether this decision really came from the holder of the console's key. */
+export function verifyApprovalSignature(
+  decision: HumanApprovalDecision,
+  consolePublicKeyPem: string,
+): boolean {
+  const { signature, ...content } = decision
+  try {
+    return verifySignature(
+      null,
+      Buffer.from(approvalSigningPayload(content), 'utf8'),
+      createPublicKey(consolePublicKeyPem),
+      Buffer.from(signature, 'base64'),
+    )
+  } catch {
+    return false
+  }
+}
+
 export const approvalInapplicableReasonSchema = z.enum([
+  'UNSIGNED_OR_FORGED',
   'NOT_APPROVED',
   'REVOKED',
   'EXPIRED',
@@ -129,6 +173,12 @@ export interface EvaluateApprovalInput {
     idempotencyKey: string
   }
   asOf: string
+  /**
+   * The console's public key. Required, not optional: an approval whose origin is not checked is
+   * indistinguishable from one a file-writing process invented, which is exactly what a review
+   * demonstrated.
+   */
+  consolePublicKeyPem: string
 }
 
 /** Whether this answer still covers this send, at this moment. */
@@ -136,6 +186,16 @@ export function evaluateApprovalForAction(input: EvaluateApprovalInput): Approva
   const { decision, action } = input
   const at = Date.parse(input.asOf)
   if (Number.isNaN(at)) throw new TypeError('asOf must be a parsable timestamp')
+
+  // Origin before anything else. Everything below this line reasons about what a person decided, so
+  // establishing that a person decided it comes first.
+  if (!verifyApprovalSignature(decision, input.consolePublicKeyPem)) {
+    return {
+      applicable: false,
+      reasonCode: 'UNSIGNED_OR_FORGED',
+      detail: 'This decision does not carry a valid signature from the approval console.',
+    }
+  }
 
   if (decision.tenantId !== action.tenantId) {
     return { applicable: false, reasonCode: 'WRONG_TENANT', detail: 'The approval was given in a different account.' }

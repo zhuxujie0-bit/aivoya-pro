@@ -14,8 +14,8 @@
  * The queue is two directories of JSON files, on purpose: it can be read, edited and inspected with
  * no database and no server, which is what "does human intervention work at all" needs to answer.
  */
-import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { createHash, createPrivateKey, generateKeyPairSync, randomUUID, sign as signBytes } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { createInterface } from 'node:readline/promises'
 import { join, resolve } from 'node:path'
@@ -41,6 +41,44 @@ const GREEN = '[32m'
 const RED = '[31m'
 const YELLOW = '[33m'
 const RESET = '[0m'
+
+
+const PRIVATE_KEY_PATH = join(ROOT, '.console-key.pem')
+const PUBLIC_KEY_PATH = join(ROOT, 'console-public-key.pem')
+
+/**
+ * The console's signing key, created once and kept beside the queue.
+ *
+ * A cross-family review dropped a hand-written decision straight into the decisions directory and
+ * everything downstream accepted it: the shape parsed, the applicability check said yes, and this
+ * console reported the request as decided. "Only a person may send" was resting on the discipline
+ * that no Agent code writes decisions, and discipline stops no process that can write a file.
+ *
+ * Signing turns that into something checkable: the private key lives here at 0600, only the public
+ * key is published, and the verifying side never holds anything it could forge with.
+ *
+ * Its limit, stated rather than implied: any process running as this user can read the private key
+ * file. This raises forgery from "write a file" to "steal the key", which is a real difference and
+ * not an absolute one. Where the trust anchor should really live is a decision for the captain and
+ * is in the decision queue.
+ */
+function consoleSigningKey() {
+  if (!existsSync(PRIVATE_KEY_PATH)) {
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    writeFileSync(PRIVATE_KEY_PATH, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 })
+    writeFileSync(PUBLIC_KEY_PATH, publicKey.export({ type: 'spki', format: 'pem' }))
+    chmodSync(PRIVATE_KEY_PATH, 0o600)
+    console.log(`${DIM}已生成审批台签名密钥，公钥在 ${PUBLIC_KEY_PATH}${RESET}`)
+  }
+  return createPrivateKey(readFileSync(PRIVATE_KEY_PATH, 'utf8'))
+}
+
+/** The bytes signed over: every field except the signature, in a stable order. */
+function signingPayload(decision) {
+  const ordered = {}
+  for (const key of Object.keys(decision).sort()) ordered[key] = decision[key]
+  return JSON.stringify(ordered)
+}
 
 function ensureDirs() {
   mkdirSync(PENDING, { recursive: true })
@@ -129,7 +167,7 @@ async function loadDecisionSchema() {
   }
 }
 
-function writeDecision(pending, verdict, reason, approvedBy, validForHours) {
+function writeDecision(pending, verdict, reason, approvedBy, validForHours, signingKey) {
   const approvedAt = new Date()
   const expiresAt = new Date(approvedAt.getTime() + validForHours * 3_600_000)
   const decision = {
@@ -147,7 +185,10 @@ function writeDecision(pending, verdict, reason, approvedBy, validForHours) {
     idempotencyKey: pending.idempotencyKey,
     ...(reason ? { reason } : {}),
   }
-  return decision
+  return {
+    ...decision,
+    signature: signBytes(null, Buffer.from(signingPayload(decision), 'utf8'), signingKey).toString('base64'),
+  }
 }
 
 function commitDecision(decision) {
@@ -240,6 +281,7 @@ async function run() {
   }
 
   const schema = await loadDecisionSchema()
+  const signingKey = consoleSigningKey()
   const rl = createInterface({ input: process.stdin, output: process.stdout })
   const ask = asker(rl)
   try {
@@ -287,7 +329,7 @@ async function run() {
         validForHours = Number.isFinite(hours) && hours > 0 ? hours : 24
       }
 
-      const decision = writeDecision(record, verdict, reason || undefined, approvedBy, validForHours)
+      const decision = writeDecision(record, verdict, reason || undefined, approvedBy, validForHours, signingKey)
 
       if (schema) {
         const checked = schema.safeParse(decision)
