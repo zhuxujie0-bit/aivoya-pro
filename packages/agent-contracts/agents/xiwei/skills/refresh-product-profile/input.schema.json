@@ -2,6 +2,156 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "xiwei/refresh-product-profile input",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" }
-  ]
+    {
+      "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "product_id",
+            "predecessor",
+            "evidence_bundles",
+            "target_profile_version",
+            "effective_at",
+            "review_policy"
+          ],
+          "properties": {
+            "operation": {
+              "const": "refresh-product-profile"
+            },
+            "product_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "predecessor": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "profile_version_id",
+                "profile_version",
+                "profile_fingerprint",
+                "semantic_fingerprint"
+              ],
+              "properties": {
+                "profile_version_id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "profile_version": {
+                  "$ref": "https://aivoya.local/agent-contracts/product-qualification-profile-v2-2.schema.json#/$defs/opaque_version"
+                },
+                "profile_fingerprint": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "semantic_fingerprint": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            },
+            "evidence_bundles": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "x-aivoya-uniqueBy": "artifact_id",
+              "items": {
+                "$ref": "#/$defs/bundle_ref"
+              }
+            },
+            "target_profile_version": {
+              "$ref": "https://aivoya.local/agent-contracts/product-qualification-profile-v2-2.schema.json#/$defs/opaque_version"
+            },
+            "effective_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "review_policy": {
+              "enum": [
+                "AUTO_COMMIT_IF_UNAMBIGUOUS",
+                "PROPOSE_ONLY"
+              ]
+            },
+            "approved_recalibration": {
+              "$ref": "#/$defs/recalibration_ref"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "artifact_ref_base": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_id",
+        "artifact_type",
+        "schema_version",
+        "version",
+        "fingerprint"
+      ],
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "artifact_type": {
+          "type": "string"
+        },
+        "schema_version": {
+          "type": "string"
+        },
+        "version": {
+          "$ref": "https://aivoya.local/agent-contracts/product-qualification-profile-v2-2.schema.json#/$defs/opaque_version"
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "bundle_ref": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/artifact_ref_base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "artifact_type": {
+              "const": "product_evidence_bundle"
+            },
+            "schema_version": {
+              "const": "xiwei-product-evidence-bundle/1"
+            }
+          }
+        }
+      ]
+    },
+    "recalibration_ref": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/artifact_ref_base"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "artifact_type": {
+              "const": "approved_recalibration"
+            },
+            "schema_version": {
+              "const": "xiwei-approved-recalibration/1"
+            }
+          }
+        }
+      ]
+    }
+  }
 }

@@ -1,10 +1,13 @@
 import { z } from 'zod'
 
+import { skillResultStatusSchema } from './agent-runtime.js'
+
 export const jobTypeSchema = z.enum([
   'system.test.echo.v1',
   'product.parse.v1',
   'content.generate-text.v1',
   'buyer.discovery.v1',
+  'agent.xiwei.v1',
 ])
 export const jobStatusSchema = z.enum([
   'ACCEPTED', 'QUEUED', 'RUNNING', 'SUCCEEDED', 'DEAD', 'CANCELLED', 'BLOCKED',
@@ -33,6 +36,12 @@ export const buyerDiscoveryJobInputSchema = z.object({
 }).strict()
 export type BuyerDiscoveryJobInput = z.infer<typeof buyerDiscoveryJobInputSchema>
 
+export const xiweiAgentJobInputSchema = z.object({
+  agentRunId: z.string().uuid(),
+  skillRunId: z.string().uuid(),
+}).strict()
+export type XiweiAgentJobInput = z.infer<typeof xiweiAgentJobInputSchema>
+
 const dateTimeSchema = z.string().datetime({ offset: true })
 
 export const echoJobResultSchema = z.object({ echoed: z.string(), completedAt: dateTimeSchema }).strict()
@@ -50,6 +59,13 @@ export const buyerDiscoveryJobResultSchema = z.object({
   discoveryRunId: z.string().regex(/^discovery-run:[a-f0-9]{64}$/),
   candidateCount: z.number().int().nonnegative(),
 }).strict()
+export const xiweiAgentJobResultSchema = z.object({
+  agentRunId: z.string().uuid(),
+  skillRunId: z.string().uuid(),
+  status: skillResultStatusSchema,
+  primaryArtifactId: z.string().uuid(),
+}).strict()
+export type XiweiAgentJobResult = z.infer<typeof xiweiAgentJobResultSchema>
 
 export const createEchoJobResponseSchema = z.object({
   jobId: z.string().uuid(),
@@ -72,6 +88,7 @@ export const jobViewSchema = z.discriminatedUnion('type', [
   z.object({ ...jobViewBase, type: z.literal('product.parse.v1'), result: productParseJobResultSchema.nullable() }).strict(),
   z.object({ ...jobViewBase, type: z.literal('content.generate-text.v1'), result: generateTextJobResultSchema.nullable() }).strict(),
   z.object({ ...jobViewBase, type: z.literal('buyer.discovery.v1'), result: buyerDiscoveryJobResultSchema.nullable() }).strict(),
+  z.object({ ...jobViewBase, type: z.literal('agent.xiwei.v1'), result: xiweiAgentJobResultSchema.nullable() }).strict(),
 ])
 export type JobView = z.infer<typeof jobViewSchema>
 

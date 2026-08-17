@@ -2,8 +2,13 @@
   "status": "completed",
   "skill_id": "xiwei/extract-product-evidence",
   "data": {
-    "artifact_id": "artifact-xiwei-extract-product-evidence",
-    "artifact_type": "product_evidence",
+    "artifact": {
+      "artifact_id": "artifact-xiwei-extract-product-evidence",
+      "artifact_type": "product_evidence_bundle",
+      "schema_version": "xiwei-product-evidence-bundle/1",
+      "version": "bundle/2026-08-13",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
     "summary": "Completed extract-product-evidence with traceable evidence."
   },
   "evidence_refs": [
