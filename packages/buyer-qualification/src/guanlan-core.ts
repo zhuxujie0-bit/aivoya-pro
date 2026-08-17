@@ -9,7 +9,6 @@ import {
   type GuanlanResearchObservation,
   type GuanlanSkillInput,
   type GuanlanSkillResult,
-  type GuanlanNormalizedSignal,
   type AgentEvidenceRef,
   computeAgentCanonicalFingerprint,
   sanitizeAgentErrorMessage,
@@ -27,7 +26,7 @@ import {
   type MarketSearchEvidenceDescriptor,
 } from './market-search-strategy.js'
 import type { ProductQualificationProfile } from './product-qualification-profile.js'
-import { sameCountry } from './country-identity.js'
+import { evaluateCountryExclusions } from './country-identity.js'
 
 type InputPayload = GuanlanSkillInput
 type InputWithProfile = InputPayload & {
@@ -92,7 +91,14 @@ function research(
   evidence: Map<string, IndexedEvidence>,
   briefVersion: string,
 ): GuanlanSkillResult {
-  if (input.targetGeographies.some((item) => profile.markets.excludedCountries.value?.includes(item))) {
+  const countryScope = evaluateCountryExclusions(
+    input.targetGeographies,
+    [...(profile.markets.excludedCountries.value ?? []), ...(profile.disqualifiers.unsupportedMarkets.value ?? [])],
+  )
+  if (countryScope.status === 'unknown') {
+    return stopped(input.skillId, 'COUNTRY_IDENTITY_UNRESOLVED', [`cannot determine country identity for: ${countryScope.values.join(', ')}`])
+  }
+  if (countryScope.status === 'excluded') {
     return stopped(input.skillId, 'EXCLUDED_GEOGRAPHY', ['target geography is excluded by the product profile'])
   }
   const stale = staleEvidence(evidence, input.asOf)
@@ -128,10 +134,18 @@ function design(
   // The plan must not target markets the product profile excludes; a target
   // definition broader than the manual stops compilation.
   const profileExcludedMarkets = [...(profile.markets.excludedCountries.value ?? []), ...(profile.disqualifiers.unsupportedMarkets.value ?? [])]
-  if (brief.targetGeographies.some((geo) => profileExcludedMarkets.some((excluded) => sameCountry(geo, excluded)))) {
+  const profileScope = evaluateCountryExclusions(brief.targetGeographies, profileExcludedMarkets)
+  if (profileScope.status === 'unknown') {
+    return stopped(input.skillId, 'COUNTRY_IDENTITY_UNRESOLVED', [`cannot determine country identity for: ${profileScope.values.join(', ')}`])
+  }
+  if (profileScope.status === 'excluded') {
     return stopped(input.skillId, 'SEARCH_SCOPE_EXCEEDS_PROFILE', ['search plan targets geographies the product profile excludes'])
   }
-  if (brief.targetGeographies.some((target) => brief.excludedGeographies.some((excluded) => sameCountry(target, excluded)))) {
+  const briefScope = evaluateCountryExclusions(brief.targetGeographies, brief.excludedGeographies)
+  if (briefScope.status === 'unknown') {
+    return stopped(input.skillId, 'COUNTRY_IDENTITY_UNRESOLVED', [`cannot determine country identity for: ${briefScope.values.join(', ')}`])
+  }
+  if (briefScope.status === 'excluded') {
     return stopped(input.skillId, 'SEARCH_SCOPE_CONTRADICTORY', ['search plan targets and excludes the same geography'])
   }
   // Obvious intermediaries (traders, platforms, logistics providers) are
@@ -221,20 +235,35 @@ function monitor(
   }
   const material = [...input.signals]
     .sort((a, b) => compareStable(a.id, b.id) || compareStable(a.signalType, b.signalType) || compareStable(a.observedAt, b.observedAt))
-    .filter((signal) => signal.state === 'CONFIRMED' && Math.abs(signal.score - signal.baselineScore) >= input.materialityPolicy.minimumScore)
+    .filter((signal) => Math.abs(signal.score - signal.baselineScore) >= input.materialityPolicy.minimumScore)
   if (material.length === 0) {
     return result('guanlan/monitor-market-signals', 'completed', { kind: 'no_material_change', proposal: null }, evidenceRefs(evidence), [])
   }
-  const first = material[0] as GuanlanNormalizedSignal
+  const comparisons = material.map((signal) => ({ signal, assumption: findComparableAssumption(input.strategy, signal.statement) }))
+  if (comparisons.some((comparison) => comparison.assumption === undefined)) {
+    return stopped(input.skillId, 'ASSUMPTION_BASELINE_UNAVAILABLE', ['a material signal cannot be uniquely compared with an active strategy assumption'])
+  }
+  const changed = comparisons.filter(({ signal, assumption }) => assumption !== undefined && (assumption.state !== signal.state || assumption.statement !== signal.statement))
+  if (changed.length === 0) {
+    return result('guanlan/monitor-market-signals', 'completed', { kind: 'no_material_change', proposal: null }, evidenceRefs(evidence), [])
+  }
+  const first = changed[0] as (typeof changed)[number] & { assumption: NonNullable<(typeof changed)[number]['assumption']> }
   const proposal = createMarketSignalChangeProposal({
     profile, marketBrief: input.marketBrief, strategy: input.strategy, evidence: [...evidence.values()],
-    proposalId: `proposal-${sha256(`${input.tenantId}:${input.productId}:${first.id}:${first.observedAt}`).slice(0, 24)}`,
-    observedAt: first.observedAt,
-    changedAssumption: { before: 'UNKNOWN', after: first.state === 'CONFIRMED' ? 'CONFIRMED' : 'CONTRADICTED', statement: first.statement },
-    affectedArtifacts: [input.marketBrief.version, input.strategy.version], evidenceRefs: first.evidenceRefs,
+    proposalId: `proposal-${sha256(`${input.tenantId}:${input.productId}:${first.signal.id}:${first.signal.observedAt}`).slice(0, 24)}`,
+    observedAt: first.signal.observedAt,
+    changedAssumption: { before: first.assumption.state, after: first.signal.state, statement: first.signal.statement },
+    affectedArtifacts: [input.marketBrief.version, input.strategy.version], evidenceRefs: first.signal.evidenceRefs,
     uncertainty: 'Materiality threshold crossed; human review is required.', recommendedAction: 'Review market brief and search strategy.',
   })
   return result('guanlan/monitor-market-signals', 'needs_review', { kind: 'market_signal_change_proposal', proposal }, evidenceRefs(evidence), ['guanlan/design-buyer-search', 'fupan/propose-recalibration'])
+}
+
+function findComparableAssumption(strategy: BuyerSearchStrategy, signalStatement: string): BuyerSearchStrategy['assumptions'][number] | undefined {
+  const exact = strategy.assumptions.filter((assumption) => assumption.statement === signalStatement)
+  if (exact.length === 1) return exact[0]
+  if (exact.length === 0 && strategy.assumptions.length === 1) return strategy.assumptions[0]
+  return undefined
 }
 
 function buildBriefDraft(input: Extract<InputPayload, { skillId: 'guanlan/research-target-market' }>, profile: ProductQualificationProfile, stale: Set<string>): MarketBriefDraft {
