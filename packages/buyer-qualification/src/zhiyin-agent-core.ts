@@ -346,14 +346,29 @@ function assertIdentityDerivationMatchesArtifact(
     supportingEvidenceIds: artifactEvaluation.supportingEvidenceIds ?? [],
     ignoredEvidenceIds: artifactEvaluation.ignoredEvidenceIds ?? [],
   }
-  // A record cannot both say a component was observed and claim a gap on that same component. This
-  // holds whichever evaluator wrote it, so it catches what equality cannot: the review walked
-  // through a record whose nine components all read OBSERVED while it also claimed, at HIGH impact,
-  // that the domain had never been verified. Scoring read it, endorsed it, and bound it into what
-  // it produced.
-  const componentStateByKey = new Map(artifactEvaluation.components.map((component) => [component.key, component.state]))
+  // A record has to be consistent with itself, whichever evaluator wrote it.
+  //
+  // Every gap must name a component the record actually carries, and that component must not read
+  // observed. The identity evaluator builds each gap's criterion from a component key, so a
+  // criterion outside that set is not a naming difference — it is a claim about something the
+  // record's own component set does not cover, and there is nothing to check it against.
+  //
+  // The first version of this check only rejected an exact key collision. A second review round
+  // pointed out that the original attack used a criterion which was not a component key at all, so
+  // the check never fired on the very thing it was written for — and the commit message had said
+  // otherwise. Naming a component that does not exist is now refused too.
+  const componentStateByKey = new Map<string, string>(
+    artifactEvaluation.components.map((component) => [component.key, component.state]),
+  )
   for (const gap of artifactEvaluation.evidenceGaps ?? []) {
-    if (componentStateByKey.get(gap.criterion as (typeof artifactEvaluation.components)[number]['key']) === 'OBSERVED') {
+    const state = componentStateByKey.get(gap.criterion)
+    if (state === undefined) {
+      throw new ZhiyinAgentCoreError(
+        'ZHIYIN_IDENTITY_DERIVATION_MISMATCH',
+        'verified identity record claims a gap on a component it does not carry',
+      )
+    }
+    if (state === 'OBSERVED') {
       throw new ZhiyinAgentCoreError(
         'ZHIYIN_IDENTITY_DERIVATION_MISMATCH',
         'verified identity record claims a gap on a component it also reports as observed',

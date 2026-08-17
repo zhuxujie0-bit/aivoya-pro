@@ -150,6 +150,27 @@ describe('the declared copy cannot overrule the evidence on what is critical', (
     expect(execution.artifacts).toEqual([])
   })
 
+  it('refuses a gap that names a component the record does not carry', () => {
+    // The exact criterion the first review used. The first version of the self-consistency check
+    // only caught an exact key collision, so this walked straight through — and the commit message
+    // claimed otherwise. A criterion outside the record's own component set is a claim with nothing
+    // to check it against.
+    const execution = executeZhiyinScoreBuyerOpportunity(scoreInput({
+      tamperIdentityEvaluation: (evaluation) => {
+        (evaluation.evidenceGaps as unknown[]).push({
+          criterion: 'verified_company_domain',
+          state: 'UNKNOWN',
+          impact: 'HIGH',
+          reason: 'Domain was never verified against any source.',
+          evidenceRefs: [],
+        })
+      },
+    }))
+    expect(execution.result.status).toBe('failed')
+    expect(execution.result.data).toMatchObject({ reasonCode: 'ZHIYIN_IDENTITY_DERIVATION_MISMATCH' })
+    expect(execution.artifacts).toEqual([])
+  })
+
   it('refuses an identity record that invents which evidence supported it', () => {
     // Caught one gate earlier than the others: naming evidence that is not in the declared set
     // fails the input shape before the cross-check runs. Which gate stops it matters less than that
