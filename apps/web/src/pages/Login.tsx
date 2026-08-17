@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Activity, ArrowRight, Eye, EyeOff, Loader2, MessageSquare, Sparkles, Zap,
@@ -9,6 +9,7 @@ import { ACTIVITY_POOL, CURRENT_USER, KPI, fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
 import { enterpriseSession, ownerSession, resolveLogin, setSession, type EnterpriseProvider, type WorkspaceSession } from '@/lib/team/session'
+import { isRegisteredEmail, verifyCredentials } from '@/lib/team/account-registry'
 
 const EASE_EXPO = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -187,6 +188,13 @@ export default function Login() {
     e?.preventDefault()
     if (loading) return
     if (!email.trim() || !password.trim()) {
+      setError(true)
+      window.setTimeout(() => setError(false), 1800)
+      return
+    }
+    // Self-registered accounts must supply the correct password; the demo owner
+    // and sub-accounts keep the demo-tier entry.
+    if (isRegisteredEmail(email) && !verifyCredentials(email, password)) {
       setError(true)
       window.setTimeout(() => setError(false), 1800)
       return
@@ -459,7 +467,19 @@ export default function Login() {
           </motion.div>
 
           <motion.p
-            className="mt-8 text-center text-caption text-sand-500"
+            className="mt-6 text-center text-body-sm text-sand-600"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.5, delay: 0.46 }}
+          >
+            还没有账号？
+            <Link to="/register" className="ml-1 cursor-pointer font-medium text-pine-700 hover:text-pine-600">
+              免费注册
+            </Link>
+          </motion.p>
+
+          <motion.p
+            className="mt-6 text-center text-caption text-sand-500"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.5, delay: 0.48 }}

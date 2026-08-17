@@ -15,6 +15,7 @@ import {
   type WorkspaceRole,
 } from "./workspace-access"
 import { findActiveSubAccountByEmail, type TeamStorage } from "./sub-account-store"
+import { findRegisteredAccount, type RegisteredAccount } from "./account-registry"
 
 export const SESSION_STORAGE_KEY = "aivoya.team.session.v1"
 
@@ -57,6 +58,17 @@ export function enterpriseSession(provider: EnterpriseProvider): WorkspaceSessio
   return { ...ownerSession(), authMethod: provider }
 }
 
+/** Session for a self-registered account — admin of its own workspace. */
+export function registeredAccountSession(account: RegisteredAccount): WorkspaceSession {
+  return {
+    userId: account.id,
+    email: account.email,
+    displayName: account.displayName,
+    role: "admin",
+    functions: allFunctionIds(),
+  }
+}
+
 function getBrowserStorage(): TeamStorage | null {
   if (typeof window === "undefined") return null
   return window.localStorage
@@ -74,6 +86,9 @@ export function resolveLogin(
   const normalized = normalizeEmail(email)
   if (!normalized) return null
   if (normalized === OWNER_EMAIL) return ownerSession()
+
+  const registered = findRegisteredAccount(normalized, storage)
+  if (registered) return registeredAccountSession(registered)
 
   const subAccount = findActiveSubAccountByEmail(normalized, storage)
   if (!subAccount) return null

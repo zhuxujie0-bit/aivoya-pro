@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest"
 
 import { createSubAccount, type TeamStorage } from "./sub-account-store"
+import { registerAccount } from "./account-registry"
 import {
   OWNER_EMAIL,
   enterpriseSession,
@@ -44,6 +45,17 @@ describe("resolveLogin", () => {
     expect(session?.displayName).toBe("Rep")
     expect(session?.functions).toEqual(["leads", "campaigns"])
     expect(isAdminSession(session)).toBe(false)
+  })
+
+  it("resolves a self-registered account to its admin session", () => {
+    registerAccount(
+      { company: "NewCo", displayName: "New Owner", email: "owner@newco.com", password: "supersafe1" },
+      storage,
+    )
+    const session = resolveLogin("owner@newco.com", storage)
+    expect(session?.role).toBe("admin")
+    expect(session?.displayName).toBe("New Owner")
+    expect(session?.functions).toEqual(allFunctionIds())
   })
 
   it("returns null for an unknown email", () => {
