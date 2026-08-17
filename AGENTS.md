@@ -35,6 +35,7 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 - `docs/` — architecture diagram (`architecture/aivoya-current-system-flow.mmd`), backend task runbooks/summaries, API catalogs (`aivoya-api-catalog.md`), ops docs
 - `packages/agent-contracts/` — versioned `AGENT.md` and `SKILL.md` contracts for the buyer-acquisition workflow; these contracts extend existing domain services and must not embed vendor-specific provider payloads
 - `packages/agent-portable-runtime/` — shared strict case reader, explicit module registry, runner, atomic output/replay store, and file/PostgreSQL semantic parity harness; it never dispatches handoffs or registers production workers
+- `packages/agent-orchestration/` — data-defined, injected-module Skill-chain runner with resumable file records, approval gates, and machine-readable expectation diffs; it never imports production Agent implementations or makes business decisions
 
 ## Environment / providers
 
