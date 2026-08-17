@@ -16,6 +16,7 @@
     "packages/agent-contracts",
     "packages/agent-portable-runtime",
     "packages/buyer-qualification",
+    "packages/outreach-execution-core",
     "apps/web",
     "apps/api",
     "apps/worker"

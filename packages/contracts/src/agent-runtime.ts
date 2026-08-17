@@ -213,6 +213,7 @@ const SECRET_ASSIGNMENT_PATTERN = new RegExp(
     'refresh[-_]?token',
     'session[-_]?token',
     'private[-_]?key',
+    'idempotency[-_]?key',
     'client[-_]?secret',
     'password',
     'secret',
@@ -242,8 +243,8 @@ function redactSecretUrlQueries(message: string): string {
 /**
  * Redacts credential material from an error message before it can enter a
  * persisted safe error or a manifest: provider URL secret queries,
- * Authorization scheme values, and key=value / key:value token, key, secret,
- * password, or prompt assignments. Ordinary business prose that merely
+ * Authorization scheme values, and key=value / key:value token, idempotency
+ * key, secret, password, or prompt assignments. Ordinary business prose that merely
  * mentions words such as "token" or "prompt" is left untouched.
  */
 export function sanitizeAgentErrorMessage(message: string): string {
