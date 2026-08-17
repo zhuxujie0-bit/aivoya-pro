@@ -1,0 +1,108 @@
+{
+  "context": {
+    "tenant_id": "tenant-zhibi",
+    "actor_id": "fixture-actor",
+    "workflow_run_id": "fixture-workflow",
+    "skill_run_id": "fixture-draft-outreach-message",
+    "product_profile_version": "fixture-profile/1",
+    "idempotency_key": "fixture-draft-outreach-message-input",
+    "agent_id": "zhibi",
+    "as_of": "2026-08-07T03:00:00Z"
+  },
+  "data": {
+    "content_intent": {
+      "intent_id": "intent-zhibi-draft-outreach-message",
+      "tenant_id": "tenant-zhibi",
+      "version": "zhibi-content-intent/v1",
+      "purpose": "FIRST_TOUCH",
+      "channel": "EMAIL",
+      "language": "en",
+      "logical_content_id": "logical-content-1",
+      "audience": {
+        "buyer_id": "buyer-1",
+        "company_id": "company-1",
+        "contact_id": "contact-1",
+        "recipient_identity_state": "VERIFIED",
+        "recipient_address_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "audience_hash": "18203cde7c12f96fd4f65122439c90d1fb0d70c0d59f82c9f2c03b6216ebb396"
+      },
+      "source_artifacts": [
+        {
+          "id": "qualification-1",
+          "version": "qualification/1",
+          "fingerprint": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "role": "QUALIFICATION",
+          "state": "CURRENT",
+          "evidence_ids": [
+            "ev-zhibi-draft-outreach-message"
+          ]
+        }
+      ],
+      "render_blocks": [
+        {
+          "block_id": "context",
+          "kind": "CONTEXT",
+          "text": "A versioned introduction.",
+          "provenance": "VERSIONED_TEMPLATE",
+          "claim_ids": [],
+          "evidence_ids": [
+            "ev-zhibi-draft-outreach-message"
+          ]
+        }
+      ],
+      "attachments": [],
+      "schedule_constraint_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "template": {
+        "id": "template-1",
+        "version": "template/1",
+        "fingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "renderer_version": "renderer/1",
+      "authorization_evidence_ids": [
+        "ev-zhibi-draft-outreach-message"
+      ],
+      "binding_evidence": {
+        "audience_evidence_ids": [
+          "ev-zhibi-draft-outreach-message"
+        ],
+        "channel_evidence_ids": [
+          "ev-zhibi-draft-outreach-message"
+        ],
+        "schedule_evidence_ids": [
+          "ev-zhibi-draft-outreach-message"
+        ],
+        "template_evidence_ids": [
+          "ev-zhibi-draft-outreach-message"
+        ],
+        "attachment_evidence_ids": [
+          "ev-zhibi-draft-outreach-message"
+        ],
+        "predecessor_evidence_ids": []
+      },
+      "subject": "Introduction",
+      "fingerprint": "5d2be60f77c648b3d32065b9c01dbf579295d70ab92111d6238f81cfc9f8ac57"
+    },
+    "approved_claim_bundle": {
+      "bundle_id": "claims-zhibi-001",
+      "tenant_id": "tenant-zhibi",
+      "version": "zhibi-approved-claim-bundle/v1",
+      "claims": [],
+      "fingerprint": "be91595d676a1facecfc79cd838f16b5f17563942737295bb4a20d6d095c8c8e"
+    },
+    "qualification_decision": "OUTREACH_READY",
+    "eligibility": "ALLOWED",
+    "channel_ownership": "VERIFIED"
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-zhibi-draft-outreach-message",
+      "tenant_id": "tenant-zhibi",
+      "reference_kind": "knowledge_evidence",
+      "source_type": "human",
+      "source_id": "source-zhibi-draft-outreach-message",
+      "claim": "Validated evidence supports outreach_draft.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    }
+  ]
+}
