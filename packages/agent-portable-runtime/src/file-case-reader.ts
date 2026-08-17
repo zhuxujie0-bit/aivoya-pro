@@ -25,6 +25,7 @@ import {
   type PortableReadPorts,
   type PortableResolvedArtifact,
 } from './contracts.js'
+import { parsePortableJson, PortableStrictJsonError } from './strict-json.js'
 
 const textDecoder = new TextDecoder('utf-8', { fatal: true })
 
@@ -154,8 +155,11 @@ async function readBoundedJson(root: string, relativePath: string, budget: JsonB
     throw new PortableCaseReadError(`declared JSON is not valid UTF-8: ${relativePath}`)
   }
   try {
-    return JSON.parse(text) as unknown
-  } catch {
+    return parsePortableJson(text)
+  } catch (error) {
+    if (error instanceof PortableStrictJsonError) {
+      throw new PortableCaseReadError(`declared JSON cannot be parsed (${error.message}): ${relativePath}`)
+    }
     throw new PortableCaseReadError(`declared JSON cannot be parsed: ${relativePath}`)
   }
 }

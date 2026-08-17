@@ -22,6 +22,7 @@ import {
   type AgentPortableRun,
   type PreparedAgentExecution,
 } from './contracts.js'
+import { parsePortableJson } from './strict-json.js'
 
 const textDecoder = new TextDecoder('utf-8', { fatal: true })
 const textEncoder = new TextEncoder()
@@ -150,7 +151,7 @@ async function readJson(root: string, relativePath: string, budget: JsonBudget):
     }
     budget.remainingBytes -= metadata.size
     const bytes = await readFile(resolved)
-    return JSON.parse(textDecoder.decode(bytes)) as unknown
+    return parsePortableJson(textDecoder.decode(bytes))
   } catch (error) {
     if (error instanceof PortableOutputConflictError) throw error
     throw new PortableOutputConflictError(`existing output is incomplete or invalid: ${relativePath}`)

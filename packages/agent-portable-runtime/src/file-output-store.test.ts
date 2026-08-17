@@ -194,6 +194,20 @@ describe('FileOutputStore', () => {
     await expect(commit({ outputRoot: target })).rejects.toThrow(/conflict|tamper|existing/i)
   })
 
+  it('rejects duplicate object keys in replayed output instead of accepting last-wins JSON', async () => {
+    const target = await outputRoot()
+    await commit({ outputRoot: target })
+    const resultPath = join(target, 'result.json')
+    const rawResult = await readFile(resultPath, 'utf8')
+    await writeFile(
+      resultPath,
+      rawResult.replace('"status":"completed"', '"status":"failed","status":"completed"'),
+      'utf8',
+    )
+
+    await expect(commit({ outputRoot: target })).rejects.toThrow(/conflict|duplicate|JSON|key/i)
+  })
+
   it('enforces one bounded aggregate budget while reading an existing output graph', async () => {
     const target = await outputRoot()
     const first = await commit({ outputRoot: target })

@@ -262,6 +262,17 @@ describe('FileCaseReader', () => {
     await expect(FileCaseReader.open(oversizedRoot)).rejects.toThrow(/1 MiB|size|large/i)
   })
 
+  it('rejects duplicate object keys instead of silently accepting last-wins JSON', async () => {
+    const root = await createCaseRoot()
+    const rawInput = JSON.stringify(input()).replace(
+      '"productId":"product-1"',
+      '"productId":"shadow","productId":"product-1"',
+    )
+    await writeFile(join(root, 'input.json'), rawInput, 'utf8')
+
+    await expect(FileCaseReader.open(root)).rejects.toThrow(/duplicate|JSON|key/i)
+  })
+
   it('enforces one aggregate 1 MiB budget across all portable JSON files', async () => {
     const root = await createCaseRoot()
     const manifest = JSON.parse(await readFile(join(root, 'case.json'), 'utf8')) as Record<string, unknown>

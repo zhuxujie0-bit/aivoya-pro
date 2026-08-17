@@ -350,6 +350,7 @@ model User {
   sessions          Session[]
   buyerDiscoveryRequests BuyerDiscoveryRequest[]
   buyerDiscoverySchedules BuyerDiscoverySchedule[]
+  agentWorkflowExecutions AgentWorkflowExecution[]
 
   @@map("users")
 }
@@ -397,6 +398,11 @@ model Tenant {
   agentReflections     AgentReflection[]
   agentReflectionCandidates AgentReflectionCandidate[]
   agentRunSignalReceipts AgentRunSignalReceipt[]
+  agentWorkflowExecutions AgentWorkflowExecution[]
+  agentWorkflowRunAttempts AgentWorkflowRunAttempt[]
+  agentSkillExecutions AgentSkillExecution[]
+  agentExecutionArtifacts AgentExecutionArtifact[]
+  agentExecutionArtifactEvidence AgentExecutionArtifactEvidence[]
 
   @@unique([id, createdById])
   @@map("tenants")
@@ -452,6 +458,7 @@ model AgentRun {
   reflections        AgentReflection[]
   knowledgeVersions  KnowledgeVersion[]
   signalReceipts     AgentRunSignalReceipt[]
+  workflowRunAttempt AgentWorkflowRunAttempt?
 
   @@unique([tenantId, id])
   @@unique([tenantId, agentId, runKey])
@@ -1017,6 +1024,7 @@ model BackgroundJob {
   buyerDiscoveryRequest BuyerDiscoveryRequest?
   buyerDiscoveryScheduleOccurrences BuyerDiscoveryScheduleOccurrence[]
   outboxEvents     OutboxEvent[]
+  agentWorkflowExecution AgentWorkflowExecution?
 
   @@unique([tenantId, type, businessKey])
   @@unique([tenantId, id])
@@ -1937,4 +1945,161 @@ model GenerationInput {
   @@unique([tenantId, generationRecordId, ordinal])
   @@index([tenantId, knowledgeVersionId])
   @@map("generation_inputs")
+}
+
+// Provider-neutral workflow execution state lives below the Owner AgentRun.
+// Back-relations are additive only; Owner AgentRun scalar fields, lifecycle,
+// table identity and Memory semantics remain unchanged.
+model AgentWorkflowExecution {
+  id                        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId                  String   @map("tenant_id") @db.Uuid
+  agentId                   String   @map("agent_id") @db.VarChar(120)
+  actorId                   String   @map("actor_id") @db.Uuid
+  idempotencyScope          String   @map("idempotency_scope") @db.VarChar(192)
+  idempotencyKeyHash        String   @map("idempotency_key_hash") @db.Char(64)
+  requestHash               String   @map("request_hash") @db.Char(64)
+  inputFingerprint          String   @map("input_fingerprint") @db.Char(64)
+  safeInputSnapshot         Json     @map("safe_input_snapshot")
+  contractVersion           String   @map("contract_version") @db.VarChar(128)
+  schemaVersion             String   @map("schema_version") @db.VarChar(128)
+  productProfileVersion     String   @map("product_profile_version") @db.VarChar(128)
+  productProfileFingerprint String   @map("product_profile_fingerprint") @db.Char(64)
+  asOf                      DateTime @map("as_of") @db.Timestamptz(6)
+  requestId                 String   @map("request_id") @db.VarChar(64)
+  correlationId             String?  @map("correlation_id") @db.Uuid
+  backgroundJobId           String   @map("background_job_id") @db.Uuid
+  status                    String   @default("running") @db.VarChar(16)
+  safeError                 Json?    @map("safe_error")
+  receivedAt                DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+  completedAt               DateTime? @map("completed_at") @db.Timestamptz(6)
+  tenant                    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "agent_workflow_executions_tenant_fkey")
+  actor                     User     @relation(fields: [actorId], references: [id], onDelete: Restrict, map: "agent_workflow_executions_actor_fkey")
+  backgroundJob             BackgroundJob @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict, map: "agent_workflow_executions_background_job_fkey")
+  runAttempts               AgentWorkflowRunAttempt[]
+  skillExecutions           AgentSkillExecution[]
+  artifacts                 AgentExecutionArtifact[]
+
+  @@unique([tenantId, id], map: "agent_workflow_executions_tenant_id_key")
+  @@unique([tenantId, agentId, idempotencyScope, idempotencyKeyHash], map: "agent_workflow_executions_idempotency_key")
+  @@unique([tenantId, backgroundJobId], map: "agent_workflow_executions_background_job_key")
+  @@index([tenantId, agentId, status, receivedAt], map: "agent_workflow_executions_status_idx")
+  @@map("agent_workflow_executions")
+}
+
+model AgentWorkflowRunAttempt {
+  id                  String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId            String   @map("tenant_id") @db.Uuid
+  workflowExecutionId String   @map("workflow_execution_id") @db.Uuid
+  agentRunId          String   @map("agent_run_id") @db.Uuid
+  agentId             String   @map("agent_id") @db.VarChar(120)
+  backgroundJobId     String   @map("background_job_id") @db.Uuid
+  jobGeneration       Int      @map("job_generation")
+  jobAttemptNumber    Int      @map("job_attempt_number")
+  startedAt           DateTime @map("started_at") @db.Timestamptz(6)
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant              Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "agent_workflow_run_attempts_tenant_fkey")
+  workflowExecution   AgentWorkflowExecution @relation(fields: [tenantId, workflowExecutionId], references: [tenantId, id], onDelete: Restrict, map: "agent_workflow_run_attempts_execution_fkey")
+  agentRun            AgentRun @relation(fields: [tenantId, agentRunId], references: [tenantId, id], onDelete: Restrict, map: "agent_workflow_run_attempts_agent_run_fkey")
+  skillExecutions     AgentSkillExecution[]
+  artifacts           AgentExecutionArtifact[]
+
+  @@unique([tenantId, id], map: "agent_workflow_run_attempts_tenant_id_key")
+  @@unique([tenantId, workflowExecutionId, id], map: "agent_workflow_run_attempts_execution_id_key")
+  @@unique([tenantId, agentRunId], map: "agent_workflow_run_attempts_agent_run_key")
+  @@unique([tenantId, workflowExecutionId, backgroundJobId, jobGeneration, jobAttemptNumber], map: "agent_workflow_run_attempts_job_key")
+  @@index([tenantId, workflowExecutionId, startedAt], map: "agent_workflow_run_attempts_execution_idx")
+  @@map("agent_workflow_run_attempts")
+}
+
+model AgentSkillExecution {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId             String   @map("tenant_id") @db.Uuid
+  workflowExecutionId  String   @map("workflow_execution_id") @db.Uuid
+  workflowRunAttemptId String   @map("workflow_run_attempt_id") @db.Uuid
+  parentSkillExecutionId String? @map("parent_skill_execution_id") @db.Uuid
+  skillId              String   @map("skill_id") @db.VarChar(160)
+  skillVersion         String   @map("skill_version") @db.VarChar(128)
+  inputFingerprint     String   @map("input_fingerprint") @db.Char(64)
+  safeInputSnapshot    Json     @map("safe_input_snapshot")
+  attempt              Int
+  status               String   @default("running") @db.VarChar(16)
+  primaryArtifactId    String?  @map("primary_artifact_id") @db.Uuid
+  durationMs           Int?     @map("duration_ms")
+  toolCalls            Int?     @map("tool_calls")
+  modelVersion         String?  @map("model_version") @db.VarChar(128)
+  promptVersion        String?  @map("prompt_version") @db.VarChar(128)
+  nextHandoffs         Json     @default("[]") @map("next_handoffs")
+  safeError            Json?    @map("safe_error")
+  startedAt            DateTime @map("started_at") @db.Timestamptz(6)
+  completedAt          DateTime? @map("completed_at") @db.Timestamptz(6)
+  tenant               Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "agent_skill_executions_tenant_fkey")
+  workflowExecution    AgentWorkflowExecution @relation(fields: [tenantId, workflowExecutionId], references: [tenantId, id], onDelete: Restrict, map: "agent_skill_executions_execution_fkey")
+  workflowRunAttempt   AgentWorkflowRunAttempt @relation(fields: [tenantId, workflowExecutionId, workflowRunAttemptId], references: [tenantId, workflowExecutionId, id], onDelete: Restrict, map: "agent_skill_executions_run_attempt_fkey")
+  parent               AgentSkillExecution? @relation("AgentSkillExecutionParent", fields: [tenantId, workflowExecutionId, parentSkillExecutionId], references: [tenantId, workflowExecutionId, id], onDelete: Restrict, map: "agent_skill_executions_parent_fkey")
+  children             AgentSkillExecution[] @relation("AgentSkillExecutionParent")
+  artifacts            AgentExecutionArtifact[] @relation("AgentSkillExecutionArtifacts")
+  primaryArtifact      AgentExecutionArtifact? @relation("AgentSkillExecutionPrimaryArtifact", fields: [tenantId, workflowExecutionId, id, primaryArtifactId], references: [tenantId, workflowExecutionId, skillExecutionId, id], onDelete: Restrict, map: "agent_skill_executions_primary_artifact_fkey")
+
+  @@unique([tenantId, id], map: "agent_skill_executions_tenant_id_key")
+  @@unique([tenantId, workflowExecutionId, id], map: "agent_skill_executions_execution_id_key")
+  @@unique([tenantId, workflowExecutionId, id, primaryArtifactId], map: "agent_skill_executions_primary_artifact_key")
+  @@unique([tenantId, workflowExecutionId, skillId, attempt], map: "agent_skill_executions_attempt_key")
+  @@index([tenantId, workflowExecutionId, status], map: "agent_skill_executions_status_idx")
+  @@map("agent_skill_executions")
+}
+
+model AgentExecutionArtifact {
+  id                   String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId             String   @map("tenant_id") @db.Uuid
+  workflowExecutionId  String   @map("workflow_execution_id") @db.Uuid
+  workflowRunAttemptId String   @map("workflow_run_attempt_id") @db.Uuid
+  skillExecutionId     String?  @map("skill_execution_id") @db.Uuid
+  parentArtifactId     String?  @map("parent_artifact_id") @db.Uuid
+  artifactKey          String   @map("artifact_key") @db.VarChar(160)
+  artifactType         String   @map("artifact_type") @db.VarChar(96)
+  artifactVersion      String   @map("artifact_version") @db.VarChar(128)
+  schemaVersion        String   @map("schema_version") @db.VarChar(128)
+  contentFingerprint   String   @map("content_fingerprint") @db.Char(64)
+  nativeFingerprint    String?  @map("native_fingerprint") @db.VarChar(128)
+  status               String   @db.VarChar(32)
+  canonicalJson        Json     @map("canonical_json")
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant               Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "agent_execution_artifacts_tenant_fkey")
+  workflowExecution    AgentWorkflowExecution @relation(fields: [tenantId, workflowExecutionId], references: [tenantId, id], onDelete: Restrict, map: "agent_execution_artifacts_execution_fkey")
+  workflowRunAttempt   AgentWorkflowRunAttempt @relation(fields: [tenantId, workflowExecutionId, workflowRunAttemptId], references: [tenantId, workflowExecutionId, id], onDelete: Restrict, map: "agent_execution_artifacts_run_attempt_fkey")
+  skillExecution       AgentSkillExecution? @relation("AgentSkillExecutionArtifacts", fields: [tenantId, workflowExecutionId, skillExecutionId], references: [tenantId, workflowExecutionId, id], onDelete: Restrict, map: "agent_execution_artifacts_skill_fkey")
+  primaryForSkillExecution AgentSkillExecution? @relation("AgentSkillExecutionPrimaryArtifact")
+  parent               AgentExecutionArtifact? @relation("AgentExecutionArtifactLineage", fields: [tenantId, workflowExecutionId, parentArtifactId], references: [tenantId, workflowExecutionId, id], onDelete: Restrict, map: "agent_execution_artifacts_parent_fkey")
+  children             AgentExecutionArtifact[] @relation("AgentExecutionArtifactLineage")
+  evidence             AgentExecutionArtifactEvidence[]
+
+  @@unique([tenantId, id], map: "agent_execution_artifacts_tenant_id_key")
+  @@unique([tenantId, workflowExecutionId, id], map: "agent_execution_artifacts_execution_id_key")
+  @@unique([tenantId, workflowExecutionId, artifactKey, artifactVersion], map: "agent_execution_artifacts_identity_key")
+  @@unique([tenantId, workflowExecutionId, skillExecutionId, id], map: "agent_execution_artifacts_skill_id_key")
+  @@index([tenantId, workflowExecutionId, createdAt], map: "agent_execution_artifacts_execution_idx")
+  @@map("agent_execution_artifacts")
+}
+
+model AgentExecutionArtifactEvidence {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String   @map("tenant_id") @db.Uuid
+  artifactId    String   @map("artifact_id") @db.Uuid
+  evidenceId    String   @map("evidence_id") @db.VarChar(256)
+  referenceKind String   @map("reference_kind") @db.VarChar(32)
+  sourceType    String   @map("source_type") @db.VarChar(32)
+  sourceId      String   @map("source_id") @db.VarChar(256)
+  claim         String   @db.VarChar(10000)
+  capturedAt    DateTime @map("captured_at") @db.Timestamptz(6)
+  observedAt    DateTime? @map("observed_at") @db.Timestamptz(6)
+  expiresAt     DateTime? @map("expires_at") @db.Timestamptz(6)
+  confidence    Float
+  critical      Boolean  @default(false)
+  tenant        Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "agent_execution_artifact_evidence_tenant_fkey")
+  artifact      AgentExecutionArtifact @relation(fields: [tenantId, artifactId], references: [tenantId, id], onDelete: Restrict, map: "agent_execution_artifact_evidence_artifact_fkey")
+
+  @@unique([tenantId, id], map: "agent_execution_artifact_evidence_tenant_id_key")
+  @@unique([tenantId, artifactId, evidenceId], map: "agent_execution_artifact_evidence_identity_key")
+  @@index([tenantId, artifactId], map: "agent_execution_artifact_evidence_artifact_idx")
+  @@map("agent_execution_artifact_evidence")
 }

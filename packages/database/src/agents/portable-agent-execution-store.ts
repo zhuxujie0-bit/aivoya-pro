@@ -6,309 +6,387 @@ import {
   type PortableReadPorts,
   type PreparedAgentExecution,
 } from '@aivoya/agent-portable-runtime'
-import type {
-  AgentSkillId,
-  AgentSkillInput,
-} from '@aivoya/contracts'
+import type { AgentSkillId, AgentSkillInput } from '@aivoya/contracts'
 
 import type { DatabaseClient } from '../client.js'
 import type { Prisma } from '../generated/prisma/client.js'
-import type {
-  AgentArtifactDraft,
-  AgentJobClaim,
-  AgentJobExecutionContext,
-  AgentRunContextScope,
-  AgentRunStore,
-} from './agent-run-store.js'
+import {
+  AgentWorkflowExecutionStore,
+  type AgentExecutionEvidenceDraft,
+  type AgentWorkflowExecutionContext,
+} from './agent-workflow-execution-store.js'
 
 type Tx = Prisma.TransactionClient
 
 export const PORTABLE_AGENT_EXECUTION_STORE_ERROR_CODES = Object.freeze([
   'PORTABLE_EXECUTION_VALIDATION',
-  'PORTABLE_EXECUTION_RUN_MISMATCH',
   'PORTABLE_EXECUTION_CLAIM_MISMATCH',
+  'PORTABLE_EXECUTION_OWNER_RUN_MISMATCH',
   'PORTABLE_EXECUTION_PREPARED_INVALID',
   'PORTABLE_EXECUTION_DOMAIN_HOOK_MISSING',
-  'PORTABLE_EXECUTION_EVIDENCE_CLOSURE',
+  'PORTABLE_EXECUTION_REPLAY_INCOMPLETE',
 ] as const)
 
 export type PortableAgentExecutionStoreErrorCode =
   (typeof PORTABLE_AGENT_EXECUTION_STORE_ERROR_CODES)[number]
 
 export class PortableAgentExecutionStoreError extends Error {
-  readonly code: PortableAgentExecutionStoreErrorCode
-
-  constructor(code: PortableAgentExecutionStoreErrorCode, message: string) {
+  constructor(readonly code: PortableAgentExecutionStoreErrorCode, message: string = code) {
     super(message)
     this.name = 'PortableAgentExecutionStoreError'
-    this.code = code
   }
 }
 
-function fail(code: PortableAgentExecutionStoreErrorCode, message: string): never {
+function fail(code: PortableAgentExecutionStoreErrorCode, message: string = code): never {
   throw new PortableAgentExecutionStoreError(code, message)
 }
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+export type PortableJobClaim = Readonly<{
+  tenantId: string
+  jobId: string
+  generation: number
+  attemptNumber: number
+}>
 
-function assertExecutionIdentity(execution: PortableClaimedRunExecution): void {
-  for (const [label, value] of [
-    ['jobId', execution.claim.jobId],
-    ['agentRunId', execution.agentRunId],
-    ['skillRunId', execution.skillRunId],
-  ] as const) {
-    if (!UUID_PATTERN.test(value)) fail('PORTABLE_EXECUTION_VALIDATION', `${label} must be a UUID`)
-  }
-  if (!Number.isInteger(execution.claim.generation) || execution.claim.generation < 0
-    || !Number.isInteger(execution.claim.attemptNumber) || execution.claim.attemptNumber < 1) {
-    fail('PORTABLE_EXECUTION_VALIDATION', 'claim generation and job attempt must be valid')
-  }
-  for (const [label, value] of [
-    ['startedAt', execution.startedAt],
-    ['completedAt', execution.completedAt],
-  ] as const) {
-    if (Number.isNaN(new Date(value).getTime())) {
-      fail('PORTABLE_EXECUTION_VALIDATION', `${label} must be an RFC 3339 instant`)
-    }
-  }
-}
+export type PortableClaimedExecution = Readonly<{
+  claim: PortableJobClaim
+  ownerAgentRunId: string
+  workflowExecutionId: string
+  workflowRunAttemptId: string
+  skillExecutionId: string
+  primaryArtifactId: string
+  skillAttempt: number
+  idempotencyScope: string
+  idempotencyKey: string
+  contractVersion: string
+  schemaVersion: string
+  productProfileVersion: string
+  productProfileFingerprint: string
+  asOf: Date
+  safeInputSnapshot: unknown
+  startedAt: Date
+  completedAt: Date
+}>
 
-function sameExecutionContext(left: AgentJobExecutionContext, right: AgentJobExecutionContext): boolean {
-  return left.tenantId === right.tenantId
-    && left.actorId === right.actorId
-    && left.requestId === right.requestId
-    && (left.correlationId ?? null) === (right.correlationId ?? null)
-}
-
-export interface PortableClaimedRunExecution {
-  readonly claim: AgentJobClaim
-  readonly agentRunId: string
-  readonly skillRunId: string
-  readonly startedAt: string
-  readonly completedAt: string
-}
-
-export interface PortableAgentExecutionAdapter<TDomainStorage = unknown> {
-  reconstructInput(
-    snapshot: unknown,
-    identity: { readonly agentRunId: string, readonly skillRunId: string },
-  ): AgentSkillInput
+export interface PortableAgentExecutionAdapter<TDomain = unknown> {
+  reconstructInput(snapshot: unknown, identity: Readonly<{
+    agentRunId: string
+    skillRunId: string
+  }>): AgentSkillInput
   resolveSkillId(input: AgentSkillInput): AgentSkillId
-  buildReadPorts(
-    tx: Tx,
-    context: AgentRunContextScope,
-    input: AgentSkillInput,
-  ): Promise<PortableReadPorts>
+  buildReadPorts(tx: Tx, context: AgentWorkflowExecutionContext, input: AgentSkillInput): Promise<PortableReadPorts>
   validatePrepared?(
-    context: AgentRunContextScope,
+    context: AgentWorkflowExecutionContext,
     input: AgentSkillInput,
     prepared: PreparedAgentExecution,
   ): void | Promise<void>
   commitDomainMutations?(
     tx: Tx,
-    context: AgentRunContextScope,
+    context: AgentWorkflowExecutionContext,
     input: AgentSkillInput,
     prepared: PreparedAgentExecution,
-  ): Promise<TDomainStorage | undefined>
+  ): Promise<TDomain | undefined>
 }
 
-type SharedRunStore = Pick<AgentRunStore,
-  | 'jobExecutionContext'
-  | 'fenceJobExecutionContext'
-  | 'getRun'
-  | 'startOrReplaySkillRun'
-  | 'findArtifactStorageId'
+type WorkflowStore = Pick<AgentWorkflowExecutionStore,
+  | 'startOrReplayWorkflow'
+  | 'startOrReplaySkill'
   | 'appendArtifact'
-  | 'finishSkillRun'
-  | 'finishRun'
+  | 'finishSkill'
+  | 'finishWorkflow'
 >
 
-export interface PortableAgentExecutionStoreOptions<TDomainStorage> {
-  readonly prisma: DatabaseClient
-  readonly runs: SharedRunStore
-  readonly module: PortableAgentModule
-  readonly adapter: PortableAgentExecutionAdapter<TDomainStorage>
-}
+export type PortableClaimedExecutionOutcome<TDomain = unknown> = Readonly<{
+  replayed: boolean
+  workflowExecutionId: string
+  workflowRunAttemptId: string
+  status: 'completed' | 'needs_review' | 'stopped' | 'failed'
+  primaryArtifactId: string
+  artifactIds: Readonly<Record<string, string>>
+  safeError?: Readonly<{ code: string, message: string }>
+  domain?: TDomain
+}>
 
-export interface PortableAgentExecutionStorage<TDomainStorage> {
-  readonly skillRunReplayed: boolean
-  readonly primaryArtifactId: string
-  readonly artifactRowIds: Readonly<Record<string, string>>
-  readonly artifactsReplayed: boolean
-  readonly domain?: TDomainStorage
-}
+export class PortableAgentExecutionStore<TDomain = unknown> {
+  private readonly workflows: WorkflowStore
 
-export interface PortableAgentExecutionOutcome<TDomainStorage> {
-  readonly prepared: PreparedAgentExecution
-  readonly storage: PortableAgentExecutionStorage<TDomainStorage>
-}
-
-export class PortableAgentExecutionStore<TDomainStorage = unknown> {
-  private readonly prisma: DatabaseClient
-  private readonly runs: SharedRunStore
-  private readonly module: PortableAgentModule
-  private readonly adapter: PortableAgentExecutionAdapter<TDomainStorage>
-
-  constructor(options: PortableAgentExecutionStoreOptions<TDomainStorage>) {
-    this.prisma = options.prisma
-    this.runs = options.runs
-    this.module = options.module
-    this.adapter = options.adapter
+  constructor(private readonly options: Readonly<{
+    prisma: DatabaseClient
+    module: PortableAgentModule
+    adapter: PortableAgentExecutionAdapter<TDomain>
+    workflows?: WorkflowStore
+  }>) {
+    this.workflows = options.workflows ?? new AgentWorkflowExecutionStore()
   }
 
-  async executeClaimedRun(
-    execution: PortableClaimedRunExecution,
-  ): Promise<PortableAgentExecutionOutcome<TDomainStorage>> {
-    assertExecutionIdentity(execution)
-    return this.prisma.$transaction(async (tx) => {
-      const trusted = await this.runs.jobExecutionContext(tx, execution.claim)
-      await tx.$queryRaw`SELECT set_config('app.tenant_id', ${trusted.tenantId}, true)`
-      await tx.$queryRaw`SELECT set_config('app.actor_id', ${trusted.actorId}, true)`
-      await tx.$queryRaw`SELECT set_config('app.request_id', ${trusted.requestId}, true)`
-      const context: AgentRunContextScope = {
+  executeClaimed(execution: PortableClaimedExecution): Promise<PortableClaimedExecutionOutcome<TDomain>> {
+    validateExecution(execution)
+    return this.options.prisma.$transaction(async (tx) => {
+      // The claimed tenant is used only to narrow forced RLS. Actor/request/Agent
+      // authority is still derived from the persisted BackgroundJob below.
+      await tx.$queryRaw`SELECT set_config('app.tenant_id', ${execution.claim.tenantId}, true)`
+      const trusted = await loadTrustedClaim(tx, execution.claim)
+      const context: AgentWorkflowExecutionContext = {
         tenantId: trusted.tenantId,
         actorId: trusted.actorId,
         requestId: trusted.requestId,
+        agentId: this.options.module.agentId,
       }
+      await installTrustedScope(tx, context)
+      const owner = await tx.agentRun.findFirst({ where: {
+        id: execution.ownerAgentRunId,
+        tenantId: trusted.tenantId,
+        agentId: this.options.module.agentId,
+        status: 'RUNNING',
+        jobId: execution.claim.jobId,
+        jobGeneration: execution.claim.generation,
+        jobAttemptNumber: execution.claim.attemptNumber,
+      } })
+      if (!owner) fail('PORTABLE_EXECUTION_OWNER_RUN_MISMATCH')
 
-      const run = await this.runs.getRun(tx, execution.agentRunId)
-      if (!run
-        || run.backgroundJobId !== execution.claim.jobId
-        || run.agentId !== this.module.agentId) {
-        fail('PORTABLE_EXECUTION_RUN_MISMATCH', 'Agent run is not bound to the claimed job and module Agent')
-      }
-
-      const input = this.adapter.reconstructInput(run.safeInputSnapshot, {
-        agentRunId: execution.agentRunId,
-        skillRunId: execution.skillRunId,
-      })
-      const skillId = this.adapter.resolveSkillId(input)
-      if (input.context.tenantId !== trusted.tenantId
-        || input.context.actorId !== trusted.actorId
-        || input.context.agentId !== this.module.agentId
-        || input.context.agentRunId !== execution.agentRunId
-        || input.context.skillRunId !== execution.skillRunId
-        || !this.module.skillIds.includes(skillId)) {
-        fail('PORTABLE_EXECUTION_RUN_MISMATCH', 'input, module, run, or Skill identity disagrees')
-      }
-
-      const started = await this.runs.startOrReplaySkillRun(tx, context, {
-        agentRunId: execution.agentRunId,
-        skillRunId: execution.skillRunId,
-        skillId,
-        skillVersion: this.module.moduleVersion,
-        input,
+      const workflow = await this.workflows.startOrReplayWorkflow(tx, context, {
+        executionId: execution.workflowExecutionId,
+        runAttemptId: execution.workflowRunAttemptId,
+        ownerAgentRunId: execution.ownerAgentRunId,
+        agentId: this.options.module.agentId,
+        idempotencyScope: execution.idempotencyScope,
+        idempotencyKey: execution.idempotencyKey,
+        contractVersion: execution.contractVersion,
+        schemaVersion: execution.schemaVersion,
+        productProfileVersion: execution.productProfileVersion,
+        productProfileFingerprint: execution.productProfileFingerprint,
+        asOf: execution.asOf,
+        safeInputSnapshot: execution.safeInputSnapshot,
+        ...(trusted.correlationId ? { correlationId: trusted.correlationId } : {}),
+        backgroundJobId: execution.claim.jobId,
+        jobGeneration: execution.claim.generation,
+        jobAttemptNumber: execution.claim.attemptNumber,
         startedAt: execution.startedAt,
       })
-      const ports = await this.adapter.buildReadPorts(tx, context, input)
-      const rawPrepared = await this.module.prepare(
+      const input = this.options.adapter.reconstructInput(execution.safeInputSnapshot, {
+        agentRunId: execution.ownerAgentRunId,
+        skillRunId: execution.skillExecutionId,
+      })
+      const skillId = this.options.adapter.resolveSkillId(input)
+      validateInputScope(input, trusted, this.options.module, execution, skillId)
+      if (workflow.replayed) {
+        const terminal = await tx.agentWorkflowExecution.findUniqueOrThrow({
+          where: { id: workflow.executionId }, select: { status: true, safeError: true },
+        })
+        if (terminal.status !== 'running') {
+          return this.loadTerminalReplay(tx, workflow, terminal.status, terminal.safeError, skillId)
+        }
+      }
+      const skill = await this.workflows.startOrReplaySkill(tx, context, {
+        skillExecutionId: execution.skillExecutionId,
+        workflowExecutionId: workflow.executionId,
+        workflowRunAttemptId: workflow.runAttemptId,
+        skillId,
+        skillVersion: this.options.module.moduleVersion,
+        attempt: execution.skillAttempt,
+        safeInputSnapshot: input,
+        startedAt: execution.startedAt,
+      })
+      const ports = await this.options.adapter.buildReadPorts(tx, context, input)
+      const rawPrepared = await this.options.module.prepare(
         structuredClone(input.context),
         structuredClone(input),
         ports,
+        Object.freeze({ agentId: this.options.module.agentId, skillId }),
       )
       let prepared: PreparedAgentExecution
       try {
-        prepared = parsePreparedAgentExecutionForScope(rawPrepared, {
-          tenantId: trusted.tenantId,
-          skillId,
-        })
+        prepared = parsePreparedAgentExecutionForScope(rawPrepared, { tenantId: trusted.tenantId, skillId })
       } catch (error) {
         if (error instanceof PortablePreparedResultValidationError) {
           fail('PORTABLE_EXECUTION_PREPARED_INVALID', error.message)
         }
         throw error
       }
-      await this.adapter.validatePrepared?.(context, input, prepared)
+      await this.options.adapter.validatePrepared?.(context, input, prepared)
 
-      const revalidated = await this.runs.jobExecutionContext(tx, execution.claim)
-      if (!sameExecutionContext(revalidated, trusted)) {
-        fail('PORTABLE_EXECUTION_CLAIM_MISMATCH', 'claimed job execution context changed during preparation')
-      }
-      const fenced = await this.runs.fenceJobExecutionContext(tx, execution.claim)
-      if (!sameExecutionContext(fenced, trusted)) {
-        fail('PORTABLE_EXECUTION_CLAIM_MISMATCH', 'locked claimed job execution context changed')
-      }
+      await tx.$queryRaw`SELECT id FROM background_jobs WHERE id = ${execution.claim.jobId}::uuid FOR UPDATE`
+      const fenced = await loadTrustedClaim(tx, execution.claim)
+      if (!sameTrustedClaim(fenced, trusted)) fail('PORTABLE_EXECUTION_CLAIM_MISMATCH')
 
-      if (prepared.domainMutations.length > 0 && !this.adapter.commitDomainMutations) {
-        fail('PORTABLE_EXECUTION_DOMAIN_HOOK_MISSING', 'Prepared domain mutations require an explicit adapter commit hook')
+      if (prepared.domainMutations.length > 0 && !this.options.adapter.commitDomainMutations) {
+        fail('PORTABLE_EXECUTION_DOMAIN_HOOK_MISSING')
       }
       const domain = prepared.domainMutations.length > 0
-        ? await this.adapter.commitDomainMutations!(tx, context, input, prepared)
+        ? await this.options.adapter.commitDomainMutations!(tx, context, input, prepared)
         : undefined
-      const artifacts = await this.appendPreparedArtifacts(tx, context, execution, prepared)
-      const finishedSkill = await this.runs.finishSkillRun(tx, context, {
-        agentRunId: execution.agentRunId,
-        skillRunId: execution.skillRunId,
-        result: prepared.result,
-        completedAt: execution.completedAt,
+      const evidenceRefs = prepared.result.evidenceRefs.map(toEvidenceDraft)
+      const primary = await this.workflows.appendArtifact(tx, context, {
+        artifactId: execution.primaryArtifactId,
+        workflowExecutionId: workflow.executionId,
+        workflowRunAttemptId: workflow.runAttemptId,
+        skillExecutionId: skill.skillExecutionId,
+        artifactKey: 'primary-result',
+        artifactType: 'agent-skill-result',
+        artifactVersion: `${this.options.module.moduleVersion}:${execution.skillAttempt}`,
+        schemaVersion: execution.schemaVersion,
+        status: 'final',
+        canonicalJson: {
+          ...prepared.result,
+        },
+        evidenceRefs,
       })
-      await this.runs.finishRun(tx, context, {
-        agentRunId: execution.agentRunId,
+      const artifactIds: Record<string, string> = {}
+      const projections = new Map(prepared.evidenceProjections.map((ref) => [ref.id, ref]))
+      for (const artifact of prepared.artifacts) {
+        const appended = await this.workflows.appendArtifact(tx, context, {
+          artifactId: portableArtifactStorageId({
+            tenantId: trusted.tenantId,
+            agentRunId: workflow.executionId,
+            artifactKey: artifact.artifactId,
+            artifactVersion: artifact.version,
+          }),
+          workflowExecutionId: workflow.executionId,
+          workflowRunAttemptId: workflow.runAttemptId,
+          skillExecutionId: skill.skillExecutionId,
+          parentArtifactId: primary.artifactId,
+          artifactKey: artifact.artifactId,
+          artifactType: artifact.artifactType,
+          artifactVersion: artifact.version,
+          schemaVersion: artifact.schemaVersion,
+          status: 'final',
+          canonicalJson: artifact.canonicalJson,
+          nativeFingerprint: artifact.fingerprint,
+          evidenceRefs: artifact.evidenceIds.map((id) => {
+            const ref = projections.get(id)
+            if (!ref) fail('PORTABLE_EXECUTION_PREPARED_INVALID', 'Artifact evidence closure is incomplete')
+            return toEvidenceDraft(ref)
+          }),
+        })
+        artifactIds[artifact.artifactId] = appended.artifactId
+      }
+      await this.workflows.finishSkill(tx, context, {
+        workflowExecutionId: workflow.executionId,
+        skillExecutionId: skill.skillExecutionId,
+        status: prepared.result.status,
+        primaryArtifactId: primary.artifactId,
+        completedAt: execution.completedAt,
+        durationMs: prepared.result.telemetry.durationMs,
+        toolCalls: prepared.result.telemetry.toolCalls,
+        modelVersion: prepared.result.telemetry.modelVersion,
+        promptVersion: prepared.result.telemetry.promptVersion,
+        nextHandoffs: prepared.result.nextHandoffs,
+        ...(prepared.result.error ? { safeError: prepared.result.error } : {}),
+      })
+      await this.workflows.finishWorkflow(tx, context, {
+        workflowExecutionId: workflow.executionId,
         status: prepared.result.status,
         completedAt: execution.completedAt,
-        ...(prepared.result.error ? { error: prepared.result.error } : {}),
+        ...(prepared.result.error ? { safeError: prepared.result.error } : {}),
       })
-
       return {
-        prepared,
-        storage: {
-          skillRunReplayed: started.replayed,
-          primaryArtifactId: finishedSkill.primaryArtifactId,
-          artifactRowIds: artifacts.rowIds,
-          artifactsReplayed: artifacts.allReplayed,
-          ...(domain === undefined ? {} : { domain }),
-        },
+        replayed: false,
+        workflowExecutionId: workflow.executionId,
+        workflowRunAttemptId: workflow.runAttemptId,
+        status: prepared.result.status,
+        primaryArtifactId: primary.artifactId,
+        artifactIds: Object.freeze(artifactIds),
+        ...(prepared.result.error ? { safeError: {
+          code: prepared.result.error.code,
+          message: prepared.result.error.message,
+        } } : {}),
+        ...(domain === undefined ? {} : { domain }),
       }
     })
   }
 
-  private async appendPreparedArtifacts(
+  private async loadTerminalReplay(
     tx: Tx,
-    context: AgentRunContextScope,
-    execution: PortableClaimedRunExecution,
-    prepared: PreparedAgentExecution,
-  ): Promise<{ rowIds: Record<string, string>, allReplayed: boolean }> {
-    const projectionById = new Map(prepared.evidenceProjections.map((ref) => [ref.id, ref]))
-    const rowIds: Record<string, string> = {}
-    let allReplayed = true
-    for (const artifact of prepared.artifacts) {
-      const evidenceRefs = artifact.evidenceIds.map((evidenceId) => {
-        const ref = projectionById.get(evidenceId)
-        if (!ref) {
-          return fail(
-            'PORTABLE_EXECUTION_EVIDENCE_CLOSURE',
-            'artifact evidence projection is missing from the strict Prepared closure',
-          )
-        }
-        return ref
-      })
-      const existingStorageId = await this.runs.findArtifactStorageId(tx, context, {
-        agentRunId: execution.agentRunId,
-        artifactKey: artifact.artifactId,
-        artifactVersion: artifact.version,
-      })
-      const draft: AgentArtifactDraft = {
-        artifactId: existingStorageId ?? portableArtifactStorageId({
-          tenantId: context.tenantId,
-          agentRunId: execution.agentRunId,
-          artifactKey: artifact.artifactId,
-          artifactVersion: artifact.version,
-        }),
-        agentRunId: execution.agentRunId,
-        skillRunId: execution.skillRunId,
-        artifactKey: artifact.artifactId,
-        artifactType: artifact.artifactType,
-        artifactVersion: artifact.version,
-        schemaVersion: artifact.schemaVersion,
-        status: 'final',
-        canonicalJson: artifact.canonicalJson,
-        nativeFingerprint: artifact.fingerprint,
-        evidenceRefs,
-      }
-      const appended = await this.runs.appendArtifact(tx, context, draft)
-      rowIds[artifact.artifactId] = appended.artifactId
-      allReplayed = allReplayed && appended.replayed
-    }
-    return { rowIds, allReplayed }
+    workflow: { executionId: string, runAttemptId: string },
+    status: string,
+    storedSafeError: Prisma.JsonValue | null,
+    skillId: AgentSkillId,
+  ): Promise<PortableClaimedExecutionOutcome<TDomain>> {
+    if (!isTerminalStatus(status)) fail('PORTABLE_EXECUTION_REPLAY_INCOMPLETE')
+    const skill = await tx.agentSkillExecution.findFirst({
+      where: { workflowExecutionId: workflow.executionId, skillId, status },
+      orderBy: { attempt: 'desc' }, select: { primaryArtifactId: true },
+    })
+    if (!skill?.primaryArtifactId) fail('PORTABLE_EXECUTION_REPLAY_INCOMPLETE')
+    return { replayed: true, workflowExecutionId: workflow.executionId,
+      workflowRunAttemptId: workflow.runAttemptId, status,
+      primaryArtifactId: skill.primaryArtifactId, artifactIds: Object.freeze({}),
+      ...(storedSafeErrorValue(storedSafeError) ? { safeError: storedSafeErrorValue(storedSafeError)! } : {}) }
   }
+}
+
+async function loadTrustedClaim(tx: Tx, claim: PortableJobClaim) {
+  const job = await tx.backgroundJob.findUnique({ where: { id: claim.jobId }, select: {
+    id: true, tenantId: true, generation: true, attemptCount: true, status: true,
+    requestedById: true, requestId: true, correlationId: true,
+  } })
+  if (!job || job.tenantId !== claim.tenantId || job.generation !== claim.generation
+    || job.attemptCount !== claim.attemptNumber || job.status !== 'RUNNING') {
+    fail('PORTABLE_EXECUTION_CLAIM_MISMATCH')
+  }
+  return { tenantId: job.tenantId, actorId: job.requestedById, requestId: job.requestId,
+    correlationId: job.correlationId }
+}
+
+async function installTrustedScope(tx: Tx, context: AgentWorkflowExecutionContext): Promise<void> {
+  await tx.$queryRaw`SELECT set_config('app.tenant_id', ${context.tenantId}, true)`
+  await tx.$queryRaw`SELECT set_config('app.actor_id', ${context.actorId}, true)`
+  await tx.$queryRaw`SELECT set_config('app.request_id', ${context.requestId}, true)`
+  await tx.$queryRaw`SELECT set_config('app.agent_id', ${context.agentId}, true)`
+}
+
+function validateInputScope(
+  input: AgentSkillInput,
+  trusted: { tenantId: string, actorId: string },
+  module: PortableAgentModule,
+  execution: PortableClaimedExecution,
+  skillId: AgentSkillId,
+): void {
+  if (input.context.tenantId !== trusted.tenantId || input.context.actorId !== trusted.actorId
+    || input.context.agentId !== module.agentId || input.context.agentRunId !== execution.ownerAgentRunId
+    || input.context.skillRunId !== execution.skillExecutionId || !module.skillIds.includes(skillId)) {
+    fail('PORTABLE_EXECUTION_VALIDATION', 'Portable input identity is outside the trusted execution scope')
+  }
+}
+
+function validateExecution(execution: PortableClaimedExecution): void {
+  for (const value of [execution.claim.tenantId, execution.claim.jobId, execution.ownerAgentRunId,
+    execution.workflowExecutionId, execution.workflowRunAttemptId, execution.skillExecutionId,
+    execution.primaryArtifactId]) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)) {
+      fail('PORTABLE_EXECUTION_VALIDATION', 'Portable execution identities must be UUIDs')
+    }
+  }
+  if (!Number.isInteger(execution.claim.generation) || execution.claim.generation < 0
+    || !Number.isInteger(execution.claim.attemptNumber) || execution.claim.attemptNumber < 1
+    || !Number.isInteger(execution.skillAttempt) || execution.skillAttempt < 1) {
+    fail('PORTABLE_EXECUTION_VALIDATION', 'Portable attempt coordinates are invalid')
+  }
+}
+
+function toEvidenceDraft(ref: PreparedAgentExecution['evidenceProjections'][number]): AgentExecutionEvidenceDraft {
+  return { evidenceId: ref.id, referenceKind: ref.referenceKind, sourceType: ref.sourceType,
+    sourceId: ref.sourceId, claim: ref.claim, capturedAt: new Date(ref.capturedAt),
+    ...(ref.observedAt ? { observedAt: new Date(ref.observedAt) } : {}),
+    ...(ref.expiresAt ? { expiresAt: new Date(ref.expiresAt) } : {}),
+    confidence: ref.confidence, ...(ref.critical === undefined ? {} : { critical: ref.critical }) }
+}
+
+function sameTrustedClaim(
+  left: { tenantId: string, actorId: string, requestId: string, correlationId: string | null },
+  right: { tenantId: string, actorId: string, requestId: string, correlationId: string | null },
+): boolean {
+  return left.tenantId === right.tenantId && left.actorId === right.actorId
+    && left.requestId === right.requestId && left.correlationId === right.correlationId
+}
+
+function isTerminalStatus(value: string): value is PortableClaimedExecutionOutcome['status'] {
+  return ['completed', 'needs_review', 'stopped', 'failed'].includes(value)
+}
+
+function storedSafeErrorValue(value: Prisma.JsonValue | null): { code: string, message: string } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return typeof value.code === 'string' && typeof value.message === 'string'
+    ? { code: value.code, message: value.message }
+    : null
 }

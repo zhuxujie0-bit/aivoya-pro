@@ -4,7 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "packageManager": "npm@11.17.0",
-  "engines": { "node": ">=24 <25", "npm": ">=11 <12" },
+  "engines": {
+    "node": ">=24 <25",
+    "npm": ">=11 <12"
+  },
   "workspaces": [
     "packages/contracts",
     "packages/config",
@@ -16,7 +19,6 @@
     "packages/agent-contracts",
     "packages/agent-portable-runtime",
     "packages/buyer-qualification",
-    "packages/outreach-execution-core",
     "apps/web",
     "apps/api",
     "apps/worker"
@@ -38,7 +40,7 @@
     "dev:api": "npm run dev --workspace @aivoya/api",
     "dev:worker": "npm run dev --workspace @aivoya/worker",
     "qualification:shadow": "npm run qualification:shadow --workspace @aivoya/web --",
-    "agent:run-file": "npm run build --workspace @aivoya/contracts && npm run build --workspace @aivoya/agent-portable-runtime && npm run build --workspace @aivoya/buyer-qualification && node scripts/run-agent-file.mjs",
+    "agent:run-file": "npm run build --workspace @aivoya/contracts && npm run build --workspace @aivoya/agent-portable-runtime && node packages/agent-portable-runtime/dist/cli.js",
     "dev:all": "concurrently -k -n web,api,worker \"npm:dev:web\" \"npm:dev:api\" \"npm:dev:worker\"",
     "build": "npm run db:generate && npm run build --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
@@ -52,7 +54,7 @@
     "db:validate": "npm run db:validate --workspace @aivoya/database --if-present",
     "db:bootstrap-roles": "npm run db:bootstrap-roles --workspace @aivoya/database",
     "db:migrate-legacy-roles": "npm run db:migrate-legacy-roles --workspace @aivoya/database",
-    "infra:up": "docker compose up -d && docker compose up -d --wait postgres redis minio mailpit && npm run db:bootstrap-roles",
+    "infra:up": "docker compose up -d --wait && npm run db:bootstrap-roles",
     "infra:down": "docker compose down",
     "infra:wait": "node scripts/wait-for-infra.mjs"
   },
