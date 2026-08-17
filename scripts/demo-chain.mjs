@@ -17,7 +17,7 @@
  * taken as given here. What this shows is what happens after a payload has been received.
  */
 import { execFileSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -73,6 +73,7 @@ const extractProductObservations = await resolveCapability('buyer-qualification'
 const resolveUsableClaims = await resolveCapability('buyer-qualification', 'resolveUsableClaims', '析微')
 const composeOutreachBlocks = await resolveCapability('buyer-qualification', 'composeOutreachBlocks', '执笔')
 const templateFingerprint = await resolveCapability('buyer-qualification', 'templateFingerprint', '执笔')
+const templateApprovalPayload = await resolveCapability('buyer-qualification', 'templateApprovalPayload', '执笔')
 const readInboundReply = await resolveCapability('buyer-qualification', 'readInboundReply', '执笔')
 const unansweredQuestions = await resolveCapability('buyer-qualification', 'unansweredQuestions', '执笔')
 const verifyModelProposals = await resolveCapability('buyer-qualification', 'verifyModelProposals', '执笔')
@@ -339,10 +340,34 @@ const templateDraft = {
 }
 // The digest the approval binds to. Exported from the module that checks it, so there is exactly one
 // definition of what "this template, unchanged" means.
+const templateContentFingerprint = templateFingerprint(templateDraft)
+const templateApprovalFields = {
+  reviewRecordId: 'rv-2026-0151',
+  approvedBy: '市场部-李经理',
+  approvedAt: '2026-08-01T02:00:00.000Z',
+  contentFingerprint: templateContentFingerprint,
+  reviewerType: 'HUMAN',
+  authenticated: true,
+  authenticationEvidenceId: 'human-review-rv-2026-0151',
+}
+const { publicKey: templateApprovalPublicKey, privateKey: templateApprovalPrivateKey } = generateKeyPairSync('ed25519', {
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+})
+const templateApprovalTrust = {
+  approvalPublicKeys: new Map([['demo-human-review-key', templateApprovalPublicKey]]),
+}
 const template = {
   ...templateDraft,
-  fingerprint: templateFingerprint(templateDraft),
-  approval: { reviewRecordId: 'rv-2026-0151', approvedBy: '市场部-李经理', approvedAt: '2026-08-01T02:00:00.000Z' },
+  fingerprint: templateContentFingerprint,
+  approval: {
+    ...templateApprovalFields,
+    signature: {
+      algorithm: 'Ed25519',
+      keyId: 'demo-human-review-key',
+      value: sign(null, Buffer.from(templateApprovalPayload(templateApprovalFields)), templateApprovalPrivateKey).toString('base64'),
+    },
+  },
 }
 
 const buyer = {
@@ -368,7 +393,7 @@ const composition = composeOutreachBlocks({
   seller: { companyName: '宁波精滤工业设备有限公司' },
   claims: composable,
   template,
-})
+}, templateApprovalTrust)
 
 if (composition.status === 'STOPPED') {
   say(`停下了：${composition.reasonCode} — ${composition.detail}`)
@@ -405,7 +430,7 @@ const refused = composeOutreachBlocks({
   seller: { companyName: '宁波精滤工业设备有限公司' },
   claims: composable,
   template,
-})
+}, templateApprovalTrust)
 
 say(`这个买家要的是 5 微米截留率的书面数据。那句话上个月过期了。`)
 say('')

@@ -17,7 +17,7 @@
  * something plausible instead is the failure this step exists to prevent.
  */
 
-import { createHash } from 'node:crypto'
+import { createHash, verify } from 'node:crypto'
 
 export type ComposedBlockKind = 'GREETING' | 'CONTEXT' | 'PROOF' | 'CALL_TO_ACTION'
 export type ComposedBlockProvenance = 'VERSIONED_TEMPLATE' | 'APPROVED_CLAIM'
@@ -51,7 +51,21 @@ export interface OutreachTemplate {
     reviewRecordId: string
     approvedBy: string
     approvedAt: string
+    contentFingerprint: string
+    reviewerType: 'HUMAN'
+    authenticated: true
+    authenticationEvidenceId: string
+    signature: {
+      algorithm: 'Ed25519'
+      keyId: string
+      value: string
+    }
   }
+}
+
+export interface TemplateApprovalTrust {
+  /** Public keys come from deployment configuration, never from the template or its caller data. */
+  approvalPublicKeys: ReadonlyMap<string, string>
 }
 
 export interface OutreachBuyer {
@@ -101,11 +115,11 @@ export interface OutreachCompositionComposed {
 
 export type OutreachComposition = OutreachCompositionComposed | OutreachCompositionStopped
 
-export function composeOutreachBlocks(input: OutreachCompositionInput): OutreachComposition {
+export function composeOutreachBlocks(input: OutreachCompositionInput, trust: TemplateApprovalTrust): OutreachComposition {
   const approval = input.template.approval
   const computedFingerprint = templateFingerprint(input.template)
   if (
-    !validTemplateApproval(approval)
+    !validTemplateApproval(approval, computedFingerprint, trust)
     || input.template.fingerprint !== computedFingerprint
   ) {
     return stop(
@@ -218,12 +232,44 @@ export function templateFingerprint(template: Pick<OutreachTemplate, 'id' | 'ver
   return createHash('sha256').update(JSON.stringify(text)).digest('hex')
 }
 
-function validTemplateApproval(approval: OutreachTemplate['approval'] | undefined): boolean {
+type TemplateApprovalSignedFields = Pick<OutreachTemplate['approval'], 'reviewRecordId' | 'approvedBy' | 'approvedAt' | 'contentFingerprint' | 'reviewerType' | 'authenticated' | 'authenticationEvidenceId'>
+
+/** Exact bytes the trusted human-review boundary signs after it authenticates the reviewer. */
+export function templateApprovalPayload(approval: TemplateApprovalSignedFields): string {
+  return JSON.stringify([
+    approval.reviewRecordId,
+    approval.approvedBy,
+    approval.approvedAt,
+    approval.contentFingerprint,
+    approval.reviewerType,
+    approval.authenticated,
+    approval.authenticationEvidenceId,
+  ])
+}
+
+function validTemplateApproval(approval: OutreachTemplate['approval'] | undefined, contentFingerprint: string, trust: TemplateApprovalTrust): boolean {
   if (!approval || typeof approval !== 'object') return false
   if (typeof approval.reviewRecordId !== 'string' || !approval.reviewRecordId.trim()) return false
-  if (typeof approval.approvedBy !== 'string' || !approval.approvedBy.trim() || approval.approvedBy.includes('/')) return false
+  if (typeof approval.approvedBy !== 'string' || !approval.approvedBy.trim()) return false
   if (typeof approval.approvedAt !== 'string' || !isTimestamp(approval.approvedAt)) return false
+  if (approval.reviewerType !== 'HUMAN' || approval.authenticated !== true) return false
+  if (typeof approval.authenticationEvidenceId !== 'string' || !approval.authenticationEvidenceId.trim()) return false
+  if (!/^[a-f0-9]{64}$/.test(approval.contentFingerprint) || approval.contentFingerprint !== contentFingerprint) return false
+  if (approval.signature?.algorithm !== 'Ed25519' || typeof approval.signature.keyId !== 'string' || !approval.signature.keyId.trim()) return false
+  if (typeof approval.signature.value !== 'string' || !isCanonicalBase64(approval.signature.value)) return false
+  const publicKey = trust.approvalPublicKeys.get(approval.signature.keyId)
+  if (!publicKey) return false
+  try {
+    if (!verify(null, Buffer.from(templateApprovalPayload(approval)), publicKey, Buffer.from(approval.signature.value, 'base64'))) return false
+  } catch {
+    return false
+  }
   return Date.parse(approval.approvedAt) <= Date.now()
+}
+
+function isCanonicalBase64(value: string): boolean {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value) || value.length % 4 !== 0) return false
+  return Buffer.from(value, 'base64').toString('base64') === value
 }
 
 function isTimestamp(value: string): boolean {

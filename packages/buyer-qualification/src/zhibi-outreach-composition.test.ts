@@ -1,12 +1,48 @@
 import { describe, expect, it } from 'vitest'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
 
 import {
   composeOutreachBlocks,
+  templateApprovalPayload,
   type ComposableClaim,
   type OutreachCompositionInput,
   type OutreachTemplate,
+  type TemplateApprovalTrust,
 } from './zhibi-outreach-composition.js'
+
+const { publicKey: APPROVAL_PUBLIC_KEY, privateKey: APPROVAL_PRIVATE_KEY } = generateKeyPairSync('ed25519', {
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+})
+const APPROVAL_KEY_ID = 'human-review-key-001'
+const APPROVAL_TRUST: TemplateApprovalTrust = {
+  approvalPublicKeys: new Map([[APPROVAL_KEY_ID, APPROVAL_PUBLIC_KEY]]),
+}
+const TEMPLATE_FINGERPRINT = '8cb8f24ab54c1a4e4263aec9fab9d86131ab30c91c411052be53f822305f5913'
+const TEMPLATE_APPROVAL_FIELDS = {
+  reviewRecordId: 'template-review-001',
+  approvedBy: 'reviewer@example.com',
+  approvedAt: '2026-08-17T04:00:00.000Z',
+  contentFingerprint: TEMPLATE_FINGERPRINT,
+  reviewerType: 'HUMAN' as const,
+  authenticated: true as const,
+  authenticationEvidenceId: 'human-review-evidence-001',
+}
+
+function signedApproval(fields: Record<string, unknown>): OutreachTemplate['approval'] {
+  return {
+    ...fields,
+    signature: {
+      algorithm: 'Ed25519',
+      keyId: APPROVAL_KEY_ID,
+      value: sign(
+        null,
+        Buffer.from(templateApprovalPayload(fields as Parameters<typeof templateApprovalPayload>[0])),
+        APPROVAL_PRIVATE_KEY,
+      ).toString('base64'),
+    },
+  } as OutreachTemplate['approval']
+}
 
 const TEMPLATE: OutreachTemplate = {
   id: 'first-contact/industrial',
@@ -15,12 +51,8 @@ const TEMPLATE: OutreachTemplate = {
   greeting: 'Hello {{buyerCompany}} team,',
   contextLead: 'We saw that {{buyerCompany}} {{need}}.',
   callToAction: 'Would a short call next week be useful?',
-  fingerprint: '8cb8f24ab54c1a4e4263aec9fab9d86131ab30c91c411052be53f822305f5913',
-  approval: {
-    reviewRecordId: 'template-review-001',
-    approvedBy: 'reviewer@example.com',
-    approvedAt: '2026-08-17T04:00:00.000Z',
-  },
+  fingerprint: TEMPLATE_FINGERPRINT,
+  approval: signedApproval(TEMPLATE_APPROVAL_FIELDS),
 }
 
 const CLAIMS: ComposableClaim[] = [
@@ -75,7 +107,7 @@ function fingerprint(template: Pick<OutreachTemplate, 'id' | 'version' | 'subjec
 }
 
 function composed(overrides: Partial<OutreachCompositionInput> = {}) {
-  const result = composeOutreachBlocks(input(overrides))
+  const result = composeOutreachBlocks(input(overrides), APPROVAL_TRUST)
   if (result.status === 'STOPPED') expect.unreachable(`expected a composition, stopped: ${result.reasonCode}`)
   return result
 }
@@ -125,7 +157,7 @@ describe('it will not say something it cannot support', () => {
       approval: undefined,
     } as unknown as OutreachTemplate
 
-    const result = composeOutreachBlocks(input({ template: unapproved }))
+    const result = composeOutreachBlocks(input({ template: unapproved }), APPROVAL_TRUST)
     expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_NOT_APPROVED' })
   })
 
@@ -135,7 +167,7 @@ describe('it will not say something it cannot support', () => {
         ...TEMPLATE,
         greeting: 'Our factory is ISO 9001 certified and supplies Siemens.',
       },
-    }))
+    }), APPROVAL_TRUST)
     expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_NOT_APPROVED' })
   })
 
@@ -144,16 +176,16 @@ describe('it will not say something it cannot support', () => {
       { ...TEMPLATE, id: 'first-contact/other' },
       { ...TEMPLATE, version: '9.9.9' },
     ]) {
-      const result = composeOutreachBlocks(input({ template: relabelled }))
+      const result = composeOutreachBlocks(input({ template: relabelled }), APPROVAL_TRUST)
       expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_NOT_APPROVED' })
     }
   })
 
   it('stops when approval time is invalid or in the future', () => {
     for (const approvedAt of ['not-a-timestamp', '2026-02-31T00:00:00.000Z', '2999-01-01T00:00:00.000Z']) {
-      const template = { ...TEMPLATE, approval: { ...TEMPLATE.approval, approvedAt } }
+      const template = { ...TEMPLATE, approval: signedApproval({ ...TEMPLATE_APPROVAL_FIELDS, approvedAt }) }
       template.fingerprint = fingerprint(template)
-      const result = composeOutreachBlocks(input({ template }))
+      const result = composeOutreachBlocks(input({ template }), APPROVAL_TRUST)
       expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_NOT_APPROVED' })
     }
   })
@@ -161,24 +193,94 @@ describe('it will not say something it cannot support', () => {
   it('stops when approval claims an Agent identity', () => {
     const template = {
       ...TEMPLATE,
-      approval: { ...TEMPLATE.approval, approvedBy: 'agent/zhibi' },
+      approval: signedApproval({ ...TEMPLATE_APPROVAL_FIELDS, approvedBy: 'agent-zhibi', reviewerType: 'AGENT' }),
     }
     template.fingerprint = fingerprint(template)
-    const result = composeOutreachBlocks(input({ template }))
+    const result = composeOutreachBlocks(input({ template }), APPROVAL_TRUST)
     expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_NOT_APPROVED' })
+  })
+
+  it('invalidates approval when the approved template text changes', () => {
+    const changed = {
+      ...TEMPLATE,
+      greeting: 'Our factory is ISO 9001 certified and supplies Siemens.',
+      approval: {
+        ...TEMPLATE.approval,
+        contentFingerprint: TEMPLATE.fingerprint,
+        reviewerType: 'HUMAN',
+        authenticated: true,
+        authenticationEvidenceId: 'human-review-evidence-001',
+      },
+    } as OutreachTemplate
+    changed.fingerprint = fingerprint(changed)
+
+    expect(composeOutreachBlocks(input({ template: changed }), APPROVAL_TRUST)).toMatchObject({
+      status: 'STOPPED',
+      reasonCode: 'TEMPLATE_NOT_APPROVED',
+    })
+  })
+
+  it('requires explicit authenticated human reviewer provenance', () => {
+    for (const approval of [
+      signedApproval({
+        ...TEMPLATE_APPROVAL_FIELDS,
+        contentFingerprint: TEMPLATE.fingerprint,
+        reviewerType: 'AGENT',
+        authenticated: true,
+        authenticationEvidenceId: 'agent-run-001',
+      }),
+      signedApproval({
+        ...TEMPLATE_APPROVAL_FIELDS,
+        contentFingerprint: TEMPLATE.fingerprint,
+        reviewerType: 'HUMAN',
+        authenticated: false,
+        authenticationEvidenceId: 'human-review-evidence-001',
+      }),
+    ]) {
+      const template = { ...TEMPLATE, approval } as OutreachTemplate
+      expect(composeOutreachBlocks(input({ template }), APPROVAL_TRUST)).toMatchObject({
+        status: 'STOPPED',
+        reasonCode: 'TEMPLATE_NOT_APPROVED',
+      })
+    }
+  })
+
+  it('rejects a caller-forged approval that merely claims authenticated HUMAN fields', () => {
+    const forged = {
+      ...TEMPLATE,
+      greeting: 'Our factory is ISO 9001 certified and supplies Siemens.',
+    }
+    forged.fingerprint = fingerprint(forged)
+    forged.approval = {
+      ...TEMPLATE.approval,
+      reviewRecordId: 'fabricated-review',
+      approvedBy: 'attacker@example.com',
+      contentFingerprint: forged.fingerprint,
+      authenticationEvidenceId: 'fabricated-human-evidence',
+      signature: {
+        algorithm: 'Ed25519',
+        keyId: 'attacker-key',
+        value: 'caller-computed-value',
+      },
+    } as OutreachTemplate['approval']
+
+    expect(composeOutreachBlocks(input({ template: forged }), APPROVAL_TRUST)).toMatchObject({
+      status: 'STOPPED',
+      reasonCode: 'TEMPLATE_NOT_APPROVED',
+    })
   })
 
   it('stops when nothing in the approved library speaks to the buyer need', () => {
     // Writing an offer with no approved wording behind it is the failure this whole step exists to
     // prevent. Silence is the correct output.
-    const result = composeOutreachBlocks(input({ claims: [CLAIMS[2]!] }))
+    const result = composeOutreachBlocks(input({ claims: [CLAIMS[2]!] }), APPROVAL_TRUST)
     expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'NO_SUPPORTING_CLAIM' })
   })
 
   it('stops when the buyer has no matched need to open with', () => {
     const result = composeOutreachBlocks(input({
       buyer: { companyName: 'Great Lakes Cement', country: 'United States' },
-    }))
+    }), APPROVAL_TRUST)
     expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'NO_MATCHED_NEED' })
   })
 
@@ -188,12 +290,12 @@ describe('it will not say something it cannot support', () => {
         companyName: '',
         matchedNeed: { key: 'performance', statement: 'runs hot kilns', evidenceIds: ['e1'] },
       },
-    }))
+    }), APPROVAL_TRUST)
     expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'TEMPLATE_SLOT_UNFILLED' })
   })
 
   it('stops when no language was settled for the recipient', () => {
-    const result = composeOutreachBlocks(input({ language: '' }))
+    const result = composeOutreachBlocks(input({ language: '' }), APPROVAL_TRUST)
     expect(result).toMatchObject({ status: 'STOPPED', reasonCode: 'NO_LANGUAGE' })
   })
 
@@ -241,7 +343,7 @@ describe('what it says follows who it is writing to', () => {
 
 describe('determinism', () => {
   it('composes the same message twice', () => {
-    expect(composeOutreachBlocks(input())).toEqual(composeOutreachBlocks(input()))
+    expect(composeOutreachBlocks(input(), APPROVAL_TRUST)).toEqual(composeOutreachBlocks(input(), APPROVAL_TRUST))
   })
 
   it('does not depend on the order the approved claims arrived in', () => {

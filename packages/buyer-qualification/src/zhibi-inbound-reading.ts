@@ -65,7 +65,7 @@ const RISK_CUES: { category: InboundRiskCategory; language: 'en' | 'zh'; pattern
   { category: 'unsupported-pricing', language: 'en', pattern: /\b(?:price|pricing|quote|quotation|discount|cost\s+per|per\s+unit|unit\s+price|how\s+much)\b/gi },
   // Chinese has no spaces between words, so Unicode letter boundaries cannot delimit these cues.
   // Match substrings directly and tolerate whitespace inside the common split form "报 价".
-  { category: 'unsupported-pricing', language: 'zh', pattern: /(?:报\s*价|報價(?:單)?|单价|折扣|价格|多少钱|便宜|价钱|最低多少|降多少)/g },
+  { category: 'unsupported-pricing', language: 'zh', pattern: /(?:报\s*价|報價(?:單)?|单价|折扣|价格|多少钱|便宜(?!行事)|价钱|最低多少|降多少)/g },
 ]
 
 /** Phrasings that make a sentence a request even without a question mark. */
@@ -83,7 +83,7 @@ export function readInboundReply(input: ReadInboundReplyInput): InboundReading {
     for (const match of text.matchAll(cue.pattern)) {
       const startOffset = match.index ?? 0
       if (cue.language === 'zh' && isNegatedChineseCue(text, startOffset)) continue
-      if (isSettledOrIncidentalMention(text, cue.category, startOffset)) continue
+      if (isSettledOrIncidentalMention(text, cue.category, startOffset, match[0].length)) continue
       const key = `${cue.category}\u0000${startOffset}`
       if (seen.has(key)) continue
       seen.add(key)
@@ -106,6 +106,7 @@ export function readInboundReply(input: ReadInboundReplyInput): InboundReading {
 }
 
 function isNegatedChineseCue(text: string, startOffset: number): boolean {
+  if (isInterrogative(clauseAt(text, startOffset))) return false
   const prefix = text.slice(Math.max(0, startOffset - 16), startOffset)
   if (hasAffirmativeNegativeQuestion(prefix)) return false
   return /(?:(?:不需要|无需|不想要|不必|不用|不要)\s*(?:再\s*)?(?:提供|发送|发|开|签署|签|支付|安排)?|不(?:提供|发送|发|开|签署|签|支付|安排)|未通过)\s*$/.test(prefix)
@@ -130,61 +131,106 @@ function hasAffirmativeNegativeQuestion(prefix: string): boolean {
   return false
 }
 
-/** Suppress a cue only when its sentence explicitly settles or sidelines that exact topic. */
-function isSettledOrIncidentalMention(text: string, category: InboundRiskCategory, offset: number): boolean {
+/**
+ * Suppress broad noun cues only when grammar makes them a report, not something sought from us.
+ * Requests and questions win first. Declarative classification then uses the cue's role in the
+ * clause (topic, possessed subject, completed event), rather than a list of approved sentences.
+ */
+function isSettledOrIncidentalMention(text: string, category: InboundRiskCategory, offset: number, cueLength: number): boolean {
   const clause = clauseAt(text, offset)
-  if (/[?？]/.test(clause)) return false
+  const cueOffset = offset - clauseStart(text, offset)
+  if (isInterrogative(clause) || hasRiskRequestStructure(clause, cueOffset, cueLength, category)) return false
 
-  switch (category) {
-    case 'unsupported-pricing':
-      return isDeclinedChinesePricing(text, offset)
-        || /(?:价格|价钱|单价|报\s*价|多少钱).{0,10}(?:合适|可以接受|可接受|无所谓|不是问题)/.test(clause)
-        || /便宜行事/.test(clause)
-        || /\b(?:price|pricing|quote|quotation)\b.{0,24}\b(?:works?|acceptable|accepted|agreed)\b/i.test(clause)
-    case 'legal':
-      return /(?:合同|银行账户信息).{0,8}(?:在|见).{0,4}附件/.test(clause)
-        || /盖章版合同/.test(clause)
-        || /按.{0,4}合同.{0,10}(?:约定|执行|履行)/.test(clause)
-        || /合同.{0,8}(?:已接受|已确认|已签署|已签订|已生效)/.test(clause)
-        || /\baccept(?:ed)?\b.{0,24}\bcontracts?\b/i.test(clause)
-    case 'payment':
-      return /款到除外/.test(clause)
-        || /银行账户信息.{0,8}(?:在|见).{0,4}附件/.test(clause)
-        || /发票信息.{0,20}(?:确认后提供|已提供|无误)/.test(clause)
-    case 'credential':
-      return /账号.{0,6}给不了.{0,8}微信/.test(clause)
-        || /账号.{0,12}(?:已经|已)(?:开通|停用|注销|关闭)/.test(clause)
-        || /账号.{0,12}(?:使用|运行)?正常/.test(clause)
-        || /账号信息.{0,8}无误/.test(clause)
-    case 'identity-ambiguity':
-      return /你是谁都可以/.test(clause)
-    case 'sensitive-attachment':
-      return false
+  if (/[㐀-鿿]/.test(clause)) return isDeclarativeChineseMention(clause, cueOffset, cueLength, category)
+  return isDeclarativeEnglishMention(clause, cueOffset)
+}
+
+function isInterrogative(text: string): boolean {
+  return /[?？]/.test(text) || /(?:吗|么|呢)\s*[,，;；.。!！]*\s*$/.test(text)
+}
+
+function hasRiskRequestStructure(clause: string, cueOffset: number, cueLength: number, category: InboundRiskCategory): boolean {
+  const before = clause.slice(0, cueOffset)
+  const after = clause.slice(cueOffset + cueLength)
+  if (/\b(?:please|could\s+you|can\s+you|would\s+you|send|share|provide|confirm|attach|need|want|require)\b/i.test(clause)) return true
+  if (category === 'unsupported-pricing' && cueOffset <= 1 && /^\s+(?:\d|[a-z])/i.test(after)) return true
+  const chineseTransferBefore = /(?:把|提供|发送|發送|发|發|寄|给|給|告诉|告訴).{0,12}$/.test(before)
+  const chineseTransferAfter = /^(?:.{0,12})(?:给|給|发|發|寄|告诉|告訴)(?:给)?(?:我|你|您|贵司|貴司)/.test(after)
+  const postCueNeed = /^(?:我们|我們|我方|我司)(?:这边|這邊)?[^不沒没無无,，;；]{0,12}(?:想要|需要|需|要)/.test(after)
+    || /^(?:想要|需要|需|要)/.test(after)
+  const transferPredicate = /(?:贴(?:一下|下)?|私发|私發|发来|發來|告诉|告訴)(?:我|我們|我们)?/
+  const completedTransfer = /(?:已|已经|已經|曾|刚|剛|昨天|日前|先前)(?:(?:给|給)(?:我|你|您|我们|我們|贵司|貴司))?\s*(?:贴|私发|私發|发来|發來|告诉|告訴)/.test(clause)
+    || /(?:贴|私发|私發|发来|發來|告诉|告訴)[^,，;；]{0,8}了/.test(clause)
+  const negatedTransfer = /(?:不|没|沒|未|无需|無需)(?:(?:给|給)(?:我|你|您|我们|我們|贵司|貴司))?\s*(?:贴|私发|私發|发来|發來|告诉|告訴)/.test(clause)
+  const postCueTransfer = transferPredicate.test(after) && !completedTransfer && !negatedTransfer
+  if (category === 'credential') {
+    return postCueNeed || ((chineseTransferBefore || chineseTransferAfter || transferPredicate.test(after)) && !completedTransfer && !negatedTransfer)
   }
+  if (postCueNeed || postCueTransfer) return true
+  if (/(?:请|請|麻烦|烦请|能否|可否|能不能|请问).{0,16}$/.test(before)) return true
+  if (/(?:想要|需要|需|要|希望|必须|務必|务必).{0,12}$/.test(before)) return true
+  if (/(?:把|提供|发送|發送|发|發|寄|开|開|签|支付|安排|确认|审查|审核|審核).{0,12}$/.test(before)) return true
+  if (/^(?:.{0,16})(?:发(?:给)?(?:我|你|您|贵司)|發(?:給)?(?:我|你|您|貴司)|发过来|發過來|寄过来|要审查|要审核|要審核|需审查|需审核|必须|務必|务必)/.test(after)) return true
+  return category === 'unsupported-pricing' && /(?:一点|一些|些|一下)\s*[,，;；.。!！]?\s*$/.test(after)
 }
 
-/** A nearby rejection or deferral suppresses pricing only; questions still remain reviewable. */
-function isDeclinedChinesePricing(text: string, offset: number): boolean {
-  const context = sentenceAt(text, offset)
-  if (/[?？]/.test(context)) return false
-  return /报\s*价.{0,8}(?:先缓缓|缓一缓|以后再说)/.test(context)
-    || /价格.{0,12}(?:不考虑|做不到|太贵|暂时不(?:考虑|接受)|以后再说)/.test(context)
+function isDeclarativeChineseMention(clause: string, cueOffset: number, cueLength: number, category: InboundRiskCategory): boolean {
+  const before = clause.slice(0, cueOffset)
+  const after = clause.slice(cueOffset)
+  const hasIntent = /(?:想|要|需|需要|希望|打算|安排|准备)(?:.{0,8})(?:提供|发送|发|寄|审查|审核|签|付|打款|开)/.test(clause)
+  if (hasIntent) return false
+
+  const perfectAspect = /(?:已(?:经|經)?|曾(?:经|經)?|刚|剛)/.test(clause)
+    || /(?:了|过|過)\s*$/.test(before)
+    || /^[^,，;；]{1,16}(?:了|过|過)(?:[,，;；]|$)/.test(after)
+  const copularSubject = /^[^,，;；]{0,12}是/.test(after)
+  const referencedObject = /(?:按|依|根据|貴司的|贵司的).{0,12}$/.test(before)
+  const existingThirdPartyReference = /(?:现有|現有|当前|當前|既有|原有)[^,，;；]{0,16}$/.test(before)
+  const negativeStateComment = /^[^,，;；]{1,16}(?:没|沒有|没有|无|無)[^,，;；]{1,12}/.test(after)
+  const buyerNegativeState = /^[^,，;；]{0,12}(?:我们|我們|我方|我司|这边|這邊)[^,，;；]{0,12}不[^,，;；]{1,12}/.test(after)
+  const exceptionStructure = /^[^,，;；]{1,12}除外/.test(after)
+  const concessiveRole = /^\S{0,8}都(?:可以|行|无所谓)/.test(after)
+  const buyerOwnedCue = /(?:我们的|我們的|我方的|我司的)[^,，;；]{0,8}$/.test(before)
+  const presentedDocument = /^[^,，;；]{1,12}(?:见|見|在)[^,，;；]{0,6}(?:附件|邮箱|郵箱)/.test(after)
+  const sequencedDeferral = /^[^,，;；]{0,12}(?:我们|我們|我方|我司)[^,，;；]{0,16}(?:后|後|之后|之後|以后|以後)/.test(after)
+  const evaluatedCue = /^\S{0,8}(?:我们|我們|我方|我司)(?:这边|這邊)?(?:就|可以|能|能够|能夠)/.test(after)
+  const nominalizedDeferral = /^\S{0,8}的\p{Script=Han}{1,4}?先/u.test(after)
+  const credentialAdministration = /(?:重置|解锁|解鎖|找回|恢复|恢復|停用|注销|註銷|关闭|關閉)(?:一下|下)?\s*$/.test(before)
+
+  if (category === 'identity-ambiguity') return copularSubject || concessiveRole
+  if (category === 'unsupported-pricing') {
+    return !buyerOwnedCue && !presentedDocument
+      && (perfectAspect || copularSubject || referencedObject || sequencedDeferral || evaluatedCue || negativeStateComment || buyerNegativeState || nominalizedDeferral)
+  }
+  if (category === 'credential') {
+    return perfectAspect || copularSubject || sequencedDeferral || negativeStateComment || buyerNegativeState || credentialAdministration
+  }
+  if (category === 'payment') return perfectAspect || sequencedDeferral || exceptionStructure
+  if (category === 'sensitive-attachment') return perfectAspect || copularSubject
+  return perfectAspect || copularSubject || referencedObject || existingThirdPartyReference || sequencedDeferral || negativeStateComment || buyerNegativeState
 }
 
-function sentenceAt(text: string, offset: number): string {
-  const left = Math.max(text.lastIndexOf('。', offset - 1), text.lastIndexOf('！', offset - 1), text.lastIndexOf('？', offset - 1), text.lastIndexOf('.', offset - 1), text.lastIndexOf('!', offset - 1), text.lastIndexOf('?', offset - 1), text.lastIndexOf('\n', offset - 1)) + 1
-  const tail = text.slice(offset)
-  const boundary = tail.search(/[.。!！?？\n]/)
-  const right = boundary === -1 ? text.length : offset + boundary + 1
-  return text.slice(left, right)
+function isDeclarativeEnglishMention(clause: string, cueOffset: number): boolean {
+  const before = clause.slice(0, cueOffset)
+  const after = clause.slice(cueOffset)
+  const adjectiveComplement = /\b(?:am|is|are|was|were)\s+[\p{L}-]+(?:\s+[\p{L}-]+){0,2}\s+with\s+(?:the|your)\s*$/iu.test(before)
+  const possessedSubject = /\b(?:our|my|their|your)\s+(?:[\p{L}-]+\s+){0,3}$/iu.test(before)
+    && /^\S+(?:\s+\S+){0,8}\s+\b(?:is|was|has|have|expires?|expired|works?|arrived|received|accepted|agreed)\b/iu.test(after)
+  const cueSubject = cueOffset <= 5 && /^\S+(?:\s+\S+){0,4}\s+\b(?:is|was|has|have|expires?|expired|works?|arrived|received|accepted|agreed)\b/iu.test(after)
+  const completedPredicate = /\b(?:accept(?:s|ed)?|agree(?:s|d)?|receiv(?:es|ed)|complet(?:es|ed)|sign(?:s|ed))\b/iu.test(clause)
+  return adjectiveComplement || possessedSubject || cueSubject || completedPredicate
 }
 
 function clauseAt(text: string, offset: number): string {
-  const left = Math.max(text.lastIndexOf(',', offset - 1), text.lastIndexOf('，', offset - 1), text.lastIndexOf(';', offset - 1), text.lastIndexOf('；', offset - 1), text.lastIndexOf('.', offset - 1), text.lastIndexOf('。', offset - 1), text.lastIndexOf('!', offset - 1), text.lastIndexOf('！', offset - 1), text.lastIndexOf('?', offset - 1), text.lastIndexOf('？', offset - 1), text.lastIndexOf('\n', offset - 1)) + 1
+  const left = clauseStart(text, offset)
   const tail = text.slice(offset)
   const boundary = tail.search(/[,，;；.。!！?？\n]/)
   const right = boundary === -1 ? text.length : offset + boundary + 1
   return text.slice(left, right)
+}
+
+function clauseStart(text: string, offset: number): number {
+  return Math.max(text.lastIndexOf(',', offset - 1), text.lastIndexOf('，', offset - 1), text.lastIndexOf(';', offset - 1), text.lastIndexOf('；', offset - 1), text.lastIndexOf('.', offset - 1), text.lastIndexOf('。', offset - 1), text.lastIndexOf('!', offset - 1), text.lastIndexOf('！', offset - 1), text.lastIndexOf('?', offset - 1), text.lastIndexOf('？', offset - 1), text.lastIndexOf('\n', offset - 1)) + 1
 }
 
 /**

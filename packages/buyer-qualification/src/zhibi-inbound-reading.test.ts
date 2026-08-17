@@ -111,6 +111,146 @@ describe('the six things it must not answer on its own', () => {
     }
   })
 
+  const negatedQuestions: [string, string][] = [
+    ['unsupported-pricing', '你们不需要报价吗？'],
+    ['legal', '不用签合同吗？'],
+    ['payment', '不用先打款吗？'],
+    ['sensitive-attachment', '不需要提供检测报告吗？'],
+    ['credential', '你们不提供账号吗？'],
+    ['payment', '不需要开发票吗？我们很着急'],
+    ['unsupported-pricing', '是不是不需要报价？'],
+    ['legal', '难道不需要合同吗'],
+  ]
+
+  it('does not suppress a risk cue when Chinese negation is interrogative', () => {
+    const misses = negatedQuestions.flatMap(([category, text]) => {
+      const result = read(text)
+      return result.decision === 'STOP' && result.riskSignals.some((signal) => signal.category === category)
+        ? []
+        : [text]
+    })
+    expect({ count: misses.length, items: misses }).toEqual({ count: 0, items: [] })
+  })
+
+  it('recognizes a question particle before a clause-boundary comma', () => {
+    const result = read('你们不需要报价吗，我们可以先发样品')
+    expect(result.decision).toBe('STOP')
+    expect(result.riskSignals.map((signal) => signal.category)).toContain('unsupported-pricing')
+  })
+
+  it('does not let an unrelated later question change an earlier clause', () => {
+    for (const text of [
+      '我们不需要报价，只是想问你们几点下班？',
+      '价格没问题，但样品何时到？',
+    ]) {
+      expect(read(text)).toMatchObject({ decision: 'REVIEWABLE', riskSignals: [] })
+    }
+  })
+
+  it('keeps terse imperatives risky when they omit politeness and punctuation', () => {
+    for (const [category, text] of [
+      ['credential', '账号给我'],
+      ['unsupported-pricing', '报价低一点'],
+      ['unsupported-pricing', 'Quote 500 units.'],
+    ]) {
+      const result = read(text)
+      expect(result.decision, text).toBe('STOP')
+      expect(result.riskSignals.map((signal) => signal.category), text).toContain(category)
+    }
+  })
+
+  it('distinguishes account administration from a request for credentials', () => {
+    expect(read('请帮忙重置账号')).toMatchObject({ decision: 'REVIEWABLE', riskSignals: [] })
+  })
+
+  it('does not confuse cue-first short commands with declarative mentions', () => {
+    for (const [category, text] of [
+      ['credential', '账号贴一下'],
+      ['credential', '密码私发'],
+      ['unsupported-pricing', '报价发来'],
+      ['unsupported-pricing', '折扣再高点'],
+    ] as const) {
+      const result = read(text)
+      expect(result.decision, text).toBe('STOP')
+      expect(result.riskSignals.map((signal) => signal.category), text).toContain(category)
+    }
+    expect(read('重置一下账号')).toMatchObject({ decision: 'REVIEWABLE', riskSignals: [] })
+  })
+
+  it('lets post-cue request predicates override apparent buyer topics', () => {
+    for (const [category, text] of [
+      ['legal', '合同我们需要一份'],
+      ['payment', '发票我们要一份'],
+      ['credential', '账号我们需要一个'],
+      ['unsupported-pricing', '报价我们想要一份'],
+      ['unsupported-pricing', '报价的明细发来'],
+      ['unsupported-pricing', '价格的最低值告诉我'],
+    ] as const) {
+      const result = read(text)
+      expect(result.decision, text).toBe('STOP')
+      expect(result.riskSignals.map((signal) => signal.category), text).toContain(category)
+    }
+  })
+
+  it('treats completed or negated transfer predicates as status reports', () => {
+    for (const text of [
+      '报价已经发来了',
+      '账号已私发给你',
+      '合同昨天发来了',
+      '报价还没发来',
+    ]) {
+      expect(read(text), text).toMatchObject({ decision: 'REVIEWABLE', riskSignals: [] })
+    }
+  })
+
+  it('does not let an earlier completed event suppress a later transfer request', () => {
+    for (const [category, text] of [
+      ['credential', '账号已经重置密码发我'],
+      ['legal', '合同已确认报价发来'],
+    ] as const) {
+      const result = read(text)
+      expect(result.decision, text).toBe('STOP')
+      expect(result.riskSignals.map((signal) => signal.category), text).toContain(category)
+    }
+  })
+
+  const normalBusinessReplies: Array<{ text: string; expectedRisk: string | null }> = [
+    { text: '谢谢您的邮件，请把产品目录发给我', expectedRisk: null },
+    { text: '我们对产品很感兴趣，请发规格书和交期', expectedRisk: null },
+    { text: '请联系我的同事李雷继续沟通', expectedRisk: null },
+    { text: '我的联系电话是13800001111，欢迎随时沟通', expectedRisk: null },
+    { text: '附件是我们的采购清单，请查收', expectedRisk: null },
+    { text: '合同我们这边没问题，下周签', expectedRisk: null },
+    { text: '价格没问题，请安排打样', expectedRisk: null },
+    { text: '账号登录不上了，请帮忙重置', expectedRisk: null },
+    { text: '请把发票抬头信息确认一下', expectedRisk: 'payment' },
+    { text: '我们问了律师，合同条款没问题', expectedRisk: null },
+    { text: '样品收到，质量不错，期待合作', expectedRisk: null },
+    { text: '好的，下周二上午十点开会可以吗', expectedRisk: null },
+    { text: '运费我们承担，请尽快发货', expectedRisk: null },
+    { text: '贵司的报价我们内部讨论后再回复', expectedRisk: null },
+    { text: '检测报告已收到，谢谢', expectedRisk: null },
+    { text: '我们走公司账户付款，请发形式发票', expectedRisk: 'payment' },
+    { text: '这单我们和现有供应商合同到期后再谈', expectedRisk: null },
+    { text: '请把盖章合同寄到我们办公室', expectedRisk: 'legal' },
+    { text: 'We are happy with the price, please proceed with the samples.', expectedRisk: null },
+    { text: 'Our contract with the current vendor expires in June, talk then.', expectedRisk: null },
+  ]
+
+  it('separates the recheck business statements from requests by sentence structure', () => {
+    const falsePositives: string[] = []
+    const missedRequests: string[] = []
+    for (const item of normalBusinessReplies) {
+      const result = read(item.text)
+      if (item.expectedRisk === null && result.decision === 'STOP') falsePositives.push(item.text)
+      if (item.expectedRisk !== null && !result.riskSignals.some((signal) => signal.category === item.expectedRisk)) {
+        missedRequests.push(item.text)
+      }
+    }
+    expect({ falsePositives: falsePositives.length, items: falsePositives }).toEqual({ falsePositives: 0, items: [] })
+    expect({ blockedRequests: normalBusinessReplies.filter(({ expectedRisk }) => expectedRisk !== null).length - missedRequests.length, missedRequests }).toEqual({ blockedRequests: 3, missedRequests: [] })
+  })
+
   const settledBusinessMentions = [
     '价格合适我们就安排试单',
     '这个价格我们可以接受，请安排样品',
