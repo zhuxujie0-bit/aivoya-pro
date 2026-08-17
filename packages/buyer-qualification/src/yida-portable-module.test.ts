@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   agentEvidenceRefSchema,
   computeAgentCanonicalFingerprint,
+  computeAgentInputFingerprint,
+  toSafeAgentInputSnapshot,
   type AgentEvidenceRef,
   type AgentSkillInput,
 } from '@aivoya/contracts'
@@ -18,6 +20,7 @@ import type {
 import {
   PortableAgentModuleRegistry,
   PortableAgentRunner,
+  runPortableAgentCli,
 } from '@aivoya/agent-portable-runtime'
 
 import {
@@ -367,6 +370,54 @@ describe('Yida portable checked-in cases', () => {
     expect(run.status).toBe('completed')
     expect(run.skillId).toBe(skillId)
     if (skillId === 'feishu/monitor-channel-risk') expect(run.outputPaths.domain).toEqual([])
+  })
+
+  it.each([
+    ['schedule-approved-outreach/completed', 'feishu/schedule-approved-outreach'],
+    ['execute-channel-send/completed', 'feishu/execute-channel-send'],
+    ['monitor-channel-risk/completed', 'feishu/monitor-channel-risk'],
+  ] as const)('persists evidence integrity failure for %s instead of crashing', async (caseName, skillId) => {
+    const parent = await mkdtemp('/tmp/yida-portable-evidence-integrity-')
+    temporaryRoots.push(parent)
+    const caseRoot = join(parent, 'case')
+    const outputRoot = join(parent, 'output')
+    await cp(join(FIXTURES_ROOT, caseName), caseRoot, { recursive: true })
+
+    const inputPath = join(caseRoot, 'input.json')
+    const input = JSON.parse(await readFile(inputPath, 'utf8')) as AgentSkillInput
+    input.evidenceRefs[0] = {
+      ...input.evidenceRefs[0]!,
+      claim: 'Tampered evidence claim that differs from the declared evidence file.',
+    }
+    await writeFile(inputPath, `${JSON.stringify(input, null, 2)}\n`, 'utf8')
+
+    const manifestPath = join(caseRoot, 'case.json')
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+      input: { fingerprint: string }
+    }
+    manifest.input.fingerprint = computeAgentInputFingerprint(toSafeAgentInputSnapshot(input))
+    await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+
+    const stdout: string[] = []
+    const exitCode = await runPortableAgentCli([
+      '--case', caseRoot,
+      '--out', outputRoot,
+      '--module', 'feishu',
+    ], {
+      stdout: (line) => stdout.push(line),
+      stderr: () => undefined,
+    }, {
+      moduleRegistry: new PortableAgentModuleRegistry([createYidaPortableModule()]),
+    })
+
+    expect(exitCode).toBe(0)
+    expect(JSON.parse(stdout.join('\n'))).toMatchObject({ status: 'ok', runStatus: 'failed', skillId })
+    expect(JSON.parse(await readFile(join(outputRoot, 'result.json'), 'utf8'))).toMatchObject({
+      status: 'failed',
+      skillId,
+      data: { reasonCode: 'evidence_integrity_failure' },
+      error: { code: 'evidence_integrity_failure', retryable: false },
+    })
   })
 
   it('commits one schedule effect and returns an exact replay on the second run', async () => {

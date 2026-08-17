@@ -354,11 +354,19 @@ function hasReviewToken(input: AgentSkillInput): boolean {
   return Object.hasOwn(rawData(input), 'review_token')
 }
 
-async function assertEvidenceDeclared(input: AgentSkillInput, ports: PortableReadPorts): Promise<void> {
+async function validateEvidenceDeclared(
+  context: PortableExecutionContext,
+  skillId: AgentSkillId,
+  input: AgentSkillInput,
+  ports: PortableReadPorts,
+): Promise<PreparedAgentExecution | undefined> {
   for (const ref of input.evidenceRefs) {
     const declared = await ports.readEvidence(ref.id)
-    if (!isDeepStrictEqual(declared, ref)) throw new Error(`declared evidence differs: ${ref.id}`)
+    if (!isDeepStrictEqual(declared, ref)) {
+      return failed(context, skillId, 'evidence_integrity_failure', `Declared evidence differs: ${ref.id}`)
+    }
   }
+  return undefined
 }
 
 function validateApproval(
@@ -460,7 +468,8 @@ async function prepareSchedule(
   if (!hasReviewToken(input)) return stopped(context, skillId, 'approval_missing', 'A human-approved review token is required before scheduling.')
   const parsed = scheduleDataSchema.safeParse(rawData(input))
   if (!parsed.success) return failed(context, skillId, 'schedule_input_invalid', parsed.error.message)
-  await assertEvidenceDeclared(input, ports)
+  const evidenceFailure = await validateEvidenceDeclared(context, skillId, input, ports)
+  if (evidenceFailure) return evidenceFailure
   const data = parsed.data
   const approvalFailure = validateApproval(context, skillId, data.review_token, data.approved_action, data.actual_action, input.evidenceRefs)
   if (approvalFailure) return approvalFailure
@@ -540,7 +549,8 @@ async function prepareExecute(
   if (!hasReviewToken(input)) return stopped(context, skillId, 'approval_missing', 'A human-approved review token is required before any send attempt.')
   const parsed = executeDataSchema.safeParse(rawData(input))
   if (!parsed.success) return failed(context, skillId, 'execute_input_invalid', parsed.error.message, { deliveryState: 'not_sent' })
-  await assertEvidenceDeclared(input, ports)
+  const evidenceFailure = await validateEvidenceDeclared(context, skillId, input, ports)
+  if (evidenceFailure) return evidenceFailure
   const data = parsed.data
   const approvalFailure = validateApproval(context, skillId, data.review_token, data.approved_action, data.actual_action, input.evidenceRefs)
   if (approvalFailure) return approvalFailure
@@ -650,7 +660,8 @@ async function prepareMonitor(
   const skillId = 'feishu/monitor-channel-risk' as const
   const parsed = monitorDataSchema.safeParse(rawData(input))
   if (!parsed.success) return failed(context, skillId, 'monitor_input_invalid', parsed.error.message)
-  await assertEvidenceDeclared(input, ports)
+  const evidenceFailure = await validateEvidenceDeclared(context, skillId, input, ports)
+  if (evidenceFailure) return evidenceFailure
   const riskInput = parsed.data.risk_input
   if (riskInput.tenantId !== context.tenantId || !isDeepStrictEqual(riskInput.evidenceRefs, coreEvidence(input.evidenceRefs))) {
     return failed(context, skillId, 'monitor_evidence_binding_mismatch', 'Risk input tenant or evidence differs from the portable envelope.')
