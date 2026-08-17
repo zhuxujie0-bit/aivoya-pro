@@ -112,6 +112,23 @@ function render(pending, index, total) {
   console.log(lines.join('\n'))
 }
 
+/**
+ * The contract the written decision has to satisfy, if it can be loaded.
+ *
+ * Loaded lazily and tolerantly: this console is meant to run before anything is built. When the
+ * contract is available every decision is checked against it before being written, because a person
+ * finishing an approval and getting back a record the system silently refuses is worse than being
+ * told at the time. That happened on the first real use.
+ */
+async function loadDecisionSchema() {
+  try {
+    const contracts = await import('@aivoya/contracts')
+    return contracts.humanApprovalDecisionSchema ?? null
+  } catch {
+    return null
+  }
+}
+
 function writeDecision(pending, verdict, reason, approvedBy, validForHours) {
   const approvedAt = new Date()
   const expiresAt = new Date(approvedAt.getTime() + validForHours * 3_600_000)
@@ -130,9 +147,17 @@ function writeDecision(pending, verdict, reason, approvedBy, validForHours) {
     idempotencyKey: pending.idempotencyKey,
     ...(reason ? { reason } : {}),
   }
-  const file = join(DECISIONS, `${pending.reviewId}.json`)
+  return decision
+}
+
+function commitDecision(decision) {
+  const file = join(DECISIONS, `${decision.reviewId}.json`)
   writeFileSync(file, `${JSON.stringify(decision, null, 2)}\n`)
   return file
+}
+
+function describeSchemaIssues(error) {
+  return (error?.issues ?? []).map((issue) => `${issue.path.join('.') || '(整体)'}：${issue.message}`)
 }
 
 /**
@@ -214,6 +239,7 @@ async function run() {
     return
   }
 
+  const schema = await loadDecisionSchema()
   const rl = createInterface({ input: process.stdin, output: process.stdout })
   const ask = asker(rl)
   try {
@@ -261,7 +287,23 @@ async function run() {
         validForHours = Number.isFinite(hours) && hours > 0 ? hours : 24
       }
 
-      const file = writeDecision(record, verdict, reason || undefined, approvedBy, validForHours)
+      const decision = writeDecision(record, verdict, reason || undefined, approvedBy, validForHours)
+
+      if (schema) {
+        const checked = schema.safeParse(decision)
+        if (!checked.success) {
+          // Do not write it. A decision the system will refuse is worse than no decision, because
+          // the person walks away believing they answered.
+          console.log(`\n  ${RED}这条决定系统读不进去，没有写入。${RESET}`)
+          for (const issue of describeSchemaIssues(checked.error)) console.log(`    ✗ ${issue}`)
+          console.log(`  ${DIM}这一条仍在队列里，改好上面这些再来一次。${RESET}`)
+          continue
+        }
+      } else {
+        console.log(`  ${YELLOW}提示：契约包没构建，这次没能校验写出来的内容。${RESET}`)
+      }
+
+      const file = commitDecision(decision)
       console.log(verdict === 'approved'
         ? `  ${GREEN}已批准${RESET}，${validForHours} 小时内有效。写入：${file}`
         : `  ${RED}已驳回${RESET}。写入：${file}`)

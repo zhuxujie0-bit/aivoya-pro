@@ -80,6 +80,17 @@ describe('only a person can produce an approval', () => {
 
   it('refuses a decision that names an Agent rather than a person', () => {
     expect(humanApprovalDecisionSchema.safeParse(decision({ approvedBy: 'shouheng/request-send-approval' })).success).toBe(false)
+    expect(humanApprovalDecisionSchema.safeParse(decision({ approvedBy: 'yida/execute-channel-send' })).success).toBe(false)
+  })
+
+  it('accepts whatever a person actually calls themselves', () => {
+    // The first person to use this typed a label they recognised. Demanding an account identity
+    // that no system issues yet turned their decision into a record the contract refused, with
+    // nothing on screen to say so. What has to be excluded is a Skill signing for itself.
+    for (const signature of ['test8.17.11.34', '铭哥', 'eric.mingle', '22222222-2222-4222-8222-222222222222']) {
+      expect(humanApprovalDecisionSchema.safeParse(decision({ approvedBy: signature })).success).toBe(true)
+    }
+    expect(humanApprovalDecisionSchema.safeParse(decision({ approvedBy: ' ' })).success).toBe(false)
   })
 
   it('requires a reason for a rejection, so the next draft has something to answer', () => {

@@ -25,6 +25,12 @@ node scripts/approval-console.mjs --dir "$QUEUE"
 
 printf '\n'
 printf '已决定的记录在：%s/decisions\n' "$QUEUE"
-printf '\n按任意键关闭这个窗口…'
-read -r -n 1 -s
-printf '\n'
+
+# Read the keystroke from the terminal itself, not from standard input. The console just finished
+# reading standard input to end-of-file, so a plain `read` here returns immediately and the window
+# never waits — which is what happened the first time this was used.
+if [ -r /dev/tty ]; then
+  printf '\n按任意键关闭这个窗口…'
+  read -r -n 1 -s < /dev/tty
+  printf '\n'
+fi

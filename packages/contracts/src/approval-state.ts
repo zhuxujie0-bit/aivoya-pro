@@ -57,15 +57,27 @@ export const pendingApprovalSchema = z.object({
 export type PendingApproval = z.infer<typeof pendingApprovalSchema>
 
 /**
- * A person's answer. `approvedBy` must be a person's account identifier; a Skill identity is
- * rejected, because a request that could sign itself is not an approval chain.
+ * Who signed. What has to be excluded is a Skill signing for itself, so that is what is checked: an
+ * Agent identity is written `<agent>/<skill>` and is refused here.
+ *
+ * It is deliberately not required to be an account UUID. There is no account system to draw one
+ * from yet, and demanding one turns the first real use into a rejected record — which is exactly
+ * what happened the first time a person used this: they typed a label they recognised, the console
+ * wrote it, and the contract refused the result with nothing on screen to say so.
+ * Tighten this to a real account identity when there is one to tighten it to.
  */
+const humanSignatureSchema = z.string().trim().min(2).max(256).refine(
+  (value) => !value.includes('/'),
+  { message: 'an approval must be signed by a person, not by a Skill' },
+)
+
+/** A person's answer. */
 export const humanApprovalDecisionSchema = z.object({
   schemaVersion: z.literal('human-approval-decision/v1'),
   reviewId: identifierSchema,
   tenantId: z.string().uuid(),
   decision: z.enum(['approved', 'rejected']),
-  approvedBy: z.string().uuid(),
+  approvedBy: humanSignatureSchema,
   approvedAt: dateTimeSchema,
   expiresAt: dateTimeSchema,
   revokedAt: dateTimeSchema.optional(),

@@ -130,6 +130,30 @@ test('an unrecognised keystroke never counts as approval', async () => {
   assert.match(result.stdout, /当作跳过/)
 })
 
+test('a decision the system would refuse is not written, and says so on screen', async () => {
+  // The first real use ended with a person approving and the record being refused by the contract
+  // afterwards, with nothing on screen at the time. Now it is checked before it is written, and a
+  // Skill identity is the case that must never get through.
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  const result = await run(['--dir', dir], 'shouheng/request-send-approval\na\n看起来没问题\n24\n')
+
+  assert.equal(result.code, 0)
+  assert.match(result.stdout, /系统读不进去，没有写入/)
+  assert.match(result.stdout, /不是由 Skill|not by a Skill/)
+  assert.equal(decisions(dir).length, 0)
+  assert.equal(pendingRecords(dir).length, 1)
+})
+
+test('a person may sign with whatever they call themselves', async () => {
+  const dir = queue()
+  await run(['--dir', dir, '--seed'])
+  const result = await run(['--dir', dir], 'test8.17.11.34\na\n看过检测报告\n24\n')
+  assert.equal(result.code, 0)
+  const [decision] = decisions(dir)
+  assert.equal(decision.approvedBy, 'test8.17.11.34')
+})
+
 test('the queue lives outside the working tree by default', async () => {
   // Approvals are live state a person is working through. Keeping them in the repository would turn
   // them into uncommitted files and let a branch switch change what is waiting to be approved.
