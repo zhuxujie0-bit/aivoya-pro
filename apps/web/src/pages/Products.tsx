@@ -22,8 +22,11 @@ const section = {
 /** 产品资料库（products.md 视图 A：上传解析队列 + 产品档案网格） */
 export default function Products() {
   const uploadRef = useRef<HTMLDivElement>(null)
-  const scrollToUpload = () => uploadRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  const analyzed = useAnalyzedProducts()
+  const openPicker = useRef<() => void>(() => {})
+  const triggerUpload = () => {
+    uploadRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    openPicker.current()
+  }
 
   return (
     <motion.div variants={container} initial="hidden" animate="show">
@@ -38,11 +41,11 @@ export default function Products() {
           }
           actions={
             <>
-              <Button variant="outline" className="border-sand-300 text-sand-700 hover:bg-sand-100" onClick={scrollToUpload}>
+              <Button variant="outline" className="border-sand-300 text-sand-700 hover:bg-sand-100" onClick={triggerUpload}>
                 <Upload size={15} />
                 批量导入
               </Button>
-              <Button className="bg-pine-800 text-white hover:bg-pine-700" onClick={scrollToUpload}>
+              <Button className="bg-pine-800 text-white hover:bg-pine-700" onClick={triggerUpload}>
                 <Plus size={15} />
                 上传资料
               </Button>
@@ -53,7 +56,7 @@ export default function Products() {
 
       {/* Section A1 — 上传与解析状态区 */}
       <motion.div variants={section} ref={uploadRef}>
-        <UploadPanel />
+        <UploadPanel openPickerRef={openPicker} />
       </motion.div>
 
       {/* Section A2 — 产品知识档案网格（2×2，≥1280px 一行 4） */}

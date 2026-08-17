@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react'
-import type { ChangeEvent, DragEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import type { ChangeEvent, DragEvent, MutableRefObject } from 'react'
 import { motion } from 'framer-motion'
 import { Check, CloudUpload, FileSearch, FileText, Film, Gem, Grid3x3, Link2, Sparkles } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -109,12 +109,18 @@ function kindOf(name: string): QueueItem['kind'] {
 /* ============================== 上传区 ============================== */
 
 interface UploadZoneProps {
-  onFiles: (files: File[]) => void
+  onFiles: (names: string[]) => void
+  /** Lets a parent (e.g. the page's upload buttons) open the native file picker. */
+  openPickerRef?: MutableRefObject<() => void>
 }
 
-function UploadZone({ onFiles }: UploadZoneProps) {
+function UploadZone({ onFiles, openPickerRef }: UploadZoneProps) {
   const [dragActive, setDragActive] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (openPickerRef) openPickerRef.current = () => inputRef.current?.click()
+  }, [openPickerRef])
 
   const handleFiles = (files: FileList | null) => {
     if (!files || files.length === 0) return
@@ -335,21 +341,49 @@ function ResultCard({ result, index }: { result: AnalysisResult; index: number }
 
 /* ============================== Section A1 ============================== */
 
-/* ============================== 自动触发 8-Agent 增长工作流 ============================== */
+interface UploadPanelProps {
+  /** Called after a real product record is created, so a parent can refresh its list. */
+  onProductCreated?: () => void
+  /** Lets the page's upload buttons open the native file picker. */
+  openPickerRef?: MutableRefObject<() => void>
+}
 
-async function triggerGrowthRun(productId: string, result: AnalysisResult): Promise<string | undefined> {
-  try {
-    const res = await fetch('/api/v1/growth-run/jobs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        product: {
-          productName: result.productName,
-          confidence: result.confidence,
-          summary: result.summary,
-          knowledge: result.knowledge,
-        },
-      }),
+function productNameFromFile(fileName: string): string {
+  const base = fileName.replace(/\.[^.]+$/, '').trim()
+  return (base || fileName).slice(0, 160)
+}
+
+export function UploadPanel({ onProductCreated, openPickerRef }: UploadPanelProps = {}) {
+  const [queue, setQueue] = useState<readonly QueueItem[]>(INITIAL_QUEUE)
+
+  const onFiles = (names: string[]) => {
+    const items: QueueItem[] = names.map((name, i) => ({
+      id: `new-${Date.now()}-${i}`,
+      file: name,
+      kind: /\.(mp4|mov)$/i.test(name) ? 'video' : 'pdf',
+      progress: 0,
+      status: 'queued',
+      note: '等待 析微 Agent 调度',
+    }))
+    setQueue((q) => [...q, ...items])
+    toast.success('已加入解析队列', {
+      description: `${names.length} 个文件等待 析微 Agent 调度解析`,
+    })
+
+    // Create a real product record for each uploaded file so it can be selected
+    // and used for image generation.
+    void Promise.allSettled(
+      names.map((name) => createProduct({ name: productNameFromFile(name) })),
+    ).then((results) => {
+      const created = results.filter((r) => r.status === 'fulfilled').length
+      const failed = results.length - created
+      if (created > 0) {
+        toast.success(`已创建 ${created} 个产品档案`, { description: '现在可在「AI 生成内容」中选择该产品生成海报 / 产品图' })
+        onProductCreated?.()
+      }
+      if (failed > 0) {
+        toast.error(`${failed} 个产品创建失败`, { description: '请确认已登录并具备产品管理权限' })
+      }
     })
     const body = (await res.json()) as { ok?: boolean; runId?: string; error?: { message?: string } }
     if (!res.ok || !body.runId) {
@@ -475,7 +509,7 @@ export function UploadPanel() {
       contentClassName="p-5"
     >
       <div className="grid gap-5 lg:grid-cols-2">
-        <UploadZone onFiles={onFiles} />
+        <UploadZone onFiles={onFiles} openPickerRef={openPickerRef} />
         <div>
           <div className="mb-2 flex items-center justify-between">
             <p className="text-caption font-medium text-sand-600">解析队列</p>
