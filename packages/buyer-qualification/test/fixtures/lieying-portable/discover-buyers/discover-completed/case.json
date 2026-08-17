@@ -3,7 +3,7 @@
   "caseId": "lieying-discover-completed",
   "agentId": "lieying",
   "skillId": "lieying/discover-buyers",
-  "moduleVersion": "lieying-agent-module/2",
+  "moduleVersion": "lieying-agent-module/3",
   "contractVersion": "lieying-runtime/1",
   "context": {
     "tenantId": "11111111-1111-4111-8111-111111111111",

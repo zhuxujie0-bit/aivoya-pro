@@ -24,13 +24,19 @@ import {
 
 import {
   BUYER_DISCOVERY_RUN_SCHEMA_VERSION,
+  ENRICHED_CONTACT_SET_SCHEMA_VERSION,
   LIEYING_DISCOVER_BUYERS_SKILL_ID,
+  LIEYING_ENRICH_BUYER_CONTACTS_SKILL_ID,
   LIEYING_VERIFY_COMPANY_IDENTITY_SKILL_ID,
   LIEYING_VERIFY_MODULE_VERSION,
   lieyingDiscoverBuyersInputSchema,
   lieyingDiscoverBuyersResultSchema,
+  lieyingEnrichBuyerContactsInputSchema,
+  lieyingEnrichBuyerContactsResultSchema,
   lieyingVerifyCompanyIdentityInputSchema,
   lieyingVerifyCompanyIdentityResultSchema,
+  type LieyingEnrichBuyerContactsInput,
+  type LieyingEnrichBuyerContactsResult,
   type LieyingVerifyCompanyIdentityResult,
   type LieyingCandidateArtifactIdentity,
 } from '@aivoya/contracts'
@@ -52,16 +58,21 @@ import {
   type LieyingCompanyIdentityDecision,
   type LieyingCompanyIdentityEvaluation,
 } from './lieying-company-identity-core.js'
+import {
+  enrichBuyerContacts,
+  type LieyingContactProviderResponse,
+  type LieyingEnrichmentCompleted,
+} from './lieying-enrich-core.js'
 
 export const LIEYING_VERIFY_PORTABLE_MODULE_VERSION = LIEYING_VERIFY_MODULE_VERSION
 export const LIEYING_VERIFY_PORTABLE_ADAPTER_ID = 'lieying.candidate-company-store/1'
 
 /**
  * One module serves the whole Agent, so its version names the module rather than any single Skill.
- * It moved off the verification Skill's own version when discovery joined; a version that names one
- * Skill would be a lie about what the module now covers.
+ * It moved off the verification Skill's own version when discovery joined, and again when contact
+ * enrichment joined; a version that names one Skill would be a lie about what the module now covers.
  */
-export const LIEYING_PORTABLE_MODULE_VERSION = 'lieying-agent-module/2'
+export const LIEYING_PORTABLE_MODULE_VERSION = 'lieying-agent-module/3'
 
 const DETERMINISTIC_TELEMETRY = {
   durationMs: 0,
@@ -680,17 +691,217 @@ async function prepareDiscover(
   }
 }
 
+const ENRICHMENT_TELEMETRY = {
+  durationMs: 0,
+  toolCalls: 0,
+  modelVersion: 'lieying-enrich-buyer-contacts/1',
+  promptVersion: 'none/1',
+} as const
+
+function enrichmentTelemetry(): AgentSkillResult['telemetry'] {
+  return { ...ENRICHMENT_TELEMETRY }
+}
+
+function observedStringFact(candidate: CanonicalCandidateCompany, key: string): string | undefined {
+  const fact = candidate.facts.find((entry) => entry.key === key && entry.state === 'OBSERVED' && typeof entry.value === 'string')
+  return fact?.value as string | undefined
+}
+
+function enrichmentTerminalExecution(
+  context: PortableExecutionContext,
+  status: 'stopped' | 'failed',
+  reasonCode: string,
+  summary: string,
+  message?: string,
+): PreparedAgentExecution {
+  return preparedAgentExecutionSchema.parse({
+    tenantId: context.tenantId,
+    result: {
+      status,
+      skillId: LIEYING_ENRICH_BUYER_CONTACTS_SKILL_ID,
+      data: { reasonCode, summary: summary.slice(0, 1_000) },
+      evidenceRefs: [],
+      telemetry: enrichmentTelemetry(),
+      nextHandoffs: [],
+      ...(status === 'failed'
+        ? { error: { code: reasonCode, message: sanitizeAgentErrorMessage(message ?? summary).slice(0, 2_000), retryable: false } }
+        : {}),
+    },
+    artifacts: [],
+    domainMutations: [],
+    evidenceProjections: [],
+  })
+}
+
+function buildEnrichmentArtifact(
+  decision: LieyingEnrichmentCompleted,
+  company: { candidateId: string; candidateFingerprint: string; discoveryRunId: string; resolvedCompanyId: string; companyName: string; domain: string },
+  context: PortableExecutionContext,
+  evidenceIds: string[],
+): PreparedAgentArtifact {
+  const content = {
+    candidateId: company.candidateId,
+    candidateFingerprint: company.candidateFingerprint,
+    discoveryRunId: company.discoveryRunId,
+    resolvedCompanyId: company.resolvedCompanyId,
+    companyName: company.companyName,
+    domain: company.domain,
+    // The contacts themselves, in full. ASSERTED entries carry the only channels that may be used;
+    // POSSIBLE entries name a person-shaped claim and exactly why it was not believed.
+    contacts: decision.contacts,
+    possibleContacts: decision.possibleContacts,
+    excluded: decision.excluded,
+    warnings: decision.warnings,
+    enrichedAt: context.asOf,
+    evidenceIds,
+  }
+  const fingerprint = computeAgentCanonicalFingerprint(content)
+  const artifactId = `enriched-contact-set:${fingerprint}`
+  return {
+    artifactId,
+    entityId: company.resolvedCompanyId,
+    artifactType: 'enriched_contact_set',
+    schemaVersion: ENRICHED_CONTACT_SET_SCHEMA_VERSION,
+    version: '1.0.0',
+    fingerprint,
+    canonicalJson: {
+      ...content,
+      artifactId,
+      artifactType: 'enriched_contact_set',
+      schemaVersion: ENRICHED_CONTACT_SET_SCHEMA_VERSION,
+      version: '1.0.0',
+      fingerprint,
+      contentFingerprint: fingerprint,
+      tenantId: context.tenantId,
+      entityId: company.resolvedCompanyId,
+    },
+    evidenceIds,
+  }
+}
+
+async function prepareEnrich(
+  context: PortableExecutionContext,
+  input: LieyingEnrichBuyerContactsInput,
+  ports: PortableReadPorts,
+): Promise<PreparedAgentExecution> {
+  try {
+    // The company artifact is read and closed exactly the way verification reads it: the contact
+    // lookup inherits the same candidate, the same evidence, and the same tenant binding.
+    const fixture = await readCandidateFixture(context, input.data.companyArtifact, ports, input.evidenceRefs)
+
+    // The request names contact-provider responses; the bodies are read here. A caller cannot
+    // reach past this and hand the Skill a finished contact list.
+    const responses: LieyingContactProviderResponse[] = []
+    for (const reference of input.data.contactResponses) {
+      let payload: Record<string, unknown>
+      try {
+        payload = await ports.readProviderFixture(reference.fixtureId)
+      } catch {
+        throw new LieyingPortableFixtureError('LIEYING_PROVIDER_RESPONSE_UNAVAILABLE', 'a named contact response could not be read')
+      }
+      responses.push({
+        providerId: reference.providerId,
+        payload,
+        retrievedAt: reference.retrievedAt,
+        sourceConfidence: reference.sourceConfidence,
+        ...(reference.sourceUri ? { sourceUri: reference.sourceUri } : {}),
+        ...(reference.license ? { license: reference.license } : {}),
+      })
+    }
+
+    const decision = enrichBuyerContacts({
+      tenantId: context.tenantId,
+      enrichedAt: context.asOf,
+      company: {
+        candidateId: fixture.candidate.id,
+        candidateFingerprint: fixture.candidate.fingerprint,
+        discoveryRunId: fixture.candidate.discoveryRunId,
+        ...(fixture.candidate.resolvedCompanyId ? { resolvedCompanyId: fixture.candidate.resolvedCompanyId } : {}),
+        ...(observedStringFact(fixture.candidate, 'companyName') ? { companyName: observedStringFact(fixture.candidate, 'companyName')! } : {}),
+        ...(observedStringFact(fixture.candidate, 'domain') ? { domain: observedStringFact(fixture.candidate, 'domain')! } : {}),
+      },
+      responses,
+    })
+
+    if (decision.status === 'STOPPED') {
+      return enrichmentTerminalExecution(context, 'stopped', decision.reasonCode.toLowerCase(), decision.detail)
+    }
+
+    const company = {
+      candidateId: fixture.candidate.id,
+      candidateFingerprint: fixture.candidate.fingerprint,
+      discoveryRunId: fixture.candidate.discoveryRunId,
+      resolvedCompanyId: fixture.candidate.resolvedCompanyId!,
+      companyName: observedStringFact(fixture.candidate, 'companyName')!,
+      domain: observedStringFact(fixture.candidate, 'domain')!,
+    }
+    const contactEvidenceRefs = decision.evidence.map((record) => agentEvidenceRefSchema.parse(record))
+    const evidenceRefs = [...fixture.evidenceRefs, ...contactEvidenceRefs].sort((a, b) => compareUtf16CodeUnits(a.id, b.id))
+    const evidenceIds = evidenceRefs.map(({ id }) => id)
+    const artifact = buildEnrichmentArtifact(decision, company, context, evidenceIds)
+    const artifactData = JSON.parse(JSON.stringify(artifact.canonicalJson)) as Record<string, unknown>
+
+    const result: LieyingEnrichBuyerContactsResult = lieyingEnrichBuyerContactsResultSchema.parse({
+      status: 'completed',
+      skillId: LIEYING_ENRICH_BUYER_CONTACTS_SKILL_ID,
+      data: {
+        enrichmentState: 'ENRICHED',
+        candidateId: company.candidateId,
+        candidateFingerprint: company.candidateFingerprint,
+        discoveryRunId: company.discoveryRunId,
+        resolvedCompanyId: company.resolvedCompanyId,
+        companyName: company.companyName,
+        domain: company.domain,
+        contacts: decision.contacts,
+        possibleContacts: decision.possibleContacts,
+        excluded: decision.excluded,
+        warnings: decision.warnings,
+        artifact: artifactData,
+        reviewReasons: [],
+      },
+      evidenceRefs,
+      telemetry: enrichmentTelemetry(),
+      nextHandoffs: ['zhiyin/score-buyer-opportunity'],
+    })
+    if (result.status !== 'completed' || !('artifact' in result.data) || !isDeepStrictEqual(result.data.artifact, artifact.canonicalJson)) {
+      throw new LieyingPortableFixtureError('LIEYING_ARTIFACT_BINDING_MISMATCH', 'result artifact differs from canonical prepared artifact')
+    }
+    return preparedAgentExecutionSchema.parse(JSON.parse(JSON.stringify({
+      tenantId: context.tenantId,
+      result,
+      artifacts: [artifact],
+      domainMutations: [],
+      evidenceProjections: evidenceRefs,
+    })))
+  } catch (error) {
+    if (error instanceof LieyingPortableFixtureError || error instanceof PortableCaseReadError || error instanceof ZodError) {
+      return enrichmentTerminalExecution(
+        context,
+        'failed',
+        error instanceof LieyingPortableFixtureError ? error.code : 'LIEYING_ENRICHMENT_INPUT_INVALID',
+        'Lieying enrichment input was rejected safely.',
+        error instanceof Error ? error.message : 'invalid Lieying enrichment input',
+      )
+    }
+    throw error
+  }
+}
+
 export function createLieyingPortableModule(): PortableAgentModule {
   return {
     agentId: 'lieying',
     moduleVersion: LIEYING_PORTABLE_MODULE_VERSION,
-    skillIds: [LIEYING_VERIFY_COMPANY_IDENTITY_SKILL_ID, LIEYING_DISCOVER_BUYERS_SKILL_ID],
+    skillIds: [LIEYING_VERIFY_COMPANY_IDENTITY_SKILL_ID, LIEYING_DISCOVER_BUYERS_SKILL_ID, LIEYING_ENRICH_BUYER_CONTACTS_SKILL_ID],
     async prepare(context, input, ports) {
-      // The run envelope does not name the Skill, so the two request shapes distinguish themselves.
-      // They are strict and disjoint: only discovery names provider responses.
+      // The run envelope does not name the Skill, so the three request shapes distinguish
+      // themselves. They are strict and disjoint: only discovery names provider responses, and
+      // only enrichment names contact responses.
       const data = (input as { data?: Record<string, unknown> }).data
       if (data && Object.hasOwn(data, 'providerResponses')) {
         return prepareDiscover(context, lieyingDiscoverBuyersInputSchema.parse(input), ports)
+      }
+      if (data && Object.hasOwn(data, 'contactResponses')) {
+        return prepareEnrich(context, lieyingEnrichBuyerContactsInputSchema.parse(input), ports)
       }
       return prepareVerify(context, lieyingVerifyCompanyIdentityInputSchema.parse(input), ports)
     },
