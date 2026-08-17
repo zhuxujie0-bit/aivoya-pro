@@ -16,6 +16,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { createInterface } from 'node:readline/promises'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
@@ -27,7 +28,10 @@ const option = (name, fallback) => {
   return index >= 0 && args[index + 1] ? args[index + 1] : fallback
 }
 
-const ROOT = resolve(option('dir', '.aivoya-approvals'))
+// Outside the repository on purpose. The queue is live state a person is working through; keeping
+// it in the working tree would mean approvals showing up as uncommitted files and a branch switch
+// changing what is waiting to be approved.
+const ROOT = resolve(option('dir', join(homedir(), '.aivoya-approvals')))
 const PENDING = join(ROOT, 'pending')
 const DECISIONS = join(ROOT, 'decisions')
 
