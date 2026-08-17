@@ -150,6 +150,11 @@ describe('deduplicable, not deduplicated', () => {
   it('keeps both candidates rather than merging them', () => {
     // Merging would mean fabricating an entity whose fingerprint describes nothing that was
     // actually returned. The contract asks for deduplicable candidates, not deduplicated ones.
+    //
+    // This originally asserted the pair as the same business. A cross-family review showed that
+    // claim was too strong: one record has a website and the other has only a name and a country,
+    // and a shared name and country is something two firms can have. So the pair is now reported
+    // as possibly the same, which is what the evidence actually supports.
     const decision = discoverBuyerCandidates(input({
       responses: [
         tradeResponse([tradeRow({ company_name: 'Acme HVAC Supply' })]),
@@ -158,8 +163,9 @@ describe('deduplicable, not deduplicated', () => {
     }))
     if (decision.status === 'STOPPED') expect.unreachable('expected candidates')
     expect(decision.discovered).toHaveLength(2)
-    expect(decision.duplicateGroups).toHaveLength(1)
-    expect(decision.duplicateGroups[0]!.candidateIds).toHaveLength(2)
+    expect(decision.duplicateGroups).toEqual([])
+    expect(decision.possibleDuplicateGroups).toHaveLength(1)
+    expect(decision.possibleDuplicateGroups[0]!.candidateIds).toHaveLength(2)
   })
 
   it('never merges two companies that only share a country', () => {

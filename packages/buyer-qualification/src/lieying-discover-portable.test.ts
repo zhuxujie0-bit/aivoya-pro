@@ -52,10 +52,13 @@ describe('Lieying discover-buyers through the Agent module', () => {
     const result = lieyingDiscoverBuyersResultSchema.parse(prepared.result)
     if (!('duplicateGroups' in result.data)) expect.unreachable('expected a discovery outcome')
 
-    // One business is in both the customs records and the business directory. Both records survive;
-    // one group says they are the same company.
-    expect(result.data.duplicateGroups).toHaveLength(1)
-    expect(result.data.duplicateGroups[0]!.candidateIds).toHaveLength(2)
+    // One business appears in both the customs records and the business directory. Both records
+    // survive. The customs record carries only a name and a country, and a cross-family review
+    // showed that two firms can share both — so the link is reported as possible rather than
+    // asserted as sameness, which the directory record's website would have been needed for.
+    expect(result.data.duplicateGroups).toEqual([])
+    expect(result.data.possibleDuplicateGroups).toHaveLength(1)
+    expect(result.data.possibleDuplicateGroups[0]!.candidateIds).toHaveLength(2)
     expect(result.data.candidates).toHaveLength(3)
   })
 

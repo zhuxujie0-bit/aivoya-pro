@@ -97,6 +97,8 @@ export const lieyingDiscoveredCandidateSchema = z.object({
   dedupKey: shortTextSchema,
   dedupBasis: z.enum(['website-domain', 'name-and-country', 'provider-record']),
   matchKeys: z.array(shortTextSchema).min(1).max(10),
+  strongKey: shortTextSchema.optional(),
+  weakKey: shortTextSchema.optional(),
   familyId: identifierSchema,
   providerId: identifierSchema,
 }).strict()
@@ -127,6 +129,8 @@ export const lieyingDiscoveryStoppedReasonCodeSchema = z.enum([
   'provider_budget_exhausted',
   'unsupported_provider',
   'no_provider_rows',
+  /** Two answers claiming one question. Previously it crashed the run definition instead. */
+  'duplicate_response',
 ])
 
 /** What a provider could not tell us about one record, kept per record rather than flattened. */
@@ -142,7 +146,16 @@ const discoveryOutcomeBaseSchema = z.object({
   discoveryRunFingerprint: agentSha256Schema,
   candidates: z.array(lieyingDiscoveredCandidateSchema).max(10_000),
   excluded: z.array(lieyingExcludedCandidateSchema).max(10_000),
+  /** Asserted to be the same business, on the strength of a shared company website. */
   duplicateGroups: z.array(lieyingDuplicateGroupSchema).max(10_000),
+  /**
+   * May be the same business, on a shared name and country. Kept apart from the assertion above
+   * because two firms can share both — a review merged a German tool maker with a US retailer by
+   * treating weak agreement as proof.
+   */
+  possibleDuplicateGroups: z.array(lieyingDuplicateGroupSchema).max(10_000),
+  /** Exclusion entries that matched no candidate. Reported so a broken exclusion is not silent. */
+  unmatchedExclusions: z.array(shortTextSchema).max(1_000),
   providerUsage: z.array(lieyingProviderUsageSchema).min(1).max(100),
   warnings: z.array(lieyingDiscoveryWarningSchema).max(1_000),
   artifact: z.record(z.string(), z.unknown()),
