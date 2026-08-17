@@ -82,15 +82,20 @@ describe('a page on a platform is not a company identity', () => {
     expect(decision.possibleDuplicateGroups).toEqual([])
   })
 
-  it('still tells two pages on the same platform apart', () => {
+  it('links a platform page to a tab within it, without asserting they are one business', () => {
+    // This used to be asserted as sameness, on the strength of a shared first path segment. A
+    // second review round showed that segment is a structural prefix on most platforms, so the
+    // whole path is the identity now — which makes a page and a tab within it two keys. The link
+    // survives at the strength a guess deserves rather than being lost or overstated.
     const decision = produced({
       responses: [response('directory', 'outscraper', [
         placeRow({ place_id: 'p1', name: 'Acme Retail', site: 'https://facebook.com/acmeretail' }),
         placeRow({ place_id: 'p2', name: 'Acme Retail Ltd', site: 'https://www.facebook.com/acmeretail/about' }),
       ])],
     })
-    // Same page, so the same business — the platform host alone was never the point.
-    expect(decision.duplicateGroups).toHaveLength(1)
+    expect(decision.duplicateGroups).toEqual([])
+    expect(decision.possibleDuplicateGroups.map((group) => group.dedupKey))
+      .toContain('page-owner:facebook.com/acmeretail')
   })
 
   it('refuses to identify a company by a bare platform host with no page on it', () => {
@@ -108,6 +113,68 @@ describe('a page on a platform is not a company identity', () => {
       responses: [response('directory', 'outscraper', [
         placeRow({ place_id: 'p1', name: 'Acme HVAC Supply', site: 'https://www.acme.example/' }),
         placeRow({ place_id: 'p2', name: 'Acme Heating', site: 'https://acme.example/branch' }),
+      ])],
+    })
+    expect(decision.duplicateGroups).toHaveLength(1)
+  })
+})
+
+describe('a structural path prefix is not a company either', () => {
+  // Round two of the same review. Keying on the first path segment read correctly against
+  // facebook.com/acmeretail and completely wrongly against every platform that puts a fixed
+  // prefix first — which is most of them.
+  const prefixed: [string, string, string][] = [
+    ['LinkedIn', 'https://linkedin.com/company/acme-retail', 'https://linkedin.com/company/globex-tools'],
+    ['Google Sites', 'https://sites.google.com/view/acme-retail', 'https://sites.google.com/view/globex-tools'],
+    ['YouTube', 'https://youtube.com/channel/UCaaaa', 'https://youtube.com/channel/UCbbbb'],
+    ['a language prefix', 'https://facebook.com/en/acmeretail', 'https://facebook.com/en/globextools'],
+  ]
+
+  for (const [platform, first, second] of prefixed) {
+    it(`tells two companies apart behind ${platform}`, () => {
+      const decision = produced({
+        responses: [response('directory', 'outscraper', [
+          placeRow({ place_id: 'p1', name: 'Acme Retail', country: 'United States', site: first }),
+          placeRow({ place_id: 'p2', name: 'Globex Tools', country: 'Germany', site: second }),
+        ])],
+      })
+      expect(decision.duplicateGroups).toEqual([])
+    })
+  }
+
+  it('still links two records pointing at the same platform page', () => {
+    const decision = produced({
+      responses: [response('directory', 'outscraper', [
+        placeRow({ place_id: 'p1', name: 'Acme Retail', site: 'https://linkedin.com/company/acme-retail' }),
+        placeRow({ place_id: 'p2', name: 'Acme Retail Ltd', site: 'https://www.linkedin.com/company/acme-retail/' }),
+      ])],
+    })
+    expect(decision.duplicateGroups).toHaveLength(1)
+  })
+})
+
+describe('a website shared by unrelated names is a shared host, not a shared company', () => {
+  // The platform list can never be complete. The review merged two companies through a link
+  // shortener that was not on it, so the backstop asks what the records say rather than chasing
+  // hosts.
+  it('does not assert sameness for companies with nothing in common but a host', () => {
+    const decision = produced({
+      responses: [response('directory', 'outscraper', [
+        placeRow({ place_id: 'p1', name: 'Acme Retail', country: 'United States', site: 'https://bit.ly/acme' }),
+        placeRow({ place_id: 'p2', name: 'Globex Tools', country: 'Germany', site: 'https://bit.ly/globex' }),
+      ])],
+    })
+    expect(decision.duplicateGroups).toEqual([])
+    expect(decision.possibleDuplicateGroups.map((group) => group.dedupKey)).toContain('domain:bit.ly')
+  })
+
+  it('keeps asserting sameness for one company under two trading names', () => {
+    // The whole point of a website key. Demoting this too would leave it doing nothing the name
+    // key does not already do.
+    const decision = produced({
+      responses: [response('directory', 'outscraper', [
+        placeRow({ place_id: 'p1', name: 'Acme Retail', site: 'https://acme-retail.example/' }),
+        placeRow({ place_id: 'p2', name: 'Acme Retail Ltd', site: 'https://acme-retail.example/contact' }),
       ])],
     })
     expect(decision.duplicateGroups).toHaveLength(1)
