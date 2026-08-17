@@ -15,6 +15,7 @@
     "packages/api-client",
     "packages/agent-contracts",
     "packages/agent-portable-runtime",
+    "packages/agent-orchestration",
     "packages/buyer-qualification",
     "apps/web",
     "apps/api",
