@@ -4,6 +4,28 @@ import { z } from 'zod'
 const EnvironmentSchema = z.enum(['development', 'test', 'production'])
 export type AppEnvironment = z.infer<typeof EnvironmentSchema>
 
+/**
+ * SMTP_HOST defaults to loopback on purpose: an unconfigured deployment can only reach a
+ * mail server on its own machine, never a real recipient.
+ */
+const SmtpInputShape = {
+  SMTP_HOST: z.string().trim().min(1).default('127.0.0.1'),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65_535).default(1025),
+  SMTP_SECURE: z.stringbool().default(false),
+}
+const SmtpInputSchema = z.object(SmtpInputShape)
+
+export interface SmtpSettings {
+  readonly host: string
+  readonly port: number
+  readonly secure: boolean
+}
+
+export function loadSmtpSettings(env: NodeJS.ProcessEnv): SmtpSettings {
+  const parsed = SmtpInputSchema.parse(env)
+  return { host: parsed.SMTP_HOST, port: parsed.SMTP_PORT, secure: parsed.SMTP_SECURE }
+}
+
 export interface NodeConfig {
   readonly nodeEnv: AppEnvironment
   readonly appEnv: AppEnvironment
@@ -19,6 +41,7 @@ export interface NodeConfig {
   readonly readinessRedisRequired: boolean
   readonly s3HealthUrl: string | undefined
   readonly mailpitHealthUrl: string | undefined
+  readonly smtp: SmtpSettings
   readonly storage: Readonly<{
     enabled: boolean
     endpoint: string | undefined
@@ -117,6 +140,7 @@ const EnvironmentInputSchema = z.object({
   MEMORY_CONSOLIDATION_INTERVAL_MS: z.coerce.number().int().min(10_000).max(86_400_000).default(300_000),
   MEMORY_GLOBAL_BANK_SEED: z.string().min(8).max(160).default('aivoya-platform-global-v1'),
   MAILPIT_HEALTH_URL: z.string().url().optional(),
+  ...SmtpInputShape,
   BULLMQ_PREFIX: z.string().min(1).optional(),
   WORKER_ROLES: z.string().default('processors,outbox,reconciler'),
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(4),
@@ -250,6 +274,7 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
     readinessRedisRequired: parsed.READINESS_REDIS_REQUIRED,
     s3HealthUrl: parsed.S3_ENDPOINT ? new URL('/minio/health/live', parsed.S3_ENDPOINT).toString() : undefined,
     mailpitHealthUrl: parsed.MAILPIT_HEALTH_URL,
+    smtp: { host: parsed.SMTP_HOST, port: parsed.SMTP_PORT, secure: parsed.SMTP_SECURE },
     storage: {
       enabled: parsed.PHASE_ONE_ENABLED,
       endpoint: parsed.S3_ENDPOINT,
