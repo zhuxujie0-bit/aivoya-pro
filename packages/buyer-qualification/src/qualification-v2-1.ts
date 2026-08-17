@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import {
+  canonicalizeQualificationV21Input as canonicalizeSharedQualificationV21Input,
   qualificationV21InputSchema,
   qualificationV21ResultSchema,
   type QualificationFactState,
@@ -121,7 +122,7 @@ export function evaluateQualificationV21(rawInput: QualificationV21Input): Quali
   ]
   const evidenceGaps = [...Object.entries(dimensions).flatMap(([pillar, dimension]) =>
     dimension.components.flatMap((component) => componentGap(pillar as Pillar, component, signalForComponent(input, pillar as Pillar, component.key)))), ...auxiliaryGaps]
-    .sort((left, right) => left.pillar.localeCompare(right.pillar) || left.criterion.localeCompare(right.criterion))
+    .sort((left, right) => compareUtf16CodeUnits(left.pillar, right.pillar) || compareUtf16CodeUnits(left.criterion, right.criterion))
   const conflicts = [...input.signals.companyIdentity.conflicts]
   const hardFailureFacts = hardFailures(input, evidenceById, expiredIds, conflicts)
   const overall = {
@@ -173,34 +174,10 @@ export function evaluateQualificationV21(rawInput: QualificationV21Input): Quali
 }
 
 export function canonicalizeQualificationV21Input(rawInput: QualificationV21Input): QualificationV21Input {
-  const parsed = qualificationV21InputSchema.safeParse(rawInput)
-  if (!parsed.success) throw new QualificationV21InputError('INVALID_INPUT')
-  const input = parsed.data
-  const signal = (value: QualificationV21Signal): QualificationV21Signal => ({
-    ...value,
-    evidenceIds: uniqueSorted(value.evidenceIds),
-    ...(value.derivation ? { derivation: { ...value.derivation, inputEvidenceIds: uniqueSorted(value.derivation.inputEvidenceIds) } } : {}),
-    ...(value.contradiction ? { contradiction: { ...value.contradiction, evidenceIds: uniqueSorted(value.contradiction.evidenceIds) } } : {}),
-  })
-  const mapSignals = <T extends Record<string, unknown>>(values: T): T => Object.fromEntries(Object.entries(values).map(([key, value]) => [
-    key,
-    isSignal(value) ? signal(value) : value,
-  ])) as T
-  return {
-    ...input,
-    evidence: [...input.evidence].sort((left, right) => left.id.localeCompare(right.id)),
-    signals: {
-      buyerProductFit: mapSignals(input.signals.buyerProductFit),
-      purchaseTiming: mapSignals(input.signals.purchaseTiming),
-      companyIdentity: {
-        ...mapSignals(input.signals.companyIdentity),
-        conflicts: [...input.signals.companyIdentity.conflicts]
-          .map((conflict) => ({ ...conflict, evidenceIds: uniqueSorted(conflict.evidenceIds) }))
-          .sort((left, right) => left.field.localeCompare(right.field) || left.explanation.localeCompare(right.explanation)),
-      },
-      contactConfidence: mapSignals(input.signals.contactConfidence),
-      compliance: mapSignals(input.signals.compliance),
-    },
+  try {
+    return canonicalizeSharedQualificationV21Input(rawInput)
+  } catch {
+    throw new QualificationV21InputError('INVALID_INPUT')
   }
 }
 
@@ -491,13 +468,9 @@ function complianceName(value: string): string {
   return value
 }
 
-function isSignal(value: unknown): value is QualificationV21Signal {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && 'state' in value && 'evidenceIds' in value)
-}
-
 function uniqueIgnored(values: readonly IgnoredEvidence[]): IgnoredEvidence[] {
   return [...new Map(values.map((value) => [`${value.id}:${value.reason}`, value])).values()]
-    .sort((left, right) => left.id.localeCompare(right.id) || left.reason.localeCompare(right.reason))
+    .sort((left, right) => compareUtf16CodeUnits(left.id, right.id) || compareUtf16CodeUnits(left.reason, right.reason))
 }
 
 function duplicates(values: readonly string[]): string[] {
@@ -511,7 +484,12 @@ function duplicates(values: readonly string[]): string[] {
 }
 
 function uniqueSorted(values: readonly string[]): string[] {
-  return [...new Set(values)].sort((left, right) => left.localeCompare(right))
+  return [...new Set(values)].sort(compareUtf16CodeUnits)
+}
+
+/** Explicit UTF-16 code-unit ordering for every fingerprint-affecting path. */
+function compareUtf16CodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
 }
 
 function average(values: readonly number[]): number {

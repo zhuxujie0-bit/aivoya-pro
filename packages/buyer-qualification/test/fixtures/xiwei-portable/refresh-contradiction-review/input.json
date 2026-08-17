@@ -25,26 +25,14 @@
         "artifactType": "product_evidence_bundle",
         "schemaVersion": "xiwei-product-evidence-bundle/1",
         "version": "bundle/1",
-        "fingerprint": "18fa80b04a620e3253c2c8c16eabc880a84bb5a3acced84be85e25bca76cd223",
-        "producer": {
-          "artifactRowId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "agentRunId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-          "agentSkillRunId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-          "contentFingerprint": "18fa80b04a620e3253c2c8c16eabc880a84bb5a3acced84be85e25bca76cd223"
-        }
+        "fingerprint": "18fa80b04a620e3253c2c8c16eabc880a84bb5a3acced84be85e25bca76cd223"
       },
       {
         "artifactId": "xiwei-evidence-bundle-capacity-b",
         "artifactType": "product_evidence_bundle",
         "schemaVersion": "xiwei-product-evidence-bundle/1",
         "version": "bundle/1",
-        "fingerprint": "c360fac21cd887ba932ccecc70248caf388d0aed1e895690e1ad11aa84e7814b",
-        "producer": {
-          "artifactRowId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-          "agentRunId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-          "agentSkillRunId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-          "contentFingerprint": "c360fac21cd887ba932ccecc70248caf388d0aed1e895690e1ad11aa84e7814b"
-        }
+        "fingerprint": "c360fac21cd887ba932ccecc70248caf388d0aed1e895690e1ad11aa84e7814b"
       }
     ],
     "targetProfileVersion": "profile/2",

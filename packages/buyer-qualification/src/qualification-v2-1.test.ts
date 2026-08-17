@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import type { QualificationV21Input, QualificationV21Signal } from '@aivoya/contracts'
 
-import { evaluateQualificationV21 } from './qualification-v2-1.js'
+import {
+  canonicalizeQualificationV21Input,
+  evaluateQualificationV21,
+  QUALIFICATION_V21_MODEL_FINGERPRINT,
+} from './qualification-v2-1.js'
 
 const AT = '2026-08-07T00:00:00.000Z'
 
 describe('Qualification V2.1 evidence-aware scoring', () => {
+  it('keeps the accepted V2.1 model fingerprint unchanged', () => {
+    expect(QUALIFICATION_V21_MODEL_FINGERPRINT).toBe('83a8e56d3168bd2067486ff22a71e98b246b63daa2d1508bad03c2a382556be7')
+  })
+
   it('produces high strength, coverage, and confidence for complete strong evidence', () => {
     const result = evaluateQualificationV21(baseInput())
 
@@ -146,6 +154,26 @@ describe('Qualification V2.1 evidence-aware scoring', () => {
 
     expect(secondResult.inputFingerprint).toBe(firstResult.inputFingerprint)
     expect(JSON.stringify(secondResult)).toBe(JSON.stringify(firstResult))
+  })
+
+  it('uses explicit UTF-16 code-unit ordering for non-ASCII evidence and conflict keys', () => {
+    const input = baseInput()
+    input.evidence.push(evidence('é', 'public_web'), evidence('z', 'public_web'), evidence('a', 'public_web'))
+    input.signals.companyIdentity.conflicts.push({
+      field: 'é',
+      severity: 'low',
+      resolution: 'visible',
+      evidenceIds: ['ev-identity', 'é'],
+      explanation: 'é conflict.',
+    })
+    const canonical = canonicalizeQualificationV21Input(input)
+    expect(canonical.evidence.map(({ id }) => id).filter((id) => ['a', 'z', 'é'].includes(id))).toEqual(['a', 'z', 'é'])
+    expect(canonical.signals.companyIdentity.conflicts.map(({ field }) => field)).toEqual(['é'])
+
+    const reordered = structuredClone(input)
+    reordered.evidence.reverse()
+    reordered.signals.companyIdentity.conflicts.reverse()
+    expect(evaluateQualificationV21(reordered).inputFingerprint).toBe(evaluateQualificationV21(input).inputFingerprint)
   })
 
   it('produces byte-identical output for identical profile, evidence, and evaluation timestamp', () => {

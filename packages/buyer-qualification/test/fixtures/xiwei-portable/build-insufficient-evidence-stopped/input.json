@@ -18,13 +18,7 @@
       "artifactType": "product_evidence_bundle",
       "schemaVersion": "xiwei-product-evidence-bundle/1",
       "version": "bundle/1",
-      "fingerprint": "d1867a15cec8002d48a53156a3c391b743cb0ccf48e659290be8704e6a2094ed",
-      "producer": {
-        "artifactRowId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        "agentRunId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-        "agentSkillRunId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
-        "contentFingerprint": "d1867a15cec8002d48a53156a3c391b743cb0ccf48e659290be8704e6a2094ed"
-      }
+      "fingerprint": "d1867a15cec8002d48a53156a3c391b743cb0ccf48e659290be8704e6a2094ed"
     },
     "targetProfileVersion": "profile/2",
     "effectiveAt": "2026-08-13T10:00:00.000Z",
