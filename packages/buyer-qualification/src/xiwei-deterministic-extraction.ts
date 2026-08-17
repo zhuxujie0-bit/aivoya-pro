@@ -51,10 +51,14 @@ const CHINESE_NEGATIONS = [
   '不', '未', '无', '無', '没有', '沒有', '暂不', '暫不', '尚未', '非', '禁止', '不再',
   '不支持', '不支援', '不提供', '不可', '缺少',
 ] as const
-const CLAUSE_BOUNDARY = /[，,、；;。.！!？?]+/
+const CLAUSE_BOUNDARY = /[，,、；;。！!？?]+|(?<!\d)\.|\.(?!\d)/
 const CERTIFICATION_REFERENCE = /\bcertificat(?:e|ion)s?\b|认证|認證/i
+const CERTIFICATION_FIELD = /(?:\bcertifications?\b|认证|認證)\s*[:：]\s*(.+)$/i
 
 const CERTIFICATIONS: { label: string; pattern: RegExp }[] = [
+  { label: 'FDA 21 CFR 177.1520', pattern: /\bFDA\s+21\s+CFR\s+177\.1520\b/i },
+  // ISO editions are intentionally compared at the certification-family level. The exact edition
+  // remains checkable in the cited source segment rather than becoming a second, incompatible label.
   { label: 'ISO 9001', pattern: /\bISO\s?9001\b/i },
   { label: 'ISO 14001', pattern: /\bISO\s?14001\b/i },
   { label: 'ISO 45001', pattern: /\bISO\s?45001\b/i },
@@ -78,7 +82,7 @@ export function extractProductObservations(input: ExtractProductObservationsInpu
   const readings: Reading[] = []
   const warnings: string[] = []
 
-  readings.push(...readCertifications(segments))
+  readings.push(...readCertifications(segments, warnings))
   readings.push(...readCustomsCodes(segments))
   readings.push(...readCount(segments, warnings, {
     criterion: 'commercial.minimumOrderQuantity',
@@ -139,10 +143,11 @@ function splitIntoSegments(documentText: string): ExtractedSegment[] {
   return segments
 }
 
-function readCertifications(segments: readonly ExtractedSegment[]): Reading[] {
+function readCertifications(segments: readonly ExtractedSegment[], warnings: string[]): Reading[] {
   const clauses = splitIntoClauses(segments)
   const denied = new Set<string>()
   const found = new Map<string, string[]>()
+  warnAboutUnrecognizedCertificationItems(segments, warnings)
   for (const [index, clause] of clauses.entries()) {
     for (const certification of CERTIFICATIONS) {
       if (!certification.pattern.test(clause.text)) continue
@@ -163,6 +168,20 @@ function readCertifications(segments: readonly ExtractedSegment[]): Reading[] {
     confidence: 0.9,
     segmentIds: [...found.values()].flat(),
   }]
+}
+
+function warnAboutUnrecognizedCertificationItems(
+  segments: readonly ExtractedSegment[],
+  warnings: string[],
+): void {
+  for (const segment of segments) {
+    const field = CERTIFICATION_FIELD.exec(segment.text)?.[1]
+    if (!field) continue
+    for (const item of field.split(/[,\u3001;；]/).map((part) => part.trim()).filter(Boolean)) {
+      if (CERTIFICATIONS.some((certification) => certification.pattern.test(item))) continue
+      warnings.push(`capabilities.certifications: unrecognized certification item "${item}" was not accepted.`)
+    }
+  }
 }
 
 function readCustomsCodes(segments: readonly ExtractedSegment[]): Reading[] {

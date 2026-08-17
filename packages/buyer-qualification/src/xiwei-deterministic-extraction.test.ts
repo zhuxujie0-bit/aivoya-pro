@@ -51,6 +51,33 @@ describe('what it can read out of a real catalogue page', () => {
     expect(observation?.value).toEqual(['CE', 'ISO 14001', 'ISO 9001', 'RoHS'])
   })
 
+  it.each([
+    ['comma', 'Certification: ISO 9001:2015, FDA 21 CFR 177.1520'],
+    ['Chinese enumeration comma', 'Certification: ISO 9001:2015、FDA 21 CFR 177.1520'],
+    ['semicolon', 'Certification: ISO 9001:2015; FDA 21 CFR 177.1520'],
+    ['newline', 'Certification: ISO 9001:2015\nFDA 21 CFR 177.1520'],
+    ['mixed Chinese and English', '认证：ISO 9001:2015、FDA 21 CFR 177.1520'],
+  ])('reads every explicit certification with a %s separator', (_name, documentText) => {
+    expect(observationFor(documentText, 'capabilities.certifications')?.value).toEqual([
+      'FDA 21 CFR 177.1520',
+      'ISO 9001',
+    ])
+  })
+
+  it('keeps a normalized ISO edition checkable against the exact cited source text', () => {
+    const result = extract('Certification: ISO 9001:2015')
+    const observation = result.observations.find((item) => item.criterion === 'capabilities.certifications')
+    expect(observation?.value).toEqual(['ISO 9001'])
+    expect(observation?.segmentIds).toEqual(['segment-0000'])
+    expect(result.segments.find((segment) => segment.segmentId === 'segment-0000')?.text).toContain('ISO 9001:2015')
+  })
+
+  it('warns when a certification field contains an item it cannot safely identify', () => {
+    const result = extract('Certification: ISO 9001:2015, Acme 123')
+    expect(result.observations.find((item) => item.criterion === 'capabilities.certifications')?.value).toEqual(['ISO 9001'])
+    expect(result.warnings.join(' ')).toContain('Acme 123')
+  })
+
   it('reads a customs code', () => {
     expect(observationFor(CATALOGUE, 'identity.hsCodes')?.value).toEqual(['842199'])
   })
