@@ -1,0 +1,174 @@
+{
+  "agentId": "shouheng",
+  "artifacts": [
+    {
+      "artifactType": "review_subject",
+      "contentFingerprint": "cd544300840af7491bb9213228e49552718b52016dfdbc61e9033bd30384c8f0",
+      "entityId": "contact-1",
+      "fingerprint": "69fd06e4be3b40ac2048944fbbf73f0072e1dbccf95cf7c0c7f5f2f47d1eaff6",
+      "id": "subject-1",
+      "path": "artifacts/subject-1.json",
+      "schemaVersion": "review-subject/v1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "version": "1"
+    },
+    {
+      "artifactType": "action_preflight",
+      "contentFingerprint": "75c9965c98b58d7877d18dd5eca0c3b6ec587e84c189685b2f65080098e1cfed",
+      "entityId": "contact-1",
+      "fingerprint": "b806b64ca811a109943eb9ed27c93f25558af5821bccb27b2f02f71eb04afad5",
+      "id": "preflight-1",
+      "path": "artifacts/preflight-1.json",
+      "schemaVersion": "action-preflight/v1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "version": "1"
+    },
+    {
+      "artifactType": "trusted_action_preflight",
+      "contentFingerprint": "bf38ea4b6a2c071532d3c35a7ec3689baacfeeb2c5a413576cc13258e4e8785d",
+      "entityId": "contact-1",
+      "fingerprint": "1c801dcbb049bc65de16e463e91ae5bab40599a576bc7a71e41f5178247bf6f7",
+      "id": "receipt-1",
+      "path": "artifacts/receipt-1.json",
+      "schemaVersion": "trusted-action-preflight/v1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "version": "1"
+    }
+  ],
+  "caseId": "shouheng-review-completed",
+  "context": {
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "shouheng",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "asOf": "2026-08-14T00:00:00.000Z",
+    "idempotencyKey": "shouheng-review-completed",
+    "productProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "productProfileVersion": "profile/2026-08-01",
+    "skillRunId": "44444444-4444-4444-8444-000000000020",
+    "tenantId": "11111111-1111-4111-8111-111111111111"
+  },
+  "contractVersion": "shouheng-runtime/v1",
+  "evidence": [
+    {
+      "fingerprint": "408c62399dc6fd727169b237870ae30a786d9cf1ec9915507c6d42c8c7239122",
+      "id": "ev-control-0",
+      "path": "evidence/ev-control-0.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "0e64d1ed8d8d00236a534fd941f5bfc05cb790f6dde040fc95a851c9c127912a",
+      "id": "ev-control-1",
+      "path": "evidence/ev-control-1.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "d452a7409a3d14827855b7d68ca5ab2ea7b8d28655341c79ea4267c2a60fd1ee",
+      "id": "ev-control-2",
+      "path": "evidence/ev-control-2.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "c342892fc32fab8cdafcec9923d429a7ab4fc54eb4de03c002efaf1b61379877",
+      "id": "ev-control-3",
+      "path": "evidence/ev-control-3.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "43112e62b4764190a3df073b67706e899908089715f6471d0ec9a365691c32d0",
+      "id": "ev-control-4",
+      "path": "evidence/ev-control-4.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "df12a7b858d7dcc32352344ba96c8480e3584ec84e940e54bee7978d976a08b7",
+      "id": "ev-control-5",
+      "path": "evidence/ev-control-5.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "ff87da5c6bcab116c6b72ab7799e2e75bd7ba5721bb7f8f25bf9a2b234c5b258",
+      "id": "ev-control-6",
+      "path": "evidence/ev-control-6.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "d09bcf5f87f3a4aa6ef595ab37b6ed2d8801be4e6f3fb61f5b8b9df0834db2a0",
+      "id": "ev-control-7",
+      "path": "evidence/ev-control-7.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "75bb74fe7a2e91bd6d44ca3abf35aa65528f6d451faf8b346e990fecf8efc11e",
+      "id": "ev-control-8",
+      "path": "evidence/ev-control-8.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "718d9e73d2ccc7d2d3584a1dbf12db483cbe490d22711f2b7565cc1be83a4271",
+      "id": "ev-control-9",
+      "path": "evidence/ev-control-9.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "1812c51646a9d93f28d8491dbe9c299472026743c079578e4f0e55daecd60399",
+      "id": "ev-control-10",
+      "path": "evidence/ev-control-10.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "cc39b61df9526355db4365353a1c23de662647ceaffef3b51edfec213e04bad1",
+      "id": "ev-control-11",
+      "path": "evidence/ev-control-11.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "e6ab5156668d8d622dc540b710cd3eea073b4152582e6fba7dec468289ad3317",
+      "id": "ev-control-12",
+      "path": "evidence/ev-control-12.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "ad5e67c8f6fd9024d7c2579c4516d322c54c3c8eef661438ed14787dd483e0c4",
+      "id": "ev-control-13",
+      "path": "evidence/ev-control-13.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "bfe982b54521378c22e80759b817f5f7e016f43909f97fd35796aa8e9eac0c1c",
+      "id": "ev-control-14",
+      "path": "evidence/ev-control-14.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "14fa75e176bdaf9741cee110655e91e2dd790506309b50bdff93742ba3956161",
+      "id": "ev-control-15",
+      "path": "evidence/ev-control-15.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "3aa919f317260f7e57a601b5590e849c2c460ad484d78bf62049ead44bea5868",
+      "id": "ev-control-16",
+      "path": "evidence/ev-control-16.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "fingerprint": "91f82fb7cca0f5f255981d51d82fdfbd7351d6c244ad2265af34d1d14cc6accc",
+      "id": "ev-control-17",
+      "path": "evidence/ev-control-17.json",
+      "tenantId": "11111111-1111-4111-8111-111111111111"
+    }
+  ],
+  "input": {
+    "fingerprint": "fe4a38b661d79d8f4297d6b1ebe2a0be24fec9ea0944cad71fef2a10cb886dba",
+    "path": "input.json"
+  },
+  "moduleVersion": "shouheng-portable/v1",
+  "output": {
+    "idempotencyFingerprint": "c65dde69f03d74c0d7dc82a4029f34ac4f53040a8ecb48fc1a23f79c73b988e1",
+    "identity": "shouheng-review-completed-output"
+  },
+  "providerFixtures": [],
+  "schemaVersion": "agent-portable-case/1",
+  "skillId": "shouheng/open-review-gate",
+  "sources": []
+}

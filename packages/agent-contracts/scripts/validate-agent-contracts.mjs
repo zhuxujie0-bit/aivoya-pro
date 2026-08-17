@@ -1186,7 +1186,8 @@ export function validateShouhengOutputSemantics(skillId, output, pairedInput, tr
   const rejectForbiddenKeys = (value, currentPath = "data") => {
     if (Array.isArray(value)) value.forEach((item, index) => rejectForbiddenKeys(item, `${currentPath}[${index}]`))
     else if (value && typeof value === "object") for (const [key, nested] of Object.entries(value)) {
-      if (forbiddenShouhengKeys.test(key)) issues.push(`forbidden field ${currentPath}/${key}`)
+      const claimReference = skillId === "shouheng/validate-claims" && key === "approved_claim_id"
+      if (!claimReference && forbiddenShouhengKeys.test(key)) issues.push(`forbidden field ${currentPath}/${key}`)
       rejectForbiddenKeys(nested, `${currentPath}/${key}`)
     }
   }
@@ -1256,6 +1257,45 @@ export function validateShouhengOutputSemantics(skillId, output, pairedInput, tr
     const expectedEvidence = [...new Set(internalEvidenceIds)].sort(compareUtf16)
     const actualEvidence = [...new Set(outerIds.filter((id) => typeof id === "string"))].sort(compareUtf16)
     if (JSON.stringify(actualEvidence) !== JSON.stringify(expectedEvidence)) issues.push("outer evidence_refs must exactly equal the internal evidence union")
+  }
+  if (skillId === "shouheng/validate-claims") {
+    const claimsArtifact = data.schema_version === "claim-validation/v1" && data.artifact_type === "claim_validation" ? data : null
+    if (output.status === "completed") {
+      if (!claimsArtifact) issues.push("completed validate-claims output requires claim-validation/v1 artifact")
+      if (claimsArtifact && !isSortedUnique(claimsArtifact.evidence_ids ?? [])) issues.push("claim validation evidence_ids must be UTF-16 sorted and unique")
+      const claimEvidence = (claimsArtifact?.claims ?? []).flatMap((claim) => claim.evidence_ids ?? [])
+      const expectedIds = [...new Set(claimEvidence)].sort(compareUtf16)
+      if (claimsArtifact && JSON.stringify(expectedIds) !== JSON.stringify(claimsArtifact.evidence_ids ?? [])) issues.push("claim validation evidence closure mismatch")
+      const outerIds = (output.evidence_refs ?? []).map((ref) => ref.id).sort(compareUtf16)
+      if (claimsArtifact && JSON.stringify(expectedIds) !== JSON.stringify(outerIds)) issues.push("claim validation outer evidence closure mismatch")
+      if ((claimsArtifact?.claims ?? []).some((claim) => claim.material === true && claim.decision !== "PASS")) issues.push("material claim must be PASS in completed validate-claims output")
+      if (claimsArtifact) {
+        const canonicalClaims = {
+          schemaVersion: claimsArtifact.schema_version,
+          artifactType: claimsArtifact.artifact_type,
+          contentArtifactId: claimsArtifact.content_artifact_id,
+          contentFingerprint: claimsArtifact.content_fingerprint,
+          policyVersion: claimsArtifact.policy_version,
+          claims: claimsArtifact.claims.map((claim) => ({
+            id: claim.id,
+            claim: claim.claim,
+            material: claim.material,
+            decision: claim.decision,
+            ...(claim.approved_claim_id !== undefined ? { approvedClaimId: claim.approved_claim_id } : {}),
+            evidenceIds: claim.evidence_ids,
+            ...(claim.reason_code !== undefined ? { reasonCode: claim.reason_code } : {}),
+          })),
+          evidenceIds: claimsArtifact.evidence_ids,
+        }
+        const expectedValidationFingerprint = shouhengCanonicalHash(canonicalClaims)
+        if (claimsArtifact.validation_fingerprint !== expectedValidationFingerprint) issues.push("claim validation fingerprint mismatch")
+        if (claimsArtifact.artifact_id !== `claim-validation:${expectedValidationFingerprint}`) issues.push("claim validation artifact identity mismatch")
+      }
+      if (JSON.stringify(output.next_handoffs ?? []) !== JSON.stringify(["shouheng/preflight-action"])) issues.push("completed validate-claims must handoff to preflight-action")
+    } else {
+      if (claimsArtifact) issues.push("non-completed validate-claims output cannot emit an artifact")
+      if ((output.next_handoffs ?? []).length > 0) issues.push("non-completed validate-claims output cannot handoff")
+    }
   }
   if (skillId === "shouheng/preflight-action" && pairedInput !== undefined) {
     const inputIssues = validateShouhengInputSemantics(skillId, pairedInput)
