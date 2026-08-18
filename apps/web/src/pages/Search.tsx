@@ -222,7 +222,7 @@ export default function Search() {
       {/* Section 0 — PageHeader */}
       <PageHeader
         title="客户搜索"
-        description="猎影 Agent 调度买家信号、企业核验、联系人补全与触达建议 · 覆盖 1,000 万+ 家全球企业"
+        description="猎影 Agent 调度买家信号、企业核验、联系人补全与触达建议 · 覆盖 2 亿+ 家全球企业 · 2.4 亿+ 采购联系人"
         actions={
           <>
             <Button
