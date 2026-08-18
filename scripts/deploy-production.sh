@@ -151,6 +151,7 @@ STAGE=build
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:memory-boundary
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/contracts
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/agent-portable-runtime
+  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/outreach-execution-core
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/buyer-qualification
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run db:validate
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build
