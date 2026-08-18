@@ -30,6 +30,7 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     'npm run verify:memory-boundary',
     'npm run build --workspace @aivoya/contracts',
     'npm run build --workspace @aivoya/agent-portable-runtime',
+    'npm run build --workspace @aivoya/outreach-execution-core',
     'npm run build --workspace @aivoya/buyer-qualification',
     'npm run db:validate',
     'npm run build',
@@ -39,9 +40,9 @@ test('validation completes before the exact commit is uploaded and deployed', ()
   ])
   const required = [
     'npm --prefix website run build',
-    'git archive',
+    'tar --create --gzip',
     'scp',
-    'deploy-production.sh',
+    'deploy-prebuilt.sh',
   ]
 
   let previous = -1
@@ -60,5 +61,6 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     VPS_USER: '${{ secrets.VPS_USER }}',
     VPS_SSH_KEY: '${{ secrets.VPS_SSH_KEY }}',
   })
+  assert.doesNotMatch(deployment.run, /git archive|deploy-production\.sh/u)
   assert.doesNotMatch(commands, /set -x/u)
 })

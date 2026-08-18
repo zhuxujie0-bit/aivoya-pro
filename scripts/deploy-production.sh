@@ -210,7 +210,7 @@ else
     const name = decodeURIComponent(url.pathname.replace(/^\/+/, ""))
     if (!/^[A-Za-z0-9_-]+$/.test(name)) process.exit(1)
     process.stdout.write(name)
-  )" || fail 'invalid production database name'
+  ')" || fail 'invalid production database name'
   sudo -u postgres -- pg_dump --format=custom --dbname="$DATABASE_NAME" >"$BACKUP_DIR/database.dump"
   sudo -u postgres -- pg_dumpall --roles-only >"$BACKUP_DIR/roles.sql"
 fi

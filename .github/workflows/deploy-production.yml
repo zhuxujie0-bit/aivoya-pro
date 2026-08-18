@@ -89,9 +89,9 @@ jobs:
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid GITHUB_SHA" >&2; exit 1; }
 
           TEMP_DIR="$(mktemp -d)"
-          trap 'rm -f "$TEMP_DIR/deploy-key" "$TEMP_DIR/${GITHUB_SHA}.tar.gz"; rmdir "$TEMP_DIR" 2>/dev/null || true' EXIT
+          trap 'rm -f "$TEMP_DIR/deploy-key" "$TEMP_DIR/${GITHUB_SHA}-prebuilt.tar.gz"; rmdir "$TEMP_DIR" 2>/dev/null || true' EXIT
           KEY_FILE="$TEMP_DIR/deploy-key"
-          ARCHIVE="$TEMP_DIR/${GITHUB_SHA}.tar.gz"
+          ARCHIVE="$TEMP_DIR/${GITHUB_SHA}-prebuilt.tar.gz"
           TARGET="${VPS_USER}@${VPS_HOST}"
           REMOTE_DIR="/opt/aivoya/incoming"
           SSH_OPTIONS=(-i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes)
@@ -102,9 +102,14 @@ jobs:
           ssh-keyscan -H "$VPS_HOST" >>"$HOME/.ssh/known_hosts"
           chmod 600 "$HOME/.ssh/known_hosts"
 
-          git archive --format=tar.gz --output="$ARCHIVE" "$GITHUB_SHA"
+          printf '%s\n' "$GITHUB_SHA" >.release-commit
+          tar --create --gzip --file="$ARCHIVE" \
+            --exclude='./.git' \
+            --exclude='./.worktrees' \
+            --exclude='./website/node_modules' \
+            .
           ssh "${SSH_OPTIONS[@]}" "$TARGET" "install -d -m 700 '$REMOTE_DIR'"
-          scp "${SSH_OPTIONS[@]}" "$ARCHIVE" "$TARGET:$REMOTE_DIR/${GITHUB_SHA}.tar.gz"
-          scp "${SSH_OPTIONS[@]}" scripts/deploy-production.sh "$TARGET:$REMOTE_DIR/deploy-production.sh"
+          scp "${SSH_OPTIONS[@]}" "$ARCHIVE" "$TARGET:$REMOTE_DIR/${GITHUB_SHA}-prebuilt.tar.gz"
+          scp "${SSH_OPTIONS[@]}" scripts/deploy-prebuilt.sh "$TARGET:$REMOTE_DIR/deploy-prebuilt.sh"
           ssh "${SSH_OPTIONS[@]}" "$TARGET" \
-            "bash '$REMOTE_DIR/deploy-production.sh' '$GITHUB_SHA' '$REMOTE_DIR/${GITHUB_SHA}.tar.gz'"
+            "bash '$REMOTE_DIR/deploy-prebuilt.sh' '$GITHUB_SHA' '$REMOTE_DIR/${GITHUB_SHA}-prebuilt.tar.gz'"
