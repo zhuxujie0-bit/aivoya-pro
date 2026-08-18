@@ -27,6 +27,7 @@ import {
   type ZhibiResult,
   type ZhibiSkillId,
 } from './zhibi-content.js'
+import type { TemplateApprovalTrust } from './zhibi-outreach-composition.js'
 
 type ZhibiPortableInvocation = Readonly<{ agentId: 'zhibi'; skillId: AgentSkillId }>
 
@@ -51,6 +52,7 @@ export interface ZhibiPortableInputData {
   readonly operation: ZhibiOperation
   readonly intent: ComposeZhibiContentInput['intent']
   readonly claimBundle: ComposeZhibiContentInput['claimBundle']
+  readonly template: ComposeZhibiContentInput['template']
   readonly upstreamArtifacts: readonly PortableArtifactIdentity[]
   readonly qualificationDecision?: ComposeZhibiContentInput['qualificationDecision']
   readonly eligibility?: ComposeZhibiContentInput['eligibility']
@@ -193,14 +195,16 @@ function parsePortableInput(
   const raw = asRecord(input.data, 'ZHIBI_PORTABLE_INPUT_INVALID')
   const operation = normalizedOperation(raw.operation, requestedSkill)
 
-  const commonKeys = ['operation', 'intent', 'claimBundle', 'upstreamArtifacts']
+  const commonKeys = ['operation', 'intent', 'claimBundle', 'template', 'upstreamArtifacts']
   const intent = required(raw.intent, 'ZHIBI_PORTABLE_INPUT_INVALID') as ComposeZhibiContentInput['intent']
   const claimBundle = required(raw.claimBundle, 'ZHIBI_PORTABLE_INPUT_INVALID') as ComposeZhibiContentInput['claimBundle']
+  const template = required(raw.template, 'ZHIBI_PORTABLE_INPUT_INVALID') as ComposeZhibiContentInput['template']
   const upstreamArtifacts = asIdentityList(raw.upstreamArtifacts)
   const base: ZhibiPortableInputData = {
     operation,
     intent,
     claimBundle,
+    template,
     upstreamArtifacts,
   }
 
@@ -214,6 +218,7 @@ function parsePortableInput(
       asOf: context.asOf,
       intent,
       claimBundle,
+      template,
       evidence: asEvidenceList(input.evidenceRefs),
       ...(data.qualificationDecision === undefined ? {} : { qualificationDecision: data.qualificationDecision }),
       ...(data.eligibility === undefined ? {} : { eligibility: data.eligibility }),
@@ -227,6 +232,7 @@ function parsePortableInput(
       asOf: context.asOf,
       intent,
       claimBundle,
+      template,
       evidence: asEvidenceList(input.evidenceRefs),
       ...(data.conversation === undefined ? {} : { conversation: data.conversation }),
       ...(data.trigger === undefined ? {} : { trigger: data.trigger }),
@@ -243,6 +249,7 @@ function parsePortableInput(
       asOf: context.asOf,
       intent,
       claimBundle,
+      template,
       evidence: asEvidenceList(input.evidenceRefs),
       predecessor,
       ...(data.feedback === undefined ? {} : { feedback: data.feedback }),
@@ -373,7 +380,14 @@ async function resolvePredecessorArtifact(
   assertIdentity(identity, resolved.identity)
   assertCanonicalObject(resolved.canonicalJson, 'ZHIBI_PORTABLE_PREDECESSOR_CANONICAL_INVALID')
   assertContentFingerprint(identity, resolved.canonicalJson)
-  if (!isDeepStrictEqual(resolved.canonicalJson, predecessor)) {
+  // Compared by value, not by prototype. The port hands back objects built with
+  // Object.create(null) — that is deliberate, it is how the strict reader keeps a
+  // `__proto__` key in a case file from becoming a prototype — while `predecessor`
+  // arrives through Zod and is an ordinary object. isDeepStrictEqual weighs
+  // prototypes, so those two never compare equal no matter what they contain, and
+  // every revision would report its predecessor as altered. structuredClone gives
+  // both sides the same prototype and changes nothing else about them.
+  if (!isDeepStrictEqual(structuredClone(resolved.canonicalJson), structuredClone(predecessor))) {
     throw new ZhibiPortableError('ZHIBI_PORTABLE_PREDECESSOR_CONTENT_MISMATCH', 'predecessor canonical content changed')
   }
   const evidenceIds = assertWrapperEvidence(resolved.evidenceIds, predecessor.evidenceIds)
@@ -558,12 +572,23 @@ function requestedSkill(
 }
 
 /**
+ * Approval public keys are deployment configuration. They are injected at module construction
+ * and never read from caller data; a module built without keys approves nothing.
+ */
+export interface ZhibiPortableModuleOptions {
+  readonly approvalTrust: TemplateApprovalTrust
+}
+
+/**
  * Provider-neutral Zhibi Portable adapter. It only reads immutable artifacts
  * and full evidence refs, then delegates content decisions to the accepted
  * deterministic core. It never dispatches a handoff, calls a provider/LLM,
  * accesses a clock or environment, or writes persistence directly.
  */
-export function createZhibiPortableModule(): PortableAgentModule {
+export function createZhibiPortableModule(options: ZhibiPortableModuleOptions): PortableAgentModule {
+  // Callers that predate the approval wiring may still invoke this with no argument; a missing
+  // options object is an empty trust store, which approves nothing.
+  const approvalTrust: TemplateApprovalTrust = options?.approvalTrust ?? { approvalPublicKeys: new Map<string, string>() }
   return {
     agentId: 'zhibi',
     moduleVersion: ZHIBI_PORTABLE_MODULE_VERSION,
@@ -583,7 +608,7 @@ export function createZhibiPortableModule(): PortableAgentModule {
         await assertDeclaredEvidence(context, evidenceRefs, ports)
         await resolveUpstreamArtifacts(context, parsed.data, ports, evidenceRefs)
         if (skillId === 'zhibi/revise-content') await resolvePredecessorArtifact(context, parsed.data, ports, evidenceRefs)
-        const coreResult = composeZhibiContent(parsed.core)
+        const coreResult = composeZhibiContent(parsed.core, approvalTrust)
         if (coreResult.status === 'completed') return completedExecution(context, skillId, coreResult, evidenceById)
         return diagnosticResult(context, skillId, coreResult, evidenceById)
       } catch (error) {
@@ -593,5 +618,3 @@ export function createZhibiPortableModule(): PortableAgentModule {
     },
   }
 }
-
-export const zhibiPortableModule = createZhibiPortableModule()

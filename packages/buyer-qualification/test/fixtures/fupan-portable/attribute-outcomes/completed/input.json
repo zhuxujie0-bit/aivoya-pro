@@ -1,0 +1,520 @@
+{
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "fupan",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444444",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "idempotencyKey": "fupan-portable-new-skills",
+    "asOf": "2026-08-13T10:00:00.000Z"
+  },
+  "data": {
+    "schemaVersion": "outcome-attribution-request/v1",
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "evaluatedAt": "2026-08-13T10:00:00.000Z",
+    "window": {
+      "start": "2026-08-01T00:00:00.000Z",
+      "end": "2026-08-13T00:00:00.000Z"
+    },
+    "datasetKind": "SYNTHETIC_CONFORMANCE",
+    "policy": {
+      "version": "policy/1",
+      "minimumConfirmedSample": 2,
+      "requiredDimensions": [
+        "channel"
+      ],
+      "uncertaintyMethod": "DESCRIPTIVE_REASON_CODES",
+      "fingerprint": "571b86b4e172bbfca259b5ad7a26509f285ea77c96ab06bfe95fc1f7f0da4588"
+    },
+    "exposures": [
+      {
+        "exposureId": "exposure-development-1",
+        "leadId": "22222222-2222-4222-8222-222222222222",
+        "contactId": "33333333-3333-4333-8333-333333333333",
+        "exposedAt": "2026-08-11T09:00:00.000Z",
+        "outcomes": [
+          {
+            "classifiedOutcome": {
+              "schemaVersion": "classified-outcome/v1",
+              "version": "outcome/1",
+              "tenantId": "11111111-1111-4111-8111-111111111111",
+              "sourceEventId": "event-development-1",
+              "sourceEventFingerprint": "0000000000000000000000000000000000000000000000000000000000000001",
+              "leadId": "22222222-2222-4222-8222-222222222222",
+              "contactId": "33333333-3333-4333-8333-333333333333",
+              "channel": "linkedin",
+              "sourceOutcomeType": "REPLIED",
+              "outcomeType": "POSITIVE_REPLY",
+              "intentSignal": "POSITIVE",
+              "language": "und",
+              "stopSequenceSignal": "UNKNOWN",
+              "confidence": 1,
+              "observedAt": "2026-08-12T09:00:00.000Z",
+              "evidenceIds": [
+                "evidence-development-1"
+              ],
+              "reviewRequired": false,
+              "reviewReasonCodes": [],
+              "fingerprint": "be16aad59da380c900cd4eb6254a88f8d3e819af0dafdb52d95fcfe8801b2625"
+            },
+            "schemaVersion": "classified-outcome/v1",
+            "version": "outcome/1",
+            "fingerprint": "be16aad59da380c900cd4eb6254a88f8d3e819af0dafdb52d95fcfe8801b2625",
+            "outcomeType": "POSITIVE_REPLY",
+            "observedAt": "2026-08-12T09:00:00.000Z",
+            "reviewResolution": "NOT_REQUIRED"
+          }
+        ],
+        "dimensions": {
+          "productProfile": {
+            "value": "profile-a",
+            "version": "profile/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "buyerSegment": {
+            "value": "segment-a",
+            "version": "segment/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "scoreBand": {
+            "value": "score-high",
+            "version": "score/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "evidenceQualityBand": {
+            "value": "evidence-high",
+            "version": "evidence/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "offer": {
+            "value": "offer-a",
+            "version": "offer/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "contentVariant": {
+            "value": "content-a",
+            "version": "content/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "sequenceStep": {
+            "value": "step-1",
+            "version": "sequence/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "channel": {
+            "value": "linkedin",
+            "version": "channel/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "scheduleBucket": {
+            "value": "weekday-am",
+            "version": "schedule/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "approval": {
+          "id": "approval-1",
+          "version": "approval/1",
+          "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "send": {
+          "id": "send-1",
+          "version": "send/1",
+          "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "evidenceIds": [
+          "evidence-development-1"
+        ],
+        "evidenceRefs": [
+          {
+            "id": "evidence-development-1",
+            "tenantId": "11111111-1111-4111-8111-111111111111",
+            "referenceKind": "interaction_event",
+            "sourceType": "interaction_event",
+            "sourceId": "event-development-1",
+            "claim": "Synthetic attributed outcome evidence.",
+            "capturedAt": "2026-08-12T10:00:00.000Z",
+            "confidence": 1
+          }
+        ]
+      },
+      {
+        "exposureId": "exposure-development-2",
+        "leadId": "22222222-2222-4222-8222-222222222222",
+        "contactId": "33333333-3333-4333-8333-333333333333",
+        "exposedAt": "2026-08-11T09:00:00.000Z",
+        "outcomes": [
+          {
+            "classifiedOutcome": {
+              "schemaVersion": "classified-outcome/v1",
+              "version": "outcome/1",
+              "tenantId": "11111111-1111-4111-8111-111111111111",
+              "sourceEventId": "event-development-2",
+              "sourceEventFingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+              "leadId": "22222222-2222-4222-8222-222222222222",
+              "contactId": "33333333-3333-4333-8333-333333333333",
+              "channel": "linkedin",
+              "sourceOutcomeType": "REPLIED",
+              "outcomeType": "POSITIVE_REPLY",
+              "intentSignal": "POSITIVE",
+              "language": "und",
+              "stopSequenceSignal": "UNKNOWN",
+              "confidence": 1,
+              "observedAt": "2026-08-12T09:00:00.000Z",
+              "evidenceIds": [
+                "evidence-development-2"
+              ],
+              "reviewRequired": false,
+              "reviewReasonCodes": [],
+              "fingerprint": "aaf0305195d74b3be3a1c6c18ec88ef6e234a8136b68bb2492f5c190afc5f2e7"
+            },
+            "schemaVersion": "classified-outcome/v1",
+            "version": "outcome/1",
+            "fingerprint": "aaf0305195d74b3be3a1c6c18ec88ef6e234a8136b68bb2492f5c190afc5f2e7",
+            "outcomeType": "POSITIVE_REPLY",
+            "observedAt": "2026-08-12T09:00:00.000Z",
+            "reviewResolution": "NOT_REQUIRED"
+          }
+        ],
+        "dimensions": {
+          "productProfile": {
+            "value": "profile-a",
+            "version": "profile/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "buyerSegment": {
+            "value": "segment-a",
+            "version": "segment/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "scoreBand": {
+            "value": "score-high",
+            "version": "score/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "evidenceQualityBand": {
+            "value": "evidence-high",
+            "version": "evidence/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "offer": {
+            "value": "offer-a",
+            "version": "offer/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "contentVariant": {
+            "value": "content-a",
+            "version": "content/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "sequenceStep": {
+            "value": "step-1",
+            "version": "sequence/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "channel": {
+            "value": "linkedin",
+            "version": "channel/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "scheduleBucket": {
+            "value": "weekday-am",
+            "version": "schedule/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "approval": {
+          "id": "approval-2",
+          "version": "approval/1",
+          "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "send": {
+          "id": "send-2",
+          "version": "send/1",
+          "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "evidenceIds": [
+          "evidence-development-2"
+        ],
+        "evidenceRefs": [
+          {
+            "id": "evidence-development-2",
+            "tenantId": "11111111-1111-4111-8111-111111111111",
+            "referenceKind": "interaction_event",
+            "sourceType": "interaction_event",
+            "sourceId": "event-development-2",
+            "claim": "Synthetic attributed outcome evidence.",
+            "capturedAt": "2026-08-12T10:00:00.000Z",
+            "confidence": 1
+          }
+        ]
+      },
+      {
+        "exposureId": "exposure-development-3",
+        "leadId": "22222222-2222-4222-8222-222222222222",
+        "contactId": "33333333-3333-4333-8333-333333333333",
+        "exposedAt": "2026-08-11T09:00:00.000Z",
+        "outcomes": [
+          {
+            "classifiedOutcome": {
+              "schemaVersion": "classified-outcome/v1",
+              "version": "outcome/1",
+              "tenantId": "11111111-1111-4111-8111-111111111111",
+              "sourceEventId": "event-development-3",
+              "sourceEventFingerprint": "0000000000000000000000000000000000000000000000000000000000000003",
+              "leadId": "22222222-2222-4222-8222-222222222222",
+              "contactId": "33333333-3333-4333-8333-333333333333",
+              "channel": "email",
+              "sourceOutcomeType": "NO_RESPONSE",
+              "outcomeType": "NO_RESPONSE",
+              "intentSignal": "NOT_APPLICABLE",
+              "language": "und",
+              "stopSequenceSignal": "UNKNOWN",
+              "confidence": 1,
+              "observedAt": "2026-08-12T09:00:00.000Z",
+              "evidenceIds": [
+                "evidence-development-3"
+              ],
+              "reviewRequired": false,
+              "reviewReasonCodes": [],
+              "fingerprint": "f95cce7af0b99ac5ab13e311a389ed5429f4fbf1cdf48dc8edca006551ae21f8"
+            },
+            "schemaVersion": "classified-outcome/v1",
+            "version": "outcome/1",
+            "fingerprint": "f95cce7af0b99ac5ab13e311a389ed5429f4fbf1cdf48dc8edca006551ae21f8",
+            "outcomeType": "NO_RESPONSE",
+            "observedAt": "2026-08-12T09:00:00.000Z",
+            "reviewResolution": "NOT_REQUIRED"
+          }
+        ],
+        "dimensions": {
+          "productProfile": {
+            "value": "profile-a",
+            "version": "profile/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "buyerSegment": {
+            "value": "segment-a",
+            "version": "segment/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "scoreBand": {
+            "value": "score-high",
+            "version": "score/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "evidenceQualityBand": {
+            "value": "evidence-high",
+            "version": "evidence/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "offer": {
+            "value": "offer-a",
+            "version": "offer/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "contentVariant": {
+            "value": "content-a",
+            "version": "content/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "sequenceStep": {
+            "value": "step-1",
+            "version": "sequence/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "channel": {
+            "value": "email",
+            "version": "channel/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "scheduleBucket": {
+            "value": "weekday-am",
+            "version": "schedule/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "approval": {
+          "id": "approval-3",
+          "version": "approval/1",
+          "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "send": {
+          "id": "send-3",
+          "version": "send/1",
+          "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "evidenceIds": [
+          "evidence-development-3"
+        ],
+        "evidenceRefs": [
+          {
+            "id": "evidence-development-3",
+            "tenantId": "11111111-1111-4111-8111-111111111111",
+            "referenceKind": "interaction_event",
+            "sourceType": "interaction_event",
+            "sourceId": "event-development-3",
+            "claim": "Synthetic attributed outcome evidence.",
+            "capturedAt": "2026-08-12T10:00:00.000Z",
+            "confidence": 1
+          }
+        ]
+      },
+      {
+        "exposureId": "exposure-development-4",
+        "leadId": "22222222-2222-4222-8222-222222222222",
+        "contactId": "33333333-3333-4333-8333-333333333333",
+        "exposedAt": "2026-08-11T09:00:00.000Z",
+        "outcomes": [
+          {
+            "classifiedOutcome": {
+              "schemaVersion": "classified-outcome/v1",
+              "version": "outcome/1",
+              "tenantId": "11111111-1111-4111-8111-111111111111",
+              "sourceEventId": "event-development-4",
+              "sourceEventFingerprint": "0000000000000000000000000000000000000000000000000000000000000004",
+              "leadId": "22222222-2222-4222-8222-222222222222",
+              "contactId": "33333333-3333-4333-8333-333333333333",
+              "channel": "email",
+              "sourceOutcomeType": "NO_RESPONSE",
+              "outcomeType": "NO_RESPONSE",
+              "intentSignal": "NOT_APPLICABLE",
+              "language": "und",
+              "stopSequenceSignal": "UNKNOWN",
+              "confidence": 1,
+              "observedAt": "2026-08-12T09:00:00.000Z",
+              "evidenceIds": [
+                "evidence-development-4"
+              ],
+              "reviewRequired": false,
+              "reviewReasonCodes": [],
+              "fingerprint": "58eb577143fccff593a0e9c9d3c21671d860060c55540d3b7357e29279bff6e4"
+            },
+            "schemaVersion": "classified-outcome/v1",
+            "version": "outcome/1",
+            "fingerprint": "58eb577143fccff593a0e9c9d3c21671d860060c55540d3b7357e29279bff6e4",
+            "outcomeType": "NO_RESPONSE",
+            "observedAt": "2026-08-12T09:00:00.000Z",
+            "reviewResolution": "NOT_REQUIRED"
+          }
+        ],
+        "dimensions": {
+          "productProfile": {
+            "value": "profile-a",
+            "version": "profile/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "buyerSegment": {
+            "value": "segment-a",
+            "version": "segment/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "scoreBand": {
+            "value": "score-high",
+            "version": "score/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "evidenceQualityBand": {
+            "value": "evidence-high",
+            "version": "evidence/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "offer": {
+            "value": "offer-a",
+            "version": "offer/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "contentVariant": {
+            "value": "content-a",
+            "version": "content/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "sequenceStep": {
+            "value": "step-1",
+            "version": "sequence/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "channel": {
+            "value": "email",
+            "version": "channel/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          "scheduleBucket": {
+            "value": "weekday-am",
+            "version": "schedule/1",
+            "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        "approval": {
+          "id": "approval-4",
+          "version": "approval/1",
+          "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "send": {
+          "id": "send-4",
+          "version": "send/1",
+          "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "evidenceIds": [
+          "evidence-development-4"
+        ],
+        "evidenceRefs": [
+          {
+            "id": "evidence-development-4",
+            "tenantId": "11111111-1111-4111-8111-111111111111",
+            "referenceKind": "interaction_event",
+            "sourceType": "interaction_event",
+            "sourceId": "event-development-4",
+            "claim": "Synthetic attributed outcome evidence.",
+            "capturedAt": "2026-08-12T10:00:00.000Z",
+            "confidence": 1
+          }
+        ]
+      }
+    ]
+  },
+  "evidenceRefs": [
+    {
+      "id": "evidence-development-1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "interaction_event",
+      "sourceType": "interaction_event",
+      "sourceId": "event-development-1",
+      "claim": "Synthetic attributed outcome evidence.",
+      "capturedAt": "2026-08-12T10:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-development-2",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "interaction_event",
+      "sourceType": "interaction_event",
+      "sourceId": "event-development-2",
+      "claim": "Synthetic attributed outcome evidence.",
+      "capturedAt": "2026-08-12T10:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-development-3",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "interaction_event",
+      "sourceType": "interaction_event",
+      "sourceId": "event-development-3",
+      "claim": "Synthetic attributed outcome evidence.",
+      "capturedAt": "2026-08-12T10:00:00.000Z",
+      "confidence": 1
+    },
+    {
+      "id": "evidence-development-4",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "interaction_event",
+      "sourceType": "interaction_event",
+      "sourceId": "event-development-4",
+      "claim": "Synthetic attributed outcome evidence.",
+      "capturedAt": "2026-08-12T10:00:00.000Z",
+      "confidence": 1
+    }
+  ]
+}

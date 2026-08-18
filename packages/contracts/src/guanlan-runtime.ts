@@ -9,6 +9,7 @@ import {
 } from './agent-runtime.js'
 import {
   buyerSearchStrategySchema,
+  deduplicationKeySchema,
   marketBriefSchema,
   marketSignalChangeProposalSchema,
 } from './market-search.js'
@@ -118,6 +119,9 @@ const designPolicySchema = z.object({
   freshnessWindowDays: z.number().int().nonnegative().max(3_650),
   requiredEvidenceTypes: z.array(textSchema).max(100).default([]),
   minimumEvidenceRefs: z.number().int().nonnegative().max(500).default(0),
+  // Optional caller-selected company deduplication keys. When omitted the
+  // compiler defaults to DOMAIN with a domainless fallback.
+  deduplicationKeys: z.array(deduplicationKeySchema).min(1).max(20).optional(),
 }).strict()
 
 const designInputSchema = baseInput.extend({

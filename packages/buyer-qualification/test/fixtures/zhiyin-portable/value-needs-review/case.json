@@ -3,7 +3,7 @@
   "caseId": "zhiyin-value-needs-review",
   "agentId": "zhiyin",
   "skillId": "zhiyin/form-value-hypothesis",
-  "moduleVersion": "zhiyin-portable-module/1",
+  "moduleVersion": "zhiyin-portable-module/2",
   "contractVersion": "zhiyin-runtime/1",
   "context": {
     "tenantId": "11111111-1111-4111-8111-111111111111",

@@ -11,6 +11,10 @@
     "lint": "eslint src"
   },
   "dependencies": {
-    "@aivoya/contracts": "0.0.0"
+    "@aivoya/contracts": "0.0.0",
+    "nodemailer": "^9.0.3"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "^8.0.1"
   }
 }

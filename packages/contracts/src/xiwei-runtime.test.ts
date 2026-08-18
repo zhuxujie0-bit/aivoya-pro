@@ -150,6 +150,19 @@ function bundleArtifactRef() {
   } as const
 }
 
+function persistedBundleArtifactRef(overrides: Record<string, unknown> = {}) {
+  return {
+    ...bundleArtifactRef(),
+    producer: {
+      artifactRowId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      agentRunId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      agentSkillRunId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      contentFingerprint: FINGERPRINT,
+    },
+    ...overrides,
+  }
+}
+
 function profileArtifactRef() {
   return {
     artifactId: 'artifact-profile-1',
@@ -157,6 +170,7 @@ function profileArtifactRef() {
     schemaVersion: 'product-qualification-profile-v2-2/1',
     version: 'profile/2026-08-13',
     fingerprint: OTHER_FINGERPRINT,
+    profileVersionId: PROFILE_VERSION_ID,
   } as const
 }
 
@@ -201,7 +215,7 @@ const EXTRACT_DATA = {
 const BUILD_DATA = {
   operation: 'build-product-profile',
   productId: PRODUCT_ID,
-  evidenceBundle: bundleArtifactRef(),
+  evidenceBundle: persistedBundleArtifactRef(),
   targetProfileVersion: 'profile/2026-08-13',
   effectiveAt: LATER,
   reviewPolicy: 'AUTO_COMMIT_IF_UNAMBIGUOUS',
@@ -211,7 +225,7 @@ const REFRESH_DATA = {
   operation: 'refresh-product-profile',
   productId: PRODUCT_ID,
   predecessor: predecessorRef(),
-  evidenceBundles: [bundleArtifactRef()],
+  evidenceBundles: [persistedBundleArtifactRef()],
   targetProfileVersion: 'profile/2026-08-13',
   effectiveAt: LATER,
   reviewPolicy: 'PROPOSE_ONLY',
@@ -690,20 +704,33 @@ describe('xiwei skill data schemas', () => {
     expect(() => xiweiRefreshDataSchema.parse({
       ...REFRESH_DATA,
       evidenceBundles: Array.from({ length: 21 }, (_, index) => ({
-        ...bundleArtifactRef(),
+        ...persistedBundleArtifactRef(),
         artifactId: `artifact-bundle-${index}`,
       })),
     })).toThrow()
+    const persistedRecalibrationRef = {
+      artifactId: 'artifact-recal-1',
+      artifactType: 'approved_recalibration',
+      schemaVersion: 'xiwei-approved-recalibration/1',
+      version: 'recal/1',
+      fingerprint: FINGERPRINT,
+      producer: {
+        artifactRowId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        agentRunId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        agentSkillRunId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        contentFingerprint: FINGERPRINT,
+      },
+    }
     expect(xiweiRefreshDataSchema.parse({
       ...REFRESH_DATA,
-      approvedRecalibration: {
-        artifactId: 'artifact-recal-1',
-        artifactType: 'approved_recalibration',
-        schemaVersion: 'xiwei-approved-recalibration/1',
-        version: 'recal/1',
-        fingerprint: FINGERPRINT,
-      },
+      approvedRecalibration: persistedRecalibrationRef,
     }).approvedRecalibration?.artifactType).toBe('approved_recalibration')
+    // The persisted producer binding is mandatory on input, exactly like the
+    // persisted evidence bundle reference.
+    expect(() => xiweiRefreshDataSchema.parse({
+      ...REFRESH_DATA,
+      approvedRecalibration: { ...persistedRecalibrationRef, producer: undefined },
+    })).toThrow()
     expect(() => xiweiRefreshDataSchema.parse({
       ...REFRESH_DATA,
       approvedRecalibration: bundleArtifactRef(),
@@ -713,16 +740,16 @@ describe('xiwei skill data schemas', () => {
   it('rejects duplicate refresh evidence bundle artifact identities', () => {
     expect(() => xiweiRefreshDataSchema.parse({
       ...REFRESH_DATA,
-      evidenceBundles: [bundleArtifactRef(), bundleArtifactRef()],
+      evidenceBundles: [persistedBundleArtifactRef(), persistedBundleArtifactRef()],
     })).toThrow()
     // same artifact identity with a conflicting version/fingerprint claim is still a duplicate
     expect(() => xiweiRefreshDataSchema.parse({
       ...REFRESH_DATA,
-      evidenceBundles: [bundleArtifactRef(), { ...bundleArtifactRef(), fingerprint: OTHER_FINGERPRINT }],
+      evidenceBundles: [persistedBundleArtifactRef(), persistedBundleArtifactRef({ fingerprint: OTHER_FINGERPRINT })],
     })).toThrow()
     expect(xiweiRefreshDataSchema.parse({
       ...REFRESH_DATA,
-      evidenceBundles: [bundleArtifactRef(), { ...bundleArtifactRef(), artifactId: 'artifact-bundle-2' }],
+      evidenceBundles: [persistedBundleArtifactRef(), persistedBundleArtifactRef({ artifactId: 'artifact-bundle-2' })],
     }).evidenceBundles).toHaveLength(2)
   })
 })

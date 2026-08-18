@@ -218,6 +218,11 @@ const SECRET_ASSIGNMENT_PATTERN = new RegExp(
     'secret',
     'token',
     'credentials?',
+    // An idempotency key is not a credential, but an error message is exactly
+    // what ends up in a log, and a leaked key lets someone suppress or forge the
+    // retry it guards. Redacted in message text only — `idempotencyKeyHash` is a
+    // legitimate artifact field, so the object-key patterns stay untouched.
+    'idempotency[-_]?key',
     'provider[-_]?payload',
     'raw[-_]?provider[-_]?response',
     'raw[-_]?prompt',

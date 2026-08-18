@@ -256,17 +256,21 @@ export type XiweiArtifactRef = z.infer<typeof xiweiArtifactRefSchema>
 
 /**
  * Exact PostgreSQL provenance required when Xiwei consumes a persisted
- * evidence bundle. The portable artifact identity remains provider-neutral;
+ * upstream artifact. The portable artifact identity remains provider-neutral;
  * this input-only extension prevents the database adapter from guessing a
  * producer from a logical artifact tuple.
  */
+export const xiweiArtifactProducerSchema = z.object({
+  artifactRowId: z.string().uuid(),
+  agentRunId: z.string().uuid(),
+  agentSkillRunId: z.string().uuid(),
+  contentFingerprint: sha256Schema,
+}).strict()
+
+export type XiweiArtifactProducer = z.infer<typeof xiweiArtifactProducerSchema>
+
 export const xiweiPersistedEvidenceBundleArtifactRefSchema = xiweiArtifactRefSchema.extend({
-  producer: z.object({
-    artifactRowId: z.string().uuid(),
-    agentRunId: z.string().uuid(),
-    agentSkillRunId: z.string().uuid(),
-    contentFingerprint: sha256Schema,
-  }).strict(),
+  producer: xiweiArtifactProducerSchema,
 }).strict()
 
 export type XiweiPersistedEvidenceBundleArtifactRef = z.infer<
@@ -293,7 +297,7 @@ export const xiweiEvidenceBundleArtifactRefSchema = exactArtifactRef(
 export const xiweiProfileRefArtifactRefSchema = exactArtifactRef(
   'product_qualification_profile_ref',
   XIWEI_PROFILE_REF_SCHEMA_VERSION,
-)
+).extend({ profileVersionId: z.string().uuid() }).strict()
 export const xiweiProfileProposalArtifactRefSchema = exactArtifactRef(
   'product_profile_proposal',
   XIWEI_PROFILE_PROPOSAL_SCHEMA_VERSION,
@@ -306,6 +310,21 @@ export const xiweiApprovedRecalibrationArtifactRefSchema = exactArtifactRef(
   'approved_recalibration',
   XIWEI_APPROVED_RECALIBRATION_SCHEMA_VERSION,
 )
+
+/**
+ * Input-only PostgreSQL binding for a persisted approved recalibration,
+ * mirroring the persisted evidence bundle reference: the producer pins the
+ * exact artifact row while the portable artifact identity stays
+ * provider-neutral for proposals and replay.
+ */
+export const xiweiPersistedApprovedRecalibrationArtifactRefSchema =
+  xiweiApprovedRecalibrationArtifactRefSchema.extend({
+    producer: xiweiArtifactProducerSchema,
+  }).strict()
+
+export type XiweiPersistedApprovedRecalibrationArtifactRef = z.infer<
+  typeof xiweiPersistedApprovedRecalibrationArtifactRefSchema
+>
 
 export const xiweiProfileVersionRefSchema = z.object({
   profileVersionId: z.string().uuid(),
@@ -646,6 +665,7 @@ export const xiweiProfileDiffSchema = z.object({
 
 export type XiweiProfileDiff = z.infer<typeof xiweiProfileDiffSchema>
 
+// --- Completed profile artifact payload (shared downstream contract) ---
 
 /**
  * Adapter identity stamped into every completed profile store payload written
@@ -816,7 +836,7 @@ export type XiweiExtractData = z.infer<typeof xiweiExtractDataSchema>
 export const xiweiBuildDataSchema = z.object({
   operation: z.literal('build-product-profile'),
   productId: z.string().uuid(),
-  evidenceBundle: xiweiEvidenceBundleArtifactRefSchema,
+  evidenceBundle: xiweiPersistedEvidenceBundleArtifactRefSchema,
   targetProfileVersion: opaqueVersionSchema,
   effectiveAt: agentDateTimeSchema,
   reviewPolicy: xiweiReviewPolicySchema,
@@ -827,11 +847,11 @@ export const xiweiRefreshDataSchema = z.object({
   operation: z.literal('refresh-product-profile'),
   productId: z.string().uuid(),
   predecessor: xiweiProfileVersionRefSchema,
-  evidenceBundles: z.array(xiweiEvidenceBundleArtifactRefSchema).min(1).max(20),
+  evidenceBundles: z.array(xiweiPersistedEvidenceBundleArtifactRefSchema).min(1).max(20),
   targetProfileVersion: opaqueVersionSchema,
   effectiveAt: agentDateTimeSchema,
   reviewPolicy: xiweiReviewPolicySchema,
-  approvedRecalibration: xiweiApprovedRecalibrationArtifactRefSchema.optional(),
+  approvedRecalibration: xiweiPersistedApprovedRecalibrationArtifactRefSchema.optional(),
 }).strict().superRefine((data, ctx) => {
   refineUniqueArtifactIdentities(data.evidenceBundles, 'evidenceBundles', ctx)
 })

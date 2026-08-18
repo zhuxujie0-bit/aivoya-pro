@@ -16,3 +16,10 @@ data/
 .whatsapp-sessions/
 .linkedin-attachments/
 .wwebjs_cache/
+
+# macOS leaves numbered copies behind when two processes write the same path at once — a worktree
+# setup racing itself produced "node_modules 2" and "node_modules 3" here. They are junk, but an
+# unignored path is one `git add -A` away from being committed. Kept narrow on purpose: a broad
+# "* [0-9]" would hide real files whose names happen to end in a digit.
+node_modules [0-9]
+node_modules [0-9][0-9]

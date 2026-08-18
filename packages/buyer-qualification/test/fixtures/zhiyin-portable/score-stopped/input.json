@@ -6,7 +6,7 @@
     "agentRunId": "33333333-3333-4333-8333-333333333333",
     "skillRunId": "44444444-4444-4444-8444-444444444444",
     "productProfileVersion": "profile/2026-08-01",
-    "productProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "productProfileFingerprint": "3cebd134c100151218605e1ea189f51276ad71aa13d7ba5ad7c636d6b3578533",
     "idempotencyKey": "zhiyin-score-fixture",
     "asOf": "2026-08-14T00:00:00.000Z"
   },
@@ -16,8 +16,8 @@
       "artifactType": "product_qualification_profile_ref",
       "schemaVersion": "product-qualification-profile-v2-2/1",
       "version": "profile/2026-08-01",
-      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "contentFingerprint": "f2cd65c32c398fbe65084bd937f19771c25949d965f487b7c1c83ca33fdd43e3",
+      "fingerprint": "3cebd134c100151218605e1ea189f51276ad71aa13d7ba5ad7c636d6b3578533",
+      "contentFingerprint": "46e7325f98aa97bbd6899d5a7f5380cccdcb07917fc6f0ff935380ebf02bb33f",
       "tenantId": "11111111-1111-4111-8111-111111111111",
       "entityId": "product-1",
       "effectiveAt": "2026-08-01T00:00:00.000Z"
@@ -28,35 +28,257 @@
       "productId": "product-1",
       "profileVersionId": "55555555-5555-4555-8555-555555555555",
       "profileVersion": "profile/2026-08-01",
-      "profileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "profileFingerprint": "3cebd134c100151218605e1ea189f51276ad71aa13d7ba5ad7c636d6b3578533",
       "semanticFingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
       "effectiveAt": "2026-08-01T00:00:00.000Z",
       "profile": {
+        "tenantId": "11111111-1111-4111-8111-111111111111",
         "productId": "product-1",
-        "profileVersion": "profile/2026-08-01"
+        "profileVersion": "profile/2026-08-01",
+        "identity": {
+          "canonicalName": {
+            "state": "OBSERVED",
+            "value": "industrial bearing",
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "aliases": {
+            "state": "OBSERVED",
+            "value": [],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "productFamilies": {
+            "state": "OBSERVED",
+            "value": [],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "hsCodes": {
+            "state": "OBSERVED",
+            "value": [
+              "848210"
+            ],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "applications": {
+            "state": "OBSERVED",
+            "value": [
+              "industrial motion"
+            ],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "industries": {
+            "state": "OBSERVED",
+            "value": [
+              "industrial equipment"
+            ],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          }
+        },
+        "capabilities": {
+          "certifications": {
+            "state": "OBSERVED",
+            "value": [
+              "iso 9001"
+            ],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "materials": {
+            "state": "NOT_APPLICABLE",
+            "evidenceRefs": [],
+            "reason": "Material is not separately scored."
+          },
+          "specifications": {
+            "state": "NOT_APPLICABLE",
+            "evidenceRefs": [],
+            "reason": "Specifications are not separately scored."
+          },
+          "oem": {
+            "state": "NOT_APPLICABLE",
+            "evidenceRefs": [],
+            "reason": "OEM is not applicable."
+          },
+          "odm": {
+            "state": "NOT_APPLICABLE",
+            "evidenceRefs": [],
+            "reason": "ODM is not applicable."
+          },
+          "privateLabel": {
+            "state": "NOT_APPLICABLE",
+            "evidenceRefs": [],
+            "reason": "Private label is not applicable."
+          },
+          "customization": {
+            "state": "NOT_APPLICABLE",
+            "evidenceRefs": [],
+            "reason": "Customization is not applicable."
+          }
+        },
+        "commercial": {
+          "minimumOrderQuantity": {
+            "state": "OBSERVED",
+            "value": 100,
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "viableOrderSize": {
+            "state": "NOT_APPLICABLE",
+            "evidenceRefs": [],
+            "reason": "Viable range is not separately scored."
+          },
+          "annualCapacity": {
+            "state": "OBSERVED",
+            "value": 100000,
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "leadTimeDays": {
+            "state": "NOT_APPLICABLE",
+            "evidenceRefs": [],
+            "reason": "Lead time is not separately scored."
+          }
+        },
+        "markets": {
+          "targetCountries": {
+            "state": "OBSERVED",
+            "value": [
+              "US"
+            ],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "excludedCountries": {
+            "state": "OBSERVED",
+            "value": [],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "targetRegions": {
+            "state": "NOT_APPLICABLE",
+            "evidenceRefs": [],
+            "reason": "Country targeting is explicit."
+          }
+        },
+        "buyerTargeting": {
+          "preferredArchetypes": {
+            "state": "OBSERVED",
+            "value": [
+              "distributor"
+            ],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "acceptableArchetypes": {
+            "state": "OBSERVED",
+            "value": [],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "excludedArchetypes": {
+            "state": "OBSERVED",
+            "value": [
+              "consumer"
+            ],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          }
+        },
+        "disqualifiers": {
+          "mandatoryCertifications": {
+            "state": "OBSERVED",
+            "value": [
+              "iso 9001"
+            ],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "unsupportedMarkets": {
+            "state": "OBSERVED",
+            "value": [],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "incompatibleBuyerTypes": {
+            "state": "OBSERVED",
+            "value": [
+              "consumer"
+            ],
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "reason": "Directly supported by structured evidence."
+          },
+          "other": {
+            "state": "NOT_APPLICABLE",
+            "evidenceRefs": [],
+            "reason": "No other disqualifier applies."
+          }
+        },
+        "evidenceRefs": [
+          "ev-1"
+        ],
+        "unstructuredEvidenceRefs": [],
+        "profileFingerprint": "3cebd134c100151218605e1ea189f51276ad71aa13d7ba5ad7c636d6b3578533"
       },
       "evidence": [],
       "evidenceRefs": [],
       "sourceBundles": []
     },
     "companyIdentityRef": {
-      "artifactId": "verified-company-identity:eb9ed49cd136acb0",
+      "artifactId": "verified-company-identity:66994aef21a4d28a",
       "artifactType": "verified_company_identity",
       "schemaVersion": "verified-company-identity/v1",
       "version": "1.0.0",
-      "fingerprint": "eb9ed49cd136acb01f4739c1942737843dbad7db9fa55049e802fe1753e2d0dd",
-      "contentFingerprint": "eb9ed49cd136acb01f4739c1942737843dbad7db9fa55049e802fe1753e2d0dd",
+      "fingerprint": "66994aef21a4d28a9b2f898efc3e75358e03373a3584501c62baeaef857031d4",
+      "contentFingerprint": "66994aef21a4d28a9b2f898efc3e75358e03373a3584501c62baeaef857031d4",
       "tenantId": "11111111-1111-4111-8111-111111111111",
       "entityId": "company-1",
       "evaluatedAt": "2026-08-12T00:00:00.000Z"
     },
     "companyIdentityArtifact": {
-      "artifactId": "verified-company-identity:eb9ed49cd136acb0",
+      "artifactId": "verified-company-identity:66994aef21a4d28a",
       "artifactType": "verified_company_identity",
       "schemaVersion": "verified-company-identity/v1",
       "version": "1.0.0",
-      "fingerprint": "eb9ed49cd136acb01f4739c1942737843dbad7db9fa55049e802fe1753e2d0dd",
-      "contentFingerprint": "eb9ed49cd136acb01f4739c1942737843dbad7db9fa55049e802fe1753e2d0dd",
+      "fingerprint": "66994aef21a4d28a9b2f898efc3e75358e03373a3584501c62baeaef857031d4",
+      "contentFingerprint": "66994aef21a4d28a9b2f898efc3e75358e03373a3584501c62baeaef857031d4",
       "tenantId": "11111111-1111-4111-8111-111111111111",
       "entityId": "company-1",
       "candidateId": "candidate-1",
@@ -67,134 +289,161 @@
       "scoringModelVersion": "qualification-v2.1/2.1.0",
       "scoringModelFingerprint": "83a8e56d3168bd2067486ff22a71e98b246b63daa2d1508bad03c2a382556be7",
       "evaluation": {
-        "identityStrength": 90,
-        "evidenceCoverage": 100,
-        "evidenceConfidence": 90,
+        "identityStrength": null,
+        "evidenceCoverage": 0,
+        "evidenceConfidence": 0,
         "components": [
           {
             "key": "provider_identifiers",
-            "state": "OBSERVED",
-            "score": 10,
-            "maxScore": 10,
-            "coverage": 100,
-            "confidence": 90,
-            "evidenceRefs": [
-              "ev-1"
+            "state": "STALE",
+            "score": null,
+            "maxScore": 15,
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [
+              {
+                "id": "ev-1",
+                "reason": "EXPIRED"
+              }
             ],
-            "ignoredEvidence": [],
-            "explanation": "Observed identity fixture."
+            "explanation": "Stable provider identifiers."
           },
           {
             "key": "name_agreement",
-            "state": "OBSERVED",
-            "score": 10,
+            "state": "STALE",
+            "score": null,
             "maxScore": 10,
-            "coverage": 100,
-            "confidence": 90,
-            "evidenceRefs": [
-              "ev-1"
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [
+              {
+                "id": "ev-1",
+                "reason": "EXPIRED"
+              }
             ],
-            "ignoredEvidence": [],
-            "explanation": "Observed identity fixture."
+            "explanation": "Company name agreement."
           },
           {
             "key": "domain_agreement",
-            "state": "OBSERVED",
-            "score": 10,
-            "maxScore": 10,
-            "coverage": 100,
-            "confidence": 90,
-            "evidenceRefs": [
-              "ev-1"
+            "state": "STALE",
+            "score": null,
+            "maxScore": 20,
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [
+              {
+                "id": "ev-1",
+                "reason": "EXPIRED"
+              }
             ],
-            "ignoredEvidence": [],
-            "explanation": "Observed identity fixture."
+            "explanation": "Company domain agreement."
           },
           {
             "key": "phone_agreement",
-            "state": "OBSERVED",
-            "score": 10,
+            "state": "STALE",
+            "score": null,
             "maxScore": 10,
-            "coverage": 100,
-            "confidence": 90,
-            "evidenceRefs": [
-              "ev-1"
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [
+              {
+                "id": "ev-1",
+                "reason": "EXPIRED"
+              }
             ],
-            "ignoredEvidence": [],
-            "explanation": "Observed identity fixture."
+            "explanation": "Company phone agreement."
           },
           {
             "key": "address_agreement",
-            "state": "OBSERVED",
-            "score": 10,
+            "state": "STALE",
+            "score": null,
             "maxScore": 10,
-            "coverage": 100,
-            "confidence": 90,
-            "evidenceRefs": [
-              "ev-1"
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [
+              {
+                "id": "ev-1",
+                "reason": "EXPIRED"
+              }
             ],
-            "ignoredEvidence": [],
-            "explanation": "Observed identity fixture."
+            "explanation": "Company address agreement."
           },
           {
             "key": "geography_agreement",
-            "state": "OBSERVED",
-            "score": 10,
-            "maxScore": 10,
-            "coverage": 100,
-            "confidence": 90,
-            "evidenceRefs": [
-              "ev-1"
+            "state": "STALE",
+            "score": null,
+            "maxScore": 5,
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [
+              {
+                "id": "ev-1",
+                "reason": "EXPIRED"
+              }
             ],
-            "ignoredEvidence": [],
-            "explanation": "Observed identity fixture."
+            "explanation": "Company geography agreement."
           },
           {
             "key": "operating_status",
-            "state": "OBSERVED",
-            "score": 10,
-            "maxScore": 10,
-            "coverage": 100,
-            "confidence": 90,
-            "evidenceRefs": [
-              "ev-1"
+            "state": "STALE",
+            "score": null,
+            "maxScore": 15,
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [
+              {
+                "id": "ev-1",
+                "reason": "EXPIRED"
+              }
             ],
-            "ignoredEvidence": [],
-            "explanation": "Observed identity fixture."
+            "explanation": "Stored operating status."
           },
           {
             "key": "website_ownership",
-            "state": "OBSERVED",
-            "score": 10,
+            "state": "STALE",
+            "score": null,
             "maxScore": 10,
-            "coverage": 100,
-            "confidence": 90,
-            "evidenceRefs": [
-              "ev-1"
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [
+              {
+                "id": "ev-1",
+                "reason": "EXPIRED"
+              }
             ],
-            "ignoredEvidence": [],
-            "explanation": "Observed identity fixture."
+            "explanation": "Stored website ownership verification."
           },
           {
             "key": "business_category",
-            "state": "OBSERVED",
-            "score": 10,
-            "maxScore": 10,
-            "coverage": 100,
-            "confidence": 90,
-            "evidenceRefs": [
-              "ev-1"
+            "state": "STALE",
+            "score": null,
+            "maxScore": 5,
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [
+              {
+                "id": "ev-1",
+                "reason": "EXPIRED"
+              }
             ],
-            "ignoredEvidence": [],
-            "explanation": "Observed identity fixture."
+            "explanation": "Company business category."
           }
         ],
         "conflicts": [],
         "evidenceGaps": [],
-        "supportingEvidenceIds": [
+        "supportingEvidenceIds": [],
+        "ignoredEvidenceIds": [
           "ev-1"
         ],
-        "ignoredEvidenceIds": [],
         "unmappedFacts": [],
         "warnings": []
       },
@@ -208,7 +457,7 @@
       "companyId": "company-1",
       "productId": "product-1",
       "productQualificationProfileVersion": "profile/2026-08-01",
-      "productQualificationProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "productQualificationProfileFingerprint": "3cebd134c100151218605e1ea189f51276ad71aa13d7ba5ad7c636d6b3578533",
       "evaluatedAt": "2026-08-14T00:00:00.000Z",
       "evidence": [
         {
@@ -227,123 +476,201 @@
       "signals": {
         "buyerProductFit": {
           "productIdentity": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Exact normalized name, family, or HS-code equality is used.",
+            "impact": "HIGH",
+            "derivation": {
+              "ruleId": "qualification-v2.1/exact-product-identity",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "technicalCompatibility": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Mandatory certifications are compared by exact normalized value.",
+            "impact": "HIGH",
+            "derivation": {
+              "ruleId": "qualification-v2.1/mandatory-certification-match",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "applicationCompatibility": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "application compatibility uses exact normalized structured values.",
+            "impact": "MEDIUM",
+            "derivation": {
+              "ruleId": "qualification-v2.1/application-compatibility",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "buyerArchetype": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Only an explicit stored buyer type is compared; no website inference occurs.",
+            "impact": "HIGH",
+            "derivation": {
+              "ruleId": "qualification-v2.1/buyer-archetype",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "commercialCompatibility": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Known buyer order size is compared with known seller MOQ.",
+            "impact": "MEDIUM",
+            "derivation": {
+              "ruleId": "qualification-v2.1/moq-compatibility",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "operationalCompatibility": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Known destination and annual volume are checked against structured seller constraints.",
+            "impact": "HIGH",
+            "derivation": {
+              "ruleId": "qualification-v2.1/operational-compatibility",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "missingRequiredCapability": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 0,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "A hard failure requires known certification lists on both sides.",
+            "impact": "HIGH",
+            "derivation": {
+              "ruleId": "qualification-v2.1/missing-required-certification",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "excludedBuyerType": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 0,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "An excluded buyer type is a confirmed exact match.",
+            "impact": "HIGH",
+            "derivation": {
+              "ruleId": "qualification-v2.1/excluded-buyer-type",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "unsupportedMarket": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 0,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Only an explicit unsupported or excluded market match is disqualifying.",
+            "impact": "HIGH",
+            "derivation": {
+              "ruleId": "qualification-v2.1/unsupported-market",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "explicitProductMismatch": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 0,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "A mismatch is confirmed only when both structured sides are known.",
+            "impact": "HIGH",
+            "derivation": {
+              "ruleId": "qualification-v2.1/explicit-product-mismatch",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           }
         },
         "purchaseTiming": {
           "shipmentRecency": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Import recency uses caller-supplied evaluation time.",
+            "impact": "MEDIUM",
+            "derivation": {
+              "ruleId": "qualification-v2.1/shipment-recency",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "frequencyTrend": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Both current and previous structured shipment counts are required.",
+            "impact": "MEDIUM",
+            "derivation": {
+              "ruleId": "qualification-v2.1/frequency-trend",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "replenishmentCadence": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Cadence uses a stored interval.",
+            "impact": "LOW",
+            "derivation": {
+              "ruleId": "qualification-v2.1/replenishment-cadence",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "sourcingTrigger": {
             "state": "OBSERVED",
@@ -351,17 +678,23 @@
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
+            "explanation": "Stored sourcing trigger.",
             "impact": "MEDIUM"
           },
           "supplierChangePotential": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Explicit supplier additions and removals are used.",
+            "impact": "LOW",
+            "derivation": {
+              "ruleId": "qualification-v2.1/supplier-change",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           }
         },
         "companyIdentity": {
@@ -371,8 +704,8 @@
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Stable provider identifiers.",
+            "impact": "HIGH"
           },
           "nameAgreement": {
             "state": "OBSERVED",
@@ -380,8 +713,8 @@
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Company name agreement.",
+            "impact": "HIGH"
           },
           "domainAgreement": {
             "state": "OBSERVED",
@@ -389,8 +722,8 @@
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Company domain agreement.",
+            "impact": "HIGH"
           },
           "phoneAgreement": {
             "state": "OBSERVED",
@@ -398,7 +731,7 @@
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
+            "explanation": "Company phone agreement.",
             "impact": "MEDIUM"
           },
           "addressAgreement": {
@@ -407,7 +740,7 @@
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
+            "explanation": "Company address agreement.",
             "impact": "MEDIUM"
           },
           "geographyAgreement": {
@@ -416,7 +749,7 @@
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
+            "explanation": "Company geography agreement.",
             "impact": "MEDIUM"
           },
           "operatingStatus": {
@@ -425,8 +758,8 @@
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Stored operating status.",
+            "impact": "HIGH"
           },
           "websiteOwnership": {
             "state": "OBSERVED",
@@ -434,7 +767,7 @@
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
+            "explanation": "Stored website ownership verification.",
             "impact": "MEDIUM"
           },
           "businessCategory": {
@@ -443,39 +776,57 @@
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Company business category.",
+            "impact": "LOW"
           },
           "businessClosed": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 0,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Only an explicit closed status triggers the hard fact.",
+            "impact": "HIGH",
+            "derivation": {
+              "ruleId": "qualification-v2.1/business-closed",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "conflicts": []
         },
         "contactConfidence": {
           "present": true,
           "purchasingInfluence": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Deterministic purchasing-title terms are used.",
+            "impact": "HIGH",
+            "derivation": {
+              "ruleId": "qualification-v2.1/purchasing-role",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "seniority": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Deterministic seniority-title terms are used.",
+            "impact": "MEDIUM",
+            "derivation": {
+              "ruleId": "qualification-v2.1/seniority",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "employmentDomainMatch": {
             "state": "OBSERVED",
@@ -483,8 +834,8 @@
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Stored employment/domain verification.",
+            "impact": "HIGH"
           },
           "verifiedReachableChannels": {
             "state": "OBSERVED",
@@ -492,68 +843,291 @@
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Stored channel verification.",
+            "impact": "HIGH"
           },
           "freshness": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Contact freshness uses caller-supplied evaluation time.",
+            "impact": "MEDIUM",
+            "derivation": {
+              "ruleId": "qualification-v2.1/contact-freshness",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           },
           "corroboration": {
-            "state": "OBSERVED",
+            "state": "INFERRED",
             "value": 1,
             "evidenceIds": [
               "ev-1"
             ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "explanation": "Two independent stored sources receive full corroboration.",
+            "impact": "LOW",
+            "derivation": {
+              "ruleId": "qualification-v2.1/contact-corroboration",
+              "inputEvidenceIds": [
+                "ev-1"
+              ]
+            }
           }
         },
         "compliance": {
           "suppressed": {
-            "state": "OBSERVED",
-            "value": 0,
-            "evidenceIds": [
-              "ev-1"
-            ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "state": "UNKNOWN",
+            "evidenceIds": [],
+            "explanation": "No stored suppression record is present; absence is not consent.",
+            "impact": "LOW",
+            "suggestedEvidenceType": "suppression_status"
           },
           "hardBounce": {
-            "state": "OBSERVED",
-            "value": 0,
-            "evidenceIds": [
-              "ev-1"
-            ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "state": "UNKNOWN",
+            "evidenceIds": [],
+            "explanation": "No stored hard bounce record is present; absence is not consent.",
+            "impact": "LOW",
+            "suggestedEvidenceType": "hard bounce_status"
           },
           "complaint": {
-            "state": "OBSERVED",
-            "value": 0,
-            "evidenceIds": [
-              "ev-1"
-            ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "state": "UNKNOWN",
+            "evidenceIds": [],
+            "explanation": "No stored complaint record is present; absence is not consent.",
+            "impact": "LOW",
+            "suggestedEvidenceType": "complaint_status"
           },
           "prohibitedOutreach": {
-            "state": "OBSERVED",
-            "value": 0,
-            "evidenceIds": [
-              "ev-1"
-            ],
-            "explanation": "Observed fixture fact.",
-            "impact": "MEDIUM"
+            "state": "UNKNOWN",
+            "evidenceIds": [],
+            "explanation": "No stored prohibition record is present; absence is not consent.",
+            "impact": "LOW",
+            "suggestedEvidenceType": "outreach_permission_status"
           }
         }
       }
-    }
+    },
+    "buyer": {
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "buyerId": "buyer-1",
+      "company": {
+        "id": "company-1",
+        "name": {
+          "value": "Acme Bearings",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "domain": {
+          "value": "acme.example",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "phone": {
+          "value": "+1 555 0100",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "address": {
+          "value": "1 Main St",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "geography": {
+          "value": "US",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "category": {
+          "value": "distributor",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "buyerType": {
+          "value": "distributor",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "operatingStatus": {
+          "value": "operating",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "websiteOwned": {
+          "value": true,
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "providerIdentifiers": {
+          "value": [
+            "outscraper:1",
+            "importyeti:1"
+          ],
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "conflicts": []
+      },
+      "trade": {
+        "matchedProductNames": {
+          "value": [
+            "industrial bearing"
+          ],
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "matchedHsCodes": {
+          "value": [
+            "848210"
+          ],
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "applications": {
+          "value": [
+            "industrial motion"
+          ],
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "requiredCertifications": {
+          "value": [
+            "iso 9001"
+          ],
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "requiredMinimumOrderQuantity": {
+          "value": 500,
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "requiredAnnualVolume": {
+          "value": 10000,
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "destinationGeography": {
+          "value": "US",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "latestImportAt": {
+          "value": "2026-07-20T00:00:00.000Z",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "currentShipmentCount": {
+          "value": 24,
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "previousShipmentCount": {
+          "value": 16,
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "replenishmentCadenceDays": {
+          "value": 30,
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "sourcingTrigger": {
+          "value": true,
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "supplierAdditions": {
+          "value": 1,
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "supplierRemovals": {
+          "value": 1,
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        }
+      },
+      "contact": {
+        "id": "contact-1",
+        "title": {
+          "value": "Procurement Director",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "employmentDomainMatch": {
+          "value": true,
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "email": {
+          "value": "pat@acme.example",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "emailVerification": {
+          "value": "verified",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "verifiedAt": {
+          "value": "2026-08-01T00:00:00.000Z",
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        },
+        "sourceCount": {
+          "value": 2,
+          "evidenceKeys": [
+            "ev-1"
+          ]
+        }
+      },
+      "suppression": []
+    },
+    "sourceEvidence": [
+      {
+        "key": "ev-1",
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "canonicalId": "ev-1",
+        "providerId": "importyeti",
+        "sourceId": "source-ev-1",
+        "claim": "Fixture claim for ev-1.",
+        "capturedAt": "2026-08-10T00:00:00.000Z",
+        "expiresAt": "2026-01-01T00:00:00.000Z",
+        "confidence": 0.9,
+        "critical": false
+      }
+    ]
   },
   "evidenceRefs": [
     {

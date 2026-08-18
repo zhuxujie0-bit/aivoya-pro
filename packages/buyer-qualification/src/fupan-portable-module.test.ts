@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { access, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -22,8 +23,10 @@ import {
 } from '@aivoya/contracts'
 
 import {
+  FUPAN_ATTRIBUTE_PORTABLE_SKILL_ID,
   FUPAN_CLASSIFY_PORTABLE_MODULE_VERSION,
   FUPAN_CLASSIFY_PORTABLE_SKILL_ID,
+  FUPAN_RECALIBRATION_PORTABLE_SKILL_ID,
   createFupanPortableModule,
 } from './fupan-portable-module.js'
 
@@ -158,6 +161,36 @@ function registry() {
 }
 
 describe('Fupan Portable classify-outcome module', () => {
+  it('declares all three frozen Fupan Skills from one aligned module entry', () => {
+    expect(createFupanPortableModule().skillIds).toEqual([
+      FUPAN_CLASSIFY_PORTABLE_SKILL_ID,
+      FUPAN_ATTRIBUTE_PORTABLE_SKILL_ID,
+      FUPAN_RECALIBRATION_PORTABLE_SKILL_ID,
+    ])
+  })
+
+  it.each([
+    ['attribute-outcomes/completed', 'completed', 'outcomeAttribution'],
+    ['propose-recalibration/insufficient-sample', 'completed', 'recalibrationProposal'],
+  ] as const)('runs the checked-in portable case %s through the real registry and runner', async (fixture, status, dataKey) => {
+    const caseRoot = fileURLToPath(new URL(`../test/fixtures/fupan-portable/${fixture}/`, import.meta.url))
+    const outputRoot = await createOutputRoot()
+    const run = await PortableAgentRunner.run({ caseRoot, outputRoot, moduleRegistry: registry() })
+    expect(run.status).toBe(status)
+    expect(run.outputPaths.artifacts).toHaveLength(1)
+    expect(run.outputPaths.domain).toEqual([])
+    const result = JSON.parse(await readFile(join(outputRoot, 'result.json'), 'utf8')) as Record<string, unknown>
+    expect(result.data).toHaveProperty(dataKey)
+    if (dataKey === 'recalibrationProposal') {
+      expect((result.data as Record<string, Record<string, unknown>>).recalibrationProposal).toMatchObject({
+        decision: 'DO_NOT_ADJUST',
+        reasonCodes: ['INSUFFICIENT_SAMPLE'],
+        proposedChange: null,
+        activationAllowed: false,
+      })
+    }
+  })
+
   it('executes all four terminal statuses through the real file reader, runner, output store, and explicit registry', async () => {
     const cases = [
       { label: 'completed', sourceData: source({ sourceOutcomeType: 'OPENED' }) },

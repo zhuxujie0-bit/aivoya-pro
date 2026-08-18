@@ -6,6 +6,9 @@ import {
   type StructuredCompletionResult,
 } from './llm-provider.js'
 
+/** A field this adapter owns, which a caller may not set. See `vendorRequestFields`. */
+const RESERVED_REQUEST_FIELDS = new Set(['model', 'messages', 'max_completion_tokens', 'response_format'])
+
 export interface OpenAiCompatibleLlmProviderOptions {
   readonly baseUrl: string
   readonly apiKey: string
@@ -13,6 +16,20 @@ export interface OpenAiCompatibleLlmProviderOptions {
   readonly timeoutMs: number
   readonly maxInputCharacters: number
   readonly maxOutputTokens: number
+  /**
+   * Fields this vendor understands and the OpenAI wire format does not.
+   *
+   * "OpenAI-compatible" is a family, not a specification: reasoning models differ in whether
+   * thinking is on when nothing is said, and the switch has a different name at each vendor. Without
+   * somewhere to put those, every such model needs its own adapter, or the caller reaches around
+   * this one and the request stops being anything this class can reason about.
+   *
+   * What may not be set here are the four fields that decide what is being asked and in what shape.
+   * A caller who could overwrite the schema could turn a structured request into a free-text one
+   * while every type in this package still said it was structured, and the failure would surface
+   * far from here.
+   */
+  readonly vendorRequestFields?: Readonly<Record<string, unknown>>
   readonly fetch?: typeof fetch
 }
 
@@ -23,6 +40,13 @@ export class OpenAiCompatibleLlmProvider implements LlmProvider {
   constructor(private readonly options: OpenAiCompatibleLlmProviderOptions) {
     this.fetcher = options.fetch ?? fetch
     this.endpoint = completionEndpoint(options.baseUrl)
+    for (const field of Object.keys(options.vendorRequestFields ?? {})) {
+      // Refused when the provider is built rather than when a request is sent, so a configuration
+      // that would quietly disarm the schema never reaches a running system.
+      if (RESERVED_REQUEST_FIELDS.has(field)) {
+        throw new TypeError(`vendorRequestFields may not set ${field}: this adapter owns it`)
+      }
+    }
   }
 
   async completeStructured<T>(
@@ -55,6 +79,7 @@ export class OpenAiCompatibleLlmProvider implements LlmProvider {
           'content-type': 'application/json',
         },
         body: JSON.stringify({
+          ...this.options.vendorRequestFields,
           model: this.options.model,
           messages: input.messages,
           max_completion_tokens: this.options.maxOutputTokens,

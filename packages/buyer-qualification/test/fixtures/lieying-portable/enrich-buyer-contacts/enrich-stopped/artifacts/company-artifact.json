@@ -1,0 +1,123 @@
+{
+  "artifactId": "company-artifact-enrich-stopped",
+  "artifactType": "candidate_company",
+  "schemaVersion": "candidate-company/v1",
+  "version": "1.0.0",
+  "fingerprint": "ac33ca85a00515a5d975433dd69e59eb86f8896271e66b142ab6032de4852785",
+  "contentFingerprint": "b2e381fe2be57cd8d6a13384ddb0293fdf2a83c012866806c0c316b0ef06d8c9",
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "entityId": "candidate-company:ac33ca85a00515a5d975433dd69e59eb86f8896271e66b142ab6032de4852785",
+  "canonicalJson": {
+    "candidate": {
+      "schemaVersion": "candidate-company/v1",
+      "id": "candidate-company:ac33ca85a00515a5d975433dd69e59eb86f8896271e66b142ab6032de4852785",
+      "fingerprint": "ac33ca85a00515a5d975433dd69e59eb86f8896271e66b142ab6032de4852785",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "resolvedCompanyId": "company-global-parts-1",
+      "discoveryRunId": "discovery-run:94e8fe4edd73ccb57b7e579da6face669d0733c610f87b5c6f4790326ab3d954",
+      "discoveredAt": "2026-08-13T00:00:00.000Z",
+      "providerIdentities": [
+        {
+          "tenantId": "11111111-1111-4111-8111-111111111111",
+          "providerId": "importyeti",
+          "state": "OBSERVED",
+          "confidence": 0.6,
+          "providerCompanyId": "company-global-parts-1",
+          "evidenceRefs": [
+            {
+              "tenantId": "11111111-1111-4111-8111-111111111111",
+              "rawEvidenceId": "raw-discovery:e8d2af49284bfbac65ddfae33318ebffa58ff2a04298be69d2db2310bc874560"
+            }
+          ],
+          "provenance": {
+            "evidenceRefs": [
+              {
+                "tenantId": "11111111-1111-4111-8111-111111111111",
+                "rawEvidenceId": "raw-discovery:e8d2af49284bfbac65ddfae33318ebffa58ff2a04298be69d2db2310bc874560"
+              }
+            ]
+          }
+        }
+      ],
+      "facts": [
+        {
+          "key": "companyName",
+          "state": "OBSERVED",
+          "value": "Global Parts Co",
+          "evidenceRefs": [
+            {
+              "tenantId": "11111111-1111-4111-8111-111111111111",
+              "rawEvidenceId": "raw-discovery:e8d2af49284bfbac65ddfae33318ebffa58ff2a04298be69d2db2310bc874560"
+            }
+          ],
+          "explanation": "Explicit company name."
+        },
+        {
+          "key": "domain",
+          "state": "OBSERVED",
+          "value": "global-parts.example",
+          "evidenceRefs": [
+            {
+              "tenantId": "11111111-1111-4111-8111-111111111111",
+              "rawEvidenceId": "raw-discovery:e8d2af49284bfbac65ddfae33318ebffa58ff2a04298be69d2db2310bc874560"
+            }
+          ],
+          "explanation": "Explicit domain."
+        },
+        {
+          "key": "isOperating",
+          "state": "OBSERVED",
+          "value": true,
+          "evidenceRefs": [
+            {
+              "tenantId": "11111111-1111-4111-8111-111111111111",
+              "rawEvidenceId": "raw-discovery:e8d2af49284bfbac65ddfae33318ebffa58ff2a04298be69d2db2310bc874560"
+            }
+          ],
+          "explanation": "Explicit operating status."
+        }
+      ],
+      "conflicts": [],
+      "provenance": {
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "discoveryRunId": "discovery-run:94e8fe4edd73ccb57b7e579da6face669d0733c610f87b5c6f4790326ab3d954",
+        "evidenceRefs": [
+          {
+            "tenantId": "11111111-1111-4111-8111-111111111111",
+            "rawEvidenceId": "raw-discovery:e8d2af49284bfbac65ddfae33318ebffa58ff2a04298be69d2db2310bc874560"
+          }
+        ]
+      },
+      "warnings": []
+    },
+    "evidence": [
+      {
+        "schemaVersion": "discovery-evidence/raw-v1",
+        "id": "raw-discovery:e8d2af49284bfbac65ddfae33318ebffa58ff2a04298be69d2db2310bc874560",
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "providerId": "importyeti",
+        "providerRecordId": "company-global-parts-1",
+        "payload": {
+          "domain": "global-parts.example",
+          "name": "Global Parts Co"
+        },
+        "payloadSha256": "c3a4c16d9e20008fdff6dbf6ebf292e048be7a2306f6138cf2fd9493e258592c",
+        "retrievedAt": "2026-08-13T00:00:00.000Z",
+        "evidence": {
+          "id": "raw-discovery:e8d2af49284bfbac65ddfae33318ebffa58ff2a04298be69d2db2310bc874560",
+          "tenantId": "11111111-1111-4111-8111-111111111111",
+          "referenceKind": "canonical",
+          "sourceType": "public_business",
+          "sourceId": "importyeti",
+          "claim": "Global Parts Co listing.",
+          "capturedAt": "2026-08-13T00:00:00.000Z",
+          "confidence": 0.6,
+          "critical": false
+        }
+      }
+    ]
+  },
+  "evidenceIds": [
+    "raw-discovery:e8d2af49284bfbac65ddfae33318ebffa58ff2a04298be69d2db2310bc874560"
+  ]
+}

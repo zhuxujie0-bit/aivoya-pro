@@ -137,6 +137,24 @@ export function prepareImportYetiCandidateCompanies(
         explanation: 'ImportYeti explicitly returned the company country.',
       })
     }
+    const structuredFacts = [
+      ['website', stringValue(row, ['site', 'website', 'company_website'])],
+      ['domain', stringValue(row, ['domain', 'company_domain', 'companyDomain'])],
+      ['companyOwnedDomain', stringValue(row, ['company_domain', 'companyDomain', 'domain'])],
+      ['phone', stringValue(row, ['phone', 'business_phone'])],
+      ['address', stringValue(row, ['address', 'full_address'])],
+    ] as const
+    for (const [key, value] of structuredFacts) {
+      if (value) {
+        facts.push({
+          key,
+          state: 'OBSERVED',
+          value,
+          evidenceRefs,
+          explanation: `ImportYeti explicitly returned the company ${key}.`,
+        })
+      }
+    }
     const draft: RunlessCandidateDraft = {
       tenantId,
       discoveredAt: input.discoveredAt,

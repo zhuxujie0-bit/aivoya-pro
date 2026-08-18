@@ -238,6 +238,7 @@ describe('PortableAgentRunner', () => {
       ])
       expect(JSON.stringify({ executionContext, parsedInput })).not.toContain(caseRoot)
       expect(JSON.stringify({ executionContext, parsedInput })).not.toContain(outputRoot)
+      expect(invocation).toEqual({ agentId: 'xiwei', skillId: 'xiwei/build-product-profile' })
       await expect(ports.readSource('source-1')).resolves.toEqual(
         new Uint8Array(await readFile(join(caseRoot, 'sources/product.txt'))),
       )
@@ -480,5 +481,52 @@ describe('PortableAgentRunner', () => {
     expect(guanlanPrepare).not.toHaveBeenCalled()
     expect(JSON.parse(await readFile(join(outputRoot, run.outputPaths.result), 'utf8')).nextHandoffs)
       .toEqual(['guanlan/research-target-market'])
+  })
+
+  it('serves every port from the case when no decorator is supplied', async () => {
+    const caseRoot = await createCaseRoot()
+    const outputRoot = await createOutputRoot()
+    const prepare = vi.fn(async (_c: unknown, _i: unknown, ports: PortableReadPorts) => {
+      await expect(ports.readEvidence('evidence-1')).resolves.toEqual(evidence())
+      return prepared()
+    })
+
+    await PortableAgentRunner.run({
+      caseRoot,
+      outputRoot,
+      moduleRegistry: new PortableAgentModuleRegistry([xiweiModule(prepare)]),
+    })
+
+    expect(prepare).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets a harness serve chosen ports from elsewhere, and tells it whose data to serve', async () => {
+    const caseRoot = await createCaseRoot()
+    const outputRoot = await createOutputRoot()
+    const fromElsewhere = { ...evidence(), claim: 'Served by something other than the case.' }
+    const decoratePorts = vi.fn((ports: PortableReadPorts, scope: { tenantId: string; agentId: string }) => ({
+      ...ports,
+      readEvidence: async () => fromElsewhere,
+    }))
+    const prepare = vi.fn(async (_c: unknown, _i: unknown, ports: PortableReadPorts) => {
+      await expect(ports.readEvidence('evidence-1')).resolves.toEqual(fromElsewhere)
+      // The ports the decorator did not replace still come from the case, which is what makes
+      // "this capability is real, that one is still a fixture" a statement about one port rather
+      // than about the whole run.
+      await expect(ports.readProviderFixture('fixture-1')).resolves.toEqual(providerFixture().canonicalJson)
+      return prepared()
+    })
+
+    const run = await PortableAgentRunner.run({
+      caseRoot,
+      outputRoot,
+      moduleRegistry: new PortableAgentModuleRegistry([xiweiModule(prepare)]),
+      decoratePorts,
+    })
+
+    expect(run.status).toBe('completed')
+    // A real store cannot scope anything without the tenant, and the manifest is the only place
+    // the run states which tenant it belongs to.
+    expect(decoratePorts).toHaveBeenCalledWith(expect.anything(), { tenantId: TENANT_ID, agentId: 'xiwei' })
   })
 })

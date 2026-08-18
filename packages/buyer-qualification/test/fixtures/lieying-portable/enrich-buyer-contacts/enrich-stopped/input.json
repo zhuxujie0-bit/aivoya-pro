@@ -1,0 +1,49 @@
+{
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "lieying",
+    "agentRunId": "66666666-6666-4666-8666-666666666673",
+    "skillRunId": "77777777-7777-4777-8777-777777777783",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "idempotencyKey": "lieying-enrich-stopped",
+    "asOf": "2026-08-17T00:00:00.000Z"
+  },
+  "data": {
+    "companyArtifact": {
+      "artifactId": "company-artifact-enrich-stopped",
+      "artifactType": "candidate_company",
+      "schemaVersion": "candidate-company/v1",
+      "version": "1.0.0",
+      "fingerprint": "ac33ca85a00515a5d975433dd69e59eb86f8896271e66b142ab6032de4852785",
+      "contentFingerprint": "b2e381fe2be57cd8d6a13384ddb0293fdf2a83c012866806c0c316b0ef06d8c9",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "candidate-company:ac33ca85a00515a5d975433dd69e59eb86f8896271e66b142ab6032de4852785",
+      "rawEvidenceIds": [
+        "raw-discovery:e8d2af49284bfbac65ddfae33318ebffa58ff2a04298be69d2db2310bc874560"
+      ]
+    },
+    "contactResponses": [
+      {
+        "fixtureId": "contact-response-global-parts",
+        "providerId": "census-contacts",
+        "retrievedAt": "2026-08-16T00:00:00.000Z",
+        "sourceConfidence": 0.6
+      }
+    ]
+  },
+  "evidenceRefs": [
+    {
+      "id": "raw-discovery:e8d2af49284bfbac65ddfae33318ebffa58ff2a04298be69d2db2310bc874560",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "canonical_external",
+      "sourceType": "public_business",
+      "sourceId": "importyeti",
+      "claim": "Global Parts Co listing.",
+      "capturedAt": "2026-08-13T00:00:00.000Z",
+      "confidence": 0.6,
+      "critical": false
+    }
+  ]
+}
