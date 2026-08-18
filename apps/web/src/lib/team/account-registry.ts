@@ -22,9 +22,15 @@ export interface RegisteredAccount {
 }
 
 export class RegistrationError extends Error {
+  readonly code:
+    | "missing_field"
+    | "invalid_email"
+    | "weak_password"
+    | "password_mismatch"
+    | "email_taken"
   constructor(
     message: string,
-    readonly code:
+    code:
       | "missing_field"
       | "invalid_email"
       | "weak_password"
@@ -32,6 +38,7 @@ export class RegistrationError extends Error {
       | "email_taken",
   ) {
     super(message)
+    this.code = code
     this.name = "RegistrationError"
   }
 }
