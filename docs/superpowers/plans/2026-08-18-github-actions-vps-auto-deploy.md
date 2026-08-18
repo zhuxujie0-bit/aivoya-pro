@@ -34,31 +34,34 @@
 
 **Interfaces:**
 - Consumes: GitHub event SHA and the Environment Secrets `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`.
-- Produces: `/opt/aivoya/incoming/<40-char-sha>.tar.gz`, then calls `sudo bash /opt/aivoya/incoming/deploy-production.sh <sha> /opt/aivoya/incoming/<sha>.tar.gz` over SSH.
+- Produces: `/opt/aivoya/incoming/<40-char-sha>.tar.gz`, then calls `bash /opt/aivoya/incoming/deploy-production.sh <sha> /opt/aivoya/incoming/<sha>.tar.gz` over SSH.
 
 - [ ] **Step 1: Write the failing workflow structure test**
 
-Create `scripts/deploy-workflow.test.mjs` using only built-in Node modules. Read `.github/workflows/deploy-production.yml` as text and assert all security and ordering boundaries:
+Create `scripts/deploy-workflow.test.mjs`. Parse `.github/workflows/deploy-production.yml` with the repository's existing `yaml` package and assert the workflow's actual structure, security boundaries, and command ordering:
 
 ```js
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { parse } from 'yaml'
 
-const workflow = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8')
+const source = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8')
+const workflow = parse(source)
+const deploy = workflow.jobs.deploy
 
 test('production workflow deploys main through the protected VPS environment', () => {
-  assert.match(workflow, /push:\s*\n\s+branches:\s*\[main\]/u)
-  assert.match(workflow, /workflow_dispatch:/u)
-  assert.match(workflow, /permissions:\s*\n\s+contents: read/u)
-  assert.match(workflow, /environment: VPS_HOST/u)
-  assert.match(workflow, /cancel-in-progress: false/u)
-  assert.match(workflow, /secrets\.VPS_HOST/u)
-  assert.match(workflow, /secrets\.VPS_USER/u)
-  assert.match(workflow, /secrets\.VPS_SSH_KEY/u)
+  assert.deepEqual(workflow.on.push.branches, ['main'])
+  assert.deepEqual(workflow.on.workflow_dispatch, null)
+  assert.deepEqual(workflow.permissions, { contents: 'read' })
+  assert.equal(workflow.concurrency.group, 'aivoya-production')
+  assert.equal(workflow.concurrency['cancel-in-progress'], false)
+  assert.equal(deploy.environment, 'VPS_HOST')
+  assert.equal(deploy.env.PUPPETEER_SKIP_DOWNLOAD, '1')
 })
 
 test('validation completes before the exact commit is uploaded and deployed', () => {
+  const commands = deploy.steps.filter((step) => step.run).map((step) => step.run).join('\n')
   const required = [
     'npm run verify:runtime',
     'npm run verify:web',
@@ -73,12 +76,19 @@ test('validation completes before the exact commit is uploaded and deployed', ()
   ]
   let previous = -1
   for (const marker of required) {
-    const index = workflow.indexOf(marker)
+    const index = commands.indexOf(marker)
     assert.ok(index > previous, `${marker} must appear in deployment order`)
     previous = index
   }
-  assert.match(workflow, /PUPPETEER_SKIP_DOWNLOAD: ['"]?1/u)
-  assert.doesNotMatch(workflow, /pull_request_target|persist-credentials:\s*true|set -x/u)
+  const checkout = deploy.steps.find((step) => step.uses === 'actions/checkout@v4')
+  assert.equal(checkout.with['persist-credentials'], false)
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  assert.deepEqual(deployment.env, {
+    VPS_HOST: '${{ secrets.VPS_HOST }}',
+    VPS_USER: '${{ secrets.VPS_USER }}',
+    VPS_SSH_KEY: '${{ secrets.VPS_SSH_KEY }}',
+  })
+  assert.doesNotMatch(commands, /set -x/u)
 })
 ```
 
