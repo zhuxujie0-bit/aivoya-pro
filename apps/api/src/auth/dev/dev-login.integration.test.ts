@@ -116,6 +116,17 @@ describe('development login', () => {
       .expect(404)
   })
 
+  it('registers the real password login route in production', async () => {
+    const identity = await createIdentity()
+
+    const response = await request(productionApp.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: identity.user.emailNormalized, password, remember: true })
+      .expect(204)
+
+    expect(response.headers['set-cookie']?.[0]).toMatch(/^aivoya_session=/)
+  })
+
   it.each([
     { email: 'not-an-email', password },
     { email: 'valid@aivoya.local', password: 'too-short' },

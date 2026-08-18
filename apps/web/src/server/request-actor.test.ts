@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { createDevelopmentActorResolver } from "./request-actor"
+import { createAuthenticatedActorResolver, createDevelopmentActorResolver } from "./request-actor"
 
 describe("development request actor resolver", () => {
   it("resolves the explicitly configured non-production actor", async () => {
@@ -30,5 +30,57 @@ describe("development request actor resolver", () => {
   it("requires an explicit development identity", () => {
     expect(() => createDevelopmentActorResolver({ NODE_ENV: "development" }))
       .toThrow("DEVELOPMENT_TENANT_ID must be configured")
+  })
+})
+
+describe("authenticated request actor resolver", () => {
+  it("resolves the production actor from the API session cookie", async () => {
+    const resolver = createAuthenticatedActorResolver({
+      apiBaseUrl: "http://127.0.0.1:3355",
+      fetch: async (input, init) => {
+        expect(String(input)).toBe("http://127.0.0.1:3355/api/v1/me")
+        expect(new Headers(init?.headers).get("cookie")).toBe("__Host-aivoya_session=session-token")
+        return new Response(JSON.stringify({
+          user: {
+            id: "11111111-1111-4111-8111-111111111111",
+            email: "owner@example.com",
+            displayName: "Owner",
+            locale: "zh-CN",
+          },
+          tenant: {
+            id: "22222222-2222-4222-8222-222222222222",
+            slug: "example",
+            name: "Example",
+            timezone: "Asia/Shanghai",
+            locale: "zh-CN",
+          },
+          membership: {
+            id: "33333333-3333-4333-8333-333333333333",
+            roles: ["tenant_admin"],
+          },
+          permissions: [],
+          entitlements: [],
+          sessionExpiresAt: "2026-09-18T00:00:00.000Z",
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      },
+    })
+
+    await expect(resolver.resolve(new Request("https://aivoya.szyqai.com/api/v1/search-jobs", {
+      headers: { cookie: "__Host-aivoya_session=session-token" },
+    }))).resolves.toEqual({
+      tenantId: "22222222-2222-4222-8222-222222222222",
+      userId: "11111111-1111-4111-8111-111111111111",
+      role: "admin",
+    })
+  })
+
+  it("rejects a request without a valid API session", async () => {
+    const resolver = createAuthenticatedActorResolver({
+      apiBaseUrl: "http://127.0.0.1:3355",
+      fetch: async () => new Response(JSON.stringify({ code: "AUTH_REQUIRED" }), { status: 401 }),
+    })
+
+    await expect(resolver.resolve(new Request("https://aivoya.szyqai.com/api/v1/search-jobs")))
+      .rejects.toThrow("AUTH_REQUIRED")
   })
 })

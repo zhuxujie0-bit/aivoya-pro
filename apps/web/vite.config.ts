@@ -34,7 +34,11 @@ import { createPrismaMediaRepository } from "./src/server/aivo-media-prisma-repo
 import { createProductAnalysisRuntime, isProductAnalysisApiPath } from "./src/server/product-analysis-runtime"
 import { createGrowthRunRuntime, isGrowthRunApiPath } from "./src/server/growth-run-runtime"
 import { PRODUCTS } from "./src/data/mock"
-import { createDevelopmentActorResolver } from "./src/server/request-actor"
+import {
+  createAuthenticatedActorResolver,
+  createDevelopmentActorResolver,
+  type ActorResolver,
+} from "./src/server/request-actor"
 import { assertWhatsAppApiServeConfiguration, parseWhatsAppHeartbeatConfiguration } from "./src/server/whatsapp-worker-entry"
 
 const BUYER_INTELLIGENCE_API_PREFIX = "/api/v1/buyer-intelligence"
@@ -70,9 +74,8 @@ export class RequestBodyTooLargeError extends Error {
 }
 
 // https://vite.dev/config/
-export default defineConfig(({ mode, command }) => {
+export default defineConfig(({ mode }) => {
   const env = { ...process.env, ...loadEnv(mode, process.cwd(), "") }
-  if (command === "serve") assertWhatsAppApiServeConfiguration({ ...env, NODE_ENV: mode === "production" ? "production" : env.NODE_ENV })
 
   return {
     // 相对 base + 单文件内联：预览/下载场景在任意子路径（甚至无末尾斜杠）下都能加载，
@@ -165,10 +168,13 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
   const crmRuntime = createCrmRuntime()
+  const actorResolver = createRuntimeActorResolver(env, mode)
   let emailRuntime: EmailRuntime | undefined
+  let emailRuntimeStarted = false
+  let linkedinRuntimeStarted = false
   const getEmailRuntime = (): EmailRuntime => {
     if (emailRuntime) return emailRuntime
-    const actorResolver = createDevelopmentActorResolver(emailEnv)
+    assertWhatsAppApiServeConfiguration({ ...env, NODE_ENV: emailEnv.NODE_ENV })
     emailRuntime = createEmailRuntime({
       repository: env.DATABASE_URL ? createPrismaEmailRepository() : undefined,
       inboundRepository: env.DATABASE_URL ? createPrismaInboundEmailRepository() : undefined,
@@ -179,32 +185,47 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     })
     return emailRuntime
   }
+  const getStartedEmailRuntime = (): EmailRuntime => {
+    const runtime = getEmailRuntime()
+    if (!emailRuntimeStarted) {
+      runtime.start()
+      emailRuntimeStarted = true
+    }
+    return runtime
+  }
+  const getStartedLinkedInRuntime = () => {
+    if (!linkedinRuntimeStarted && env.DATABASE_URL) {
+      linkedinRuntime.start()
+      linkedinRuntimeStarted = true
+    }
+    return linkedinRuntime
+  }
   const middleware = async (request: IncomingMessage, response: ServerResponse, next: () => void) => {
     const pathname = request.url?.split("?")[0] ?? ""
-    const runtime = pathname.startsWith(BUYER_INTELLIGENCE_API_PREFIX)
-      ? buyerIntelligenceRuntime
-      : isLinkedInApiPath(pathname)
-        ? linkedinRuntime
-      : isMediaApiPath(pathname)
-        ? mediaRuntime
-      : isProductAnalysisApiPath(pathname)
-        ? productAnalysisRuntime
-      : isGrowthRunApiPath(pathname)
-        ? growthRunRuntime
-      : isCrmRuntimePath(pathname)
-        ? crmRuntime
-      : isEmailApiPath(pathname)
-        ? getEmailRuntime()
-      : isSearchLeadsApiPath(pathname)
-        ? searchLeadsRuntime
-        : undefined
-
-    if (!runtime) {
-      next()
-      return
-    }
-
     try {
+      const runtime = pathname.startsWith(BUYER_INTELLIGENCE_API_PREFIX)
+        ? buyerIntelligenceRuntime
+        : isLinkedInApiPath(pathname)
+          ? getStartedLinkedInRuntime()
+        : isMediaApiPath(pathname)
+          ? mediaRuntime
+        : isProductAnalysisApiPath(pathname)
+          ? productAnalysisRuntime
+        : isGrowthRunApiPath(pathname)
+          ? growthRunRuntime
+        : isCrmRuntimePath(pathname)
+          ? crmRuntime
+        : isEmailApiPath(pathname)
+          ? getStartedEmailRuntime()
+        : isSearchLeadsApiPath(pathname)
+          ? searchLeadsRuntime
+          : undefined
+
+      if (!runtime) {
+        next()
+        return
+      }
+
       const apiResponse = await withWebRequest(request, (converted) => runtime.handle(converted))
       response.statusCode = apiResponse.status
       apiResponse.headers.forEach((value, key) => response.setHeader(key, value))
@@ -243,22 +264,16 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
   return {
     name: "aivoya-buyer-intelligence-api",
     configureServer(server) {
-      const runtime = getEmailRuntime()
-      runtime.start()
-      if (env.DATABASE_URL) linkedinRuntime.start()
       server.httpServer?.once("close", () => {
-        void runtime.stop()
-        void linkedinRuntime.stop()
+        if (emailRuntimeStarted) void emailRuntime?.stop()
+        if (linkedinRuntimeStarted) void linkedinRuntime.stop()
       })
       server.middlewares.use(middleware)
     },
     configurePreviewServer(server) {
-      const runtime = getEmailRuntime()
-      runtime.start()
-      if (env.DATABASE_URL) linkedinRuntime.start()
       server.httpServer?.once("close", () => {
-        void runtime.stop()
-        void linkedinRuntime.stop()
+        if (emailRuntimeStarted) void emailRuntime?.stop()
+        if (linkedinRuntimeStarted) void linkedinRuntime.stop()
       })
       server.middlewares.use(middleware)
     },
@@ -296,17 +311,27 @@ export function createSearchLeadsRuntimeOptions(
       ...actorEnv,
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
-    actorResolver: {
-      resolve(request) {
-        return createDevelopmentActorResolver(actorEnv).resolve(request)
-      },
-    },
+    actorResolver: createRuntimeActorResolver(env, mode),
     repositoryFactory: env.DATABASE_URL
       ? (factories.createPrismaFactory ?? (() => createPrismaSearchLeadsRepositoryFactory(
         createPrismaClient(env.DATABASE_URL!),
       )))()
       : (factories.createInMemoryFactory ?? createInMemorySearchLeadsRepositoryFactory)(),
   }
+}
+
+export function createRuntimeActorResolver(
+  env: Record<string, string | undefined>,
+  mode: string,
+): ActorResolver {
+  const actorEnv = createEmailRuntimeEnv(env, mode)
+  if (actorEnv.NODE_ENV === "production") {
+    return createAuthenticatedActorResolver({
+      apiBaseUrl: env.AUTH_API_BASE_URL ?? "http://127.0.0.1:3355",
+      fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    })
+  }
+  return createDevelopmentActorResolver(actorEnv)
 }
 
 export async function withWebRequest<T>(

@@ -1,15 +1,15 @@
 import { memo, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
-  Activity, ArrowRight, Eye, EyeOff, Loader2, MessageSquare, Sparkles, Zap,
+  Activity, Eye, EyeOff, Loader2,
 } from 'lucide-react'
-import { ACTIVITY_POOL, CURRENT_USER, KPI, fmtNum } from '@/data/mock'
+import { ACTIVITY_POOL, KPI, fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
-import { enterpriseSession, ownerSession, resolveLogin, setSession, type EnterpriseProvider, type WorkspaceSession } from '@/lib/team/session'
-import { isRegisteredEmail, verifyCredentials } from '@/lib/team/account-registry'
+import { setSession, type WorkspaceSession } from '@/lib/team/session'
+import { allFunctionIds } from '@/lib/team/workspace-access'
 
 const EASE_EXPO = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -156,11 +156,12 @@ function BandNumber({ value, format }: { value: number; format: (n: number) => s
 
 export default function Login() {
   const navigate = useNavigate()
-  const [email, setEmail] = useState<string>(CURRENT_USER.email)
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPwd, setShowPwd] = useState(false)
   const [remember, setRemember] = useState(true)
   const [error, setError] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
   const [loading, setLoading] = useState(false)
   const [leaving, setLeaving] = useState(false)
 
@@ -171,36 +172,54 @@ export default function Login() {
     window.setTimeout(() => navigate('/'), 550)
   }
 
-  const enterWorkspace = () => {
-    // Resolve the entered email into a session: the owner admin, or one of the
-    // admin's sub-accounts (scoped to its granted functions). Unknown emails fall
-    // back to the demo owner so the demo entry never dead-ends.
-    enterWith(resolveLogin(email) ?? ownerSession())
-  }
-
-  /** Enterprise SSO sign-in (企业微信 / 钉钉) → admin session tagged with the provider. */
-  const enterpriseLogin = (provider: EnterpriseProvider) => {
-    if (loading || leaving) return
-    enterWith(enterpriseSession(provider))
-  }
-
-  const submit = (e?: FormEvent) => {
+  const submit = async (e?: FormEvent) => {
     e?.preventDefault()
     if (loading) return
     if (!email.trim() || !password.trim()) {
       setError(true)
-      window.setTimeout(() => setError(false), 1800)
-      return
-    }
-    // Self-registered accounts must supply the correct password; the demo owner
-    // and sub-accounts keep the demo-tier entry.
-    if (isRegisteredEmail(email) && !verifyCredentials(email, password)) {
-      setError(true)
+      setErrorMessage('请输入邮箱与密码')
       window.setTimeout(() => setError(false), 1800)
       return
     }
     setLoading(true)
-    window.setTimeout(enterWorkspace, 800)
+    setError(false)
+    setErrorMessage('')
+    try {
+      const loginResponse = await fetch('/api/v1/auth/login', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), password, remember }),
+      })
+      if (!loginResponse.ok) throw new Error('AUTH_INVALID_CREDENTIALS')
+
+      const meResponse = await fetch('/api/v1/me', {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      })
+      if (!meResponse.ok) throw new Error('AUTH_REQUIRED')
+      const current = await meResponse.json() as {
+        user: { id: string; email: string; displayName: string }
+        membership: { roles: string[] }
+      }
+      const isAdmin = current.membership.roles.some((role) =>
+        role === 'admin' || role === 'tenant_admin' || role.endsWith('_admin'),
+      )
+      enterWith({
+        userId: current.user.id,
+        email: current.user.email,
+        displayName: current.user.displayName,
+        role: isAdmin ? 'admin' : 'member',
+        functions: isAdmin ? allFunctionIds() : [],
+        authMethod: 'password',
+      })
+    } catch {
+      setError(true)
+      setErrorMessage('邮箱或密码错误，请重新输入')
+      setLoading(false)
+      window.setTimeout(() => setError(false), 1800)
+    }
   }
 
   return (
@@ -320,48 +339,10 @@ export default function Login() {
             <p className="mt-1 text-body-sm text-sand-600">登录 Aivoya 增长工作台</p>
           </motion.div>
 
-          {/* 演示账号卡 */}
-          <motion.div
-            className="mt-6 rounded-lg border border-amber-200 bg-amber-50 p-4"
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.26, ease: EASE_EXPO }}
-          >
-            <div className="flex items-start gap-2.5">
-              <Sparkles size={16} className="mt-0.5 shrink-0 text-amber-500" />
-              <div>
-                <p className="text-body-sm font-semibold text-sand-900">演示模式</p>
-                <p className="mt-0.5 text-caption text-sand-600">
-                  已预置宁波精成汽车部件的完整增长数据，一键进入体验
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={enterWorkspace}
-              className="group mt-3 flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-md bg-amber-500 text-body-sm font-semibold text-pine-950 transition-all duration-fast hover:bg-amber-400 active:scale-[0.98]"
-            >
-              使用演示账号进入
-              <ArrowRight size={15} className="transition-transform duration-fast group-hover:translate-x-1" />
-            </button>
-          </motion.div>
-
-          {/* 分隔线 */}
-          <motion.div
-            className="my-5 flex items-center gap-3"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.5, delay: 0.32 }}
-          >
-            <span className="h-px flex-1 bg-sand-200" />
-            <span className="text-caption text-sand-500">或使用账号登录</span>
-            <span className="h-px flex-1 bg-sand-200" />
-          </motion.div>
-
           {/* 表单 */}
           <motion.form
             onSubmit={submit}
-            className="flex flex-col gap-3"
+            className="mt-6 flex flex-col gap-3"
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.5, delay: 0.36, ease: EASE_EXPO }}
@@ -409,7 +390,7 @@ export default function Login() {
                 {showPwd ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
             </motion.div>
-            {error && <p className="text-caption text-danger">请输入邮箱与密码</p>}
+            {error && <p role="alert" className="text-caption text-danger">{errorMessage}</p>}
 
             <div className="flex items-center justify-between">
               <label className="flex cursor-pointer items-center gap-2 text-body-sm text-sand-600">
@@ -441,50 +422,13 @@ export default function Login() {
             </button>
           </motion.form>
 
-          {/* SSO */}
-          <motion.div
-            className="mt-4 grid grid-cols-2 gap-3"
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.42, ease: EASE_EXPO }}
-          >
-            <button
-              type="button"
-              onClick={() => enterpriseLogin('wecom')}
-              className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-md border border-sand-300 bg-white text-body-sm text-sand-700 transition-colors duration-fast hover:bg-sand-100"
-            >
-              <MessageSquare size={15} className="text-pine-600" />
-              企业微信登录
-            </button>
-            <button
-              type="button"
-              onClick={() => enterpriseLogin('dingtalk')}
-              className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-md border border-sand-300 bg-white text-body-sm text-sand-700 transition-colors duration-fast hover:bg-sand-100"
-            >
-              <Zap size={15} className="text-pine-600" />
-              钉钉登录
-            </button>
-          </motion.div>
-
-          <motion.p
-            className="mt-6 text-center text-body-sm text-sand-600"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.5, delay: 0.46 }}
-          >
-            还没有账号？
-            <Link to="/register" className="ml-1 cursor-pointer font-medium text-pine-700 hover:text-pine-600">
-              免费注册
-            </Link>
-          </motion.p>
-
           <motion.p
             className="mt-6 text-center text-caption text-sand-500"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.5, delay: 0.48 }}
           >
-            © 2025 Aivoya · 宁波智航科技有限公司 浙ICP备2025000000号-1
+            © 2026 Aivoya · 宁波智航科技有限公司 浙ICP备2026039734号-2
           </motion.p>
         </motion.div>
       </div>

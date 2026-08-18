@@ -1,3 +1,5 @@
+import { MeResponseSchema } from "@aivoya/contracts"
+
 export interface RequestActor {
   tenantId: string
   userId: string
@@ -13,6 +15,39 @@ export interface DevelopmentActorEnv {
   DEVELOPMENT_TENANT_ID?: string
   DEVELOPMENT_USER_ID?: string
   DEVELOPMENT_USER_ROLE?: string
+}
+
+export interface AuthenticatedActorResolverOptions {
+  apiBaseUrl: string
+  fetch?: typeof fetch
+}
+
+export function createAuthenticatedActorResolver(
+  options: AuthenticatedActorResolverOptions,
+): ActorResolver {
+  const fetcher = options.fetch ?? globalThis.fetch.bind(globalThis)
+  const meUrl = new URL("/api/v1/me", ensureTrailingSlash(options.apiBaseUrl)).toString()
+
+  return {
+    async resolve(request) {
+      const cookie = request.headers.get("cookie")
+      if (!cookie) throw new Error("AUTH_REQUIRED")
+      const response = await fetcher(meUrl, {
+        method: "GET",
+        headers: { Accept: "application/json", Cookie: cookie },
+      })
+      if (!response.ok) throw new Error("AUTH_REQUIRED")
+      const current = MeResponseSchema.parse(await response.json())
+      const isAdmin = current.membership.roles.some((role) =>
+        role === "admin" || role === "tenant_admin" || role.endsWith("_admin"),
+      )
+      return {
+        tenantId: current.tenant.id,
+        userId: current.user.id,
+        role: isAdmin ? "admin" : "sales",
+      }
+    },
+  }
 }
 
 export function createDevelopmentActorResolver(env: DevelopmentActorEnv): ActorResolver {
@@ -40,4 +75,8 @@ function required(value: string | undefined, name: string): string {
 function developmentRole(value: string | undefined): RequestActor["role"] {
   if (value === "admin" || value === "sales") return value
   throw new Error("DEVELOPMENT_USER_ROLE must be admin or sales")
+}
+
+function ensureTrailingSlash(value: string): string {
+  return value.endsWith("/") ? value : `${value}/`
 }
