@@ -5,6 +5,7 @@ import {
   agentRunContextSchema,
   agentSkillInputSchema,
   agentSkillResultSchema,
+  type AgentEvidenceRef,
 } from './agent-runtime.js'
 
 export const XIWEI_AGENT_ID = 'xiwei' as const
@@ -689,7 +690,7 @@ export const xiweiCompletedProfileSchema = xiweiProfileDraftSchema.extend({
 
 export type XiweiCompletedProfile = z.infer<typeof xiweiCompletedProfileSchema>
 
-type CompletedProfileEvidenceRefKind = z.infer<typeof agentEvidenceRefSchema>['referenceKind']
+type CompletedProfileEvidenceRefKind = AgentEvidenceRef['referenceKind']
 type CompletedProfileDescriptorKind = z.infer<typeof xiweiEvidenceDescriptorSchema>['referenceKind']
 
 // Mirrors the profile store's supported-kind mapping; full ref kinds outside

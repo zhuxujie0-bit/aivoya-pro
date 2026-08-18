@@ -11,14 +11,26 @@ import {
 } from '@/components/pages/products/data'
 import { KnowledgePanel } from '@/components/pages/products/KnowledgePanel'
 import { ValueGeneratorModal } from '@/components/pages/products/ValueGeneratorModal'
+import { AnalyzedKnowledgePanel } from '@/components/pages/products/AnalyzedKnowledgePanel'
+import { useAnalyzedProduct } from '@/lib/products/useAnalyzedProducts'
+import type { AnalyzedProduct } from '@/lib/products/analyzed-store'
+import { ANALYZED_FALLBACK_COVER, relativeTime } from '@/components/pages/products/analyzed-card'
+import { GrowthRunPanel } from '@/components/pages/products/GrowthRunPanel'
+import { useGrowthRunRef } from '@/lib/products/useGrowthRun'
 
 /** 知识档案详情（products.md 视图 B：档案头 + 七维价值结构 + 价值主张生成器） */
 export default function ProductDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
   const product = PRODUCTS.find((p) => p.id === id)
+  const analyzed = useAnalyzedProduct(id)
   const [dim, setDim] = useState<DimensionKey>('advantages')
   const [genOpen, setGenOpen] = useState(false)
+
+  // 析微分析产品（不在 data.ts demo 中）：渲染实时分析详情视图，避免 demo 数据假设导致崩溃
+  if (!product && analyzed) {
+    return <AnalyzedDetail analyzed={analyzed} onBack={() => navigate('/products')} />
+  }
 
   if (!product) {
     return (
@@ -131,6 +143,111 @@ export default function ProductDetail() {
 
       {/* Section B3 — 价值主张生成器 Modal */}
       <ValueGeneratorModal open={genOpen} onOpenChange={setGenOpen} productName={product.name} />
+    </motion.div>
+  )
+}
+
+/* ============================== 析微分析产品详情 ============================== */
+
+/** 析微实时分析出的产品详情（档案头 + summary + 七维字符串列表）。 */
+function AnalyzedDetail({ analyzed, onBack }: { analyzed: AnalyzedProduct; onBack: () => void }) {
+  const cover = analyzed.thumbnailDataUrl ?? ANALYZED_FALLBACK_COVER
+  const [genOpen, setGenOpen] = useState(false)
+  const growthRun = useGrowthRunRef(analyzed.id)
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+    >
+      <Toaster position="top-right" richColors closeButton />
+
+      <button
+        type="button"
+        onClick={onBack}
+        className="mb-3 inline-flex cursor-pointer items-center gap-1 text-body-sm text-sand-500 transition-colors duration-fast hover:text-pine-700"
+      >
+        <ArrowLeft size={14} />
+        返回产品资料库
+      </button>
+
+      {/* 档案头 */}
+      <motion.section
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+        className="rounded-lg border border-sand-200 bg-white p-6 shadow-card"
+      >
+        <div className="flex flex-wrap items-start gap-5">
+          <img
+            src={cover}
+            alt={analyzed.productName}
+            className="h-24 w-24 shrink-0 rounded-md border border-sand-200 object-cover"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-h1 text-sand-900">{analyzed.productName}</h1>
+              <span className="rounded-full bg-success px-2 py-0.5 text-caption font-medium text-white">
+                可信度 {analyzed.confidence}%
+              </span>
+              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-caption font-medium text-amber-600">
+                本次分析
+              </span>
+            </div>
+            {analyzed.summary && <p className="mt-2.5 text-body text-sand-700">{analyzed.summary}</p>}
+            <p className="mt-2.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-sand-500">
+              <span className="inline-flex items-center gap-1.5">
+                <AgentAvatar agent="xiwei" size={16} />
+                由 析微 Agent 基于「{analyzed.fileName || '上传资料'}」实时分析构建
+              </span>
+              <span className="text-sand-300">·</span>
+              <span>最近更新 {relativeTime(analyzed.analyzedAt)}</span>
+              <span className="text-sand-300">·</span>
+              <span className="text-pine-700">{analyzed.knowledgeCount} 条七维知识点</span>
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              variant="outline"
+              className="border-sand-300 text-sand-700 hover:bg-sand-100"
+              onClick={() =>
+                toast.info('导出任务已创建', { description: '档案 PDF 生成后将发送至 zhangrui@jingcheng-auto.com' })
+              }
+            >
+              <Download size={15} />
+              导出档案
+            </Button>
+            <Button className="bg-amber-500 text-pine-950 hover:bg-amber-400" onClick={() => setGenOpen(true)}>
+              <Sparkles size={15} />
+              按角色生成价值主张
+            </Button>
+          </div>
+        </div>
+      </motion.section>
+
+      {/* 七维价值结构 */}
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: 0.1 }}
+        className="mt-4"
+      >
+        <AnalyzedKnowledgePanel product={analyzed} />
+      </motion.div>
+
+      {growthRun && (
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: 0.15 }}
+          className="mt-4"
+        >
+          <GrowthRunPanel runId={growthRun.runId} />
+        </motion.div>
+      )}
+
+      <ValueGeneratorModal open={genOpen} onOpenChange={setGenOpen} productName={analyzed.productName} />
     </motion.div>
   )
 }
