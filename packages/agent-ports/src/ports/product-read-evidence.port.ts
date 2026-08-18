@@ -9,9 +9,14 @@ import { PortError, definePort } from '../port-contract.js'
  *
  * The store keeps every coordinate on one wide row — `page_number`, `slide_number`, `sheet_name`,
  * `cell_range`, `start_offset`, `end_offset`, `start_ms`, `end_ms` — with only `locator_type`
- * saying which of them mean anything. A row can physically carry leftovers from an earlier shape,
- * so this port narrows the row to a real discriminated union and drops everything the declared
- * variant does not own. Downstream then cannot read a millisecond offset off a page citation.
+ * saying which of them mean anything. This port narrows that row to a real discriminated union and
+ * drops everything the declared variant does not own, so downstream cannot read a millisecond
+ * offset off a page citation.
+ *
+ * Today the table also refuses to store such a row: `knowledge_evidence_locator_shape` requires
+ * every column outside the declared variant to be NULL. That check is a property of one schema at
+ * one moment, though, and this contract is meant to outlive it — a type this wide should not be
+ * trusted at a boundary because a CHECK constraint elsewhere currently happens to be strict.
  */
 const locatorSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('PAGE'), pageNumber: z.number().int().min(1) }).strict(),
