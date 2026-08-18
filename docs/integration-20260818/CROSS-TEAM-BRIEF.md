@@ -11,7 +11,47 @@
 
 ---
 
-## 0. 先看这条：`apps/worker` 下的搜索 adapter 是**移动**，不是删除
+## 0.1 最先看这条：外发 Agent 已更名，前端还叫「飞书」
+
+**「飞书」→「持节」。** 今天演示时界面上仍显示「飞书」，这是改了就能立刻在界面看到的东西，和后端架构不同——所以放在最前面。
+
+改名的原因：飞书是字节跳动 Lark 的产品名。我们这个 Agent 做的是多渠道触达执行，与该产品无关，沿用这个名字既撞商标又让人误解为"飞书集成"。（中途还出现过「驿达」这个候选，因为读音接近某口香糖品牌而放弃。）
+
+**一个硬约束，改之前务必看清：这个 Agent 有三个名字，只有一个该动。**
+
+```yaml
+冻结 Agent ID:  feishu          # 不要动。契约冻结值，CLI --module 只认它
+夹具目录名:      yida-portable   # 不要动。历史遗留，改动会让夹具解析失败
+对外显示名:      持节            # 只改这个
+```
+
+对 `feishu` 做全局替换会连带改掉冻结 ID、CSS class `text-agent-feishu`、`agent="feishu"` 这类数据 key 与编排节点 key，结果是整条链路调不起来。**只替换中文串「飞书」。**
+
+需要改的位置，21 处 / 10 个文件（全部在 `apps/web/src`）：
+
+| 文件 | 处数 | 备注 |
+|---|---|---|
+| `components/pages/leads/leads-data.ts` | 7 | 时间线文案 |
+| `pages/CampaignDetail.tsx` | 3 | 活动详情标题与两条 toast |
+| `server/growth-run-api.ts` | 2 | **`cnName: "飞书"` 与提示词内的「飞书」——今天演示走的就是这里** |
+| `components/pages/agents/ReviewQueue.tsx` | 2 | 审核队列两条提示 |
+| `components/pages/settings/data.ts` | 2 | 渠道详情与审计日志 |
+| `components/pages/agents/data.ts` | 1 | Agent 提示词内的「飞书」 |
+| `components/pages/campaigns/AuthorizeModal.tsx` | 1 | 授权弹窗文案 |
+| `components/pages/campaigns/AudienceLog.tsx` | 1 | 回流面板描述 |
+| `components/pages/inbox/inbox-data.ts` | 1 | 会话记录 |
+| `components/pages/products/UploadPanel.tsx` | 1 | **链路展示「观澜→猎影→知音→执笔→守衡→飞书→复盘」** |
+
+```bash
+rg -n '飞书' apps/web/src        # 21 处，逐一确认后替换为 持节
+rg -n 'feishu' apps/web/src      # 这些是标识符，不要动
+```
+
+我们这条线没有改前端这些文案——它们在你们的地盘，且其中两处是你们今天新加的代码。所以这条是提请你们同步，不是我们改了没告诉你们。
+
+---
+
+## 0.2 其次看这条：`apps/worker` 下的搜索 adapter 是**移动**，不是删除
 
 如果你们对 `apps/worker` 做路径限定的 diff，会看到这个：
 
