@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "zhibi/draft-outreach-message input",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" }
+    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" },
+    { "type": "object", "properties": { "data": { "type": "object", "additionalProperties": false, "required": ["content_intent", "approved_claim_bundle", "qualification_decision", "eligibility", "channel_ownership"], "properties": { "content_intent": { "$ref": "https://aivoya.local/agent-contracts/zhibi-content.schema.json#/$defs/content_intent" }, "approved_claim_bundle": { "$ref": "https://aivoya.local/agent-contracts/zhibi-content.schema.json#/$defs/approved_claim_bundle" }, "qualification_decision": { "enum": ["OUTREACH_READY", "PRIORITY"] }, "eligibility": { "enum": ["ALLOWED", "BLOCKED", "UNKNOWN", "STALE"] }, "channel_ownership": { "enum": ["VERIFIED", "UNKNOWN", "STALE", "CONTRADICTED"] } } } } }
   ]
 }

@@ -1,0 +1,10 @@
+{
+  "id": "e-1",
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "referenceKind": "interaction_event",
+  "sourceType": "interaction_event",
+  "sourceId": "event-1",
+  "claim": "Normalized interaction event outcome.",
+  "capturedAt": "2026-08-13T10:00:00.000Z",
+  "confidence": 1
+}

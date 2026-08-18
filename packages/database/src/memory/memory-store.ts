@@ -127,16 +127,31 @@ export class AgentMemoryStore {
     tx: Prisma.TransactionClient,
     bankId: string,
     externalMemoryIds: readonly string[],
-  ): Promise<Array<{ externalMemoryId: string; recordId: string }>> {
+  ): Promise<
+    Array<{
+      externalMemoryId: string;
+      recordId: string;
+      metadata: Prisma.JsonValue;
+    }>
+  > {
     if (externalMemoryIds.length === 0) return []
     const requested = new Set(externalMemoryIds)
     const records = await tx.agentMemoryRecord.findMany({
-      where: { bankId, externalMemoryIds: { hasSome: [...requested] } },
-      select: { id: true, externalMemoryIds: true },
+      where: {
+        bankId,
+        state: 'ACTIVE',
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        externalMemoryIds: { hasSome: [...requested] },
+      },
+      select: { id: true, externalMemoryIds: true, metadata: true },
     })
     return records.flatMap((record) => record.externalMemoryIds
       .filter((externalMemoryId) => requested.has(externalMemoryId))
-      .map((externalMemoryId) => ({ externalMemoryId, recordId: record.id })))
+      .map((externalMemoryId) => ({
+        externalMemoryId,
+        recordId: record.id,
+        metadata: record.metadata,
+      })))
   }
 
   async invalidate(tx: Prisma.TransactionClient, id: string, reason: string) {

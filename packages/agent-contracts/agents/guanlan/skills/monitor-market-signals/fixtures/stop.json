@@ -2,20 +2,11 @@
   "status": "stopped",
   "skill_id": "guanlan/monitor-market-signals",
   "data": {
-    "reason_code": "tenant_mismatch",
-    "failure_categories": ["tenant_mismatch"],
-    "summary": "Stopped because the signal tenant did not match the bound profile, brief, and strategy tenant; no review proposal or side effect was created."
+    "kind": "stopped",
+    "reason_code": "SIGNAL_EVIDENCE_INVALID",
+    "reasons": ["Signals are stale, contradicted, or future-dated; no review proposal or side effect was created."]
   },
-  "evidence_refs": [
-    {
-      "id": "ev-tenant-binding-check",
-      "source_type": "tenant_document",
-      "source_id": "tenant-binding-audit-2026-08-10",
-      "claim": "The candidate market signal belongs to a different tenant than the bound strategy artifacts.",
-      "captured_at": "2026-08-10T06:20:00Z",
-      "confidence": 1
-    }
-  ],
+  "evidence_refs": [],
   "telemetry": {
     "duration_ms": 40,
     "tool_calls": 0,

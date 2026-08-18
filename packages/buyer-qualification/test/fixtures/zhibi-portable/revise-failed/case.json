@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "revise-failed",
+  "agentId": "zhibi",
+  "skillId": "zhibi/revise-content",
+  "moduleVersion": "zhibi-portable-module/1",
+  "contractVersion": "zhibi-portable/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "zhibi",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444444",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotencyKey": "zhibi-portable-revise-failed",
+    "asOf": "2026-08-14T09:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "c72a453b2b2193c172bff78c9716fc39c1127a9592a14cf25b2af58896402efa"
+  },
+  "artifacts": [
+    {
+      "id": "qualification-1",
+      "artifactType": "upstream-qualification",
+      "schemaVersion": "qualification-result/v1",
+      "version": "qualification/1",
+      "fingerprint": "831b4fa6d5fb5e12535ce5f434c5310a22a86afbd25c13eef541bcdb8a8fa475",
+      "contentFingerprint": "65b83006a4bdabf660e6d075687e6a008a54bbb0df9cad5954ff8f041f4ed075",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "content-1",
+      "path": "artifacts/upstream.json"
+    },
+    {
+      "id": "content:753c0280f5d38e2740ed82466538f476ba7420659bca6e3577a976931932ecc3",
+      "artifactType": "outreach_draft",
+      "schemaVersion": "outreach-draft/v1",
+      "version": "content/1",
+      "fingerprint": "753c0280f5d38e2740ed82466538f476ba7420659bca6e3577a976931932ecc3",
+      "contentFingerprint": "f01a1c6c53a80edf66ca6ed2054d52c52ca47668c033e74a8f96fc6aa4361b2a",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "content-1",
+      "path": "artifacts/predecessor.json"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "evidence-revise-failed",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "d9bee7d5f44127bb24260ca5fc6c9871c21b07fb193fa4746297519178ab53e1",
+      "path": "evidence/ref.json"
+    }
+  ],
+  "sources": [],
+  "providerFixtures": [],
+  "output": {
+    "identity": "revise-failed-output",
+    "idempotencyFingerprint": "b7a432261b8f9180a3d8208e34ccefe611620df03d10a609cc0361180bfe6bcf"
+  }
+}

@@ -1,16 +1,14 @@
 ---
 schema_version: 1
 name: draft-outreach-message
-description: Draft concise recipient-language first-touch email, LinkedIn, or WhatsApp content from an outreach-ready buyer, approved claims, and a cited value hypothesis.
+description: Deterministically bind an outreach-ready content intent, approved claims, and exact evidence into an immutable first-touch artifact.
 agent_id: zhibi
 version: 1.0.0
 stage: 4
 risk_level: high
 side_effect: internal_write
 requires_human_approval: false
-allowed_tools:
-  - content.generate
-  - evidence.read
+allowed_tools: []
 input_schema: input.schema.json
 output_schema: output.schema.json
 handoffs:
@@ -21,15 +19,16 @@ handoffs:
 
 ## Procedure
 
-1. Require `outreach_ready` or `priority`, a relevant verified contact, and a current value hypothesis.
-2. Follow the recipient's language; default US prospects to concise professional English.
-3. Connect one verified buyer signal to one relevant seller outcome and one low-friction CTA.
-4. Use only profile-approved proof and claims. Include required signature, identity, and opt-out content for the channel.
-5. Produce an immutable content version bound to buyer, contact, channel, attachments, and evidence.
+1. Validate the exact content-intent, claim-bundle, tenant, audience, eligibility, ownership, and evidence fingerprints.
+2. Render only the ordered versioned blocks supplied by the intent.
+3. Bind the immutable artifact to intent, claim bundle, template, source lineage, authorization, audience, schedule, and attachments.
+4. Emit one pending Shouheng claim-validation intent with zero production mutations.
+
+Zhibi does not infer CTA, tone, offer, signature, opt-out copy, claims, identity, language, or authorization.
 
 ## Stop or Review
 
-Stop when identity, contact, channel, suppression, language, evidence, or approved proof is missing. Never claim guaranteed outcomes or invent familiarity.
+Stop blocked or contradicted business inputs. Route unknown or stale inputs to review. Fail closed on any contract, fingerprint, scope, or evidence-integrity mismatch.
 
 ## Output
 

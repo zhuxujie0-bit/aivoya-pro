@@ -2,19 +2,10 @@
   "status": "stopped",
   "skill_id": "lieying/verify-company-identity",
   "data": {
-    "reason_code": "insufficient_or_stale_evidence",
+    "reasonCode": "insufficient_or_stale_evidence",
     "summary": "Stopped verify-company-identity without side effects."
   },
-  "evidence_refs": [
-    {
-      "id": "ev-stop-lieying-verify-company-identity",
-      "source_type": "human",
-      "source_id": "source-lieying-verify-company-identity",
-      "claim": "Evidence is insufficient to complete verified_company_identity.",
-      "captured_at": "2026-08-07T03:00:00Z",
-      "confidence": 0.45
-    }
-  ],
+  "evidence_refs": [],
   "telemetry": {
     "duration_ms": 40,
     "tool_calls": 0,

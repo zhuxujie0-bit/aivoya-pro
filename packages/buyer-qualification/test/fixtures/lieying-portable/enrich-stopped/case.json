@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "lieying-enrich-stopped",
+  "agentId": "lieying",
+  "skillId": "lieying/enrich-buyer-contacts",
+  "moduleVersion": "lieying-discover-enrich-portable/1",
+  "contractVersion": "lieying-discover-enrich/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "lieying",
+    "agentRunId": "55555555-5555-4555-8555-555555555555",
+    "skillRunId": "66666666-6666-4666-8666-666666666666",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "idempotencyKey": "enrich-fixture",
+    "asOf": "2026-08-14T00:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "6b5286089ac74a73e98084ca5c9a96d99f11d7cf0977420a07fd0372830d1fc8"
+  },
+  "artifacts": [
+    {
+      "artifactType": "verified_company_identity",
+      "schemaVersion": "verified-company-identity/v1",
+      "version": "1.0.0",
+      "fingerprint": "5c9e57e609001f03d405e6e02e330837c57f8c16256f9290309177c323e93947",
+      "contentFingerprint": "3b992bd0d464051ace57eb01ee89d737f58b49555d4d2c9e7315d9806f59c83e",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "company-1",
+      "id": "verified-company-identity:5c9e57e609001f03d405e6e02e330837c57f8c16256f9290309177c323e93947",
+      "path": "artifacts/verified-company-identity.json"
+    },
+    {
+      "artifactType": "candidate_company",
+      "schemaVersion": "candidate-company/v1",
+      "version": "1.0.0",
+      "fingerprint": "7170aa3118f2a5d0e6e2a2b645429ba2a424efd617f1adb913acb44fb5a06289",
+      "contentFingerprint": "f6ef6087f7f1ccfd9cb5eddc9369326bab63a51cadf5185761a8aca3b719fb75",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "candidate-company:7170aa3118f2a5d0e6e2a2b645429ba2a424efd617f1adb913acb44fb5a06289",
+      "id": "candidate-company-artifact-1",
+      "path": "artifacts/candidate-company-artifact-1.json"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "raw-discovery:39b46cce9db7f5b5bf2f6cf0c688b9e8e4bcb362261bdb95a279d8a672eba8d7",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "272a3028b8e9e3c8da8c1f9fe4ff3317e6f2ea4156e40f1220b5f9bae3168aba",
+      "path": "evidence/raw-discovery-1.json"
+    }
+  ],
+  "sources": [],
+  "providerFixtures": [
+    {
+      "id": "contact-response-1",
+      "adapterId": "contact-index-normalized/1",
+      "fingerprint": "c766c1932ad0debc3cdbe7d8c97283a87c406ffce5eed85d631070c2139ae61b",
+      "path": "provider-fixtures/contact-response-1.json"
+    }
+  ],
+  "output": {
+    "identity": "enrich-stopped-output",
+    "idempotencyFingerprint": "b151075a20c9819b56790bb3de3587f4d0ba63e1d80aaa477e34115976c6c9be"
+  }
+}

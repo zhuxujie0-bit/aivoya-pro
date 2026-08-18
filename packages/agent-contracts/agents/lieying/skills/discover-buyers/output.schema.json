@@ -1,7 +1,113 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aivoya.local/agent-contracts/lieying/discover-buyers/output.schema.json",
   "title": "lieying/discover-buyers output",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" }
-  ]
+    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" },
+    {
+      "type": "object",
+      "allOf": [
+        { "if": { "properties": { "status": { "const": "completed" } }, "required": ["status"] }, "then": { "properties": { "data": { "$ref": "#/$defs/completed_data" }, "evidence_refs": { "type": "array", "minItems": 1 }, "next_handoffs": { "type": "array", "const": ["lieying/verify-company-identity"] } } } },
+        { "if": { "properties": { "status": { "const": "needs_review" } }, "required": ["status"] }, "then": { "properties": { "data": { "$ref": "#/$defs/diagnostic_data" }, "evidence_refs": { "type": "array", "minItems": 1 }, "next_handoffs": { "type": "array", "maxItems": 0 } } } },
+        { "if": { "properties": { "status": { "enum": ["stopped", "failed"] } }, "required": ["status"] }, "then": { "properties": { "data": { "$ref": "#/$defs/terminal_data" }, "evidence_refs": { "type": "array", "maxItems": 0 }, "next_handoffs": { "type": "array", "maxItems": 0 } } } }
+      ]
+    }
+  ],
+  "$defs": {
+    "hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact_id", "artifact_type", "schema_version", "version", "fingerprint", "content_fingerprint", "tenant_id", "entity_id", "product_profile_version", "product_profile_fingerprint", "search_strategy_version", "search_strategy_fingerprint", "discovery_run_id", "candidates", "deduplication_groups", "conflicts", "provider_usage", "evidence_ids", "warnings"],
+      "properties": {
+        "artifact_id": { "type": "string", "minLength": 1 },
+        "artifact_type": { "const": "candidate_company_set" },
+        "schema_version": { "const": "candidate-company-set/v1" },
+        "version": { "type": "string", "minLength": 1 },
+        "fingerprint": { "$ref": "#/$defs/hash" },
+        "content_fingerprint": { "$ref": "#/$defs/hash" },
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "entity_id": { "type": "string", "minLength": 1 },
+        "product_profile_version": { "type": "string", "minLength": 1 },
+        "product_profile_fingerprint": { "$ref": "#/$defs/hash" },
+        "search_strategy_version": { "type": "string", "minLength": 1 },
+        "search_strategy_fingerprint": { "$ref": "#/$defs/hash" },
+        "discovery_run_id": { "type": "string", "minLength": 1 },
+        "candidates": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/candidate" } },
+        "deduplication_groups": { "type": "array", "items": { "$ref": "#/$defs/deduplication_group" } },
+        "conflicts": { "type": "array", "items": { "$ref": "#/$defs/conflict" } },
+        "provider_usage": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/provider_usage" } },
+        "evidence_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "warnings": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "candidate": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "fingerprint", "tenant_id", "company_name", "domains", "provider_identity_keys", "source_candidate_ids", "facts", "evidence_ids"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 }, "fingerprint": { "$ref": "#/$defs/hash" },
+        "tenant_id": { "type": "string", "minLength": 1 }, "company_name": { "type": "string", "minLength": 1 },
+        "domains": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "provider_identity_keys": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "source_candidate_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "facts": { "type": "array", "items": { "$ref": "#/$defs/preserved_fact" } },
+        "evidence_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "preserved_fact": {
+      "type": "object", "additionalProperties": false,
+      "required": ["key", "state", "value", "evidence_ids"],
+      "properties": {
+        "key": { "type": "string", "minLength": 1 },
+        "state": { "enum": ["OBSERVED", "INFERRED"] },
+        "value": {
+          "anyOf": [
+            { "type": "string", "minLength": 1, "maxLength": 10000, "pattern": "\\S" },
+            { "type": "number" },
+            { "type": "boolean" },
+            { "type": "null" }
+          ]
+        },
+        "evidence_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "deduplication_group": {
+      "type": "object", "additionalProperties": false,
+      "required": ["key_type", "key", "candidate_ids", "resolution", "evidence_ids"],
+      "properties": {
+        "key_type": { "enum": ["CANONICAL_COMPANY_ID", "DOMAIN", "PROVIDER_ENTITY_ID", "NORMALIZED_NAME_COUNTRY"] },
+        "key": { "type": "string", "minLength": 1 },
+        "candidate_ids": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "resolution": { "enum": ["MERGED", "AMBIGUOUS", "KEPT_SEPARATE"] },
+        "evidence_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "conflict": {
+      "type": "object", "additionalProperties": false,
+      "required": ["candidate_ids", "field", "explanation", "evidence_ids"],
+      "properties": {
+        "candidate_ids": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+        "field": { "type": "string", "minLength": 1 }, "explanation": { "type": "string", "minLength": 1 },
+        "evidence_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "provider_usage": {
+      "type": "object", "additionalProperties": false,
+      "required": ["provider_id", "provider_request_id", "adapter_id", "usage"],
+      "properties": {
+        "provider_id": { "type": "string", "minLength": 1 }, "provider_request_id": { "type": "string", "minLength": 1 },
+        "adapter_id": { "type": "string", "minLength": 1 },
+        "usage": {
+          "type": "object", "additionalProperties": false, "required": ["provider_calls", "result_count", "credits", "state"],
+          "properties": {
+            "provider_calls": { "type": "integer", "minimum": 0 }, "result_count": { "type": "integer", "minimum": 0 },
+            "credits": { "type": "integer", "minimum": 0 }, "state": { "enum": ["OK", "PARTIAL", "CHALLENGED", "RATE_LIMITED"] }
+          }
+        }
+      }
+    },
+    "completed_data": { "type": "object", "additionalProperties": false, "required": ["artifact", "discovery_run_id", "warnings"], "properties": { "artifact": { "$ref": "#/$defs/artifact" }, "discovery_run_id": { "type": "string", "minLength": 1 }, "warnings": { "type": "array", "items": { "type": "string", "minLength": 1 } } } },
+    "diagnostic_data": { "type": "object", "additionalProperties": false, "required": ["reason_code", "summary", "evidence_ids"], "properties": { "reason_code": { "type": "string", "minLength": 1 }, "summary": { "type": "string", "minLength": 1 }, "evidence_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 } } } },
+    "terminal_data": { "type": "object", "additionalProperties": false, "required": ["reason_code", "summary", "evidence_ids"], "properties": { "reason_code": { "type": "string", "minLength": 1 }, "summary": { "type": "string", "minLength": 1 }, "evidence_ids": { "type": "array", "maxItems": 0 } } }
+  }
 }

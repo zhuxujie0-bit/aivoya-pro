@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "fupan-classify-completed",
+  "agentId": "fupan",
+  "skillId": "fupan/classify-outcome",
+  "moduleVersion": "fupan-runtime/1",
+  "contractVersion": "agent-runtime/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "fupan",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444444",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "idempotencyKey": "fupan-fixture-completed",
+    "asOf": "2026-08-13T10:00:00.000Z"
+  },
+  "input": { "path": "input.json", "fingerprint": "0d58896360260d19f735a0db99059433e915e005151af21a11f62559abcd47f8" },
+  "artifacts": [],
+  "evidence": [
+    { "id": "e-1", "tenantId": "11111111-1111-4111-8111-111111111111", "fingerprint": "780bf8201feff3a3b0d84aa1aab2be9578a5310d4ec70b97fc6ccc1bde219330", "path": "evidence/e-1.json" },
+    { "id": "e-2", "tenantId": "11111111-1111-4111-8111-111111111111", "fingerprint": "6be4c732410d17a00eaec49f182444c4a4ae45c0c8c4512b9c5dc2f526ab5ecf", "path": "evidence/e-2.json" }
+  ],
+  "sources": [],
+  "providerFixtures": [],
+  "output": { "identity": "fupan-fixture-completed-output", "idempotencyFingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }
+}

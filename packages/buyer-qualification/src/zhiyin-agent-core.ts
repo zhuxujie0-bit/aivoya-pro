@@ -1,0 +1,456 @@
+import { ZodError, z } from 'zod'
+
+import {
+  ZHIYIN_QUALIFY_BUYER_SKILL_ID,
+  ZHIYIN_QUALIFY_MODULE_VERSION,
+  ZHIYIN_QUALIFICATION_MODEL_VERSION,
+  ZHIYIN_SCORE_BINDING_RECEIPT_SCHEMA_VERSION,
+  ZHIYIN_SCORE_BUYER_OPPORTUNITY_SKILL_ID,
+  ZHIYIN_SCORE_MODULE_VERSION,
+  agentStableStringify,
+  computeZhiyinEvaluatorDecisionBinding,
+  computeAgentCanonicalFingerprint,
+  sanitizeAgentErrorMessage,
+  zhiyinBuyerOpportunityScoreArtifactSchema,
+  zhiyinBuyerQualificationArtifactSchema,
+  zhiyinEnrichmentHandoffs,
+  zhiyinQualificationHandoffs,
+  zhiyinQualifyBuyerInputSchema,
+  zhiyinQualifyBuyerResultSchema,
+  zhiyinScoreBuyerOpportunityInputSchema,
+  zhiyinScoreBuyerOpportunityResultSchema,
+  type AgentEvidenceRef,
+  type QualificationV21Input,
+  type QualificationV21Result,
+  type ZhiyinBuyerOpportunityScoreArtifact,
+  type ZhiyinQualifyBuyerInput,
+  type ZhiyinScoreBuyerOpportunityInput,
+} from '@aivoya/contracts'
+import {
+  preparedAgentExecutionSchema,
+  type PreparedAgentArtifact,
+  type PreparedAgentExecution,
+} from '@aivoya/agent-portable-runtime'
+
+import {
+  QualificationV21InputError,
+  canonicalizeQualificationV21Input,
+  evaluateQualificationV21,
+} from './qualification-v2-1.js'
+
+export const ZHIYIN_SCORE_CORE_VERSION = ZHIYIN_SCORE_MODULE_VERSION
+export const ZHIYIN_QUALIFY_CORE_VERSION = ZHIYIN_QUALIFY_MODULE_VERSION
+
+export class ZhiyinAgentCoreError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(`${code}:${message}`)
+    this.name = 'ZhiyinAgentCoreError'
+  }
+}
+
+const DETERMINISTIC_TELEMETRY = {
+  durationMs: 0,
+  toolCalls: 0,
+  modelVersion: ZHIYIN_QUALIFICATION_MODEL_VERSION,
+  promptVersion: 'none/1',
+} as const
+
+/** Fallback envelope tenant for failures so early that no valid tenant exists. */
+const UNKNOWN_TENANT_ID = '00000000-0000-0000-0000-000000000000'
+
+function safeTenantId(rawInput: unknown): string {
+  const parsed = z.looseObject({ context: z.looseObject({ tenantId: z.string().uuid() }) }).safeParse(rawInput)
+  return parsed.success ? parsed.data.context.tenantId : UNKNOWN_TENANT_ID
+}
+
+function compareUtf16(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
+function uniqueSorted(values: readonly string[]): string[] {
+  return [...new Set(values)].sort(compareUtf16)
+}
+
+function normalizeInstant(value: string): string {
+  return new Date(value).toISOString()
+}
+
+function telemetry() {
+  return { ...DETERMINISTIC_TELEMETRY }
+}
+
+function failedExecution(tenantId: string, skillId: string, code: string, message: string, summary: string): PreparedAgentExecution {
+  return preparedAgentExecutionSchema.parse({
+    tenantId,
+    result: {
+      status: 'failed',
+      skillId,
+      data: { reasonCode: code, summary },
+      evidenceRefs: [],
+      telemetry: telemetry(),
+      nextHandoffs: [],
+      error: { code, message: sanitizeAgentErrorMessage(message).slice(0, 2_000), retryable: false },
+    },
+    artifacts: [],
+    domainMutations: [],
+    evidenceProjections: [],
+  })
+}
+
+function stoppedExecution(tenantId: string, skillId: string, reasonCode: string, summary: string): PreparedAgentExecution {
+  return preparedAgentExecutionSchema.parse({
+    tenantId,
+    result: {
+      status: 'stopped',
+      skillId,
+      data: { reasonCode, summary },
+      evidenceRefs: [],
+      telemetry: telemetry(),
+      nextHandoffs: [],
+    },
+    artifacts: [],
+    domainMutations: [],
+    evidenceProjections: [],
+  })
+}
+
+/**
+ * The score projection keeps every evaluator finding the qualifier needs for
+ * replay while stripping the decision-bearing fields (`decision`,
+ * `decisionConfidence`, `hardGates`, `reasons`, `warnings`). Field selection
+ * only re-exports the evaluator result; no scoring logic is copied here.
+ */
+function projectScore(result: QualificationV21Result) {
+  return {
+    scoringModelVersion: result.scoringModelVersion,
+    scoringModelFingerprint: result.scoringModelFingerprint,
+    productQualificationProfileVersion: result.productQualificationProfileVersion,
+    productQualificationProfileFingerprint: result.productQualificationProfileFingerprint,
+    evaluatedAt: result.evaluatedAt,
+    inputFingerprint: result.inputFingerprint,
+    dimensions: result.dimensions,
+    overall: result.overall,
+    hardFailureFacts: result.hardFailureFacts,
+    conflicts: result.conflicts,
+    evidenceGaps: result.evidenceGaps,
+    supportingEvidenceRefs: result.supportingEvidenceRefs,
+    ignoredEvidence: result.ignoredEvidence,
+  }
+}
+
+function sortedEvidenceRefs(refs: readonly AgentEvidenceRef[]): AgentEvidenceRef[] {
+  return [...refs].sort((left, right) => compareUtf16(left.id, right.id))
+}
+
+/**
+ * The shared V2.1 canonicalizer applies the historical `critical: false`
+ * default.  Keep that evaluator behavior, but restore the raw Foundation
+ * evidence presence bit in Zhiyin's frozen input snapshot so omitted and
+ * explicit `false` remain distinct contract bytes.  Evidence is keyed by its
+ * stable ID because canonicalization may reorder the evidence array.
+ */
+function restoreRawEvidenceCriticalPresence(
+  rawInput: unknown,
+  canonicalInput: QualificationV21Input,
+): QualificationV21Input {
+  const rawEvidence = rawInput && typeof rawInput === 'object' && Array.isArray((rawInput as Record<string, unknown>).evidence)
+    ? (rawInput as { evidence: unknown[] }).evidence
+    : []
+  const rawById = new Map<string, unknown>()
+  for (const entry of rawEvidence) {
+    if (entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).id === 'string') {
+      rawById.set((entry as Record<string, unknown>).id as string, entry)
+    }
+  }
+  return {
+    ...canonicalInput,
+    evidence: canonicalInput.evidence.map((entry) => {
+      const rawEntry = rawById.get(entry.id)
+      if (rawEntry && typeof rawEntry === 'object' && !Object.hasOwn(rawEntry, 'critical')) {
+        const restored = { ...entry } as Record<string, unknown>
+        delete restored.critical
+        return restored as typeof entry
+      }
+      return entry
+    }),
+  }
+}
+
+export function executeZhiyinScoreBuyerOpportunity(rawInput: unknown): PreparedAgentExecution {
+  const tenantId = safeTenantId(rawInput)
+  let input: ZhiyinScoreBuyerOpportunityInput
+  try {
+    input = zhiyinScoreBuyerOpportunityInputSchema.parse(rawInput)
+  } catch (error) {
+    return failedExecution(
+      tenantId,
+      ZHIYIN_SCORE_BUYER_OPPORTUNITY_SKILL_ID,
+      'ZHIYIN_SCORE_INPUT_INVALID',
+      error instanceof Error ? error.message : 'invalid score input',
+      'Zhiyin score input was rejected safely.',
+    )
+  }
+  try {
+    const rawQualificationInput = input.data.qualificationInput
+    const canonicalInput = restoreRawEvidenceCriticalPresence(
+      rawQualificationInput,
+      canonicalizeQualificationV21Input(rawQualificationInput),
+    )
+    const evaluatedAtMs = Date.parse(canonicalInput.evaluatedAt)
+    const isExpired = (evidence: { expiresAt?: string | undefined }) =>
+      evidence.expiresAt !== undefined && Date.parse(evidence.expiresAt) < evaluatedAtMs
+    if (!canonicalInput.evidence.some((evidence) => !isExpired(evidence))) {
+      return stoppedExecution(
+        tenantId,
+        ZHIYIN_SCORE_BUYER_OPPORTUNITY_SKILL_ID,
+        'no_usable_current_evidence',
+        'No current usable structured evidence was available.',
+      )
+    }
+    const critical = canonicalInput.evidence.filter((evidence) => evidence.critical)
+    if (critical.length > 0 && critical.every(isExpired)) {
+      return stoppedExecution(
+        tenantId,
+        ZHIYIN_SCORE_BUYER_OPPORTUNITY_SKILL_ID,
+        'critical_evidence_stale',
+        'All critical evidence was stale at the caller as-of.',
+      )
+    }
+
+    // The evaluator is invoked exactly once; every projection below is derived
+    // from this single result.
+    const result = evaluateQualificationV21(canonicalInput)
+
+    const evidenceIds = uniqueSorted(canonicalInput.evidence.map(({ id }) => id))
+    const content = {
+      ...projectScore(result),
+      evaluatorDecisionBinding: computeZhiyinEvaluatorDecisionBinding(result),
+      canonicalInput,
+      upstream: {
+        profileRef: input.data.profileRef,
+        companyIdentityRef: input.data.companyIdentityRef,
+      },
+      evidenceIds,
+    }
+    const fingerprint = computeAgentCanonicalFingerprint(content)
+    const artifact: ZhiyinBuyerOpportunityScoreArtifact = zhiyinBuyerOpportunityScoreArtifactSchema.parse({
+      artifactId: `zhiyin-score:${fingerprint}`,
+      artifactType: 'buyer_opportunity_score',
+      schemaVersion: 'buyer-opportunity-score/v1',
+      version: ZHIYIN_QUALIFICATION_MODEL_VERSION,
+      fingerprint,
+      contentFingerprint: fingerprint,
+      tenantId: input.context.tenantId,
+      entityId: canonicalInput.companyId,
+      ...content,
+    })
+
+    const status = result.decision === 'NEEDS_ENRICHMENT' ? 'needs_review' as const : 'completed' as const
+    const nextHandoffs = status === 'completed' ? ['zhiyin/qualify-buyer' as const] : zhiyinEnrichmentHandoffs(result)
+    const evidenceRefs = sortedEvidenceRefs(input.evidenceRefs)
+    const skillResult = zhiyinScoreBuyerOpportunityResultSchema.parse({
+      status,
+      skillId: ZHIYIN_SCORE_BUYER_OPPORTUNITY_SKILL_ID,
+      data: {
+        artifact,
+        summary: status === 'completed'
+          ? `Scored buyer opportunity for company ${canonicalInput.companyId}.`
+          : `Scored buyer opportunity for company ${canonicalInput.companyId}; enrichment gaps remain.`,
+      },
+      evidenceRefs,
+      telemetry: telemetry(),
+      nextHandoffs,
+    })
+    const preparedArtifact: PreparedAgentArtifact = {
+      artifactId: artifact.artifactId,
+      entityId: artifact.entityId,
+      artifactType: artifact.artifactType,
+      schemaVersion: artifact.schemaVersion,
+      version: artifact.version,
+      fingerprint: artifact.fingerprint,
+      canonicalJson: artifact as unknown as Record<string, unknown>,
+      evidenceIds: [...artifact.evidenceIds],
+    }
+    return preparedAgentExecutionSchema.parse({
+      tenantId: input.context.tenantId,
+      result: skillResult,
+      artifacts: [preparedArtifact],
+      domainMutations: [],
+      evidenceProjections: evidenceRefs,
+    })
+  } catch (error) {
+    if (error instanceof QualificationV21InputError) {
+      return failedExecution(
+        tenantId,
+        ZHIYIN_SCORE_BUYER_OPPORTUNITY_SKILL_ID,
+        'ZHIYIN_EVALUATOR_REJECTED_INPUT',
+        error.message,
+        'Zhiyin evaluator rejected the canonical input safely.',
+      )
+    }
+    if (error instanceof ZhiyinAgentCoreError || error instanceof ZodError) {
+      return failedExecution(
+        tenantId,
+        ZHIYIN_SCORE_BUYER_OPPORTUNITY_SKILL_ID,
+        error instanceof ZhiyinAgentCoreError ? error.code : 'ZHIYIN_SCORE_OUTPUT_INVALID',
+        error.message,
+        'Zhiyin score output was rejected safely.',
+      )
+    }
+    throw error
+  }
+}
+
+export function executeZhiyinQualifyBuyer(rawInput: unknown): PreparedAgentExecution {
+  const tenantId = safeTenantId(rawInput)
+  let input: ZhiyinQualifyBuyerInput
+  try {
+    input = zhiyinQualifyBuyerInputSchema.parse(rawInput)
+  } catch (error) {
+    return failedExecution(
+      tenantId,
+      ZHIYIN_QUALIFY_BUYER_SKILL_ID,
+      'ZHIYIN_QUALIFY_INPUT_INVALID',
+      error instanceof Error ? error.message : 'invalid qualify input',
+      'Zhiyin qualify input was rejected safely.',
+    )
+  }
+  try {
+    const score = input.data.scoreArtifact
+
+    // Replay the immutable snapshot through the same evaluator, exactly once.
+    const replayed = evaluateQualificationV21(score.canonicalInput)
+    const expectedDecisionBinding = computeZhiyinEvaluatorDecisionBinding(replayed)
+    if (agentStableStringify(score.evaluatorDecisionBinding) !== agentStableStringify(expectedDecisionBinding)) {
+      throw new ZhiyinAgentCoreError('ZHIYIN_SCORE_DECISION_BINDING_DRIFT', 'score evaluator decision binding does not match the canonical replay')
+    }
+    const storedProjection = projectScore(score as unknown as QualificationV21Result)
+    const replayedProjection = projectScore(replayed)
+    if (agentStableStringify(storedProjection) !== agentStableStringify(replayedProjection)) {
+      throw new ZhiyinAgentCoreError('ZHIYIN_SCORE_REPLAY_DRIFT', 'score projection does not match the canonical replay')
+    }
+
+    if (normalizeInstant(input.context.asOf) !== normalizeInstant(score.evaluatedAt)) {
+      return stoppedExecution(
+        tenantId,
+        ZHIYIN_QUALIFY_BUYER_SKILL_ID,
+        'score_as_of_not_applicable',
+        'Score as-of does not apply to the requested qualification context.',
+      )
+    }
+    if (input.context.productProfileVersion !== score.productQualificationProfileVersion
+      || input.context.productProfileFingerprint !== score.productQualificationProfileFingerprint) {
+      return stoppedExecution(
+        tenantId,
+        ZHIYIN_QUALIFY_BUYER_SKILL_ID,
+        'score_profile_not_applicable',
+        'Score profile binding does not apply to the requested qualification context.',
+      )
+    }
+
+    // The evaluator owns the decision; the qualifier adopts it verbatim.
+    const status = replayed.decision === 'NEEDS_ENRICHMENT' ? 'needs_review' as const : 'completed' as const
+    const nextHandoffs = status === 'completed'
+      ? zhiyinQualificationHandoffs(replayed.decision)
+      : zhiyinEnrichmentHandoffs(replayed)
+
+    const sourceScoreContent = {
+      canonicalInput: score.canonicalInput,
+      scoreProjection: projectScore(replayed),
+      evaluatorDecisionBinding: expectedDecisionBinding,
+      upstream: score.upstream,
+      evidenceIds: [...score.evidenceIds],
+    }
+    const sourceScoreIdentity = {
+      artifactId: score.artifactId,
+      artifactType: score.artifactType,
+      schemaVersion: score.schemaVersion,
+      version: score.version,
+      fingerprint: score.fingerprint,
+      contentFingerprint: score.contentFingerprint,
+      tenantId: score.tenantId,
+      entityId: score.entityId,
+    }
+    const scoreBindingReceiptContent = {
+      sourceScore: sourceScoreIdentity,
+      ...sourceScoreContent,
+    }
+    const scoreBindingReceiptFingerprint = computeAgentCanonicalFingerprint(scoreBindingReceiptContent)
+    const content = {
+      sourceScore: sourceScoreIdentity,
+      scoreBindingReceipt: {
+        receiptId: `zhiyin-score-binding-receipt:${scoreBindingReceiptFingerprint}`,
+        schemaVersion: ZHIYIN_SCORE_BINDING_RECEIPT_SCHEMA_VERSION,
+        fingerprint: scoreBindingReceiptFingerprint,
+        ...scoreBindingReceiptContent,
+      },
+      canonicalInput: score.canonicalInput,
+      scoreProjection: projectScore(replayed),
+      evaluatorDecisionBinding: expectedDecisionBinding,
+      result: replayed,
+      evidenceIds: [...score.evidenceIds],
+    }
+    const fingerprint = computeAgentCanonicalFingerprint(content)
+    const artifact = zhiyinBuyerQualificationArtifactSchema.parse({
+      artifactId: `zhiyin-qualification:${fingerprint}`,
+      artifactType: 'buyer_qualification',
+      schemaVersion: 'buyer-qualification/v1',
+      version: ZHIYIN_QUALIFICATION_MODEL_VERSION,
+      fingerprint,
+      contentFingerprint: fingerprint,
+      tenantId: score.tenantId,
+      entityId: score.entityId,
+      ...content,
+    })
+
+    const evidenceRefs = sortedEvidenceRefs(input.evidenceRefs)
+    const skillResult = zhiyinQualifyBuyerResultSchema.parse({
+      status,
+      skillId: ZHIYIN_QUALIFY_BUYER_SKILL_ID,
+      data: {
+        artifact,
+        summary: status === 'completed'
+          ? `Qualified company ${score.entityId} as ${replayed.decision}.`
+          : `Qualification of company ${score.entityId} requires enrichment.`,
+      },
+      evidenceRefs,
+      telemetry: telemetry(),
+      nextHandoffs,
+    })
+    const preparedArtifact: PreparedAgentArtifact = {
+      artifactId: artifact.artifactId,
+      entityId: artifact.entityId,
+      artifactType: artifact.artifactType,
+      schemaVersion: artifact.schemaVersion,
+      version: artifact.version,
+      fingerprint: artifact.fingerprint,
+      canonicalJson: artifact as unknown as Record<string, unknown>,
+      evidenceIds: [...artifact.evidenceIds],
+    }
+    return preparedAgentExecutionSchema.parse({
+      tenantId: input.context.tenantId,
+      result: skillResult,
+      artifacts: [preparedArtifact],
+      domainMutations: [],
+      evidenceProjections: evidenceRefs,
+    })
+  } catch (error) {
+    if (error instanceof ZhiyinAgentCoreError
+      || error instanceof QualificationV21InputError
+      || error instanceof ZodError) {
+      const code = error instanceof ZhiyinAgentCoreError
+        ? error.code
+        : error instanceof QualificationV21InputError
+          ? 'ZHIYIN_SCORE_REPLAY_DRIFT'
+          : 'ZHIYIN_QUALIFY_OUTPUT_INVALID'
+      return failedExecution(
+        tenantId,
+        ZHIYIN_QUALIFY_BUYER_SKILL_ID,
+        code,
+        error.message,
+        'Zhiyin qualification was rejected safely.',
+      )
+    }
+    throw error
+  }
+}

@@ -1,7 +1,48 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "shouheng/validate-claims output",
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "ids": { "type": "array", "maxItems": 100, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+    "entry": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "claim", "material", "decision", "evidence_ids"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "claim": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "material": { "type": "boolean" },
+        "decision": { "enum": ["PASS", "REVIEW", "STOP"] },
+        "approved_claim_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "evidence_ids": { "$ref": "#/$defs/ids" },
+        "reason_code": { "type": "string", "pattern": "^[a-z0-9_.-]+$", "maxLength": 128 }
+      }
+    },
+    "completed": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schema_version", "artifact_type", "artifact_id", "content_artifact_id", "content_fingerprint", "policy_version", "claims", "evidence_ids", "validation_fingerprint"],
+      "properties": {
+        "schema_version": { "const": "claim-validation/v1" },
+        "artifact_type": { "const": "claim_validation" },
+        "artifact_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "content_artifact_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "content_fingerprint": { "$ref": "#/$defs/sha256" },
+        "policy_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "claims": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/entry" } },
+        "evidence_ids": { "$ref": "#/$defs/ids" },
+        "validation_fingerprint": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "terminal": {
+      "type": "object", "additionalProperties": false,
+      "required": ["reason_code", "summary"],
+      "properties": {
+        "reason_code": { "type": "string", "pattern": "^[a-z0-9_.-]+$", "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      }
+    }
+  },
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" }
+    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" },
+    { "type": "object", "properties": { "data": { "oneOf": [{ "$ref": "#/$defs/completed" }, { "$ref": "#/$defs/terminal" }] } } }
   ]
 }

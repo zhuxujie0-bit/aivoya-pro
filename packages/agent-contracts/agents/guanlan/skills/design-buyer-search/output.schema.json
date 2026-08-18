@@ -5,18 +5,59 @@
     { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" },
     {
       "type": "object",
+      "properties": { "evidence_refs": { "$ref": "#/$defs/full_evidence_refs" } }
+    },
+    {
+      "type": "object",
       "if": {
         "properties": { "status": { "const": "completed" } },
         "required": ["status"]
       },
       "then": {
-        "properties": { "data": { "$ref": "#/$defs/buyer_search_strategy" } }
+        "properties": {
+          "data": { "$ref": "#/$defs/buyer_search_strategy" },
+          "next_handoffs": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "prefixItems": [{ "const": "lieying/discover-buyers" }],
+            "items": false
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "if": {
+        "properties": { "status": { "const": "needs_review" } },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "data": { "$ref": "#/$defs/review_data" },
+          "next_handoffs": { "type": "array", "maxItems": 0 }
+        }
       }
     },
     {
       "type": "object",
       "if": { "properties": { "status": { "const": "stopped" } }, "required": ["status"] },
-      "then": { "properties": { "data": { "$ref": "#/$defs/stop_data" } } }
+      "then": {
+        "properties": {
+          "data": { "$ref": "#/$defs/stopped_data" },
+          "next_handoffs": { "type": "array", "maxItems": 0 }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "if": { "properties": { "status": { "const": "failed" } }, "required": ["status"] },
+      "then": {
+        "properties": {
+          "data": { "$ref": "#/$defs/failed_data" },
+          "next_handoffs": { "type": "array", "maxItems": 0 }
+        }
+      }
     },
     {
       "type": "object",
@@ -25,9 +66,51 @@
     }
   ],
   "$defs": {
+    "full_evidence_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "tenant_id", "reference_kind", "source_type", "source_id", "claim", "captured_at", "confidence"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "tenant_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reference_kind": { "enum": ["knowledge_evidence", "canonical_external", "legacy_scoped", "interaction_event", "human_review"] },
+        "source_type": { "enum": ["trade", "public_business", "public_web", "contact_provider", "email_verifier", "tenant_document", "human", "interaction_event"] },
+        "source_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "claim": { "type": "string", "minLength": 1, "maxLength": 10000 },
+        "captured_at": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+-]\\d{2}:\\d{2})$" },
+        "observed_at": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+-]\\d{2}:\\d{2})$" },
+        "expires_at": { "type": "string", "format": "date-time", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?(?:Z|[+-]\\d{2}:\\d{2})$" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "critical": { "type": "boolean" }
+      }
+    },
+    "full_evidence_refs": {
+      "type": "array",
+      "maxItems": 500,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/full_evidence_ref" }
+    },
     "id": { "type": "string", "minLength": 1, "maxLength": 256 },
     "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
     "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "profile_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!market-brief/)(?!buyer-search-strategy/)(?!market-signal-change-proposal/)[\\x21-\\x7E](?:[\\x20-\\x7E]*[\\x21-\\x7E])?$"
+    },
+    "market_brief_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^market-brief/(?!market-brief/|buyer-search-strategy/|market-signal-change-proposal/|product-qualification-profile-v2-2/|xiwei-profile/|xiwei-product-|xiwei-approved-recalibration/|seller-profile/|product-profile/|product-profile-diff/|product-profile-proposal/|approved-recalibration/|trade-evidence/|candidate-company/|discovery-evidence/|buyer-discovery/|buyer-discovery-request/|product-v3:|profile/)[\\x21-\\x7E](?:[\\x20-\\x7E]*[\\x21-\\x7E])?$"
+    },
+    "strategy_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^buyer-search-strategy/(?!market-brief/|buyer-search-strategy/|market-signal-change-proposal/|product-qualification-profile-v2-2/|xiwei-profile/|xiwei-product-|xiwei-approved-recalibration/|seller-profile/|product-profile/|product-profile-diff/|product-profile-proposal/|approved-recalibration/|trade-evidence/|candidate-company/|discovery-evidence/|buyer-discovery/|buyer-discovery-request/|product-v3:|profile/)[\\x21-\\x7E](?:[\\x20-\\x7E]*[\\x21-\\x7E])?$"
+    },
     "evidence_ref_ids": {
       "type": "array",
       "maxItems": 500,
@@ -41,6 +124,34 @@
         "reason_code": { "enum": ["missing_profile", "stale_evidence", "tenant_mismatch", "budget_overflow"] },
         "failure_categories": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["missing_profile", "stale_evidence", "tenant_mismatch", "budget_overflow"] } },
         "summary": { "$ref": "#/$defs/text" }
+      }
+    },
+    "review_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "reasons"],
+      "properties": {
+        "kind": { "const": "strategy_review" },
+        "reasons": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/text" } }
+      }
+    },
+    "stopped_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "reason_code", "reasons"],
+      "properties": {
+        "kind": { "const": "stopped" },
+        "reason_code": { "type": "string", "pattern": "^[A-Z0-9_]+$" },
+        "reasons": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/text" } }
+      }
+    },
+    "failed_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "reason_code"],
+      "properties": {
+        "kind": { "const": "failed" },
+        "reason_code": { "type": "string", "pattern": "^[A-Z0-9_]+$" }
       }
     },
     "freshness": {
@@ -114,13 +225,13 @@
       "properties": {
         "artifact_type": { "const": "buyer_search_strategy" },
         "schema_version": { "const": "buyer-search-strategy/v1" },
-        "version": { "type": "string", "pattern": "^buyer-search-strategy/\\d+\\.\\d+\\.\\d+$" },
+        "version": { "$ref": "#/$defs/strategy_version" },
         "fingerprint": { "$ref": "#/$defs/fingerprint" },
         "tenant_id": { "$ref": "#/$defs/id" },
         "product_id": { "$ref": "#/$defs/id" },
-        "product_profile_version": { "type": "string", "pattern": "^product-profile/\\d+\\.\\d+\\.\\d+$" },
+        "product_profile_version": { "$ref": "#/$defs/profile_version" },
         "product_profile_fingerprint": { "$ref": "#/$defs/fingerprint" },
-        "market_brief_version": { "type": "string", "pattern": "^market-brief/\\d+\\.\\d+\\.\\d+$" },
+        "market_brief_version": { "$ref": "#/$defs/market_brief_version" },
         "market_brief_fingerprint": { "$ref": "#/$defs/fingerprint" },
         "query_families": {
           "type": "array",

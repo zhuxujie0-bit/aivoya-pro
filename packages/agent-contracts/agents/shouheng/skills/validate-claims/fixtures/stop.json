@@ -2,24 +2,29 @@
   "status": "stopped",
   "skill_id": "shouheng/validate-claims",
   "data": {
-    "reason_code": "insufficient_or_stale_evidence",
-    "summary": "Stopped validate-claims without side effects."
+    "reason_code": "stale_material_evidence",
+    "summary": "Stopped because a material performance claim is stale or outside its approved scope."
   },
   "evidence_refs": [
     {
-      "id": "ev-stop-shouheng-validate-claims",
-      "source_type": "human",
-      "source_id": "source-shouheng-validate-claims",
-      "claim": "Evidence is insufficient to complete claim_validation.",
-      "captured_at": "2026-08-07T03:00:00Z",
-      "confidence": 0.45
+      "id": "ev-claim-stale",
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "reference_kind": "knowledge_evidence",
+      "source_type": "trade",
+      "source_id": "trade-certification-stale",
+      "claim": "The certification evidence expired before the frozen content as-of time.",
+      "captured_at": "2025-08-01T00:00:00.000Z",
+      "observed_at": "2025-08-01T00:00:00.000Z",
+      "expires_at": "2026-01-01T00:00:00.000Z",
+      "confidence": 0.8,
+      "critical": true
     }
   ],
   "telemetry": {
-    "duration_ms": 40,
+    "duration_ms": 0,
     "tool_calls": 0,
-    "model_version": "deterministic-or-configured",
-    "prompt_version": "1.0.0"
+    "model_version": "deterministic",
+    "prompt_version": "none"
   },
   "next_handoffs": []
 }

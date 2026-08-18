@@ -2,16 +2,226 @@
   "status": "completed",
   "skill_id": "shouheng/open-review-gate",
   "data": {
-    "artifact_id": "artifact-shouheng-open-review-gate",
+    "schema_version": "human-review-item/v1",
     "artifact_type": "human_review_item",
-    "summary": "Completed open-review-gate with traceable evidence."
+    "id": "review-item:851401a15010791d19affbc9579a8142ccf42d5beb8a4f20ba2a7a2eb1021a68",
+    "tenant_id": "tenant-shouheng",
+    "state": "PENDING",
+    "subject_fingerprint": "fa42233f5bfa31396976b85f40bd3f498a140cf602147d14876183b694f65aae",
+    "review_subject": {
+      "schema_version": "review-subject/v1",
+      "tenant_id": "tenant-shouheng",
+      "action_kind": "OUTREACH",
+      "content_artifact": {
+        "artifact_id": "draft-shouheng",
+        "schema_version": "outreach-draft/v1",
+        "version": "1.0.0",
+        "content_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "audience": {
+        "buyer_ids": [
+          "buyer-shouheng"
+        ],
+        "contact_ids": [
+          "contact-shouheng"
+        ]
+      },
+      "audience_hash": "cb66c9bc007c31299b2e7927506df5f1dcba168060dd96956bf4a0169282aca5",
+      "channel": "email",
+      "schedule": {
+        "kind": "ONCE",
+        "run_at": "2026-08-15T00:00:00.000Z"
+      },
+      "schedule_hash": "c0ba230d9f3d83ceee3eb3d3536f583563f6638694a4865594e9999ab150f855",
+      "attachments": [],
+      "attachments_hash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "idempotency_key_hash": "e0874efb8bd8d75f51d90addb48265289197d5424997fde559535a1621da90ac",
+      "subject_fingerprint": "fa42233f5bfa31396976b85f40bd3f498a140cf602147d14876183b694f65aae"
+    },
+    "preflight_fingerprint": "cefbe706c18dc1e890e8c57a9beb1694577757c5f1336e34f6317b9d140f439d",
+    "trusted_evaluation_fingerprint": "23597e7c9dc698e380da6335ff947d0a2f483ac5792f4fcdd60a905164e31d5a",
+    "evidence_refs": [
+      "ev-account-health",
+      "ev-attachments",
+      "ev-audience-scope",
+      "ev-buyer-qualification",
+      "ev-channel-policy",
+      "ev-claim-validation",
+      "ev-company-identity",
+      "ev-complaint",
+      "ev-consent",
+      "ev-contact-channel-ownership",
+      "ev-daily-cap",
+      "ev-hard-bounce",
+      "ev-quiet-hours",
+      "ev-reply-stop",
+      "ev-schedule",
+      "ev-suppression",
+      "ev-transport-availability",
+      "ev-unsubscribe"
+    ],
+    "review_item_fingerprint": "29bdb2cdd776c13c1f09b784ee76235d9bcab20418a66d202be20388986d2e05"
   },
   "evidence_refs": [
     {
-      "id": "ev-shouheng-open-review-gate",
+      "id": "ev-account-health",
+      "tenant_id": "tenant-shouheng",
       "source_type": "human",
-      "source_id": "source-shouheng-open-review-gate",
-      "claim": "Validated evidence supports human_review_item.",
+      "source_id": "source-ev-account-health",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-attachments",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-attachments",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-audience-scope",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-audience-scope",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-buyer-qualification",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-buyer-qualification",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-channel-policy",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-channel-policy",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-claim-validation",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-claim-validation",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-company-identity",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-company-identity",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-complaint",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-complaint",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-consent",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-consent",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-contact-channel-ownership",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-contact-channel-ownership",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-daily-cap",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-daily-cap",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-hard-bounce",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-hard-bounce",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-quiet-hours",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-quiet-hours",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-reply-stop",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-reply-stop",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-schedule",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-schedule",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-suppression",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-suppression",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-transport-availability",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-transport-availability",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-unsubscribe",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-unsubscribe",
+      "claim": "Normalized evidence supports action_preflight.",
       "captured_at": "2026-08-07T03:00:00Z",
       "confidence": 0.9
     }
@@ -22,7 +232,5 @@
     "model_version": "deterministic-or-configured",
     "prompt_version": "1.0.0"
   },
-  "next_handoffs": [
-    "feishu/schedule-approved-outreach"
-  ]
+  "next_handoffs": []
 }

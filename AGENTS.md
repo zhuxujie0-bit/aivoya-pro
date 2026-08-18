@@ -5,10 +5,10 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 ## Stack
 
 - **Frontend**: React 19 + TypeScript + Vite 7, Tailwind CSS v3 + shadcn/ui (40+ components in `src/components/ui`), react-router 7, react-hook-form + zod, recharts, framer-motion. Path alias `@/` → `src/`.
-- **Backend**: in-app server layer under `src/server/` (service / repository / provider / runtime modules), runs via `tsx`.
-- **Database**: Prisma 7 + SQLite (`dev.db` at repo root, `@prisma/adapter-libsql`). Schema in `prisma/schema.prisma`.
+- **Backend**: canonical API and worker applications live under `apps/api/` and `apps/worker/`; `apps/web/src/server/` remains the legacy in-app service layer.
+- **Database**: canonical business/runtime persistence is Prisma 7 + PostgreSQL in `packages/database/prisma/schema.prisma`. `apps/web/prisma/schema.prisma` is the legacy SQLite Web store and is not the Agent runtime source of truth.
 - **Sidecar**: `linkedin-sidecar/` — separate Python/FastAPI service (uvicorn, port 8100) wrapping an unofficial LinkedIn API. Has its own venv, deps (`requirements.txt`), and tests. Do not refactor it as part of TS work.
-- Node.js 20, npm (package-lock.json — do not switch to pnpm/yarn).
+- Node.js 24 and npm 11 (`package-lock.json` — do not switch to pnpm/yarn).
 
 ## Commands
 
@@ -17,7 +17,10 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 - `npm run lint` — ESLint
 - `npm test` — Vitest (jsdom; config in `vite.config.test.ts`)
 - `npm run validate --workspace @aivoya/agent-contracts` — validate all Aivoya agent manifests, skills, schemas, fixtures, tool boundaries, and workflow handoffs
-- `npm run db:generate` / `db:migrate` / `db:studio` — Prisma client generate / migrate dev / studio
+- `npm run agent:run-file -- --case <dir> --out <dir> --module <agent>` — portable file CLI entry; it fails closed while the default registry is empty and does not activate production modules
+- `npm run db:generate` / `db:migrate` / `db:deploy` — Prisma client generate / migrate dev / migrate deploy. There is no `db:studio` script. **Migrations must authenticate as `aivoya_migrator`**, not the least-privilege `aivoya_app` role that `DATABASE_URL` carries, so pass the migrator URL explicitly:
+  `DATABASE_URL="$DATABASE_DIRECT_URL" npm run db:deploy`. Running them with the app role fails with `permission denied for schema public`. This mirrors the test fixture, which invokes Prisma with `env: { DATABASE_URL: urls.migrator }` (`packages/database/src/testing/postgres16-fixture.ts:164`)
+- `npm run infra:up` / `infra:wait` / `infra:down` — start the Compose stack and bootstrap runtime roles / wait for readiness / tear down
 - `npm run dev:whatsapp` — WhatsApp worker entry (`src/server/whatsapp-worker-entry.ts`, uses whatsapp-web.js)
 - LinkedIn sidecar: `cd linkedin-sidecar && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100`
 
@@ -31,6 +34,7 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 - `prisma/migrations/` — managed by `prisma migrate`; never hand-edit applied migrations
 - `docs/` — architecture diagram (`architecture/aivoya-current-system-flow.mmd`), backend task runbooks/summaries, API catalogs (`aivoya-api-catalog.md`), ops docs
 - `packages/agent-contracts/` — versioned `AGENT.md` and `SKILL.md` contracts for the buyer-acquisition workflow; these contracts extend existing domain services and must not embed vendor-specific provider payloads
+- `packages/agent-portable-runtime/` — shared strict case reader, explicit module registry, runner, atomic output/replay store, and file/PostgreSQL semantic parity harness; it never dispatches handoffs or registers production workers
 
 ## Environment / providers
 

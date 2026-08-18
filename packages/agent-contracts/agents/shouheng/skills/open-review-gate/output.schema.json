@@ -2,6 +2,28 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "shouheng/open-review-gate output",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" }
+    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "oneOf": [
+            { "$ref": "https://aivoya.local/agent-contracts/human-review-item.schema.json" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["schema_version", "artifact_type", "status", "reason_code"],
+              "properties": {
+                "schema_version": { "const": "human-review-item/v1" },
+                "artifact_type": { "const": "human_review_item" },
+                "status": { "const": "STOPPED" },
+                "reason_code": { "type": "string", "pattern": "^[a-z0-9_.-]+$" },
+                "summary": { "type": "string", "minLength": 1, "maxLength": 1000 }
+              }
+            }
+          ]
+        }
+      }
+    }
   ]
 }

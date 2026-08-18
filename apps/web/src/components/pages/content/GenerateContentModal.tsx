@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { CHANNEL_MAP, PRODUCTS } from '@/data/mock'
 import { ChannelIcon } from '@/components/shared'
 import { createMediaJob, getMediaJob, type MediaAssetDto, type MediaJobType } from '@/lib/media/client'
+import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 
 export type GenerateType = '营销文案' | '海报' | '产品图' | '视频脚本' | '数字人视频'
 
@@ -43,6 +44,7 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
   const [result, setResult] = useState<MediaAssetDto | null>(null)
   const [errorMessage, setErrorMessage] = useState('')
   const runRef = useRef(0)
+  const analyzedProducts = useAnalyzedProducts()
 
   const apiType = TYPE_TO_API[type]
 
@@ -89,7 +91,12 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
     onOpenChange(o)
   }
 
-  const productName = PRODUCTS.find((p) => p.id === product)?.name ?? ''
+  // 合并「刚析微分析完成的产品」+ demo 产品,供内容生成选择
+  const productOptions = [
+    ...analyzedProducts.map((a) => ({ id: a.id, name: a.productName, analyzed: true })),
+    ...PRODUCTS.map((p) => ({ id: p.id, name: p.name, analyzed: false })),
+  ]
+  const productName = productOptions.find((p) => p.id === product)?.name ?? ''
   const isImageResult = result?.type === 'poster' || result?.type === 'product_image'
   const resultParagraphs = result?.textContent?.split('\n').map((l) => l.trim()).filter(Boolean) ?? []
 
@@ -112,8 +119,10 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
               <Select value={product} onValueChange={(v) => { setProduct(v); reset() }}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  {PRODUCTS.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
+                  {productOptions.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.analyzed ? `${p.name} · 本次分析` : p.name}
+                    </SelectItem>
                   ))}
                 </SelectContent>
               </Select>

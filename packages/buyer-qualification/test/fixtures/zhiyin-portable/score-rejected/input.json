@@ -1,0 +1,570 @@
+{
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "zhiyin",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444444",
+    "productProfileVersion": "profile/2026-08-01",
+    "productProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotencyKey": "zhiyin-score-fixture",
+    "asOf": "2026-08-14T00:00:00.000Z"
+  },
+  "data": {
+    "profileRef": {
+      "artifactId": "xiwei-profile-ref:fixture",
+      "artifactType": "product_qualification_profile_ref",
+      "schemaVersion": "product-qualification-profile-v2-2/1",
+      "version": "profile/2026-08-01",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "contentFingerprint": "f2cd65c32c398fbe65084bd937f19771c25949d965f487b7c1c83ca33fdd43e3",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "product-1",
+      "effectiveAt": "2026-08-01T00:00:00.000Z"
+    },
+    "profileArtifact": {
+      "adapterId": "xiwei.product-profile-store/1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "productId": "product-1",
+      "profileVersionId": "55555555-5555-4555-8555-555555555555",
+      "profileVersion": "profile/2026-08-01",
+      "profileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "semanticFingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "effectiveAt": "2026-08-01T00:00:00.000Z",
+      "profile": {
+        "productId": "product-1",
+        "profileVersion": "profile/2026-08-01"
+      },
+      "evidence": [],
+      "evidenceRefs": [],
+      "sourceBundles": []
+    },
+    "companyIdentityRef": {
+      "artifactId": "verified-company-identity:eb9ed49cd136acb0",
+      "artifactType": "verified_company_identity",
+      "schemaVersion": "verified-company-identity/v1",
+      "version": "1.0.0",
+      "fingerprint": "eb9ed49cd136acb01f4739c1942737843dbad7db9fa55049e802fe1753e2d0dd",
+      "contentFingerprint": "eb9ed49cd136acb01f4739c1942737843dbad7db9fa55049e802fe1753e2d0dd",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "company-1",
+      "evaluatedAt": "2026-08-12T00:00:00.000Z"
+    },
+    "companyIdentityArtifact": {
+      "artifactId": "verified-company-identity:eb9ed49cd136acb0",
+      "artifactType": "verified_company_identity",
+      "schemaVersion": "verified-company-identity/v1",
+      "version": "1.0.0",
+      "fingerprint": "eb9ed49cd136acb01f4739c1942737843dbad7db9fa55049e802fe1753e2d0dd",
+      "contentFingerprint": "eb9ed49cd136acb01f4739c1942737843dbad7db9fa55049e802fe1753e2d0dd",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "company-1",
+      "candidateId": "candidate-1",
+      "candidateFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "discoveryRunId": "discovery-run-1",
+      "resolvedCompanyId": "company-1",
+      "evaluatedAt": "2026-08-12T00:00:00.000Z",
+      "scoringModelVersion": "qualification-v2.1/2.1.0",
+      "scoringModelFingerprint": "83a8e56d3168bd2067486ff22a71e98b246b63daa2d1508bad03c2a382556be7",
+      "evaluation": {
+        "identityStrength": 90,
+        "evidenceCoverage": 100,
+        "evidenceConfidence": 90,
+        "components": [
+          {
+            "key": "provider_identifiers",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 90,
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Observed identity fixture."
+          },
+          {
+            "key": "name_agreement",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 90,
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Observed identity fixture."
+          },
+          {
+            "key": "domain_agreement",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 90,
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Observed identity fixture."
+          },
+          {
+            "key": "phone_agreement",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 90,
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Observed identity fixture."
+          },
+          {
+            "key": "address_agreement",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 90,
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Observed identity fixture."
+          },
+          {
+            "key": "geography_agreement",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 90,
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Observed identity fixture."
+          },
+          {
+            "key": "operating_status",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 90,
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Observed identity fixture."
+          },
+          {
+            "key": "website_ownership",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 90,
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Observed identity fixture."
+          },
+          {
+            "key": "business_category",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 90,
+            "evidenceRefs": [
+              "ev-1"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Observed identity fixture."
+          }
+        ],
+        "conflicts": [],
+        "evidenceGaps": [],
+        "supportingEvidenceIds": [
+          "ev-1"
+        ],
+        "ignoredEvidenceIds": [],
+        "unmappedFacts": [],
+        "warnings": []
+      },
+      "verificationState": "VERIFIED",
+      "evidenceIds": [
+        "ev-1"
+      ]
+    },
+    "qualificationInput": {
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "companyId": "company-1",
+      "productId": "product-1",
+      "productQualificationProfileVersion": "profile/2026-08-01",
+      "productQualificationProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "evaluatedAt": "2026-08-14T00:00:00.000Z",
+      "evidence": [
+        {
+          "id": "ev-1",
+          "tenantId": "11111111-1111-4111-8111-111111111111",
+          "referenceKind": "canonical",
+          "sourceType": "trade",
+          "sourceId": "source-ev-1",
+          "claim": "Fixture claim for ev-1.",
+          "capturedAt": "2026-08-10T00:00:00.000Z",
+          "confidence": 0.9,
+          "critical": true
+        }
+      ],
+      "signals": {
+        "buyerProductFit": {
+          "productIdentity": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "technicalCompatibility": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "applicationCompatibility": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "buyerArchetype": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "commercialCompatibility": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "operationalCompatibility": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "missingRequiredCapability": {
+            "state": "OBSERVED",
+            "value": 0,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "excludedBuyerType": {
+            "state": "OBSERVED",
+            "value": 0,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "unsupportedMarket": {
+            "state": "OBSERVED",
+            "value": 0,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "explicitProductMismatch": {
+            "state": "OBSERVED",
+            "value": 0,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          }
+        },
+        "purchaseTiming": {
+          "shipmentRecency": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "frequencyTrend": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "replenishmentCadence": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "sourcingTrigger": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "supplierChangePotential": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          }
+        },
+        "companyIdentity": {
+          "providerIdentifiers": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "nameAgreement": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "domainAgreement": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "phoneAgreement": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "addressAgreement": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "geographyAgreement": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "operatingStatus": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "websiteOwnership": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "businessCategory": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "businessClosed": {
+            "state": "OBSERVED",
+            "value": 0,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "conflicts": []
+        },
+        "contactConfidence": {
+          "present": true,
+          "purchasingInfluence": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "seniority": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "employmentDomainMatch": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "verifiedReachableChannels": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "freshness": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "corroboration": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          }
+        },
+        "compliance": {
+          "suppressed": {
+            "state": "OBSERVED",
+            "value": 1,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Suppression fixture fact.",
+            "impact": "HIGH"
+          },
+          "hardBounce": {
+            "state": "OBSERVED",
+            "value": 0,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "complaint": {
+            "state": "OBSERVED",
+            "value": 0,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          },
+          "prohibitedOutreach": {
+            "state": "OBSERVED",
+            "value": 0,
+            "evidenceIds": [
+              "ev-1"
+            ],
+            "explanation": "Observed fixture fact.",
+            "impact": "MEDIUM"
+          }
+        }
+      }
+    }
+  },
+  "evidenceRefs": [
+    {
+      "id": "ev-1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "canonical_external",
+      "sourceType": "trade",
+      "sourceId": "source-ev-1",
+      "claim": "Fixture claim for ev-1.",
+      "capturedAt": "2026-08-10T00:00:00.000Z",
+      "confidence": 0.9,
+      "critical": true
+    }
+  ]
+}

@@ -15,48 +15,26 @@ input_schema: input.schema.json
 output_schema: output.schema.json
 handoffs:
   - zhiyin/qualify-buyer
+  - lieying/verify-company-identity
+  - lieying/enrich-buyer-contacts
 ---
 
 # Score Buyer Opportunity
 
-## Scoring Contract
+## Authority and scope
 
-Use deterministic rules. Never ask a language model to calculate or fill missing scores.
+Use the authoritative deterministic `qualification-v2.1/2.1.0` evaluator for every score. Its model configuration, weights, thresholds, hard gates, freshness policy, and evidence-gap rules are versioned in code and must not be copied into this contract or reimplemented by the Agent. Never ask a language model to calculate or fill missing scores.
 
-### Buyer-product fit · 35%
-
-- Product identity, 12 points: exact relevant HS code or explicit product trade evidence; verified product-family matches receive partial credit; keyword similarity alone receives no qualifying credit.
-- Technical compatibility, 8 points: materials, dimensions, tolerances, standards, certifications, packaging, and regulatory needs match proven seller capabilities.
-- Application compatibility, 5 points: the company manufactures, distributes, installs, or sells a product that consumes the seller's product.
-- Buyer archetype, 5 points: the company performs a profile-approved purchasing role and is not an excluded intermediary.
-- Commercial compatibility, 3 points: plausible MOQ, order volume, cadence, and price position.
-- Operational compatibility, 2 points: supported geography, capacity, lead time, shipping, and service requirements.
-
-Normalize the subtotal to 0-100. Set a hard failure for missing required capabilities, explicit exclusions, wrong buyer type, or semantic-only similarity.
-
-### Purchase timing · 25%
-
-Score relevant shipment recency, current-versus-prior frequency and trend, estimated replenishment cadence, expansion or sourcing triggers, and evidence-backed supplier-change potential. Give full default recency credit within 90 days, declining credit through 180 and 365 days, and no current-timing credit beyond the profile window. Never treat supplier concentration alone as switching intent.
-
-### Company identity · 20%
-
-Score cross-source agreement across provider IDs, name, domain, phone, address, geography, operating status, website ownership, business category, freshness, and contradictions.
-
-### Contact confidence · 20%
-
-Score purchasing influence and seniority, employment/domain match, verified reachable channels, freshness, and source corroboration. Missing contacts score zero without rejecting an otherwise qualified company.
-
-### Evidence confidence · independent
-
-Measure source quality, component coverage, freshness, corroboration, and contradiction severity. Do not add this number to opportunity.
+The score projection covers buyer-product fit, purchase timing, company identity, contact confidence, evidence coverage, evidence confidence, conflicts, gaps, supporting evidence, and ignored evidence. Preserve `UNKNOWN`, `STALE`, and `CONTRADICTED` as explicit states; do not convert them to false or compensate for them with another dimension.
 
 ## Procedure
 
-1. Bind inputs to immutable product-profile and scoring-model versions.
-2. Reject expired or tenant-mismatched evidence before calculation.
-3. Calculate every component and weighted overall opportunity.
-4. Persist an immutable score snapshot with reasons, warnings, evidence IDs, and capture dates.
+1. Bind inputs to the exact Xiwei `product_qualification_profile_ref` (tenant, product, version, native and content fingerprints) and the Lieying `verified_company_identity` artifact (tenant, resolved company, version, fingerprints).
+2. Require `context.as_of` to equal the normalized V2.1 `evaluatedAt`; close every evaluator evidence ID with exactly one same-tenant evidence reference.
+3. Stop without any artifact when no current usable structured evidence exists or all critical evidence is stale at the caller as-of.
+4. Call the `qualification-v2.1/2.1.0` evaluator exactly once; never copy its model numbers, thresholds, gates, or scoring tables.
+5. Persist an immutable score snapshot with dimensions, overall strength, evidence coverage and confidence, hard-failure facts, conflicts, evidence gaps, supporting and ignored evidence, model/profile/as-of/input fingerprints, the canonical evaluator input snapshot needed for replay, and the evaluator decision binding (terminal status plus a hash of the authoritative decision-bearing result). The binding is not a copied decision tree or a raw score decision.
 
 ## Output
 
-Return all dimension scores, subcomponents, overall opportunity, evidence confidence, hard-gate facts, and versions. Do not assign the final qualification decision in this skill.
+Return exactly one score artifact per scored run. The artifact must never contain `decision`, `decisionConfidence`, `hardGates`, lead stage, action, eligibility, or send recommendation — those belong to qualify-buyer. Completed runs record only the `zhiyin/qualify-buyer` intent; `NEEDS_ENRICHMENT` runs record only deterministic enrichment intents (identity gaps to 猎影 verification, contact gaps to 猎影 contact enrichment).

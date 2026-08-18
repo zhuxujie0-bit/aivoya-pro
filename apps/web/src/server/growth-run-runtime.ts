@@ -1,0 +1,39 @@
+import {
+  createGrowthRunContext,
+  handleGrowthRunRequest,
+  isGrowthRunApiPath,
+  type GrowthRunContext,
+  type GrowthRunEnv,
+} from "./growth-run-api"
+
+export type GrowthRunRuntimeEnv = GrowthRunEnv
+
+export interface GrowthRunRuntimeOptions {
+  env?: GrowthRunRuntimeEnv
+  fetch?: typeof fetch
+  now?: () => string
+}
+
+export interface GrowthRunRuntime {
+  handle(request: Request): Promise<Response>
+}
+
+export { isGrowthRunApiPath }
+
+export function createGrowthRunRuntime(options: GrowthRunRuntimeOptions = {}): GrowthRunRuntime {
+  const env = options.env ?? {}
+  const context: GrowthRunContext = createGrowthRunContext({
+    env: {
+      ...(env.OPENAI_API_KEY ? { OPENAI_API_KEY: env.OPENAI_API_KEY } : {}),
+      ...(env.OPENAI_MODEL ? { OPENAI_MODEL: env.OPENAI_MODEL } : {}),
+      ...(env.OPENAI_BASE_URL ? { OPENAI_BASE_URL: env.OPENAI_BASE_URL } : {}),
+    },
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.now ? { now: options.now } : {}),
+  })
+  return {
+    handle(request) {
+      return handleGrowthRunRequest(request, context)
+    },
+  }
+}

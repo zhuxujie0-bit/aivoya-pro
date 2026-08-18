@@ -2,6 +2,83 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "xiwei/build-product-profile input",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" }
-  ]
+    {
+      "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "operation",
+            "product_id",
+            "evidence_bundle",
+            "target_profile_version",
+            "effective_at",
+            "review_policy"
+          ],
+          "properties": {
+            "operation": {
+              "const": "build-product-profile"
+            },
+            "product_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "evidence_bundle": {
+              "$ref": "#/$defs/bundle_ref"
+            },
+            "target_profile_version": {
+              "$ref": "https://aivoya.local/agent-contracts/product-qualification-profile-v2-2.schema.json#/$defs/opaque_version"
+            },
+            "effective_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "review_policy": {
+              "enum": [
+                "AUTO_COMMIT_IF_UNAMBIGUOUS",
+                "PROPOSE_ONLY"
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "bundle_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_id",
+        "artifact_type",
+        "schema_version",
+        "version",
+        "fingerprint"
+      ],
+      "properties": {
+        "artifact_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "artifact_type": {
+          "const": "product_evidence_bundle"
+        },
+        "schema_version": {
+          "const": "xiwei-product-evidence-bundle/1"
+        },
+        "version": {
+          "$ref": "https://aivoya.local/agent-contracts/product-qualification-profile-v2-2.schema.json#/$defs/opaque_version"
+        },
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
 }

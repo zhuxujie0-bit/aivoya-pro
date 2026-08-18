@@ -31,6 +31,8 @@ import { createLinkedInRuntime, isLinkedInApiPath } from "./src/server/linkedin-
 import { createPrismaLinkedInRepository } from "./src/server/linkedin-prisma-repository"
 import { createMediaRuntime, isMediaApiPath } from "./src/server/aivo-media-runtime"
 import { createPrismaMediaRepository } from "./src/server/aivo-media-prisma-repository"
+import { createProductAnalysisRuntime, isProductAnalysisApiPath } from "./src/server/product-analysis-runtime"
+import { createGrowthRunRuntime, isGrowthRunApiPath } from "./src/server/growth-run-runtime"
 import { PRODUCTS } from "./src/data/mock"
 import { createDevelopmentActorResolver } from "./src/server/request-actor"
 import { assertWhatsAppApiServeConfiguration, parseWhatsAppHeartbeatConfiguration } from "./src/server/whatsapp-worker-entry"
@@ -38,6 +40,8 @@ import { assertWhatsAppApiServeConfiguration, parseWhatsAppHeartbeatConfiguratio
 const BUYER_INTELLIGENCE_API_PREFIX = "/api/v1/buyer-intelligence"
 const MAX_JSON_REQUEST_BODY_BYTES = 1024 * 1024
 const MAX_MULTIPART_REQUEST_BODY_BYTES = 64 * 1024 * 1024
+// 产品资料上传走 base64 JSON，15MB 文件约 20MB base64，需放宽该路径的 JSON 体积上限。
+const MAX_PRODUCT_ANALYSIS_BODY_BYTES = 24 * 1024 * 1024
 
 interface ApiRuntime { handle(request: Request): Promise<Response> }
 
@@ -144,6 +148,22 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
     productName: (productId) => PRODUCTS.find((product) => product.id === productId)?.name ?? productId,
   })
+  const productAnalysisRuntime = createProductAnalysisRuntime({
+    env: {
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      OPENAI_MODEL: env.OPENAI_MODEL,
+      OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+    },
+    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+  })
+  const growthRunRuntime = createGrowthRunRuntime({
+    env: {
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      OPENAI_MODEL: env.OPENAI_MODEL,
+      OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+    },
+    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+  })
   const crmRuntime = createCrmRuntime()
   let emailRuntime: EmailRuntime | undefined
   const getEmailRuntime = (): EmailRuntime => {
@@ -167,6 +187,10 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
         ? linkedinRuntime
       : isMediaApiPath(pathname)
         ? mediaRuntime
+      : isProductAnalysisApiPath(pathname)
+        ? productAnalysisRuntime
+      : isGrowthRunApiPath(pathname)
+        ? growthRunRuntime
       : isCrmRuntimePath(pathname)
         ? crmRuntime
       : isEmailApiPath(pathname)
@@ -333,9 +357,10 @@ function isMultipartConversationReply(request: IncomingMessage, method: string):
 
 function requestBodyLimit(request: IncomingMessage): number {
   const contentType = firstHeader(request.headers["content-type"])?.toLowerCase() ?? ""
-  return contentType.startsWith("multipart/form-data")
-    ? MAX_MULTIPART_REQUEST_BODY_BYTES
-    : MAX_JSON_REQUEST_BODY_BYTES
+  if (contentType.startsWith("multipart/form-data")) return MAX_MULTIPART_REQUEST_BODY_BYTES
+  const pathname = request.url?.split("?")[0] ?? ""
+  if (isProductAnalysisApiPath(pathname)) return MAX_PRODUCT_ANALYSIS_BODY_BYTES
+  return MAX_JSON_REQUEST_BODY_BYTES
 }
 
 function toWebHeaders(request: IncomingMessage): Headers {

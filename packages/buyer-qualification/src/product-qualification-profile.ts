@@ -361,8 +361,25 @@ function allFacts(draft: ProductQualificationProfileDraft): QualificationFact<un
 }
 
 function uniqueNormalizedStrings(values: string[]): string[] {
-  return [...new Map(values.map((value) => [normalizeString(value).toLowerCase(), normalizeString(value)])).values()]
+  const caseVariants = new Map<string, string[]>()
+  for (const value of values) {
+    const normalized = normalizeString(value)
+    const key = normalized.toLowerCase()
+    caseVariants.set(key, [...(caseVariants.get(key) ?? []), normalized])
+  }
+  return [...caseVariants.values()].map((variants) => [...variants]
+    .sort((left, right) => left < right ? -1 : left > right ? 1 : 0)[0]!)
     .sort((left, right) => left.localeCompare(right))
+}
+
+/** Canonical domain string form: trimmed with collapsed internal whitespace. */
+export function canonicalizeProfileString(value: string): string {
+  return normalizeString(value)
+}
+
+/** Canonical order-insensitive string list: normalized, case-variant deduped, sorted. */
+export function canonicalizeProfileStringList(values: string[]): string[] {
+  return uniqueNormalizedStrings(values)
 }
 
 function normalizeString(value: string): string {

@@ -1,7 +1,85 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aivoya.local/agent-contracts/lieying/enrich-buyer-contacts/input.schema.json",
   "title": "lieying/enrich-buyer-contacts input",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" }
-  ]
+    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verified_company_artifact", "candidate_artifact", "response_fixture_ids", "expected_response"],
+          "properties": {
+            "verified_company_artifact": { "$ref": "#/$defs/verified_company_artifact" },
+            "candidate_artifact": { "$ref": "#/$defs/candidate_artifact" },
+            "response_fixture_ids": { "type": "array", "minItems": 1, "maxItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+            "expected_response": { "$ref": "#/$defs/expected_response" },
+            "suppression": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["state", "evidence_ids"],
+              "properties": {
+                "state": { "enum": ["CURRENT", "UNKNOWN", "STALE", "CONTRADICTED"] },
+                "evidence_ids": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "verified_company_artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact_id", "artifact_type", "schema_version", "version", "fingerprint", "content_fingerprint", "tenant_id", "entity_id", "evidence_ids"],
+      "properties": {
+        "artifact_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "artifact_type": { "const": "verified_company_identity" },
+        "schema_version": { "const": "verified-company-identity/v1" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "content_fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "entity_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "evidence_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256 } }
+      }
+    },
+    "candidate_artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact_id", "artifact_type", "schema_version", "version", "fingerprint", "content_fingerprint", "tenant_id", "entity_id", "raw_evidence_ids"],
+      "properties": {
+        "artifact_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "artifact_type": { "const": "candidate_company" },
+        "schema_version": { "const": "candidate-company/v1" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "content_fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "tenant_id": { "type": "string", "minLength": 1 },
+        "entity_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "raw_evidence_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256 } }
+      }
+    },
+    "expected_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fixture_id", "adapter_id", "adapter_version", "policy_version", "provider_id", "provider_request_id", "request_fingerprint", "requested_at", "idempotency_key", "strategy_version", "strategy_fingerprint"],
+      "properties": {
+        "fixture_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "adapter_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "adapter_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "policy_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "provider_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "provider_request_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "request_fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "requested_at": { "type": "string", "format": "date-time" },
+        "idempotency_key": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "strategy_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "strategy_fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      }
+    }
+  }
 }

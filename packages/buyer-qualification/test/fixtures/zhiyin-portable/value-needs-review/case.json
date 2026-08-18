@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "zhiyin-value-needs-review",
+  "agentId": "zhiyin",
+  "skillId": "zhiyin/form-value-hypothesis",
+  "moduleVersion": "zhiyin-portable-module/1",
+  "contractVersion": "zhiyin-runtime/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "zhiyin",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "77777777-7777-4777-8777-777777777772",
+    "productProfileVersion": "profile/2026-08-01",
+    "productProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotencyKey": "zhiyin-value-review",
+    "asOf": "2026-08-14T00:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "1cbe7c90fef181dc7dadbc5358f6fb420f82d3122aefe9496777c6f468b89d3f"
+  },
+  "artifacts": [
+    {
+      "id": "zhiyin-qualification:e0eb59fd97383ebc2e81163d897ecbf9f01c6b55812713630f4b200aea001bc6",
+      "artifactType": "buyer_qualification",
+      "schemaVersion": "buyer-qualification/v1",
+      "version": "qualification-v2.1/2.1.0",
+      "fingerprint": "e0eb59fd97383ebc2e81163d897ecbf9f01c6b55812713630f4b200aea001bc6",
+      "contentFingerprint": "e0eb59fd97383ebc2e81163d897ecbf9f01c6b55812713630f4b200aea001bc6",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "company-1",
+      "path": "artifacts/zhiyin-qualification:e0eb59fd97383ebc2e81163d897ecbf9f01c6b55812713630f4b200aea001bc6.json"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "ev-1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "07f110d1bdf2ff8598c0b4e27b22789f309389f2b2b8080ba55b8cd02f500b92",
+      "path": "evidence/ev-1.json"
+    },
+    {
+      "id": "ev-approval",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "0dd98a22f5b36f275854ffc2532c404a0af88ae1e81543691ca936f70ac6d665",
+      "path": "evidence/ev-approval.json"
+    }
+  ],
+  "sources": [],
+  "providerFixtures": [],
+  "output": {
+    "identity": "zhiyin-value-needs-review-output",
+    "idempotencyFingerprint": "955c0b3a68950cb2c3d41d0e60e43cdd80bd8581a110da0df9a2b285e6d0d088"
+  }
+}

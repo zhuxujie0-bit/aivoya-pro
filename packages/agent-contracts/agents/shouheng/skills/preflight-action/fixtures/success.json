@@ -2,16 +2,359 @@
   "status": "completed",
   "skill_id": "shouheng/preflight-action",
   "data": {
-    "artifact_id": "artifact-shouheng-preflight-action",
+    "schema_version": "action-preflight/v1",
     "artifact_type": "action_preflight",
-    "summary": "Completed preflight-action with traceable evidence."
+    "tenant_id": "tenant-shouheng",
+    "subject_fingerprint": "fa42233f5bfa31396976b85f40bd3f498a140cf602147d14876183b694f65aae",
+    "status": "PASSED",
+    "controls": [
+      {
+        "key": "ACCOUNT_HEALTH",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-account-health"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "ATTACHMENTS",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-attachments"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "AUDIENCE_SCOPE",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-audience-scope"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "BUYER_QUALIFICATION",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-buyer-qualification"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "CHANNEL_POLICY",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-channel-policy"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "CLAIM_VALIDATION",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-claim-validation"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "COMPANY_IDENTITY",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-company-identity"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "COMPLAINT",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-complaint"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "CONSENT",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-consent"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "CONTACT_CHANNEL_OWNERSHIP",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-contact-channel-ownership"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "DAILY_CAP",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-daily-cap"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "HARD_BOUNCE",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-hard-bounce"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "QUIET_HOURS",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-quiet-hours"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "REPLY_STOP",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-reply-stop"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "SCHEDULE",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-schedule"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "SUPPRESSION",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-suppression"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "TRANSPORT_AVAILABILITY",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-transport-availability"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      },
+      {
+        "key": "UNSUBSCRIBE",
+        "state": "CURRENT",
+        "decision": "ALLOW",
+        "evidence_refs": [
+          "ev-unsubscribe"
+        ],
+        "observed_at": "2026-08-07T03:00:00.000Z"
+      }
+    ],
+    "blocked_controls": [],
+    "evidence_refs": [
+      "ev-account-health",
+      "ev-attachments",
+      "ev-audience-scope",
+      "ev-buyer-qualification",
+      "ev-channel-policy",
+      "ev-claim-validation",
+      "ev-company-identity",
+      "ev-complaint",
+      "ev-consent",
+      "ev-contact-channel-ownership",
+      "ev-daily-cap",
+      "ev-hard-bounce",
+      "ev-quiet-hours",
+      "ev-reply-stop",
+      "ev-schedule",
+      "ev-suppression",
+      "ev-transport-availability",
+      "ev-unsubscribe"
+    ],
+    "summary": "All required controls are current and allowed.",
+    "preflight_fingerprint": "cefbe706c18dc1e890e8c57a9beb1694577757c5f1336e34f6317b9d140f439d"
   },
   "evidence_refs": [
     {
-      "id": "ev-shouheng-preflight-action",
+      "id": "ev-account-health",
+      "tenant_id": "tenant-shouheng",
       "source_type": "human",
-      "source_id": "source-shouheng-preflight-action",
-      "claim": "Validated evidence supports action_preflight.",
+      "source_id": "source-ev-account-health",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-attachments",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-attachments",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-audience-scope",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-audience-scope",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-buyer-qualification",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-buyer-qualification",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-channel-policy",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-channel-policy",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-claim-validation",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-claim-validation",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-company-identity",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-company-identity",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-complaint",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-complaint",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-consent",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-consent",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-contact-channel-ownership",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-contact-channel-ownership",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-daily-cap",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-daily-cap",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-hard-bounce",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-hard-bounce",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-quiet-hours",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-quiet-hours",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-reply-stop",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-reply-stop",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-schedule",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-schedule",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-suppression",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-suppression",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-transport-availability",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-transport-availability",
+      "claim": "Normalized evidence supports action_preflight.",
+      "captured_at": "2026-08-07T03:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-unsubscribe",
+      "tenant_id": "tenant-shouheng",
+      "source_type": "human",
+      "source_id": "source-ev-unsubscribe",
+      "claim": "Normalized evidence supports action_preflight.",
       "captured_at": "2026-08-07T03:00:00Z",
       "confidence": 0.9
     }

@@ -1,0 +1,58 @@
+{
+  "artifactId": "subject-1",
+  "artifactType": "review_subject",
+  "canonicalJson": {
+    "actionKind": "send_trade_outreach",
+    "attachments": [],
+    "attachmentsHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "audience": {
+      "buyerIds": [
+        "buyer-1"
+      ],
+      "contactIds": [
+        "contact-1"
+      ]
+    },
+    "audienceHash": "c97d657c5f27470d705169b0bcdb02e4d0521e5060b9996453259a24010ad822",
+    "channel": "email",
+    "contentArtifact": {
+      "artifactId": "content-completed",
+      "contentFingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "schemaVersion": "zhibi-content/v1",
+      "version": "1"
+    },
+    "idempotencyKeyHash": "a30d17b3c56d0dc51a157bdfb34e791648114d781e70b51f0cfeadcc45f949db",
+    "schedule": {
+      "kind": "IMMEDIATE"
+    },
+    "scheduleHash": "e323adf505e5c2c80741cc20d272265e34bf1b98bbf6148772f1a0b4682081db",
+    "schemaVersion": "review-subject/v1",
+    "subjectFingerprint": "f47566c38f371c2d1f52c82d76e44fc40fc271d4767b98d56e27adcff87e5dac",
+    "tenantId": "11111111-1111-4111-8111-111111111111"
+  },
+  "contentFingerprint": "cd544300840af7491bb9213228e49552718b52016dfdbc61e9033bd30384c8f0",
+  "entityId": "contact-1",
+  "evidenceIds": [
+    "ev-control-1",
+    "ev-control-10",
+    "ev-control-11",
+    "ev-control-12",
+    "ev-control-13",
+    "ev-control-14",
+    "ev-control-15",
+    "ev-control-16",
+    "ev-control-17",
+    "ev-control-2",
+    "ev-control-3",
+    "ev-control-4",
+    "ev-control-5",
+    "ev-control-6",
+    "ev-control-7",
+    "ev-control-8",
+    "ev-control-9"
+  ],
+  "fingerprint": "69fd06e4be3b40ac2048944fbbf73f0072e1dbccf95cf7c0c7f5f2f47d1eaff6",
+  "schemaVersion": "review-subject/v1",
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "version": "1"
+}

@@ -3,7 +3,7 @@ import { motion } from 'framer-motion'
 import { Braces, ChevronRight, Clock, Sparkles } from 'lucide-react'
 import type { ProductProfile } from '@/data/mock'
 import { cn } from '@/lib/utils'
-import { DIMENSIONS, DIMENSION_SCORES, PRODUCT_UPDATED_AT } from './data'
+import { DIMENSIONS, DIMENSION_SCORES, PRODUCT_UPDATED_AT, type DimensionKey } from './data'
 import { MiniRadar } from './MiniRadar'
 
 interface ProductCardProps {
@@ -12,13 +12,21 @@ interface ProductCardProps {
   index: number
   /** 服务类徽章（product-mold） */
   serviceTag?: boolean
+  /** 析微分析产品：显式七维完成度（无 demo 数据时传入） */
+  scores?: Record<DimensionKey, number>
+  /** 析微分析产品：更新时间文案（如「刚刚」） */
+  updatedAtLabel?: string
+  /** 析微分析产品徽标（本次分析新增） */
+  analyzedTag?: boolean
 }
 
 /** 产品知识档案卡（products.md A2：封面 + 统计行 + mini 雷达 + 七维完成度 + 操作） */
-export function ProductCard({ product, index, serviceTag = false }: ProductCardProps) {
+export function ProductCard({
+  product, index, serviceTag = false, scores: scoresProp, updatedAtLabel, analyzedTag = false,
+}: ProductCardProps) {
   const navigate = useNavigate()
-  const scores = DIMENSION_SCORES[product.id] ?? DIMENSION_SCORES.gear
-  const updatedAt = PRODUCT_UPDATED_AT[product.id] ?? '2 小时前'
+  const scores = scoresProp ?? DIMENSION_SCORES[product.id] ?? DIMENSION_SCORES.gear
+  const updatedAt = updatedAtLabel ?? PRODUCT_UPDATED_AT[product.id] ?? '2 小时前'
   const goDetail = () => navigate(`/products/${product.id}`)
 
   return (
@@ -46,6 +54,11 @@ export function ProductCard({ product, index, serviceTag = false }: ProductCardP
             服务类
           </span>
         )}
+        {analyzedTag && (
+          <span className="absolute left-3 top-3 rounded-full bg-amber-500/95 px-2 py-0.5 text-caption font-medium text-pine-950">
+            本次分析
+          </span>
+        )}
         <h3 className="absolute bottom-3 left-4 right-4 truncate text-h3 text-white">{product.name}</h3>
       </div>
 
@@ -70,7 +83,7 @@ export function ProductCard({ product, index, serviceTag = false }: ProductCardP
             transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1], delay: 0.1 + 0.07 * index }}
             className="shrink-0"
           >
-            <MiniRadar productId={product.id} size={72} />
+            <MiniRadar productId={product.id} size={72} scores={scoresProp} />
           </motion.div>
           <ul className="min-w-0 flex-1 space-y-1">
             {DIMENSIONS.map((d, i) => {
