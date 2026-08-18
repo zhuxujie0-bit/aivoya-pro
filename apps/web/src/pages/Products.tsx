@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/button'
 import { PRODUCTS } from '@/data/mock'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
 import { ProductCard } from '@/components/pages/products/ProductCard'
+import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
+import { analyzedDimensionScores, analyzedToProfile, relativeTime } from '@/components/pages/products/analyzed-card'
 
 const container = {
   hidden: {},
@@ -21,6 +23,7 @@ const section = {
 export default function Products() {
   const uploadRef = useRef<HTMLDivElement>(null)
   const scrollToUpload = () => uploadRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  const analyzed = useAnalyzedProducts()
 
   return (
     <motion.div variants={container} initial="hidden" animate="show">
@@ -28,7 +31,11 @@ export default function Products() {
       <motion.div variants={section}>
         <PageHeader
           title="产品资料库"
-          description="4 个产品知识档案 · 351 条结构化知识点 · 平均可信度 90%"
+          description={
+            analyzed.length > 0
+              ? `${PRODUCTS.length + analyzed.length} 个产品知识档案（含本次分析 ${analyzed.length} 个） · 由析微 Agent 结构化`
+              : '4 个产品知识档案 · 351 条结构化知识点 · 平均可信度 90%'
+          }
           actions={
             <>
               <Button variant="outline" className="border-sand-300 text-sand-700 hover:bg-sand-100" onClick={scrollToUpload}>
@@ -52,8 +59,18 @@ export default function Products() {
       {/* Section A2 — 产品知识档案网格（2×2，≥1280px 一行 4） */}
       <motion.div variants={section} className="mt-4">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {analyzed.map((a, i) => (
+            <ProductCard
+              key={a.id}
+              product={analyzedToProfile(a)}
+              index={i}
+              analyzedTag
+              scores={analyzedDimensionScores(a)}
+              updatedAtLabel={relativeTime(a.analyzedAt)}
+            />
+          ))}
           {PRODUCTS.map((p, i) => (
-            <ProductCard key={p.id} product={p} index={i} serviceTag={p.id === 'mold'} />
+            <ProductCard key={p.id} product={p} index={analyzed.length + i} serviceTag={p.id === 'mold'} />
           ))}
         </div>
       </motion.div>

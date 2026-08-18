@@ -149,12 +149,26 @@ function createLiveProvider(context: AivoMediaProviderContext): AivoMediaProvide
   return {
     mode: "live",
     async createJob(input) {
+      // AIVO V1 splits jobs by media type: image ops go to /media/image-jobs,
+      // video ops to /media/video-jobs. This app only issues image operations.
+      // AIVO operation ids use hyphens (e.g. "product-image"), our type uses "_".
+      const aivoOperation = input.operation.replace(/_/g, "-")
+      // Map our internal snake_case request to AIVO V1's camelCase contract
+      // ({ prompt, imageUrls, aspectRatio }). Passing snake_case through makes
+      // AIVO ignore aspect ratio / input images and the generation fails.
+      const aivoRequest: Record<string, unknown> = {
+        prompt: input.request.prompt,
+        imageUrls: input.request.input_urls ?? [],
+        ...(input.request.aspect_ratio ? { aspectRatio: input.request.aspect_ratio } : {}),
+        ...(input.request.language ? { language: input.request.language } : {}),
+        ...(input.request.options ? { options: input.request.options } : {}),
+      }
       const payload = await call(
-        "/api/v1/media/jobs",
+        "/api/v1/media/image-jobs",
         {
           method: "POST",
           headers: { "Idempotency-Key": input.idempotencyKey },
-          body: JSON.stringify({ operation: input.operation, request: input.request }),
+          body: JSON.stringify({ operation: aivoOperation, request: aivoRequest }),
         },
         input.workspace,
       )
@@ -163,7 +177,7 @@ function createLiveProvider(context: AivoMediaProviderContext): AivoMediaProvide
         id: stringValue(record.id) ?? "",
         state: normalizeState(record.state),
         operation: stringValue(record.operation) ?? input.operation,
-        ...(stringValue(record.status_url) ? { statusUrl: stringValue(record.status_url) } : {}),
+        ...(stringValue(record.statusUrl ?? record.status_url) ? { statusUrl: stringValue(record.statusUrl ?? record.status_url) } : {}),
       }
     },
     async getJob(jobId) {
@@ -171,19 +185,21 @@ function createLiveProvider(context: AivoMediaProviderContext): AivoMediaProvide
       const record = asRecord(payload)
       const resultRecord = asRecord(record.result)
       const errorRecord = asRecord(record.error)
-      const outputUrls = arrayValue(resultRecord.output_urls)
+      // AIVO V1 returns camelCase (outputUrls/mimeType/statusUrl); keep snake_case fallback for safety.
+      const outputUrls = arrayValue(resultRecord.outputUrls ?? resultRecord.output_urls)
           .map((url) => stringValue(url))
           .filter((url): url is string => Boolean(url))
+      const mimeType = stringValue(resultRecord.mimeType ?? resultRecord.mime_type)
       return {
         id: stringValue(record.id) ?? jobId,
         state: normalizeState(record.state),
         operation: stringValue(record.operation) ?? "",
-        ...(stringValue(record.status_url) ? { statusUrl: stringValue(record.status_url) } : {}),
-        ...(outputUrls.length > 0 || stringValue(resultRecord.mime_type)
+        ...(stringValue(record.statusUrl ?? record.status_url) ? { statusUrl: stringValue(record.statusUrl ?? record.status_url) } : {}),
+        ...(outputUrls.length > 0 || mimeType
           ? {
               result: {
                 outputUrls,
-                ...(stringValue(resultRecord.mime_type) ? { mimeType: stringValue(resultRecord.mime_type) } : {}),
+                ...(mimeType ? { mimeType } : {}),
               },
             }
           : {}),

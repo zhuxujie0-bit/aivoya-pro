@@ -489,7 +489,7 @@ export class AgentRunStore {
       contractVersion,
     }, input)
 
-    const existing = await tx.agentRun.findFirst({
+    const existing = await tx.agentRunLegacy.findFirst({
       where: { tenantId: context.tenantId, idempotencyScope, idempotencyKeyHash },
     })
     if (existing) {
@@ -499,7 +499,7 @@ export class AgentRunStore {
       return { replayed: true, runId: existing.id }
     }
 
-    await tx.agentRun.create({
+    await tx.agentRunLegacy.create({
       data: {
         id: draft.agentRunId,
         tenantId: context.tenantId,
@@ -525,7 +525,7 @@ export class AgentRunStore {
   }
 
   async getRun(tx: Tx, agentRunId: string) {
-    return tx.agentRun.findFirst({ where: { id: agentRunId } })
+    return tx.agentRunLegacy.findFirst({ where: { id: agentRunId } })
   }
 
   async startOrReplaySkillRun(
@@ -604,7 +604,7 @@ export class AgentRunStore {
       }
     }
 
-    const run = await tx.agentRun.findFirst({
+    const run = await tx.agentRunLegacy.findFirst({
       where: { tenantId: context.tenantId, id: start.agentRunId },
       select: { id: true, actorId: true, requestId: true, agentId: true, status: true },
     })
@@ -683,7 +683,7 @@ export class AgentRunStore {
     assertEvidenceTenant(result.evidenceRefs, context.tenantId)
     const completedAt = parseInstant(finish.completedAt, 'completedAt')
 
-    const run = await tx.agentRun.findFirst({
+    const run = await tx.agentRunLegacy.findFirst({
       where: { tenantId: context.tenantId, id: finish.agentRunId },
       select: { actorId: true, requestId: true },
     })
@@ -782,14 +782,15 @@ export class AgentRunStore {
     const completedAt = parseInstant(finish.completedAt, 'completedAt')
     const safeError = finish.error !== undefined ? sanitizeAgentRunError(finish.error) : null
 
-    const run = await tx.agentRun.findFirst({
+    const run = await tx.agentRunLegacy.findFirst({
       where: { tenantId: context.tenantId, id: finish.agentRunId },
     })
     if (!run) fail('AGENT_RUN_NOT_FOUND', 'agent run not found')
     assertTrustedRunScope(run, context)
 
     if (run.status !== 'running') {
-      if (run.status === finish.status && run.completedAt?.getTime() === completedAt.getTime()) {
+      if (run.status === finish.status
+        && run.completedAt?.getTime() === completedAt.getTime()) {
         return { replayed: true }
       }
       fail('AGENT_RUN_CONFLICT', 'terminal run replay carries a changed outcome')
@@ -818,7 +819,7 @@ export class AgentRunStore {
       fail('AGENT_RUN_AGGREGATION_MISMATCH', 'requested run status disagrees with the aggregated skills')
     }
 
-    const updated = await tx.agentRun.updateMany({
+    const updated = await tx.agentRunLegacy.updateMany({
       where: { id: run.id, tenantId: context.tenantId, status: 'running' },
       data: {
         status: finish.status,
@@ -828,8 +829,9 @@ export class AgentRunStore {
     })
     if (updated.count === 1) return { replayed: false }
 
-    const settled = await tx.agentRun.findFirst({ where: { tenantId: context.tenantId, id: run.id } })
-    if (settled && settled.status === finish.status && settled.completedAt?.getTime() === completedAt.getTime()) {
+    const settled = await tx.agentRunLegacy.findFirst({ where: { tenantId: context.tenantId, id: run.id } })
+    if (settled && settled.status === finish.status
+      && settled.completedAt?.getTime() === completedAt.getTime()) {
       return { replayed: true }
     }
     fail('AGENT_RUN_CONFLICT', 'concurrent run finish settled with a different outcome')
@@ -886,7 +888,7 @@ export class AgentRunStore {
     const evidenceRefs = parseArtifactEvidenceRefs(draft.evidenceRefs)
     assertEvidenceTenant(evidenceRefs, context.tenantId)
 
-    const run = await tx.agentRun.findFirst({
+    const run = await tx.agentRunLegacy.findFirst({
       where: { tenantId: context.tenantId, id: draft.agentRunId },
       select: { id: true, actorId: true, requestId: true },
     })

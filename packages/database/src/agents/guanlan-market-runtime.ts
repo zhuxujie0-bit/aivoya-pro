@@ -31,7 +31,7 @@ import {
   PortableAgentExecutionStore,
   PortableAgentExecutionStoreError,
   type PortableClaimedRunExecution,
-} from './portable-agent-execution-store.js'
+} from './portable-agent-execution-store-legacy.js'
 
 type Tx = Prisma.TransactionClient
 
