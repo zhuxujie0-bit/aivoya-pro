@@ -1,0 +1,98 @@
+name: Deploy production
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aivoya-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment: VPS_HOST
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+    steps:
+      - name: Check out triggering commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Set up npm 11
+        run: npm install --global npm@11.17.0
+
+      - name: Install application dependencies
+        run: npm ci --include=dev
+
+      - name: Verify runtime contract
+        run: npm run verify:runtime
+
+      - name: Verify web contract
+        run: npm run verify:web
+
+      - name: Verify memory boundary
+        run: npm run verify:memory-boundary
+
+      - name: Verify production graph
+        run: npm run verify:phase-one:production
+
+      - name: Validate database schema
+        run: npm run db:validate
+
+      - name: Build application workspaces
+        run: npm run build
+
+      - name: Install website dependencies
+        run: npm --prefix website ci --include=dev
+
+      - name: Build website
+        run: npm --prefix website run build
+
+      - name: Deploy exact commit
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+
+          : "${VPS_HOST:?VPS_HOST secret is required}"
+          : "${VPS_USER:?VPS_USER secret is required}"
+          : "${VPS_SSH_KEY:?VPS_SSH_KEY secret is required}"
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid GITHUB_SHA" >&2; exit 1; }
+
+          TEMP_DIR="$(mktemp -d)"
+          trap 'rm -f "$TEMP_DIR/deploy-key" "$TEMP_DIR/${GITHUB_SHA}.tar.gz"; rmdir "$TEMP_DIR" 2>/dev/null || true' EXIT
+          KEY_FILE="$TEMP_DIR/deploy-key"
+          ARCHIVE="$TEMP_DIR/${GITHUB_SHA}.tar.gz"
+          TARGET="${VPS_USER}@${VPS_HOST}"
+          REMOTE_DIR="/opt/aivoya/incoming"
+          SSH_OPTIONS=(-i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes)
+
+          printf '%s\n' "$VPS_SSH_KEY" >"$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          install -d -m 700 "$HOME/.ssh"
+          ssh-keyscan -H "$VPS_HOST" >>"$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+
+          git archive --format=tar.gz --output="$ARCHIVE" "$GITHUB_SHA"
+          ssh "${SSH_OPTIONS[@]}" "$TARGET" "install -d -m 700 '$REMOTE_DIR'"
+          scp "${SSH_OPTIONS[@]}" "$ARCHIVE" "$TARGET:$REMOTE_DIR/${GITHUB_SHA}.tar.gz"
+          scp "${SSH_OPTIONS[@]}" scripts/deploy-production.sh "$TARGET:$REMOTE_DIR/deploy-production.sh"
+          ssh "${SSH_OPTIONS[@]}" "$TARGET" \
+            "bash '$REMOTE_DIR/deploy-production.sh' '$GITHUB_SHA' '$REMOTE_DIR/${GITHUB_SHA}.tar.gz'"
