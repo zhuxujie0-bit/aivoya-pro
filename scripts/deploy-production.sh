@@ -201,8 +201,19 @@ set -a
 source "$ENV_FILE"
 set +a
 : "${DATABASE_DIRECT_URL:?DATABASE_DIRECT_URL is required}"
-pg_dump --format=custom --file="$BACKUP_DIR/database.dump" "$DATABASE_DIRECT_URL"
-pg_dumpall --roles-only --database="$DATABASE_DIRECT_URL" >"$BACKUP_DIR/roles.sql"
+if [[ "$TEST_MODE" == 1 ]]; then
+  pg_dump --format=custom --file="$BACKUP_DIR/database.dump" "$DATABASE_DIRECT_URL"
+  pg_dumpall --roles-only --database="$DATABASE_DIRECT_URL" >"$BACKUP_DIR/roles.sql"
+else
+  DATABASE_NAME="$(node -e '
+    const url = new URL(process.env.DATABASE_DIRECT_URL)
+    const name = decodeURIComponent(url.pathname.replace(/^\/+/, ""))
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) process.exit(1)
+    process.stdout.write(name)
+  )" || fail 'invalid production database name'
+  sudo -u postgres -- pg_dump --format=custom --dbname="$DATABASE_NAME" >"$BACKUP_DIR/database.dump"
+  sudo -u postgres -- pg_dumpall --roles-only >"$BACKUP_DIR/roles.sql"
+fi
 pg_restore --list "$BACKUP_DIR/database.dump" >/dev/null
 chmod 600 "$BACKUP_DIR/database.dump" "$BACKUP_DIR/roles.sql"
 
