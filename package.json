@@ -17,6 +17,7 @@
     "packages/memory",
     "packages/api-client",
     "packages/agent-contracts",
+    "packages/agent-ports",
     "packages/agent-portable-runtime",
     "packages/agent-orchestration",
     "packages/outreach-execution-core",
