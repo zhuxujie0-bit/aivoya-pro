@@ -70,6 +70,7 @@ export const XIWEI_PORTABLE_MODULE_VERSION = 'xiwei-portable-module/1'
 export const XIWEI_EXTRACTION_FIXTURE_ADAPTER_ID = 'xiwei.extraction/1'
 export const XIWEI_EVIDENCE_BUNDLE_STORE_ADAPTER_ID = 'xiwei.evidence-bundle-store/1'
 export const XIWEI_PROFILE_STORE_ADAPTER_ID = 'xiwei.profile-store/1'
+export const XIWEI_RECALIBRATION_STORE_ADAPTER_ID = 'xiwei.recalibration-store/1'
 
 const DETERMINISTIC_TELEMETRY = {
   durationMs: 0,
@@ -101,6 +102,22 @@ const extractionFixtureSchema = z.object({
 const bundleStoreFixtureSchema = z.object({
   adapterId: z.literal(XIWEI_EVIDENCE_BUNDLE_STORE_ADAPTER_ID),
   bundle: z.unknown(),
+}).strict()
+
+/**
+ * The persisted approved-recalibration entity as served by the artifact store.
+ * The module never interprets the recalibration payload; it only binds the
+ * entity's tenant/product scope and recomputes the content fingerprint before
+ * the refresh assembler sees the producer-neutral reference.
+ */
+const recalibrationStoreFixtureSchema = z.object({
+  adapterId: z.literal(XIWEI_RECALIBRATION_STORE_ADAPTER_ID),
+  tenantId: z.string().uuid(),
+  productId: z.string().uuid(),
+  artifactId: portableIdSchema,
+  version: opaqueVersionSchema,
+  fingerprint: sha256Schema,
+  recalibration: z.unknown(),
 }).strict()
 
 const profileStoreFixtureSchema = z.object({
@@ -162,7 +179,7 @@ function compareUtf16CodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0
 }
 
-function portableBundleRef(reference: XiweiArtifactRef): XiweiArtifactRef {
+function portableArtifactRef(reference: XiweiArtifactRef): XiweiArtifactRef {
   // Producer identity is an input-only PostgreSQL binding. Keep it out of
   // provider-neutral proposal/profile artifacts so file and database replay
   // remain byte-identical while the adapter still verifies the exact row.
@@ -272,6 +289,44 @@ function assertPredecessorBinding(
   }
   if (fixture.semanticFingerprint !== data.predecessor.semanticFingerprint) {
     throw new Error('XIWEI_SCOPE_BINDING_MISMATCH:predecessor semanticFingerprint')
+  }
+}
+
+/**
+ * The approved-recalibration reference gets the same closed scope boundary as
+ * the predecessor and the evidence bundles: the module reads the persisted
+ * entity at the boundary, binds it to the exact run context tenant and input
+ * product, binds the declared artifact identity, and recomputes the content
+ * fingerprint (the pure assembler only ever sees the producer-neutral
+ * reference, so the recomputation must happen here). Identity is never
+ * silently rewritten; any mismatch fails closed with a stable sanitized code.
+ */
+function assertRecalibrationBinding(
+  context: PortableExecutionContext,
+  data: XiweiRefreshData,
+  fixture: {
+    tenantId: string
+    productId: string
+    artifactId: string
+    version: string
+    fingerprint: string
+    recalibration: unknown
+  },
+): void {
+  const reference = data.approvedRecalibration
+  if (!reference) throw new Error('XIWEI_SCOPE_BINDING_MISMATCH:recalibration reference')
+  assertScopeBinding('recalibration scope', { tenantId: context.tenantId, productId: data.productId }, fixture)
+  if (fixture.artifactId !== reference.artifactId) {
+    throw new Error('XIWEI_SCOPE_BINDING_MISMATCH:recalibration artifactId')
+  }
+  if (fixture.version !== reference.version) {
+    throw new Error('XIWEI_SCOPE_BINDING_MISMATCH:recalibration version')
+  }
+  if (fixture.fingerprint !== reference.fingerprint) {
+    throw new Error('XIWEI_SCOPE_BINDING_MISMATCH:recalibration fingerprint')
+  }
+  if (computeAgentCanonicalFingerprint(fixture.recalibration) !== reference.fingerprint) {
+    throw new Error('XIWEI_SCOPE_BINDING_MISMATCH:recalibration content fingerprint')
   }
 }
 
@@ -850,7 +905,7 @@ async function prepareBuild(
       targetProfileVersion: data.targetProfileVersion,
       effectiveAt: data.effectiveAt,
       reviewPolicy: data.reviewPolicy,
-      sourceBundle: portableBundleRef(data.evidenceBundle),
+      sourceBundle: portableArtifactRef(data.evidenceBundle),
     })
     return mapDecision({
       context,
@@ -860,7 +915,7 @@ async function prepareBuild(
       effectiveAt: data.effectiveAt,
       decision,
       evidenceRefs: bundle.evidenceRefs,
-      sourceBundles: [portableBundleRef(data.evidenceBundle)],
+      sourceBundles: [portableArtifactRef(data.evidenceBundle)],
       sourceLineage: sourceLineageFromBundle(bundle.typed),
     })
   } catch (error) {
@@ -897,7 +952,19 @@ async function prepareRefresh(
     for (const reference of data.evidenceBundles) {
       const bundle = await readBundleFixture(ports, reference, scope)
       bundleEvidenceRefs.push(...bundle.evidenceRefs)
-      bundles.push({ bundle: bundle.typed, sourceBundle: portableBundleRef(reference) })
+      bundles.push({ bundle: bundle.typed, sourceBundle: portableArtifactRef(reference) })
+    }
+
+    // The approved recalibration is bound to the run scope at this boundary,
+    // exactly like the predecessor and the bundles, before the assembler sees
+    // the producer-neutral reference.
+    let approvedRecalibration: XiweiArtifactRef | undefined
+    if (data.approvedRecalibration) {
+      const recalibrationFixture = recalibrationStoreFixtureSchema.parse(
+        await ports.readProviderFixture(data.approvedRecalibration.artifactId),
+      )
+      assertRecalibrationBinding(context, data, recalibrationFixture)
+      approvedRecalibration = portableArtifactRef(data.approvedRecalibration)
     }
 
     const decision = assembleXiweiRefresh({
@@ -906,7 +973,7 @@ async function prepareRefresh(
       targetProfileVersion: data.targetProfileVersion,
       effectiveAt: data.effectiveAt,
       reviewPolicy: data.reviewPolicy,
-      ...(data.approvedRecalibration ? { approvedRecalibration: data.approvedRecalibration } : {}),
+      ...(approvedRecalibration ? { approvedRecalibration } : {}),
     })
     return mapDecision({
       context,
@@ -916,7 +983,7 @@ async function prepareRefresh(
       effectiveAt: data.effectiveAt,
       decision,
       evidenceRefs: mergeXiweiEvidenceRefs([...predecessorFixture.evidenceRefs, ...bundleEvidenceRefs]),
-      sourceBundles: [...data.evidenceBundles].map(portableBundleRef).sort((left, right) =>
+      sourceBundles: [...data.evidenceBundles].map(portableArtifactRef).sort((left, right) =>
         compareUtf16CodeUnits(left.artifactId, right.artifactId)
         || compareUtf16CodeUnits(left.version, right.version)
         || compareUtf16CodeUnits(left.fingerprint, right.fingerprint)),

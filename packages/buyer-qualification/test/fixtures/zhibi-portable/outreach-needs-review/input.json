@@ -35,7 +35,9 @@
           "fingerprint": "da1bb5ffb6d1eb1ee24d55233c7b8dc00902857a37e2aa2faa3c9cb33688b174",
           "role": "QUALIFICATION",
           "state": "CURRENT",
-          "evidenceIds": ["evidence-outreach-needs-review"]
+          "evidenceIds": [
+            "evidence-outreach-needs-review"
+          ]
         }
       ],
       "renderBlocks": [
@@ -45,7 +47,9 @@
           "text": "A reviewable body.",
           "provenance": "VERSIONED_TEMPLATE",
           "claimIds": [],
-          "evidenceIds": ["evidence-outreach-needs-review"]
+          "evidenceIds": [
+            "evidence-outreach-needs-review"
+          ]
         }
       ],
       "attachments": [],
@@ -53,27 +57,53 @@
       "template": {
         "id": "template-1",
         "version": "template/1",
-        "fingerprint": "dae1a374ddaefa22ba8c71598ad98c02147631f5867f0ed3386ea06e5d8d8d4b"
+        "fingerprint": "21065f3411a6e7172d95f9a56877f5a0d7bc6fb524c5bcd6abc5df43f1a6ef81"
       },
       "rendererVersion": "renderer/1",
-      "authorizationEvidenceIds": ["evidence-outreach-needs-review"],
+      "authorizationEvidenceIds": [
+        "evidence-outreach-needs-review"
+      ],
       "subject": "A concise introduction",
       "bindingEvidence": {
-        "audienceEvidenceIds": ["evidence-outreach-needs-review"],
-        "channelEvidenceIds": ["evidence-outreach-needs-review"],
-        "scheduleEvidenceIds": ["evidence-outreach-needs-review"],
-        "templateEvidenceIds": ["evidence-outreach-needs-review"],
-        "attachmentEvidenceIds": ["evidence-outreach-needs-review"],
+        "audienceEvidenceIds": [
+          "evidence-outreach-needs-review"
+        ],
+        "channelEvidenceIds": [
+          "evidence-outreach-needs-review"
+        ],
+        "scheduleEvidenceIds": [
+          "evidence-outreach-needs-review"
+        ],
+        "templateEvidenceIds": [
+          "evidence-outreach-needs-review"
+        ],
+        "attachmentEvidenceIds": [
+          "evidence-outreach-needs-review"
+        ],
         "predecessorEvidenceIds": []
       },
-      "fingerprint": "177a41ef93bb0a804aad677a07b0a3916a46c6b8c74946c4781bed43150695f5"
+      "fingerprint": "df3ef56cd975ab3d5699bdbece358579534ea24e3b329a78184bf3f5f0670f31"
     },
     "claimBundle": {
       "bundleId": "claims-1",
       "tenantId": "11111111-1111-4111-8111-111111111111",
       "version": "zhibi-approved-claim-bundle/v1",
       "claims": [],
-      "fingerprint": "d057a9d7708663942298023752e6aed051c60dc137f5b0d7c186c2e9381f58dc"
+      "fingerprint": "d057a9d7708663942298023752e6aed051c60dc137f5b0d7c186c2e9381f58dc",
+      "approval": {
+        "reviewRecordId": "review-claims-1",
+        "approvedBy": "fixture-reviewer@example.com",
+        "approvedAt": "2026-08-01T00:00:00.000Z",
+        "contentFingerprint": "d057a9d7708663942298023752e6aed051c60dc137f5b0d7c186c2e9381f58dc",
+        "reviewerType": "HUMAN",
+        "authenticated": true,
+        "authenticationEvidenceId": "human-review-fixture-1",
+        "signature": {
+          "algorithm": "Ed25519",
+          "keyId": "zhibi-fixture-review-key",
+          "value": "8eroOMpYJqEuKXpPRNS8P2jd3/L1+Iqc3H2hTl9U5bvZigd4PLC2mlA0bYZLKtnnWB27yS82MIv0ovH3ZJ5cCw=="
+        }
+      }
     },
     "upstreamArtifacts": [
       {
@@ -89,7 +119,30 @@
     ],
     "qualificationDecision": "OUTREACH_READY",
     "eligibility": "UNKNOWN",
-    "channelOwnership": "VERIFIED"
+    "channelOwnership": "VERIFIED",
+    "template": {
+      "id": "template-1",
+      "version": "template/1",
+      "subject": "A concise introduction",
+      "greeting": "Hello team,",
+      "contextLead": "A {{summary}} body.",
+      "callToAction": "Would a short call next week help?",
+      "fingerprint": "21065f3411a6e7172d95f9a56877f5a0d7bc6fb524c5bcd6abc5df43f1a6ef81",
+      "approval": {
+        "reviewRecordId": "review-template-1",
+        "approvedBy": "fixture-reviewer@example.com",
+        "approvedAt": "2026-08-01T00:00:00.000Z",
+        "contentFingerprint": "21065f3411a6e7172d95f9a56877f5a0d7bc6fb524c5bcd6abc5df43f1a6ef81",
+        "reviewerType": "HUMAN",
+        "authenticated": true,
+        "authenticationEvidenceId": "human-review-fixture-1",
+        "signature": {
+          "algorithm": "Ed25519",
+          "keyId": "zhibi-fixture-review-key",
+          "value": "JL3eZW/6zh8+aipud1AzHH9Lvbp5yJOH/1VkqBLcik+nFDBVNNSKj5cRM8uuMya14B+jzl4+Yxn+8Z8BUxmzDQ=="
+        }
+      }
+    }
   },
   "evidenceRefs": [
     {

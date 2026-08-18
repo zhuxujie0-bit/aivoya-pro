@@ -1,0 +1,22 @@
+{
+  "adapterId": "lieying.contact-response/1",
+  "fingerprint": "a12329d5e2b3970bbaaac1a13809b31d76a458ad45caf15eb93357a2ee712fc9",
+  "canonicalJson": {
+    "contacts": [
+      {
+        "person_id": "p-200",
+        "full_name": "Pat Sourcing",
+        "title": "Sourcing Lead",
+        "email": "info@global-parts.example",
+        "company_domain": "global-parts.example"
+      },
+      {
+        "person_id": "p-201",
+        "full_name": "Sam Buyer",
+        "title": "Buyer",
+        "profile_url": "https://www.linkedin.com/in/sam-buyer-example",
+        "company_domain": "global-parts.example"
+      }
+    ]
+  }
+}

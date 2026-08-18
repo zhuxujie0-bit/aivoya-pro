@@ -1,4 +1,5 @@
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash, createPrivateKey, createPublicKey } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -46,6 +47,18 @@ const STATE_CASES = [
 
 const roots: string[] = []
 
+/**
+ * The public half of the test-only approval key the portable fixtures are signed with. The key
+ * is derived from a fixed seed so the checked-in signatures stay reproducible; it is a fixture
+ * key, not a credential.
+ */
+const fixtureApprovalTrust = (() => {
+  const seed = createHash('sha256').update('zhibi-portable-fixture-approval-key').digest()
+  const privateKey = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' })
+  const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString()
+  return { approvalPublicKeys: new Map([['zhibi-fixture-review-key', publicKey]]) }
+})()
+
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
@@ -55,7 +68,7 @@ function fixtureCase(caseName: string): string {
 }
 
 function registry(): PortableAgentModuleRegistry {
-  return new PortableAgentModuleRegistry([createZhibiPortableModule()])
+  return new PortableAgentModuleRegistry([createZhibiPortableModule({ approvalTrust: fixtureApprovalTrust })])
 }
 
 async function freshOutputRoot(prefix = 'zhibi-portable-out-'): Promise<string> {
@@ -82,7 +95,7 @@ async function readJson(path: string): Promise<Record<string, unknown>> {
 
 describe('createZhibiPortableModule', () => {
   it('declares exactly the three Zhibi Skills under one frozen module', () => {
-    const module = createZhibiPortableModule()
+    const module = createZhibiPortableModule({ approvalTrust: fixtureApprovalTrust })
     expect(module.agentId).toBe('zhibi')
     expect(module.moduleVersion).toBe(ZHIBI_PORTABLE_MODULE_VERSION)
     expect(module.skillIds).toEqual([
@@ -195,7 +208,7 @@ describe('Zhibi portable File conformance', () => {
     await writeFile(casePath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
 
     const snapshot = await FileCaseReader.open(caseRoot)
-    const prepared = await createZhibiPortableModule().prepare(
+    const prepared = await createZhibiPortableModule({ approvalTrust: fixtureApprovalTrust }).prepare(
       snapshot.manifest.context,
       snapshot.input,
       snapshot.ports,
@@ -212,7 +225,7 @@ describe('Zhibi portable File conformance', () => {
     const input = structuredClone(snapshot.input) as unknown as { data: Record<string, unknown> }
     if (operation === undefined) delete input.data.operation
     else input.data.operation = operation
-    const prepared = await createZhibiPortableModule().prepare(
+    const prepared = await createZhibiPortableModule({ approvalTrust: fixtureApprovalTrust }).prepare(
       snapshot.manifest.context,
       input as AgentSkillInput,
       snapshot.ports,
@@ -237,7 +250,7 @@ describe('Zhibi portable File conformance', () => {
       readSource: async (...args) => { reads += 1; return snapshot.ports.readSource(...args) },
       readProviderFixture: async (...args) => { reads += 1; return snapshot.ports.readProviderFixture(...args) },
     }
-    const prepared = await createZhibiPortableModule().prepare(
+    const prepared = await createZhibiPortableModule({ approvalTrust: fixtureApprovalTrust }).prepare(
       snapshot.manifest.context,
       input as AgentSkillInput,
       ports,
@@ -262,7 +275,7 @@ describe('Zhibi portable File conformance', () => {
       readSource: async (...args) => { reads += 1; return snapshot.ports.readSource(...args) },
       readProviderFixture: async (...args) => { reads += 1; return snapshot.ports.readProviderFixture(...args) },
     }
-    const prepared = await createZhibiPortableModule().prepare(
+    const prepared = await createZhibiPortableModule({ approvalTrust: fixtureApprovalTrust }).prepare(
       snapshot.manifest.context,
       snapshot.input,
       ports,
@@ -279,7 +292,7 @@ describe('Zhibi portable File conformance', () => {
 
   it('preserves legacy three-argument Skill inference when no invocation is supplied', async () => {
     const snapshot = await FileCaseReader.open(fixtureCase('outreach-completed'))
-    const prepared = await createZhibiPortableModule().prepare(
+    const prepared = await createZhibiPortableModule({ approvalTrust: fixtureApprovalTrust }).prepare(
       snapshot.manifest.context,
       snapshot.input,
       snapshot.ports,
@@ -297,7 +310,7 @@ describe('Zhibi portable immutable read boundaries', () => {
 
   async function prepareWithPorts(caseName: string, ports: PortableReadPorts) {
     const current = await snapshot(caseName)
-    const module = createZhibiPortableModule()
+    const module = createZhibiPortableModule({ approvalTrust: fixtureApprovalTrust })
     return module.prepare(
       current.manifest.context,
       current.input,

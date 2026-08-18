@@ -1,5 +1,12 @@
 import { createHash } from 'node:crypto'
 
+import {
+  templateFingerprint,
+  validTemplateApproval,
+  type OutreachTemplate,
+  type TemplateApprovalTrust,
+} from './zhibi-outreach-composition.js'
+
 export type ZhibiSkillId = 'zhibi/draft-outreach-message' | 'zhibi/draft-inbox-reply' | 'zhibi/revise-content'
 export type ZhibiTerminalStatus = 'completed' | 'needs_review' | 'stopped' | 'failed'
 type Purpose = 'FIRST_TOUCH' | 'INBOX_REPLY' | 'REVISION'
@@ -40,6 +47,12 @@ export interface ZhibiApprovedClaim {
 }
 export interface ZhibiApprovedClaimBundle {
   bundleId: string; tenantId: string; version: 'zhibi-approved-claim-bundle/v1'; fingerprint: string; claims: ZhibiApprovedClaim[]
+  /**
+   * The human approval that makes `usageState: 'APPROVED'` more than a caller-asserted string.
+   * Its signed `contentFingerprint` binds the bundle's exact claim texts; the fingerprint itself
+   * is computed over the content only, never over this record.
+   */
+  approval: OutreachTemplate['approval']
 }
 export interface ZhibiConversationBinding { artifactId: string; tenantId: string; version: string; fingerprint: string; evidenceIds: string[] }
 export interface ZhibiMessageBinding { artifactId: string; tenantId: string; fingerprint: string; evidenceIds: string[] }
@@ -58,6 +71,12 @@ export interface ZhibiReviewHistory {
 }
 export interface ComposeZhibiContentInput {
   skillId: ZhibiSkillId; asOf: string; intent: ZhibiContentIntent; claimBundle: ZhibiApprovedClaimBundle; evidence: ZhibiEvidenceRef[]
+  /**
+   * The full approved template the intent's template ref points at. The ref alone is caller
+   * data; only this object carries the approval record and the approved wording that
+   * VERSIONED_TEMPLATE blocks and the subject must come from.
+   */
+  template: OutreachTemplate
   qualificationDecision?: 'OUTREACH_READY' | 'PRIORITY' | 'OTHER'; eligibility?: 'ALLOWED' | 'BLOCKED' | 'UNKNOWN' | 'STALE'; channelOwnership?: 'VERIFIED' | 'UNKNOWN' | 'STALE' | 'CONTRADICTED'
   conversation?: ZhibiConversationBinding; trigger?: ZhibiMessageBinding
   inbound?: { body: string; trustBoundary: 'UNTRUSTED_INBOUND'; embeddedDirectiveState: string; riskSignals: string[] }
@@ -98,11 +117,15 @@ export interface ZhibiResult {
   reviewDiagnostic?: { reasonCode: string; evidenceIds: string[] }
 }
 
-export function composeZhibiContent(input: ComposeZhibiContentInput): ZhibiResult {
+export function composeZhibiContent(input: ComposeZhibiContentInput, trust: TemplateApprovalTrust): ZhibiResult {
   try {
     assertCommon(input)
     const intent = canonicalIntent(input.intent)
     const bundle = canonicalClaimBundle(input.claimBundle)
+    // The approved wording gate. Everything below composes from claims and template text, so the
+    // approvals that bind those exact words are verified before anything else consumes them.
+    const bindingStop = approvalBindingStop(input.template, intent, bundle, trust)
+    if (bindingStop) return bindingStop
     const usedClaimIds = sortedUniqueDeclared(intent.renderBlocks.flatMap((block) => block.claimIds), 'DUPLICATE_USED_CLAIM_REFERENCE')
     const declaredEvidenceIds = evidenceClosure(input, intent, bundle, usedClaimIds)
     assertEvidenceClosure(declaredEvidenceIds, input.evidence, intent.tenantId, input.asOf)
@@ -196,9 +219,9 @@ export function composeZhibiContent(input: ComposeZhibiContentInput): ZhibiResul
 
 function assertCommon(input: ComposeZhibiContentInput): void {
   const topLevelKeys: Record<ZhibiSkillId, string[]> = {
-    'zhibi/draft-outreach-message': ['asOf', 'channelOwnership', 'claimBundle', 'eligibility', 'evidence', 'intent', 'qualificationDecision', 'skillId'],
-    'zhibi/draft-inbox-reply': ['asOf', 'claimBundle', 'conversation', 'evidence', 'inbound', 'intent', 'skillId', 'trigger', 'trustedReplyIntent'],
-    'zhibi/revise-content': ['asOf', 'claimBundle', 'evidence', 'feedback', 'intent', 'predecessor', 'reviewHistory', 'skillId'],
+    'zhibi/draft-outreach-message': ['asOf', 'channelOwnership', 'claimBundle', 'eligibility', 'evidence', 'intent', 'qualificationDecision', 'skillId', 'template'],
+    'zhibi/draft-inbox-reply': ['asOf', 'claimBundle', 'conversation', 'evidence', 'inbound', 'intent', 'skillId', 'template', 'trigger', 'trustedReplyIntent'],
+    'zhibi/revise-content': ['asOf', 'claimBundle', 'evidence', 'feedback', 'intent', 'predecessor', 'reviewHistory', 'skillId', 'template'],
   }
   assertExactKeys(input, topLevelKeys[input.skillId] ?? [], 'UNKNOWN_INPUT_FIELD')
   if (!strictTimestamp(input.asOf)) throw new Error('INVALID_AS_OF')
@@ -206,6 +229,7 @@ function assertCommon(input: ComposeZhibiContentInput): void {
   if (input.intent.purpose !== expected[input.skillId]) throw new Error('ZHIBI_PURPOSE_MISMATCH')
   assertIntent(input.intent)
   assertClaimBundle(input.claimBundle, input.intent.tenantId)
+  assertApprovedTemplate(input.template)
   for (const ref of input.evidence) assertExactKeys(ref, ['capturedAt', 'claim', 'confidence', 'critical', 'expiresAt', 'id', 'observedAt', 'referenceKind', 'sourceId', 'sourceType', 'tenantId'], 'UNKNOWN_EVIDENCE_FIELD')
   if (input.skillId === 'zhibi/draft-inbox-reply') assertInboxKeys(input)
   if (input.skillId === 'zhibi/revise-content') {
@@ -254,7 +278,8 @@ function assertIntent(intent: ZhibiContentIntent): void {
 }
 
 function assertClaimBundle(bundle: ZhibiApprovedClaimBundle, tenantId: string): void {
-  assertExactKeys(bundle, ['bundleId', 'claims', 'fingerprint', 'tenantId', 'version'], 'UNKNOWN_CLAIM_BUNDLE_FIELD')
+  assertExactKeys(bundle, ['approval', 'bundleId', 'claims', 'fingerprint', 'tenantId', 'version'], 'UNKNOWN_CLAIM_BUNDLE_FIELD')
+  assertApprovalRecordKeys(bundle.approval, 'UNKNOWN_CLAIM_BUNDLE_FIELD')
   if (bundle.version !== 'zhibi-approved-claim-bundle/v1' || bundle.tenantId !== tenantId || !bundle.bundleId) throw new Error('CLAIM_BUNDLE_SCOPE_MISMATCH')
   if (!validHash(bundle.fingerprint) || bundle.fingerprint !== hash(claimBundleFingerprintBody(bundle))) throw new Error('CLAIM_BUNDLE_FINGERPRINT_MISMATCH')
   assertUnique(bundle.claims.map(({ id }) => id), 'DUPLICATE_CLAIM')
@@ -265,6 +290,64 @@ function assertClaimBundle(bundle: ZhibiApprovedClaimBundle, tenantId: string): 
     assertUnique(claim.evidenceIds, 'DUPLICATE_CLAIM_EVIDENCE')
     if (claim.expiresAt !== undefined && !strictTimestamp(claim.expiresAt)) throw new Error('INVALID_CLAIM_EXPIRY')
   }
+}
+
+/** Structural shape of the one approval record both wording sources carry. Verification lives in the template module. */
+function assertApprovalRecordKeys(approval: OutreachTemplate['approval'] | undefined, code: string): void {
+  assertExactKeys(approval, ['approvedAt', 'approvedBy', 'authenticated', 'authenticationEvidenceId', 'contentFingerprint', 'reviewRecordId', 'reviewerType', 'signature'], code)
+  assertExactKeys((approval as OutreachTemplate['approval'])?.signature, ['algorithm', 'keyId', 'value'], code)
+}
+
+function assertApprovedTemplate(template: OutreachTemplate): void {
+  assertExactKeys(template, ['approval', 'callToAction', 'contextLead', 'fingerprint', 'greeting', 'id', 'subject', 'version'], 'UNKNOWN_TEMPLATE_FIELD')
+  assertApprovalRecordKeys(template?.approval, 'UNKNOWN_TEMPLATE_FIELD')
+  if (!template.id || !template.version
+    || [template.subject, template.greeting, template.contextLead, template.callToAction].some((text) => typeof text !== 'string' || !text.trim())
+    || !validHash(template.fingerprint)) throw new Error('INVALID_TEMPLATE')
+}
+
+/**
+ * The approval wiring the registered path used to lack. The intent's template ref, the
+ * VERSIONED_TEMPLATE blocks, the subject and every claim text are caller-supplied data; what
+ * makes them approved wording is a human approval record whose Ed25519 signature binds their
+ * exact content, verified here against deployment-configured keys — the same check the
+ * template layer has always run. Anything caller-supplied that does not match the approved
+ * content stops the draft instead of shipping.
+ */
+function approvalBindingStop(template: OutreachTemplate, intent: ZhibiContentIntent, bundle: ZhibiApprovedClaimBundle, trust: TemplateApprovalTrust): ZhibiResult | null {
+  // A deployment with no configured approval keys approves nothing; fail closed like the template layer.
+  const approvalTrust = trust ?? { approvalPublicKeys: new Map<string, string>() }
+  const fingerprint = templateFingerprint(template)
+  if (template.id !== intent.template.id || template.version !== intent.template.version
+    || template.fingerprint !== fingerprint || intent.template.fingerprint !== fingerprint
+    || !validTemplateApproval(template.approval, fingerprint, approvalTrust)) {
+    return terminal('stopped', 'TEMPLATE_NOT_APPROVED')
+  }
+  const approvedParts = [template.subject, template.greeting, template.contextLead, template.callToAction].map(templateSlotPattern)
+  if (intent.renderBlocks.some((block) => block.provenance === 'VERSIONED_TEMPLATE' && !approvedParts.some((pattern) => pattern.test(block.text)))) {
+    return terminal('stopped', 'TEMPLATE_NOT_APPROVED')
+  }
+  if (intent.channel === 'EMAIL' && typeof intent.subject === 'string' && !approvedParts[0]!.test(intent.subject)) {
+    return terminal('stopped', 'TEMPLATE_NOT_APPROVED')
+  }
+  if (!validTemplateApproval(bundle.approval, bundle.fingerprint, approvalTrust)) {
+    return terminal('stopped', 'CLAIM_BUNDLE_NOT_APPROVED')
+  }
+  return null
+}
+
+/**
+ * Whether a rendered text is a slot-filling of an approved template part. Placeholders fill
+ * with a non-empty value (the composition layer refuses empty slots), everything else must
+ * match the approved wording literally.
+ */
+function templateSlotPattern(templateText: string): RegExp {
+  const literals = templateText.split(/\{\{\w+\}\}/).map(escapeRegExp)
+  return new RegExp(`^${literals.join('[\\s\\S]+')}$`)
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 function businessGate(input: ComposeZhibiContentInput): { status: 'needs_review' | 'stopped'; code: string } | null {
@@ -478,7 +561,7 @@ function canonicalIntent(intent: ZhibiContentIntent): ZhibiContentIntent {
 }
 function canonicalClaimBundle(bundle: ZhibiApprovedClaimBundle): ZhibiApprovedClaimBundle { return { ...bundle, claims: [...bundle.claims].map((claim) => ({ ...claim, sourceArtifactIds: [...claim.sourceArtifactIds].sort(compareCodeUnits), evidenceIds: [...claim.evidenceIds].sort(compareCodeUnits) })).sort((a, b) => compareCodeUnits(a.id, b.id)) } }
 function intentFingerprintBody(intent: ZhibiContentIntent): Omit<ZhibiContentIntent, 'fingerprint'> { const { fingerprint: _fingerprint, ...body } = canonicalIntent(intent); void _fingerprint; return body }
-function claimBundleFingerprintBody(bundle: ZhibiApprovedClaimBundle): Omit<ZhibiApprovedClaimBundle, 'fingerprint'> { const { fingerprint: _fingerprint, ...body } = canonicalClaimBundle(bundle); void _fingerprint; return body }
+function claimBundleFingerprintBody(bundle: ZhibiApprovedClaimBundle): Omit<ZhibiApprovedClaimBundle, 'fingerprint' | 'approval'> { const { fingerprint: _fingerprint, approval: _approval, ...body } = canonicalClaimBundle(bundle); void _fingerprint; void _approval; return body }
 function replyIntentFingerprintBody(value: ZhibiTrustedReplyIntent): Omit<ZhibiTrustedReplyIntent, 'fingerprint'> { const { fingerprint: _fingerprint, ...body } = value; void _fingerprint; return { ...body, evidenceIds: [...body.evidenceIds].sort(compareCodeUnits) } }
 function feedbackFingerprintBody(value: ZhibiFeedback): Omit<ZhibiFeedback, 'fingerprint'> { const { fingerprint: _fingerprint, ...body } = value; void _fingerprint; return { ...body, reasons: [...body.reasons].sort(compareCodeUnits), evidenceIds: [...body.evidenceIds].sort(compareCodeUnits) } }
 function canonicalFeedback(value: ZhibiFeedback): ZhibiFeedback { return { ...value, reasons: [...value.reasons].sort(compareCodeUnits), evidenceIds: [...value.evidenceIds].sort(compareCodeUnits) } }

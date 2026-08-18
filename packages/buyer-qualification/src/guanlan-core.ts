@@ -9,7 +9,6 @@ import {
   type GuanlanResearchObservation,
   type GuanlanSkillInput,
   type GuanlanSkillResult,
-  type GuanlanNormalizedSignal,
   type AgentEvidenceRef,
   computeAgentCanonicalFingerprint,
   sanitizeAgentErrorMessage,
@@ -22,10 +21,12 @@ import {
   createMarketSignalChangeProposal,
   type BuyerSearchStrategyDraft,
   type MarketBriefDraft,
+  type QueryFamilyDraft,
   type EvidenceAwareStatementDraft,
   type MarketSearchEvidenceDescriptor,
 } from './market-search-strategy.js'
 import type { ProductQualificationProfile } from './product-qualification-profile.js'
+import { evaluateCountryExclusions } from './country-identity.js'
 
 type InputPayload = GuanlanSkillInput
 type InputWithProfile = InputPayload & {
@@ -40,6 +41,10 @@ type InputWithProfile = InputPayload & {
 }
 export type GuanlanCoreInput = InputWithProfile
 type IndexedEvidence = MarketSearchEvidenceDescriptor & { agentRef: AgentEvidenceRef }
+
+// Obvious intermediary buyer types a search plan excludes unless the product
+// profile explicitly targets them as preferred or acceptable buyers.
+const OBVIOUS_INTERMEDIARY_TYPES = ['TRADER', 'PLATFORM', 'LOGISTICS'] as const
 
 export function prepareGuanlanSkill(input: GuanlanCoreInput): GuanlanSkillResult {
   try {
@@ -86,7 +91,14 @@ function research(
   evidence: Map<string, IndexedEvidence>,
   briefVersion: string,
 ): GuanlanSkillResult {
-  if (input.targetGeographies.some((item) => profile.markets.excludedCountries.value?.includes(item))) {
+  const countryScope = evaluateCountryExclusions(
+    input.targetGeographies,
+    [...(profile.markets.excludedCountries.value ?? []), ...(profile.disqualifiers.unsupportedMarkets.value ?? [])],
+  )
+  if (countryScope.status === 'unknown') {
+    return stopped(input.skillId, 'COUNTRY_IDENTITY_UNRESOLVED', [`cannot determine country identity for: ${countryScope.values.join(', ')}`])
+  }
+  if (countryScope.status === 'excluded') {
     return stopped(input.skillId, 'EXCLUDED_GEOGRAPHY', ['target geography is excluded by the product profile'])
   }
   const stale = staleEvidence(evidence, input.asOf)
@@ -119,12 +131,70 @@ function design(
   if (brief.tenantId !== input.tenantId || brief.productId !== input.productId) throw new Error('GUANLAN_MARKET_BRIEF_TENANT_OR_PRODUCT_MISMATCH')
   const terms = [...brief.vocabulary.exactTerms, ...brief.vocabulary.synonyms]
   const queryTerms = terms.length > 0 ? terms : profile.identity.aliases.value ?? [profile.identity.canonicalName.value ?? '']
+  // The plan must not target markets the product profile excludes; a target
+  // definition broader than the manual stops compilation.
+  const profileExcludedMarkets = [...(profile.markets.excludedCountries.value ?? []), ...(profile.disqualifiers.unsupportedMarkets.value ?? [])]
+  const profileScope = evaluateCountryExclusions(brief.targetGeographies, profileExcludedMarkets)
+  if (profileScope.status === 'unknown') {
+    return stopped(input.skillId, 'COUNTRY_IDENTITY_UNRESOLVED', [`cannot determine country identity for: ${profileScope.values.join(', ')}`])
+  }
+  if (profileScope.status === 'excluded') {
+    return stopped(input.skillId, 'SEARCH_SCOPE_EXCEEDS_PROFILE', ['search plan targets geographies the product profile excludes'])
+  }
+  const briefScope = evaluateCountryExclusions(brief.targetGeographies, brief.excludedGeographies)
+  if (briefScope.status === 'unknown') {
+    return stopped(input.skillId, 'COUNTRY_IDENTITY_UNRESOLVED', [`cannot determine country identity for: ${briefScope.values.join(', ')}`])
+  }
+  if (briefScope.status === 'excluded') {
+    return stopped(input.skillId, 'SEARCH_SCOPE_CONTRADICTORY', ['search plan targets and excludes the same geography'])
+  }
+  // Obvious intermediaries (traders, platforms, logistics providers) are
+  // excluded unless the profile explicitly targets them, alongside every
+  // buyer type the manual already excludes. A plan that ends up excluding no
+  // intermediary at all is stopped.
+  const targetedTypes = new Set([...(profile.buyerTargeting.preferredArchetypes.value ?? []), ...(profile.buyerTargeting.acceptableArchetypes.value ?? [])].map(normalizeBuyerType))
+  const excludedIntermediaries = [...new Set([
+    ...(profile.buyerTargeting.excludedArchetypes.value ?? []).map(normalizeBuyerType),
+    ...(profile.disqualifiers.incompatibleBuyerTypes.value ?? []).map(normalizeBuyerType),
+    ...OBVIOUS_INTERMEDIARY_TYPES.filter((type) => !targetedTypes.has(type)),
+  ])].sort(compareStable)
+  if (excludedIntermediaries.length === 0) {
+    return stopped(input.skillId, 'INTERMEDIARY_EXCLUSION_MISSING', ['search plan excludes no obvious intermediaries'])
+  }
   if (queryTerms.length === 0 || brief.exclusionRules.length === 0 && brief.excludedGeographies.length === 0) {
     return review(input.skillId, 'strategy_review', ['search plan is ambiguous or lacks exclusion controls'], evidenceRefs(evidence))
   }
+  // Trade-record discovery and public business registry discovery stay
+  // separate query groups so downstream agreement and conflicts between the
+  // two source classes remain visible. The trade-record group needs an HS
+  // code; without one the plan cannot be compiled and goes to review.
+  const hsCodes = brief.vocabulary.hsCodes.length > 0 ? brief.vocabulary.hsCodes : (profile.identity.hsCodes.value ?? [])
+  if (hsCodes.length === 0) {
+    return review(input.skillId, 'strategy_review', ['no HS code is available for trade-record discovery'], evidenceRefs(evidence))
+  }
+  const queryFamilies: QueryFamilyDraft[] = [
+    { type: 'HS_CODE', terms: [...hsCodes], geographyCodes: brief.targetGeographies, discoverySource: 'TRADE_RECORD' },
+    { type: 'EXACT', terms: queryTerms, geographyCodes: brief.targetGeographies, discoverySource: 'PUBLIC_REGISTRY' },
+    ...brief.vocabulary.localLanguageTerms.map((entry) => ({ type: 'EXACT' as const, terms: entry.terms, geographyCodes: brief.targetGeographies, language: entry.language, discoverySource: 'PUBLIC_REGISTRY' as const })),
+  ]
+  // Negative terms narrow retrieval before broadening: the brief's negative
+  // list and its inapplicable (excluded) markets both become `not:` keywords.
+  const negativeRules = [...brief.negativeTerms, ...brief.excludedGeographies].map((value) => `not:${value}`)
+  // Deduplication is caller-selectable; DOMAIN-only selection gains the
+  // NORMALIZED_NAME_COUNTRY fallback so companies without a domain still dedupe.
+  const requestedDedupKeys = input.policy.deduplicationKeys?.length ? [...input.policy.deduplicationKeys] : ['DOMAIN' as const]
+  const deduplicationKeys = requestedDedupKeys.includes('DOMAIN') && !requestedDedupKeys.includes('NORMALIZED_NAME_COUNTRY')
+    ? [...requestedDedupKeys, 'NORMALIZED_NAME_COUNTRY' as const]
+    : requestedDedupKeys
   const draft: BuyerSearchStrategyDraft = {
-    queryFamilies: [{ type: 'EXACT', terms: queryTerms, geographyCodes: brief.targetGeographies }],
-    inclusionRules: brief.inclusionRules, exclusionRules: [...brief.exclusionRules, ...brief.excludedGeographies.map((geo) => `exclude:${geo}`)],
+    queryFamilies,
+    inclusionRules: brief.inclusionRules,
+    exclusionRules: [
+      ...brief.exclusionRules,
+      ...brief.excludedGeographies.map((geo) => `exclude:${geo}`),
+      ...negativeRules,
+      ...excludedIntermediaries.map((type) => `exclude-buyer-type:${type}`),
+    ],
     executionMode: 'EXECUTABLE',
     evidenceRequirements: {
       requiredTypes: input.policy.requiredEvidenceTypes?.length
@@ -136,7 +206,8 @@ function design(
     assumptions: brief.assumptions.map((item) => ({ ...item, reason: item.reason ?? 'market brief assumption' })),
     evidenceRefs: brief.evidenceRefs,
     budgets: { maxResults: input.policy.maxResults, maxProviderCalls: input.policy.maxProviderCalls, maxCredits: input.policy.maxCredits },
-    deduplicationKeys: ['DOMAIN'],
+    deduplicationKeys,
+    requiredCapabilities: ['STRUCTURED_EXCLUSIONS', 'SOURCE_SEPARATED_QUERIES', 'SELECTABLE_DEDUPLICATION'],
   }
   const strategy = createBuyerSearchStrategy({ profile, marketBrief: brief, evidence: [...evidence.values()], asOf: input.asOf, version: strategyVersion, freshness: freshnessFor(input.asOf, evidence, input.policy.freshnessWindowDays), draft })
   return result('guanlan/design-buyer-search', 'completed', { kind: 'strategy', strategy }, evidenceRefs(evidence), ['lieying/discover-buyers'])
@@ -164,20 +235,35 @@ function monitor(
   }
   const material = [...input.signals]
     .sort((a, b) => compareStable(a.id, b.id) || compareStable(a.signalType, b.signalType) || compareStable(a.observedAt, b.observedAt))
-    .filter((signal) => signal.state === 'CONFIRMED' && Math.abs(signal.score - signal.baselineScore) >= input.materialityPolicy.minimumScore)
+    .filter((signal) => Math.abs(signal.score - signal.baselineScore) >= input.materialityPolicy.minimumScore)
   if (material.length === 0) {
     return result('guanlan/monitor-market-signals', 'completed', { kind: 'no_material_change', proposal: null }, evidenceRefs(evidence), [])
   }
-  const first = material[0] as GuanlanNormalizedSignal
+  const comparisons = material.map((signal) => ({ signal, assumption: findComparableAssumption(input.strategy, signal.statement) }))
+  if (comparisons.some((comparison) => comparison.assumption === undefined)) {
+    return stopped(input.skillId, 'ASSUMPTION_BASELINE_UNAVAILABLE', ['a material signal cannot be uniquely compared with an active strategy assumption'])
+  }
+  const changed = comparisons.filter(({ signal, assumption }) => assumption !== undefined && (assumption.state !== signal.state || assumption.statement !== signal.statement))
+  if (changed.length === 0) {
+    return result('guanlan/monitor-market-signals', 'completed', { kind: 'no_material_change', proposal: null }, evidenceRefs(evidence), [])
+  }
+  const first = changed[0] as (typeof changed)[number] & { assumption: NonNullable<(typeof changed)[number]['assumption']> }
   const proposal = createMarketSignalChangeProposal({
     profile, marketBrief: input.marketBrief, strategy: input.strategy, evidence: [...evidence.values()],
-    proposalId: `proposal-${sha256(`${input.tenantId}:${input.productId}:${first.id}:${first.observedAt}`).slice(0, 24)}`,
-    observedAt: first.observedAt,
-    changedAssumption: { before: 'UNKNOWN', after: first.state === 'CONFIRMED' ? 'CONFIRMED' : 'CONTRADICTED', statement: first.statement },
-    affectedArtifacts: [input.marketBrief.version, input.strategy.version], evidenceRefs: first.evidenceRefs,
+    proposalId: `proposal-${sha256(`${input.tenantId}:${input.productId}:${first.signal.id}:${first.signal.observedAt}`).slice(0, 24)}`,
+    observedAt: first.signal.observedAt,
+    changedAssumption: { before: first.assumption.state, after: first.signal.state, statement: first.signal.statement },
+    affectedArtifacts: [input.marketBrief.version, input.strategy.version], evidenceRefs: first.signal.evidenceRefs,
     uncertainty: 'Materiality threshold crossed; human review is required.', recommendedAction: 'Review market brief and search strategy.',
   })
   return result('guanlan/monitor-market-signals', 'needs_review', { kind: 'market_signal_change_proposal', proposal }, evidenceRefs(evidence), ['guanlan/design-buyer-search', 'fupan/propose-recalibration'])
+}
+
+function findComparableAssumption(strategy: BuyerSearchStrategy, signalStatement: string): BuyerSearchStrategy['assumptions'][number] | undefined {
+  const exact = strategy.assumptions.filter((assumption) => assumption.statement === signalStatement)
+  if (exact.length === 1) return exact[0]
+  if (exact.length === 0 && strategy.assumptions.length === 1) return strategy.assumptions[0]
+  return undefined
 }
 
 function buildBriefDraft(input: Extract<InputPayload, { skillId: 'guanlan/research-target-market' }>, profile: ProductQualificationProfile, stale: Set<string>): MarketBriefDraft {
@@ -265,6 +351,10 @@ function compareStable(left: string, right: string): number {
     if (difference !== 0) return difference
   }
   return left.length - right.length
+}
+
+function normalizeBuyerType(value: string): string {
+  return value.trim().toUpperCase()
 }
 
 const GUANLAN_TELEMETRY = {

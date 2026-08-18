@@ -146,7 +146,13 @@
         "max_credits": { "type": "integer", "minimum": 0, "maximum": 100000000 },
         "freshness_window_days": { "type": "integer", "minimum": 0, "maximum": 3650 },
         "required_evidence_types": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/text" } },
-        "minimum_evidence_refs": { "type": "integer", "minimum": 0, "maximum": 500 }
+        "minimum_evidence_refs": { "type": "integer", "minimum": 0, "maximum": 500 },
+        "deduplication_keys": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": { "enum": ["CANONICAL_COMPANY_ID", "DOMAIN", "PROVIDER_ENTITY_ID", "NORMALIZED_NAME_COUNTRY"] }
+        }
       }
     },
     "market_evidence": {

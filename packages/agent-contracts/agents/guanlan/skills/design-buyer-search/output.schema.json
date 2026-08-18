@@ -194,7 +194,8 @@
           "maxItems": 500,
           "items": { "$ref": "#/$defs/text" }
         },
-        "language": { "type": "string", "pattern": "^[a-z]{2}(?:-[A-Z]{2})?$" }
+        "language": { "type": "string", "pattern": "^[a-z]{2}(?:-[A-Z]{2})?$" },
+        "discovery_source": { "enum": ["TRADE_RECORD", "PUBLIC_REGISTRY"] }
       }
     },
     "buyer_search_strategy": {

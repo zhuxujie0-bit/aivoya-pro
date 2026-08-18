@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
+import { computeAgentCanonicalFingerprint } from '@aivoya/contracts'
+
 import { createProductQualificationProfile, prepareGuanlanSkill } from './index.js'
 
 const HASH = 'a'.repeat(64)
@@ -60,7 +62,84 @@ const base = {
   targetGeographies: ['DE'], excludedGeographies: ['IR'],
 }
 
+function prepareMonitorUpstream(assumptionState: 'CONFIRMED' | 'UNKNOWN', statement = 'Demand changed') {
+  const briefResult = prepareGuanlanSkill({
+    ...base,
+    skillId: 'guanlan/research-target-market',
+    observations: [{
+      id: 'obs-demand', kind: 'demand_pattern' as const, values: [statement], state: assumptionState,
+      reason: 'market baseline', evidenceRefs: ['ev-market'],
+    }],
+    evidenceRefs: evidence,
+  })
+  if (briefResult.status !== 'completed' || briefResult.data.kind !== 'market_brief') throw new Error('expected market brief')
+  const strategyResult = prepareGuanlanSkill({
+    tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile,
+    profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint,
+    skillId: 'guanlan/design-buyer-search', marketBrief: briefResult.data.brief,
+    marketEvidence: base.marketEvidence, evidenceRefs: evidence,
+    policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 },
+    targetBuyerSearchStrategyVersion: 'buyer-search-strategy/1.0.0',
+  })
+  if (strategyResult.status !== 'completed' || strategyResult.data.kind !== 'strategy') throw new Error('expected buyer search strategy')
+  return { marketBrief: briefResult.data.brief, strategy: strategyResult.data.strategy }
+}
+
+function monitorWith(
+  upstream: ReturnType<typeof prepareMonitorUpstream>,
+  signal: { state: 'CONFIRMED' | 'UNKNOWN'; statement: string },
+) {
+  return prepareGuanlanSkill({
+    tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile,
+    profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint,
+    skillId: 'guanlan/monitor-market-signals', marketBrief: upstream.marketBrief, strategy: upstream.strategy,
+    signals: [{
+      id: 'sig-1', signalType: 'demand', state: signal.state, score: 0.9, baselineScore: 0.1,
+      statement: signal.statement, evidenceRefs: ['ev-market'], observedAt: '2026-08-10T00:00:00+00:00',
+    }],
+    materialityPolicy: { minimumScore: 0.7 }, marketEvidence: base.marketEvidence, evidenceRefs: evidence,
+  })
+}
+
 describe('Guanlan pure runtime core', () => {
+  it.each([
+    ['IR', 'Iran'],
+    ['IR', 'ir'],
+    ['US', 'USA'],
+    ['UK', 'GB'],
+    ['IR', 'Islamic Republic of Iran'],
+  ])('stops research when excluded %s is targeted as %s', (excluded, target) => {
+    const scopedProfile = createProductQualificationProfile({
+      ...profile,
+      markets: {
+        ...profile.markets,
+        excludedCountries: { state: 'OBSERVED', value: [excluded], evidenceRefs: ['ev-profile'], reason: 'policy' },
+      },
+    } as never)
+    const result = prepareGuanlanSkill({
+      ...base,
+      profile: scopedProfile,
+      profileVersion: scopedProfile.profileVersion,
+      profileFingerprint: scopedProfile.profileFingerprint,
+      targetGeographies: [target],
+      skillId: 'guanlan/research-target-market',
+      observations: [],
+      evidenceRefs: evidence,
+    })
+    expect(result).toMatchObject({ status: 'stopped', data: { kind: 'stopped', reasonCode: 'EXCLUDED_GEOGRAPHY' } })
+  })
+
+  it('stops research when country identity is not recognizable', () => {
+    const result = prepareGuanlanSkill({
+      ...base,
+      targetGeographies: ['Atlantis Republic'],
+      skillId: 'guanlan/research-target-market',
+      observations: [],
+      evidenceRefs: evidence,
+    })
+    expect(result).toMatchObject({ status: 'stopped', data: { kind: 'stopped', reasonCode: 'COUNTRY_IDENTITY_UNRESOLVED' } })
+  })
+
   it('consumes the explicit research output version instead of a hard-coded default', () => {
     const result = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence, targetMarketBriefVersion: 'market-brief/2026.8.14' })
     expect(result.status).toBe('completed')
@@ -202,14 +281,50 @@ describe('Guanlan pure runtime core', () => {
   })
 
   it('returns no material change without a proposal, and review for a confirmed material change', () => {
-    const brief = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence })
-    expect(brief.status).toBe('completed')
-    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 }, targetBuyerSearchStrategyVersion: 'buyer-search-strategy/1.0.0' })
-    expect(strategy.status).toBe('completed')
-    const unchanged = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/monitor-market-signals', marketBrief: brief.data.brief, strategy: strategy.data.strategy, signals: [], materialityPolicy: { minimumScore: 0.7 }, marketEvidence: base.marketEvidence, evidenceRefs: evidence })
+    const upstream = prepareMonitorUpstream('UNKNOWN')
+    const unchanged = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/monitor-market-signals', marketBrief: upstream.marketBrief, strategy: upstream.strategy, signals: [], materialityPolicy: { minimumScore: 0.7 }, marketEvidence: base.marketEvidence, evidenceRefs: evidence })
     expect(unchanged).toMatchObject({ status: 'completed', data: { kind: 'no_material_change', proposal: null } })
-    const changed = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/monitor-market-signals', marketBrief: brief.data.brief, strategy: strategy.data.strategy, signals: [{ id: 'sig-1', signalType: 'demand', state: 'CONFIRMED', score: 0.9, baselineScore: 0.1, statement: 'Demand changed', evidenceRefs: ['ev-market'], observedAt: '2026-08-10T00:00:00+00:00' }], materialityPolicy: { minimumScore: 0.7 }, marketEvidence: base.marketEvidence, evidenceRefs: evidence })
-    expect(changed).toMatchObject({ status: 'needs_review', data: { kind: 'market_signal_change_proposal', proposal: { status: 'REVIEW_REQUIRED' } } })
+    const changed = monitorWith(upstream, { state: 'CONFIRMED', statement: 'Demand changed' })
+    expect(changed).toMatchObject({
+      status: 'needs_review',
+      data: { kind: 'market_signal_change_proposal', proposal: { status: 'REVIEW_REQUIRED', changedAssumption: { before: 'UNKNOWN', after: 'CONFIRMED' } } },
+    })
+    expect(monitorWith(prepareMonitorUpstream('CONFIRMED'), { state: 'CONFIRMED', statement: 'Demand changed' })).toMatchObject({
+      status: 'completed', data: { kind: 'no_material_change', proposal: null },
+    })
+  })
+
+  it('reads strategy assumptions and changes the proposal when upstream assumption content or state changes', () => {
+    const unknownBaseline = monitorWith(prepareMonitorUpstream('UNKNOWN', 'Replacement demand baseline'), { state: 'CONFIRMED', statement: 'Observed demand shifted' })
+    const confirmedBaseline = monitorWith(prepareMonitorUpstream('CONFIRMED', 'Replacement demand baseline'), { state: 'CONFIRMED', statement: 'Observed demand shifted' })
+    const changedContent = monitorWith(prepareMonitorUpstream('UNKNOWN', 'Seasonal demand baseline'), { state: 'CONFIRMED', statement: 'Observed demand shifted' })
+
+    expect(unknownBaseline).toMatchObject({ status: 'needs_review', data: { proposal: { changedAssumption: { before: 'UNKNOWN', after: 'CONFIRMED' } } } })
+    expect(confirmedBaseline).toMatchObject({ status: 'needs_review', data: { proposal: { changedAssumption: { before: 'CONFIRMED', after: 'CONFIRMED' } } } })
+    expect(changedContent).toMatchObject({ status: 'needs_review', data: { proposal: { changedAssumption: { before: 'UNKNOWN', after: 'CONFIRMED' } } } })
+    if (unknownBaseline.data.kind !== 'market_signal_change_proposal' || confirmedBaseline.data.kind !== 'market_signal_change_proposal' || changedContent.data.kind !== 'market_signal_change_proposal') throw new Error('expected proposals')
+    const fingerprints = [unknownBaseline, confirmedBaseline, changedContent].map((item) => {
+      if (item.data.kind !== 'market_signal_change_proposal') throw new Error('expected proposal')
+      return computeAgentCanonicalFingerprint(item.data.proposal)
+    })
+    expect(new Set(fingerprints).size).toBe(3)
+  })
+
+  it('stops instead of proposing when no upstream assumption can be compared', () => {
+    const brief = prepareGuanlanSkill({ ...base, skillId: 'guanlan/research-target-market', observations: [], evidenceRefs: evidence })
+    if (brief.status !== 'completed' || brief.data.kind !== 'market_brief') throw new Error('expected market brief')
+    const strategy = prepareGuanlanSkill({ tenantId: base.tenantId, productId: base.productId, asOf: base.asOf, profile: base.profile, profileVersion: base.profileVersion, profileFingerprint: base.profileFingerprint, skillId: 'guanlan/design-buyer-search', marketBrief: brief.data.brief, marketEvidence: base.marketEvidence, evidenceRefs: evidence, policy: { maxResults: 100, maxProviderCalls: 2, maxCredits: 0, freshnessWindowDays: 180 }, targetBuyerSearchStrategyVersion: 'buyer-search-strategy/1.0.0' })
+    if (strategy.status !== 'completed' || strategy.data.kind !== 'strategy') throw new Error('expected strategy')
+    const result = monitorWith({ marketBrief: brief.data.brief, strategy: strategy.data.strategy }, { state: 'CONFIRMED', statement: 'Demand changed' })
+    expect(result).toMatchObject({ status: 'stopped', data: { kind: 'stopped', reasonCode: 'ASSUMPTION_BASELINE_UNAVAILABLE' } })
+  })
+
+  it('takes after from an UNKNOWN current observation', () => {
+    const result = monitorWith(prepareMonitorUpstream('CONFIRMED'), { state: 'UNKNOWN', statement: 'Demand changed' })
+    expect(result).toMatchObject({
+      status: 'needs_review',
+      data: { kind: 'market_signal_change_proposal', proposal: { changedAssumption: { before: 'CONFIRMED', after: 'UNKNOWN' } } },
+    })
   })
 
   it('sanitizes malformed bounded input as failed', () => {

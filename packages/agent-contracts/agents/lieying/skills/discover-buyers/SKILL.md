@@ -31,6 +31,8 @@ handoffs:
 
 Fail closed on missing strategy/response lineage, tenant mismatch, exhausted budget, challenge, rate limit, restricted license, stale-only evidence, or unverifiable response ownership. Never fabricate live results. `next_handoffs` is intent only and is never dispatched.
 
+Read `possibleDuplicateGroups` as unresolved identity work, not as an informational appendix. Emit one `manualReviewSignals` entry with reason code `POSSIBLE_DUPLICATE_REQUIRES_REVIEW` for every group that lacks either an explicit company-owned registrable domain or two different structured weak facts corroborated by independent providers. A company name is only a weak signal and must never promote or demote an identity assertion by itself.
+
 ## Output
 
-Return a versioned candidate-company-set with exact full EvidenceRefs and provider usage, or a diagnostic/terminal receipt. A completed result emits only the identity-verification handoff intent; it does not mutate CRM, leads, campaigns, outreach, or send state.
+Return a versioned, deduplicable candidate-company-set with exact full EvidenceRefs, provider usage, and explicit manual-review signals, or a diagnostic/terminal receipt. A completed result emits only the identity-verification handoff intent; it does not mutate CRM, leads, campaigns, outreach, or send state.

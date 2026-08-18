@@ -8,6 +8,21 @@ import {
 } from '@aivoya/contracts'
 
 import {
+  assembleCanonicalQualificationV21Input,
+} from './canonical-input-assembler-v2-1.js'
+import { evaluateCompanyIdentityV21 } from './company-identity-evaluator.js'
+import type {
+  CanonicalBuyerSource,
+  CanonicalSourceEvidence,
+  ProvenancedValue,
+} from './canonical-input-assembler.js'
+import {
+  createProductQualificationProfile,
+  notApplicableProfileFact,
+  observedProfileFact,
+  type ProductQualificationProfile,
+} from './product-qualification-profile.js'
+import {
   canonicalizeQualificationV21Input,
   evaluateQualificationV21,
   QUALIFICATION_V21_MODEL_FINGERPRINT,
@@ -31,7 +46,6 @@ const SCORE_RUN = '44444444-4444-4444-8444-444444444444'
 const QUALIFY_RUN = '66666666-6666-4666-8666-666666666666'
 const AS_OF = '2026-08-14T00:00:00.000Z'
 const PROFILE_VERSION = 'profile/2026-08-01'
-const PROFILE_FINGERPRINT = 'a'.repeat(64)
 const PRODUCT_ID = 'product-1'
 const COMPANY_ID = 'company-1'
 
@@ -81,10 +95,6 @@ type Signal = ReturnType<typeof observedSignal>
 
 function observedSignal(value: number, evidenceIds: string[] = ['ev-1'], impact = 'MEDIUM') {
   return { state: 'OBSERVED', value, evidenceIds, explanation: 'Observed fixture fact.', impact }
-}
-
-function unknownSignal(impact = 'HIGH', suggestedEvidenceType = 'fixture_evidence') {
-  return { state: 'UNKNOWN', evidenceIds: [], explanation: 'Unknown fixture fact.', impact, suggestedEvidenceType }
 }
 
 function qualificationInput(overrides: {
@@ -155,68 +165,110 @@ function qualificationInput(overrides: {
   return input
 }
 
-function profileArtifactPayload() {
+function productProfile(evidenceKey = 'ev-1'): ProductQualificationProfile {
+  const strings = (value: string[]) => observedProfileFact(value, [evidenceKey])
+  const na = <T>(reason: string) => notApplicableProfileFact<T>(reason)
+  return createProductQualificationProfile({
+    tenantId: TENANT,
+    productId: PRODUCT_ID,
+    profileVersion: PROFILE_VERSION,
+    identity: {
+      canonicalName: observedProfileFact('industrial bearing', [evidenceKey]),
+      aliases: strings([]), productFamilies: strings([]), hsCodes: strings(['848210']),
+      applications: strings(['industrial motion']), industries: strings(['industrial equipment']),
+    },
+    capabilities: {
+      certifications: strings(['iso 9001']), materials: na('Material is not separately scored.'),
+      specifications: na('Specifications are not separately scored.'), oem: na('OEM is not applicable.'),
+      odm: na('ODM is not applicable.'), privateLabel: na('Private label is not applicable.'),
+      customization: na('Customization is not applicable.'),
+    },
+    commercial: {
+      minimumOrderQuantity: observedProfileFact(100, [evidenceKey]),
+      viableOrderSize: na('Viable range is not separately scored.'),
+      annualCapacity: observedProfileFact(100_000, [evidenceKey]),
+      leadTimeDays: na('Lead time is not separately scored.'),
+    },
+    markets: {
+      targetCountries: strings(['US']), excludedCountries: strings([]),
+      targetRegions: na('Country targeting is explicit.'),
+    },
+    buyerTargeting: {
+      preferredArchetypes: strings(['distributor']), acceptableArchetypes: strings([]),
+      excludedArchetypes: strings(['consumer']),
+    },
+    disqualifiers: {
+      mandatoryCertifications: strings(['iso 9001']), unsupportedMarkets: strings([]),
+      incompatibleBuyerTypes: strings(['consumer']), other: na('No other disqualifier applies.'),
+    },
+    evidenceRefs: [evidenceKey],
+    unstructuredEvidenceRefs: [],
+  })
+}
+
+const PROFILE_FINGERPRINT = productProfile().profileFingerprint
+
+function profileArtifactPayload(profile = productProfile()) {
   return {
     adapterId: 'xiwei.product-profile-store/1',
     tenantId: TENANT,
     productId: PRODUCT_ID,
     profileVersionId: '55555555-5555-4555-8555-555555555555',
     profileVersion: PROFILE_VERSION,
-    profileFingerprint: PROFILE_FINGERPRINT,
+    profileFingerprint: profile.profileFingerprint,
     semanticFingerprint: 'd'.repeat(64),
     effectiveAt: '2026-08-01T00:00:00.000Z',
-    profile: { productId: PRODUCT_ID, profileVersion: PROFILE_VERSION },
+    profile,
     evidence: [],
     evidenceRefs: [],
     sourceBundles: [],
   }
 }
 
-const IDENTITY_COMPONENT_KEYS = [
-  'provider_identifiers',
-  'name_agreement',
-  'domain_agreement',
-  'phone_agreement',
-  'address_agreement',
-  'geography_agreement',
-  'operating_status',
-  'website_ownership',
-  'business_category',
-] as const
-
-function companyIdentityArtifact() {
+function companyIdentityArtifact(
+  dimension: ReturnType<typeof evaluateCompanyIdentityV21>,
+  conflicts: ReturnType<typeof assembleCanonicalQualificationV21Input>['input']['signals']['companyIdentity']['conflicts'],
+  evidenceId: string,
+  asOf: string,
+) {
+  const identityEvidenceIds = [...new Set([
+    evidenceId,
+    ...dimension.components.flatMap(({ evidenceRefs, ignoredEvidence }) => [
+      ...evidenceRefs,
+      ...ignoredEvidence.map(({ id }) => id),
+    ]),
+    ...conflicts.flatMap(({ evidenceIds }) => evidenceIds),
+  ])].sort((left, right) => left < right ? -1 : left > right ? 1 : 0)
   const content = {
     candidateId: 'candidate-1',
     candidateFingerprint: 'e'.repeat(64),
     discoveryRunId: 'discovery-run-1',
     resolvedCompanyId: COMPANY_ID,
-    evaluatedAt: '2026-08-12T00:00:00.000Z',
+    evaluatedAt: Date.parse('2026-08-12T00:00:00.000Z') > Date.parse(asOf) ? asOf : '2026-08-12T00:00:00.000Z',
     scoringModelVersion: 'qualification-v2.1/2.1.0',
     scoringModelFingerprint: QUALIFICATION_V21_MODEL_FINGERPRINT,
     evaluation: {
-      identityStrength: 90,
-      evidenceCoverage: 100,
-      evidenceConfidence: 90,
-      components: IDENTITY_COMPONENT_KEYS.map((key) => ({
-        key,
-        state: 'OBSERVED',
-        score: 10,
-        maxScore: 10,
-        coverage: 100,
-        confidence: 90,
-        evidenceRefs: ['ev-1'],
-        ignoredEvidence: [],
-        explanation: 'Observed identity fixture.',
-      })),
-      conflicts: [],
-      evidenceGaps: [],
-      supportingEvidenceIds: ['ev-1'],
-      ignoredEvidenceIds: [],
+      identityStrength: dimension.score,
+      evidenceCoverage: dimension.coverage,
+      evidenceConfidence: dimension.confidence,
+      components: dimension.components,
+      conflicts,
+      evidenceGaps: dimension.components
+        .filter(({ state }) => state === 'UNKNOWN' || state === 'CONTRADICTED' || state === 'STALE')
+        .map((component) => ({
+          criterion: component.key,
+          state: component.state as 'UNKNOWN' | 'CONTRADICTED' | 'STALE',
+          impact: 'HIGH' as const,
+          reason: 'Identity evidence is missing, stale, or contradictory.',
+          evidenceRefs: [...new Set([...component.evidenceRefs, ...component.ignoredEvidence.map(({ id }) => id)])],
+        })),
+      supportingEvidenceIds: dimension.evidenceRefs,
+      ignoredEvidenceIds: dimension.ignoredEvidence.map(({ id }) => id),
       unmappedFacts: [],
       warnings: [],
     },
     verificationState: 'VERIFIED',
-    evidenceIds: ['ev-1'],
+    evidenceIds: identityEvidenceIds,
   }
   const fingerprint = computeAgentCanonicalFingerprint(content)
   return {
@@ -232,17 +284,94 @@ function companyIdentityArtifact() {
   }
 }
 
+function buyerSource(evidenceKey: string): CanonicalBuyerSource {
+  const value = <T>(raw: T): ProvenancedValue<T> => ({ value: raw, evidenceKeys: [evidenceKey] })
+  return {
+    tenantId: TENANT,
+    buyerId: 'buyer-1',
+    company: {
+      id: COMPANY_ID,
+      name: value('Acme Bearings'), domain: value('acme.example'), phone: value('+1 555 0100'),
+      address: value('1 Main St'), geography: value('US'), category: value('distributor'),
+      buyerType: value('distributor'), operatingStatus: value('operating'), websiteOwned: value(true),
+      providerIdentifiers: value(['outscraper:1', 'importyeti:1']), conflicts: [],
+    },
+    trade: {
+      matchedProductNames: value(['industrial bearing']), matchedHsCodes: value(['848210']),
+      applications: value(['industrial motion']), requiredCertifications: value(['iso 9001']),
+      requiredMinimumOrderQuantity: value(500), requiredAnnualVolume: value(10_000),
+      destinationGeography: value('US'), latestImportAt: value('2026-07-20T00:00:00.000Z'),
+      currentShipmentCount: value(24), previousShipmentCount: value(16),
+      replenishmentCadenceDays: value(30), sourcingTrigger: value(true),
+      supplierAdditions: value(1), supplierRemovals: value(1),
+    },
+    contact: {
+      id: 'contact-1', title: value('Procurement Director'), employmentDomainMatch: value(true),
+      email: value('pat@acme.example'), emailVerification: value('verified'),
+      verifiedAt: value('2026-08-01T00:00:00.000Z'), sourceCount: value(2),
+    },
+    suppression: [],
+  }
+}
+
+function providerIdFor(sourceType: string | undefined): string {
+  switch (sourceType) {
+    case 'public_business': return 'outscraper'
+    case 'contact_provider': return 'apollo'
+    case 'email_verifier': return 'zerobounce'
+    case 'tenant_document': return 'knowledge'
+    case 'human': return 'human'
+    case 'interaction_event': return 'interaction'
+    case 'public_web': return 'web'
+    default: return 'importyeti'
+  }
+}
+
+function sourceEvidence(spec: EvidenceSpec): CanonicalSourceEvidence {
+  return {
+    key: spec.id,
+    tenantId: TENANT,
+    canonicalId: spec.id,
+    providerId: providerIdFor(spec.sourceType),
+    sourceId: `source-${spec.id}`,
+    claim: spec.claim ?? `Fixture claim for ${spec.id}.`,
+    capturedAt: spec.capturedAt ?? '2026-08-10T00:00:00.000Z',
+    ...(spec.observedAt ? { observedAt: spec.observedAt } : {}),
+    ...(spec.expiresAt ? { expiresAt: spec.expiresAt } : {}),
+    confidence: 0.9,
+    critical: spec.critical ?? false,
+  }
+}
+
 function scoreInput(overrides: {
   evidenceSpecs?: EvidenceSpec[]
   signals?: Record<string, unknown>
   context?: Record<string, unknown>
   data?: Record<string, unknown>
   evaluatedAt?: string
+  mutateBuyer?: (buyer: CanonicalBuyerSource) => void
 } = {}) {
   const specs = overrides.evidenceSpecs ?? [{ id: 'ev-1', critical: true }]
   const asOf = overrides.evaluatedAt ?? AS_OF
-  const profilePayload = profileArtifactPayload()
-  const identityArtifact = companyIdentityArtifact()
+  const primaryEvidenceId = [...specs.map(({ id }) => id)].sort((left, right) => left < right ? -1 : left > right ? 1 : 0)[0] ?? 'ev-1'
+  const profile = productProfile(primaryEvidenceId)
+  const buyer = buyerSource(primaryEvidenceId)
+  overrides.mutateBuyer?.(buyer)
+  const sourceEvidenceRecords = specs.map(sourceEvidence)
+  const assembly = assembleCanonicalQualificationV21Input({ tenantId: TENANT, evaluatedAt: asOf, profile, buyer, evidence: sourceEvidenceRecords })
+  const derivedIdentity = evaluateCompanyIdentityV21({
+    tenantId: TENANT,
+    evaluatedAt: asOf,
+    evidence: assembly.input.evidence,
+    signals: assembly.input.signals.companyIdentity,
+  })
+  const profilePayload = profileArtifactPayload(profile)
+  const identityArtifact = companyIdentityArtifact(
+    derivedIdentity,
+    assembly.input.signals.companyIdentity.conflicts,
+    primaryEvidenceId,
+    asOf,
+  )
   if (Date.parse(profilePayload.effectiveAt) > Date.parse(asOf)) profilePayload.effectiveAt = asOf
   if (Date.parse(identityArtifact.evaluatedAt) > Date.parse(asOf)) {
     identityArtifact.evaluatedAt = asOf
@@ -261,7 +390,7 @@ function scoreInput(overrides: {
       agentRunId: RUN,
       skillRunId: SCORE_RUN,
       productProfileVersion: PROFILE_VERSION,
-      productProfileFingerprint: PROFILE_FINGERPRINT,
+      productProfileFingerprint: profile.profileFingerprint,
       idempotencyKey: 'zhiyin-score-fixture',
       asOf,
       ...overrides.context,
@@ -272,7 +401,7 @@ function scoreInput(overrides: {
         artifactType: 'product_qualification_profile_ref',
         schemaVersion: 'product-qualification-profile-v2-2/1',
         version: PROFILE_VERSION,
-        fingerprint: PROFILE_FINGERPRINT,
+        fingerprint: profile.profileFingerprint,
         contentFingerprint: computeAgentCanonicalFingerprint(profilePayload),
         tenantId: TENANT,
         entityId: PRODUCT_ID,
@@ -291,11 +420,12 @@ function scoreInput(overrides: {
         evaluatedAt: identityArtifact.evaluatedAt,
       },
       companyIdentityArtifact: identityArtifact,
-      qualificationInput: qualificationInput({
-        evidence: specs.map(evaluatorEvidence),
-        evaluatedAt: asOf,
-        ...(overrides.signals ? { signals: overrides.signals } : {}),
-      }),
+      qualificationInput: {
+        ...assembly.input,
+        ...(overrides.signals ? { signals: { ...assembly.input.signals, ...overrides.signals } } : {}),
+      },
+      buyer,
+      sourceEvidence: sourceEvidenceRecords,
       ...overrides.data,
     },
     evidenceRefs: specs.map(envelopeRef),
@@ -406,11 +536,9 @@ describe('zhiyin score-buyer-opportunity core', () => {
 
   it('projects UNKNOWN facts as gaps, never as false or zero scores', () => {
     const input = scoreInput({
-      signals: {
-        buyerProductFit: {
-          ...qualificationInput().signals.buyerProductFit,
-          productIdentity: unknownSignal('HIGH', 'structured_product_identity'),
-        },
+      mutateBuyer: (buyer) => {
+        delete buyer.trade?.matchedProductNames
+        delete buyer.trade?.matchedHsCodes
       },
     })
     const execution = executeZhiyinScoreBuyerOpportunity(input)
@@ -431,19 +559,8 @@ describe('zhiyin score-buyer-opportunity core', () => {
   it('projects STALE evidence as expired, never as false', () => {
     const staleSpec: EvidenceSpec = { id: 'ev-1', expiresAt: '2026-01-01T00:00:00.000Z' }
     const freshSpec: EvidenceSpec = { id: 'ev-2' }
-    const signals = qualificationInput().signals
     const input = scoreInput({
       evidenceSpecs: [staleSpec, freshSpec],
-      signals: {
-        purchaseTiming: {
-          ...signals.purchaseTiming,
-          shipmentRecency: observedSignal(1, ['ev-1']),
-          frequencyTrend: observedSignal(1, ['ev-2']),
-          replenishmentCadence: observedSignal(1, ['ev-2']),
-          sourcingTrigger: observedSignal(1, ['ev-2']),
-          supplierChangePotential: observedSignal(1, ['ev-2']),
-        },
-      },
     })
     const execution = executeZhiyinScoreBuyerOpportunity(input)
     const { result, projection } = expectedProjection(input)
@@ -457,20 +574,16 @@ describe('zhiyin score-buyer-opportunity core', () => {
 
   it('projects CONTRADICTED identity facts with their gap metadata', () => {
     const specs: EvidenceSpec[] = [{ id: 'ev-1', critical: true }, { id: 'ev-2' }]
-    const signals = qualificationInput().signals
     const input = scoreInput({
       evidenceSpecs: specs,
-      signals: {
-        companyIdentity: {
-          ...signals.companyIdentity,
-          domainAgreement: {
-            state: 'CONTRADICTED',
-            evidenceIds: ['ev-1', 'ev-2'],
-            explanation: 'Domains conflict across sources.',
-            impact: 'HIGH',
-            contradiction: { evidenceIds: ['ev-1', 'ev-2'], reason: 'Domains conflict across sources.' },
-          },
-        },
+      mutateBuyer: (buyer) => {
+        buyer.company.conflicts = [{
+          field: 'domain',
+          severity: 'high',
+          resolution: 'needs_enrichment',
+          evidenceKeys: ['ev-1', 'ev-2'],
+          explanation: 'Domains conflict across sources.',
+        }]
       },
     })
     const execution = executeZhiyinScoreBuyerOpportunity(input)
@@ -483,19 +596,14 @@ describe('zhiyin score-buyer-opportunity core', () => {
   })
 
   it('completes with a REJECTED evaluator decision for suppression and hard mismatch facts', () => {
-    const compliance = (kind: string) => ({
-      compliance: {
-        suppressed: observedSignal(kind === 'suppressed' ? 1 : 0),
-        hardBounce: observedSignal(0),
-        complaint: observedSignal(0),
-        prohibitedOutreach: observedSignal(0),
-      },
-    })
-    for (const [signals, fact] of [
-      [compliance('suppressed'), 'suppressed'],
-      [{ buyerProductFit: { ...qualificationInput().signals.buyerProductFit, explicitProductMismatch: observedSignal(1) } }, 'explicit_product_mismatch'],
+    for (const [mutateBuyer, fact] of [
+      [(buyer: CanonicalBuyerSource) => buyer.suppression.push({ kind: 'manual_suppression', channel: 'email', evidenceKey: 'ev-1' }), 'suppressed'],
+      [(buyer: CanonicalBuyerSource) => {
+        buyer.trade!.matchedProductNames = { value: ['unrelated product'], evidenceKeys: ['ev-1'] }
+        buyer.trade!.matchedHsCodes = { value: ['000000'], evidenceKeys: ['ev-1'] }
+      }, 'explicit_product_mismatch'],
     ] as const) {
-      const input = scoreInput({ signals })
+      const input = scoreInput({ mutateBuyer })
       const execution = executeZhiyinScoreBuyerOpportunity(input)
       const { result, projection } = expectedProjection(input)
       expect(result.decision).toBe('REJECTED')
@@ -630,41 +738,24 @@ describe('zhiyin score-buyer-opportunity core', () => {
 
   it('keeps non-ASCII evidence, facts, and references byte-identical after reorder', () => {
     const ids = ['ev-1', 'a', 'e', 'z']
-    const conflict = (evidenceIds: string[]) => ({
-      field: 'é',
-      severity: 'medium' as const,
-      resolution: 'visible' as const,
-      evidenceIds,
-      explanation: '非 ASCII 冲突事实。',
-    })
-    const signalsFor = (evidenceIds: string[]) => {
-      const base = qualificationInput().signals
-      const mapped = Object.fromEntries(Object.entries(base).map(([pillar, group]) => [
-        pillar,
-        Object.fromEntries(Object.entries(group as Record<string, unknown>).map(([key, value]) => [
-          key,
-          Array.isArray(value) || typeof value !== 'object'
-            ? value
-            : { ...(value as Record<string, unknown>), evidenceIds },
-        ])),
-      ]))
-      return {
-        ...mapped,
-        companyIdentity: {
-          ...(mapped.companyIdentity as Record<string, unknown>),
-          conflicts: [conflict(evidenceIds.slice(1, 3))],
-        },
-      }
+    const mutateFor = (evidenceIds: string[]) => (buyer: CanonicalBuyerSource) => {
+      buyer.company.conflicts = [{
+        field: 'é',
+        severity: 'medium',
+        resolution: 'visible',
+        evidenceKeys: evidenceIds.slice(1, 3),
+        explanation: '非 ASCII 冲突事实。',
+      }]
     }
     const firstExecution = executeZhiyinScoreBuyerOpportunity(scoreInput({
       evidenceSpecs: ids.map((id) => ({ id, critical: id === 'ev-1', claim: id === 'e' ? '非 ASCII 证据事实。' : undefined })),
-      signals: signalsFor(ids),
+      mutateBuyer: mutateFor(ids),
     }))
     const first = artifactFrom(firstExecution)
     const secondIds = [...ids].reverse()
     const second = artifactFrom(executeZhiyinScoreBuyerOpportunity(scoreInput({
       evidenceSpecs: secondIds.map((id) => ({ id, critical: id === 'ev-1', claim: id === 'e' ? '非 ASCII 证据事实。' : undefined })),
-      signals: signalsFor(secondIds),
+      mutateBuyer: mutateFor(ids),
     })))
     expect(second.fingerprint).toBe(first.fingerprint)
     expect(JSON.stringify(second)).toBe(JSON.stringify(first))
@@ -673,11 +764,8 @@ describe('zhiyin score-buyer-opportunity core', () => {
   it('changes the semantic fingerprint when any related input changes', () => {
     const base = artifactFrom(executeZhiyinScoreBuyerOpportunity(scoreInput()))
     const changed = artifactFrom(executeZhiyinScoreBuyerOpportunity(scoreInput({
-      signals: {
-        purchaseTiming: {
-          ...qualificationInput().signals.purchaseTiming,
-          shipmentRecency: observedSignal(0.5),
-        },
+      mutateBuyer: (buyer) => {
+        buyer.trade!.latestImportAt = { value: '2025-10-01T00:00:00.000Z', evidenceKeys: ['ev-1'] }
       },
     })))
     expect(changed.fingerprint).not.toBe(base.fingerprint)
@@ -741,6 +829,7 @@ describe('zhiyin qualify-buyer core', () => {
     const omittedInput = structuredClone(scoreInput())
     delete (omittedInput.data.qualificationInput.evidence[0] as Record<string, unknown>).critical
     delete (omittedInput.evidenceRefs[0] as Record<string, unknown>).critical
+    delete (omittedInput.data.sourceEvidence[0] as Record<string, unknown>).critical
 
     const scoreExecution = executeZhiyinScoreBuyerOpportunity(omittedInput)
     expect(scoreExecution.result.status).toBe('completed')
@@ -765,6 +854,7 @@ describe('zhiyin qualify-buyer core', () => {
     const explicitFalseInput = structuredClone(scoreInput())
     ;(explicitFalseInput.data.qualificationInput.evidence[0] as Record<string, unknown>).critical = false
     ;(explicitFalseInput.evidenceRefs[0] as Record<string, unknown>).critical = false
+    ;(explicitFalseInput.data.sourceEvidence[0] as Record<string, unknown>).critical = false
     const explicitFalseArtifact = artifactFrom(executeZhiyinScoreBuyerOpportunity(explicitFalseInput))
     expect(Object.hasOwn(explicitFalseArtifact.canonicalInput.evidence[0], 'critical')).toBe(true)
     expect(explicitFalseArtifact.canonicalInput.evidence[0].critical).toBe(false)
@@ -778,26 +868,9 @@ describe('zhiyin qualify-buyer core', () => {
   it('adopts every evaluator decision without a second decision tree', () => {
     const scenarios: Array<[Parameters<typeof scoreInput>[0], string, string[]]> = [
       [{}, 'PRIORITY', ['zhiyin/form-value-hypothesis']],
-      [{ signals: {
-        compliance: {
-          suppressed: observedSignal(1),
-          hardBounce: observedSignal(0),
-          complaint: observedSignal(0),
-          prohibitedOutreach: observedSignal(0),
-        },
-      } }, 'REJECTED', []],
-      [{ signals: {
-        companyIdentity: {
-          ...qualificationInput().signals.companyIdentity,
-          nameAgreement: unknownSignal('HIGH', 'verified_company_name'),
-        },
-      } }, 'NEEDS_ENRICHMENT', ['lieying/verify-company-identity']],
-      [{ signals: {
-        contactConfidence: {
-          ...qualificationInput().signals.contactConfidence,
-          employmentDomainMatch: unknownSignal('HIGH', 'employment_domain_match'),
-        },
-      } }, 'NEEDS_ENRICHMENT', ['lieying/enrich-buyer-contacts']],
+      [{ mutateBuyer: (buyer) => buyer.suppression.push({ kind: 'manual_suppression', channel: 'email', evidenceKey: 'ev-1' }) }, 'REJECTED', []],
+      [{ mutateBuyer: (buyer) => { delete buyer.company.name } }, 'NEEDS_ENRICHMENT', ['lieying/verify-company-identity']],
+      [{ mutateBuyer: (buyer) => { delete buyer.contact?.employmentDomainMatch } }, 'NEEDS_ENRICHMENT', ['lieying/enrich-buyer-contacts']],
     ]
     for (const [overrides, decision, handoffs] of scenarios) {
       const artifact = scoreArtifactFor(overrides)

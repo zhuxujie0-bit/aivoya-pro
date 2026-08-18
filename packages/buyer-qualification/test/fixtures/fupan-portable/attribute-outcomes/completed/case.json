@@ -1,0 +1,56 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "fupan-attribute-completed",
+  "agentId": "fupan",
+  "skillId": "fupan/attribute-outcomes",
+  "moduleVersion": "fupan-runtime/1",
+  "contractVersion": "agent-runtime/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "fupan",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444444",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "idempotencyKey": "fupan-portable-new-skills",
+    "asOf": "2026-08-13T10:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "7814bc63a5b7fce1c77611f9619bb94629a651e0f20293e74e48a3b2107f50bd"
+  },
+  "artifacts": [],
+  "evidence": [
+    {
+      "id": "evidence-development-1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "1f59027a1d601eb39522505ef8962136eaaa55aacbf116dabe627dacd8db2080",
+      "path": "evidence/evidence-development-1.json"
+    },
+    {
+      "id": "evidence-development-2",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "4397dc8ca6229f9137d37e62a4555db6a6128d1254625fe7b44332ba55892466",
+      "path": "evidence/evidence-development-2.json"
+    },
+    {
+      "id": "evidence-development-3",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "ead793f9bd0f278d6041cbf64ced1dae8d3edabb32fb453988325aa5907e160c",
+      "path": "evidence/evidence-development-3.json"
+    },
+    {
+      "id": "evidence-development-4",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "f8ee7b1bad0cf962ec5862bf0349ed98f8df7789875ba37008e2889c25b39b16",
+      "path": "evidence/evidence-development-4.json"
+    }
+  ],
+  "sources": [],
+  "providerFixtures": [],
+  "output": {
+    "identity": "fupan-attribute-completed-output",
+    "idempotencyFingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  }
+}

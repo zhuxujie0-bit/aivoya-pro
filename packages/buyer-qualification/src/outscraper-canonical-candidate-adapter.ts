@@ -198,6 +198,7 @@ function explicitFacts(row: Record<string, unknown>, reference: { tenantId: stri
   const website = firstString(row, ['site', 'website', 'company_website'])
   addFact(facts, 'website', website, reference)
   addFact(facts, 'domain', firstString(row, ['domain', 'company_domain']) ?? domainFromUrl(website), reference)
+  addFact(facts, 'companyOwnedDomain', firstString(row, ['company_domain', 'companyDomain', 'domain']), reference)
   addFact(facts, 'phone', firstString(row, ['phone', 'phone_1', 'business_phone']), reference)
   addFact(facts, 'address', firstString(row, ['full_address', 'address']), reference)
   addFact(facts, 'category', firstString(row, ['category', 'type']), reference)

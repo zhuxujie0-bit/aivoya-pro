@@ -201,11 +201,32 @@ export const marketBriefSchema = z.object({
   evidenceRefs: evidenceRefsSchema,
 }).strict()
 
+/**
+ * Deduplication keys are a closed, caller-selectable vocabulary shared by the
+ * strategy artifact and the Guanlan design policy. `NORMALIZED_NAME_COUNTRY`
+ * is the designated fallback for companies without a website domain.
+ */
+export const deduplicationKeySchema = z.enum(['CANONICAL_COMPANY_ID', 'DOMAIN', 'PROVIDER_ENTITY_ID', 'NORMALIZED_NAME_COUNTRY'])
+
+/**
+ * Discovery source labels keep trade-record retrieval and public business
+ * registry retrieval as separate query groups so downstream agreement and
+ * conflicts between the two source classes stay visible.
+ */
+export const discoverySourceSchema = z.enum(['TRADE_RECORD', 'PUBLIC_REGISTRY'])
+
+export const buyerSearchRequiredCapabilitySchema = z.enum([
+  'STRUCTURED_EXCLUSIONS',
+  'SOURCE_SEPARATED_QUERIES',
+  'SELECTABLE_DEDUPLICATION',
+])
+
 const queryFamilySchema = z.object({
   type: z.enum(['EXACT', 'SYNONYM', 'HS_CODE', 'CATEGORY', 'REGIONAL']),
   terms: z.array(textSchema).min(1).max(500),
   geographyCodes: z.array(textSchema).max(500),
   language: z.string().trim().regex(/^[a-z]{2}(?:-[A-Z]{2})?$/).optional(),
+  discoverySource: discoverySourceSchema.optional(),
 }).strict()
 
 const evidenceRequirementsSchema = z.object({
@@ -239,7 +260,8 @@ export const buyerSearchStrategySchema = z.object({
   assumptions: z.array(evidenceAwareStatementSchema).max(500),
   evidenceRefs: evidenceRefsSchema,
   budgets: budgetsSchema,
-  deduplicationKeys: z.array(z.enum(['CANONICAL_COMPANY_ID', 'DOMAIN', 'PROVIDER_ENTITY_ID', 'NORMALIZED_NAME_COUNTRY'])).min(1).max(20),
+  deduplicationKeys: z.array(deduplicationKeySchema).min(1).max(20),
+  requiredCapabilities: z.array(buyerSearchRequiredCapabilitySchema).min(1).max(20).optional(),
 }).strict().superRefine((value, context) => {
   if (value.executionMode === 'EXECUTABLE' && (
     value.evidenceRefs.length === 0 ||

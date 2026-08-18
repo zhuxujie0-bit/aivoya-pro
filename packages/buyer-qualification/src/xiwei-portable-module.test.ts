@@ -467,6 +467,56 @@ function mutatePredecessorFixture(
   parts.fixtures.set(data.predecessor.profileVersionId, fixture as unknown as Record<string, unknown>)
 }
 
+const RECALIBRATION_ARTIFACT_ID = 'xiwei-approved-recalibration-1'
+const DEFAULT_RECALIBRATION_CONTENT = {
+  proposal: 'Raise the minimum fleet-size threshold after held-out evaluation.',
+  approvedBy: 'reviewer-1',
+  approvedAt: '2026-08-12T10:00:00.000Z',
+}
+
+interface MutableRecalibrationFixture {
+  tenantId: string
+  productId: string
+  artifactId: string
+  version: string
+  fingerprint: string
+  recalibration: unknown
+}
+
+/**
+ * Declares a recalibration store fixture plus the matching persisted input
+ * reference, mirroring how the bundle and predecessor paths declare theirs.
+ */
+function declareRecalibration(
+  parts: CaseParts,
+  scope: { tenantId?: string; productId?: string } = {},
+): void {
+  const data = parts.input.data as Record<string, unknown> & { productId: string }
+  const fingerprint = computeAgentCanonicalFingerprint(DEFAULT_RECALIBRATION_CONTENT)
+  parts.fixtures.set(RECALIBRATION_ARTIFACT_ID, {
+    adapterId: 'xiwei.recalibration-store/1',
+    tenantId: scope.tenantId ?? parts.input.context.tenantId,
+    productId: scope.productId ?? data.productId,
+    artifactId: RECALIBRATION_ARTIFACT_ID,
+    version: 'recalibration/1',
+    fingerprint,
+    recalibration: DEFAULT_RECALIBRATION_CONTENT,
+  })
+  data.approvedRecalibration = {
+    artifactId: RECALIBRATION_ARTIFACT_ID,
+    artifactType: 'approved_recalibration',
+    schemaVersion: 'xiwei-approved-recalibration/1',
+    version: 'recalibration/1',
+    fingerprint,
+    producer: {
+      artifactRowId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      agentRunId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      agentSkillRunId: 'f0000000-0000-4000-8000-0000000000ff',
+      contentFingerprint: fingerprint,
+    },
+  }
+}
+
 function expectFailedWithoutOutputs(execution: PreparedAgentExecution, code: string): void {
   expect(execution.result.status).toBe('failed')
   expect(execution.artifacts).toEqual([])
@@ -539,6 +589,59 @@ describe('xiwei portable scope binding', () => {
       expectFailedWithoutOutputs(await prepareCase(parts), 'XIWEI_SCOPE_BINDING_MISMATCH')
     })
   }
+
+  it('rejects an approved recalibration bound to another tenant', async () => {
+    const parts = await loadCaseParts('refresh-completed')
+    declareRecalibration(parts, { tenantId: OTHER_TENANT_ID })
+
+    const execution = await prepareCase(parts)
+    expectFailedWithoutOutputs(execution, 'XIWEI_SCOPE_BINDING_MISMATCH')
+    // The foreign artifact identity must not appear in any produced output.
+    expect(JSON.stringify(execution)).not.toContain(RECALIBRATION_ARTIFACT_ID)
+  })
+
+  it('rejects an approved recalibration bound to another product', async () => {
+    const parts = await loadCaseParts('refresh-completed')
+    declareRecalibration(parts, { productId: OTHER_PRODUCT_ID })
+
+    expectFailedWithoutOutputs(await prepareCase(parts), 'XIWEI_SCOPE_BINDING_MISMATCH')
+  })
+
+  const recalibrationIdentityMutations: Array<[string, (fixture: MutableRecalibrationFixture) => void]> = [
+    ['artifactId', (fixture) => { fixture.artifactId = 'xiwei-approved-recalibration-other' }],
+    ['version', (fixture) => { fixture.version = 'recalibration/999' }],
+    ['fingerprint', (fixture) => { fixture.fingerprint = '0'.repeat(64) }],
+    ['recalibration', (fixture) => { fixture.recalibration = { proposal: 'drifted content' } }],
+  ]
+  for (const [field, mutate] of recalibrationIdentityMutations) {
+    it(`rejects an approved recalibration whose ${field} does not match the declared reference`, async () => {
+      const parts = await loadCaseParts('refresh-completed')
+      declareRecalibration(parts)
+      const fixture = parts.fixtures.get(RECALIBRATION_ARTIFACT_ID)! as unknown as MutableRecalibrationFixture
+      mutate(fixture)
+
+      expectFailedWithoutOutputs(await prepareCase(parts), 'XIWEI_SCOPE_BINDING_MISMATCH')
+    })
+  }
+
+  it('binds a same-tenant approved recalibration and carries only the producer-neutral reference', async () => {
+    const parts = await loadCaseParts('refresh-completed')
+    declareRecalibration(parts)
+
+    const execution = await prepareCase(parts)
+    expect(execution.result.status).toBe('needs_review')
+    const proposal = execution.artifacts.find((artifact) => artifact.artifactType === 'product_profile_proposal')
+    expect(proposal).toBeDefined()
+    const lineage = proposal!.canonicalJson as { approvedRecalibration?: Record<string, unknown>; reviewReasons?: string[] }
+    expect(lineage.reviewReasons).toContain('RECALIBRATION_CONTENT_UNAVAILABLE')
+    expect(lineage.approvedRecalibration).toEqual({
+      artifactId: RECALIBRATION_ARTIFACT_ID,
+      artifactType: 'approved_recalibration',
+      schemaVersion: 'xiwei-approved-recalibration/1',
+      version: 'recalibration/1',
+      fingerprint: computeAgentCanonicalFingerprint(DEFAULT_RECALIBRATION_CONTENT),
+    })
+  })
 })
 
 describe('xiwei portable evidence ordering', () => {

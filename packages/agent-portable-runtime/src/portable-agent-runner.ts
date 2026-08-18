@@ -3,6 +3,7 @@ import { ZodError } from 'zod'
 
 import {
   type AgentPortableRun,
+  type PortableReadPorts,
 } from './contracts.js'
 import {
   FileCaseReader,
@@ -21,6 +22,19 @@ export interface PortableAgentRunRequest {
   readonly outputRoot: string
   readonly moduleRegistry: PortableAgentModuleRegistry
   readonly expectedAgentId?: AgentId
+  /**
+   * Replaces the ports the case reader built, so a harness can serve some or all of them from a
+   * real store instead of the case directory.
+   *
+   * The case's own reader stays the default. This is a seam, not a switch: nothing here decides to
+   * use it, and a composition that does not pass it behaves exactly as before. The tenant is handed
+   * over because a real store needs it to scope anything, and the manifest is the only place a run
+   * states which tenant it belongs to.
+   */
+  readonly decoratePorts?: (
+    ports: PortableReadPorts,
+    scope: { readonly tenantId: string; readonly agentId: AgentId },
+  ) => PortableReadPorts
 }
 
 export class PortableAgentRunnerError extends Error {
@@ -58,12 +72,19 @@ export class PortableAgentRunner {
       throw new PortablePreparedResultValidationError('portable module version mismatch')
     }
 
+    const ports = request.decoratePorts
+      ? request.decoratePorts(snapshot.ports, {
+        tenantId: snapshot.manifest.context.tenantId,
+        agentId: snapshot.manifest.agentId,
+      })
+      : snapshot.ports
+
     let moduleOutput: unknown
     try {
       moduleOutput = await module.prepare(
         structuredClone(snapshot.manifest.context),
         structuredClone(snapshot.input),
-        snapshot.ports,
+        ports,
         Object.freeze({
           agentId: snapshot.manifest.agentId,
           skillId: snapshot.manifest.skillId,

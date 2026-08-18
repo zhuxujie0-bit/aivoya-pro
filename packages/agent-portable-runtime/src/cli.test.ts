@@ -1,6 +1,8 @@
+import { spawn } from 'node:child_process'
 import { access, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -351,4 +353,46 @@ describe('portable CLI execution', () => {
     expect(capture.stderr()).not.toContain(missingRoot)
     expect(capture.stderr()).not.toContain(outputRoot)
   })
+})
+
+describe('portable CLI process streams', () => {
+  it('exits 0 with empty stderr when the reader closes the pipe early (EPIPE)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'aivoya-portable-cli-epipe-'))
+    roots.push(root)
+    const writerPath = join(root, 'writer.mjs')
+    const stderrPath = join(root, 'writer-stderr.txt')
+    const cliModuleUrl = pathToFileURL(
+      fileURLToPath(new URL('../dist/cli.js', import.meta.url)),
+    ).href
+    await writeFile(writerPath, `
+      import { ignorePipeClosureErrors } from ${JSON.stringify(cliModuleUrl)}
+      ignorePipeClosureErrors(process.stdout)
+      ignorePipeClosureErrors(process.stderr)
+      for (let index = 0; index < 200000; index += 1) {
+        process.stdout.write(\`portable-cli-line-\${index}\n\`)
+      }
+    `, 'utf8')
+
+    // Same shape as the measured repro: the writer's stdout goes through a
+    // real pipe into `head -2`, which exits after two lines and closes the
+    // read end; PIPESTATUS surfaces the writer's exit code through bash.
+    const childEnv = { ...process.env }
+    delete childEnv.FORCE_COLOR
+    delete childEnv.NO_COLOR
+    const quotedNode = JSON.stringify(process.execPath)
+    const quotedWriter = JSON.stringify(writerPath)
+    const quotedStderr = JSON.stringify(stderrPath)
+    const child = spawn('/bin/bash', [
+      '-c',
+      `${quotedNode} ${quotedWriter} 2>${quotedStderr} | head -2; exit "\${PIPESTATUS[0]}"`,
+    ], { env: childEnv, stdio: ['ignore', 'ignore', 'ignore'] })
+
+    const exitCode = await new Promise<number | null>((resolve) => {
+      child.on('close', (code) => resolve(code))
+    })
+
+    const stderr = await readFile(stderrPath, 'utf8')
+    expect(exitCode, `child stderr: ${stderr}`).toBe(0)
+    expect(stderr).toBe('')
+  }, 30_000)
 })
