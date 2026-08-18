@@ -118,7 +118,7 @@ export function SendLog() {
       className="lg:col-span-7"
       contentClassName="p-0"
     >
-      <ul className="max-h-[360px] overflow-y-auto">
+      <ul data-lenis-prevent className="max-h-[360px] overflow-y-auto">
         {SEND_LOG.map((row, i) => {
           const { icon: Icon, cls } = TONE_STYLE[row.tone]
           return (

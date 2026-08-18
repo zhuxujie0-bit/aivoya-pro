@@ -278,7 +278,7 @@ export function MessageThread(props: MessageThreadProps) {
       </header>
 
       {/* 消息流 */}
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+      <div ref={scrollRef} data-lenis-prevent className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
         <div className="mx-auto flex max-w-[720px] flex-col gap-3.5">
           <TimeDivider label="今天 10:24" />
           {messages.map((m, i) => {

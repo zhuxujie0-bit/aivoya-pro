@@ -39,7 +39,7 @@ export function AgentDrawer({ agent, onClose, takeover, onTakeover }: AgentDrawe
     <Sheet open={agent != null} onOpenChange={(o) => !o && onClose()}>
       <SheetContent
         data-lenis-prevent
-        className="w-full gap-0 overflow-y-auto border-l-sand-200 bg-sand-50 p-0 sm:max-w-[560px]"
+        data-lenis-prevent className="w-full gap-0 overflow-y-auto border-l-sand-200 bg-sand-50 p-0 sm:max-w-[560px]"
       >
         {def && profile && runtime && agent && (
           <div className="flex min-h-full flex-col">

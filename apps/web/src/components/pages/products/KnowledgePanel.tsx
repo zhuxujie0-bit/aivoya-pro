@@ -262,7 +262,7 @@ export function KnowledgePanel({ productId, active, onChange }: KnowledgePanelPr
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
             transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-            className="flex max-h-[640px] flex-col gap-3 overflow-y-auto pr-1"
+            data-lenis-prevent className="flex max-h-[640px] flex-col gap-3 overflow-y-auto pr-1"
           >
             {entries.map((e, i) => (
               <KnowledgeCard

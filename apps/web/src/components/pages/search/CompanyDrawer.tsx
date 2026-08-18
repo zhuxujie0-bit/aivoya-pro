@@ -222,7 +222,7 @@ export function CompanyDrawer({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full gap-0 overflow-y-auto bg-sand-50 p-5 sm:max-w-[720px]">
+      <SheetContent data-lenis-prevent className="w-full gap-0 overflow-y-auto bg-sand-50 p-5 sm:max-w-[720px]">
         {customer && profile && (
           <>
             <SheetHeader className="mb-4 p-0">

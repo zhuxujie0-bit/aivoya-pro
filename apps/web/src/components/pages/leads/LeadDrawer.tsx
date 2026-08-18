@@ -53,7 +53,7 @@ export function LeadDrawer({ lead, open, onOpenChange, onAction }: LeadDrawerPro
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full gap-0 overflow-y-auto border-sand-200 bg-sand-50 p-0 sm:max-w-[720px]">
+      <SheetContent data-lenis-prevent className="w-full gap-0 overflow-y-auto border-sand-200 bg-sand-50 p-0 sm:max-w-[720px]">
         {lead && (
           <div className="flex min-h-full flex-col">
             {/* 头部 */}
