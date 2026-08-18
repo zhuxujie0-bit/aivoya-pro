@@ -21,25 +21,20 @@ export interface RegisteredAccount {
   createdAt: string
 }
 
+export type RegistrationErrorCode =
+  | "missing_field"
+  | "invalid_email"
+  | "weak_password"
+  | "password_mismatch"
+  | "email_taken"
+
 export class RegistrationError extends Error {
-  readonly code:
-    | "missing_field"
-    | "invalid_email"
-    | "weak_password"
-    | "password_mismatch"
-    | "email_taken"
-  constructor(
-    message: string,
-    code:
-      | "missing_field"
-      | "invalid_email"
-      | "weak_password"
-      | "password_mismatch"
-      | "email_taken",
-  ) {
+  readonly code: RegistrationErrorCode
+
+  constructor(message: string, code: RegistrationErrorCode) {
     super(message)
-    this.code = code
     this.name = "RegistrationError"
+    this.code = code
   }
 }
 

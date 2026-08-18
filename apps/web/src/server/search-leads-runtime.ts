@@ -25,6 +25,7 @@ export interface SearchLeadsRuntime {
 
 const SEARCH_LEADS_API_PREFIXES = [
   "/api/v1/search-jobs",
+  "/api/v1/search-contacts",
   "/api/v1/leads",
   "/api/v1/provider-usage",
 ]

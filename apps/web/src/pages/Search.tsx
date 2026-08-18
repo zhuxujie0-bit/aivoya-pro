@@ -128,7 +128,7 @@ export default function Search() {
     setTask3Search((current) => ({ ...current, status: 'running', message: '正在查找真实买家 → 核验公司资料 → 补全联系人 → 去重评分' }))
     try {
       const result = await createSearchLeadJob({
-        query: cleanQuery,
+        ...buildTask3SearchInput(cleanQuery),
         limit: 100,
       }, task3ApiConfig)
       if (!result.ok) {

@@ -766,16 +766,31 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
   const sourceIds: string[] = []
 
   try {
-    const discovery = await discoveryProvider.search(parsed.input, jobId)
+    let discovery: Awaited<ReturnType<typeof discoveryProvider.search>>
+    try {
+      discovery = await discoveryProvider.search(parsed.input, jobId)
+    } catch (error) {
+      // When trade-data discovery is unavailable (credits exhausted, quota,
+      // outage), fall back to Maps discovery instead of failing the search.
+      if (!(error instanceof SearchLeadProviderError)
+        || error.providerId === "outscraper"
+        || normalizeProviderName(context.env.LEAD_SEARCH_PROVIDER, "mock") !== "outscraper") {
+        throw error
+      }
+      discovery = await verificationProvider.search(parsed.input, jobId)
+    }
     sourceIds.push(discovery.source.id)
     await context.repository.appendSource(discovery.source)
     await context.repository.appendUsage(discovery.usage)
 
     const results: SearchLeadResult[] = []
     const processedCompanyIds = new Set<string>()
-    const processDiscovery = async (currentDiscovery: typeof discovery): Promise<void> => {
-      for (const candidate of currentDiscovery.companies) {
-        if (shouldSkipCompanyCandidate(candidate, parsed.input)) continue
+    const processCandidate = async (
+      candidate: CompanyCandidate,
+      currentDiscovery: typeof discovery,
+    ): Promise<SearchLeadResult | undefined> => {
+      {
+        if (shouldSkipCompanyCandidate(candidate, parsed.input)) return undefined
         const resultSourceIds = [currentDiscovery.source.id]
         const verification = currentDiscovery.source.providerId === "outscraper"
           ? {}
@@ -789,12 +804,12 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
           await context.repository.appendUsage(verification.usage)
         }
         const mergedCandidate = mergeCompanyCandidate(candidate, verification.company)
-        if (shouldSkipCompanyCandidate(mergedCandidate, parsed.input)) continue
+        if (shouldSkipCompanyCandidate(mergedCandidate, parsed.input)) return undefined
         const companyResult = await context.repository.upsertCompany({
           ...mergedCandidate,
           sourceIds: uniqueStrings(resultSourceIds),
         })
-        if (processedCompanyIds.has(companyResult.company.id)) continue
+        if (processedCompanyIds.has(companyResult.company.id)) return undefined
         processedCompanyIds.add(companyResult.company.id)
         const enrichment = await enrichmentProvider.enrich(companyResult.company, parsed.input, jobId)
         if (enrichment.source) {
@@ -876,7 +891,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
         if (intelligenceResult.usage) {
           await context.repository.appendUsage(intelligenceResult.usage)
         }
-        results.push({
+        return {
           id: `result-${stableHash(`${jobId}:${companyResult.company.id}:${contactResult?.contact.id ?? "company"}`)}`,
           company: companyResult.company,
           contact: contactResult?.contact,
@@ -889,7 +904,20 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
             email: contactResult?.contact.verificationStatus ?? "unknown",
             reverseEvidence: currentDiscovery.source.providerId === "importyeti" ? "verified" : "risky",
           },
-        })
+        }
+      }
+    }
+    // Candidates are verified/enriched in parallel batches so large searches
+    // finish inside the CDN's ~100s request ceiling instead of timing out.
+    const SEARCH_CANDIDATE_CONCURRENCY = 6
+    const processDiscovery = async (currentDiscovery: typeof discovery): Promise<void> => {
+      const candidates = currentDiscovery.companies
+      for (let index = 0; index < candidates.length && results.length < parsed.input.limit; index += SEARCH_CANDIDATE_CONCURRENCY) {
+        const batch = candidates.slice(index, index + SEARCH_CANDIDATE_CONCURRENCY)
+        const batchResults = await Promise.all(batch.map((candidate) => processCandidate(candidate, currentDiscovery)))
+        for (const item of batchResults) {
+          if (item) results.push(item)
+        }
       }
     }
     await processDiscovery(discovery)
@@ -1284,7 +1312,9 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
 
       const baseUrl = cleanString(context.env.IMPORTYETI_BASE_URL) || "https://data.importyeti.com"
       const url = new URL(cleanString(context.env.IMPORTYETI_SEARCH_URL) || `${baseUrl.replace(/\/+$/, "")}/v1.0/powerquery/us-import/companies`)
-      setSearchParamIfMissing(url, "page_size", String(clampInt(input.limit, 1, 100)))
+      // Trade-data rows cost credits per result; cap this source at 20 and let
+      // the Maps top-up fill the remainder of large limits.
+      setSearchParamIfMissing(url, "page_size", String(clampInt(Math.min(input.limit, 20), 1, 100)))
       setSearchParamIfMissing(url, "offset", "0")
       setSearchParamIfMissing(url, "product_description", buildTradeProductQuery(input))
       setSearchParamIfMissing(url, "supplier_country", "China")
@@ -1798,14 +1828,20 @@ function buildSearchEvidence(input: {
   emailVerificationStatus?: VerificationStatus
   now: string
 }): LeadEvidence[] {
+  const VERIFICATION_STATUS_LABELS: Record<string, string> = {
+    verified: "已验证",
+    risky: "存在风险",
+    undeliverable: "不可送达",
+    unknown: "待确认",
+  }
   const items: LeadEvidence[] = [{
     id: `evidence-${stableHash(`${input.company.id}:${input.discoverySource.id}:discovery`)}`,
     companyId: input.company.id,
     providerId: input.discoverySource.providerId,
     sourceId: input.discoverySource.id,
     claim: input.discoverySource.providerId === "importyeti"
-      ? `${input.company.name} appears in trade-data buyer discovery for the requested product category.`
-      : `${input.company.name} was found as a business matching the search location and category.`,
+      ? `${input.company.name} 出现在目标品类的贸易数据买家发现结果中。`
+      : `${input.company.name} 在目标地区与品类的公开商家检索中被发现。`,
     capturedAt: input.now,
     confidence: input.discoverySource.providerId === "importyeti" ? 0.82 : 0.72,
     license: input.discoverySource.license,
@@ -1817,10 +1853,10 @@ function buildSearchEvidence(input: {
       providerId: input.verificationSource.providerId,
       sourceId: input.verificationSource.id,
       claim: [
-        `${input.company.name} has a matching public business profile.`,
-        input.company.website ? "Website/domain was confirmed or improved." : "",
-        input.company.phone ? "Public phone was found." : "",
-        [input.company.city, input.company.state, input.company.country].filter(Boolean).length ? `Location resolved to ${[input.company.city, input.company.state, input.company.country].filter(Boolean).join(", ")}.` : "",
+        `${input.company.name} 已匹配到公开商家资料。`,
+        input.company.website ? "官网/域名已确认或补全。" : "",
+        input.company.phone ? "已找到公开电话。" : "",
+        [input.company.city, input.company.state, input.company.country].filter(Boolean).length ? `定位为 ${[input.company.city, input.company.state, input.company.country].filter(Boolean).join(", ")}。` : "",
       ].filter(Boolean).join(" "),
       capturedAt: input.now,
       confidence: 0.78,
@@ -1834,7 +1870,7 @@ function buildSearchEvidence(input: {
       contactId: input.contact.id,
       providerId: input.enrichmentSource.providerId,
       sourceId: input.enrichmentSource.id,
-      claim: `${input.contact.fullName} appears as ${input.contact.title || "a contact"} for ${input.company.name}.`,
+      claim: `${input.contact.fullName} 是 ${input.company.name} 的 ${input.contact.title || "联系人"}。`,
       capturedAt: input.now,
       confidence: input.contact.email ? 0.78 : 0.62,
       license: input.enrichmentSource.license,
@@ -1847,7 +1883,7 @@ function buildSearchEvidence(input: {
       contactId: input.contact.id,
       providerId: input.emailVerificationSource.providerId,
       sourceId: input.emailVerificationSource.id,
-      claim: `${input.contact.email || "Contact email"} verification status is ${input.emailVerificationStatus}.`,
+      claim: `${input.contact.email || "联系人邮箱"} 核验状态：${VERIFICATION_STATUS_LABELS[input.emailVerificationStatus] ?? input.emailVerificationStatus}。`,
       capturedAt: input.now,
       confidence: input.emailVerificationStatus === "verified" ? 0.86 : 0.58,
       license: input.emailVerificationSource.license,
@@ -2008,7 +2044,7 @@ function buildLeadIntelligence(input: {
     evidenceSummary,
     whoToContact: input.contact
       ? `${contactName} · ${contactTitle}`
-      : `${contactTitle} 或 Owner / President`,
+      : `${contactTitle} 或 企业主 / 总裁`,
     outreachAngle,
     drafts: {
       email: [
@@ -2098,9 +2134,9 @@ function parseJsonText(text: string): unknown {
 
 function recommendedFallbackTitle(input: SearchJobInput): string {
   const buyerType = normalizeName(input.buyerType ?? "")
-  if (/retail|brand|private label/.test(buyerType)) return "Buyer / Category Manager"
-  if (/small|owner|distributor/.test(buyerType)) return "Owner / Purchasing Manager"
-  return "Procurement / Sourcing Manager"
+  if (/retail|brand|private label/.test(buyerType)) return "采购买手 / 品类经理"
+  if (/small|owner|distributor/.test(buyerType)) return "企业主 / 采购负责人"
+  return "采购 / 寻源经理"
 }
 
 function buildOutreachAngle(company: CompanyRecord, contact: ContactRecord | undefined, productNeed: string): string {
