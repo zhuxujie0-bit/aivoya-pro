@@ -1825,14 +1825,20 @@ function buildSearchEvidence(input: {
   emailVerificationStatus?: VerificationStatus
   now: string
 }): LeadEvidence[] {
+  const VERIFICATION_STATUS_LABELS: Record<string, string> = {
+    verified: "已验证",
+    risky: "存在风险",
+    undeliverable: "不可送达",
+    unknown: "待确认",
+  }
   const items: LeadEvidence[] = [{
     id: `evidence-${stableHash(`${input.company.id}:${input.discoverySource.id}:discovery`)}`,
     companyId: input.company.id,
     providerId: input.discoverySource.providerId,
     sourceId: input.discoverySource.id,
     claim: input.discoverySource.providerId === "importyeti"
-      ? `${input.company.name} appears in trade-data buyer discovery for the requested product category.`
-      : `${input.company.name} was found as a business matching the search location and category.`,
+      ? `${input.company.name} 出现在目标品类的贸易数据买家发现结果中。`
+      : `${input.company.name} 在目标地区与品类的公开商家检索中被发现。`,
     capturedAt: input.now,
     confidence: input.discoverySource.providerId === "importyeti" ? 0.82 : 0.72,
     license: input.discoverySource.license,
@@ -1844,10 +1850,10 @@ function buildSearchEvidence(input: {
       providerId: input.verificationSource.providerId,
       sourceId: input.verificationSource.id,
       claim: [
-        `${input.company.name} has a matching public business profile.`,
-        input.company.website ? "Website/domain was confirmed or improved." : "",
-        input.company.phone ? "Public phone was found." : "",
-        [input.company.city, input.company.state, input.company.country].filter(Boolean).length ? `Location resolved to ${[input.company.city, input.company.state, input.company.country].filter(Boolean).join(", ")}.` : "",
+        `${input.company.name} 已匹配到公开商家资料。`,
+        input.company.website ? "官网/域名已确认或补全。" : "",
+        input.company.phone ? "已找到公开电话。" : "",
+        [input.company.city, input.company.state, input.company.country].filter(Boolean).length ? `定位为 ${[input.company.city, input.company.state, input.company.country].filter(Boolean).join(", ")}。` : "",
       ].filter(Boolean).join(" "),
       capturedAt: input.now,
       confidence: 0.78,
@@ -1861,7 +1867,7 @@ function buildSearchEvidence(input: {
       contactId: input.contact.id,
       providerId: input.enrichmentSource.providerId,
       sourceId: input.enrichmentSource.id,
-      claim: `${input.contact.fullName} appears as ${input.contact.title || "a contact"} for ${input.company.name}.`,
+      claim: `${input.contact.fullName} 是 ${input.company.name} 的 ${input.contact.title || "联系人"}。`,
       capturedAt: input.now,
       confidence: input.contact.email ? 0.78 : 0.62,
       license: input.enrichmentSource.license,
@@ -1874,7 +1880,7 @@ function buildSearchEvidence(input: {
       contactId: input.contact.id,
       providerId: input.emailVerificationSource.providerId,
       sourceId: input.emailVerificationSource.id,
-      claim: `${input.contact.email || "Contact email"} verification status is ${input.emailVerificationStatus}.`,
+      claim: `${input.contact.email || "联系人邮箱"} 核验状态：${VERIFICATION_STATUS_LABELS[input.emailVerificationStatus] ?? input.emailVerificationStatus}。`,
       capturedAt: input.now,
       confidence: input.emailVerificationStatus === "verified" ? 0.86 : 0.58,
       license: input.emailVerificationSource.license,
@@ -2035,7 +2041,7 @@ function buildLeadIntelligence(input: {
     evidenceSummary,
     whoToContact: input.contact
       ? `${contactName} · ${contactTitle}`
-      : `${contactTitle} 或 Owner / President`,
+      : `${contactTitle} 或 企业主 / 总裁`,
     outreachAngle,
     drafts: {
       email: [
@@ -2125,9 +2131,9 @@ function parseJsonText(text: string): unknown {
 
 function recommendedFallbackTitle(input: SearchJobInput): string {
   const buyerType = normalizeName(input.buyerType ?? "")
-  if (/retail|brand|private label/.test(buyerType)) return "Buyer / Category Manager"
-  if (/small|owner|distributor/.test(buyerType)) return "Owner / Purchasing Manager"
-  return "Procurement / Sourcing Manager"
+  if (/retail|brand|private label/.test(buyerType)) return "采购买手 / 品类经理"
+  if (/small|owner|distributor/.test(buyerType)) return "企业主 / 采购负责人"
+  return "采购 / 寻源经理"
 }
 
 function buildOutreachAngle(company: CompanyRecord, contact: ContactRecord | undefined, productNeed: string): string {

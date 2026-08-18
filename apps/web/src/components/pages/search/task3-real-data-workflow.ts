@@ -63,7 +63,7 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     country,
     city,
     state,
-    location: [city, state, country].filter(Boolean).join(", ") || "位置待确认",
+    location: [city, state, countryLabel(country)].filter(Boolean).join(", ") || "位置待确认",
     credibility: numberValue(scores.credibility),
     maturity: numberValue(scores.maturity),
     priority: numberValue(scores.priority),
@@ -482,17 +482,43 @@ function toReasonTuple(values: readonly string[]): readonly [string, string, str
   ]
 }
 
+const COUNTRY_LABELS: Record<string, { label: string; iso: string }> = {
+  "united states": { label: "美国", iso: "US" },
+  "united states of america": { label: "美国", iso: "US" },
+  "usa": { label: "美国", iso: "US" },
+  "us": { label: "美国", iso: "US" },
+  "america": { label: "美国", iso: "US" },
+  "china": { label: "中国", iso: "CN" },
+  "canada": { label: "加拿大", iso: "CA" },
+  "mexico": { label: "墨西哥", iso: "MX" },
+  "germany": { label: "德国", iso: "DE" },
+  "united kingdom": { label: "英国", iso: "GB" },
+  "uk": { label: "英国", iso: "GB" },
+  "france": { label: "法国", iso: "FR" },
+  "italy": { label: "意大利", iso: "IT" },
+  "spain": { label: "西班牙", iso: "ES" },
+  "poland": { label: "波兰", iso: "PL" },
+  "netherlands": { label: "荷兰", iso: "NL" },
+  "japan": { label: "日本", iso: "JP" },
+  "south korea": { label: "韩国", iso: "KR" },
+  "australia": { label: "澳大利亚", iso: "AU" },
+  "brazil": { label: "巴西", iso: "BR" },
+  "india": { label: "印度", iso: "IN" },
+  "vietnam": { label: "越南", iso: "VN" },
+  "thailand": { label: "泰国", iso: "TH" },
+  "united arab emirates": { label: "阿联酋", iso: "AE" },
+  "uae": { label: "阿联酋", iso: "AE" },
+}
+
 function countryLabel(value: string): string {
   const normalized = value.trim().toLowerCase()
-  if (normalized === "united states" || normalized === "usa" || normalized === "us") return "美国"
-  if (normalized === "china") return "中国"
-  return value || "待确认"
+  return COUNTRY_LABELS[normalized]?.label ?? (value || "待确认")
 }
 
 function countryIso(value: string): string {
   const normalized = value.trim().toLowerCase()
-  if (normalized === "united states" || normalized === "usa" || normalized === "us") return "US"
-  if (normalized === "china") return "CN"
+  const known = COUNTRY_LABELS[normalized]?.iso
+  if (known) return known
   return normalized.slice(0, 2).toUpperCase() || "--"
 }
 
