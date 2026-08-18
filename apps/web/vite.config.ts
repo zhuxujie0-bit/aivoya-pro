@@ -87,6 +87,12 @@ export default defineConfig(({ mode }) => {
       port: 3344,
       strictPort: true,
     },
+    preview: {
+      host: '127.0.0.1',
+      port: 3344,
+      strictPort: true,
+      allowedHosts: ['aivoya.szyqai.com'],
+    },
     resolve: {
       alias: {
         "@": path.resolve(__dirname, "./src"),
