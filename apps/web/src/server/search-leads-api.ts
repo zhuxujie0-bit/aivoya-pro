@@ -763,7 +763,19 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
   const sourceIds: string[] = []
 
   try {
-    const discovery = await discoveryProvider.search(parsed.input, jobId)
+    let discovery: Awaited<ReturnType<typeof discoveryProvider.search>>
+    try {
+      discovery = await discoveryProvider.search(parsed.input, jobId)
+    } catch (error) {
+      // When trade-data discovery is unavailable (credits exhausted, quota,
+      // outage), fall back to Maps discovery instead of failing the search.
+      if (!(error instanceof SearchLeadProviderError)
+        || error.providerId === "outscraper"
+        || normalizeProviderName(context.env.LEAD_SEARCH_PROVIDER, "mock") !== "outscraper") {
+        throw error
+      }
+      discovery = await verificationProvider.search(parsed.input, jobId)
+    }
     sourceIds.push(discovery.source.id)
     await context.repository.appendSource(discovery.source)
     await context.repository.appendUsage(discovery.usage)
@@ -1281,7 +1293,9 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
 
       const baseUrl = cleanString(context.env.IMPORTYETI_BASE_URL) || "https://data.importyeti.com"
       const url = new URL(cleanString(context.env.IMPORTYETI_SEARCH_URL) || `${baseUrl.replace(/\/+$/, "")}/v1.0/powerquery/us-import/companies`)
-      setSearchParamIfMissing(url, "page_size", String(clampInt(input.limit, 1, 100)))
+      // Trade-data rows cost credits per result; cap this source at 20 and let
+      // the Maps top-up fill the remainder of large limits.
+      setSearchParamIfMissing(url, "page_size", String(clampInt(Math.min(input.limit, 20), 1, 100)))
       setSearchParamIfMissing(url, "offset", "0")
       setSearchParamIfMissing(url, "product_description", buildTradeProductQuery(input))
       setSearchParamIfMissing(url, "supplier_country", "China")
