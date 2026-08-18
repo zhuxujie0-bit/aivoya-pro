@@ -185,7 +185,7 @@ export const CONVERSATIONS: readonly Conversation[] = [
         original: 'Olá! Recebemos o catálogo de vocês. Gostaríamos de agendar uma videochamada para discutir o fornecimento de peças de reclináveis. Quinta-feira às 10h (horário de São Paulo) seria possível?',
         translated: '您好！我们已收到贵司目录，想约一次视频会议讨论调角器零件供货。周四上午 10 点（圣保罗时间）可以吗？',
       },
-      { id: 'a2', from: 'system', time: '09:55', text: '飞书 Agent 检测到会议意图 · 已同步日历空闲时段' },
+      { id: 'a2', from: 'system', time: '09:55', text: '拾节 Agent 检测到会议意图 · 已同步日历空闲时段' },
     ],
     draft: {
       basedOn: '齿板知识档案',

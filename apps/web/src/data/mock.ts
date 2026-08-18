@@ -44,7 +44,7 @@ export const AGENTS: readonly AgentDef[] = [
   { key: 'zhiyin',   name: '价值匹配', codename: '知音', char: '知', color: '#BE4A38', duty: '客户×价值点匹配与理由生成' },
   { key: 'zhibi',    name: '内容创作', codename: '执笔', char: '执', color: '#946B2D', duty: '渠道原生内容生成' },
   { key: 'shouheng', name: '合规检查', codename: '守衡', char: '守', color: '#4B5E58', duty: '内容/数据合规校验' },
-  { key: 'feishu',   name: '触达执行', codename: '飞书', char: '飞', color: '#3D9A63', duty: '多渠道发送与节奏控制' },
+  { key: 'feishu',   name: '触达执行', codename: '拾节', char: '拾', color: '#3D9A63', duty: '多渠道发送与节奏控制' },
   { key: 'fupan',    name: '效果优化', codename: '复盘', char: '复', color: '#6C7A89', duty: '数据归因与策略迭代' },
 ] as const
 

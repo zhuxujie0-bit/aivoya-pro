@@ -21,7 +21,7 @@ export const CORE_AGENTS = Object.freeze({
   zhiyin: agent('zhiyin', '知音', 'value matching'),
   zhibi: agent('zhibi', '执笔', 'content generation'),
   shouheng: agent('shouheng', '守衡', 'compliance checking'),
-  feishu: agent('feishu', '飞书', 'outreach execution'),
+  feishu: agent('feishu', '拾节', 'outreach execution'),
   fupan: agent('fupan', '复盘', 'outcome analysis'),
 } satisfies Record<CoreAgentId, CoreAgent>)
 

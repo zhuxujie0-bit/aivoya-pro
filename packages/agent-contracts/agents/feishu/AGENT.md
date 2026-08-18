@@ -1,7 +1,7 @@
 ---
 schema_version: 1
 id: feishu
-display_name: 飞书
+display_name: 拾节
 version: 1.0.0
 role: 已授权多渠道调度与执行
 skills:
@@ -13,7 +13,7 @@ allowed_tool_families:
   - review
 ---
 
-# 飞书 · 触达执行 Agent
+# 拾节 · 触达执行 Agent
 
 ## Mission
 

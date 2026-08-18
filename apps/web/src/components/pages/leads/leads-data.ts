@@ -97,7 +97,7 @@ const DETAILS: Record<string, LeadDetail> = {
     timeline: [
       { date: '01-06', text: '猎影 Agent 发现（LinkedIn）' },
       { date: '01-08', text: '三级验证通过 3/3' },
-      { date: '01-09', text: '飞书 Agent 发送首轮 Email（德语）' },
+      { date: '01-09', text: '拾节 Agent 发送首轮 Email（德语）' },
       { date: '01-11', text: '打开邮件 3 次' },
       { date: '01-12', text: '回复并询盘', current: true },
     ],
@@ -116,7 +116,7 @@ const DETAILS: Record<string, LeadDetail> = {
     timeline: [
       { date: '01-04', text: '猎影 Agent 发现（官网询盘表单）' },
       { date: '01-05', text: '三级验证通过 3/3' },
-      { date: '01-07', text: '飞书 Agent 发送首轮 Email（英语）' },
+      { date: '01-07', text: '拾节 Agent 发送首轮 Email（英语）' },
       { date: '01-10', text: 'LinkedIn 建立联系' },
       { date: '01-13', text: '回复索要产品手册', current: true },
     ],
@@ -135,7 +135,7 @@ const DETAILS: Record<string, LeadDetail> = {
     timeline: [
       { date: '01-07', text: '老客户转介绍（Grupo Norteño 采购网络）' },
       { date: '01-09', text: '电话/邮箱验证通过 2/3' },
-      { date: '01-10', text: '飞书 Agent 发送 WhatsApp 西语开场白' },
+      { date: '01-10', text: '拾节 Agent 发送 WhatsApp 西语开场白' },
       { date: '01-12', text: '已读首轮报价', current: true },
     ],
     aiInsight: '经销商对锁扣件询价敏感，建议提供阶梯 MOQ 报价并强调 21 天交付。',
@@ -168,7 +168,7 @@ const DETAILS: Record<string, LeadDetail> = {
     timeline: [
       { date: '01-03', text: '展会名片批量导入（Automechanika Dubai）' },
       { date: '01-07', text: '电话验证通过 1/3' },
-      { date: '01-08', text: '飞书 Agent 发送首轮 Email（英语）', current: true },
+      { date: '01-08', text: '拾节 Agent 发送首轮 Email（英语）', current: true },
     ],
     aiInsight: '贸易商关注新能源连接排，邮箱与海关待验证，建议先补验再加大触达力度。',
     dealProbability: 12,
@@ -200,7 +200,7 @@ const DETAILS: Record<string, LeadDetail> = {
     timeline: [
       { date: '01-05', text: '猎影 Agent 发现（海关数据反向匹配）' },
       { date: '01-07', text: '三级验证通过 3/3' },
-      { date: '01-08', text: '飞书 Agent 发送 WhatsApp 葡语开场白' },
+      { date: '01-08', text: '拾节 Agent 发送 WhatsApp 葡语开场白' },
       { date: '01-13', text: '回复询盘，约视频会议', current: true },
     ],
     aiInsight: '客户已约视频会议，建议 24h 内发送葡语报价单与交期承诺，预测成交概率 31%。',
@@ -218,7 +218,7 @@ const DETAILS: Record<string, LeadDetail> = {
     timeline: [
       { date: '01-02', text: '展会同行转介绍（汉诺威工业展）' },
       { date: '01-04', text: '三级验证通过 3/3' },
-      { date: '01-06', text: '飞书 Agent 发送首轮 Email（德语）' },
+      { date: '01-06', text: '拾节 Agent 发送首轮 Email（德语）' },
       { date: '01-11', text: '回复确认模具图纸需求', current: true },
     ],
     aiInsight: '技术总监已确认图纸需求，建议安排模具工程师对接并提供 DFM 分析报告。',
@@ -275,7 +275,7 @@ const EXTRA: readonly Lead[] = [
     timeline: [
       { date: '12-02', text: '猎影 Agent 发现（越南制造商目录）' },
       { date: '12-05', text: '三级验证通过 3/3' },
-      { date: '12-09', text: '飞书 Agent 发送首轮 Email（英语）' },
+      { date: '12-09', text: '拾节 Agent 发送首轮 Email（英语）' },
       { date: '12-20', text: '视频验厂完成' },
       { date: '01-06', text: '首单成交 $68,000', current: true },
     ],

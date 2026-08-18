@@ -57,7 +57,7 @@ export function ReviewQueue({ items, states, onResolve }: ReviewQueueProps) {
       toast.success('已授权', {
         description:
           item.type === 'content'
-            ? '飞书 Agent 将在下一发送窗口执行'
+            ? '拾节 Agent 将在下一发送窗口执行'
             : item.type === 'strategy'
               ? '复盘 Agent 已应用策略变更，全链路留痕'
               : '操作已记录审计日志',
@@ -97,7 +97,7 @@ export function ReviewQueue({ items, states, onResolve }: ReviewQueueProps) {
     })
     setConfirmAllOpen(false)
     setConfirmAllText('')
-    toast.success(`已批量授权 ${targets.length} 项`, { description: '飞书 Agent 将按发送窗口依次执行，全部留痕可回滚' })
+    toast.success(`已批量授权 ${targets.length} 项`, { description: '拾节 Agent 将按发送窗口依次执行，全部留痕可回滚' })
   }
 
   const TABS: { key: ReviewType; label: string }[] = [

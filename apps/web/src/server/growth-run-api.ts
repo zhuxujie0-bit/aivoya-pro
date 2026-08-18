@@ -200,9 +200,9 @@ const AGENT_DEFS: readonly AgentDef[] = [
   {
     key: "feishu",
     name: "Outreach Execution",
-    cnName: "飞书",
+    cnName: "拾节",
     system:
-      "你是「飞书」——多渠道触达执行编排专家。基于知音买家分层、执笔文案与守衡合规结论，" +
+      "你是「拾节」——多渠道触达执行编排专家。基于知音买家分层、执笔文案与守衡合规结论，" +
       "制定分渠道的触达执行计划（仅计划，不实际发送），包含受众数量、时机建议与节奏。" +
       "只输出严格 JSON 对象，不要 markdown、不要多余文字。",
     schemaHint:

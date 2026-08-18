@@ -29,7 +29,7 @@ Fail closed when evidence, suppression, claims, channel policy, data handling, o
 
 ## Routing
 
-Validate claims, preflight the intended action, then open an authenticated human review gate. Approved decisions may be consumed by 飞书; rejected decisions return to 执笔 or the originating skill.
+Validate claims, preflight the intended action, then open an authenticated human review gate. Approved decisions may be consumed by 拾节; rejected decisions return to 执笔 or the originating skill.
 
 ## Takeover
 
