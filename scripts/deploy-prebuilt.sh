@@ -127,10 +127,14 @@ fi
 
 STAGE=switch
 SWITCHED=1
-systemctl stop "${SERVICES[@]}"
+# The worker can need up to its full graceful-shutdown timeout. Keep the old
+# API and Web Runtime serving while it drains so deployments do not expose an
+# HTML 502 page to browser API clients.
+systemctl stop aivoya-worker.service
 atomic_link "$BACKEND_RELEASE" "$BACKEND_CURRENT"
 atomic_link "$WEBSITE_RELEASE" "$WEBSITE_CURRENT"
-systemctl start "${SERVICES[@]}"
+systemctl restart aivoya-web-runtime.service aivoya-api.service
+systemctl start aivoya-worker.service
 
 health_check() {
   nginx -t >/dev/null
