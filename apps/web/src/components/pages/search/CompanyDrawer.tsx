@@ -15,6 +15,7 @@ import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
 import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
 import { revealSearchContact, type RevealedSearchContact } from '@/lib/search-leads/client'
+import { redactProviderNames } from '@/lib/user-facing-provider-labels'
 
 const sectionVariants = {
   hidden: { opacity: 0, y: 10 },
@@ -95,12 +96,14 @@ export function CompanyDrawer({
       })
       if (!result.ok || !result.contact?.email) {
         toast.error('未能获取邮箱', {
-          description: result.error?.message || 'Apollo 未返回可解锁的邮箱，可稍后重试或换一位联系人。',
+          description: result.error?.message
+            ? redactProviderNames(result.error.message)
+            : '数据服务未返回可解锁的邮箱，可稍后重试或换一位联系人。',
         })
         return
       }
       setRevealedEmails((current) => ({ ...current, [key]: result.contact! }))
-      toast.success('邮箱已获取 · 已消耗 Apollo 额度', { description: result.contact.email })
+      toast.success('邮箱已获取 · 已消耗查询额度', { description: result.contact.email })
     } catch {
       toast.error('未能获取邮箱', { description: '网络或服务异常，请稍后重试。' })
     } finally {
@@ -328,7 +331,7 @@ export function CompanyDrawer({
                           disabled={revealingKey === `${customer.id}:${ct.name}`}
                           className="mt-2 cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700 disabled:cursor-wait disabled:opacity-60"
                         >
-                          {revealingKey === `${customer.id}:${ct.name}` ? '获取中…' : '获取邮箱 · 消耗 Apollo 额度'}
+                          {revealingKey === `${customer.id}:${ct.name}` ? '获取中…' : '获取邮箱 · 消耗查询额度'}
                         </button>
                       )}
                       {ct.channel === 'linkedin' && (
