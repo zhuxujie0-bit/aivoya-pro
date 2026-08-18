@@ -1,11 +1,12 @@
 import type { UserConfig } from "vite"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import createViteConfig from "./vite.config"
+import createViteConfig, { mediaStorageDirFromEnvironment } from "./vite.config"
 
 describe("production Web Runtime startup", () => {
   beforeEach(() => {
     vi.stubEnv("DATABASE_URL", "postgresql://aivoya:aivoya@127.0.0.1:5432/aivoya")
+    vi.stubEnv("WEB_DATABASE_URL", "file:/opt/aivoya/shared/web.db")
   })
   afterEach(() => vi.unstubAllEnvs())
 
@@ -43,5 +44,11 @@ describe("production Web Runtime startup", () => {
     })
 
     expect(config.preview?.allowedHosts).toContain("aivoya.szyqai.com")
+  })
+
+  it("uses the persistent media asset directory from the Web runtime environment", () => {
+    expect(mediaStorageDirFromEnvironment({
+      AIVO_MEDIA_STORAGE_DIR: " /opt/aivoya/shared/data/assets ",
+    })).toBe("/opt/aivoya/shared/data/assets")
   })
 })

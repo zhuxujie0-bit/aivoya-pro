@@ -40,7 +40,7 @@
    - 文件能力还需 `S3_ENDPOINT`、`S3_REGION`、`S3_BUCKET`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY`。
    - 使用 Owner 的 seed 建立开发租户、用户、角色、权限和配额。
    - 不得为 Agent 放宽 Owner RLS/ACL。
-   - Legacy Web 的 `DATABASE_URL=file:./dev.db` 属于单独进程/配置面，不能与 Canonical PostgreSQL `DATABASE_URL` 混用。
+   - Legacy Web 的 `WEB_DATABASE_URL=file:./dev.db` 属于单独进程/配置面，不能与 Canonical PostgreSQL `DATABASE_URL` 混用。
 
 2. **产品证据（Xiwei）**
    - 人工选定可用于测试的产品文档、证书、网页或录入信息。

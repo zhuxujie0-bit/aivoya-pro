@@ -10,7 +10,7 @@ import { createCrmRuntime, isCrmRuntimePath } from "./src/server/crm/crm-runtime
 import { createEmailRuntime, isEmailApiPath, type EmailRuntime, type EmailRuntimeEnv } from "./src/server/email-runtime"
 import { createPrismaInboundEmailRepository } from "./src/server/inbound-email-prisma-repository"
 import { createPrismaEmailRepository } from "./src/server/email-prisma-repository"
-import { createPrismaClient } from "./src/server/db"
+import { configuredWebDatabaseUrlFromEnvironment, createPrismaClient } from "./src/server/db"
 import {
   cleanupStagedConversationReply,
   ConversationReplyMultipartError,
@@ -121,19 +121,27 @@ export function createEmailRuntimeEnv(
   }
 }
 
+export function mediaStorageDirFromEnvironment(
+  env: Record<string, string | undefined>,
+): string | undefined {
+  return env.AIVO_MEDIA_STORAGE_DIR?.trim() || undefined
+}
+
 function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mode: string): Plugin {
   const buyerIntelligenceRuntime = createBuyerIntelligenceRuntime({
     env,
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
   const emailEnv = createEmailRuntimeEnv(env, mode)
+  const webDatabaseUrl = configuredWebDatabaseUrlFromEnvironment(env)
+  const webPrismaClient = webDatabaseUrl ? createPrismaClient(webDatabaseUrl) : undefined
   const searchLeadsRuntimeOptions = createSearchLeadsRuntimeOptions(env, mode)
   const searchLeadsRuntime = createSearchLeadsRuntime(searchLeadsRuntimeOptions)
   const searchLeadsRepository = searchLeadsRuntimeOptions.repositoryFactory?.forTenant(
     emailEnv.DEVELOPMENT_TENANT_ID ?? "default",
   )
   const linkedinRuntime = createLinkedInRuntime({
-    repository: env.DATABASE_URL ? createPrismaLinkedInRepository() : undefined,
+    repository: webPrismaClient ? createPrismaLinkedInRepository(webPrismaClient) : undefined,
     searchLeadsRepository,
     env: {
       LINKEDIN_PROVIDER: env.LINKEDIN_PROVIDER,
@@ -145,7 +153,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
   const mediaRuntime = createMediaRuntime({
-    repository: env.DATABASE_URL ? createPrismaMediaRepository() : undefined,
+    repository: webPrismaClient ? createPrismaMediaRepository(webPrismaClient) : undefined,
     env: {
       AIVO_MEDIA_PROVIDER: env.AIVO_MEDIA_PROVIDER,
       AIVO_API_BASE_URL: env.AIVO_API_BASE_URL,
@@ -155,6 +163,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
       OPENAI_BASE_URL: env.OPENAI_BASE_URL,
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    storageDir: mediaStorageDirFromEnvironment(env),
     productName: (productId) => PRODUCTS.find((product) => product.id === productId)?.name ?? productId,
   })
   const productAnalysisRuntime = createProductAnalysisRuntime({
@@ -182,9 +191,9 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     if (emailRuntime) return emailRuntime
     assertWhatsAppApiServeConfiguration({ ...env, NODE_ENV: emailEnv.NODE_ENV })
     emailRuntime = createEmailRuntime({
-      repository: env.DATABASE_URL ? createPrismaEmailRepository() : undefined,
-      inboundRepository: env.DATABASE_URL ? createPrismaInboundEmailRepository() : undefined,
-      enableRolloutJobs: Boolean(env.DATABASE_URL),
+      repository: webPrismaClient ? createPrismaEmailRepository(webPrismaClient) : undefined,
+      inboundRepository: webPrismaClient ? createPrismaInboundEmailRepository(webPrismaClient) : undefined,
+      enableRolloutJobs: Boolean(webPrismaClient),
       actorResolver,
       env: emailEnv,
       linkedinReply: (conversationId, request) => linkedinRuntime.handleReply(conversationId, request),
@@ -200,7 +209,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     return runtime
   }
   const getStartedLinkedInRuntime = () => {
-    if (!linkedinRuntimeStarted && env.DATABASE_URL) {
+    if (!linkedinRuntimeStarted && webPrismaClient) {
       linkedinRuntime.start()
       linkedinRuntimeStarted = true
     }
@@ -295,6 +304,7 @@ export function createSearchLeadsRuntimeOptions(
   } = {},
 ): SearchLeadsRuntimeOptions {
   const actorEnv = createEmailRuntimeEnv(env, mode)
+  const webDatabaseUrl = configuredWebDatabaseUrlFromEnvironment(env)
   return {
     env: {
       TRADE_DATA_PROVIDER: env.TRADE_DATA_PROVIDER,
@@ -318,9 +328,9 @@ export function createSearchLeadsRuntimeOptions(
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
     actorResolver: createRuntimeActorResolver(env, mode),
-    repositoryFactory: env.DATABASE_URL
+    repositoryFactory: webDatabaseUrl
       ? (factories.createPrismaFactory ?? (() => createPrismaSearchLeadsRepositoryFactory(
-        createPrismaClient(env.DATABASE_URL!),
+        createPrismaClient(webDatabaseUrl),
       )))()
       : (factories.createInMemoryFactory ?? createInMemorySearchLeadsRepositoryFactory)(),
   }

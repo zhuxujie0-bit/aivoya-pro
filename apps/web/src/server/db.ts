@@ -7,6 +7,12 @@ const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
 }
 
+const LIBSQL_URL_PREFIXES = ["file:", "libsql:", "http:", "https:", "ws:", "wss:"] as const
+
+function isLibSqlUrl(url: string): boolean {
+  return LIBSQL_URL_PREFIXES.some((prefix) => url.startsWith(prefix))
+}
+
 export function createPrismaClient(databaseUrl: string): PrismaClient {
   const url = databaseUrl.trim()
   if (!url) throw new Error("DATABASE_URL must be configured for Prisma")
@@ -17,10 +23,25 @@ export function createPrismaClient(databaseUrl: string): PrismaClient {
 }
 
 export function databaseUrlFromEnvironment(env: NodeJS.ProcessEnv = process.env): string {
-  const configured = env.DATABASE_URL?.trim()
+  const configured = configuredWebDatabaseUrlFromEnvironment(env)
   if (configured) return configured
-  if (env.NODE_ENV === "production") throw new Error("Production requires DATABASE_URL for Prisma")
+  if (env.NODE_ENV === "production") throw new Error("Production requires WEB_DATABASE_URL for Prisma")
   return "file:./dev.db"
+}
+
+export function configuredWebDatabaseUrlFromEnvironment(
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const explicit = env.WEB_DATABASE_URL?.trim()
+  if (explicit) {
+    if (!isLibSqlUrl(explicit)) {
+      throw new Error("WEB_DATABASE_URL must use a libSQL-compatible URL")
+    }
+    return explicit
+  }
+
+  const legacy = env.DATABASE_URL?.trim()
+  return legacy && isLibSqlUrl(legacy) ? legacy : undefined
 }
 
 export function createLazyPrismaClient(createClient: () => PrismaClient): PrismaClient {
@@ -47,7 +68,7 @@ function defaultPrismaClient(): PrismaClient {
   return defaultClient
 }
 
-// Importing a repository must not bind DATABASE_URL before Vite has loaded its
+// Importing a repository must not bind WEB_DATABASE_URL before Vite has loaded its
 // mode-specific environment. The proxy preserves existing Prisma call sites and
 // constructs the default client only on its first actual use.
 export const prisma = createLazyPrismaClient(defaultPrismaClient)

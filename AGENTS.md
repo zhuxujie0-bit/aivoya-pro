@@ -43,6 +43,8 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 Without provider env vars the app serves **demo data** — this is by design, don't "fix" it. Key vars (root `.env`):
 
 - `DATABASE_URL` — required for account persistence and Unibox sync
+- `WEB_DATABASE_URL` — legacy Web SQLite/libSQL store; never point this at the canonical PostgreSQL database
+- `AIVO_MEDIA_STORAGE_DIR` — persistent directory for generated media files; keep it outside immutable release directories
 - `LINKEDIN_PROVIDER=live` enables real LinkedIn (otherwise demo); `LINKEDIN_SIDECAR_URL=http://127.0.0.1:8100`, `LINKEDIN_SYNC_INTERVAL_SECONDS=300`
 - `WHATSAPP_ATTACHMENT_ROOT` — where inbound WhatsApp media is stored on disk (default `<WHATSAPP_SESSION_ROOT>/attachments`); bytes are served via `GET /api/v1/attachments/:id/content`
 - `LINKEDIN_ATTACHMENT_ROOT` — where inbound LinkedIn message media (files/photos) downloaded at sync time is stored (default `.linkedin-attachments/`); same content route. LinkedIn CDN URLs expire — only bytes are persisted, never URLs
