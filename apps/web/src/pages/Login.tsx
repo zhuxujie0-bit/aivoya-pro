@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Activity, ArrowRight, Eye, EyeOff, Loader2, MessageSquare, Sparkles, Zap,
@@ -8,6 +8,8 @@ import {
 import { ACTIVITY_POOL, CURRENT_USER, KPI, fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
+import { enterpriseSession, ownerSession, resolveLogin, setSession, type EnterpriseProvider, type WorkspaceSession } from '@/lib/team/session'
+import { isRegisteredEmail, verifyCredentials } from '@/lib/team/account-registry'
 
 const EASE_EXPO = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -163,15 +165,36 @@ export default function Login() {
   const [leaving, setLeaving] = useState(false)
 
   /** 登录成功过渡：logo mark 居中 scale 1→1.2 opacity→0 500ms，随后进入 / */
-  const enterWorkspace = () => {
+  const enterWith = (session: WorkspaceSession) => {
+    setSession(session)
     setLeaving(true)
     window.setTimeout(() => navigate('/'), 550)
+  }
+
+  const enterWorkspace = () => {
+    // Resolve the entered email into a session: the owner admin, or one of the
+    // admin's sub-accounts (scoped to its granted functions). Unknown emails fall
+    // back to the demo owner so the demo entry never dead-ends.
+    enterWith(resolveLogin(email) ?? ownerSession())
+  }
+
+  /** Enterprise SSO sign-in (企业微信 / 钉钉) → admin session tagged with the provider. */
+  const enterpriseLogin = (provider: EnterpriseProvider) => {
+    if (loading || leaving) return
+    enterWith(enterpriseSession(provider))
   }
 
   const submit = (e?: FormEvent) => {
     e?.preventDefault()
     if (loading) return
     if (!email.trim() || !password.trim()) {
+      setError(true)
+      window.setTimeout(() => setError(false), 1800)
+      return
+    }
+    // Self-registered accounts must supply the correct password; the demo owner
+    // and sub-accounts keep the demo-tier entry.
+    if (isRegisteredEmail(email) && !verifyCredentials(email, password)) {
       setError(true)
       window.setTimeout(() => setError(false), 1800)
       return
@@ -427,6 +450,7 @@ export default function Login() {
           >
             <button
               type="button"
+              onClick={() => enterpriseLogin('wecom')}
               className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-md border border-sand-300 bg-white text-body-sm text-sand-700 transition-colors duration-fast hover:bg-sand-100"
             >
               <MessageSquare size={15} className="text-pine-600" />
@@ -434,6 +458,7 @@ export default function Login() {
             </button>
             <button
               type="button"
+              onClick={() => enterpriseLogin('dingtalk')}
               className="flex h-10 cursor-pointer items-center justify-center gap-2 rounded-md border border-sand-300 bg-white text-body-sm text-sand-700 transition-colors duration-fast hover:bg-sand-100"
             >
               <Zap size={15} className="text-pine-600" />
@@ -442,7 +467,19 @@ export default function Login() {
           </motion.div>
 
           <motion.p
-            className="mt-8 text-center text-caption text-sand-500"
+            className="mt-6 text-center text-body-sm text-sand-600"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.5, delay: 0.46 }}
+          >
+            还没有账号？
+            <Link to="/register" className="ml-1 cursor-pointer font-medium text-pine-700 hover:text-pine-600">
+              免费注册
+            </Link>
+          </motion.p>
+
+          <motion.p
+            className="mt-6 text-center text-caption text-sand-500"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.5, delay: 0.48 }}
