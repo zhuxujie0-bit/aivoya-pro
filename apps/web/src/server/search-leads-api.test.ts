@@ -676,9 +676,11 @@ describe("Task 3 search and leads API", () => {
     const usageResponse = await handleSearchLeadsApiRequest(apiRequest("/api/v1/provider-usage"), context)
     const usageBody = await readJson(usageResponse)
 
+    // 5 calls: discovery, company verification, contact enrichment, email
+    // verification, plus the Maps top-up search that fills short result lists.
     expect(usageBody.summary).toMatchObject({
-      totalCallCount: 4,
-      newCallCount: 4,
+      totalCallCount: 5,
+      newCallCount: 5,
     })
   })
 

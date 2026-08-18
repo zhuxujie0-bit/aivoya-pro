@@ -890,13 +890,18 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
       }
     }
     await processDiscovery(discovery)
-    if (results.length === 0 && discovery.source.providerId === "importyeti" && normalizeProviderName(context.env.LEAD_SEARCH_PROVIDER, "mock") === "outscraper") {
-      const fallbackDiscovery = await verificationProvider.search(parsed.input, jobId)
+    // Trade-verified buyers stay at the front of the list; when the search is
+    // still short of the requested limit, top it up with location-aware Google
+    // Maps discovery so narrow searches still return a full page of real leads.
+    const remainingSlots = parsed.input.limit - results.length
+    if (remainingSlots > 0 && discovery.source.providerId === "importyeti" && normalizeProviderName(context.env.LEAD_SEARCH_PROVIDER, "mock") === "outscraper") {
+      const fallbackDiscovery = await verificationProvider.search({ ...parsed.input, limit: remainingSlots }, jobId)
       sourceIds.push(fallbackDiscovery.source.id)
       await context.repository.appendSource(fallbackDiscovery.source)
       await context.repository.appendUsage(fallbackDiscovery.usage)
       await processDiscovery(fallbackDiscovery)
     }
+    if (results.length > parsed.input.limit) results.length = parsed.input.limit
 
     const job: SearchJobRecord = {
       id: jobId,
@@ -2387,7 +2392,36 @@ function matchesRequestedLocation(company: CompanyCandidate, input: SearchJobInp
   if (requestedCity && !city.includes(requestedCity) && !address.includes(requestedCity)) {
     return false
   }
+  if (!requestedState && !requestedCity) {
+    const explicitPlace = extractQueryLocality(input.query)
+    if (explicitPlace) {
+      const countryCanonical: Record<string, string> = {
+        "united states": "united states",
+        "usa": "united states",
+        "us": "united states",
+        "u s": "united states",
+        "america": "united states",
+        "canada": "canada",
+        "mexico": "mexico",
+      }
+      const canonicalCountry = countryCanonical[explicitPlace]
+      if (canonicalCountry) {
+        if (country && !countriesMatch(country, canonicalCountry)) return false
+      } else {
+        const haystack = [city, state, address].filter(Boolean).join(" ")
+        if (!haystack) return false
+        if (!haystack.includes(explicitPlace)) return false
+      }
+    }
+  }
   return true
+}
+
+/** Extract an "in/near <place>" locality from a free-text query so any city works, not just a hardcoded list. */
+function extractQueryLocality(query: string): string {
+  const match = /\b(?:in|near|around)\s+([A-Za-z][A-Za-z\s,.'-]{1,40})$/i.exec(query.trim())
+  if (!match) return ""
+  return normalizeName(match[1].replace(/^the\s+/i, ""))
 }
 
 function countriesMatch(candidate: string, requested: string): boolean {
