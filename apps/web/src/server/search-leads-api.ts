@@ -638,8 +638,8 @@ export async function handleSearchLeadsApiRequest(
   if (path === "/api/v1/search-jobs") {
     return requireMethod(request, "POST") ?? handleCreateSearchJob(request, context)
   }
-  if (path === "/api/v1/search-jobs/strategy-handoff") {
-    return requireMethod(request, "POST") ?? handleStrategyHandoff(request, context)
+  if (path === "/api/v1/search-contacts/reveal") {
+    return requireMethod(request, "POST") ?? handleRevealSearchContact(request, context)
   }
   if (path === "/api/v1/leads") {
     if (request.method === "GET") return handleListLeads(context)
@@ -1023,6 +1023,42 @@ async function handleCreateLead(request: Request, context: SearchLeadsServerCont
     throw error
   }
   return jsonResponse({ ok: true, lead: result.lead, duplicate: result.duplicate }, result.duplicate ? 200 : 201)
+}
+
+/** On-demand Apollo email reveal. Spends Apollo credits only when the user asks for one contact. */
+async function handleRevealSearchContact(request: Request, context: SearchLeadsServerContext): Promise<Response> {
+  const body = recordValue(await readJsonBody(request))
+  const companyName = firstString(body, ["companyName", "company"])
+  const companyDomain = normalizeDomain(firstString(body, ["companyDomain", "domain", "website"]))
+  const contactName = firstString(body, ["contactName", "name"])
+  const title = firstString(body, ["title"])
+  const linkedinUrl = firstString(body, ["linkedinUrl"])
+  if (!companyName && !companyDomain && !linkedinUrl) {
+    return jsonResponse({ ok: false, error: providerError("apollo", "validation_failed", "companyName, companyDomain, or linkedinUrl is required to reveal a contact.", false) }, 400)
+  }
+  const apiKey = cleanString(context.env.APOLLO_API_KEY)
+  if (!apiKey) {
+    return jsonResponse({ ok: false, error: providerError("apollo", "missing_config", "Apollo API key is required to reveal contact emails.", false) }, 503)
+  }
+  const jobId = `reveal-${stableHash(`${companyName}:${companyDomain}:${contactName}:${linkedinUrl}`)}`
+  const company = {
+    id: jobId,
+    name: companyName,
+    domain: companyDomain,
+  } as CompanyRecord
+  const contact = {
+    fullName: contactName,
+    title,
+    email: "",
+    phone: "",
+    linkedinUrl,
+    verificationStatus: "unknown",
+  } as Omit<ContactRecord, "id" | "createdAt" | "updatedAt" | "sourceIds" | "companyId">
+  const result = await enrichApolloPerson({ apiKey, company, contact, person: undefined, jobId, context })
+  if (!result || !result.contact.email) {
+    return jsonResponse({ ok: false, error: providerError("apollo", "record_not_found", "Apollo did not return an unlocked email for this contact.", false, 404, result?.requestId) }, 404)
+  }
+  return jsonResponse({ ok: true, contact: result.contact, requestId: result.requestId })
 }
 
 async function handleImportLeads(request: Request, context: SearchLeadsServerContext): Promise<Response> {

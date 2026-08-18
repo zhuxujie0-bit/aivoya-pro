@@ -14,10 +14,7 @@ import { cn } from '@/lib/utils'
 import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
 import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
-import {
-  approveLinkedInOutreach, createLinkedInOutreach, enrichLinkedInContact, listLinkedInOutreach,
-  rejectLinkedInOutreach, saveLinkedInPerson, searchLinkedInPeople, type LinkedInOutreachItemDto,
-} from '@/lib/linkedin/client'
+import { revealSearchContact, type RevealedSearchContact } from '@/lib/search-leads/client'
 
 const sectionVariants = {
   hidden: { opacity: 0, y: 10 },
@@ -50,14 +47,8 @@ export function CompanyDrawer({
 }: CompanyDrawerProps) {
   const navigate = useNavigate()
   const [busyAction, setBusyAction] = useState<'lead' | 'campaign' | null>(null)
-  const [enrichingContact, setEnrichingContact] = useState<string | null>(null)
-  const [searchingContact, setSearchingContact] = useState<string | null>(null)
-  const [peopleResults, setPeopleResults] = useState<Record<string, Array<{ publicId: string; fullName: string; headline: string; profileUrl: string }>>>({})
-  const [savingPerson, setSavingPerson] = useState<string | null>(null)
-  const [submittingApproval, setSubmittingApproval] = useState(false)
-  const [submittedApprovals, setSubmittedApprovals] = useState<Record<string, boolean>>({})
-  const [pendingOutreach, setPendingOutreach] = useState<LinkedInOutreachItemDto[]>([])
-  const [outreachActionId, setOutreachActionId] = useState<string | null>(null)
+  const [revealedEmails, setRevealedEmails] = useState<Record<string, RevealedSearchContact>>({})
+  const [revealingKey, setRevealingKey] = useState<string | null>(null)
   const profile = customer ? profiles[customer.id] : null
   const dossier = customer ? dossiers?.[customer.id] : undefined
   const websiteUrl = profile ? normalizeExternalUrl(profile.website) : null
@@ -83,6 +74,39 @@ export function CompanyDrawer({
       cancelled = true
     }
   }, [linkedinContactUrl, submittedApprovals])
+
+  /** 按需揭示邮箱：仅当用户点击时才调用 Apollo（每次消耗 Apollo 额度）。 */
+  const revealEmail = async (ct: { name: string; title: string }) => {
+    if (!customer || revealingKey) return
+    const key = `${customer.id}:${ct.name}`
+    setRevealingKey(key)
+    try {
+      let companyDomain: string | undefined
+      try {
+        companyDomain = websiteUrl ? new URL(websiteUrl).hostname : undefined
+      } catch {
+        companyDomain = undefined
+      }
+      const result = await revealSearchContact({
+        companyName: customer.company,
+        ...(companyDomain ? { companyDomain } : {}),
+        ...(ct.name && !/待补全/.test(ct.name) ? { contactName: ct.name } : {}),
+        ...(ct.title ? { title: ct.title } : {}),
+      })
+      if (!result.ok || !result.contact?.email) {
+        toast.error('未能获取邮箱', {
+          description: result.error?.message || 'Apollo 未返回可解锁的邮箱，可稍后重试或换一位联系人。',
+        })
+        return
+      }
+      setRevealedEmails((current) => ({ ...current, [key]: result.contact! }))
+      toast.success('邮箱已获取 · 已消耗 Apollo 额度', { description: result.contact.email })
+    } catch {
+      toast.error('未能获取邮箱', { description: '网络或服务异常，请稍后重试。' })
+    } finally {
+      setRevealingKey(null)
+    }
+  }
 
   const copyText = (label: string, value: string) => {
     if (navigator.clipboard) {
@@ -262,11 +286,15 @@ export function CompanyDrawer({
                       <p className="text-body-sm font-semibold text-sand-900">{ct.name}</p>
                       <p className="mt-0.5 text-caption text-sand-500">{ct.title}</p>
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                        {ct.channel === 'email' ? (
+                        {ct.channel === 'email' ? (() => {
+                          const revealed = revealedEmails[`${customer.id}:${ct.name}`]
+                          const emailValue = revealed?.email || ct.value
+                          const verified = ct.verified || revealed?.verificationStatus === 'verified'
+                          return (
                           <>
                             <Mail size={12} className="shrink-0 text-sand-400" />
-                            <span className="font-mono text-[11px] text-sand-700">{ct.value}</span>
-                            {ct.verified ? (
+                            <span className="font-mono text-[11px] text-sand-700">{emailValue}</span>
+                            {verified ? (
                               <span className="inline-flex items-center gap-0.5 rounded-full bg-success-bg px-1.5 py-px text-[10px] text-success">
                                 <MailCheck size={9} /> 已验证
                               </span>
@@ -274,7 +302,8 @@ export function CompanyDrawer({
                               <span className="rounded-full bg-sand-100 px-1.5 py-px text-[10px] text-sand-500">未验证</span>
                             )}
                           </>
-                        ) : (() => {
+                          )
+                        })() : (() => {
                           const linkedinUrl = normalizeExternalUrl(extractLinkedInUrl(ct.value) ?? '')
                             ?? linkedinSearchUrl({ name: ct.name, company: customer.company })
                           return (
@@ -292,15 +321,14 @@ export function CompanyDrawer({
                           )
                         })()}
                       </div>
-                      {ct.channel === 'email' && !ct.verified && (
+                      {ct.channel === 'email' && !ct.verified && !revealedEmails[`${customer.id}:${ct.name}`] && (
                         <button
                           type="button"
-                          onClick={() =>
-                            toast.info('验证任务已下发', { description: `正在核验 ${ct.value} 的可达性，结果约 2 分钟返回` })
-                          }
-                          className="mt-2 cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700"
+                          onClick={() => void revealEmail(ct)}
+                          disabled={revealingKey === `${customer.id}:${ct.name}`}
+                          className="mt-2 cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700 disabled:cursor-wait disabled:opacity-60"
                         >
-                          验证触点
+                          {revealingKey === `${customer.id}:${ct.name}` ? '获取中…' : '获取邮箱 · 消耗 Apollo 额度'}
                         </button>
                       )}
                       {ct.channel === 'linkedin' && (
