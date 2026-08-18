@@ -782,9 +782,12 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
 
     const results: SearchLeadResult[] = []
     const processedCompanyIds = new Set<string>()
-    const processDiscovery = async (currentDiscovery: typeof discovery): Promise<void> => {
-      for (const candidate of currentDiscovery.companies) {
-        if (shouldSkipCompanyCandidate(candidate, parsed.input)) continue
+    const processCandidate = async (
+      candidate: CompanyCandidate,
+      currentDiscovery: typeof discovery,
+    ): Promise<SearchLeadResult | undefined> => {
+      {
+        if (shouldSkipCompanyCandidate(candidate, parsed.input)) return undefined
         const resultSourceIds = [currentDiscovery.source.id]
         const verification = currentDiscovery.source.providerId === "outscraper"
           ? {}
@@ -798,12 +801,12 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
           await context.repository.appendUsage(verification.usage)
         }
         const mergedCandidate = mergeCompanyCandidate(candidate, verification.company)
-        if (shouldSkipCompanyCandidate(mergedCandidate, parsed.input)) continue
+        if (shouldSkipCompanyCandidate(mergedCandidate, parsed.input)) return undefined
         const companyResult = await context.repository.upsertCompany({
           ...mergedCandidate,
           sourceIds: uniqueStrings(resultSourceIds),
         })
-        if (processedCompanyIds.has(companyResult.company.id)) continue
+        if (processedCompanyIds.has(companyResult.company.id)) return undefined
         processedCompanyIds.add(companyResult.company.id)
         const enrichment = await enrichmentProvider.enrich(companyResult.company, parsed.input, jobId)
         if (enrichment.source) {
@@ -885,7 +888,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
         if (intelligenceResult.usage) {
           await context.repository.appendUsage(intelligenceResult.usage)
         }
-        results.push({
+        return {
           id: `result-${stableHash(`${jobId}:${companyResult.company.id}:${contactResult?.contact.id ?? "company"}`)}`,
           company: companyResult.company,
           contact: contactResult?.contact,
@@ -898,7 +901,20 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
             email: contactResult?.contact.verificationStatus ?? "unknown",
             reverseEvidence: currentDiscovery.source.providerId === "importyeti" ? "verified" : "risky",
           },
-        })
+        }
+      }
+    }
+    // Candidates are verified/enriched in parallel batches so large searches
+    // finish inside the CDN's ~100s request ceiling instead of timing out.
+    const SEARCH_CANDIDATE_CONCURRENCY = 6
+    const processDiscovery = async (currentDiscovery: typeof discovery): Promise<void> => {
+      const candidates = currentDiscovery.companies
+      for (let index = 0; index < candidates.length && results.length < parsed.input.limit; index += SEARCH_CANDIDATE_CONCURRENCY) {
+        const batch = candidates.slice(index, index + SEARCH_CANDIDATE_CONCURRENCY)
+        const batchResults = await Promise.all(batch.map((candidate) => processCandidate(candidate, currentDiscovery)))
+        for (const item of batchResults) {
+          if (item) results.push(item)
+        }
       }
     }
     await processDiscovery(discovery)
