@@ -23,6 +23,7 @@ import {
   PortableAgentRunnerError,
   PortableModuleSelectionMismatchError,
   PortablePreparedResultValidationError,
+  type PortableAgentRunRequest,
 } from './portable-agent-runner.js'
 
 export interface PortableCliArguments {
@@ -38,6 +39,8 @@ export interface PortableCliIo {
 
 export interface PortableCliDependencies {
   readonly moduleRegistry?: PortableAgentModuleRegistry
+  /** Passed straight through to the runner. Omitted, the case's own reader serves every port. */
+  readonly decoratePorts?: PortableAgentRunRequest['decoratePorts']
 }
 
 export class PortableCliArgumentError extends Error {
@@ -159,6 +162,9 @@ export async function runPortableAgentCli(
       outputRoot: args.outputRoot,
       moduleRegistry: dependencies.moduleRegistry ?? PortableAgentModuleRegistry.empty(),
       expectedAgentId: args.agentId,
+      // Spread rather than assigned: under `exactOptionalPropertyTypes` an explicit `undefined` is
+      // not the same as an absent optional property, and only the absent form means "unset".
+      ...(dependencies.decoratePorts ? { decoratePorts: dependencies.decoratePorts } : {}),
     })
     io.stdout(JSON.stringify({
       status: 'ok',
