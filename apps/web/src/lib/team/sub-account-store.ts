@@ -33,13 +33,15 @@ export interface SubAccount {
   createdAt: string
 }
 
+export type SubAccountErrorCode = "invalid_email" | "duplicate_email" | "missing_name" | "limit_reached" | "not_found"
+
 export class SubAccountError extends Error {
-  constructor(
-    message: string,
-    readonly code: "invalid_email" | "duplicate_email" | "missing_name" | "limit_reached" | "not_found",
-  ) {
+  readonly code: SubAccountErrorCode
+
+  constructor(message: string, code: SubAccountErrorCode) {
     super(message)
     this.name = "SubAccountError"
+    this.code = code
   }
 }
 

@@ -21,6 +21,7 @@ const section = {
 
 /** 产品资料库（products.md 视图 A：上传解析队列 + 产品档案网格） */
 export default function Products() {
+  const analyzed = useAnalyzedProducts()
   const uploadRef = useRef<HTMLDivElement>(null)
   const openPicker = useRef<() => void>(() => {})
   const triggerUpload = () => {

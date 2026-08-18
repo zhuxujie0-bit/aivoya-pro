@@ -638,6 +638,9 @@ export async function handleSearchLeadsApiRequest(
   if (path === "/api/v1/search-jobs") {
     return requireMethod(request, "POST") ?? handleCreateSearchJob(request, context)
   }
+  if (path === "/api/v1/search-jobs/strategy-handoff") {
+    return requireMethod(request, "POST") ?? handleStrategyHandoff(request, context)
+  }
   if (path === "/api/v1/search-contacts/reveal") {
     return requireMethod(request, "POST") ?? handleRevealSearchContact(request, context)
   }

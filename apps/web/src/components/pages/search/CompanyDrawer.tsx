@@ -16,6 +16,10 @@ import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
 import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
 import { revealSearchContact, type RevealedSearchContact } from '@/lib/search-leads/client'
 import { redactProviderNames } from '@/lib/user-facing-provider-labels'
+import {
+  approveLinkedInOutreach, createLinkedInOutreach, enrichLinkedInContact, listLinkedInOutreach,
+  rejectLinkedInOutreach, saveLinkedInPerson, searchLinkedInPeople, type LinkedInOutreachItemDto,
+} from '@/lib/linkedin/client'
 
 const sectionVariants = {
   hidden: { opacity: 0, y: 10 },
@@ -50,6 +54,14 @@ export function CompanyDrawer({
   const [busyAction, setBusyAction] = useState<'lead' | 'campaign' | null>(null)
   const [revealedEmails, setRevealedEmails] = useState<Record<string, RevealedSearchContact>>({})
   const [revealingKey, setRevealingKey] = useState<string | null>(null)
+  const [enrichingContact, setEnrichingContact] = useState<string | null>(null)
+  const [searchingContact, setSearchingContact] = useState<string | null>(null)
+  const [peopleResults, setPeopleResults] = useState<Record<string, Array<{ publicId: string; fullName: string; headline: string; profileUrl: string }>>>({})
+  const [savingPerson, setSavingPerson] = useState<string | null>(null)
+  const [submittingApproval, setSubmittingApproval] = useState(false)
+  const [submittedApprovals, setSubmittedApprovals] = useState<Record<string, boolean>>({})
+  const [pendingOutreach, setPendingOutreach] = useState<LinkedInOutreachItemDto[]>([])
+  const [outreachActionId, setOutreachActionId] = useState<string | null>(null)
   const profile = customer ? profiles[customer.id] : null
   const dossier = customer ? dossiers?.[customer.id] : undefined
   const websiteUrl = profile ? normalizeExternalUrl(profile.website) : null
