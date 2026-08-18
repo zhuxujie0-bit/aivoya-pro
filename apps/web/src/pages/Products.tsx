@@ -24,7 +24,6 @@ export default function Products() {
   const analyzed = useAnalyzedProducts()
   const uploadRef = useRef<HTMLDivElement>(null)
   const openPicker = useRef<() => void>(() => {})
-  const analyzed = useAnalyzedProducts()
   const triggerUpload = () => {
     uploadRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     openPicker.current()
