@@ -149,9 +149,12 @@ STAGE=build
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:runtime
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:web
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:memory-boundary
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:phase-one:production
+  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/contracts
+  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/agent-portable-runtime
+  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/buyer-qualification
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run db:validate
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build
+  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:phase-one:production
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm --prefix website ci --include=dev
   run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm --prefix website run build
 )

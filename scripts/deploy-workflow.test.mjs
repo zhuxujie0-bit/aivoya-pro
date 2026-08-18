@@ -19,13 +19,25 @@ test('production workflow deploys main through the protected VPS environment', (
 
 test('validation completes before the exact commit is uploaded and deployed', () => {
   const commands = deploy.steps.filter((step) => step.run).map((step) => step.run).join('\n')
-  const required = [
+  const validationCommands = deploy.steps
+    .filter((step) => step.run && step.name !== 'Deploy exact commit')
+    .map((step) => step.run.trim())
+  assert.deepEqual(validationCommands, [
+    'npm install --global npm@11.17.0',
+    'npm ci --include=dev',
     'npm run verify:runtime',
     'npm run verify:web',
     'npm run verify:memory-boundary',
-    'npm run verify:phase-one:production',
+    'npm run build --workspace @aivoya/contracts',
+    'npm run build --workspace @aivoya/agent-portable-runtime',
+    'npm run build --workspace @aivoya/buyer-qualification',
     'npm run db:validate',
     'npm run build',
+    'npm run verify:phase-one:production',
+    'npm --prefix website ci --include=dev',
+    'npm --prefix website run build',
+  ])
+  const required = [
     'npm --prefix website run build',
     'git archive',
     'scp',

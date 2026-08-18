@@ -16,6 +16,7 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 - `npm run build` — `prisma generate` + `tsc -b` + `vite build`
 - `npm run lint` — ESLint
 - `npm test` — Vitest (jsdom; config in `vite.config.test.ts`)
+- `npm run test:deploy` — offline contract tests for the GitHub Actions workflow and fail-safe VPS release script; never connects to production.
 - `npm run validate --workspace @aivoya/agent-contracts` — validate all Aivoya agent manifests, skills, schemas, fixtures, tool boundaries, and workflow handoffs
 - `npm run agent:run-file -- --case <dir> --out <dir> --module <agent>` — portable file CLI entry; it fails closed while the default registry is empty and does not activate production modules
 - `npm run db:generate` / `db:migrate` / `db:deploy` — Prisma client generate / migrate dev / migrate deploy. There is no `db:studio` script. **Migrations must authenticate as `aivoya_migrator`**, not the least-privilege `aivoya_app` role that `DATABASE_URL` carries, so pass the migrator URL explicitly:
@@ -57,6 +58,7 @@ Without provider env vars the app serves **demo data** — this is by design, do
 
 - The LinkedIn sidecar uses an **unofficial API that violates LinkedIn ToS**; accounts can be restricted/banned. It enforces daily caps (default 40/day) and delay throttles — do not remove them.
 - `dev.db`, `.env`, and `linkedin-sidecar/.session/` contain real data/credentials — never commit or exfiltrate them.
+- Production deploys use the GitHub Environment `VPS_HOST` and its `VPS_HOST`, `VPS_USER`, and `VPS_SSH_KEY` Secrets. Never place their values in source, logs, fixtures, or local `.env` files.
 - `README.md` is mostly the stock Vite template; trust this file and `docs/` over it.
 
 ## Qualification-agent autonomous backend work

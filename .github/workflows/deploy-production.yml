@@ -46,14 +46,23 @@ jobs:
       - name: Verify memory boundary
         run: npm run verify:memory-boundary
 
-      - name: Verify production graph
-        run: npm run verify:phase-one:production
+      - name: Build shared contracts
+        run: npm run build --workspace @aivoya/contracts
+
+      - name: Build portable agent runtime
+        run: npm run build --workspace @aivoya/agent-portable-runtime
+
+      - name: Build buyer qualification
+        run: npm run build --workspace @aivoya/buyer-qualification
 
       - name: Validate database schema
         run: npm run db:validate
 
       - name: Build application workspaces
         run: npm run build
+
+      - name: Verify production graph
+        run: npm run verify:phase-one:production
 
       - name: Install website dependencies
         run: npm --prefix website ci --include=dev

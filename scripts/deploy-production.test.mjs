@@ -217,6 +217,14 @@ test('successful deployment migrates before stopping and switches both releases'
 
   assert.equal(result.status, 0, result.stderr)
   const calls = fixture.calls()
+  const callLines = calls.trim().split('\n')
+  assert.ok(
+    callLines.indexOf('npm run build --workspace @aivoya/agent-portable-runtime')
+      < callLines.indexOf('npm run build --workspace @aivoya/buyer-qualification'),
+  )
+  assert.ok(
+    callLines.indexOf('npm run build') < callLines.indexOf('npm run verify:phase-one:production'),
+  )
   assert.ok(calls.indexOf('db:deploy') < calls.indexOf('systemctl stop'))
   assert.match(readlinkSync(fixture.backendCurrent), new RegExp(fixture.sha, 'u'))
   assert.match(readlinkSync(fixture.websiteCurrent), new RegExp(fixture.sha, 'u'))
