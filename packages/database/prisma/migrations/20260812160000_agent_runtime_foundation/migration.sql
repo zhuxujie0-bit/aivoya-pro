@@ -1,6 +1,6 @@
 SET ROLE aivoya_owner;
 
-CREATE TABLE agent_runs (
+CREATE TABLE agent_runs_legacy (
   id UUID NOT NULL DEFAULT gen_random_uuid(),
   tenant_id UUID NOT NULL,
   actor_id UUID NOT NULL,
@@ -22,21 +22,21 @@ CREATE TABLE agent_runs (
   safe_error JSONB,
   received_at TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   completed_at TIMESTAMPTZ(6),
-  CONSTRAINT agent_runs_pkey PRIMARY KEY (id),
-  CONSTRAINT agent_runs_tenant_id_key UNIQUE (tenant_id, id),
-  CONSTRAINT agent_runs_idempotency_unique UNIQUE (tenant_id, idempotency_scope, idempotency_key_hash),
-  CONSTRAINT agent_runs_background_job_unique UNIQUE (tenant_id, background_job_id),
-  CONSTRAINT agent_runs_agent_id_check CHECK (agent_id IN ('xiwei', 'guanlan', 'lieying', 'zhiyin', 'zhibi', 'shouheng', 'feishu', 'fupan')),
-  CONSTRAINT agent_runs_status_check CHECK (status IN ('running', 'completed', 'needs_review', 'stopped', 'failed')),
-  CONSTRAINT agent_runs_completed_at_check CHECK (
+  CONSTRAINT agent_runs_legacy_pkey PRIMARY KEY (id),
+  CONSTRAINT agent_runs_legacy_tenant_id_key UNIQUE (tenant_id, id),
+  CONSTRAINT agent_runs_legacy_idempotency_unique UNIQUE (tenant_id, idempotency_scope, idempotency_key_hash),
+  CONSTRAINT agent_runs_legacy_background_job_unique UNIQUE (tenant_id, background_job_id),
+  CONSTRAINT agent_runs_legacy_agent_id_check CHECK (agent_id IN ('xiwei', 'guanlan', 'lieying', 'zhiyin', 'zhibi', 'shouheng', 'feishu', 'fupan')),
+  CONSTRAINT agent_runs_legacy_status_check CHECK (status IN ('running', 'completed', 'needs_review', 'stopped', 'failed')),
+  CONSTRAINT agent_runs_legacy_completed_at_check CHECK (
     (status = 'running' AND completed_at IS NULL)
     OR (status <> 'running' AND completed_at IS NOT NULL)
   ),
-  CONSTRAINT agent_runs_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT,
-  CONSTRAINT agent_runs_actor_fkey FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE RESTRICT,
-  CONSTRAINT agent_runs_background_job_fkey FOREIGN KEY (tenant_id, background_job_id) REFERENCES background_jobs(tenant_id, id) ON DELETE RESTRICT
+  CONSTRAINT agent_runs_legacy_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT,
+  CONSTRAINT agent_runs_legacy_actor_fkey FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE RESTRICT,
+  CONSTRAINT agent_runs_legacy_background_job_fkey FOREIGN KEY (tenant_id, background_job_id) REFERENCES background_jobs(tenant_id, id) ON DELETE RESTRICT
 );
-CREATE INDEX agent_runs_tenant_status_idx ON agent_runs(tenant_id, status);
+CREATE INDEX agent_runs_legacy_tenant_status_idx ON agent_runs_legacy(tenant_id, status);
 
 CREATE TABLE agent_skill_runs (
   id UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -81,7 +81,7 @@ CREATE TABLE agent_skill_runs (
     OR (status <> 'running' AND completed_at IS NOT NULL)
   ),
   CONSTRAINT agent_skill_runs_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT,
-  CONSTRAINT agent_skill_runs_run_fkey FOREIGN KEY (tenant_id, agent_run_id) REFERENCES agent_runs(tenant_id, id) ON DELETE RESTRICT,
+  CONSTRAINT agent_skill_runs_run_fkey FOREIGN KEY (tenant_id, agent_run_id) REFERENCES agent_runs_legacy(tenant_id, id) ON DELETE RESTRICT,
   CONSTRAINT agent_skill_runs_parent_fkey FOREIGN KEY (tenant_id, agent_run_id, parent_skill_run_id) REFERENCES agent_skill_runs(tenant_id, agent_run_id, id) ON DELETE RESTRICT
 );
 CREATE INDEX agent_skill_runs_run_status_idx ON agent_skill_runs(tenant_id, agent_run_id, status);
@@ -110,7 +110,7 @@ CREATE TABLE agent_artifacts (
   CONSTRAINT agent_artifacts_skill_id_key UNIQUE (tenant_id, agent_run_id, agent_skill_run_id, id),
   CONSTRAINT agent_artifacts_no_self_parent_check CHECK (parent_artifact_id IS NULL OR parent_artifact_id <> id),
   CONSTRAINT agent_artifacts_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT,
-  CONSTRAINT agent_artifacts_run_fkey FOREIGN KEY (tenant_id, agent_run_id) REFERENCES agent_runs(tenant_id, id) ON DELETE RESTRICT,
+  CONSTRAINT agent_artifacts_run_fkey FOREIGN KEY (tenant_id, agent_run_id) REFERENCES agent_runs_legacy(tenant_id, id) ON DELETE RESTRICT,
   CONSTRAINT agent_artifacts_skill_fkey FOREIGN KEY (tenant_id, agent_run_id, agent_skill_run_id) REFERENCES agent_skill_runs(tenant_id, agent_run_id, id) ON DELETE RESTRICT,
   CONSTRAINT agent_artifacts_parent_fkey FOREIGN KEY (tenant_id, parent_artifact_id) REFERENCES agent_artifacts(tenant_id, id) ON DELETE RESTRICT
 );
@@ -239,7 +239,7 @@ BEGIN
   -- this insert then sees the terminal run). This serializes the
   -- "run terminal but skill inserted / still running" race on one row lock.
   SELECT agent_run.agent_id, agent_run.status INTO run_agent_id, run_status
-  FROM public.agent_runs AS agent_run
+  FROM public.agent_runs_legacy AS agent_run
   WHERE agent_run.tenant_id = NEW.tenant_id AND agent_run.id = NEW.agent_run_id
   FOR UPDATE;
   IF run_status IS DISTINCT FROM 'running' THEN
@@ -445,23 +445,23 @@ GRANT EXECUTE ON FUNCTION app_private.agent_runs_enforce_provenance()
 RESET ROLE;
 SET ROLE aivoya_owner;
 
-CREATE TRIGGER agent_runs_provenance BEFORE INSERT ON agent_runs FOR EACH ROW EXECUTE FUNCTION app_private.agent_runs_enforce_provenance();
+CREATE TRIGGER agent_runs_legacy_provenance BEFORE INSERT ON agent_runs_legacy FOR EACH ROW EXECUTE FUNCTION app_private.agent_runs_enforce_provenance();
 RESET ROLE;
 SET ROLE aivoya_auth_definer;
 REVOKE EXECUTE ON FUNCTION app_private.agent_runs_enforce_provenance()
   FROM aivoya_owner;
 RESET ROLE;
 SET ROLE aivoya_owner;
-CREATE TRIGGER agent_runs_insert BEFORE INSERT ON agent_runs FOR EACH ROW EXECUTE FUNCTION app_private.agent_runs_enforce_insert();
-CREATE TRIGGER agent_runs_transition BEFORE UPDATE ON agent_runs FOR EACH ROW EXECUTE FUNCTION app_private.agent_runs_enforce_transition();
+CREATE TRIGGER agent_runs_legacy_insert BEFORE INSERT ON agent_runs_legacy FOR EACH ROW EXECUTE FUNCTION app_private.agent_runs_enforce_insert();
+CREATE TRIGGER agent_runs_legacy_transition BEFORE UPDATE ON agent_runs_legacy FOR EACH ROW EXECUTE FUNCTION app_private.agent_runs_enforce_transition();
 CREATE TRIGGER agent_skill_runs_insert BEFORE INSERT ON agent_skill_runs FOR EACH ROW EXECUTE FUNCTION app_private.agent_skill_runs_enforce_insert();
 CREATE TRIGGER agent_skill_runs_transition BEFORE UPDATE ON agent_skill_runs FOR EACH ROW EXECUTE FUNCTION app_private.agent_skill_runs_enforce_transition();
 CREATE TRIGGER agent_artifacts_append_only BEFORE UPDATE OR DELETE ON agent_artifacts FOR EACH ROW EXECUTE FUNCTION app_private.reject_immutable_agent_artifact_change();
 CREATE TRIGGER agent_artifact_evidence_append_only BEFORE UPDATE OR DELETE ON agent_artifact_evidence FOR EACH ROW EXECUTE FUNCTION app_private.reject_immutable_agent_artifact_change();
 
-ALTER TABLE agent_runs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE agent_runs FORCE ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON agent_runs
+ALTER TABLE agent_runs_legacy ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agent_runs_legacy FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation ON agent_runs_legacy
   USING (tenant_id = app_private.current_tenant_id())
   WITH CHECK (tenant_id = app_private.current_tenant_id());
 ALTER TABLE agent_skill_runs ENABLE ROW LEVEL SECURITY;
@@ -480,11 +480,11 @@ CREATE POLICY tenant_isolation ON agent_artifact_evidence
   USING (tenant_id = app_private.current_tenant_id())
   WITH CHECK (tenant_id = app_private.current_tenant_id());
 
-REVOKE ALL ON agent_runs, agent_skill_runs, agent_artifacts, agent_artifact_evidence FROM PUBLIC, aivoya_app, aivoya_worker;
-GRANT SELECT, INSERT ON agent_runs TO aivoya_app;
+REVOKE ALL ON agent_runs_legacy, agent_skill_runs, agent_artifacts, agent_artifact_evidence FROM PUBLIC, aivoya_app, aivoya_worker;
+GRANT SELECT, INSERT ON agent_runs_legacy TO aivoya_app;
 GRANT SELECT ON agent_skill_runs, agent_artifacts, agent_artifact_evidence TO aivoya_app;
-GRANT SELECT ON agent_runs TO aivoya_worker;
-GRANT UPDATE (status, completed_at, safe_error) ON agent_runs TO aivoya_worker;
+GRANT SELECT ON agent_runs_legacy TO aivoya_worker;
+GRANT UPDATE (status, completed_at, safe_error) ON agent_runs_legacy TO aivoya_worker;
 GRANT SELECT, INSERT ON agent_skill_runs TO aivoya_worker;
 GRANT UPDATE (status, primary_artifact_id, duration_ms, tool_calls, model_version, prompt_version, next_handoffs, safe_error, completed_at) ON agent_skill_runs TO aivoya_worker;
 GRANT SELECT, INSERT ON agent_artifacts, agent_artifact_evidence TO aivoya_worker;

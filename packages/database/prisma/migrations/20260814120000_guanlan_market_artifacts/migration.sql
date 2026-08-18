@@ -17,7 +17,7 @@ CREATE TABLE guanlan_market_evidence (
     OR (producer_agent_run_id IS NOT NULL AND producer_agent_skill_run_id IS NOT NULL AND producer_artifact_row_id IS NOT NULL)
   ),
   CONSTRAINT guanlan_market_evidence_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT guanlan_market_evidence_run_fkey FOREIGN KEY (tenant_id, producer_agent_run_id) REFERENCES agent_runs(tenant_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT guanlan_market_evidence_run_fkey FOREIGN KEY (tenant_id, producer_agent_run_id) REFERENCES agent_runs_legacy(tenant_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT guanlan_market_evidence_skill_fkey FOREIGN KEY (tenant_id, producer_agent_run_id, producer_agent_skill_run_id) REFERENCES agent_skill_runs(tenant_id, agent_run_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT guanlan_market_evidence_artifact_fkey FOREIGN KEY (tenant_id, producer_agent_run_id, producer_agent_skill_run_id, producer_artifact_row_id) REFERENCES agent_artifacts(tenant_id, agent_run_id, agent_skill_run_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT guanlan_market_evidence_tenant_id_key UNIQUE (tenant_id, id),
@@ -44,7 +44,7 @@ CREATE TABLE guanlan_market_brief_versions (
   CONSTRAINT guanlan_market_briefs_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT guanlan_market_briefs_product_fkey FOREIGN KEY (tenant_id, product_id) REFERENCES products(tenant_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT guanlan_market_briefs_profile_fkey FOREIGN KEY (tenant_id, profile_version_id) REFERENCES product_qualification_profile_versions(tenant_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT guanlan_market_briefs_run_fkey FOREIGN KEY (tenant_id, agent_run_id) REFERENCES agent_runs(tenant_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT guanlan_market_briefs_run_fkey FOREIGN KEY (tenant_id, agent_run_id) REFERENCES agent_runs_legacy(tenant_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT guanlan_market_briefs_skill_fkey FOREIGN KEY (tenant_id, agent_run_id, agent_skill_run_id) REFERENCES agent_skill_runs(tenant_id, agent_run_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT guanlan_market_briefs_tenant_id_key UNIQUE (tenant_id, id),
   CONSTRAINT guanlan_market_briefs_logical_key UNIQUE (tenant_id, product_id, brief_version)
@@ -72,7 +72,7 @@ CREATE TABLE guanlan_buyer_search_strategy_versions (
   CONSTRAINT guanlan_strategies_product_fkey FOREIGN KEY (tenant_id, product_id) REFERENCES products(tenant_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT guanlan_strategies_profile_fkey FOREIGN KEY (tenant_id, profile_version_id) REFERENCES product_qualification_profile_versions(tenant_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT guanlan_strategies_brief_fkey FOREIGN KEY (tenant_id, market_brief_version_id) REFERENCES guanlan_market_brief_versions(tenant_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
-  CONSTRAINT guanlan_strategies_run_fkey FOREIGN KEY (tenant_id, agent_run_id) REFERENCES agent_runs(tenant_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
+  CONSTRAINT guanlan_strategies_run_fkey FOREIGN KEY (tenant_id, agent_run_id) REFERENCES agent_runs_legacy(tenant_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT guanlan_strategies_skill_fkey FOREIGN KEY (tenant_id, agent_run_id, agent_skill_run_id) REFERENCES agent_skill_runs(tenant_id, agent_run_id, id) ON DELETE RESTRICT ON UPDATE CASCADE,
   CONSTRAINT guanlan_strategies_tenant_id_key UNIQUE (tenant_id, id),
   CONSTRAINT guanlan_strategies_logical_key UNIQUE (tenant_id, product_id, strategy_version)
