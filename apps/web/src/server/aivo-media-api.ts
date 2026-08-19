@@ -19,6 +19,21 @@ export const MEDIA_TYPE_LABELS: Record<MediaAssetType, string> = {
 
 const MEDIA_TYPES = Object.keys(MEDIA_TYPE_LABELS) as MediaAssetType[]
 
+/**
+ * 目标市场 → 画面文案语言。AIVO 的 language 参数实测不生效，
+ * 图像模型只认 prompt 里的显式语言指令，所以语言必须在拼 prompt 时写明。
+ * 与前端 mapMediaAsset.ts 的 MARKET_LANGUAGE 保持同一口径。
+ */
+const MARKET_COPY_LANGUAGE: Record<string, string> = {
+  德国: "德语",
+  美国: "英语",
+  墨西哥: "西班牙语",
+  波兰: "英语",
+  阿联酋: "阿拉伯语",
+  越南: "越南语",
+  巴西: "葡萄牙语",
+}
+
 export type MediaAssetProvider = "mock" | "aivo" | "openai"
 
 export interface MediaAssetRecord {
@@ -234,8 +249,10 @@ async function handleTextJob(input: JobInput, context: MediaServerContext): Prom
 
 async function handleImageJob(input: JobInput, context: MediaServerContext): Promise<Response> {
   const label = MEDIA_TYPE_LABELS[input.type]
+  const copyLanguage = MARKET_COPY_LANGUAGE[input.market]
   const prompt = [
     `为产品「${input.productName}」创作一张面向${input.market}市场、目标受众为${input.role}的${label}，突出工业品质与精密制造，画面专业可信。`,
+    ...(copyLanguage ? [`画面上的所有文案（标题、正文、按钮）必须使用${copyLanguage}。`] : []),
     ...(input.userPrompt ? [`额外要求：${input.userPrompt}`] : []),
   ].join(" ")
   let aivoJob

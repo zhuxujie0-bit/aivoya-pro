@@ -14,7 +14,7 @@ const TYPE_MAP: Record<MediaAssetDto['type'], AssetType> = {
 
 const CHANNEL_KEYS: readonly string[] = ['email', 'linkedin', 'whatsapp', 'landing']
 
-const MARKET_LANGUAGE: Record<string, string> = {
+export const MARKET_LANGUAGE: Record<string, string> = {
   德国: '德语',
   美国: '英语',
   墨西哥: '西语',

@@ -11,6 +11,7 @@ import { CHANNEL_MAP, PRODUCTS } from '@/data/mock'
 import { ChannelIcon } from '@/components/shared'
 import { createMediaJob, getMediaJob, type MediaAssetDto, type MediaJobType } from '@/lib/media/client'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
+import { MARKET_LANGUAGE } from './mapMediaAsset'
 
 export type GenerateType = '营销文案' | '海报' | '产品图' | '视频脚本' | '数字人视频'
 
@@ -167,6 +168,11 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
                 </Select>
               </div>
             </div>
+            {(apiType === 'poster' || apiType === 'product_image') && (
+              <p className="text-caption leading-5 text-sand-500">
+                画面文案语言：{MARKET_LANGUAGE[market] ?? '由 AI 按市场自动决定'}
+              </p>
+            )}
             <Button
               onClick={() => void generate()}
               disabled={phase === 'loading' || !apiType}

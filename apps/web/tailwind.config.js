@@ -80,7 +80,7 @@ module.exports = {
           zhiyin: '#BE4A38',   // 知音 · 价值匹配
           zhibi: '#946B2D',    // 执笔 · 内容创作
           shouheng: '#4B5E58', // 守衡 · 合规检查
-          feishu: '#3D9A63',   // 飞书 · 触达执行
+          feishu: '#3D9A63',   // 拾节 · 触达执行（key 为冻结标识符，勿改名）
           fupan: '#6C7A89',    // 复盘 · 效果优化
         },
         /* 图表色序 c1-c6（design.md §2.5） */
