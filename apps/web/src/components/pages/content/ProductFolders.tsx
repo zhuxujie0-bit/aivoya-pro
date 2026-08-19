@@ -7,6 +7,7 @@ import { FolderOpen, Layers } from 'lucide-react'
 import { PRODUCTS } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import type { ContentAsset } from './data'
+import { countByProduct } from './countByProduct'
 
 interface ProductFoldersProps {
   /** 当前已加载的全部资产（未按产品筛选前），用于真实聚合计数 */
@@ -15,22 +16,6 @@ interface ProductFoldersProps {
   product: string
   /** 设置产品筛选（点击文件夹）；再次点击同一文件夹或点「全部文件夹」则传 'all' */
   onSelect: (productId: string) => void
-}
-
-/** 按 productId 聚合资产计数（真实统计，非写死）。缺失/未知 productId 归入「未归类」。 */
-export function countByProduct(assets: readonly ContentAsset[]): {
-  counts: Record<string, number>
-  unclassified: number
-} {
-  const known = new Set(PRODUCTS.map((p) => p.id))
-  const counts: Record<string, number> = {}
-  for (const p of PRODUCTS) counts[p.id] = 0
-  let unclassified = 0
-  for (const a of assets) {
-    if (a.productId && known.has(a.productId)) counts[a.productId] += 1
-    else unclassified += 1
-  }
-  return { counts, unclassified }
 }
 
 export function ProductFolders({ assets, product, onSelect }: ProductFoldersProps) {

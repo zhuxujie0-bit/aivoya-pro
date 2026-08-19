@@ -2,7 +2,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 
-import { ProductFolders, countByProduct } from './ProductFolders'
+import { ProductFolders } from './ProductFolders'
+import { countByProduct } from './countByProduct'
 import { PRODUCTS } from '@/data/mock'
 import type { ContentAsset } from './data'
 

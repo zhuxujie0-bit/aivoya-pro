@@ -579,7 +579,7 @@ describe("openai gpt-image adversarial", () => {
     const { fetch, calls } = recordingFetch(() => openaiError(500))
     const { runtime } = createTestContext({ env: IMAGE_ENV, fetch })
 
-    const { productId: _omit, ...noProduct } = POSTER_BODY
+    const noProduct = { ...POSTER_BODY, productId: undefined }
     const response = await runtime.handle(createJobRequest(noProduct))
     expect(response.status).toBe(400)
     const body = await response.json()
@@ -970,7 +970,7 @@ describe("market ⇄ language binding — adversarial", () => {
 
   it("missing market field still returns 400 (existing behaviour is preserved)", async () => {
     const { runtime } = createTestContext({ env: CHAT_ENV })
-    const { market: _omit, ...noMarket } = { ...POSTER_BODY, type: "copy" }
+    const noMarket = { ...POSTER_BODY, type: "copy", market: undefined }
     const response = await runtime.handle(createJobRequest(noMarket))
     expect(response.status).toBe(400)
     const body = await response.json()
