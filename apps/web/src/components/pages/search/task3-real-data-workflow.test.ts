@@ -26,6 +26,7 @@ describe("Task 3 real-data search workflow adapter", () => {
         fullName: "Morgan Chen",
         title: "Procurement Manager",
         email: "morgan.chen@littlerockhvacsupply.example",
+        phone: "+1 501 555 0199",
         linkedinUrl: "https://www.linkedin.com/in/morgan-chen-procurement",
       },
       scores: {
@@ -58,6 +59,7 @@ describe("Task 3 real-data search workflow adapter", () => {
       contact: "Morgan Chen",
       title: "Procurement Manager",
       email: "morgan.chen@littlerockhvacsupply.example",
+      phone: "+1 501 555 0199",
       linkedinUrl: "https://www.linkedin.com/in/morgan-chen-procurement",
       location: "Little Rock, Arkansas, 美国",
       priority: 86,
@@ -102,6 +104,7 @@ describe("Task 3 real-data search workflow adapter", () => {
         fullName: "Morgan Chen",
         title: "Procurement Manager",
         email: "morgan.chen@littlerockhvacsupply.example",
+        phone: "+1 501 555 0199",
         linkedinUrl: "https://www.linkedin.com/in/morgan-chen-procurement",
       },
       scores: {
@@ -149,6 +152,7 @@ describe("Task 3 real-data search workflow adapter", () => {
       expect.objectContaining({
         name: "Morgan Chen",
         value: "morgan.chen@littlerockhvacsupply.example",
+        phone: "+1 501 555 0199",
         verified: true,
       }),
       expect.objectContaining({

@@ -199,6 +199,8 @@ export interface ContactInfo {
   title: string
   channel: 'email' | 'linkedin'
   value: string
+  /** Live provider phone/mobile number, when one was returned. */
+  phone?: string
   verified: boolean
 }
 

@@ -159,6 +159,7 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
             title: row.whoToContact || row.title,
             channel: "email",
             value: row.email || "邮箱待补全",
+            phone: row.phone,
             verified: Boolean(row.email),
           },
           {

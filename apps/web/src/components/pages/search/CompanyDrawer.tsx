@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
-  Building2, Clipboard, Database, ExternalLink, FileSearch, Globe, Lightbulb, Link2, Mail, MailCheck, Search,
+  Building2, Clipboard, Database, ExternalLink, FileSearch, Globe, Lightbulb, Link2, Mail, MailCheck, Phone, Search,
   Send, ShieldCheck, Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -171,6 +171,7 @@ export function CompanyDrawer({
                         {ct.channel === 'email' ? (() => {
                           const revealed = revealedEmails[`${customer.id}:${ct.name}`]
                           const emailValue = revealed?.email || ct.value
+                          const phoneValue = revealed?.phone || ct.phone
                           const verified = ct.verified || revealed?.verificationStatus === 'verified'
                           return (
                           <>
@@ -182,6 +183,12 @@ export function CompanyDrawer({
                               </span>
                             ) : (
                               <span className="rounded-full bg-sand-100 px-1.5 py-px text-[10px] text-sand-500">未验证</span>
+                            )}
+                            {phoneValue && (
+                              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-sand-700">
+                                <Phone size={12} className="text-sand-400" />
+                                {phoneValue}
+                              </span>
                             )}
                           </>
                           )
