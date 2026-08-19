@@ -113,12 +113,12 @@ export function SendLog() {
   return (
     <SectionCard
       title="发送日志"
-      description="实时回流 · 飞书 Agent 执行记录"
+      description="实时回流 · 拾节 Agent 执行记录"
       actions={<span className="text-caption text-sand-500">最近 24 小时</span>}
       className="lg:col-span-7"
       contentClassName="p-0"
     >
-      <ul className="max-h-[360px] overflow-y-auto">
+      <ul data-lenis-prevent className="max-h-[360px] overflow-y-auto">
         {SEND_LOG.map((row, i) => {
           const { icon: Icon, cls } = TONE_STYLE[row.tone]
           return (

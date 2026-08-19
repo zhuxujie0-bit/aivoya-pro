@@ -8,12 +8,14 @@ interface MiniRadarProps {
   size?: number
   /** 是否显示轴标签（mini 形态隐藏） */
   showLabels?: boolean
+  /** 显式七维完成度（析微分析产品无 demo 数据时传入） */
+  scores?: Record<DimensionKey, number>
   className?: string
 }
 
 /** 七维完成度雷达（design.md §8：pine-600 线 + 20% 填充，网格 sand-200） */
-export function MiniRadar({ productId, size = 72, showLabels = false, className }: MiniRadarProps) {
-  const scores = DIMENSION_SCORES[productId] ?? DIMENSION_SCORES.gear
+export function MiniRadar({ productId, size = 72, showLabels = false, scores: scoresProp, className }: MiniRadarProps) {
+  const scores = scoresProp ?? DIMENSION_SCORES[productId] ?? DIMENSION_SCORES.gear
   const data = useMemo(
     () =>
       DIMENSIONS.map((d) => ({

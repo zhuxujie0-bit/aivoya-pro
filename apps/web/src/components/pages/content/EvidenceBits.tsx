@@ -67,7 +67,7 @@ export function AiTraceBadge({ items, className }: { items: readonly EvidenceIte
           <p className="text-body-sm font-semibold text-sand-900">证据溯源链</p>
           <p className="text-caption text-sand-500">AI 生成 · 可溯源 · 共 {items.length} 条来源</p>
         </div>
-        <div className="max-h-[320px] overflow-y-auto px-4 py-3">
+        <div data-lenis-prevent className="max-h-[320px] overflow-y-auto px-4 py-3">
           <EvidenceChainList items={items} />
         </div>
       </PopoverContent>

@@ -59,7 +59,7 @@ describe("Task 3 real-data search workflow adapter", () => {
       title: "Procurement Manager",
       email: "morgan.chen@littlerockhvacsupply.example",
       linkedinUrl: "https://www.linkedin.com/in/morgan-chen-procurement",
-      location: "Little Rock, Arkansas, United States",
+      location: "Little Rock, Arkansas, 美国",
       priority: 86,
       fitSummary: "Little Rock HVAC Supply 匹配 HVAC distributors。",
       buyingLikelihood: "高",

@@ -8,12 +8,25 @@ export const systemEventNameSchema = z.enum([
   'product.created', 'product.updated', 'product.archived',
   'upload.completed', 'product_file.attached',
   'knowledge.updated', 'knowledge.review_required',
+  'agent.run.signal_authorized',
+  'agent.reflection.completed',
   'asset.created', 'asset.updated', 'asset.approved', 'asset.archived',
 ])
 
 export const systemEventAggregateTypeSchema = z.enum([
   'background_job', 'product', 'product_file', 'knowledge_entry', 'content_asset',
+  'agent_run', 'agent_reflection',
 ])
+
+export const agentRunSignalAuthorizedPayloadSchema = z.object({
+  runId: z.string().uuid(),
+  agentId: z.string().trim().min(1).max(120).regex(/^[a-z0-9][a-z0-9._-]*$/u),
+  authority: z.literal('HUMAN_REVISED_KNOWLEDGE'),
+  reflectionSignals: z.tuple([z.literal('humanCorrection')]),
+  knowledgeEntryId: z.string().uuid(),
+  knowledgeVersionId: z.string().uuid(),
+}).strict()
+export type AgentRunSignalAuthorizedPayload = z.infer<typeof agentRunSignalAuthorizedPayloadSchema>
 
 export const systemEventEnvelopeSchema = z.object({
   streamId: z.string().regex(/^\d+$/),

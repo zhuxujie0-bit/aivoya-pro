@@ -60,6 +60,7 @@ export interface BuyerSearchStrategyDraft {
   evidenceRefs: string[]
   budgets: { maxResults: number; maxProviderCalls: number; maxCredits: number }
   deduplicationKeys: Array<'CANONICAL_COMPANY_ID' | 'DOMAIN' | 'PROVIDER_ENTITY_ID' | 'NORMALIZED_NAME_COUNTRY'>
+  requiredCapabilities?: Array<'STRUCTURED_EXCLUSIONS' | 'SOURCE_SEPARATED_QUERIES' | 'SELECTABLE_DEDUPLICATION'>
 }
 
 export interface QueryFamilyDraft {
@@ -67,6 +68,7 @@ export interface QueryFamilyDraft {
   terms: string[]
   geographyCodes: string[]
   language?: string
+  discoverySource?: 'TRADE_RECORD' | 'PUBLIC_REGISTRY'
 }
 
 export interface EvidenceAwareHypothesisDraft {
@@ -129,7 +131,11 @@ export function createMarketBrief(input: MarketBriefInput): MarketBrief {
   assertEvidence(effectiveEvidenceRefs, evidence)
   const withoutFingerprint = {
     schemaVersion: 'market-brief/v1' as const,
-    version: input.version.trim(),
+    // MarketBrief version has already been validated as a raw, bounded
+    // identity at the contract/core boundary. Never normalize it here: the
+    // caller-supplied bytes must flow unchanged into artifact and domain
+    // identities.
+    version: input.version,
     tenantId: input.profile.tenantId.trim(),
     productId: input.profile.productId.trim(),
     productProfileVersion: input.profile.profileVersion.trim(),
@@ -268,7 +274,7 @@ function canonicalBriefDraft(draft: MarketBriefDraft, staleRefs: Set<string>): C
     targetGeographies: sortedUnique(draft.targetGeographies), excludedGeographies: sortedUnique(draft.excludedGeographies),
     buyerArchetypes: sortedUnique(draft.buyerArchetypes), applications: sortedUnique(draft.applications), demandPatterns: sortedUnique(draft.demandPatterns),
     vocabulary: {
-      exactTerms: sortedUnique(draft.vocabulary.exactTerms), synonyms: sortedUnique(draft.vocabulary.synonyms), hsCodes: sortedUnique(draft.vocabulary.hsCodes),
+      exactTerms: sortedUniqueSearchTerms(draft.vocabulary.exactTerms), synonyms: sortedUniqueSearchTerms(draft.vocabulary.synonyms), hsCodes: sortedUnique(draft.vocabulary.hsCodes),
       localLanguageTerms: mergeLocalLanguageTerms(draft.vocabulary.localLanguageTerms),
     },
     negativeTerms: sortedUnique(draft.negativeTerms), disqualifiers: sortedUnique(draft.disqualifiers),
@@ -279,11 +285,12 @@ function canonicalBriefDraft(draft: MarketBriefDraft, staleRefs: Set<string>): C
 
 function canonicalStrategyDraft(draft: BuyerSearchStrategyDraft, staleRefs: Set<string>): CanonicalStrategyDraft {
   return {
-    queryFamilies: draft.queryFamilies.map((family) => ({ type: family.type, terms: sortedUnique(family.terms), geographyCodes: sortedUnique(family.geographyCodes), ...(family.language ? { language: family.language.trim() } : {}) })),
+    queryFamilies: draft.queryFamilies.map((family) => ({ type: family.type, terms: sortedUniqueSearchTerms(family.terms), geographyCodes: sortedUnique(family.geographyCodes), ...(family.language ? { language: family.language.trim() } : {}), ...(family.discoverySource ? { discoverySource: family.discoverySource } : {}) })),
     inclusionRules: sortedUnique(draft.inclusionRules), exclusionRules: sortedUnique(draft.exclusionRules), executionMode: draft.executionMode,
     evidenceRequirements: { requiredTypes: sortedUnique(draft.evidenceRequirements.requiredTypes), minimumEvidenceRefs: draft.evidenceRequirements.minimumEvidenceRefs, freshnessWindowDays: draft.evidenceRequirements.freshnessWindowDays },
     assumptions: draft.assumptions.map((value) => canonicalStatement(value, staleRefs)), evidenceRefs: sortedUnique(draft.evidenceRefs), budgets: draft.budgets,
     deduplicationKeys: sortedUnique(draft.deduplicationKeys) as BuyerSearchStrategy['deduplicationKeys'],
+    ...(draft.requiredCapabilities ? { requiredCapabilities: sortedUnique(draft.requiredCapabilities) as NonNullable<BuyerSearchStrategy['requiredCapabilities']> } : {}),
   }
 }
 
@@ -303,7 +310,7 @@ function mergeLocalLanguageTerms(values: Array<{ language: string; terms: string
     merged.set(language, [...(merged.get(language) ?? []), ...value.terms])
   }
   return [...merged.entries()]
-    .map(([language, terms]) => ({ language, terms: sortedUnique(terms) }))
+    .map(([language, terms]) => ({ language, terms: sortedUniqueSearchTerms(terms) }))
     .sort((left, right) => compareCodeUnits(left.language, right.language))
 }
 
@@ -337,6 +344,21 @@ function collectProfileEvidenceRefs(profile: ProductQualificationProfile): strin
 
 function sortedUnique(values: readonly string[]): string[] {
   return [...new Set(values.map((value) => value.trim()).filter(Boolean))].sort(compareCodeUnits)
+}
+
+function sortedUniqueSearchTerms(values: readonly string[]): string[] {
+  const groups = new Map<string, Set<string>>()
+  for (const value of values) {
+    const trimmed = value.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLocaleLowerCase('und')
+    const variants = groups.get(key) ?? new Set<string>()
+    variants.add(trimmed)
+    groups.set(key, variants)
+  }
+  return [...groups.entries()]
+    .map(([key, variants]) => variants.size > 1 ? key : [...variants][0] as string)
+    .sort(compareCodeUnits)
 }
 
 function compareCodeUnits(left: string, right: string): number {

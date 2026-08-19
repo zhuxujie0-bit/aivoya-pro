@@ -13,8 +13,7 @@ allowed_tools:
   - lead.read
 input_schema: input.schema.json
 output_schema: output.schema.json
-handoffs:
-  - zhibi/draft-outreach-message
+handoffs: []
 ---
 
 # Form Value Hypothesis
@@ -29,8 +28,8 @@ handoffs:
 
 ## Stop or Review
 
-Stop when the offer depends on an unapproved claim, missing capability, private inference, or stale buyer evidence.
+Stop when the qualification is rejected. Return an independent review artifact when the offer depends on an unapproved claim, missing capability, private inference, unresolved value range, or stale buyer evidence.
 
 ## Output
 
-Return a cited value hypothesis, offer, proof, CTA, language recommendation, and invalidation conditions.
+Return a cited value hypothesis, offer, proof, CTA, language recommendation, and invalidation conditions. This Skill records no handoff intent.

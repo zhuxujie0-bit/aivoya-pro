@@ -56,7 +56,7 @@ export const ConversationList = forwardRef<HTMLInputElement, ConversationListPro
       </div>
 
       {/* 会话项 */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div data-lenis-prevent className="min-h-0 flex-1 overflow-y-auto">
         {conversations.length === 0 && (
           <p className="px-4 py-10 text-center text-caption text-sand-400">没有符合条件的会话</p>
         )}

@@ -1,0 +1,61 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "revise-completed",
+  "agentId": "zhibi",
+  "skillId": "zhibi/revise-content",
+  "moduleVersion": "zhibi-portable-module/1",
+  "contractVersion": "zhibi-portable/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "zhibi",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444444",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotencyKey": "zhibi-portable-revise-completed",
+    "asOf": "2026-08-14T09:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "b7b33edf8ba80dde269821028e49060d3053c3966fea86d09b4ded6d4dd2eb30"
+  },
+  "artifacts": [
+    {
+      "id": "qualification-1",
+      "artifactType": "upstream-qualification",
+      "schemaVersion": "qualification-result/v1",
+      "version": "qualification/1",
+      "fingerprint": "831b4fa6d5fb5e12535ce5f434c5310a22a86afbd25c13eef541bcdb8a8fa475",
+      "contentFingerprint": "a2a371c45cad61495b8d4094fb9cba2fd601e81a70cff57a5d7e44ce117648bb",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "content-1",
+      "path": "artifacts/upstream.json"
+    },
+    {
+      "id": "content:3eb283333837daa2f9787377954229730efea60c1fce159238d01caeed1a3a14",
+      "artifactType": "outreach_draft",
+      "schemaVersion": "outreach-draft/v1",
+      "version": "content/1",
+      "fingerprint": "3eb283333837daa2f9787377954229730efea60c1fce159238d01caeed1a3a14",
+      "contentFingerprint": "dbd05c657fbc6476f3676688544363498677a7735bd76079e6d5a006b9d709ec",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "content-1",
+      "path": "artifacts/predecessor.json"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "evidence-revise-completed",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "f3a08932bfe84f7592dc7a5b92dbdb7064cb5c9dca0a7dfce4580fafb36f5e6c",
+      "path": "evidence/ref.json"
+    }
+  ],
+  "sources": [],
+  "providerFixtures": [],
+  "output": {
+    "identity": "revise-completed-output",
+    "idempotencyFingerprint": "ea2c21be7b3c9fb9628d391dcf30cf532ab97370d373ae8398006c02b2be0ccd"
+  }
+}

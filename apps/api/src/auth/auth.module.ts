@@ -10,6 +10,7 @@ import { SessionRepository } from './session.repository.js'
 import { SessionAuthGuard } from './session-auth.guard.js'
 import { SessionService } from './session.service.js'
 import { TenantGuard } from './tenant.guard.js'
+import { DevLoginService } from './dev/dev-login.service.js'
 @Module({
   controllers: [AuthController],
   providers: [
@@ -26,6 +27,7 @@ import { TenantGuard } from './tenant.guard.js'
       useExisting: AuthenticatedRequestContextInterceptor,
     },
     MeService,
+    DevLoginService,
   ],
   exports: [
     SessionRepository,
@@ -35,6 +37,7 @@ import { TenantGuard } from './tenant.guard.js'
     AuthenticatedRequestContextGuard,
     TenantGuard,
     PermissionGuard,
+    DevLoginService,
   ],
 })
 export class AuthModule {}

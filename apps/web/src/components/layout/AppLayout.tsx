@@ -125,7 +125,7 @@ function Sidebar({ collapsed, onToggleCollapse, onNavigate }: SidebarProps) {
         </button>
 
         {/* 导航分组 */}
-        <nav className="flex-1 overflow-y-auto px-3 py-4">
+        <nav data-lenis-prevent className="flex-1 overflow-y-auto px-3 py-4">
           {NAV_GROUPS.map((group) => (
             <div key={group.en} className="mb-4">
               {!collapsed && (

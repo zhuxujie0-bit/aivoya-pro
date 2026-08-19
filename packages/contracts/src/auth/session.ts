@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { PERMISSION_KEYS } from './permissions.js'
 
-export const DevLoginRequestSchema = z
+export const LoginRequestSchema = z
   .object({
     email: z.string().trim().toLowerCase().email().max(320),
     password: z.string().min(12).max(256),
@@ -10,7 +10,11 @@ export const DevLoginRequestSchema = z
   })
   .strict()
 
-export type DevLoginRequest = z.infer<typeof DevLoginRequestSchema>
+export type LoginRequest = z.infer<typeof LoginRequestSchema>
+
+// Kept for the development-only compatibility endpoint.
+export const DevLoginRequestSchema = LoginRequestSchema
+export type DevLoginRequest = LoginRequest
 
 export const MeResponseSchema = z.object({
   user: z.object({

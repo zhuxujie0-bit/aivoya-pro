@@ -14,11 +14,13 @@ import {
   QuotaService,
 } from '@aivoya/database'
 import {
+  DefaultMemoryGateway,
   HindsightMemoryEngine,
   MemoryBankRouter,
   MemoryConsolidationCoordinator,
   MemoryConsolidator,
   PrismaMemoryRepository,
+  PrismaBusinessFactSource,
 } from '@aivoya/memory'
 import {
   createErrorReporter,
@@ -32,6 +34,27 @@ import { Redis } from 'ioredis'
 import { createWorkerBootstrapRuntime } from './bootstrap.js'
 import { DocumentExtractorRegistry } from './extractors/extractor-registry.js'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
+import { AgentMemoryRuntime } from './agents/agent-memory-runtime.js'
+import { AgentMemoryEventProjector } from './agents/agent-memory-event-projector.js'
+import { StaticEvidenceAuthorityRegistry } from './agents/evidence-authority-registry.js'
+import { KnowledgeEvidenceAuthority } from './agents/knowledge-evidence-authority.js'
+import { MemoryEventProjectorCoordinator } from './agents/memory-event-projector-coordinator.js'
+import { createMemoryEventProjectorRuntime } from './agents/memory-event-projector-runtime.js'
+import { AgentMemoryRegistry } from './agents/memory-profile-registry.js'
+import {
+  PrismaAgentMemoryEventSource,
+  PrismaAgentMemoryReceipts,
+  PrismaKnowledgeMemoryData,
+  PrismaRunReflectionMemoryData,
+} from './agents/prisma-agent-memory-infrastructure.js'
+import { ProfileScopedMemoryBankRouter } from './agents/profile-scoped-memory-router.js'
+import { createXiweiMemoryRegistration } from './agents/xiwei-memory-registration.js'
+import { RunJournalEvidenceAuthority } from './agents/run-journal-evidence-authority.js'
+import { AgentRunPipeline } from './agents/agent-run-pipeline.js'
+import { PrismaAgentRunPipelinePersistence } from './agents/prisma-agent-run-pipeline-persistence.js'
+import { AgentRunRecoveryCoordinator } from './agents/agent-run-recovery.js'
+import { AgentRunSignalReflectionCoordinator } from './agents/agent-run-signal-reflection.js'
+import { createXiweiReflectionGenerator } from './agents/xiwei-reflection-generator.js'
 import { createWorkerShutdownOptions, installWorkerShutdown } from './lifecycle/graceful-shutdown.js'
 import { runWorkerStartupBoundary } from './lifecycle/startup-boundary.js'
 import { UploadMaintenance } from './maintenance/upload-maintenance.js'
@@ -90,10 +113,51 @@ await runWorkerStartupBoundary(async () => {
   const llm = config.reliability.workerRoles.includes('processors')
     ? createLlmProvider(config)
     : undefined
+  const knowledgeMemoryData = new PrismaKnowledgeMemoryData('xiwei', database)
+  const runReflectionMemoryData = new PrismaRunReflectionMemoryData('xiwei', database)
+  const knowledgeEvidenceAuthority = new KnowledgeEvidenceAuthority(knowledgeMemoryData)
+  const runJournalEvidenceAuthority = new RunJournalEvidenceAuthority('xiwei', runReflectionMemoryData)
+  const evidenceAuthorities = new StaticEvidenceAuthorityRegistry([
+    knowledgeEvidenceAuthority, runJournalEvidenceAuthority,
+  ])
+  const memoryRegistry = new AgentMemoryRegistry(
+    [createXiweiMemoryRegistration(knowledgeMemoryData, runReflectionMemoryData)],
+    evidenceAuthorities.authorityIds(),
+  )
+  const memoryGateway = createMemoryGateway(config)
+  const agentMemory = memoryGateway
+    ? createAgentMemoryRuntime(config, memoryRegistry, reporter)
+    : undefined
+  const runPersistence = new PrismaAgentRunPipelinePersistence('xiwei', database)
+  const runPipeline = new AgentRunPipeline({
+    persistence: runPersistence,
+    generator: createXiweiReflectionGenerator(),
+  })
   const productParseRuntime = config.reliability.workerRoles.includes('processors')
-    ? createProductParseRuntime(config, llm)
+    ? createProductParseRuntime(
+      config, llm, agentMemory, runPipeline,
+    )
+    : undefined
+  const runRecovery = config.reliability.workerRoles.includes('processors')
+    ? createAbortableLoopRole((signal) => new AgentRunRecoveryCoordinator({
+      source: runPersistence, pipeline: runPipeline, batchSize: 50,
+      intervalMs: Math.max(10_000, config.memory.consolidationIntervalMs),
+      onError: (runId) => reporter.capture(new Error('AGENT_RUN_RECOVERY_FAILED'), { runId }),
+    }).run(signal))
+    : undefined
+  const runSignalReflection = config.reliability.workerRoles.includes('processors')
+    ? createAbortableLoopRole((signal) => new AgentRunSignalReflectionCoordinator({
+      source: runPersistence, pipeline: runPipeline, batchSize: 50,
+      intervalMs: Math.max(10_000, config.memory.consolidationIntervalMs),
+      onError: (eventId) => reporter.capture(new Error('AGENT_RUN_SIGNAL_REFLECTION_FAILED'), { eventId }),
+    }).run(signal))
     : undefined
   const memoryRuntime = createMemoryRuntime(config, reporter)
+  const memoryEventProjector = memoryGateway
+    ? createMemoryEventProjectionRuntime(
+      config, reporter, memoryGateway, memoryRegistry, evidenceAuthorities, database,
+    )
+    : undefined
   const textGeneration = llm ? createTextGenerationProcessor(config, llm) : undefined
   const runner = new JobRunner(
     createProcessorRegistry(config.appEnv, {
@@ -134,7 +198,7 @@ await runWorkerStartupBoundary(async () => {
     config,
     resources: [queueResource],
     health: dependencies,
-    workloads: [productParseRuntime, memoryRuntime].filter(
+    workloads: [productParseRuntime, runRecovery, runSignalReflection, memoryRuntime, memoryEventProjector].filter(
       (workload): workload is DependencyProbe => workload !== undefined,
     ),
     roles,
@@ -159,7 +223,12 @@ await runWorkerStartupBoundary(async () => {
   process.exitCode = 1
 })
 
-function createProductParseRuntime(config: NodeConfig, llm: OpenAiCompatibleLlmProvider | undefined) {
+function createProductParseRuntime(
+  config: NodeConfig,
+  llm: OpenAiCompatibleLlmProvider | undefined,
+  memoryRuntime: AgentMemoryRuntime | undefined,
+  runPipeline: AgentRunPipeline,
+) {
   if (!config.storage.enabled) return undefined
   const storage = config.storage
   if (!storage.endpoint || !storage.region || !storage.accessKeyId || !storage.secretAccessKey || !storage.bucket) {
@@ -183,10 +252,89 @@ function createProductParseRuntime(config: NodeConfig, llm: OpenAiCompatibleLlmP
       extractors: new DocumentExtractorRegistry(),
       llm,
       knowledgeStore: new KnowledgeStore(),
+      runPipeline,
+      ...(memoryRuntime ? { memoryRuntime } : {}),
     }),
     start: async () => undefined,
     stop: async () => { client.destroy() },
   }
+}
+
+function createMemoryGateway(
+  config: NodeConfig,
+  router: MemoryBankRouter = new MemoryBankRouter(config.memory.globalBankSeed),
+): DefaultMemoryGateway | undefined {
+  const memory = config.memory
+  if (!memory.enabled || !memory.hindsightBaseUrl) return undefined
+  return new DefaultMemoryGateway({
+    repository: new PrismaMemoryRepository(),
+    engine: new HindsightMemoryEngine({
+      baseUrl: memory.hindsightBaseUrl,
+      ...(memory.hindsightApiToken ? { apiToken: memory.hindsightApiToken } : {}),
+      timeoutMs: memory.timeoutMs,
+    }),
+    router,
+    businessFacts: new PrismaBusinessFactSource(),
+  })
+}
+
+function createAgentMemoryRuntime(
+  config: NodeConfig,
+  registry: AgentMemoryRegistry,
+  reporter: ErrorReporter,
+): AgentMemoryRuntime {
+  const bindings = new Map<string, Readonly<{
+    gateway: DefaultMemoryGateway
+    router: ProfileScopedMemoryBankRouter
+  }>>()
+  return new AgentMemoryRuntime({
+    registry,
+    gatewayFor: (agentId) => {
+      const existing = bindings.get(agentId)
+      if (existing) return existing
+      const registration = registry.get(agentId)
+      const router = new ProfileScopedMemoryBankRouter(
+        registration.profile,
+        config.memory.globalBankSeed,
+      )
+      const gateway = createMemoryGateway(config, router)
+      if (!gateway) throw new Error('Agent memory gateway is not configured')
+      const binding = { gateway, router }
+      bindings.set(agentId, binding)
+      return binding
+    },
+    onError: (error) => reporter.capture(new Error(error.code), error),
+    onTelemetry: emitAgentMemoryTelemetry,
+  })
+}
+
+function createMemoryEventProjectionRuntime(
+  config: NodeConfig,
+  reporter: ErrorReporter,
+  gateway: DefaultMemoryGateway,
+  registry: AgentMemoryRegistry,
+  evidenceAuthorities: StaticEvidenceAuthorityRegistry,
+  database: ReturnType<typeof getPrismaClient>,
+): DependencyProbe {
+  const receipts = new PrismaAgentMemoryReceipts(`memory-projector-${randomUUID()}`, database)
+  return createMemoryEventProjectorRuntime(new MemoryEventProjectorCoordinator({
+    tenants: new ActiveTenantCatalog(),
+    registry,
+    events: new PrismaAgentMemoryEventSource(database),
+    projector: new AgentMemoryEventProjector({
+      ...receipts.projectorDependencies(),
+      gateway,
+      authorities: evidenceAuthorities,
+      onTelemetry: emitAgentMemoryTelemetry,
+    }),
+    batchSize: Math.min(config.reliability.eventBatchSize, 100),
+    intervalMs: config.memory.consolidationIntervalMs,
+    onError: (error) => reporter.capture(new Error(error.code), error),
+  }))
+}
+
+function emitAgentMemoryTelemetry(event: Readonly<Record<string, unknown>>): void {
+  process.stdout.write(`${JSON.stringify({ event: 'agent_memory', ...event })}\n`)
 }
 
 function createMemoryRuntime(config: NodeConfig, reporter: ErrorReporter): DependencyProbe | undefined {
@@ -211,7 +359,11 @@ function createMemoryRuntime(config: NodeConfig, reporter: ErrorReporter): Depen
     intervalMs: memory.consolidationIntervalMs,
     onError: (error) => reporter.capture(new Error(error.code), error),
   })
-  return createMemoryConsolidationRuntime({ engine, coordinator })
+  return createMemoryConsolidationRuntime({
+    engine,
+    coordinator,
+    onUnavailable: (error) => reporter.capture(new Error(error.code), error),
+  })
 }
 
 function createUploadMaintenanceRuntime(

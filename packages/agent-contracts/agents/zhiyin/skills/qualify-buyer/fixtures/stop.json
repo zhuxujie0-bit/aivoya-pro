@@ -2,24 +2,15 @@
   "status": "stopped",
   "skill_id": "zhiyin/qualify-buyer",
   "data": {
-    "reason_code": "insufficient_or_stale_evidence",
-    "summary": "Stopped qualify-buyer without side effects."
+    "reasonCode": "score_profile_not_applicable",
+    "summary": "Score profile binding does not apply to the requested qualification context."
   },
-  "evidence_refs": [
-    {
-      "id": "ev-stop-zhiyin-qualify-buyer",
-      "source_type": "human",
-      "source_id": "source-zhiyin-qualify-buyer",
-      "claim": "Evidence is insufficient to complete buyer_qualification.",
-      "captured_at": "2026-08-07T03:00:00Z",
-      "confidence": 0.45
-    }
-  ],
+  "evidence_refs": [],
   "telemetry": {
-    "duration_ms": 40,
+    "duration_ms": 0,
     "tool_calls": 0,
-    "model_version": "deterministic-or-configured",
-    "prompt_version": "1.0.0"
+    "model_version": "qualification-v2.1/2.1.0",
+    "prompt_version": "none/1"
   },
   "next_handoffs": []
 }

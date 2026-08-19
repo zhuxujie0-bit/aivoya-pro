@@ -74,7 +74,7 @@ export function EvidenceChip({ count, items = DEFAULT_EVIDENCE, className }: Evi
           <p className="text-body-sm font-semibold text-sand-900">证据溯源链</p>
           <p className="text-caption text-sand-500">AI 生成 · 可溯源 · 共 {n} 条来源</p>
         </div>
-        <div className="max-h-[320px] overflow-y-auto px-4 py-3">
+        <div data-lenis-prevent className="max-h-[320px] overflow-y-auto px-4 py-3">
           {items.slice(0, n).map((item, i) => {
             const Icon = TYPE_ICONS[item.type ?? 'pdf']
             return (

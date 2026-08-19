@@ -1,0 +1,20 @@
+{
+  "adapterId": "lieying.provider-response/1",
+  "fingerprint": "2e6305a2e34ef94f1f85d7f08b01edd04f98e793126b48a0e629ae4353cc7865",
+  "canonicalJson": {
+    "data": [
+      {
+        "id": "iy-1001",
+        "company_name": "Acme HVAC Supply",
+        "country": "United States",
+        "total_shipments": 38
+      },
+      {
+        "id": "iy-1002",
+        "company_name": "Pacific Trading Co",
+        "country": "United States",
+        "total_shipments": 12
+      }
+    ]
+  }
+}

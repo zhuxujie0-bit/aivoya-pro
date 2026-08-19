@@ -2,6 +2,103 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "zhiyin/score-buyer-opportunity output",
   "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" }
-  ]
+    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" },
+    {
+      "type": "object",
+      "allOf": [
+        {
+          "if": {
+            "properties": { "status": { "const": "completed" } },
+            "required": ["status"]
+          },
+          "then": {
+            "not": { "required": ["error"], "properties": { "error": {} } },
+            "properties": {
+              "data": { "$ref": "#/$defs/score_data" },
+              "evidence_refs": { "type": "array", "minItems": 1 },
+              "next_handoffs": {
+                "type": "array",
+                "const": ["zhiyin/qualify-buyer"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "status": { "const": "needs_review" } },
+            "required": ["status"]
+          },
+          "then": {
+            "not": { "required": ["error"], "properties": { "error": {} } },
+            "properties": {
+              "data": { "$ref": "#/$defs/score_data" },
+              "evidence_refs": { "type": "array", "minItems": 1 },
+              "next_handoffs": {
+                "type": "array",
+                "maxItems": 2,
+                "uniqueItems": true,
+                "items": { "enum": ["lieying/enrich-buyer-contacts", "lieying/verify-company-identity"] }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "status": { "const": "stopped" } },
+            "required": ["status"]
+          },
+          "then": {
+            "not": { "required": ["error"], "properties": { "error": {} } },
+            "properties": {
+              "data": { "$ref": "#/$defs/stopped_data" },
+              "evidence_refs": { "type": "array", "maxItems": 0 },
+              "next_handoffs": { "type": "array", "maxItems": 0 }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": { "status": { "const": "failed" } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "data": { "$ref": "#/$defs/failed_data" },
+              "evidence_refs": { "type": "array", "maxItems": 0 },
+              "next_handoffs": { "type": "array", "maxItems": 0 }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "score_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact", "summary"],
+      "properties": {
+        "artifact": { "$ref": "https://aivoya.local/agent-contracts/zhiyin-buyer-opportunity-score.schema.json" },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      }
+    },
+    "stopped_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reasonCode", "summary"],
+      "properties": {
+        "reasonCode": { "enum": ["no_usable_current_evidence", "critical_evidence_stale"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      }
+    },
+    "failed_data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reasonCode", "summary"],
+      "properties": {
+        "reasonCode": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 1000 }
+      }
+    }
+  }
 }

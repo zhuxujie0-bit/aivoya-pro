@@ -144,7 +144,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92vh] overflow-y-auto p-0 sm:max-w-[880px]">
+      <DialogContent data-lenis-prevent className="max-h-[92vh] overflow-y-auto p-0 sm:max-w-[880px]">
         <DialogTitle className="sr-only">新建多渠道触达活动</DialogTitle>
 
         {/* 步骤条 */}

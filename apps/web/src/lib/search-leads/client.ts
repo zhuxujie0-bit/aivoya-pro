@@ -138,6 +138,33 @@ export async function listTask3Leads(
   return requestTask3Api("/api/v1/leads", { method: "GET" }, config)
 }
 
+export interface RevealedSearchContact {
+  fullName?: string
+  title?: string
+  email?: string
+  phone?: string
+  linkedinUrl?: string
+  verificationStatus?: string
+}
+
+/** Reveal one contact's email on demand via Apollo (spends Apollo credits per call). */
+export async function revealSearchContact(
+  input: {
+    companyName?: string
+    companyDomain?: string
+    contactName?: string
+    title?: string
+    linkedinUrl?: string
+  },
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ contact?: RevealedSearchContact }>> {
+  return requestTask3Api("/api/v1/search-contacts/reveal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  }, config)
+}
+
 export async function verifyTask3Lead(
   leadId: string,
   config: Task3ClientConfig = {},

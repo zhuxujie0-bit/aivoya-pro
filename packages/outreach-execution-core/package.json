@@ -1,0 +1,20 @@
+{
+  "name": "@aivoya/outreach-execution-core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --config vite.config.test.ts",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@aivoya/contracts": "0.0.0",
+    "nodemailer": "^9.0.3"
+  },
+  "devDependencies": {
+    "@types/nodemailer": "^8.0.1"
+  }
+}

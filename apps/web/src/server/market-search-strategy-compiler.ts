@@ -61,6 +61,10 @@ export function compileMarketSearchStrategy(input: CompileMarketSearchStrategyIn
   const missingTypes = strategy.evidenceRequirements.requiredTypes.filter((type) => !distinctEvidenceRefs.some((id) => descriptors.get(id) === type))
   if (missingTypes.length > 0) throw new MarketSearchStrategyCompileError(`Strategy evidence types are missing: ${missingTypes.join(",")}`)
   if (!Number.isInteger(input.estimatedProviderCalls) || input.estimatedProviderCalls < 0 || input.estimatedProviderCalls > strategy.budgets.maxProviderCalls) throw new MarketSearchStrategyCompileError("Estimated provider calls exceed strategy budget")
+  const missingCapabilities = strategy.requiredCapabilities ?? []
+  if (missingCapabilities.length > 0) {
+    throw new MarketSearchStrategyCompileError(`Current search path cannot guarantee required strategy capabilities (${missingCapabilities.join(", ")}); route to downstream coarse screening or manual review`)
+  }
   const geographyCodes = unique(strategy.queryFamilies.flatMap((family) => family.geographyCodes))
   const terms = unique(strategy.queryFamilies.flatMap((family) => family.terms))
   const queryParts = [

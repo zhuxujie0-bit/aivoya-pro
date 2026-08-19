@@ -1,0 +1,45 @@
+{
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "lieying",
+    "agentRunId": "55555555-5555-4555-8555-555555555555",
+    "skillRunId": "66666666-6666-4666-8666-666666666666",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "idempotencyKey": "enrich-fixture",
+    "asOf": "2026-08-14T00:00:00.000Z"
+  },
+  "data": {
+    "verifiedCompanyArtifact": {
+      "artifactId": "verified-company-identity:5c9e57e609001f03d405e6e02e330837c57f8c16256f9290309177c323e93947",
+      "artifactType": "verified_company_identity",
+      "schemaVersion": "verified-company-identity/v1",
+      "version": "1.0.0",
+      "fingerprint": "5c9e57e609001f03d405e6e02e330837c57f8c16256f9290309177c323e93947",
+      "contentFingerprint": "3b992bd0d464051ace57eb01ee89d737f58b49555d4d2c9e7315d9806f59c83e",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "company-1",
+      "evidenceIds": [
+        "raw-discovery:39b46cce9db7f5b5bf2f6cf0c688b9e8e4bcb362261bdb95a279d8a672eba8d7"
+      ]
+    },
+    "companyDomain": "buyer.example",
+    "responseFixtureIds": [
+      "contact-response-1"
+    ]
+  },
+  "evidenceRefs": [
+    {
+      "id": "raw-discovery:39b46cce9db7f5b5bf2f6cf0c688b9e8e4bcb362261bdb95a279d8a672eba8d7",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "canonical_external",
+      "sourceType": "public_business",
+      "sourceId": "importyeti",
+      "claim": "Buyer listing.",
+      "capturedAt": "2026-08-13T00:00:00.000Z",
+      "confidence": 0.2,
+      "critical": false
+    }
+  ]
+}

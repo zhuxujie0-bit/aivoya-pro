@@ -225,7 +225,7 @@ export const AGENT_PROFILES: Record<AgentKey, AgentProfile> = {
     cannotDo: ['不可发送未经授权的内容', '不可突破设定的频率上限'],
     stats: [{ label: '今日任务', value: '386' }, { label: '已发送', value: '342' }, { label: '退信率', value: '0.4%' }],
     promptVersion: 'v2.4',
-    prompt: '你是「飞书」，Aivoya 触达执行 Agent。\n目标：在授权窗口内可靠完成多渠道发送。\n约束：\n1. 仅执行已授权批次\n2. LinkedIn 日互动 ≤ 40，Email 送达率优先\n3. 退信率 > 2% 自动暂停并通知人工',
+    prompt: '你是「拾节」，Aivoya 触达执行 Agent。\n目标：在授权窗口内可靠完成多渠道发送。\n约束：\n1. 仅执行已授权批次\n2. LinkedIn 日互动 ≤ 40，Email 送达率优先\n3. 退信率 > 2% 自动暂停并通知人工',
   },
   fupan: {
     dutyDetail: '归因分析各渠道触达效果，迭代回复率预测模型，并将结论回流给搜索、匹配与内容策略。',

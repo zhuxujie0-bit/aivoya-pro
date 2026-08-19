@@ -1,0 +1,57 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "lieying-enrich-stopped",
+  "agentId": "lieying",
+  "skillId": "lieying/enrich-buyer-contacts",
+  "moduleVersion": "lieying-agent-module/3",
+  "contractVersion": "lieying-runtime/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "lieying",
+    "agentRunId": "66666666-6666-4666-8666-666666666673",
+    "skillRunId": "77777777-7777-4777-8777-777777777783",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "idempotencyKey": "lieying-enrich-stopped",
+    "asOf": "2026-08-17T00:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "d992f95bf995b6e114153fd4e0f6168163e388540b1e2377a553ec1e2cb73923"
+  },
+  "artifacts": [
+    {
+      "id": "company-artifact-enrich-stopped",
+      "artifactType": "candidate_company",
+      "schemaVersion": "candidate-company/v1",
+      "version": "1.0.0",
+      "fingerprint": "ac33ca85a00515a5d975433dd69e59eb86f8896271e66b142ab6032de4852785",
+      "contentFingerprint": "b2e381fe2be57cd8d6a13384ddb0293fdf2a83c012866806c0c316b0ef06d8c9",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "candidate-company:ac33ca85a00515a5d975433dd69e59eb86f8896271e66b142ab6032de4852785",
+      "path": "artifacts/company-artifact.json"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "raw-discovery:e8d2af49284bfbac65ddfae33318ebffa58ff2a04298be69d2db2310bc874560",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "b026bc06d9ba1da069efba6dce27c4eaa570104d640d2c1c07603c56dd9c66ed",
+      "path": "evidence/raw-discovery-1.json"
+    }
+  ],
+  "sources": [],
+  "providerFixtures": [
+    {
+      "id": "contact-response-global-parts",
+      "adapterId": "lieying.contact-response/1",
+      "path": "providers/contact-response.json",
+      "fingerprint": "a12329d5e2b3970bbaaac1a13809b31d76a458ad45caf15eb93357a2ee712fc9"
+    }
+  ],
+  "output": {
+    "identity": "lieying-enrich-stopped-output",
+    "idempotencyFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  }
+}

@@ -1,0 +1,158 @@
+{
+  "artifactId": "verified-company-identity:18d20fdb75b0ab9f",
+  "artifactType": "verified_company_identity",
+  "schemaVersion": "verified-company-identity/v1",
+  "version": "1.0.0",
+  "fingerprint": "18d20fdb75b0ab9f435edeacbddf8bd835fd9ef1f8ae3e32faa4a894a1a18ede",
+  "contentFingerprint": "18d20fdb75b0ab9f435edeacbddf8bd835fd9ef1f8ae3e32faa4a894a1a18ede",
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "entityId": "company-1",
+  "canonicalJson": {
+    "candidateId": "candidate-1",
+    "candidateFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "discoveryRunId": "discovery-run-1",
+    "resolvedCompanyId": "company-1",
+    "evaluatedAt": "2026-08-12T00:00:00.000Z",
+    "scoringModelVersion": "qualification-v2.1/2.1.0",
+    "scoringModelFingerprint": "83a8e56d3168bd2067486ff22a71e98b246b63daa2d1508bad03c2a382556be7",
+    "evaluation": {
+      "identityStrength": 100,
+      "evidenceCoverage": 100,
+      "evidenceConfidence": 90,
+      "components": [
+        {
+          "key": "provider_identifiers",
+          "state": "OBSERVED",
+          "score": 15,
+          "maxScore": 15,
+          "coverage": 100,
+          "confidence": 90,
+          "evidenceRefs": [
+            "ev-1"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Stable provider identifiers."
+        },
+        {
+          "key": "name_agreement",
+          "state": "OBSERVED",
+          "score": 10,
+          "maxScore": 10,
+          "coverage": 100,
+          "confidence": 90,
+          "evidenceRefs": [
+            "ev-1"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Company name agreement."
+        },
+        {
+          "key": "domain_agreement",
+          "state": "OBSERVED",
+          "score": 20,
+          "maxScore": 20,
+          "coverage": 100,
+          "confidence": 90,
+          "evidenceRefs": [
+            "ev-1"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Company domain agreement."
+        },
+        {
+          "key": "phone_agreement",
+          "state": "OBSERVED",
+          "score": 10,
+          "maxScore": 10,
+          "coverage": 100,
+          "confidence": 90,
+          "evidenceRefs": [
+            "ev-1"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Company phone agreement."
+        },
+        {
+          "key": "address_agreement",
+          "state": "OBSERVED",
+          "score": 10,
+          "maxScore": 10,
+          "coverage": 100,
+          "confidence": 90,
+          "evidenceRefs": [
+            "ev-1"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Company address agreement."
+        },
+        {
+          "key": "geography_agreement",
+          "state": "OBSERVED",
+          "score": 5,
+          "maxScore": 5,
+          "coverage": 100,
+          "confidence": 90,
+          "evidenceRefs": [
+            "ev-1"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Company geography agreement."
+        },
+        {
+          "key": "operating_status",
+          "state": "OBSERVED",
+          "score": 15,
+          "maxScore": 15,
+          "coverage": 100,
+          "confidence": 90,
+          "evidenceRefs": [
+            "ev-1"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Stored operating status."
+        },
+        {
+          "key": "website_ownership",
+          "state": "OBSERVED",
+          "score": 10,
+          "maxScore": 10,
+          "coverage": 100,
+          "confidence": 90,
+          "evidenceRefs": [
+            "ev-1"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Stored website ownership verification."
+        },
+        {
+          "key": "business_category",
+          "state": "OBSERVED",
+          "score": 5,
+          "maxScore": 5,
+          "coverage": 100,
+          "confidence": 90,
+          "evidenceRefs": [
+            "ev-1"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Company business category."
+        }
+      ],
+      "conflicts": [],
+      "evidenceGaps": [],
+      "supportingEvidenceIds": [
+        "ev-1"
+      ],
+      "ignoredEvidenceIds": [],
+      "unmappedFacts": [],
+      "warnings": []
+    },
+    "verificationState": "VERIFIED",
+    "evidenceIds": [
+      "ev-1"
+    ]
+  },
+  "evidenceIds": [
+    "ev-1"
+  ]
+}

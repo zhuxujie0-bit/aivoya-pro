@@ -60,6 +60,8 @@ export interface MemoryRepository {
   findSources(context: MemoryAccessContext, bankId: string, externalMemoryIds: readonly string[]): Promise<Array<{
     externalMemoryId: string
     recordId: string
+    sourceEventId?: string
+    evidenceRefs: readonly string[]
   }>>
   invalidate(context: MemoryAccessContext, id: string, reason: string): Promise<MemoryRecord>
   appendFeedback(context: MemoryAccessContext, input: RepositoryFeedbackInput): Promise<{ id: string }>
@@ -101,8 +103,14 @@ export class PrismaMemoryRepository implements MemoryRepository {
   }
 
   findSources(context: MemoryAccessContext, bankId: string, externalMemoryIds: readonly string[]) {
-    return withAgentMemoryTransaction(transactionContext(context), (tx) =>
-      this.store.findSources(tx, bankId, externalMemoryIds))
+    return withAgentMemoryTransaction(transactionContext(context), async (tx) => {
+      const sources = await this.store.findSources(tx, bankId, externalMemoryIds)
+      return sources.map((source) => ({
+        externalMemoryId: source.externalMemoryId,
+        recordId: source.recordId,
+        ...provenance(source.metadata),
+      }))
+    })
   }
 
   async invalidate(context: MemoryAccessContext, id: string, reason: string) {
@@ -188,4 +196,16 @@ function mapRecord(record: {
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function provenance(metadata: unknown): { sourceEventId?: string; evidenceRefs: readonly string[] } {
+  if (!isRecord(metadata)) return { evidenceRefs: [] }
+  const sourceEventId = typeof metadata.sourceEventId === 'string' ? metadata.sourceEventId : undefined
+  const evidenceRefs = Array.isArray(metadata.evidenceRefs)
+    ? metadata.evidenceRefs.filter((value): value is string => typeof value === 'string')
+    : []
+  return {
+    ...(sourceEventId === undefined ? {} : { sourceEventId }),
+    evidenceRefs,
+  }
 }

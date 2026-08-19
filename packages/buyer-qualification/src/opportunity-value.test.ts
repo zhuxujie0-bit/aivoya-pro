@@ -246,4 +246,23 @@ describe('opportunity value ranges', () => {
       resolveOpportunityValueRanges(first).inputFingerprint,
     )
   })
+
+  it('uses explicit UTF-16 ordering for mixed-case and non-ASCII evidence ids', () => {
+    const input = baseInput()
+    input.evidence = [
+      evidence('😀'),
+      evidence('中'),
+      evidence('é'),
+      evidence('a'),
+      evidence('A'),
+    ]
+    input.assertions = {}
+
+    // This is the precomputed canonical input fingerprint for the required
+    // UTF-16 code-unit order: A, a, é, 中, 😀.  The old localeCompare path
+    // produces a different fingerprint on the same host.
+    expect(resolveOpportunityValueRanges(input).inputFingerprint).toBe(
+      '2209005fd7b82e2bfaad047989703165296342ab0a122ed2a5e5b86df2530f8f',
+    )
+  })
 })

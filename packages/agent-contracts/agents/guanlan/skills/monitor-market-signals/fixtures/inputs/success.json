@@ -1,0 +1,13 @@
+{
+  "context": { "tenant_id": "tenant-acme", "actor_id": "fixture-actor", "workflow_run_id": "fixture-workflow", "skill_run_id": "fixture-monitor-success", "product_profile_version": "seller-profile/rev-A", "idempotency_key": "fixture-monitor-success-input", "as_of": "2026-08-10T08:00:00Z" },
+  "data": {
+    "profile_ref": { "artifact_id": "profile-ref-1", "artifact_type": "product_qualification_profile_ref", "schema_version": "product-qualification-profile-v2-2/1", "tenant_id": "tenant-acme", "product_id": "product-industrial-pumps", "entity_id": "product-industrial-pumps", "version": "seller-profile/rev-A", "fingerprint": "aba618aecae6c35c14e67614dda992115719ec90ce5fe2134ddfe83cbfa7b4bb", "content_fingerprint": "aba618aecae6c35c14e67614dda992115719ec90ce5fe2134ddfe83cbfa7b4bb" },
+    "market_brief_ref": { "artifact_id": "market-brief-1", "artifact_type": "market_brief", "schema_version": "market-brief/v1", "tenant_id": "tenant-acme", "product_id": "product-industrial-pumps", "entity_id": "product-industrial-pumps", "version": "market-brief/1.0.0", "fingerprint": "171e581790f84ee4e22265b35a6b00edf2558a8f36f49662c8099478487cc157", "content_fingerprint": "171e581790f84ee4e22265b35a6b00edf2558a8f36f49662c8099478487cc157" },
+    "search_strategy_ref": { "artifact_id": "search-strategy-1", "artifact_type": "buyer_search_strategy", "schema_version": "buyer-search-strategy/v1", "tenant_id": "tenant-acme", "product_id": "product-industrial-pumps", "entity_id": "product-industrial-pumps", "version": "buyer-search-strategy/1.0.0", "fingerprint": "860dca31eb85b024e5cb7bc7a93b7763eb230f470e95aec0a94da1c9eb452664", "content_fingerprint": "860dca31eb85b024e5cb7bc7a93b7763eb230f470e95aec0a94da1c9eb452664" },
+    "signals": [],
+    "materiality_policy": { "minimum_score": 0.7 },
+    "market_evidence": [],
+    "evidence_refs": []
+  },
+  "evidence_refs": []
+}

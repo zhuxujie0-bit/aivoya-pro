@@ -202,7 +202,7 @@ function normalizeEvidence(
       observedAt: observedAt.toISOString(),
       ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}),
     }
-  }).sort((left, right) => left.id.localeCompare(right.id))
+  }).sort((left, right) => compareUtf16CodeUnits(left.id, right.id))
 }
 
 function normalizeAssertions(
@@ -420,7 +420,11 @@ function basisKey(basis: OpportunityValueBasis): string {
 }
 
 function compareAssertions(left: NormalizedAssertion, right: NormalizedAssertion): number {
-  return canonicalJson(left).localeCompare(canonicalJson(right))
+  return compareUtf16CodeUnits(canonicalJson(left), canonicalJson(right))
+}
+
+function compareUtf16CodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
 }
 
 function parseDateTime(value: string, label: string): Date {
@@ -459,11 +463,11 @@ function duplicates(values: readonly string[]): string[] {
     if (seen.has(value)) repeated.add(value)
     seen.add(value)
   }
-  return [...repeated].sort()
+  return [...repeated].sort(compareUtf16CodeUnits)
 }
 
 function uniqueSorted(values: readonly string[]): string[] {
-  return [...new Set(values.map((value) => value.trim()).filter(Boolean))].sort()
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))].sort(compareUtf16CodeUnits)
 }
 
 function canonicalJson(value: unknown): string {

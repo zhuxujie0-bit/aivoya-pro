@@ -1,20 +1,16 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TeamSection } from './TeamSection'
-
-const crmApi = vi.hoisted(() => ({
-  createWorkspaceMember: vi.fn(),
-  listWorkspaceMembers: vi.fn(),
-}))
-
-vi.mock('@/lib/crm/client', () => crmApi)
+import { createSubAccount } from '@/lib/team/sub-account-store'
+import { ownerSession, setSession, type WorkspaceSession } from '@/lib/team/session'
+import { SUB_ACCOUNT_LIMIT } from '@/lib/team/workspace-access'
 
 beforeEach(() => {
+  window.localStorage.clear()
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: false,
     media: query,
@@ -34,27 +30,6 @@ beforeEach(() => {
     takeRecords(): IntersectionObserverEntry[] { return [] }
     unobserve() {}
   }
-  crmApi.listWorkspaceMembers.mockResolvedValue({
-    ok: true,
-    members: [
-      {
-        id: 'member-1',
-        email: 'owner@example.com',
-        displayName: 'Real Owner',
-        role: 'admin',
-        status: 'active',
-        createdAt: '2026-07-30T10:00:00.000Z',
-      },
-      {
-        id: 'member-2',
-        email: 'sales@example.com',
-        displayName: 'Real Sales',
-        role: 'member',
-        status: 'active',
-        createdAt: '2026-07-30T11:00:00.000Z',
-      },
-    ],
-  })
 })
 
 afterEach(() => {
@@ -62,51 +37,55 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-describe('Team Settings persisted member data', () => {
-  it('fails closed without requesting members anonymously and preserves the empty table presentation', async () => {
+const MEMBER_SESSION: WorkspaceSession = {
+  userId: 'sub-rep@example.com',
+  email: 'rep@example.com',
+  displayName: 'Rep',
+  role: 'member',
+  functions: ['leads'],
+}
+
+describe('TeamSection sub-account management', () => {
+  it('lets an admin create a sub-account that appears in the table', async () => {
+    setSession(ownerSession())
+    const user = userEvent.setup()
     render(<TeamSection />)
-    await act(async () => undefined)
 
-    expect(crmApi.listWorkspaceMembers).not.toHaveBeenCalled()
-    expect(screen.getByText('0 名成员 · 角色决定可见模块与授权范围')).toBeTruthy()
-    expect(screen.queryByText('Real Owner')).toBeNull()
-    expect(screen.queryByText('Real Sales')).toBeNull()
-    expect(screen.queryByText('张睿')).toBeNull()
-    expect(screen.queryByText('李牧')).toBeNull()
+    expect(screen.getByText(`0/${SUB_ACCOUNT_LIMIT} 个子账号 · 管理员可分配可用功能`)).toBeTruthy()
 
+    await user.click(screen.getByRole('button', { name: '新建子账号' }))
+    await user.type(screen.getByPlaceholderText('王珂'), '王珂')
+    await user.type(screen.getByPlaceholderText('name@jingcheng-auto.com'), 'wangke@jingcheng-auto.com')
+    await user.click(screen.getByRole('button', { name: '创建子账号' }))
+
+    await waitFor(() => expect(screen.getByText('wangke@jingcheng-auto.com')).toBeTruthy())
+    expect(screen.getByText(`1/${SUB_ACCOUNT_LIMIT} 个子账号 · 管理员可分配可用功能`)).toBeTruthy()
+    // Default granted functions render as chips.
     const table = screen.getByRole('table')
-    expect(within(table).getAllByRole('columnheader').map((header) => header.textContent)).toEqual([
-      '成员',
-      '角色',
-      '权限范围',
-      '最近活跃',
-      '操作',
-    ])
-    expect(screen.getByRole('button', { name: '邀请成员' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: '管理停用策略' })).toBeTruthy()
+    expect(within(table).getByText('线索池')).toBeTruthy()
+    expect(within(table).getByText('统一回复')).toBeTruthy()
   })
 
-  it('does not provision a member when the existing invitation form lacks a display name', async () => {
-    const success = vi.spyOn(toast, 'success')
-    const user = userEvent.setup()
+  it('disables creation once the 10 sub-account limit is reached', () => {
+    setSession(ownerSession())
+    for (let i = 0; i < SUB_ACCOUNT_LIMIT; i += 1) {
+      createSubAccount({ email: `member-${i}@example.com`, displayName: `Member ${i}` })
+    }
     render(<TeamSection />)
 
-    await user.click(screen.getByRole('button', { name: '邀请成员' }))
-    await user.type(screen.getByPlaceholderText('name@jingcheng-auto.com'), 'new@example.com')
-    await user.click(screen.getByRole('button', { name: '发送邀请' }))
-
-    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
-    expect(crmApi.createWorkspaceMember).not.toHaveBeenCalled()
-    expect(success).not.toHaveBeenCalled()
+    expect(screen.getByText(`${SUB_ACCOUNT_LIMIT}/${SUB_ACCOUNT_LIMIT} 个子账号 · 管理员可分配可用功能`)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '新建子账号' })).toHaveProperty('disabled', true)
   })
 
-  it('does not report durable success for member actions that lack required transfer inputs', async () => {
-    const success = vi.spyOn(toast, 'success')
-    const user = userEvent.setup()
+  it('is read-only for a non-admin session', () => {
+    setSession(MEMBER_SESSION)
+    createSubAccount({ email: 'peer@example.com', displayName: 'Peer' })
     render(<TeamSection />)
 
-    await user.click(screen.getByRole('button', { name: '管理停用策略' }))
-
-    expect(success).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '新建子账号' })).toBeNull()
+    expect(screen.getByText('仅管理员可管理')).toBeTruthy()
+    // Sub-accounts are still visible, but no management actions render.
+    expect(screen.getByText('peer@example.com')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '编辑功能' })).toBeNull()
   })
 })

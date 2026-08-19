@@ -15,7 +15,16 @@ import {
   type LlmProvider,
   type ObjectStorageProvider,
 } from '@aivoya/provider-sdk'
+import type { ContextPack } from '@aivoya/memory'
+import { createHash, randomUUID } from 'node:crypto'
 
+import { CORE_AGENTS } from '../agents/agent-catalog.js'
+import type { AgentMemoryRuntime } from '../agents/agent-memory-runtime.js'
+import type { AgentRunPipeline } from '../agents/agent-run-pipeline.js'
+import {
+  XIWEI_MEMORY_PROFILE_DIGEST,
+  XIWEI_MEMORY_PROFILE_VERSION,
+} from '../agents/xiwei-memory-registration.js'
 import { DocumentExtractorRegistry } from '../extractors/extractor-registry.js'
 import {
   DocumentExtractionError,
@@ -46,7 +55,11 @@ type ModelEntry = Readonly<{
   confidence: number
   evidence: readonly ModelEvidence[]
 }>
-type ModelExtraction = Readonly<{ entries: readonly ModelEntry[] }>
+type XiweiDecisionTrace = NonNullable<ProductParseJobProcessorResult['decisionTrace']>[number]
+type ModelExtraction = Readonly<{
+  entries: readonly ModelEntry[]
+  decisionTrace: readonly XiweiDecisionTrace[]
+}>
 
 type ParseSource = Readonly<{
   id: string
@@ -75,6 +88,8 @@ export type ProductParseProcessorDependencies = Readonly<{
   knowledgeStore?: KnowledgeCommitter
   runTransaction?: TransactionRunner
   afterProviderResultBeforeCommit?: () => Promise<void>
+  memoryRuntime?: Pick<AgentMemoryRuntime, 'prepare'>
+  runPipeline?: Pick<AgentRunPipeline, 'start' | 'captureContext' | 'complete' | 'load'>
 }>
 
 export class ProductParseProcessor implements JobProcessor {
@@ -84,6 +99,8 @@ export class ProductParseProcessor implements JobProcessor {
   private readonly knowledgeStore: KnowledgeCommitter
   private readonly runTransaction: TransactionRunner
   private readonly afterProviderResultBeforeCommit: () => Promise<void>
+  private readonly memoryRuntime: Pick<AgentMemoryRuntime, 'prepare'> | undefined
+  private readonly runPipeline: Pick<AgentRunPipeline, 'start' | 'captureContext' | 'complete' | 'load'> | undefined
 
   constructor(dependencies: ProductParseProcessorDependencies) {
     this.storage = dependencies.storage
@@ -93,6 +110,8 @@ export class ProductParseProcessor implements JobProcessor {
     this.runTransaction = dependencies.runTransaction ?? withTenantTransaction
     this.afterProviderResultBeforeCommit = dependencies.afterProviderResultBeforeCommit
       ?? (async () => undefined)
+    this.memoryRuntime = dependencies.memoryRuntime
+    this.runPipeline = dependencies.runPipeline
   }
 
   async execute(rawInput: unknown, context: ProcessorContext): Promise<ProductParseProcessorResult> {
@@ -101,6 +120,7 @@ export class ProductParseProcessor implements JobProcessor {
 
     const systemContext = transactionContext(context, SYSTEM_ACTOR_ID)
     let source: ParseSource | undefined
+    let agentRun: Awaited<ReturnType<NonNullable<typeof this.runPipeline>['start']>> | undefined
     try {
       source = await this.runTransaction(systemContext, async (tx) => {
         const found = await tx.parseJob.findUnique({
@@ -117,6 +137,32 @@ export class ProductParseProcessor implements JobProcessor {
         })
         return found
       })
+      if (this.runPipeline) {
+        const runKey = jobRunKey(context)
+        try {
+          agentRun = await this.runPipeline.load(runKey, context.tenantId) ?? await this.runPipeline.start({
+            id: randomUUID(), tenantId: context.tenantId, agentId: CORE_AGENTS.xiwei.id,
+            actorId: source.requestedById, runKey, chainId: context.jobId,
+            jobId: context.jobId, jobGeneration: context.generation,
+            jobAttemptNumber: context.attemptNumber, taskId: context.jobId,
+            entityType: 'product', entityId: source.productId,
+            goal: 'Extract evidence-grounded product knowledge from the current product document.',
+            profileVersion: XIWEI_MEMORY_PROFILE_VERSION,
+            profileDigest: XIWEI_MEMORY_PROFILE_DIGEST,
+            tuningVersion: '1.0.0', runtimeVersion: 'agent-run-journal-v1', startedAt: new Date(),
+            inputRefs: [{
+              kind: 'product-file', id: source.productFileId,
+              contentHash: hashReference({
+                objectKey: source.productFile.objectKey, mimeType: source.productFile.mimeType,
+                status: source.productFile.status,
+              }),
+              capturedAt: new Date().toISOString(),
+            }],
+          })
+        } catch {
+          // Run journaling is an observability boundary and cannot block product parsing.
+        }
+      }
 
       context.signal.throwIfAborted()
       await context.reportProgress(5)
@@ -134,12 +180,21 @@ export class ProductParseProcessor implements JobProcessor {
       if (document.segments.length === 0) invalidEvidence()
 
       await context.reportProgress(45)
-      const completionInput = structuredCompletionInput(source.product, document.segments)
+      const memory = await this.prepareMemory(source, document.segments, context)
+      if (agentRun) {
+        try {
+          await this.runPipeline!.captureContext(agentRun, memory)
+        } catch {
+          // Context capture degrades independently from the business task.
+        }
+      }
+      const completionInput = structuredCompletionInput(source.product, document.segments, memory)
       await context.reportProgress(60)
       const completion = await this.llm.completeStructured(completionInput, providerContext)
 
       await context.reportProgress(85)
       const modelExtraction = parseModelExtraction(completion.value)
+      validateDecisionTrace(modelExtraction.decisionTrace, memory, document.segments)
       const entries = groundedEntries(modelExtraction, document.segments)
 
       await this.afterProviderResultBeforeCommit()
@@ -156,13 +211,28 @@ export class ProductParseProcessor implements JobProcessor {
           parseJobId: source!.id,
           productId: source!.productId,
           productFileId: source!.productFileId,
+          ...(agentRun === undefined ? {} : { sourceAgentRunId: agentRun.id }),
           entries,
         })
         context.signal.throwIfAborted()
         return result
       })
+      if (agentRun) {
+        await this.safeCompleteRun(agentRun, {
+          status: 'SUCCEEDED', outcome: 'SUCCESS', signals: {},
+          outputRefs: [{
+            kind: 'product', id: committed.productId,
+            contentHash: hashReference({
+              productId: committed.productId, productFileId: committed.productFileId,
+              knowledgeVersionCount: committed.knowledgeVersionCount,
+            }),
+            capturedAt: new Date().toISOString(),
+          }],
+        })
+      }
       return {
         type: 'product.parse.v1',
+        ...(modelExtraction.decisionTrace.length === 0 ? {} : { decisionTrace: modelExtraction.decisionTrace }),
         payload: {
           productId: committed.productId,
           productFileId: committed.productFileId,
@@ -174,8 +244,49 @@ export class ProductParseProcessor implements JobProcessor {
       if (source && shouldMarkFailed(normalized, context)) {
         await this.markFailed(transactionContext(context, source.requestedById), source.productFileId, context)
       }
+      if (agentRun) {
+        await this.safeCompleteRun(agentRun, {
+          status: 'FAILED', outcome: 'FAILURE', outputRefs: [], signals: {},
+          error: safeRunError(normalized),
+        })
+      }
       throw normalized
     }
+  }
+
+  private async safeCompleteRun(
+    run: Awaited<ReturnType<NonNullable<typeof this.runPipeline>['start']>>,
+    terminal: Parameters<AgentRunPipeline['complete']>[1],
+  ): Promise<void> {
+    try {
+      await this.runPipeline?.complete(run, terminal)
+    } catch {
+      // Journal/Reflection is post-run observability and cannot replace business success or failure.
+    }
+  }
+
+  private prepareMemory(
+    source: ParseSource,
+    segments: readonly ExtractedSegment[],
+    context: ProcessorContext,
+  ): Promise<ContextPack> {
+    if (!this.memoryRuntime) {
+      return Promise.resolve(emptyContextPack(source, context))
+    }
+    return this.memoryRuntime.prepare({
+      tenantId: context.tenantId,
+      agentId: CORE_AGENTS.xiwei.id,
+      actorId: source.requestedById,
+      requestId: context.jobId,
+      taskId: context.jobId,
+      entity: { type: 'product', id: source.productId },
+      goal: 'Extract evidence-grounded product knowledge from the current product document.',
+      query: [source.product.name, source.product.description, ...segments.slice(0, 20).map(({ text }) => text)]
+        .filter(Boolean).join('\n').slice(0, 4_000),
+      workingMemory: ['Only current-document segment IDs are valid citations for product conclusions.'],
+      maxTokens: 2_048,
+      maxMemoryItems: 8,
+    })
   }
 
   private async markFailed(
@@ -191,6 +302,23 @@ export class ProductParseProcessor implements JobProcessor {
       })
     })
   }
+}
+
+function jobRunKey(context: ProcessorContext): string {
+  return `job:${context.jobId}:${context.generation}:${context.attemptNumber}`
+}
+
+function hashReference(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex')
+}
+
+function safeRunError(value: unknown): Readonly<{ code: string; message: string }> {
+  if (value instanceof JobExecutionError
+    || value instanceof LlmProviderError || value instanceof StorageProviderError
+    || value instanceof KnowledgeStoreError) {
+    return { code: value.code, message: value.message.slice(0, 1_000) }
+  }
+  return { code: 'UNEXPECTED_JOB_ERROR', message: 'Job execution failed' }
 }
 
 function transactionContext(context: ProcessorContext, actorId: string): TenantTransactionContext {
@@ -226,14 +354,21 @@ function validateSource(source: ParseSource | null, context: ProcessorContext): 
 function structuredCompletionInput(
   product: ParseSource['product'],
   segments: readonly ExtractedSegment[],
+  memory: ContextPack,
 ) {
+  const recalled = uniqueSourceMemories(memory.memories)
   return {
     schemaName: 'product_knowledge_extraction_v1',
-    jsonSchema: KNOWLEDGE_EXTRACTION_JSON_SCHEMA,
+    jsonSchema: knowledgeExtractionSchema(recalled.map(({ sourceRecordId }) => sourceRecordId)),
     messages: [
       {
         role: 'system' as const,
-        content: 'Extract only product knowledge grounded in the supplied segments. Cite every entry with one or more segment IDs.',
+        content: [
+          'Extract only product knowledge grounded in currentEvidenceSegments.',
+          'Cite every entry with one or more current segment IDs.',
+          'Historical Experience may change which checks you perform, but it is never Evidence and must never supply a product value.',
+          'Report only bounded decisionTrace checks; do not provide chain-of-thought.',
+        ].join(' '),
       },
       {
         role: 'user' as const,
@@ -242,7 +377,12 @@ function structuredCompletionInput(
             name: product.name,
             description: product.description?.slice(0, 4000) ?? null,
           },
-          segments: segments.map(({ id, text }) => ({ id, text })),
+          currentEvidenceSegments: segments.map(({ id, text }) => ({ id, text })),
+          historicalExperienceGuidance: recalled.map((item) => ({
+            memoryId: item.sourceRecordId,
+            sourceEventId: item.sourceEventId ?? null,
+            guidance: item.text,
+          })),
         }),
       },
     ],
@@ -253,7 +393,7 @@ function structuredCompletionInput(
 const KNOWLEDGE_EXTRACTION_JSON_SCHEMA = Object.freeze({
   type: 'object',
   additionalProperties: false,
-  required: ['entries'],
+  required: ['entries', 'decisionTrace'],
   properties: {
     entries: {
       type: 'array',
@@ -285,11 +425,58 @@ const KNOWLEDGE_EXTRACTION_JSON_SCHEMA = Object.freeze({
         },
       },
     },
+    decisionTrace: {
+      type: 'array',
+      maxItems: 100,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['kind', 'field', 'appliedMemoryIds', 'evidenceSegmentIds', 'outcome'],
+        properties: {
+          kind: { type: 'string', enum: ['TOLERANCE_EVIDENCE_CONFIRMATION'] },
+          field: { type: 'string', minLength: 1, maxLength: 240 },
+          appliedMemoryIds: {
+            type: 'array', minItems: 1, maxItems: 20,
+            items: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },
+          },
+          evidenceSegmentIds: {
+            type: 'array', minItems: 1, maxItems: 100,
+            items: { type: 'string', pattern: '^segment-[0-9]{6}$' },
+          },
+          outcome: { type: 'string', enum: ['CONFIRMED', 'UNCONFIRMED'] },
+        },
+      },
+    },
   },
 })
 
+function knowledgeExtractionSchema(memoryIds: readonly string[]) {
+  return {
+    ...KNOWLEDGE_EXTRACTION_JSON_SCHEMA,
+    properties: {
+      ...KNOWLEDGE_EXTRACTION_JSON_SCHEMA.properties,
+      decisionTrace: {
+        ...KNOWLEDGE_EXTRACTION_JSON_SCHEMA.properties.decisionTrace,
+        maxItems: memoryIds.length === 0 ? 0 : Math.min(memoryIds.length, 100),
+        items: {
+          ...KNOWLEDGE_EXTRACTION_JSON_SCHEMA.properties.decisionTrace.items,
+          properties: {
+            ...KNOWLEDGE_EXTRACTION_JSON_SCHEMA.properties.decisionTrace.items.properties,
+            appliedMemoryIds: {
+              ...KNOWLEDGE_EXTRACTION_JSON_SCHEMA.properties.decisionTrace.items.properties.appliedMemoryIds,
+              items: { type: 'string', enum: [...memoryIds] },
+            },
+          },
+        },
+      },
+    },
+  }
+}
+
 function parseModelExtraction(value: unknown): ModelExtraction {
-  if (!isRecord(value) || !hasExactKeys(value, ['entries']) || !Array.isArray(value.entries)
+  if (!isRecord(value)
+    || (!hasExactKeys(value, ['entries']) && !hasExactKeys(value, ['entries', 'decisionTrace']))
+    || !Array.isArray(value.entries)
     || value.entries.length < 1 || value.entries.length > 1000) invalidEvidence()
   const entries = value.entries.map((candidate): ModelEntry => {
     if (!isRecord(candidate)) invalidEvidence()
@@ -315,7 +502,43 @@ function parseModelExtraction(value: unknown): ModelExtraction {
       evidence,
     }
   })
-  return { entries }
+  const decisionTrace = value.decisionTrace === undefined
+    ? []
+    : parseDecisionTrace(value.decisionTrace)
+  return { entries, decisionTrace }
+}
+
+function parseDecisionTrace(value: unknown): readonly XiweiDecisionTrace[] {
+  if (!Array.isArray(value) || value.length > 100) invalidEvidence()
+  return value.map((candidate): XiweiDecisionTrace => {
+    if (!isRecord(candidate)
+      || !hasExactKeys(candidate, ['kind', 'field', 'appliedMemoryIds', 'evidenceSegmentIds', 'outcome'])
+      || candidate.kind !== 'TOLERANCE_EVIDENCE_CONFIRMATION'
+      || typeof candidate.field !== 'string' || candidate.field.trim().length < 1 || candidate.field.trim().length > 240
+      || !stringArray(candidate.appliedMemoryIds, 1, 20)
+      || !stringArray(candidate.evidenceSegmentIds, 1, 100)
+      || (candidate.outcome !== 'CONFIRMED' && candidate.outcome !== 'UNCONFIRMED')) invalidEvidence()
+    return {
+      kind: candidate.kind,
+      field: candidate.field.trim(),
+      appliedMemoryIds: candidate.appliedMemoryIds,
+      evidenceSegmentIds: candidate.evidenceSegmentIds,
+      outcome: candidate.outcome,
+    }
+  })
+}
+
+function validateDecisionTrace(
+  trace: readonly XiweiDecisionTrace[],
+  memory: ContextPack,
+  segments: readonly ExtractedSegment[],
+): void {
+  const availableMemories = new Set(memory.memories.map(({ sourceRecordId }) => sourceRecordId))
+  const currentSegments = new Set(segments.map(({ id }) => id))
+  for (const check of trace) {
+    if (check.appliedMemoryIds.some((id) => !availableMemories.has(id))
+      || check.evidenceSegmentIds.some((id) => !currentSegments.has(id))) invalidEvidence()
+  }
 }
 
 function groundedEntries(
@@ -391,4 +614,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
   const keys = Object.keys(value)
   return keys.length === expected.length && expected.every((key) => Object.hasOwn(value, key))
+}
+
+function stringArray(value: unknown, minimum: number, maximum: number): value is string[] {
+  return Array.isArray(value) && value.length >= minimum && value.length <= maximum
+    && value.every((item) => typeof item === 'string' && item.trim().length > 0)
+}
+
+function uniqueSourceMemories(memories: ContextPack['memories']): ContextPack['memories'] {
+  const bySource = new Map<string, ContextPack['memories'][number]>()
+  for (const memory of memories) {
+    const existing = bySource.get(memory.sourceRecordId)
+    if (!existing || existing.score < memory.score) bySource.set(memory.sourceRecordId, memory)
+  }
+  return [...bySource.values()]
+}
+
+function emptyContextPack(source: ParseSource, context: ProcessorContext): ContextPack {
+  return {
+    tenantId: context.tenantId,
+    agentId: CORE_AGENTS.xiwei.id,
+    taskId: context.jobId,
+    entity: { type: 'product', id: source.productId },
+    goal: 'Extract evidence-grounded product knowledge from the current product document.',
+    workingMemory: ['Only current-document segment IDs are valid citations for product conclusions.'],
+    businessFacts: [],
+    memories: [],
+    estimatedTokens: 64,
+    maxTokens: 2_048,
+  }
 }

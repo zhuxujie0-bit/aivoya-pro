@@ -141,6 +141,61 @@ describe('DefaultMemoryGateway', () => {
     expect(pack.businessFacts.length).toBeGreaterThan(0)
     expect(pack.businessFacts[0]?.id).toBe('fact-0')
   })
+
+  it('degrades build_context to business facts when Hindsight is unavailable', async () => {
+    const repository = new TestMemoryRepository()
+    const engine = new TestMemoryEngine()
+    engine.failRecall = true
+    const gateway = new DefaultMemoryGateway({
+      repository,
+      engine,
+      router: new MemoryBankRouter(),
+      businessFacts: new StaticBusinessFacts([{
+        id: 'verified-fact', kind: 'EVIDENCE', text: 'Verified business truth remains available.',
+        evidenceRefs: ['evidence-1'], priority: 100,
+      }]),
+    })
+
+    await expect(gateway.build_context(context('task-two'), {
+      taskId: 'task-two', goal: 'Continue safely from business facts.', maxTokens: 256,
+    })).resolves.toMatchObject({
+      businessFacts: [expect.objectContaining({ id: 'verified-fact' })],
+      memories: [],
+    })
+  })
+
+  it('admits only traceable recall and maps observations through their source facts', async () => {
+    const repository = new TestMemoryRepository()
+    const engine = new TestMemoryEngine()
+    const gateway = gatewayWith(repository, engine)
+    const recorded = await gateway.record_experience(context('task-one'), experience({
+      content: 'A sourced experience supports the learned observation used by the next task.',
+      sourceEventId: '55555555-5555-4555-8555-555555555555',
+      evidenceRefs: ['knowledge-evidence:evidence-1'],
+    }))
+    const record = repository.records.get(recorded.id)!
+    const sourceFactId = record.externalMemoryIds[0]!
+    engine.items.set(record.bankId, [
+      {
+        id: 'observation-1', text: 'Reuse the sourced learned observation.', type: 'observation',
+        sourceFactIds: [sourceFactId], score: 0.95,
+      },
+      {
+        id: 'untraceable-ghost', text: 'This ghost must be dropped.', type: 'experience',
+        sourceFactIds: [], score: 1,
+      },
+    ])
+
+    await expect(gateway.recall(context('task-two'), {
+      query: 'Which learned observation applies?', includeGlobal: false,
+    })).resolves.toMatchObject({ items: [{
+      id: 'observation-1',
+      sourceRecordId: recorded.id,
+      sourceEventId: '55555555-5555-4555-8555-555555555555',
+      evidenceRefs: ['knowledge-evidence:evidence-1'],
+      type: 'observation',
+    }] })
+  })
 })
 
 class TestMemoryRepository implements MemoryRepository {
@@ -186,7 +241,16 @@ class TestMemoryRepository implements MemoryRepository {
   async findSources(_context: MemoryAccessContext, bankId: string, externalMemoryIds: readonly string[]) {
     return [...this.records.values()].flatMap((record) => record.bankId === bankId
       ? record.externalMemoryIds.filter((id) => externalMemoryIds.includes(id))
-        .map((externalMemoryId) => ({ externalMemoryId, recordId: record.id }))
+        .map((externalMemoryId) => ({
+          externalMemoryId,
+          recordId: record.id,
+          ...(typeof record.metadata.sourceEventId === 'string'
+            ? { sourceEventId: record.metadata.sourceEventId }
+            : {}),
+          evidenceRefs: Array.isArray(record.metadata.evidenceRefs)
+            ? record.metadata.evidenceRefs.filter((value): value is string => typeof value === 'string')
+            : [],
+        }))
       : [])
   }
 
@@ -217,6 +281,7 @@ class TestMemoryEngine implements MemoryEngine {
   readonly items = new Map<string, EngineRecallItem[]>()
   readonly invalidated: Array<{ bankId: string; ids: readonly string[] }> = []
   failRetain = false
+  failRecall = false
 
   async ensureBank() {}
 
@@ -227,12 +292,13 @@ class TestMemoryEngine implements MemoryEngine {
     const id = `remote-${input.documentId}`
     this.retained.push({ bank: input.bank, documentId: input.documentId, content: input.content })
     const values = this.items.get(input.bank.bankId) ?? []
-    values.push({ id, text: input.content, type: 'experience', score: 0.8 })
+    values.push({ id, text: input.content, type: 'experience', sourceFactIds: [], score: 0.8 })
     this.items.set(input.bank.bankId, values)
     return { externalMemoryIds: [id] }
   }
 
   async recall(input: { bank: MemoryBank; query: string; maxTokens: number; tagGroups: readonly TagGroup[] }) {
+    if (this.failRecall) throw new Error('provider details must not escape')
     return this.items.get(input.bank.bankId) ?? []
   }
 

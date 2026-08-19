@@ -1,25 +1,13 @@
 {
   "status": "stopped",
   "skill_id": "fupan/attribute-outcomes",
-  "data": {
-    "reason_code": "insufficient_or_stale_evidence",
-    "summary": "Stopped attribute-outcomes without side effects."
-  },
-  "evidence_refs": [
-    {
-      "id": "ev-stop-fupan-attribute-outcomes",
-      "source_type": "interaction_event",
-      "source_id": "source-fupan-attribute-outcomes",
-      "claim": "Evidence is insufficient to complete outcome_attribution.",
-      "captured_at": "2026-08-07T03:00:00Z",
-      "confidence": 0.45
-    }
-  ],
+  "data": {},
+  "evidence_refs": [],
   "telemetry": {
-    "duration_ms": 40,
+    "duration_ms": 0,
     "tool_calls": 0,
-    "model_version": "deterministic-or-configured",
-    "prompt_version": "1.0.0"
+    "model_version": "deterministic",
+    "prompt_version": "fupan/attribute-outcomes/v1"
   },
   "next_handoffs": []
 }

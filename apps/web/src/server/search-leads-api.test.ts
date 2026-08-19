@@ -676,10 +676,97 @@ describe("Task 3 search and leads API", () => {
     const usageResponse = await handleSearchLeadsApiRequest(apiRequest("/api/v1/provider-usage"), context)
     const usageBody = await readJson(usageResponse)
 
+    // 5 calls: discovery, company verification, contact enrichment, email
+    // verification, plus the Maps top-up search that fills short result lists.
     expect(usageBody.summary).toMatchObject({
-      totalCallCount: 4,
-      newCallCount: 4,
+      totalCallCount: 5,
+      newCallCount: 5,
     })
+  })
+
+  it("preserves discovered companies when Apollo authentication fails", async () => {
+    let mapsCallCount = 0
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("powerquery/us-import/companies")) {
+        return new Response(JSON.stringify(importYetiCompanyResponse()), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "iy-apollo-failure" },
+        })
+      }
+      if (url.includes("google-maps-search")) {
+        mapsCallCount += 1
+        const payload = mapsCallCount === 1
+          ? {
+              data: [[{
+                name: "Great Lakes HVAC Supply",
+                full_address: "1200 Industrial Dr, Little Rock, AR 72201, United States",
+                city: "Little Rock",
+                state: "Arkansas",
+                country: "United States",
+                site: "https://greatlakeshvacsupply.example",
+                phone: "+1 501-555-0101",
+                type: "HVAC distributor",
+              }]],
+            }
+          : outscraperResponse()
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "maps-apollo-failure" },
+        })
+      }
+      if (url.includes("mixed_people")) {
+        return new Response(JSON.stringify({ error: "Unauthorized" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json", "x-request-id": "apollo-auth-failure" },
+        })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "outscraper_secret",
+        LEAD_ENRICHMENT_PROVIDER: "apollo",
+        APOLLO_API_KEY: "invalid_apollo_secret",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-08-19T08:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": "task3-apollo-auth-failure",
+      },
+      body: JSON.stringify({
+        query: "HVAC distributors in Little Rock Arkansas",
+        limit: 2,
+        location: "Little Rock, Arkansas",
+        country: "United States",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    expect(body.job).toMatchObject({ status: "completed", resultCount: 2 })
+    expect(body.results).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        company: expect.objectContaining({ name: "Great Lakes HVAC Supply" }),
+        verification: expect.objectContaining({ email: "unknown" }),
+      }),
+      expect.objectContaining({
+        company: expect.objectContaining({ name: "Little Rock HVAC Supply" }),
+        verification: expect.objectContaining({ email: "unknown" }),
+      }),
+    ]))
+    const results = body.results as Array<{ contact?: unknown }>
+    expect(results.every((result) => result.contact === undefined)).toBe(true)
+    const apolloCalls = fetchSpy.mock.calls.filter((call) => String(call[0]).includes("mixed_people"))
+    expect(apolloCalls).toHaveLength(1)
   })
 
   it("backfills from Outscraper and Apollo when ImportYeti only returns broad non-buyer companies", async () => {
@@ -1362,6 +1449,60 @@ describe("Task 3 search and leads API", () => {
       }),
     })
     expect(apolloCall?.[1]?.body).toBeUndefined()
+  })
+
+  it("returns discovered companies without optional enrichment in discovery-only mode", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("google-maps-search")) {
+        return new Response(JSON.stringify(outscraperResponse()), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "maps-discovery-only" },
+        })
+      }
+      return new Response("optional provider must not run during discovery-only search", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: {
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "outscraper_secret",
+        LEAD_ENRICHMENT_PROVIDER: "apollo",
+        APOLLO_API_KEY: "apollo_secret",
+        EMAIL_VERIFICATION_PROVIDER: "zerobounce",
+        ZEROBOUNCE_API_KEY: "zerobounce_secret",
+        LEAD_INTELLIGENCE_PROVIDER: "openai",
+        OPENAI_API_KEY: "openai_secret",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: "HVAC distributors",
+        country: "United States",
+        limit: 5,
+        detailLevel: "discovery",
+      }),
+    }), context)
+    const body = await readJson(response)
+    const results = body.results as Array<Record<string, unknown>>
+
+    expect(response.status).toBe(201)
+    expect(results).toHaveLength(1)
+    expect(results).toEqual([
+      expect.objectContaining({
+        company: expect.objectContaining({ name: "Little Rock HVAC Supply" }),
+        intelligence: expect.objectContaining({
+          fitSummary: expect.any(String),
+        }),
+      }),
+    ])
+    expect(results[0]).not.toHaveProperty("contact")
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("google-maps-search")
   })
 
   it("optionally enriches an Apollo person result to retrieve a work email before ZeroBounce verification", async () => {

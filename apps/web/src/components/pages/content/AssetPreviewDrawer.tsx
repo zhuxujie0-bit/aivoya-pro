@@ -31,7 +31,7 @@ export function AssetPreviewDrawer({ asset, onClose, onToast }: AssetPreviewDraw
 
   return (
     <Sheet open={asset !== null} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent side="right" className="w-full overflow-y-auto bg-sand-50 p-0 sm:max-w-[720px]">
+      <SheetContent side="right" data-lenis-prevent className="w-full overflow-y-auto bg-sand-50 p-0 sm:max-w-[720px]">
         {asset && (
           <div className="flex min-h-full flex-col">
             <SheetHeader className="border-b border-sand-200 bg-white px-6 py-4">

@@ -1345,6 +1345,45 @@ function gitRead(args, cwd, setupLabel) {
   }
 }
 
+const LEGACY_PHASE_ONE_BASE_REF = 'feat/phase-0-core-foundation'
+
+function gitRefExists(ref, cwd) {
+  try {
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// Base ref resolution order: an explicit PHASE_ONE_BASE_REF is used as-is;
+// otherwise the legacy default branch when it still resolves; otherwise the
+// fork point of the current branch with the repository trunk (main, then
+// origin/main). Falling back to a full-history scan is not an option:
+// WEB_SOURCE_CHANGE gates the frozen Web source tree, so an over-wide base
+// flags every file. When nothing resolves, fail closed.
+export function resolvePhaseOneBaseRef(cwd = process.cwd(), envBaseRef = process.env.PHASE_ONE_BASE_REF) {
+  if (envBaseRef) return envBaseRef
+  if (gitRefExists(LEGACY_PHASE_ONE_BASE_REF, cwd)) return LEGACY_PHASE_ONE_BASE_REF
+  for (const trunk of ['main', 'origin/main']) {
+    try {
+      const forkPoint = execFileSync('git', ['merge-base', 'HEAD', trunk], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim()
+      if (forkPoint) return forkPoint
+    } catch {
+      // trunk ref unavailable; try the next candidate
+    }
+  }
+  throw new Error('SECURITY_BASE_REF_INVALID')
+}
+
 export function changedPhaseOneWebFiles(baseRef, cwd = process.cwd()) {
   gitRead(['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], cwd, 'SECURITY_BASE_REF_INVALID')
   const changed = gitRead(
@@ -1415,10 +1454,11 @@ class SecurityVerificationError extends Error {
 
 export async function verifyPhaseOneSecurity({
   cwd = process.cwd(),
-  baseRef = process.env.PHASE_ONE_BASE_REF ?? 'feat/phase-0-core-foundation',
+  baseRef,
 } = {}) {
+  const resolvedBaseRef = baseRef ?? resolvePhaseOneBaseRef(cwd)
   const files = trackedSecurityFiles(cwd)
-  const changedWebFiles = changedPhaseOneWebFiles(baseRef, cwd)
+  const changedWebFiles = changedPhaseOneWebFiles(resolvedBaseRef, cwd)
   const violations = scanSecuritySnapshot({ files, changedWebFiles })
   if (violations.length > 0) throw new SecurityVerificationError(violations)
   return {

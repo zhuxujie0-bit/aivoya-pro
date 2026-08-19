@@ -1,0 +1,185 @@
+{
+  "artifactId": "verified-company-identity:66994aef21a4d28a",
+  "artifactType": "verified_company_identity",
+  "schemaVersion": "verified-company-identity/v1",
+  "version": "1.0.0",
+  "fingerprint": "66994aef21a4d28a9b2f898efc3e75358e03373a3584501c62baeaef857031d4",
+  "contentFingerprint": "66994aef21a4d28a9b2f898efc3e75358e03373a3584501c62baeaef857031d4",
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "entityId": "company-1",
+  "canonicalJson": {
+    "candidateId": "candidate-1",
+    "candidateFingerprint": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "discoveryRunId": "discovery-run-1",
+    "resolvedCompanyId": "company-1",
+    "evaluatedAt": "2026-08-12T00:00:00.000Z",
+    "scoringModelVersion": "qualification-v2.1/2.1.0",
+    "scoringModelFingerprint": "83a8e56d3168bd2067486ff22a71e98b246b63daa2d1508bad03c2a382556be7",
+    "evaluation": {
+      "identityStrength": null,
+      "evidenceCoverage": 0,
+      "evidenceConfidence": 0,
+      "components": [
+        {
+          "key": "provider_identifiers",
+          "state": "STALE",
+          "score": null,
+          "maxScore": 15,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [
+            {
+              "id": "ev-1",
+              "reason": "EXPIRED"
+            }
+          ],
+          "explanation": "Stable provider identifiers."
+        },
+        {
+          "key": "name_agreement",
+          "state": "STALE",
+          "score": null,
+          "maxScore": 10,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [
+            {
+              "id": "ev-1",
+              "reason": "EXPIRED"
+            }
+          ],
+          "explanation": "Company name agreement."
+        },
+        {
+          "key": "domain_agreement",
+          "state": "STALE",
+          "score": null,
+          "maxScore": 20,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [
+            {
+              "id": "ev-1",
+              "reason": "EXPIRED"
+            }
+          ],
+          "explanation": "Company domain agreement."
+        },
+        {
+          "key": "phone_agreement",
+          "state": "STALE",
+          "score": null,
+          "maxScore": 10,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [
+            {
+              "id": "ev-1",
+              "reason": "EXPIRED"
+            }
+          ],
+          "explanation": "Company phone agreement."
+        },
+        {
+          "key": "address_agreement",
+          "state": "STALE",
+          "score": null,
+          "maxScore": 10,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [
+            {
+              "id": "ev-1",
+              "reason": "EXPIRED"
+            }
+          ],
+          "explanation": "Company address agreement."
+        },
+        {
+          "key": "geography_agreement",
+          "state": "STALE",
+          "score": null,
+          "maxScore": 5,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [
+            {
+              "id": "ev-1",
+              "reason": "EXPIRED"
+            }
+          ],
+          "explanation": "Company geography agreement."
+        },
+        {
+          "key": "operating_status",
+          "state": "STALE",
+          "score": null,
+          "maxScore": 15,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [
+            {
+              "id": "ev-1",
+              "reason": "EXPIRED"
+            }
+          ],
+          "explanation": "Stored operating status."
+        },
+        {
+          "key": "website_ownership",
+          "state": "STALE",
+          "score": null,
+          "maxScore": 10,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [
+            {
+              "id": "ev-1",
+              "reason": "EXPIRED"
+            }
+          ],
+          "explanation": "Stored website ownership verification."
+        },
+        {
+          "key": "business_category",
+          "state": "STALE",
+          "score": null,
+          "maxScore": 5,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [
+            {
+              "id": "ev-1",
+              "reason": "EXPIRED"
+            }
+          ],
+          "explanation": "Company business category."
+        }
+      ],
+      "conflicts": [],
+      "evidenceGaps": [],
+      "supportingEvidenceIds": [],
+      "ignoredEvidenceIds": [
+        "ev-1"
+      ],
+      "unmappedFacts": [],
+      "warnings": []
+    },
+    "verificationState": "VERIFIED",
+    "evidenceIds": [
+      "ev-1"
+    ]
+  },
+  "evidenceIds": [
+    "ev-1"
+  ]
+}

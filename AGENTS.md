@@ -5,10 +5,10 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 ## Stack
 
 - **Frontend**: React 19 + TypeScript + Vite 7, Tailwind CSS v3 + shadcn/ui (40+ components in `src/components/ui`), react-router 7, react-hook-form + zod, recharts, framer-motion. Path alias `@/` → `src/`.
-- **Backend**: in-app server layer under `src/server/` (service / repository / provider / runtime modules), runs via `tsx`.
-- **Database**: Prisma 7 + SQLite (`dev.db` at repo root, `@prisma/adapter-libsql`). Schema in `prisma/schema.prisma`.
+- **Backend**: canonical API and worker applications live under `apps/api/` and `apps/worker/`; `apps/web/src/server/` remains the legacy in-app service layer.
+- **Database**: canonical business/runtime persistence is Prisma 7 + PostgreSQL in `packages/database/prisma/schema.prisma`. `apps/web/prisma/schema.prisma` is the legacy SQLite Web store and is not the Agent runtime source of truth.
 - **Sidecar**: `linkedin-sidecar/` — separate Python/FastAPI service (uvicorn, port 8100) wrapping an unofficial LinkedIn API. Has its own venv, deps (`requirements.txt`), and tests. Do not refactor it as part of TS work.
-- Node.js 20, npm (package-lock.json — do not switch to pnpm/yarn).
+- Node.js 24 and npm 11 (`package-lock.json` — do not switch to pnpm/yarn).
 
 ## Commands
 
@@ -16,8 +16,12 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 - `npm run build` — `prisma generate` + `tsc -b` + `vite build`
 - `npm run lint` — ESLint
 - `npm test` — Vitest (jsdom; config in `vite.config.test.ts`)
+- `npm run test:deploy` — offline contract tests for the GitHub Actions workflow and fail-safe VPS release script; never connects to production.
 - `npm run validate --workspace @aivoya/agent-contracts` — validate all Aivoya agent manifests, skills, schemas, fixtures, tool boundaries, and workflow handoffs
-- `npm run db:generate` / `db:migrate` / `db:studio` — Prisma client generate / migrate dev / studio
+- `npm run agent:run-file -- --case <dir> --out <dir> --module <agent>` — portable file CLI entry; it fails closed while the default registry is empty and does not activate production modules
+- `npm run db:generate` / `db:migrate` / `db:deploy` — Prisma client generate / migrate dev / migrate deploy. There is no `db:studio` script. **Migrations must authenticate as `aivoya_migrator`**, not the least-privilege `aivoya_app` role that `DATABASE_URL` carries, so pass the migrator URL explicitly:
+  `DATABASE_URL="$DATABASE_DIRECT_URL" npm run db:deploy`. Running them with the app role fails with `permission denied for schema public`. This mirrors the test fixture, which invokes Prisma with `env: { DATABASE_URL: urls.migrator }` (`packages/database/src/testing/postgres16-fixture.ts:164`)
+- `npm run infra:up` / `infra:wait` / `infra:down` — start the Compose stack and bootstrap runtime roles / wait for readiness / tear down
 - `npm run dev:whatsapp` — WhatsApp worker entry (`src/server/whatsapp-worker-entry.ts`, uses whatsapp-web.js)
 - LinkedIn sidecar: `cd linkedin-sidecar && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100`
 
@@ -31,12 +35,16 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 - `prisma/migrations/` — managed by `prisma migrate`; never hand-edit applied migrations
 - `docs/` — architecture diagram (`architecture/aivoya-current-system-flow.mmd`), backend task runbooks/summaries, API catalogs (`aivoya-api-catalog.md`), ops docs
 - `packages/agent-contracts/` — versioned `AGENT.md` and `SKILL.md` contracts for the buyer-acquisition workflow; these contracts extend existing domain services and must not embed vendor-specific provider payloads
+- `packages/agent-portable-runtime/` — shared strict case reader, explicit module registry, runner, atomic output/replay store, and file/PostgreSQL semantic parity harness; it never dispatches handoffs or registers production workers
+- `packages/agent-orchestration/` — data-defined, injected-module Skill-chain runner with resumable file records, approval gates, and machine-readable expectation diffs; it never imports production Agent implementations or makes business decisions
 
 ## Environment / providers
 
 Without provider env vars the app serves **demo data** — this is by design, don't "fix" it. Key vars (root `.env`):
 
 - `DATABASE_URL` — required for account persistence and Unibox sync
+- `WEB_DATABASE_URL` — legacy Web SQLite/libSQL store; never point this at the canonical PostgreSQL database
+- `AIVO_MEDIA_STORAGE_DIR` — persistent directory for generated media files; keep it outside immutable release directories
 - `LINKEDIN_PROVIDER=live` enables real LinkedIn (otherwise demo); `LINKEDIN_SIDECAR_URL=http://127.0.0.1:8100`, `LINKEDIN_SYNC_INTERVAL_SECONDS=300`
 - `WHATSAPP_ATTACHMENT_ROOT` — where inbound WhatsApp media is stored on disk (default `<WHATSAPP_SESSION_ROOT>/attachments`); bytes are served via `GET /api/v1/attachments/:id/content`
 - `LINKEDIN_ATTACHMENT_ROOT` — where inbound LinkedIn message media (files/photos) downloaded at sync time is stored (default `.linkedin-attachments/`); same content route. LinkedIn CDN URLs expire — only bytes are persisted, never URLs
@@ -53,6 +61,7 @@ Without provider env vars the app serves **demo data** — this is by design, do
 
 - The LinkedIn sidecar uses an **unofficial API that violates LinkedIn ToS**; accounts can be restricted/banned. It enforces daily caps (default 40/day) and delay throttles — do not remove them.
 - `dev.db`, `.env`, and `linkedin-sidecar/.session/` contain real data/credentials — never commit or exfiltrate them.
+- Production deploys use the GitHub Environment `VPS_HOST` and its `VPS_HOST`, `VPS_USER`, and `VPS_SSH_KEY` Secrets. Never place their values in source, logs, fixtures, or local `.env` files.
 - `README.md` is mostly the stock Vite template; trust this file and `docs/` over it.
 
 ## Qualification-agent autonomous backend work

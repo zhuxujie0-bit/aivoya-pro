@@ -76,7 +76,7 @@ export default function CampaignDetail() {
               <span className="text-sand-300">·</span>
               <span className="inline-flex items-center gap-1.5">
                 <AgentAvatar agent="feishu" size={18} status={paused ? 'idle' : 'running'} />
-                飞书 Agent 执行中
+                拾节 Agent 执行中
               </span>
               <span className="text-sand-300">·</span>
               <span className="inline-flex items-center gap-1">
@@ -91,7 +91,7 @@ export default function CampaignDetail() {
               className="cursor-pointer"
               onClick={() => {
                 setPaused((p) => !p)
-                notify(paused ? '活动已恢复 · 飞书 Agent 将继续按节奏外发' : '活动已暂停 · 恢复前不会继续外发')
+                notify(paused ? '活动已恢复 · 拾节 Agent 将继续按节奏外发' : '活动已暂停 · 恢复前不会继续外发')
               }}
             >
               {paused ? <Play size={14} className="mr-1.5" /> : <Pause size={14} className="mr-1.5" />}
@@ -184,7 +184,7 @@ export default function CampaignDetail() {
           { channel: 'linkedin', count: 2, window: '今天 16:00（柏林 10:00）', note: 'D3 连接请求 · 新增受众' },
           { channel: 'whatsapp', count: 1, window: '今天 17:00（柏林 11:00）', note: 'D7 跟进 · 高意向客户' },
         ]}
-        onConfirmed={() => toast.success('已授权 6 条内容 · 飞书 Agent 将按时区窗口外发', { description: '授权记录已写入审计日志，可随时回滚。' })}
+        onConfirmed={() => toast.success('已授权 6 条内容 · 拾节 Agent 将按时区窗口外发', { description: '授权记录已写入审计日志，可随时回滚。' })}
       />
     </motion.div>
   )

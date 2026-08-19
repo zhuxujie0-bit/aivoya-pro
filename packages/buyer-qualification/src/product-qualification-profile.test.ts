@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildProductQualificationProfileVersion,
+  canonicalizeProfileString,
+  canonicalizeProfileStringList,
   computeProductQualificationProfileSemanticFingerprint,
   createProductQualificationProfile,
   observedProfileFact,
@@ -146,6 +148,14 @@ describe('ProductQualificationProfile V2.1', () => {
     })
 
     expect(built.status).toBe('CREATED')
+  })
+
+  it('exposes canonical string helpers that collapse whitespace and dedupe case variants deterministically', () => {
+    expect(canonicalizeProfileString('  Aurora   5000 ')).toBe('Aurora 5000')
+    expect(canonicalizeProfileStringList(['Robot B', 'robot a', 'Robot B', 'Robot A']))
+      .toEqual(['Robot A', 'Robot B'])
+    expect(canonicalizeProfileStringList(['Robot A', 'robot a', 'Robot B']))
+      .toEqual(canonicalizeProfileStringList(['Robot B', 'robot a', 'Robot A']))
   })
 })
 

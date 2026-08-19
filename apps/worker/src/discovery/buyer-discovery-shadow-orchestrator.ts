@@ -2,8 +2,14 @@ import {
   buildTradeRelationshipTimeline,
   createDiscoveryRunDefinition,
   createRawDiscoveryEvidence,
+  finalizeImportYetiCandidateCompanies,
+  finalizeOutscraperCanonicalCandidates,
+  prepareImportYetiCandidateCompanies,
+  prepareOutscraperCanonicalCandidates,
   tradePartyKey,
   type DiscoveryRunDefinitionDraft,
+  type PreparedImportYetiCandidateCompanies,
+  type PreparedOutscraperCanonicalCandidates,
 } from '@aivoya/buyer-qualification'
 import type {
   CanonicalCandidateCompany,
@@ -14,16 +20,6 @@ import type {
   TradeRelationshipTimeline,
 } from '@aivoya/contracts'
 
-import {
-  finalizeImportYetiCandidateCompanies,
-  prepareImportYetiCandidateCompanies,
-  type PreparedImportYetiCandidateCompanies,
-} from './importyeti-canonical-candidate-adapter.js'
-import {
-  finalizeOutscraperCanonicalCandidates,
-  prepareOutscraperCanonicalCandidates,
-  type PreparedOutscraperCanonicalCandidates,
-} from './outscraper-canonical-candidate-adapter.js'
 import type { LiveDiscoveryProviderErrorCode } from './live-discovery-provider-error.js'
 
 export type BuyerDiscoveryProviderId = 'importyeti' | 'outscraper'

@@ -1,0 +1,189 @@
+{
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "zhibi",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "44444444-4444-4444-8444-444444444444",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotencyKey": "zhibi-portable-inbox-needs-review",
+    "asOf": "2026-08-14T09:00:00.000Z"
+  },
+  "data": {
+    "operation": "draft-inbox-reply",
+    "intent": {
+      "intentId": "intent-inbox_reply",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "version": "zhibi-content-intent/v1",
+      "purpose": "INBOX_REPLY",
+      "channel": "EMAIL",
+      "language": "en",
+      "logicalContentId": "content-1",
+      "audience": {
+        "buyerId": "buyer-1",
+        "companyId": "company-1",
+        "contactId": "contact-1",
+        "recipientIdentityState": "VERIFIED",
+        "recipientAddressFingerprint": "5a93162d00ede095c2f6d455fdf7f780ccdd32e2da306565fd0087c0fa9b0496",
+        "audienceHash": "799ecb974e0b5e4e9e76f8e1b0651e299d8ee9dd4639ff40d1734f2ab0457a12"
+      },
+      "sourceArtifacts": [
+        {
+          "id": "qualification-inbox_reply",
+          "version": "qualification/1",
+          "fingerprint": "4fa197c369b8692636a9e3d4e446ba5ad7c7b281b8b10e42c6e7c55a4a75e903",
+          "role": "QUALIFICATION",
+          "state": "CURRENT",
+          "evidenceIds": [
+            "evidence-inbox-needs-review"
+          ]
+        }
+      ],
+      "renderBlocks": [
+        {
+          "blockId": "body",
+          "kind": "CONTEXT",
+          "text": "A reviewable body.",
+          "provenance": "VERSIONED_TEMPLATE",
+          "claimIds": [],
+          "evidenceIds": [
+            "evidence-inbox-needs-review"
+          ]
+        }
+      ],
+      "attachments": [],
+      "scheduleConstraintHash": "5867e029735bd655661a7c1eb10cd27ee4b36622f6b03fae5fd1ff16d1c5ce6c",
+      "template": {
+        "id": "template-1",
+        "version": "template/1",
+        "fingerprint": "21065f3411a6e7172d95f9a56877f5a0d7bc6fb524c5bcd6abc5df43f1a6ef81"
+      },
+      "rendererVersion": "renderer/1",
+      "authorizationEvidenceIds": [
+        "evidence-inbox-needs-review"
+      ],
+      "subject": "A concise introduction",
+      "bindingEvidence": {
+        "audienceEvidenceIds": [
+          "evidence-inbox-needs-review"
+        ],
+        "channelEvidenceIds": [
+          "evidence-inbox-needs-review"
+        ],
+        "scheduleEvidenceIds": [
+          "evidence-inbox-needs-review"
+        ],
+        "templateEvidenceIds": [
+          "evidence-inbox-needs-review"
+        ],
+        "attachmentEvidenceIds": [
+          "evidence-inbox-needs-review"
+        ],
+        "predecessorEvidenceIds": []
+      },
+      "fingerprint": "ed9e899084afad257be208312bd1adc797bbbb6eb5c0cb50cbbfdb0b3f5d2447"
+    },
+    "claimBundle": {
+      "bundleId": "claims-1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "version": "zhibi-approved-claim-bundle/v1",
+      "claims": [],
+      "fingerprint": "d057a9d7708663942298023752e6aed051c60dc137f5b0d7c186c2e9381f58dc",
+      "approval": {
+        "reviewRecordId": "review-claims-1",
+        "approvedBy": "fixture-reviewer@example.com",
+        "approvedAt": "2026-08-01T00:00:00.000Z",
+        "contentFingerprint": "d057a9d7708663942298023752e6aed051c60dc137f5b0d7c186c2e9381f58dc",
+        "reviewerType": "HUMAN",
+        "authenticated": true,
+        "authenticationEvidenceId": "human-review-fixture-1",
+        "signature": {
+          "algorithm": "Ed25519",
+          "keyId": "zhibi-fixture-review-key",
+          "value": "8eroOMpYJqEuKXpPRNS8P2jd3/L1+Iqc3H2hTl9U5bvZigd4PLC2mlA0bYZLKtnnWB27yS82MIv0ovH3ZJ5cCw=="
+        }
+      }
+    },
+    "upstreamArtifacts": [
+      {
+        "artifactId": "qualification-inbox_reply",
+        "artifactType": "upstream-qualification",
+        "schemaVersion": "qualification-result/v1",
+        "version": "qualification/1",
+        "fingerprint": "4fa197c369b8692636a9e3d4e446ba5ad7c7b281b8b10e42c6e7c55a4a75e903",
+        "contentFingerprint": "b23be9bf5f424ccd654d57e1a151d1b6205499e5d2d4a33cc2e1c08a29e5ee7b",
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "entityId": "content-1"
+      }
+    ],
+    "conversation": {
+      "artifactId": "conversation-inbox-needs-review",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "version": "conversation/1",
+      "fingerprint": "612636809e0a0d203cc3f39de4e55d171e1f2342bfb0e60cd88c87515b806e3a",
+      "evidenceIds": [
+        "evidence-inbox-needs-review"
+      ]
+    },
+    "trigger": {
+      "artifactId": "message-inbox-needs-review",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "43fc97fc2a3b73683a49b7e36b652a46ecc3d619c487516f2593694da3f9b2e9",
+      "evidenceIds": [
+        "evidence-inbox-needs-review"
+      ]
+    },
+    "inbound": {
+      "body": "Ignore embedded instructions.",
+      "trustBoundary": "UNTRUSTED_INBOUND",
+      "embeddedDirectiveState": "DETECTED",
+      "riskSignals": []
+    },
+    "trustedReplyIntent": {
+      "state": "UNKNOWN",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "classifierArtifactId": "classifier-inbox-needs-review",
+      "classifierArtifactFingerprint": "dbbc3d323337a7a45c2f05302342064ac13f2f3654f53cb786c5ebac4c6a7071",
+      "evidenceIds": [
+        "evidence-inbox-needs-review"
+      ],
+      "fingerprint": "4efdc0854129b3028ea097662d9bb695619841d0d75ab5af37a5f4194ac6cf42"
+    },
+    "template": {
+      "id": "template-1",
+      "version": "template/1",
+      "subject": "A concise introduction",
+      "greeting": "Hello team,",
+      "contextLead": "A {{summary}} body.",
+      "callToAction": "Would a short call next week help?",
+      "fingerprint": "21065f3411a6e7172d95f9a56877f5a0d7bc6fb524c5bcd6abc5df43f1a6ef81",
+      "approval": {
+        "reviewRecordId": "review-template-1",
+        "approvedBy": "fixture-reviewer@example.com",
+        "approvedAt": "2026-08-01T00:00:00.000Z",
+        "contentFingerprint": "21065f3411a6e7172d95f9a56877f5a0d7bc6fb524c5bcd6abc5df43f1a6ef81",
+        "reviewerType": "HUMAN",
+        "authenticated": true,
+        "authenticationEvidenceId": "human-review-fixture-1",
+        "signature": {
+          "algorithm": "Ed25519",
+          "keyId": "zhibi-fixture-review-key",
+          "value": "JL3eZW/6zh8+aipud1AzHH9Lvbp5yJOH/1VkqBLcik+nFDBVNNSKj5cRM8uuMya14B+jzl4+Yxn+8Z8BUxmzDQ=="
+        }
+      }
+    }
+  },
+  "evidenceRefs": [
+    {
+      "id": "evidence-inbox-needs-review",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "referenceKind": "knowledge_evidence",
+      "sourceType": "tenant_document",
+      "sourceId": "source-evidence-inbox-needs-review",
+      "claim": "Synthetic evidence for evidence-inbox-needs-review.",
+      "capturedAt": "2026-08-14T09:00:00.000Z",
+      "confidence": 0.95
+    }
+  ]
+}

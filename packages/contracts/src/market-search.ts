@@ -1,10 +1,110 @@
 import { z } from 'zod'
 
+import { agentOpaqueVersionSchema } from './agent-runtime.js'
+
 const idSchema = z.string().trim().min(1).max(256)
 const textSchema = z.string().trim().min(1).max(1_000)
-const marketBriefVersionSchema = z.string().regex(/^market-brief\/\d+\.\d+\.\d+$/)
-const buyerSearchStrategyVersionSchema = z.string().regex(/^buyer-search-strategy\/\d+\.\d+\.\d+$/)
-const productProfileVersionSchema = z.string().regex(/^product-profile\/\d+\.\d+\.\d+$/)
+
+/**
+ * The one bounded, opaque market-brief version validator, shared with the
+ * Guanlan portable input contract (exported there as
+ * guanlanTargetMarketBriefVersionSchema) so the two layers cannot drift. The
+ * value stays opaque — no SemVer shape is required — but the artifact owns a
+ * disjoint `market-brief/` namespace. The raw caller string is validated
+ * without trim/transform so an accepted value is echoed byte-for-byte. Empty
+ * suffixes, boundary spaces, controls, overlong values, and every reserved
+ * non-brief artifact namespace are rejected. Where brief and profile versions
+ * share the opaque value space (e.g. proposal affectedArtifacts), explicit
+ * top-level membership/lineage refinements stay authoritative.
+ */
+const RESERVED_NON_BRIEF_VERSION_NAMESPACES = [
+  'market-brief/',
+  'buyer-search-strategy/',
+  'market-signal-change-proposal/',
+  'product-qualification-profile-v2-2/',
+  'xiwei-profile/',
+  'xiwei-product-',
+  'seller-profile/',
+  'product-profile/',
+  'product-v3:',
+  'profile/',
+  'xiwei-approved-recalibration/',
+  'product-profile-diff/',
+  'product-profile-proposal/',
+  'approved-recalibration/',
+  'trade-evidence/',
+  'candidate-company/',
+  'discovery-evidence/',
+  'buyer-discovery/',
+  'buyer-discovery-request/',
+] as const
+
+export const marketBriefVersionSchema = z.string()
+  .min(1)
+  .max(128)
+  .regex(/^[\x20-\x7E]+$/, { message: 'must be printable ASCII without control characters' })
+  .refine((value) => value[0] !== ' ' && value[value.length - 1] !== ' ', {
+    message: 'must not have boundary whitespace',
+  })
+  .refine((value) => value.startsWith('market-brief/') && value.length > 'market-brief/'.length, {
+    message: 'must use the market-brief namespace with a nonempty suffix',
+  })
+  .refine(
+    (value) => {
+      const suffix = value.slice('market-brief/'.length)
+      return !RESERVED_NON_BRIEF_VERSION_NAMESPACES.some((namespace) => suffix.startsWith(namespace))
+    },
+    { message: 'must not reuse a reserved non-brief artifact namespace' },
+  )
+
+/**
+ * Strategy versions are opaque caller-owned identities in a disjoint
+ * namespace. Keep this as the single transform-free validator shared by the
+ * domain artifact, proposals, Guanlan core and Portable input boundary.
+ */
+export const buyerSearchStrategyVersionSchema = z.string()
+  .min(1)
+  .max(128)
+  .regex(/^[\x20-\x7E]+$/, { message: 'must be printable ASCII without control characters' })
+  .refine((value) => value[0] !== ' ' && value[value.length - 1] !== ' ', {
+    message: 'must not have boundary whitespace',
+  })
+  .refine((value) => value.startsWith('buyer-search-strategy/') && value.length > 'buyer-search-strategy/'.length, {
+    message: 'must use the buyer-search-strategy namespace with a nonempty suffix',
+  })
+  .refine(
+    (value) => {
+      const suffix = value.slice('buyer-search-strategy/'.length)
+      return ![
+        'market-brief/',
+        'buyer-search-strategy/',
+        'market-signal-change-proposal/',
+        'product-qualification-profile-v2-2/',
+        'xiwei-profile/',
+        'xiwei-product-',
+        'xiwei-approved-recalibration/',
+        'seller-profile/',
+        'product-profile/',
+        'product-profile-diff/',
+        'product-profile-proposal/',
+        'approved-recalibration/',
+        'trade-evidence/',
+        'candidate-company/',
+        'discovery-evidence/',
+        'buyer-discovery/',
+        'buyer-discovery-request/',
+        'product-v3:',
+        'profile/',
+      ].some((namespace) => suffix.startsWith(namespace))
+    },
+    { message: 'must not reuse a reserved non-strategy artifact namespace' },
+  )
+const productProfileVersionSchema = agentOpaqueVersionSchema
+  .regex(/^[\x20-\x7E]+$/)
+  .refine(
+    (value) => !value.startsWith('market-brief/') && !value.startsWith('buyer-search-strategy/'),
+    { message: 'product profile versions cannot use another artifact namespace' },
+  )
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/)
 const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
 const dateTimeSchema = z.string().datetime({ offset: true })
@@ -101,11 +201,32 @@ export const marketBriefSchema = z.object({
   evidenceRefs: evidenceRefsSchema,
 }).strict()
 
+/**
+ * Deduplication keys are a closed, caller-selectable vocabulary shared by the
+ * strategy artifact and the Guanlan design policy. `NORMALIZED_NAME_COUNTRY`
+ * is the designated fallback for companies without a website domain.
+ */
+export const deduplicationKeySchema = z.enum(['CANONICAL_COMPANY_ID', 'DOMAIN', 'PROVIDER_ENTITY_ID', 'NORMALIZED_NAME_COUNTRY'])
+
+/**
+ * Discovery source labels keep trade-record retrieval and public business
+ * registry retrieval as separate query groups so downstream agreement and
+ * conflicts between the two source classes stay visible.
+ */
+export const discoverySourceSchema = z.enum(['TRADE_RECORD', 'PUBLIC_REGISTRY'])
+
+export const buyerSearchRequiredCapabilitySchema = z.enum([
+  'STRUCTURED_EXCLUSIONS',
+  'SOURCE_SEPARATED_QUERIES',
+  'SELECTABLE_DEDUPLICATION',
+])
+
 const queryFamilySchema = z.object({
   type: z.enum(['EXACT', 'SYNONYM', 'HS_CODE', 'CATEGORY', 'REGIONAL']),
   terms: z.array(textSchema).min(1).max(500),
   geographyCodes: z.array(textSchema).max(500),
   language: z.string().trim().regex(/^[a-z]{2}(?:-[A-Z]{2})?$/).optional(),
+  discoverySource: discoverySourceSchema.optional(),
 }).strict()
 
 const evidenceRequirementsSchema = z.object({
@@ -139,7 +260,8 @@ export const buyerSearchStrategySchema = z.object({
   assumptions: z.array(evidenceAwareStatementSchema).max(500),
   evidenceRefs: evidenceRefsSchema,
   budgets: budgetsSchema,
-  deduplicationKeys: z.array(z.enum(['CANONICAL_COMPANY_ID', 'DOMAIN', 'PROVIDER_ENTITY_ID', 'NORMALIZED_NAME_COUNTRY'])).min(1).max(20),
+  deduplicationKeys: z.array(deduplicationKeySchema).min(1).max(20),
+  requiredCapabilities: z.array(buyerSearchRequiredCapabilitySchema).min(1).max(20).optional(),
 }).strict().superRefine((value, context) => {
   if (value.executionMode === 'EXECUTABLE' && (
     value.evidenceRefs.length === 0 ||
@@ -176,6 +298,19 @@ export const marketSignalChangeProposalSchema = z.object({
   if ((value.changedAssumption.after === 'CONFIRMED' || value.changedAssumption.after === 'CONTRADICTED') && value.evidenceRefs.length === 0) {
     context.addIssue({ code: 'custom', path: ['evidenceRefs'], message: 'Confirmed or contradicted changes require evidence' })
   }
+  const knownVersions = new Set([value.productProfileVersion, value.marketBriefVersion, value.searchStrategyVersion])
+  if (knownVersions.size !== 3) {
+    context.addIssue({ code: 'custom', path: ['marketBriefVersion'], message: 'proposal artifact identities must be distinct' })
+  }
+  const affectedVersions = new Set(value.affectedArtifacts)
+  if (affectedVersions.size !== value.affectedArtifacts.length) {
+    context.addIssue({ code: 'custom', path: ['affectedArtifacts'], message: 'affectedArtifacts must not contain duplicate identities' })
+  }
+  value.affectedArtifacts.forEach((artifact, index) => {
+    if (!knownVersions.has(artifact)) {
+      context.addIssue({ code: 'custom', path: ['affectedArtifacts', index], message: 'affectedArtifacts must reference a version carried by this proposal' })
+    }
+  })
 })
 
 export type MarketBrief = z.infer<typeof marketBriefSchema>

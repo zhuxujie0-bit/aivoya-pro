@@ -204,3 +204,54 @@ export type QualificationV21Signal = z.infer<typeof qualificationV21SignalSchema
 export type QualificationV21Input = z.infer<typeof qualificationV21InputSchema>
 export type QualificationV21Result = z.infer<typeof qualificationV21ResultSchema>
 export type QualificationV21EvidenceGap = QualificationV21Result['evidenceGaps'][number]
+
+/**
+ * The canonical V2.1 input normalizer is shared by the evaluator and runtime
+ * contract boundary.  Keeping this function beside the authoritative input
+ * schema prevents a consumer from hashing an uncanonical raw snapshot while
+ * avoiding a second implementation of the model's ordering semantics.
+ */
+export function canonicalizeQualificationV21Input(rawInput: QualificationV21Input): QualificationV21Input {
+  const parsed = qualificationV21InputSchema.safeParse(rawInput)
+  if (!parsed.success) throw new Error('QUALIFICATION_V21_INVALID_INPUT')
+  const input = parsed.data
+  const signal = (value: QualificationV21Signal): QualificationV21Signal => ({
+    ...value,
+    evidenceIds: uniqueSorted(value.evidenceIds),
+    ...(value.derivation ? { derivation: { ...value.derivation, inputEvidenceIds: uniqueSorted(value.derivation.inputEvidenceIds) } } : {}),
+    ...(value.contradiction ? { contradiction: { ...value.contradiction, evidenceIds: uniqueSorted(value.contradiction.evidenceIds) } } : {}),
+  })
+  const mapSignals = <T extends Record<string, unknown>>(values: T): T => Object.fromEntries(Object.entries(values).map(([key, value]) => [
+    key,
+    isSignal(value) ? signal(value) : value,
+  ])) as T
+  return {
+    ...input,
+    evidence: [...input.evidence].sort((left, right) => compareUtf16CodeUnits(left.id, right.id)),
+    signals: {
+      buyerProductFit: mapSignals(input.signals.buyerProductFit),
+      purchaseTiming: mapSignals(input.signals.purchaseTiming),
+      companyIdentity: {
+        ...mapSignals(input.signals.companyIdentity),
+        conflicts: [...input.signals.companyIdentity.conflicts]
+          .map((conflict) => ({ ...conflict, evidenceIds: uniqueSorted(conflict.evidenceIds) }))
+          .sort((left, right) => compareUtf16CodeUnits(left.field, right.field) || compareUtf16CodeUnits(left.explanation, right.explanation)),
+      },
+      contactConfidence: mapSignals(input.signals.contactConfidence),
+      compliance: mapSignals(input.signals.compliance),
+    },
+  }
+}
+
+function isSignal(value: unknown): value is QualificationV21Signal {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && 'state' in value && 'evidenceIds' in value)
+}
+
+function uniqueSorted(values: readonly string[]): string[] {
+  return [...new Set(values)].sort(compareUtf16CodeUnits)
+}
+
+/** Explicit UTF-16 code-unit ordering for every fingerprint-affecting path. */
+function compareUtf16CodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}

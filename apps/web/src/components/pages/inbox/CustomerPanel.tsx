@@ -45,7 +45,7 @@ export function CustomerPanel({ conv, onView360, onCreateQuote, onTransfer }: Cu
       initial={{ opacity: 0, x: 8 }}
       animate={{ opacity: 1, x: 0 }}
       transition={{ duration: 0.3, ease: EASE }}
-      className="hidden w-[300px] shrink-0 flex-col overflow-y-auto border-l border-sand-200 bg-white lg:flex"
+      data-lenis-prevent className="hidden w-[300px] shrink-0 flex-col overflow-y-auto border-l border-sand-200 bg-white lg:flex"
     >
       <div className="flex flex-col gap-6 p-5">
         {/* 1. 客户卡 */}

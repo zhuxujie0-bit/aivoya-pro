@@ -66,6 +66,14 @@ describe("market search strategy compiler", () => {
     expect(result.input.budgets).toEqual({ maxResults: 100, maxProviderCalls: 5, maxCredits: 100 })
   })
 
+  it("fails closed when the current search path cannot guarantee required strategy capabilities", () => {
+    expect(() => compile({
+      strategy: strategy({
+        requiredCapabilities: ["STRUCTURED_EXCLUSIONS", "SOURCE_SEPARATED_QUERIES", "SELECTABLE_DEDUPLICATION"],
+      }),
+    })).toThrow(/coarse screening|manual review/i)
+  })
+
   it.each([
     ["DRAFT", () => ({ strategy: strategy({ executionMode: "DRAFT" }) })],
     ["profile mismatch", () => ({ productProfileFingerprint: "d".repeat(64) })],

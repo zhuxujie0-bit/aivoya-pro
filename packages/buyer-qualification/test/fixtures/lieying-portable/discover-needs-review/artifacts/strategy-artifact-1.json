@@ -1,0 +1,68 @@
+{
+  "artifactId": "strategy-artifact-1",
+  "artifactType": "buyer_search_strategy",
+  "schemaVersion": "buyer-search-strategy/v1",
+  "version": "buyer-search-strategy/1.0.0",
+  "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "contentFingerprint": "2b8b0f20a9dd3f628a06235bea52392b98b18b67a0d6402559c659565a3a9d4b",
+  "tenantId": "11111111-1111-4111-8111-111111111111",
+  "entityId": "product-1",
+  "canonicalJson": {
+    "strategy": {
+      "schemaVersion": "buyer-search-strategy/v1",
+      "version": "buyer-search-strategy/1.0.0",
+      "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "productId": "product-1",
+      "productProfileVersion": "product-profile/1.0.0",
+      "productProfileFingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "marketBriefVersion": "market-brief/1.0.0",
+      "marketBriefFingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "queryFamilies": [
+        {
+          "type": "EXACT",
+          "terms": [
+            "industrial pump"
+          ],
+          "geographyCodes": [
+            "US"
+          ]
+        }
+      ],
+      "inclusionRules": [
+        "active importer"
+      ],
+      "exclusionRules": [
+        "consumer only"
+      ],
+      "executionMode": "EXECUTABLE",
+      "evidenceRequirements": {
+        "requiredTypes": [
+          "TRADE_ACTIVITY"
+        ],
+        "minimumEvidenceRefs": 1,
+        "freshnessWindowDays": 180
+      },
+      "freshness": {
+        "capturedAt": "2026-08-13T00:00:00.000Z",
+        "maxAgeDays": 180
+      },
+      "assumptions": [],
+      "evidenceRefs": [
+        "raw-discovery:39b46cce9db7f5b5bf2f6cf0c688b9e8e4bcb362261bdb95a279d8a672eba8d7"
+      ],
+      "budgets": {
+        "maxResults": 100,
+        "maxProviderCalls": 2,
+        "maxCredits": 100
+      },
+      "deduplicationKeys": [
+        "DOMAIN",
+        "PROVIDER_ENTITY_ID"
+      ]
+    }
+  },
+  "evidenceIds": [
+    "raw-discovery:39b46cce9db7f5b5bf2f6cf0c688b9e8e4bcb362261bdb95a279d8a672eba8d7"
+  ]
+}

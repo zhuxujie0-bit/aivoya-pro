@@ -65,7 +65,7 @@ export function AuthorizeModal({ open, onOpenChange, onConfirmed, batches = DEFA
             授权发送确认
           </DialogTitle>
           <DialogDescription>
-            以下 {total} 条内容已通过 守衡 Agent 合规预检，授权后由 飞书 Agent 按时区窗口外发。
+            以下 {total} 条内容已通过 守衡 Agent 合规预检，授权后由 拾节 Agent 按时区窗口外发。
           </DialogDescription>
         </DialogHeader>
 

@@ -2,15 +2,14 @@ import type { QualificationV2Decision, QualificationV2Result, QualificationV21Re
 
 import {
   CanonicalQualificationAssemblyError,
-  assembleCanonicalQualificationInput,
   type CanonicalBuyerSource,
   type CanonicalProductProfileSource,
+  type CanonicalQualificationAssemblyResult,
   type CanonicalSourceEvidence,
 } from './canonical-input-assembler.js'
-import { assembleCanonicalQualificationV21Input } from './canonical-input-assembler-v2-1.js'
+import type { CanonicalQualificationV21AssemblyResult } from './canonical-input-assembler-v2-1.js'
 import type { ProductQualificationProfile } from './product-qualification-profile.js'
-import { evaluateQualificationV2 } from './qualification-v2.js'
-import { evaluateQualificationV21 } from './qualification-v2-1.js'
+import { evaluateHistoricalQualificationRecord } from './zhiyin-shadow-evaluation.js'
 
 export const HISTORICAL_DISAGREEMENT_CATEGORIES = [
   'LEGACY_HIGH_V2_REJECTED',
@@ -184,23 +183,17 @@ export async function runHistoricalQualificationShadow(input: {
       continue
     }
     try {
-      const assembly = assembleCanonicalQualificationInput({
+      const evaluation = evaluateHistoricalQualificationRecord({
         tenantId,
         evaluatedAt: input.evaluatedAt,
         profile: product.profile,
+        qualificationProfile: product.qualificationProfile,
+        productEvidence: product.evidence,
+        qualificationProfileEvidence: product.qualificationProfileEvidence,
         buyer: candidate.buyer,
-        evidence: [...product.evidence, ...candidate.evidence],
+        buyerEvidence: candidate.evidence,
       })
-      const scored = evaluateQualificationV2(assembly.input)
-      const assemblyV21 = assembleCanonicalQualificationV21Input({
-        tenantId,
-        evaluatedAt: input.evaluatedAt,
-        profile: product.qualificationProfile,
-        buyer: candidate.buyer,
-        evidence: [...product.qualificationProfileEvidence, ...candidate.evidence],
-      })
-      const scoredV21 = evaluateQualificationV21(assemblyV21.input)
-      records.push(reportRecord(product, assembly, scored, assemblyV21, scoredV21))
+      records.push(reportRecord(product, evaluation.assembly, evaluation.qualificationV2, evaluation.assemblyV21, evaluation.qualificationV21))
     } catch (error) {
       if (error instanceof CanonicalQualificationAssemblyError) {
         failures.push({ buyerId: candidate.buyer.buyerId, code: error.code, reasons: [...error.recordIds] })
@@ -237,9 +230,9 @@ export async function runHistoricalQualificationShadow(input: {
 
 function reportRecord(
   product: HistoricalProductProfileReadRecord,
-  assembly: ReturnType<typeof assembleCanonicalQualificationInput>,
+  assembly: CanonicalQualificationAssemblyResult,
   scored: QualificationV2Result,
-  assemblyV21: ReturnType<typeof assembleCanonicalQualificationV21Input>,
+  assemblyV21: CanonicalQualificationV21AssemblyResult,
   scoredV21: QualificationV21Result,
 ): HistoricalShadowReportRecord {
   const missingEvidenceWarnings = uniqueSorted([

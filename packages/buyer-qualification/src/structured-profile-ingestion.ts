@@ -88,10 +88,18 @@ function validateFact(criterion: string, fact: QualificationFact<unknown>): void
     if (!fact.expiresAt || fact.evidenceRefs.length === 0) fail('STRUCTURED_PROFILE_STALE_EXPIRY_REQUIRED', criterion)
     return
   }
-  if (fact.state === 'NOT_APPLICABLE'
-    && (fact.value !== undefined || fact.evidenceRefs.length > 0 || fact.derivation || fact.contradiction
-      || fact.confidence !== undefined || fact.observedAt !== undefined || fact.expiresAt !== undefined)) {
-    fail('STRUCTURED_PROFILE_NOT_APPLICABLE_METADATA_FORBIDDEN', criterion)
+  if (fact.state === 'NOT_APPLICABLE') {
+    // Compatible extension: value, derivation, and contradiction remain forbidden.
+    // Legacy facts carry an empty evidence list and stay readable; cited
+    // (Xiwei-produced) facts may carry their evidence closure, confidence, and
+    // freshness timestamps, but only together with non-empty cited evidence.
+    if (fact.value !== undefined || fact.derivation || fact.contradiction) {
+      fail('STRUCTURED_PROFILE_NOT_APPLICABLE_METADATA_FORBIDDEN', criterion)
+    }
+    if (fact.evidenceRefs.length === 0
+      && (fact.confidence !== undefined || fact.observedAt !== undefined || fact.expiresAt !== undefined)) {
+      fail('STRUCTURED_PROFILE_NOT_APPLICABLE_METADATA_FORBIDDEN', criterion)
+    }
   }
 }
 

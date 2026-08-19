@@ -1,0 +1,200 @@
+{
+  "adapterId": "xiwei.profile-store/1",
+  "fingerprint": "ceb8f9342b23690ecba6cc22cfc70c4fe683df9c2a0b5d18cf1c3f60572556e3",
+  "canonicalJson": {
+    "adapterId": "xiwei.profile-store/1",
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "productId": "33333333-3333-4333-8333-333333333333",
+    "profileVersionId": "99999999-9999-4999-8999-999999999991",
+    "profileVersion": "profile/1",
+    "profileFingerprint": "2cb0568b29fb41b10d899ce5acef6ce978f203dd4357834f26f09ed7054116d0",
+    "semanticFingerprint": "3f1ca461c02c4a14279919b2c20707b66d79a0281f90065a3f08b72a1a1b3a10",
+    "effectiveAt": "2026-08-10T00:00:00.000Z",
+    "profile": {
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "productId": "33333333-3333-4333-8333-333333333333",
+      "profileVersion": "profile/1",
+      "identity": {
+        "canonicalName": {
+          "state": "OBSERVED",
+          "value": "Aurora 5000",
+          "evidenceRefs": [
+            "e1000000-0000-4000-8000-000000000001"
+          ],
+          "reason": "The datasheet names the product.",
+          "confidence": 0.95
+        },
+        "aliases": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "productFamilies": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "hsCodes": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "applications": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "industries": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        }
+      },
+      "capabilities": {
+        "certifications": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "materials": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "specifications": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "oem": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "odm": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "privateLabel": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "customization": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        }
+      },
+      "commercial": {
+        "minimumOrderQuantity": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "viableOrderSize": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "annualCapacity": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "leadTimeDays": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        }
+      },
+      "markets": {
+        "targetCountries": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "excludedCountries": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "targetRegions": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        }
+      },
+      "buyerTargeting": {
+        "preferredArchetypes": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "acceptableArchetypes": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "excludedArchetypes": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        }
+      },
+      "disqualifiers": {
+        "mandatoryCertifications": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "unsupportedMarkets": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "incompatibleBuyerTypes": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        },
+        "other": {
+          "state": "UNKNOWN",
+          "evidenceRefs": [],
+          "reason": "No cited observation supports this criterion."
+        }
+      },
+      "evidenceRefs": [
+        "e1000000-0000-4000-8000-000000000001"
+      ],
+      "unstructuredEvidenceRefs": [],
+      "profileFingerprint": "2cb0568b29fb41b10d899ce5acef6ce978f203dd4357834f26f09ed7054116d0"
+    },
+    "evidence": [
+      {
+        "id": "e1000000-0000-4000-8000-000000000001",
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "referenceKind": "KNOWLEDGE_EVIDENCE"
+      }
+    ],
+    "evidenceRefs": [
+      {
+        "id": "e1000000-0000-4000-8000-000000000001",
+        "tenantId": "11111111-1111-4111-8111-111111111111",
+        "referenceKind": "knowledge_evidence",
+        "sourceType": "tenant_document",
+        "sourceId": "44444444-4444-4444-8444-444444444444",
+        "claim": "The datasheet names the product Aurora 5000.",
+        "capturedAt": "2026-08-01T00:00:00.000Z",
+        "confidence": 0.95
+      }
+    ],
+    "sourceLineage": {
+      "productFileId": "44444444-4444-4444-8444-444444444444",
+      "parseJobId": "55555555-5555-4555-8555-555555555555",
+      "sourceFileSha256": "2a948a582bdfe5c7d16b00512b7e8bf2db3af3c374425bc9ec32741d0850105f",
+      "knowledgeVersionIds": ["88888888-8888-4888-8888-888888888881"]
+    }
+  }
+}

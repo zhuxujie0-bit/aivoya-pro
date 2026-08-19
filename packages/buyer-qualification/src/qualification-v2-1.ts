@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import {
+  canonicalizeQualificationV21Input as canonicalizeSharedQualificationV21Input,
   qualificationV21InputSchema,
   qualificationV21ResultSchema,
   type QualificationFactState,
@@ -10,6 +11,10 @@ import {
   type QualificationV21Signal,
   type QualificationV2Evidence,
 } from '@aivoya/contracts'
+import {
+  QUALIFICATION_V21_COMPANY_IDENTITY_COMPONENTS,
+  scoreCompanyIdentityV21,
+} from './company-identity-evaluator.js'
 
 export const QUALIFICATION_V21_MODEL_VERSION = 'qualification-v2.1/2.1.0' as const
 
@@ -44,18 +49,6 @@ const TIMING_COMPONENTS = Object.freeze([
   ['supplier_change_potential', 10, 'supplierChangePotential'],
 ] as const)
 
-const IDENTITY_COMPONENTS = Object.freeze([
-  ['provider_identifiers', 15, 'providerIdentifiers'],
-  ['name_agreement', 10, 'nameAgreement'],
-  ['domain_agreement', 20, 'domainAgreement'],
-  ['phone_agreement', 10, 'phoneAgreement'],
-  ['address_agreement', 10, 'addressAgreement'],
-  ['geography_agreement', 5, 'geographyAgreement'],
-  ['operating_status', 15, 'operatingStatus'],
-  ['website_ownership', 10, 'websiteOwnership'],
-  ['business_category', 5, 'businessCategory'],
-] as const)
-
 const CONTACT_COMPONENTS = Object.freeze([
   ['purchasing_influence', 25, 'purchasingInfluence'],
   ['seniority', 15, 'seniority'],
@@ -70,7 +63,7 @@ const MODEL_CONFIGURATION = Object.freeze({
   pillarWeights: QUALIFICATION_V21_PILLAR_WEIGHTS,
   product: PRODUCT_COMPONENTS,
   timing: TIMING_COMPONENTS,
-  identity: IDENTITY_COMPONENTS,
+  identity: QUALIFICATION_V21_COMPANY_IDENTITY_COMPONENTS,
   contact: CONTACT_COMPONENTS,
   coverage: {
     OBSERVED: 1,
@@ -120,7 +113,7 @@ export function evaluateQualificationV21(rawInput: QualificationV21Input): Quali
   const dimensions = {
     buyerProductFit: scoreDimension('buyerProductFit', PRODUCT_COMPONENTS, input.signals.buyerProductFit, evidenceById, expiredIds),
     purchaseTiming: scoreDimension('purchaseTiming', TIMING_COMPONENTS, input.signals.purchaseTiming, evidenceById, expiredIds),
-    companyIdentity: scoreDimension('companyIdentity', IDENTITY_COMPONENTS, input.signals.companyIdentity, evidenceById, expiredIds),
+    companyIdentity: scoreCompanyIdentityV21(input.signals.companyIdentity, evidenceById, expiredIds),
     contactConfidence: scoreDimension('contactConfidence', CONTACT_COMPONENTS, input.signals.contactConfidence, evidenceById, expiredIds),
   }
   const auxiliaryGaps = [
@@ -129,7 +122,7 @@ export function evaluateQualificationV21(rawInput: QualificationV21Input): Quali
   ]
   const evidenceGaps = [...Object.entries(dimensions).flatMap(([pillar, dimension]) =>
     dimension.components.flatMap((component) => componentGap(pillar as Pillar, component, signalForComponent(input, pillar as Pillar, component.key)))), ...auxiliaryGaps]
-    .sort((left, right) => left.pillar.localeCompare(right.pillar) || left.criterion.localeCompare(right.criterion))
+    .sort((left, right) => compareUtf16CodeUnits(left.pillar, right.pillar) || compareUtf16CodeUnits(left.criterion, right.criterion))
   const conflicts = [...input.signals.companyIdentity.conflicts]
   const hardFailureFacts = hardFailures(input, evidenceById, expiredIds, conflicts)
   const overall = {
@@ -181,34 +174,10 @@ export function evaluateQualificationV21(rawInput: QualificationV21Input): Quali
 }
 
 export function canonicalizeQualificationV21Input(rawInput: QualificationV21Input): QualificationV21Input {
-  const parsed = qualificationV21InputSchema.safeParse(rawInput)
-  if (!parsed.success) throw new QualificationV21InputError('INVALID_INPUT')
-  const input = parsed.data
-  const signal = (value: QualificationV21Signal): QualificationV21Signal => ({
-    ...value,
-    evidenceIds: uniqueSorted(value.evidenceIds),
-    ...(value.derivation ? { derivation: { ...value.derivation, inputEvidenceIds: uniqueSorted(value.derivation.inputEvidenceIds) } } : {}),
-    ...(value.contradiction ? { contradiction: { ...value.contradiction, evidenceIds: uniqueSorted(value.contradiction.evidenceIds) } } : {}),
-  })
-  const mapSignals = <T extends Record<string, unknown>>(values: T): T => Object.fromEntries(Object.entries(values).map(([key, value]) => [
-    key,
-    isSignal(value) ? signal(value) : value,
-  ])) as T
-  return {
-    ...input,
-    evidence: [...input.evidence].sort((left, right) => left.id.localeCompare(right.id)),
-    signals: {
-      buyerProductFit: mapSignals(input.signals.buyerProductFit),
-      purchaseTiming: mapSignals(input.signals.purchaseTiming),
-      companyIdentity: {
-        ...mapSignals(input.signals.companyIdentity),
-        conflicts: [...input.signals.companyIdentity.conflicts]
-          .map((conflict) => ({ ...conflict, evidenceIds: uniqueSorted(conflict.evidenceIds) }))
-          .sort((left, right) => left.field.localeCompare(right.field) || left.explanation.localeCompare(right.explanation)),
-      },
-      contactConfidence: mapSignals(input.signals.contactConfidence),
-      compliance: mapSignals(input.signals.compliance),
-    },
+  try {
+    return canonicalizeSharedQualificationV21Input(rawInput)
+  } catch {
+    throw new QualificationV21InputError('INVALID_INPUT')
   }
 }
 
@@ -468,7 +437,7 @@ function ignoredRefsForAuxiliaryFacts(
 function signalForComponent(input: QualificationV21Input, pillar: Pillar, key: string): QualificationV21Signal {
   const definitions = pillar === 'buyerProductFit' ? PRODUCT_COMPONENTS
     : pillar === 'purchaseTiming' ? TIMING_COMPONENTS
-      : pillar === 'companyIdentity' ? IDENTITY_COMPONENTS
+      : pillar === 'companyIdentity' ? QUALIFICATION_V21_COMPANY_IDENTITY_COMPONENTS
         : CONTACT_COMPONENTS
   const property = definitions.find(([criterion]) => criterion === key)?.[2]
   if (!property) throw new Error(`QUALIFICATION_V21_COMPONENT_NOT_FOUND:${pillar}:${key}`)
@@ -499,13 +468,9 @@ function complianceName(value: string): string {
   return value
 }
 
-function isSignal(value: unknown): value is QualificationV21Signal {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && 'state' in value && 'evidenceIds' in value)
-}
-
 function uniqueIgnored(values: readonly IgnoredEvidence[]): IgnoredEvidence[] {
   return [...new Map(values.map((value) => [`${value.id}:${value.reason}`, value])).values()]
-    .sort((left, right) => left.id.localeCompare(right.id) || left.reason.localeCompare(right.reason))
+    .sort((left, right) => compareUtf16CodeUnits(left.id, right.id) || compareUtf16CodeUnits(left.reason, right.reason))
 }
 
 function duplicates(values: readonly string[]): string[] {
@@ -519,7 +484,12 @@ function duplicates(values: readonly string[]): string[] {
 }
 
 function uniqueSorted(values: readonly string[]): string[] {
-  return [...new Set(values)].sort((left, right) => left.localeCompare(right))
+  return [...new Set(values)].sort(compareUtf16CodeUnits)
+}
+
+/** Explicit UTF-16 code-unit ordering for every fingerprint-affecting path. */
+function compareUtf16CodeUnits(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
 }
 
 function average(values: readonly number[]): number {

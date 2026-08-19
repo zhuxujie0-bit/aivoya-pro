@@ -1,0 +1,22 @@
+{
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "xiwei",
+    "agentRunId": "66666666-6666-4666-8666-666666666666",
+    "skillRunId": "77777777-7777-4777-8777-777777777777",
+    "productProfileVersion": "profile/1",
+    "productProfileFingerprint": "2cb0568b29fb41b10d899ce5acef6ce978f203dd4357834f26f09ed7054116d0",
+    "idempotencyKey": "xiwei-portable-case",
+    "asOf": "2026-08-13T09:00:00.000Z"
+  },
+  "data": {
+    "operation": "extract-product-evidence",
+    "productId": "33333333-3333-4333-8333-333333333333",
+    "productFileId": "44444444-4444-4444-8444-444444444444",
+    "parseJobId": "55555555-5555-4555-8555-555555555555",
+    "bundleVersion": "bundle/1",
+    "extractionSchemaVersion": "xiwei-product-observations/1"
+  },
+  "evidenceRefs": []
+}

@@ -76,7 +76,7 @@ export function LeadsTable({
 
   return (
     <TooltipProvider delayDuration={200}>
-      <div className="max-h-[640px] overflow-auto">
+      <div data-lenis-prevent className="max-h-[640px] overflow-auto">
         <table className="w-full border-collapse text-body-sm">
           <thead className="sticky top-0 z-10">
             <tr className="bg-sand-100 text-left text-caption font-medium text-sand-600">

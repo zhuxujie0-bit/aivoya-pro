@@ -45,7 +45,41 @@ export type CommitExtractionInput = Readonly<{
   parseJobId: string
   productId: string
   productFileId: string
+  sourceAgentRunId?: string
   entries: readonly ExtractionKnowledgeInput[]
+}>
+
+export type ReadExtractionEvidenceInput = Readonly<{
+  parseJobId: string
+  productId: string
+  productFileId: string
+}>
+
+export type ReadExtractionEvidenceResult = Readonly<{
+  tenantId: string
+  productId: string
+  productFileId: string
+  parseJobId: string
+  sourceFileSha256: string
+  versions: readonly Readonly<{
+    id: string
+    entryId: string
+    dimension: KnowledgeDimension
+    title: string
+    body: string
+    confidence: number
+    origin: 'AI_EXTRACTED' | 'HUMAN_REVISED' | 'ROLLBACK'
+    createdAt: Date
+    evidence: readonly Readonly<{
+      id: string
+      productFileId: string
+      locator: KnowledgeEvidenceLocator
+      excerpt: string
+      excerptSha256: string
+      confidence: number
+      createdAt: Date
+    }>[]
+  }>[]
 }>
 
 export type KnowledgeStoreErrorCode =
@@ -150,6 +184,114 @@ export class KnowledgeStore {
       metadata: { parseJobId: input.parseJobId, versionIds },
     })
     return extractionResult(input, versionIds, false)
+  }
+
+  async readExtractionEvidence(
+    tx: Prisma.TransactionClient,
+    input: ReadExtractionEvidenceInput,
+  ): Promise<ReadExtractionEvidenceResult> {
+    const [source] = await tx.$queryRaw<Array<{
+      id: string
+      tenantId: string
+      productId: string
+      productFileId: string
+      fileProductId: string
+      fileStatus: string
+      fileDeletedAt: Date | null
+      sourceFileSha256: string
+    }>>`
+      SELECT pj.id,
+             pj.tenant_id AS "tenantId",
+             pj.product_id AS "productId",
+             pj.product_file_id AS "productFileId",
+             pf.product_id AS "fileProductId",
+             pf.status::text AS "fileStatus",
+             pf.deleted_at AS "fileDeletedAt",
+             pf.sha256 AS "sourceFileSha256"
+      FROM parse_jobs pj
+      JOIN products p
+        ON p.tenant_id = pj.tenant_id AND p.id = pj.product_id
+      JOIN product_files pf
+        ON pf.tenant_id = pj.tenant_id AND pf.id = pj.product_file_id
+      WHERE pj.tenant_id = app_private.current_tenant_id()
+        AND pj.id = ${input.parseJobId}::uuid
+      FOR UPDATE OF pj, pf
+    `
+    if (!source) throw new KnowledgeStoreError('KNOWLEDGE_EXTRACTION_SOURCE_NOT_FOUND')
+    if (source.productId !== input.productId
+      || source.productFileId !== input.productFileId
+      || source.fileProductId !== source.productId
+      || source.fileStatus === 'DELETED'
+      || source.fileDeletedAt !== null) {
+      throw new KnowledgeStoreError('KNOWLEDGE_EXTRACTION_SOURCE_MISMATCH')
+    }
+
+    const versions = await tx.knowledgeVersion.findMany({
+      where: { tenantId: source.tenantId, sourceParseJobId: input.parseJobId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: {
+        id: true,
+        entryId: true,
+        title: true,
+        body: true,
+        confidence: true,
+        origin: true,
+        createdAt: true,
+        entry: { select: { productId: true, dimension: true } },
+        evidence: {
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: {
+            id: true,
+            productFileId: true,
+            locatorType: true,
+            pageNumber: true,
+            slideNumber: true,
+            sheetName: true,
+            cellRange: true,
+            startOffset: true,
+            endOffset: true,
+            startMs: true,
+            endMs: true,
+            excerpt: true,
+            excerptSha256: true,
+            confidence: true,
+            createdAt: true,
+          },
+        },
+      },
+    })
+    if (versions.length === 0) throw new KnowledgeStoreError('KNOWLEDGE_EXTRACTION_SOURCE_NOT_FOUND')
+    if (versions.some((version) => version.entry.productId !== input.productId
+      || version.evidence.some((evidence) => evidence.productFileId !== input.productFileId))) {
+      throw new KnowledgeStoreError('KNOWLEDGE_EXTRACTION_SOURCE_MISMATCH')
+    }
+
+    return {
+      tenantId: source.tenantId,
+      productId: input.productId,
+      productFileId: input.productFileId,
+      parseJobId: input.parseJobId,
+      sourceFileSha256: source.sourceFileSha256,
+      versions: versions.map((version) => ({
+        id: version.id,
+        entryId: version.entryId,
+        dimension: version.entry.dimension,
+        title: version.title,
+        body: version.body,
+        confidence: version.confidence,
+        origin: version.origin,
+        createdAt: version.createdAt,
+        evidence: version.evidence.map((evidence) => ({
+          id: evidence.id,
+          productFileId: evidence.productFileId,
+          locator: evidenceLocator(evidence),
+          excerpt: evidence.excerpt,
+          excerptSha256: evidence.excerptSha256,
+          confidence: evidence.confidence,
+          createdAt: evidence.createdAt,
+        })),
+      })),
+    }
   }
 
   async get(tx: Prisma.TransactionClient, id: string) {
@@ -287,6 +429,7 @@ export class KnowledgeStore {
         body: input.body.trim(),
         confidence: current.version.confidence,
         origin: 'HUMAN_REVISED',
+        sourceAgentRunId: current.version.sourceAgentRunId,
         createdById: context.actorId,
       },
     })
@@ -297,7 +440,29 @@ export class KnowledgeStore {
       })),
     })
     const result = await this.getOrThrow(tx, input.id)
-    await this.recordVersionCommand(tx, context, 'KNOWLEDGE_REVISED', result, current.version.id, created.id)
+    await this.recordVersionCommand(tx, context, 'KNOWLEDGE_REVISED', result, current.version.id, created.id, {
+      eventPayload: { beforeVersionId: current.version.id, origin: 'HUMAN_REVISED' },
+    })
+    const [run] = await tx.$queryRaw<Array<{ runId: string; agentId: string }>>`
+      SELECT "runId", "agentId"
+      FROM app_private.source_agent_run_for_knowledge_version(
+        ${current.version.id}::uuid,
+        ${result.productId}::uuid
+      )
+    `
+    if (run) {
+      await this.events.append(tx, {
+        tenantId: context.tenantId, visibility: 'TENANT',
+        name: 'agent.run.signal_authorized', schemaVersion: 1,
+        aggregateType: 'agent_run', aggregateId: run.runId, resourceVersion: result.version,
+        publicPayload: {
+          runId: run.runId, agentId: run.agentId, reflectionSignals: ['humanCorrection'],
+          authority: 'HUMAN_REVISED_KNOWLEDGE', knowledgeEntryId: result.id,
+          knowledgeVersionId: created.id,
+        },
+        requestId: context.requestId, actorId: context.actorId, occurredAt: result.updatedAt,
+      })
+    }
     return result
   }
 
@@ -580,7 +745,7 @@ export class KnowledgeStore {
     result: Awaited<ReturnType<KnowledgeStore['getOrThrow']>>,
     beforeVersionId: string,
     afterVersionId: string,
-    metadata?: Record<string, unknown>,
+    metadata?: Record<string, unknown> & { eventPayload?: Prisma.InputJsonObject },
   ) {
     await this.audit.append(tx, context, {
       action,
@@ -589,7 +754,7 @@ export class KnowledgeStore {
       outcome: 'SUCCESS',
       before: { version: result.version - 1, currentVersionId: beforeVersionId },
       after: { version: result.version, currentVersionId: afterVersionId },
-      ...(metadata ? { metadata } : {}),
+      ...(metadata ? { metadata: withoutEventPayload(metadata) } : {}),
     })
     await this.events.append(tx, {
       tenantId: context.tenantId,
@@ -599,7 +764,12 @@ export class KnowledgeStore {
       aggregateType: 'knowledge_entry',
       aggregateId: result.id,
       resourceVersion: result.version,
-      publicPayload: { knowledgeEntryId: result.id, productId: result.productId, versionId: afterVersionId },
+      publicPayload: {
+        knowledgeEntryId: result.id,
+        productId: result.productId,
+        versionId: afterVersionId,
+        ...(metadata?.eventPayload ?? {}),
+      },
       requestId: context.requestId,
       actorId: context.actorId,
       occurredAt: result.updatedAt,
@@ -656,6 +826,14 @@ export class KnowledgeStore {
   }
 }
 
+function withoutEventPayload(
+  metadata: Record<string, unknown> & { eventPayload?: Prisma.InputJsonObject },
+): Record<string, unknown> {
+  const result = { ...metadata }
+  delete result.eventPayload
+  return result
+}
+
 function extractionResult(input: CommitExtractionInput, versionIds: string[], replayed: boolean) {
   return {
     productId: input.productId,
@@ -683,6 +861,7 @@ function extractedVersionData(
     confidence: candidate.confidence,
     origin: 'AI_EXTRACTED',
     sourceParseJobId: input.parseJobId,
+    ...(input.sourceAgentRunId === undefined ? {} : { sourceAgentRunId: input.sourceAgentRunId }),
     createdById: context.actorId,
   }
 }

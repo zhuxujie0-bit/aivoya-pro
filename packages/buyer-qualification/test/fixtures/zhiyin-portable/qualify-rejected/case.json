@@ -1,0 +1,50 @@
+{
+  "schemaVersion": "agent-portable-case/1",
+  "caseId": "zhiyin-qualify-rejected",
+  "agentId": "zhiyin",
+  "skillId": "zhiyin/qualify-buyer",
+  "moduleVersion": "zhiyin-portable-module/2",
+  "contractVersion": "zhiyin-runtime/1",
+  "context": {
+    "tenantId": "11111111-1111-4111-8111-111111111111",
+    "actorId": "22222222-2222-4222-8222-222222222222",
+    "agentId": "zhiyin",
+    "agentRunId": "33333333-3333-4333-8333-333333333333",
+    "skillRunId": "66666666-6666-4666-8666-666666666666",
+    "productProfileVersion": "profile/2026-08-01",
+    "productProfileFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotencyKey": "zhiyin-qualify-fixture",
+    "asOf": "2026-08-14T00:00:00.000Z"
+  },
+  "input": {
+    "path": "input.json",
+    "fingerprint": "5da01d129c8a68d7e25ca677faa016d010b4f07fd78d65a3c8511d30cf590919"
+  },
+  "artifacts": [
+    {
+      "id": "zhiyin-score:0deba92d7eab5ee6309be3e62ac254c3ba05a6332ad72342d389dcaed64bb268",
+      "artifactType": "buyer_opportunity_score",
+      "schemaVersion": "buyer-opportunity-score/v1",
+      "version": "qualification-v2.1/2.1.0",
+      "fingerprint": "0deba92d7eab5ee6309be3e62ac254c3ba05a6332ad72342d389dcaed64bb268",
+      "contentFingerprint": "0deba92d7eab5ee6309be3e62ac254c3ba05a6332ad72342d389dcaed64bb268",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "company-1",
+      "path": "artifacts/zhiyin-score:0deba92d7eab5ee6309be3e62ac254c3ba05a6332ad72342d389dcaed64bb268.json"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "ev-1",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "fingerprint": "07f110d1bdf2ff8598c0b4e27b22789f309389f2b2b8080ba55b8cd02f500b92",
+      "path": "evidence/ev-1.json"
+    }
+  ],
+  "sources": [],
+  "providerFixtures": [],
+  "output": {
+    "identity": "zhiyin-qualify-rejected-output",
+    "idempotencyFingerprint": "bc596fcb2fbc90e9fc3ac36d3335499fa233d752e1c124e1ac3222245a5604c2"
+  }
+}

@@ -129,6 +129,7 @@ export default function Search() {
     try {
       const result = await createSearchLeadJob({
         ...buildTask3SearchInput(cleanQuery),
+        limit: 100,
       }, task3ApiConfig)
       if (!result.ok) {
         throw new Error(result.error?.message || '真实数据搜索未完成')
@@ -221,7 +222,7 @@ export default function Search() {
       {/* Section 0 — PageHeader */}
       <PageHeader
         title="客户搜索"
-        description="猎影 Agent 调度买家信号、企业核验、联系人补全与触达建议 · 累计发现 12,847 家"
+        description="猎影 Agent 调度买家信号、企业核验、联系人补全与触达建议 · 覆盖 2 亿+ 家全球企业 · 2.4 亿+ 采购联系人"
         actions={
           <>
             <Button

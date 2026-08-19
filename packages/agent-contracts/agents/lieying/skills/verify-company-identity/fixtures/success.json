@@ -2,13 +2,287 @@
   "status": "completed",
   "skill_id": "lieying/verify-company-identity",
   "data": {
-    "artifact_id": "artifact-lieying-verify-company-identity",
-    "artifact_type": "verified_company_identity",
-    "summary": "Completed verify-company-identity with traceable evidence."
+    "candidateId": "candidate-company:fixture",
+    "candidateFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "discoveryRunId": "discovery-run:fixture",
+    "identityStrength": 88,
+    "evidenceCoverage": 92,
+    "evidenceConfidence": 45,
+    "evaluation": {
+      "identityStrength": 88,
+      "evidenceCoverage": 92,
+      "evidenceConfidence": 45,
+      "components": [
+        {
+          "key": "provider_identifiers",
+          "state": "OBSERVED",
+          "score": 10,
+          "maxScore": 10,
+          "coverage": 100,
+          "confidence": 10,
+          "evidenceRefs": [
+            "ev-lieying-verify-company-identity"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Synthetic evidence supports this identity component."
+        },
+        {
+          "key": "name_agreement",
+          "state": "OBSERVED",
+          "score": 10,
+          "maxScore": 10,
+          "coverage": 100,
+          "confidence": 10,
+          "evidenceRefs": [
+            "ev-lieying-verify-company-identity"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Synthetic evidence supports this identity component."
+        },
+        {
+          "key": "domain_agreement",
+          "state": "OBSERVED",
+          "score": 10,
+          "maxScore": 10,
+          "coverage": 100,
+          "confidence": 10,
+          "evidenceRefs": [
+            "ev-lieying-verify-company-identity"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Synthetic evidence supports this identity component."
+        },
+        {
+          "key": "phone_agreement",
+          "state": "UNKNOWN",
+          "score": null,
+          "maxScore": 10,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [],
+          "explanation": "Synthetic fixture leaves this component unresolved."
+        },
+        {
+          "key": "address_agreement",
+          "state": "UNKNOWN",
+          "score": null,
+          "maxScore": 10,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [],
+          "explanation": "Synthetic fixture leaves this component unresolved."
+        },
+        {
+          "key": "geography_agreement",
+          "state": "UNKNOWN",
+          "score": null,
+          "maxScore": 10,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [],
+          "explanation": "Synthetic fixture leaves this component unresolved."
+        },
+        {
+          "key": "operating_status",
+          "state": "OBSERVED",
+          "score": 10,
+          "maxScore": 10,
+          "coverage": 100,
+          "confidence": 10,
+          "evidenceRefs": [
+            "ev-lieying-verify-company-identity"
+          ],
+          "ignoredEvidence": [],
+          "explanation": "Synthetic evidence supports this identity component."
+        },
+        {
+          "key": "website_ownership",
+          "state": "UNKNOWN",
+          "score": null,
+          "maxScore": 10,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [],
+          "explanation": "Synthetic fixture leaves this component unresolved."
+        },
+        {
+          "key": "business_category",
+          "state": "UNKNOWN",
+          "score": null,
+          "maxScore": 10,
+          "coverage": 0,
+          "confidence": 0,
+          "evidenceRefs": [],
+          "ignoredEvidence": [],
+          "explanation": "Synthetic fixture leaves this component unresolved."
+        }
+      ],
+      "conflicts": [],
+      "evidenceGaps": [],
+      "supportingEvidenceIds": [
+        "ev-lieying-verify-company-identity"
+      ],
+      "ignoredEvidenceIds": [],
+      "unmappedFacts": [],
+      "warnings": []
+    },
+    "warnings": [],
+    "verificationState": "VERIFIED",
+    "resolvedCompanyId": "company-fixture",
+    "artifact": {
+      "artifactId": "verified-company-identity:fixture",
+      "artifactType": "verified_company_identity",
+      "schemaVersion": "verified-company-identity/v1",
+      "version": "1.0.0",
+      "fingerprint": "35b1463e078d32ef963740e7b363e1aa7c1bad5563dd0d9c47a3d85c03db443b",
+      "contentFingerprint": "35b1463e078d32ef963740e7b363e1aa7c1bad5563dd0d9c47a3d85c03db443b",
+      "tenantId": "11111111-1111-4111-8111-111111111111",
+      "entityId": "company-fixture",
+      "candidateId": "candidate-company:fixture",
+      "candidateFingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "discoveryRunId": "discovery-run:fixture",
+      "resolvedCompanyId": "company-fixture",
+      "evaluatedAt": "2026-08-07T03:00:00Z",
+      "scoringModelVersion": "qualification-v2.1/2.1.0",
+      "scoringModelFingerprint": "83a8e56d3168bd2067486ff22a71e98b246b63daa2d1508bad03c2a382556be7",
+      "evaluation": {
+        "identityStrength": 88,
+        "evidenceCoverage": 92,
+        "evidenceConfidence": 45,
+        "components": [
+          {
+            "key": "provider_identifiers",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 10,
+            "evidenceRefs": [
+              "ev-lieying-verify-company-identity"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Synthetic evidence supports this identity component."
+          },
+          {
+            "key": "name_agreement",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 10,
+            "evidenceRefs": [
+              "ev-lieying-verify-company-identity"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Synthetic evidence supports this identity component."
+          },
+          {
+            "key": "domain_agreement",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 10,
+            "evidenceRefs": [
+              "ev-lieying-verify-company-identity"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Synthetic evidence supports this identity component."
+          },
+          {
+            "key": "phone_agreement",
+            "state": "UNKNOWN",
+            "score": null,
+            "maxScore": 10,
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [],
+            "explanation": "Synthetic fixture leaves this component unresolved."
+          },
+          {
+            "key": "address_agreement",
+            "state": "UNKNOWN",
+            "score": null,
+            "maxScore": 10,
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [],
+            "explanation": "Synthetic fixture leaves this component unresolved."
+          },
+          {
+            "key": "geography_agreement",
+            "state": "UNKNOWN",
+            "score": null,
+            "maxScore": 10,
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [],
+            "explanation": "Synthetic fixture leaves this component unresolved."
+          },
+          {
+            "key": "operating_status",
+            "state": "OBSERVED",
+            "score": 10,
+            "maxScore": 10,
+            "coverage": 100,
+            "confidence": 10,
+            "evidenceRefs": [
+              "ev-lieying-verify-company-identity"
+            ],
+            "ignoredEvidence": [],
+            "explanation": "Synthetic evidence supports this identity component."
+          },
+          {
+            "key": "website_ownership",
+            "state": "UNKNOWN",
+            "score": null,
+            "maxScore": 10,
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [],
+            "explanation": "Synthetic fixture leaves this component unresolved."
+          },
+          {
+            "key": "business_category",
+            "state": "UNKNOWN",
+            "score": null,
+            "maxScore": 10,
+            "coverage": 0,
+            "confidence": 0,
+            "evidenceRefs": [],
+            "ignoredEvidence": [],
+            "explanation": "Synthetic fixture leaves this component unresolved."
+          }
+        ],
+        "conflicts": [],
+        "evidenceGaps": [],
+        "supportingEvidenceIds": [
+          "ev-lieying-verify-company-identity"
+        ],
+        "ignoredEvidenceIds": [],
+        "unmappedFacts": [],
+        "warnings": []
+      },
+      "verificationState": "VERIFIED",
+      "evidenceIds": [
+        "ev-lieying-verify-company-identity"
+      ]
+    },
+    "reviewReasons": []
   },
   "evidence_refs": [
     {
       "id": "ev-lieying-verify-company-identity",
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "reference_kind": "human_review",
       "source_type": "human",
       "source_id": "source-lieying-verify-company-identity",
       "claim": "Validated evidence supports verified_company_identity.",

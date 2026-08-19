@@ -34,4 +34,4 @@ Stop when signals are stale, contradictory, or below the configured materiality 
 
 ## Output
 
-Return either `no_material_change` or an evidence-backed change proposal with affected assumptions and handoffs.
+Return either `no_material_change` or an evidence-backed change proposal with affected assumptions and handoffs. `no_material_change` is a receipt with no secondary artifact or handoff; a material change is `needs_review` only and emits one proposal artifact with exactly the `guanlan/design-buyer-search` and `fupan/propose-recalibration` intents. Stopped and failed results carry no artifact, evidence projection, or handoff.

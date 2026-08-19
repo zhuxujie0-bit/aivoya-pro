@@ -1,0 +1,28 @@
+{
+  "adapterId": "lieying.contact-response/1",
+  "fingerprint": "130cc5a777b8bc125c64ce0c6696b24be6d624d2adb85b47ee8f07eca7e2eae1",
+  "canonicalJson": {
+    "contacts": [
+      {
+        "person_id": "p-100",
+        "full_name": "Dana Buyer",
+        "title": "Purchasing Manager",
+        "email": "dana.buyer@acme-hvac.example",
+        "phone": "+1-555-0100"
+      },
+      {
+        "person_id": "p-101",
+        "full_name": "Lee Sourcing",
+        "title": "Supply Chain Analyst",
+        "company_domain": "acme-hvac.example"
+      },
+      {
+        "person_id": "p-102",
+        "full_name": "Dana Buyer",
+        "title": "Sales Director",
+        "email": "dana.buyer@other-corp.example",
+        "company_domain": "other-corp.example"
+      }
+    ]
+  }
+}
