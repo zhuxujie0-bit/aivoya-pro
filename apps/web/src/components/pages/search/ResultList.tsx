@@ -85,6 +85,11 @@ function ResultRow({
             <span className="shrink-0 rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">
               {customer.countryIso} · {customer.country}
             </span>
+            {profile.discoveryTier === 'expanded' && (
+              <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-caption text-amber-700">
+                待人工核验
+              </span>
+            )}
           </div>
           <p className="mt-0.5 truncate text-caption text-sand-500" title={`${contactLine} · ${emailLine}`}>
             {contactLine} · {emailLine}

@@ -544,6 +544,98 @@ function inMemoryManualCustomerInput(
 }
 
 describe("Task 3 search and leads API", () => {
+  it("keeps qualified local leads first and appends unverified Outscraper discovery candidates without extra enrichment", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input))
+      if (url.pathname.includes("mixed_people")) {
+        return new Response(JSON.stringify({ people: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      }
+      if (!url.pathname.includes("google-maps-search")) return new Response("unexpected provider", { status: 500 })
+      const query = url.searchParams.get("query") ?? ""
+      const payload = query.includes("commercial kitchen equipment suppliers")
+        ? {
+            data: [[{
+              place_id: "maps-expanded-1",
+              name: "Chicago Restaurant Equipment Freight",
+              full_address: "200 Warehouse Road, Chicago, IL, United States",
+              city: "Chicago",
+              state: "Illinois",
+              country: "United States",
+              type: "Freight and restaurant equipment logistics",
+            }]],
+          }
+        : {
+            data: [[
+              {
+                place_id: "maps-qualified-1",
+                name: "Chicago Kitchen Equipment Supply",
+                full_address: "100 Kitchen Way, Chicago, IL, United States",
+                city: "Chicago",
+                state: "Illinois",
+                country: "United States",
+                type: "Restaurant equipment distributor",
+              },
+              {
+                place_id: "maps-filtered-1",
+                name: "Chicago Restaurant Equipment Freight",
+                full_address: "200 Warehouse Road, Chicago, IL, United States",
+                city: "Chicago",
+                state: "Illinois",
+                country: "United States",
+                type: "Freight and restaurant equipment logistics",
+              },
+            ]],
+          }
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    })
+    const context = createSearchLeadsServerContext({
+      env: {
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "outscraper_secret",
+        LEAD_ENRICHMENT_PROVIDER: "apollo",
+        APOLLO_API_KEY: "apollo_secret",
+        OUTSCRAPER_EXPANSION_QUERY_LIMIT: "2",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-08-19T08:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: "restaurant equipment distributors in Chicago",
+        country: "United States",
+        location: "Chicago, Illinois",
+        limit: 2,
+      }),
+    }), context)
+    const body = await readJson(response)
+    const results = body.results as Array<{ company: { name: string }; discoveryTier: string }>
+    const mapsCalls = fetchSpy.mock.calls.filter((call) => String(call[0]).includes("google-maps-search"))
+    const apolloCalls = fetchSpy.mock.calls.filter((call) => String(call[0]).includes("mixed_people"))
+
+    expect(response.status).toBe(201)
+    expect(results).toEqual([
+      expect.objectContaining({
+        company: expect.objectContaining({ name: "Chicago Kitchen Equipment Supply" }),
+        discoveryTier: "qualified",
+      }),
+      expect.objectContaining({
+        company: expect.objectContaining({ name: "Chicago Restaurant Equipment Freight" }),
+        discoveryTier: "expanded",
+      }),
+    ])
+    expect(mapsCalls).toHaveLength(2)
+    expect(apolloCalls).toHaveLength(1)
+  })
+
   it("requests the full target page from ImportYeti even when the configured URL contains a stale page size", async () => {
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input))

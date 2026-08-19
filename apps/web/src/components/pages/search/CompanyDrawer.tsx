@@ -122,22 +122,20 @@ export function CompanyDrawer({
             <motion.div custom={0} variants={sectionVariants} initial="hidden" animate="show">
               <SectionCard title="公司画像" contentClassName="p-4">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-caption text-sand-600">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Globe size={13} className="text-sand-400" />
-                    {websiteUrl ? (
-                      <a
-                        href={websiteUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
-                      >
-                        {profile.website}
-                        <ExternalLink size={10} />
-                      </a>
-                    ) : (
-                      <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{profile.website}</span>
-                    )}
-                  </span>
+                  {websiteUrl && (
+                    <a
+                      href={websiteUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label={`访问 ${customer.company} 官网`}
+                      className="inline-flex items-center gap-1.5 rounded bg-pine-50 px-2 py-1 text-caption text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
+                    >
+                      <Globe size={13} className="text-pine-600" />
+                      <span>官方网站</span>
+                      <span className="font-mono text-[11px]">{profile.website}</span>
+                      <ExternalLink size={10} />
+                    </a>
+                  )}
                   <span className="inline-flex items-center gap-1.5">
                     <Building2 size={13} className="text-sand-400" />
                     {profile.city}

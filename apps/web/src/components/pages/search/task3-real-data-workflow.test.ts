@@ -91,6 +91,7 @@ describe("Task 3 real-data search workflow adapter", () => {
   it("converts Task 3 linked results into the main search result cards", () => {
     const row = task3SearchResultToDisplayResult({
       id: "result-1",
+      discoveryTier: "expanded",
       company: {
         name: "Little Rock HVAC Supply",
         domain: "littlerockhvacsupply.example",
@@ -144,6 +145,7 @@ describe("Task 3 real-data search workflow adapter", () => {
     const profiles = task3DisplayResultsToProfiles([row])
     expect(profiles["result-1"]).toMatchObject({
       website: "littlerockhvacsupply.example",
+      discoveryTier: "expanded",
       intro: "Little Rock HVAC Supply 匹配 HVAC distributors。",
       entryPoint: "用样品、MOQ 和稳定供货切入。",
       channelAdvice: expect.stringContaining("Email"),

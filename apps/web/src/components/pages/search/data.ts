@@ -210,6 +210,7 @@ export interface SignalItem {
 }
 
 export interface ResultProfile {
+  discoveryTier?: 'qualified' | 'expanded'
   /** 员工数（caption 展示） */
   employees: string
   /** 匹配理由 ×3 */

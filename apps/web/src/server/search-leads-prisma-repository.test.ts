@@ -1007,6 +1007,7 @@ function searchResult(
 ): SearchLeadResult {
   return {
     id: "result-a",
+    discoveryTier: "qualified",
     company,
     contact,
     lead,

@@ -39,6 +39,7 @@ TRADE_DATA_PROVIDER=importyeti
 IMPORTYETI_API_KEY=...
 LEAD_SEARCH_PROVIDER=outscraper
 OUTSCRAPER_API_KEY=...
+OUTSCRAPER_EXPANSION_QUERY_LIMIT=4
 OUTSCRAPER_COMPANY_VERIFICATION_LIMIT=10
 LEAD_ENRICHMENT_PROVIDER=apollo
 APOLLO_API_KEY=...
@@ -58,6 +59,11 @@ and starts at offset zero. `OUTSCRAPER_COMPANY_VERIFICATION_LIMIT` and
 `APOLLO_AUTO_ENRICH_LIMIT` control the number of companies verified and
 contacts enriched automatically per search; remaining real company candidates
 can be enriched on demand from the result drawer.
+
+For local-business searches, `OUTSCRAPER_EXPANSION_QUERY_LIMIT` is the total
+number of Maps queries, including the strict primary query. Qualified matches
+are returned first; additional location-matched Outscraper companies from the
+related queries are labeled `待人工核验` and do not trigger automatic enrichment.
 
 OpenAI is not used as a data source. The API first collects normalized provider evidence, then OpenAI can summarize:
 

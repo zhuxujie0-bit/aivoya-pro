@@ -6,6 +6,7 @@ import type { BuyerDossierQueryGroup, BuyerDossierViewModel } from "./buyer-work
 
 export interface Task3DisplayResult {
   id: string
+  discoveryTier: "qualified" | "expanded"
   company: string
   importYetiSlug: string
   website: string
@@ -51,6 +52,7 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
 
   return {
     id: stringValue(row.id) || `task3-${companyName}`,
+    discoveryTier: stringValue(row.discoveryTier) === "expanded" ? "expanded" : "qualified",
     company: companyName,
     importYetiSlug: stringValue(company.importYetiSlug),
     website: stringValue(company.website),
@@ -141,6 +143,7 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
     return [
       row.id,
       {
+        discoveryTier: row.discoveryTier,
         employees: "待企业资料 / 官网确认",
         reasons,
         entryPoint: row.outreachAngle || row.fitSummary || reasons[0],

@@ -14,6 +14,7 @@ export interface SearchLeadsServerEnv {
   IMPORTYETI_SEARCH_CREDIT_COST?: string
   LEAD_SEARCH_PROVIDER?: string
   OUTSCRAPER_API_KEY?: string
+  OUTSCRAPER_EXPANSION_QUERY_LIMIT?: string
   OUTSCRAPER_COMPANY_VERIFICATION_LIMIT?: string
   LEAD_ENRICHMENT_PROVIDER?: string
   APOLLO_API_KEY?: string
@@ -30,9 +31,9 @@ export interface SearchLeadsServerEnv {
 
 export type SearchLeadsFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
-// v4 invalidates cached result sets produced while ImportYeti was silently
-// constrained by a stale endpoint page size.
-const SEARCH_CACHE_VERSION = "task3-provider-chain-v4"
+// v5 invalidates cached result sets created before local discovery expanded
+// beyond the strict qualified pool.
+const SEARCH_CACHE_VERSION = "task3-provider-chain-v5"
 const MANUAL_CUSTOMER_LICENSE = "User provided business contact; tenant is responsible for source permission."
 
 export interface SearchLeadsServerContext {
@@ -47,6 +48,7 @@ export interface SearchLeadsServerContext {
 export type LeadStage = "new" | "verified" | "qualified" | "in_campaign" | "disqualified"
 export type VerificationStatus = "verified" | "risky" | "undeliverable" | "unknown"
 export type SourceMode = "mock" | "live" | "manual" | "cached"
+export type SearchLeadDiscoveryTier = "qualified" | "expanded"
 
 export interface SearchJobInput {
   query: string
@@ -143,6 +145,7 @@ export interface LeadRecord {
 
 export interface SearchLeadResult {
   id: string
+  discoveryTier: SearchLeadDiscoveryTier
   company: CompanyRecord
   contact?: ContactRecord
   lead?: LeadRecord
@@ -844,11 +847,14 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     const processCandidate = async (
       candidate: CompanyCandidate,
       currentDiscovery: typeof discovery,
+      discoveryTier: SearchLeadDiscoveryTier,
     ): Promise<SearchLeadResult | undefined> => {
       {
-        if (shouldSkipCompanyCandidate(candidate, parsed.input)) return undefined
+        if (discoveryTier === "qualified" && shouldSkipCompanyCandidate(candidate, parsed.input)) return undefined
+        if (discoveryTier === "expanded" && !isExpandedDiscoveryCandidate(candidate, parsed.input)) return undefined
         const resultSourceIds = [currentDiscovery.source.id]
-        const verification = discoveryOnly
+        const verification = discoveryTier === "expanded"
+          || discoveryOnly
           || currentDiscovery.source.providerId === "outscraper"
           || !reserveAutomaticCompanyVerification()
           ? {}
@@ -862,14 +868,15 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
           await context.repository.appendUsage(verification.usage)
         }
         const mergedCandidate = mergeCompanyCandidate(candidate, verification.company)
-        if (shouldSkipCompanyCandidate(mergedCandidate, parsed.input)) return undefined
+        if (discoveryTier === "qualified" && shouldSkipCompanyCandidate(mergedCandidate, parsed.input)) return undefined
+        if (discoveryTier === "expanded" && !isExpandedDiscoveryCandidate(mergedCandidate, parsed.input)) return undefined
         const companyResult = await context.repository.upsertCompany({
           ...mergedCandidate,
           sourceIds: uniqueStrings(resultSourceIds),
         })
         if (processedCompanyIds.has(companyResult.company.id)) return undefined
         processedCompanyIds.add(companyResult.company.id)
-        const enrichment = discoveryOnly || !reserveAutomaticEnrichment()
+        const enrichment = discoveryTier === "expanded" || discoveryOnly || !reserveAutomaticEnrichment()
           ? {}
           : await enrichCompany(companyResult.company)
         if (enrichment.source) {
@@ -888,7 +895,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
           })
           : undefined
         let emailVerification: Awaited<ReturnType<typeof verifySearchContactEmail>>
-        if (!discoveryOnly && contactResult?.contact.email) {
+        if (discoveryTier === "qualified" && !discoveryOnly && contactResult?.contact.email) {
           try {
             emailVerification = await verifySearchContactEmail({
               leadKey: `${jobId}:${companyResult.company.id}:${contactResult.contact.id}`,
@@ -952,7 +959,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
           evidence: evidenceItems,
           sources: [currentDiscovery.source, verification.source, enrichment.source, emailVerification?.source].filter((source): source is SearchSource => Boolean(source)),
         }
-        const intelligenceResult = discoveryOnly
+        const intelligenceResult = discoveryTier === "expanded" || discoveryOnly
           ? { intelligence: buildLeadIntelligence(intelligenceInput) }
           : await resolveLeadIntelligence({ ...intelligenceInput, context, jobId })
         if (intelligenceResult.source) {
@@ -965,6 +972,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
         }
         return {
           id: `result-${stableHash(`${jobId}:${companyResult.company.id}:${contactResult?.contact.id ?? "company"}`)}`,
+          discoveryTier,
           company: companyResult.company,
           contact: contactResult?.contact,
           scores,
@@ -982,17 +990,37 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     // Candidates are verified/enriched in parallel batches so large searches
     // finish inside the CDN's ~100s request ceiling instead of timing out.
     const SEARCH_CANDIDATE_CONCURRENCY = 6
-    const processDiscovery = async (currentDiscovery: typeof discovery): Promise<void> => {
+    const processDiscovery = async (
+      currentDiscovery: typeof discovery,
+      discoveryTier: SearchLeadDiscoveryTier,
+    ): Promise<void> => {
       const candidates = currentDiscovery.companies
       for (let index = 0; index < candidates.length && results.length < parsed.input.limit; index += SEARCH_CANDIDATE_CONCURRENCY) {
         const batch = candidates.slice(index, index + SEARCH_CANDIDATE_CONCURRENCY)
-        const batchResults = await Promise.all(batch.map((candidate) => processCandidate(candidate, currentDiscovery)))
+        const batchResults = await Promise.all(batch.map((candidate) => processCandidate(candidate, currentDiscovery, discoveryTier)))
         for (const item of batchResults) {
           if (item) results.push(item)
         }
       }
     }
-    await processDiscovery(discovery)
+    await processDiscovery(discovery, "qualified")
+    if (results.length < parsed.input.limit
+      && discovery.source.providerId === "outscraper"
+      && shouldPreferLocalBusinessSearch(parsed.input)) {
+      const expansionLimit = clampInt(numberValue(context.env.OUTSCRAPER_EXPANSION_QUERY_LIMIT) ?? 4, 1, 10)
+      for (const expansionQuery of buildLocalBusinessExpansionQueries(parsed.input, expansionLimit)) {
+        if (results.length >= parsed.input.limit) break
+        const expandedDiscovery = await verificationProvider.search(
+          { ...parsed.input, limit: parsed.input.limit - results.length },
+          jobId,
+          expansionQuery,
+        )
+        sourceIds.push(expandedDiscovery.source.id)
+        await context.repository.appendSource(expandedDiscovery.source)
+        await context.repository.appendUsage(expandedDiscovery.usage)
+        await processDiscovery(expandedDiscovery, "expanded")
+      }
+    }
     // Trade-verified buyers stay at the front of the list; when the search is
     // still short of the requested limit, top it up with location-aware Google
     // Maps discovery so narrow searches still return a full page of real leads.
@@ -1002,7 +1030,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
       sourceIds.push(fallbackDiscovery.source.id)
       await context.repository.appendSource(fallbackDiscovery.source)
       await context.repository.appendUsage(fallbackDiscovery.usage)
-      await processDiscovery(fallbackDiscovery)
+      await processDiscovery(fallbackDiscovery, "qualified")
     }
     if (results.length > parsed.input.limit) results.length = parsed.input.limit
 
@@ -1436,7 +1464,7 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
 
 function createOutscraperProvider(context: SearchLeadsServerContext) {
   return {
-    async search(input: SearchJobInput, jobId: string): Promise<{
+    async search(input: SearchJobInput, jobId: string, queryOverride?: string): Promise<{
       companies: Array<Omit<CompanyRecord, "id" | "createdAt" | "updatedAt" | "sourceIds">>
       source: SearchSource
       usage: ProviderUsageEntry
@@ -1450,7 +1478,7 @@ function createOutscraperProvider(context: SearchLeadsServerContext) {
       if (!context.fetch) throw new SearchLeadProviderError(providerError("outscraper", "provider_unavailable", "No server-side fetch implementation is available.", true))
 
       const url = new URL("https://api.outscraper.cloud/google-maps-search")
-      url.searchParams.set("query", buildMapsQuery(input))
+      url.searchParams.set("query", queryOverride ?? buildMapsQuery(input))
       url.searchParams.set("async", "false")
       url.searchParams.set("limit", String(clampInt(input.limit, 1, 100)))
       const region = outscraperRegion(input.country)
@@ -1459,7 +1487,7 @@ function createOutscraperProvider(context: SearchLeadsServerContext) {
 
       const response = await context.fetch(url, { headers: { "X-API-KEY": apiKey } })
       const payload = await safeJson(response)
-      const requestId = requestIdFromPayload(payload) ?? readRequestId(response) ?? `maps-${stableHash(`${jobId}:${input.query}`)}`
+      const requestId = requestIdFromPayload(payload) ?? readRequestId(response) ?? `maps-${stableHash(`${jobId}:${queryOverride ?? input.query}`)}`
       if (response.status === 202 || providerPayloadStatus(payload) === "pending") {
         throw new SearchLeadProviderError(providerError("outscraper", "provider_unavailable", "Outscraper Google Maps search is still pending. Retry after the provider finishes the job.", true, undefined, requestId))
       }
@@ -2330,6 +2358,28 @@ function buildMapsQuery(input: SearchJobInput): string {
   return [input.query, input.location, input.country].map(cleanString).filter(Boolean).join(" ")
 }
 
+function buildLocalBusinessExpansionQueries(input: SearchJobInput, totalQueryLimit: number): string[] {
+  if (totalQueryLimit <= 1) return []
+  const query = cleanString(input.query)
+  const normalized = normalizeName(query)
+  const variants = /restaurant.*equipment|equipment.*restaurant|foodservice|commercial kitchen/.test(normalized)
+    ? [
+        "commercial kitchen equipment suppliers",
+        "foodservice equipment wholesalers",
+        "restaurant supply distributors",
+        "commercial refrigeration equipment distributors",
+      ]
+    : [
+        `${query} suppliers`,
+        `${query} wholesalers`,
+        `${query} dealers`,
+      ]
+  return uniqueStrings(variants
+    .map((variant) => [variant, input.location, input.country].map(cleanString).filter(Boolean).join(" "))
+    .filter((variant) => normalizeName(variant) !== normalizeName(buildMapsQuery(input))))
+    .slice(0, totalQueryLimit - 1)
+}
+
 function buildTradeProductQuery(input: SearchJobInput): string {
   const raw = cleanString(input.query)
   const normalized = normalizeName(raw)
@@ -2471,6 +2521,10 @@ function shouldSkipCompanyCandidate(company: CompanyCandidate, input: SearchJobI
     return true
   }
   return !matchesRequestedLocation(company, input)
+}
+
+function isExpandedDiscoveryCandidate(company: CompanyCandidate, input: SearchJobInput): boolean {
+  return Boolean(cleanString(company.name)) && matchesRequestedLocation(company, input)
 }
 
 function matchesRequestedLocation(company: CompanyCandidate, input: SearchJobInput): boolean {
