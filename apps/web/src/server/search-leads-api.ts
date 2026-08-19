@@ -47,6 +47,7 @@ export type SourceMode = "mock" | "live" | "manual" | "cached"
 export interface SearchJobInput {
   query: string
   limit: number
+  detailLevel?: "discovery"
   location?: string
   radiusMiles?: number
   country?: string
@@ -762,6 +763,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
   const discoveryProvider = createCompanyDiscoveryProvider(context, parsed.input)
   const verificationProvider = createOutscraperProvider(context)
   const enrichmentProvider = createApolloProvider(context)
+  const discoveryOnly = parsed.input.detailLevel === "discovery"
   const jobId = `search-job-${stableHash(`${parsed.input.query}:${idempotencyKey}`)}`
   const sourceIds: string[] = []
 
@@ -785,6 +787,42 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
 
     const results: SearchLeadResult[] = []
     const processedCompanyIds = new Set<string>()
+    type EnrichmentResult = Awaited<ReturnType<typeof enrichmentProvider.enrich>>
+    let enrichmentAvailability: "unknown" | "available" | "unavailable" = "unknown"
+    let enrichmentProbe: { companyId: string; promise: Promise<EnrichmentResult> } | undefined
+    const enrichmentIsUnavailable = () => enrichmentAvailability === "unavailable"
+    const enrichCompany = async (company: CompanyRecord): Promise<EnrichmentResult> => {
+      if (enrichmentAvailability === "unavailable") return {}
+
+      const execute = async (): Promise<EnrichmentResult> => {
+        try {
+          const enrichment = await enrichmentProvider.enrich(company, parsed.input, jobId)
+          enrichmentAvailability = enrichment.source?.status === "failed" ? "unavailable" : "available"
+          return enrichment
+        } catch (error) {
+          if (!(error instanceof SearchLeadProviderError)) throw error
+          enrichmentAvailability = "unavailable"
+          console.warn("[search-leads] optional contact enrichment failed; preserving company result", {
+            providerId: error.providerId,
+            category: error.category,
+            statusCode: error.statusCode,
+            requestId: error.requestId,
+          })
+          return {}
+        }
+      }
+
+      if (enrichmentAvailability === "unknown") {
+        if (!enrichmentProbe) {
+          enrichmentProbe = { companyId: company.id, promise: execute() }
+        }
+        const probe = enrichmentProbe
+        const result = await probe.promise
+        if (probe.companyId === company.id) return result
+        if (enrichmentIsUnavailable()) return {}
+      }
+      return execute()
+    }
     const processCandidate = async (
       candidate: CompanyCandidate,
       currentDiscovery: typeof discovery,
@@ -792,7 +830,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
       {
         if (shouldSkipCompanyCandidate(candidate, parsed.input)) return undefined
         const resultSourceIds = [currentDiscovery.source.id]
-        const verification = currentDiscovery.source.providerId === "outscraper"
+        const verification = discoveryOnly || currentDiscovery.source.providerId === "outscraper"
           ? {}
           : await verificationProvider.verifyCompany(candidate, parsed.input, jobId)
         if (verification.source) {
@@ -811,7 +849,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
         })
         if (processedCompanyIds.has(companyResult.company.id)) return undefined
         processedCompanyIds.add(companyResult.company.id)
-        const enrichment = await enrichmentProvider.enrich(companyResult.company, parsed.input, jobId)
+        const enrichment = discoveryOnly ? {} : await enrichCompany(companyResult.company)
         if (enrichment.source) {
           sourceIds.push(enrichment.source.id)
           resultSourceIds.push(enrichment.source.id)
@@ -827,13 +865,24 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
             sourceIds: enrichment.source ? [enrichment.source.id] : [currentDiscovery.source.id],
           })
           : undefined
-        const emailVerification = contactResult?.contact.email
-          ? await verifySearchContactEmail({
-            leadKey: `${jobId}:${companyResult.company.id}:${contactResult.contact.id}`,
-            email: contactResult.contact.email,
-            context,
-          })
-          : undefined
+        let emailVerification: Awaited<ReturnType<typeof verifySearchContactEmail>>
+        if (!discoveryOnly && contactResult?.contact.email) {
+          try {
+            emailVerification = await verifySearchContactEmail({
+              leadKey: `${jobId}:${companyResult.company.id}:${contactResult.contact.id}`,
+              email: contactResult.contact.email,
+              context,
+            })
+          } catch (error) {
+            if (!(error instanceof SearchLeadProviderError)) throw error
+            console.warn("[search-leads] optional email verification failed; preserving contact result", {
+              providerId: error.providerId,
+              category: error.category,
+              statusCode: error.statusCode,
+              requestId: error.requestId,
+            })
+          }
+        }
         if (emailVerification?.source) {
           sourceIds.push(emailVerification.source.id)
           resultSourceIds.push(emailVerification.source.id)
@@ -873,16 +922,17 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
           contact: contactResult?.contact,
           evidence: evidenceItems,
         })
-        const intelligenceResult = await resolveLeadIntelligence({
+        const intelligenceInput = {
           input: parsed.input,
           company: companyResult.company,
           contact: contactResult?.contact,
           scores,
           evidence: evidenceItems,
           sources: [currentDiscovery.source, verification.source, enrichment.source, emailVerification?.source].filter((source): source is SearchSource => Boolean(source)),
-          context,
-          jobId,
-        })
+        }
+        const intelligenceResult = discoveryOnly
+          ? { intelligence: buildLeadIntelligence(intelligenceInput) }
+          : await resolveLeadIntelligence({ ...intelligenceInput, context, jobId })
         if (intelligenceResult.source) {
           sourceIds.push(intelligenceResult.source.id)
           resultSourceIds.push(intelligenceResult.source.id)
@@ -2228,6 +2278,7 @@ function parseSearchJobInputResult(value: unknown): { ok: true; input: SearchJob
     input: {
       query,
       limit: clampInt(numberValue(body.limit) ?? 20, 1, 100),
+      detailLevel: cleanString(body.detailLevel) === "discovery" ? "discovery" : undefined,
       location: cleanString(body.location),
       radiusMiles: numberValue(body.radiusMiles),
       country: cleanString(body.country),
@@ -2244,6 +2295,7 @@ function canonicalSearchInput(input: SearchJobInput): SearchJobInput {
   return {
     query: normalizeName(input.query),
     limit: input.limit,
+    detailLevel: input.detailLevel,
     location: normalizeName(input.location ?? ""),
     radiusMiles: input.radiusMiles,
     country: normalizeName(input.country ?? ""),

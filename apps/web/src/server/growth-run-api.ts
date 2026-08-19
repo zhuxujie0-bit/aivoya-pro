@@ -537,7 +537,14 @@ async function fetchRealBuyers(input: {
     const createRes = await fetchImpl(`${BUYER_INTEL_BASE_URL}/api/v1/search-jobs`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, ...(country ? { country } : {}), limit }),
+      body: JSON.stringify({
+        query,
+        ...(country ? { country } : {}),
+        limit,
+        // 猎影只需要真实企业发现；联系人补全、邮箱验证和逐条 AI 解读
+        // 属于后续步骤，不能阻塞这一阶段返回真实买家。
+        detailLevel: "discovery",
+      }),
       signal: controller.signal,
     })
     const createRaw = await createRes.text()
