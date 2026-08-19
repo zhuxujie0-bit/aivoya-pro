@@ -24,6 +24,7 @@ import {
 import { listMediaAssets } from '@/lib/media/client'
 import { mapMediaAsset } from '@/components/pages/content/mapMediaAsset'
 import { AssetCard } from '@/components/pages/content/AssetCard'
+import { ProductFolders } from '@/components/pages/content/ProductFolders'
 import { DigitalHumanSection } from '@/components/pages/content/DigitalHumanSection'
 import { AssetPreviewDrawer } from '@/components/pages/content/AssetPreviewDrawer'
 import { GenerateContentModal, type GenerateType } from '@/components/pages/content/GenerateContentModal'
@@ -278,6 +279,9 @@ export default function Content() {
           />
         </div>
       </motion.div>
+
+      {/* Section 1.5 — 产品文件夹（按 productId 自动分组） */}
+      <ProductFolders assets={assets} product={product} onSelect={setProduct} />
 
       {/* Section 2 — 资产网格 */}
       <motion.div

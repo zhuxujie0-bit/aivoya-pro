@@ -7,6 +7,13 @@ const TENANT_ID = "default"
 const DEFAULT_STORAGE_DIR = "data/assets"
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com"
 const DEFAULT_OPENAI_MODEL = "gpt-4.1-mini"
+// Image generation is decoupled from the text endpoint on purpose (mirrors AIVO):
+// image calls go DIRECT to api.openai.com unless OPENAI_IMAGE_BASE_URL is set — we
+// deliberately do NOT fall back to OPENAI_BASE_URL, so a text proxy that rejects a
+// raw OpenAI key can never silently break image generation.
+const DEFAULT_OPENAI_IMAGE_BASE_URL = "https://api.openai.com"
+const DEFAULT_OPENAI_IMAGE_MODEL = "gpt-image-2"
+const DEFAULT_OPENAI_IMAGE_QUALITY = "medium"
 
 export type MediaAssetType = "poster" | "product_image" | "copy" | "script"
 
@@ -18,6 +25,39 @@ export const MEDIA_TYPE_LABELS: Record<MediaAssetType, string> = {
 }
 
 const MEDIA_TYPES = Object.keys(MEDIA_TYPE_LABELS) as MediaAssetType[]
+
+// ── Market ⇄ language hard binding ──────────────────────────────────────────
+// The target market must decide the output language for every generated asset
+// (poster / product image / copy / script). Passing only the market name to the
+// model is not enough — without an explicit language lock a German-market job can
+// come back in Chinese or English. We fix the mapping here and force the language
+// into both the text brief/system prompt and the image prompt.
+export interface ResolvedLanguage {
+  /** Chinese display name of the language, e.g. "德语". */
+  label: string
+  /** English name of the language, e.g. "German". */
+  name: string
+}
+
+// Market (Chinese display name) → language. Unknown markets fall back to English.
+export const MARKET_LANGUAGE: Record<string, ResolvedLanguage> = {
+  德国: { label: "德语", name: "German" },
+  美国: { label: "英语", name: "English" },
+  墨西哥: { label: "西班牙语", name: "Spanish" },
+  波兰: { label: "波兰语", name: "Polish" },
+  阿联酋: { label: "英语", name: "English" },
+  越南: { label: "越南语", name: "Vietnamese" },
+  巴西: { label: "葡萄牙语（巴西）", name: "Brazilian Portuguese" },
+}
+
+export const FALLBACK_LANGUAGE: ResolvedLanguage = { label: "英语", name: "English" }
+
+/** Resolve a market name to its output language, trimming whitespace and
+ * falling back to English for unknown / empty markets. Never throws. */
+export function resolveLanguage(market: string | null | undefined): ResolvedLanguage {
+  const key = typeof market === "string" ? market.trim() : ""
+  return MARKET_LANGUAGE[key] ?? FALLBACK_LANGUAGE
+}
 
 export type MediaAssetProvider = "mock" | "aivo" | "openai"
 
@@ -69,6 +109,12 @@ export interface MediaServerEnv {
   OPENAI_API_KEY?: string
   OPENAI_MODEL?: string
   OPENAI_BASE_URL?: string
+  // Image generation (GPT Image / gpt-image-2). Key falls back to OPENAI_API_KEY;
+  // base URL and model are image-only and never reuse the text endpoint values.
+  OPENAI_IMAGE_API_KEY?: string
+  OPENAI_IMAGE_BASE_URL?: string
+  OPENAI_IMAGE_MODEL?: string
+  OPENAI_IMAGE_QUALITY?: string
 }
 
 export interface MediaServerContext {
@@ -170,14 +216,20 @@ async function handleTextJob(input: JobInput, context: MediaServerContext): Prom
   if (!context.fetch) return json({ ok: false, error: { message: "服务器无法访问 OpenAI，请稍后重试。" } }, 502)
 
   const label = MEDIA_TYPE_LABELS[input.type]
-  const systemPrompt = input.type === "copy"
+  const lang = resolveLanguage(input.market)
+  const baseSystemPrompt = input.type === "copy"
     ? "你是资深 B2B 外贸营销文案专家。为指定产品和市场撰写面向目标角色的营销文案，语气专业可信，突出产品价值点与品质认证。直接输出文案正文，不要解释。"
     : "你是资深短视频编导。为指定产品和市场撰写一支 30-60 秒的短视频脚本，包含分镜、画面描述与口播文案，面向目标角色。直接输出脚本正文，不要解释。"
+  // Hard language lock: the target market decides the output language, and we
+  // repeat the constraint in the system prompt so the model cannot drift into
+  // Chinese/English for a non-English market.
+  const systemPrompt = `${baseSystemPrompt} 输出语言强制要求：必须全程使用${lang.label}（${lang.name}）撰写，不得使用中文或其它任何语言。`
   const brief = [
     `产品：${input.productName}`,
     `目标市场：${input.market}`,
     `投放渠道：${input.channel}`,
     `目标角色：${input.role}`,
+    `输出语言：请全程使用${lang.label}（${lang.name}）撰写，不要使用其它语言。`,
     ...(input.userPrompt ? [`补充要求：${input.userPrompt}`] : []),
   ].join("\n")
   const baseUrl = (stringValue(context.env.OPENAI_BASE_URL) ?? DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, "")
@@ -234,10 +286,24 @@ async function handleTextJob(input: JobInput, context: MediaServerContext): Prom
 
 async function handleImageJob(input: JobInput, context: MediaServerContext): Promise<Response> {
   const label = MEDIA_TYPE_LABELS[input.type]
+  const lang = resolveLanguage(input.market)
   const prompt = [
     `为产品「${input.productName}」创作一张面向${input.market}市场、目标受众为${input.role}的${label}，突出工业品质与精密制造，画面专业可信。`,
+    `画面中所有可见文字（标题、卖点、说明、CTA）必须使用${lang.name}（${lang.label}），不得出现其它语言。`,
+    `CRITICAL LANGUAGE REQUIREMENT: Any visible text in the image (headline, selling points, captions, call-to-action) must be in ${lang.name} only.`,
     ...(input.userPrompt ? [`额外要求：${input.userPrompt}`] : []),
   ].join(" ")
+
+  // Prefer direct OpenAI GPT Image (gpt-image-2) when an image key is configured
+  // (mirrors AIVO's openai-image.ts). This is a SYNCHRONOUS generator — same shape
+  // as handleTextJob: generate → store → return done. Falls through to the existing
+  // AIVO/mock provider (async createJob/getJob) only when OpenAI is NOT configured,
+  // so demo mode and the future AIVO service both keep working untouched.
+  const imageApiKey = stringValue(context.env.OPENAI_IMAGE_API_KEY) ?? stringValue(context.env.OPENAI_API_KEY)
+  if (imageApiKey) {
+    return handleOpenAIImageJob({ input, prompt, apiKey: imageApiKey }, context)
+  }
+
   let aivoJob
   try {
     aivoJob = await context.provider.createJob({
@@ -281,6 +347,113 @@ function jobInputRecord(input: JobInput): MediaJobRecord["input"] {
     role: input.role,
     ...(input.userPrompt ? { prompt: input.userPrompt } : {}),
   }
+}
+
+// ── Direct OpenAI GPT Image (gpt-image-2) — synchronous generate → store → done ──
+// Mirrors AIVO's openai-image.ts: call OpenAI's /v1/images/generations, receive
+// base64 bytes, and hand them straight to the existing storage path (writeFileSync
+// + asset row) — no fal, no async provider. Model is env-driven so swapping to
+// another image model is one env var (OPENAI_IMAGE_MODEL), just like AIVO.
+const OPENAI_IMAGE_SIZE = "1024x1536" // 4:5 portrait — matches the content card aspect
+
+async function handleOpenAIImageJob(
+  args: { input: JobInput; prompt: string; apiKey: string },
+  context: MediaServerContext,
+): Promise<Response> {
+  const { input, prompt, apiKey } = args
+  if (!context.fetch) {
+    return json({ ok: false, error: { message: "服务器无法访问图像服务，请稍后重试。" } }, 502)
+  }
+  const baseUrl = (stringValue(context.env.OPENAI_IMAGE_BASE_URL) ?? DEFAULT_OPENAI_IMAGE_BASE_URL).replace(/\/+$/, "")
+  const model = stringValue(context.env.OPENAI_IMAGE_MODEL) ?? DEFAULT_OPENAI_IMAGE_MODEL
+  const quality = imageQuality(stringValue(context.env.OPENAI_IMAGE_QUALITY))
+
+  let response: Response
+  try {
+    response = await context.fetch(`${baseUrl}/v1/images/generations`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        prompt,
+        size: OPENAI_IMAGE_SIZE,
+        quality,
+        n: 1,
+        output_format: "png",
+      }),
+    })
+  } catch {
+    return json({ ok: false, error: { message: "图像生成失败，请稍后重试。" } }, 502)
+  }
+
+  const payload = parseJson(await response.text())
+  if (!response.ok) {
+    // Map OpenAI failure shapes onto the same Chinese messages the rest of the
+    // media API uses, and never echo the raw provider error to the client.
+    const status = response.status === 429 ? 429 : response.status === 401 ? 503 : 502
+    const message = status === 429 ? "图像生成限流，请稍后重试"
+      : status === 503 ? "图像服务未就绪（密钥无效）"
+      : "图像生成失败，请稍后重试。"
+    console.warn("[media] OpenAI image generation failed: HTTP %d", response.status)
+    return json({ ok: false, error: { message } }, status)
+  }
+
+  const b64 = readImageB64(payload)
+  if (!b64) {
+    return json({ ok: false, error: { message: "图像服务未返回结果，请重试。" } }, 502)
+  }
+
+  const bytes = Buffer.from(b64, "base64")
+  const mimeType = "image/png"
+  const fileName = `${input.jobId}${extensionForMimeType(mimeType)}`
+  mkdirSync(context.storageDir, { recursive: true })
+  writeFileSync(path.join(context.storageDir, fileName), bytes)
+  const filePath = path.join(context.storageDir, fileName)
+
+  const asset = await context.repository.createAsset({
+    tenantId: context.tenantId,
+    type: input.type,
+    title: `${input.market}·${input.role}·${MEDIA_TYPE_LABELS[input.type]}`,
+    prompt,
+    productId: input.productId,
+    market: input.market,
+    channel: input.channel,
+    role: input.role,
+    status: "draft",
+    textContent: null,
+    filePath,
+    mimeType,
+    aivoJobId: null,
+    operation: input.type,
+    provider: "openai",
+  })
+  await context.repository.saveJob({
+    jobId: input.jobId,
+    tenantId: context.tenantId,
+    type: input.type,
+    provider: "openai",
+    idempotencyKey: input.idempotencyKey,
+    input: { ...jobInputRecord(input), prompt },
+    state: "succeeded",
+    assetId: asset.id,
+    createdAt: context.now(),
+  })
+  return json({ ok: true, jobId: input.jobId, status: "done", asset: serializeMediaAsset(asset, false) })
+}
+
+function imageQuality(value: string | undefined): string {
+  return value === "high" || value === "low" || value === "medium" ? value : DEFAULT_OPENAI_IMAGE_QUALITY
+}
+
+// OpenAI image responses carry base64 in data[0].b64_json.
+function readImageB64(payload: Record<string, unknown>): string | null {
+  const data = Array.isArray(payload.data) ? payload.data : []
+  for (const item of data) {
+    const record = item && typeof item === "object" ? item as Record<string, unknown> : {}
+    const b64 = stringValue(record.b64_json)
+    if (b64) return b64
+  }
+  return null
 }
 
 async function handleJobPoll(jobId: string, context: MediaServerContext): Promise<Response> {
