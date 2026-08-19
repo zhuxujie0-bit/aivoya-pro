@@ -636,6 +636,55 @@ describe("Task 3 search and leads API", () => {
     expect(apolloCalls).toHaveLength(1)
   })
 
+  it("keeps qualified results when an optional expansion query fails and caps expansion request size", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input))
+      if (url.pathname.includes("mixed_people")) {
+        return new Response(JSON.stringify({ people: [] }), { status: 200 })
+      }
+      if (!url.pathname.includes("google-maps-search")) return new Response("unexpected provider", { status: 500 })
+      const query = url.searchParams.get("query") ?? ""
+      if (query.includes("commercial kitchen equipment suppliers")) {
+        return new Response(JSON.stringify({ error: "temporary outage" }), { status: 503 })
+      }
+      expect(url.searchParams.get("limit")).toBe("2")
+      return new Response(JSON.stringify({ data: [[{
+        place_id: "maps-qualified-only",
+        name: "Chicago Kitchen Equipment Supply",
+        full_address: "100 Kitchen Way, Chicago, IL, United States",
+        city: "Chicago",
+        state: "Illinois",
+        country: "United States",
+        type: "Restaurant equipment distributor",
+      }]] }), { status: 200 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: {
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "outscraper_secret",
+        OUTSCRAPER_EXPANSION_QUERY_LIMIT: "3",
+        OUTSCRAPER_EXPANSION_RESULT_LIMIT: "2",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-08-19T08:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: "restaurant equipment distributors in Chicago",
+        country: "United States",
+        location: "Chicago, Illinois",
+        limit: 5,
+      }),
+    }), context)
+    const body = await readJson(response)
+    expect(response.status).toBe(201)
+    expect(body.job).toMatchObject({ status: "completed", resultCount: 1 })
+    expect(body.results).toHaveLength(1)
+  })
+
   it("requests the full target page from ImportYeti even when the configured URL contains a stale page size", async () => {
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input))

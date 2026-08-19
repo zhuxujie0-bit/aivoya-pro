@@ -15,6 +15,7 @@ export interface SearchLeadsServerEnv {
   LEAD_SEARCH_PROVIDER?: string
   OUTSCRAPER_API_KEY?: string
   OUTSCRAPER_EXPANSION_QUERY_LIMIT?: string
+  OUTSCRAPER_EXPANSION_RESULT_LIMIT?: string
   OUTSCRAPER_COMPANY_VERIFICATION_LIMIT?: string
   LEAD_ENRICHMENT_PROVIDER?: string
   APOLLO_API_KEY?: string
@@ -1008,17 +1009,38 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
       && discovery.source.providerId === "outscraper"
       && shouldPreferLocalBusinessSearch(parsed.input)) {
       const expansionLimit = clampInt(numberValue(context.env.OUTSCRAPER_EXPANSION_QUERY_LIMIT) ?? 4, 1, 10)
+      const expansionResultLimit = clampInt(numberValue(context.env.OUTSCRAPER_EXPANSION_RESULT_LIMIT) ?? 20, 1, 100)
       for (const expansionQuery of buildLocalBusinessExpansionQueries(parsed.input, expansionLimit)) {
         if (results.length >= parsed.input.limit) break
-        const expandedDiscovery = await verificationProvider.search(
-          { ...parsed.input, limit: parsed.input.limit - results.length },
-          jobId,
-          expansionQuery,
-        )
-        sourceIds.push(expandedDiscovery.source.id)
-        await context.repository.appendSource(expandedDiscovery.source)
-        await context.repository.appendUsage(expandedDiscovery.usage)
-        await processDiscovery(expandedDiscovery, "expanded")
+        const remainingSlots = parsed.input.limit - results.length
+        try {
+          const expandedDiscovery = await verificationProvider.search(
+            { ...parsed.input, limit: Math.min(remainingSlots, expansionResultLimit) },
+            jobId,
+            expansionQuery,
+          )
+          sourceIds.push(expandedDiscovery.source.id)
+          await context.repository.appendSource(expandedDiscovery.source)
+          await context.repository.appendUsage(expandedDiscovery.usage)
+          await processDiscovery(expandedDiscovery, "expanded")
+        } catch (error) {
+          if (!(error instanceof SearchLeadProviderError)) throw error
+          const source = failedSource(
+            "outscraper",
+            "google_maps_search",
+            error.category,
+            `${jobId}:${expansionQuery}`,
+            context,
+          )
+          sourceIds.push(source.id)
+          await context.repository.appendSource(source)
+          console.warn("[search-leads] optional local discovery expansion failed; preserving prior results", {
+            providerId: error.providerId,
+            category: error.category,
+            statusCode: error.statusCode,
+            requestId: error.requestId,
+          })
+        }
       }
     }
     // Trade-verified buyers stay at the front of the list; when the search is
