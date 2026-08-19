@@ -25,6 +25,18 @@ const TYPE_TO_API: Partial<Record<GenerateType, MediaJobType>> = {
 const MARKETS = ['德国', '美国', '墨西哥', '波兰', '阿联酋', '越南', '巴西'] as const
 const ROLES = ['采购负责人', '工程主管', '企业高管'] as const
 
+// 市场 → 输出语言（只读展示，与后端 aivo-media-api.ts 的 MARKET_LANGUAGE 保持一致）。
+// 仅用于让用户所见即所得；真正的语言强绑定在服务端根据 market 推导，前端不传语言。
+const MARKET_LANGUAGE_LABEL: Record<string, string> = {
+  德国: '德语',
+  美国: '英语',
+  墨西哥: '西班牙语',
+  波兰: '波兰语',
+  阿联酋: '英语',
+  越南: '越南语',
+  巴西: '葡萄牙语（巴西）',
+}
+
 const POLL_INTERVAL_MS = 2000
 /** 约 60 秒（图片生成较慢）：30 次 × 2 秒 */
 const POLL_MAX_ATTEMPTS = 30
@@ -155,6 +167,7 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
                     ))}
                   </SelectContent>
                 </Select>
+                <p className="mt-1 text-caption text-sand-500">输出语言：{market} → {MARKET_LANGUAGE_LABEL[market] ?? '英语'}</p>
               </div>
               <div>
                 <p className="mb-1.5 text-caption text-sand-600">目标角色</p>

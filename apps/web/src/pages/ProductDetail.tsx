@@ -5,11 +5,12 @@ import { ArrowLeft, Boxes, Download, Sparkles } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import { AgentAvatar, EmptyState, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
-import { PRODUCTS } from '@/data/mock'
+import { EVIDENCE_SOURCES, PRODUCTS } from '@/data/mock'
 import {
   PRODUCT_SOURCE_COUNT, PRODUCT_TAGS, PRODUCT_UPDATED_AT, type DimensionKey,
 } from '@/components/pages/products/data'
 import { KnowledgePanel } from '@/components/pages/products/KnowledgePanel'
+import { ProductManualPanel } from '@/components/pages/products/ProductManualPanel'
 import { ValueGeneratorModal } from '@/components/pages/products/ValueGeneratorModal'
 import { AnalyzedKnowledgePanel } from '@/components/pages/products/AnalyzedKnowledgePanel'
 import { useAnalyzedProduct } from '@/lib/products/useAnalyzedProducts'
@@ -139,6 +140,16 @@ export default function ProductDetail() {
         className="mt-4"
       >
         <KnowledgePanel productId={product.id} active={dim} onChange={setDim} />
+      </motion.div>
+
+      {/* Section B2 — 产品手册 / 档案资料（PDF） */}
+      <motion.div
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: 0.2 }}
+        className="mt-4"
+      >
+        <ProductManualPanel sources={EVIDENCE_SOURCES} />
       </motion.div>
 
       {/* Section B3 — 价值主张生成器 Modal */}

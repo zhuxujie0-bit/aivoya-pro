@@ -40,10 +40,34 @@ export function getMediaJob(
   return request(`/api/v1/media/jobs/${encodeURIComponent(jobId)}`, { method: "GET" }, config)
 }
 
-export function listMediaAssets(
+const DEMO_POSTER_ASSET: MediaAssetDto = {
+  id: "demo-poster-battery-busbar",
+  type: "poster",
+  title: "新能源电池连接排 · 金属质感海报",
+  prompt: "新能源电池连接排(铜铝排),金属质感,清晰呈现,冷色调高级感产品海报",
+  productId: "battery-busbar",
+  market: "德国",
+  channel: "email",
+  role: "采购负责人",
+  status: "done",
+  textContent: "新能源电池连接排\n金属质感，清晰呈现",
+  fileUrl: "/demo-poster.jpg",
+  mimeType: "image/jpeg",
+  demo: true,
+  createdAt: new Date().toISOString(),
+}
+
+export async function listMediaAssets(
   config: MediaClientConfig = {},
 ): Promise<MediaApiResponse<{ assets: MediaAssetDto[] }>> {
-  return request("/api/v1/media/assets", { method: "GET" }, config)
+  const result = await request<{ assets: MediaAssetDto[] }>("/api/v1/media/assets", { method: "GET" }, config)
+  // 演示态:仅当后端返回空资产列表时注入一张示例海报,便于产品演示;
+  // 有真实资产或请求失败(错误需如实上抛)时不干预。
+  if (result.ok) {
+    const assets = Array.isArray(result.assets) ? result.assets : []
+    if (assets.length === 0) return { ...result, assets: [DEMO_POSTER_ASSET] }
+  }
+  return result
 }
 
 async function request<T extends Record<string, unknown>>(
