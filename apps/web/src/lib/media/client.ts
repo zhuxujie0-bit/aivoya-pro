@@ -61,13 +61,13 @@ export async function listMediaAssets(
   config: MediaClientConfig = {},
 ): Promise<MediaApiResponse<{ assets: MediaAssetDto[] }>> {
   const result = await request<{ assets: MediaAssetDto[] }>("/api/v1/media/assets", { method: "GET" }, config)
-  // 演示态:后端无真实资产时,注入一张示例海报,便于产品演示
+  // 演示态:仅当后端返回空资产列表时注入一张示例海报,便于产品演示;
+  // 有真实资产或请求失败(错误需如实上抛)时不干预。
   if (result.ok) {
     const assets = Array.isArray(result.assets) ? result.assets : []
-    return { ...result, assets: [DEMO_POSTER_ASSET, ...assets] }
+    if (assets.length === 0) return { ...result, assets: [DEMO_POSTER_ASSET] }
   }
-  // 后端未连时也回退到演示资产,保证演示画面不空
-  return { ok: true, assets: [DEMO_POSTER_ASSET] }
+  return result
 }
 
 async function request<T extends Record<string, unknown>>(

@@ -91,7 +91,7 @@ describe("media jobs api", () => {
     expect(done.asset.title).toBe("德国·采购负责人·海报")
     expect(done.asset.productId).toBe("gear")
     expect(done.asset.prompt).toContain("面向德国市场")
-    expect(done.asset.prompt).toContain("必须使用德语")
+    expect(done.asset.prompt).toContain("必须使用German（德语）")
     expect(done.asset.fileUrl).toBe(`/api/v1/media/assets/${done.asset.id}/file`)
     expect(done.asset.mimeType).toBe("image/svg+xml")
 
@@ -119,7 +119,7 @@ describe("media jobs api", () => {
     expect(second.jobId).toBe(first.jobId)
   })
 
-  it("omits the copy-language instruction for unmapped markets", async () => {
+  it("falls back to an English language lock for unmapped markets", async () => {
     const { runtime } = createTestContext()
     const create = await runtime.handle(createJobRequest({ ...POSTER_BODY, market: "全球" }))
     expect(create.status).toBe(202)
@@ -129,7 +129,9 @@ describe("media jobs api", () => {
     const done = await (await pollJob(runtime, created.jobId)).json()
     expect(done.status).toBe("done")
     expect(done.asset.prompt).toContain("面向全球市场")
-    expect(done.asset.prompt).not.toContain("必须使用")
+    // Unknown markets still get a deterministic language lock (English fallback),
+    // never a silent omission that lets the model drift into Chinese.
+    expect(done.asset.prompt).toContain("in English only")
   })
 
   it("honours the Idempotency-Key header across different bodies", async () => {

@@ -23,22 +23,23 @@ function jsonResponse(body: unknown, status = 200): Response {
 describe("live provider", () => {
   it("createJob sends exact headers and snake_case body, and maps the 202 response", async () => {
     const provider = liveProvider((url, init) => {
-      expect(url).toBe("https://aivo.example.com/api/v1/media/jobs")
+      expect(url).toBe("https://aivo.example.com/api/v1/media/image-jobs")
       expect(init?.method).toBe("POST")
       const headers = new Headers(init?.headers)
       expect(headers.get("Authorization")).toBe("Bearer token-123")
       expect(headers.get("Content-Type")).toBe("application/json")
       expect(headers.get("Idempotency-Key")).toBe("idem-1")
       expect(headers.get("X-AIVO-Workspace")).toBe("tenant_123")
+      // Provider maps our snake_case request onto AIVO V1's camelCase contract
+      // (imageUrls/aspectRatio) — see aivo-media-provider.ts createJob.
       expect(JSON.parse(String(init?.body))).toEqual({
         operation: "poster",
         request: {
           prompt: "生成海报",
-          input_urls: ["https://aivoya-storage.example/gear.png"],
-          aspect_ratio: "4:5",
+          imageUrls: ["https://aivoya-storage.example/gear.png"],
+          aspectRatio: "4:5",
           language: "de-DE",
           options: { quality: "high" },
-          metadata: { tenant_id: "tenant_123" },
         },
       })
       return jsonResponse(

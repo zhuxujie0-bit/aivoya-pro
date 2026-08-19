@@ -137,9 +137,12 @@ describe('Content 产品文件夹视图（集成）', () => {
     await waitFor(() => expect(screen.getByText('没有匹配的内容资产')).toBeTruthy())
   })
 
-  it('存在未知 productId（demo battery-busbar）-> 归入未归类文件夹，不崩溃', async () => {
+  it('存在未知 productId -> 归入未归类文件夹，不崩溃', async () => {
+    // 直接在服务端数据里放一条未知 productId 的资产（不依赖 client 的演示注入，
+    // 注入只在空列表时发生）
+    vi.mocked(fetch).mockImplementation(async () =>
+      json({ ok: true, assets: [...SERVER_ASSETS, dto('x1', 'unknown-product')] }))
     await renderContent()
-    // client 注入的 demo 海报 productId=battery-busbar 属未知 → 未归类计数 ≥ 1
     expect(screen.getByTitle('未归类')).toBeTruthy()
     expect(folderCount('未归类')).toBeGreaterThanOrEqual(1)
   })
