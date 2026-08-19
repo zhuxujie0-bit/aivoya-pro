@@ -272,7 +272,8 @@ async function handleRunCreate(request: Request, context: GrowthRunContext): Pro
   }
   context.runs.set(runId, run)
 
-  void processRun(run, apiKey, context).catch((error) => {
+  const sessionCookie = request.headers.get("cookie") ?? undefined
+  void processRun(run, apiKey, context, sessionCookie).catch((error) => {
     console.warn("[growth-run] run failed:", error)
     run.status = "failed"
   })
@@ -301,7 +302,12 @@ function handleRunPoll(runId: string, context: GrowthRunContext): Response {
 
 /* ============================== 链式处理 ============================== */
 
-async function processRun(run: GrowthRun, apiKey: string, context: GrowthRunContext): Promise<void> {
+async function processRun(
+  run: GrowthRun,
+  apiKey: string,
+  context: GrowthRunContext,
+  sessionCookie?: string,
+): Promise<void> {
   const model = stringValue(context.env.OPENAI_MODEL) ?? DEFAULT_OPENAI_MODEL
   const baseUrl = (stringValue(context.env.OPENAI_BASE_URL) ?? DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, "")
 
@@ -316,7 +322,16 @@ async function processRun(run: GrowthRun, apiKey: string, context: GrowthRunCont
     try {
       // 猎影(lieying)：优先调用真实买家情报（ImportYeti 海关数据），失败/超时/空结果再回退 OpenAI。
       if (def.key === "lieying") {
-        const discovery = await runLieyingDiscovery({ def, run, priorOutputs, baseUrl, model, apiKey, context })
+        const discovery = await runLieyingDiscovery({
+          def,
+          run,
+          priorOutputs,
+          baseUrl,
+          model,
+          apiKey,
+          context,
+          sessionCookie,
+        })
         state.output = discovery.output
         state.summary = discovery.summary
         state.status = "done"
@@ -405,8 +420,9 @@ async function runLieyingDiscovery(input: {
   model: string
   apiKey: string
   context: GrowthRunContext
+  sessionCookie?: string
 }): Promise<LieyingResult> {
-  const { def, run, priorOutputs, baseUrl, model, apiKey, context } = input
+  const { def, run, priorOutputs, baseUrl, model, apiKey, context, sessionCookie } = input
   const fetchImpl = context.fetch
   if (!fetchImpl) {
     return lieyingOpenAiFallback({ def, run, priorOutputs, baseUrl, model, apiKey, fetchImpl: fetch, reason: "无可用 fetch" })
@@ -440,7 +456,13 @@ async function runLieyingDiscovery(input: {
   }
 
   try {
-    const buyers = await aggregateRealBuyers({ fetchImpl, queries, perQueryLimit: 40, targetTotal: LIEYING_TARGET_BUYERS })
+    const buyers = await aggregateRealBuyers({
+      fetchImpl,
+      queries,
+      perQueryLimit: 40,
+      targetTotal: LIEYING_TARGET_BUYERS,
+      sessionCookie,
+    })
     if (buyers.length === 0) {
       return lieyingOpenAiFallback({ def, run, priorOutputs, baseUrl, model, apiKey, fetchImpl, reason: "真实搜索返回 0 家买家" })
     }
@@ -498,14 +520,21 @@ async function aggregateRealBuyers(input: {
   queries: Array<{ query: string; country: string }>
   perQueryLimit: number
   targetTotal: number
+  sessionCookie?: string
 }): Promise<Array<Record<string, unknown>>> {
-  const { fetchImpl, queries, perQueryLimit, targetTotal } = input
+  const { fetchImpl, queries, perQueryLimit, targetTotal, sessionCookie } = input
   const byName = new Map<string, Record<string, unknown>>()
   const CONCURRENCY = 4
   for (let i = 0; i < queries.length; i += CONCURRENCY) {
     const batch = queries.slice(i, i + CONCURRENCY)
     const settled = await Promise.allSettled(
-      batch.map((q) => fetchRealBuyers({ fetchImpl, query: q.query, country: q.country, limit: perQueryLimit })),
+      batch.map((q) => fetchRealBuyers({
+        fetchImpl,
+        query: q.query,
+        country: q.country,
+        limit: perQueryLimit,
+        sessionCookie,
+      })),
     )
     for (const s of settled) {
       if (s.status !== "fulfilled") continue
@@ -529,14 +558,18 @@ async function fetchRealBuyers(input: {
   query: string
   country: string
   limit: number
+  sessionCookie?: string
 }): Promise<Array<Record<string, unknown>>> {
-  const { fetchImpl, query, country, limit } = input
+  const { fetchImpl, query, country, limit, sessionCookie } = input
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), LIEYING_SEARCH_TIMEOUT_MS)
   try {
     const createRes = await fetchImpl(`${BUYER_INTEL_BASE_URL}/api/v1/search-jobs`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(sessionCookie ? { Cookie: sessionCookie } : {}),
+      },
       body: JSON.stringify({
         query,
         ...(country ? { country } : {}),
@@ -560,7 +593,11 @@ async function fetchRealBuyers(input: {
       if (jobId) {
         const resultsRes = await fetchImpl(
           `${BUYER_INTEL_BASE_URL}/api/v1/search-jobs/${encodeURIComponent(jobId)}/results`,
-          { method: "GET", signal: controller.signal },
+          {
+            method: "GET",
+            headers: sessionCookie ? { Cookie: sessionCookie } : undefined,
+            signal: controller.signal,
+          },
         )
         const resultsRaw = await resultsRes.text()
         if (resultsRes.ok) {
