@@ -1,11 +1,20 @@
 # Qualification Agent Project State
 
-- Last updated: 2026-08-17 (Asia/Shanghai)
+- Last updated: 2026-08-19 (Asia/Shanghai)
 - Branch: `local/integration-20260817`
 - Checkout: the integration line that merges all eight Agent branches
 - Current phase: The shared eight-Agent runtime foundation is complete on top of the merged inactive Lieying scheduling baseline. The reusable conformance queue for Guanlan through Fupan is frozen for later execution. No Agent workflow dispatcher, production provider registration, UI, CRM, campaign, outreach, or send path is activated.
 - Current task: Deliver `XIWEI-RUNTIME` through the shared portable Runner/File/Parity boundary; the seven-Agent queue below is durable sequencing guidance, not a claim that those runtimes are complete. The architecture reference is used only for runtime identity, provenance, and business-fact separation; no memory or knowledge-base framework is being added.
 - Next eligible tasks: Merge the verified shared portable runtime into the Xiwei branch, then implement Xiwei Core/File/PostgreSQL parity before `GUANLAN-RUNTIME`. Lieying progress/cancellation remains an independent inactive readiness lane. `CAL-001` remains the next calibration task and does not block the Agent runtime sequence.
+
+## 2026-08-19 deferred decision checkpoint
+
+- Product north star: customer judgment and the order-closing loop take priority; content production is a supporting marketing capability. Zhiyin owns **why this buyer is worth contacting**; Zhibi owns **how to communicate**.
+- The current `zhiyin/form-value-hypothesis` output cannot truthfully satisfy the authored `content_intent`, claims, eligibility, and ownership inputs required by `zhibi/draft-outreach-message`. No direct handoff is added in the login-prerequisite cleanup. A later scoped design must add a Zhibi content-intent authoring boundary (working direction: `zhibi/compose-outreach-intent`) that translates evidence-bound value hypotheses into the existing deterministic drafting inputs.
+- Routing semantics: evidence gaps return to Lieying enrichment; `NURTURE` waits for an explicit evidence or time refresh; `OUTREACH_READY` and `PRIORITY` may enter the future content-intent boundary; `REJECTED` stops. These are product decisions, not an activated dispatcher.
+- Outcome semantics: delivery, reply, positive response, meeting, and quotation are staged feedback; an order is the terminal business label. Fupan may later propose versioned recalibration from these outcomes, but promotion remains human-reviewed and never autonomous.
+- Provenance policy: new runs fail closed when authoritative tenant/reference provenance is absent. Legacy data remains read-only unless provenance can be derived from an authoritative source; the system must not fabricate it.
+- Deferred, intentionally not implemented in this cleanup: the content-intent Skill and forward-loop dispatch, plus the separate missing Lieying validator export. Both remain visible validation failures, but neither blocks the independent login UI/database task while Agent production runtime stays inactive.
 
 ## Eight-Agent runtime foundation
 
