@@ -6,7 +6,7 @@ This file describes the current Task 3 implementation for turning customer searc
 
 - `POST /api/v1/search-jobs`
   - Runs a customer search through the configured provider chain.
-  - Current full live chain is ImportYeti buyer discovery -> Outscraper company verification -> Apollo contact enrichment -> optional ZeroBounce email verification -> optional OpenAI evidence interpretation.
+  - Current full live chain is ImportYeti buyer discovery (up to the requested result target) -> Outscraper company verification/top-up -> Apollo contact enrichment (explicitly budgeted) -> optional ZeroBounce email verification -> optional OpenAI evidence interpretation.
   - If ImportYeti is not configured, the route preserves the existing Outscraper / Google Maps search fallback.
   - Default provider is `mock`, so the app remains usable without keys.
 - `GET /api/v1/search-jobs/:id`
@@ -39,8 +39,10 @@ TRADE_DATA_PROVIDER=importyeti
 IMPORTYETI_API_KEY=...
 LEAD_SEARCH_PROVIDER=outscraper
 OUTSCRAPER_API_KEY=...
+OUTSCRAPER_COMPANY_VERIFICATION_LIMIT=10
 LEAD_ENRICHMENT_PROVIDER=apollo
 APOLLO_API_KEY=...
+APOLLO_AUTO_ENRICH_LIMIT=10
 EMAIL_VERIFICATION_PROVIDER=zerobounce
 ZEROBOUNCE_API_KEY=...
 LEAD_INTELLIGENCE_PROVIDER=openai
@@ -49,6 +51,13 @@ OPENAI_MODEL=gpt-4.1-mini
 ```
 
 Provider keys stay server-side. Do not expose these through `VITE_` variables.
+
+`IMPORTYETI_SEARCH_URL` may contain a provider endpoint but must not be used to
+silently cap a customer search: the request's result target sets its page size
+and starts at offset zero. `OUTSCRAPER_COMPANY_VERIFICATION_LIMIT` and
+`APOLLO_AUTO_ENRICH_LIMIT` control the number of companies verified and
+contacts enriched automatically per search; remaining real company candidates
+can be enriched on demand from the result drawer.
 
 OpenAI is not used as a data source. The API first collects normalized provider evidence, then OpenAI can summarize:
 

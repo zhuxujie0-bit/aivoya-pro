@@ -14,9 +14,11 @@ export interface SearchLeadsServerEnv {
   IMPORTYETI_SEARCH_CREDIT_COST?: string
   LEAD_SEARCH_PROVIDER?: string
   OUTSCRAPER_API_KEY?: string
+  OUTSCRAPER_COMPANY_VERIFICATION_LIMIT?: string
   LEAD_ENRICHMENT_PROVIDER?: string
   APOLLO_API_KEY?: string
   APOLLO_ENABLE_PERSON_ENRICHMENT?: string
+  APOLLO_AUTO_ENRICH_LIMIT?: string
   EMAIL_VERIFICATION_PROVIDER?: string
   EMAIL_VERIFIER_API_KEY?: string
   ZEROBOUNCE_API_KEY?: string
@@ -28,7 +30,9 @@ export interface SearchLeadsServerEnv {
 
 export type SearchLeadsFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
-const SEARCH_CACHE_VERSION = "task3-provider-chain-v3"
+// v4 invalidates cached result sets produced while ImportYeti was silently
+// constrained by a stale endpoint page size.
+const SEARCH_CACHE_VERSION = "task3-provider-chain-v4"
 const MANUAL_CUSTOMER_LICENSE = "User provided business contact; tenant is responsible for source permission."
 
 export interface SearchLeadsServerContext {
@@ -790,7 +794,21 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     type EnrichmentResult = Awaited<ReturnType<typeof enrichmentProvider.enrich>>
     let enrichmentAvailability: "unknown" | "available" | "unavailable" = "unknown"
     let enrichmentProbe: { companyId: string; promise: Promise<EnrichmentResult> } | undefined
+    const automaticCompanyVerificationLimit = clampInt(numberValue(context.env.OUTSCRAPER_COMPANY_VERIFICATION_LIMIT) ?? 10, 0, 100)
+    let automaticCompanyVerificationCount = 0
+    const automaticEnrichmentLimit = clampInt(numberValue(context.env.APOLLO_AUTO_ENRICH_LIMIT) ?? 10, 0, 100)
+    let automaticEnrichmentCount = 0
     const enrichmentIsUnavailable = () => enrichmentAvailability === "unavailable"
+    const reserveAutomaticCompanyVerification = () => {
+      if (automaticCompanyVerificationCount >= automaticCompanyVerificationLimit) return false
+      automaticCompanyVerificationCount += 1
+      return true
+    }
+    const reserveAutomaticEnrichment = () => {
+      if (automaticEnrichmentCount >= automaticEnrichmentLimit) return false
+      automaticEnrichmentCount += 1
+      return true
+    }
     const enrichCompany = async (company: CompanyRecord): Promise<EnrichmentResult> => {
       if (enrichmentAvailability === "unavailable") return {}
 
@@ -830,7 +848,9 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
       {
         if (shouldSkipCompanyCandidate(candidate, parsed.input)) return undefined
         const resultSourceIds = [currentDiscovery.source.id]
-        const verification = discoveryOnly || currentDiscovery.source.providerId === "outscraper"
+        const verification = discoveryOnly
+          || currentDiscovery.source.providerId === "outscraper"
+          || !reserveAutomaticCompanyVerification()
           ? {}
           : await verificationProvider.verifyCompany(candidate, parsed.input, jobId)
         if (verification.source) {
@@ -849,7 +869,9 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
         })
         if (processedCompanyIds.has(companyResult.company.id)) return undefined
         processedCompanyIds.add(companyResult.company.id)
-        const enrichment = discoveryOnly ? {} : await enrichCompany(companyResult.company)
+        const enrichment = discoveryOnly || !reserveAutomaticEnrichment()
+          ? {}
+          : await enrichCompany(companyResult.company)
         if (enrichment.source) {
           sourceIds.push(enrichment.source.id)
           resultSourceIds.push(enrichment.source.id)
@@ -1362,10 +1384,11 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
 
       const baseUrl = cleanString(context.env.IMPORTYETI_BASE_URL) || "https://data.importyeti.com"
       const url = new URL(cleanString(context.env.IMPORTYETI_SEARCH_URL) || `${baseUrl.replace(/\/+$/, "")}/v1.0/powerquery/us-import/companies`)
-      // Trade-data rows cost credits per result; cap this source at 20 and let
-      // the Maps top-up fill the remainder of large limits.
-      setSearchParamIfMissing(url, "page_size", String(clampInt(Math.min(input.limit, 20), 1, 100)))
-      setSearchParamIfMissing(url, "offset", "0")
+      // The product-level target owns pagination. A configured endpoint may
+      // retain an old demo `page_size` or non-zero `offset`; preserving either
+      // silently limits a 100-company search to that smaller page.
+      url.searchParams.set("page_size", String(clampInt(input.limit, 1, 100)))
+      url.searchParams.set("offset", "0")
       setSearchParamIfMissing(url, "product_description", buildTradeProductQuery(input))
       setSearchParamIfMissing(url, "supplier_country", "China")
 

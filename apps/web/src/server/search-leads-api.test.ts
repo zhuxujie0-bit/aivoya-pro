@@ -544,6 +544,177 @@ function inMemoryManualCustomerInput(
 }
 
 describe("Task 3 search and leads API", () => {
+  it("requests the full target page from ImportYeti even when the configured URL contains a stale page size", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input))
+      if (!url.pathname.includes("powerquery/us-import/companies")) {
+        return new Response("unexpected provider", { status: 500 })
+      }
+      return new Response(JSON.stringify({
+        data: Array.from({ length: 100 }, (_, index) => ({
+          key: `importer-${index + 1}`,
+          title: `Verified Importer ${index + 1}`,
+          company_country: "United States",
+          company_state: "Illinois",
+          company_city: "Chicago",
+          company_address: `${index + 1} Industry Way, Chicago, Illinois, United States`,
+          product_description: "Automotive replacement parts",
+        })),
+      }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "x-request-id": "iy-full-page" },
+      })
+    })
+    const context = createSearchLeadsServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+        IMPORTYETI_SEARCH_URL: "https://data.importyeti.com/v1.0/powerquery/us-import/companies?page_size=10&offset=40",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-08-19T08:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: "automotive parts importers in Chicago",
+        country: "United States",
+        location: "Chicago, Illinois",
+        limit: 100,
+        detailLevel: "discovery",
+      }),
+    }), context)
+    const body = await readJson(response)
+    const importYetiUrl = new URL(String(fetchSpy.mock.calls[0]?.[0]))
+
+    expect(response.status).toBe(201)
+    expect(importYetiUrl.searchParams.get("page_size")).toBe("100")
+    expect(importYetiUrl.searchParams.get("offset")).toBe("0")
+    expect(body.job).toMatchObject({ resultCount: 100 })
+    expect(body.results).toHaveLength(100)
+    expect((body.results as Array<{ intelligence: { dataSources: string[] } }>).every((result) =>
+      result.intelligence.dataSources.includes("importyeti"),
+    )).toBe(true)
+  })
+
+  it("preserves the requested company pool while limiting automatic Apollo enrichment to its configured budget", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("google-maps-search")) {
+        return new Response(JSON.stringify({
+          data: [[1, 2, 3].map((index) => ({
+            place_id: `maps-budget-${index}`,
+            name: `Chicago Tire Distributor ${index}`,
+            full_address: `${index} Industry Way, Chicago, IL, United States`,
+            city: "Chicago",
+            state: "Illinois",
+            country: "United States",
+            type: "Tire distributor",
+          }))],
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      if (url.includes("mixed_people")) {
+        return new Response(JSON.stringify({ people: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      }
+      return new Response("unexpected provider", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: {
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "outscraper_secret",
+        LEAD_ENRICHMENT_PROVIDER: "apollo",
+        APOLLO_API_KEY: "apollo_secret",
+        APOLLO_AUTO_ENRICH_LIMIT: "1",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-08-19T08:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: "tire distributors in Chicago",
+        country: "United States",
+        location: "Chicago, Illinois",
+        limit: 3,
+      }),
+    }), context)
+    const body = await readJson(response)
+    const apolloCalls = fetchSpy.mock.calls.filter((call) => String(call[0]).includes("mixed_people"))
+
+    expect(response.status).toBe(201)
+    expect(body.job).toMatchObject({ resultCount: 3 })
+    expect(body.results).toHaveLength(3)
+    expect(apolloCalls).toHaveLength(1)
+  })
+
+  it("preserves ImportYeti candidates while limiting automatic Outscraper company verification to its configured budget", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("powerquery/us-import/companies")) {
+        return new Response(JSON.stringify({
+          data: [1, 2, 3].map((index) => ({
+            key: `iy-budget-${index}`,
+            title: `Chicago Tire Importer ${index}`,
+            company_country: "United States",
+            company_state: "Illinois",
+            company_city: "Chicago",
+            company_address: `${index} Trade Way, Chicago, Illinois, United States`,
+            product_description: "Tires and automotive parts",
+          })),
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      if (url.includes("google-maps-search")) {
+        return new Response(JSON.stringify({
+          data: [[{
+            name: "Chicago Tire Importer 1",
+            full_address: "1 Trade Way, Chicago, IL, United States",
+            city: "Chicago",
+            state: "Illinois",
+            country: "United States",
+            type: "Tire distributor",
+          }]],
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      return new Response("unexpected provider", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "outscraper_secret",
+        OUTSCRAPER_COMPANY_VERIFICATION_LIMIT: "1",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-08-19T08:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: "tire distributors in Chicago",
+        country: "United States",
+        location: "Chicago, Illinois",
+        limit: 3,
+      }),
+    }), context)
+    const body = await readJson(response)
+    const mapsCalls = fetchSpy.mock.calls.filter((call) => String(call[0]).includes("google-maps-search"))
+
+    expect(response.status).toBe(201)
+    expect(body.job).toMatchObject({ resultCount: 3 })
+    expect(body.results).toHaveLength(3)
+    expect(mapsCalls).toHaveLength(1)
+  })
+
   it("chains ImportYeti buyer discovery through Outscraper verification, Apollo contacts, ZeroBounce email verification, and outreach intelligence", async () => {
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
