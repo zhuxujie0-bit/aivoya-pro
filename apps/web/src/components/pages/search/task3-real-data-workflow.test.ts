@@ -10,6 +10,36 @@ import {
 } from "./task3-real-data-workflow"
 
 describe("Task 3 real-data search workflow adapter", () => {
+  it("maps a legacy result identically when optional shadow diagnostics are present", () => {
+    // This fails if the public display boundary starts consuming a shadow-only
+    // field, which would change the existing result list, drawer, or map data.
+    const legacyResult = {
+      id: "legacy-shadow-compatible-result",
+      company: {
+        name: "Little Rock HVAC Supply", domain: "littlerockhvacsupply.example", website: "https://littlerockhvacsupply.example", phone: "+1 501-555-0100",
+        country: "United States", city: "Little Rock", state: "Arkansas", category: "HVAC distributor",
+      },
+      contact: { fullName: "Morgan Chen", title: "Procurement Manager", email: "morgan.chen@littlerockhvacsupply.example", linkedinUrl: "https://www.linkedin.com/in/morgan-chen-procurement" },
+      scores: { credibility: 90, maturity: 82, priority: 86, reasons: ["官网/域名已找到", "已找到采购相关联系人邮箱"] },
+      intelligence: {
+        fitSummary: "Little Rock HVAC Supply 匹配 HVAC distributors。", buyingLikelihood: "高", whyMatches: ["贸易记录匹配", "官网已确认"], evidenceSummary: ["公开企业资料已确认。"], whoToContact: "Morgan Chen · Procurement Manager", outreachAngle: "用样品、MOQ 和稳定供货切入。",
+        drafts: { email: "", linkedin: "", whatsapp: "" }, dataSources: ["importyeti", "outscraper", "apollo"],
+      },
+    }
+    const shadowDiagnostics = { runId: "shadow-run-1", providerOutcomes: [{ providerId: "apollo", status: "completed" }], comparison: { scoreDelta: 9, reasons: ["shadow-only"] } }
+
+    const baseline = task3SearchResultToDisplayResult(legacyResult)
+    const shadowed = task3SearchResultToDisplayResult({ ...legacyResult, diagnostics: shadowDiagnostics })
+
+    expect(shadowed).toEqual(baseline)
+    expect(shadowed).toMatchObject({
+      credibility: 90, maturity: 82, priority: 86, reasons: ["官网/域名已找到", "已找到采购相关联系人邮箱"],
+      country: "United States", city: "Little Rock", state: "Arkansas", location: "Little Rock, Arkansas, 美国",
+      contact: "Morgan Chen", title: "Procurement Manager", email: "morgan.chen@littlerockhvacsupply.example",
+      linkedinUrl: "https://www.linkedin.com/in/morgan-chen-procurement", phone: "+1 501-555-0100",
+    })
+  })
+
   it("normalizes a Task 3 search result for display and lead creation", () => {
     const row = task3SearchResultToDisplayResult({
       id: "result-1",

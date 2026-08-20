@@ -81,6 +81,24 @@ describe('ProviderExecutionStore PostgreSQL persistence', () => {
     expect('leaseToken' in second).toBe(false)
   })
 
+  it('keeps same request IDs independent across OutScraper and Apollo', async () => {
+    const discoveryRequestId = randomUUID()
+    const providerRequestId = `shared-${randomUUID()}`
+    const outscraper: ProviderExecutionIdentity = { tenantId: owner.tenantId, discoveryRequestId, providerId: 'outscraper', providerRequestId, requestFingerprint: 'c'.repeat(64) }
+    const apollo: ProviderExecutionIdentity = { ...outscraper, providerId: 'apollo_organizations', requestFingerprint: 'e'.repeat(64) }
+    const job = await admin.backgroundJob.create({ data: { tenantId: owner.tenantId, type: 'buyer.discovery.v1', businessKey: `provider-execution:${discoveryRequestId}`, requestedById: owner.actorId, requestId: randomUUID(), input: { discoveryRequestId } } })
+    await admin.buyerDiscoveryRequest.create({ data: { id: discoveryRequestId, tenantId: owner.tenantId, backgroundJobId: job.id, requestedById: owner.actorId, schemaVersion: 'buyer-discovery/request-v1', requestFingerprint: 'd'.repeat(64), productQualificationProfileVersion: 'profile/1', productQualificationProfileFingerprint: 'a'.repeat(64), searchStrategyVersion: 'buyer-search/1', searchStrategyFingerprint: 'b'.repeat(64), requestedAt: STARTED_AT, providerPlan: [
+      { providerId: outscraper.providerId, providerRequestId, requestFingerprint: outscraper.requestFingerprint, requestedAt: STARTED_AT.toISOString(), sourceConfidence: 0.8, request: { query: 'industrial bearing distributors' } },
+      { providerId: apollo.providerId, providerRequestId, requestFingerprint: apollo.requestFingerprint, requestedAt: STARTED_AT.toISOString(), sourceConfidence: 0.8, request: { q_organization_keyword_tags: ['industrial bearings'] } },
+    ] } })
+    const [outResult, apolloResult] = await Promise.all([reserve(outscraper), reserve(apollo)])
+    expect(outResult).toMatchObject({ disposition: 'ACQUIRED', checkpoint: { providerId: 'outscraper', providerRequestId } })
+    expect(apolloResult).toMatchObject({ disposition: 'ACQUIRED', checkpoint: { providerId: 'apollo_organizations', providerRequestId } })
+    expect(outResult.checkpoint.id).not.toBe(apolloResult.checkpoint.id)
+    await expect(workerTransaction(owner, (tx) => store.load(tx, outscraper))).resolves.toMatchObject({ providerId: 'outscraper' })
+    await expect(workerTransaction(owner, (tx) => store.load(tx, apollo))).resolves.toMatchObject({ providerId: 'apollo_organizations' })
+  })
+
   it('atomically makes an expired submission ambiguous and never reacquires it', async () => {
     const identity = await seedRequest()
     const acquired = await reserve(identity, STARTED_AT, 1_000)
@@ -398,6 +416,12 @@ describe('ProviderExecutionStore PostgreSQL persistence', () => {
       `,
     ])
     const columnNames = columns.map(({ columnName }) => columnName)
+    const [providerConstraint] = await admin.$queryRaw<Array<{ definition: string }>>`
+      SELECT pg_get_constraintdef(oid) AS definition
+      FROM pg_constraint
+      WHERE conrelid = 'buyer_discovery_provider_executions'::regclass
+        AND conname = 'buyer_discovery_provider_executions_provider_valid'
+    `
 
     expect(columnNames).toEqual([
       'id', 'tenant_id', 'discovery_request_id', 'provider_id', 'provider_request_id',
@@ -429,6 +453,7 @@ describe('ProviderExecutionStore PostgreSQL persistence', () => {
       'buyer_discovery_provider_executions_request_key',
       'buyer_discovery_provider_executions_state_valid',
     ])
+    expect(providerConstraint?.definition).toContain("'apollo_organizations'")
   })
 
   async function seedRequest(): Promise<ProviderExecutionIdentity> {

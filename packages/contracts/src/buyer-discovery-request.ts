@@ -34,7 +34,7 @@ export const buyerDiscoverySafeProviderPayloadSchema = z.json().superRefine((val
 })
 
 export const buyerDiscoveryProviderRequestSchema = z.object({
-  providerId: z.enum(['importyeti', 'outscraper']),
+  providerId: z.enum(['importyeti', 'outscraper', 'apollo_organizations']),
   providerRequestId: z.string().trim().min(1).max(256),
   requestFingerprint: buyerDiscoveryFingerprintSchema,
   requestedAt: dateTimeSchema,

@@ -19,6 +19,47 @@ const STARTED_AT = '2026-08-10T08:00:00.000Z'
 const COMPLETED_AT = '2026-08-10T08:02:00.000Z'
 
 describe('BuyerDiscoveryShadowOrchestrator', () => {
+  it('starts ImportYeti and Apollo while OutScraper is pending', async () => {
+    const executedProviderIds: string[] = []
+    const orchestrator = new BuyerDiscoveryShadowOrchestrator({
+      providers: [
+        immediateProvider('outscraper', { state: 'PENDING', tenantId: 'tenant-a' }, 'POLLABLE', executedProviderIds),
+        immediateProvider('importyeti', completed('tenant-a', { data: [importYetiRow()] }), undefined, executedProviderIds),
+        immediateProvider('apollo_organizations', completed('tenant-a', { organizations: [] }), undefined, executedProviderIds),
+      ],
+    })
+
+    const base = request()
+    const result = await orchestrator.run({
+      ...base,
+      providerRequests: [...base.providerRequests, {
+        providerId: 'apollo_organizations', providerRequestId: 'apollo-request-1', requestFingerprint: 'e'.repeat(64),
+        requestedAt: STARTED_AT, sourceConfidence: 0.75, request: { q_organization_keyword_tags: ['hvac'] },
+      }],
+    })
+
+    expect(executedProviderIds).toEqual(expect.arrayContaining(['outscraper', 'importyeti', 'apollo_organizations']))
+    expect(result.state).toBe('PARTIAL')
+    expect(result.providerOutcomes.find((item) => item.providerId === 'importyeti')?.state).toBe('COMPLETED')
+  })
+
+  it('finalizes all three providers while preserving Apollo evidence identity', async () => {
+    const base = request()
+    const orchestrator = new BuyerDiscoveryShadowOrchestrator({ providers: [
+      immediateProvider('importyeti', completed('tenant-a', { data: [importYetiRow()] })),
+      immediateProvider('outscraper', completed('tenant-a', { data: [outscraperRow()] })),
+      immediateProvider('apollo_organizations', completed('tenant-a', { organizations: [{ id: 'apollo-org-1', name: 'Apollo HVAC', primary_domain: 'apollo-hvac.test' }] })),
+    ] })
+    const result = await orchestrator.run({ ...base, providerRequests: [...base.providerRequests, {
+      providerId: 'apollo_organizations', providerRequestId: 'apollo-request-1', requestFingerprint: 'e'.repeat(64), requestedAt: STARTED_AT, sourceConfidence: 0.75, request: { q_organization_keyword_tags: ['hvac'] },
+    }] })
+    expect(result).toMatchObject({ state: 'COMPLETED' })
+    if (result.state !== 'COMPLETED') throw new Error('expected complete')
+    expect(result.discoveryRun.providerRequests).toEqual(expect.arrayContaining([expect.objectContaining({ providerId: 'apollo_organizations', providerRequestId: 'apollo-request-1' })]))
+    expect(result.rawEvidence).toEqual(expect.arrayContaining([expect.objectContaining({ providerId: 'apollo_organizations', providerRecordId: 'apollo-org-1' })]))
+    expect(result.candidates).toEqual(expect.arrayContaining([expect.objectContaining({ providerIdentities: [expect.objectContaining({ providerId: 'apollo_organizations', providerListingId: 'apollo-org-1' })] })]))
+  })
+
   it('executes providers in parallel and binds all normalized candidates to one canonical run', async () => {
     const importYeti = deferredProvider('importyeti')
     const outscraper = deferredProvider('outscraper')
@@ -54,7 +95,7 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
     expect(left).toEqual(right)
   })
 
-  it('returns PENDING without building or persisting a partial discovery run', async () => {
+  it('returns provider outcomes without building or persisting a partial discovery run', async () => {
     const persistence = persistencePort()
     const orchestrator = new BuyerDiscoveryShadowOrchestrator({
       providers: [
@@ -66,15 +107,11 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
 
     const result = await orchestrator.run(request())
 
-    expect(result).toEqual({
-      state: 'PENDING',
-      tenantId: 'tenant-a',
-      pendingProviderRequests: [{ providerId: 'importyeti', providerRequestId: 'iy-request-1' }],
-    })
+    expect(result).toMatchObject({ state: 'PARTIAL', tenantId: 'tenant-a', pendingProviderRequests: [{ providerId: 'importyeti', providerRequestId: 'iy-request-1' }] })
     expect(persistence.persist).not.toHaveBeenCalled()
   })
 
-  it('returns pollable pending work before invoking synchronous providers or persistence', async () => {
+  it('runs synchronous work even while pollable work is pending', async () => {
     const pollable = immediateProvider('outscraper', { state: 'PENDING', tenantId: 'tenant-a' }, 'POLLABLE')
     const synchronous = immediateProvider(
       'importyeti', completed('tenant-a', { data: [importYetiRow()] }), 'SYNCHRONOUS',
@@ -90,20 +127,16 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
       discoveryRequestId: 'discovery-request-1',
     })
 
-    expect(result).toEqual({
-      state: 'PENDING',
-      tenantId: 'tenant-a',
-      pendingProviderRequests: [{ providerId: 'outscraper', providerRequestId: 'os-request-1' }],
-    })
+    expect(result).toMatchObject({ state: 'PARTIAL', tenantId: 'tenant-a', pendingProviderRequests: [{ providerId: 'outscraper', providerRequestId: 'os-request-1' }] })
     expect(pollable.execute).toHaveBeenCalledOnce()
     expect(pollable.execute).toHaveBeenCalledWith(expect.objectContaining({
       discoveryRequestId: 'discovery-request-1',
     }))
-    expect(synchronous.execute).not.toHaveBeenCalled()
+    expect(synchronous.execute).toHaveBeenCalledOnce()
     expect(persistence.persist).not.toHaveBeenCalled()
   })
 
-  it('runs every pollable request concurrently before running every synchronous request concurrently', async () => {
+  it('runs every provider request concurrently', async () => {
     const pollable = deferredProvider('outscraper', 'POLLABLE')
     const synchronous = deferredProvider('importyeti', 'SYNCHRONOUS')
     const orchestrator = new BuyerDiscoveryShadowOrchestrator({ providers: [synchronous.port, pollable.port] })
@@ -119,11 +152,9 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
     })
 
     expect(pollable.execute).toHaveBeenCalledTimes(2)
-    expect(synchronous.execute).not.toHaveBeenCalled()
+    expect(synchronous.execute).toHaveBeenCalledTimes(2)
 
     pollable.resolve(completed('tenant-a', { data: [outscraperRow()] }))
-    await vi.waitFor(() => expect(synchronous.execute).toHaveBeenCalledTimes(2))
-
     synchronous.resolve(completed('tenant-a', { data: [importYetiRow()] }))
     await expect(resultPromise).resolves.toMatchObject({ state: 'COMPLETED' })
   })
@@ -140,10 +171,8 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
       ...request(), providerRequests: [...request().providerRequests].reverse(),
     })
 
-    expect(result).toEqual({
-      state: 'PENDING',
-      tenantId: 'tenant-a',
-      pendingProviderRequests: [
+    expect(result).toMatchObject({
+      state: 'PARTIAL', tenantId: 'tenant-a', pendingProviderRequests: [
         { providerId: 'importyeti', providerRequestId: 'iy-request-1' },
         { providerId: 'outscraper', providerRequestId: 'os-request-1' },
       ],
@@ -161,7 +190,7 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
     expect(provider.execute.mock.calls[0]?.[0]).not.toHaveProperty('discoveryRequestId')
   })
 
-  it('does not enter the synchronous stage when pollable evidence is outside the run window', async () => {
+  it('reports pollable evidence outside the run window without blocking other providers', async () => {
     const pollable = immediateProvider('outscraper', {
       ...completed('tenant-a', { data: [outscraperRow()] }),
       retrievedAt: '2026-08-10T08:03:00.000Z',
@@ -171,10 +200,10 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
     )
     const orchestrator = new BuyerDiscoveryShadowOrchestrator({ providers: [synchronous, pollable] })
 
-    await expect(orchestrator.run(request())).rejects.toMatchObject({
-      code: 'PROVIDER_EVIDENCE_OUTSIDE_RUN_WINDOW', providerId: 'outscraper', providerRequestId: 'os-request-1',
-    })
-    expect(synchronous.execute).not.toHaveBeenCalled()
+    await expect(orchestrator.run(request())).resolves.toMatchObject({ state: 'PARTIAL', providerOutcomes: expect.arrayContaining([
+      expect.objectContaining({ code: 'PROVIDER_EVIDENCE_OUTSIDE_RUN_WINDOW', providerId: 'outscraper' }),
+    ]) })
+    expect(synchronous.execute).toHaveBeenCalledOnce()
   })
 
   it('does not enter the synchronous stage when cancellation arrives during pollable execution', async () => {
@@ -195,7 +224,7 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
     await expect(orchestrator.run({ ...request(), signal: controller.signal })).rejects.toMatchObject({
       code: 'CANCELLED', retryable: false,
     })
-    expect(synchronous.execute).not.toHaveBeenCalled()
+    expect(synchronous.execute).toHaveBeenCalledOnce()
   })
 
   it('persists the complete canonical graph exactly once after all shadow work succeeds', async () => {
@@ -235,27 +264,17 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
       persistence,
     })
 
-    await expect(orchestrator.run(request())).rejects.toMatchObject({
-      name: 'BuyerDiscoveryShadowError',
-      code: 'PROVIDER_SCOPE_MISMATCH',
-      providerId: 'importyeti',
-      providerRequestId: 'iy-request-1',
-    })
+    await expect(orchestrator.run(request())).resolves.toMatchObject({ state: 'PARTIAL', providerOutcomes: expect.arrayContaining([
+      expect.objectContaining({ code: 'PROVIDER_SCOPE_MISMATCH', providerId: 'importyeti' }),
+    ]) })
     expect(persistence.persist).not.toHaveBeenCalled()
 
     const providerError = new Error('provider unavailable with upstream response text')
     failed.execute.mockRejectedValueOnce(providerError)
-    let caught: unknown
-    try {
-      await orchestrator.run(request())
-    } catch (error) {
-      caught = error
-    }
-    expect(caught).toEqual(expect.objectContaining({
-      code: 'PROVIDER_EXECUTION_FAILED', providerId: 'importyeti', retryable: false,
-    }))
-    expect(caught).not.toBe(providerError)
-    expect((caught as BuyerDiscoveryShadowError).cause).toBeUndefined()
+    const failedResult = await orchestrator.run(request())
+    expect(failedResult).toMatchObject({ state: 'PARTIAL', providerOutcomes: expect.arrayContaining([
+      expect.objectContaining({ code: 'PROVIDER_EXECUTION_FAILED', providerId: 'importyeti', retryable: false }),
+    ]) })
     expect(persistence.persist).not.toHaveBeenCalled()
   })
 
@@ -271,24 +290,9 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
     })
     const orchestrator = new BuyerDiscoveryShadowOrchestrator({ providers: [provider] })
 
-    let caught: unknown
-    try {
-      await orchestrator.run({ ...request(), providerRequests: [request().providerRequests[1]!] })
-    } catch (error) {
-      caught = error
-    }
-
-    expect(caught).toMatchObject({
-      name: 'BuyerDiscoveryShadowError',
-      code: 'PROVIDER_EXECUTION_FAILED',
-      providerErrorCode: 'PROVIDER_REQUEST_TIMEOUT',
-      retryable: true,
-    })
-    expect(caught).toBeInstanceOf(BuyerDiscoveryShadowError)
-    const shadowError = caught as BuyerDiscoveryShadowError
-    expect(shadowError.cause).toBeUndefined()
-    expect(String(shadowError)).not.toContain(credential)
-    expect(JSON.stringify(shadowError)).not.toContain(credential)
+    const result = await orchestrator.run({ ...request(), providerRequests: [request().providerRequests[1]!] })
+    expect(result).toMatchObject({ state: 'PARTIAL', providerOutcomes: [expect.objectContaining({ code: 'PROVIDER_EXECUTION_FAILED', providerErrorCode: 'PROVIDER_REQUEST_TIMEOUT', retryable: true })] })
+    expect(JSON.stringify(result)).not.toContain(credential)
   })
 
   it('rejects unknown structural provider codes as fixed non-retryable execution failures', async () => {
@@ -298,18 +302,7 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
     })
     const orchestrator = new BuyerDiscoveryShadowOrchestrator({ providers: [provider] })
 
-    let caught: unknown
-    try {
-      await orchestrator.run({
-        ...request(), providerRequests: [request().providerRequests[1]!],
-      })
-    } catch (error) {
-      caught = error
-    }
-    expect(caught).toMatchObject({
-      code: 'PROVIDER_EXECUTION_FAILED', providerErrorCode: undefined, retryable: false,
-    })
-    expect((caught as BuyerDiscoveryShadowError).cause).toBeUndefined()
+    await expect(orchestrator.run({ ...request(), providerRequests: [request().providerRequests[1]!] })).resolves.toMatchObject({ state: 'PARTIAL', providerOutcomes: [expect.objectContaining({ code: 'PROVIDER_EXECUTION_FAILED', retryable: false })] })
   })
 
   it('contains hostile structural error inspection as a fixed non-retryable execution failure', async () => {
@@ -322,20 +315,9 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
     }))
     const orchestrator = new BuyerDiscoveryShadowOrchestrator({ providers: [provider] })
 
-    let caught: unknown
-    try {
-      await orchestrator.run({
-        ...request(), providerRequests: [request().providerRequests[1]!],
-      })
-    } catch (error) {
-      caught = error
-    }
-
-    expect(caught).toMatchObject({
-      code: 'PROVIDER_EXECUTION_FAILED', providerErrorCode: undefined, retryable: false,
-    })
-    expect(String(caught)).not.toContain(credential)
-    expect(JSON.stringify(caught)).not.toContain(credential)
+    const result = await orchestrator.run({ ...request(), providerRequests: [request().providerRequests[1]!] })
+    expect(result).toMatchObject({ state: 'PARTIAL', providerOutcomes: [expect.objectContaining({ code: 'PROVIDER_EXECUTION_FAILED', retryable: false })] })
+    expect(JSON.stringify(result)).not.toContain(credential)
   })
 
   it('reads structural provider error fields once before accepting their fixed values', async () => {
@@ -351,20 +333,7 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
     })
     const orchestrator = new BuyerDiscoveryShadowOrchestrator({ providers: [provider] })
 
-    let caught: unknown
-    try {
-      await orchestrator.run({
-        ...request(), providerRequests: [request().providerRequests[1]!],
-      })
-    } catch (error) {
-      caught = error
-    }
-
-    expect(caught).toMatchObject({
-      code: 'PROVIDER_EXECUTION_FAILED',
-      providerErrorCode: 'PROVIDER_REQUEST_TIMEOUT',
-      retryable: true,
-    })
+    await expect(orchestrator.run({ ...request(), providerRequests: [request().providerRequests[1]!] })).resolves.toMatchObject({ state: 'PARTIAL', providerOutcomes: [expect.objectContaining({ providerErrorCode: 'PROVIDER_REQUEST_TIMEOUT', retryable: true })] })
     expect(codeReads).toBe(1)
   })
 
@@ -378,9 +347,7 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
 
     await expect(orchestrator.run({
       ...request(), providerRequests: [request().providerRequests[0]!],
-    })).rejects.toMatchObject({
-      code: 'PROVIDER_EVIDENCE_OUTSIDE_RUN_WINDOW', providerId: 'importyeti', providerRequestId: 'iy-request-1',
-    })
+    })).resolves.toMatchObject({ state: 'PARTIAL', providerOutcomes: [expect.objectContaining({ code: 'PROVIDER_EVIDENCE_OUTSIDE_RUN_WINDOW', providerId: 'importyeti' })] })
     expect(persistence.persist).not.toHaveBeenCalled()
   })
 
@@ -655,11 +622,19 @@ function completed(tenantId: string, payload: unknown) {
 type MockProviderPort = BuyerDiscoveryProviderPort & { execute: ReturnType<typeof vi.fn> }
 
 function immediateProvider(
-  providerId: 'importyeti' | 'outscraper',
+  providerId: 'importyeti' | 'outscraper' | 'apollo_organizations',
   result: ReturnType<typeof completed> | { state: 'PENDING'; tenantId: string },
   executionMode?: BuyerDiscoveryProviderPort['executionMode'],
+  executedProviderIds?: string[],
 ): MockProviderPort {
-  return { providerId, ...(executionMode ? { executionMode } : {}), execute: vi.fn().mockResolvedValue(result) }
+  return {
+    providerId,
+    ...(executionMode ? { executionMode } : {}),
+    execute: vi.fn(async () => {
+      executedProviderIds?.push(providerId)
+      return result
+    }),
+  }
 }
 
 function deferredProvider(

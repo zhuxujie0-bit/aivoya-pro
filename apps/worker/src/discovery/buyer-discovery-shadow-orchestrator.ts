@@ -1,6 +1,7 @@
 import {
   buildTradeRelationshipTimeline,
   createDiscoveryRunDefinition,
+  createCanonicalCandidateCompany,
   createRawDiscoveryEvidence,
   finalizeImportYetiCandidateCompanies,
   finalizeOutscraperCanonicalCandidates,
@@ -22,7 +23,7 @@ import type {
 
 import type { LiveDiscoveryProviderErrorCode } from './live-discovery-provider-error.js'
 
-export type BuyerDiscoveryProviderId = 'importyeti' | 'outscraper'
+export type BuyerDiscoveryProviderId = 'importyeti' | 'outscraper' | 'apollo_organizations'
 
 export interface BuyerDiscoveryProviderRequest {
   providerId: BuyerDiscoveryProviderId
@@ -71,6 +72,11 @@ export interface BuyerDiscoveryProviderPort {
     signal?: AbortSignal
   }): Promise<BuyerDiscoveryProviderResult>
 }
+
+export type ProviderAttemptOutcome =
+  | { providerId: BuyerDiscoveryProviderId; providerRequestId: string; state: 'COMPLETED' }
+  | { providerId: BuyerDiscoveryProviderId; providerRequestId: string; state: 'PENDING' }
+  | { providerId: BuyerDiscoveryProviderId; providerRequestId: string; state: 'FAILED'; code: BuyerDiscoveryShadowErrorCode; retryable: boolean; providerErrorCode?: LiveDiscoveryProviderErrorCode }
 
 export interface DiscoveryShadowPersistenceInput {
   tenantId: string
@@ -147,13 +153,15 @@ export type BuyerDiscoveryTradeReport =
 
 export type BuyerDiscoveryShadowResult =
   | {
-    state: 'PENDING'
+    state: 'PARTIAL'
     tenantId: string
+    providerOutcomes: ProviderAttemptOutcome[]
     pendingProviderRequests: Array<{ providerId: BuyerDiscoveryProviderId; providerRequestId: string }>
   }
   | {
     state: 'COMPLETED'
     tenantId: string
+    providerOutcomes: ProviderAttemptOutcome[]
     evaluatedAt: string
     discoveryRun: DiscoveryRunDefinition
     rawEvidence: RawDiscoveryEvidence[]
@@ -215,11 +223,23 @@ type PreparedProvider =
     orchestrationWarnings: BuyerDiscoveryProviderWarning[]
   }
   | {
+    providerId: 'apollo_organizations'
+    providerRequestId: string
+    prepared: PreparedApolloOrganizations
+    orchestrationWarnings: BuyerDiscoveryProviderWarning[]
+  }
+  | {
     providerId: 'outscraper'
     providerRequestId: string
     prepared: PreparedOutscraperCanonicalCandidates
     orchestrationWarnings: BuyerDiscoveryProviderWarning[]
   }
+
+type PreparedApolloOrganizations = {
+  rawEvidence: RawDiscoveryEvidence[]
+  candidateDrafts: PreparedOutscraperCanonicalCandidates['candidateDrafts']
+  warnings: Array<{ code: string; providerRecordId: string; missingFields: string[] }>
+}
 
 export class BuyerDiscoveryShadowOrchestrator {
   private readonly providers = new Map<BuyerDiscoveryProviderId, BuyerDiscoveryProviderPort>()
@@ -245,28 +265,16 @@ export class BuyerDiscoveryShadowOrchestrator {
     const request = normalizeRequest(input, this.providers)
     assertNotCancelled(input.signal)
 
-    const pollableRequests = request.providerRequests.filter((providerRequest) =>
-      this.providers.get(providerRequest.providerId)?.executionMode === 'POLLABLE')
-    const synchronousRequests = request.providerRequests.filter((providerRequest) =>
-      this.providers.get(providerRequest.providerId)?.executionMode !== 'POLLABLE')
-    const pollableResults = pollableRequests.length > 0
-      ? await Promise.all(pollableRequests.map((providerRequest) =>
-        executeProviderRequest(request, providerRequest, this.providers, input.signal)))
-      : []
-    assertNotCancelled(input.signal)
-    const pollablePending = pendingProviderIdentities(pollableResults)
-    if (pollablePending.length > 0) {
-      return { state: 'PENDING', tenantId: request.tenantId, pendingProviderRequests: pollablePending }
-    }
-
-    const synchronousResults = await Promise.all(synchronousRequests.map((providerRequest) =>
+    const settled = await Promise.allSettled(request.providerRequests.map((providerRequest) =>
       executeProviderRequest(request, providerRequest, this.providers, input.signal)))
     assertNotCancelled(input.signal)
-    const providerResults = [...pollableResults, ...synchronousResults]
+    const providerOutcomes = settled.map((item, index) => toProviderAttemptOutcome(request.providerRequests[index]!, item))
+      .sort(compareProviderIdentity)
+    const providerResults = settled.flatMap((item) => item.status === 'fulfilled' ? [item.value] : [])
       .sort((left, right) => compareProviderIdentity(left.request, right.request))
     const pendingProviderRequests = pendingProviderIdentities(providerResults)
-    if (pendingProviderRequests.length > 0) {
-      return { state: 'PENDING', tenantId: request.tenantId, pendingProviderRequests }
+    if (providerOutcomes.some((item) => item.state !== 'COMPLETED')) {
+      return { state: 'PARTIAL', tenantId: request.tenantId, providerOutcomes, pendingProviderRequests }
     }
     const completions = providerResults as ProviderCompletion[]
     const preparedProviders = completions.map((completion) => {
@@ -308,6 +316,7 @@ export class BuyerDiscoveryShadowOrchestrator {
     return {
       state: 'COMPLETED',
       tenantId: request.tenantId,
+      providerOutcomes,
       evaluatedAt: request.completedAt,
       discoveryRun,
       rawEvidence,
@@ -453,6 +462,12 @@ function prepareProvider(
       orchestrationWarnings: [],
     })
   }
+  if (completion.request.providerId === 'apollo_organizations') {
+    return ensureProviderResponseEvidence(request, completion, {
+      providerId: 'apollo_organizations', providerRequestId: completion.request.providerRequestId,
+      prepared: prepareApolloOrganizations(common), orchestrationWarnings: [],
+    })
+  }
   return ensureProviderResponseEvidence(request, completion, {
     providerId: 'outscraper',
     providerRequestId: completion.request.providerRequestId,
@@ -500,6 +515,9 @@ function ensureProviderResponseEvidence(
   if (item.providerId === 'importyeti') {
     return { ...item, prepared: { ...item.prepared, rawEvidence: [rawEvidence] }, orchestrationWarnings: [warning] }
   }
+  if (item.providerId === 'apollo_organizations') {
+    return { ...item, prepared: { ...item.prepared, rawEvidence: [rawEvidence] }, orchestrationWarnings: [warning] }
+  }
   return { ...item, prepared: { ...item.prepared, rawEvidence: [rawEvidence] }, orchestrationWarnings: [warning] }
 }
 
@@ -507,9 +525,35 @@ function finalizeProvider(
   discoveryRun: DiscoveryRunDefinition,
   item: PreparedProvider,
 ): CanonicalCandidateCompany[] {
-  return item.providerId === 'importyeti'
-    ? finalizeImportYetiCandidateCompanies({ discoveryRun, prepared: item.prepared })
-    : finalizeOutscraperCanonicalCandidates({ discoveryRun, prepared: item.prepared })
+  if (item.providerId === 'importyeti') return finalizeImportYetiCandidateCompanies({ discoveryRun, prepared: item.prepared })
+  if (item.providerId === 'outscraper') return finalizeOutscraperCanonicalCandidates({ discoveryRun, prepared: item.prepared })
+  return item.prepared.candidateDrafts.map((draft) => createCanonicalCandidateCompany({
+    discoveryRun, evidence: item.prepared.rawEvidence,
+    draft: { ...draft, discoveryRunId: discoveryRun.id, provenance: { ...draft.provenance, discoveryRunId: discoveryRun.id } },
+  }))
+}
+
+function prepareApolloOrganizations(input: { tenantId: string; payload: unknown; retrievedAt: string; discoveredAt: string; sourceConfidence: number; sourceUri?: string; license?: string }): PreparedApolloOrganizations {
+  const organizations = input.payload && typeof input.payload === 'object' && Array.isArray((input.payload as { organizations?: unknown }).organizations)
+    ? (input.payload as { organizations: unknown[] }).organizations : []
+  const rawEvidence: RawDiscoveryEvidence[] = []
+  const candidateDrafts: PreparedApolloOrganizations['candidateDrafts'] = []
+  const warnings: PreparedApolloOrganizations['warnings'] = []
+  for (const item of organizations) {
+    if (!item || typeof item !== 'object') continue
+    const row = item as Record<string, unknown>
+    const id = typeof row.id === 'string' && row.id.trim() ? row.id : undefined
+    const name = typeof row.name === 'string' && row.name.trim() ? row.name.trim() : undefined
+    const recordId = id ?? `organization:${rawEvidence.length}`
+    const raw = createRawDiscoveryEvidence({ tenantId: input.tenantId, providerId: 'apollo_organizations', providerRecordId: recordId, payload: jsonValue(row), retrievedAt: input.retrievedAt, ...(input.sourceUri ? { sourceUri: input.sourceUri } : {}), ...(input.license ? { license: input.license } : {}), evidence: { tenantId: input.tenantId, referenceKind: 'canonical', sourceType: 'public_business', sourceId: 'apollo_organizations', claim: 'Apollo organization search result', capturedAt: input.retrievedAt, confidence: input.sourceConfidence } })
+    rawEvidence.push(raw)
+    if (!id || !name) { warnings.push({ code: 'INSUFFICIENT_COMPANY_FACTS', providerRecordId: recordId, missingFields: [!id ? 'organizationId' : 'name'] }); continue }
+    const reference = { tenantId: input.tenantId, rawEvidenceId: raw.id }
+    const facts = [{ key: 'name', state: 'OBSERVED' as const, value: name, evidenceRefs: [reference], explanation: 'Apollo organization name' }]
+    for (const [key, fact] of [['website_url', 'website'], ['primary_domain', 'domain'], ['city', 'city'], ['state', 'state'], ['country', 'country']] as const) if (typeof row[key] === 'string' && row[key].trim()) facts.push({ key: fact, state: 'OBSERVED' as const, value: row[key].trim(), evidenceRefs: [reference], explanation: 'Apollo organization field' })
+    candidateDrafts.push({ tenantId: input.tenantId, discoveredAt: input.discoveredAt, providerIdentities: [{ tenantId: input.tenantId, providerId: 'apollo_organizations', providerListingId: id, state: 'OBSERVED', confidence: input.sourceConfidence, evidenceRefs: [reference], provenance: { evidenceRefs: [reference] } }], facts, conflicts: [], provenance: { tenantId: input.tenantId, evidenceRefs: [reference] }, warnings: [] })
+  }
+  return { rawEvidence, candidateDrafts, warnings }
 }
 
 function discoveryRunDraft(
@@ -685,6 +729,37 @@ async function executeProviderRequest(
     throw new BuyerDiscoveryShadowError(
       'PROVIDER_EXECUTION_FAILED', providerRequest.providerId, providerRequest.providerRequestId,
     )
+  }
+}
+
+function toProviderAttemptOutcome(
+  providerRequest: BuyerDiscoveryProviderRequest,
+  settled: PromiseSettledResult<ProviderExecution>,
+): ProviderAttemptOutcome {
+  if (settled.status === 'fulfilled') {
+    return {
+      providerId: providerRequest.providerId,
+      providerRequestId: providerRequest.providerRequestId,
+      state: settled.value.result.state,
+    }
+  }
+  const error = settled.reason
+  if (error instanceof BuyerDiscoveryShadowError) {
+    return {
+      providerId: providerRequest.providerId,
+      providerRequestId: providerRequest.providerRequestId,
+      state: 'FAILED',
+      code: error.code,
+      retryable: error.retryable,
+      ...(error.providerErrorCode ? { providerErrorCode: error.providerErrorCode as LiveDiscoveryProviderErrorCode } : {}),
+    }
+  }
+  return {
+    providerId: providerRequest.providerId,
+    providerRequestId: providerRequest.providerRequestId,
+    state: 'FAILED',
+    code: 'PROVIDER_EXECUTION_FAILED',
+    retryable: false,
   }
 }
 

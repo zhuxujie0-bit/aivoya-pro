@@ -19,7 +19,7 @@ export class ProviderExecutionStoreError extends Error {
 export type ProviderExecutionIdentity = Readonly<{
   tenantId: string
   discoveryRequestId: string
-  providerId: 'outscraper'
+  providerId: 'outscraper' | 'apollo_organizations'
   providerRequestId: string
   requestFingerprint: string
 }>
@@ -176,7 +176,7 @@ export class ProviderExecutionStore {
         ${input.now},
         ${input.now}
       )
-      ON CONFLICT (tenant_id, discovery_request_id, provider_request_id) DO NOTHING
+      ON CONFLICT (tenant_id, discovery_request_id, provider_id, provider_request_id) DO NOTHING
       RETURNING ${executionColumns}
     `)
     if (inserted[0]) {
@@ -469,13 +469,14 @@ async function assertProviderPlanIdentity(
 
 async function findRow(
   tx: Prisma.TransactionClient,
-  input: Pick<ProviderExecutionIdentity, 'tenantId' | 'discoveryRequestId' | 'providerRequestId'>,
+  input: Pick<ProviderExecutionIdentity, 'tenantId' | 'discoveryRequestId' | 'providerId' | 'providerRequestId'>,
 ): Promise<ExecutionRow | null> {
   const rows = await tx.$queryRaw<ExecutionRow[]>(Prisma.sql`
     SELECT ${executionColumns}
     FROM buyer_discovery_provider_executions
     WHERE tenant_id = ${input.tenantId}::uuid
       AND discovery_request_id = ${input.discoveryRequestId}::uuid
+      AND provider_id = ${input.providerId}
       AND provider_request_id = ${input.providerRequestId}
   `)
   return rows[0] ?? null
@@ -504,7 +505,7 @@ function validateTransitionInput(
 
 function validateIdentity(input: ProviderExecutionIdentity): void {
   if (
-    input.providerId !== 'outscraper'
+    !['outscraper', 'apollo_organizations'].includes(input.providerId)
     || input.providerRequestId.length === 0
     || input.providerRequestId.length > 256
     || !/^[0-9a-f]{64}$/.test(input.requestFingerprint)
@@ -528,7 +529,7 @@ function hydrate(row: ExecutionRow): ProviderExecutionCheckpoint {
     id: row.id,
     tenantId: row.tenantId,
     discoveryRequestId: row.discoveryRequestId,
-    providerId: 'outscraper',
+    providerId: validateStoredProviderId(row.providerId),
     providerRequestId: row.providerRequestId,
     requestFingerprint: row.requestFingerprint,
     state: row.state,
@@ -544,4 +545,9 @@ function hydrate(row: ExecutionRow): ProviderExecutionCheckpoint {
       : { submissionLeaseExpiresAt: row.submissionLeaseExpiresAt }),
     resourceVersion: row.resourceVersion,
   }
+}
+
+function validateStoredProviderId(value: string): ProviderExecutionIdentity['providerId'] {
+  if (value === 'outscraper' || value === 'apollo_organizations') return value
+  throw new ProviderExecutionStoreError('PROVIDER_EXECUTION_IDENTITY_CONFLICT')
 }

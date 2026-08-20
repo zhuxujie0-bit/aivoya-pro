@@ -16,6 +16,14 @@ async function readJson(response: Response) {
   return response.json() as Promise<Record<string, unknown>>
 }
 
+function withoutVolatileRecordTimestamps(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutVolatileRecordTimestamps)
+  if (!value || typeof value !== "object") return value
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+    .filter(([key]) => key !== "createdAt" && key !== "updatedAt")
+    .map(([key, item]) => [key, withoutVolatileRecordTimestamps(item)]))
+}
+
 function outscraperResponse() {
   return {
     data: [[
@@ -505,6 +513,146 @@ describe("manual customer creation", () => {
     expect(body.error).toMatchObject({ category: "validation_failed", retryable: false })
     expect(JSON.stringify(body.error)).toContain("company.website")
     expect(await repository.listLeads()).toEqual([])
+  })
+})
+
+describe("search orchestration shadow bridge", () => {
+  it("keeps the finalized legacy response unchanged while starting an enabled shadow run", async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
+      String(input).includes("mixed_people") ? apolloResponse() : outscraperResponse(),
+    ), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const request = () => apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "shadow-legacy-response" },
+      body: JSON.stringify({ query: "HVAC distributors in Little Rock Arkansas", limit: 2, location: "Little Rock, Arkansas", country: "United States" }),
+    })
+    const baseline = await handleSearchLeadsApiRequest(request(), createSearchLeadsServerContext({
+      now: () => "2026-08-20T08:00:00.000Z",
+      env: { LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "test-only", LEAD_ENRICHMENT_PROVIDER: "apollo", APOLLO_API_KEY: "test-only" },
+      fetch,
+    }))
+    const schedule = vi.fn()
+    const shadowed = await handleSearchLeadsApiRequest(request(), createSearchLeadsServerContext({
+      now: () => "2026-08-20T08:00:00.000Z",
+      env: {
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "test-only",
+        LEAD_ENRICHMENT_PROVIDER: "apollo",
+        APOLLO_API_KEY: "test-only",
+        SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+        SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+        SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+      },
+      shadowService: { schedule },
+      fetch,
+    }))
+
+    const baselineBody = await baseline.json() as Record<string, unknown>
+    const shadowedBody = await shadowed.json() as Record<string, unknown>
+
+    expect(withoutVolatileRecordTimestamps(shadowedBody)).toEqual(withoutVolatileRecordTimestamps(baselineBody))
+    expect(shadowedBody).toMatchObject({
+      ok: true,
+      results: [expect.objectContaining({
+        company: expect.objectContaining({
+          name: "Little Rock HVAC Supply",
+          category: "HVAC distributor",
+          city: "Little Rock",
+          state: "Arkansas",
+          country: "United States",
+          phone: "+1 501-555-0100",
+        }),
+        contact: expect.objectContaining({
+          fullName: "Morgan Chen",
+          title: "Procurement Manager",
+          email: "morgan.chen@littlerockhvacsupply.example",
+          linkedinUrl: "https://www.linkedin.com/in/morgan-chen-procurement",
+        }),
+        scores: {
+          credibility: 95,
+          maturity: 100,
+          priority: 97,
+          reasons: [
+            "官网/域名已找到",
+            "公开电话可用于电话或 WhatsApp 复核",
+            "已找到采购相关联系人邮箱",
+            "Procurement Manager 符合采购/负责人角色",
+          ],
+        },
+      })],
+    })
+    expect(JSON.stringify(shadowedBody)).not.toContain("diagnostics")
+    expect(schedule).toHaveBeenCalledWith(expect.objectContaining({
+      jobId: expect.any(String),
+      legacyResults: expect.any(Array),
+    }))
+    expect(schedule.mock.calls[0]?.[0]?.legacyInput).toEqual({
+      query: "HVAC distributors in Little Rock Arkansas",
+      limit: 2,
+      location: "Little Rock, Arkansas",
+      country: "United States",
+      buyerType: "",
+      radiusMiles: undefined,
+    })
+  })
+
+  it("returns the legacy response when an injected shadow scheduler fails", async () => {
+    const schedule = vi.fn(() => { throw new Error("provider failed") })
+    const fetch = vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }))
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "tire businesses in Chicago", limit: 2 }),
+    }), createSearchLeadsServerContext({
+      env: {
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "test-only",
+        SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+        SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+        SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+      },
+      shadowService: { schedule },
+      fetch,
+      now: () => "2026-08-20T08:00:00.000Z",
+    }))
+
+    expect(response.status).toBe(201)
+    expect((await readJson(response)).ok).toBe(true)
+  })
+
+  it("schedules the finalized idempotency-hit response without rerunning legacy providers", async () => {
+    const schedule = vi.fn()
+    const fetch = vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }))
+    const context = createSearchLeadsServerContext({
+      env: {
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "test-only",
+        SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+        SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+        SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+      },
+      shadowService: { schedule },
+      fetch,
+      now: () => "2026-08-20T08:00:00.000Z",
+    })
+    const request = () => apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "shadow-replay" },
+      body: JSON.stringify({ query: "tire businesses in Chicago", limit: 2 }),
+    })
+
+    await handleSearchLeadsApiRequest(request(), context)
+    const replay = await handleSearchLeadsApiRequest(request(), context)
+
+    expect((await readJson(replay)).job).toMatchObject({ cacheState: "idempotency_hit" })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(schedule).toHaveBeenCalledTimes(2)
   })
 })
 

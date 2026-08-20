@@ -53,6 +53,45 @@ OPENAI_MODEL=gpt-4.1-mini
 
 Provider keys stay server-side. Do not expose these through `VITE_` variables.
 
+## Search Orchestration V2 shadow operation
+
+Search Orchestration V2 is evidence collection only. It is deliberately outside
+the current Task 3 response and UI contracts: it does not change returned
+results, scores, score reasons, location/category, contact details, or the
+fields used by existing map markers. It must not add a diagnostics panel, badge,
+column, filter, or sort control.
+
+Enable shadow dispatch only when all of these server-side flags are explicitly
+set to `true` and a worker endpoint is configured:
+
+```bash
+SEARCH_ORCHESTRATION_V2_SHADOW=true
+SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS=true
+SEARCH_ORCHESTRATION_V2_TELEMETRY=true
+SEARCH_ORCHESTRATION_V2_WORKER_URL=https://internal-worker.example
+# Optional server-to-server worker credential; never expose with VITE_.
+SEARCH_ORCHESTRATION_V2_WORKER_TOKEN=...
+```
+
+All three boolean flags are required. This prevents a partial rollout from
+silently running an incomplete provider plan. The legacy request finalizes its
+normal result first; the V2 run is scheduled asynchronously with that finalized
+input and result set. Worker, provider, and telemetry failures are isolated and
+must never fail, delay, modify, cache, or persist changes into the legacy
+response path.
+
+The V2 worker owns its provider plan and applies the configured provider budgets
+before provider calls. It writes only tenant-scoped sidecar telemetry and shadow
+evidence (provider outcomes, trade snapshots, resolved companies, and eligible
+contact enrichment); it does not write current Task 3 lead, score, or UI data.
+Keep provider credentials in the worker/server environment and use mocked or
+recorded fixtures for automated tests rather than production credentials.
+
+V2 results are non-customer-visible until a separate explicit activation
+approval. That approval must review shadow evidence and provider-budget policy,
+define the customer-visible contract and rollout controls, and be implemented
+as a new approved activation plan.
+
 `IMPORTYETI_SEARCH_URL` may contain a provider endpoint but must not be used to
 silently cap a customer search: the request's result target sets its page size
 and starts at offset zero. `OUTSCRAPER_COMPANY_VERIFICATION_LIMIT` and

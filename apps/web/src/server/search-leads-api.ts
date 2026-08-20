@@ -5,6 +5,10 @@ import type { ProviderErrorCategory } from "../lib/buyer-intelligence/contracts"
 import { compileMarketSearchStrategy, MarketSearchStrategyCompileError } from "./market-search-strategy-compiler"
 import type { MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
 import type { RequestActor } from "./request-actor"
+import {
+  createSearchOrchestrationShadowService,
+  type SearchOrchestrationShadowService,
+} from "./search-orchestration-shadow-service"
 
 export interface SearchLeadsServerEnv {
   TRADE_DATA_PROVIDER?: string
@@ -28,6 +32,11 @@ export interface SearchLeadsServerEnv {
   OPENAI_API_KEY?: string
   OPENAI_MODEL?: string
   OPENAI_BASE_URL?: string
+  SEARCH_ORCHESTRATION_V2_SHADOW?: string
+  SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS?: string
+  SEARCH_ORCHESTRATION_V2_TELEMETRY?: string
+  SEARCH_ORCHESTRATION_V2_WORKER_URL?: string
+  SEARCH_ORCHESTRATION_V2_WORKER_TOKEN?: string
 }
 
 export type SearchLeadsFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
@@ -44,6 +53,7 @@ export interface SearchLeadsServerContext {
   now: () => string
   repository: SearchLeadsRepository
   marketSearchStrategyRepository?: MarketSearchStrategyRepository
+  shadowService?: SearchOrchestrationShadowService
 }
 
 export type LeadStage = "new" | "verified" | "qualified" | "in_campaign" | "disqualified"
@@ -622,6 +632,7 @@ export function createSearchLeadsServerContext(input: {
   now?: () => string
   repository?: SearchLeadsRepository
   marketSearchStrategyRepository?: MarketSearchStrategyRepository
+  shadowService?: SearchOrchestrationShadowService
 } = {}): SearchLeadsServerContext {
   return {
     actor: input.actor ?? { tenantId: "default", userId: "development-user", role: "sales" },
@@ -630,6 +641,7 @@ export function createSearchLeadsServerContext(input: {
     now: input.now ?? (() => new Date().toISOString()),
     repository: input.repository ?? createInMemorySearchLeadsRepository(),
     marketSearchStrategyRepository: input.marketSearchStrategyRepository,
+    shadowService: input.shadowService ?? createSearchOrchestrationShadowService({ env: input.env ?? {} }),
   }
 }
 
@@ -743,6 +755,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     const existing = await context.repository.getJob(existingJobId)
     if (existing) {
       const results = await context.repository.getResults(existing.id)
+      scheduleSearchOrchestrationShadow(context, existing, parsed.input, results)
       return jsonResponse({ ok: true, job: { ...existing, cacheState: "idempotency_hit" }, results }, 200)
     }
   }
@@ -764,6 +777,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
         searchJobId: cached.id,
         now: context.now(),
       }))
+      scheduleSearchOrchestrationShadow(context, cached, parsed.input, results)
       return jsonResponse({ ok: true, job: { ...cached, cacheState: "search_cache_hit" }, results }, 200)
     }
   }
@@ -1070,6 +1084,10 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     await context.repository.saveCacheKey(cacheKey, job.id)
     await context.repository.saveIdempotencyKey(idempotencyKey, job.id)
 
+    // V2 sees finalized legacy data only. Its background work is never awaited
+    // and cannot modify the legacy response, cache, or persisted records.
+    scheduleSearchOrchestrationShadow(context, job, parsed.input, results)
+
     return jsonResponse({ ok: true, job, results }, 201)
   } catch (error) {
     if (error instanceof SearchLeadProviderError) {
@@ -1093,6 +1111,19 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
       : "Search job failed before a safe provider response was available."
     const body = providerError("task3", "unknown_provider_error", message, true)
     return jsonResponse({ ok: false, error: body }, 502)
+  }
+}
+
+function scheduleSearchOrchestrationShadow(
+  context: SearchLeadsServerContext,
+  job: SearchJobRecord,
+  legacyInput: SearchJobInput,
+  legacyResults: readonly SearchLeadResult[],
+): void {
+  try {
+    context.shadowService?.schedule({ actor: context.actor, jobId: job.id, legacyInput, legacyResults })
+  } catch {
+    // Keep even a replacement/injected scheduler isolated from the route.
   }
 }
 

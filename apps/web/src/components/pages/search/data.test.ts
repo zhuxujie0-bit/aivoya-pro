@@ -24,4 +24,28 @@ describe("customer search strategy intent parsing", () => {
       limit: 20,
     })
   })
+
+  it("keeps the legacy Decision maker buyer type for generic Task 3 searches", () => {
+    expect(buildTask3SearchInput("tires in chicago")).toMatchObject({
+      buyerType: "Decision maker tires",
+    })
+  })
+
+  it("keeps the legacy operations buyer type for Task 3 searches", () => {
+    expect(buildTask3SearchInput("tires operations managers in chicago")).toMatchObject({
+      buyerType: "Operations Manager tires operations managers",
+    })
+  })
+
+  it("keeps Mexico spelled out in the legacy Task 3 request", () => {
+    expect(buildTask3SearchInput("tire distributors in mexico")).toMatchObject({
+      country: "Mexico",
+    })
+  })
+
+  it("keeps Dubai in the legacy Task 3 request", () => {
+    expect(buildTask3SearchInput("tire distributors in dubai")).toMatchObject({
+      country: "United Arab Emirates",
+    })
+  })
 })

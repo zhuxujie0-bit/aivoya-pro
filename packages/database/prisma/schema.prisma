@@ -381,6 +381,12 @@ model Tenant {
   featureFlags       TenantFeatureFlag[]
   buyerDiscoveryProviderExecutions BuyerDiscoveryProviderExecution[]
   buyerDiscoveryRawEvidence BuyerDiscoveryRawEvidence[]
+  searchOrchestrationShadowRuns SearchOrchestrationShadowRun[]
+  searchOrchestrationShadowProviderAttempts SearchOrchestrationShadowProviderAttempt[]
+  searchOrchestrationShadowRawEvidenceReferences SearchOrchestrationShadowRawEvidenceReference[]
+  searchOrchestrationShadowEntityResolutionDecisions SearchOrchestrationShadowEntityResolutionDecision[]
+  searchOrchestrationShadowTradeSnapshots SearchOrchestrationShadowTradeSnapshot[]
+  searchOrchestrationShadowLegacyComparisonResults SearchOrchestrationShadowLegacyComparisonResult[]
   buyerDiscoveryCandidates BuyerDiscoveryCandidate[]
   fileUploads       FileUpload[]
   brandProfiles     BrandProfile[]
@@ -1473,6 +1479,127 @@ model BuyerDiscoveryRawEvidence {
   @@map("buyer_discovery_raw_evidence")
 }
 
+model SearchOrchestrationShadowRun {
+  id                 String   @id @db.VarChar(128)
+  tenantId           String   @map("tenant_id") @db.Uuid
+  jobId              String   @map("job_id") @db.Uuid
+  requestFingerprint String   @map("request_fingerprint") @db.Char(64)
+  payloadFingerprint String   @map("payload_fingerprint") @db.Char(64)
+  startedAt          DateTime @map("started_at") @db.Timestamptz(6)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "sosr_tenant_fkey")
+  providerAttempts   SearchOrchestrationShadowProviderAttempt[]
+  evidenceReferences SearchOrchestrationShadowRawEvidenceReference[]
+  resolutionDecisions SearchOrchestrationShadowEntityResolutionDecision[]
+  tradeSnapshots     SearchOrchestrationShadowTradeSnapshot[]
+  legacyComparisons  SearchOrchestrationShadowLegacyComparisonResult[]
+
+  @@unique([tenantId, id], map: "sosr_tenant_id_id_key")
+  @@unique([tenantId, jobId, id], map: "sosr_job_identity_key")
+  @@index([tenantId, jobId, startedAt(sort: Desc)], map: "search_orchestration_shadow_runs_job_idx")
+  @@map("search_orchestration_shadow_runs")
+}
+
+model SearchOrchestrationShadowProviderAttempt {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  shadowRunId       String   @map("shadow_run_id") @db.VarChar(128)
+  providerId        String   @map("provider_id") @db.VarChar(256)
+  providerRequestId String   @map("provider_request_id") @db.VarChar(256)
+  outcome           String   @db.VarChar(32)
+  rawPayloadSha256  String   @map("raw_payload_sha256") @db.Char(64)
+  observedAt        DateTime @map("observed_at") @db.Timestamptz(6)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "sospa_tenant_fkey")
+  shadowRun         SearchOrchestrationShadowRun @relation(fields: [tenantId, shadowRunId], references: [tenantId, id], onDelete: Restrict, map: "sospa_run_fkey")
+  evidenceReferences SearchOrchestrationShadowRawEvidenceReference[]
+  resolutionDecisions SearchOrchestrationShadowEntityResolutionDecision[]
+  tradeSnapshots SearchOrchestrationShadowTradeSnapshot[]
+  legacyComparisons SearchOrchestrationShadowLegacyComparisonResult[]
+
+  @@unique([tenantId, id], map: "sospa_tenant_id_id_key")
+  @@unique([tenantId, shadowRunId, providerId, providerRequestId], map: "sospa_identity_key")
+  @@index([tenantId, shadowRunId], map: "search_orchestration_shadow_provider_attempts_run_idx")
+  @@map("search_orchestration_shadow_provider_attempts")
+}
+
+model SearchOrchestrationShadowRawEvidenceReference {
+  id                  String   @id @default(uuid()) @db.Uuid
+  tenantId            String   @map("tenant_id") @db.Uuid
+  shadowRunId         String   @map("shadow_run_id") @db.VarChar(128)
+  providerId          String   @map("provider_id") @db.VarChar(256)
+  providerRequestId   String   @map("provider_request_id") @db.VarChar(256)
+  canonicalEvidenceId String   @map("canonical_evidence_id") @db.VarChar(256)
+  rawPayloadSha256    String   @map("raw_payload_sha256") @db.Char(64)
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant              Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "sosrer_tenant_fkey")
+  shadowRun           SearchOrchestrationShadowRun @relation(fields: [tenantId, shadowRunId], references: [tenantId, id], onDelete: Restrict, map: "sosrer_run_fkey")
+  providerAttempt     SearchOrchestrationShadowProviderAttempt @relation(fields: [tenantId, shadowRunId, providerId, providerRequestId], references: [tenantId, shadowRunId, providerId, providerRequestId], onDelete: Restrict, map: "sosrer_attempt_fkey")
+
+  @@unique([tenantId, id], map: "sosrer_tenant_id_id_key")
+  @@unique([tenantId, shadowRunId, providerId, providerRequestId, canonicalEvidenceId], map: "sosrer_identity_key")
+  @@index([tenantId, shadowRunId, canonicalEvidenceId], map: "search_orchestration_shadow_raw_evidence_references_run_idx")
+  @@map("search_orchestration_shadow_raw_evidence_references")
+}
+
+model SearchOrchestrationShadowEntityResolutionDecision {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  shadowRunId       String   @map("shadow_run_id") @db.VarChar(128)
+  providerId        String   @map("provider_id") @db.VarChar(256)
+  providerRequestId String   @map("provider_request_id") @db.VarChar(256)
+  decisionKey       String   @map("decision_key") @db.VarChar(256)
+  decision          String   @db.VarChar(64)
+  duplicateOfEntityId String? @map("duplicate_of_entity_id") @db.VarChar(256)
+  evidenceIds       Json     @map("evidence_ids")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "soserd_tenant_fkey")
+  shadowRun         SearchOrchestrationShadowRun @relation(fields: [tenantId, shadowRunId], references: [tenantId, id], onDelete: Restrict, map: "soserd_run_fkey")
+  providerAttempt   SearchOrchestrationShadowProviderAttempt @relation(fields: [tenantId, shadowRunId, providerId, providerRequestId], references: [tenantId, shadowRunId, providerId, providerRequestId], onDelete: Restrict, map: "soserd_attempt_fkey")
+
+  @@unique([tenantId, id], map: "soserd_tenant_id_id_key")
+  @@unique([tenantId, shadowRunId, providerId, providerRequestId, decisionKey], map: "soserd_identity_key")
+  @@map("search_orchestration_shadow_entity_resolution_decisions")
+}
+
+model SearchOrchestrationShadowTradeSnapshot {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  shadowRunId       String   @map("shadow_run_id") @db.VarChar(128)
+  providerId        String   @map("provider_id") @db.VarChar(256)
+  providerRequestId String   @map("provider_request_id") @db.VarChar(256)
+  companyId         String   @map("company_id") @db.Uuid
+  evaluatedAt       DateTime @map("evaluated_at") @db.Timestamptz(6)
+  snapshot          Json
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "sosts_tenant_fkey")
+  shadowRun         SearchOrchestrationShadowRun @relation(fields: [tenantId, shadowRunId], references: [tenantId, id], onDelete: Restrict, map: "sosts_run_fkey")
+  providerAttempt   SearchOrchestrationShadowProviderAttempt @relation(fields: [tenantId, shadowRunId, providerId, providerRequestId], references: [tenantId, shadowRunId, providerId, providerRequestId], onDelete: Restrict, map: "sosts_attempt_fkey")
+
+  @@unique([tenantId, id], map: "sosts_tenant_id_id_key")
+  @@unique([tenantId, shadowRunId, providerId, providerRequestId, companyId, evaluatedAt], map: "sosts_identity_key")
+  @@map("search_orchestration_shadow_trade_snapshots")
+}
+
+model SearchOrchestrationShadowLegacyComparisonResult {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @map("tenant_id") @db.Uuid
+  shadowRunId       String   @map("shadow_run_id") @db.VarChar(128)
+  providerId        String   @map("provider_id") @db.VarChar(256)
+  providerRequestId String   @map("provider_request_id") @db.VarChar(256)
+  comparisonKey     String   @map("comparison_key") @db.VarChar(256)
+  outcome           String   @db.VarChar(64)
+  evidenceIds       Json     @map("evidence_ids")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "soslcr_tenant_fkey")
+  shadowRun         SearchOrchestrationShadowRun @relation(fields: [tenantId, shadowRunId], references: [tenantId, id], onDelete: Restrict, map: "soslcr_run_fkey")
+  providerAttempt   SearchOrchestrationShadowProviderAttempt @relation(fields: [tenantId, shadowRunId, providerId, providerRequestId], references: [tenantId, shadowRunId, providerId, providerRequestId], onDelete: Restrict, map: "soslcr_attempt_fkey")
+
+  @@unique([tenantId, id], map: "soslcr_tenant_id_id_key")
+  @@unique([tenantId, shadowRunId, providerId, providerRequestId, comparisonKey], map: "soslcr_identity_key")
+  @@map("search_orchestration_shadow_legacy_comparison_results")
+}
+
 model BuyerDiscoveryRequest {
   id                                     String        @id @db.Uuid
   tenantId                               String        @map("tenant_id") @db.Uuid
@@ -1581,7 +1708,7 @@ model BuyerDiscoveryProviderExecution {
   discoveryRequest         BuyerDiscoveryRequest                        @relation(fields: [tenantId, discoveryRequestId], references: [tenantId, id], onDelete: Restrict, onUpdate: NoAction, map: "buyer_discovery_provider_executions_request_fkey")
 
   @@unique([tenantId, id], map: "buyer_discovery_provider_executions_tenant_id_id_key")
-  @@unique([tenantId, discoveryRequestId, providerRequestId], map: "buyer_discovery_provider_executions_request_key")
+  @@unique([tenantId, discoveryRequestId, providerId, providerRequestId], map: "buyer_discovery_provider_executions_request_key")
   @@index([tenantId, discoveryRequestId], map: "buyer_discovery_provider_executions_request_idx")
   @@index([tenantId, state, nextPollAt], map: "buyer_discovery_provider_executions_poll_idx")
   @@map("buyer_discovery_provider_executions")

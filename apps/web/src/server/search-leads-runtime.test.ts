@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import { createSearchLeadsRuntime, isSearchLeadsApiPath } from "./search-leads-runtime"
 import { createInMemorySearchLeadsRepositoryFactory } from "./search-leads-api"
@@ -8,6 +8,54 @@ function apiRequest(path: string, init: RequestInit = {}) {
 }
 
 describe("Task 3 search leads runtime", () => {
+  it("injects the configured V2 runner so enabled legacy requests dispatch shadow work", async () => {
+    const run = vi.fn(async () => undefined)
+    const runtime = createSearchLeadsRuntime({
+      env: {
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "test-only",
+        SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+        SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+        SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+      },
+      shadowRunner: { run },
+      fetch: async () => new Response(JSON.stringify({ data: [[]] }), { status: 200 }),
+    })
+
+    const response = await runtime.handle(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "tire businesses in Chicago", limit: 2 }),
+    }))
+    await Promise.resolve()
+
+    expect(response.status).toBe(201)
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({
+      intent: expect.objectContaining({ sourcePolicy: "all_enabled_required" }),
+      plan: expect.objectContaining({ requests: expect.any(Array) }),
+    }))
+  })
+
+  it("does not dispatch to an undeployed worker bridge from configuration alone", async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("search-orchestration/shadow/run")) return new Response(JSON.stringify({ companies: [], providerOutcomes: [], tradeSnapshots: [] }), { status: 200 })
+      if (url.includes("search-orchestration/shadow/persist")) return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      return new Response(JSON.stringify({ data: [[]] }), { status: 200 })
+    })
+    const runtime = createSearchLeadsRuntime({
+      env: { LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "test-only", SEARCH_ORCHESTRATION_V2_SHADOW: "true", SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true", SEARCH_ORCHESTRATION_V2_TELEMETRY: "true", SEARCH_ORCHESTRATION_V2_WORKER_URL: "https://worker.test" },
+      fetch,
+    })
+    const response = await runtime.handle(apiRequest("/api/v1/search-jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: "tire businesses in Chicago", limit: 2 }) }))
+    await Promise.resolve()
+    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(response.status).toBe(201)
+    expect(fetch.mock.calls.map(([input]) => String(input))).not.toEqual(expect.arrayContaining([expect.stringContaining("search-orchestration/shadow/run"), expect.stringContaining("search-orchestration/shadow/persist")]))
+  })
+
   it("matches only Task 3 search, lead, and usage API paths", () => {
     expect(isSearchLeadsApiPath("/api/v1/search-jobs")).toBe(true)
     expect(isSearchLeadsApiPath("/api/v1/search-jobs/search-1/results")).toBe(true)
