@@ -4,9 +4,11 @@ import { createSubAccount, type TeamStorage } from "./sub-account-store"
 import { registerAccount } from "./account-registry"
 import {
   OWNER_EMAIL,
+  clearSession,
   enterpriseSession,
   getSession,
   isAdminSession,
+  ownerSession,
   resolveLogin,
   sessionHasFunction,
   setSession,
@@ -79,6 +81,12 @@ describe("session persistence", () => {
   it("returns null for absent or malformed session data", () => {
     expect(getSession(storage)).toBeNull()
     storage.setItem("aivoya.team.session.v1", "not json")
+    expect(getSession(storage)).toBeNull()
+  })
+
+  it("clears the persisted workspace session", () => {
+    setSession(ownerSession(), storage)
+    clearSession(storage)
     expect(getSession(storage)).toBeNull()
   })
 })

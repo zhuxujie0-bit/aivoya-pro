@@ -278,7 +278,7 @@ export function isInsideZone(candidate: string, zone: string): boolean {
 }
 
 function skeleton(domain: string): string {
-  return domain.replace(/[.\-]/g, '')
+  return domain.replace(/[.-]/g, '')
 }
 
 /** The registrant's own label of a domain: everything but the final public label. */

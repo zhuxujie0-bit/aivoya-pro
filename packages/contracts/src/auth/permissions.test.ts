@@ -1,11 +1,46 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AuthHumanVerificationRequestSchema,
+  AuthHumanVerificationResponseSchema,
+  AuthLoginIntentRequestSchema,
+  AuthLoginIntentResponseSchema,
+  AuthLoginRequestSchema,
   DevLoginRequestSchema,
   PERMISSION_KEYS,
   SYSTEM_ROLE_KEYS,
 } from '../index.js'
 
 describe('identity contracts', () => {
+  it('normalizes adaptive login intent and accepts a bounded one-time proof', () => {
+    expect(AuthLoginIntentRequestSchema.parse({
+      email: ' Person@Example.COM ',
+      remember: true,
+    })).toEqual({ email: 'person@example.com', remember: true })
+    expect(AuthLoginIntentResponseSchema.parse({
+      challengeRequired: true,
+      challengeId: 'c'.repeat(43),
+    })).toEqual({ challengeRequired: true, challengeId: 'c'.repeat(43) })
+    expect(AuthHumanVerificationRequestSchema.parse({
+      email: 'person@example.com',
+      challengeId: 'c'.repeat(43),
+    })).toEqual({ email: 'person@example.com', challengeId: 'c'.repeat(43) })
+    expect(AuthHumanVerificationResponseSchema.parse({ proof: 'p'.repeat(43) }))
+      .toEqual({ proof: 'p'.repeat(43) })
+    expect(AuthLoginRequestSchema.parse({
+      email: 'person@example.com',
+      password: 'a-valid-password',
+      humanVerificationProof: 'p'.repeat(43),
+    }).humanVerificationProof).toBe('p'.repeat(43))
+  })
+
+  it('rejects inconsistent adaptive login intent responses', () => {
+    expect(AuthLoginIntentResponseSchema.safeParse({ challengeRequired: true }).success).toBe(false)
+    expect(AuthLoginIntentResponseSchema.safeParse({
+      challengeRequired: false,
+      challengeId: 'c'.repeat(43),
+    }).success).toBe(false)
+  })
+
   it('keeps permission and system role keys stable and duplicate-free', () => {
     expect(new Set(PERMISSION_KEYS).size).toBe(PERMISSION_KEYS.length)
     expect(PERMISSION_KEYS).toContain('tenant.read')

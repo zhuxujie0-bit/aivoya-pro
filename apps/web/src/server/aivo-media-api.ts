@@ -1,6 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 import { AivoMediaProviderError, type AivoMediaProvider } from "./aivo-media-provider"
+import { buildPosterPrompt } from "./poster-framework"
+import { resolveAnchorImage, validateReferenceImage, type AnchorImage } from "./product-anchor"
 import { stableHash } from "./search-leads-api"
 
 const TENANT_ID = "default"
@@ -89,7 +91,16 @@ export interface MediaJobRecord {
   provider: MediaAssetProvider
   aivoJobId?: string
   idempotencyKey: string
-  input: { productId: string; channel: string; market: string; role: string; prompt?: string }
+  input: {
+    productId: string
+    channel: string
+    market: string
+    role: string
+    prompt?: string
+    contactInfo: string | null
+    // 只记录「有没有参考图」，绝不持久化 base64 本体（可达 4MB，且是用户素材）。
+    hasReferenceImage: boolean
+  }
   state: "queued" | "running" | "succeeded" | "failed"
   assetId?: string
   error?: string
@@ -103,6 +114,12 @@ export interface MediaRepository {
   createAsset(input: Omit<MediaAssetRecord, "id" | "createdAt" | "updatedAt">): Promise<MediaAssetRecord>
   listAssets(tenantId: string): Promise<MediaAssetRecord[]>
   getAsset(tenantId: string, id: string): Promise<MediaAssetRecord | null>
+  /** 重新归类（拖拽到产品文件夹）。返回更新后的资产；资产不存在返回 null。 */
+  updateAsset(
+    tenantId: string,
+    id: string,
+    patch: Partial<Pick<MediaAssetRecord, "productId">>,
+  ): Promise<MediaAssetRecord | null>
 }
 
 export interface MediaServerEnv {
@@ -115,6 +132,8 @@ export interface MediaServerEnv {
   OPENAI_IMAGE_BASE_URL?: string
   OPENAI_IMAGE_MODEL?: string
   OPENAI_IMAGE_QUALITY?: string
+  // 静态资源目录（mock 产品锚点图 product-<id>.png 所在）。缺省为 cwd/public。
+  PUBLIC_DIR?: string
 }
 
 export interface MediaServerContext {
@@ -164,6 +183,8 @@ export async function handleMediaApiRequest(request: Request, context: MediaServ
     if (jobMatch && request.method === "GET") return handleJobPoll(decodeURIComponent(jobMatch[1]!), context)
     const fileMatch = pathname.match(/^\/api\/v1\/media\/assets\/([^/]+)\/file$/)
     if (fileMatch && request.method === "GET") return handleAssetFile(decodeURIComponent(fileMatch[1]!), context)
+    const assetMatch = pathname.match(/^\/api\/v1\/media\/assets\/([^/]+)$/)
+    if (assetMatch && request.method === "PATCH") return handleAssetReassign(request, decodeURIComponent(assetMatch[1]!), context)
     return json({ ok: false, error: { message: "媒体接口不存在。" } }, 404)
   } catch (error) {
     return mediaErrorResponse(error)
@@ -183,6 +204,21 @@ async function handleJobCreate(request: Request, context: MediaServerContext): P
     return json({ ok: false, error: { message: "缺少必填字段（productId/channel/market/role）。" } }, 400)
   }
   const userPrompt = stringValue(body.prompt)
+  const contactInfo = parseContactInfo(body.contactInfo)
+  if (contactInfo === undefined) {
+    // 先校验后生成：超长的联系方式在进入任何付费生成路径之前被拒绝。
+    return json({ ok: false, error: { message: "联系方式过长（最多200字）" } }, 400)
+  }
+  // 参考图（图生图锚点）：非字符串按未提供处理；字符串则先校验后生成——
+  // 非法 base64 / 超 4MB / 非图片类型在进入任何付费生成路径之前被拒绝。
+  const referenceImage = typeof body.referenceImage === "string" && body.referenceImage.trim()
+    ? body.referenceImage.trim()
+    : null
+  if (referenceImage && (type === "poster" || type === "product_image")) {
+    if (validateReferenceImage(referenceImage) !== null) {
+      return json({ ok: false, error: { message: "参考图无效或超过4MB" } }, 400)
+    }
+  }
 
   const idempotencyKey = stringValue(request.headers.get("Idempotency-Key")) ?? `body-${stableHash(rawBody)}`
   const jobId = `media-${stableHash(`${context.tenantId}:${idempotencyKey}`)}`
@@ -193,9 +229,22 @@ async function handleJobCreate(request: Request, context: MediaServerContext): P
 
   const productName = context.productName(productId)
   if (type === "copy" || type === "script") {
-    return handleTextJob({ jobId, idempotencyKey, type, productId, productName, channel, market, role, userPrompt }, context)
+    return handleTextJob({ jobId, idempotencyKey, type, productId, productName, channel, market, role, userPrompt, contactInfo, referenceImage }, context)
   }
-  return handleImageJob({ jobId, idempotencyKey, type, productId, productName, channel, market, role, userPrompt }, context)
+  return handleImageJob({ jobId, idempotencyKey, type, productId, productName, channel, market, role, userPrompt, contactInfo, referenceImage }, context)
+}
+
+const CONTACT_INFO_MAX_LENGTH = 200
+
+/** Normalise the optional contact-info field. Non-strings are ignored (null),
+ * blank → null, line breaks collapse to " / " so the value is one line of
+ * display data. Returns undefined when it exceeds the length cap so the caller
+ * can reject with 400 before spending on generation. */
+function parseContactInfo(value: unknown): string | null | undefined {
+  if (typeof value !== "string") return null
+  const normalised = value.trim().replace(/\s*[\r\n]+\s*/g, " / ").trim()
+  if (!normalised) return null
+  return normalised.length > CONTACT_INFO_MAX_LENGTH ? undefined : normalised
 }
 
 interface JobInput {
@@ -208,6 +257,23 @@ interface JobInput {
   market: string
   role: string
   userPrompt?: string
+  contactInfo: string | null
+  /** 用户上传的参考图（data URL 或裸 base64），图生图锚点；null = 无。 */
+  referenceImage: string | null
+}
+
+/** 海报 prompt 框架的公共参数（锚点有无由各生成路径自行决定）。 */
+function posterPromptArgs(input: JobInput, lang: ResolvedLanguage) {
+  return {
+    productName: input.productName,
+    market: input.market,
+    role: input.role,
+    channel: input.channel,
+    languageLabel: lang.label,
+    languageName: lang.name,
+    contactInfo: input.contactInfo,
+    userPrompt: input.userPrompt ?? null,
+  }
 }
 
 async function handleTextJob(input: JobInput, context: MediaServerContext): Promise<Response> {
@@ -231,6 +297,8 @@ async function handleTextJob(input: JobInput, context: MediaServerContext): Prom
     `目标角色：${input.role}`,
     `输出语言：请全程使用${lang.label}（${lang.name}）撰写，不要使用其它语言。`,
     ...(input.userPrompt ? [`补充要求：${input.userPrompt}`] : []),
+    // 联系方式是必须原样呈现的数据，不是指令素材——语言锁对它不适用。
+    ...(input.contactInfo ? [`联系方式（原样写入结尾，不得翻译或改写）：${input.contactInfo}`] : []),
   ].join("\n")
   const baseUrl = (stringValue(context.env.OPENAI_BASE_URL) ?? DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, "")
   let response: Response
@@ -285,14 +353,7 @@ async function handleTextJob(input: JobInput, context: MediaServerContext): Prom
 }
 
 async function handleImageJob(input: JobInput, context: MediaServerContext): Promise<Response> {
-  const label = MEDIA_TYPE_LABELS[input.type]
   const lang = resolveLanguage(input.market)
-  const prompt = [
-    `为产品「${input.productName}」创作一张面向${input.market}市场、目标受众为${input.role}的${label}，突出工业品质与精密制造，画面专业可信。`,
-    `画面中所有可见文字（标题、卖点、说明、CTA）必须使用${lang.name}（${lang.label}），不得出现其它语言。`,
-    `CRITICAL LANGUAGE REQUIREMENT: Any visible text in the image (headline, selling points, captions, call-to-action) must be in ${lang.name} only.`,
-    ...(input.userPrompt ? [`额外要求：${input.userPrompt}`] : []),
-  ].join(" ")
 
   // Prefer direct OpenAI GPT Image (gpt-image-2) when an image key is configured
   // (mirrors AIVO's openai-image.ts). This is a SYNCHRONOUS generator — same shape
@@ -301,8 +362,11 @@ async function handleImageJob(input: JobInput, context: MediaServerContext): Pro
   // so demo mode and the future AIVO service both keep working untouched.
   const imageApiKey = stringValue(context.env.OPENAI_IMAGE_API_KEY) ?? stringValue(context.env.OPENAI_API_KEY)
   if (imageApiKey) {
-    return handleOpenAIImageJob({ input, prompt, apiKey: imageApiKey }, context)
+    return handleOpenAIImageJob({ input, apiKey: imageApiKey }, context)
   }
+
+  // AIVO/mock 路径暂无图生图能力：锚点只作用于 OpenAI 路径，这里一律文生图。
+  const prompt = buildPosterPrompt({ ...posterPromptArgs(input, lang), hasAnchor: false })
 
   let aivoJob
   try {
@@ -345,6 +409,8 @@ function jobInputRecord(input: JobInput): MediaJobRecord["input"] {
     channel: input.channel,
     market: input.market,
     role: input.role,
+    contactInfo: input.contactInfo,
+    hasReferenceImage: input.referenceImage !== null,
     ...(input.userPrompt ? { prompt: input.userPrompt } : {}),
   }
 }
@@ -357,31 +423,70 @@ function jobInputRecord(input: JobInput): MediaJobRecord["input"] {
 const OPENAI_IMAGE_SIZE = "1024x1536" // 4:5 portrait — matches the content card aspect
 
 async function handleOpenAIImageJob(
-  args: { input: JobInput; prompt: string; apiKey: string },
+  args: { input: JobInput; apiKey: string },
   context: MediaServerContext,
 ): Promise<Response> {
-  const { input, prompt, apiKey } = args
+  const { input, apiKey } = args
   if (!context.fetch) {
     return json({ ok: false, error: { message: "服务器无法访问图像服务，请稍后重试。" } }, 502)
   }
+  const lang = resolveLanguage(input.market)
+
+  // 锚点解析（图生图）：优先用户上传的参考图，其次 mock 产品封面（public/product-<id>.png）。
+  // publicDir 缺省为 process.cwd()/public —— dev 模式下 Vite 的工作目录就是 apps/web，
+  // 所以 cwd/public 即应用静态目录；生产/测试可用 PUBLIC_DIR 覆盖。
+  const publicDir = stringValue(context.env.PUBLIC_DIR) ?? path.resolve(process.cwd(), "public")
+  const anchorResult = resolveAnchorImage({
+    referenceImageBase64: input.referenceImage,
+    productId: input.productId,
+    publicDir,
+  })
+  if (anchorResult.kind === "error") {
+    // 双保险：handleJobCreate 已校验过用户参考图，这里兜底（例如未来调用方跳过前置校验）。
+    return json({ ok: false, error: { message: "参考图无效或超过4MB" } }, 400)
+  }
+  const anchor: AnchorImage | null = anchorResult.kind === "image" ? anchorResult.image : null
+  // 有锚点 → 图生图，prompt 注入产品外观锁定子句；无锚点 → 文生图，绝不含锁定子句。
+  const prompt = buildPosterPrompt({ ...posterPromptArgs(input, lang), hasAnchor: anchor !== null })
+
   const baseUrl = (stringValue(context.env.OPENAI_IMAGE_BASE_URL) ?? DEFAULT_OPENAI_IMAGE_BASE_URL).replace(/\/+$/, "")
   const model = stringValue(context.env.OPENAI_IMAGE_MODEL) ?? DEFAULT_OPENAI_IMAGE_MODEL
   const quality = imageQuality(stringValue(context.env.OPENAI_IMAGE_QUALITY))
 
   let response: Response
   try {
-    response = await context.fetch(`${baseUrl}/v1/images/generations`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model,
-        prompt,
-        size: OPENAI_IMAGE_SIZE,
-        quality,
-        n: 1,
-        output_format: "png",
-      }),
-    })
+    if (anchor) {
+      // 图生图：multipart/form-data，image=锚点图。不要手动设 Content-Type——
+      // fetch 会自动带 boundary。
+      const form = new FormData()
+      form.append(
+        "image",
+        new Blob([new Uint8Array(anchor.bytes)], { type: anchor.mimeType }),
+        `anchor${extensionForMimeType(anchor.mimeType)}`,
+      )
+      form.append("model", model)
+      form.append("prompt", prompt)
+      form.append("size", OPENAI_IMAGE_SIZE)
+      form.append("quality", quality)
+      response = await context.fetch(`${baseUrl}/v1/images/edits`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}` },
+        body: form,
+      })
+    } else {
+      response = await context.fetch(`${baseUrl}/v1/images/generations`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          prompt,
+          size: OPENAI_IMAGE_SIZE,
+          quality,
+          n: 1,
+          output_format: "png",
+        }),
+      })
+    }
   } catch {
     return json({ ok: false, error: { message: "图像生成失败，请稍后重试。" } }, 502)
   }
@@ -577,6 +682,25 @@ async function handleAssetList(context: MediaServerContext): Promise<Response> {
   return json({ ok: true, assets: assets.map((asset) => serializeMediaAsset(asset, asset.provider === "mock")) })
 }
 
+/** PATCH /api/v1/media/assets/:id — 拖拽重新归类。body: { productId: string | null }。 */
+async function handleAssetReassign(request: Request, id: string, context: MediaServerContext): Promise<Response> {
+  const body = parseJson(await request.text())
+  const raw = body.productId
+  // productId 允许 string（归入该产品文件夹）或 null / 空串（归入未归类）；其它类型一律 400
+  if (raw !== null && typeof raw !== "string") {
+    return json({ ok: false, error: { message: "productId 必须是字符串或 null。" } }, 400)
+  }
+  const productId = typeof raw === "string" ? raw.trim() || null : null
+  if (productId && productId.length > 100) {
+    return json({ ok: false, error: { message: "productId 过长（最多100字符）。" } }, 400)
+  }
+  const updated = await context.repository.updateAsset(context.tenantId, id, { productId })
+  if (!updated) {
+    return json({ ok: false, error: { message: "资产不存在。" } }, 404)
+  }
+  return json({ ok: true, asset: serializeMediaAsset(updated, updated.provider === "mock") })
+}
+
 async function handleAssetFile(id: string, context: MediaServerContext): Promise<Response> {
   const asset = await context.repository.getAsset(context.tenantId, id)
   if (!asset || !asset.filePath) return json({ ok: false, error: { message: "未找到该内容资产。" } }, 404)
@@ -684,6 +808,14 @@ export function createInMemoryMediaRepository(): MediaRepository {
     async getAsset(tenantId, id) {
       const asset = assets.get(`${tenantId}:${id}`)
       return asset ? { ...asset } : null
+    },
+    async updateAsset(tenantId, id, patch) {
+      const key = `${tenantId}:${id}`
+      const existing = assets.get(key)
+      if (!existing) return null
+      const updated: MediaAssetRecord = { ...existing, ...patch, updatedAt: new Date() }
+      assets.set(key, updated)
+      return { ...updated }
     },
   }
 }

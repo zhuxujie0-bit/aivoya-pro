@@ -1,13 +1,24 @@
 /**
- * 产品文件夹视图（自动分组）：按 productId 聚合资产计数，点击文件夹 = 设置 product 筛选。
- * 复用 Content.tsx 的 product state / setProduct，与 FilterBar 的「关联产品」下拉联动。
+ * 产品文件夹视图（自动分组）：文件夹按「资产里实际出现的 productId」动态生成，
+ * 不再只对写死的 mock PRODUCTS 建文件夹——析微分析产品 / 服务端下发的任意 productId
+ * 都会聚成自己的文件夹（同一 productId 多张资产自动聚合，按资产数倒序）。
+ * 标签解析顺序：mock PRODUCTS → 析微分析产品（productName）→ 原始 id。
+ * 点击文件夹 = 设置 product 筛选（复用 Content.tsx 的 product state / setProduct）。
  */
+import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { FolderOpen, Layers } from 'lucide-react'
 import { PRODUCTS } from '@/data/mock'
+import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { cn } from '@/lib/utils'
 import type { ContentAsset } from './data'
 import { countByProduct } from './countByProduct'
+
+/** 「未归类」文件夹的筛选值：productId 为空/缺失的资产 */
+export const UNCLASSIFIED_PRODUCT = '__unclassified__'
+
+/** 拖拽资产时 dataTransfer 用的自定义 MIME（值 = 资产 id） */
+export const ASSET_DRAG_MIME = 'application/x-aivoya-asset'
 
 interface ProductFoldersProps {
   /** 当前已加载的全部资产（未按产品筛选前），用于真实聚合计数 */
@@ -16,11 +27,43 @@ interface ProductFoldersProps {
   product: string
   /** 设置产品筛选（点击文件夹）；再次点击同一文件夹或点「全部文件夹」则传 'all' */
   onSelect: (productId: string) => void
+  /** 资产被拖入文件夹时回调（assetId, 目标 productId；'__unclassified__' 表示未归类）。不传则禁用拖放。 */
+  onAssetDrop?: (assetId: string, targetProductId: string) => void
 }
 
-export function ProductFolders({ assets, product, onSelect }: ProductFoldersProps) {
+interface FolderEntry {
+  id: string
+  label: string
+  count: number
+  /** mock PRODUCTS 的封面图；动态产品无封面走图标 */
+  cover?: string
+}
+
+export function ProductFolders({ assets, product, onSelect, onAssetDrop }: ProductFoldersProps) {
+  const analyzedProducts = useAnalyzedProducts()
   const { counts, unclassified } = countByProduct(assets)
   const total = assets.length
+
+  // 文件夹集合 = mock PRODUCTS ∪ 析微分析产品 ∪ 资产里实际出现的 productId，按资产数倒序（计数相同按标签排序保证稳定）。
+  // 析微产品即使 0 资产也要有文件夹——否则「资料库里有、内容资产里找不到」。
+  const folderIds = new Set<string>([
+    ...PRODUCTS.map((p) => p.id),
+    ...analyzedProducts.map((p) => p.id),
+    ...Object.keys(counts),
+  ])
+  const folders: FolderEntry[] = [...folderIds]
+    .map((id) => {
+      const mock = PRODUCTS.find((p) => p.id === id)
+      const analyzed = analyzedProducts.find((p) => p.id === id)
+      return {
+        id,
+        label: mock?.name ?? analyzed?.productName ?? id,
+        count: counts[id] ?? 0,
+        // 析微产品的封面 = 上传原图缩略图
+        cover: mock?.cover ?? analyzed?.thumbnailDataUrl,
+      }
+    })
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh-Hans-CN'))
 
   return (
     <motion.section
@@ -46,54 +89,30 @@ export function ProductFolders({ assets, product, onSelect }: ProductFoldersProp
           onClick={() => onSelect('all')}
         />
 
-        {/* 4 个产品文件夹 */}
-        {PRODUCTS.map((p) => {
-          const active = product === p.id
-          return (
-            <button
-              key={p.id}
-              type="button"
-              aria-pressed={active}
-              aria-selected={active}
-              data-active={active}
-              onClick={() => onSelect(active ? 'all' : p.id)}
-              title={p.name}
-              className={cn(
-                'group flex cursor-pointer items-center gap-2.5 rounded-lg border p-2 text-left transition-all duration-fast',
-                active
-                  ? 'border-pine-600 bg-pine-50 ring-1 ring-pine-600/30'
-                  : 'border-sand-200 bg-white hover:-translate-y-0.5 hover:border-pine-300 hover:shadow-raised',
-              )}
-            >
-              <span className="relative h-10 w-10 shrink-0 overflow-hidden rounded-md border border-sand-200 bg-sand-50">
-                <img
-                  src={p.cover}
-                  alt={p.name}
-                  loading="lazy"
-                  className="h-full w-full object-cover transition-transform duration-slow group-hover:scale-105"
-                />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className={cn('block truncate text-caption font-medium', active ? 'text-pine-800' : 'text-sand-800')}>
-                  {p.name}
-                </span>
-                <span className="mt-0.5 block font-mono text-[10px] text-sand-500">
-                  {counts[p.id]} 份资产
-                </span>
-              </span>
-            </button>
-          )
-        })}
+        {/* 动态产品文件夹（mock + 实际出现的 productId，按资产数倒序） */}
+        {folders.map((f) => (
+          <FolderCard
+            key={f.id}
+            label={f.label}
+            count={f.count}
+            cover={f.cover}
+            active={product === f.id}
+            onClick={() => onSelect(product === f.id ? 'all' : f.id)}
+            dropTargetId={onAssetDrop ? f.id : undefined}
+            onAssetDrop={onAssetDrop}
+          />
+        ))}
 
-        {/* 未归类（仅当存在未归类资产时显示） */}
+        {/* 未归类（仅当存在 productId 为空的资产时显示；点击 = 筛选未归类资产；也可拖入资产移出文件夹） */}
         {unclassified > 0 && (
           <FolderCard
             key="unclassified"
             label="未归类"
             count={unclassified}
-            active={false}
-            muted
-            onClick={() => undefined}
+            active={product === UNCLASSIFIED_PRODUCT}
+            onClick={() => onSelect(product === UNCLASSIFIED_PRODUCT ? 'all' : UNCLASSIFIED_PRODUCT)}
+            dropTargetId={onAssetDrop ? UNCLASSIFIED_PRODUCT : undefined}
+            onAssetDrop={onAssetDrop}
           />
         )}
       </div>
@@ -105,11 +124,16 @@ interface FolderCardProps {
   label: string
   count: number
   active: boolean
-  muted?: boolean
+  cover?: string
   onClick: () => void
+  /** 作为拖放目标时的产品 id（undefined = 不可拖放） */
+  dropTargetId?: string
+  onAssetDrop?: (assetId: string, targetProductId: string) => void
 }
 
-function FolderCard({ label, count, active, muted, onClick }: FolderCardProps) {
+function FolderCard({ label, count, active, cover, onClick, dropTargetId, onAssetDrop }: FolderCardProps) {
+  const [dragOver, setDragOver] = useState(false)
+  const droppable = dropTargetId !== undefined && onAssetDrop !== undefined
   return (
     <button
       type="button"
@@ -118,22 +142,53 @@ function FolderCard({ label, count, active, muted, onClick }: FolderCardProps) {
       data-active={active}
       onClick={onClick}
       title={label}
+      {...(droppable
+        ? {
+            onDragOver: (e: React.DragEvent) => {
+              if (e.dataTransfer.types.includes(ASSET_DRAG_MIME)) {
+                e.preventDefault()
+                e.dataTransfer.dropEffect = 'move'
+                setDragOver(true)
+              }
+            },
+            onDragLeave: () => setDragOver(false),
+            onDrop: (e: React.DragEvent) => {
+              setDragOver(false)
+              const assetId = e.dataTransfer.getData(ASSET_DRAG_MIME)
+              if (assetId) {
+                e.preventDefault()
+                onAssetDrop(assetId, dropTargetId)
+              }
+            },
+          }
+        : {})}
       className={cn(
         'group flex cursor-pointer items-center gap-2.5 rounded-lg border p-2 text-left transition-all duration-fast',
         active
           ? 'border-pine-600 bg-pine-50 ring-1 ring-pine-600/30'
           : 'border-sand-200 bg-white hover:-translate-y-0.5 hover:border-pine-300 hover:shadow-raised',
-        muted && 'cursor-default hover:translate-y-0 hover:border-sand-200 hover:shadow-card',
+        dragOver && 'border-pine-500 bg-pine-50 ring-2 ring-pine-500/40',
       )}
     >
-      <span
-        className={cn(
-          'flex h-10 w-10 shrink-0 items-center justify-center rounded-md',
-          active ? 'bg-pine-100 text-pine-700' : 'bg-sand-100 text-sand-500',
-        )}
-      >
-        <Layers size={16} />
-      </span>
+      {cover ? (
+        <span className="relative h-10 w-10 shrink-0 overflow-hidden rounded-md border border-sand-200 bg-sand-50">
+          <img
+            src={cover}
+            alt={label}
+            loading="lazy"
+            className="h-full w-full object-cover transition-transform duration-slow group-hover:scale-105"
+          />
+        </span>
+      ) : (
+        <span
+          className={cn(
+            'flex h-10 w-10 shrink-0 items-center justify-center rounded-md',
+            active ? 'bg-pine-100 text-pine-700' : 'bg-sand-100 text-sand-500',
+          )}
+        >
+          <Layers size={16} />
+        </span>
+      )}
       <span className="min-w-0 flex-1">
         <span className={cn('block truncate text-caption font-medium', active ? 'text-pine-800' : 'text-sand-800')}>
           {label}

@@ -16,6 +16,10 @@ export interface BootstrapApiOptions {
   readonly errorReporter?: ErrorReporter
   readonly healthDependencies?: readonly HealthDependency[]
   readonly closeHealthResources?: () => Promise<void>
+  /** Allows tests to install an Express probe before Nest builds its final handler. */
+  readonly configureExpress?: (expressApp: {
+    get(path: string, handler: (request: { ip: string; ips: readonly string[] }, response: { json(body: unknown): void }) => void): void
+  }) => void
 }
 
 function createDefaultHealthRuntime(config: NodeConfig): ApiHealthRuntime {
@@ -83,9 +87,10 @@ export async function bootstrapApi(options: BootstrapApiOptions = {}): Promise<I
     throw error
   }
   const expressApp = app.getHttpAdapter().getInstance() as {
-    set(setting: string, value: boolean): void
+    set(setting: string, value: boolean | number): void
+    get(path: string, handler: (request: { ip: string; ips: readonly string[] }, response: { json(body: unknown): void }) => void): void
   }
-  expressApp.set('trust proxy', config.trustProxy)
+  expressApp.set('trust proxy', config.trustProxy ? 1 : false)
   app.use(cookieParser())
   app.enableCors({ origin: config.webOrigin, credentials: true })
   app.setGlobalPrefix('api/v1', {
@@ -94,6 +99,7 @@ export async function bootstrapApi(options: BootstrapApiOptions = {}): Promise<I
       { path: 'health/ready', method: RequestMethod.GET },
     ],
   })
+  options.configureExpress?.(expressApp)
   await app.init()
   if (options.listen !== false) await app.listen(config.port ?? 3355, '127.0.0.1')
   return app

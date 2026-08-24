@@ -13,6 +13,10 @@ enum UserStatus {
   DISABLED
 }
 
+enum PasswordCredentialAlgorithm {
+  ARGON2ID
+}
+
 enum TenantStatus {
   ACTIVE
   SUSPENDED
@@ -23,6 +27,11 @@ enum MembershipStatus {
   ACTIVE
   SUSPENDED
   REMOVED
+}
+
+enum PresetAccountRegistrationKind {
+  SHARED_ADMIN
+  EXPERIENCE_PRESET
 }
 
 enum EntitlementKind {
@@ -345,6 +354,7 @@ model User {
   createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
   version           Int          @default(1)
+  passwordCredential PasswordCredential?
   createdTenants    Tenant[]     @relation("TenantCreator")
   memberships       Membership[]
   sessions          Session[]
@@ -353,6 +363,19 @@ model User {
   agentWorkflowExecutions AgentWorkflowExecution[]
 
   @@map("users")
+}
+
+model PasswordCredential {
+  userId       String                     @id @map("user_id") @db.Uuid
+  passwordHash String                     @map("password_hash") @db.Text
+  algorithm    PasswordCredentialAlgorithm @default(ARGON2ID)
+  version      Int                        @default(1)
+  changedAt    DateTime                   @default(now()) @map("changed_at") @db.Timestamptz(6)
+  createdAt    DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime                   @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user         User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("password_credentials")
 }
 
 model Tenant {
@@ -368,6 +391,7 @@ model Tenant {
   version           Int                  @default(1)
   createdBy         User                 @relation("TenantCreator", fields: [createdById], references: [id], onDelete: Restrict)
   memberships       Membership[]
+  presetAccountRegistrations PresetAccountRegistration[]
   roles             Role[]
   sessions          Session[]
   subscriptions     TenantSubscription[]
@@ -760,13 +784,32 @@ model Membership {
   user            User             @relation(fields: [userId], references: [id], onDelete: Restrict)
   sessions        Session[]
   membershipRoles MembershipRole[]
+  presetAccountRegistration PresetAccountRegistration?
   buyerDiscoverySchedules BuyerDiscoverySchedule[] @relation("BuyerDiscoveryScheduleCreatorMembership")
 
   @@unique([tenantId, userId])
   @@unique([tenantId, id])
+  @@unique([tenantId, id, userId])
   @@index([tenantId, status])
   @@index([tenantId, userId, status])
   @@map("memberships")
+}
+
+model PresetAccountRegistration {
+  tenantId        String                         @map("tenant_id") @db.Uuid
+  membershipId    String                         @map("membership_id") @db.Uuid
+  userId          String                         @map("user_id") @db.Uuid
+  kind            PresetAccountRegistrationKind
+  provisionedAt   DateTime                       @default(now()) @map("provisioned_at") @db.Timestamptz(6)
+  decommissionedAt DateTime?                     @map("decommissioned_at") @db.Timestamptz(6)
+  version         Int                            @default(1)
+  tenant          Tenant                         @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+  membership      Membership                     @relation(fields: [tenantId, membershipId, userId], references: [tenantId, id, userId], onDelete: Restrict, onUpdate: Restrict)
+
+  @@id([tenantId, membershipId])
+  @@unique([tenantId, membershipId, userId])
+  @@index([tenantId, kind, decommissionedAt])
+  @@map("preset_account_registrations")
 }
 
 model Session {

@@ -16,6 +16,9 @@ import { SectionCard, StatCard } from '@/components/shared'
 import { AgentAvatar } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import { CAMPAIGN_ITEMS, RHYTHM_DETAIL, TREND_30D } from '@/components/pages/campaigns/data'
+import type { RhythmStep } from '@/components/pages/campaigns/data'
+
+type EditableStep = RhythmStep
 import { CampaignStatusBadge } from '@/components/pages/campaigns/bits'
 import { ChannelContent } from '@/components/pages/campaigns/ChannelContent'
 import { RhythmTimeline } from '@/components/pages/campaigns/RhythmTimeline'
@@ -44,6 +47,39 @@ export default function CampaignDetail() {
   const campaign = CAMPAIGN_ITEMS.find((c) => c.id === id) ?? CAMPAIGN_ITEMS[0]
   const [paused, setPaused] = useState(false)
   const [authOpen, setAuthOpen] = useState(false)
+  const [rhythmEditOpen, setRhythmEditOpen] = useState(false)
+  const [rhythmSteps, setRhythmSteps] = useState<EditableStep[]>(() => RHYTHM_DETAIL.map((s) => ({ ...s })))
+
+  /** 节奏编辑:修改某步的间隔天数 */
+  const updateStepWait = (index: number, waitDays: number) => {
+    setRhythmSteps((prev) => prev.map((s, i) => (i === index ? { ...s, waitDays: Math.max(0, waitDays) } : s)))
+  }
+
+  /** 节奏编辑:删除一个节点(保留首节点) */
+  const removeStep = (index: number) => {
+    setRhythmSteps((prev) => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== index)))
+  }
+
+  /** 节奏编辑:追加一个 Email 节点 */
+  const addStep = () => {
+    setRhythmSteps((prev) => [
+      ...prev,
+      { day: 'D?', waitDays: 7, channel: 'email' as const, label: 'Email 随访', done: false, stat: '待执行' },
+    ])
+  }
+
+  /** 节奏编辑:保存(重算 D-day 标签并持久到本地状态) */
+  const saveRhythm = () => {
+    setRhythmSteps((prev) => {
+      let acc = 0
+      return prev.map((s) => {
+        acc += s.waitDays
+        return { ...s, day: `D${acc}` }
+      })
+    })
+    setRhythmEditOpen(false)
+    toast.success('节奏已更新', { description: '新节奏将从下一批待发客户开始生效' })
+  }
 
   const notify = (msg: string) => toast.success(msg)
 
@@ -97,7 +133,7 @@ export default function CampaignDetail() {
               {paused ? <Play size={14} className="mr-1.5" /> : <Pause size={14} className="mr-1.5" />}
               {paused ? '恢复活动' : '暂停活动'}
             </Button>
-            <Button variant="outline" className="cursor-pointer" onClick={() => notify('节奏编辑模式：拖拽节点调整顺序与间隔（演示）')}>
+            <Button variant="outline" className="cursor-pointer" onClick={() => setRhythmEditOpen(true)}>
               编辑节奏
             </Button>
             <Button className="cursor-pointer bg-amber-500 text-pine-950 hover:bg-amber-400" onClick={() => setAuthOpen(true)}>
@@ -158,12 +194,12 @@ export default function CampaignDetail() {
         title="发送节奏 · 时区智能优化"
         description="按客户本地时间 09:00-11:00 送达 · 节点按行为条件自动流转"
         actions={
-          <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => notify('节奏编辑模式：拖拽节点调整顺序与间隔（演示）')}>
+          <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setRhythmEditOpen(true)}>
             编辑节奏
           </Button>
         }
       >
-        <RhythmTimeline steps={RHYTHM_DETAIL} className="px-2 pt-2" />
+        <RhythmTimeline steps={rhythmSteps} className="px-2 pt-2" />
         <div className={cn('mt-3 rounded-md bg-sand-50 px-4 py-2.5 text-caption text-sand-600')}>
           D14 随访为条件节点：仅向「已打开但未回复」的 131 家客户发送；回复客户自动转入统一回复并停止后续触达。
         </div>
@@ -174,6 +210,37 @@ export default function CampaignDetail() {
         <AudienceSummary />
         <SendLog />
       </div>
+
+      {/* 节奏编辑 Modal(真实:可改间隔/增删节点,保存生效) */}
+      {rhythmEditOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-pine-950/40 backdrop-blur-sm"
+          onClick={() => setRhythmEditOpen(false)}
+        >
+          <div
+            className="w-full max-w-3xl rounded-xl border border-sand-200 bg-white p-5 shadow-overlay"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-1 flex items-center justify-between">
+              <h3 className="text-body font-semibold text-sand-900">编辑发送节奏</h3>
+              <button type="button" className="cursor-pointer rounded-md p-1 text-sand-400 hover:bg-sand-100" onClick={() => setRhythmEditOpen(false)}>✕</button>
+            </div>
+            <p className="mb-4 text-caption text-sand-500">调整节点间隔天数、增删节点,保存后从下一批待发客户生效。</p>
+            <RhythmTimeline
+              steps={rhythmSteps}
+              editable
+              onWaitChange={updateStepWait}
+              onRemove={removeStep}
+              onAdd={addStep}
+              className="px-2 pt-2"
+            />
+            <div className="mt-5 flex justify-end gap-2">
+              <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setRhythmEditOpen(false)}>取消</Button>
+              <Button size="sm" className="cursor-pointer" onClick={saveRhythm}>保存节奏</Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 授权确认 Modal */}
       <AuthorizeModal

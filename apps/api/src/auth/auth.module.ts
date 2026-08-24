@@ -11,6 +11,7 @@ import { SessionAuthGuard } from './session-auth.guard.js'
 import { SessionService } from './session.service.js'
 import { TenantGuard } from './tenant.guard.js'
 import { DevLoginService } from './dev/dev-login.service.js'
+import { PasswordLoginService } from './password-login.service.js'
 @Module({
   controllers: [AuthController],
   providers: [
@@ -28,6 +29,7 @@ import { DevLoginService } from './dev/dev-login.service.js'
     },
     MeService,
     DevLoginService,
+    PasswordLoginService,
   ],
   exports: [
     SessionRepository,
@@ -38,6 +40,7 @@ import { DevLoginService } from './dev/dev-login.service.js'
     TenantGuard,
     PermissionGuard,
     DevLoginService,
+    PasswordLoginService,
   ],
 })
 export class AuthModule {}

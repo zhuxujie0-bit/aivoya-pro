@@ -3,8 +3,9 @@
  */
 import { motion } from 'framer-motion'
 import {
-  Archive, BadgeCheck, Clapperboard, Copy, Eye, FileText, Frame, Image as ImageIcon, Pencil, Play, ScanFace,
+  Archive, BadgeCheck, Clapperboard, Copy, Eye, FileText, Frame, Image as ImageIcon, Pencil, Play, ScanFace, Trash2,
 } from 'lucide-react'
+import { ASSET_DRAG_MIME } from './ProductFolders'
 import type { LucideIcon } from 'lucide-react'
 import { ChannelIcon } from '@/components/shared'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -34,13 +35,26 @@ interface AssetCardProps {
   selected: boolean
   onToggleSelect: (id: string) => void
   onPreview: (asset: ContentAsset) => void
-  onToast: (msg: string) => void
+  onDelete: (asset: ContentAsset) => void
+  onCopy: (asset: ContentAsset) => void
+  onArchive: (asset: ContentAsset) => void
 }
 
-export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, onToast }: AssetCardProps) {
+export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, onDelete, onCopy, onArchive }: AssetCardProps) {
   const TypeIcon = TYPE_ICON[asset.type]
 
+  // 演示资产只在本地存在（服务端无记录），不可拖拽改归类。
+  // 注意：HTML5 拖拽挂在普通 div 上——framer-motion 会拦截 motion 组件的 onDragStart。
+  const draggable = asset.topBadge !== '演示'
   return (
+    <div
+      draggable={draggable}
+      onDragStart={(e) => {
+        if (!draggable) return
+        e.dataTransfer.setData(ASSET_DRAG_MIME, asset.id)
+        e.dataTransfer.effectAllowed = 'move'
+      }}
+    >
     <motion.article
       layout="position"
       initial={{ opacity: 0, y: 16 }}
@@ -133,17 +147,22 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
           onClick={(e) => e.stopPropagation()}
         >
           {[
-            { icon: Eye, label: '预览', act: () => onPreview(asset) },
-            { icon: Pencil, label: '编辑', act: () => onToast(`已打开「${asset.title}」编辑器（演示）`) },
-            { icon: Copy, label: '复制', act: () => onToast(`已复制「${asset.title}」为新草稿`) },
-            { icon: Archive, label: '归档', act: () => onToast(`已归档「${asset.title}」 · 4 秒内可撤销`) },
+            { icon: Eye, label: '预览', act: () => onPreview(asset), danger: false },
+            { icon: Pencil, label: '编辑', act: () => onPreview(asset), danger: false },
+            { icon: Copy, label: '复制', act: () => onCopy(asset), danger: false },
+            { icon: Archive, label: '归档', act: () => onArchive(asset), danger: false },
+            { icon: Trash2, label: '删除', act: () => onDelete(asset), danger: true },
           ].map((a) => (
             <button
               key={a.label}
               type="button"
               onClick={a.act}
               title={a.label}
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md bg-white/15 text-white backdrop-blur-sm transition-colors duration-fast hover:bg-white/30"
+              className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-md backdrop-blur-sm transition-colors duration-fast ${
+                a.danger
+                  ? 'bg-red-500/25 text-red-100 hover:bg-red-500/50'
+                  : 'bg-white/15 text-white hover:bg-white/30'
+              }`}
             >
               <a.icon size={14} />
             </button>
@@ -165,5 +184,6 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
         <p className="mt-2 border-t border-sand-200 pt-2 font-mono text-[11px] text-sand-600">{asset.perf}</p>
       </div>
     </motion.article>
+    </div>
   )
 }

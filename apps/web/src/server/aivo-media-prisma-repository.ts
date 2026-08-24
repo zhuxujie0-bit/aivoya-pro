@@ -83,6 +83,15 @@ export function createPrismaMediaRepository(client: PrismaClient = prisma): Medi
       const row = await client.contentAsset.findFirst({ where: { tenantId, id } })
       return row ? toMediaAssetRecord(row) : null
     },
+    async updateAsset(tenantId, id, patch) {
+      const row = await client.contentAsset.findFirst({ where: { tenantId, id } })
+      if (!row) return null
+      const updated = await client.contentAsset.update({
+        where: { id: row.id },
+        data: { ...(patch.productId !== undefined ? { productId: patch.productId } : {}) },
+      })
+      return toMediaAssetRecord(updated)
+    },
   }
 }
 

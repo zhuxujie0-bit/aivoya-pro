@@ -9,7 +9,6 @@ import type {
 
 import {
   assessPersonName,
-  canonicalizeDomain,
   gradeDomain,
   isConfusableWithZone,
   isInsideZone,

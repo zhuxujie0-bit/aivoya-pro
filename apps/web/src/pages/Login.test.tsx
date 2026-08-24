@@ -7,6 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import Login from "./Login"
 
+vi.mock("playcaptcha", () => ({
+  ClawCaptcha: ({ onVerify }: { onVerify: () => void }) => (
+    <button type="button" onClick={onVerify}>完成抓取验证</button>
+  ),
+}))
+
 beforeEach(() => {
   const values = new Map<string, string>()
   Object.defineProperty(window, "localStorage", {
@@ -42,8 +48,32 @@ afterEach(() => {
 })
 
 describe("production login", () => {
-  it("removes demo access and signs in through the real session API", async () => {
+  it("exposes stable browser password-manager semantics", () => {
+    render(<MemoryRouter><Login /></MemoryRouter>)
+
+    const emailInput = screen.getByLabelText("邮箱") as HTMLInputElement
+    const passwordInput = screen.getByLabelText("密码") as HTMLInputElement
+
+    expect(emailInput.form).toBe(passwordInput.form)
+    expect(emailInput.form?.getAttribute("autocomplete")).toBe("on")
+    expect(emailInput.id).toBe("email")
+    expect(emailInput.name).toBe("email")
+    expect(emailInput.autocomplete).toBe("username")
+    expect(passwordInput.id).toBe("current-password")
+    expect(passwordInput.name).toBe("password")
+    expect(passwordInput.autocomplete).toBe("current-password")
+  })
+
+  it("asks the server, completes a required challenge, then sends the one-time proof with credentials", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        challengeRequired: true,
+        challengeId: "c".repeat(43),
+      }), { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ proof: "p".repeat(43) }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({
         user: {
@@ -75,9 +105,100 @@ describe("production login", () => {
     await user.type(screen.getByLabelText("密码"), "correct-password")
     await user.click(screen.getByRole("button", { name: "登 录" }))
 
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
-    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/auth/login")
-    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "POST", credentials: "include" })
-    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/v1/me")
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/auth/login-intent")
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+      email: "owner@example.com",
+      remember: true,
+    })
+    expect(screen.getByRole("dialog", { name: "请完成人机验证" })).toBeTruthy()
+
+    await user.click(screen.getByRole("button", { name: "完成抓取验证" }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/v1/auth/human-verification")
+    expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/v1/auth/login")
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({
+      email: "owner@example.com",
+      password: "correct-password",
+      remember: true,
+      humanVerificationProof: "p".repeat(43),
+    })
+    expect(fetchMock.mock.calls[3]?.[0]).toBe("/api/v1/me")
+  })
+
+  it("signs in directly when the server recognizes a trusted low-risk browser", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ challengeRequired: false }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        user: { id: "11111111-1111-4111-8111-111111111111", email: "owner@example.com", displayName: "Owner" },
+        membership: { roles: ["tenant_admin"] },
+      }), { status: 200, headers: { "Content-Type": "application/json" } }))
+
+    render(<MemoryRouter><Login /></MemoryRouter>)
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText("邮箱"), "owner@example.com")
+    await user.type(screen.getByLabelText("密码"), "correct-password")
+    await user.click(screen.getByRole("button", { name: "登 录" }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3))
+    expect(screen.queryByRole("dialog", { name: "请完成人机验证" })).toBeNull()
+    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+      "/api/v1/auth/login-intent", "/api/v1/auth/login", "/api/v1/me",
+    ])
+  })
+
+  it("gives a preset sales identity every business workspace function", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ challengeRequired: false }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        user: {
+          id: "11111111-1111-4111-8111-111111111111",
+          email: "launch-001@aivoya.syzqai.com",
+          displayName: "Aivoya 特邀先享 · LP-001",
+        },
+        membership: { roles: ["sales"] },
+      }), { status: 200, headers: { "Content-Type": "application/json" } }))
+
+    render(<MemoryRouter><Login /></MemoryRouter>)
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText("邮箱"), "launch-001@aivoya.syzqai.com")
+    await user.type(screen.getByLabelText("密码"), "correct-password")
+    await user.click(screen.getByRole("button", { name: "登 录" }))
+
+    await waitFor(() => {
+      expect(JSON.parse(String(window.localStorage.getItem("aivoya.team.session.v1")))).toMatchObject({
+        role: "member",
+        functions: ["leads", "discovery", "campaigns", "inbox", "content", "analytics"],
+      })
+    })
+  })
+
+  it("lets the user cancel human verification without sending credentials", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({
+      challengeRequired: true,
+      challengeId: "c".repeat(43),
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    render(<MemoryRouter><Login /></MemoryRouter>)
+
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText("邮箱"), "owner@example.com")
+    await user.type(screen.getByLabelText("密码"), "correct-password")
+    await user.click(screen.getByRole("button", { name: "登 录" }))
+    await user.click(screen.getByRole("button", { name: "取消验证" }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "请完成人机验证" })).toBeNull()
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/auth/login-intent")
   })
 })

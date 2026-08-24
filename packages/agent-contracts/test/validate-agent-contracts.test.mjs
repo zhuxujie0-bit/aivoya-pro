@@ -238,18 +238,18 @@ test("rejects undeclared handoff targets", async () => {
   })
 })
 
-test("rejects outreach-ready qualification when a hard threshold fails", async () => {
+test("rejects qualification hard-gate tampering", async () => {
   await withContractCopy(async (root) => {
     await replace(
       root,
       "agents/zhiyin/skills/qualify-buyer/fixtures/success.json",
-      '"contact_confidence": 76',
-      '"contact_confidence": 59',
+      '"key": "contact_confidence",\n            "passed": true,\n            "required": 60,\n            "actual": 100',
+      '"key": "contact_confidence",\n            "passed": true,\n            "required": 60,\n            "actual": 59',
     )
 
     await assert.rejects(
       validateAgentContracts({ root }),
-      /FIXTURE_SCHEMA_INVALID.*qualify-buyer.*contact_confidence/,
+      /FIXTURE_SEMANTIC_INVALID.*qualify-buyer.*qualification fingerprints/,
     )
   })
 })

@@ -15,9 +15,10 @@ const password = 'development-login-password'
 const invalidCredentials = {
   code: 'AUTH_INVALID_CREDENTIALS',
 }
+const authLoginKeyPrefix = `aivoya:test:dev-login:${randomUUID()}`
 
 function config(appEnv: NodeConfig['appEnv'], devLoginEnabled: boolean): NodeConfig {
-  return loadNodeConfig({
+  const loaded = loadNodeConfig({
     NODE_ENV: 'test',
     APP_ENV: appEnv,
     APP_VERSION: 'test',
@@ -27,6 +28,15 @@ function config(appEnv: NodeConfig['appEnv'], devLoginEnabled: boolean): NodeCon
     DEV_LOGIN_ENABLED: String(devLoginEnabled),
     LOG_LEVEL: 'error',
   }, 'api')
+  return {
+    ...loaded,
+    authLoginAbuse: {
+      ...loaded.authLoginAbuse,
+      keyPrefix: authLoginKeyPrefix,
+      ipShortMaxAttempts: 10_000,
+      ipLongMaxAttempts: 100_000,
+    },
+  }
 }
 
 async function createApi(
@@ -76,6 +86,7 @@ describe('development login', () => {
     readonly tenantStatus?: 'ACTIVE' | 'SUSPENDED'
     readonly membershipStatus?: 'ACTIVE' | 'SUSPENDED'
     readonly memberships?: number
+    readonly formalCredential?: boolean
   } = {}) {
     const suffix = randomUUID()
     const user = await admin.user.create({
@@ -106,6 +117,11 @@ describe('development login', () => {
         return { membership, tenant }
       }),
     )
+    if (options.formalCredential) {
+      await admin.passwordCredential.create({
+        data: { userId: user.id, passwordHash: credentialHash },
+      })
+    }
     return { user, memberships }
   }
 
@@ -117,14 +133,24 @@ describe('development login', () => {
   })
 
   it('registers the real password login route in production', async () => {
-    const identity = await createIdentity()
+    const identity = await createIdentity({ formalCredential: true })
 
     const response = await request(productionApp.getHttpServer())
       .post('/api/v1/auth/login')
-      .send({ email: identity.user.emailNormalized, password, remember: true })
+      .send({ email: identity.user.emailNormalized, password, remember: false })
       .expect(204)
 
     expect(response.headers['set-cookie']?.[0]).toMatch(/^aivoya_session=/)
+  })
+
+  it('does not use the development credential for the formal production login', async () => {
+    const identity = await createIdentity()
+
+    await request(productionApp.getHttpServer())
+      .post('/api/v1/auth/login')
+      .send({ email: identity.user.emailNormalized, password })
+      .expect(401)
+      .expect(invalidCredentials)
   })
 
   it.each([

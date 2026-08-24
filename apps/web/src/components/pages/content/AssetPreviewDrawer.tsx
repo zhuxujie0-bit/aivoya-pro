@@ -2,6 +2,7 @@
  * 资产预览 Drawer（content.md §4，右侧 720px）：
  * 大预览 → 元信息表 → 性能卡（mini 柱图近 30 天）→ 证据溯源链 → 底部操作。
  */
+import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import { Archive, Pencil, Play, Send } from 'lucide-react'
@@ -23,11 +24,33 @@ interface AssetPreviewDrawerProps {
   asset: ContentAsset | null
   onClose: () => void
   onToast: (msg: string) => void
+  /** 重命名资产标题(真实:回写列表) */
+  onRename?: (asset: ContentAsset, newTitle: string) => void
+  /** 归档资产(真实:移出列表可撤销) */
+  onArchive?: (asset: ContentAsset) => void
 }
 
-export function AssetPreviewDrawer({ asset, onClose, onToast }: AssetPreviewDrawerProps) {
+export function AssetPreviewDrawer({ asset, onClose, onToast, onRename, onArchive }: AssetPreviewDrawerProps) {
   const navigate = useNavigate()
   const product = asset?.productId ? PRODUCTS.find((p) => p.id === asset.productId) : undefined
+  const [editing, setEditing] = useState(false)
+  const [draftTitle, setDraftTitle] = useState('')
+
+  const startEdit = () => {
+    if (!asset) return
+    setDraftTitle(asset.title)
+    setEditing(true)
+  }
+
+  const saveEdit = () => {
+    if (!asset) return
+    const title = draftTitle.trim()
+    if (title && title !== asset.title) {
+      onRename?.(asset, title)
+      onToast(`已重命名为「${title}」`)
+    }
+    setEditing(false)
+  }
 
   return (
     <Sheet open={asset !== null} onOpenChange={(o) => !o && onClose()}>
@@ -132,11 +155,25 @@ export function AssetPreviewDrawer({ asset, onClose, onToast }: AssetPreviewDraw
                 <Send size={14} className="mr-1.5" />
                 用于新活动
               </Button>
-              <Button variant="outline" className="cursor-pointer" onClick={() => onToast(`已打开「${asset.title}」编辑器（演示）`)}>
-                <Pencil size={14} className="mr-1.5" />
-                编辑
-              </Button>
-              <Button variant="ghost" className="cursor-pointer text-sand-500" onClick={() => { onClose(); onToast(`已归档「${asset.title}」 · 4 秒内可撤销`) }}>
+              {editing ? (
+                <>
+                  <input
+                    autoFocus
+                    value={draftTitle}
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') saveEdit() }}
+                    className="h-9 flex-1 rounded-md border border-sand-300 px-3 text-body-sm outline-none focus:border-pine-500"
+                  />
+                  <Button variant="outline" size="sm" className="cursor-pointer" onClick={saveEdit}>保存</Button>
+                  <Button variant="ghost" size="sm" className="cursor-pointer" onClick={() => setEditing(false)}>取消</Button>
+                </>
+              ) : (
+                <Button variant="outline" className="cursor-pointer" onClick={startEdit}>
+                  <Pencil size={14} className="mr-1.5" />
+                  编辑
+                </Button>
+              )}
+              <Button variant="ghost" className="cursor-pointer text-sand-500" onClick={() => { const a = asset; onClose(); if (a) onArchive?.(a) }}>
                 <Archive size={14} className="mr-1.5" />
                 归档
               </Button>

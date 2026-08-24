@@ -1361,15 +1361,15 @@ function gitRefExists(ref, cwd) {
 }
 
 // Base ref resolution order: an explicit PHASE_ONE_BASE_REF is used as-is;
-// otherwise the legacy default branch when it still resolves; otherwise the
-// fork point of the current branch with the repository trunk (main, then
-// origin/main). Falling back to a full-history scan is not an option:
+// otherwise use the fork point of the current branch with the repository
+// trunk (origin/main, then main), and only then try the legacy default branch.
+// A stale local legacy branch must not make already-landed Web changes look
+// new on every modern branch. Falling back to a full-history scan is not an option:
 // WEB_SOURCE_CHANGE gates the frozen Web source tree, so an over-wide base
 // flags every file. When nothing resolves, fail closed.
 export function resolvePhaseOneBaseRef(cwd = process.cwd(), envBaseRef = process.env.PHASE_ONE_BASE_REF) {
   if (envBaseRef) return envBaseRef
-  if (gitRefExists(LEGACY_PHASE_ONE_BASE_REF, cwd)) return LEGACY_PHASE_ONE_BASE_REF
-  for (const trunk of ['main', 'origin/main']) {
+  for (const trunk of ['origin/main', 'main']) {
     try {
       const forkPoint = execFileSync('git', ['merge-base', 'HEAD', trunk], {
         cwd,
@@ -1381,6 +1381,7 @@ export function resolvePhaseOneBaseRef(cwd = process.cwd(), envBaseRef = process
       // trunk ref unavailable; try the next candidate
     }
   }
+  if (gitRefExists(LEGACY_PHASE_ONE_BASE_REF, cwd)) return LEGACY_PHASE_ONE_BASE_REF
   throw new Error('SECURITY_BASE_REF_INVALID')
 }
 

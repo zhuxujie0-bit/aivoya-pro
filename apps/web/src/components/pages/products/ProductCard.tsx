@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
-import { Braces, ChevronRight, Clock, Sparkles } from 'lucide-react'
+import { Braces, ChevronRight, Clock, Sparkles, Trash2 } from 'lucide-react'
 import type { ProductProfile } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { DIMENSIONS, DIMENSION_SCORES, PRODUCT_UPDATED_AT, type DimensionKey } from './data'
@@ -18,11 +18,13 @@ interface ProductCardProps {
   updatedAtLabel?: string
   /** 析微分析产品徽标（本次分析新增） */
   analyzedTag?: boolean
+  /** 传入则显示删除按钮（仅析微分析产品用；mock 产品是内置演示数据不可删） */
+  onDelete?: () => void
 }
 
 /** 产品知识档案卡（products.md A2：封面 + 统计行 + mini 雷达 + 七维完成度 + 操作） */
 export function ProductCard({
-  product, index, serviceTag = false, scores: scoresProp, updatedAtLabel, analyzedTag = false,
+  product, index, serviceTag = false, scores: scoresProp, updatedAtLabel, analyzedTag = false, onDelete,
 }: ProductCardProps) {
   const navigate = useNavigate()
   const scores = scoresProp ?? DIMENSION_SCORES[product.id] ?? DIMENSION_SCORES.gear
@@ -63,7 +65,7 @@ export function ProductCard({
       </div>
 
       <div className="p-4">
-        {/* ① 统计行 */}
+        {/* ① 统计行（+ 删除按钮：仅析微分析产品显示） */}
         <div className="flex items-center gap-3 text-caption text-sand-600">
           <span className="inline-flex items-center gap-1">
             <Braces size={12} className="text-sand-400" />
@@ -73,6 +75,20 @@ export function ProductCard({
             <Clock size={12} className="text-sand-400" />
             {updatedAt}更新
           </span>
+          {onDelete && (
+            <button
+              type="button"
+              aria-label={`删除 ${product.name}`}
+              title="删除此档案"
+              onClick={(e) => {
+                e.stopPropagation()
+                onDelete()
+              }}
+              className="ml-auto flex h-7 w-7 items-center justify-center rounded-md text-sand-400 transition-colors duration-fast hover:bg-red-50 hover:text-red-600"
+            >
+              <Trash2 size={14} />
+            </button>
+          )}
         </div>
 
         {/* ② mini 雷达 + 七维完成度 */}

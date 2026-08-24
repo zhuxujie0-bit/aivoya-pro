@@ -8,7 +8,8 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { PageHeader, SectionCard, WorldMapPanel } from '@/components/shared'
-import { CURRENT_USER, KPI, fmtNum } from '@/data/mock'
+import { CURRENT_USER, KPI, TENANT, fmtNum } from '@/data/mock'
+import { getSession } from '@/lib/team/session'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -44,6 +45,7 @@ function Section({ i, className, children }: { i: number; className?: string; ch
 
 export default function Dashboard() {
   const navigate = useNavigate()
+  const currentUserName = getSession()?.displayName ?? CURRENT_USER.name
   const [range, setRange] = useState('30d')
   const [compare, setCompare] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -56,13 +58,54 @@ export default function Dashboard() {
     window.setTimeout(() => setRefreshing(false), 250)
   }
 
+  /** 导出周报(真实):生成 HTML 周报文件并下载到本地 */
   const exportReport = () => {
     if (exporting) return
     setExporting(true)
-    window.setTimeout(() => {
+    try {
+      const now = new Date()
+      const dateStr = now.toISOString().slice(0, 10)
+      const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>Aivoya 增长周报 ${dateStr}</title>
+<style>body{font-family:-apple-system,"PingFang SC",sans-serif;max-width:720px;margin:40px auto;padding:0 24px;color:#1a1a1a;line-height:1.8}h1{font-size:22px;border-bottom:2px solid #265947;padding-bottom:10px}h2{font-size:16px;color:#265947;margin-top:28px}table{border-collapse:collapse;width:100%;font-size:14px}td{border:1px solid #ddd;padding:8px 10px}td:first-child{background:#f6f9f7;font-weight:600;width:40%}.meta{color:#888;font-size:12px}</style></head><body>
+<h1>Aivoya 增长周报</h1>
+<p class="meta">生成时间:${now.toLocaleString('zh-CN')} · 统计范围:${range === 'today' ? '今天' : range === '7d' ? '近 7 天' : range === '30d' ? '近 30 天' : '近 90 天'} · ${TENANT.name}</p>
+<h2>核心指标</h2>
+<table>
+<tr><td>累计发现客户</td><td>${KPI.discovered.value.toLocaleString()}(较上月 +${KPI.discovered.delta}%)</td></tr>
+<tr><td>已验证线索</td><td>${KPI.verified.value.toLocaleString()}(通过率 ${KPI.verified.passRate}%)</td></tr>
+<tr><td>本月触达</td><td>${KPI.reached.value.toLocaleString()}(Email ${KPI.reached.byChannel.email} / LinkedIn ${KPI.reached.byChannel.linkedin} / WhatsApp ${KPI.reached.byChannel.whatsapp})</td></tr>
+<tr><td>打开率</td><td>${KPI.openRate.value}%(+${KPI.openRate.delta}pt)</td></tr>
+<tr><td>综合回复率</td><td>${KPI.replyRate.value}%(+${KPI.replyRate.delta}pt)</td></tr>
+<tr><td>活跃询盘</td><td>${KPI.inquiries.value}(本月 +${KPI.inquiries.delta})</td></tr>
+<tr><td>本月成交</td><td>$${KPI.deals.amount.toLocaleString()} · ${KPI.deals.count} 笔(+${KPI.deals.delta}%)</td></tr>
+<tr><td>覆盖市场</td><td>${KPI.markets.value} 个国家/地区</td></tr>
+</table>
+<h2>AI Agent 执行</h2>
+<table>
+<tr><td>今日执行任务</td><td>${KPI.agent.tasksToday.toLocaleString()} 次</td></tr>
+<tr><td>任务成功率</td><td>${KPI.agent.successRate}%</td></tr>
+<tr><td>平均耗时</td><td>${KPI.agent.avgDuration}s</td></tr>
+<tr><td>待人工审核</td><td>${KPI.agent.pendingReview} 条</td></tr>
+</table>
+<h2>内容资产</h2>
+<table>
+<tr><td>总量</td><td>${KPI.content.total} 份(文案 ${KPI.content.copy} / 图片 ${KPI.content.image} / 海报 ${KPI.content.poster} / 视频 ${KPI.content.video} / 数字人 ${KPI.content.digitalHuman})</td></tr>
+</table>
+<p class="meta">本报告由 Aivoya GROWTH OS 自动生成</p>
+</body></html>`
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `Aivoya增长周报_${dateStr}.html`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+      toast.success('周报已生成并下载', { description: `Aivoya增长周报_${dateStr}.html` })
+    } finally {
       setExporting(false)
-      toast.success('周报已生成并发送至邮箱', { description: 'zhangrui@jingcheng-auto.com' })
-    }, 1000)
+    }
   }
 
   return (
@@ -77,7 +120,7 @@ export default function Dashboard() {
       >
         <PageHeader
           title="增长工作台"
-          description={`早安，${CURRENT_USER.name} · 今天 AI Agent 已执行 ${fmtNum(KPI.agent.tasksToday)} 次任务，${KPI.agent.pendingReview} 条内容等待你的授权`}
+          description={`早安，${currentUserName} · 今天 AI Agent 已执行 ${fmtNum(KPI.agent.tasksToday)} 次任务，${KPI.agent.pendingReview} 条内容等待你的授权`}
           actions={
             <>
               <Select value={range} onValueChange={onRangeChange}>

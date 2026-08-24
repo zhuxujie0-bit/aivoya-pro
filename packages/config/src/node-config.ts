@@ -21,6 +21,24 @@ export interface SmtpSettings {
   readonly secure: boolean
 }
 
+export interface AuthLoginAbuseConfig {
+  readonly keyPrefix: string
+  readonly hmacSecret: string | undefined
+  readonly globalMaxAttempts: number
+  readonly globalWindowSeconds: number
+  readonly ipShortMaxAttempts: number
+  readonly ipShortWindowSeconds: number
+  readonly ipLongMaxAttempts: number
+  readonly ipLongWindowSeconds: number
+  readonly identityMaxFailures: number
+  readonly identityWindowSeconds: number
+  readonly localArgon2MaxActive: number
+  readonly localArgon2MaxWaiting: number
+  readonly localArgon2MaxWaitMs: number
+  readonly globalArgon2MaxActive: number
+  readonly globalArgon2LeaseSeconds: number
+}
+
 export function loadSmtpSettings(env: NodeJS.ProcessEnv): SmtpSettings {
   const parsed = SmtpInputSchema.parse(env)
   return { host: parsed.SMTP_HOST, port: parsed.SMTP_PORT, secure: parsed.SMTP_SECURE }
@@ -42,6 +60,7 @@ export interface NodeConfig {
   readonly s3HealthUrl: string | undefined
   readonly mailpitHealthUrl: string | undefined
   readonly smtp: SmtpSettings
+  readonly authLoginAbuse: AuthLoginAbuseConfig
   readonly storage: Readonly<{
     enabled: boolean
     endpoint: string | undefined
@@ -107,6 +126,20 @@ const EnvironmentInputSchema = z.object({
   WEB_ORIGIN: z.string().url(),
   DEV_LOGIN_ENABLED: z.stringbool().default(false),
   TRUST_PROXY: z.stringbool().default(false),
+  AUTH_LOGIN_HMAC_SECRET: z.string().min(32).optional(),
+  AUTH_LOGIN_GLOBAL_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(100_000).default(600),
+  AUTH_LOGIN_GLOBAL_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86_400).default(300),
+  AUTH_LOGIN_IP_SHORT_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10_000).default(20),
+  AUTH_LOGIN_IP_SHORT_WINDOW_SECONDS: z.coerce.number().int().min(1).max(86_400).default(60),
+  AUTH_LOGIN_IP_LONG_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(100_000).default(100),
+  AUTH_LOGIN_IP_LONG_WINDOW_SECONDS: z.coerce.number().int().min(1).max(604_800).default(900),
+  AUTH_LOGIN_IDENTITY_MAX_FAILURES: z.coerce.number().int().min(1).max(10_000).default(8),
+  AUTH_LOGIN_IDENTITY_WINDOW_SECONDS: z.coerce.number().int().min(1).max(604_800).default(900),
+  AUTH_LOGIN_LOCAL_ARGON2_MAX_ACTIVE: z.coerce.number().int().min(1).max(64).default(2),
+  AUTH_LOGIN_LOCAL_ARGON2_MAX_WAITING: z.coerce.number().int().min(1).max(256).default(8),
+  AUTH_LOGIN_LOCAL_ARGON2_MAX_WAIT_MS: z.coerce.number().int().min(1).max(60_000).default(1_000),
+  AUTH_LOGIN_GLOBAL_ARGON2_MAX_ACTIVE: z.coerce.number().int().min(1).max(128).default(4),
+  AUTH_LOGIN_GLOBAL_ARGON2_LEASE_SECONDS: z.coerce.number().int().min(1).max(300).default(30),
   LOG_LEVEL: z.enum(['trace', 'debug', 'info', 'warn', 'error', 'fatal']).default('info'),
   SENTRY_DSN: z.string().url().optional(),
   SENTRY_ENVIRONMENT: z.string().min(1).optional(),
@@ -223,6 +256,9 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
   if (parsed.APP_ENV === 'production' && parsed.MEMORY_ENABLED && !parsed.HINDSIGHT_API_TOKEN) {
     throw new Error('HINDSIGHT_API_TOKEN required for production memory')
   }
+  if (parsed.NODE_ENV === 'production' && parsed.APP_ENV === 'production' && !parsed.AUTH_LOGIN_HMAC_SECRET) {
+    throw new Error('AUTH_LOGIN_HMAC_SECRET required in production')
+  }
 
   const reliability: NodeConfig['reliability'] = {
     bullmqPrefix: parsed.BULLMQ_PREFIX ?? `aivoya:${parsed.APP_ENV}`,
@@ -275,6 +311,23 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
     s3HealthUrl: parsed.S3_ENDPOINT ? new URL('/minio/health/live', parsed.S3_ENDPOINT).toString() : undefined,
     mailpitHealthUrl: parsed.MAILPIT_HEALTH_URL,
     smtp: { host: parsed.SMTP_HOST, port: parsed.SMTP_PORT, secure: parsed.SMTP_SECURE },
+    authLoginAbuse: {
+      keyPrefix: `aivoya:${parsed.APP_ENV}:auth-login:v1`,
+      hmacSecret: parsed.AUTH_LOGIN_HMAC_SECRET,
+      globalMaxAttempts: parsed.AUTH_LOGIN_GLOBAL_MAX_ATTEMPTS,
+      globalWindowSeconds: parsed.AUTH_LOGIN_GLOBAL_WINDOW_SECONDS,
+      ipShortMaxAttempts: parsed.AUTH_LOGIN_IP_SHORT_MAX_ATTEMPTS,
+      ipShortWindowSeconds: parsed.AUTH_LOGIN_IP_SHORT_WINDOW_SECONDS,
+      ipLongMaxAttempts: parsed.AUTH_LOGIN_IP_LONG_MAX_ATTEMPTS,
+      ipLongWindowSeconds: parsed.AUTH_LOGIN_IP_LONG_WINDOW_SECONDS,
+      identityMaxFailures: parsed.AUTH_LOGIN_IDENTITY_MAX_FAILURES,
+      identityWindowSeconds: parsed.AUTH_LOGIN_IDENTITY_WINDOW_SECONDS,
+      localArgon2MaxActive: parsed.AUTH_LOGIN_LOCAL_ARGON2_MAX_ACTIVE,
+      localArgon2MaxWaiting: parsed.AUTH_LOGIN_LOCAL_ARGON2_MAX_WAITING,
+      localArgon2MaxWaitMs: parsed.AUTH_LOGIN_LOCAL_ARGON2_MAX_WAIT_MS,
+      globalArgon2MaxActive: parsed.AUTH_LOGIN_GLOBAL_ARGON2_MAX_ACTIVE,
+      globalArgon2LeaseSeconds: parsed.AUTH_LOGIN_GLOBAL_ARGON2_LEASE_SECONDS,
+    },
     storage: {
       enabled: parsed.PHASE_ONE_ENABLED,
       endpoint: parsed.S3_ENDPOINT,

@@ -68,6 +68,46 @@ describe("media client", () => {
     if (!rejected.ok) expect(rejected.error.message).toContain("缺少必填字段")
   })
 
+  it("passes referenceImage through into the job request body", async () => {
+    let body: Record<string, unknown> | undefined
+    const result = await createMediaJob(
+      {
+        type: "poster",
+        productId: "analyzed-1",
+        channel: "email",
+        market: "德国",
+        role: "采购负责人",
+        referenceImage: "data:image/jpeg;base64,REFIMG",
+      },
+      {
+        apiBaseUrl: "",
+        fetch: async (_url, init) => {
+          body = JSON.parse(String(init?.body)) as Record<string, unknown>
+          return new Response(JSON.stringify({ ok: true, jobId: "media-ref" }))
+        },
+      },
+    )
+
+    expect(result.ok && result.jobId).toBe("media-ref")
+    expect(body?.referenceImage).toBe("data:image/jpeg;base64,REFIMG")
+  })
+
+  it("omits referenceImage from the request body when not provided", async () => {
+    let body: Record<string, unknown> | undefined
+    await createMediaJob(
+      { type: "poster", productId: "gear", channel: "email", market: "德国", role: "采购负责人" },
+      {
+        apiBaseUrl: "",
+        fetch: async (_url, init) => {
+          body = JSON.parse(String(init?.body)) as Record<string, unknown>
+          return new Response(JSON.stringify({ ok: true, jobId: "media-2" }))
+        },
+      },
+    )
+
+    expect(body && "referenceImage" in body).toBe(false)
+  })
+
   it("polls the job endpoint with GET and returns status payloads", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = []
     const pending = await getMediaJob("media-1", {

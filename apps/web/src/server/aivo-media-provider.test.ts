@@ -21,7 +21,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("live provider", () => {
-  it("createJob sends exact headers and snake_case body, and maps the 202 response", async () => {
+  it("createJob sends the AIVO V1 image-job request and maps the 202 response", async () => {
     const provider = liveProvider((url, init) => {
       expect(url).toBe("https://aivo.example.com/api/v1/media/image-jobs")
       expect(init?.method).toBe("POST")
@@ -43,7 +43,7 @@ describe("live provider", () => {
         },
       })
       return jsonResponse(
-        { id: "amj_01JPOSTER", state: "queued", operation: "poster", status_url: "/api/v1/media/jobs/amj_01JPOSTER" },
+        { id: "amj_01JPOSTER", state: "queued", operation: "poster", statusUrl: "/api/v1/media/jobs/amj_01JPOSTER" },
         202,
       )
     })

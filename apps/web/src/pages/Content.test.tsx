@@ -6,6 +6,9 @@ import { MemoryRouter } from 'react-router'
 import Content from './Content'
 import { PRODUCTS } from '@/data/mock'
 import type { MediaAssetDto } from '@/lib/media/client'
+import {
+  addAnalyzedProduct, removeAnalyzedProduct, EMPTY_KNOWLEDGE, type AnalyzedProduct,
+} from '@/lib/products/analyzed-store'
 
 vi.mock('framer-motion', async () => {
   const React = await import('react')
@@ -44,12 +47,30 @@ function dto(id: string, productId: string | null): MediaAssetDto {
   }
 }
 
-/** gear×2, busbar×1（外加 client 注入的 demo 海报 productId=battery-busbar→未归类） */
+/** gear×2, busbar×1（client 的 demo 注入只在空列表时发生，这里不会触发） */
 const SERVER_ASSETS: MediaAssetDto[] = [
   dto('g1', 'gear'),
   dto('g2', 'gear'),
   dto('bb1', 'busbar'),
 ]
+
+const seededAnalyzed: string[] = []
+
+/** 向析微分析产品仓库塞一条记录（afterEach 统一清理） */
+function seedAnalyzed(id: string, productName: string) {
+  const record: AnalyzedProduct = {
+    id,
+    productName,
+    confidence: 90,
+    summary: '',
+    knowledge: EMPTY_KNOWLEDGE,
+    knowledgeCount: 0,
+    fileName: 'seed.png',
+    analyzedAt: '2025-01-01T00:00:00.000Z',
+  }
+  addAnalyzedProduct(record)
+  seededAnalyzed.push(id)
+}
 
 beforeEach(() => {
   vi.stubEnv('VITE_API_BASE_URL', '')
@@ -58,6 +79,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  while (seededAnalyzed.length > 0) removeAnalyzedProduct(seededAnalyzed.pop()!)
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
   vi.clearAllMocks()
@@ -137,14 +159,70 @@ describe('Content 产品文件夹视图（集成）', () => {
     await waitFor(() => expect(screen.getByText('没有匹配的内容资产')).toBeTruthy())
   })
 
-  it('存在未知 productId -> 归入未归类文件夹，不崩溃', async () => {
+  it('未知 productId -> 生成自己的动态文件夹（原始 id 作标签），不再归入未归类', async () => {
     // 直接在服务端数据里放一条未知 productId 的资产（不依赖 client 的演示注入，
     // 注入只在空列表时发生）
     vi.mocked(fetch).mockImplementation(async () =>
       json({ ok: true, assets: [...SERVER_ASSETS, dto('x1', 'unknown-product')] }))
     await renderContent()
+    expect(screen.queryByTitle('未归类')).toBeNull()
+    expect(screen.getByTitle('unknown-product')).toBeTruthy()
+    expect(folderCount('unknown-product')).toBe(1)
+
+    // 点击后网格只剩该资产，chip 标签回退为原始 id（文件夹 + chip 至少 2 处出现）
+    fireEvent.click(screen.getByTitle('unknown-product'))
+    await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
+    expect(screen.getByText('资产标题-x1')).toBeTruthy()
+    expect(screen.getAllByText('unknown-product').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('productId 为空 -> 归入未归类文件夹，点击后网格只剩未归类资产，chip 显示「未归类」', async () => {
+    vi.mocked(fetch).mockImplementation(async () =>
+      json({ ok: true, assets: [...SERVER_ASSETS, dto('n1', null)] }))
+    await renderContent()
     expect(screen.getByTitle('未归类')).toBeTruthy()
-    expect(folderCount('未归类')).toBeGreaterThanOrEqual(1)
+    expect(folderCount('未归类')).toBe(1)
+
+    fireEvent.click(screen.getByTitle('未归类'))
+    await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
+    expect(screen.queryByText('资产标题-bb1')).toBeNull()
+    expect(screen.getByText('资产标题-n1')).toBeTruthy()
+    // chip 也显示「未归类」（文件夹 + chip 至少 2 处）
+    expect(screen.getAllByText('未归类').length).toBeGreaterThanOrEqual(2)
+
+    // 再次点击取消筛选
+    fireEvent.click(screen.getByTitle('未归类'))
+    await waitFor(() => expect(screen.getByText('资产标题-g1')).toBeTruthy())
+  })
+
+  it('回归：同一析微分析 productId 多张资产聚成一个文件夹，标签用 productName 且计数正确', async () => {
+    seedAnalyzed('analyzed-battery', '析微-电池铜排')
+    vi.mocked(fetch).mockImplementation(async () =>
+      json({ ok: true, assets: [dto('a1', 'analyzed-battery'), dto('a2', 'analyzed-battery'), dto('g1', 'gear')] }))
+    render(<MemoryRouter><Content /></MemoryRouter>)
+    await waitFor(() => expect(screen.getByTitle('析微-电池铜排')).toBeTruthy())
+
+    // 聚成一个文件夹，计数 = 2，不落入未归类
+    expect(screen.getAllByTitle('析微-电池铜排')).toHaveLength(1)
+    expect(folderCount('析微-电池铜排')).toBe(2)
+    expect(screen.queryByTitle('未归类')).toBeNull()
+
+    // 点击后网格只剩该产品资产；chip 标签解析为 productName（文件夹 + chip 至少 2 处）
+    fireEvent.click(screen.getByTitle('析微-电池铜排'))
+    await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
+    expect(screen.getByText('资产标题-a1')).toBeTruthy()
+    expect(screen.getByText('资产标题-a2')).toBeTruthy()
+    expect(screen.getAllByText('析微-电池铜排').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('chip 标签优先级：mock PRODUCTS 名称优先于析微分析产品', async () => {
+    // 析微分析仓库里存在与 mock id 冲突的记录时，仍显示 PRODUCTS 名称
+    seedAnalyzed('busbar', '假铜排名称')
+    await renderContent()
+    fireEvent.click(screen.getByTitle(busbarName))
+    await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
+    expect(screen.getAllByText(busbarName).length).toBeGreaterThanOrEqual(1)
+    expect(screen.queryByText('假铜排名称')).toBeNull()
   })
 
   it('快速连续点击不同文件夹 -> 最终筛选到最后点的那个', async () => {

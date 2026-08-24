@@ -12,6 +12,7 @@ import { ChannelIcon } from '@/components/shared'
 import { createMediaJob, getMediaJob, type MediaAssetDto, type MediaJobType } from '@/lib/media/client'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { MARKET_LANGUAGE } from './mapMediaAsset'
+import { ContactInfoInput, rememberContactInfo } from './ContactInfoInput'
 
 export type GenerateType = '营销文案' | '海报' | '产品图' | '视频脚本' | '数字人视频'
 
@@ -53,6 +54,7 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
   const [channel, setChannel] = useState('email')
   const [market, setMarket] = useState('德国')
   const [role, setRole] = useState('采购负责人')
+  const [contactInfo, setContactInfo] = useState('')
   const [phase, setPhase] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
   const [result, setResult] = useState<MediaAssetDto | null>(null)
   const [errorMessage, setErrorMessage] = useState('')
@@ -93,9 +95,19 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
     setPhase('loading')
     setResult(null)
     setErrorMessage('')
-    const created = await createMediaJob({ type: apiType, productId: product, channel, market, role })
+    const trimmedContactInfo = contactInfo.trim()
+    const created = await createMediaJob({
+      type: apiType,
+      productId: product,
+      channel,
+      market,
+      role,
+      ...(trimmedContactInfo ? { contactInfo: trimmedContactInfo } : {}),
+      ...(referenceImage ? { referenceImage } : {}),
+    })
     if (runId !== runRef.current) return
     if (!created.ok) return fail(created.error.message)
+    if (trimmedContactInfo) rememberContactInfo(trimmedContactInfo)
     void poll(created.jobId, runId, 1)
   }
 
@@ -110,6 +122,8 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
     ...PRODUCTS.map((p) => ({ id: p.id, name: p.name, analyzed: false })),
   ]
   const productName = productOptions.find((p) => p.id === product)?.name ?? ''
+  // 选中的产品是析微分析产品且有上传原图缩略图时，把原图作为图生图锚点传给后端
+  const referenceImage = analyzedProducts.find((a) => a.id === product)?.thumbnailDataUrl
   const isImageResult = result?.type === 'poster' || result?.type === 'product_image'
   const resultParagraphs = result?.textContent?.split('\n').map((l) => l.trim()).filter(Boolean) ?? []
 
@@ -127,34 +141,36 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {/* 左：配置 */}
           <div className="space-y-3.5">
-            <div>
-              <p className="mb-1.5 text-caption text-sand-600">选择产品</p>
-              <Select value={product} onValueChange={(v) => { setProduct(v); reset() }}>
-                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {productOptions.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.analyzed ? `${p.name} · 本次分析` : p.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div>
-              <p className="mb-1.5 text-caption text-sand-600">投放渠道</p>
-              <Select value={channel} onValueChange={(v) => { setChannel(v); reset() }}>
-                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {Object.values(CHANNEL_MAP).map((c) => (
-                    <SelectItem key={c.key} value={c.key}>
-                      <span className="flex items-center gap-2">
-                        <ChannelIcon channel={c.key} size={13} />
-                        {c.label}
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <p className="mb-1.5 text-caption text-sand-600">选择产品</p>
+                <Select value={product} onValueChange={(v) => { setProduct(v); reset() }}>
+                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {productOptions.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.analyzed ? `${p.name} · 本次分析` : p.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div>
+                <p className="mb-1.5 text-caption text-sand-600">投放渠道</p>
+                <Select value={channel} onValueChange={(v) => { setChannel(v); reset() }}>
+                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {Object.values(CHANNEL_MAP).map((c) => (
+                      <SelectItem key={c.key} value={c.key}>
+                        <span className="flex items-center gap-2">
+                          <ChannelIcon channel={c.key} size={13} />
+                          {c.label}
+                        </span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -182,8 +198,17 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
               </div>
             </div>
             {(apiType === 'poster' || apiType === 'product_image') && (
-              <p className="text-caption leading-5 text-sand-500">
-                画面文案语言：{MARKET_LANGUAGE[market] ?? '由 AI 按市场自动决定'}
+              <div className="w-full">
+                <p className="mb-1.5 text-caption text-sand-600">联系方式</p>
+                <ContactInfoInput value={contactInfo} onChange={setContactInfo} />
+                <p className="mt-1 text-caption leading-5 text-sand-500">
+                  画面文案语言：{MARKET_LANGUAGE[market] ?? '由 AI 按市场自动决定'}
+                </p>
+              </div>
+            )}
+            {referenceImage && (
+              <p className="flex items-center gap-1.5 rounded-md bg-pine-50 px-2.5 py-1.5 text-caption leading-5 text-pine-700">
+                🔒 将基于上传原图生成，产品外观保持一致
               </p>
             )}
             <Button

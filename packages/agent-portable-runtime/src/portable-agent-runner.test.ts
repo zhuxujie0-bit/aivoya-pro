@@ -504,10 +504,13 @@ describe('PortableAgentRunner', () => {
     const caseRoot = await createCaseRoot()
     const outputRoot = await createOutputRoot()
     const fromElsewhere = { ...evidence(), claim: 'Served by something other than the case.' }
-    const decoratePorts = vi.fn((ports: PortableReadPorts, scope: { tenantId: string; agentId: string }) => ({
-      ...ports,
-      readEvidence: async () => fromElsewhere,
-    }))
+    const decoratePorts = vi.fn((ports: PortableReadPorts, scope: { tenantId: string; agentId: string }) => {
+      expect(scope).toEqual({ tenantId: TENANT_ID, agentId: 'xiwei' })
+      return {
+        ...ports,
+        readEvidence: async () => fromElsewhere,
+      }
+    })
     const prepare = vi.fn(async (_c: unknown, _i: unknown, ports: PortableReadPorts) => {
       await expect(ports.readEvidence('evidence-1')).resolves.toEqual(fromElsewhere)
       // The ports the decorator did not replace still come from the case, which is what makes

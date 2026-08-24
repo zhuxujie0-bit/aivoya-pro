@@ -1254,6 +1254,64 @@ export function validateLieyingVerifyInputSemantics(skillId, input) {
   return issues
 }
 
+/**
+ * Public boundary checks shared by the two Lieying P2 Skills. The JSON Schema
+ * owns shape; this helper owns the cross-field evidence/handoff invariants so
+ * fixtures and downstream contract tests cannot silently turn a diagnostic
+ * receipt into a production handoff.
+ */
+export function validateLieyingDiscoverEnrichOutputSemantics(skillId, output) {
+  if (skillId !== "lieying/discover-buyers" && skillId !== "lieying/enrich-buyer-contacts") return []
+  const issues = []
+  const envelopeRefs = output?.evidence_refs ?? []
+  const envelopeIds = new Set(envelopeRefs.map((ref) => ref.id))
+  if (new Set(envelopeRefs.map((ref) => ref.id)).size !== envelopeRefs.length) issues.push("duplicate envelope evidence id")
+  if (output.status === "completed") {
+    const expectedHandoff = skillId === "lieying/discover-buyers" ? "lieying/verify-company-identity" : "zhiyin/score-buyer-opportunity"
+    if (JSON.stringify(output.next_handoffs ?? []) !== JSON.stringify([expectedHandoff])) issues.push("completed P2 result handoff intent mismatch")
+    const artifact = output?.data?.artifact
+    if (!artifact || typeof artifact !== "object") issues.push("completed P2 result requires an artifact")
+    const ids = artifact?.evidence_ids ?? []
+    if (!Array.isArray(ids) || ids.length === 0) issues.push("completed P2 artifact must project evidence")
+    if (Array.isArray(ids) && new Set(ids).size !== ids.length) issues.push("duplicate P2 artifact evidence id")
+    for (const id of ids) if (!envelopeIds.has(id)) issues.push(`unresolved P2 artifact evidence id: ${id}`)
+    if (artifact?.tenant_id && envelopeRefs.some((ref) => ref.tenant_id && ref.tenant_id !== artifact.tenant_id)) issues.push("P2 artifact and envelope tenant identity mismatch")
+  } else if (output.status === "needs_review") {
+    if (envelopeRefs.length === 0) issues.push("P2 review result must project diagnostic evidence")
+    if ((output.next_handoffs ?? []).length > 0) issues.push("P2 review result cannot hand off")
+    if (output?.data?.artifact) issues.push("P2 review result cannot carry an authoritative artifact")
+    const diagnosticIds = output?.data?.evidence_ids ?? []
+    if (!Array.isArray(diagnosticIds) || diagnosticIds.length === 0) issues.push("P2 review result must carry non-empty diagnostic evidence ids")
+    for (const id of diagnosticIds) if (!envelopeIds.has(id)) issues.push(`unresolved P2 diagnostic evidence id: ${id}`)
+  } else {
+    if (envelopeRefs.length > 0) issues.push("P2 stopped and failed results cannot project evidence")
+    if ((output.next_handoffs ?? []).length > 0) issues.push("P2 stopped and failed results cannot hand off")
+    const keys = Object.keys(output?.data ?? {})
+    if (keys.some((key) => !["reason_code", "summary", "evidence_ids", "suppression"].includes(key))) issues.push("P2 terminal data cannot carry an artifact")
+  }
+  return issues
+}
+
+export function validateLieyingDiscoverEnrichInputSemantics(skillId, input) {
+  if (skillId !== "lieying/discover-buyers" && skillId !== "lieying/enrich-buyer-contacts") return []
+  const issues = []
+  const data = input?.data ?? {}
+  const identity = skillId === "lieying/discover-buyers" ? data.strategy_artifact : data.verified_company_artifact
+  if (!identity || typeof identity !== "object") return ["P2 input requires a full upstream artifact identity"]
+  const tenantId = identity.tenant_id
+  if (tenantId) {
+    const tenants = new Set((input.evidence_refs ?? []).map((ref) => ref.tenant_id).filter((value) => typeof value === "string"))
+    if ([...tenants].some((value) => value !== tenantId)) issues.push("P2 input artifact and evidence tenant identity mismatch")
+  }
+  const fixtureIds = data.response_fixture_ids
+  if (!Array.isArray(fixtureIds) || fixtureIds.length === 0 || new Set(fixtureIds).size !== fixtureIds.length) issues.push("P2 response fixture IDs must be non-empty and unique")
+  if (skillId === "lieying/enrich-buyer-contacts" && Array.isArray(identity.evidence_ids)) {
+    const declared = new Set((input.evidence_refs ?? []).map((ref) => ref.id))
+    for (const id of identity.evidence_ids) if (!declared.has(id)) issues.push(`unresolved P2 verified evidence id: ${id}`)
+  }
+  return issues
+}
+
 const ZHIYIN_SCORE_SKILL_ID = "zhiyin/score-buyer-opportunity"
 const ZHIYIN_QUALIFY_SKILL_ID = "zhiyin/qualify-buyer"
 const ZHIYIN_SCORE_STOPPED_REASONS = new Set(["no_usable_current_evidence", "critical_evidence_stale"])
@@ -2558,6 +2616,10 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
             }
           }
           const semanticIssues = validateGuanlanOutputSemantics(skillId, fixture, normalizedInput)
+          if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
+        }
+        if (skillId === "lieying/discover-buyers" || skillId === "lieying/enrich-buyer-contacts") {
+          const semanticIssues = validateLieyingDiscoverEnrichOutputSemantics(skillId, fixture)
           if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
         }
         if (skillId === "lieying/verify-company-identity") {

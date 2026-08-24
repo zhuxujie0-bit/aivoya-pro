@@ -1,13 +1,20 @@
 # AIVO 媒体能力 API 目录（供 AIVOYA 接入）
 
-更新日期：2026-08-03
+更新日期：2026-08-19
 
 ## 1. 先说结论
 
 本文件列出两层接口，不能混用：
 
 1. **当前 AIVO 内部路由**：已经被 AIVO 网页使用，但依赖浏览器登录 Cookie、AIVO 用户算力和页面数据结构。它们不能直接暴露给 AIVOYA，也不能把 Fal、OpenAI、Ark、HeyGen 密钥交给 AIVOYA。
-2. **建议封装的 AIVO 服务间 API**：AIVOYA 应调用这一层。统一使用服务间 Token、异步 Job、任务查询和稳定错误码。该层目前处于设计阶段，尚未创建 `/api/v1/media/*` 实现。
+2. **AIVO 服务间 API**：该层已部分部署。AIVOYA 目前通过服务间 Token 调用图片 Job 创建与通用 Job 查询；视频、数字人及其他图像操作尚未接入 AIVOYA，不能把内部网页路由视为已开放的服务能力。
+
+当前已验证的最小边界：
+
+- `POST /api/v1/media/image-jobs`：创建图片任务，AIVOYA 当前仅映射 `poster` 与 `product_image`。
+- `GET /api/v1/media/jobs/:id`：需要服务认证的通用任务查询。
+- AIVOYA 默认 `AIVO_MEDIA_PROVIDER=mock`；生产环境是否切到 `live` 属于部署配置核验项，不能从代码默认值推断。
+- AIVOYA 尚未接入 AIVO 的视频、数字人及其他图片编辑服务间接口。
 
 推荐职责边界：
 

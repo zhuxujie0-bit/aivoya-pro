@@ -40,9 +40,9 @@ export interface AnalyzedProduct {
 /* ============================== 常量 ============================== */
 
 const STORAGE_KEY = 'aivoya.analyzedProducts'
-/** 缩略图最长边（px），控制 localStorage 占用 */
-const THUMB_MAX_EDGE = 256
-const THUMB_JPEG_QUALITY = 0.72
+/** 缩略图最长边（px），控制 localStorage 占用（320px / q0.7 一般 <60KB） */
+const THUMB_MAX_EDGE = 320
+const THUMB_JPEG_QUALITY = 0.7
 
 const EMPTY_KNOWLEDGE: AnalyzedKnowledge = {
   facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [],
@@ -102,19 +102,28 @@ function readStorage(): AnalyzedProduct[] {
   }
 }
 
-function writeStorage(list: AnalyzedProduct[]): void {
-  if (!isBrowser()) return
+function tryWrite(list: AnalyzedProduct[]): boolean {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(list))
+    return true
   } catch {
-    // 配额溢出等：退化为不带缩略图再试一次，尽量不丢分析结果
-    try {
-      const slim = list.map((r) => ({ ...r, thumbnailDataUrl: undefined }))
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(slim))
-    } catch {
-      /* 放弃持久化，仅保留内存态 */
-    }
+    return false
   }
+}
+
+function writeStorage(list: AnalyzedProduct[]): void {
+  if (!isBrowser()) return
+  if (tryWrite(list)) return
+  // 配额溢出：从「最老」的记录开始逐个丢弃缩略图（列表头部为最新），
+  // 尽量保住最新分析产品的封面，而不是像之前那样一次清空全部缩略图。
+  const trimmed = list.map((r) => ({ ...r }))
+  for (let i = trimmed.length - 1; i >= 0; i -= 1) {
+    const record = trimmed[i]
+    if (!record?.thumbnailDataUrl) continue
+    trimmed[i] = { ...record, thumbnailDataUrl: undefined }
+    if (tryWrite(trimmed)) return
+  }
+  // 缩略图全部丢完仍写不进（知识文本本身超限）：放弃持久化，仅保留内存态
 }
 
 /* ============================== 订阅仓库 ============================== */
@@ -181,12 +190,14 @@ export { EMPTY_KNOWLEDGE }
 /* ============================== 缩略图降采样 ============================== */
 
 /**
- * 把图片文件重编码为最长边 ≤256px 的小 JPEG dataURL，避免 localStorage 溢出。
+ * 把图片文件重编码为最长边 ≤320px 的小 JPEG dataURL，避免 localStorage 溢出。
  * 非图片文件返回 undefined（卡片走占位封面）。失败时也返回 undefined。
+ * 注：部分环境下图片 File 的 MIME 可能为空，故同时按扩展名兜底识别，避免静默丢封面。
  */
 export async function makeThumbnailDataUrl(file: File): Promise<string | undefined> {
   if (!isBrowser()) return undefined
-  if (!file.type.startsWith('image/')) return undefined
+  const looksImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.name)
+  if (!looksImage) return undefined
   try {
     const objectUrl = URL.createObjectURL(file)
     try {

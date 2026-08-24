@@ -21,6 +21,7 @@ export const SUB_ACCOUNT_STORAGE_KEY = "aivoya.team.sub-accounts.v1"
 export interface TeamStorage {
   getItem(key: string): string | null
   setItem(key: string, value: string): void
+  removeItem?(key: string): void
 }
 
 export interface SubAccount {

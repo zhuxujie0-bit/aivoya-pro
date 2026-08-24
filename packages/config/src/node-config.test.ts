@@ -29,6 +29,81 @@ describe('loadNodeConfig', () => {
     expect(config.sentry).toEqual({ dsn: undefined, environment: 'development', release: '0.0.0', tracesSampleRate: 0 })
   })
 
+  it('provides the bounded login abuse defaults without requiring a test secret', () => {
+    const config = loadNodeConfig(base, 'api')
+    expect(config.authLoginAbuse).toEqual({
+      keyPrefix: 'aivoya:development:auth-login:v1',
+      hmacSecret: undefined,
+      globalMaxAttempts: 600,
+      globalWindowSeconds: 300,
+      ipShortMaxAttempts: 20,
+      ipShortWindowSeconds: 60,
+      ipLongMaxAttempts: 100,
+      ipLongWindowSeconds: 900,
+      identityMaxFailures: 8,
+      identityWindowSeconds: 900,
+      localArgon2MaxActive: 2,
+      localArgon2MaxWaiting: 8,
+      localArgon2MaxWaitMs: 1_000,
+      globalArgon2MaxActive: 4,
+      globalArgon2LeaseSeconds: 30,
+    })
+  })
+
+  it('applies bounded login abuse overrides', () => {
+    const config = loadNodeConfig({
+      ...base,
+      AUTH_LOGIN_GLOBAL_MAX_ATTEMPTS: '700',
+      AUTH_LOGIN_GLOBAL_WINDOW_SECONDS: '301',
+      AUTH_LOGIN_IP_SHORT_MAX_ATTEMPTS: '21',
+      AUTH_LOGIN_IP_SHORT_WINDOW_SECONDS: '61',
+      AUTH_LOGIN_IP_LONG_MAX_ATTEMPTS: '101',
+      AUTH_LOGIN_IP_LONG_WINDOW_SECONDS: '901',
+      AUTH_LOGIN_IDENTITY_MAX_FAILURES: '9',
+      AUTH_LOGIN_IDENTITY_WINDOW_SECONDS: '901',
+      AUTH_LOGIN_LOCAL_ARGON2_MAX_ACTIVE: '3',
+      AUTH_LOGIN_LOCAL_ARGON2_MAX_WAITING: '9',
+      AUTH_LOGIN_LOCAL_ARGON2_MAX_WAIT_MS: '1001',
+      AUTH_LOGIN_GLOBAL_ARGON2_MAX_ACTIVE: '5',
+      AUTH_LOGIN_GLOBAL_ARGON2_LEASE_SECONDS: '31',
+    }, 'api')
+    expect(config.authLoginAbuse).toMatchObject({
+      globalMaxAttempts: 700, globalWindowSeconds: 301,
+      ipShortMaxAttempts: 21, ipShortWindowSeconds: 61,
+      ipLongMaxAttempts: 101, ipLongWindowSeconds: 901,
+      identityMaxFailures: 9, identityWindowSeconds: 901,
+      localArgon2MaxActive: 3, localArgon2MaxWaiting: 9, localArgon2MaxWaitMs: 1001,
+      globalArgon2MaxActive: 5, globalArgon2LeaseSeconds: 31,
+    })
+  })
+
+  it.each([
+    ['AUTH_LOGIN_GLOBAL_MAX_ATTEMPTS', '0'],
+    ['AUTH_LOGIN_GLOBAL_WINDOW_SECONDS', '-1'],
+    ['AUTH_LOGIN_IP_SHORT_MAX_ATTEMPTS', '1.5'],
+    ['AUTH_LOGIN_IP_LONG_WINDOW_SECONDS', '604801'],
+    ['AUTH_LOGIN_IDENTITY_MAX_FAILURES', '10001'],
+    ['AUTH_LOGIN_LOCAL_ARGON2_MAX_ACTIVE', '65'],
+    ['AUTH_LOGIN_LOCAL_ARGON2_MAX_WAITING', '257'],
+    ['AUTH_LOGIN_LOCAL_ARGON2_MAX_WAIT_MS', '60001'],
+    ['AUTH_LOGIN_GLOBAL_ARGON2_MAX_ACTIVE', '129'],
+    ['AUTH_LOGIN_GLOBAL_ARGON2_LEASE_SECONDS', '301'],
+  ])('rejects unsafe login abuse override %s=%s', (name, value) => {
+    expect(() => loadNodeConfig({ ...base, [name]: value }, 'api')).toThrow()
+  })
+
+  it('requires a server-only HMAC secret in production', () => {
+    const production = { ...base, NODE_ENV: 'production', APP_ENV: 'production' }
+    expect(() => loadNodeConfig(production, 'api')).toThrow(/AUTH_LOGIN_HMAC_SECRET/)
+    expect(() => loadNodeConfig({ ...production, AUTH_LOGIN_HMAC_SECRET: 'too-short' }, 'api')).toThrow(/AUTH_LOGIN_HMAC_SECRET/)
+
+    const hmacSecret = 'a'.repeat(32)
+    expect(loadNodeConfig({ ...production, AUTH_LOGIN_HMAC_SECRET: hmacSecret }, 'api').authLoginAbuse).toMatchObject({
+      keyPrefix: 'aivoya:production:auth-login:v1',
+      hmacSecret,
+    })
+  })
+
   it('applies the approved reliability defaults', () => {
     const config = loadNodeConfig(base, 'worker').reliability
     expect(config).toMatchObject({

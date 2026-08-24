@@ -1,16 +1,40 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TeamSection } from './TeamSection'
-import { createSubAccount } from '@/lib/team/sub-account-store'
-import { ownerSession, setSession, type WorkspaceSession } from '@/lib/team/session'
-import { SUB_ACCOUNT_LIMIT } from '@/lib/team/workspace-access'
+import { setSession, type WorkspaceSession } from '@/lib/team/session'
+
+const ADMIN_SESSION: WorkspaceSession = {
+  userId: '10000000-0000-4000-8000-000000000001',
+  email: 'workspace-admin@aivoya.syzqai.com',
+  displayName: 'Aivoya Workspace Admin',
+  role: 'admin',
+  functions: [],
+  authMethod: 'password',
+}
+
+const MEMBER_SESSION: WorkspaceSession = {
+  userId: '10000000-0000-4000-8000-000000000002',
+  email: 'launch-001@aivoya.syzqai.com',
+  displayName: 'Aivoya 特邀先享 · LP-001',
+  role: 'member',
+  functions: ['leads'],
+  authMethod: 'password',
+}
 
 beforeEach(() => {
-  window.localStorage.clear()
+  const values = new Map<string, string>()
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: {
+      clear: () => values.clear(),
+      getItem: (key: string) => values.get(key) ?? null,
+      removeItem: (key: string) => values.delete(key),
+      setItem: (key: string, value: string) => values.set(key, value),
+    },
+  })
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: false,
     media: query,
@@ -21,71 +45,46 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
     dispatchEvent: vi.fn(),
   }))
-  window.IntersectionObserver = class {
+  vi.stubGlobal('IntersectionObserver', class {
     readonly root = null
     readonly rootMargin = '0px'
     readonly thresholds = [0]
-    disconnect() {}
     observe() {}
-    takeRecords(): IntersectionObserverEntry[] { return [] }
     unobserve() {}
-  }
+    disconnect() {}
+    takeRecords(): IntersectionObserverEntry[] { return [] }
+  })
 })
 
 afterEach(() => {
   cleanup()
-  vi.clearAllMocks()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
-const MEMBER_SESSION: WorkspaceSession = {
-  userId: 'sub-rep@example.com',
-  email: 'rep@example.com',
-  displayName: 'Rep',
-  role: 'member',
-  functions: ['leads'],
-}
-
-describe('TeamSection sub-account management', () => {
-  it('lets an admin create a sub-account that appears in the table', async () => {
-    setSession(ownerSession())
-    const user = userEvent.setup()
+describe('TeamSection preset accounts', () => {
+  it('shows the current administrator and no self-service account controls', () => {
+    setSession(ADMIN_SESSION)
     render(<TeamSection />)
 
-    expect(screen.getByText(`0/${SUB_ACCOUNT_LIMIT} 个子账号 · 管理员可分配可用功能`)).toBeTruthy()
-
-    await user.click(screen.getByRole('button', { name: '新建子账号' }))
-    await user.type(screen.getByPlaceholderText('王珂'), '王珂')
-    await user.type(screen.getByPlaceholderText('name@jingcheng-auto.com'), 'wangke@jingcheng-auto.com')
-    await user.click(screen.getByRole('button', { name: '创建子账号' }))
-
-    await waitFor(() => expect(screen.getByText('wangke@jingcheng-auto.com')).toBeTruthy())
-    expect(screen.getByText(`1/${SUB_ACCOUNT_LIMIT} 个子账号 · 管理员可分配可用功能`)).toBeTruthy()
-    // Default granted functions render as chips.
-    const table = screen.getByRole('table')
-    expect(within(table).getByText('线索池')).toBeTruthy()
-    expect(within(table).getByText('统一回复')).toBeTruthy()
-  })
-
-  it('disables creation once the 10 sub-account limit is reached', () => {
-    setSession(ownerSession())
-    for (let i = 0; i < SUB_ACCOUNT_LIMIT; i += 1) {
-      createSubAccount({ email: `member-${i}@example.com`, displayName: `Member ${i}` })
-    }
-    render(<TeamSection />)
-
-    expect(screen.getByText(`${SUB_ACCOUNT_LIMIT}/${SUB_ACCOUNT_LIMIT} 个子账号 · 管理员可分配可用功能`)).toBeTruthy()
-    expect(screen.getByRole('button', { name: '新建子账号' })).toHaveProperty('disabled', true)
-  })
-
-  it('is read-only for a non-admin session', () => {
-    setSession(MEMBER_SESSION)
-    createSubAccount({ email: 'peer@example.com', displayName: 'Peer' })
-    render(<TeamSection />)
-
+    expect(screen.getByText('Aivoya Workspace Admin')).toBeTruthy()
+    expect(screen.getByText('workspace-admin@aivoya.syzqai.com')).toBeTruthy()
+    expect(screen.getByText('管理员')).toBeTruthy()
+    expect(screen.getByText('当前账户与功能权限')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '新建子账号' })).toBeNull()
-    expect(screen.getByText('仅管理员可管理')).toBeTruthy()
-    // Sub-accounts are still visible, but no management actions render.
-    expect(screen.getByText('peer@example.com')).toBeTruthy()
     expect(screen.queryByRole('button', { name: '编辑功能' })).toBeNull()
+    expect(screen.queryByText(/试产|预置|Owner|1 个管理员|10 个体验账号/)).toBeNull()
+  })
+
+  it('identifies a signed-in experience account without exposing management actions', () => {
+    setSession(MEMBER_SESSION)
+    render(<TeamSection />)
+
+    expect(screen.getByText('Aivoya 特邀先享 · LP-001')).toBeTruthy()
+    expect(screen.getByText('launch-001@aivoya.syzqai.com')).toBeTruthy()
+    expect(screen.getByText('成员')).toBeTruthy()
+    expect(screen.queryByText('管理员')).toBeNull()
+    expect(screen.queryByRole('button', { name: '新建子账号' })).toBeNull()
+    expect(screen.queryByText(/试产|预置|Owner|1 个管理员|10 个体验账号/)).toBeNull()
   })
 })

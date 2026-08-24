@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common'
 import { HttpAdapterHost } from '@nestjs/core'
 import { requestContextStore, type ErrorReporter } from '@aivoya/observability'
+import { AuthLoginAbuseHttpException } from '../auth/auth-login-abuse.exception.js'
 
 @Catch()
 export class ErrorReportingExceptionFilter implements ExceptionFilter {
@@ -33,6 +34,11 @@ export class ErrorReportingExceptionFilter implements ExceptionFilter {
     if (httpAdapter.isHeadersSent(response)) {
       httpAdapter.end(response)
       return
+    }
+    if (exception instanceof AuthLoginAbuseHttpException
+      && Number.isSafeInteger(exception.retryAfterSeconds)
+      && exception.retryAfterSeconds > 0) {
+      httpAdapter.setHeader(response, 'Retry-After', String(exception.retryAfterSeconds))
     }
     const exceptionResponse = exception instanceof HttpException ? exception.getResponse() : undefined
     const body = exceptionResponse && typeof exceptionResponse === 'object'

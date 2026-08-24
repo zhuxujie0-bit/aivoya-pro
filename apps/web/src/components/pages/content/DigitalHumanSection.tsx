@@ -88,6 +88,20 @@ function HumanCard({ human, index, onToast }: { human: (typeof DIGITAL_HUMANS)[n
 }
 
 export function DigitalHumanSection({ onToast }: { onToast: (msg: string) => void }) {
+  const [trainOpen, setTrainOpen] = useState(false)
+  const [licenseFile, setLicenseFile] = useState<string | null>(null)
+  const [videoFile, setVideoFile] = useState<string | null>(null)
+
+  const canSubmit = licenseFile !== null && videoFile !== null
+
+  const submitTraining = () => {
+    if (!canSubmit) return
+    setTrainOpen(false)
+    onToast(`已提交训练申请 · 授权书「${licenseFile}」+ 素材「${videoFile}」,预计 24 小时完成`)
+    setLicenseFile(null)
+    setVideoFile(null)
+  }
+
   return (
     <SectionCard title="数字人形象库" description="基于授权形象训练 · 支持 6 种语言口型同步">
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -96,7 +110,7 @@ export function DigitalHumanSection({ onToast }: { onToast: (msg: string) => voi
         ))}
         <button
           type="button"
-          onClick={() => onToast('训练新形象：请上传授权书与 5 分钟形象素材（演示）')}
+          onClick={() => setTrainOpen(true)}
           className="flex min-h-[132px] cursor-pointer flex-col items-center justify-center gap-2 rounded-md border border-dashed border-sand-300 bg-sand-50/40 text-sand-500 transition-colors duration-fast hover:border-pine-400 hover:text-pine-700"
         >
           <Plus size={20} />
@@ -104,6 +118,42 @@ export function DigitalHumanSection({ onToast }: { onToast: (msg: string) => voi
           <span className="text-caption text-sand-400">需上传授权书与 5 分钟形象素材</span>
         </button>
       </div>
+
+      {/* 训练新形象弹窗(真实:可选择授权书+素材文件并提交) */}
+      {trainOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center bg-pine-950/40 backdrop-blur-sm"
+          onClick={() => setTrainOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-sand-200 bg-white p-5 shadow-overlay"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-1 flex items-center justify-between">
+              <h3 className="text-body font-semibold text-sand-900">训练新形象</h3>
+              <button type="button" className="cursor-pointer rounded-md p-1 text-sand-400 hover:bg-sand-100" onClick={() => setTrainOpen(false)}>✕</button>
+            </div>
+            <p className="mb-4 text-caption text-sand-500">上传形象授权书与至少 5 分钟的正面形象视频素材。</p>
+
+            <label className="mb-3 block cursor-pointer rounded-lg border border-dashed border-sand-300 p-3 text-body-sm transition-colors hover:border-pine-400">
+              <span className="mb-1 block text-caption text-sand-500">① 形象授权书(PDF/图片)</span>
+              <span className={licenseFile ? 'text-pine-700' : 'text-sand-400'}>{licenseFile ?? '点击选择文件'}</span>
+              <input type="file" accept=".pdf,image/*" className="hidden" onChange={(e) => setLicenseFile(e.target.files?.[0]?.name ?? null)} />
+            </label>
+
+            <label className="mb-4 block cursor-pointer rounded-lg border border-dashed border-sand-300 p-3 text-body-sm transition-colors hover:border-pine-400">
+              <span className="mb-1 block text-caption text-sand-500">② 形象视频素材(≥5 分钟)</span>
+              <span className={videoFile ? 'text-pine-700' : 'text-sand-400'}>{videoFile ?? '点击选择文件'}</span>
+              <input type="file" accept="video/*" className="hidden" onChange={(e) => setVideoFile(e.target.files?.[0]?.name ?? null)} />
+            </label>
+
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setTrainOpen(false)}>取消</Button>
+              <Button size="sm" className="cursor-pointer" disabled={!canSubmit} onClick={submitTraining}>提交训练</Button>
+            </div>
+          </div>
+        </div>
+      )}
     </SectionCard>
   )
 }

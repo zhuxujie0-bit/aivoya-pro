@@ -1,0 +1,109 @@
+// @vitest-environment jsdom
+
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import AppLayout from './AppLayout'
+import { getSession, setSession, type WorkspaceSession } from '@/lib/team/session'
+
+const WORKSPACE_ADMIN: WorkspaceSession = {
+  userId: '10000000-0000-4000-8000-000000000001',
+  email: 'workspace-admin@aivoya.syzqai.com',
+  displayName: 'Aivoya Workspace Admin',
+  role: 'admin',
+  functions: [],
+  authMethod: 'password',
+}
+
+beforeEach(() => {
+  const values = new Map<string, string>()
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: {
+      clear: () => values.clear(),
+      getItem: (key: string) => values.get(key) ?? null,
+      removeItem: (key: string) => values.delete(key),
+      setItem: (key: string, value: string) => values.set(key, value),
+    },
+  })
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }))
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+function renderLayout() {
+  return render(
+    <MemoryRouter initialEntries={['/settings']}>
+      <Routes>
+        <Route element={<AppLayout />}>
+          <Route path="settings" element={<div>Settings body</div>} />
+        </Route>
+        <Route path="login" element={<div>Login destination</div>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+}
+
+describe('authenticated application shell', () => {
+  it('keeps protected routes behind the login entry', () => {
+    renderLayout()
+
+    expect(screen.getByText('Login destination')).toBeTruthy()
+    expect(screen.queryByText('Settings body')).toBeNull()
+  })
+
+  it('shows the formal login identity instead of the demo user', async () => {
+    setSession(WORKSPACE_ADMIN)
+    const user = userEvent.setup()
+    renderLayout()
+
+    expect(screen.getByText('Aivoya Workspace Admin')).toBeTruthy()
+    expect(screen.getByText('管理员')).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    expect(screen.getByText('workspace-admin@aivoya.syzqai.com')).toBeTruthy()
+    expect(screen.queryByText('张睿 · 国际业务总监')).toBeNull()
+  })
+
+  it('opens the account menu from the sidebar user card', async () => {
+    setSession(WORKSPACE_ADMIN)
+    const user = userEvent.setup()
+    renderLayout()
+
+    await user.click(screen.getByRole('button', { name: '账号菜单' }))
+
+    expect(screen.getByRole('menuitem', { name: '账号与团队设置' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: '退出登录' })).toBeTruthy()
+  })
+
+  it('revokes the server session, clears the workspace session, and enters login', async () => {
+    setSession(WORKSPACE_ADMIN)
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }))
+    const user = userEvent.setup()
+    renderLayout()
+
+    await user.click(screen.getByRole('button', { name: '用户菜单' }))
+    await user.click(screen.getByRole('menuitem', { name: '退出登录' }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/v1/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+    }))
+    expect(getSession()).toBeNull()
+    expect(screen.getByText('Login destination')).toBeTruthy()
+  })
+})

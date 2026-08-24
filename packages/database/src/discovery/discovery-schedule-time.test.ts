@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import {
   buyerDiscoveryScheduleDefinitionSchema,
@@ -13,6 +13,7 @@ import {
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const SCHEDULE_ID = '22222222-2222-4222-8222-222222222222'
+const TEST_NOW = new Date('2026-08-12T00:00:00.000Z')
 
 const requestTemplate = buyerDiscoveryScheduleRequestTemplateSchema.parse({
   schemaVersion: 'buyer-discovery/request-v1',
@@ -40,6 +41,15 @@ const requestTemplate = buyerDiscoveryScheduleRequestTemplateSchema.parse({
 function definition(input: unknown) {
   return buyerDiscoveryScheduleDefinitionSchema.parse(input)
 }
+
+beforeAll(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(TEST_NOW)
+})
+
+afterAll(() => {
+  vi.useRealTimers()
+})
 
 describe('nextDiscoveryScheduleOccurrence', () => {
   it('returns the next Shanghai daily local time as UTC', () => {

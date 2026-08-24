@@ -758,7 +758,7 @@ test('current repository security smoke and exact package script', async () => {
   assert.equal(packageJson.scripts['verify:phase-one:security'], 'node scripts/verify-phase-one-security.mjs')
 })
 
-test('base ref resolution prefers env var, then legacy branch, then fork point with main', async () => {
+test('base ref resolution prefers env var, then the main fork point, then the legacy branch', async () => {
   const root = await initGitRepo()
   await put(root, 'apps/web/src/base.ts', 'base\n')
   execFileSync('git', ['add', '.'], { cwd: root })
@@ -773,8 +773,34 @@ test('base ref resolution prefers env var, then legacy branch, then fork point w
   assert.equal(resolvePhaseOneBaseRef(root, ''), forkPoint)
   assert.equal(resolvePhaseOneBaseRef(root, 'custom/explicit-ref'), 'custom/explicit-ref')
 
-  execFileSync('git', ['branch', 'feat/phase-0-core-foundation'], { cwd: root })
+  execFileSync('git', ['branch', 'feat/phase-0-core-foundation', 'main'], { cwd: root })
+  assert.equal(resolvePhaseOneBaseRef(root, ''), forkPoint)
+
+  execFileSync('git', ['branch', '-D', 'main'], { cwd: root })
   assert.equal(resolvePhaseOneBaseRef(root, ''), 'feat/phase-0-core-foundation')
+})
+
+test('base ref resolution prefers origin/main when the local main branch is stale', async () => {
+  const root = await initGitRepo()
+  await put(root, 'apps/web/src/base.ts', 'base\n')
+  execFileSync('git', ['add', '.'], { cwd: root })
+  execFileSync('git', ['commit', '-qm', 'base'], { cwd: root })
+  execFileSync('git', ['branch', '-M', 'main'], { cwd: root })
+  const staleMain = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
+
+  await put(root, 'trunk.ts', 'landed\n')
+  execFileSync('git', ['add', '.'], { cwd: root })
+  execFileSync('git', ['commit', '-qm', 'landed'], { cwd: root })
+  const remoteMain = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
+  execFileSync('git', ['update-ref', 'refs/remotes/origin/main', remoteMain], { cwd: root })
+
+  execFileSync('git', ['checkout', '-qb', 'feature'], { cwd: root })
+  await put(root, 'feature.ts', 'feature\n')
+  execFileSync('git', ['add', '.'], { cwd: root })
+  execFileSync('git', ['commit', '-qm', 'feature'], { cwd: root })
+  execFileSync('git', ['branch', '-f', 'main', staleMain], { cwd: root })
+
+  assert.equal(resolvePhaseOneBaseRef(root, ''), remoteMain)
 })
 
 test('base ref resolution fails closed when env, legacy branch, main, and origin/main all miss', async () => {

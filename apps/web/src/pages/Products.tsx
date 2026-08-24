@@ -1,13 +1,14 @@
 import { useRef } from 'react'
 import { motion } from 'framer-motion'
 import { Plus, Upload } from 'lucide-react'
-import { Toaster } from 'sonner'
+import { Toaster, toast } from 'sonner'
 import { PageHeader } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { PRODUCTS } from '@/data/mock'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
 import { ProductCard } from '@/components/pages/products/ProductCard'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
+import { removeAnalyzedProduct } from '@/lib/products/analyzed-store'
 import { analyzedDimensionScores, analyzedToProfile, relativeTime } from '@/components/pages/products/analyzed-card'
 
 const container = {
@@ -71,6 +72,13 @@ export default function Products() {
               analyzedTag
               scores={analyzedDimensionScores(a)}
               updatedAtLabel={relativeTime(a.analyzedAt)}
+              onDelete={() => {
+                // 删除只影响知识档案本身；已生成的资产保留其 productId（文件夹回落为显示原始 id，可用拖拽重新归类）
+                if (window.confirm(`确定删除产品档案「${a.productName}」？此操作不可撤销。`)) {
+                  removeAnalyzedProduct(a.id)
+                  toast.success(`已删除「${a.productName}」`)
+                }
+              }}
             />
           ))}
           {PRODUCTS.map((p, i) => (

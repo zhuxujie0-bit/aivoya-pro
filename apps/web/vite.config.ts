@@ -42,6 +42,7 @@ import {
 import { assertWhatsAppApiServeConfiguration, parseWhatsAppHeartbeatConfiguration } from "./src/server/whatsapp-worker-entry"
 
 const BUYER_INTELLIGENCE_API_PREFIX = "/api/v1/buyer-intelligence"
+const DEFAULT_AUTH_API_BASE_URL = "http://127.0.0.1:3355"
 const MAX_JSON_REQUEST_BODY_BYTES = 1024 * 1024
 const MAX_MULTIPART_REQUEST_BODY_BYTES = 64 * 1024 * 1024
 // 产品资料上传走 base64 JSON，15MB 文件约 20MB base64，需放宽该路径的 JSON 体积上限。
@@ -76,6 +77,7 @@ export class RequestBodyTooLargeError extends Error {
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   const env = { ...process.env, ...loadEnv(mode, process.cwd(), "") }
+  const authProxy = createAuthProxyConfig(env)
 
   return {
     // 相对 base + 单文件内联：预览/下载场景在任意子路径（甚至无末尾斜杠）下都能加载，
@@ -86,12 +88,14 @@ export default defineConfig(({ mode }) => {
       host: '127.0.0.1',
       port: 3344,
       strictPort: true,
+      proxy: authProxy,
     },
     preview: {
       host: '127.0.0.1',
       port: 3344,
       strictPort: true,
       allowedHosts: ['aivoya.szyqai.com'],
+      proxy: authProxy,
     },
     resolve: {
       alias: {
@@ -100,6 +104,16 @@ export default defineConfig(({ mode }) => {
     },
   }
 });
+
+export function createAuthProxyConfig(
+  env: Record<string, string | undefined>,
+): Record<string, { target: string }> {
+  const target = env.AUTH_API_BASE_URL?.trim() || DEFAULT_AUTH_API_BASE_URL
+  return {
+    "/api/v1/auth": { target },
+    "/api/v1/me": { target },
+  }
+}
 
 export function createEmailRuntimeEnv(
   env: Record<string, string | undefined>,

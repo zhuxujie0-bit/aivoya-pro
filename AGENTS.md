@@ -34,6 +34,7 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 - `src/data/mock.ts` — demo/mock data
 - `prisma/migrations/` — managed by `prisma migrate`; never hand-edit applied migrations
 - `docs/` — architecture diagram (`architecture/aivoya-current-system-flow.mmd`), backend task runbooks/summaries, API catalogs (`aivoya-api-catalog.md`), ops docs
+- **Login trial readiness ledger** — [docs/login-trial-readiness.md](docs/login-trial-readiness.md): 本地正式登录入口、已强制执行项与 tracked 延期/Owner-only 生产硬化清单；涉及登录任务时先读此文。
 - `packages/agent-contracts/` — versioned `AGENT.md` and `SKILL.md` contracts for the buyer-acquisition workflow; these contracts extend existing domain services and must not embed vendor-specific provider payloads
 - `packages/agent-portable-runtime/` — shared strict case reader, explicit module registry, runner, atomic output/replay store, and file/PostgreSQL semantic parity harness; it never dispatches handoffs or registers production workers
 - `packages/agent-orchestration/` — data-defined, injected-module Skill-chain runner with resumable file records, approval gates, and machine-readable expectation diffs; it never imports production Agent implementations or makes business decisions

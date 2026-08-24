@@ -785,6 +785,7 @@ describe("Task 3 search and leads API", () => {
   })
 
   it("keeps qualified results when an optional expansion query fails and caps expansion request size", async () => {
+    let mapsRequestCount = 0
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input))
       if (url.pathname.includes("mixed_people")) {
@@ -792,10 +793,11 @@ describe("Task 3 search and leads API", () => {
       }
       if (!url.pathname.includes("google-maps-search")) return new Response("unexpected provider", { status: 500 })
       const query = url.searchParams.get("query") ?? ""
+      mapsRequestCount += 1
+      expect(url.searchParams.get("limit")).toBe(mapsRequestCount === 1 ? "5" : "2")
       if (query.includes("commercial kitchen equipment suppliers")) {
         return new Response(JSON.stringify({ error: "temporary outage" }), { status: 503 })
       }
-      expect(url.searchParams.get("limit")).toBe("2")
       return new Response(JSON.stringify({ data: [[{
         place_id: "maps-qualified-only",
         name: "Chicago Kitchen Equipment Supply",

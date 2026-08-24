@@ -78,16 +78,18 @@ describe('ProductManualPanel — 第一性原理', () => {
     expect(onView).toHaveBeenCalledWith(PDF_A)
   })
 
-  it('未传 onView 时点击走默认 toast 演示提示', async () => {
+  it('未传 onView 时点击打开真实档案查看器(含文件名与定位)', async () => {
     const user = userEvent.setup()
     render(<ProductManualPanel sources={[PDF_A]} />)
 
     await user.click(screen.getByRole('button', { name: /查看\/下载/ }))
-    expect(toastInfo).toHaveBeenCalledTimes(1)
-    expect(toastInfo).toHaveBeenCalledWith(
-      expect.stringContaining('《精冲工艺产品手册.pdf》'),
-      expect.anything(),
-    )
+    // 真实查看器弹窗:标题 + 文件名 + 引用定位
+    expect(screen.getByText('档案查看')).toBeTruthy()
+    expect(screen.getAllByText('《精冲工艺产品手册.pdf》').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText(/引用定位/)).toBeTruthy()
+    // 关闭后弹窗消失
+    await user.click(screen.getByRole('button', { name: '关闭' }))
+    expect(screen.queryByText('档案查看')).toBeNull()
   })
 })
 

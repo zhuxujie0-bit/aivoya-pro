@@ -105,6 +105,12 @@ export function setSession(session: WorkspaceSession, storage: TeamStorage | nul
   storage?.setItem(SESSION_STORAGE_KEY, JSON.stringify(session))
 }
 
+export function clearSession(storage: TeamStorage | null = getBrowserStorage()): void {
+  if (!storage) return
+  if (storage.removeItem) storage.removeItem(SESSION_STORAGE_KEY)
+  else storage.setItem(SESSION_STORAGE_KEY, '')
+}
+
 export function getSession(storage: TeamStorage | null = getBrowserStorage()): WorkspaceSession | null {
   const raw = storage?.getItem(SESSION_STORAGE_KEY)
   if (!raw) return null

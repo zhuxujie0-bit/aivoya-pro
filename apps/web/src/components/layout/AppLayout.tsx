@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Outlet, useLocation, useNavigate } from 'react-router'
+import { Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 import {
   Bell, Bot, Boxes, ChevronsUpDown, CircleHelp, FolderOpen, Inbox, LayoutDashboard,
   Menu, PanelLeftClose, PanelLeftOpen, Radar, Search, Send, Settings, ShieldCheck,
   Target, TrendingUp,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { ACTIVITY_POOL, AGENT_RUNNING_COUNT, CURRENT_USER, PENDING_REVIEW_COUNT } from '@/data/mock'
+import { ACTIVITY_POOL, AGENT_RUNNING_COUNT, PENDING_REVIEW_COUNT } from '@/data/mock'
 import { cn } from '@/lib/utils'
+import { clearSession, getSession, type WorkspaceSession } from '@/lib/team/session'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import {
@@ -90,11 +91,21 @@ function isItemActive(pathname: string, to: string): boolean {
 
 interface SidebarProps {
   collapsed: boolean
+  session: WorkspaceSession
+  onLogout: () => void
   onToggleCollapse?: () => void
   onNavigate?: () => void
 }
 
-function Sidebar({ collapsed, onToggleCollapse, onNavigate }: SidebarProps) {
+function sessionRoleLabel(session: WorkspaceSession): string {
+  return session.role === 'admin' ? '管理员' : '成员'
+}
+
+function sessionAvatarChar(session: WorkspaceSession): string {
+  return Array.from(session.displayName.trim())[0] ?? '?'
+}
+
+function Sidebar({ collapsed, session, onLogout, onToggleCollapse, onNavigate }: SidebarProps) {
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -214,25 +225,48 @@ function Sidebar({ collapsed, onToggleCollapse, onNavigate }: SidebarProps) {
             </button>
           )}
 
-          <div
-            className={cn(
-              'flex items-center gap-2.5 rounded-md px-1.5 py-1.5',
-              collapsed && 'justify-center px-0',
-            )}
-          >
-            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-200 text-body-sm font-semibold text-amber-600">
-              {CURRENT_USER.avatarChar}
-            </span>
-            {!collapsed && (
-              <>
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-body-sm font-medium text-[#E9F0EA]">{CURRENT_USER.name}</span>
-                  <span className="truncate text-caption text-pine-300">{CURRENT_USER.title}</span>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label="账号菜单"
+                className={cn(
+                  'flex w-full cursor-pointer items-center gap-2.5 rounded-md px-1.5 py-1.5 text-left transition-colors duration-fast hover:bg-white/[0.05]',
+                  collapsed && 'justify-center px-0',
+                )}
+              >
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-200 text-body-sm font-semibold text-amber-600">
+                  {sessionAvatarChar(session)}
                 </span>
-                <ChevronsUpDown size={14} className="shrink-0 text-[#5F7A6D]" />
-              </>
-            )}
-          </div>
+                {!collapsed && (
+                  <>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-body-sm font-medium text-[#E9F0EA]">{session.displayName}</span>
+                      <span className="truncate text-caption text-pine-300">{sessionRoleLabel(session)}</span>
+                    </span>
+                    <ChevronsUpDown size={14} className="shrink-0 text-[#5F7A6D]" />
+                  </>
+                )}
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side={collapsed ? 'right' : 'top'} align="start" className="w-56 rounded-lg">
+              <DropdownMenuLabel className="flex flex-col">
+                <span className="text-body-sm font-semibold text-sand-900">{session.displayName} · {sessionRoleLabel(session)}</span>
+                <span className="font-mono text-[10px] font-normal text-sand-500">{session.email}</span>
+              </DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="cursor-pointer" onSelect={() => go('/settings')}>
+                账号与团队设置
+              </DropdownMenuItem>
+              <DropdownMenuItem className="cursor-pointer" onSelect={() => go('/agents')}>
+                AI Agent 审核队列
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="cursor-pointer text-danger" onSelect={onLogout}>
+                退出登录
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
 
           {onToggleCollapse && (
             <button
@@ -253,11 +287,13 @@ function Sidebar({ collapsed, onToggleCollapse, onNavigate }: SidebarProps) {
 /* ============================== 顶栏 ============================== */
 
 interface TopbarProps {
+  session: WorkspaceSession
+  onLogout: () => void
   onOpenCommand: () => void
   onOpenMobileNav: () => void
 }
 
-function Topbar({ onOpenCommand, onOpenMobileNav }: TopbarProps) {
+function Topbar({ session, onLogout, onOpenCommand, onOpenMobileNav }: TopbarProps) {
   const location = useLocation()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
@@ -373,13 +409,13 @@ function Topbar({ onOpenCommand, onOpenMobileNav }: TopbarProps) {
               className="ml-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-amber-200 text-body-sm font-semibold text-amber-600 transition-transform duration-fast hover:scale-105"
               aria-label="用户菜单"
             >
-              {CURRENT_USER.avatarChar}
+              {sessionAvatarChar(session)}
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56 rounded-lg">
             <DropdownMenuLabel className="flex flex-col">
-              <span className="text-body-sm font-semibold text-sand-900">{CURRENT_USER.name} · {CURRENT_USER.title}</span>
-              <span className="font-mono text-[10px] font-normal text-sand-500">{CURRENT_USER.email}</span>
+              <span className="text-body-sm font-semibold text-sand-900">{session.displayName} · {sessionRoleLabel(session)}</span>
+              <span className="font-mono text-[10px] font-normal text-sand-500">{session.email}</span>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             <DropdownMenuItem className="cursor-pointer" onSelect={() => navigate('/settings')}>
@@ -389,7 +425,7 @@ function Topbar({ onOpenCommand, onOpenMobileNav }: TopbarProps) {
               AI Agent 审核队列
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem className="cursor-pointer text-danger" onSelect={() => navigate('/login')}>
+            <DropdownMenuItem className="cursor-pointer text-danger" onSelect={onLogout}>
               退出登录
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -402,6 +438,8 @@ function Topbar({ onOpenCommand, onOpenMobileNav }: TopbarProps) {
 /* ============================== App Shell ============================== */
 
 export default function AppLayout() {
+  const navigate = useNavigate()
+  const session = useMemo(() => getSession(), [])
   const [collapsed, setCollapsed] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -417,6 +455,19 @@ export default function AppLayout() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  const logout = async () => {
+    try {
+      await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'include' })
+    } catch {
+      // Local cleanup remains mandatory when the API is temporarily unavailable.
+    } finally {
+      clearSession()
+      navigate('/login')
+    }
+  }
+
+  if (!session) return <Navigate to="/login" replace />
+
   return (
     <div className="min-h-[100dvh] bg-sand-50">
       {/* 桌面侧边栏（232px / 折叠 68px） */}
@@ -426,14 +477,14 @@ export default function AppLayout() {
           collapsed ? 'md:w-[68px]' : 'md:w-[232px]',
         )}
       >
-        <Sidebar collapsed={collapsed} onToggleCollapse={() => setCollapsed((v) => !v)} />
+        <Sidebar session={session} collapsed={collapsed} onLogout={() => void logout()} onToggleCollapse={() => setCollapsed((v) => !v)} />
       </aside>
 
       {/* 移动端抽屉导航 */}
       <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
         <SheetContent side="left" className="w-[260px] gap-0 border-0 bg-pine-950 p-0 text-[#E9F0EA]">
           <SheetTitle className="sr-only">导航菜单</SheetTitle>
-          <Sidebar collapsed={false} onNavigate={() => setMobileNavOpen(false)} />
+          <Sidebar session={session} collapsed={false} onLogout={() => void logout()} onNavigate={() => setMobileNavOpen(false)} />
         </SheetContent>
       </Sheet>
 
@@ -443,7 +494,7 @@ export default function AppLayout() {
           collapsed ? 'md:pl-[68px]' : 'md:pl-[232px]',
         )}
       >
-        <Topbar onOpenCommand={() => setCommandOpen(true)} onOpenMobileNav={() => setMobileNavOpen(true)} />
+        <Topbar session={session} onLogout={() => void logout()} onOpenCommand={() => setCommandOpen(true)} onOpenMobileNav={() => setMobileNavOpen(true)} />
         <main className="flex-1 px-4 py-6 md:px-6 min-[1440px]:px-8">
           <div className="mx-auto w-full max-w-[1440px]">
             <Outlet />

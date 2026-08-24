@@ -27,7 +27,7 @@ export interface MediaAssetDto {
 }
 
 export function createMediaJob(
-  input: { type: MediaJobType; productId: string; channel: string; market: string; role: string; prompt?: string },
+  input: { type: MediaJobType; productId: string; channel: string; market: string; role: string; prompt?: string; contactInfo?: string; referenceImage?: string },
   config: MediaClientConfig = {},
 ): Promise<MediaApiResponse<{ jobId: string; duplicate?: boolean }>> {
   return request("/api/v1/media/jobs", { method: "POST", body: JSON.stringify(input) }, config)
@@ -68,6 +68,19 @@ export async function listMediaAssets(
     if (assets.length === 0) return { ...result, assets: [DEMO_POSTER_ASSET] }
   }
   return result
+}
+
+/** 拖拽改归类：把资产移到目标产品文件夹（productId=null 表示未归类）。 */
+export function updateMediaAssetProduct(
+  assetId: string,
+  productId: string | null,
+  config: MediaClientConfig = {},
+): Promise<MediaApiResponse<{ asset: MediaAssetDto }>> {
+  return request(
+    `/api/v1/media/assets/${encodeURIComponent(assetId)}`,
+    { method: "PATCH", body: JSON.stringify({ productId }) },
+    config,
+  )
 }
 
 async function request<T extends Record<string, unknown>>(

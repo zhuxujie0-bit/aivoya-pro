@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import {
   buyerDiscoveryScheduleCreateSchema,
@@ -9,6 +9,7 @@ const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT_ID = '22222222-2222-4222-8222-222222222222'
 const SCHEDULE_ID = '33333333-3333-4333-8333-333333333333'
 const ACTOR_ID = '44444444-4444-4444-8444-444444444444'
+const TEST_NOW = new Date('2026-08-12T00:00:00.000Z')
 
 const daily = { kind: 'DAILY', timeZone: 'Asia/Shanghai', localTime: '09:30' } as const
 const weekly = { kind: 'WEEKLY', timeZone: 'America/New_York', localTime: '08:15', isoWeekdays: [1, 3, 5] } as const
@@ -39,6 +40,15 @@ function createInput(overrides: Record<string, unknown> = {}) {
     ...overrides,
   }
 }
+
+beforeAll(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(TEST_NOW)
+})
+
+afterAll(() => {
+  vi.useRealTimers()
+})
 
 describe('buyer discovery schedule contracts', () => {
   it.each([daily, weekly, once])('accepts the strict %s schedule definition', (definition) => {

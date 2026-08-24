@@ -309,7 +309,10 @@ async function processRun(
   sessionCookie?: string,
 ): Promise<void> {
   const model = stringValue(context.env.OPENAI_MODEL) ?? DEFAULT_OPENAI_MODEL
-  const baseUrl = (stringValue(context.env.OPENAI_BASE_URL) ?? DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, "")
+  // 与其它模块保持一致：OPENAI_BASE_URL 是主机根（https://api.openai.com），
+  // /v1 由这里补；若用户已写到 /v1 则不重复拼接（两种写法都兼容）。
+  const rawBaseUrl = (stringValue(context.env.OPENAI_BASE_URL) ?? DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, "")
+  const baseUrl = rawBaseUrl.endsWith("/v1") ? rawBaseUrl : `${rawBaseUrl}/v1`
 
   // 已完成的上游输出集合（供后续 Agent 消费）；以析微为起点
   const priorOutputs: Array<{ cnName: string; name: string; output: unknown }> = [
@@ -510,7 +513,7 @@ async function deriveEnglishSearchTerms(input: {
   } catch {
     /* 忽略，走兜底 */
   }
-  const base = /[A-Za-z]/.test(product.productName) ? product.productName.replace(/[^\x00-\x7F]+/g, "").trim() || "precision metal parts" : "precision metal parts"
+  const base = /[A-Za-z]/.test(product.productName) ? product.productName.replace(/[^\p{ASCII}]+/gu, "").trim() || "precision metal parts" : "precision metal parts"
   return [base, `${base} distributor`, `${base} supplier`, `${base} manufacturer`, `${base} importer`, "auto parts wholesaler"]
 }
 

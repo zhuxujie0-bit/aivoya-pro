@@ -2,14 +2,16 @@ import { memo, useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
+import { ClawCaptcha } from 'playcaptcha'
+import 'playcaptcha/clawcaptcha.css'
 import {
-  Activity, Eye, EyeOff, Loader2,
+  Activity, Eye, EyeOff, Loader2, X,
 } from 'lucide-react'
 import { ACTIVITY_POOL, KPI, fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
 import { setSession, type WorkspaceSession } from '@/lib/team/session'
-import { allFunctionIds } from '@/lib/team/workspace-access'
+import { allFunctionIds, grantableFunctionIds } from '@/lib/team/workspace-access'
 
 const EASE_EXPO = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -163,6 +165,8 @@ export default function Login() {
   const [error, setError] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
   const [loading, setLoading] = useState(false)
+  const [captchaOpen, setCaptchaOpen] = useState(false)
+  const [challengeId, setChallengeId] = useState<string | null>(null)
   const [leaving, setLeaving] = useState(false)
 
   /** 登录成功过渡：logo mark 居中 scale 1→1.2 opacity→0 500ms，随后进入 / */
@@ -172,15 +176,7 @@ export default function Login() {
     window.setTimeout(() => navigate('/'), 550)
   }
 
-  const submit = async (e?: FormEvent) => {
-    e?.preventDefault()
-    if (loading) return
-    if (!email.trim() || !password.trim()) {
-      setError(true)
-      setErrorMessage('请输入邮箱与密码')
-      window.setTimeout(() => setError(false), 1800)
-      return
-    }
+  const authenticate = async (humanVerificationProof?: string) => {
     setLoading(true)
     setError(false)
     setErrorMessage('')
@@ -189,7 +185,12 @@ export default function Login() {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password, remember }),
+        body: JSON.stringify({
+          email: email.trim(),
+          password,
+          remember,
+          ...(humanVerificationProof ? { humanVerificationProof } : {}),
+        }),
       })
       if (!loginResponse.ok) throw new Error('AUTH_INVALID_CREDENTIALS')
 
@@ -206,12 +207,13 @@ export default function Login() {
       const isAdmin = current.membership.roles.some((role) =>
         role === 'admin' || role === 'tenant_admin' || role.endsWith('_admin'),
       )
+      const isBusinessEditor = current.membership.roles.includes('sales')
       enterWith({
         userId: current.user.id,
         email: current.user.email,
         displayName: current.user.displayName,
         role: isAdmin ? 'admin' : 'member',
-        functions: isAdmin ? allFunctionIds() : [],
+        functions: isAdmin ? allFunctionIds() : isBusinessEditor ? grantableFunctionIds() : [],
         authMethod: 'password',
       })
     } catch {
@@ -219,6 +221,69 @@ export default function Login() {
       setErrorMessage('邮箱或密码错误，请重新输入')
       setLoading(false)
       window.setTimeout(() => setError(false), 1800)
+    }
+  }
+
+  const submit = async (e?: FormEvent) => {
+    e?.preventDefault()
+    if (loading || captchaOpen) return
+    if (!email.trim() || !password.trim()) {
+      setError(true)
+      setErrorMessage('请输入邮箱与密码')
+      window.setTimeout(() => setError(false), 1800)
+      return
+    }
+    setError(false)
+    setErrorMessage('')
+    setLoading(true)
+    try {
+      const intentResponse = await fetch('/api/v1/auth/login-intent', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), remember }),
+      })
+      if (!intentResponse.ok) throw new Error('AUTH_LOGIN_UNAVAILABLE')
+      const intent = await intentResponse.json() as {
+        challengeRequired: boolean
+        challengeId?: string
+      }
+      if (intent.challengeRequired) {
+        if (!intent.challengeId) throw new Error('AUTH_LOGIN_UNAVAILABLE')
+        setChallengeId(intent.challengeId)
+        setCaptchaOpen(true)
+        setLoading(false)
+        return
+      }
+      await authenticate()
+    } catch {
+      setError(true)
+      setErrorMessage('暂时无法登录，请稍后重试')
+      setLoading(false)
+    }
+  }
+
+  const completeHumanVerification = async () => {
+    if (!challengeId || loading) return
+    setLoading(true)
+    try {
+      const verificationResponse = await fetch('/api/v1/auth/human-verification', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), challengeId }),
+      })
+      if (!verificationResponse.ok) throw new Error('AUTH_HUMAN_VERIFICATION_INVALID')
+      const { proof } = await verificationResponse.json() as { proof: string }
+      setCaptchaOpen(false)
+      setChallengeId(null)
+      await authenticate(proof)
+    } catch {
+      setCaptchaOpen(false)
+      setChallengeId(null)
+      setError(true)
+      setErrorMessage('验证已失效，请重新登录')
+      setLoading(false)
     }
   }
 
@@ -342,6 +407,7 @@ export default function Login() {
           {/* 表单 */}
           <motion.form
             onSubmit={submit}
+            autoComplete="on"
             className="mt-6 flex flex-col gap-3"
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -349,12 +415,14 @@ export default function Login() {
           >
             <motion.div animate={error ? { x: [0, -6, 6, -6, 6, 0] } : { x: 0 }} transition={{ duration: 0.3 }}>
               <input
+                id="email"
+                name="email"
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="name@company.com"
                 aria-label="邮箱"
-                autoComplete="email"
+                autoComplete="username"
                 className={cn(
                   'h-11 w-full rounded-md border bg-white px-3.5 text-body text-sand-800 placeholder:text-sand-400 transition-all duration-fast',
                   'focus:border-pine-600 focus:ring-2 focus:ring-pine-600/20 focus:outline-none',
@@ -368,6 +436,8 @@ export default function Login() {
               transition={{ duration: 0.3 }}
             >
               <input
+                id="current-password"
+                name="password"
                 type={showPwd ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -395,7 +465,7 @@ export default function Login() {
             <div className="flex items-center justify-between">
               <label className="flex cursor-pointer items-center gap-2 text-body-sm text-sand-600">
                 <Checkbox checked={remember} onCheckedChange={(v) => setRemember(v === true)} />
-                记住我
+                保持登录 30 天（仅限私人设备）
               </label>
               <button
                 type="button"
@@ -432,6 +502,45 @@ export default function Login() {
           </motion.p>
         </motion.div>
       </div>
+
+      {/* 人机验证：由服务器按设备信任与失败风险决定；验证通过前不发送密码 */}
+      <AnimatePresence>
+        {captchaOpen && (
+          <motion.div
+            className="fixed inset-0 z-40 flex items-center justify-center overflow-y-auto bg-pine-950/70 p-4 backdrop-blur-sm"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+          >
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="请完成人机验证"
+              className="relative my-auto w-full max-w-[500px] rounded-xl border border-sand-200 bg-white p-4 shadow-2xl sm:p-6"
+              initial={{ y: 18, scale: 0.98 }}
+              animate={{ y: 0, scale: 1 }}
+              exit={{ y: 18, scale: 0.98 }}
+              transition={{ duration: 0.2, ease: EASE_EXPO }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setCaptchaOpen(false)
+                  setChallengeId(null)
+                }}
+                className="absolute right-3 top-3 z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-sand-100 text-sand-600 transition-colors hover:bg-sand-200 hover:text-sand-900"
+                aria-label="取消验证"
+              >
+                <X size={18} />
+              </button>
+              <ClawCaptcha
+                title="请完成人机验证"
+                onVerify={completeHumanVerification}
+              />
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* 登录成功过渡层 */}
       <AnimatePresence>
