@@ -11,7 +11,7 @@ ALTER TABLE "Message" ADD COLUMN "mailboxUid" TEXT;
 ALTER TABLE "Message" ADD COLUMN "rfcMessageId" TEXT NOT NULL DEFAULT '';
 ALTER TABLE "Message" ADD COLUMN "inReplyTo" TEXT NOT NULL DEFAULT '';
 ALTER TABLE "Message" ADD COLUMN "references" JSONB;
-ALTER TABLE "Message" ADD COLUMN "receivedAt" DATETIME;
+ALTER TABLE "Message" ADD COLUMN "receivedAt" TIMESTAMP(3);
 
 CREATE TABLE "EmailSyncState" (
     "id" TEXT NOT NULL PRIMARY KEY,
@@ -21,10 +21,10 @@ CREATE TABLE "EmailSyncState" (
     "uidValidity" TEXT NOT NULL DEFAULT '',
     "highestUid" TEXT NOT NULL DEFAULT '0',
     "retryUids" JSONB NOT NULL,
-    "lastSuccessAt" DATETIME,
+    "lastSuccessAt" TIMESTAMP(3),
     "lastError" TEXT,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 CREATE UNIQUE INDEX "Message_channelAccountId_mailboxName_uidValidity_mailboxUid_key"

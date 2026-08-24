@@ -11,7 +11,7 @@ CREATE TABLE "QualificationFeedbackLineage" (
   "parentArtifactVersion" TEXT,
   "parentArtifactFingerprint" TEXT,
   "metadata" JSONB NOT NULL,
-  "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX "QualificationFeedbackLineage_idempotency_key" ON "QualificationFeedbackLineage"("tenantId", "leadId", "artifactType", "artifactId", "artifactVersion", "artifactFingerprint");
 CREATE UNIQUE INDEX "QualificationFeedbackLineage_immutable_version_key" ON "QualificationFeedbackLineage"("tenantId", "leadId", "artifactType", "artifactId", "artifactVersion");
@@ -80,10 +80,10 @@ CREATE TABLE "NormalizedOutcomeEvent" (
   "outcomeType" TEXT NOT NULL CHECK ("outcomeType" IN ('DELIVERED', 'OPENED', 'CLICKED', 'REPLIED', 'MEETING', 'QUOTE', 'WIN', 'REJECTION', 'BOUNCE', 'UNSUBSCRIBE', 'COMPLAINT', 'NO_RESPONSE', 'UNKNOWN')),
   "providerEventId" TEXT NOT NULL,
   "confidence" REAL NOT NULL CHECK ("confidence" >= 0.0 AND "confidence" <= 1.0),
-  "observedAt" DATETIME NOT NULL,
+  "observedAt" TIMESTAMP(3) NOT NULL,
   "rawEventPayload" JSONB NOT NULL,
   "evidenceRefs" JSONB NOT NULL,
-  "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX "NormalizedOutcomeEvent_tenant_provider_event_key" ON "NormalizedOutcomeEvent"("tenantId", "providerEventId");
 CREATE INDEX "NormalizedOutcomeEvent_tenant_lead_chronology_idx" ON "NormalizedOutcomeEvent"("tenantId", "leadId", "observedAt", "id");

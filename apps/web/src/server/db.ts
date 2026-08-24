@@ -25,7 +25,7 @@ export function databaseUrlFromEnvironment(env: NodeJS.ProcessEnv = process.env)
 export function configuredWebDatabaseUrlFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const configured = env.DATABASE_URL?.trim() || env.WEB_DATABASE_URL?.trim()
+  const configured = env.DATABASE_URL?.trim()
   if (!configured) return undefined
   if (!isPostgresUrl(configured)) throw new Error("DATABASE_URL must use a PostgreSQL URL")
   return configured
@@ -55,7 +55,7 @@ function defaultPrismaClient(): PrismaClient {
   return defaultClient
 }
 
-// Importing a repository must not bind WEB_DATABASE_URL before Vite has loaded its
+// Importing a repository must not bind DATABASE_URL before Vite has loaded its
 // mode-specific environment. The proxy preserves existing Prisma call sites and
 // constructs the default client only on its first actual use.
 export const prisma = createLazyPrismaClient(defaultPrismaClient)

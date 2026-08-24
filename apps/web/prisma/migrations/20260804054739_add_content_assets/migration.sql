@@ -14,6 +14,6 @@ CREATE TABLE "ContentAsset" (
     "mimeType" TEXT,
     "aivoJobId" TEXT,
     "operation" TEXT,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );

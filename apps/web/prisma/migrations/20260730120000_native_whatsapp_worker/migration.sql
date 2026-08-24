@@ -63,14 +63,14 @@ CREATE TABLE "WhatsAppAccount" (
     "dailyLimit" INTEGER NOT NULL DEFAULT 30,
     "sentToday" INTEGER NOT NULL DEFAULT 0,
     "sentTodayDate" TEXT NOT NULL DEFAULT '',
-    "lastConnectedAt" DATETIME,
-    "lastDisconnectedAt" DATETIME,
-    "lastActivityAt" DATETIME,
+    "lastConnectedAt" TIMESTAMP(3),
+    "lastDisconnectedAt" TIMESTAMP(3),
+    "lastActivityAt" TIMESTAMP(3),
     "lastError" TEXT,
     "workerId" TEXT,
-    "workerHeartbeatAt" DATETIME,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "workerHeartbeatAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 -- CreateTable
@@ -84,15 +84,15 @@ CREATE TABLE "WhatsAppJob" (
     "status" TEXT NOT NULL DEFAULT 'pending',
     "attempts" INTEGER NOT NULL DEFAULT 0,
     "maxAttempts" INTEGER NOT NULL DEFAULT 5,
-    "availableAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "lockedAt" DATETIME,
-    "leaseExpiresAt" DATETIME,
+    "availableAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "lockedAt" TIMESTAMP(3),
+    "leaseExpiresAt" TIMESTAMP(3),
     "lockedBy" TEXT,
     "lastError" TEXT,
-    "completedAt" DATETIME,
-    "failedAt" DATETIME,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "completedAt" TIMESTAMP(3),
+    "failedAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 -- CreateTable
@@ -104,13 +104,13 @@ CREATE TABLE "WhatsAppEvent" (
     "payload" JSONB NOT NULL,
     "status" TEXT NOT NULL DEFAULT 'pending',
     "attempts" INTEGER NOT NULL DEFAULT 0,
-    "availableAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "lockedAt" DATETIME,
-    "leaseExpiresAt" DATETIME,
+    "availableAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "lockedAt" TIMESTAMP(3),
+    "leaseExpiresAt" TIMESTAMP(3),
     "lockedBy" TEXT,
-    "processedAt" DATETIME,
+    "processedAt" TIMESTAMP(3),
     "lastError" TEXT,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateIndex

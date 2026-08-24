@@ -45,5 +45,3 @@ AFTER UPDATE OF "status" ON "WhatsAppJob"
 FOR EACH ROW
 WHEN (NEW."type" = 'send-text' AND NEW."status" = 'failed')
 EXECUTE FUNCTION "WhatsAppJob_fail_pending_message_fn"();
-
-RELEASE SAVEPOINT "_WhatsAppWorkerHardening";

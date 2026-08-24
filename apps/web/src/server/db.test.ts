@@ -41,7 +41,7 @@ describe("lazy Prisma client", () => {
     expect(constructions).toBe(1)
   })
 
-  it("fails closed for a missing production URL before constructing a client", () => {
+  it("fails closed for a missing PostgreSQL URL before constructing a client", () => {
     let constructions = 0
     const prisma = createLazyPrismaClient(() => {
       const url = databaseUrlFromEnvironment({ NODE_ENV: "production" })
@@ -49,7 +49,7 @@ describe("lazy Prisma client", () => {
       return { company: { url } } as unknown as PrismaClient
     })
 
-    expect(() => prisma.company).toThrow("Production requires WEB_DATABASE_URL for Prisma")
+    expect(() => prisma.company).toThrow("DATABASE_URL must be configured for PostgreSQL")
     expect(constructions).toBe(0)
   })
 })

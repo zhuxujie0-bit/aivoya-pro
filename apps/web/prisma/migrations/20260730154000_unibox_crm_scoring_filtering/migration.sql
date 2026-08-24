@@ -1,12 +1,11 @@
-PRAGMA foreign_keys=OFF;
 
 ALTER TABLE "Company" ADD COLUMN "verificationStatus" TEXT NOT NULL DEFAULT 'unknown';
 ALTER TABLE "Company" ADD COLUMN "verificationSource" TEXT;
-ALTER TABLE "Company" ADD COLUMN "verificationCheckedAt" DATETIME;
+ALTER TABLE "Company" ADD COLUMN "verificationCheckedAt" TIMESTAMP(3);
 
 ALTER TABLE "Contact" ADD COLUMN "verificationSource" TEXT;
-ALTER TABLE "Contact" ADD COLUMN "verificationCheckedAt" DATETIME;
-ALTER TABLE "Contact" ADD COLUMN "emailVerifiedAt" DATETIME;
+ALTER TABLE "Contact" ADD COLUMN "verificationCheckedAt" TIMESTAMP(3);
+ALTER TABLE "Contact" ADD COLUMN "emailVerifiedAt" TIMESTAMP(3);
 
 CREATE UNIQUE INDEX "ChannelAccount_tenantId_id_key" ON "ChannelAccount"("tenantId", "id");
 CREATE UNIQUE INDEX "Lead_tenantId_id_key" ON "Lead"("tenantId", "id");
@@ -21,11 +20,11 @@ CREATE TABLE "EmailIngest" (
     "senderAddress" TEXT NOT NULL DEFAULT '',
     "senderName" TEXT NOT NULL DEFAULT '',
     "subject" TEXT NOT NULL DEFAULT '',
-    "receivedAt" DATETIME,
-    "retentionExpiresAt" DATETIME NOT NULL,
+    "receivedAt" TIMESTAMP(3),
+    "retentionExpiresAt" TIMESTAMP(3) NOT NULL,
     "sourceState" TEXT NOT NULL DEFAULT 'available',
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
     CONSTRAINT "EmailIngest_tenantId_channelAccountId_fkey" FOREIGN KEY ("tenantId", "channelAccountId") REFERENCES "ChannelAccount" ("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
 
@@ -42,7 +41,7 @@ CREATE TABLE "EmailClassificationDecision" (
     "classifierVersion" TEXT NOT NULL DEFAULT '',
     "modelVersion" TEXT NOT NULL DEFAULT '',
     "language" TEXT NOT NULL DEFAULT '',
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT "EmailClassificationDecision_tenantId_emailIngestId_fkey" FOREIGN KEY ("tenantId", "emailIngestId") REFERENCES "EmailIngest" ("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
@@ -54,7 +53,7 @@ CREATE TABLE "EmailClassificationOverride" (
     "category" TEXT NOT NULL,
     "reason" TEXT NOT NULL DEFAULT '',
     "actorMemberId" TEXT,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT "EmailClassificationOverride_emailIngestId_fkey" FOREIGN KEY ("emailIngestId") REFERENCES "EmailIngest" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "EmailClassificationOverride_decisionId_fkey" FOREIGN KEY ("decisionId") REFERENCES "EmailClassificationDecision" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
@@ -67,9 +66,9 @@ CREATE TABLE "CompanyDomain" (
     "normalizedDomain" TEXT NOT NULL,
     "verificationStatus" TEXT NOT NULL DEFAULT 'unknown',
     "verificationSource" TEXT,
-    "verifiedAt" DATETIME,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL,
+    "verifiedAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
     CONSTRAINT "CompanyDomain_companyId_fkey" FOREIGN KEY ("companyId") REFERENCES "Company" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
@@ -83,7 +82,7 @@ CREATE TABLE "LeadSemanticAnalysis" (
     "warnings" JSONB NOT NULL,
     "modelVersion" TEXT NOT NULL DEFAULT '',
     "promptVersion" TEXT NOT NULL DEFAULT '',
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT "LeadSemanticAnalysis_leadId_fkey" FOREIGN KEY ("leadId") REFERENCES "Lead" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
@@ -103,7 +102,7 @@ CREATE TABLE "LeadScoreSnapshot" (
     "evidenceReferences" JSONB NOT NULL,
     "reasons" JSONB NOT NULL,
     "warnings" JSONB NOT NULL,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT "LeadScoreSnapshot_tenantId_leadId_fkey" FOREIGN KEY ("tenantId", "leadId") REFERENCES "Lead" ("tenantId", "id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
@@ -114,12 +113,12 @@ CREATE TABLE "LeadScoreJob" (
     "dedupeKey" TEXT NOT NULL,
     "trigger" TEXT NOT NULL DEFAULT 'inbound_email',
     "status" TEXT NOT NULL DEFAULT 'pending',
-    "scheduledAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "lockedAt" DATETIME,
-    "completedAt" DATETIME,
+    "scheduledAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "lockedAt" TIMESTAMP(3),
+    "completedAt" TIMESTAMP(3),
     "lastError" TEXT,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
     CONSTRAINT "LeadScoreJob_leadId_fkey" FOREIGN KEY ("leadId") REFERENCES "Lead" ("id") ON DELETE CASCADE ON UPDATE CASCADE
 );
 
@@ -130,8 +129,8 @@ CREATE TABLE "WorkspaceMember" (
     "displayName" TEXT NOT NULL DEFAULT '',
     "role" TEXT NOT NULL DEFAULT 'member',
     "status" TEXT NOT NULL DEFAULT 'active',
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 CREATE TABLE "AssignmentHistory" (
@@ -141,7 +140,7 @@ CREATE TABLE "AssignmentHistory" (
     "assigneeMemberId" TEXT NOT NULL,
     "previousOwnerMemberId" TEXT,
     "reason" TEXT NOT NULL DEFAULT '',
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT "AssignmentHistory_leadId_fkey" FOREIGN KEY ("leadId") REFERENCES "Lead" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "AssignmentHistory_assigneeMemberId_fkey" FOREIGN KEY ("assigneeMemberId") REFERENCES "WorkspaceMember" ("id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
@@ -153,11 +152,11 @@ CREATE TABLE "QuoteTask" (
     "ownerMemberId" TEXT,
     "sourceConversationId" TEXT,
     "status" TEXT NOT NULL DEFAULT 'open',
-    "dueAt" DATETIME,
+    "dueAt" TIMESTAMP(3),
     "requestedProducts" JSONB NOT NULL,
     "notes" TEXT NOT NULL DEFAULT '',
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
     CONSTRAINT "QuoteTask_leadId_fkey" FOREIGN KEY ("leadId") REFERENCES "Lead" ("id") ON DELETE CASCADE ON UPDATE CASCADE,
     CONSTRAINT "QuoteTask_ownerMemberId_fkey" FOREIGN KEY ("ownerMemberId") REFERENCES "WorkspaceMember" ("id") ON DELETE SET NULL ON UPDATE CASCADE
 );
@@ -186,9 +185,9 @@ CREATE TABLE "new_Lead" (
     "currentPriorityScore" REAL,
     "conversionProbability" REAL,
     "conversionState" TEXT NOT NULL DEFAULT 'uncalibrated',
-    "scoreUpdatedAt" DATETIME,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL,
+    "scoreUpdatedAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
     CONSTRAINT "Lead_tenantId_ownerMemberId_fkey" FOREIGN KEY ("tenantId", "ownerMemberId") REFERENCES "WorkspaceMember" ("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT "Lead_tenantId_id_currentScoreSnapshotId_fkey" FOREIGN KEY ("tenantId", "id", "currentScoreSnapshotId") REFERENCES "LeadScoreSnapshot" ("tenantId", "leadId", "id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
@@ -231,9 +230,9 @@ CREATE TABLE "new_Conversation" (
     "emailIngestId" TEXT,
     "leadLinkStatus" TEXT NOT NULL DEFAULT 'unlinked',
     "status" TEXT NOT NULL DEFAULT 'open',
-    "lastMessageAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL,
+    "lastMessageAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
     CONSTRAINT "Conversation_tenantId_classificationDecisionId_fkey" FOREIGN KEY ("tenantId", "classificationDecisionId") REFERENCES "EmailClassificationDecision" ("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE,
     CONSTRAINT "Conversation_tenantId_emailIngestId_fkey" FOREIGN KEY ("tenantId", "emailIngestId") REFERENCES "EmailIngest" ("tenantId", "id") ON DELETE RESTRICT ON UPDATE CASCADE
 );
@@ -295,5 +294,3 @@ CREATE INDEX "QuoteTask_tenantId_leadId_status_idx"
 ON "QuoteTask"("tenantId", "leadId", "status");
 CREATE INDEX "QuoteTask_tenantId_ownerMemberId_status_idx"
 ON "QuoteTask"("tenantId", "ownerMemberId", "status");
-
-PRAGMA foreign_keys=ON;

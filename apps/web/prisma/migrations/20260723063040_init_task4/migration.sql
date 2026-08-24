@@ -9,8 +9,8 @@ CREATE TABLE "SearchJob" (
     "sourceIds" JSONB NOT NULL,
     "resultsJson" JSONB NOT NULL,
     "error" JSONB,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "completedAt" DATETIME
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "completedAt" TIMESTAMP(3)
 );
 
 -- CreateTable
@@ -30,7 +30,7 @@ CREATE TABLE "SearchSource" (
     "operation" TEXT NOT NULL,
     "mode" TEXT NOT NULL,
     "status" TEXT NOT NULL,
-    "capturedAt" DATETIME NOT NULL,
+    "capturedAt" TIMESTAMP(3) NOT NULL,
     "requestId" TEXT,
     "license" TEXT NOT NULL DEFAULT '',
     "error" JSONB
@@ -55,8 +55,8 @@ CREATE TABLE "Company" (
     "rating" REAL,
     "reviewCount" INTEGER,
     "sourceIds" JSONB NOT NULL,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 -- CreateTable
@@ -72,8 +72,8 @@ CREATE TABLE "Contact" (
     "linkedinUrl" TEXT,
     "verificationStatus" TEXT NOT NULL DEFAULT 'unknown',
     "sourceIds" JSONB NOT NULL,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 -- CreateTable
@@ -88,8 +88,8 @@ CREATE TABLE "Lead" (
     "evidenceIds" JSONB NOT NULL,
     "scores" JSONB NOT NULL,
     "verificationStatus" TEXT NOT NULL DEFAULT 'unknown',
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 -- CreateTable
@@ -102,8 +102,8 @@ CREATE TABLE "LeadEvidence" (
     "providerId" TEXT NOT NULL,
     "sourceId" TEXT NOT NULL,
     "claim" TEXT NOT NULL,
-    "capturedAt" DATETIME NOT NULL,
-    "observedAt" DATETIME,
+    "capturedAt" TIMESTAMP(3) NOT NULL,
+    "observedAt" TIMESTAMP(3),
     "confidence" REAL NOT NULL DEFAULT 0,
     "license" TEXT NOT NULL DEFAULT ''
 );
@@ -121,7 +121,7 @@ CREATE TABLE "ProviderUsage" (
     "status" TEXT NOT NULL,
     "requestId" TEXT,
     "searchJobId" TEXT,
-    "recordedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "recordedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -133,7 +133,7 @@ CREATE TABLE "VerificationResult" (
     "channel" TEXT NOT NULL,
     "status" TEXT NOT NULL,
     "sourceId" TEXT NOT NULL DEFAULT '',
-    "capturedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "capturedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -144,7 +144,7 @@ CREATE TABLE "LeadStageHistory" (
     "fromStage" TEXT NOT NULL,
     "toStage" TEXT NOT NULL,
     "reason" TEXT NOT NULL DEFAULT '',
-    "changedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "changedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -168,12 +168,12 @@ CREATE TABLE "ChannelAccount" (
     "replySyncEnabled" BOOLEAN NOT NULL DEFAULT true,
     "sentToday" INTEGER NOT NULL DEFAULT 0,
     "sentTodayDate" TEXT NOT NULL DEFAULT '',
-    "lastSentAt" DATETIME,
+    "lastSentAt" TIMESTAMP(3),
     "timezone" TEXT NOT NULL DEFAULT 'UTC',
     "lastError" TEXT,
-    "lastTestAt" DATETIME,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "lastTestAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 -- CreateTable
@@ -183,8 +183,8 @@ CREATE TABLE "Template" (
     "name" TEXT NOT NULL,
     "channel" TEXT NOT NULL DEFAULT 'email',
     "currentVersionId" TEXT,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 -- CreateTable
@@ -196,7 +196,7 @@ CREATE TABLE "TemplateVersion" (
     "subject" TEXT NOT NULL DEFAULT '',
     "body" TEXT NOT NULL,
     "variables" JSONB NOT NULL,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -212,10 +212,10 @@ CREATE TABLE "TemplateApproval" (
     "sendWindowEnd" TEXT,
     "timezone" TEXT NOT NULL DEFAULT 'UTC',
     "dailyCap" INTEGER NOT NULL DEFAULT 40,
-    "validFrom" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "validUntil" DATETIME,
-    "approvedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "revokedAt" DATETIME
+    "validFrom" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "validUntil" TIMESTAMP(3),
+    "approvedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "revokedAt" TIMESTAMP(3)
 );
 
 -- CreateTable
@@ -230,8 +230,8 @@ CREATE TABLE "Campaign" (
     "templateVersionId" TEXT,
     "channelAccountId" TEXT,
     "stats" JSONB,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 -- CreateTable
@@ -240,7 +240,7 @@ CREATE TABLE "CampaignAudience" (
     "tenantId" TEXT NOT NULL DEFAULT 'default',
     "campaignId" TEXT NOT NULL,
     "leadId" TEXT NOT NULL,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -252,7 +252,7 @@ CREATE TABLE "CampaignStep" (
     "dayOffset" INTEGER NOT NULL DEFAULT 0,
     "subject" TEXT NOT NULL DEFAULT '',
     "body" TEXT NOT NULL,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -263,12 +263,12 @@ CREATE TABLE "SendJob" (
     "leadId" TEXT NOT NULL,
     "stepId" TEXT NOT NULL,
     "status" TEXT NOT NULL DEFAULT 'pending',
-    "scheduledAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "retryScheduledAt" DATETIME,
+    "scheduledAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "retryScheduledAt" TIMESTAMP(3),
     "attempts" INTEGER NOT NULL DEFAULT 0,
     "lastError" TEXT,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 -- CreateTable
@@ -280,7 +280,7 @@ CREATE TABLE "SendAttempt" (
     "providerMessageId" TEXT,
     "status" TEXT NOT NULL,
     "error" TEXT,
-    "attemptedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "attemptedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -296,9 +296,9 @@ CREATE TABLE "Conversation" (
     "customerHandle" TEXT NOT NULL DEFAULT '',
     "subject" TEXT NOT NULL DEFAULT '',
     "status" TEXT NOT NULL DEFAULT 'open',
-    "lastMessageAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "lastMessageAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 -- CreateTable
@@ -315,9 +315,9 @@ CREATE TABLE "Message" (
     "originalText" TEXT NOT NULL,
     "providerMessageId" TEXT NOT NULL DEFAULT '',
     "status" TEXT NOT NULL DEFAULT 'received',
-    "readAt" DATETIME,
-    "sentAt" DATETIME,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "readAt" TIMESTAMP(3),
+    "sentAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -329,7 +329,7 @@ CREATE TABLE "Attachment" (
     "mimeType" TEXT NOT NULL DEFAULT 'application/octet-stream',
     "size" INTEGER NOT NULL DEFAULT 0,
     "storagePath" TEXT NOT NULL DEFAULT '',
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -339,7 +339,7 @@ CREATE TABLE "SuppressionEntry" (
     "email" TEXT NOT NULL,
     "reason" TEXT NOT NULL,
     "sourceId" TEXT,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -350,7 +350,7 @@ CREATE TABLE "UnsubscribeEvent" (
     "leadId" TEXT,
     "campaignId" TEXT,
     "token" TEXT NOT NULL DEFAULT '',
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateTable
@@ -359,13 +359,13 @@ CREATE TABLE "JobRun" (
     "tenantId" TEXT NOT NULL DEFAULT 'default',
     "kind" TEXT NOT NULL,
     "payload" JSONB NOT NULL,
-    "runAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "runAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "status" TEXT NOT NULL DEFAULT 'pending',
     "attempts" INTEGER NOT NULL DEFAULT 0,
-    "lockedAt" DATETIME,
+    "lockedAt" TIMESTAMP(3),
     "lastError" TEXT,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 -- CreateTable
@@ -375,8 +375,8 @@ CREATE TABLE "ReviewItem" (
     "kind" TEXT NOT NULL,
     "payload" JSONB NOT NULL,
     "status" TEXT NOT NULL DEFAULT 'open',
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    "updatedAt" DATETIME NOT NULL
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL
 );
 
 -- CreateTable
@@ -387,7 +387,7 @@ CREATE TABLE "InteractionEvent" (
     "channel" TEXT NOT NULL,
     "type" TEXT NOT NULL,
     "meta" JSONB,
-    "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- CreateIndex

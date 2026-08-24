@@ -8,7 +8,7 @@ CREATE TABLE "MarketBriefArtifact" (
   "fingerprint" TEXT NOT NULL,
   "canonicalJson" JSONB NOT NULL,
   "evidenceRefs" JSONB NOT NULL,
-  "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX "MarketBriefArtifact_tenantId_productId_version_key" ON "MarketBriefArtifact"("tenantId", "productId", "version");
 CREATE INDEX "MarketBriefArtifact_tenantId_productId_version_idx" ON "MarketBriefArtifact"("tenantId", "productId", "version");
@@ -25,7 +25,7 @@ CREATE TABLE "BuyerSearchStrategyArtifact" (
   "fingerprint" TEXT NOT NULL,
   "canonicalJson" JSONB NOT NULL,
   "evidenceRefs" JSONB NOT NULL,
-  "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX "BuyerSearchStrategyArtifact_tenantId_productId_version_key" ON "BuyerSearchStrategyArtifact"("tenantId", "productId", "version");
 CREATE INDEX "BuyerSearchStrategyArtifact_tenantId_productId_version_idx" ON "BuyerSearchStrategyArtifact"("tenantId", "productId", "version");
@@ -41,7 +41,7 @@ CREATE TABLE "DiscoveryStrategyBinding" (
   "marketBriefFingerprint" TEXT NOT NULL,
   "strategyVersion" TEXT NOT NULL,
   "strategyFingerprint" TEXT NOT NULL,
-  "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE UNIQUE INDEX "DiscoveryStrategyBinding_tenantId_discoveryRunId_key" ON "DiscoveryStrategyBinding"("tenantId", "discoveryRunId");
 CREATE INDEX "DiscoveryStrategyBinding_tenantId_productId_createdAt_idx" ON "DiscoveryStrategyBinding"("tenantId", "productId", "createdAt");
