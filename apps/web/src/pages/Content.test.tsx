@@ -245,4 +245,19 @@ describe('Content 产品文件夹视图（集成）', () => {
     // copy 资产在图片 Tab 下应消失
     await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
   })
+
+  it('从 AI 生成菜单打开 canonical 产品内容套装流程', async () => {
+    await renderContent()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: /AI 生成内容/u }), {
+      button: 0,
+      ctrlKey: false,
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '产品内容套装' }))
+
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '产品内容套装' })).toBeTruthy()
+    expect(screen.getByLabelText('上传产品图片')).toBeTruthy()
+    expect(screen.queryByText(/prompt|模型|参数/iu)).toBeNull()
+  })
 })

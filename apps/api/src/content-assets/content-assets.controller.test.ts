@@ -1,0 +1,162 @@
+import { type INestApplication } from '@nestjs/common'
+import { Test } from '@nestjs/testing'
+import request from 'supertest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+
+import type { AuthContext } from '../auth/auth-context.js'
+import { AuthenticatedRequestContextGuard } from '../auth/authenticated-request-context.guard.js'
+import { PermissionGuard } from '../auth/permission.guard.js'
+import { SessionAuthGuard } from '../auth/session-auth.guard.js'
+import { TenantGuard } from '../auth/tenant.guard.js'
+import {
+  CONTENT_ASSET_WORKFLOW_PORT,
+  InMemoryContentAssetWorkflow,
+} from './content-asset-workflow.port.js'
+import { ContentAssetsController } from './content-assets.controller.js'
+import { ContentAssetsService } from './content-assets.service.js'
+
+const sourceId = '55555555-5555-4555-8555-555555555555'
+const auth: AuthContext = {
+  actorId: '11111111-1111-4111-8111-111111111111',
+  tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  membershipId: '22222222-2222-4222-8222-222222222222',
+  sessionId: '33333333-3333-4333-8333-333333333333',
+  permissions: ['content.manage'],
+}
+
+describe('content assets HTTP contract', () => {
+  let app: INestApplication
+  const workflow = new InMemoryContentAssetWorkflow()
+
+  beforeAll(async () => {
+    const module = await Test.createTestingModule({
+      controllers: [ContentAssetsController],
+      providers: [
+        ContentAssetsService,
+        { provide: CONTENT_ASSET_WORKFLOW_PORT, useValue: workflow },
+      ],
+    })
+      .overrideGuard(SessionAuthGuard)
+      .useValue({ canActivate: (context: { switchToHttp(): { getRequest(): Record<string, unknown> } }) => {
+        const req = context.switchToHttp().getRequest()
+        if ((req.headers as Record<string, string | undefined>)['x-test-auth'] !== 'yes') return false
+        req.auth = auth
+        req.requestId = 'http-request'
+        return true
+      } })
+      .overrideGuard(AuthenticatedRequestContextGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(TenantGuard)
+      .useValue({ canActivate: () => true })
+      .overrideGuard(PermissionGuard)
+      .useValue({ canActivate: () => true })
+      .compile()
+
+    app = module.createNestApplication({ logger: false })
+    app.setGlobalPrefix('api/v1')
+    await app.init()
+  })
+
+  afterAll(async () => app?.close())
+
+  it('requires authentication and accepts only source upload ids, never browser tenant fields', async () => {
+    await request(app.getHttpServer())
+      .post('/api/v1/content-assets/jobs')
+      .set('Idempotency-Key', 'unauthenticated')
+      .send({ sourceUploadIds: [sourceId] })
+      .expect(403)
+
+    await request(app.getHttpServer())
+      .post('/api/v1/content-assets/jobs')
+      .set('x-test-auth', 'yes')
+      .set('Idempotency-Key', 'tenant-in-body')
+      .send({ sourceUploadIds: [sourceId], tenantId: auth.tenantId })
+      .expect(400)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'VALIDATION_FAILED' }))
+  })
+
+  it('creates and replays a job with stable status and location routes', async () => {
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/content-assets/jobs')
+      .set('x-test-auth', 'yes')
+      .set('Idempotency-Key', 'http-create')
+      .send({ sourceUploadIds: [sourceId] })
+      .expect(202)
+
+    expect(created.headers.location).toBe(`/api/v1/content-assets/jobs/${created.body.jobId}`)
+    expect(created.body).toMatchObject({ status: 'ACCEPTED', artifacts: [] })
+
+    await request(app.getHttpServer())
+      .post('/api/v1/content-assets/jobs')
+      .set('x-test-auth', 'yes')
+      .set('Idempotency-Key', 'http-create')
+      .send({ sourceUploadIds: [sourceId] })
+      .expect('Idempotency-Replayed', 'true')
+      .expect(202)
+      .expect(created.body)
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/content-assets/jobs/${created.body.jobId}`)
+      .set('x-test-auth', 'yes')
+      .expect('Cache-Control', 'no-store')
+      .expect(200)
+      .expect(created.body)
+  })
+
+  it('serves completed files through stable asset ids without exposing provider URLs', async () => {
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/content-assets/jobs')
+      .set('x-test-auth', 'yes')
+      .set('Idempotency-Key', 'downloadable')
+      .send({ sourceUploadIds: [sourceId] })
+      .expect(202)
+    workflow.complete(created.body.jobId, { artifacts: [
+      {
+          artifactId: '70000000-0000-4000-8000-000000000001', kind: 'GENERATED_IMAGE', locale: null,
+          filename: 'hero.png', mimeType: 'image/png', byteSize: '4',
+        bytes: new Uint8Array([137, 80, 78, 71]),
+      },
+      {
+        artifactId: '70000000-0000-4000-8000-000000000002', kind: 'PDF', locale: 'zh-CN', filename: 'brochure-zh-CN.pdf',
+        mimeType: 'application/pdf', byteSize: '7', bytes: new TextEncoder().encode('%PDF zh'),
+      },
+      {
+        artifactId: '70000000-0000-4000-8000-000000000003', kind: 'PDF', locale: 'en-US', filename: 'brochure-en-US.pdf',
+        mimeType: 'application/pdf', byteSize: '7', bytes: new TextEncoder().encode('%PDF en'),
+      },
+      {
+        artifactId: '70000000-0000-4000-8000-000000000004', kind: 'HTML', locale: 'zh-CN', filename: 'brochure-zh-CN.html',
+        mimeType: 'text/html; charset=utf-8', byteSize: '15', bytes: new TextEncoder().encode('<html>zh</html>'),
+      },
+      {
+        artifactId: '70000000-0000-4000-8000-000000000005', kind: 'HTML', locale: 'en-US', filename: 'brochure-en-US.html',
+        mimeType: 'text/html; charset=utf-8', byteSize: '15', bytes: new TextEncoder().encode('<html>en</html>'),
+      },
+    ] })
+
+    const status = await request(app.getHttpServer())
+      .get(`/api/v1/content-assets/jobs/${created.body.jobId}`)
+      .set('x-test-auth', 'yes')
+      .expect(200)
+    expect(JSON.stringify(status.body)).not.toMatch(/provider|signed|temporaryUrl/iu)
+    expect(status.body).toMatchObject({
+      status: 'SUCCEEDED',
+      artifacts: expect.arrayContaining([
+        expect.objectContaining({
+          artifactId: '70000000-0000-4000-8000-000000000003',
+          contentPath: '/api/v1/content-assets/artifacts/70000000-0000-4000-8000-000000000003/content',
+        }),
+      ]),
+    })
+    expect(status.body.artifacts.map(({ kind }: { kind: string }) => kind).sort())
+      .toEqual(['GENERATED_IMAGE', 'HTML', 'HTML', 'PDF', 'PDF'])
+
+    await request(app.getHttpServer())
+      .get('/api/v1/content-assets/artifacts/70000000-0000-4000-8000-000000000003/content')
+      .set('x-test-auth', 'yes')
+      .expect('Content-Type', /application\/pdf/iu)
+      .expect('Content-Disposition', 'attachment; filename="brochure-en-US.pdf"')
+      .expect(200)
+      .expect(Buffer.from('%PDF en'))
+  })
+})

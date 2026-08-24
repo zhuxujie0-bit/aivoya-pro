@@ -22,6 +22,7 @@ import { JobsModule } from './jobs/jobs.module.js'
 import { KnowledgeModule } from './knowledge/knowledge.module.js'
 import { AssetsModule } from './assets/assets.module.js'
 import { ContentGenerationModule } from './content-generation/content-generation.module.js'
+import { ContentAssetsModule } from './content-assets/content-assets.module.js'
 
 export const ERROR_REPORTER = Symbol('ERROR_REPORTER')
 
@@ -51,6 +52,7 @@ export class AppModule implements NestModule {
           KnowledgeModule.register(config),
           AssetsModule.register(config, uploadsModule),
           ContentGenerationModule.register(config),
+          ContentAssetsModule.register(undefined, uploadsModule),
         ]
       : []
     return {
