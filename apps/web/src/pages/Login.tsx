@@ -243,7 +243,10 @@ export default function Login() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim(), remember }),
       })
-      if (!intentResponse.ok) throw new Error('AUTH_LOGIN_UNAVAILABLE')
+      if (!intentResponse.ok) {
+        if (intentResponse.status >= 500) throw new Error('AUTH_LOGIN_UNAVAILABLE')
+        throw new Error('AUTH_LOGIN_INTENT_REJECTED')
+      }
       const intent = await intentResponse.json() as {
         challengeRequired: boolean
         challengeId?: string
@@ -256,9 +259,11 @@ export default function Login() {
         return
       }
       await authenticate()
-    } catch {
+    } catch (error) {
       setError(true)
-      setErrorMessage('暂时无法登录，请稍后重试')
+      setErrorMessage(error instanceof Error && error.message === 'AUTH_LOGIN_INTENT_REJECTED'
+        ? '登录请求未通过，请刷新后重试'
+        : '登录服务暂时不可用，请确认认证服务已启动')
       setLoading(false)
     }
   }
@@ -493,12 +498,13 @@ export default function Login() {
           </motion.form>
 
           <motion.p
-            className="mt-6 text-center text-caption text-sand-500"
+            className="mt-6 flex flex-col gap-1 text-center text-caption text-sand-500"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.5, delay: 0.48 }}
           >
-            © 2026 Aivoya · 宁波智航科技有限公司 浙ICP备2026039734号-2
+            <span>© 2026 宁波引擎数智人工智能有限公司. All rights reserved.</span>
+            <span>浙ICP备2026039734号-2</span>
           </motion.p>
         </motion.div>
       </div>
