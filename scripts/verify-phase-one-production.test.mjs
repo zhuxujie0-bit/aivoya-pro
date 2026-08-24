@@ -196,6 +196,7 @@ test('canonical environment is fresh and contains no ambient secrets or optional
   assert.equal(env.PHASE_ONE_ENABLED, 'true')
   assert.equal(env.SENTRY_DSN, undefined)
   assert.equal(env.AIVOYA_FAULT_POINT, undefined)
+  assert.equal(env.AUTH_LOGIN_HMAC_SECRET, 'fixture-auth-login-hmac-secret-not-a-credential-32')
   assert.match(env.S3_ENDPOINT, /\.invalid$/u)
   delete process.env.SENTRY_DSN
   delete process.env.AIVOYA_FAULT_POINT
@@ -333,10 +334,10 @@ test('app is closed even when route assertion fails', async () => {
   delete globalThis.__phaseOneClosed
 })
 
-test('CLI failure is stable and redacts credentials, URLs, errors, and stacks', async () => {
+test('CLI failure is stable, redacts credentials, URLs, errors, and stacks', async () => {
   const fragments = ['fixture-access-', 'fixture-secret-', 'fixture-llm-']
   const root = await makeCompiledTree({
-    configSource: `throw new Error(${JSON.stringify(fragments.join(''))})`,
+    bootstrapSource: `export async function bootstrapApi() { throw new Error(${JSON.stringify(`provider failed at https://example.invalid/api with api_key=${fragments[0]} secret=${fragments[1]} llm_token=${fragments[2]}`)}) }`,
   })
   let stderr = ''
   try {
@@ -345,7 +346,7 @@ test('CLI failure is stable and redacts credentials, URLs, errors, and stacks', 
   } catch (error) {
     stderr = String(error.stderr)
   }
-  assert.match(stderr, /^\[phase-one-production\] PRODUCTION_SUBJECTS_NOT_BUILT(?: [^\n]+)?\n$/u)
+  assert.match(stderr, /^\[phase-one-production\] PRODUCTION_VERIFICATION_FAILED: provider failed at <redacted-url> with <redacted-secret> <redacted-secret> <redacted-secret>\n$/u)
   for (const fragment of fragments) assert.doesNotMatch(stderr, new RegExp(fragment, 'u'))
-  assert.doesNotMatch(stderr, /Error:| at |example\.invalid|S3_SECRET|LLM_API/u)
+  assert.doesNotMatch(stderr, /Error:|example\.invalid|S3_SECRET|LLM_API/u)
 })

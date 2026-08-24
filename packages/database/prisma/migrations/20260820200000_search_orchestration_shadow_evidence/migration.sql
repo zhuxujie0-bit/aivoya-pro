@@ -28,10 +28,10 @@ CREATE TABLE search_orchestration_shadow_raw_evidence_references (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID NOT NULL, shadow_run_id VARCHAR(128) NOT NULL,
   provider_id VARCHAR(256) NOT NULL, provider_request_id VARCHAR(256) NOT NULL, canonical_evidence_id VARCHAR(256) NOT NULL,
   raw_payload_sha256 CHAR(64) NOT NULL CHECK (raw_payload_sha256 ~ '^[0-9a-f]{64}$'), created_at TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT search_orchestration_shadow_raw_evidence_references_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT,
-  CONSTRAINT search_orchestration_shadow_raw_evidence_references_run_fkey FOREIGN KEY (tenant_id, shadow_run_id) REFERENCES search_orchestration_shadow_runs(tenant_id, id) ON DELETE RESTRICT,
-  CONSTRAINT search_orchestration_shadow_raw_evidence_references_tenant_id_id_key UNIQUE (tenant_id, id),
-  CONSTRAINT search_orchestration_shadow_raw_evidence_references_identity_key UNIQUE (tenant_id, shadow_run_id, provider_id, provider_request_id, canonical_evidence_id)
+  CONSTRAINT sosrer_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT,
+  CONSTRAINT sosrer_run_fkey FOREIGN KEY (tenant_id, shadow_run_id) REFERENCES search_orchestration_shadow_runs(tenant_id, id) ON DELETE RESTRICT,
+  CONSTRAINT sosrer_tenant_id_id_key UNIQUE (tenant_id, id),
+  CONSTRAINT sosrer_identity_key UNIQUE (tenant_id, shadow_run_id, provider_id, provider_request_id, canonical_evidence_id)
 );
 CREATE INDEX search_orchestration_shadow_raw_evidence_references_run_idx ON search_orchestration_shadow_raw_evidence_references(tenant_id, shadow_run_id, canonical_evidence_id);
 
@@ -40,11 +40,11 @@ CREATE TABLE search_orchestration_shadow_entity_resolution_decisions (
   provider_id VARCHAR(256) NOT NULL, provider_request_id VARCHAR(256) NOT NULL, decision_key VARCHAR(256) NOT NULL,
   decision VARCHAR(64) NOT NULL, duplicate_of_entity_id VARCHAR(256), evidence_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT search_orchestration_shadow_entity_resolution_decisions_evidence_check CHECK (jsonb_typeof(evidence_ids) = 'array'),
-  CONSTRAINT search_orchestration_shadow_entity_resolution_decisions_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT,
-  CONSTRAINT search_orchestration_shadow_entity_resolution_decisions_run_fkey FOREIGN KEY (tenant_id, shadow_run_id) REFERENCES search_orchestration_shadow_runs(tenant_id, id) ON DELETE RESTRICT,
-  CONSTRAINT search_orchestration_shadow_entity_resolution_decisions_tenant_id_id_key UNIQUE (tenant_id, id),
-  CONSTRAINT search_orchestration_shadow_entity_resolution_decisions_identity_key UNIQUE (tenant_id, shadow_run_id, provider_id, provider_request_id, decision_key)
+  CONSTRAINT soserd_evidence_check CHECK (jsonb_typeof(evidence_ids) = 'array'),
+  CONSTRAINT soserd_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT,
+  CONSTRAINT soserd_run_fkey FOREIGN KEY (tenant_id, shadow_run_id) REFERENCES search_orchestration_shadow_runs(tenant_id, id) ON DELETE RESTRICT,
+  CONSTRAINT soserd_tenant_id_id_key UNIQUE (tenant_id, id),
+  CONSTRAINT soserd_identity_key UNIQUE (tenant_id, shadow_run_id, provider_id, provider_request_id, decision_key)
 );
 
 CREATE TABLE search_orchestration_shadow_trade_snapshots (
@@ -62,11 +62,11 @@ CREATE TABLE search_orchestration_shadow_legacy_comparison_results (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID NOT NULL, shadow_run_id VARCHAR(128) NOT NULL,
   provider_id VARCHAR(256) NOT NULL, provider_request_id VARCHAR(256) NOT NULL, comparison_key VARCHAR(256) NOT NULL,
   outcome VARCHAR(64) NOT NULL, evidence_ids JSONB NOT NULL DEFAULT '[]'::jsonb, created_at TIMESTAMPTZ(6) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT search_orchestration_shadow_legacy_comparison_results_evidence_check CHECK (jsonb_typeof(evidence_ids) = 'array'),
-  CONSTRAINT search_orchestration_shadow_legacy_comparison_results_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT,
-  CONSTRAINT search_orchestration_shadow_legacy_comparison_results_run_fkey FOREIGN KEY (tenant_id, shadow_run_id) REFERENCES search_orchestration_shadow_runs(tenant_id, id) ON DELETE RESTRICT,
-  CONSTRAINT search_orchestration_shadow_legacy_comparison_results_tenant_id_id_key UNIQUE (tenant_id, id),
-  CONSTRAINT search_orchestration_shadow_legacy_comparison_results_identity_key UNIQUE (tenant_id, shadow_run_id, provider_id, provider_request_id, comparison_key)
+  CONSTRAINT soslcr_evidence_check CHECK (jsonb_typeof(evidence_ids) = 'array'),
+  CONSTRAINT soslcr_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT,
+  CONSTRAINT soslcr_run_fkey FOREIGN KEY (tenant_id, shadow_run_id) REFERENCES search_orchestration_shadow_runs(tenant_id, id) ON DELETE RESTRICT,
+  CONSTRAINT soslcr_tenant_id_id_key UNIQUE (tenant_id, id),
+  CONSTRAINT soslcr_identity_key UNIQUE (tenant_id, shadow_run_id, provider_id, provider_request_id, comparison_key)
 );
 
 CREATE OR REPLACE FUNCTION app_private.reject_immutable_search_orchestration_shadow_change()

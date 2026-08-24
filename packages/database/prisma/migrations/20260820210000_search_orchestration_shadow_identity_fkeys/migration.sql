@@ -21,6 +21,12 @@ BEGIN
       ('search_orchestration_shadow_legacy_comparison_results', 'soslcr_run_fkey', 'FOREIGN KEY (tenant_id, shadow_run_id) REFERENCES search_orchestration_shadow_runs%')
     ) AS entries(table_name, new_name, definition_pattern)
   LOOP
+    IF EXISTS (
+      SELECT 1 FROM pg_constraint
+      WHERE conrelid = item.table_name::regclass AND conname = item.new_name
+    ) THEN
+      CONTINUE;
+    END IF;
     EXECUTE format('ALTER TABLE %I RENAME CONSTRAINT %I TO %I', item.table_name, (
       SELECT conname FROM pg_constraint
       WHERE conrelid = item.table_name::regclass AND contype = 'f'
@@ -50,6 +56,12 @@ BEGIN
       ('search_orchestration_shadow_legacy_comparison_results', 'soslcr_identity_key', 'UNIQUE (tenant_id, shadow_run_id, provider_id, provider_request_id, comparison_key)')
     ) AS entries(table_name, new_name, definition)
   LOOP
+    IF EXISTS (
+      SELECT 1 FROM pg_constraint
+      WHERE conrelid = item.table_name::regclass AND conname = item.new_name
+    ) THEN
+      CONTINUE;
+    END IF;
     EXECUTE format('ALTER TABLE %I RENAME CONSTRAINT %I TO %I', item.table_name, (
       SELECT conname FROM pg_constraint
       WHERE conrelid = item.table_name::regclass AND contype = 'u'

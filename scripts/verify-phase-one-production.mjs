@@ -41,6 +41,7 @@ export function createProductionEnv(overrides = {}) {
     LLM_BASE_URL: 'https://llm.example.invalid',
     LLM_API_KEY: 'fixture-llm-key-not-a-credential',
     LLM_MODEL: 'fixture-model',
+    AUTH_LOGIN_HMAC_SECRET: 'fixture-auth-login-hmac-secret-not-a-credential-32',
     DEV_LOGIN_ENABLED: 'false',
     LOG_LEVEL: 'error',
     ...overrides,
@@ -233,7 +234,14 @@ export async function verifyPhaseOneProduction({
 export function formatProductionFailure(error) {
   const message = error instanceof Error ? error.message : ''
   const match = /^(NETWORK_FORBIDDEN_DURING_PRODUCTION_PROBE|PRODUCTION_[A-Z0-9_]+)(?: ([A-Za-z0-9_./-]+))?$/u.exec(message)
-  return `[phase-one-production] ${match ? match[0] : 'PRODUCTION_VERIFICATION_FAILED'}`
+  if (match) return `[phase-one-production] ${match[0]}`
+  const summary = message
+    .replaceAll(/https?:\/\/[^\s)]+/gu, '<redacted-url>')
+    .replaceAll(/(?:access|secret|llm|api)(?:[-_]?(?:key|token|password))?\s*[=:]\s*[^\s,;]+/giu, '<redacted-secret>')
+    .replaceAll(/\s+/gu, ' ')
+    .trim()
+    .slice(0, 240)
+  return `[phase-one-production] PRODUCTION_VERIFICATION_FAILED${summary ? `: ${summary}` : ''}`
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
