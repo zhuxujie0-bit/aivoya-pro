@@ -25,6 +25,7 @@ import { TaskOverview } from '@/components/pages/dashboard/TaskOverview'
 import { AiSuggestions } from '@/components/pages/dashboard/AiSuggestions'
 import { RecentInquiries } from '@/components/pages/dashboard/RecentInquiries'
 import { InfoTip } from '@/components/pages/dashboard/InfoTip'
+import { useDashboardKpis } from '@/components/pages/dashboard/useDashboardKpis'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -50,6 +51,7 @@ export default function Dashboard() {
   const [compare, setCompare] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const { loading: kpiLoading, leadsError, campaignsError, kpis } = useDashboardKpis()
 
   /** 时间范围切换：全页 250ms opacity 0.4→1 过渡刷新（数据不变仅演示状态） */
   const onRangeChange = (v: string) => {
@@ -170,69 +172,98 @@ export default function Dashboard() {
         {/* Section 1 — KPI 卡片行（6 张） */}
         <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
           {[
+            // 累计发现客户 —— 实时：线索池累计线索数（listTask3Leads）
             <KpiCard
               key="discovered"
-              label="累计发现客户"
-              value={KPI.discovered.value}
+              label="线索池客户"
+              value={kpis.leadCount ?? KPI.discovered.value}
               icon={Radar}
-              delta={KPI.discovered.delta}
-              spark={KPI.discovered.spark}
-              tip="多源发现的潜在客户累计总数（覆盖 7 国市场）"
+              loading={kpiLoading}
+              demo={leadsError}
+              spark={leadsError ? KPI.discovered.spark : undefined}
+              subline={leadsError ? undefined : '线索池累计客户数'}
+              tip={
+                leadsError
+                  ? '线索服务暂不可用，显示示例数据（覆盖 7 国市场）'
+                  : '线索池当前累计客户数（实时来自线索接口）'
+              }
             />,
+            // 已验证线索 —— 暂无真实后端，保留并标注示例
             <KpiCard
               key="verified"
               label="已验证线索"
               value={KPI.verified.value}
               icon={ShieldCheck}
-              delta={KPI.verified.delta}
+              demo
               spark={KPI.verified.spark}
               subline={`验证通过率 ${KPI.verified.passRate}%`}
-              tip="通过电话 / 邮箱 / 反向海关三级可信验证的线索数"
+              tip="示例数据：三级可信验证尚未接入实时统计"
             />,
+            // 本月触达 —— 实时：全部活动发送总量（listCampaigns metrics.sent 求和）
             <KpiCard
               key="reached"
-              label="本月触达"
-              value={KPI.reached.value}
+              label="触达发送总量"
+              value={kpis.totalSent ?? KPI.reached.value}
               icon={Send}
-              delta={KPI.reached.delta}
-              spark={KPI.reached.spark}
-              subline="Email 1,240 · LinkedIn 386 · WhatsApp 216"
-              tip="本月已发起首次触达的客户数（三渠道合计）"
+              loading={kpiLoading}
+              demo={campaignsError}
+              spark={campaignsError ? KPI.reached.spark : undefined}
+              subline={
+                campaignsError
+                  ? undefined
+                  : `进行中活动 ${kpis.activeCampaigns ?? 0} 个`
+              }
+              tip={
+                campaignsError
+                  ? '活动服务暂不可用，显示示例数据'
+                  : '全部触达活动已发送量合计（实时来自活动接口）'
+              }
             />,
+            // 综合回复率 —— 实时：回复数 ÷ 发送数（listCampaigns 聚合）
             <KpiCard
               key="replyRate"
               label="综合回复率"
-              value={KPI.replyRate.value}
+              value={kpis.replyRate ?? KPI.replyRate.value}
               icon={Reply}
-              delta={KPI.replyRate.delta}
-              deltaText="↑ +2.1pt"
+              loading={kpiLoading}
+              demo={campaignsError}
               decimals={1}
               suffix="%"
-              spark={KPI.replyRate.spark}
+              spark={campaignsError ? KPI.replyRate.spark : undefined}
               accent
-              tip="回复率 = 回复数 ÷ 触达数"
+              subline={
+                campaignsError
+                  ? undefined
+                  : `回复 ${fmtNum(kpis.totalReplied ?? 0)} · 发送 ${fmtNum(kpis.totalSent ?? 0)}`
+              }
+              tip={
+                campaignsError
+                  ? '活动服务暂不可用，显示示例数据'
+                  : '回复率 = 回复数 ÷ 发送数（实时来自活动接口）'
+              }
             />,
+            // 活跃询盘 —— 暂无真实后端，保留并标注示例
             <KpiCard
               key="inquiries"
               label="活跃询盘"
               value={KPI.inquiries.value}
               icon={Inbox}
-              delta={5}
-              deltaText="↑ +5"
+              demo
               spark={KPI.inquiries.spark}
               subline="本月新增 +23"
-              tip="当前处于采购意向沟通中的活跃询盘数"
+              tip="示例数据：询盘统计尚未接入实时来源"
             />,
+            // 本月成交 —— 暂无真实后端，保留并标注示例
             <KpiCard
               key="deals"
               label="本月成交"
               value={KPI.deals.amount / 1000}
               icon={BadgeDollarSign}
-              delta={KPI.deals.delta}
+              demo
               spark={KPI.deals.spark}
               format={(v) => `$${fmtNum(Math.round(v))}K`}
               subline={`${KPI.deals.count} 笔订单`}
-              tip={`本月成交金额 · ${KPI.deals.count} 笔订单合计 $486,000`}
+              tip="示例数据：成交金额尚未接入实时来源"
             />,
           ].map((card, i) => (
             <motion.div

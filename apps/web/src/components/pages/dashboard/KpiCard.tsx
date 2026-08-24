@@ -32,6 +32,10 @@ interface KpiCardProps {
   accent?: boolean
   /** hover tooltip 口径说明 */
   tip?: string
+  /** 标记为示例数据（尚无真实后端来源时，诚实标注「示例」徽标） */
+  demo?: boolean
+  /** 首次加载真实数据中（显示骨架而非数值） */
+  loading?: boolean
   className?: string
 }
 
@@ -53,6 +57,8 @@ export function KpiCard({
   subline,
   accent = false,
   tip,
+  demo = false,
+  loading = false,
   className,
 }: KpiCardProps) {
   const { ref, value: current } = useCountUp<HTMLDivElement>(value, { duration: 800, decimals })
@@ -78,17 +84,28 @@ export function KpiCard({
             )}
           >
             <div className="flex items-center justify-between">
-              <span className="text-caption text-sand-600">{label}</span>
+              <span className="inline-flex items-center gap-1.5 text-caption text-sand-600">
+                {label}
+                {demo && (
+                  <span className="rounded bg-sand-100 px-1.5 py-0.5 text-micro font-medium text-sand-500">
+                    示例
+                  </span>
+                )}
+              </span>
               {Icon && <Icon size={16} className="text-sand-400" />}
             </div>
-            <div
-              className={cn(
-                'mt-2 font-display text-data-lg',
-                accent ? 'text-amber-600' : 'text-sand-900',
-              )}
-            >
-              {display}
-            </div>
+            {loading ? (
+              <div className="mt-2 h-9 w-24 animate-pulse rounded bg-sand-100" aria-hidden />
+            ) : (
+              <div
+                className={cn(
+                  'mt-2 font-display text-data-lg',
+                  accent ? 'text-amber-600' : 'text-sand-900',
+                )}
+              >
+                {display}
+              </div>
+            )}
             <div className="mt-2 flex items-end justify-between gap-2">
               <div className="flex min-w-0 flex-col gap-1">
                 <div className="flex items-center gap-1.5">

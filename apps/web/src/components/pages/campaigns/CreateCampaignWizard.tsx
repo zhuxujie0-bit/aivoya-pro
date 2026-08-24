@@ -7,6 +7,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import {
   Check, Database, FileUp, Loader2, RefreshCw, Radar, ShieldCheck, Sparkles, Users,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -14,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { ChannelIcon, EvidenceChip } from '@/components/shared'
 import { CHANNEL_MAP, PRODUCTS, type ChannelKey } from '@/data/mock'
+import { createCampaign } from '@/lib/campaigns/client'
 import { cn } from '@/lib/utils'
 import { RhythmTimeline } from './RhythmTimeline'
 import type { RhythmStep } from './data'
@@ -121,15 +123,45 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
     })
   }
 
-  const submit = () => {
+  const submit = async () => {
     setSubmitting(true)
-    window.setTimeout(() => {
+    try {
+      const productName = PRODUCTS.find((p) => p.id === product)?.name ?? '触达活动'
+      const name = `${productName} · ${role}触达`
+      // 主渠道取所选渠道的首项，默认 email
+      const primaryChannel: Outbound = channels[0] ?? 'email'
+      // 由发送节奏节点生成投放步骤；未生成文案时以渠道模板兜底，绝不虚构。
+      const steps = rhythm.map((s, i) => {
+        const dayOffset = Number(String(s.day).replace(/^D/, '')) || 0
+        const content = GENERATED[s.channel as Outbound] ?? GENERATED.email
+        return {
+          position: i,
+          dayOffset,
+          subject: s.channel === 'email' ? content.title : '',
+          body: content.lines.join('\n\n'),
+        }
+      })
+
+      // 向导当前 props 未携带受众 leadIds，故以「名称 + 步骤」创建，受众留空——不臆造 lead id。
+      const result = await createCampaign({ name, channel: primaryChannel, steps })
+
+      if (!result.ok) {
+        toast.error('活动创建失败', {
+          description: result.error?.message ?? '请确认活动服务正在运行后重试。',
+        })
+        setSubmitting(false)
+        return
+      }
+
       setSubmitting(false)
       onOpenChange(false)
       onCreated()
       // 复位到首步，便于下次新建
       window.setTimeout(() => setStep(0), 300)
-    }, 1200)
+    } catch {
+      toast.error('活动创建失败', { description: '无法连接活动服务，请稍后重试。' })
+      setSubmitting(false)
+    }
   }
 
   const summaryItems = useMemo(

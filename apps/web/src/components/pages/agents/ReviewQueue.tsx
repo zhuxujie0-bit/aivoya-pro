@@ -24,10 +24,18 @@ interface ReviewQueueProps {
   items: readonly ReviewItem[]
   states: Record<string, ReviewState>
   onResolve: (id: string, state: ReviewState) => void
+  /**
+   * 真实活动审核项（来自后端 API）的 id 集合。命中时，通过/驳回会先调用后端，
+   * 成功后再从列表中移除；失败则保持待处理并提示。Mock 项不受影响。
+   */
+  realItemIds?: ReadonlySet<string>
+  /** 真实项落库回调：返回 true 表示后端成功，UI 才移除该项。 */
+  onRealResolve?: (id: string, action: 'approve' | 'reject') => Promise<boolean>
 }
 
 /** 人机协同审核队列（agents.md §Section 4：12 条待审核，操作实时更新 + Toast） */
-export function ReviewQueue({ items, states, onResolve }: ReviewQueueProps) {
+export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResolve }: ReviewQueueProps) {
+  const isReal = (id: string) => realItemIds?.has(id) ?? false
   const [tab, setTab] = useState<ReviewType>('content')
   const [processing, setProcessing] = useState<Record<string, 'approve' | 'rollback' | null>>({})
   const [rejectTarget, setRejectTarget] = useState<ReviewItem | null>(null)
@@ -48,6 +56,19 @@ export function ReviewQueue({ items, states, onResolve }: ReviewQueueProps) {
     if (opts?.sensitive) {
       setConfirmReason('')
       setConfirmTarget(item)
+      return
+    }
+    if (isReal(item.id) && onRealResolve) {
+      setProcessing((p) => ({ ...p, [item.id]: 'approve' }))
+      void onRealResolve(item.id, 'approve').then((ok) => {
+        setProcessing((p) => ({ ...p, [item.id]: null }))
+        if (ok) {
+          onResolve(item.id, 'approved')
+          toast.success('已授权', { description: '飞书 Agent 将在下一发送窗口执行' })
+        } else {
+          toast.error('授权失败', { description: '后端未确认该操作，请稍后重试' })
+        }
+      })
       return
     }
     setProcessing((p) => ({ ...p, [item.id]: 'approve' }))
@@ -76,10 +97,25 @@ export function ReviewQueue({ items, states, onResolve }: ReviewQueueProps) {
 
   const submitReject = () => {
     if (!rejectTarget) return
-    onResolve(rejectTarget.id, 'rejected')
-    toast.success('已驳回', { description: rejectReason.trim() ? `理由：${rejectReason.trim()}` : '执笔 Agent 将按批注重新生成' })
+    const target = rejectTarget
+    const reason = rejectReason.trim()
     setRejectTarget(null)
     setRejectReason('')
+    if (isReal(target.id) && onRealResolve) {
+      setProcessing((p) => ({ ...p, [target.id]: 'approve' }))
+      void onRealResolve(target.id, 'reject').then((ok) => {
+        setProcessing((p) => ({ ...p, [target.id]: null }))
+        if (ok) {
+          onResolve(target.id, 'rejected')
+          toast.success('已驳回', { description: reason ? `理由：${reason}` : '已转人工复核' })
+        } else {
+          toast.error('驳回失败', { description: '后端未确认该操作，请稍后重试' })
+        }
+      })
+      return
+    }
+    onResolve(target.id, 'rejected')
+    toast.success('已驳回', { description: reason ? `理由：${reason}` : '执笔 Agent 将按批注重新生成' })
   }
 
   const submitSensitive = () => {
@@ -93,7 +129,15 @@ export function ReviewQueue({ items, states, onResolve }: ReviewQueueProps) {
   const approveAll = () => {
     const targets = pending
     targets.forEach((item, i) => {
-      window.setTimeout(() => onResolve(item.id, 'approved'), i * 120)
+      if (isReal(item.id) && onRealResolve) {
+        setProcessing((p) => ({ ...p, [item.id]: 'approve' }))
+        void onRealResolve(item.id, 'approve').then((ok) => {
+          setProcessing((p) => ({ ...p, [item.id]: null }))
+          if (ok) onResolve(item.id, 'approved')
+        })
+      } else {
+        window.setTimeout(() => onResolve(item.id, 'approved'), i * 120)
+      }
     })
     setConfirmAllOpen(false)
     setConfirmAllText('')

@@ -1,5 +1,23 @@
 import type { VerificationStatus } from "@/data/mock"
 import type { Lead, LeadStageEx } from "./leads-data"
+import { task3SearchResultToDisplayResult, type Task3DisplayResult } from "../search/task3-real-data-workflow"
+
+/**
+ * Shape a persisted lead like a Task 3 search result so the search view-model
+ * builders (profiles / customers / dossiers) can render it in CompanyDrawer.
+ */
+export function leadRecordToDisplayResult(value: unknown): Task3DisplayResult {
+  const row = recordValue(value)
+  const evidence = arrayValue(row.evidence).map(recordValue)
+  return task3SearchResultToDisplayResult({
+    ...row,
+    intelligence: {
+      evidenceSummary: evidence.map((item) => stringValue(item.claim)).filter(Boolean),
+      whyMatches: [],
+      dataSources: arrayValue(row.sourceIds),
+    },
+  })
+}
 
 export function task3LeadToLead(value: unknown): Lead {
   const row = recordValue(value)

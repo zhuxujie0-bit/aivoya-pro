@@ -31,7 +31,6 @@ import {
   type EmailRecipient,
 } from "./email-service"
 import type { RequestActor } from "./request-actor"
-import { planMailboxRotation, type RotationMailbox } from "./email/mailbox-rotation"
 import { stagedConversationReply } from "./conversation-reply-multipart"
 import { WhatsAppSendConflictError } from "./whatsapp-prisma-repository"
 
@@ -160,8 +159,60 @@ interface SendRequestBody {
   subject?: string
   body?: string
   recipients?: EmailRecipient[]
-  /** When true (and no mailbox is pinned) fan the batch out across all mailboxes. */
-  rotate?: boolean
+}
+
+/**
+ * Payload embedded in an open-tracking pixel URL. Keys are kept short to keep the
+ * base64url token compact. Decoded by src/server/tracking-api.ts.
+ */
+export interface EmailOpenTrackingPayload {
+  t: string // tenantId
+  c: string // campaignId
+  l: string // leadId
+  m: string // providerMessageId (the deterministic outbound Message-Id)
+}
+
+/** base64url(JSON) of the open-tracking payload. Reversible, no server-side lookup. */
+export function encodeEmailOpenToken(payload: EmailOpenTrackingPayload): string {
+  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64url")
+}
+
+/** Decode an open-tracking token. Returns null on any malformed/incomplete token. */
+export function decodeEmailOpenToken(token: string): EmailOpenTrackingPayload | null {
+  try {
+    const parsed = JSON.parse(Buffer.from(token, "base64url").toString("utf8")) as unknown
+    if (!parsed || typeof parsed !== "object") return null
+    const record = parsed as Record<string, unknown>
+    const t = typeof record.t === "string" ? record.t : ""
+    const c = typeof record.c === "string" ? record.c : ""
+    const l = typeof record.l === "string" ? record.l : ""
+    const m = typeof record.m === "string" ? record.m : ""
+    if (!c || !l) return null
+    return { t: t || TENANT_ID, c, l, m }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Append a 1x1 open-tracking pixel to composed HTML. The pixel points at
+ * {origin}/api/v1/track/open/{token}. Only real campaigns are tracked, so
+ * conversation-reply sends (campaignId "conversation-*") are skipped.
+ */
+export function injectOpenTrackingPixel(
+  html: string,
+  input: { origin: string; tenantId: string; campaignId: string; leadId: string; providerMessageId: string },
+): string {
+  if (!input.origin || !input.campaignId || !input.leadId) return html
+  if (input.campaignId.startsWith("conversation-")) return html
+  const token = encodeEmailOpenToken({
+    t: input.tenantId,
+    c: input.campaignId,
+    l: input.leadId,
+    m: input.providerMessageId,
+  })
+  const src = `${input.origin.replace(/\/$/, "")}/api/v1/track/open/${token}`
+  return `${html}<img src="${src}" width="1" height="1" alt="" style="display:none" />`
 }
 
 const TENANT_ID = "default"
@@ -448,27 +499,14 @@ async function handleCampaignSend(campaignId: string, request: Request, context:
   const parsed = await parseJsonBody(request)
   if (!parsed.ok) return parsed.response
   const body = normalizeSendRequest(parsed.body)
-  const idempotencyKey = request.headers.get("Idempotency-Key")
-    ?? `campaign:${campaignId}:${body.recipients.map((recipient) => recipient.email).join(",")}`
-  // Rotate across every connected mailbox when asked to and no single mailbox is
-  // pinned; otherwise keep the original single-mailbox behaviour.
-  if (body.rotate && !body.channelAccountId) {
-    return sendResponse(await executeRotatedSend({
-      campaignId,
-      subject: body.subject,
-      body: body.body,
-      recipients: body.recipients,
-      idempotencyKey,
-      context,
-    }))
-  }
   return sendResponse(await executeSend({
     campaignId,
     subject: body.subject,
     body: body.body,
     recipients: body.recipients,
     channelAccountId: body.channelAccountId,
-    idempotencyKey,
+    idempotencyKey: request.headers.get("Idempotency-Key") ?? `campaign:${campaignId}:${body.recipients.map((recipient) => recipient.email).join(",")}`,
+    origin: new URL(request.url).origin,
     context,
   }))
 }
@@ -569,16 +607,7 @@ async function handleConversationReply(
 type SendExecutionResult =
   | {
       ok: true
-      summary: {
-        sent: number
-        skipped: number
-        failed: number
-        duplicate: boolean
-        /** Recipients that exceeded today's total mailbox capacity (rotated sends only). */
-        deferred?: number
-        /** Number of mailboxes a rotated send fanned out across. */
-        mailboxesUsed?: number
-      }
+      summary: { sent: number; skipped: number; failed: number; duplicate: boolean }
     }
   | { ok: false; kind: "invalid" | "manual-review" | "processing" | "failed"; message: string }
 
@@ -594,6 +623,7 @@ async function executeSend(input: {
   attachments?: ConversationReplyAttachment[]
   channelAccountId?: string
   idempotencyKey: string
+  origin?: string
   context: EmailServerContext
 }): Promise<SendExecutionResult> {
   const tenantId = input.tenantId ?? TENANT_ID
@@ -659,7 +689,18 @@ async function executeSend(input: {
       body: input.body,
       recipient,
     })
-    const messageId = `<aivoya-${input.campaignId}-${recipient.leadId ?? stableHash(recipient.email)}@local>`
+    const trackingLeadId = recipient.leadId ?? stableHash(recipient.email)
+    const messageId = `<aivoya-${input.campaignId}-${trackingLeadId}@local>`
+
+    const html = input.origin
+      ? injectOpenTrackingPixel(htmlFromPlainText(preview.text), {
+          origin: input.origin,
+          tenantId,
+          campaignId: input.campaignId,
+          leadId: trackingLeadId,
+          providerMessageId: messageId,
+        })
+      : htmlFromPlainText(preview.text)
 
     let providerMessageId = ""
     try {
@@ -668,7 +709,7 @@ async function executeSend(input: {
         to: recipient.email,
         subject: preview.subject,
         text: preview.text,
-        html: htmlFromPlainText(preview.text),
+        html,
         messageId,
         ...(input.attachments?.length
           ? { attachments: input.attachments.map(emailSendMailAttachment) }
@@ -770,99 +811,6 @@ async function executeSend(input: {
   return { ok: true, summary: { sent, skipped, failed, duplicate: false } }
 }
 
-/**
- * Fan a batch of recipients out across every eligible mailbox for the tenant,
- * respecting each mailbox's remaining daily capacity and warming status. Each
- * per-mailbox slice is sent through the existing single-mailbox `executeSend`
- * path so all idempotency, suppression, logging and counter behaviour is reused.
- */
-export async function executeRotatedSend(input: {
-  tenantId?: string
-  campaignId: string
-  subject: string
-  body: string
-  recipients: EmailRecipient[]
-  attachments?: ConversationReplyAttachment[]
-  idempotencyKey: string
-  context: EmailServerContext
-  warmingDailyCap?: number
-  maxPerMailbox?: number
-}): Promise<SendExecutionResult> {
-  const tenantId = input.tenantId ?? TENANT_ID
-  const today = todayKey(input.context.now())
-  const accounts = await input.context.repository.listChannelAccounts(tenantId)
-  const mailboxes: RotationMailbox[] = accounts.map((account) => ({
-    id: account.id,
-    email: account.email,
-    status: account.status,
-    dailyLimit: account.dailyLimit,
-    sentToday: account.sentToday,
-    sentTodayDate: account.sentTodayDate,
-  }))
-
-  const validRecipients = input.recipients.filter((recipient) => isValidEmail(recipient.email))
-  const invalidCount = input.recipients.length - validRecipients.length
-
-  const plan = planMailboxRotation(mailboxes, validRecipients, {
-    today,
-    ...(input.warmingDailyCap !== undefined ? { warmingDailyCap: input.warmingDailyCap } : {}),
-    ...(input.maxPerMailbox !== undefined ? { maxPerMailbox: input.maxPerMailbox } : {}),
-  })
-
-  if (plan.assignments.length === 0) {
-    const message = plan.eligibleMailboxCount === 0
-      ? "没有可用的发信邮箱，请先连接邮箱。"
-      : "所有邮箱今日发信额度已用完，请稍后再试。"
-    return { ok: false, kind: "invalid", message }
-  }
-
-  let sent = 0
-  let failed = 0
-  let skipped = invalidCount
-  let mailboxesUsed = 0
-
-  for (const assignment of plan.assignments) {
-    const result = await executeSend({
-      tenantId,
-      campaignId: input.campaignId,
-      subject: input.subject,
-      body: input.body,
-      recipients: assignment.recipients,
-      ...(input.attachments ? { attachments: input.attachments } : {}),
-      channelAccountId: assignment.mailboxId,
-      // Distinct key per mailbox so each slice reserves idempotency independently.
-      idempotencyKey: `${input.idempotencyKey}:mb:${assignment.mailboxId}`,
-      context: input.context,
-    })
-    if (result.ok) {
-      sent += result.summary.sent
-      failed += result.summary.failed
-      skipped += result.summary.skipped
-      if (result.summary.sent > 0) mailboxesUsed += 1
-    } else {
-      // A slice that could not send at all counts as failures, not a hard stop:
-      // other mailboxes should still deliver their share.
-      failed += assignment.recipients.length
-    }
-  }
-
-  if (sent === 0 && failed > 0) {
-    return { ok: false, kind: "failed", message: "邮件服务商未接受本次发送，请稍后重试。" }
-  }
-
-  return {
-    ok: true,
-    summary: {
-      sent,
-      skipped,
-      failed,
-      duplicate: false,
-      deferred: plan.deferred.length,
-      mailboxesUsed,
-    },
-  }
-}
-
 async function reconcileEmailSendReplay(input: {
   tenantId: string
   idempotencyKey: string
@@ -950,7 +898,7 @@ function sendResponse(result: SendExecutionResult): Response {
   }, result.kind === "failed" ? 503 : 400)
 }
 
-function normalizeSendRequest(value: Record<string, unknown>): Required<Pick<SendRequestBody, "subject" | "body" | "recipients">> & Pick<SendRequestBody, "channelAccountId" | "rotate"> {
+function normalizeSendRequest(value: Record<string, unknown>): Required<Pick<SendRequestBody, "subject" | "body" | "recipients">> & Pick<SendRequestBody, "channelAccountId"> {
   const subject = stringValue(value.subject)
   const body = stringValue(value.body)
   const recipients = Array.isArray(value.recipients)
@@ -958,7 +906,6 @@ function normalizeSendRequest(value: Record<string, unknown>): Required<Pick<Sen
     : []
   return {
     ...(stringValue(value.channelAccountId) ? { channelAccountId: stringValue(value.channelAccountId) } : {}),
-    ...(value.rotate === true ? { rotate: true } : {}),
     subject,
     body,
     recipients,

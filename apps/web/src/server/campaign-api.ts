@@ -1,0 +1,408 @@
+import type { RequestActor } from "./request-actor"
+import type {
+  AudienceMemberRecord,
+  CampaignMetricsCounts,
+  CampaignRepository,
+  CampaignRow,
+  CampaignStatus,
+  CampaignStepRecord,
+  CreateCampaignInput,
+  PendingReviewRecord,
+} from "./campaign-prisma-repository"
+import { runCampaignTick } from "./campaign-scheduler"
+
+export interface CampaignServerContext {
+  actor: RequestActor
+  repository: CampaignRepository
+}
+
+export interface CampaignDto {
+  id: string
+  name: string
+  channel: string
+  status: string
+  statusLabel: string
+  audienceCount: number
+  reached: number
+  metrics: {
+    sent: number
+    openRate: string | null
+    replyRate: string | null
+    bounceRate: string | null
+    replied: number
+    bounced: number
+    unsubscribed: number
+  }
+  createdAt: string
+}
+
+export interface CampaignStepDto {
+  id: string
+  position: number
+  dayOffset: number
+  subject: string
+  body: string
+}
+
+export interface AudienceMemberDto {
+  leadId: string
+  company: string
+  contactName: string
+  email: string
+  stage: string
+}
+
+export interface CampaignMetricsDto extends CampaignDto["metrics"] {
+  opened: number
+  audienceCount: number
+}
+
+export interface ReviewItemDto {
+  messageId: string
+  campaignId: string
+  campaignName: string
+  leadCompany: string
+  subject: string
+  body: string
+  submittedBy: "zhibi"
+  createdAt: string
+}
+
+const STATUS_LABELS: Record<CampaignStatus, string> = {
+  running: "进行中",
+  draft: "草稿",
+  paused: "已暂停",
+  done: "已完成",
+}
+
+const CAMPAIGN_STATUSES: CampaignStatus[] = ["draft", "running", "paused", "done"]
+
+export function statusLabel(status: string): string {
+  return STATUS_LABELS[status as CampaignStatus] ?? "草稿"
+}
+
+export function isCampaignStatus(value: unknown): value is CampaignStatus {
+  return typeof value === "string" && (CAMPAIGN_STATUSES as string[]).includes(value)
+}
+
+/** sent>0 ? round(100*metric/sent,1)+'%' : null. opened is null when opened==0 && sent>0. */
+export function deriveRate(metric: number, sent: number): string | null {
+  if (sent <= 0) return null
+  return `${Math.round((100 * metric) / sent * 10) / 10}%`
+}
+
+export function deriveOpenRate(opened: number, sent: number): string | null {
+  // Open tracking (pixel/webhook) is not implemented; never fabricate a rate.
+  if (sent <= 0) return null
+  if (opened <= 0) return null
+  return deriveRate(opened, sent)
+}
+
+export function toCampaignMetrics(counts: CampaignMetricsCounts): CampaignDto["metrics"] {
+  return {
+    sent: counts.sent,
+    openRate: deriveOpenRate(counts.opened, counts.sent),
+    replyRate: deriveRate(counts.replied, counts.sent),
+    bounceRate: deriveRate(counts.bounced, counts.sent),
+    replied: counts.replied,
+    bounced: counts.bounced,
+    unsubscribed: counts.unsubscribed,
+  }
+}
+
+export function toCampaignDto(campaign: CampaignRow, counts: CampaignMetricsCounts): CampaignDto {
+  return {
+    id: campaign.id,
+    name: campaign.name,
+    channel: campaign.channel,
+    status: campaign.status,
+    statusLabel: statusLabel(campaign.status),
+    audienceCount: counts.audienceCount,
+    reached: counts.sent,
+    metrics: toCampaignMetrics(counts),
+    createdAt: campaign.createdAt.toISOString(),
+  }
+}
+
+export function toCampaignMetricsDto(counts: CampaignMetricsCounts): CampaignMetricsDto {
+  return {
+    ...toCampaignMetrics(counts),
+    opened: counts.opened,
+    audienceCount: counts.audienceCount,
+  }
+}
+
+function toCampaignStepDto(step: CampaignStepRecord): CampaignStepDto {
+  return {
+    id: step.id,
+    position: step.position,
+    dayOffset: step.dayOffset,
+    subject: step.subject,
+    body: step.body,
+  }
+}
+
+function toAudienceMemberDto(member: AudienceMemberRecord): AudienceMemberDto {
+  return {
+    leadId: member.leadId,
+    company: member.company,
+    contactName: member.contactName,
+    email: member.email,
+    stage: member.stage,
+  }
+}
+
+function toReviewItemDto(review: PendingReviewRecord): ReviewItemDto {
+  return {
+    messageId: review.messageId,
+    campaignId: review.campaignId,
+    campaignName: review.campaignName,
+    leadCompany: review.leadCompany,
+    subject: review.subject,
+    body: review.body,
+    submittedBy: "zhibi",
+    createdAt: review.createdAt.toISOString(),
+  }
+}
+
+const CAMPAIGNS_PATH = "/api/v1/campaigns"
+
+/**
+ * Matches the campaign management routes but explicitly EXCLUDES
+ * /api/v1/campaigns/:id/send-now, which stays with the email runtime.
+ */
+export function isCampaignApiPath(pathname: string): boolean {
+  if (/^\/api\/v1\/campaigns\/[^/]+\/send-now$/.test(pathname)) return false
+  if (pathname === CAMPAIGNS_PATH) return true
+  if (/^\/api\/v1\/campaigns\/reviews\/[^/]+\/(approve|reject)$/.test(pathname)) return true
+  if (/^\/api\/v1\/campaigns\/[^/]+$/.test(pathname)) return true
+  if (/^\/api\/v1\/campaigns\/[^/]+\/status$/.test(pathname)) return true
+  if (/^\/api\/v1\/campaigns\/[^/]+\/reviews$/.test(pathname)) return true
+  if (/^\/api\/v1\/campaigns\/[^/]+\/advance$/.test(pathname)) return true
+  return false
+}
+
+export async function handleCampaignApiRequest(
+  request: Request,
+  context: CampaignServerContext,
+): Promise<Response> {
+  const url = new URL(request.url)
+  const path = url.pathname
+  const { actor, repository } = context
+  const tenantId = actor.tenantId
+
+  if (request.method === "OPTIONS") return jsonResponse({}, 204)
+
+  if (path === CAMPAIGNS_PATH) {
+    if (request.method === "GET") return handleListCampaigns(context)
+    if (request.method === "POST") return handleCreateCampaign(request, context)
+    return methodNotAllowed(["GET", "POST"])
+  }
+
+  const approveMatch = path.match(/^\/api\/v1\/campaigns\/reviews\/([^/]+)\/approve$/)
+  if (approveMatch) {
+    if (request.method !== "POST") return methodNotAllowed(["POST"])
+    const ok = await repository.approveReview(tenantId, decodeURIComponent(approveMatch[1]!))
+    if (!ok) return notFound("待审批消息不存在或状态已变更。")
+    return jsonResponse({ ok: true })
+  }
+
+  const rejectMatch = path.match(/^\/api\/v1\/campaigns\/reviews\/([^/]+)\/reject$/)
+  if (rejectMatch) {
+    if (request.method !== "POST") return methodNotAllowed(["POST"])
+    const ok = await repository.rejectReview(tenantId, decodeURIComponent(rejectMatch[1]!))
+    if (!ok) return notFound("待审批消息不存在或状态已变更。")
+    return jsonResponse({ ok: true })
+  }
+
+  const statusMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)\/status$/)
+  if (statusMatch) {
+    if (request.method !== "PATCH") return methodNotAllowed(["PATCH"])
+    return handleUpdateStatus(decodeURIComponent(statusMatch[1]!), request, context)
+  }
+
+  const reviewsMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)\/reviews$/)
+  if (reviewsMatch) {
+    if (request.method !== "GET") return methodNotAllowed(["GET"])
+    const items = await repository.listPendingReviews(tenantId, decodeURIComponent(reviewsMatch[1]!))
+    return jsonResponse({ ok: true, items: items.map(toReviewItemDto) })
+  }
+
+  const advanceMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)\/advance$/)
+  if (advanceMatch) {
+    if (request.method !== "POST") return methodNotAllowed(["POST"])
+    return handleAdvanceCampaign(decodeURIComponent(advanceMatch[1]!), context)
+  }
+
+  const campaignMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)$/)
+  if (campaignMatch) {
+    if (request.method !== "GET") return methodNotAllowed(["GET"])
+    return handleGetCampaign(decodeURIComponent(campaignMatch[1]!), context)
+  }
+
+  return notFound(`No campaign route matches ${path}.`)
+}
+
+async function handleListCampaigns(context: CampaignServerContext): Promise<Response> {
+  const { actor, repository } = context
+  const campaigns = await repository.listCampaigns(actor.tenantId)
+  const dtos: CampaignDto[] = []
+  for (const campaign of campaigns) {
+    const counts = await repository.computeMetrics(actor.tenantId, campaign.id)
+    dtos.push(toCampaignDto(campaign, counts))
+  }
+  return jsonResponse({ ok: true, campaigns: dtos })
+}
+
+async function handleCreateCampaign(
+  request: Request,
+  context: CampaignServerContext,
+): Promise<Response> {
+  const { actor, repository } = context
+  const body = recordValue(await readJsonBody(request))
+  const name = cleanString(body.name)
+  if (!name) return validationFailed("name is required.")
+
+  const channel = cleanString(body.channel) || undefined
+  const steps = parseSteps(body.steps)
+  if (steps === null) return validationFailed("steps must include position and body.")
+  const leadIds = arrayValue(body.leadIds).map(cleanString).filter(Boolean)
+
+  const input: CreateCampaignInput = { name, channel, steps, leadIds }
+  const campaign = await repository.createCampaign(actor.tenantId, input)
+  const counts = await repository.computeMetrics(actor.tenantId, campaign.id)
+  return jsonResponse({ ok: true, campaign: toCampaignDto(campaign, counts) }, 201)
+}
+
+async function handleGetCampaign(
+  id: string,
+  context: CampaignServerContext,
+): Promise<Response> {
+  const { actor, repository } = context
+  const result = await repository.getCampaign(actor.tenantId, id)
+  if (!result) return notFound(`Campaign ${id} was not found.`)
+  const counts = await repository.computeMetrics(actor.tenantId, id)
+  return jsonResponse({
+    ok: true,
+    campaign: toCampaignDto(result.campaign, counts),
+    steps: result.steps.map(toCampaignStepDto),
+    audience: result.audience.map(toAudienceMemberDto),
+    metrics: toCampaignMetricsDto(counts),
+  })
+}
+
+async function handleUpdateStatus(
+  id: string,
+  request: Request,
+  context: CampaignServerContext,
+): Promise<Response> {
+  const { actor, repository } = context
+  const body = recordValue(await readJsonBody(request))
+  const status = body.status
+  if (!isCampaignStatus(status)) {
+    return validationFailed("status must be one of draft, running, paused, done.")
+  }
+  const pauseReason = cleanString(body.pauseReason) || undefined
+  const campaign = await repository.updateStatus(actor.tenantId, id, status, pauseReason)
+  if (!campaign) return notFound(`Campaign ${id} was not found.`)
+  const counts = await repository.computeMetrics(actor.tenantId, id)
+  return jsonResponse({ ok: true, campaign: toCampaignDto(campaign, counts) })
+}
+
+async function handleAdvanceCampaign(
+  id: string,
+  context: CampaignServerContext,
+): Promise<Response> {
+  const { actor, repository } = context
+  const existing = await repository.getCampaign(actor.tenantId, id)
+  if (!existing) return notFound(`Campaign ${id} was not found.`)
+  const result = await runCampaignTick({
+    tenantId: actor.tenantId,
+    repository,
+    campaignId: id,
+  })
+  return jsonResponse({
+    ok: true,
+    scheduled: result.scheduled,
+    alreadyDone: result.alreadyDone,
+  })
+}
+
+function parseSteps(value: unknown): CreateCampaignInput["steps"] | null {
+  if (value === undefined || value === null) return undefined
+  if (!Array.isArray(value)) return null
+  const steps: NonNullable<CreateCampaignInput["steps"]> = []
+  for (const entry of value) {
+    const row = recordValue(entry)
+    const position = numberValue(row.position)
+    const body = typeof row.body === "string" ? row.body : ""
+    if (position === undefined || !body.trim()) return null
+    steps.push({
+      position,
+      dayOffset: numberValue(row.dayOffset) ?? 0,
+      subject: typeof row.subject === "string" ? row.subject : "",
+      body,
+    })
+  }
+  return steps
+}
+
+// --- local helpers (mirroring search-leads-api response conventions) ---
+
+function recordValue(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+function arrayValue(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : []
+}
+
+function cleanString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : ""
+}
+
+function numberValue(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value
+  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value)
+  return undefined
+}
+
+async function readJsonBody(request: Request): Promise<unknown> {
+  const text = await request.text()
+  if (!text.trim()) return {}
+  try {
+    return JSON.parse(text)
+  } catch {
+    return {}
+  }
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET,POST,PATCH,OPTIONS",
+      "Access-Control-Allow-Headers": "Content-Type",
+    },
+  })
+}
+
+function errorResponse(category: string, message: string, retryable: boolean, status: number): Response {
+  return jsonResponse({ ok: false, error: { category, message, retryable } }, status)
+}
+
+function notFound(message: string): Response {
+  return errorResponse("record_not_found", message, false, 404)
+}
+
+function validationFailed(message: string): Response {
+  return errorResponse("validation_failed", message, false, 400)
+}
+
+function methodNotAllowed(methods: string[]): Response {
+  return errorResponse("validation_failed", `Method not allowed. Use ${methods.join(", ")}.`, false, 405)
+}

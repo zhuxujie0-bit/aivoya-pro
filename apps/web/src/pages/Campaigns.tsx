@@ -2,26 +2,111 @@
  * 多渠道触达 · 活动列表（campaigns.md 视图 A）。
  * A0 PageHeader / A1 总览统计条 / A2 活动卡片列表 / B5 创建向导。
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
-import { Clock3, FileText, Gauge, LayoutTemplate, Linkedin, ListChecks, MailOpen, Plus, Send, ShieldCheck, Sparkles, X } from 'lucide-react'
+import { Clock3, FileText, Gauge, LayoutTemplate, Linkedin, ListChecks, Loader2, MailOpen, Plus, Send, ShieldCheck, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
 import { PageHeader, StatCard } from '@/components/shared'
-import { CAMPAIGN_ITEMS } from '@/components/pages/campaigns/data'
+import type { CampaignItem, CampaignCardStatus } from '@/components/pages/campaigns/data'
 import { CampaignCard } from '@/components/pages/campaigns/CampaignCard'
 import { CreateCampaignWizard } from '@/components/pages/campaigns/CreateCampaignWizard'
 import { RESULT_PROFILES } from '@/components/pages/search/data'
 import { getBuyerCampaignHandoffs, removeBuyerCampaignHandoff, type BuyerCampaignHandoff } from '@/lib/buyer-intelligence'
 import { sendCampaignEmailNow, type EmailRecipientInput } from '@/lib/email/client'
+import { listCampaigns, type CampaignDto } from '@/lib/campaigns/client'
+import type { ChannelKey } from '@/data/mock'
+
+/** 后端活动状态 → 卡片视图状态。draft 视为待审核（review），running 视为进行中（active）。 */
+function mapStatus(status: CampaignDto['status']): CampaignCardStatus {
+  switch (status) {
+    case 'running':
+      return 'active'
+    case 'paused':
+      return 'paused'
+    case 'done':
+      return 'done'
+    case 'draft':
+    default:
+      return 'review'
+  }
+}
+
+/** 将后端渠道字符串映射为卡片可识别的渠道键（无法识别时退化为 email）。 */
+function mapChannel(channel: string): ChannelKey {
+  switch (channel) {
+    case 'linkedin':
+      return 'linkedin'
+    case 'whatsapp':
+      return 'whatsapp'
+    case 'landing':
+      return 'landing'
+    default:
+      return 'email'
+  }
+}
+
+/** 将后端 CampaignDto 适配为现有 CampaignCard 所需的 CampaignItem 形状（真实数据驱动）。 */
+function toCampaignItem(dto: CampaignDto): CampaignItem {
+  const created = new Date(dto.createdAt)
+  const createdLabel = Number.isNaN(created.getTime())
+    ? ''
+    : `${String(created.getMonth() + 1).padStart(2, '0')}-${String(created.getDate()).padStart(2, '0')}`
+  const cardStatus = mapStatus(dto.status)
+  return {
+    id: dto.id,
+    name: dto.name,
+    status: cardStatus,
+    statusLabel: dto.statusLabel,
+    meta: `受众 ${dto.audienceCount} 家${createdLabel ? ` · 创建于 ${createdLabel}` : ''}`,
+    channels: [mapChannel(dto.channel)],
+    reached: dto.reached,
+    total: dto.audienceCount,
+    metrics: {
+      open: dto.metrics.openRate ?? undefined,
+      reply: dto.metrics.replyRate ?? undefined,
+      inquiry: dto.metrics.replied,
+      bounce: dto.metrics.bounceRate ?? undefined,
+    },
+    rhythm: [],
+    ...(cardStatus === 'review' ? { reviewCount: dto.audienceCount } : {}),
+  }
+}
 
 export default function Campaigns() {
   const navigate = useNavigate()
   const [wizardOpen, setWizardOpen] = useState(false)
   const [templatesOpen, setTemplatesOpen] = useState(false)
   const [handoffs, setHandoffs] = useState<BuyerCampaignHandoff[]>(() => getBuyerCampaignHandoffs())
+  const [campaigns, setCampaigns] = useState<CampaignDto[]>([])
+  const [loading, setLoading] = useState(true)
+
+  const loadCampaigns = async (signal?: AbortSignal) => {
+    setLoading(true)
+    const result = await listCampaigns(signal ? { signal } : {})
+    if (signal?.aborted) return
+    if (result.ok) {
+      setCampaigns(result.campaigns)
+    } else {
+      setCampaigns([])
+      toast.error('活动列表加载失败', {
+        description: result.error?.message ?? '无法连接活动服务，请稍后重试。',
+      })
+    }
+    setLoading(false)
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadCampaigns(controller.signal)
+    return () => controller.abort()
+  }, [])
+
+  const items = campaigns.map(toCampaignItem)
+  const activeCount = campaigns.filter((c) => c.status === 'running').length
+  const reviewCount = campaigns.filter((c) => c.status === 'draft').length
 
   const notify = (msg: string) => toast.success(msg)
   const launchHandoff = async (handoff: BuyerCampaignHandoff) => {
@@ -92,7 +177,7 @@ export default function Campaigns() {
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.08, duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
       >
-        <StatCard label="进行中活动" value={4} icon={Send} deltaLabel="覆盖 7 国市场" />
+        <StatCard label="进行中活动" value={activeCount} icon={Send} deltaLabel={`共 ${campaigns.length} 个活动`} />
         <StatCard label="今日已发送" value={126} icon={Gauge} deltaLabel="配额 200 / 天" />
         <StatCard label="平均打开率" value={54.3} icon={MailOpen} decimals={1} suffix="%" delta={3.2} deltaSuffix="pt" />
         <div
@@ -105,7 +190,7 @@ export default function Campaigns() {
         >
           <StatCard
             label="待审核内容"
-            value={12}
+            value={reviewCount}
             icon={ShieldCheck}
             deltaLabel="点击前往审核队列 →"
             className="border-amber-500/50 bg-amber-50/40"
@@ -207,17 +292,39 @@ export default function Campaigns() {
       )}
 
       {/* A2 — 活动卡片列表 */}
-      <div className="space-y-4">
-        {CAMPAIGN_ITEMS.map((c, i) => (
-          <CampaignCard key={c.id} campaign={c} index={i} onToast={notify} />
-        ))}
-      </div>
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 rounded-lg border border-sand-200 bg-white p-12 text-body-sm text-sand-500 shadow-card">
+          <Loader2 size={16} className="animate-spin" />
+          正在加载活动…
+        </div>
+      ) : items.length === 0 ? (
+        <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-sand-300 bg-white p-12 text-center shadow-card">
+          <Send size={22} className="text-sand-400" />
+          <div>
+            <p className="text-body-sm font-medium text-sand-800">还没有活动</p>
+            <p className="mt-1 text-caption text-sand-500">创建第一个多渠道触达活动，开始向目标买家发信。</p>
+          </div>
+          <Button className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => setWizardOpen(true)}>
+            <Plus size={15} className="mr-1.5" />
+            新建活动
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {items.map((c, i) => (
+            <CampaignCard key={c.id} campaign={c} index={i} onToast={notify} />
+          ))}
+        </div>
+      )}
 
       {/* B5 — 创建活动向导 */}
       <CreateCampaignWizard
         open={wizardOpen}
         onOpenChange={setWizardOpen}
-        onCreated={() => toast.success('活动已创建 · 等待 守衡 Agent 预检（约 2 分钟）', { description: '预检通过后将逐批提交人工授权，未授权内容不会外发。' })}
+        onCreated={() => {
+          toast.success('活动已创建 · 等待 守衡 Agent 预检（约 2 分钟）', { description: '预检通过后将逐批提交人工授权，未授权内容不会外发。' })
+          void loadCampaigns()
+        }}
       />
 
       {/* B6 — 模板库(真实弹窗:12 套行业节奏模板,可选用新建活动) */}

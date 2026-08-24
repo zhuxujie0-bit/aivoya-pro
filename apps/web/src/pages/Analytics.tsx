@@ -17,6 +17,7 @@ import { ValuePointRank } from '@/components/pages/analytics/ValuePointRank'
 import { MarketHeat } from '@/components/pages/analytics/MarketHeat'
 import { AbTestBoard } from '@/components/pages/analytics/AbTestBoard'
 import { LoopCard } from '@/components/pages/analytics/LoopCard'
+import { CampaignPerformance } from '@/components/pages/analytics/CampaignPerformance'
 import { InfoTip } from '@/components/pages/analytics/InfoTip'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
@@ -99,8 +100,22 @@ export default function Analytics() {
 
       {/* 内容区（时间范围切换时 250ms 刷新过渡） */}
       <motion.div animate={{ opacity: refreshing ? 0.4 : 1 }} transition={{ duration: 0.25 }} className="flex flex-col gap-4">
-        {/* Section 1 — 核心趋势（通栏大卡） */}
+        {/* Section 1a — 活动效果总览（真实数据：由 listCampaigns() 派生） */}
         <Section i={0}>
+          <SectionCard
+            title={
+              <span className="inline-flex items-center gap-1.5">
+                活动效果总览
+                <InfoTip text="由活动服务实时汇总：累计发送、平均回复率 / 退信率、进行中活动数与逐活动拆解" />
+              </span>
+            }
+          >
+            <CampaignPerformance />
+          </SectionCard>
+        </Section>
+
+        {/* Section 1 — 核心趋势（通栏大卡） */}
+        <Section i={1}>
           <SectionCard noPadding>
             <div className="p-6">
               <TrendChart />
@@ -109,7 +124,7 @@ export default function Analytics() {
         </Section>
 
         {/* Section 2 — 漏斗对比 + 阶段洞察（8:4） */}
-        <Section i={1} className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <Section i={2} className="grid grid-cols-1 gap-4 xl:grid-cols-3">
           <SectionCard
             className="xl:col-span-2"
             title={
@@ -135,7 +150,7 @@ export default function Analytics() {
         </Section>
 
         {/* Section 3 — 渠道对比 */}
-        <Section i={2}>
+        <Section i={3}>
           <SectionCard
             title={
               <span className="inline-flex items-center gap-1.5">
@@ -149,7 +164,7 @@ export default function Analytics() {
         </Section>
 
         {/* Section 4 — 成交归因流 + 价值点排行（7:5） */}
-        <Section i={3} className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <Section i={4} className="grid grid-cols-1 gap-4 xl:grid-cols-12">
           <SectionCard
             className="xl:col-span-7"
             title={
@@ -176,7 +191,7 @@ export default function Analytics() {
         </Section>
 
         {/* Section 5 — 市场热力 + 内容 A/B 榜（5:7） */}
-        <Section i={4} className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        <Section i={5} className="grid grid-cols-1 gap-4 xl:grid-cols-12">
           <SectionCard
             className="xl:col-span-5"
             title={
@@ -203,7 +218,7 @@ export default function Analytics() {
         </Section>
 
         {/* Section 6 — 数据回流正循环（收官深底大卡） */}
-        <Section i={5}>
+        <Section i={6}>
           <LoopCard />
         </Section>
       </motion.div>

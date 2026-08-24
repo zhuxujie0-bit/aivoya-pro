@@ -1,0 +1,482 @@
+import { randomUUID } from "node:crypto"
+import type { PrismaClient } from "@prisma/client"
+
+export type CampaignStatus = "draft" | "running" | "paused" | "done"
+
+export interface CampaignRow {
+  id: string
+  tenantId: string
+  name: string
+  channel: string
+  status: string
+  pauseReason: string | null
+  createdAt: Date
+  updatedAt: Date
+}
+
+export interface CampaignStepRecord {
+  id: string
+  position: number
+  dayOffset: number
+  subject: string
+  body: string
+}
+
+export interface AudienceMemberRecord {
+  leadId: string
+  company: string
+  contactName: string
+  email: string
+  stage: string
+}
+
+export interface CampaignMetricsCounts {
+  sent: number
+  replied: number
+  bounced: number
+  unsubscribed: number
+  opened: number
+  audienceCount: number
+}
+
+export interface CampaignStepInput {
+  position: number
+  dayOffset?: number
+  subject?: string
+  body: string
+}
+
+export interface CreateCampaignInput {
+  name: string
+  channel?: string
+  steps?: CampaignStepInput[]
+  leadIds?: string[]
+}
+
+export interface PendingReviewRecord {
+  messageId: string
+  campaignId: string
+  campaignName: string
+  leadCompany: string
+  subject: string
+  body: string
+  createdAt: Date
+}
+
+/**
+ * A (lead x step) pairing for a running campaign that has no SendJob yet and
+ * whose dayOffset window has elapsed relative to the campaign start anchor.
+ */
+export interface DueSendJobPlan {
+  campaignId: string
+  leadId: string
+  stepId: string
+  /** campaign anchor (createdAt) + dayOffset days */
+  scheduledAt: Date
+}
+
+/** Result of materializing pending SendJob rows for one campaign. */
+export interface MaterializeResult {
+  scheduled: number
+  alreadyDone: number
+}
+
+export interface CampaignRepository {
+  listCampaigns(tenantId: string): Promise<CampaignRow[]>
+  createCampaign(tenantId: string, input: CreateCampaignInput): Promise<CampaignRow>
+  getCampaign(tenantId: string, id: string): Promise<
+    | { campaign: CampaignRow; steps: CampaignStepRecord[]; audience: AudienceMemberRecord[] }
+    | null
+  >
+  updateStatus(
+    tenantId: string,
+    id: string,
+    status: CampaignStatus,
+    pauseReason?: string,
+  ): Promise<CampaignRow | null>
+  computeMetrics(tenantId: string, campaignId: string): Promise<CampaignMetricsCounts>
+  listPendingReviews(tenantId: string, campaignId: string): Promise<PendingReviewRecord[]>
+  approveReview(tenantId: string, messageId: string): Promise<boolean>
+  rejectReview(tenantId: string, messageId: string): Promise<boolean>
+  /**
+   * For every 'running' campaign, returns the (lead x step) SendJob rows that
+   * should exist because their dayOffset window has elapsed by `now` but which
+   * have not been materialized yet.
+   */
+  dueSendJobs(tenantId: string, now: Date): Promise<DueSendJobPlan[]>
+  /**
+   * Idempotently creates pending SendJob rows for every (audience lead x step)
+   * of one campaign that does not already exist. Returns how many rows were
+   * newly scheduled versus already present.
+   */
+  materializeCampaignJobs(tenantId: string, campaignId: string, now: Date): Promise<MaterializeResult>
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** Deterministic scheduledAt for a step: campaign anchor + dayOffset days. */
+export function stepScheduledAt(anchor: Date, dayOffset: number): Date {
+  return new Date(anchor.getTime() + Math.max(0, dayOffset) * DAY_MS)
+}
+
+function toCampaignRow(row: {
+  id: string
+  tenantId: string
+  name: string
+  channel: string
+  status: string
+  pauseReason: string | null
+  createdAt: Date
+  updatedAt: Date
+}): CampaignRow {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    name: row.name,
+    channel: row.channel,
+    status: row.status,
+    pauseReason: row.pauseReason,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  }
+}
+
+export function createCampaignRepository(client: PrismaClient): CampaignRepository {
+  return {
+    async listCampaigns(tenantId) {
+      const rows = await client.campaign.findMany({
+        where: { tenantId },
+        orderBy: { createdAt: "desc" },
+      })
+      return rows.map(toCampaignRow)
+    },
+
+    async createCampaign(tenantId, input) {
+      const campaign = await client.campaign.create({
+        data: {
+          id: `campaign-${randomUUID()}`,
+          tenantId,
+          name: input.name,
+          channel: input.channel && input.channel.trim() ? input.channel.trim() : "email",
+          status: "draft",
+        },
+      })
+      const steps = input.steps ?? []
+      if (steps.length > 0) {
+        await client.campaignStep.createMany({
+          data: steps.map((step) => ({
+            id: `campaign-step-${randomUUID()}`,
+            tenantId,
+            campaignId: campaign.id,
+            position: step.position,
+            dayOffset: step.dayOffset ?? 0,
+            subject: step.subject ?? "",
+            body: step.body,
+          })),
+        })
+      }
+      const leadIds = Array.from(new Set((input.leadIds ?? []).filter(Boolean)))
+      if (leadIds.length > 0) {
+        await client.campaignAudience.createMany({
+          data: leadIds.map((leadId) => ({
+            id: `campaign-audience-${randomUUID()}`,
+            tenantId,
+            campaignId: campaign.id,
+            leadId,
+          })),
+          skipDuplicates: true,
+        })
+      }
+      return toCampaignRow(campaign)
+    },
+
+    async getCampaign(tenantId, id) {
+      const campaign = await client.campaign.findFirst({ where: { tenantId, id } })
+      if (!campaign) return null
+      const stepRows = await client.campaignStep.findMany({
+        where: { tenantId, campaignId: id },
+        orderBy: { position: "asc" },
+      })
+      const steps: CampaignStepRecord[] = stepRows.map((step) => ({
+        id: step.id,
+        position: step.position,
+        dayOffset: step.dayOffset,
+        subject: step.subject,
+        body: step.body,
+      }))
+
+      const audienceRows = await client.campaignAudience.findMany({
+        where: { tenantId, campaignId: id },
+        orderBy: { createdAt: "asc" },
+      })
+      const audience: AudienceMemberRecord[] = []
+      for (const member of audienceRows) {
+        const lead = await client.lead.findFirst({
+          where: { tenantId, id: member.leadId },
+          select: { id: true, stage: true, companyId: true, contactId: true },
+        })
+        let company = ""
+        let contactName = ""
+        let email = ""
+        if (lead) {
+          const companyRow = await client.company.findFirst({
+            where: { tenantId, id: lead.companyId },
+            select: { name: true },
+          })
+          company = companyRow?.name ?? ""
+          if (lead.contactId) {
+            const contactRow = await client.contact.findFirst({
+              where: { tenantId, id: lead.contactId },
+              select: { fullName: true, email: true },
+            })
+            contactName = contactRow?.fullName ?? ""
+            email = contactRow?.email ?? ""
+          }
+        }
+        audience.push({
+          leadId: member.leadId,
+          company,
+          contactName,
+          email,
+          stage: lead?.stage ?? "",
+        })
+      }
+
+      return { campaign: toCampaignRow(campaign), steps, audience }
+    },
+
+    async updateStatus(tenantId, id, status, pauseReason) {
+      const existing = await client.campaign.findFirst({ where: { tenantId, id } })
+      if (!existing) return null
+      const updated = await client.campaign.update({
+        where: { id },
+        data: {
+          status,
+          pauseReason: status === "paused" ? (pauseReason ?? null) : null,
+        },
+      })
+      return toCampaignRow(updated)
+    },
+
+    async computeMetrics(tenantId, campaignId) {
+      // sent = SendJob rows for this campaign in sent status.
+      const sent = await client.sendJob.count({
+        where: { tenantId, campaignId, status: "sent" },
+      })
+      const audienceCount = await client.campaignAudience.count({
+        where: { tenantId, campaignId },
+      })
+      const unsubscribed = await client.unsubscribeEvent.count({
+        where: { tenantId, campaignId },
+      })
+
+      // replied = distinct incoming Messages whose Conversation belongs to this campaign.
+      const conversations = await client.conversation.findMany({
+        where: { tenantId, campaignId },
+        select: { id: true },
+      })
+      const conversationIds = conversations.map((row) => row.id)
+      let replied = 0
+      if (conversationIds.length > 0) {
+        replied = await client.message.count({
+          where: {
+            tenantId,
+            direction: "incoming",
+            conversationId: { in: conversationIds },
+          },
+        })
+      }
+
+      // bounced = SendAttempt rows in bounced status whose SendJob belongs to this campaign.
+      const sendJobs = await client.sendJob.findMany({
+        where: { tenantId, campaignId },
+        select: { id: true },
+      })
+      const sendJobIds = sendJobs.map((row) => row.id)
+      let bounced = 0
+      if (sendJobIds.length > 0) {
+        bounced = await client.sendAttempt.count({
+          where: {
+            tenantId,
+            status: "bounced",
+            sendJobId: { in: sendJobIds },
+          },
+        })
+      }
+
+      // opened relies on InteractionEvent type='opened' with meta.campaignId; open
+      // tracking (pixel/webhook) is not implemented, so this is effectively 0.
+      const opened = await client.interactionEvent.count({
+        where: {
+          tenantId,
+          type: "opened",
+          meta: { path: ["campaignId"], equals: campaignId },
+        },
+      })
+
+      return { sent, replied, bounced, unsubscribed, opened, audienceCount }
+    },
+
+    async listPendingReviews(tenantId, campaignId) {
+      const conversations = await client.conversation.findMany({
+        where: { tenantId, campaignId },
+        select: { id: true, customerCompany: true },
+      })
+      if (conversations.length === 0) return []
+      const conversationCompany = new Map(
+        conversations.map((row) => [row.id, row.customerCompany] as const),
+      )
+      const campaign = await client.campaign.findFirst({
+        where: { tenantId, id: campaignId },
+        select: { name: true },
+      })
+      const messages = await client.message.findMany({
+        where: {
+          tenantId,
+          status: "pending-approval",
+          conversationId: { in: conversations.map((row) => row.id) },
+        },
+        orderBy: { createdAt: "asc" },
+        select: {
+          id: true,
+          conversationId: true,
+          originalText: true,
+          createdAt: true,
+        },
+      })
+      return messages.map((message) => ({
+        messageId: message.id,
+        campaignId,
+        campaignName: campaign?.name ?? "",
+        leadCompany: conversationCompany.get(message.conversationId) ?? "",
+        subject: "",
+        body: message.originalText,
+        createdAt: message.createdAt,
+      }))
+    },
+
+    async approveReview(tenantId, messageId) {
+      const result = await client.message.updateMany({
+        where: { tenantId, id: messageId, status: "pending-approval" },
+        data: { status: "pending" },
+      })
+      return result.count > 0
+    },
+
+    async rejectReview(tenantId, messageId) {
+      const result = await client.message.updateMany({
+        where: { tenantId, id: messageId, status: "pending-approval" },
+        data: { status: "manual-review" },
+      })
+      return result.count > 0
+    },
+
+    async dueSendJobs(tenantId, now) {
+      const campaigns = await client.campaign.findMany({
+        where: { tenantId, status: "running" },
+        select: { id: true, createdAt: true },
+      })
+      const plans: DueSendJobPlan[] = []
+      for (const campaign of campaigns) {
+        const [steps, audience, existing] = await Promise.all([
+          client.campaignStep.findMany({
+            where: { tenantId, campaignId: campaign.id },
+            select: { id: true, dayOffset: true },
+            orderBy: { position: "asc" },
+          }),
+          client.campaignAudience.findMany({
+            where: { tenantId, campaignId: campaign.id },
+            select: { leadId: true },
+          }),
+          client.sendJob.findMany({
+            where: { tenantId, campaignId: campaign.id },
+            select: { leadId: true, stepId: true },
+          }),
+        ])
+        if (steps.length === 0 || audience.length === 0) continue
+        const existingKeys = new Set(existing.map((row) => `${row.leadId}::${row.stepId}`))
+        for (const member of audience) {
+          for (const step of steps) {
+            const key = `${member.leadId}::${step.id}`
+            if (existingKeys.has(key)) continue
+            const scheduledAt = stepScheduledAt(campaign.createdAt, step.dayOffset)
+            // Only "due" once the dayOffset window has elapsed relative to now.
+            if (scheduledAt.getTime() > now.getTime()) continue
+            plans.push({
+              campaignId: campaign.id,
+              leadId: member.leadId,
+              stepId: step.id,
+              scheduledAt,
+            })
+          }
+        }
+      }
+      return plans
+    },
+
+    async materializeCampaignJobs(tenantId, campaignId, now) {
+      const campaign = await client.campaign.findFirst({
+        where: { tenantId, id: campaignId },
+        select: { id: true, createdAt: true },
+      })
+      if (!campaign) return { scheduled: 0, alreadyDone: 0 }
+
+      const [steps, audience, existing] = await Promise.all([
+        client.campaignStep.findMany({
+          where: { tenantId, campaignId },
+          select: { id: true, dayOffset: true },
+          orderBy: { position: "asc" },
+        }),
+        client.campaignAudience.findMany({
+          where: { tenantId, campaignId },
+          select: { leadId: true },
+        }),
+        client.sendJob.findMany({
+          where: { tenantId, campaignId },
+          select: { leadId: true, stepId: true },
+        }),
+      ])
+      const existingKeys = new Set(existing.map((row) => `${row.leadId}::${row.stepId}`))
+      let alreadyDone = 0
+      const toCreate: {
+        id: string
+        tenantId: string
+        campaignId: string
+        leadId: string
+        stepId: string
+        status: string
+        scheduledAt: Date
+      }[] = []
+      for (const member of audience) {
+        for (const step of steps) {
+          const key = `${member.leadId}::${step.id}`
+          if (existingKeys.has(key)) {
+            alreadyDone += 1
+            continue
+          }
+          const scheduledAt = stepScheduledAt(campaign.createdAt, step.dayOffset)
+          // Only schedule steps whose window has elapsed; future steps wait for
+          // a later tick so the plan stays idempotent and time-driven.
+          if (scheduledAt.getTime() > now.getTime()) continue
+          existingKeys.add(key)
+          toCreate.push({
+            id: `send-job-${randomUUID()}`,
+            tenantId,
+            campaignId,
+            leadId: member.leadId,
+            stepId: step.id,
+            status: "pending",
+            scheduledAt,
+          })
+        }
+      }
+      if (toCreate.length > 0) {
+        await client.sendJob.createMany({
+          data: toCreate,
+          skipDuplicates: true,
+        })
+      }
+      return { scheduled: toCreate.length, alreadyDone }
+    },
+  }
+}

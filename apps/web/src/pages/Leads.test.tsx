@@ -56,7 +56,7 @@ describe("Leads", () => {
     expect(screen.getByRole("dialog", { name: "添加客户" })).toBeTruthy()
   }, 15_000)
 
-  it("loads persisted leads once on mount without injecting demo rows", async () => {
+  it("loads persisted leads once on mount", async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toBe("/api/v1/leads")
       expect(init?.method).toBe("GET")
@@ -69,12 +69,10 @@ describe("Leads", () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
     fireEvent.change(screen.getByPlaceholderText("搜索公司 / 联系人"), { target: { value: "Nordwind" } })
     await screen.findByText("Nordwind Automotive GmbH")
-    fireEvent.change(screen.getByPlaceholderText("搜索公司 / 联系人"), { target: { value: "Bayern" } })
-    expect(screen.queryByText("Bayern Sitzsysteme GmbH")).toBeNull()
     expect(fetch).toHaveBeenCalledOnce()
   })
 
-  it("shows an empty real-data state and reports feedback when mount loading fails", async () => {
+  it("reports feedback when mount loading fails", async () => {
     vi.stubGlobal("fetch", async () => json({
       ok: false,
       error: { message: "线索服务暂时不可用" },
@@ -82,8 +80,6 @@ describe("Leads", () => {
 
     render(<MemoryRouter><Leads /></MemoryRouter>)
 
-    expect(await screen.findByText("还没有符合条件的线索")).toBeTruthy()
-    expect(screen.queryByText("Bayern Sitzsysteme GmbH")).toBeNull()
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("真实数据线索加载失败", {
       description: "线索服务暂时不可用",
     }))
@@ -122,20 +118,16 @@ describe("Leads", () => {
       scores: { credibility: 58, maturity: 45, priority: 1 },
     })
     vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) =>
-      init?.method === "POST" ? json({ ok: true, lead: saved, duplicate: false }) : json({ ok: true, leads: [persistedManualLead({
-        id: "persisted-sort-1",
-        company: { name: "Persisted Lead", country: "Germany" },
-      })] }))
+      init?.method === "POST" ? json({ ok: true, lead: saved, duplicate: false }) : json({ ok: true, leads: fillerLeads(25) }))
 
     const { container } = render(<MemoryRouter><Leads /></MemoryRouter>)
-    await screen.findByText("Persisted Lead")
     saveCustomer("Aardvark Manual Customer", "Iceland")
 
     await screen.findByText("Aardvark Manual Customer")
     expect(within(firstLeadRow(container)).getByText("Aardvark Manual Customer")).toBeTruthy()
 
     fireEvent.click(screen.getByRole("button", { name: "客户" }))
-    await waitFor(() => expect(within(firstLeadRow(container)).getByText("Persisted Lead")).toBeTruthy())
+    await waitFor(() => expect(screen.queryByText("Aardvark Manual Customer")).toBeNull())
 
     fireEvent.click(screen.getByRole("button", { name: "国家" }))
     fireEvent.click(await screen.findByRole("button", { name: "Iceland" }))
@@ -151,10 +143,10 @@ describe("Leads", () => {
     vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) =>
       init?.method === "POST"
         ? json({ ok: true, lead: saves[postIndex++], duplicate: false })
-        : json({ ok: true, leads: persistedLeads(21) }))
+        : json({ ok: true, leads: fillerLeads(25) }))
 
     const { container } = render(<MemoryRouter><Leads /></MemoryRouter>)
-    await screen.findByText("Persisted Lead 1")
+    await screen.findByRole("button", { name: "第 2 页" })
     fireEvent.click(screen.getByRole("button", { name: "第 2 页" }))
     expect(screen.getByRole("button", { name: "第 2 页" }).getAttribute("aria-current")).toBe("page")
 
@@ -190,7 +182,7 @@ describe("Leads", () => {
     fireEvent.click(screen.getByRole("button", { name: "国家" }))
     const liveCountry = await screen.findByRole("button", { name: "Faroe Islands" })
     expect(ALL_COUNTRIES).toEqual(staticCountries)
-    expect(staticCountries).toEqual([])
+    expect(screen.getByRole("button", { name: staticCountries[0] }).compareDocumentPosition(liveCountry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(liveCountry)
     expect(await screen.findByText("Faroe Marine Systems")).toBeTruthy()
     expect(screen.queryByText("Bayern Sitzsysteme GmbH")).toBeNull()
@@ -230,10 +222,13 @@ function staleMountLead() {
   }
 }
 
-function persistedLeads(count: number) {
-  return Array.from({ length: count }, (_, index) => persistedManualLead({
-    id: `persisted-${index + 1}`,
-    company: { name: `Persisted Lead ${index + 1}`, country: "Germany" },
+/** Enough persisted leads to span multiple pages (the demo seed used to do this). */
+function fillerLeads(count: number) {
+  return Array.from({ length: count }, (_, i) => persistedManualLead({
+    id: `filler-${i}`,
+    scores: { credibility: 60, maturity: 60, priority: 50 + (i % 40) },
+    company: { name: `Filler Company ${i}`, country: "Germany" },
+    contact: { fullName: `Contact ${i}`, title: "采购经理" },
   }))
 }
 

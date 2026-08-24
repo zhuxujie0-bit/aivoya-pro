@@ -15,33 +15,6 @@ export interface Task3SearchLeadJobInput {
   idempotencyKey?: string
 }
 
-export interface V2ShadowDiagnostics {
-  [key: string]: unknown
-  dataMode: "replay" | "live"
-  phase: string
-  providerCounts: Array<{ providerId: string; raw: number; unique: number; rejected: number; enriched: number; failed: number }>
-  tierCounts: Record<string, number>
-  warnings: string[]
-  summary: { legacyResultCount: number; v2ResultCount: number }
-  results?: Array<Record<string, unknown>>
-}
-
-export interface SearchJobProgress {
-  phase: 'analyzing' | 'planning' | 'discovering' | 'verifying' | 'deduplicating' | 'scoring' | 'completed' | 'failed'
-  discovered: number
-  unique: number
-  processed: number
-  target: number
-  estimatedRemainingSeconds: number
-  updatedAt: string
-  providers: Array<{
-    providerId: string
-    status: 'running' | 'completed' | 'failed'
-    raw: number
-    unique: number
-  }>
-}
-
 export interface Task3LeadInput {
   company: string
   website?: string
@@ -90,24 +63,15 @@ export function normalizeTask3ApiBaseUrl(value: string | undefined): string {
   return value?.trim().replace(/\/+$/, "") ?? ""
 }
 
-/** Keeps the browser progress poll keyed to the same idempotent job as the POST. */
-export function createSearchLeadJobRequestIdentity(input: Task3SearchLeadJobInput): { idempotencyKey: string; jobId: string } {
-  const idempotencySeed = `${input.query}:${input.location ?? ""}:${input.limit ?? 20}`
-  const idempotencyKey = normalizeHeaderIdempotencyKey(
-    input.idempotencyKey ?? `task3-search-${stableHash(idempotencySeed)}`,
-    'task3-search',
-  )
-  return {
-    idempotencyKey,
-    jobId: `search-job-${stableHash(`${input.query}:${idempotencyKey}`)}`,
-  }
-}
-
 export async function createSearchLeadJob(
   input: Task3SearchLeadJobInput,
   config: Task3ClientConfig = {},
 ): Promise<Task3ApiResponse<{ job: unknown; results: unknown[] }>> {
-  const { idempotencyKey } = createSearchLeadJobRequestIdentity(input)
+  const idempotencySeed = `${input.query}:${input.location ?? ""}:${input.limit ?? 20}`
+  const idempotencyKey = normalizeHeaderIdempotencyKey(
+    input.idempotencyKey ?? `task3-search-${stableHash(idempotencySeed)}`,
+    "task3-search",
+  )
   const { idempotencyKey: _idempotencyKey, ...body } = input
   void _idempotencyKey
   return requestTask3Api("/api/v1/search-jobs", {
@@ -121,52 +85,6 @@ export async function createSearchLeadJob(
       limit: input.limit ?? 20,
     }),
   }, config)
-}
-
-export async function getSearchJobProgress(
-  jobId: string,
-  config: Task3ClientConfig = {},
-): Promise<Task3ApiResponse<{ progress: SearchJobProgress }>> {
-  const response = await requestTask3Api<{ progress?: unknown }>(
-    `/api/v1/search-jobs/${encodeURIComponent(jobId)}/progress`,
-    { method: 'GET' },
-    config,
-  )
-  if (!response.ok) return response as Task3ApiResponse<{ progress: SearchJobProgress }>
-  if (!isSearchJobProgress(response.progress)) return malformedTask3Response() as unknown as Task3ApiResponse<{ progress: SearchJobProgress }>
-  return { ok: true, progress: response.progress }
-}
-
-/** Adds persisted search results by their server-owned IDs, preserving exact company identity. */
-export async function addSearchResultsToLeadPool(
-  jobId: string,
-  resultIds: readonly string[],
-  config: Task3ClientConfig = {},
-): Promise<Task3ApiResponse<{ leadIds: string[]; createdCount: number; duplicateCount: number }>> {
-  return requestTask3Api(`/api/v1/search-jobs/${encodeURIComponent(jobId)}/lead-pool`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ resultIds }),
-  }, config)
-}
-
-export async function getV2ShadowDiagnostics(
-  jobId: string,
-  config: Task3ClientConfig = {},
-): Promise<Task3ApiResponse<V2ShadowDiagnostics>> {
-  const response = await requestTask3Api<{ data?: unknown }>(`/api/v1/search-jobs/${encodeURIComponent(jobId)}/v2-shadow`, { method: "GET" }, config)
-  if (!response.ok) return response as Task3ApiResponse<V2ShadowDiagnostics>
-  if (!isV2ShadowDiagnostics(response.data)) {
-    return {
-      ok: false,
-      error: {
-        category: "malformed_provider_response",
-        message: "V2 diagnostics response is malformed.",
-        retryable: false,
-      },
-    } as Task3ApiResponse<V2ShadowDiagnostics>
-  }
-  return { ok: true, ...response.data }
 }
 
 export async function createTask3Lead(
@@ -220,31 +138,96 @@ export async function listTask3Leads(
   return requestTask3Api("/api/v1/leads", { method: "GET" }, config)
 }
 
-export interface RevealedSearchContact {
-  fullName?: string
-  title?: string
-  email?: string
-  phone?: string
-  linkedinUrl?: string
-  verificationStatus?: string
+export interface TradeSupplierDto {
+  name: string
+  country?: string
+  shipments12m?: number
+  businessLength?: string
+  isNew?: boolean
 }
 
-/** Reveal one contact's email on demand via Apollo (spends Apollo credits per call). */
-export async function revealSearchContact(
-  input: {
-    companyName?: string
-    companyDomain?: string
-    contactName?: string
-    title?: string
-    linkedinUrl?: string
-  },
+export interface CompanyTradeDetailDto {
+  slug: string
+  lastShipmentDate?: string
+  firstShipmentDate?: string
+  activeYears?: number
+  monthsSinceLastShipment?: number
+  trend?: "increasing" | "declining" | "steady"
+  monthlyTeuRecent?: number
+  monthlyTeuPrior?: number
+  totalShipments?: number
+  chinaShipmentSharePct?: number
+  suppliers?: TradeSupplierDto[]
+  newSupplierSignal?: boolean
+}
+
+/** Lazily fetch ImportYeti deep trade detail for one company (costs 1 credit server-side). */
+export async function fetchTask3CompanyTradeDetail(
+  slug: string,
   config: Task3ClientConfig = {},
-): Promise<Task3ApiResponse<{ contact?: RevealedSearchContact }>> {
-  return requestTask3Api("/api/v1/search-contacts/reveal", {
+): Promise<Task3ApiResponse<{ detail?: CompanyTradeDetailDto }>> {
+  return requestTask3Api(`/api/v1/companies/${encodeURIComponent(slug)}/trade-detail`, { method: "GET" }, config)
+}
+
+export interface ProviderBalanceDto {
+  kind: 'balance'
+  unit: 'credits' | 'usd'
+  value: number
+  status?: string
+  updatedAt: string
+}
+
+export interface ProviderUsageDto {
+  kind: 'usage'
+  unit: 'requests' | 'calls'
+  used: number
+  limit?: number
+  updatedAt: string
+}
+
+export type ProviderCreditEntry = ProviderBalanceDto | ProviderUsageDto
+
+export interface ProviderCreditsDto {
+  importyeti?: ProviderCreditEntry | null
+  outscraper?: ProviderCreditEntry | null
+  apollo?: ProviderCreditEntry | null
+  openai?: ProviderCreditEntry | null
+}
+
+export interface CompanySocialLinksDto {
+  linkedin?: string
+  facebook?: string
+  twitter?: string
+  instagram?: string
+  youtube?: string
+  tiktok?: string
+}
+
+/**
+ * On-demand social enrichment for one company. Spends Outscraper credits, saves
+ * the links onto the company in the database, and returns them.
+ */
+export async function enrichTask3CompanySocials(
+  input: { domain: string; name?: string },
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ socials?: CompanySocialLinksDto; saved?: boolean }>> {
+  return requestTask3Api("/api/v1/companies/social-enrich", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
+    body: JSON.stringify({ domain: input.domain, name: input.name }),
   }, config)
+}
+
+/**
+ * Read the latest provider credit balances. The default read is free (returns the
+ * last value captured from prior calls); refresh=true forces a ~0.1-credit poll.
+ */
+export async function fetchTask3ProviderCredits(
+  config: Task3ClientConfig = {},
+  opts: { refresh?: boolean } = {},
+): Promise<Task3ApiResponse<{ credits?: ProviderCreditsDto }>> {
+  const query = opts.refresh ? "?refresh=true" : ""
+  return requestTask3Api(`/api/v1/provider-credits${query}`, { method: "GET" }, config)
 }
 
 export async function verifyTask3Lead(
@@ -297,29 +280,6 @@ function isManualCustomerSuccess(value: Record<string, unknown>): value is Recor
 
 function isRecordValue(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
-}
-
-function isV2ShadowDiagnostics(value: unknown): value is V2ShadowDiagnostics {
-  return isRecordValue(value)
-    && (value.dataMode === "live" || value.dataMode === "replay")
-    && typeof value.phase === "string"
-    && Array.isArray(value.providerCounts)
-    && isRecordValue(value.tierCounts)
-    && Array.isArray(value.warnings)
-    && isRecordValue(value.summary)
-    && typeof value.summary.legacyResultCount === "number"
-    && typeof value.summary.v2ResultCount === "number"
-}
-
-function isSearchJobProgress(value: unknown): value is SearchJobProgress {
-  if (!isRecordValue(value) || !Array.isArray(value.providers)) return false
-  return typeof value.phase === 'string'
-    && typeof value.discovered === 'number'
-    && typeof value.unique === 'number'
-    && typeof value.processed === 'number'
-    && typeof value.target === 'number'
-    && typeof value.estimatedRemainingSeconds === 'number'
-    && typeof value.updatedAt === 'string'
 }
 
 function malformedTask3Response(): Task3ApiResponse<{ lead: unknown; duplicate: boolean }> {

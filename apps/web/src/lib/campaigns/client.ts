@@ -1,0 +1,180 @@
+export interface CampaignsClientConfig {
+  apiBaseUrl?: string
+  fetch?: typeof fetch
+  signal?: AbortSignal
+}
+
+export interface CampaignMetricsSummary {
+  sent: number
+  openRate: string | null
+  replyRate: string | null
+  bounceRate: string | null
+  replied: number
+  bounced: number
+  unsubscribed: number
+}
+
+export interface CampaignDto {
+  id: string
+  name: string
+  channel: string
+  status: "draft" | "running" | "paused" | "done"
+  statusLabel: string
+  audienceCount: number
+  reached: number
+  metrics: CampaignMetricsSummary
+  createdAt: string
+}
+
+export interface CampaignStepDto {
+  id: string
+  position: number
+  dayOffset: number
+  subject: string
+  body: string
+}
+
+export interface AudienceMemberDto {
+  leadId: string
+  company: string
+  contactName: string
+  email: string
+  stage: string
+}
+
+export interface CampaignMetricsDto extends CampaignMetricsSummary {
+  opened: number
+  audienceCount: number
+}
+
+export interface ReviewItemDto {
+  messageId: string
+  campaignId: string
+  campaignName: string
+  leadCompany: string
+  subject: string
+  body: string
+  submittedBy: "zhibi"
+  createdAt: string
+}
+
+export interface CreateCampaignInput {
+  name: string
+  channel?: string
+  steps?: Array<{ position: number; dayOffset: number; subject: string; body: string }>
+  leadIds?: string[]
+}
+
+export type CampaignStatus = "draft" | "running" | "paused" | "done"
+
+export type CampaignsApiResponse<T extends Record<string, unknown>> = T & {
+  ok: boolean
+  error?: {
+    category?: string
+    message?: string
+    retryable?: boolean
+  }
+}
+
+export function normalizeCampaignsApiBaseUrl(value: string | undefined): string {
+  return value?.trim().replace(/\/+$/, "") ?? ""
+}
+
+export async function listCampaigns(
+  config: CampaignsClientConfig = {},
+): Promise<CampaignsApiResponse<{ campaigns: CampaignDto[] }>> {
+  return requestCampaignsApi("/api/v1/campaigns", { method: "GET" }, config)
+}
+
+export async function createCampaign(
+  input: CreateCampaignInput,
+  config: CampaignsClientConfig = {},
+): Promise<CampaignsApiResponse<{ campaign: CampaignDto }>> {
+  return requestCampaignsApi("/api/v1/campaigns", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  }, config)
+}
+
+export async function getCampaign(
+  id: string,
+  config: CampaignsClientConfig = {},
+): Promise<CampaignsApiResponse<{
+  campaign: CampaignDto
+  steps: CampaignStepDto[]
+  audience: AudienceMemberDto[]
+  metrics: CampaignMetricsDto
+}>> {
+  return requestCampaignsApi(`/api/v1/campaigns/${encodeURIComponent(id)}`, { method: "GET" }, config)
+}
+
+export async function updateCampaignStatus(
+  id: string,
+  status: CampaignStatus,
+  pauseReason?: string,
+  config: CampaignsClientConfig = {},
+): Promise<CampaignsApiResponse<{ campaign: CampaignDto }>> {
+  return requestCampaignsApi(`/api/v1/campaigns/${encodeURIComponent(id)}/status`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ status, ...(pauseReason !== undefined ? { pauseReason } : {}) }),
+  }, config)
+}
+
+export async function listCampaignReviews(
+  id: string,
+  config: CampaignsClientConfig = {},
+): Promise<CampaignsApiResponse<{ items: ReviewItemDto[] }>> {
+  return requestCampaignsApi(`/api/v1/campaigns/${encodeURIComponent(id)}/reviews`, { method: "GET" }, config)
+}
+
+export async function approveCampaignReview(
+  messageId: string,
+  config: CampaignsClientConfig = {},
+): Promise<CampaignsApiResponse<Record<string, never>>> {
+  return requestCampaignsApi(`/api/v1/campaigns/reviews/${encodeURIComponent(messageId)}/approve`, {
+    method: "POST",
+  }, config)
+}
+
+export async function rejectCampaignReview(
+  messageId: string,
+  config: CampaignsClientConfig = {},
+): Promise<CampaignsApiResponse<Record<string, never>>> {
+  return requestCampaignsApi(`/api/v1/campaigns/reviews/${encodeURIComponent(messageId)}/reject`, {
+    method: "POST",
+  }, config)
+}
+
+async function requestCampaignsApi<T extends Record<string, unknown>>(
+  path: string,
+  init: RequestInit,
+  config: CampaignsClientConfig,
+): Promise<CampaignsApiResponse<T>> {
+  const requestFetch = config.fetch ?? fetch
+  try {
+    const response = await requestFetch(`${normalizeCampaignsApiBaseUrl(config.apiBaseUrl ?? import.meta.env.VITE_API_BASE_URL)}${path}`, {
+      ...init,
+      signal: config.signal ?? init.signal,
+    })
+    const body = await response.json().catch(() => ({
+      ok: false,
+      error: {
+        category: "malformed_provider_response",
+        message: "活动接口返回了无法识别的响应。",
+        retryable: false,
+      },
+    }))
+    return body as CampaignsApiResponse<T>
+  } catch {
+    return {
+      ok: false,
+      error: {
+        category: "network_error",
+        message: "无法连接活动服务，请确认服务正在运行后重试。",
+        retryable: true,
+      },
+    } as CampaignsApiResponse<T>
+  }
+}

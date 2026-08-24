@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
   ArrowDownRight, ArrowUpRight, Building2, CalendarClock, Clipboard, Database, ExternalLink, Facebook, FileSearch,
-  Globe, Instagram, Lightbulb, Linkedin, Mail, MailCheck, Minus, Music2, Search, Send, ShieldCheck, Ship, Truck,
-  Twitter, Users, Youtube, type LucideIcon,
+  Globe, Instagram, Lightbulb, Linkedin, Mail, MailCheck, Minus, Music2, Search, Send, Share2, ShieldCheck, Ship,
+  Truck, Twitter, Users, Youtube, type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Customer } from '@/data/mock'
@@ -14,7 +14,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { cn } from '@/lib/utils'
 import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
-import type { CompanyTradeDetailDto } from '@/lib/search-leads/client'
+import type { CompanyTradeDetailDto, CompanySocialLinksDto } from '@/lib/search-leads/client'
 import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
 import {
   approveLinkedInOutreach, createLinkedInOutreach, enrichLinkedInContact, listLinkedInOutreach,
@@ -70,6 +70,9 @@ interface CompanyDrawerProps {
   onAddLead?: (id: string) => void | Promise<void>
   onCreateCampaignDraft?: (id: string) => void | Promise<void>
   loadTradeDetail?: (slug: string) => Promise<CompanyTradeDetailDto | null>
+  onEnrichSocials?: (input: { domain: string; name?: string }) => Promise<CompanySocialLinksDto | null>
+  /** Optional footer override (receives the customer id); used by the Lead Pool. */
+  footer?: (id: string) => ReactNode
 }
 
 /** 公司详情 Drawer（search.md Section 5：画像 / 联系人 / 信号时间线 / AI 建议） */
@@ -82,6 +85,8 @@ export function CompanyDrawer({
   onAddLead,
   onCreateCampaignDraft,
   loadTradeDetail,
+  onEnrichSocials,
+  footer,
 }: CompanyDrawerProps) {
   const navigate = useNavigate()
   const [busyAction, setBusyAction] = useState<'lead' | 'campaign' | null>(null)
@@ -95,12 +100,42 @@ export function CompanyDrawer({
   const [outreachActionId, setOutreachActionId] = useState<string | null>(null)
   const [tradeDetail, setTradeDetail] = useState<CompanyTradeDetailDto | null>(null)
   const [tradeDetailState, setTradeDetailState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
+  const [enrichedSocials, setEnrichedSocials] = useState<CompanySocialLinksDto | null>(null)
+  const [enrichingSocials, setEnrichingSocials] = useState(false)
   const profile = customer ? profiles[customer.id] : null
   const dossier = customer ? dossiers?.[customer.id] : undefined
   const websiteUrl = profile ? normalizeExternalUrl(profile.website) : null
   const linkedinContact = profile?.contacts.find((c) => c.channel === 'linkedin')
   const linkedinContactUrl = linkedinContact ? extractLinkedInUrl(linkedinContact.value) : null
   const tradeSlug = profile?.importYetiSlug
+  // Newly-enriched links override the profile's; both display in 公司画像.
+  const mergedSocials = { ...profile?.socials, ...(enrichedSocials ?? {}) } as CompanySocialLinksDto
+  const socialDomain = profile ? (normalizeExternalUrl(profile.website) ? new URL(normalizeExternalUrl(profile.website)!).hostname.replace(/^www\./, '') : '') : ''
+
+  // Reset per-open enrichment state when switching companies.
+  useEffect(() => {
+    setEnrichedSocials(null)
+    setEnrichingSocials(false)
+  }, [customer?.id])
+
+  const handleEnrichSocials = async () => {
+    if (!customer || !onEnrichSocials || !socialDomain) return
+    setEnrichingSocials(true)
+    try {
+      const socials = await onEnrichSocials({ domain: socialDomain, name: customer.company })
+      const found = socials && Object.values(socials).some(Boolean)
+      setEnrichedSocials(socials ?? {})
+      if (found) {
+        toast.success('社媒已补全并保存', { description: `${customer.company} 的社媒主页已抓取并写入数据库（消耗 1 次 Outscraper 额度）` })
+      } else {
+        toast.info('未找到公开社媒主页', { description: `已消耗 1 次 Outscraper 额度，但该公司网站未检索到社媒链接` })
+      }
+    } catch (error) {
+      toast.error('社媒补全失败', { description: error instanceof Error ? error.message : '请稍后重试' })
+    } finally {
+      setEnrichingSocials(false)
+    }
+  }
 
   // Lazy: only spend an ImportYeti credit when a buyer card is actually opened.
   useEffect(() => {
@@ -257,9 +292,9 @@ export function CompanyDrawer({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full gap-0 overflow-y-auto bg-sand-50 p-5 sm:max-w-[720px]">
+      <SheetContent className="flex w-full flex-col gap-0 overflow-hidden bg-sand-50 p-0 sm:max-w-[720px]">
         {customer && profile && (
-          <>
+          <div className="flex-1 overflow-y-auto p-5" data-lenis-prevent>
             <SheetHeader className="mb-4 p-0">
               <SheetTitle className="flex items-center gap-2 text-h2 text-sand-900">
                 {customer.company}
@@ -274,151 +309,8 @@ export function CompanyDrawer({
               </div>
             </SheetHeader>
 
-            {/* 1. 公司画像 */}
-            <motion.div custom={0} variants={sectionVariants} initial="hidden" animate="show">
-              <SectionCard title="公司画像" contentClassName="p-4">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-caption text-sand-600">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Globe size={13} className="text-sand-400" />
-                    {websiteUrl ? (
-                      <a
-                        href={websiteUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
-                      >
-                        {profile.website}
-                        <ExternalLink size={10} />
-                      </a>
-                    ) : (
-                      <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{profile.website}</span>
-                    )}
-                  </span>
-                  {SOCIAL_CHANNELS.map(({ key, label, Icon }) => {
-                    const link = profile.socials?.[key as keyof typeof profile.socials]
-                    const href = link ? normalizeExternalUrl(link) : null
-                    if (!href) return null
-                    return (
-                      <a
-                        key={key}
-                        href={href}
-                        target="_blank"
-                        rel="noreferrer"
-                        aria-label={`打开 ${customer.company} 的 ${label} 主页`}
-                        className="inline-flex items-center gap-1 rounded bg-sand-100 px-1.5 py-0.5 text-[11px] text-sand-600 transition-colors duration-fast hover:bg-pine-50 hover:text-pine-700"
-                      >
-                        <Icon size={11} />
-                        {label}
-                        <ExternalLink size={9} />
-                      </a>
-                    )
-                  })}
-                  <span className="inline-flex items-center gap-1.5">
-                    <Building2 size={13} className="text-sand-400" />
-                    {profile.city}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <Users size={13} className="text-sand-400" />
-                    员工 <span className="font-mono text-sand-800">{profile.employees}</span>
-                  </span>
-                  <span>
-                    年营收 <span className="font-mono text-sand-800">{profile.revenue}</span>
-                  </span>
-                </div>
-                <p className="mt-2.5 text-body text-sand-700">{profile.intro}</p>
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {profile.tags.map((t) => (
-                    <span key={t} className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{t}</span>
-                  ))}
-                </div>
-              </SectionCard>
-            </motion.div>
-
-            {/* 1b. 供应链与采购时效（ImportYeti 深度贸易情报，按需拉取） */}
-            {tradeSlug && tradeDetailState !== 'idle' && (
-              <motion.div custom={0.5} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
-                <SectionCard title="供应链与采购时效" description="ImportYeti 海关深度数据 · 打开时按需拉取" contentClassName="p-4">
-                  {tradeDetailState === 'loading' && (
-                    <p className="text-caption text-sand-500">正在拉取该买家的海关进口明细…</p>
-                  )}
-                  {tradeDetailState === 'error' && (
-                    <p className="text-caption text-sand-500">暂无更细粒度的海关进口明细。</p>
-                  )}
-                  {tradeDetailState === 'done' && tradeDetail && (
-                    <>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div className="rounded-lg border border-sand-200 bg-white p-3">
-                          <div className="flex items-center gap-1.5 text-caption text-sand-500">
-                            <CalendarClock size={13} className="text-pine-600" /> 最近一次进口
-                          </div>
-                          <p className="mt-1 font-display text-[18px] font-bold leading-none text-sand-900">
-                            {formatShipmentDate(tradeDetail.lastShipmentDate)}
-                          </p>
-                          {tradeDetail.monthsSinceLastShipment !== undefined && (
-                            <p className="mt-1 text-[11px] text-sand-500">{formatRecency(tradeDetail.monthsSinceLastShipment)}</p>
-                          )}
-                        </div>
-                        <div className="rounded-lg border border-sand-200 bg-white p-3">
-                          <div className="flex items-center gap-1.5 text-caption text-sand-500">
-                            <Ship size={13} className="text-pine-600" /> 进口趋势
-                          </div>
-                          {tradeDetail.trend ? (
-                            <span className={cn('mt-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption', TREND_META[tradeDetail.trend].className)}>
-                              {(() => { const I = TREND_META[tradeDetail.trend].Icon; return <I size={12} /> })()}
-                              {TREND_META[tradeDetail.trend].label}
-                            </span>
-                          ) : (
-                            <p className="mt-1 text-body-sm text-sand-400">数据不足</p>
-                          )}
-                          {tradeDetail.monthlyTeuRecent !== undefined && (
-                            <p className="mt-1 text-[11px] text-sand-500">近 12 月月均 {tradeDetail.monthlyTeuRecent} TEU</p>
-                          )}
-                        </div>
-                        <div className="rounded-lg border border-sand-200 bg-white p-3">
-                          <div className="flex items-center gap-1.5 text-caption text-sand-500">
-                            <Building2 size={13} className="text-pine-600" /> 进口活跃
-                          </div>
-                          <p className="mt-1 font-display text-[18px] font-bold leading-none text-sand-900">
-                            {tradeDetail.activeYears !== undefined ? `${tradeDetail.activeYears} 年` : '待确认'}
-                          </p>
-                          {tradeDetail.chinaShipmentSharePct !== undefined && (
-                            <p className="mt-1 text-[11px] text-sand-500">中国采购占比 {tradeDetail.chinaShipmentSharePct}%</p>
-                          )}
-                        </div>
-                      </div>
-
-                      {tradeDetail.suppliers && tradeDetail.suppliers.length > 0 && (
-                        <div className="mt-3 rounded-lg border border-sand-200 bg-sand-50 p-3">
-                          <div className="mb-2 flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
-                            <Truck size={14} className="text-pine-700" /> 现有供应商（你的竞争对手）
-                            {tradeDetail.newSupplierSignal && (
-                              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">近期新增供应商</span>
-                            )}
-                          </div>
-                          <ul className="space-y-1.5">
-                            {tradeDetail.suppliers.map((s) => (
-                              <li key={s.name} className="flex items-center justify-between gap-2 text-caption">
-                                <div className="min-w-0">
-                                  <span className="font-medium text-sand-800">{s.name}</span>
-                                  {s.country && <span className="ml-1.5 text-sand-500">· {s.country}</span>}
-                                  {s.isNew && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[10px] text-amber-700">新</span>}
-                                </div>
-                                <span className="shrink-0 text-[11px] text-sand-500">
-                                  {s.shipments12m ? `近12月 ${s.shipments12m} 票` : ''}{s.businessLength ? ` · ${s.businessLength}` : ''}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </SectionCard>
-              </motion.div>
-            )}
-
-            {/* 2. 关键联系人 */}
-            <motion.div custom={1} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+            {/* 1. 关键联系人 */}
+            <motion.div custom={0} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
               <SectionCard title="关键联系人" contentClassName="p-4">
                 <div className="grid gap-3 sm:grid-cols-2">
                   {profile.contacts.map((ct) => (
@@ -514,40 +406,162 @@ export function CompanyDrawer({
               </SectionCard>
             </motion.div>
 
-            {/* 3. 信号时间线 */}
-            <motion.div custom={2} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
-              <SectionCard title="信号时间线" description="猎影 Agent 持续跟踪的采购信号" contentClassName="p-4">
-                <ul>
-                  {profile.signals.map((s, i) => (
-                    <motion.li
-                      key={s.date + s.text}
-                      initial={{ opacity: 0, x: -8 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      transition={{ delay: 0.3 + 0.08 * i, duration: 0.3 }}
-                      className="relative flex gap-3 pb-4 last:pb-0"
-                    >
-                      {i < profile.signals.length - 1 && (
-                        <span className="absolute left-[7px] top-5 h-[calc(100%-16px)] border-l border-dashed border-sand-300" />
-                      )}
-                      <span
-                        className={cn(
-                          'relative mt-0.5 flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full border-2',
-                          i === 0 ? 'border-amber-500 bg-amber-100' : 'border-sand-300 bg-white',
-                        )}
+            {/* 2. 公司画像 */}
+            <motion.div custom={1} variants={sectionVariants} initial="hidden" animate="show">
+              <SectionCard title="公司画像" contentClassName="p-4">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-caption text-sand-600">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Globe size={13} className="text-sand-400" />
+                    {websiteUrl ? (
+                      <a
+                        href={websiteUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
                       >
-                        <span className={cn('h-[5px] w-[5px] rounded-full', i === 0 ? 'bg-amber-500' : 'bg-sand-300')} />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-body-sm text-sand-800">{s.text}</p>
-                        <p className="mt-0.5 font-mono text-[11px] text-sand-500">{s.date}</p>
-                      </div>
-                    </motion.li>
+                        {profile.website}
+                        <ExternalLink size={10} />
+                      </a>
+                    ) : (
+                      <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{profile.website}</span>
+                    )}
+                  </span>
+                  {SOCIAL_CHANNELS.map(({ key, label, Icon }) => {
+                    const link = mergedSocials[key as keyof CompanySocialLinksDto]
+                    const href = link ? normalizeExternalUrl(link) : null
+                    if (!href) return null
+                    return (
+                      <a
+                        key={key}
+                        href={href}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={`打开 ${customer.company} 的 ${label} 主页`}
+                        className="inline-flex items-center gap-1 rounded bg-sand-100 px-1.5 py-0.5 text-[11px] text-sand-600 transition-colors duration-fast hover:bg-pine-50 hover:text-pine-700"
+                      >
+                        <Icon size={11} />
+                        {label}
+                        <ExternalLink size={9} />
+                      </a>
+                    )
+                  })}
+                  {onEnrichSocials && socialDomain && (
+                    <button
+                      type="button"
+                      disabled={enrichingSocials}
+                      onClick={handleEnrichSocials}
+                      title="通过 Outscraper 抓取该公司网站的社媒主页（消耗 1 次额度，结果写入数据库）"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-dashed border-sand-300 px-1.5 py-0.5 text-[11px] text-sand-500 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Share2 size={11} />
+                      {enrichingSocials ? '补全中…' : '补全社媒'}
+                    </button>
+                  )}
+                  <span className="inline-flex items-center gap-1.5">
+                    <Building2 size={13} className="text-sand-400" />
+                    {profile.city}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Users size={13} className="text-sand-400" />
+                    员工 <span className="font-mono text-sand-800">{profile.employees}</span>
+                  </span>
+                  <span>
+                    年营收 <span className="font-mono text-sand-800">{profile.revenue}</span>
+                  </span>
+                </div>
+                <p className="mt-2.5 text-body text-sand-700">{profile.intro}</p>
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {profile.tags.map((t) => (
+                    <span key={t} className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{t}</span>
                   ))}
-                </ul>
+                </div>
               </SectionCard>
             </motion.div>
 
-            {/* 4. 买家情报包 */}
+            {/* 2b. 供应链与采购时效（ImportYeti 深度贸易情报，按需拉取） */}
+            {tradeSlug && tradeDetailState !== 'idle' && (
+              <motion.div custom={2} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+                <SectionCard title="供应链与采购时效" description="ImportYeti 海关深度数据 · 打开时按需拉取" contentClassName="p-4">
+                  {tradeDetailState === 'loading' && (
+                    <p className="text-caption text-sand-500">正在拉取该买家的海关进口明细…</p>
+                  )}
+                  {tradeDetailState === 'error' && (
+                    <p className="text-caption text-sand-500">暂无更细粒度的海关进口明细。</p>
+                  )}
+                  {tradeDetailState === 'done' && tradeDetail && (
+                    <>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div className="rounded-lg border border-sand-200 bg-white p-3">
+                          <div className="flex items-center gap-1.5 text-caption text-sand-500">
+                            <CalendarClock size={13} className="text-pine-600" /> 最近一次进口
+                          </div>
+                          <p className="mt-1 font-display text-[18px] font-bold leading-none text-sand-900">
+                            {formatShipmentDate(tradeDetail.lastShipmentDate)}
+                          </p>
+                          {tradeDetail.monthsSinceLastShipment !== undefined && (
+                            <p className="mt-1 text-[11px] text-sand-500">{formatRecency(tradeDetail.monthsSinceLastShipment)}</p>
+                          )}
+                        </div>
+                        <div className="rounded-lg border border-sand-200 bg-white p-3">
+                          <div className="flex items-center gap-1.5 text-caption text-sand-500">
+                            <Ship size={13} className="text-pine-600" /> 进口趋势
+                          </div>
+                          {tradeDetail.trend ? (
+                            <span className={cn('mt-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption', TREND_META[tradeDetail.trend].className)}>
+                              {(() => { const I = TREND_META[tradeDetail.trend].Icon; return <I size={12} /> })()}
+                              {TREND_META[tradeDetail.trend].label}
+                            </span>
+                          ) : (
+                            <p className="mt-1 text-body-sm text-sand-400">数据不足</p>
+                          )}
+                          {tradeDetail.monthlyTeuRecent !== undefined && (
+                            <p className="mt-1 text-[11px] text-sand-500">近 12 月月均 {tradeDetail.monthlyTeuRecent} TEU</p>
+                          )}
+                        </div>
+                        <div className="rounded-lg border border-sand-200 bg-white p-3">
+                          <div className="flex items-center gap-1.5 text-caption text-sand-500">
+                            <Building2 size={13} className="text-pine-600" /> 进口活跃
+                          </div>
+                          <p className="mt-1 font-display text-[18px] font-bold leading-none text-sand-900">
+                            {tradeDetail.activeYears !== undefined ? `${tradeDetail.activeYears} 年` : '待确认'}
+                          </p>
+                          {tradeDetail.chinaShipmentSharePct !== undefined && (
+                            <p className="mt-1 text-[11px] text-sand-500">中国采购占比 {tradeDetail.chinaShipmentSharePct}%</p>
+                          )}
+                        </div>
+                      </div>
+
+                      {tradeDetail.suppliers && tradeDetail.suppliers.length > 0 && (
+                        <div className="mt-3 rounded-lg border border-sand-200 bg-sand-50 p-3">
+                          <div className="mb-2 flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+                            <Truck size={14} className="text-pine-700" /> 现有供应商（你的竞争对手）
+                            {tradeDetail.newSupplierSignal && (
+                              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">近期新增供应商</span>
+                            )}
+                          </div>
+                          <ul className="space-y-1.5">
+                            {tradeDetail.suppliers.map((s) => (
+                              <li key={s.name} className="flex items-center justify-between gap-2 text-caption">
+                                <div className="min-w-0">
+                                  <span className="font-medium text-sand-800">{s.name}</span>
+                                  {s.country && <span className="ml-1.5 text-sand-500">· {s.country}</span>}
+                                  {s.isNew && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[10px] text-amber-700">新</span>}
+                                </div>
+                                <span className="shrink-0 text-[11px] text-sand-500">
+                                  {s.shipments12m ? `近12月 ${s.shipments12m} 票` : ''}{s.businessLength ? ` · ${s.businessLength}` : ''}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </SectionCard>
+              </motion.div>
+            )}
+
+            {/* 3. 买家情报包 */}
             {dossier && (
               <motion.div custom={3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
                 <SectionCard
@@ -771,6 +785,39 @@ export function CompanyDrawer({
               </motion.div>
             )}
 
+            {/* 4. 信号时间线 */}
+            <motion.div custom={4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+              <SectionCard title="信号时间线" description="猎影 Agent 持续跟踪的采购信号" contentClassName="p-4">
+                <ul>
+                  {profile.signals.map((s, i) => (
+                    <motion.li
+                      key={s.date + s.text}
+                      initial={{ opacity: 0, x: -8 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      transition={{ delay: 0.3 + 0.08 * i, duration: 0.3 }}
+                      className="relative flex gap-3 pb-4 last:pb-0"
+                    >
+                      {i < profile.signals.length - 1 && (
+                        <span className="absolute left-[7px] top-5 h-[calc(100%-16px)] border-l border-dashed border-sand-300" />
+                      )}
+                      <span
+                        className={cn(
+                          'relative mt-0.5 flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full border-2',
+                          i === 0 ? 'border-amber-500 bg-amber-100' : 'border-sand-300 bg-white',
+                        )}
+                      >
+                        <span className={cn('h-[5px] w-[5px] rounded-full', i === 0 ? 'bg-amber-500' : 'bg-sand-300')} />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-body-sm text-sand-800">{s.text}</p>
+                        <p className="mt-0.5 font-mono text-[11px] text-sand-500">{s.date}</p>
+                      </div>
+                    </motion.li>
+                  ))}
+                </ul>
+              </SectionCard>
+            </motion.div>
+
             {/* 5. AI 建议 */}
             <motion.div custom={dossier ? 4 : 3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
               <SectionCard title="AI 建议" description="知音 · 价值匹配 Agent 生成" contentClassName="p-4">
@@ -803,6 +850,11 @@ export function CompanyDrawer({
             </motion.div>
 
             {/* 底部操作 */}
+            {footer ? (
+              <motion.div custom={dossier ? 5 : 4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+                {footer(customer.id)}
+              </motion.div>
+            ) : (
             <motion.div custom={dossier ? 5 : 4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4 flex gap-2">
               <Button
                 className="flex-1 cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
@@ -851,7 +903,8 @@ export function CompanyDrawer({
                 {busyAction === 'campaign' ? '生成中...' : '生成首轮触达内容'}
               </Button>
             </motion.div>
-          </>
+            )}
+          </div>
         )}
       </SheetContent>
     </Sheet>

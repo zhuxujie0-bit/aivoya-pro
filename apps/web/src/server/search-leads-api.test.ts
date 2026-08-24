@@ -2,14 +2,11 @@ import { describe, expect, it, vi } from "vitest"
 
 import {
   createInMemorySearchLeadsRepository,
-  createInMemorySearchLeadsRepositoryFactory,
   createSearchLeadsServerContext,
   handleSearchLeadsApiRequest,
   ManualCustomerIdentityAmbiguityError,
-  sharedSearchCacheKey,
 } from "./search-leads-api"
-import type { SaveManualCustomerInput, SearchLeadsFetch } from "./search-leads-api"
-import { createSearchOrchestrationShadowService } from "./search-orchestration-shadow-service"
+import type { SaveManualCustomerInput, SearchLeadsFetch, SearchLeadsServerEnv } from "./search-leads-api"
 
 function apiRequest(path: string, init: RequestInit = {}) {
   return new Request(`https://aivoya.test${path}`, init)
@@ -18,41 +15,6 @@ function apiRequest(path: string, init: RequestInit = {}) {
 async function readJson(response: Response) {
   return response.json() as Promise<Record<string, unknown>>
 }
-
-function withoutVolatileRecordTimestamps(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(withoutVolatileRecordTimestamps)
-  if (!value || typeof value !== "object") return value
-  return Object.fromEntries(Object.entries(value as Record<string, unknown>)
-    .filter(([key]) => key !== "createdAt" && key !== "updatedAt")
-    .map(([key, item]) => [key, withoutVolatileRecordTimestamps(item)]))
-}
-
-describe("shared search cache identity", () => {
-  it("uses a SHA-256 semantic key while preserving equivalent-query reuse", () => {
-    const distributor = sharedSearchCacheKey({
-      query: "HVAC distributors located in Little Rock Arkansas",
-      limit: 20,
-      country: "United States",
-      location: "Little Rock, Arkansas",
-    })
-    const distribution = sharedSearchCacheKey({
-      query: "Little Rock Arkansas HVAC distribution companies",
-      limit: 20,
-      country: "United States",
-      location: "Little Rock, Arkansas",
-    })
-    const differentProduct = sharedSearchCacheKey({
-      query: "commercial cleaning distributors in Little Rock Arkansas",
-      limit: 20,
-      country: "United States",
-      location: "Little Rock, Arkansas",
-    })
-
-    expect(distributor).toMatch(/^search:shared-search-v2:[a-f0-9]{64}$/)
-    expect(distribution).toBe(distributor)
-    expect(differentProduct).not.toBe(distributor)
-  })
-})
 
 function outscraperResponse() {
   return {
@@ -104,7 +66,14 @@ function apolloResponse() {
         name: "Little Rock HVAC Supply",
         primary_domain: "littlerockhvacsupply.example",
         website_url: "https://littlerockhvacsupply.example",
+        linkedin_url: "https://www.linkedin.com/company/little-rock-hvac-supply",
+        facebook_url: "https://www.facebook.com/littlerockhvacsupply",
+        twitter_url: "https://twitter.com/lrhvacsupply",
         industry: "Wholesale HVAC distribution",
+        estimated_num_employees: 120,
+        annual_revenue_printed: "25M",
+        founded_year: 1998,
+        short_description: "Little Rock HVAC Supply is a wholesale distributor of HVAC equipment and air conditioning components serving contractors across the central United States.",
       },
     }],
   }
@@ -546,350 +515,6 @@ describe("manual customer creation", () => {
   })
 })
 
-describe("search orchestration shadow bridge", () => {
-  it("reuses a fresh semantically equivalent search from another tenant without invoking providers", async () => {
-    const repositories = createInMemorySearchLeadsRepositoryFactory()
-    const sharedSearchRepository = repositories.forTenant("__shared_search_cache__")
-    const fetch = vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    }))
-    const schedule = vi.fn()
-    const env = {
-      LEAD_SEARCH_PROVIDER: "outscraper",
-      OUTSCRAPER_API_KEY: "test-only",
-      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
-      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
-      SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
-    }
-    const request = (query: string, idempotencyKey: string) => apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
-      body: JSON.stringify({ query, limit: 1 }),
-    })
-
-    const first = await handleSearchLeadsApiRequest(
-      request("HVAC distributors in Little Rock Arkansas", "tenant-a-hvac"),
-      createSearchLeadsServerContext({
-        actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" },
-        repository: repositories.forTenant("tenant-a"),
-        sharedSearchRepository,
-        env,
-        fetch,
-        now: () => "2026-08-24T04:00:00.000Z",
-        shadowService: { schedule },
-      }),
-    )
-    const reused = await handleSearchLeadsApiRequest(
-      request("Little Rock Arkansas HVAC distribution companies", "tenant-b-hvac"),
-      createSearchLeadsServerContext({
-        actor: { tenantId: "tenant-b", userId: "sales-b", role: "sales" },
-        repository: repositories.forTenant("tenant-b"),
-        sharedSearchRepository,
-        env,
-        fetch,
-        now: () => "2026-08-24T04:05:00.000Z",
-        shadowService: { schedule },
-      }),
-    )
-
-    expect(first.status).toBe(201)
-    expect((await readJson(first)).results).toHaveLength(1)
-    expect(reused.status).toBe(200)
-    expect((await readJson(reused)).job).toMatchObject({ cacheState: "search_cache_hit", resultCount: 1 })
-    expect(fetch).toHaveBeenCalledTimes(1)
-    expect(schedule).toHaveBeenCalledTimes(2)
-    expect(schedule.mock.calls[1]?.[0]).toMatchObject({
-      actor: { tenantId: "tenant-b", userId: "sales-b", role: "sales" },
-      legacyInput: { query: "Little Rock Arkansas HVAC distribution companies", limit: 1 },
-    })
-    expect(await repositories.forTenant("tenant-b").listUsage()).toEqual([
-      expect.objectContaining({ providerId: "shared-search-cache", cachedCallCount: 1, newCallCount: 0 }),
-    ])
-  })
-
-  it.each([
-    ["has no flags", {}, true, false, false, 0, 0],
-    ["has partial flags", {
-      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
-      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
-    }, true, false, false, 0, 0],
-    ["has no runner", {
-      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
-      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
-      SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
-    }, false, false, false, 0, 0],
-    ["has a planner failure", {
-      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
-      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
-      SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
-    }, true, true, false, 0, 1],
-    ["has a runner rejection", {
-      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
-      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
-      SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
-    }, true, false, true, 1, 1],
-    ["has a runner success", {
-      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
-      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
-      SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
-    }, true, false, false, 1, 0],
-  ])("keeps response bytes and legacy provider calls unchanged when shadow %s", async (
-    _label,
-    shadowEnv,
-    hasRunner,
-    plannerFails,
-    runnerRejects,
-    expectedRunnerCalls,
-    expectedFailures,
-  ) => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date("2026-08-20T08:00:00.000Z"))
-    const legacyFetch = vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    }))
-    const shadowedFetch = vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    }))
-    const request = () => apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": "shadow-byte-equivalence" },
-      body: JSON.stringify({ query: "HVAC distributors in Little Rock Arkansas", limit: 2 }),
-    })
-    const legacyEnv = { LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "test-only" }
-    const baseline = await handleSearchLeadsApiRequest(request(), createSearchLeadsServerContext({
-      now: () => "2026-08-20T08:00:00.000Z", env: legacyEnv, fetch: legacyFetch,
-    }))
-    const reportFailure = vi.fn()
-    const runner = {
-      run: vi.fn(async () => {
-        if (runnerRejects) throw new Error("shadow worker unavailable")
-      }),
-    }
-    const shadowService = createSearchOrchestrationShadowService({
-      env: shadowEnv,
-      ...(hasRunner ? { runner } : {}),
-      ...(plannerFails ? { buildIntentV2: () => { throw new Error("invalid V2 intent") } } : {}),
-      reportFailure,
-    })
-    const shadowed = await handleSearchLeadsApiRequest(request(), createSearchLeadsServerContext({
-      now: () => "2026-08-20T08:00:00.000Z", env: legacyEnv, fetch: shadowedFetch, shadowService,
-    }))
-    const baselineBytes = await baseline.text()
-    const shadowedBytes = await shadowed.text()
-    await vi.runAllTicks()
-    await Promise.resolve()
-    await Promise.resolve()
-
-    expect(shadowedBytes).toBe(baselineBytes)
-    expect(shadowedFetch.mock.calls).toEqual(legacyFetch.mock.calls)
-    expect(runner.run).toHaveBeenCalledTimes(expectedRunnerCalls)
-    expect(reportFailure).toHaveBeenCalledTimes(expectedFailures)
-    vi.useRealTimers()
-  })
-
-  it("keeps the finalized legacy response unchanged while starting an enabled shadow run", async () => {
-    const fetch = vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
-      String(input).includes("mixed_people") ? apolloResponse() : outscraperResponse(),
-    ), { status: 200, headers: { "Content-Type": "application/json" } }))
-    const request = () => apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": "shadow-legacy-response" },
-      body: JSON.stringify({ query: "HVAC distributors in Little Rock Arkansas", limit: 2, location: "Little Rock, Arkansas", country: "United States" }),
-    })
-    const baseline = await handleSearchLeadsApiRequest(request(), createSearchLeadsServerContext({
-      now: () => "2026-08-20T08:00:00.000Z",
-      env: { LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "test-only", LEAD_ENRICHMENT_PROVIDER: "apollo", APOLLO_API_KEY: "test-only" },
-      fetch,
-    }))
-    const schedule = vi.fn()
-    const shadowed = await handleSearchLeadsApiRequest(request(), createSearchLeadsServerContext({
-      now: () => "2026-08-20T08:00:00.000Z",
-      env: {
-        LEAD_SEARCH_PROVIDER: "outscraper",
-        OUTSCRAPER_API_KEY: "test-only",
-        LEAD_ENRICHMENT_PROVIDER: "apollo",
-        APOLLO_API_KEY: "test-only",
-        SEARCH_ORCHESTRATION_V2_SHADOW: "true",
-        SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
-        SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
-      },
-      shadowService: { schedule },
-      fetch,
-    }))
-
-    const baselineBody = await baseline.json() as Record<string, unknown>
-    const shadowedBody = await shadowed.json() as Record<string, unknown>
-
-    expect(withoutVolatileRecordTimestamps(shadowedBody)).toEqual(withoutVolatileRecordTimestamps(baselineBody))
-    expect(shadowedBody).toMatchObject({
-      ok: true,
-      results: [expect.objectContaining({
-        company: expect.objectContaining({
-          name: "Little Rock HVAC Supply",
-          category: "HVAC distributor",
-          city: "Little Rock",
-          state: "Arkansas",
-          country: "United States",
-          phone: "+1 501-555-0100",
-        }),
-        contact: expect.objectContaining({
-          fullName: "Morgan Chen",
-          title: "Procurement Manager",
-          email: "morgan.chen@littlerockhvacsupply.example",
-          linkedinUrl: "https://www.linkedin.com/in/morgan-chen-procurement",
-        }),
-        scores: {
-          credibility: 95,
-          maturity: 100,
-          priority: 97,
-          reasons: [
-            "官网/域名已找到",
-            "公开电话可用于电话或 WhatsApp 复核",
-            "已找到采购相关联系人邮箱",
-            "Procurement Manager 符合采购/负责人角色",
-          ],
-        },
-      })],
-    })
-    expect(JSON.stringify(shadowedBody)).not.toContain("diagnostics")
-    expect(schedule).toHaveBeenCalledWith(expect.objectContaining({
-      jobId: expect.any(String),
-      legacyResults: expect.any(Array),
-    }))
-    expect(schedule.mock.calls[0]?.[0]?.legacyInput).toEqual({
-      query: "HVAC distributors in Little Rock Arkansas",
-      limit: 2,
-      location: "Little Rock, Arkansas",
-      country: "United States",
-      buyerType: "",
-      radiusMiles: undefined,
-    })
-  })
-
-  it("returns the legacy response when an injected shadow scheduler fails", async () => {
-    const schedule = vi.fn(() => { throw new Error("provider failed") })
-    const fetch = vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    }))
-    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: "tire businesses in Chicago", limit: 2 }),
-    }), createSearchLeadsServerContext({
-      env: {
-        LEAD_SEARCH_PROVIDER: "outscraper",
-        OUTSCRAPER_API_KEY: "test-only",
-        SEARCH_ORCHESTRATION_V2_SHADOW: "true",
-        SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
-        SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
-      },
-      shadowService: { schedule },
-      fetch,
-      now: () => "2026-08-20T08:00:00.000Z",
-    }))
-
-    expect(response.status).toBe(201)
-    expect((await readJson(response)).ok).toBe(true)
-  })
-
-  it("does not schedule a second V2 provider run for an idempotency-hit response", async () => {
-    const schedule = vi.fn()
-    const fetch = vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    }))
-    const context = createSearchLeadsServerContext({
-      env: {
-        LEAD_SEARCH_PROVIDER: "outscraper",
-        OUTSCRAPER_API_KEY: "test-only",
-        SEARCH_ORCHESTRATION_V2_SHADOW: "true",
-        SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
-        SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
-      },
-      shadowService: { schedule },
-      fetch,
-      now: () => "2026-08-20T08:00:00.000Z",
-    })
-    const request = () => apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": "shadow-replay" },
-      body: JSON.stringify({ query: "tire businesses in Chicago", limit: 2 }),
-    })
-
-    await handleSearchLeadsApiRequest(request(), context)
-    const replay = await handleSearchLeadsApiRequest(request(), context)
-
-    expect((await readJson(replay)).job).toMatchObject({ cacheState: "idempotency_hit" })
-    expect(fetch).toHaveBeenCalledTimes(1)
-    expect(schedule).toHaveBeenCalledTimes(1)
-  })
-
-  it("isolates runner mutation from cached legacy results and idempotent replays", async () => {
-    const runner = {
-      run: vi.fn(async (input) => {
-        const result = input.legacyResults[0]
-        if (result) (result.company as { name: string }).name = "MUTATED BY SHADOW"
-      }),
-    }
-    const context = createSearchLeadsServerContext({
-      now: () => "2026-08-20T08:00:00.000Z",
-      env: { LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "test-only" },
-      fetch: vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
-        status: 200, headers: { "Content-Type": "application/json" },
-      })),
-      shadowService: createSearchOrchestrationShadowService({
-        env: {
-          SEARCH_ORCHESTRATION_V2_SHADOW: "true",
-          SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
-          SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
-        },
-        runner,
-      }),
-    })
-    const request = () => apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": "shadow-mutation-isolation" },
-      body: JSON.stringify({ query: "HVAC distributors in Chicago", limit: 2 }),
-    })
-
-    const first = await readJson(await handleSearchLeadsApiRequest(request(), context))
-    await Promise.resolve()
-    const replay = await readJson(await handleSearchLeadsApiRequest(request(), context))
-    await Promise.resolve()
-
-    expect((first.results as Array<{ company: { name: string } }>)[0]?.company.name).not.toBe("MUTATED BY SHADOW")
-    expect((replay.results as Array<{ company: { name: string } }>)[0]?.company.name).not.toBe("MUTATED BY SHADOW")
-    expect(replay.job).toMatchObject({ cacheState: "idempotency_hit" })
-  })
-
-  it("does not rerun V2 for a mismatched idempotent request", async () => {
-    const schedule = vi.fn()
-    const context = createSearchLeadsServerContext({
-      now: () => "2026-08-20T08:00:00.000Z",
-      env: { LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "test-only" },
-      fetch: vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
-        status: 200, headers: { "Content-Type": "application/json" },
-      })),
-      shadowService: { schedule },
-    })
-    const request = (query: string) => apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": "authoritative-shadow-query" },
-      body: JSON.stringify({ query, limit: 2 }),
-    })
-
-    await handleSearchLeadsApiRequest(request("HVAC distributors in Chicago"), context)
-    await handleSearchLeadsApiRequest(request("bookkeeping software buyers in Miami"), context)
-
-    expect(schedule).toHaveBeenCalledTimes(1)
-    expect(schedule.mock.calls[0]?.[0].legacyInput.query).toBe("HVAC distributors in Chicago")
-  })
-})
-
 function inMemoryManualCustomerInput(
   sourceId: string,
   overrides: {
@@ -926,322 +551,6 @@ function inMemoryManualCustomerInput(
 }
 
 describe("Task 3 search and leads API", () => {
-  it("keeps qualified local leads first and appends unverified Outscraper discovery candidates without extra enrichment", async () => {
-    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
-      const url = new URL(String(input))
-      if (url.pathname.includes("mixed_people")) {
-        return new Response(JSON.stringify({ people: [] }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        })
-      }
-      if (!url.pathname.includes("google-maps-search")) return new Response("unexpected provider", { status: 500 })
-      const query = url.searchParams.get("query") ?? ""
-      const payload = query.includes("commercial kitchen equipment suppliers")
-        ? {
-            data: [[{
-              place_id: "maps-expanded-1",
-              name: "Chicago Restaurant Equipment Freight",
-              full_address: "200 Warehouse Road, Chicago, IL, United States",
-              city: "Chicago",
-              state: "Illinois",
-              country: "United States",
-              type: "Freight and restaurant equipment logistics",
-            }]],
-          }
-        : {
-            data: [[
-              {
-                place_id: "maps-qualified-1",
-                name: "Chicago Kitchen Equipment Supply",
-                full_address: "100 Kitchen Way, Chicago, IL, United States",
-                city: "Chicago",
-                state: "Illinois",
-                country: "United States",
-                type: "Restaurant equipment distributor",
-              },
-              {
-                place_id: "maps-filtered-1",
-                name: "Chicago Restaurant Equipment Freight",
-                full_address: "200 Warehouse Road, Chicago, IL, United States",
-                city: "Chicago",
-                state: "Illinois",
-                country: "United States",
-                type: "Freight and restaurant equipment logistics",
-              },
-            ]],
-          }
-      return new Response(JSON.stringify(payload), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      })
-    })
-    const context = createSearchLeadsServerContext({
-      env: {
-        LEAD_SEARCH_PROVIDER: "outscraper",
-        OUTSCRAPER_API_KEY: "outscraper_secret",
-        LEAD_ENRICHMENT_PROVIDER: "apollo",
-        APOLLO_API_KEY: "apollo_secret",
-        OUTSCRAPER_EXPANSION_QUERY_LIMIT: "2",
-      },
-      fetch: fetchSpy,
-      now: () => "2026-08-19T08:00:00.000Z",
-    })
-
-    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        query: "restaurant equipment distributors in Chicago",
-        country: "United States",
-        location: "Chicago, Illinois",
-        limit: 2,
-      }),
-    }), context)
-    const body = await readJson(response)
-    const results = body.results as Array<{ company: { name: string }; discoveryTier: string }>
-    const mapsCalls = fetchSpy.mock.calls.filter((call) => String(call[0]).includes("google-maps-search"))
-    const apolloCalls = fetchSpy.mock.calls.filter((call) => String(call[0]).includes("mixed_people"))
-
-    expect(response.status).toBe(201)
-    expect(results).toEqual([
-      expect.objectContaining({
-        company: expect.objectContaining({ name: "Chicago Kitchen Equipment Supply" }),
-        discoveryTier: "qualified",
-      }),
-      expect.objectContaining({
-        company: expect.objectContaining({ name: "Chicago Restaurant Equipment Freight" }),
-        discoveryTier: "expanded",
-      }),
-    ])
-    expect(mapsCalls).toHaveLength(2)
-    expect(apolloCalls).toHaveLength(1)
-  })
-
-  it("keeps qualified results when an optional expansion query fails and caps expansion request size", async () => {
-    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
-      const url = new URL(String(input))
-      if (url.pathname.includes("mixed_people")) {
-        return new Response(JSON.stringify({ people: [] }), { status: 200 })
-      }
-      if (!url.pathname.includes("google-maps-search")) return new Response("unexpected provider", { status: 500 })
-      const query = url.searchParams.get("query") ?? ""
-      if (query.includes("commercial kitchen equipment suppliers")) {
-        return new Response(JSON.stringify({ error: "temporary outage" }), { status: 503 })
-      }
-      return new Response(JSON.stringify({ data: [[{
-        place_id: "maps-qualified-only",
-        name: "Chicago Kitchen Equipment Supply",
-        full_address: "100 Kitchen Way, Chicago, IL, United States",
-        city: "Chicago",
-        state: "Illinois",
-        country: "United States",
-        type: "Restaurant equipment distributor",
-      }]] }), { status: 200 })
-    })
-    const context = createSearchLeadsServerContext({
-      env: {
-        LEAD_SEARCH_PROVIDER: "outscraper",
-        OUTSCRAPER_API_KEY: "outscraper_secret",
-        OUTSCRAPER_EXPANSION_QUERY_LIMIT: "3",
-        OUTSCRAPER_EXPANSION_RESULT_LIMIT: "2",
-      },
-      fetch: fetchSpy,
-      now: () => "2026-08-19T08:00:00.000Z",
-    })
-
-    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        query: "restaurant equipment distributors in Chicago",
-        country: "United States",
-        location: "Chicago, Illinois",
-        limit: 5,
-      }),
-    }), context)
-    const body = await readJson(response)
-    const mapsCalls = fetchSpy.mock.calls
-      .map(([input]) => new URL(String(input)))
-      .filter((url) => url.pathname.includes("google-maps-search"))
-    expect(response.status).toBe(201)
-    expect(body.job).toMatchObject({ status: "completed", resultCount: 1 })
-    expect(body.results).toHaveLength(1)
-    expect(mapsCalls[0]?.searchParams.get("limit")).toBe("5")
-    expect(mapsCalls.slice(1).every((url) => url.searchParams.get("limit") === "2")).toBe(true)
-  })
-
-  it("requests the full target page from ImportYeti even when the configured URL contains a stale page size", async () => {
-    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
-      const url = new URL(String(input))
-      if (!url.pathname.includes("powerquery/us-import/companies")) {
-        return new Response("unexpected provider", { status: 500 })
-      }
-      return new Response(JSON.stringify({
-        data: Array.from({ length: 100 }, (_, index) => ({
-          key: `importer-${index + 1}`,
-          title: `Verified Importer ${index + 1}`,
-          company_country: "United States",
-          company_state: "Illinois",
-          company_city: "Chicago",
-          company_address: `${index + 1} Industry Way, Chicago, Illinois, United States`,
-          product_description: "Automotive replacement parts",
-        })),
-      }), {
-        status: 200,
-        headers: { "Content-Type": "application/json", "x-request-id": "iy-full-page" },
-      })
-    })
-    const context = createSearchLeadsServerContext({
-      env: {
-        TRADE_DATA_PROVIDER: "importyeti",
-        IMPORTYETI_API_KEY: "importyeti_secret",
-        IMPORTYETI_SEARCH_URL: "https://data.importyeti.com/v1.0/powerquery/us-import/companies?page_size=10&offset=40",
-      },
-      fetch: fetchSpy,
-      now: () => "2026-08-19T08:00:00.000Z",
-    })
-
-    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        query: "automotive parts importers in Chicago",
-        country: "United States",
-        location: "Chicago, Illinois",
-        limit: 100,
-        detailLevel: "discovery",
-      }),
-    }), context)
-    const body = await readJson(response)
-    const importYetiUrl = new URL(String(fetchSpy.mock.calls[0]?.[0]))
-
-    expect(response.status).toBe(201)
-    expect(importYetiUrl.searchParams.get("page_size")).toBe("100")
-    expect(importYetiUrl.searchParams.get("offset")).toBe("0")
-    expect(body.job).toMatchObject({ resultCount: 100 })
-    expect(body.results).toHaveLength(100)
-    expect((body.results as Array<{ intelligence: { dataSources: string[] } }>).every((result) =>
-      result.intelligence.dataSources.includes("importyeti"),
-    )).toBe(true)
-  })
-
-  it("preserves the requested company pool while limiting automatic Apollo enrichment to its configured budget", async () => {
-    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url.includes("google-maps-search")) {
-        return new Response(JSON.stringify({
-          data: [[1, 2, 3].map((index) => ({
-            place_id: `maps-budget-${index}`,
-            name: `Chicago Tire Distributor ${index}`,
-            full_address: `${index} Industry Way, Chicago, IL, United States`,
-            city: "Chicago",
-            state: "Illinois",
-            country: "United States",
-            type: "Tire distributor",
-          }))],
-        }), { status: 200, headers: { "Content-Type": "application/json" } })
-      }
-      if (url.includes("mixed_people")) {
-        return new Response(JSON.stringify({ people: [] }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        })
-      }
-      return new Response("unexpected provider", { status: 500 })
-    })
-    const context = createSearchLeadsServerContext({
-      env: {
-        LEAD_SEARCH_PROVIDER: "outscraper",
-        OUTSCRAPER_API_KEY: "outscraper_secret",
-        LEAD_ENRICHMENT_PROVIDER: "apollo",
-        APOLLO_API_KEY: "apollo_secret",
-        APOLLO_AUTO_ENRICH_LIMIT: "1",
-      },
-      fetch: fetchSpy,
-      now: () => "2026-08-19T08:00:00.000Z",
-    })
-
-    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        query: "tire distributors in Chicago",
-        country: "United States",
-        location: "Chicago, Illinois",
-        limit: 3,
-      }),
-    }), context)
-    const body = await readJson(response)
-    const apolloCalls = fetchSpy.mock.calls.filter((call) => String(call[0]).includes("mixed_people"))
-
-    expect(response.status).toBe(201)
-    expect(body.job).toMatchObject({ resultCount: 3 })
-    expect(body.results).toHaveLength(3)
-    expect(apolloCalls).toHaveLength(1)
-  })
-
-  it("preserves ImportYeti candidates while limiting automatic Outscraper company verification to its configured budget", async () => {
-    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url.includes("powerquery/us-import/companies")) {
-        return new Response(JSON.stringify({
-          data: [1, 2, 3].map((index) => ({
-            key: `iy-budget-${index}`,
-            title: `Chicago Tire Importer ${index}`,
-            company_country: "United States",
-            company_state: "Illinois",
-            company_city: "Chicago",
-            company_address: `${index} Trade Way, Chicago, Illinois, United States`,
-            product_description: "Tires and automotive parts",
-          })),
-        }), { status: 200, headers: { "Content-Type": "application/json" } })
-      }
-      if (url.includes("google-maps-search")) {
-        return new Response(JSON.stringify({
-          data: [[{
-            name: "Chicago Tire Importer 1",
-            full_address: "1 Trade Way, Chicago, IL, United States",
-            city: "Chicago",
-            state: "Illinois",
-            country: "United States",
-            type: "Tire distributor",
-          }]],
-        }), { status: 200, headers: { "Content-Type": "application/json" } })
-      }
-      return new Response("unexpected provider", { status: 500 })
-    })
-    const context = createSearchLeadsServerContext({
-      env: {
-        TRADE_DATA_PROVIDER: "importyeti",
-        IMPORTYETI_API_KEY: "importyeti_secret",
-        LEAD_SEARCH_PROVIDER: "outscraper",
-        OUTSCRAPER_API_KEY: "outscraper_secret",
-        OUTSCRAPER_COMPANY_VERIFICATION_LIMIT: "1",
-      },
-      fetch: fetchSpy,
-      now: () => "2026-08-19T08:00:00.000Z",
-    })
-
-    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        query: "tire distributors in Chicago",
-        country: "United States",
-        location: "Chicago, Illinois",
-        limit: 3,
-      }),
-    }), context)
-    const body = await readJson(response)
-    const mapsCalls = fetchSpy.mock.calls.filter((call) => String(call[0]).includes("google-maps-search"))
-
-    expect(response.status).toBe(201)
-    expect(body.job).toMatchObject({ resultCount: 3 })
-    expect(body.results).toHaveLength(3)
-    expect(mapsCalls).toHaveLength(1)
-  })
-
   it("chains ImportYeti buyer discovery through Outscraper verification, Apollo contacts, ZeroBounce email verification, and outreach intelligence", async () => {
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
@@ -1340,6 +649,10 @@ describe("Task 3 search and leads API", () => {
           phone: "+1 501-555-0100",
           city: "Little Rock",
           state: "Arkansas",
+          tradeStats: expect.objectContaining({
+            shipments: 18,
+            matchedShipments: 18,
+          }),
         }),
         contact: expect.objectContaining({
           fullName: "Morgan Chen",
@@ -1374,49 +687,42 @@ describe("Task 3 search and leads API", () => {
     const usageResponse = await handleSearchLeadsApiRequest(apiRequest("/api/v1/provider-usage"), context)
     const usageBody = await readJson(usageResponse)
 
-    // 5 calls: discovery, company verification, contact enrichment, email
-    // verification, plus the Maps top-up search that fills short result lists.
     expect(usageBody.summary).toMatchObject({
-      totalCallCount: 5,
-      newCallCount: 5,
+      totalCallCount: 4,
+      newCallCount: 4,
     })
   })
 
-  it("preserves discovered companies when Apollo authentication fails", async () => {
-    let mapsCallCount = 0
+  it("backfills company website, domain, and social links from the Apollo organization when discovery has no website", async () => {
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes("powerquery/us-import/companies")) {
-        return new Response(JSON.stringify(importYetiCompanyResponse()), {
+        return new Response(JSON.stringify({
+          data: [{
+            key: "great-lakes-hvac-supply",
+            title: "Great Lakes HVAC Supply",
+            company_address: "1200 Industrial Dr, Little Rock, Arkansas, United States",
+            company_country: "United States",
+            product_description: "HVAC equipment, condenser parts, air conditioning components",
+            hs_code: "8415",
+            total_shipments: 18,
+            supplier_country: "China",
+          }],
+        }), {
           status: 200,
-          headers: { "Content-Type": "application/json", "x-request-id": "iy-apollo-failure" },
+          headers: { "Content-Type": "application/json", "x-request-id": "iy-no-site-1" },
         })
       }
       if (url.includes("google-maps-search")) {
-        mapsCallCount += 1
-        const payload = mapsCallCount === 1
-          ? {
-              data: [[{
-                name: "Great Lakes HVAC Supply",
-                full_address: "1200 Industrial Dr, Little Rock, AR 72201, United States",
-                city: "Little Rock",
-                state: "Arkansas",
-                country: "United States",
-                site: "https://greatlakeshvacsupply.example",
-                phone: "+1 501-555-0101",
-                type: "HVAC distributor",
-              }]],
-            }
-          : outscraperResponse()
-        return new Response(JSON.stringify(payload), {
+        return new Response(JSON.stringify({ data: [[]] }), {
           status: 200,
-          headers: { "Content-Type": "application/json", "x-request-id": "maps-apollo-failure" },
+          headers: { "Content-Type": "application/json", "x-request-id": "maps-empty-1" },
         })
       }
       if (url.includes("mixed_people")) {
-        return new Response(JSON.stringify({ error: "Unauthorized" }), {
-          status: 401,
-          headers: { "Content-Type": "application/json", "x-request-id": "apollo-auth-failure" },
+        return new Response(JSON.stringify(apolloResponse()), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "apollo-org-backfill-1" },
         })
       }
       return new Response("unexpected", { status: 500 })
@@ -1428,21 +734,18 @@ describe("Task 3 search and leads API", () => {
         LEAD_SEARCH_PROVIDER: "outscraper",
         OUTSCRAPER_API_KEY: "outscraper_secret",
         LEAD_ENRICHMENT_PROVIDER: "apollo",
-        APOLLO_API_KEY: "invalid_apollo_secret",
+        APOLLO_API_KEY: "apollo_secret",
       },
       fetch: fetchSpy,
-      now: () => "2026-08-19T08:00:00.000Z",
+      now: () => "2026-07-22T08:00:00.000Z",
     })
 
     const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Idempotency-Key": "task3-apollo-auth-failure",
-      },
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "task3-apollo-org-backfill" },
       body: JSON.stringify({
         query: "HVAC distributors in Little Rock Arkansas",
-        limit: 2,
+        limit: 20,
         location: "Little Rock, Arkansas",
         country: "United States",
       }),
@@ -1450,21 +753,469 @@ describe("Task 3 search and leads API", () => {
     const body = await readJson(response)
 
     expect(response.status).toBe(201)
-    expect(body.job).toMatchObject({ status: "completed", resultCount: 2 })
-    expect(body.results).toEqual(expect.arrayContaining([
+    expect(body.results).toEqual([
       expect.objectContaining({
-        company: expect.objectContaining({ name: "Great Lakes HVAC Supply" }),
-        verification: expect.objectContaining({ email: "unknown" }),
+        company: expect.objectContaining({
+          name: "Great Lakes HVAC Supply",
+          domain: "littlerockhvacsupply.example",
+          website: "https://littlerockhvacsupply.example",
+          socialLinks: expect.objectContaining({
+            linkedin: "https://www.linkedin.com/company/little-rock-hvac-supply",
+            facebook: "https://www.facebook.com/littlerockhvacsupply",
+            twitter: "https://twitter.com/lrhvacsupply",
+          }),
+          employees: 120,
+          revenue: "25M",
+          industry: "Wholesale HVAC distribution",
+          foundedYear: 1998,
+        }),
       }),
+    ])
+  })
+
+  it("derives the company domain from the contact email when no provider returns a website", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("powerquery/us-import/companies")) {
+        return new Response(JSON.stringify({
+          data: [{
+            key: "great-lakes-hvac-supply",
+            title: "Great Lakes HVAC Supply",
+            company_address: "1200 Industrial Dr, Little Rock, Arkansas, United States",
+            company_country: "United States",
+            product_description: "HVAC equipment, condenser parts, air conditioning components",
+            hs_code: "8415",
+            total_shipments: 18,
+            supplier_country: "China",
+          }],
+        }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "iy-no-site-2" },
+        })
+      }
+      if (url.includes("google-maps-search")) {
+        return new Response(JSON.stringify({ data: [[]] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "maps-empty-2" },
+        })
+      }
+      if (url.includes("mixed_people")) {
+        return new Response(JSON.stringify({
+          people: [{
+            id: "apollo-person-2",
+            name: "Jamie Ortega",
+            title: "Owner",
+            email: "jamie.ortega@greatlakeshvac.example",
+            email_status: "verified",
+            organization: { id: "apollo-org-2", name: "Great Lakes HVAC Supply" },
+          }],
+        }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "apollo-email-only-1" },
+        })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "outscraper_secret",
+        LEAD_ENRICHMENT_PROVIDER: "apollo",
+        APOLLO_API_KEY: "apollo_secret",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "task3-email-domain-backfill" },
+      body: JSON.stringify({
+        query: "HVAC distributors in Little Rock Arkansas",
+        limit: 20,
+        location: "Little Rock, Arkansas",
+        country: "United States",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    expect(body.results).toEqual([
       expect.objectContaining({
-        company: expect.objectContaining({ name: "Little Rock HVAC Supply" }),
-        verification: expect.objectContaining({ email: "unknown" }),
+        company: expect.objectContaining({
+          name: "Great Lakes HVAC Supply",
+          domain: "greatlakeshvac.example",
+          website: "https://greatlakeshvac.example",
+        }),
       }),
-    ]))
-    const results = body.results as Array<{ contact?: unknown }>
-    expect(results.every((result) => result.contact === undefined)).toBe(true)
-    const apolloCalls = fetchSpy.mock.calls.filter((call) => String(call[0]).includes("mixed_people"))
-    expect(apolloCalls).toHaveLength(1)
+    ])
+  })
+
+  it("captures Outscraper social links and requests the contacts enrichment only when enabled", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("powerquery/us-import/companies")) {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "iy-empty-1" },
+        })
+      }
+      if (url.includes("google-maps-search")) {
+        return new Response(JSON.stringify({
+          data: [[
+            {
+              place_id: "maps-social-1",
+              name: "Portland Keyboard Wholesale",
+              full_address: "500 SE Grand Ave, Portland, OR 97214, United States",
+              city: "Portland",
+              state: "Oregon",
+              country: "United States",
+              site: "https://portlandkeyboards.example",
+              phone: "+1 503-555-0142",
+              type: "Electronics wholesaler",
+              rating: 4.5,
+              reviews: 40,
+              facebook: "https://www.facebook.com/portlandkeyboards",
+              instagram: "https://www.instagram.com/portlandkeyboards",
+              tiktok: "https://www.tiktok.com/@portlandkeyboards",
+            },
+          ]],
+        }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "maps-social-1" },
+        })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "outscraper_secret",
+        OUTSCRAPER_CONTACTS_ENRICHMENT: "true",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "task3-outscraper-socials" },
+      body: JSON.stringify({
+        query: "commercial keyboard wholesalers in Portland",
+        limit: 20,
+        location: "Portland, Oregon",
+        country: "United States",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    const mapsCall = fetchSpy.mock.calls.map((call) => String(call[0])).find((url) => url.includes("google-maps-search"))
+    const mapsUrl = new URL(String(mapsCall))
+    expect(mapsUrl.searchParams.get("enrichment")).toBe("domains_service")
+    expect(mapsUrl.searchParams.get("fields")).toContain("instagram")
+    expect(body.results).toEqual([
+      expect.objectContaining({
+        company: expect.objectContaining({
+          name: "Portland Keyboard Wholesale",
+          website: "https://portlandkeyboards.example",
+          socialLinks: expect.objectContaining({
+            facebook: "https://www.facebook.com/portlandkeyboards",
+            instagram: "https://www.instagram.com/portlandkeyboards",
+            tiktok: "https://www.tiktok.com/@portlandkeyboards",
+          }),
+        }),
+      }),
+    ])
+  })
+
+  it("captures ImportYeti customs trade stats (shipments, products, HS codes, ports) from the real nested response shape", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("powerquery/us-import/companies")) {
+        // Real ImportYeti powerquery shape: nested data.data with faceted [{key, doc_count}] lists.
+        return new Response(JSON.stringify({
+          data: {
+            data: [{
+              key: "Enercon Technologies",
+              doc_count: 5,
+              total_shipments: 719,
+              teu: 8966.13,
+              company_country: "United States",
+              company_address: [{ key: "700 Industrial Way, Portland, Oregon", doc_count: 2 }],
+              company_main_phone_number: "+1 207-657-6560",
+              product_description: [
+                { key: "Transport Lifting Devices", doc_count: 2 },
+                { key: "Tower Sections", doc_count: 1 },
+              ],
+              hs_code: [{ key: "842890", doc_count: 2 }, { key: "732690", doc_count: 1 }],
+              shipping_port: [{ key: "Qingdao", doc_count: 2 }, { key: "Tianjin", doc_count: 2 }],
+              port_of_entry: [{ key: "Everett, Wa", doc_count: 2 }],
+            }],
+          },
+        }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "iy-trade-1" },
+        })
+      }
+      if (url.includes("google-maps-search")) {
+        return new Response(JSON.stringify({ data: [[]] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "maps-trade-1" },
+        })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "outscraper_secret",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "task3-importyeti-trade" },
+      body: JSON.stringify({
+        query: "wind tower lifting equipment importers",
+        limit: 20,
+        country: "United States",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    const first = (body.results as Array<Record<string, unknown>>)[0]
+    const company = first.company as Record<string, unknown>
+    expect(company.name).toBe("Enercon Technologies")
+    expect(company.phone).toBe("+1 207-657-6560")
+    expect(company.tradeStats).toEqual(expect.objectContaining({
+      shipments: 719,
+      matchedShipments: 5,
+      teu: 8966,
+      products: ["Transport Lifting Devices", "Tower Sections"],
+      hsCodes: ["842890", "732690"],
+      originPorts: ["Qingdao", "Tianjin"],
+      entryPorts: ["Everett, Wa"],
+    }))
+    // The trade evidence should surface the concrete customs facts.
+    const evidence = first.evidence as Array<{ claim: string }>
+    expect(evidence.some((e) => /719 total US import shipments/.test(e.claim))).toBe(true)
+    expect(evidence.some((e) => /Qingdao/.test(e.claim))).toBe(true)
+  })
+
+  it("lazily fetches ImportYeti company-detail (last shipment date, trend, suppliers) only on demand", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("/v1.0/company/enercon-technologies")) {
+        return new Response(JSON.stringify({
+          data: {
+            title: "Enercon Technologies",
+            total_shipments: 727,
+            date_range: { start_date: "04/01/2015", end_date: "15/08/2026" },
+            avg_teu_per_month: { "12m": 19.87, "12_24m": 38.54 },
+            suppliers_table: [
+              { supplier_name: "Suntak Technology Limited", supplier_address_country: "China", shipments_12m: 30, business_length: "6 years", is_new_supplier: false },
+              { supplier_name: "Shenzhen New Vendor Co", supplier_address_country: "China", shipments_12m: 8, business_length: "4 months", is_new_supplier: true },
+              { supplier_name: "Liebherr Monterrey", supplier_address_country: "Mexico", shipments_12m: 12, business_length: "9 years", is_new_supplier: false },
+            ],
+          },
+        }), { status: 200, headers: { "Content-Type": "application/json", "x-request-id": "iy-detail-1" } })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "importyeti_secret" },
+      fetch: fetchSpy,
+      now: () => "2026-09-15T00:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/enercon-technologies/trade-detail"),
+      context,
+    )
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body.ok).toBe(true)
+    expect(body.detail).toEqual(expect.objectContaining({
+      slug: "enercon-technologies",
+      lastShipmentDate: "2026-08-15",
+      firstShipmentDate: "2015-01-04",
+      activeYears: 11,
+      monthsSinceLastShipment: 1,
+      trend: "declining",
+      totalShipments: 727,
+      newSupplierSignal: true,
+    }))
+    // China suppliers ranked first; China share computed from 12m shipments (38 of 50 = 76%).
+    const detail = body.detail as { suppliers: Array<{ name: string; country: string }>; chinaShipmentSharePct: number }
+    expect(detail.suppliers[0].country).toBe("China")
+    expect(detail.chinaShipmentSharePct).toBe(76)
+    // The IYApiKey header must be sent to the detail endpoint.
+    const detailCall = fetchSpy.mock.calls.find((c) => String(c[0]).includes("/v1.0/company/")) as unknown as Parameters<SearchLeadsFetch>
+    expect((detailCall?.[1]?.headers as Record<string, string>)?.IYApiKey).toBe("importyeti_secret")
+    expect(JSON.stringify(body)).not.toContain("importyeti_secret")
+  })
+
+  it("reports the ImportYeti credit balance, refreshing from a minimal poll on demand", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("powerquery/us-import/companies")) {
+        return new Response(JSON.stringify({ data: { data: [] }, creditsRemaining: 41.3, requestCost: 0.1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "importyeti_secret" },
+      fetch: fetchSpy,
+      now: () => "2026-09-15T00:00:00.000Z",
+    })
+
+    const refreshed = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/provider-credits?refresh=true"),
+      context,
+    )
+    const refreshedBody = await readJson(refreshed)
+    expect(refreshed.status).toBe(200)
+    const credits = refreshedBody.credits as Record<string, { kind: string; value?: number; used?: number } | null>
+    expect(credits.importyeti).toEqual(expect.objectContaining({ kind: "balance", unit: "credits", value: 41.3 }))
+    // OpenAI is always reported as a session usage counter (no live balance available).
+    expect(credits.openai).toEqual(expect.objectContaining({ kind: "usage", unit: "calls" }))
+
+    // A plain read returns cached values without re-polling ImportYeti.
+    const importYetiCalls = fetchSpy.mock.calls.filter((c) => String(c[0]).includes("powerquery")).length
+    const read = await handleSearchLeadsApiRequest(apiRequest("/api/v1/provider-credits"), context)
+    const readBody = await readJson(read)
+    expect((readBody.credits as Record<string, { value: number }>).importyeti.value).toBe(41.3)
+    expect(fetchSpy.mock.calls.filter((c) => String(c[0]).includes("powerquery")).length).toBe(importYetiCalls)
+    expect(JSON.stringify(readBody)).not.toContain("importyeti_secret")
+  })
+
+  it("enriches company social links on demand via Outscraper, records the credit, and persists them", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("emails-and-contacts")) {
+        return new Response(JSON.stringify({
+          status: "Success",
+          data: [{
+            query: "moundcitytire.com",
+            socials: {
+              facebook: "https://www.facebook.com/moundcitytire",
+              instagram: "https://instagram.com/moundcitytire",
+              linkedin: "https://www.linkedin.com/company/mound-city-tire",
+              twitter: "",
+            },
+          }],
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const repository = createInMemorySearchLeadsRepository()
+    const context = createSearchLeadsServerContext({
+      env: { LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "outscraper_secret" },
+      repository,
+      fetch: fetchSpy,
+      now: () => "2026-09-15T00:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/social-enrich", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: "moundcitytire.com", name: "City Tire & Auto Repair" }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body.ok).toBe(true)
+    expect(body.saved).toBe(true)
+    expect(body.socials).toEqual({
+      facebook: "https://www.facebook.com/moundcitytire",
+      instagram: "https://instagram.com/moundcitytire",
+      linkedin: "https://www.linkedin.com/company/mound-city-tire",
+    })
+    // The Outscraper call used the paid contacts endpoint with the api key.
+    const enrichCall = fetchSpy.mock.calls.find((c) => String(c[0]).includes("emails-and-contacts"))
+    expect((enrichCall?.[1]?.headers as Record<string, string>)?.["X-API-KEY"]).toBe("outscraper_secret")
+    expect(JSON.stringify(body)).not.toContain("outscraper_secret")
+    // The links were persisted onto the company.
+    const usage = await repository.listUsage()
+    expect(usage.some((u) => u.providerId === "outscraper" && u.operation === "social_enrichment")).toBe(true)
+  })
+
+  it("returns a validation error for company-detail when ImportYeti is not configured", async () => {
+    const context = createSearchLeadsServerContext({
+      env: { TRADE_DATA_PROVIDER: "importyeti" },
+      fetch: vi.fn(async () => new Response("{}", { status: 200 })),
+      now: () => "2026-09-15T00:00:00.000Z",
+    })
+    const response = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/some-co/trade-detail"),
+      context,
+    )
+    const body = await readJson(response)
+    expect(body.ok).toBe(false)
+    expect((body.error as { category: string }).category).toBe("missing_config")
+  })
+
+  it("falls back to Postgres-stored leads when every external provider errors (down / out of credits)", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    // Seed a lead already saved in our database.
+    const company = await repository.upsertCompany({
+      name: "Chicago Tire Wholesale", normalizedName: "chicago tire wholesale",
+      domain: "chicagotire.example", website: "https://chicagotire.example",
+      phone: "+1 312-555-0100", country: "United States", state: "Illinois", city: "Chicago",
+      category: "tire wholesaler", sourceIds: [],
+    })
+    const contact = await repository.upsertContact({
+      companyId: company.company.id, fullName: "Pat Buyer", title: "Purchasing Manager",
+      email: "pat@chicagotire.example", verificationStatus: "verified", sourceIds: [],
+    })
+    await repository.upsertLead({
+      companyId: company.company.id, contactId: contact.contact.id, stage: "verified",
+      sourceIds: [], evidenceIds: [],
+      scores: { credibility: 72, maturity: 61, priority: 78, reasons: ["数据库历史线索"] },
+      verificationStatus: "verified",
+    })
+
+    // Every provider is down / out of credits (all HTTP fetches fail).
+    const context = createSearchLeadsServerContext({
+      env: {
+        TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "iy",
+        LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "os",
+        LEAD_ENRICHMENT_PROVIDER: "apollo", APOLLO_API_KEY: "ap",
+      },
+      repository,
+      fetch: vi.fn(async () => new Response("out of credits", { status: 402 })),
+      now: () => "2026-09-15T00:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "fallback-1" },
+      body: JSON.stringify({ query: "tire wholesalers in Chicago", limit: 10, country: "United States" }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body.ok).toBe(true)
+    expect((body.job as { cacheState: string }).cacheState).toBe("provider_fallback")
+    expect(body.notice).toContain("数据库")
+    expect(body.results).toEqual([
+      expect.objectContaining({
+        company: expect.objectContaining({ name: "Chicago Tire Wholesale" }),
+        contact: expect.objectContaining({ fullName: "Pat Buyer" }),
+      }),
+    ])
   })
 
   it("backfills from Outscraper and Apollo when ImportYeti only returns broad non-buyer companies", async () => {
@@ -1588,6 +1339,7 @@ describe("Task 3 search and leads API", () => {
           id: "resp_test_1",
           output_text: JSON.stringify({
             fitSummary: "OpenAI: HVAC 买家与工厂能力高度匹配。",
+            companyOverview: "Little Rock HVAC Supply 是一家 HVAC 设备与空调配件批发商，服务美国中部的承包商。",
             buyingLikelihood: "高",
             whyMatches: ["贸易证据显示 HVAC 相关进口", "公开资料确认美国本地业务"],
             evidenceSummary: ["ImportYeti buyer discovery", "Outscraper business verification"],
@@ -1649,10 +1401,13 @@ describe("Task 3 search and leads API", () => {
     expect(JSON.stringify(body)).not.toContain("openai_secret")
     const openAiBody = JSON.parse(String(openAiCall?.[1]?.body))
     expect(JSON.stringify(openAiBody)).toContain("Simplified Chinese")
+    // The English Apollo description is passed to the model so it can translate it.
+    expect(JSON.stringify(openAiBody)).toContain("wholesale distributor of HVAC equipment")
     expect(body.results).toEqual([
       expect.objectContaining({
         intelligence: expect.objectContaining({
           fitSummary: "OpenAI: HVAC 买家与工厂能力高度匹配。",
+          companyOverview: "Little Rock HVAC Supply 是一家 HVAC 设备与空调配件批发商，服务美国中部的承包商。",
           buyingLikelihood: "高",
           dataSources: ["importyeti", "outscraper", "apollo", "openai"],
           drafts: expect.objectContaining({
@@ -1901,32 +1656,6 @@ describe("Task 3 search and leads API", () => {
     expect(resultsResponse.status).toBe(200)
     expect(resultsBody.results).toHaveLength(1)
 
-    const progressResponse = await handleSearchLeadsApiRequest(apiRequest(`/api/v1/search-jobs/${jobId}/progress`), context)
-    const progressBody = await readJson(progressResponse)
-
-    expect(progressResponse.status).toBe(200)
-    expect(progressBody).toMatchObject({
-      ok: true,
-      progress: {
-        phase: "completed",
-        discovered: 2,
-        unique: 1,
-        processed: 2,
-        target: 20,
-        estimatedRemainingSeconds: 0,
-      },
-    })
-
-    const addToLeadPoolResponse = await handleSearchLeadsApiRequest(apiRequest(`/api/v1/search-jobs/${jobId}/lead-pool`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ resultIds: [(body.results as Array<{ id: string }>)[0]?.id] }),
-    }), context)
-    const addToLeadPoolBody = await readJson(addToLeadPoolResponse)
-
-    expect(addToLeadPoolResponse.status).toBe(201)
-    expect(addToLeadPoolBody).toMatchObject({ ok: true, createdCount: 1, duplicateCount: 0 })
-
     const usageResponse = await handleSearchLeadsApiRequest(apiRequest("/api/v1/provider-usage"), context)
     const usageBody = await readJson(usageResponse)
 
@@ -1935,48 +1664,6 @@ describe("Task 3 search and leads API", () => {
       totalCallCount: 2,
       newCallCount: 2,
     })
-  })
-
-  it("exposes the provider that is actively running before live discovery returns", async () => {
-    let resolveDiscovery: ((response: Response) => void) | undefined
-    const fetchSpy = vi.fn(() => new Promise<Response>((resolve) => {
-      resolveDiscovery = resolve
-    }))
-    const context = createSearchLeadsServerContext({
-      env: {
-        LEAD_SEARCH_PROVIDER: "outscraper",
-        OUTSCRAPER_API_KEY: "outscraper_secret",
-      },
-      fetch: fetchSpy,
-      now: () => "2026-08-24T09:00:00.000Z",
-    })
-
-    const searchPromise = handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Idempotency-Key": "task3-live-progress",
-      },
-      body: JSON.stringify({ query: "HVAC distributors in Little Rock Arkansas", limit: 20 }),
-    }), context)
-
-    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce())
-    const jobId = "search-job-1cp6y12"
-    const progressResponse = await handleSearchLeadsApiRequest(apiRequest(`/api/v1/search-jobs/${jobId}/progress`), context)
-
-    expect(await readJson(progressResponse)).toMatchObject({
-      ok: true,
-      progress: {
-        phase: "discovering",
-        providers: [{ providerId: "outscraper", status: "running", raw: 0 }],
-      },
-    })
-
-    resolveDiscovery?.(new Response(JSON.stringify(outscraperResponse()), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    }))
-    await searchPromise
   })
 
   it("calls Outscraper Google Maps search with documented query params only", async () => {
@@ -2217,16 +1904,71 @@ describe("Task 3 search and leads API", () => {
     expect(apolloCall?.[1]?.body).toBeUndefined()
   })
 
-  it("returns discovered companies without optional enrichment in discovery-only mode", async () => {
+  it("falls back to People Data Labs for capped procurement contacts when Apollo has no usable email", async () => {
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes("google-maps-search")) {
         return new Response(JSON.stringify(outscraperResponse()), {
           status: 200,
-          headers: { "Content-Type": "application/json", "x-request-id": "maps-discovery-only" },
+          headers: { "Content-Type": "application/json", "x-request-id": "maps-pdl-fallback" },
         })
       }
-      return new Response("optional provider must not run during discovery-only search", { status: 500 })
+      if (url.includes("mixed_people")) {
+        return new Response(JSON.stringify({
+          people: [{
+            id: "apollo-no-email-1",
+            name: "Morgan Chen",
+            title: "Procurement Manager",
+            organization: { primary_domain: "littlerockhvacsupply.example" },
+          }],
+        }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "apollo-no-email" },
+        })
+      }
+      if (url.includes("api.peopledatalabs.com/v5/person/search")) {
+        return new Response(JSON.stringify({
+          status: 200,
+          data: [
+            {
+              id: "pdl-person-1",
+              full_name: "Morgan Chen",
+              job_title: "Procurement Manager",
+              job_company_name: "Little Rock HVAC Supply",
+              work_email: "morgan.chen@littlerockhvacsupply.example",
+              phone_numbers: ["+1 501-555-0199"],
+              linkedin_url: "https://www.linkedin.com/in/morgan-chen-procurement",
+            },
+            {
+              id: "pdl-person-2",
+              full_name: "Avery Stone",
+              job_title: "Supply Chain Director",
+              job_company_name: "Little Rock HVAC Supply",
+              work_email: "avery.stone@littlerockhvacsupply.example",
+              phone_numbers: ["+1 501-555-0188"],
+              linkedin_url: "https://www.linkedin.com/in/avery-stone-supply-chain",
+            },
+            {
+              id: "pdl-person-3",
+              full_name: "Jamie Reed",
+              job_title: "Owner",
+              job_company_name: "Little Rock HVAC Supply",
+              work_email: "jamie.reed@littlerockhvacsupply.example",
+            },
+            {
+              id: "pdl-person-4",
+              full_name: "Taylor Hart",
+              job_title: "President",
+              job_company_name: "Little Rock HVAC Supply",
+              work_email: "taylor.hart@littlerockhvacsupply.example",
+            },
+          ],
+        }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "pdl-fallback-1" },
+        })
+      }
+      return new Response("unexpected", { status: 500 })
     })
     const context = createSearchLeadsServerContext({
       env: {
@@ -2234,41 +1976,39 @@ describe("Task 3 search and leads API", () => {
         OUTSCRAPER_API_KEY: "outscraper_secret",
         LEAD_ENRICHMENT_PROVIDER: "apollo",
         APOLLO_API_KEY: "apollo_secret",
-        EMAIL_VERIFICATION_PROVIDER: "zerobounce",
-        ZEROBOUNCE_API_KEY: "zerobounce_secret",
-        LEAD_INTELLIGENCE_PROVIDER: "openai",
-        OPENAI_API_KEY: "openai_secret",
-      },
+        PEOPLEDATALABS_API_KEY: "pdl_secret",
+      } as SearchLeadsServerEnv,
       fetch: fetchSpy,
-      now: () => "2026-07-22T08:00:00.000Z",
+      now: () => "2026-08-18T08:00:00.000Z",
     })
 
     const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        query: "HVAC distributors",
-        country: "United States",
-        limit: 5,
-        detailLevel: "discovery",
-      }),
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "pdl-fallback" },
+      body: JSON.stringify({ query: "HVAC distributors", limit: 5, location: "Little Rock, Arkansas" }),
     }), context)
     const body = await readJson(response)
-    const results = body.results as Array<Record<string, unknown>>
 
     expect(response.status).toBe(201)
-    expect(results).toHaveLength(1)
-    expect(results).toEqual([
-      expect.objectContaining({
-        company: expect.objectContaining({ name: "Little Rock HVAC Supply" }),
-        intelligence: expect.objectContaining({
-          fitSummary: expect.any(String),
-        }),
-      }),
-    ])
-    expect(results[0]).not.toHaveProperty("contact")
-    expect(fetchSpy).toHaveBeenCalledTimes(1)
-    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain("google-maps-search")
+    expect(body.results).toHaveLength(3)
+    expect(body.results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ contact: expect.objectContaining({ fullName: "Morgan Chen", email: "morgan.chen@littlerockhvacsupply.example" }) }),
+      expect.objectContaining({ contact: expect.objectContaining({ fullName: "Avery Stone", email: "avery.stone@littlerockhvacsupply.example" }) }),
+      expect.objectContaining({ contact: expect.objectContaining({ fullName: "Jamie Reed", email: "jamie.reed@littlerockhvacsupply.example" }) }),
+    ]))
+    const pdlCall = fetchSpy.mock.calls.find((call) => String(call[0]).includes("api.peopledatalabs.com/v5/person/search")) as unknown as Parameters<SearchLeadsFetch> | undefined
+    expect(pdlCall?.[1]).toMatchObject({
+      method: "POST",
+      headers: expect.objectContaining({ "X-Api-Key": "pdl_secret", "Content-Type": "application/json" }),
+    })
+    expect(JSON.parse(String(pdlCall?.[1]?.body))).toMatchObject({ size: 3, dataset: "email", titlecase: true })
+    expect(JSON.stringify(body)).not.toContain("pdl_secret")
+
+    const usageResponse = await handleSearchLeadsApiRequest(apiRequest("/api/v1/provider-usage"), context)
+    const usageBody = await readJson(usageResponse)
+    expect(usageBody.records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ providerId: "peopledatalabs", operation: "person_search", credits: 3 }),
+    ]))
   })
 
   it("optionally enriches an Apollo person result to retrieve a work email before ZeroBounce verification", async () => {

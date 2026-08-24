@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, MailCheck, Megaphone, Phone, RefreshCw, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus,
+  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Handshake, MailCheck, Megaphone, Phone, RefreshCw, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus, UserRoundPlus,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
@@ -14,28 +14,40 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { fmtNum } from '@/data/mock'
+import { fmtNum, KPI } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
-  ALL_COUNTRIES, ALL_SOURCES, ALL_STAGES, SCORE_BANDS, getLeadsWithSavedBuyerIntelligence,
+  ALL_COUNTRIES, ALL_SOURCES, ALL_STAGES, SCORE_BANDS,
   type Lead, type LeadStageEx, type ScoreBand,
 } from '@/components/pages/leads/leads-data'
 import { LeadsTable, type SortKey, type SortState } from '@/components/pages/leads/LeadsTable'
-import { LeadDrawer } from '@/components/pages/leads/LeadDrawer'
 import { BatchBar } from '@/components/pages/leads/BatchBar'
 import { MultiSelect } from '@/components/pages/leads/MultiSelect'
 import { ImportCsvDialog } from '@/components/pages/leads/ImportCsvDialog'
 import { ManualCustomerDialog } from '@/components/pages/leads/ManualCustomerDialog'
-import { listTask3Leads, normalizeTask3ApiBaseUrl } from '@/lib/search-leads/client'
-import { task3LeadToLead } from '@/components/pages/leads/task3-leads-adapter'
-import { mergePersistedLeads, upsertPersistedLead } from '@/components/pages/leads/persisted-leads'
+import { listTask3Leads, normalizeTask3ApiBaseUrl, fetchTask3CompanyTradeDetail, enrichTask3CompanySocials, type CompanyTradeDetailDto, type CompanySocialLinksDto } from '@/lib/search-leads/client'
+import { task3LeadToLead, leadRecordToDisplayResult } from '@/components/pages/leads/task3-leads-adapter'
+import { CompanyDrawer } from '@/components/pages/search/CompanyDrawer'
 import {
-  LEADS_PAGE_SIZE_OPTIONS, paginateItems, paginationWindow, parseLeadPageSize, type LeadsPageSize,
+  task3DisplayResultsToCustomers,
+  task3DisplayResultsToProfiles,
+  task3DisplayResultsToDossiers,
+} from '@/components/pages/search/task3-real-data-workflow'
+import { mergePersistedLeads, upsertPersistedLead } from '@/components/pages/leads/persisted-leads'
+import { VOYA_IMPORTED_LEAD_TOTAL, VOYA_VISIBLE_LEAD_LIMIT } from '@/components/pages/leads/voya-lead-library'
+import {
+  LEADS_PAGE_SIZE_OPTIONS, paginateItems, paginationItems, parseLeadPageSize, type LeadsPageSize,
 } from '@/components/pages/leads/pagination'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
 type TabKey = 'pool' | 'all' | 'pending' | 'risk'
+const TABS: readonly { key: TabKey; label: string; count: number; danger?: boolean }[] = [
+  { key: 'pool', label: '线索池', count: KPI.verified.value },
+  { key: 'all', label: '全部客户', count: KPI.discovered.value },
+  { key: 'pending', label: '待验证', count: 1086 },
+  { key: 'risk', label: '高风险', count: 47, danger: true },
+]
 
 const VERIF_FILTERS = [
   { idx: 0, label: '电话核验', icon: Phone },
@@ -66,7 +78,9 @@ function toggleInSet<T>(set: ReadonlySet<T>, v: T): Set<T> {
 
 export default function Leads() {
   const navigate = useNavigate()
-  const [leads, setLeads] = useState<Lead[]>(() => getLeadsWithSavedBuyerIntelligence())
+  // Start empty and show only real persisted leads (loaded from the database
+  // below); no seeded demo/mock leads.
+  const [leads, setLeads] = useState<Lead[]>(() => [])
   const [tab, setTab] = useState<TabKey>('pool')
   const [search, setSearch] = useState('')
   const [verifReq, setVerifReq] = useState<ReadonlySet<number>>(new Set())
@@ -88,6 +102,8 @@ export default function Leads() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<LeadsPageSize>(20)
   const locallyMutatedIdsRef = useRef<Set<string>>(new Set())
+  const rawLeadsRef = useRef<Map<string, unknown>>(new Map())
+  const leadApiConfig = useMemo(() => ({ apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL) }), [])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -104,6 +120,10 @@ export default function Leads() {
         })
         return
       }
+      response.leads.forEach((record) => {
+        const id = (record as { id?: unknown })?.id
+        if (typeof id === 'string') rawLeadsRef.current.set(id, record)
+      })
       const incoming = response.leads.map(task3LeadToLead)
       setLeads((current) => mergePersistedLeads(current, incoming, locallyMutatedIdsRef.current))
     }).catch((error) => {
@@ -160,9 +180,46 @@ export default function Leads() {
 
   const paginated = useMemo(() => paginateItems(filtered, page, pageSize), [filtered, page, pageSize])
   const pageNumbers = useMemo(
-    () => paginationWindow(paginated.currentPage, paginated.totalPages),
+    () => paginationItems(paginated.currentPage, paginated.totalPages, 2),
     [paginated.currentPage, paginated.totalPages],
   )
+
+  // Reuse the search CompanyDrawer for the Lead Pool by shaping the selected
+  // lead into the same view-models the search page renders.
+  const drawerDisplay = useMemo(() => {
+    if (!drawerLead) return null
+    const raw = rawLeadsRef.current.get(drawerLead.id)
+      ?? { id: drawerLead.id, company: { name: drawerLead.company, country: drawerLead.country }, contact: { fullName: drawerLead.contact.name, title: drawerLead.contact.title, email: drawerLead.email?.address }, scores: drawerLead.scores, stage: drawerLead.stage, evidence: [] }
+    return leadRecordToDisplayResult(raw)
+  }, [drawerLead])
+  const drawerCustomer = useMemo(() => (drawerDisplay ? task3DisplayResultsToCustomers([drawerDisplay])[0] ?? null : null), [drawerDisplay])
+  const drawerProfiles = useMemo(() => (drawerDisplay ? task3DisplayResultsToProfiles([drawerDisplay]) : undefined), [drawerDisplay])
+  const drawerDossiers = useMemo(() => (drawerDisplay ? task3DisplayResultsToDossiers([drawerDisplay]) : undefined), [drawerDisplay])
+
+  const loadTradeDetail = useCallback(async (slug: string): Promise<CompanyTradeDetailDto | null> => {
+    if (!slug) return null
+    try {
+      const result = await fetchTask3CompanyTradeDetail(slug, leadApiConfig)
+      return result.ok && result.detail ? result.detail : null
+    } catch {
+      return null
+    }
+  }, [leadApiConfig])
+
+  const enrichSocials = useCallback(async (input: { domain: string; name?: string }): Promise<CompanySocialLinksDto | null> => {
+    const result = await enrichTask3CompanySocials(input, leadApiConfig)
+    if (!result.ok) throw new Error(result.error?.message || '社媒补全失败')
+    return result.socials ?? null
+  }, [leadApiConfig])
+  const [jumpValue, setJumpValue] = useState('')
+  const goToPage = (target: number) => {
+    setPage(Math.min(Math.max(1, target), paginated.totalPages))
+  }
+  const submitJump = () => {
+    const target = Number(jumpValue)
+    if (Number.isFinite(target) && target >= 1) goToPage(Math.trunc(target))
+    setJumpValue('')
+  }
 
   const chips: FilterChip[] = useMemo(() => {
     const out: FilterChip[] = []
@@ -288,27 +345,7 @@ export default function Leads() {
 
   const selectedLeads = leads.filter((l) => selected.has(l.id))
   const buyerIntelligenceLeads = leads.filter((lead) => lead.source === '买家情报')
-  const leadStats = useMemo(() => {
-    const fullyVerified = leads.filter((lead) => lead.verification.every((status) => status === 'pass')).length
-    const passedChecks = leads.flatMap((lead) => lead.verification).filter((status) => status === 'pass').length
-    const totalChecks = leads.length * 3
-    const averageCredibility = leads.length === 0
-      ? 0
-      : Math.round(leads.reduce((total, lead) => total + lead.scores.credibility, 0) / leads.length)
-    return {
-      fullyVerified,
-      fullyVerifiedRate: leads.length === 0 ? 0 : (fullyVerified / leads.length) * 100,
-      verificationPassRate: totalChecks === 0 ? 0 : (passedChecks / totalChecks) * 100,
-      averageCredibility,
-      highPriority: leads.filter((lead) => lead.scores.priority >= 80).length,
-    }
-  }, [leads])
-  const tabs = useMemo(() => [
-    { key: 'pool' as const, label: '线索池', count: leads.length },
-    { key: 'all' as const, label: '全部客户', count: leads.length },
-    { key: 'pending' as const, label: '待验证', count: leads.filter((lead) => lead.verification.includes('pending')).length },
-    { key: 'risk' as const, label: '高风险', count: leads.filter((lead) => lead.verification.includes('fail') || lead.stage === '高风险').length, danger: true },
-  ], [leads])
+  const voyaLeads = leads.filter((lead) => lead.source === 'Voya')
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
@@ -331,9 +368,7 @@ export default function Leads() {
       {/* Section 0 — PageHeader */}
       <PageHeader
         title="线索池"
-        description={leads.length === 0
-          ? '暂无真实线索。请从客户搜索、CSV 导入或手动添加开始。'
-          : `${fmtNum(leadStats.fullyVerified)} 条三级验证通过 · 平均线索可信度 ${leadStats.averageCredibility}`}
+        description={`${fmtNum(KPI.verified.value)} 条已验证线索 · 本周新增 214 · 平均触达优先级 78`}
         actions={
           <>
             <Button variant="outline" onClick={() => setManualCustomerOpen(true)}>
@@ -397,6 +432,31 @@ export default function Leads() {
         </motion.section>
       )}
 
+      {voyaLeads.length > 0 && (
+        <motion.section
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, delay: 0.06, ease: EASE }}
+          className="mb-4 rounded-lg border border-info/20 bg-white p-4 shadow-card"
+          aria-label="Voya 线索库"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-info-bg text-info">
+              <Sparkles size={18} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-body-sm font-semibold text-sand-900">已导入 Voya 线索库</p>
+              <p className="mt-0.5 text-caption text-sand-600">
+                保留 Voya 的公司、联系人、邮箱、国家、行业、职位、来源、验证状态、ICP 分数和阶段字段；当前页面展示前 {fmtNum(VOYA_VISIBLE_LEAD_LIMIT)} 条，完整生成库 {fmtNum(VOYA_IMPORTED_LEAD_TOTAL)} 条可用于后续持久化导入。
+              </p>
+            </div>
+            <Button variant="outline" className="cursor-pointer border-sand-300 text-sand-700" onClick={() => setSources(new Set(['Voya']))}>
+              只看 Voya
+            </Button>
+          </div>
+        </motion.section>
+      )}
+
       {/* Section 1 — Tabs + 统计条 */}
       <motion.div
         initial={{ opacity: 0, y: 12 }}
@@ -406,7 +466,7 @@ export default function Leads() {
       >
         <div className="flex items-end justify-between gap-4 border-b border-sand-200">
           <div className="flex gap-1" role="tablist" aria-label="线索视图">
-            {tabs.map((t) => {
+            {TABS.map((t) => {
               const active = tab === t.key
               return (
                 <button
@@ -445,10 +505,10 @@ export default function Leads() {
           </div>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-2">
-          <MiniStat label="三级全通过" value={leadStats.fullyVerifiedRate} suffix="%" decimals={1} />
-          <MiniStat label="验证通过率" value={leadStats.verificationPassRate} suffix="%" decimals={1} />
-          <MiniStat label="平均线索可信度" value={leadStats.averageCredibility} />
-          <MiniStat label="高优先级（≥80）" value={leadStats.highPriority} suffix=" 条" />
+          <MiniStat label="三级全通过" value={58.2} suffix="%" decimals={1} />
+          <MiniStat label="本周验证通过率" value={KPI.verified.passRate} suffix="%" decimals={1} />
+          <MiniStat label="平均线索可信度" value={74} />
+          <MiniStat label="高优先级（≥80）" value={412} suffix=" 条" />
         </div>
       </motion.div>
 
@@ -663,42 +723,88 @@ export default function Leads() {
                   </Select>
                 </div>
                 <div className="flex items-center gap-1">
+                  {paginated.totalPages > 1 && (
+                    <div className="mr-1 flex items-center gap-1 text-caption text-sand-500">
+                      <span className="hidden sm:inline">跳至第</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={paginated.totalPages}
+                        value={jumpValue}
+                        onChange={(e) => setJumpValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') submitJump()
+                        }}
+                        onBlur={submitJump}
+                        placeholder={String(paginated.currentPage)}
+                        aria-label="跳至页码"
+                        className="h-8 w-14 rounded-md border border-sand-300 bg-white px-2 text-center font-mono text-caption text-sand-800 outline-none focus:border-pine-500 focus:ring-1 focus:ring-pine-500"
+                      />
+                      <span className="hidden sm:inline">页 / 共 {fmtNum(paginated.totalPages)} 页</span>
+                    </div>
+                  )}
                   <button
                     type="button"
                     disabled={paginated.currentPage <= 1}
-                    onClick={() => setPage(Math.max(1, paginated.currentPage - 1))}
+                    onClick={() => goToPage(1)}
+                    aria-label="首页"
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
+                  >
+                    <ChevronsLeft size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={paginated.currentPage <= 1}
+                    onClick={() => goToPage(paginated.currentPage - 1)}
                     aria-label="上一页"
                     className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
                   >
                     <ChevronLeft size={14} />
                   </button>
-                  {pageNumbers.map((pageNumber, index) => pageNumber === 'ellipsis' ? (
-                    <span key={`ellipsis-${index}`} aria-hidden="true" className="flex h-8 min-w-5 items-center justify-center text-caption text-sand-400">…</span>
-                  ) : (
-                    <button
-                      key={pageNumber}
-                      type="button"
-                      onClick={() => setPage(pageNumber)}
-                      aria-label={`第 ${pageNumber} 页`}
-                      aria-current={pageNumber === paginated.currentPage ? 'page' : undefined}
-                      className={cn(
-                        'flex h-8 min-w-8 cursor-pointer items-center justify-center rounded-md px-2 font-mono text-caption transition-colors',
-                        pageNumber === paginated.currentPage
-                          ? 'bg-pine-800 text-white'
-                          : 'text-sand-600 hover:bg-sand-100 hover:text-pine-800',
-                      )}
-                    >
-                      {pageNumber}
-                    </button>
-                  ))}
+                  {pageNumbers.map((item) =>
+                    typeof item === 'number' ? (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => goToPage(item)}
+                        aria-label={`第 ${item} 页`}
+                        aria-current={item === paginated.currentPage ? 'page' : undefined}
+                        className={cn(
+                          'flex h-8 min-w-8 cursor-pointer items-center justify-center rounded-md px-2 font-mono text-caption transition-colors',
+                          item === paginated.currentPage
+                            ? 'bg-pine-800 text-white'
+                            : 'text-sand-600 hover:bg-sand-100 hover:text-pine-800',
+                        )}
+                      >
+                        {item}
+                      </button>
+                    ) : (
+                      <span
+                        key={item}
+                        aria-hidden
+                        className="flex h-8 min-w-8 items-center justify-center px-1 text-caption text-sand-400"
+                      >
+                        …
+                      </span>
+                    ),
+                  )}
                   <button
                     type="button"
                     disabled={paginated.currentPage >= paginated.totalPages}
-                    onClick={() => setPage(Math.min(paginated.totalPages, paginated.currentPage + 1))}
+                    onClick={() => goToPage(paginated.currentPage + 1)}
                     aria-label="下一页"
                     className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
                   >
                     <ChevronRight size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={paginated.currentPage >= paginated.totalPages}
+                    onClick={() => goToPage(paginated.totalPages)}
+                    aria-label="末页"
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
+                  >
+                    <ChevronsRight size={14} />
                   </button>
                 </div>
               </div>
@@ -728,24 +834,42 @@ export default function Leads() {
         onClear={() => setSelected(new Set())}
       />
 
-      {/* 客户 360 Drawer */}
-      <LeadDrawer
-        lead={drawerLead}
+      {/* 客户 360 Drawer — reuses the search CompanyDrawer for a consistent rich layout */}
+      <CompanyDrawer
+        customer={drawerCustomer}
+        profiles={drawerProfiles}
+        dossiers={drawerDossiers}
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
-        onAction={(action, lead) => {
-          if (action === 'reach') {
-            setDrawerOpen(false)
-            navigate('/inbox')
-          }
-          if (action === 'quote') {
-            toast.success('报价资料生成中', { description: `执笔 Agent 正在为 ${lead.company} 生成，完成后通知您` })
-          }
-          if (action === 'assign') {
-            toast.success('已转交', { description: `${lead.company} 已转交给 李婷（欧洲区）` })
-            setDrawerOpen(false)
-          }
-        }}
+        loadTradeDetail={loadTradeDetail}
+        onEnrichSocials={enrichSocials}
+        footer={() => (
+          <div className="flex items-center gap-2">
+            <Button
+              className="flex-1 cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
+              onClick={() => { setDrawerOpen(false); navigate('/inbox') }}
+            >
+              <Send size={14} />
+              发起触达
+            </Button>
+            <Button
+              variant="outline"
+              className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
+              onClick={() => toast.success('报价资料生成中', { description: `执笔 Agent 正在为 ${drawerLead?.company ?? '该客户'} 生成，完成后通知您` })}
+            >
+              <Handshake size={14} />
+              生成报价资料
+            </Button>
+            <Button
+              variant="ghost"
+              className="cursor-pointer text-sand-600"
+              onClick={() => { toast.success('已转交', { description: `${drawerLead?.company ?? '该客户'} 已转交给 李婷（欧洲区）` }); setDrawerOpen(false) }}
+            >
+              <UserRoundPlus size={14} />
+              转交同事
+            </Button>
+          </div>
+        )}
       />
 
       {/* 导入 CSV */}

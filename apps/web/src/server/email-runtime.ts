@@ -29,7 +29,7 @@ import {
   type LeadScoreJobQueue,
   type SalesEmailProcessingResult,
 } from "./email/sales-email-processing"
-import type { ParsedInboundEmail } from "./inbound-email-message"
+import { orderedThreadCandidates, type ParsedInboundEmail } from "./inbound-email-message"
 import {
   syncInboundEmail,
   type EmailSyncSummary,
@@ -167,7 +167,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
     message: ParsedInboundEmail
   }) => {
     if (!inboundRepository) throw new Error("Inbound email repository is unavailable")
-    return processSalesEmail({
+    const result = await processSalesEmail({
       ...messageInput,
       repository: inboundRepository,
       classifications: classificationRepository,
@@ -199,6 +199,15 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
         return result
       },
     })
+    if ("conversationId" in result && result.conversationId) {
+      await attributeInboundReplyToCampaign({
+        tenantId: messageInput.tenantId,
+        conversationId: result.conversationId,
+        message: messageInput.message,
+        now,
+      }).catch(() => undefined)
+    }
+    return result
   })
 
   const syncAccount = options.syncAccount ?? (async (account: ChannelAccountRecord) => {
@@ -369,4 +378,95 @@ export function isEmailApiPath(pathname: string): boolean {
 function parseInterval(value: string | undefined): number {
   const seconds = Number.parseInt(value ?? "60", 10)
   return Number.isFinite(seconds) && seconds >= 5 ? seconds * 1000 : 60_000
+}
+
+// Outbound sends stamp a Message-ID of the form <aivoya-{campaignId}-{leadId}@local>
+// (see email-api.ts). When an inbound reply threads against one of these, the
+// In-Reply-To / References headers let us attribute the reply back to its
+// originating campaign and lead. The identifiers themselves are opaque cuids that
+// never contain '@' and are separated by a single hyphen after the fixed prefix.
+const CAMPAIGN_MESSAGE_REF = /^<aivoya-([^-@\s]+)-([^-@\s]+)@[^>]+>$/
+
+export interface CampaignMessageRef {
+  campaignId: string
+  leadId: string
+}
+
+export function parseCampaignMessageRef(candidate: string): CampaignMessageRef | null {
+  const match = CAMPAIGN_MESSAGE_REF.exec(candidate.trim())
+  if (!match) return null
+  const [, campaignId, leadId] = match
+  if (!campaignId || !leadId) return null
+  return { campaignId, leadId }
+}
+
+// Returns the first campaign/lead mapping referenced by a reply's thread headers,
+// preferring the most direct parent (In-Reply-To before older References).
+export function inboundReplyCampaignRef(message: ParsedInboundEmail): CampaignMessageRef | null {
+  for (const candidate of orderedThreadCandidates(message)) {
+    const ref = parseCampaignMessageRef(candidate)
+    if (ref) return ref
+  }
+  return null
+}
+
+// Best-effort: when a processed inbound email is a reply to one of our sends,
+// stamp the conversation with the originating campaign/lead and log a 'replied'
+// interaction event so per-campaign reply-rate metrics stay accurate. Every step
+// is defensive — a spoofed or non-matching header, a missing send, or a write
+// failure simply no-ops rather than disrupting inbound processing.
+async function attributeInboundReplyToCampaign(input: {
+  tenantId: string
+  conversationId: string
+  message: ParsedInboundEmail
+  now: () => Date
+}): Promise<void> {
+  const ref = inboundReplyCampaignRef(input.message)
+  if (!ref) return
+
+  // Only attribute when the referenced parent is genuinely one of our outgoing
+  // sends for this campaign/lead, guarding against forged In-Reply-To headers.
+  const candidates = orderedThreadCandidates(input.message)
+  const parent = await defaultPrisma.message.findFirst({
+    where: {
+      tenantId: input.tenantId,
+      channel: "email",
+      direction: "outgoing",
+      OR: [
+        { rfcMessageId: { in: candidates } },
+        { providerMessageId: { in: candidates } },
+      ],
+    },
+    select: { id: true },
+  })
+  if (!parent) return
+
+  const observedAt = input.now()
+  const conversation = await defaultPrisma.conversation.findFirst({
+    where: { tenantId: input.tenantId, id: input.conversationId, channel: "email" },
+    select: { campaignId: true, leadId: true, leadLinkStatus: true },
+  })
+  if (!conversation) return
+
+  // Always stamp the campaign attribution. Only fill the lead when the
+  // conversation has no lead yet and its identity resolution isn't ambiguous —
+  // the inbound identity path owns lead linkage, so we never clobber or downgrade it.
+  const canSetLead = !conversation.leadId && conversation.leadLinkStatus !== "ambiguous"
+  await defaultPrisma.conversation.updateMany({
+    where: { tenantId: input.tenantId, id: input.conversationId, channel: "email" },
+    data: {
+      campaignId: ref.campaignId,
+      ...(canSetLead ? { leadId: ref.leadId, leadLinkStatus: "linked" } : {}),
+    },
+  })
+  await defaultPrisma.interactionEvent.create({
+    data: {
+      tenantId: input.tenantId,
+      leadId: ref.leadId,
+      channel: "email",
+      type: "replied",
+      meta: { campaignId: ref.campaignId },
+      createdAt: observedAt,
+    },
+  })
 }
