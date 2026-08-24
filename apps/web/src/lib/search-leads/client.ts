@@ -15,17 +15,6 @@ export interface Task3SearchLeadJobInput {
   idempotencyKey?: string
 }
 
-export interface V2ShadowDiagnostics {
-  [key: string]: unknown
-  dataMode: "replay" | "live"
-  phase: string
-  providerCounts: Array<{ providerId: string; raw: number; unique: number; rejected: number; enriched: number; failed: number }>
-  tierCounts: Record<string, number>
-  warnings: string[]
-  summary: { legacyResultCount: number; v2ResultCount: number }
-  results?: Array<Record<string, unknown>>
-}
-
 export interface Task3LeadInput {
   company: string
   website?: string
@@ -98,25 +87,6 @@ export async function createSearchLeadJob(
   }, config)
 }
 
-export async function getV2ShadowDiagnostics(
-  jobId: string,
-  config: Task3ClientConfig = {},
-): Promise<Task3ApiResponse<V2ShadowDiagnostics>> {
-  const response = await requestTask3Api<{ data?: unknown }>(`/api/v1/search-jobs/${encodeURIComponent(jobId)}/v2-shadow`, { method: "GET" }, config)
-  if (!response.ok) return response as Task3ApiResponse<V2ShadowDiagnostics>
-  if (!isV2ShadowDiagnostics(response.data)) {
-    return {
-      ok: false,
-      error: {
-        category: "malformed_provider_response",
-        message: "V2 diagnostics response is malformed.",
-        retryable: false,
-      },
-    } as Task3ApiResponse<V2ShadowDiagnostics>
-  }
-  return { ok: true, ...response.data }
-}
-
 export async function createTask3Lead(
   input: Task3LeadInput,
   config: Task3ClientConfig = {},
@@ -168,31 +138,72 @@ export async function listTask3Leads(
   return requestTask3Api("/api/v1/leads", { method: "GET" }, config)
 }
 
-export interface RevealedSearchContact {
-  fullName?: string
-  title?: string
-  email?: string
-  phone?: string
-  linkedinUrl?: string
-  verificationStatus?: string
+export interface TradeSupplierDto {
+  name: string
+  country?: string
+  shipments12m?: number
+  businessLength?: string
+  isNew?: boolean
 }
 
-/** Reveal one contact's email on demand via Apollo (spends Apollo credits per call). */
-export async function revealSearchContact(
-  input: {
-    companyName?: string
-    companyDomain?: string
-    contactName?: string
-    title?: string
-    linkedinUrl?: string
-  },
+export interface CompanyTradeDetailDto {
+  slug: string
+  lastShipmentDate?: string
+  firstShipmentDate?: string
+  activeYears?: number
+  monthsSinceLastShipment?: number
+  trend?: "increasing" | "declining" | "steady"
+  monthlyTeuRecent?: number
+  monthlyTeuPrior?: number
+  totalShipments?: number
+  chinaShipmentSharePct?: number
+  suppliers?: TradeSupplierDto[]
+  newSupplierSignal?: boolean
+}
+
+/** Lazily fetch ImportYeti deep trade detail for one company (costs 1 credit server-side). */
+export async function fetchTask3CompanyTradeDetail(
+  slug: string,
   config: Task3ClientConfig = {},
-): Promise<Task3ApiResponse<{ contact?: RevealedSearchContact }>> {
-  return requestTask3Api("/api/v1/search-contacts/reveal", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  }, config)
+): Promise<Task3ApiResponse<{ detail?: CompanyTradeDetailDto }>> {
+  return requestTask3Api(`/api/v1/companies/${encodeURIComponent(slug)}/trade-detail`, { method: "GET" }, config)
+}
+
+export interface ProviderBalanceDto {
+  kind: 'balance'
+  unit: 'credits' | 'usd'
+  value: number
+  status?: string
+  updatedAt: string
+}
+
+export interface ProviderUsageDto {
+  kind: 'usage'
+  unit: 'requests' | 'calls'
+  used: number
+  limit?: number
+  updatedAt: string
+}
+
+export type ProviderCreditEntry = ProviderBalanceDto | ProviderUsageDto
+
+export interface ProviderCreditsDto {
+  importyeti?: ProviderCreditEntry | null
+  outscraper?: ProviderCreditEntry | null
+  apollo?: ProviderCreditEntry | null
+  openai?: ProviderCreditEntry | null
+}
+
+/**
+ * Read the latest provider credit balances. The default read is free (returns the
+ * last value captured from prior calls); refresh=true forces a ~0.1-credit poll.
+ */
+export async function fetchTask3ProviderCredits(
+  config: Task3ClientConfig = {},
+  opts: { refresh?: boolean } = {},
+): Promise<Task3ApiResponse<{ credits?: ProviderCreditsDto }>> {
+  const query = opts.refresh ? "?refresh=true" : ""
+  return requestTask3Api(`/api/v1/provider-credits${query}`, { method: "GET" }, config)
 }
 
 export async function verifyTask3Lead(
@@ -245,18 +256,6 @@ function isManualCustomerSuccess(value: Record<string, unknown>): value is Recor
 
 function isRecordValue(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
-}
-
-function isV2ShadowDiagnostics(value: unknown): value is V2ShadowDiagnostics {
-  return isRecordValue(value)
-    && (value.dataMode === "live" || value.dataMode === "replay")
-    && typeof value.phase === "string"
-    && Array.isArray(value.providerCounts)
-    && isRecordValue(value.tierCounts)
-    && Array.isArray(value.warnings)
-    && isRecordValue(value.summary)
-    && typeof value.summary.legacyResultCount === "number"
-    && typeof value.summary.v2ResultCount === "number"
 }
 
 function malformedTask3Response(): Task3ApiResponse<{ lead: unknown; duplicate: boolean }> {

@@ -34,6 +34,8 @@ const SEARCH_LEADS_API_PREFIXES = [
   "/api/v1/search-contacts",
   "/api/v1/leads",
   "/api/v1/provider-usage",
+  "/api/v1/provider-credits",
+  "/api/v1/companies",
 ]
 
 const SHARED_SEARCH_CACHE_TENANT_ID = "__shared_search_cache__"

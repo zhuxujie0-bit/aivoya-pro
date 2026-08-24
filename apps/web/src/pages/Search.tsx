@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { History, Plus, Radar } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
@@ -14,8 +14,7 @@ import { CompanyDrawer } from '@/components/pages/search/CompanyDrawer'
 import {
   resolveConnectedBuyerApiBaseUrl,
 } from '@/components/pages/search/buyer-connected-workflow'
-import { createSearchLeadJob, createTask3Lead, getV2ShadowDiagnostics, type V2ShadowDiagnostics } from '@/lib/search-leads/client'
-import { pollV2ShadowDiagnosticsInBackground, waitForV2ShadowDiagnostics } from '@/lib/search-leads/v2-shadow-diagnostics'
+import { createSearchLeadJob, createTask3Lead, fetchTask3CompanyTradeDetail, type CompanyTradeDetailDto } from '@/lib/search-leads/client'
 import { redactProviderNames } from '@/lib/user-facing-provider-labels'
 import {
   task3DisplayResultsToCustomers,
@@ -24,17 +23,15 @@ import {
   task3DisplayResultsToSearchStrategy,
   task3DisplayResultToLeadInput,
   task3SearchResultToDisplayResult,
-  v2ShadowResultToTask3DisplayResult,
   type Task3DisplayResult,
 } from '@/components/pages/search/task3-real-data-workflow'
 
 type Phase = 'idle' | 'strategy' | 'searching' | 'done'
-type ResultSource = 'v1' | 'v2' | 'both'
 type Task3SearchState =
-  | { status: 'idle'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; v2Diagnostics?: V2ShadowDiagnostics }
-  | { status: 'running'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; v2Diagnostics?: V2ShadowDiagnostics }
-  | { status: 'done'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; v2Diagnostics?: V2ShadowDiagnostics }
-  | { status: 'error'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message: string; jobId?: string; v2Diagnostics?: V2ShadowDiagnostics }
+  | { status: 'idle'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string }
+  | { status: 'running'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string }
+  | { status: 'done'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string }
+  | { status: 'error'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message: string; jobId?: string }
 
 /** 客户搜索（search.md：自然语言 → 策略 → 进度 → 可解释结果 → 详情抽屉） */
 export default function Search() {
@@ -45,7 +42,6 @@ export default function Search() {
   const [drawerId, setDrawerId] = useState<string | null>(null)
   const [isGenerating, setIsGenerating] = useState(false)
   const [task3Search, setTask3Search] = useState<Task3SearchState>({ status: 'idle', results: [], savedIds: new Set() })
-  const [resultSource, setResultSource] = useState<ResultSource>('v1')
   const [task3SavingIds, setTask3SavingIds] = useState<ReadonlySet<string>>(new Set())
   const inputRef = useRef<HTMLInputElement>(null)
   const task3RunRef = useRef(0)
@@ -53,36 +49,35 @@ export default function Search() {
     apiBaseUrl: resolveConnectedBuyerApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
   }), [])
   const task3Primary = task3Search.status === 'done' && task3Search.results.length > 0
-  const hasV2Results = (task3Search.v2Diagnostics?.results?.length ?? 0) > 0
-  const resultSourceOptions: readonly ResultSource[] = hasV2Results ? ['v1', 'v2', 'both'] : ['v1']
 
-  const selectedDisplayRows = useMemo(() => {
-    if (!task3Primary) return []
-    const v1 = task3Search.results
-    const v2 = (task3Search.v2Diagnostics?.results ?? []).map(v2ShadowResultToTask3DisplayResult)
-    if (resultSource === 'v2') return v2
-    if (resultSource === 'both') return [...v1, ...v2.filter((row) => !v1.some((item) => item.id === row.id || item.company === row.company))]
-    return v1
-  }, [resultSource, task3Primary, task3Search.results, task3Search.v2Diagnostics])
+  const loadTradeDetail = useCallback(async (slug: string): Promise<CompanyTradeDetailDto | null> => {
+    if (!slug) return null
+    try {
+      const result = await fetchTask3CompanyTradeDetail(slug, task3ApiConfig)
+      return result.ok && result.detail ? result.detail : null
+    } catch {
+      return null
+    }
+  }, [task3ApiConfig])
 
-  const results = useMemo(
-    () => task3DisplayResultsToCustomers(selectedDisplayRows),
-    [selectedDisplayRows],
-  )
+  const results = useMemo(() => {
+    if (task3Primary) return task3DisplayResultsToCustomers(task3Search.results)
+    return []
+  }, [task3Primary, task3Search.results])
 
   const resultProfiles = useMemo(
     () => {
-      if (task3Primary) return task3DisplayResultsToProfiles(selectedDisplayRows)
+      if (task3Primary) return task3DisplayResultsToProfiles(task3Search.results)
       return undefined
     },
-    [selectedDisplayRows, task3Primary],
+    [task3Primary, task3Search.results],
   )
   const buyerDossiers = useMemo(
     () => {
-      if (task3Primary) return task3DisplayResultsToDossiers(selectedDisplayRows)
+      if (task3Primary) return task3DisplayResultsToDossiers(task3Search.results)
       return undefined
     },
-    [selectedDisplayRows, task3Primary],
+    [task3Primary, task3Search.results],
   )
   const activeStrategy = task3Primary
     ? task3DisplayResultsToSearchStrategy({ query, results: task3Search.results })
@@ -96,7 +91,6 @@ export default function Search() {
   const generate = () => {
     if (query.trim().length === 0 || isGenerating) return
     setIsGenerating(true)
-    setResultSource('v1')
     task3RunRef.current += 1
     setTask3Search((current) => ({ ...current, status: 'idle', results: [], message: undefined }))
     window.setTimeout(() => {
@@ -110,7 +104,6 @@ export default function Search() {
   const startSearch = () => {
     if (task3Search.status === 'running') return
     setPhase('searching')
-    setResultSource('v1')
     void runTask3RealDataSearch({ makePrimary: true })
   }
 
@@ -134,7 +127,6 @@ export default function Search() {
     setCampaignDraftBuyerIds(new Set())
     task3RunRef.current += 1
     setTask3Search({ status: 'idle', results: [], savedIds: new Set() })
-    setResultSource('v1')
     window.setTimeout(() => inputRef.current?.focus(), 80)
   }
 
@@ -143,12 +135,10 @@ export default function Search() {
     if (!cleanQuery) return false
     const runId = task3RunRef.current + 1
     task3RunRef.current = runId
-    if (options.makePrimary) setResultSource('v1')
     setTask3Search((current) => ({ ...current, status: 'running', message: '正在查找真实买家 → 核验公司资料 → 补全联系人 → 去重评分' }))
     try {
       const result = await createSearchLeadJob({
         ...buildTask3SearchInput(cleanQuery),
-        limit: 100,
       }, task3ApiConfig)
       if (!result.ok) {
         throw new Error(result.error?.message || '真实数据搜索未完成')
@@ -158,7 +148,6 @@ export default function Search() {
         : []
       if (task3RunRef.current !== runId) return false
       const job = result.job && typeof result.job === 'object' ? result.job as { id?: string; cacheState?: string } : {}
-      const jobId = typeof job.id === 'string' && job.id ? job.id : undefined
       setTask3Search((current) => ({
         status: 'done',
         results: rows,
@@ -175,23 +164,6 @@ export default function Search() {
         setPhase('strategy')
         toast.info('暂未找到匹配客户', {
           description: '可以扩大地区、降低角色限制，或换一个更宽的产品描述后重新搜索。',
-        })
-      }
-      if (jobId) {
-        pollV2ShadowDiagnosticsInBackground({
-          waitForDiagnostics: () => waitForV2ShadowDiagnostics({
-            delay: (milliseconds) => new Promise((resolve) => window.setTimeout(resolve, milliseconds)),
-            getDiagnostics: async () => {
-              const diagnostics = await getV2ShadowDiagnostics(jobId, task3ApiConfig)
-              return diagnostics.ok ? diagnostics : undefined
-            },
-          }),
-          shouldApply: () => task3RunRef.current === runId,
-          onDiagnostics: (v2Diagnostics) => {
-            setTask3Search((current) => current.status === 'done' && current.jobId === jobId
-              ? { ...current, v2Diagnostics }
-              : current)
-          },
         })
       }
       return rows.length > 0
@@ -236,12 +208,12 @@ export default function Search() {
   }
 
   const addResultToLeadPool = async (id: string) => {
-    const row = selectedDisplayRows.find((item) => item.id === id)
+    const row = task3Search.results.find((item) => item.id === id)
     if (row) await addTask3ResultToLeadPool(row)
   }
 
   const createResultCampaignDraft = async (id: string) => {
-    const row = selectedDisplayRows.find((item) => item.id === id)
+    const row = task3Search.results.find((item) => item.id === id)
     if (!row) return
     await addTask3ResultToLeadPool(row)
     setCampaignDraftBuyerIds((current) => new Set([...current, id]))
@@ -259,7 +231,7 @@ export default function Search() {
       {/* Section 0 — PageHeader */}
       <PageHeader
         title="客户搜索"
-        description="猎影 Agent 调度买家信号、企业核验、联系人补全与触达建议 · 覆盖 2 亿+ 家全球企业 · 2.4 亿+ 采购联系人"
+        description="猎影 Agent 调度买家信号、企业核验、联系人补全与触达建议 · 累计发现 12,847 家"
         actions={
           <>
             <Button
@@ -344,17 +316,10 @@ export default function Search() {
             <SectionCard
               className="xl:col-span-5"
               title="结果分布"
-              description={`${activeStrategy.region} · V1 命中 ${task3Search.results.length} 家${task3Search.v2Diagnostics ? ` · V2 命中 ${task3Search.v2Diagnostics.summary.v2ResultCount} 家` : ' · V2 处理中'}`}
+              description={`${activeStrategy.region} · 真实数据闭环 · 命中 ${results.length} 家高匹配`}
               contentClassName="p-4"
             >
-              <div className="mb-3 flex items-center gap-2 text-xs">
-                {resultSourceOptions.map((source) => (
-                  <button key={source} type="button" onClick={() => setResultSource(source)} className={`rounded-full border px-3 py-1 ${resultSource === source ? 'border-emerald-700 bg-emerald-50 text-emerald-800' : 'border-slate-200 text-slate-500'}`}>
-                    {source === 'v1' ? 'V1' : source === 'v2' ? 'V2' : 'Both'}
-                  </button>
-                ))}
-              </div>
-              <ResultMap results={results} marketLabel={activeStrategy?.region} />
+              <ResultMap results={results} />
             </SectionCard>
             <SectionCard
               className="xl:col-span-7"
@@ -383,6 +348,7 @@ export default function Search() {
         dossiers={buyerDossiers}
         onAddLead={addResultToLeadPool}
         onCreateCampaignDraft={createResultCampaignDraft}
+        loadTradeDetail={loadTradeDetail}
         open={drawerId !== null}
         onOpenChange={(open) => !open && setDrawerId(null)}
       />

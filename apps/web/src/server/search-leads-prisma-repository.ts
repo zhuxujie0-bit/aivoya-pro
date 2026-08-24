@@ -9,6 +9,7 @@ import {
 } from "./search-leads-api"
 import type {
   CompanyRecord,
+  CompanySocialLinks,
   ContactRecord,
   LeadEvidence,
   LeadRecord,
@@ -111,7 +112,7 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
         await client.company.updateMany({
           where: { tenantId, id: existing.id },
           data: {
-            ...companyData(input),
+            ...mergedCompanyData(existing, input),
             sourceIds: json(uniqueStrings([...stringArray(existing.sourceIds), ...input.sourceIds])),
           },
         })
@@ -625,7 +626,33 @@ function companyData(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt"
     category: input.category ?? null,
     rating: input.rating ?? null,
     reviewCount: input.reviewCount ?? null,
+    socialLinks: input.socialLinks ? json(input.socialLinks) : null,
     sourceIds: json(input.sourceIds),
+  }
+}
+
+// A later re-discovery of the same company can carry fewer fields than what is
+// already stored; keep existing values instead of overwriting them with null.
+function mergedCompanyData(
+  existing: NonNullable<Awaited<ReturnType<PrismaClient["company"]["findUnique"]>>>,
+  input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt">,
+) {
+  const next = companyData(input)
+  return {
+    ...next,
+    domain: next.domain ?? existing.domain,
+    website: next.website ?? existing.website,
+    phone: next.phone ?? existing.phone,
+    address: next.address ?? existing.address,
+    country: next.country ?? existing.country,
+    state: next.state ?? existing.state,
+    city: next.city ?? existing.city,
+    category: next.category ?? existing.category,
+    rating: next.rating ?? existing.rating,
+    reviewCount: next.reviewCount ?? existing.reviewCount,
+    socialLinks: input.socialLinks
+      ? json({ ...socialLinksFromRow(existing.socialLinks), ...input.socialLinks })
+      : existing.socialLinks ?? null,
   }
 }
 
@@ -760,9 +787,30 @@ function toCompanyRecord(row: Awaited<ReturnType<PrismaClient["company"]["findFi
     category: row.category ?? undefined,
     rating: row.rating ?? undefined,
     reviewCount: row.reviewCount ?? undefined,
+    socialLinks: row.socialLinks ? socialLinksFromRow(row.socialLinks) : undefined,
     sourceIds: stringArray(row.sourceIds),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+  }
+}
+
+function socialLinksFromRow(value: unknown): CompanySocialLinks {
+  const parsed = typeof value === "string" ? safeJsonParse(value) : value
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+  const record = parsed as Record<string, unknown>
+  const links: CompanySocialLinks = {}
+  for (const key of ["linkedin", "facebook", "twitter", "instagram", "youtube", "tiktok"] as const) {
+    const link = record[key]
+    if (typeof link === "string" && link.trim()) links[key] = link.trim()
+  }
+  return links
+}
+
+function safeJsonParse(value: string): unknown {
+  try {
+    return JSON.parse(value)
+  } catch {
+    return undefined
   }
 }
 

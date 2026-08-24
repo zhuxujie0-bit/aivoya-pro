@@ -221,6 +221,10 @@ export interface ResultProfile {
   europeGrid: readonly [number, number] | null
   /** Drawer：公司画像 */
   website: string
+  /** 公司社媒主页（LinkedIn / Facebook / Instagram 等，来自数据源补全） */
+  socials?: Readonly<Partial<Record<'linkedin' | 'facebook' | 'twitter' | 'instagram' | 'youtube' | 'tiktok', string>>>
+  /** ImportYeti 公司标识，用于按需拉取深度贸易情报（起运时效 / 现有供应商） */
+  importYetiSlug?: string
   city: string
   revenue: string
   intro: string

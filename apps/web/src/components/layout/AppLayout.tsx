@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { CommandPalette } from './CommandPalette'
+import { CreditBalanceBox } from './CreditBalanceBox'
 
 /* ============================== 导航结构（design.md §5.1） ============================== */
 
@@ -194,8 +195,9 @@ function Sidebar({ collapsed, session, onLogout, onToggleCollapse, onNavigate }:
           ))}
         </nav>
 
-        {/* 底部：待审核快捷卡 + 用户卡 + 折叠按钮 */}
+        {/* 底部：额度余额（管理员）+ 待审核快捷卡 + 用户卡 + 折叠按钮 */}
         <div className="shrink-0 border-t border-white/[0.06] p-3">
+          <CreditBalanceBox collapsed={collapsed} />
           {collapsed ? (
             <Tooltip>
               <TooltipTrigger asChild>

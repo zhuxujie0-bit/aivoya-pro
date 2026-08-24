@@ -1,16 +1,29 @@
 import type { Task3LeadInput } from "@/lib/search-leads/client"
 import type { Customer } from "@/data/mock"
 import { publicProviderLabels, redactProviderNameList, redactProviderNames } from "@/lib/user-facing-provider-labels"
-import { buildStrategy, type ResultProfile, type SearchStrategy } from "./data"
+import type { ResultProfile, SearchStrategy } from "./data"
 import type { BuyerDossierQueryGroup, BuyerDossierViewModel } from "./buyer-workflow-adapter"
 
 export interface Task3DisplayResult {
   id: string
-  discoveryTier: "qualified" | "expanded"
   company: string
   importYetiSlug: string
   website: string
   domain: string
+  socialLinks: Partial<Record<'linkedin' | 'facebook' | 'twitter' | 'instagram' | 'youtube' | 'tiktok', string>>
+  employees: number
+  revenue: string
+  industry: string
+  foundedYear: number
+  tradeStats: {
+    shipments?: number
+    matchedShipments?: number
+    teu?: number
+    products?: string[]
+    hsCodes?: string[]
+    originPorts?: string[]
+    entryPorts?: string[]
+  }
   contact: string
   title: string
   email: string
@@ -25,6 +38,7 @@ export interface Task3DisplayResult {
   priority: number
   reasons: string[]
   fitSummary: string
+  companyOverview: string
   buyingLikelihood: string
   whyMatches: string[]
   evidenceSummary: string[]
@@ -52,11 +66,16 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
 
   return {
     id: stringValue(row.id) || `task3-${companyName}`,
-    discoveryTier: stringValue(row.discoveryTier) === "expanded" ? "expanded" : "qualified",
     company: companyName,
     importYetiSlug: stringValue(company.importYetiSlug),
     website: stringValue(company.website),
     domain: stringValue(company.domain),
+    socialLinks: socialLinksValue(company.socialLinks),
+    employees: numberValue(company.employees),
+    revenue: stringValue(company.revenue),
+    industry: stringValue(company.industry),
+    foundedYear: numberValue(company.foundedYear),
+    tradeStats: tradeStatsValue(company.tradeStats),
     contact: stringValue(contact.fullName) || "待补全联系人",
     title: stringValue(contact.title) || "采购 / 负责人",
     email: stringValue(contact.email),
@@ -65,7 +84,7 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     country,
     city,
     state,
-    location: [city, state, countryLabel(country)].filter(Boolean).join(", ") || "位置待确认",
+    location: [city, state, country].filter(Boolean).join(", ") || "位置待确认",
     credibility: numberValue(scores.credibility),
     maturity: numberValue(scores.maturity),
     priority: numberValue(scores.priority),
@@ -74,6 +93,7 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
       redactProviderNames(stringValue(intelligence.fitSummary)),
       `${companyName} 已通过真实数据闭环匹配到当前客户搜索，建议继续核验公司官网、采购角色和触达渠道。`,
     ),
+    companyOverview: redactProviderNames(stringValue(intelligence.companyOverview)),
     buyingLikelihood: stringValue(intelligence.buyingLikelihood),
     whyMatches: arrayOfStrings(intelligence.whyMatches).map((item) =>
       ensureChineseText(redactProviderNames(item), `${companyName} 与当前搜索条件存在业务匹配。`),
@@ -93,54 +113,6 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     },
     dataSources: arrayOfStrings(intelligence.dataSources),
   }
-}
-
-/**
- * V2 returns resolved companies as a deliberately smaller flat contract.  Convert
- * it at the display boundary so the map, list, drawer and lead actions share the
- * same row model as V1.
- */
-export function v2ShadowResultToTask3DisplayResult(value: unknown): Task3DisplayResult {
-  const company = recordValue(value)
-  const contacts = Array.isArray(company.contacts) ? company.contacts : []
-  const contact = recordValue(contacts[0])
-  const confidence = finiteNumberValue(company.identityConfidence)
-  const score = Math.round(Math.max(0, Math.min(1, confidence)) * 100)
-  const companyName = stringValue(company.name) || "未命名公司"
-
-  return task3SearchResultToDisplayResult({
-    id: stringValue(company.id) || `v2-${companyName}`,
-    company: {
-      name: companyName,
-      domain: stringValue(company.domain),
-      country: stringValue(company.country),
-      city: stringValue(company.city),
-      state: stringValue(company.state),
-    },
-    contact: {
-      fullName: stringValue(contact.fullName) || stringValue(contact.name),
-      title: stringValue(contact.title),
-      email: stringValue(contact.email),
-      phone: stringValue(contact.phone),
-      linkedinUrl: stringValue(contact.linkedinUrl),
-    },
-    scores: {
-      credibility: score,
-      maturity: score,
-      priority: score,
-      reasons: ["V2 已完成公司去重与身份核验"],
-    },
-    intelligence: {
-      fitSummary: `${companyName} 已由 V2 买家发现流程匹配，建议继续核验采购角色与触达渠道。`,
-      buyingLikelihood: confidence >= 0.9 ? "中" : "待确认",
-      whyMatches: ["公司身份已解析"],
-      evidenceSummary: ["V2 买家发现流程已返回该公司。"],
-      whoToContact: stringValue(contact.title) || "采购 / 负责人",
-      outreachAngle: `建议以产品目录、样品、MOQ 和交期切入 ${companyName} 的采购负责人。`,
-      drafts: {},
-      dataSources: ["v2"],
-    },
-  })
 }
 
 export function task3DisplayResultToLeadInput(row: Task3DisplayResult): Task3LeadInput {
@@ -188,20 +160,27 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
     const reasons = toReasonTuple(buildCardReasons(row))
     const website = row.domain || row.website || "官网待确认"
     const publicSources = publicProviderLabels(row.dataSources)
+    const pending = "待企业资料 / 官网确认"
     return [
       row.id,
       {
-        discoveryTier: row.discoveryTier,
-        employees: "待企业资料 / 官网确认",
+        employees: formatEmployeesZh(row.employees) || pending,
         reasons,
         entryPoint: row.outreachAngle || row.fitSummary || reasons[0],
         europeGrid: null,
         website,
+        socials: Object.keys(row.socialLinks).length > 0 ? row.socialLinks : undefined,
+        importYetiSlug: row.importYetiSlug || undefined,
         city: row.location,
-        revenue: "待企业资料 / 官网确认",
-        intro: row.fitSummary || `${row.company} 已通过真实数据闭环发现，等待进一步人工核对。`,
+        revenue: row.revenue || pending,
+        intro: joinBlurb(
+          row.companyOverview || companyProfileBlurbZh(row),
+          row.fitSummary || `${row.company} 已通过真实数据闭环发现，等待进一步人工核对。`,
+        ),
         tags: [
           ...publicSources,
+          row.tradeStats.shipments ? `进口 ${row.tradeStats.shipments.toLocaleString('en-US')} 票` : "",
+          ...(row.tradeStats.products?.slice(0, 2) ?? []),
           row.buyingLikelihood ? `采购可能性${row.buyingLikelihood}` : "",
         ].filter(Boolean),
         contacts: [
@@ -210,7 +189,6 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
             title: row.whoToContact || row.title,
             channel: "email",
             value: row.email || "邮箱待补全",
-            phone: row.phone,
             verified: Boolean(row.email),
           },
           {
@@ -257,21 +235,42 @@ export function task3DisplayResultsToDossiers(rows: readonly Task3DisplayResult[
       "Owner",
       "President",
     ]).filter((title) => title !== "采购 / 负责人")
+    const tradeEvidenceLine = tradeEvidenceZh(row.tradeStats)
     const evidence = uniqueStrings([
+      tradeEvidenceLine,
       ...row.evidenceSummary,
       ...row.whyMatches,
       ...row.reasons,
     ]).map(redactProviderNames)
     const contactFound = hasKnownContact(row)
     const score = row.priority || row.credibility
-    const dossier: BuyerDossierViewModel = {
-      buyerId: row.id,
-      buyerName: row.company,
-      sourceBadge: "真实数据闭环",
-      opportunityScore: score,
-      confidenceLabel: row.buyingLikelihood ? `采购可能性${row.buyingLikelihood}` : "采购可能性待确认",
-      freshnessLabel: publicSources.length > 0 ? `能力：${publicSources.join(" / ")}` : "能力待确认",
-      tradeMetrics: [
+    const trade = row.tradeStats
+    const tradeMetrics = hasTradeStats(trade)
+      ? [
+        {
+          label: "进口记录",
+          value: trade.shipments ? `${trade.shipments.toLocaleString("en-US")} 票` : "有记录",
+          note: "美国海关进口提单",
+        },
+        {
+          label: "匹配品类",
+          value: trade.matchedShipments ? `${trade.matchedShipments} 票` : (trade.products?.length ? "有匹配" : "—"),
+          note: trade.products?.length ? trade.products.slice(0, 2).join(" / ") : "匹配当前搜索品类",
+        },
+        {
+          label: "主要起运港",
+          value: trade.originPorts?.[0] || "待确认",
+          note: trade.originPorts && trade.originPorts.length > 1
+            ? trade.originPorts.slice(1, 3).join(" / ")
+            : "海外装运港（含中国来源）",
+        },
+        {
+          label: "采购可能性",
+          value: row.buyingLikelihood || `${score}`,
+          note: contactFound ? (row.whoToContact || row.title || "联系人已找到") : "联系人待补全",
+        },
+      ]
+      : [
         {
           label: "匹配度",
           value: `${score}`,
@@ -292,7 +291,15 @@ export function task3DisplayResultsToDossiers(rows: readonly Task3DisplayResult[
           value: `${row.dataSources.length} 个`,
           note: publicSources.join(" / ") || "待确认",
         },
-      ],
+      ]
+    const dossier: BuyerDossierViewModel = {
+      buyerId: row.id,
+      buyerName: row.company,
+      sourceBadge: "真实数据闭环",
+      opportunityScore: score,
+      confidenceLabel: row.buyingLikelihood ? `采购可能性${row.buyingLikelihood}` : "采购可能性待确认",
+      freshnessLabel: publicSources.length > 0 ? `能力：${publicSources.join(" / ")}` : "能力待确认",
+      tradeMetrics,
       evidence: evidence.length > 0 ? evidence.slice(0, 8) : [`${row.company} 已通过真实数据闭环发现。`],
       apolloFilters: {
         titles,
@@ -491,15 +498,11 @@ export function task3DisplayResultsToSearchStrategy(input: {
   results: readonly Task3DisplayResult[]
 }): SearchStrategy {
   const first = input.results[0]
-  const requestedRegion = buildStrategy(input.query).region
   return {
     industry: input.query,
     role: first?.title || first?.whoToContact || "采购 / 负责人",
     scale: "按真实供应商数据和联系人可达性筛选",
-    // Keep the market requested by the user. Search results are often only
-    // geo-coded to a country, which otherwise turns a city query into a
-    // country-level map and loses the intended focus.
-    region: requestedRegion === "目标市场" ? first?.country || "目标市场" : requestedRegion,
+    region: first?.country || "目标市场",
     keywordsDe: [],
     keywordsEn: input.query.split(/[,，]/).map((item) => item.trim()).filter(Boolean),
     qualifier: "买家信号 + 企业资料核验 + 联系人补全 + AI 解读",
@@ -521,14 +524,121 @@ function numberValue(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0
 }
 
-function finiteNumberValue(value: unknown): number {
-  if (typeof value === "number" && Number.isFinite(value)) return value
-  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value)
-  return 0
-}
-
 function arrayOfStrings(value: unknown): string[] {
   return Array.isArray(value) ? value.map(stringValue).filter(Boolean) : []
+}
+
+const SOCIAL_LINK_KEYS = ['linkedin', 'facebook', 'twitter', 'instagram', 'youtube', 'tiktok'] as const
+
+function socialLinksValue(value: unknown): Task3DisplayResult['socialLinks'] {
+  const record = recordValue(value)
+  const links: Task3DisplayResult['socialLinks'] = {}
+  for (const key of SOCIAL_LINK_KEYS) {
+    const link = stringValue(record[key])
+    if (link) links[key] = link
+  }
+  return links
+}
+
+function numberOrUndefined(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function stringListValue(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const list = value.map(stringValue).filter(Boolean)
+  return list.length > 0 ? list : undefined
+}
+
+function tradeStatsValue(value: unknown): Task3DisplayResult['tradeStats'] {
+  const r = recordValue(value)
+  const stats: Task3DisplayResult['tradeStats'] = {
+    shipments: numberOrUndefined(r.shipments),
+    matchedShipments: numberOrUndefined(r.matchedShipments),
+    teu: numberOrUndefined(r.teu),
+    products: stringListValue(r.products),
+    hsCodes: stringListValue(r.hsCodes),
+    originPorts: stringListValue(r.originPorts),
+    entryPorts: stringListValue(r.entryPorts),
+  }
+  return stats
+}
+
+/** 是否有可展示的真实进口贸易数据 */
+export function hasTradeStats(trade: Task3DisplayResult['tradeStats']): boolean {
+  return Boolean(
+    trade.shipments || trade.matchedShipments || trade.teu
+    || trade.products?.length || trade.hsCodes?.length || trade.originPorts?.length || trade.entryPorts?.length,
+  )
+}
+
+/** 由真实海关进口数据拼装的中文证据行 */
+function tradeEvidenceZh(trade: Task3DisplayResult['tradeStats']): string {
+  const parts: string[] = []
+  if (trade.shipments) parts.push(`美国海关进口提单 ${trade.shipments.toLocaleString('en-US')} 票`)
+  if (trade.matchedShipments) parts.push(`匹配当前品类 ${trade.matchedShipments} 票`)
+  if (trade.products?.length) parts.push(`主要进口商品：${trade.products.slice(0, 3).join('、')}`)
+  if (trade.originPorts?.length) parts.push(`起运港：${trade.originPorts.slice(0, 3).join('、')}`)
+  if (trade.hsCodes?.length) parts.push(`HS 编码：${trade.hsCodes.slice(0, 3).join('、')}`)
+  return parts.length ? `${parts.join('；')}。` : ''
+}
+
+/** 员工规模的中文档次（避免让不确定的具体人数误导人工核对） */
+function formatEmployeesZh(count: number): string {
+  if (!count || count <= 0) return ''
+  if (count < 10) return `约 ${count} 人（小微团队）`
+  if (count < 50) return `约 ${count} 人（小型企业）`
+  if (count < 200) return `约 ${count} 人（中型企业）`
+  if (count < 1000) return `约 ${count} 人（大型企业）`
+  return `约 ${count} 人（大型集团）`
+}
+
+/** 常见 Apollo 行业英文 → 中文（未收录的行业留空，避免英文泄漏到中文界面） */
+const INDUSTRY_ZH: Record<string, string> = {
+  automotive: '汽车及零配件',
+  'building materials': '建材',
+  construction: '建筑工程',
+  'consumer electronics': '消费电子',
+  'consumer goods': '消费品',
+  electronics: '电子产品',
+  'food & beverages': '食品饮料',
+  furniture: '家具',
+  'health, wellness & fitness': '健康与保健',
+  'industrial automation': '工业自动化',
+  'import & export': '进出口贸易',
+  'logistics & supply chain': '物流与供应链',
+  machinery: '机械设备',
+  manufacturing: '制造业',
+  'mechanical or industrial engineering': '机械与工业工程',
+  retail: '零售',
+  'sporting goods': '体育用品',
+  textiles: '纺织品',
+  wholesale: '批发',
+  'wholesale & distribution': '批发与分销',
+}
+
+function industryZh(industry: string): string {
+  return INDUSTRY_ZH[industry.trim().toLowerCase()] ?? ''
+}
+
+/** 由结构化字段拼装的中文公司简介（行业 / 规模 / 营收 / 成立年份，均为语言无关或已本地化的字段） */
+function companyProfileBlurbZh(row: Task3DisplayResult): string {
+  const scale = formatEmployeesZh(row.employees)
+  const industry = industryZh(row.industry)
+  const facts: string[] = []
+  if (industry) facts.push(`主营${industry}`)
+  if (scale) facts.push(`员工${scale}`)
+  if (row.revenue) facts.push(`年营收约 ${row.revenue}`)
+  if (row.foundedYear) facts.push(`成立于 ${row.foundedYear} 年`)
+  const identity = facts.length ? `${row.company} 位于 ${row.location}，${facts.join('，')}。` : ''
+  const trade = row.tradeStats.shipments
+    ? `美国海关记录显示其累计进口 ${row.tradeStats.shipments.toLocaleString('en-US')} 票${row.tradeStats.products?.length ? `，主要进口 ${row.tradeStats.products.slice(0, 2).join('、')}` : ''}。`
+    : ''
+  return joinBlurb(identity, trade)
+}
+
+function joinBlurb(...parts: string[]): string {
+  return parts.map((part) => part.trim()).filter(Boolean).join(' ')
 }
 
 function uniqueStrings(values: readonly string[]): string[] {
@@ -544,43 +654,17 @@ function toReasonTuple(values: readonly string[]): readonly [string, string, str
   ]
 }
 
-const COUNTRY_LABELS: Record<string, { label: string; iso: string }> = {
-  "united states": { label: "美国", iso: "US" },
-  "united states of america": { label: "美国", iso: "US" },
-  "usa": { label: "美国", iso: "US" },
-  "us": { label: "美国", iso: "US" },
-  "america": { label: "美国", iso: "US" },
-  "china": { label: "中国", iso: "CN" },
-  "canada": { label: "加拿大", iso: "CA" },
-  "mexico": { label: "墨西哥", iso: "MX" },
-  "germany": { label: "德国", iso: "DE" },
-  "united kingdom": { label: "英国", iso: "GB" },
-  "uk": { label: "英国", iso: "GB" },
-  "france": { label: "法国", iso: "FR" },
-  "italy": { label: "意大利", iso: "IT" },
-  "spain": { label: "西班牙", iso: "ES" },
-  "poland": { label: "波兰", iso: "PL" },
-  "netherlands": { label: "荷兰", iso: "NL" },
-  "japan": { label: "日本", iso: "JP" },
-  "south korea": { label: "韩国", iso: "KR" },
-  "australia": { label: "澳大利亚", iso: "AU" },
-  "brazil": { label: "巴西", iso: "BR" },
-  "india": { label: "印度", iso: "IN" },
-  "vietnam": { label: "越南", iso: "VN" },
-  "thailand": { label: "泰国", iso: "TH" },
-  "united arab emirates": { label: "阿联酋", iso: "AE" },
-  "uae": { label: "阿联酋", iso: "AE" },
-}
-
 function countryLabel(value: string): string {
   const normalized = value.trim().toLowerCase()
-  return COUNTRY_LABELS[normalized]?.label ?? (value || "待确认")
+  if (normalized === "united states" || normalized === "usa" || normalized === "us") return "美国"
+  if (normalized === "china") return "中国"
+  return value || "待确认"
 }
 
 function countryIso(value: string): string {
   const normalized = value.trim().toLowerCase()
-  const known = COUNTRY_LABELS[normalized]?.iso
-  if (known) return known
+  if (normalized === "united states" || normalized === "usa" || normalized === "us") return "US"
+  if (normalized === "china") return "CN"
   return normalized.slice(0, 2).toUpperCase() || "--"
 }
 

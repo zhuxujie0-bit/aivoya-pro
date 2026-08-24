@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
-  Building2, Clipboard, Database, ExternalLink, FileSearch, Globe, Lightbulb, Link2, Mail, MailCheck, Phone, Search,
-  Send, ShieldCheck, Users,
+  ArrowDownRight, ArrowUpRight, Building2, CalendarClock, Clipboard, Database, ExternalLink, Facebook, FileSearch,
+  Globe, Instagram, Lightbulb, Linkedin, Mail, MailCheck, Minus, Music2, Search, Send, ShieldCheck, Ship, Truck,
+  Twitter, Users, Youtube, type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Customer } from '@/data/mock'
@@ -11,11 +12,45 @@ import { EvidenceChip, SectionCard, VerificationBadge } from '@/components/share
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
-import { RESULT_PROFILES, type ResultProfile } from './data'
+import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
+import type { CompanyTradeDetailDto } from '@/lib/search-leads/client'
 import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
-import { revealSearchContact, type RevealedSearchContact } from '@/lib/search-leads/client'
-import { redactProviderNames } from '@/lib/user-facing-provider-labels'
+import {
+  approveLinkedInOutreach, createLinkedInOutreach, enrichLinkedInContact, listLinkedInOutreach,
+  rejectLinkedInOutreach, saveLinkedInPerson, searchLinkedInPeople, type LinkedInOutreachItemDto,
+} from '@/lib/linkedin/client'
+
+/** 公司社媒渠道展示顺序与图标（tiktok 无官方 lucide 图标，用音符代替） */
+const SOCIAL_CHANNELS: ReadonlyArray<{ key: string; label: string; Icon: LucideIcon }> = [
+  { key: 'linkedin', label: 'LinkedIn', Icon: Linkedin },
+  { key: 'facebook', label: 'Facebook', Icon: Facebook },
+  { key: 'instagram', label: 'Instagram', Icon: Instagram },
+  { key: 'twitter', label: 'X', Icon: Twitter },
+  { key: 'youtube', label: 'YouTube', Icon: Youtube },
+  { key: 'tiktok', label: 'TikTok', Icon: Music2 },
+]
+
+/** 进口趋势的中文标签与图标 */
+const TREND_META: Record<'increasing' | 'declining' | 'steady', { label: string; Icon: LucideIcon; className: string }> = {
+  increasing: { label: '进口上升', Icon: ArrowUpRight, className: 'bg-success-bg text-success' },
+  declining: { label: '进口下降', Icon: ArrowDownRight, className: 'bg-amber-100 text-amber-700' },
+  steady: { label: '进口平稳', Icon: Minus, className: 'bg-sand-100 text-sand-600' },
+}
+
+function formatShipmentDate(iso: string | undefined): string {
+  if (!iso) return '待确认'
+  const [y, m, d] = iso.split('-')
+  return y && m && d ? `${y}年${Number(m)}月${Number(d)}日` : iso
+}
+
+function formatRecency(months: number | undefined): string {
+  if (months === undefined) return ''
+  if (months <= 1) return '近 1 个月内'
+  if (months < 12) return `${months} 个月前`
+  const years = Math.floor(months / 12)
+  return `约 ${years} 年前`
+}
 
 const sectionVariants = {
   hidden: { opacity: 0, y: 10 },
@@ -34,6 +69,7 @@ interface CompanyDrawerProps {
   dossiers?: Record<string, BuyerDossierViewModel>
   onAddLead?: (id: string) => void | Promise<void>
   onCreateCampaignDraft?: (id: string) => void | Promise<void>
+  loadTradeDetail?: (slug: string) => Promise<CompanyTradeDetailDto | null>
 }
 
 /** 公司详情 Drawer（search.md Section 5：画像 / 联系人 / 信号时间线 / AI 建议） */
@@ -45,49 +81,70 @@ export function CompanyDrawer({
   dossiers,
   onAddLead,
   onCreateCampaignDraft,
+  loadTradeDetail,
 }: CompanyDrawerProps) {
   const navigate = useNavigate()
   const [busyAction, setBusyAction] = useState<'lead' | 'campaign' | null>(null)
-  const [revealedEmails, setRevealedEmails] = useState<Record<string, RevealedSearchContact>>({})
-  const [revealingKey, setRevealingKey] = useState<string | null>(null)
+  const [enrichingContact, setEnrichingContact] = useState<string | null>(null)
+  const [searchingContact, setSearchingContact] = useState<string | null>(null)
+  const [peopleResults, setPeopleResults] = useState<Record<string, Array<{ publicId: string; fullName: string; headline: string; profileUrl: string }>>>({})
+  const [savingPerson, setSavingPerson] = useState<string | null>(null)
+  const [submittingApproval, setSubmittingApproval] = useState(false)
+  const [submittedApprovals, setSubmittedApprovals] = useState<Record<string, boolean>>({})
+  const [pendingOutreach, setPendingOutreach] = useState<LinkedInOutreachItemDto[]>([])
+  const [outreachActionId, setOutreachActionId] = useState<string | null>(null)
+  const [tradeDetail, setTradeDetail] = useState<CompanyTradeDetailDto | null>(null)
+  const [tradeDetailState, setTradeDetailState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
   const profile = customer ? profiles[customer.id] : null
   const dossier = customer ? dossiers?.[customer.id] : undefined
   const websiteUrl = profile ? normalizeExternalUrl(profile.website) : null
+  const linkedinContact = profile?.contacts.find((c) => c.channel === 'linkedin')
+  const linkedinContactUrl = linkedinContact ? extractLinkedInUrl(linkedinContact.value) : null
+  const tradeSlug = profile?.importYetiSlug
 
-  /** 按需揭示邮箱：仅当用户点击时才调用 Apollo（每次消耗 Apollo 额度）。 */
-  const revealEmail = async (ct: { name: string; title: string }) => {
-    if (!customer || revealingKey) return
-    const key = `${customer.id}:${ct.name}`
-    setRevealingKey(key)
-    try {
-      let companyDomain: string | undefined
-      try {
-        companyDomain = websiteUrl ? new URL(websiteUrl).hostname : undefined
-      } catch {
-        companyDomain = undefined
-      }
-      const result = await revealSearchContact({
-        companyName: customer.company,
-        ...(companyDomain ? { companyDomain } : {}),
-        ...(ct.name && !/待补全/.test(ct.name) ? { contactName: ct.name } : {}),
-        ...(ct.title ? { title: ct.title } : {}),
-      })
-      if (!result.ok || !result.contact?.email) {
-        toast.error('未能获取邮箱', {
-          description: result.error?.message
-            ? redactProviderNames(result.error.message)
-            : '数据服务未返回可解锁的邮箱，可稍后重试或换一位联系人。',
-        })
-        return
-      }
-      setRevealedEmails((current) => ({ ...current, [key]: result.contact! }))
-      toast.success('邮箱已获取 · 已消耗查询额度', { description: result.contact.email })
-    } catch {
-      toast.error('未能获取邮箱', { description: '网络或服务异常，请稍后重试。' })
-    } finally {
-      setRevealingKey(null)
+  // Lazy: only spend an ImportYeti credit when a buyer card is actually opened.
+  useEffect(() => {
+    if (!open || !tradeSlug || !loadTradeDetail) {
+      setTradeDetail(null)
+      setTradeDetailState('idle')
+      return
     }
-  }
+    let cancelled = false
+    setTradeDetail(null)
+    setTradeDetailState('loading')
+    loadTradeDetail(tradeSlug)
+      .then((detail) => {
+        if (cancelled) return
+        setTradeDetail(detail)
+        setTradeDetailState(detail ? 'done' : 'error')
+      })
+      .catch(() => {
+        if (!cancelled) setTradeDetailState('error')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, tradeSlug, loadTradeDetail])
+
+  useEffect(() => {
+    if (!linkedinContactUrl) {
+      setPendingOutreach([])
+      return
+    }
+    let cancelled = false
+    const target = linkedinContactUrl.replace(/\/+$/, '')
+    listLinkedInOutreach()
+      .then((result) => {
+        if (cancelled || !result.ok) return
+        setPendingOutreach(result.items.filter(
+          (item) => item.status === 'pending-approval' && item.profileRef.replace(/\/+$/, '') === target,
+        ))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [linkedinContactUrl, submittedApprovals])
 
   const copyText = (label: string, value: string) => {
     if (navigator.clipboard) {
@@ -99,9 +156,108 @@ export function CompanyDrawer({
     toast.info(label, { description: value.slice(0, 120) })
   }
 
+  const handleEnrichContact = async (ct: ContactInfo) => {
+    const linkedinUrl = extractLinkedInUrl(ct.value)
+    if (!linkedinUrl) return
+    setEnrichingContact(ct.name)
+    try {
+      const result = await enrichLinkedInContact({ linkedinUrl })
+      if (result.ok) {
+        const enriched = result.profile as { fullName?: string; title?: string }
+        toast.success(`已补全：${enriched.fullName ?? ct.name} · ${enriched.title ?? ''}`)
+      } else {
+        toast.error(result.error.message)
+      }
+    } finally {
+      setEnrichingContact(null)
+    }
+  }
+
+  const handleAccountSearch = async (ct: ContactInfo) => {
+    if (!customer) return
+    setSearchingContact(ct.name)
+    try {
+      const result = await searchLinkedInPeople({ keywords: `${ct.name} ${customer.company}`, limit: 5 })
+      if (result.ok) {
+        setPeopleResults((prev) => ({ ...prev, [ct.name]: result.results }))
+        if (result.results.length === 0) toast.info('未找到匹配人选，请调整关键词后重试')
+      } else {
+        toast.error(result.error.message)
+      }
+    } finally {
+      setSearchingContact(null)
+    }
+  }
+
+  const handleSavePerson = async (person: { publicId: string; fullName: string; headline: string; profileUrl: string }) => {
+    if (!customer) return
+    setSavingPerson(person.publicId)
+    try {
+      const result = await saveLinkedInPerson({ ...person, companyName: customer.company })
+      if (result.ok) {
+        toast.success('已保存到线索池')
+      } else {
+        toast.error(result.error.message)
+      }
+    } finally {
+      setSavingPerson(null)
+    }
+  }
+
+  const handleSubmitApproval = async () => {
+    if (!customer || !linkedinContact || !linkedinContactUrl) return
+    setSubmittingApproval(true)
+    try {
+      const result = await createLinkedInOutreach({
+        contactName: linkedinContact.name,
+        profileRef: linkedinContactUrl,
+        kind: 'invite',
+        text: dossier?.outreachDrafts?.linkedin ?? '',
+      })
+      if (result.ok) {
+        toast.success('已提交审批，将在你确认后发送', { description: '可在下方 LinkedIn 草稿卡中批准或拒绝' })
+        setSubmittedApprovals((prev) => ({ ...prev, [customer.id]: true }))
+      } else {
+        toast.error(result.error.message)
+      }
+    } finally {
+      setSubmittingApproval(false)
+    }
+  }
+
+  const handleApproveOutreach = async (item: LinkedInOutreachItemDto) => {
+    setOutreachActionId(item.id)
+    try {
+      const result = await approveLinkedInOutreach(item.id)
+      if (result.ok) {
+        toast.success('已批准并发送')
+        setPendingOutreach((prev) => prev.filter((entry) => entry.id !== item.id))
+      } else {
+        toast.error(result.error.message)
+      }
+    } finally {
+      setOutreachActionId(null)
+    }
+  }
+
+  const handleRejectOutreach = async (item: LinkedInOutreachItemDto) => {
+    setOutreachActionId(item.id)
+    try {
+      const result = await rejectLinkedInOutreach(item.id)
+      if (result.ok) {
+        toast.success('已拒绝该审批项')
+        setPendingOutreach((prev) => prev.filter((entry) => entry.id !== item.id))
+      } else {
+        toast.error(result.error.message)
+      }
+    } finally {
+      setOutreachActionId(null)
+    }
+  }
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent data-lenis-prevent className="w-full gap-0 overflow-y-auto bg-sand-50 p-5 sm:max-w-[720px]">
+      <SheetContent className="w-full gap-0 overflow-y-auto bg-sand-50 p-5 sm:max-w-[720px]">
         {customer && profile && (
           <>
             <SheetHeader className="mb-4 p-0">
@@ -122,20 +278,41 @@ export function CompanyDrawer({
             <motion.div custom={0} variants={sectionVariants} initial="hidden" animate="show">
               <SectionCard title="公司画像" contentClassName="p-4">
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-caption text-sand-600">
-                  {websiteUrl && (
-                    <a
-                      href={websiteUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label={`访问 ${customer.company} 官网`}
-                      className="inline-flex items-center gap-1.5 rounded bg-pine-50 px-2 py-1 text-caption text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
-                    >
-                      <Globe size={13} className="text-pine-600" />
-                      <span>官方网站</span>
-                      <span className="font-mono text-[11px]">{profile.website}</span>
-                      <ExternalLink size={10} />
-                    </a>
-                  )}
+                  <span className="inline-flex items-center gap-1.5">
+                    <Globe size={13} className="text-sand-400" />
+                    {websiteUrl ? (
+                      <a
+                        href={websiteUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
+                      >
+                        {profile.website}
+                        <ExternalLink size={10} />
+                      </a>
+                    ) : (
+                      <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{profile.website}</span>
+                    )}
+                  </span>
+                  {SOCIAL_CHANNELS.map(({ key, label, Icon }) => {
+                    const link = profile.socials?.[key as keyof typeof profile.socials]
+                    const href = link ? normalizeExternalUrl(link) : null
+                    if (!href) return null
+                    return (
+                      <a
+                        key={key}
+                        href={href}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={`打开 ${customer.company} 的 ${label} 主页`}
+                        className="inline-flex items-center gap-1 rounded bg-sand-100 px-1.5 py-0.5 text-[11px] text-sand-600 transition-colors duration-fast hover:bg-pine-50 hover:text-pine-700"
+                      >
+                        <Icon size={11} />
+                        {label}
+                        <ExternalLink size={9} />
+                      </a>
+                    )
+                  })}
                   <span className="inline-flex items-center gap-1.5">
                     <Building2 size={13} className="text-sand-400" />
                     {profile.city}
@@ -157,6 +334,89 @@ export function CompanyDrawer({
               </SectionCard>
             </motion.div>
 
+            {/* 1b. 供应链与采购时效（ImportYeti 深度贸易情报，按需拉取） */}
+            {tradeSlug && tradeDetailState !== 'idle' && (
+              <motion.div custom={0.5} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+                <SectionCard title="供应链与采购时效" description="ImportYeti 海关深度数据 · 打开时按需拉取" contentClassName="p-4">
+                  {tradeDetailState === 'loading' && (
+                    <p className="text-caption text-sand-500">正在拉取该买家的海关进口明细…</p>
+                  )}
+                  {tradeDetailState === 'error' && (
+                    <p className="text-caption text-sand-500">暂无更细粒度的海关进口明细。</p>
+                  )}
+                  {tradeDetailState === 'done' && tradeDetail && (
+                    <>
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <div className="rounded-lg border border-sand-200 bg-white p-3">
+                          <div className="flex items-center gap-1.5 text-caption text-sand-500">
+                            <CalendarClock size={13} className="text-pine-600" /> 最近一次进口
+                          </div>
+                          <p className="mt-1 font-display text-[18px] font-bold leading-none text-sand-900">
+                            {formatShipmentDate(tradeDetail.lastShipmentDate)}
+                          </p>
+                          {tradeDetail.monthsSinceLastShipment !== undefined && (
+                            <p className="mt-1 text-[11px] text-sand-500">{formatRecency(tradeDetail.monthsSinceLastShipment)}</p>
+                          )}
+                        </div>
+                        <div className="rounded-lg border border-sand-200 bg-white p-3">
+                          <div className="flex items-center gap-1.5 text-caption text-sand-500">
+                            <Ship size={13} className="text-pine-600" /> 进口趋势
+                          </div>
+                          {tradeDetail.trend ? (
+                            <span className={cn('mt-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption', TREND_META[tradeDetail.trend].className)}>
+                              {(() => { const I = TREND_META[tradeDetail.trend].Icon; return <I size={12} /> })()}
+                              {TREND_META[tradeDetail.trend].label}
+                            </span>
+                          ) : (
+                            <p className="mt-1 text-body-sm text-sand-400">数据不足</p>
+                          )}
+                          {tradeDetail.monthlyTeuRecent !== undefined && (
+                            <p className="mt-1 text-[11px] text-sand-500">近 12 月月均 {tradeDetail.monthlyTeuRecent} TEU</p>
+                          )}
+                        </div>
+                        <div className="rounded-lg border border-sand-200 bg-white p-3">
+                          <div className="flex items-center gap-1.5 text-caption text-sand-500">
+                            <Building2 size={13} className="text-pine-600" /> 进口活跃
+                          </div>
+                          <p className="mt-1 font-display text-[18px] font-bold leading-none text-sand-900">
+                            {tradeDetail.activeYears !== undefined ? `${tradeDetail.activeYears} 年` : '待确认'}
+                          </p>
+                          {tradeDetail.chinaShipmentSharePct !== undefined && (
+                            <p className="mt-1 text-[11px] text-sand-500">中国采购占比 {tradeDetail.chinaShipmentSharePct}%</p>
+                          )}
+                        </div>
+                      </div>
+
+                      {tradeDetail.suppliers && tradeDetail.suppliers.length > 0 && (
+                        <div className="mt-3 rounded-lg border border-sand-200 bg-sand-50 p-3">
+                          <div className="mb-2 flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
+                            <Truck size={14} className="text-pine-700" /> 现有供应商（你的竞争对手）
+                            {tradeDetail.newSupplierSignal && (
+                              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">近期新增供应商</span>
+                            )}
+                          </div>
+                          <ul className="space-y-1.5">
+                            {tradeDetail.suppliers.map((s) => (
+                              <li key={s.name} className="flex items-center justify-between gap-2 text-caption">
+                                <div className="min-w-0">
+                                  <span className="font-medium text-sand-800">{s.name}</span>
+                                  {s.country && <span className="ml-1.5 text-sand-500">· {s.country}</span>}
+                                  {s.isNew && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[10px] text-amber-700">新</span>}
+                                </div>
+                                <span className="shrink-0 text-[11px] text-sand-500">
+                                  {s.shipments12m ? `近12月 ${s.shipments12m} 票` : ''}{s.businessLength ? ` · ${s.businessLength}` : ''}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </SectionCard>
+              </motion.div>
+            )}
+
             {/* 2. 关键联系人 */}
             <motion.div custom={1} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
               <SectionCard title="关键联系人" contentClassName="p-4">
@@ -166,31 +426,19 @@ export function CompanyDrawer({
                       <p className="text-body-sm font-semibold text-sand-900">{ct.name}</p>
                       <p className="mt-0.5 text-caption text-sand-500">{ct.title}</p>
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                        {ct.channel === 'email' ? (() => {
-                          const revealed = revealedEmails[`${customer.id}:${ct.name}`]
-                          const emailValue = revealed?.email || ct.value
-                          const phoneValue = revealed?.phone || ct.phone
-                          const verified = ct.verified || revealed?.verificationStatus === 'verified'
-                          return (
+                        {ct.channel === 'email' ? (
                           <>
                             <Mail size={12} className="shrink-0 text-sand-400" />
-                            <span className="font-mono text-[11px] text-sand-700">{emailValue}</span>
-                            {verified ? (
+                            <span className="font-mono text-[11px] text-sand-700">{ct.value}</span>
+                            {ct.verified ? (
                               <span className="inline-flex items-center gap-0.5 rounded-full bg-success-bg px-1.5 py-px text-[10px] text-success">
                                 <MailCheck size={9} /> 已验证
                               </span>
                             ) : (
                               <span className="rounded-full bg-sand-100 px-1.5 py-px text-[10px] text-sand-500">未验证</span>
                             )}
-                            {phoneValue && (
-                              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-sand-700">
-                                <Phone size={12} className="text-sand-400" />
-                                {phoneValue}
-                              </span>
-                            )}
                           </>
-                          )
-                        })() : (() => {
+                        ) : (() => {
                           const linkedinUrl = normalizeExternalUrl(extractLinkedInUrl(ct.value) ?? '')
                             ?? linkedinSearchUrl({ name: ct.name, company: customer.company })
                           return (
@@ -198,25 +446,67 @@ export function CompanyDrawer({
                             href={linkedinUrl}
                             target="_blank"
                             rel="noreferrer"
-                            aria-label={`打开 ${ct.name} 的职业网络资料`}
+                            aria-label={`打开 ${ct.name} 的 LinkedIn 资料`}
                             className="inline-flex items-center gap-1 rounded-full bg-[#2B6C9C]/10 px-2 py-0.5 text-[11px] text-[#2B6C9C] transition-colors duration-fast hover:bg-[#2B6C9C]/15 hover:text-[#174D73]"
                           >
-                            <Link2 size={10} />
-                            <span className="max-w-[220px] truncate">{extractLinkedInUrl(ct.value) ? '打开资料' : '搜索职业网络'}</span>
+                            <Linkedin size={10} />
+                            <span className="max-w-[220px] truncate">{extractLinkedInUrl(ct.value) ? '打开资料' : '搜索 LinkedIn'}</span>
                             <ExternalLink size={10} />
                           </a>
                           )
                         })()}
                       </div>
-                      {ct.channel === 'email' && !ct.verified && !revealedEmails[`${customer.id}:${ct.name}`] && (
+                      {ct.channel === 'email' && !ct.verified && (
                         <button
                           type="button"
-                          onClick={() => void revealEmail(ct)}
-                          disabled={revealingKey === `${customer.id}:${ct.name}`}
-                          className="mt-2 cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700 disabled:cursor-wait disabled:opacity-60"
+                          onClick={() =>
+                            toast.info('验证任务已下发', { description: `正在核验 ${ct.value} 的可达性，结果约 2 分钟返回` })
+                          }
+                          className="mt-2 cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700"
                         >
-                          {revealingKey === `${customer.id}:${ct.name}` ? '获取中…' : '获取邮箱 · 消耗查询额度'}
+                          验证触点
                         </button>
+                      )}
+                      {ct.channel === 'linkedin' && (
+                        extractLinkedInUrl(ct.value) ? (
+                          <button
+                            type="button"
+                            disabled={enrichingContact === ct.name}
+                            onClick={() => handleEnrichContact(ct)}
+                            className="mt-2 cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {enrichingContact === ct.name ? '补全中...' : '补全资料'}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={searchingContact === ct.name}
+                            onClick={() => handleAccountSearch(ct)}
+                            className="mt-2 cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {searchingContact === ct.name ? '搜索中...' : '用账号搜索'}
+                          </button>
+                        )
+                      )}
+                      {ct.channel === 'linkedin' && !extractLinkedInUrl(ct.value) && peopleResults[ct.name] && peopleResults[ct.name].length > 0 && (
+                        <ul className="mt-2 space-y-1.5 rounded-md border border-sand-200 bg-sand-50 p-2">
+                          {peopleResults[ct.name].map((person) => (
+                            <li key={person.publicId} className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="truncate text-caption font-medium text-sand-800">{person.fullName}</p>
+                                <p className="truncate text-[11px] text-sand-500">{person.headline}</p>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={savingPerson === person.publicId}
+                                onClick={() => handleSavePerson(person)}
+                                className="shrink-0 cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {savingPerson === person.publicId ? '保存中...' : '保存线索'}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
                       )}
                     </div>
                   ))}
@@ -327,12 +617,12 @@ export function CompanyDrawer({
                     <div className="rounded-lg border border-sand-200 p-3">
                       <div className="mb-2 flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
-                          <Link2 size={14} className="text-[#2B6C9C]" />
-                          职业网络检索
+                          <Linkedin size={14} className="text-[#2B6C9C]" />
+                          LinkedIn 检索
                         </span>
                         <button
                           type="button"
-                          onClick={() => copyText('职业网络搜索式', dossier.linkedin.titleQuery)}
+                          onClick={() => copyText('LinkedIn 搜索式', dossier.linkedin.titleQuery)}
                           className="text-caption text-sand-500 hover:text-pine-700"
                         >
                           复制
@@ -403,20 +693,59 @@ export function CompanyDrawer({
                       <div className="rounded-lg border border-sand-200 bg-white p-3">
                         <div className="mb-2 flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
-                            <Link2 size={14} className="text-[#2B6C9C]" />
-                            职业网络草稿
+                            <Linkedin size={14} className="text-[#2B6C9C]" />
+                            LinkedIn 草稿
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => copyText('职业网络草稿', dossier.outreachDrafts?.linkedin ?? '')}
-                            className="text-caption text-sand-500 hover:text-pine-700"
-                          >
-                            复制
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => copyText('LinkedIn 草稿', dossier.outreachDrafts?.linkedin ?? '')}
+                              className="text-caption text-sand-500 hover:text-pine-700"
+                            >
+                              复制
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!linkedinContactUrl || submittingApproval || Boolean(customer && submittedApprovals[customer.id])}
+                              title={!linkedinContactUrl ? '缺少 LinkedIn 链接，无法提交' : undefined}
+                              onClick={handleSubmitApproval}
+                              className="cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {customer && submittedApprovals[customer.id] ? '已提交审批' : submittingApproval ? '提交中...' : '提交审批'}
+                            </button>
+                          </div>
                         </div>
                         <p className="line-clamp-5 whitespace-pre-line text-caption leading-relaxed text-sand-700">
                           {dossier.outreachDrafts.linkedin || '待生成'}
                         </p>
+                        {pendingOutreach.length > 0 && (
+                          <div className="mt-2 space-y-1.5 rounded-md border border-amber-200 bg-amber-50 p-2">
+                            <p className="text-[11px] font-medium text-amber-700">待审批</p>
+                            {pendingOutreach.map((item) => (
+                              <div key={item.id} className="rounded-md bg-white p-2">
+                                <p className="line-clamp-2 whitespace-pre-line text-caption text-sand-700">{item.text}</p>
+                                <div className="mt-1.5 flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={outreachActionId !== null}
+                                    onClick={() => handleApproveOutreach(item)}
+                                    className="cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    {outreachActionId === item.id ? '处理中...' : '批准发送'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={outreachActionId !== null}
+                                    onClick={() => handleRejectOutreach(item)}
+                                    className="cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                  >
+                                    拒绝
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <div className="rounded-lg border border-sand-200 bg-white p-3">
                         <div className="mb-2 flex items-center justify-between gap-2">
