@@ -19,7 +19,7 @@ CREATE TABLE desktop_access_tokens (
 CREATE INDEX desktop_access_tokens_session_id_expires_at_idx
   ON desktop_access_tokens(session_id, expires_at);
 
-CREATE TABLE leads (
+CREATE TABLE desktop_leads (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
   display_name varchar(240) NOT NULL,
@@ -44,14 +44,14 @@ CREATE TABLE leads (
   created_at timestamptz(6) NOT NULL DEFAULT statement_timestamp(),
   updated_at timestamptz(6) NOT NULL,
   version integer NOT NULL DEFAULT 1,
-  CONSTRAINT leads_tenant_id_id_key UNIQUE (tenant_id, id),
-  CONSTRAINT leads_coordinates_pair_check CHECK ((latitude IS NULL) = (longitude IS NULL)),
-  CONSTRAINT leads_confidence_check CHECK (confidence >= 0 AND confidence <= 1)
+  CONSTRAINT desktop_leads_tenant_id_id_key UNIQUE (tenant_id, id),
+  CONSTRAINT desktop_leads_coordinates_pair_check CHECK ((latitude IS NULL) = (longitude IS NULL)),
+  CONSTRAINT desktop_leads_confidence_check CHECK (confidence >= 0 AND confidence <= 1)
 );
-CREATE UNIQUE INDEX leads_tenant_id_primary_domain_key
-  ON leads(tenant_id, primary_domain) WHERE primary_domain IS NOT NULL;
-CREATE INDEX leads_tenant_id_updated_at_id_idx ON leads(tenant_id, updated_at DESC, id DESC);
-CREATE INDEX leads_tenant_id_normalized_name_idx ON leads(tenant_id, normalized_name);
+CREATE UNIQUE INDEX desktop_leads_tenant_id_primary_domain_key
+  ON desktop_leads(tenant_id, primary_domain) WHERE primary_domain IS NOT NULL;
+CREATE INDEX desktop_leads_tenant_id_updated_at_id_idx ON desktop_leads(tenant_id, updated_at DESC, id DESC);
+CREATE INDEX desktop_leads_tenant_id_normalized_name_idx ON desktop_leads(tenant_id, normalized_name);
 
 CREATE TABLE lead_contact_points (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -63,7 +63,7 @@ CREATE TABLE lead_contact_points (
   label varchar(120),
   created_at timestamptz(6) NOT NULL DEFAULT statement_timestamp(),
   CONSTRAINT lead_contact_points_lead_fkey FOREIGN KEY (tenant_id, lead_id)
-    REFERENCES leads(tenant_id, id) ON DELETE CASCADE,
+    REFERENCES desktop_leads(tenant_id, id) ON DELETE CASCADE,
   CONSTRAINT lead_contact_points_tenant_id_lead_id_kind_normalized_value_key
     UNIQUE (tenant_id, lead_id, kind, normalized_value)
 );
@@ -78,14 +78,14 @@ CREATE TABLE lead_external_identities (
   external_id varchar(512) NOT NULL,
   created_at timestamptz(6) NOT NULL DEFAULT statement_timestamp(),
   CONSTRAINT lead_external_identities_lead_fkey FOREIGN KEY (tenant_id, lead_id)
-    REFERENCES leads(tenant_id, id) ON DELETE CASCADE,
+    REFERENCES desktop_leads(tenant_id, id) ON DELETE CASCADE,
   CONSTRAINT lead_external_identities_tenant_id_provider_external_id_key
     UNIQUE (tenant_id, provider, external_id)
 );
 CREATE INDEX lead_external_identities_tenant_id_lead_id_idx
   ON lead_external_identities(tenant_id, lead_id);
 
-CREATE TABLE lead_sources (
+CREATE TABLE desktop_lead_sources (
   id uuid PRIMARY KEY,
   tenant_id uuid NOT NULL,
   lead_id uuid NOT NULL,
@@ -96,14 +96,14 @@ CREATE TABLE lead_sources (
   collected_at timestamptz(6) NOT NULL,
   metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at timestamptz(6) NOT NULL DEFAULT statement_timestamp(),
-  CONSTRAINT lead_sources_lead_fkey FOREIGN KEY (tenant_id, lead_id)
-    REFERENCES leads(tenant_id, id) ON DELETE CASCADE,
-  CONSTRAINT lead_sources_tenant_id_id_key UNIQUE (tenant_id, id)
+  CONSTRAINT desktop_lead_sources_lead_fkey FOREIGN KEY (tenant_id, lead_id)
+    REFERENCES desktop_leads(tenant_id, id) ON DELETE CASCADE,
+  CONSTRAINT desktop_lead_sources_tenant_id_id_key UNIQUE (tenant_id, id)
 );
-CREATE INDEX lead_sources_tenant_id_lead_id_collected_at_idx
-  ON lead_sources(tenant_id, lead_id, collected_at DESC);
+CREATE INDEX desktop_lead_sources_tenant_id_lead_id_collected_at_idx
+  ON desktop_lead_sources(tenant_id, lead_id, collected_at DESC);
 
-CREATE TABLE lead_evidence (
+CREATE TABLE desktop_lead_evidence (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL,
   lead_id uuid NOT NULL,
@@ -115,11 +115,11 @@ CREATE TABLE lead_evidence (
   method varchar(40) NOT NULL,
   excerpt varchar(500) NOT NULL,
   created_at timestamptz(6) NOT NULL DEFAULT statement_timestamp(),
-  CONSTRAINT lead_evidence_lead_fkey FOREIGN KEY (tenant_id, lead_id)
-    REFERENCES leads(tenant_id, id) ON DELETE CASCADE
+  CONSTRAINT desktop_lead_evidence_lead_fkey FOREIGN KEY (tenant_id, lead_id)
+    REFERENCES desktop_leads(tenant_id, id) ON DELETE CASCADE
 );
-CREATE INDEX lead_evidence_tenant_id_lead_id_field_idx
-  ON lead_evidence(tenant_id, lead_id, field);
+CREATE INDEX desktop_lead_evidence_tenant_id_lead_id_field_idx
+  ON desktop_lead_evidence(tenant_id, lead_id, field);
 
 CREATE TABLE lead_import_batches (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -163,8 +163,8 @@ DO $rls$
 DECLARE table_name text;
 BEGIN
   FOREACH table_name IN ARRAY ARRAY[
-    'leads', 'lead_contact_points', 'lead_external_identities',
-    'lead_sources', 'lead_evidence', 'lead_import_batches', 'lead_import_items'
+    'desktop_leads', 'lead_contact_points', 'lead_external_identities',
+    'desktop_lead_sources', 'desktop_lead_evidence', 'lead_import_batches', 'lead_import_items'
   ] LOOP
     EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', table_name);
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', table_name);
@@ -176,12 +176,12 @@ BEGIN
 END;
 $rls$;
 
-REVOKE ALL ON desktop_access_tokens, leads, lead_contact_points,
-  lead_external_identities, lead_sources, lead_evidence,
+REVOKE ALL ON desktop_access_tokens, desktop_leads, lead_contact_points,
+  lead_external_identities, desktop_lead_sources, desktop_lead_evidence,
   lead_import_batches, lead_import_items FROM aivoya_app, aivoya_worker;
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON leads, lead_contact_points,
-  lead_external_identities, lead_sources, lead_evidence,
+GRANT SELECT, INSERT, UPDATE, DELETE ON desktop_leads, lead_contact_points,
+  lead_external_identities, desktop_lead_sources, desktop_lead_evidence,
   lead_import_batches, lead_import_items TO aivoya_app;
 
 GRANT USAGE ON SCHEMA public TO aivoya_auth_definer;

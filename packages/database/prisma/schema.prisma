@@ -1117,7 +1117,7 @@ model Lead {
   @@unique([tenantId, primaryDomain])
   @@index([tenantId, updatedAt(sort: Desc), id(sort: Desc)])
   @@index([tenantId, normalizedName])
-  @@map("leads")
+  @@map("desktop_leads")
 }
 
 model LeadContactPoint {
@@ -1165,7 +1165,7 @@ model LeadSource {
 
   @@unique([tenantId, id])
   @@index([tenantId, leadId, collectedAt(sort: Desc)])
-  @@map("lead_sources")
+  @@map("desktop_lead_sources")
 }
 
 model LeadEvidence {
@@ -1183,7 +1183,7 @@ model LeadEvidence {
   lead        Lead     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
 
   @@index([tenantId, leadId, field])
-  @@map("lead_evidence")
+  @@map("desktop_lead_evidence")
 }
 
 model LeadImportBatch {
