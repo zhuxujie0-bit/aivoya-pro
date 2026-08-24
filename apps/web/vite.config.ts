@@ -40,8 +40,10 @@ import {
 } from "./src/server/request-actor"
 import { assertWhatsAppApiServeConfiguration, parseWhatsAppHeartbeatConfiguration } from "./src/server/whatsapp-worker-entry"
 
-const BUYER_INTELLIGENCE_API_PREFIX = "/api/v1/buyer-intelligence"
+const REPO_ROOT = path.resolve(__dirname, "../..")
+
 const DEFAULT_AUTH_API_BASE_URL = "http://127.0.0.1:3355"
+const BUYER_INTELLIGENCE_API_PREFIX = "/api/v1/buyer-intelligence"
 const MAX_JSON_REQUEST_BODY_BYTES = 1024 * 1024
 const MAX_MULTIPART_REQUEST_BODY_BYTES = 64 * 1024 * 1024
 // 产品资料上传走 base64 JSON，15MB 文件约 20MB base64，需放宽该路径的 JSON 体积上限。
@@ -75,7 +77,7 @@ export class RequestBodyTooLargeError extends Error {
 
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
-  const env = { ...process.env, ...loadEnv(mode, process.cwd(), "") }
+  const env = { ...loadEnv(mode, REPO_ROOT, ""), ...process.env }
   const authProxy = createAuthProxyConfig(env)
 
   return {
