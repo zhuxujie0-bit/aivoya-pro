@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, MailCheck, Phone, ShieldCheck, Ship, Target, Upload, UserPlus,
+  ChevronDown, ChevronLeft, ChevronRight, MailCheck, Megaphone, Phone, RefreshCw, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
@@ -14,10 +14,10 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { fmtNum, KPI } from '@/data/mock'
+import { fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
-  ALL_COUNTRIES, ALL_SOURCES, ALL_STAGES, SCORE_BANDS,
+  ALL_COUNTRIES, ALL_SOURCES, ALL_STAGES, SCORE_BANDS, getLeadsWithSavedBuyerIntelligence,
   type Lead, type LeadStageEx, type ScoreBand,
 } from '@/components/pages/leads/leads-data'
 import { LeadsTable, type SortKey, type SortState } from '@/components/pages/leads/LeadsTable'
@@ -29,8 +29,6 @@ import { ManualCustomerDialog } from '@/components/pages/leads/ManualCustomerDia
 import { listTask3Leads, normalizeTask3ApiBaseUrl } from '@/lib/search-leads/client'
 import { task3LeadToLead } from '@/components/pages/leads/task3-leads-adapter'
 import { mergePersistedLeads, upsertPersistedLead } from '@/components/pages/leads/persisted-leads'
-import { createWebLeadApi, loadLeadPage } from '@/lib/leads/lead-api'
-import type { LeadDetail, LeadListResponse } from '@aivoya/contracts'
 import {
   LEADS_PAGE_SIZE_OPTIONS, paginateItems, paginationWindow, parseLeadPageSize, type LeadsPageSize,
 } from '@/components/pages/leads/pagination'
@@ -38,12 +36,6 @@ import {
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
 type TabKey = 'pool' | 'all' | 'pending' | 'risk'
-const TABS: readonly { key: TabKey; label: string; count: number; danger?: boolean }[] = [
-  { key: 'pool', label: '线索池', count: KPI.verified.value },
-  { key: 'all', label: '全部客户', count: KPI.discovered.value },
-  { key: 'pending', label: '待验证', count: 1086 },
-  { key: 'risk', label: '高风险', count: 47, danger: true },
-]
 
 const VERIF_FILTERS = [
   { idx: 0, label: '电话核验', icon: Phone },
@@ -74,9 +66,7 @@ function toggleInSet<T>(set: ReadonlySet<T>, v: T): Set<T> {
 
 export default function Leads() {
   const navigate = useNavigate()
-  const [leads, setLeads] = useState<Lead[]>([])
-  const [loadingLeads, setLoadingLeads] = useState(true)
-  const [loadError, setLoadError] = useState<string>()
+  const [leads, setLeads] = useState<Lead[]>(() => getLeadsWithSavedBuyerIntelligence())
   const [tab, setTab] = useState<TabKey>('pool')
   const [search, setSearch] = useState('')
   const [verifReq, setVerifReq] = useState<ReadonlySet<number>>(new Set())
@@ -94,6 +84,7 @@ export default function Leads() {
   const [importOpen, setImportOpen] = useState(false)
   const [manualCustomerOpen, setManualCustomerOpen] = useState(false)
   const [explainerOpen, setExplainerOpen] = useState(true)
+  const [syncingTask3Leads, setSyncingTask3Leads] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<LeadsPageSize>(20)
   const locallyMutatedIdsRef = useRef<Set<string>>(new Set())
@@ -126,31 +117,6 @@ export default function Leads() {
       ignored = true
       controller.abort()
     }
-  }, [])
-
-  useEffect(() => {
-    let active = true
-    const api = createWebLeadApi(import.meta.env.VITE_API_BASE_URL)
-    void loadLeadPage(api, new URLSearchParams(window.location.search)).then((state) => {
-      if (!active) return
-      const loaded = state.page.items.map(officialLeadToUi)
-      if (state.selectedLead) {
-        const selected = officialLeadToUi(state.selectedLead)
-        setLeads([selected, ...loaded.filter(({ id }) => id !== selected.id)])
-        setDrawerLead(selected)
-        setDrawerOpen(true)
-      } else {
-        setLeads(loaded)
-      }
-      if (state.selectedLeadNotFound) setLoadError('未找到这条客户记录，或你没有查看权限。')
-      setLoadingLeads(false)
-    }).catch(() => {
-      if (!active) return
-      setLeads([])
-      setLoadError('暂时无法加载客户库，请稍后重试。')
-      setLoadingLeads(false)
-    })
-    return () => { active = false }
   }, [])
 
   /* ---------- 筛选 + 排序 ---------- */
@@ -194,7 +160,7 @@ export default function Leads() {
 
   const paginated = useMemo(() => paginateItems(filtered, page, pageSize), [filtered, page, pageSize])
   const pageNumbers = useMemo(
-    () => paginationWindow(paginated.currentPage, paginated.totalPages, 5),
+    () => paginationWindow(paginated.currentPage, paginated.totalPages),
     [paginated.currentPage, paginated.totalPages],
   )
 
@@ -298,7 +264,51 @@ export default function Leads() {
     toast.success(`已删除 ${ids.size} 条线索`, { description: '仅影响当前演示视图，30 天内可在回收站恢复' })
   }
 
+  const syncTask3Leads = async () => {
+    if (syncingTask3Leads) return
+    setSyncingTask3Leads(true)
+    try {
+      const response = await listTask3Leads({
+        apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
+      })
+      if (!response.ok) throw new Error(response.error?.message || '真实数据线索同步失败')
+      const incoming = response.leads.map(task3LeadToLead)
+      setLeads((prev) => mergePersistedLeads(prev, incoming, new Set()))
+      toast.success(`已同步 ${incoming.length} 条真实数据线索`, {
+        description: incoming.length > 0 ? '可继续运行三级验证或加入触达活动。' : '当前还没有通过 Task 3 入池的线索。',
+      })
+    } catch (error) {
+      toast.error('同步真实数据失败', {
+        description: error instanceof Error ? error.message : '请确认后端服务已启动',
+      })
+    } finally {
+      setSyncingTask3Leads(false)
+    }
+  }
+
   const selectedLeads = leads.filter((l) => selected.has(l.id))
+  const buyerIntelligenceLeads = leads.filter((lead) => lead.source === '买家情报')
+  const leadStats = useMemo(() => {
+    const fullyVerified = leads.filter((lead) => lead.verification.every((status) => status === 'pass')).length
+    const passedChecks = leads.flatMap((lead) => lead.verification).filter((status) => status === 'pass').length
+    const totalChecks = leads.length * 3
+    const averageCredibility = leads.length === 0
+      ? 0
+      : Math.round(leads.reduce((total, lead) => total + lead.scores.credibility, 0) / leads.length)
+    return {
+      fullyVerified,
+      fullyVerifiedRate: leads.length === 0 ? 0 : (fullyVerified / leads.length) * 100,
+      verificationPassRate: totalChecks === 0 ? 0 : (passedChecks / totalChecks) * 100,
+      averageCredibility,
+      highPriority: leads.filter((lead) => lead.scores.priority >= 80).length,
+    }
+  }, [leads])
+  const tabs = useMemo(() => [
+    { key: 'pool' as const, label: '线索池', count: leads.length },
+    { key: 'all' as const, label: '全部客户', count: leads.length },
+    { key: 'pending' as const, label: '待验证', count: leads.filter((lead) => lead.verification.includes('pending')).length },
+    { key: 'risk' as const, label: '高风险', count: leads.filter((lead) => lead.verification.includes('fail') || lead.stage === '高风险').length, danger: true },
+  ], [leads])
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
@@ -321,7 +331,9 @@ export default function Leads() {
       {/* Section 0 — PageHeader */}
       <PageHeader
         title="线索池"
-        description={loadingLeads ? '正在从 Aivoya 客户库加载…' : `${fmtNum(leads.length)} 条正式客户记录 · 数据按当前企业空间隔离`}
+        description={leads.length === 0
+          ? '暂无真实线索。请从客户搜索、CSV 导入或手动添加开始。'
+          : `${fmtNum(leadStats.fullyVerified)} 条三级验证通过 · 平均线索可信度 ${leadStats.averageCredibility}`}
         actions={
           <>
             <Button variant="outline" onClick={() => setManualCustomerOpen(true)}>
@@ -331,6 +343,10 @@ export default function Leads() {
             <Button variant="outline" onClick={() => setImportOpen(true)}>
               <Upload size={14} />
               导入 CSV
+            </Button>
+            <Button variant="outline" onClick={() => void syncTask3Leads()} disabled={syncingTask3Leads}>
+              <RefreshCw size={14} className={syncingTask3Leads ? 'animate-spin' : undefined} />
+              同步真实数据
             </Button>
             <Button
               variant="outline"
@@ -351,7 +367,35 @@ export default function Leads() {
           </>
         }
       />
-      {loadError && <div className="mb-4 rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body-sm text-danger" role="status">{loadError}</div>}
+
+      {buyerIntelligenceLeads.length > 0 && (
+        <motion.section
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, delay: 0.04, ease: EASE }}
+          className="mb-4 rounded-lg border border-pine-200 bg-white p-4 shadow-card"
+          aria-label="买家情报线索下一步"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-pine-50 text-pine-700">
+              <Sparkles size={18} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-body-sm font-semibold text-sand-900">已保存 {buyerIntelligenceLeads.length} 条买家情报线索</p>
+              <p className="mt-0.5 text-caption text-sand-600">
+                这些线索来自客户搜索，已保留进口证据、推荐角色和触达角度。下一步可补全联系人或进入多渠道触达。
+              </p>
+            </div>
+            <Button variant="outline" className="cursor-pointer border-sand-300 text-sand-700" onClick={() => setSources(new Set(['买家情报']))}>
+              只看买家情报
+            </Button>
+            <Button className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => navigate('/campaigns')}>
+              <Megaphone size={14} />
+              去创建触达
+            </Button>
+          </div>
+        </motion.section>
+      )}
 
       {/* Section 1 — Tabs + 统计条 */}
       <motion.div
@@ -362,7 +406,7 @@ export default function Leads() {
       >
         <div className="flex items-end justify-between gap-4 border-b border-sand-200">
           <div className="flex gap-1" role="tablist" aria-label="线索视图">
-            {TABS.map((t) => {
+            {tabs.map((t) => {
               const active = tab === t.key
               return (
                 <button
@@ -401,10 +445,10 @@ export default function Leads() {
           </div>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-2">
-          <MiniStat label="三级全通过" value={58.2} suffix="%" decimals={1} />
-          <MiniStat label="本周验证通过率" value={KPI.verified.passRate} suffix="%" decimals={1} />
-          <MiniStat label="平均线索可信度" value={74} />
-          <MiniStat label="高优先级（≥80）" value={412} suffix=" 条" />
+          <MiniStat label="三级全通过" value={leadStats.fullyVerifiedRate} suffix="%" decimals={1} />
+          <MiniStat label="验证通过率" value={leadStats.verificationPassRate} suffix="%" decimals={1} />
+          <MiniStat label="平均线索可信度" value={leadStats.averageCredibility} />
+          <MiniStat label="高优先级（≥80）" value={leadStats.highPriority} suffix=" 条" />
         </div>
       </motion.div>
 
@@ -568,8 +612,8 @@ export default function Leads() {
           {filtered.length === 0 ? (
             <EmptyState
               icon={Target}
-              title={loadingLeads ? '正在加载客户库' : '还没有符合条件的线索'}
-              description={loadingLeads ? '正在读取当前企业空间可见的正式客户记录。' : '调整筛选条件，或使用桌面客户端采集并导入目标客户。'}
+              title="还没有符合条件的线索"
+              description="调整筛选条件，或运行一次客户搜索让猎影 Agent 发现更多目标客户"
               actionLabel="去搜索"
               onAction={() => navigate('/search')}
             />
@@ -628,7 +672,9 @@ export default function Leads() {
                   >
                     <ChevronLeft size={14} />
                   </button>
-                  {pageNumbers.map((pageNumber) => (
+                  {pageNumbers.map((pageNumber, index) => pageNumber === 'ellipsis' ? (
+                    <span key={`ellipsis-${index}`} aria-hidden="true" className="flex h-8 min-w-5 items-center justify-center text-caption text-sand-400">…</span>
+                  ) : (
                     <button
                       key={pageNumber}
                       type="button"
@@ -722,46 +768,4 @@ export default function Leads() {
       />
     </motion.div>
   )
-}
-
-function officialLeadToUi(value: LeadListResponse['items'][number] | LeadDetail): Lead {
-  const detail = 'contacts' in value ? value : undefined
-  const email = detail?.contacts.find(({ kind }) => kind === 'email')
-  const phone = detail?.contacts.find(({ kind }) => kind === 'phone')
-  const role = value.companyRoles[0] ?? 'possible_end_user'
-  const contactName = email?.value ? email.value.split('@')[0] ?? '待补全' : '待补全'
-  return {
-    id: value.id,
-    company: value.displayName,
-    country: value.country ?? '未知',
-    countryIso: value.country ?? '--',
-    role: roleLabel(role),
-    contact: { name: contactName, title: '公开联系人' },
-    verification: [phone ? 'pass' : 'pending', email ? 'pass' : 'pending', 'pending'],
-    scores: {
-      credibility: Math.min(100, 45 + value.evidenceCount * 4),
-      maturity: Math.min(100, 35 + value.contactCount * 8),
-      priority: Math.min(100, 50 + value.sourceCount * 5 + value.contactCount * 5),
-    },
-    stage: value.contactCount > 0 ? '已验证' : '新发现',
-    source: '搜索',
-    lastActivity: `更新于 ${new Date(value.updatedAt).toLocaleDateString('zh-CN')}`,
-    phone: phone ? {
-      number: phone.value, status: '已采集', region: [value.city, value.country].filter(Boolean).join(', '),
-      lineType: '公开号码', verifiedAt: value.updatedAt.slice(0, 10),
-    } : null,
-    email: email ? { address: email.value, format: true, mx: false, smtp: false, risk: '低', disposable: false } : null,
-    customs: null,
-    nextReview: value.updatedAt.slice(0, 10),
-    intentProducts: [],
-    timeline: detail?.sources.slice(0, 5).map(({ collectedAt, provider }) => ({
-      date: collectedAt.slice(5, 10), text: `桌面客户端采集 · ${provider}`,
-    })) ?? [{ date: value.updatedAt.slice(5, 10), text: '已导入 Aivoya 客户库', current: true }],
-    aiInsight: detail?.description ?? `该客户由桌面采集客户端导入，保留 ${value.sourceCount} 个来源和 ${value.evidenceCount} 条字段证据。`,
-    dealProbability: Math.min(60, 8 + value.contactCount * 6 + value.sourceCount * 2),
-  }
-}
-
-function roleLabel(value: string): string {
-  return ({ buyer: '采购商', distributor: '经销商', brand_owner: '品牌方', manufacturer: '制造商', service_provider: '服务商', possible_end_user: '潜在终端用户' } as Record<string, string>)[value] ?? value
 }

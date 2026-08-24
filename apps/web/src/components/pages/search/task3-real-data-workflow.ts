@@ -1,7 +1,7 @@
 import type { Task3LeadInput } from "@/lib/search-leads/client"
 import type { Customer } from "@/data/mock"
 import { publicProviderLabels, redactProviderNameList, redactProviderNames } from "@/lib/user-facing-provider-labels"
-import type { ResultProfile, SearchStrategy } from "./data"
+import { buildStrategy, type ResultProfile, type SearchStrategy } from "./data"
 import type { BuyerDossierQueryGroup, BuyerDossierViewModel } from "./buyer-workflow-adapter"
 
 export interface Task3DisplayResult {
@@ -93,6 +93,54 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     },
     dataSources: arrayOfStrings(intelligence.dataSources),
   }
+}
+
+/**
+ * V2 returns resolved companies as a deliberately smaller flat contract.  Convert
+ * it at the display boundary so the map, list, drawer and lead actions share the
+ * same row model as V1.
+ */
+export function v2ShadowResultToTask3DisplayResult(value: unknown): Task3DisplayResult {
+  const company = recordValue(value)
+  const contacts = Array.isArray(company.contacts) ? company.contacts : []
+  const contact = recordValue(contacts[0])
+  const confidence = finiteNumberValue(company.identityConfidence)
+  const score = Math.round(Math.max(0, Math.min(1, confidence)) * 100)
+  const companyName = stringValue(company.name) || "未命名公司"
+
+  return task3SearchResultToDisplayResult({
+    id: stringValue(company.id) || `v2-${companyName}`,
+    company: {
+      name: companyName,
+      domain: stringValue(company.domain),
+      country: stringValue(company.country),
+      city: stringValue(company.city),
+      state: stringValue(company.state),
+    },
+    contact: {
+      fullName: stringValue(contact.fullName) || stringValue(contact.name),
+      title: stringValue(contact.title),
+      email: stringValue(contact.email),
+      phone: stringValue(contact.phone),
+      linkedinUrl: stringValue(contact.linkedinUrl),
+    },
+    scores: {
+      credibility: score,
+      maturity: score,
+      priority: score,
+      reasons: ["V2 已完成公司去重与身份核验"],
+    },
+    intelligence: {
+      fitSummary: `${companyName} 已由 V2 买家发现流程匹配，建议继续核验采购角色与触达渠道。`,
+      buyingLikelihood: confidence >= 0.9 ? "中" : "待确认",
+      whyMatches: ["公司身份已解析"],
+      evidenceSummary: ["V2 买家发现流程已返回该公司。"],
+      whoToContact: stringValue(contact.title) || "采购 / 负责人",
+      outreachAngle: `建议以产品目录、样品、MOQ 和交期切入 ${companyName} 的采购负责人。`,
+      drafts: {},
+      dataSources: ["v2"],
+    },
+  })
 }
 
 export function task3DisplayResultToLeadInput(row: Task3DisplayResult): Task3LeadInput {
@@ -443,11 +491,15 @@ export function task3DisplayResultsToSearchStrategy(input: {
   results: readonly Task3DisplayResult[]
 }): SearchStrategy {
   const first = input.results[0]
+  const requestedRegion = buildStrategy(input.query).region
   return {
     industry: input.query,
     role: first?.title || first?.whoToContact || "采购 / 负责人",
     scale: "按真实供应商数据和联系人可达性筛选",
-    region: first?.country || "目标市场",
+    // Keep the market requested by the user. Search results are often only
+    // geo-coded to a country, which otherwise turns a city query into a
+    // country-level map and loses the intended focus.
+    region: requestedRegion === "目标市场" ? first?.country || "目标市场" : requestedRegion,
     keywordsDe: [],
     keywordsEn: input.query.split(/[,，]/).map((item) => item.trim()).filter(Boolean),
     qualifier: "买家信号 + 企业资料核验 + 联系人补全 + AI 解读",
@@ -467,6 +519,12 @@ function stringValue(value: unknown): string {
 
 function numberValue(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0
+}
+
+function finiteNumberValue(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value
+  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value)
+  return 0
 }
 
 function arrayOfStrings(value: unknown): string[] {

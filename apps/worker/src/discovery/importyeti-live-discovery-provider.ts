@@ -66,11 +66,16 @@ export class ImportYetiLiveDiscoveryProvider implements BuyerDiscoveryProviderPo
         const response = await fetchImportYeti(configuration, url, signal)
         return {
           response,
-          payload: response.ok ? await readImportYetiJson(response, configuration.apiKey) : undefined,
+          payload: await readImportYetiJson(response, configuration.apiKey),
         }
       },
     })
-    if (!response.ok) throw statusError('importyeti', response.status)
+    if (!response.ok) {
+      if (response.status === 403 && isCreditExhaustion(payload)) {
+        throw providerError('PROVIDER_CREDIT_EXHAUSTED', false)
+      }
+      throw statusError('importyeti', response.status)
+    }
     if (response.status === 202 || hasPendingStatus(payload)) {
       throw providerError('PROVIDER_RESPONSE_INVALID', false)
     }
@@ -178,6 +183,15 @@ async function readImportYetiJson(response: Response, apiKey: string): Promise<u
 function hasPendingStatus(payload: unknown): boolean {
   if (!isPlainRecord(payload) || typeof payload.status !== 'string') return false
   return ['pending', 'processing', 'in_progress'].includes(payload.status.toLowerCase())
+}
+
+function isCreditExhaustion(payload: unknown): boolean {
+  if (!isPlainRecord(payload)) return false
+  const text = Object.values(payload)
+    .filter((value): value is string => typeof value === 'string')
+    .join(' ')
+    .toLowerCase()
+  return text.includes('not enough credits') || text.includes('insufficient credits')
 }
 
 function statusError(providerId: 'importyeti', statusCode: number): LiveDiscoveryProviderError {

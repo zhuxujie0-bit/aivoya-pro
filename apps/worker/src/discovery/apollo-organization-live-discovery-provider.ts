@@ -48,7 +48,20 @@ function hasCredentialKey(value: unknown): boolean {
 }
 function normalizeOrganizations(value: unknown): { organizations: Array<Record<string, unknown>>; credits?: number } {
   if (!plain(value) || !Array.isArray(value.organizations)) throw error('PROVIDER_RESPONSE_INVALID', false)
-  return { organizations: value.organizations.filter(plain).map((item) => ({ id: item.id, name: item.name, website_url: item.website_url, primary_domain: item.primary_domain, city: item.city, state: item.state, country: item.country })), ...(typeof value.credits === 'number' ? { credits: value.credits } : {}) }
+  return {
+    organizations: value.organizations.filter(plain).map((item) => Object.fromEntries(
+      Object.entries({
+        id: item.id,
+        name: item.name,
+        website_url: item.website_url,
+        primary_domain: item.primary_domain,
+        city: item.city,
+        state: item.state,
+        country: item.country,
+      }).filter(([, field]) => field !== undefined),
+    )),
+    ...(typeof value.credits === 'number' ? { credits: value.credits } : {}),
+  }
 }
 function error(code: LiveDiscoveryProviderErrorCode, retryable: boolean) { return new LiveDiscoveryProviderError({ code, providerId: 'apollo_organizations', retryable }) }
 function plain(value: unknown): value is Record<string, unknown> { return typeof value === 'object' && value !== null && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null) }

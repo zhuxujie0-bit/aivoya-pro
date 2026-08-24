@@ -17,14 +17,8 @@ export function paginateSearchResults<T>(items: readonly T[], page: number) {
   }
 }
 
-export function searchResultPageWindow(currentPage: number, totalPages: number, maxButtons = 5): number[] {
-  const safeTotal = Math.max(1, totalPages)
-  const safeMax = Math.max(1, maxButtons)
-  const half = Math.floor(safeMax / 2)
-  const start = Math.max(1, Math.min(currentPage - half, safeTotal - safeMax + 1))
-  const end = Math.min(safeTotal, start + safeMax - 1)
-
-  return Array.from({ length: end - start + 1 }, (_, index) => start + index)
+export function searchResultPageWindow(currentPage: number, totalPages: number): PaginationWindowItem[] {
+  return anchoredPaginationWindow(currentPage, totalPages)
 }
 
 export function unsavedSearchResultIds(
@@ -36,3 +30,4 @@ export function unsavedSearchResultIds(
     .filter((item) => !savedIds?.has(item.id) && !locallyAddedIds[item.id])
     .map((item) => item.id)
 }
+import { anchoredPaginationWindow, type PaginationWindowItem } from '@/components/ui/pagination-window'

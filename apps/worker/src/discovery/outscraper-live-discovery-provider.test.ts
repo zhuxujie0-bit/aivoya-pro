@@ -50,6 +50,7 @@ describe('OutscraperLiveDiscoveryProvider durable submission', () => {
     },
   )
 
+
   it('reserves before one exact async submission and records a successful remote id', async () => {
     const harness = stateHarness()
     const payload = { id: 'remote-1', status: 'Success', data: [{ place_id: 'place-1' }] }

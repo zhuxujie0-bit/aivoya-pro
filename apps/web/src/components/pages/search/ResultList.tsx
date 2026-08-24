@@ -464,7 +464,9 @@ export function ResultList({
             <ChevronLeft size={13} />
             上一页
           </Button>
-          {pageNumbers.map((pageNumber) => (
+          {pageNumbers.map((pageNumber, index) => pageNumber === 'ellipsis' ? (
+            <span key={`ellipsis-${index}`} aria-hidden="true" className="flex h-8 min-w-5 items-center justify-center text-caption text-sand-400">…</span>
+          ) : (
             <button
               key={pageNumber}
               type="button"

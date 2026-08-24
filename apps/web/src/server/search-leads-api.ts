@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 import { buyerSearchStrategySchema } from "@aivoya/contracts"
 import type { ProviderErrorCategory } from "../lib/buyer-intelligence/contracts"
@@ -11,6 +11,7 @@ import {
 } from "./search-orchestration-shadow-service"
 
 export interface SearchLeadsServerEnv {
+  NODE_ENV?: string
   TRADE_DATA_PROVIDER?: string
   IMPORTYETI_API_KEY?: string
   IMPORTYETI_BASE_URL?: string
@@ -37,6 +38,8 @@ export interface SearchLeadsServerEnv {
   SEARCH_ORCHESTRATION_V2_TELEMETRY?: string
   SEARCH_ORCHESTRATION_V2_WORKER_URL?: string
   SEARCH_ORCHESTRATION_V2_WORKER_TOKEN?: string
+  SEARCH_ORCHESTRATION_V2_LOCAL_RUNNER?: string
+  SEARCH_ORCHESTRATION_V2_DATA_MODE?: string
 }
 
 export type SearchLeadsFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
@@ -44,6 +47,8 @@ export type SearchLeadsFetch = (input: RequestInfo | URL, init?: RequestInit) =>
 // v5 invalidates cached result sets created before local discovery expanded
 // beyond the strict qualified pool.
 const SEARCH_CACHE_VERSION = "task3-provider-chain-v5"
+const SHARED_SEARCH_CACHE_VERSION = "shared-search-v2"
+const SHARED_SEARCH_CACHE_TTL_MS = 1000 * 60 * 60 * 24 * 30
 const MANUAL_CUSTOMER_LICENSE = "User provided business contact; tenant is responsible for source permission."
 
 export interface SearchLeadsServerContext {
@@ -52,8 +57,44 @@ export interface SearchLeadsServerContext {
   fetch?: SearchLeadsFetch
   now: () => string
   repository: SearchLeadsRepository
+  /**
+   * Internal provider-result cache, deliberately separate from tenant-owned
+   * leads and CRM state. Runtime composition supplies one shared instance.
+   */
+  sharedSearchRepository?: SearchLeadsRepository
   marketSearchStrategyRepository?: MarketSearchStrategyRepository
   shadowService?: SearchOrchestrationShadowService
+  shadowDiagnostics?: SearchOrchestrationShadowDiagnosticsReader
+}
+
+/**
+ * Safe, tenant-scoped V2 diagnostic data intended for the read-only API.
+ * This deliberately excludes credentials, authorization headers, request
+ * envelopes, and all raw provider payloads.
+ */
+export interface SearchOrchestrationShadowDiagnostics {
+  dataMode: "replay" | "live"
+  phase: string
+  providerCounts: readonly {
+    providerId: string
+    raw: number
+    unique: number
+    rejected: number
+    enriched: number
+    failed: number
+  }[]
+  tierCounts: Readonly<Record<string, number>>
+  warnings: readonly string[]
+  summary: {
+    legacyResultCount: number
+    v2ResultCount: number
+  }
+  results?: readonly Record<string, unknown>[]
+}
+
+/** Worker-owned diagnostics access is always keyed to the authenticated tenant and legacy job. */
+export interface SearchOrchestrationShadowDiagnosticsReader {
+  getShadowDiagnostics(input: { tenantId: string; jobId: string }): Promise<SearchOrchestrationShadowDiagnostics | null>
 }
 
 export type LeadStage = "new" | "verified" | "qualified" | "in_campaign" | "disqualified"
@@ -631,8 +672,10 @@ export function createSearchLeadsServerContext(input: {
   fetch?: SearchLeadsFetch
   now?: () => string
   repository?: SearchLeadsRepository
+  sharedSearchRepository?: SearchLeadsRepository
   marketSearchStrategyRepository?: MarketSearchStrategyRepository
   shadowService?: SearchOrchestrationShadowService
+  shadowDiagnostics?: SearchOrchestrationShadowDiagnosticsReader
 } = {}): SearchLeadsServerContext {
   return {
     actor: input.actor ?? { tenantId: "default", userId: "development-user", role: "sales" },
@@ -640,8 +683,10 @@ export function createSearchLeadsServerContext(input: {
     fetch: input.fetch ?? defaultFetch(),
     now: input.now ?? (() => new Date().toISOString()),
     repository: input.repository ?? createInMemorySearchLeadsRepository(),
+    sharedSearchRepository: input.sharedSearchRepository,
     marketSearchStrategyRepository: input.marketSearchStrategyRepository,
     shadowService: input.shadowService ?? createSearchOrchestrationShadowService({ env: input.env ?? {} }),
+    shadowDiagnostics: input.shadowDiagnostics,
   }
 }
 
@@ -661,6 +706,10 @@ export async function handleSearchLeadsApiRequest(
   }
   if (path === "/api/v1/search-jobs/strategy-handoff") {
     return requireMethod(request, "POST") ?? handleStrategyHandoff(request, context)
+  }
+  const shadowDiagnosticsMatch = path.match(/^\/api\/v1\/search-jobs\/([^/]+)\/v2-shadow$/)
+  if (shadowDiagnosticsMatch) {
+    return requireMethod(request, "GET") ?? handleShadowDiagnostics(shadowDiagnosticsMatch[1], context)
   }
   if (path === "/api/v1/search-contacts/reveal") {
     return requireMethod(request, "POST") ?? handleRevealSearchContact(request, context)
@@ -709,6 +758,17 @@ export async function handleSearchLeadsApiRequest(
   }, 404)
 }
 
+async function handleShadowDiagnostics(jobId: string, context: SearchLeadsServerContext): Promise<Response> {
+  if (!context.shadowDiagnostics) return jsonResponse({ ok: false, error: { code: "unavailable", message: "V2 diagnostics unavailable" } }, 503)
+  try {
+    const diagnostics = await context.shadowDiagnostics.getShadowDiagnostics({ tenantId: context.actor.tenantId, jobId })
+    if (!diagnostics) return jsonResponse({ ok: false, error: { code: "not_found", message: "V2 diagnostics not found" } }, 404)
+    return jsonResponse({ ok: true, data: diagnostics })
+  } catch {
+    return jsonResponse({ ok: false, error: { code: "unavailable", message: "V2 diagnostics unavailable" } }, 503)
+  }
+}
+
 async function handleStrategyHandoff(request: Request, context: SearchLeadsServerContext): Promise<Response> {
   if (!context.marketSearchStrategyRepository) return jsonResponse({ ok: false, error: providerError("task3", "missing_config", "Market search strategy persistence is required for strategy handoff.", false) }, 503)
   const body = recordValue(await readJsonBody(request))
@@ -755,7 +815,6 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     const existing = await context.repository.getJob(existingJobId)
     if (existing) {
       const results = await context.repository.getResults(existing.id)
-      scheduleSearchOrchestrationShadow(context, existing, parsed.input, results)
       return jsonResponse({ ok: true, job: { ...existing, cacheState: "idempotency_hit" }, results }, 200)
     }
   }
@@ -777,9 +836,38 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
         searchJobId: cached.id,
         now: context.now(),
       }))
-      scheduleSearchOrchestrationShadow(context, cached, parsed.input, results)
       return jsonResponse({ ok: true, job: { ...cached, cacheState: "search_cache_hit" }, results }, 200)
     }
+  }
+
+  const sharedCacheKey = sharedSearchCacheKey(parsed.input)
+  const shared = await loadFreshSharedSearch(context, sharedCacheKey, parsed.input.limit)
+  if (shared) {
+    const jobId = `search-job-${stableHash(`${parsed.input.query}:${idempotencyKey}`)}`
+    const job: SearchJobRecord = {
+      id: jobId,
+      query: parsed.input,
+      status: "completed",
+      cacheState: "search_cache_hit",
+      resultCount: shared.results.length,
+      sourceIds: shared.job.sourceIds,
+      createdAt: context.now(),
+      completedAt: context.now(),
+    }
+    await context.repository.saveJob(job, shared.results)
+    await context.repository.saveCacheKey(cacheKey, job.id)
+    await context.repository.saveIdempotencyKey(idempotencyKey, job.id)
+    await context.repository.appendUsage(usageEntry({
+      providerId: "shared-search-cache",
+      operation: "reused_provider_results",
+      status: "cached",
+      cachedCallCount: 1,
+      newCallCount: 0,
+      requestId: idempotencyKey,
+      searchJobId: job.id,
+      now: context.now(),
+    }))
+    return jsonResponse({ ok: true, job, results: shared.results }, 200)
   }
 
   const discoveryProvider = createCompanyDiscoveryProvider(context, parsed.input)
@@ -1083,6 +1171,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     await context.repository.saveJob(job, results)
     await context.repository.saveCacheKey(cacheKey, job.id)
     await context.repository.saveIdempotencyKey(idempotencyKey, job.id)
+    await saveSharedSearch(context, sharedCacheKey, job, results)
 
     // V2 sees finalized legacy data only. Its background work is never awaited
     // and cannot modify the legacy response, cache, or persisted records.
@@ -2405,6 +2494,100 @@ function canonicalSearchInput(input: SearchJobInput): SearchJobInput {
     country: normalizeName(input.country ?? ""),
     buyerType: normalizeName(input.buyerType ?? ""),
   }
+}
+
+const SEARCH_REUSE_FILLER_WORDS = new Set([
+  "a", "an", "and", "are", "business", "businesses", "company", "companies",
+  "for", "from", "in", "located", "near", "of", "the", "to", "with",
+])
+
+const SEARCH_REUSE_BUYER_ROLES = new Set([
+  "brand", "dealer", "distributor", "importer", "manufacturer", "retailer",
+  "supplier", "wholesaler",
+])
+
+const SEARCH_REUSE_ROLE_VARIANTS: Readonly<Record<string, string>> = {
+  distribution: "distributor",
+  importing: "importer",
+  importation: "importer",
+  manufacturing: "manufacturer",
+  retail: "retailer",
+  supply: "supplier",
+  wholesale: "wholesaler",
+}
+
+export function sharedSearchCacheKey(input: SearchJobInput): string {
+  const tokens = normalizeName(input.query)
+    .split(/[^a-z0-9]+/)
+    .map(normalizeSearchReuseToken)
+    .filter(Boolean)
+  const buyerRoles = uniqueStrings(tokens.filter((token) => SEARCH_REUSE_BUYER_ROLES.has(token))).sort()
+  const terms = uniqueStrings(tokens.filter((token) =>
+    !SEARCH_REUSE_FILLER_WORDS.has(token) && !SEARCH_REUSE_BUYER_ROLES.has(token),
+  )).sort()
+  return `search:${SHARED_SEARCH_CACHE_VERSION}:${sha256Hex(JSON.stringify({
+    terms,
+    buyerRoles,
+    detailLevel: input.detailLevel ?? "",
+    location: normalizeName(input.location ?? ""),
+    radiusMiles: input.radiusMiles ?? null,
+    country: normalizeName(input.country ?? ""),
+    buyerType: normalizeName(input.buyerType ?? ""),
+  }))}`
+}
+
+function sha256Hex(value: string): string {
+  return createHash("sha256").update(value).digest("hex")
+}
+
+function normalizeSearchReuseToken(token: string): string {
+  const singular = token.endsWith("ies") && token.length > 4
+    ? `${token.slice(0, -3)}y`
+    : token.endsWith("s") && !token.endsWith("ss") && token.length > 3
+      ? token.slice(0, -1)
+      : token
+  return SEARCH_REUSE_ROLE_VARIANTS[singular] ?? singular
+}
+
+async function loadFreshSharedSearch(
+  context: SearchLeadsServerContext,
+  cacheKey: string,
+  requestedLimit: number,
+): Promise<{ job: SearchJobRecord; results: SearchLeadResult[] } | null> {
+  const repository = context.sharedSearchRepository
+  if (!repository) return null
+  const jobId = await repository.getJobIdByCacheKey(cacheKey)
+  if (!jobId) return null
+  const job = await repository.getJob(jobId)
+  if (!job || job.status !== "completed" || !isFreshSharedSearch(job, context.now())) return null
+  const results = await repository.getResults(job.id)
+  if (results.length < requestedLimit) return null
+  return { job, results: results.slice(0, requestedLimit) }
+}
+
+function isFreshSharedSearch(job: SearchJobRecord, now: string): boolean {
+  const savedAt = Date.parse(job.completedAt ?? job.createdAt)
+  const current = Date.parse(now)
+  return Number.isFinite(savedAt)
+    && Number.isFinite(current)
+    && current >= savedAt
+    && current - savedAt <= SHARED_SEARCH_CACHE_TTL_MS
+}
+
+async function saveSharedSearch(
+  context: SearchLeadsServerContext,
+  cacheKey: string,
+  sourceJob: SearchJobRecord,
+  results: SearchLeadResult[],
+): Promise<void> {
+  const repository = context.sharedSearchRepository
+  if (!repository || results.length === 0) return
+  const job: SearchJobRecord = {
+    ...sourceJob,
+    id: `shared-search-job-${stableHash(cacheKey)}`,
+  }
+  await repository.saveJob(job, results)
+  await repository.saveCacheKey(cacheKey, job.id)
 }
 
 function buildMapsQuery(input: SearchJobInput): string {

@@ -8,9 +8,123 @@ function apiRequest(path: string, init: RequestInit = {}) {
 }
 
 describe("Task 3 search leads runtime", () => {
+  it("composes the local V2 runner only for complete development loopback configuration", async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("/v1/search-orchestration/shadow/run")) return new Response(JSON.stringify({ handle: "run-local-1", companies: [], providerOutcomes: [], tradeSnapshots: [] }), { status: 200 })
+      if (url.includes("/v1/search-orchestration/shadow/persist")) return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      return new Response(JSON.stringify({ data: [[]] }), { status: 200 })
+    })
+    const runtime = createSearchLeadsRuntime({
+      repositoryFactory: createInMemorySearchLeadsRepositoryFactory(),
+      env: {
+        NODE_ENV: "development",
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "test-only",
+        SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+        SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+        SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+        SEARCH_ORCHESTRATION_V2_LOCAL_RUNNER: "true",
+        SEARCH_ORCHESTRATION_V2_WORKER_URL: "http://127.0.0.1:8787",
+        SEARCH_ORCHESTRATION_V2_WORKER_TOKEN: "local-test-token",
+      },
+      fetch,
+    })
+
+    const response = await runtime.handle(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "tire businesses in Chicago", limit: 2 }),
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(response.status).toBe(201)
+    expect(fetch.mock.calls.map(([input]) => String(input))).toEqual(expect.arrayContaining([
+      expect.stringContaining("127.0.0.1:8787/v1/search-orchestration/shadow/run"),
+      expect.stringContaining("127.0.0.1:8787/v1/search-orchestration/shadow/persist"),
+    ]))
+  })
+
+  it("does not compose the local V2 runner for remote worker configuration", async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      void input
+      return new Response(JSON.stringify({ data: [[]] }), { status: 200 })
+    })
+    const runtime = createSearchLeadsRuntime({
+      repositoryFactory: createInMemorySearchLeadsRepositoryFactory(),
+      env: {
+        NODE_ENV: "development",
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "test-only",
+        SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+        SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+        SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+        SEARCH_ORCHESTRATION_V2_LOCAL_RUNNER: "true",
+        SEARCH_ORCHESTRATION_V2_WORKER_URL: "https://worker.test",
+        SEARCH_ORCHESTRATION_V2_WORKER_TOKEN: "local-test-token",
+      },
+      fetch,
+    })
+
+    const response = await runtime.handle(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "tire businesses in Chicago", limit: 2 }),
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(response.status).toBe(201)
+    expect(fetch.mock.calls.map(([input]) => String(input))).not.toEqual(expect.arrayContaining([
+      expect.stringContaining("search-orchestration/shadow/run"),
+      expect.stringContaining("search-orchestration/shadow/persist"),
+    ]))
+  })
+
+  it("keeps the legacy response byte-for-byte unchanged when the local runner succeeds or fails", async () => {
+    const environment = {
+      NODE_ENV: "development",
+      LEAD_SEARCH_PROVIDER: "outscraper",
+      OUTSCRAPER_API_KEY: "test-only",
+      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+      SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+      SEARCH_ORCHESTRATION_V2_LOCAL_RUNNER: "true",
+      SEARCH_ORCHESTRATION_V2_WORKER_URL: "http://127.0.0.1:8787",
+      SEARCH_ORCHESTRATION_V2_WORKER_TOKEN: "local-test-token",
+    }
+    const responseFor = async (workerStatus?: number) => {
+      const runtime = createSearchLeadsRuntime({
+        repositoryFactory: createInMemorySearchLeadsRepositoryFactory(),
+        env: environment,
+        now: () => "2026-08-21T00:00:00.000Z",
+        fetch: async (input) => {
+          if (String(input).includes("/v1/search-orchestration/shadow/run")) {
+            return workerStatus
+              ? new Response(JSON.stringify({ error: "unavailable" }), { status: workerStatus })
+              : new Response(JSON.stringify({ handle: "run-local-1", companies: [], providerOutcomes: [], tradeSnapshots: [] }), { status: 200 })
+          }
+          if (String(input).includes("/v1/search-orchestration/shadow/persist")) return new Response(JSON.stringify({ ok: true }), { status: 200 })
+          return new Response(JSON.stringify({ data: [[]] }), { status: 200 })
+        },
+      })
+      const response = await runtime.handle(apiRequest("/api/v1/search-jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Idempotency-Key": "runtime-local-invariance" },
+        body: JSON.stringify({ query: "tire businesses in Chicago", limit: 2 }),
+      }))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      return { status: response.status, body: await response.text() }
+    }
+
+    const baseline = await responseFor()
+    expect(await responseFor()).toEqual(baseline)
+    expect(await responseFor(503)).toEqual(baseline)
+  })
+
   it("injects the configured V2 runner so enabled legacy requests dispatch shadow work", async () => {
     const run = vi.fn(async () => undefined)
     const runtime = createSearchLeadsRuntime({
+      repositoryFactory: createInMemorySearchLeadsRepositoryFactory(),
       env: {
         LEAD_SEARCH_PROVIDER: "outscraper",
         OUTSCRAPER_API_KEY: "test-only",
@@ -44,6 +158,7 @@ describe("Task 3 search leads runtime", () => {
       return new Response(JSON.stringify({ data: [[]] }), { status: 200 })
     })
     const runtime = createSearchLeadsRuntime({
+      repositoryFactory: createInMemorySearchLeadsRepositoryFactory(),
       env: { LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "test-only", SEARCH_ORCHESTRATION_V2_SHADOW: "true", SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true", SEARCH_ORCHESTRATION_V2_TELEMETRY: "true", SEARCH_ORCHESTRATION_V2_WORKER_URL: "https://worker.test" },
       fetch,
     })
@@ -67,6 +182,7 @@ describe("Task 3 search leads runtime", () => {
 
   it("keeps imported leads available across API requests", async () => {
     const runtime = createSearchLeadsRuntime({
+      repositoryFactory: createInMemorySearchLeadsRepositoryFactory(),
       now: () => "2026-07-22T08:00:00.000Z",
     })
 
@@ -124,6 +240,50 @@ describe("Task 3 search leads runtime", () => {
 
     expect((await tenantAResponse.json() as { leads: unknown[] }).leads).toHaveLength(1)
     expect((await tenantBResponse.json() as { leads: unknown[] }).leads).toEqual([])
+  })
+
+  it("shares cached provider results across resolved tenants", async () => {
+    const repositoryFactory = createInMemorySearchLeadsRepositoryFactory()
+    const fetch = vi.fn(async () => new Response(JSON.stringify({
+      data: [[{
+        place_id: "maps-shared-1",
+        name: "Little Rock HVAC Supply",
+        full_address: "1200 Industrial Dr, Little Rock, AR 72201, United States",
+        city: "Little Rock",
+        state: "Arkansas",
+        country: "United States",
+        site: "https://littlerockhvacsupply.example",
+        type: "HVAC distributor",
+      }]],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const runtime = createSearchLeadsRuntime({
+      repositoryFactory,
+      env: { LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "test-only" },
+      fetch,
+      now: () => "2026-08-24T04:00:00.000Z",
+      actorResolver: {
+        async resolve(request) {
+          const tenantId = request.headers.get("x-tenant") ?? "tenant-a"
+          return { tenantId, userId: `sales-${tenantId}`, role: "sales" as const }
+        },
+      },
+    })
+    const request = (tenantId: string, query: string) => runtime.handle(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": `${tenantId}-${query}`,
+        "x-tenant": tenantId,
+      },
+      body: JSON.stringify({ query, limit: 1 }),
+    }))
+
+    const first = await request("tenant-a", "HVAC distributors in Little Rock Arkansas")
+    const reused = await request("tenant-b", "Little Rock Arkansas HVAC distributor")
+
+    expect(first.status).toBe(201)
+    expect(reused.status).toBe(200)
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 
   it("sanitizes actor-resolution rejection before selecting a repository", async () => {

@@ -2,11 +2,14 @@ import { describe, expect, it, vi } from "vitest"
 
 import {
   createInMemorySearchLeadsRepository,
+  createInMemorySearchLeadsRepositoryFactory,
   createSearchLeadsServerContext,
   handleSearchLeadsApiRequest,
   ManualCustomerIdentityAmbiguityError,
+  sharedSearchCacheKey,
 } from "./search-leads-api"
 import type { SaveManualCustomerInput, SearchLeadsFetch } from "./search-leads-api"
+import { createSearchOrchestrationShadowService } from "./search-orchestration-shadow-service"
 
 function apiRequest(path: string, init: RequestInit = {}) {
   return new Request(`https://aivoya.test${path}`, init)
@@ -23,6 +26,33 @@ function withoutVolatileRecordTimestamps(value: unknown): unknown {
     .filter(([key]) => key !== "createdAt" && key !== "updatedAt")
     .map(([key, item]) => [key, withoutVolatileRecordTimestamps(item)]))
 }
+
+describe("shared search cache identity", () => {
+  it("uses a SHA-256 semantic key while preserving equivalent-query reuse", () => {
+    const distributor = sharedSearchCacheKey({
+      query: "HVAC distributors located in Little Rock Arkansas",
+      limit: 20,
+      country: "United States",
+      location: "Little Rock, Arkansas",
+    })
+    const distribution = sharedSearchCacheKey({
+      query: "Little Rock Arkansas HVAC distribution companies",
+      limit: 20,
+      country: "United States",
+      location: "Little Rock, Arkansas",
+    })
+    const differentProduct = sharedSearchCacheKey({
+      query: "commercial cleaning distributors in Little Rock Arkansas",
+      limit: 20,
+      country: "United States",
+      location: "Little Rock, Arkansas",
+    })
+
+    expect(distributor).toMatch(/^search:shared-search-v2:[a-f0-9]{64}$/)
+    expect(distribution).toBe(distributor)
+    expect(differentProduct).not.toBe(distributor)
+  })
+})
 
 function outscraperResponse() {
   return {
@@ -517,6 +547,145 @@ describe("manual customer creation", () => {
 })
 
 describe("search orchestration shadow bridge", () => {
+  it("reuses a fresh semantically equivalent search from another tenant without invoking providers", async () => {
+    const repositories = createInMemorySearchLeadsRepositoryFactory()
+    const sharedSearchRepository = repositories.forTenant("__shared_search_cache__")
+    const fetch = vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }))
+    const schedule = vi.fn()
+    const env = {
+      LEAD_SEARCH_PROVIDER: "outscraper",
+      OUTSCRAPER_API_KEY: "test-only",
+      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+      SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+    }
+    const request = (query: string, idempotencyKey: string) => apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify({ query, limit: 1 }),
+    })
+
+    const first = await handleSearchLeadsApiRequest(
+      request("HVAC distributors in Little Rock Arkansas", "tenant-a-hvac"),
+      createSearchLeadsServerContext({
+        actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" },
+        repository: repositories.forTenant("tenant-a"),
+        sharedSearchRepository,
+        env,
+        fetch,
+        now: () => "2026-08-24T04:00:00.000Z",
+        shadowService: { schedule },
+      }),
+    )
+    const reused = await handleSearchLeadsApiRequest(
+      request("Little Rock Arkansas HVAC distribution companies", "tenant-b-hvac"),
+      createSearchLeadsServerContext({
+        actor: { tenantId: "tenant-b", userId: "sales-b", role: "sales" },
+        repository: repositories.forTenant("tenant-b"),
+        sharedSearchRepository,
+        env,
+        fetch,
+        now: () => "2026-08-24T04:05:00.000Z",
+        shadowService: { schedule },
+      }),
+    )
+
+    expect(first.status).toBe(201)
+    expect((await readJson(first)).results).toHaveLength(1)
+    expect(reused.status).toBe(200)
+    expect((await readJson(reused)).job).toMatchObject({ cacheState: "search_cache_hit", resultCount: 1 })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(schedule).toHaveBeenCalledTimes(1)
+    expect(await repositories.forTenant("tenant-b").listUsage()).toEqual([
+      expect.objectContaining({ providerId: "shared-search-cache", cachedCallCount: 1, newCallCount: 0 }),
+    ])
+  })
+
+  it.each([
+    ["has no flags", {}, true, false, false, 0, 0],
+    ["has partial flags", {
+      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+    }, true, false, false, 0, 0],
+    ["has no runner", {
+      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+      SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+    }, false, false, false, 0, 0],
+    ["has a planner failure", {
+      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+      SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+    }, true, true, false, 0, 1],
+    ["has a runner rejection", {
+      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+      SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+    }, true, false, true, 1, 1],
+    ["has a runner success", {
+      SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+      SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+    }, true, false, false, 1, 0],
+  ])("keeps response bytes and legacy provider calls unchanged when shadow %s", async (
+    _label,
+    shadowEnv,
+    hasRunner,
+    plannerFails,
+    runnerRejects,
+    expectedRunnerCalls,
+    expectedFailures,
+  ) => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-08-20T08:00:00.000Z"))
+    const legacyFetch = vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }))
+    const shadowedFetch = vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }))
+    const request = () => apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "shadow-byte-equivalence" },
+      body: JSON.stringify({ query: "HVAC distributors in Little Rock Arkansas", limit: 2 }),
+    })
+    const legacyEnv = { LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "test-only" }
+    const baseline = await handleSearchLeadsApiRequest(request(), createSearchLeadsServerContext({
+      now: () => "2026-08-20T08:00:00.000Z", env: legacyEnv, fetch: legacyFetch,
+    }))
+    const reportFailure = vi.fn()
+    const runner = {
+      run: vi.fn(async () => {
+        if (runnerRejects) throw new Error("shadow worker unavailable")
+      }),
+    }
+    const shadowService = createSearchOrchestrationShadowService({
+      env: shadowEnv,
+      ...(hasRunner ? { runner } : {}),
+      ...(plannerFails ? { buildIntentV2: () => { throw new Error("invalid V2 intent") } } : {}),
+      reportFailure,
+    })
+    const shadowed = await handleSearchLeadsApiRequest(request(), createSearchLeadsServerContext({
+      now: () => "2026-08-20T08:00:00.000Z", env: legacyEnv, fetch: shadowedFetch, shadowService,
+    }))
+    const baselineBytes = await baseline.text()
+    const shadowedBytes = await shadowed.text()
+    await vi.runAllTicks()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(shadowedBytes).toBe(baselineBytes)
+    expect(shadowedFetch.mock.calls).toEqual(legacyFetch.mock.calls)
+    expect(runner.run).toHaveBeenCalledTimes(expectedRunnerCalls)
+    expect(reportFailure).toHaveBeenCalledTimes(expectedFailures)
+    vi.useRealTimers()
+  })
+
   it("keeps the finalized legacy response unchanged while starting an enabled shadow run", async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL) => new Response(JSON.stringify(
       String(input).includes("mixed_people") ? apolloResponse() : outscraperResponse(),
@@ -623,7 +792,7 @@ describe("search orchestration shadow bridge", () => {
     expect((await readJson(response)).ok).toBe(true)
   })
 
-  it("schedules the finalized idempotency-hit response without rerunning legacy providers", async () => {
+  it("does not schedule a second V2 provider run for an idempotency-hit response", async () => {
     const schedule = vi.fn()
     const fetch = vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
       status: 200,
@@ -652,7 +821,68 @@ describe("search orchestration shadow bridge", () => {
 
     expect((await readJson(replay)).job).toMatchObject({ cacheState: "idempotency_hit" })
     expect(fetch).toHaveBeenCalledTimes(1)
-    expect(schedule).toHaveBeenCalledTimes(2)
+    expect(schedule).toHaveBeenCalledTimes(1)
+  })
+
+  it("isolates runner mutation from cached legacy results and idempotent replays", async () => {
+    const runner = {
+      run: vi.fn(async (input) => {
+        const result = input.legacyResults[0]
+        if (result) (result.company as { name: string }).name = "MUTATED BY SHADOW"
+      }),
+    }
+    const context = createSearchLeadsServerContext({
+      now: () => "2026-08-20T08:00:00.000Z",
+      env: { LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "test-only" },
+      fetch: vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      })),
+      shadowService: createSearchOrchestrationShadowService({
+        env: {
+          SEARCH_ORCHESTRATION_V2_SHADOW: "true",
+          SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: "true",
+          SEARCH_ORCHESTRATION_V2_TELEMETRY: "true",
+        },
+        runner,
+      }),
+    })
+    const request = () => apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "shadow-mutation-isolation" },
+      body: JSON.stringify({ query: "HVAC distributors in Chicago", limit: 2 }),
+    })
+
+    const first = await readJson(await handleSearchLeadsApiRequest(request(), context))
+    await Promise.resolve()
+    const replay = await readJson(await handleSearchLeadsApiRequest(request(), context))
+    await Promise.resolve()
+
+    expect((first.results as Array<{ company: { name: string } }>)[0]?.company.name).not.toBe("MUTATED BY SHADOW")
+    expect((replay.results as Array<{ company: { name: string } }>)[0]?.company.name).not.toBe("MUTATED BY SHADOW")
+    expect(replay.job).toMatchObject({ cacheState: "idempotency_hit" })
+  })
+
+  it("does not rerun V2 for a mismatched idempotent request", async () => {
+    const schedule = vi.fn()
+    const context = createSearchLeadsServerContext({
+      now: () => "2026-08-20T08:00:00.000Z",
+      env: { LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "test-only" },
+      fetch: vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      })),
+      shadowService: { schedule },
+    })
+    const request = (query: string) => apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "authoritative-shadow-query" },
+      body: JSON.stringify({ query, limit: 2 }),
+    })
+
+    await handleSearchLeadsApiRequest(request("HVAC distributors in Chicago"), context)
+    await handleSearchLeadsApiRequest(request("bookkeeping software buyers in Miami"), context)
+
+    expect(schedule).toHaveBeenCalledTimes(1)
+    expect(schedule.mock.calls[0]?.[0].legacyInput.query).toBe("HVAC distributors in Chicago")
   })
 })
 
@@ -785,7 +1015,6 @@ describe("Task 3 search and leads API", () => {
   })
 
   it("keeps qualified results when an optional expansion query fails and caps expansion request size", async () => {
-    let mapsRequestCount = 0
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input))
       if (url.pathname.includes("mixed_people")) {
@@ -793,8 +1022,6 @@ describe("Task 3 search and leads API", () => {
       }
       if (!url.pathname.includes("google-maps-search")) return new Response("unexpected provider", { status: 500 })
       const query = url.searchParams.get("query") ?? ""
-      mapsRequestCount += 1
-      expect(url.searchParams.get("limit")).toBe(mapsRequestCount === 1 ? "5" : "2")
       if (query.includes("commercial kitchen equipment suppliers")) {
         return new Response(JSON.stringify({ error: "temporary outage" }), { status: 503 })
       }
@@ -830,9 +1057,14 @@ describe("Task 3 search and leads API", () => {
       }),
     }), context)
     const body = await readJson(response)
+    const mapsCalls = fetchSpy.mock.calls
+      .map(([input]) => new URL(String(input)))
+      .filter((url) => url.pathname.includes("google-maps-search"))
     expect(response.status).toBe(201)
     expect(body.job).toMatchObject({ status: "completed", resultCount: 1 })
     expect(body.results).toHaveLength(1)
+    expect(mapsCalls[0]?.searchParams.get("limit")).toBe("5")
+    expect(mapsCalls.slice(1).every((url) => url.searchParams.get("limit") === "2")).toBe(true)
   })
 
   it("requests the full target page from ImportYeti even when the configured URL contains a stale page size", async () => {

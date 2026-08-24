@@ -95,7 +95,7 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
     expect(left).toEqual(right)
   })
 
-  it('returns provider outcomes without building or persisting a partial discovery run', async () => {
+  it('returns completed-provider candidates without persisting a partial discovery run', async () => {
     const persistence = persistencePort()
     const orchestrator = new BuyerDiscoveryShadowOrchestrator({
       providers: [
@@ -108,6 +108,12 @@ describe('BuyerDiscoveryShadowOrchestrator', () => {
     const result = await orchestrator.run(request())
 
     expect(result).toMatchObject({ state: 'PARTIAL', tenantId: 'tenant-a', pendingProviderRequests: [{ providerId: 'importyeti', providerRequestId: 'iy-request-1' }] })
+    expect(result).toMatchObject({
+      rawEvidence: [expect.objectContaining({ providerId: 'outscraper', providerRecordId: 'ChIJ-place-1' })],
+      candidates: [expect.objectContaining({
+        providerIdentities: [expect.objectContaining({ providerId: 'outscraper', providerListingId: 'ChIJ-place-1' })],
+      })],
+    })
     expect(persistence.persist).not.toHaveBeenCalled()
   })
 

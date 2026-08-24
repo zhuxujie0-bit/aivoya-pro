@@ -4,6 +4,7 @@ import {
   createManualCustomer,
   createSearchLeadJob,
   createTask3Lead,
+  getV2ShadowDiagnostics,
   listTask3Leads,
   normalizeTask3ApiBaseUrl,
   verifyTask3Lead,
@@ -39,6 +40,26 @@ describe("Task 3 search leads client", () => {
 
     expect(result.job).toEqual({ id: "job-1" })
     expect(fetchSpy).toHaveBeenCalledOnce()
+  })
+
+  it("unwraps V2 diagnostics from the API data envelope", async () => {
+    const result = await getV2ShadowDiagnostics("search-job-v2", {
+      apiBaseUrl: "https://api.aivoya.test",
+      fetch: async (_input: RequestInfo | URL, _init?: RequestInit) => jsonResponse({
+        ok: true,
+        data: {
+          dataMode: "live",
+          phase: "partial",
+          providerCounts: [],
+          tierCounts: {},
+          warnings: [],
+          summary: { legacyResultCount: 14, v2ResultCount: 25 },
+          results: [{ id: "v2-1" }],
+        },
+      }, 200),
+    })
+
+    expect(result).toMatchObject({ ok: true, summary: { v2ResultCount: 25 }, results: [{ id: "v2-1" }] })
   })
 
   it("normalizes non-ASCII idempotency keys before sending request headers", async () => {

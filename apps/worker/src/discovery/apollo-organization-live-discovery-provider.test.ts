@@ -11,6 +11,27 @@ describe('ApolloOrganizationLiveDiscoveryProvider', () => {
     expect(fetch.mock.calls[0]?.[1]).toMatchObject({ method: 'POST', headers: expect.objectContaining({ 'X-Api-Key': 'test-key' }) })
   })
 
+  it('omits absent optional organization fields before canonical normalization', async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      organizations: [{ id: 'org-minimal', name: 'Minimal Apollo Organization', website_url: 'https://minimal.example' }],
+    }), { status: 200 }))
+    const provider = new ApolloOrganizationLiveDiscoveryProvider({ apiKey: 'test-key', endpoint: 'https://apollo.test/search', fetch })
+
+    const result = await provider.execute({
+      tenantId: 'tenant-a', providerRequestId: 'apollo-1', requestFingerprint: 'a'.repeat(64), requestedAt: '2026-08-10T08:00:00.000Z',
+      request: { q_organization_keyword_tags: ['hvac'] },
+    })
+
+    expect(result).toMatchObject({
+      state: 'COMPLETED',
+      payload: { organizations: [{ id: 'org-minimal', name: 'Minimal Apollo Organization', website_url: 'https://minimal.example' }] },
+    })
+    if (result.state !== 'COMPLETED' || !('organizations' in result.payload)) throw new Error('expected normalized Apollo result')
+    expect(Object.keys(result.payload.organizations[0]!).sort()).toEqual([
+      'id', 'name', 'website_url',
+    ])
+  })
+
   it.each([
     { q_organization_keyword_tags: ['hvac'], page: 0 },
     { q_organization_keyword_tags: ['hvac'], per_page: 101 },

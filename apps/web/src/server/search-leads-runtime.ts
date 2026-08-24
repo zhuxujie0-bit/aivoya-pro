@@ -1,11 +1,11 @@
 import {
-  createInMemorySearchLeadsRepositoryFactory,
   createSearchLeadsServerContext,
   handleSearchLeadsApiRequest,
   type SearchLeadsRepositoryFactory,
   type SearchLeadsFetch,
   type SearchLeadsServerEnv,
 } from "./search-leads-api"
+import { createPrismaSearchLeadsRepositoryFactory } from "./search-leads-prisma-repository"
 import { createDevelopmentActorResolver, type ActorResolver, type DevelopmentActorEnv } from "./request-actor"
 import { createMarketSearchStrategyRepository, type MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
 import { prisma } from "./db"
@@ -36,6 +36,8 @@ const SEARCH_LEADS_API_PREFIXES = [
   "/api/v1/provider-usage",
 ]
 
+const SHARED_SEARCH_CACHE_TENANT_ID = "__shared_search_cache__"
+
 export function isSearchLeadsApiPath(pathname: string): boolean {
   return SEARCH_LEADS_API_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
 }
@@ -48,7 +50,9 @@ export function createSearchLeadsRuntime(options: SearchLeadsRuntimeOptions = {}
     DEVELOPMENT_USER_ROLE: "sales",
     ...options.env,
   })
-  const repositoryFactory = options.repositoryFactory ?? createInMemorySearchLeadsRepositoryFactory()
+  // Search results must survive a web-server restart so another workspace can
+  // reuse the provider result set. Tests can still inject the in-memory factory.
+  const repositoryFactory = options.repositoryFactory ?? createPrismaSearchLeadsRepositoryFactory(prisma)
   const marketSearchStrategyRepository = options.marketSearchStrategyRepository ?? createMarketSearchStrategyRepository(prisma)
   // The worker process has no HTTP shadow endpoints yet. Do not infer a
   // runnable production bridge from environment variables: an injected runner
@@ -59,16 +63,22 @@ export function createSearchLeadsRuntime(options: SearchLeadsRuntimeOptions = {}
     async handle(request) {
       try {
         const actor = await actorResolver.resolve(request)
+        const repository = repositoryFactory.forTenant(actor.tenantId)
+        const sharedSearchRepository = repositoryFactory.forTenant(SHARED_SEARCH_CACHE_TENANT_ID)
         return handleSearchLeadsApiRequest(request, createSearchLeadsServerContext({
           actor,
           env: options.env,
           fetch: options.fetch,
           now: options.now,
-          repository: repositoryFactory.forTenant(actor.tenantId),
+          repository,
+          sharedSearchRepository,
           marketSearchStrategyRepository,
           shadowService: createSearchOrchestrationShadowService({
             env: options.env ?? {},
             runner: shadowRunner,
+            reportFailure: (jobId, error) => {
+              if (env.NODE_ENV !== "production") console.error(`[v2-shadow:${jobId}]`, error)
+            },
           }),
         }))
       } catch {

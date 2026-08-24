@@ -27,10 +27,10 @@ describe("search result list pagination", () => {
     })
   })
 
-  it("returns compact page numbers", () => {
-    expect(searchResultPageWindow(1, 8)).toEqual([1, 2, 3, 4, 5])
-    expect(searchResultPageWindow(5, 8)).toEqual([3, 4, 5, 6, 7])
-    expect(searchResultPageWindow(8, 8)).toEqual([4, 5, 6, 7, 8])
+  it("returns first/current/last anchored page controls", () => {
+    expect(searchResultPageWindow(1, 8)).toEqual([1, 2, 3, 4, "ellipsis", 8])
+    expect(searchResultPageWindow(5, 8)).toEqual([1, "ellipsis", 4, 5, 6, "ellipsis", 8])
+    expect(searchResultPageWindow(8, 8)).toEqual([1, "ellipsis", 5, 6, 7, 8])
   })
 
   it("selects only not-yet-saved filtered leads for add-all", () => {

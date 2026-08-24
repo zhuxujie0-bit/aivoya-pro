@@ -7,9 +7,60 @@ import {
   task3DisplayResultsToSearchStrategy,
   task3DisplayResultToLeadInput,
   task3SearchResultToDisplayResult,
+  v2ShadowResultToTask3DisplayResult,
 } from "./task3-real-data-workflow"
 
 describe("Task 3 real-data search workflow adapter", () => {
+  it("converts a flat V2 company into a list and drawer-compatible display row", () => {
+    const row = v2ShadowResultToTask3DisplayResult({
+      id: "local-resolved-company:provi",
+      name: "Provi",
+      domain: "provi.com",
+      identityConfidence: 0.55,
+      country: "United States",
+      state: "Illinois",
+      city: "Chicago",
+      contacts: [],
+    })
+
+    expect(row).toMatchObject({
+      id: "local-resolved-company:provi",
+      company: "Provi",
+      domain: "provi.com",
+      contact: "待补全联系人",
+      title: "采购 / 负责人",
+      credibility: 55,
+      maturity: 55,
+      priority: 55,
+      buyingLikelihood: "待确认",
+      country: "United States",
+      state: "Illinois",
+      city: "Chicago",
+    })
+    expect(task3DisplayResultsToCustomers([row])[0]).toMatchObject({
+      id: "local-resolved-company:provi",
+      company: "Provi",
+      countryIso: "US",
+    })
+    expect(task3DisplayResultsToProfiles([row])[row.id]).toMatchObject({
+      website: "provi.com",
+      contacts: expect.arrayContaining([
+        expect.objectContaining({ name: "待补全联系人" }),
+      ]),
+    })
+  })
+
+  it("preserves sub-unit V2 confidence before converting it to a display percentage", () => {
+    const row = v2ShadowResultToTask3DisplayResult({
+      id: "v2-confidence-89",
+      name: "Confidence Supply",
+      identityConfidence: 0.89,
+      contacts: [],
+    })
+
+    expect(row).toMatchObject({ credibility: 89, maturity: 89, priority: 89, buyingLikelihood: "待确认" })
+  })
+
   it("maps a legacy result identically when optional shadow diagnostics are present", () => {
     // This fails if the public display boundary starts consuming a shadow-only
     // field, which would change the existing result list, drawer, or map data.
@@ -200,7 +251,7 @@ describe("Task 3 real-data search workflow adapter", () => {
     })).toMatchObject({
       industry: "HVAC distributors in Little Rock Arkansas",
       role: "Procurement Manager",
-      region: "United States",
+      region: "United States · Arkansas · Little Rock",
       resultIds: ["result-1"],
     })
   })

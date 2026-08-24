@@ -63,6 +63,6 @@ describe("Task 3 leads adapter", () => {
   })
 
   it("makes hand-added leads available through the existing source filter", () => {
-    expect(ALL_SOURCES).toEqual(["搜索", "导入", "转介绍", "买家情报", "Voya", "手动添加"])
+    expect(ALL_SOURCES).toEqual(["搜索", "导入", "转介绍", "买家情报", "手动添加"])
   })
 })

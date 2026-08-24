@@ -20,7 +20,23 @@ export interface MapViewBox {
   height: number
 }
 
+export interface MarketCluster {
+  countryIso: string
+  count: number
+  point: MapPoint
+}
+
 const MARKET_GRID_BY_ISO = new Map(MARKETS.map((market) => [market.iso, market.grid]))
+const SEARCH_REGION_GRID: Array<{ pattern: RegExp; grid: readonly [number, number] }> = [
+  { pattern: /\bchicago\b/i, grid: [22, 10] },
+  { pattern: /\btoronto\b/i, grid: [21, 9] },
+  { pattern: /\bvancouver\b/i, grid: [18, 9] },
+  { pattern: /\bdallas\b/i, grid: [19, 13] },
+  { pattern: /\blos angeles\b/i, grid: [17, 13] },
+  { pattern: /\bhouston\b/i, grid: [20, 14] },
+  { pattern: /\bmiami\b/i, grid: [24, 16] },
+  { pattern: /\bnew york\b/i, grid: [24, 10] },
+]
 
 export function gridToMapPoint(grid: readonly [number, number]): MapPoint {
   return {
@@ -29,9 +45,14 @@ export function gridToMapPoint(grid: readonly [number, number]): MapPoint {
   }
 }
 
-export function mapPointForCustomer(customer: Pick<Customer, 'countryIso'>): MapPoint {
-  const grid = MARKET_GRID_BY_ISO.get(customer.countryIso) ?? MARKET_GRID_BY_ISO.get('US') ?? ORIGIN_NINGBO.grid
-  return gridToMapPoint(grid)
+export function mapPointForCustomer(customer: Pick<Customer, 'countryIso'>): MapPoint | undefined {
+  const grid = MARKET_GRID_BY_ISO.get(customer.countryIso)
+  return grid ? gridToMapPoint(grid) : undefined
+}
+
+export function mapPointForSearchRegion(region: string | undefined): MapPoint | undefined {
+  const match = SEARCH_REGION_GRID.find(({ pattern }) => region && pattern.test(region))
+  return match ? gridToMapPoint(match.grid) : undefined
 }
 
 export function markerOffset(index: number, total: number): MapPoint {
@@ -42,6 +63,31 @@ export function markerOffset(index: number, total: number): MapPoint {
     x: Math.cos(angle) * radius,
     y: Math.sin(angle) * radius,
   }
+}
+
+export function clusterCustomersByMarket(customers: readonly Pick<Customer, 'countryIso'>[]): MarketCluster[] {
+  const counts = new Map<string, number>()
+  for (const customer of customers) {
+    if (!MARKET_GRID_BY_ISO.has(customer.countryIso)) continue
+    counts.set(customer.countryIso, (counts.get(customer.countryIso) ?? 0) + 1)
+  }
+  return [...counts.entries()].flatMap(([countryIso, count]) => {
+    const point = mapPointForCustomer({ countryIso })
+    return point ? [{ countryIso, count, point }] : []
+  })
+}
+
+export function positionClustersForSearchRegion(
+  clusters: readonly MarketCluster[],
+  region: string | undefined,
+): MarketCluster[] {
+  const regionPoint = mapPointForSearchRegion(region)
+  if (!regionPoint || clusters.length !== 1) return [...clusters]
+  return [{ ...clusters[0], point: regionPoint }]
+}
+
+export function defaultZoomIndexForMarketCount(marketCount: number): number {
+  return marketCount === 1 ? 2 : 0
 }
 
 export function centroid(points: readonly MapPoint[]): MapPoint {

@@ -115,7 +115,7 @@ function detectLocation(normalized: string): string | undefined {
 
 function inferProduct(query: string, location: string | undefined): string {
   let product = query
-    .replace(/\b(need|needs|looking for|find|search for|only|with|who|that|are|is|under|over|less than|more than)\b/gi, ' ')
+    .replace(/\b(need|needs|looking for|find|search for|only|with|who|that|are|is|located|under|over|less than|more than)\b/gi, ' ')
     .replace(/\b(owners?|founders?|presidents?|purchasing managers?|procurement managers?|sourcing managers?|buyers?|contacts?)\b/gi, ' ')
     .replace(/\b\d+\s*(employees?|people|staff)\b/gi, ' ')
     .replace(/\b(in|near|around|from)\b\s+[a-z\s,]+$/i, ' ')

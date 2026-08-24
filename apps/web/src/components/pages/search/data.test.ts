@@ -31,6 +31,13 @@ describe("customer search strategy intent parsing", () => {
     })
   })
 
+  it("removes location filler words without losing the selected location", () => {
+    expect(buildStrategy("hvac companies located in chicago")).toMatchObject({
+      industry: "hvac companies",
+      region: "United States · Illinois · Chicago",
+    })
+  })
+
   it("keeps the legacy operations buyer type for Task 3 searches", () => {
     expect(buildTask3SearchInput("tires operations managers in chicago")).toMatchObject({
       buyerType: "Operations Manager tires operations managers",

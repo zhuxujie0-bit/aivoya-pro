@@ -436,14 +436,25 @@ function positiveInteger(value: number | undefined, fallback: number): number {
 function parseExecutionIdentity(
   input: Parameters<BuyerDiscoveryProviderPort['execute']>[0],
 ): ProviderExecutionIdentity {
-  if (!isUuid(input.discoveryRequestId)) throw pollStateError()
+  const discoveryRequestId = input.discoveryRequestId
+  // V1 jobs use the stable `search-job-*` identifier. The V2 worker is
+  // intentionally able to shadow those jobs, so keep the provider execution
+  // identity validation aligned with the orchestrator preflight.
+  if (typeof discoveryRequestId !== 'string'
+    || (!isUuid(discoveryRequestId) && !isLegacySearchJobId(discoveryRequestId))) {
+    throw pollStateError()
+  }
   return {
     tenantId: input.tenantId,
-    discoveryRequestId: input.discoveryRequestId,
+    discoveryRequestId,
     providerId: 'outscraper',
     providerRequestId: input.providerRequestId,
     requestFingerprint: input.requestFingerprint,
   }
+}
+
+function isLegacySearchJobId(value: string): boolean {
+  return /^search-job-[a-z0-9]+$/.test(value)
 }
 
 function parseOutscraperRequest(value: unknown): OutscraperRequest {
@@ -472,9 +483,17 @@ function parseOutscraperRequest(value: unknown): OutscraperRequest {
 
 function buildOutscraperUrl(endpoint: URL, request: OutscraperRequest): URL {
   const url = new URL(endpoint.toString())
-  url.searchParams.set('query', request.query)
+  // Outscraper's `region` parameter is an ISO-3166-1 alpha-2 country code,
+  // while the normalized V2 plan carries human-readable city/state labels
+  // (for example, "Seattle, Washington, US"). Keep those labels useful by
+  // folding them into the Google Maps query and only sending valid ISO codes.
+  const region = request.region?.trim()
+  const query = region && !/^[A-Za-z]{2}$/.test(region)
+    ? `${request.query} in ${region}`
+    : request.query
+  url.searchParams.set('query', query)
   url.searchParams.delete('region')
-  if (request.region) url.searchParams.set('region', request.region)
+  if (region && /^[A-Za-z]{2}$/.test(region)) url.searchParams.set('region', region.toUpperCase())
   url.searchParams.set('limit', String(request.limit))
   url.searchParams.set('fields', request.fields.join(','))
   url.searchParams.set('async', 'true')
