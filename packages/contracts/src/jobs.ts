@@ -1,6 +1,10 @@
 import { z } from 'zod'
 
 import { skillResultStatusSchema } from './agent-runtime.js'
+import {
+  CONTENT_ASSET_WORKFLOW_JOB_TYPE,
+  contentAssetWorkflowJobResultSchema,
+} from './content-asset-workflow.js'
 
 export const jobTypeSchema = z.enum([
   'system.test.echo.v1',
@@ -8,6 +12,7 @@ export const jobTypeSchema = z.enum([
   'content.generate-text.v1',
   'buyer.discovery.v1',
   'agent.xiwei.v1',
+  CONTENT_ASSET_WORKFLOW_JOB_TYPE,
 ])
 export const jobStatusSchema = z.enum([
   'ACCEPTED', 'QUEUED', 'RUNNING', 'SUCCEEDED', 'DEAD', 'CANCELLED', 'BLOCKED',
@@ -89,6 +94,11 @@ export const jobViewSchema = z.discriminatedUnion('type', [
   z.object({ ...jobViewBase, type: z.literal('content.generate-text.v1'), result: generateTextJobResultSchema.nullable() }).strict(),
   z.object({ ...jobViewBase, type: z.literal('buyer.discovery.v1'), result: buyerDiscoveryJobResultSchema.nullable() }).strict(),
   z.object({ ...jobViewBase, type: z.literal('agent.xiwei.v1'), result: xiweiAgentJobResultSchema.nullable() }).strict(),
+  z.object({
+    ...jobViewBase,
+    type: z.literal(CONTENT_ASSET_WORKFLOW_JOB_TYPE),
+    result: contentAssetWorkflowJobResultSchema.nullable(),
+  }).strict(),
 ])
 export type JobView = z.infer<typeof jobViewSchema>
 

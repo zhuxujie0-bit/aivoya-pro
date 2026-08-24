@@ -95,6 +95,11 @@ enum FileUploadStatus {
   FAILED
 }
 
+enum FileUploadPurpose {
+  GENERIC
+  CONTENT_ASSET_WORKFLOW
+}
+
 enum ProductFileKind {
   DOCUMENT
   IMAGE
@@ -212,6 +217,48 @@ enum GenerationStatus {
   RUNNING
   SUCCEEDED
   FAILED
+}
+
+enum ContentAssetWorkflowCheckpointStep {
+  EVIDENCE
+  IMAGE_GENERATION
+  REGIONAL_COPY_ZH_CN
+  REGIONAL_COPY_EN_US
+  BROCHURE_SPEC_ZH_CN
+  BROCHURE_SPEC_EN_US
+  HTML_ZH_CN
+  HTML_EN_US
+  PDF_ZH_CN
+  PDF_EN_US
+  MANIFEST
+}
+
+enum ContentAssetWorkflowCheckpointStatus {
+  PENDING
+  RUNNING
+  WAITING_PROVIDER
+  SUCCEEDED
+  FAILED
+  SUBMISSION_UNKNOWN
+}
+
+enum ContentAssetWorkflowArtifactKind {
+  INPUT_IMAGE
+  EVIDENCE_BUNDLE
+  PRODUCT_PROFILE
+  GENERATED_IMAGE
+  REGIONAL_COPY
+  BROCHURE_SPEC
+  HTML
+  PDF
+  MANIFEST
+}
+
+enum ContentAssetWorkflowArtifactSourceRole {
+  INPUT
+  EVIDENCE
+  DERIVED_FROM
+  RENDERED_FROM
 }
 
 enum BuyerDiscoveryProviderExecutionState {
@@ -440,6 +487,10 @@ model Tenant {
   guanlanMarketEvidence GuanlanMarketEvidence[]
   guanlanMarketBriefVersions GuanlanMarketBriefVersion[]
   guanlanBuyerSearchStrategyVersions GuanlanBuyerSearchStrategyVersion[]
+  contentAssetWorkflowRuns ContentAssetWorkflowRun[]
+  contentAssetWorkflowArtifacts ContentAssetWorkflowArtifact[]
+  contentAssetWorkflowCheckpoints ContentAssetWorkflowCheckpoint[]
+  contentAssetWorkflowArtifactSources ContentAssetWorkflowArtifactSource[]
 
   @@unique([id, createdById])
   @@map("tenants")
@@ -1081,6 +1132,7 @@ model BackgroundJob {
   buyerDiscoveryScheduleOccurrences BuyerDiscoveryScheduleOccurrence[]
   outboxEvents     OutboxEvent[]
   agentWorkflowExecution AgentWorkflowExecution?
+  contentAssetWorkflowRun ContentAssetWorkflowRun?
 
   @@unique([tenantId, type, businessKey])
   @@unique([tenantId, id])
@@ -1227,6 +1279,7 @@ model Product {
 model FileUpload {
   id                  String               @id @default(uuid()) @db.Uuid
   tenantId            String               @map("tenant_id") @db.Uuid
+  purpose             FileUploadPurpose    @default(GENERIC)
   providerKey         String               @map("provider_key") @db.VarChar(64)
   providerUploadId    String               @map("provider_upload_id") @db.VarChar(512)
   objectKey           String               @map("object_key") @db.Text
@@ -1251,6 +1304,7 @@ model FileUpload {
   tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   productFile         ProductFile?
   contentAssetVersion ContentAssetVersion?
+  contentAssetWorkflowArtifacts ContentAssetWorkflowArtifact[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, objectKey])
@@ -1641,6 +1695,117 @@ model SearchOrchestrationShadowLegacyComparisonResult {
   @@unique([tenantId, id], map: "soslcr_tenant_id_id_key")
   @@unique([tenantId, shadowRunId, providerId, providerRequestId, comparisonKey], map: "soslcr_identity_key")
   @@map("search_orchestration_shadow_legacy_comparison_results")
+}
+
+model ContentAssetWorkflowRun {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @map("tenant_id") @db.Uuid
+  backgroundJobId    String   @map("background_job_id") @db.Uuid
+  workflowVersion    String   @map("workflow_version") @db.VarChar(128)
+  inputFingerprint   String   @map("input_fingerprint") @db.Char(64)
+  idempotencyKeyHash String   @map("idempotency_key_hash") @db.Char(64)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "cawr_tenant_fkey")
+  backgroundJob      BackgroundJob @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict, map: "cawr_job_fkey")
+  checkpoints        ContentAssetWorkflowCheckpoint[]
+  artifacts          ContentAssetWorkflowArtifact[]
+
+  @@unique([tenantId, id], map: "cawr_tenant_id_key")
+  @@unique([tenantId, backgroundJobId], map: "cawr_job_key")
+  @@unique([tenantId, idempotencyKeyHash], map: "cawr_idempotency_key")
+  @@index([tenantId, createdAt(sort: Desc), id(sort: Desc)], map: "cawr_created_idx")
+  @@map("content_asset_workflow_runs")
+}
+
+model ContentAssetWorkflowCheckpoint {
+  id                     String                               @id @default(uuid()) @db.Uuid
+  tenantId               String                               @map("tenant_id") @db.Uuid
+  workflowRunId          String                               @map("workflow_run_id") @db.Uuid
+  step                   ContentAssetWorkflowCheckpointStep
+  status                 ContentAssetWorkflowCheckpointStatus @default(PENDING)
+  jobGeneration          Int                                  @default(0) @map("job_generation")
+  attemptNumber          Int                                  @default(0) @map("attempt_number")
+  resourceVersion        Int                                  @default(0) @map("resource_version")
+  inputFingerprint       String?                              @map("input_fingerprint") @db.Char(64)
+  outputFingerprint      String?                              @map("output_fingerprint") @db.Char(64)
+  providerId             String?                              @map("provider_id") @db.VarChar(128)
+  modelId                String?                              @map("model_id") @db.VarChar(128)
+  modelVersion           String?                              @map("model_version") @db.VarChar(128)
+  profileVersion         String?                              @map("profile_version") @db.VarChar(128)
+  templateVersion        String?                              @map("template_version") @db.VarChar(128)
+  promptFingerprint      String?                              @map("prompt_fingerprint") @db.Char(64)
+  providerRequestKeyHash String?                              @map("provider_request_key_hash") @db.Char(64)
+  providerOperationId    String?                              @map("provider_operation_id") @db.VarChar(512)
+  failureCode            String?                              @map("failure_code") @db.VarChar(100)
+  startedAt              DateTime?                            @map("started_at") @db.Timestamptz(6)
+  finishedAt             DateTime?                            @map("finished_at") @db.Timestamptz(6)
+  createdAt              DateTime                             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime                             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant                 Tenant                               @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "cawc_tenant_fkey")
+  workflowRun            ContentAssetWorkflowRun              @relation(fields: [tenantId, workflowRunId], references: [tenantId, id], onDelete: Restrict, map: "cawc_run_fkey")
+
+  @@unique([tenantId, id], map: "cawc_tenant_id_key")
+  @@unique([tenantId, workflowRunId, step], map: "cawc_run_step_key")
+  @@unique([tenantId, providerId, providerRequestKeyHash], map: "cawc_provider_request_key")
+  @@unique([tenantId, providerId, providerOperationId], map: "cawc_provider_operation_key")
+  @@index([tenantId, workflowRunId, status, updatedAt], map: "cawc_run_status_idx")
+  @@map("content_asset_workflow_checkpoints")
+}
+
+model ContentAssetWorkflowArtifact {
+  id                 String                           @id @default(uuid()) @db.Uuid
+  tenantId           String                           @map("tenant_id") @db.Uuid
+  workflowRunId      String                           @map("workflow_run_id") @db.Uuid
+  artifactKey        String                           @map("artifact_key") @db.VarChar(160)
+  kind               ContentAssetWorkflowArtifactKind
+  locale             String?                          @db.VarChar(16)
+  checkpointStep     ContentAssetWorkflowCheckpointStep? @map("checkpoint_step")
+  schemaVersion      String                           @map("schema_version") @db.VarChar(128)
+  artifactVersion    String                           @map("artifact_version") @db.VarChar(128)
+  contentFingerprint String                           @map("content_fingerprint") @db.Char(64)
+  sha256             String                           @db.Char(64)
+  filename           String                           @db.VarChar(255)
+  mimeType           String                           @map("mime_type") @db.VarChar(127)
+  byteSize           BigInt                           @map("byte_size")
+  storageProvider    String                           @map("storage_provider") @db.VarChar(64)
+  objectKey          String                           @map("object_key") @db.Text
+  uploadId           String?                          @map("upload_id") @db.Uuid
+  providerId         String?                          @map("provider_id") @db.VarChar(128)
+  modelId            String?                          @map("model_id") @db.VarChar(128)
+  modelVersion       String?                          @map("model_version") @db.VarChar(128)
+  profileVersion     String?                          @map("profile_version") @db.VarChar(128)
+  templateVersion    String?                          @map("template_version") @db.VarChar(128)
+  promptFingerprint  String?                          @map("prompt_fingerprint") @db.Char(64)
+  sourcesSealedAt    DateTime?                        @map("sources_sealed_at") @db.Timestamptz(6)
+  createdAt          DateTime                         @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant             Tenant                           @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "cawa_tenant_fkey")
+  workflowRun        ContentAssetWorkflowRun          @relation(fields: [tenantId, workflowRunId], references: [tenantId, id], onDelete: Restrict, map: "cawa_run_fkey")
+  upload             FileUpload?                      @relation(fields: [tenantId, uploadId], references: [tenantId, id], onDelete: Restrict, map: "cawa_upload_fkey")
+  sourceLinks        ContentAssetWorkflowArtifactSource[] @relation("ContentAssetWorkflowArtifactSources")
+  derivedLinks       ContentAssetWorkflowArtifactSource[] @relation("ContentAssetWorkflowArtifactParents")
+
+  @@unique([tenantId, id], map: "cawa_tenant_id_key")
+  @@unique([tenantId, workflowRunId, artifactKey, artifactVersion], map: "cawa_run_key_version_key")
+  @@index([tenantId, workflowRunId, kind, locale, createdAt], map: "cawa_run_kind_locale_idx")
+  @@index([tenantId, uploadId], map: "cawa_upload_idx")
+  @@map("content_asset_workflow_artifacts")
+}
+
+model ContentAssetWorkflowArtifactSource {
+  tenantId         String                                 @map("tenant_id") @db.Uuid
+  artifactId       String                                 @map("artifact_id") @db.Uuid
+  sourceArtifactId String                                 @map("source_artifact_id") @db.Uuid
+  role             ContentAssetWorkflowArtifactSourceRole
+  sourceFingerprint String                                @map("source_fingerprint") @db.Char(64)
+  createdAt        DateTime                               @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant           Tenant                                 @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "cawas_tenant_fkey")
+  artifact         ContentAssetWorkflowArtifact           @relation("ContentAssetWorkflowArtifactSources", fields: [tenantId, artifactId], references: [tenantId, id], onDelete: Restrict, map: "cawas_artifact_fkey")
+  sourceArtifact   ContentAssetWorkflowArtifact           @relation("ContentAssetWorkflowArtifactParents", fields: [tenantId, sourceArtifactId], references: [tenantId, id], onDelete: Restrict, map: "cawas_source_fkey")
+
+  @@id([tenantId, artifactId, sourceArtifactId], map: "cawas_pkey")
+  @@index([tenantId, sourceArtifactId], map: "cawas_source_idx")
+  @@map("content_asset_workflow_artifact_sources")
 }
 
 model BuyerDiscoveryRequest {

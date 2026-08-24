@@ -11,6 +11,8 @@ export * from './xiwei-product-evidence.js'
 export * from './xiwei-profile-assembly.js'
 export * from './xiwei-portable-module.js'
 export * from './canonical-trade-evidence.js'
+export * from './content-asset-stage-one.js'
+export * from './content-asset-regional-copy.js'
 export * from './canonical-candidate-company.js'
 // Provider payload normalisation. These live here rather than in the worker because turning a
 // vendor's raw response into a candidate company is domain logic, and the discovery Skill needs

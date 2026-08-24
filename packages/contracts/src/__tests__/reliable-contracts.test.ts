@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CONTENT_ASSET_WORKFLOW_JOB_TYPE,
+  contentAssetWorkflowJobResultSchema,
   echoJobInputSchema,
   eventCursorSchema,
   idempotencyKeySchema,
@@ -140,6 +142,53 @@ describe('reliable command contracts', () => {
     expect(() => jobViewSchema.parse({
       ...base,
       type: 'agent.xiwei.v1',
+      result: { echoed: 'wrong', completedAt: NOW },
+    })).toThrow()
+  })
+
+  it('admits the content asset workflow envelope and discriminates its closed result', () => {
+    const manifestArtifactId = '018f3df3-5bb0-7c24-a9e8-4d2435c66a19'
+    const generatedImageArtifactId = '018f3df3-5bb0-7c24-a9e8-4d2435c66a20'
+    const zhPdfArtifactId = '018f3df3-5bb0-7c24-a9e8-4d2435c66a21'
+    const enPdfArtifactId = '018f3df3-5bb0-7c24-a9e8-4d2435c66a22'
+    const result = contentAssetWorkflowJobResultSchema.parse({
+      manifestArtifactId,
+      manifestFingerprint: 'a'.repeat(64),
+      generatedImageArtifactId,
+      pdfArtifacts: [
+        { locale: 'zh-CN', artifactId: zhPdfArtifactId, contentFingerprint: 'b'.repeat(64) },
+        { locale: 'en-US', artifactId: enPdfArtifactId, contentFingerprint: 'c'.repeat(64) },
+      ],
+    })
+    expect(jobEnvelopeSchema.parse({
+      jobId: JOB_ID,
+      tenantId: TENANT_ID,
+      generation: 0,
+      type: CONTENT_ASSET_WORKFLOW_JOB_TYPE,
+      schemaVersion: 1,
+    }).type).toBe(CONTENT_ASSET_WORKFLOW_JOB_TYPE)
+    expect(jobViewSchema.parse({
+      id: JOB_ID,
+      status: 'SUCCEEDED',
+      generation: 0,
+      attempts: 1,
+      progress: 100,
+      errorCode: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      type: CONTENT_ASSET_WORKFLOW_JOB_TYPE,
+      result,
+    }).result).toEqual(result)
+    expect(() => jobViewSchema.parse({
+      id: JOB_ID,
+      status: 'SUCCEEDED',
+      generation: 0,
+      attempts: 1,
+      progress: 100,
+      errorCode: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      type: CONTENT_ASSET_WORKFLOW_JOB_TYPE,
       result: { echoed: 'wrong', completedAt: NOW },
     })).toThrow()
   })
