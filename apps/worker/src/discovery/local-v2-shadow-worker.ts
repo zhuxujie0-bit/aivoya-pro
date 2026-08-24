@@ -289,7 +289,7 @@ function mapResult(result: BuyerDiscoveryShadowResult, identity: LocalV2Identity
       const contacts = contactOutcome?.status === 'COMPLETED' ? contactOutcome.response.contacts : []
       return [{
         id: resolved.id,
-        name: resolved.name,
+        ...(resolved.name ? { name: resolved.name } : {}),
         domain: resolved.domain,
         identityConfidence: resolved.identityConfidence,
         contacts,

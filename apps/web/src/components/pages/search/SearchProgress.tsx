@@ -5,6 +5,7 @@ import type { LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { SEARCH_STATS } from './data'
 import { buildProgressCounterCopy } from './search-progress-copy'
+import { liveSearchProgressView, type SearchJobProgressSnapshot } from '@/lib/search-leads/search-job-progress'
 
 interface StepDef {
   label: string
@@ -33,15 +34,17 @@ interface SearchProgressProps {
   onCancel: () => void
   liveMode?: boolean
   statusMessage?: string
+  liveProgress?: SearchJobProgressSnapshot
 }
 
 /** 搜索执行进度（search.md Section 3：5 步横向进度 + 实时计数 + 剩余时间） */
-export function SearchProgress({ onComplete, onCancel, liveMode = false, statusMessage }: SearchProgressProps) {
+export function SearchProgress({ onComplete, onCancel, liveMode = false, statusMessage, liveProgress }: SearchProgressProps) {
   const [activeStep, setActiveStep] = useState(0)
   const [found, setFound] = useState(0)
   const [deduped, setDeduped] = useState(0)
   const [remain, setRemain] = useState<number>(SEARCH_STATS.remainSeconds)
   const doneRef = useRef(false)
+  const [now, setNow] = useState(() => new Date())
 
   /* 步骤推进 */
   useEffect(() => {
@@ -64,6 +67,15 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
     return () => timers.forEach((t) => window.clearTimeout(t))
   }, [liveMode, onComplete])
 
+  /* The countdown is derived from the most recent server update, then ticks
+     locally until the next real update arrives. */
+  useEffect(() => {
+    if (!liveMode || !liveProgress) return undefined
+    setNow(new Date())
+    const timer = window.setInterval(() => setNow(new Date()), 1000)
+    return () => window.clearInterval(timer)
+  }, [liveMode, liveProgress])
+
   /* 实时计数（每 400ms 递增）+ 剩余时间（随总进度收敛到 00:00） */
   useEffect(() => {
     if (liveMode) return undefined
@@ -78,12 +90,16 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
     return () => window.clearInterval(timer)
   }, [liveMode])
 
-  const counterCopy = buildProgressCounterCopy({
+  const fallbackCounterCopy = buildProgressCounterCopy({
     liveMode,
     found,
     deduped,
     remainSeconds: remain,
   })
+  const liveView = liveMode && liveProgress ? liveSearchProgressView(liveProgress, now) : undefined
+  const visibleActiveStep = liveView?.activeStep ?? activeStep
+  const counterCopy = liveView ?? fallbackCounterCopy
+  const detailMessage = liveView?.detail ?? statusMessage
 
   return (
     <motion.section
@@ -97,8 +113,8 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
         {/* 5 步进度 */}
         <ol className="flex min-w-0 flex-1 items-center">
           {STEPS.map((step, i) => {
-            const done = i < activeStep
-            const active = i === activeStep
+            const done = i < visibleActiveStep
+            const active = i === visibleActiveStep
             const Icon = step.icon
             return (
               <li key={step.label} className={cn('flex items-center', i < STEPS.length - 1 && 'min-w-0 flex-1')}>
@@ -162,9 +178,9 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
         <div className="flex shrink-0 flex-col items-end gap-1 border-l border-sand-200 pl-6">
           <p className="font-mono text-caption text-sand-700">{counterCopy.primary}</p>
           <p className="font-mono text-caption text-sand-500">{counterCopy.secondary}</p>
-          {statusMessage && (
+          {detailMessage && (
             <p className="max-w-[260px] text-right text-caption text-sand-500">
-              {statusMessage}
+              {detailMessage}
             </p>
           )}
           <button

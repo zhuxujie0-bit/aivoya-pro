@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest"
 
-import { buildStrategy, buildTask3SearchInput } from "./data"
+import { buildStrategy, buildTask3SearchInput, foregroundSearchResultLimit } from "./data"
 
 describe("customer search strategy intent parsing", () => {
+  it("keeps the synchronous lead-search batch small enough to return promptly", () => {
+    expect(foregroundSearchResultLimit()).toBe(20)
+  })
+
   it("keeps generic Toronto owner searches out of the old US procurement defaults", () => {
     const query = "laundromats in toronto ontario under 10 employees owners only"
 

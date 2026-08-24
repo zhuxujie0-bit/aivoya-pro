@@ -54,6 +54,14 @@ export function buildTask3SearchInput(query: string): Task3SearchIntentInput {
   }
 }
 
+/**
+ * The interactive page must return its first usable results promptly. A single
+ * browser request must not synchronously enrich and score a 100-company batch.
+ */
+export function foregroundSearchResultLimit(): number {
+  return 20
+}
+
 function parseSearchIntent(query: string): {
   product: string
   role: string

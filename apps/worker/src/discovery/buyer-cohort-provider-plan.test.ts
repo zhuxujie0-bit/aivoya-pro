@@ -127,13 +127,13 @@ describe('decideVariantExpansion', () => {
     ], DEFAULT_BUYER_COHORT_PROVIDER_BUDGET)).toBe('stop')
   })
 
-  it('stops when either lead threshold is met or any provider budget is exhausted', () => {
+  it('keeps expanding after an initial useful batch until the larger lead-pool threshold is met', () => {
     expect(decideVariantExpansion(
-      yieldStats({ providerId: 'outscraper', variantKey: 'v1', uniqueCompanies: 45, highIntentCandidates: 1 }),
+      yieldStats({ providerId: 'outscraper', variantKey: 'v1', uniqueCompanies: 82, highIntentCandidates: 4 }),
       DEFAULT_BUYER_COHORT_PROVIDER_BUDGET,
-    )).toBe('stop')
+    )).toBe('expand')
     expect(decideVariantExpansion([
-      yieldStats({ providerId: 'outscraper', variantKey: 'v1', uniqueCompanies: 5, highIntentCandidates: 8 }),
+      yieldStats({ providerId: 'outscraper', variantKey: 'v1', uniqueCompanies: 5, highIntentCandidates: 12 }),
     ], DEFAULT_BUYER_COHORT_PROVIDER_BUDGET)).toBe('stop')
     expect(decideVariantExpansion([
       yieldStats({ providerId: 'outscraper', variantKey: 'v1', callsUsed: 4 }),

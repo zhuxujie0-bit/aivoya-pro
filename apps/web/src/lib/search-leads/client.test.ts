@@ -2,8 +2,11 @@ import { describe, expect, it, vi } from "vitest"
 
 import {
   createManualCustomer,
+  addSearchResultsToLeadPool,
+  createSearchLeadJobRequestIdentity,
   createSearchLeadJob,
   createTask3Lead,
+  getSearchJobProgress,
   getV2ShadowDiagnostics,
   listTask3Leads,
   normalizeTask3ApiBaseUrl,
@@ -40,6 +43,55 @@ describe("Task 3 search leads client", () => {
 
     expect(result.job).toEqual({ id: "job-1" })
     expect(fetchSpy).toHaveBeenCalledOnce()
+  })
+
+  it("derives the same predictable job id used for live progress polling", async () => {
+    const identity = createSearchLeadJobRequestIdentity({
+      query: "Chicago tire shops",
+      location: "Chicago, Illinois",
+      limit: 20,
+    })
+
+    expect(identity).toEqual({
+      idempotencyKey: "task3-search-cjfmnf",
+      jobId: "search-job-5qw4l4",
+    })
+
+    const progress = await getSearchJobProgress(identity.jobId, {
+      apiBaseUrl: "https://api.aivoya.test",
+      fetch: async (input) => {
+        expect(String(input)).toBe(`https://api.aivoya.test/api/v1/search-jobs/${identity.jobId}/progress`)
+        return jsonResponse({
+          ok: true,
+          progress: {
+            phase: "discovering",
+            discovered: 4,
+            unique: 0,
+            processed: 0,
+            target: 20,
+            estimatedRemainingSeconds: 35,
+            updatedAt: "2026-08-24T09:00:00.000Z",
+            providers: [],
+          },
+        }, 200)
+      },
+    })
+
+    expect(progress).toMatchObject({ ok: true, progress: { phase: "discovering", discovered: 4 } })
+  })
+
+  it("adds exact saved search results to the Lead Pool without resubmitting their names", async () => {
+    const result = await addSearchResultsToLeadPool("search-job-1", ["result-1", "result-2"], {
+      apiBaseUrl: "https://api.aivoya.test",
+      fetch: async (input, init) => {
+        expect(String(input)).toBe("https://api.aivoya.test/api/v1/search-jobs/search-job-1/lead-pool")
+        expect(init?.method).toBe("POST")
+        expect(JSON.parse(String(init?.body))).toEqual({ resultIds: ["result-1", "result-2"] })
+        return jsonResponse({ ok: true, leadIds: ["lead-1", "lead-2"], createdCount: 2, duplicateCount: 0 }, 201)
+      },
+    })
+
+    expect(result).toEqual({ ok: true, leadIds: ["lead-1", "lead-2"], createdCount: 2, duplicateCount: 0 })
   })
 
   it("unwraps V2 diagnostics from the API data envelope", async () => {
