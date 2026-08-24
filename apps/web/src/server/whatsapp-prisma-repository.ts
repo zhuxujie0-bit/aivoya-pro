@@ -1035,7 +1035,7 @@ export function createPrismaWhatsAppRepository(
             SELECT 1
             FROM "Message" AS accepted_message
             WHERE "WhatsAppJob"."type" = 'send-text'
-              AND accepted_message."id" = json_extract("WhatsAppJob"."payload", '$.messageId')
+              AND accepted_message."id" = "WhatsAppJob"."payload"->>'messageId'
               AND accepted_message."channelAccountId" = "WhatsAppJob"."accountId"
               AND accepted_message."channel" = 'whatsapp'
               AND (
@@ -1055,7 +1055,7 @@ export function createPrismaWhatsAppRepository(
                 SELECT 1
                 FROM "Message" AS accepted_message
                 WHERE "WhatsAppJob"."type" = 'send-text'
-                  AND accepted_message."id" = json_extract("WhatsAppJob"."payload", '$.messageId')
+                  AND accepted_message."id" = "WhatsAppJob"."payload"->>'messageId'
                   AND accepted_message."channelAccountId" = "WhatsAppJob"."accountId"
                   AND accepted_message."channel" = 'whatsapp'
                   AND (
@@ -1087,7 +1087,7 @@ export function createPrismaWhatsAppRepository(
                   SELECT 1
                   FROM "Message" AS accepted_message
                   WHERE candidate."type" = 'send-text'
-                    AND accepted_message."id" = json_extract(candidate."payload", '$.messageId')
+                    AND accepted_message."id" = candidate."payload"->>'messageId'
                     AND accepted_message."channelAccountId" = candidate."accountId"
                     AND accepted_message."channel" = 'whatsapp'
                     AND (

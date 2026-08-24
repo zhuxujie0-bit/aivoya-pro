@@ -177,18 +177,18 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
     },
     async markSendIdempotencyManualReview(tenantId, idempotencyKey, requestHash, updatedAt) {
       const requestFence = requestHash === null
-        ? Prisma.sql`json_extract("payload", '$.requestHash') IS NULL`
-        : Prisma.sql`json_extract("payload", '$.requestHash') = ${requestHash}`
+        ? Prisma.sql`"payload"->>'requestHash' IS NULL`
+        : Prisma.sql`"payload"->>'requestHash' = ${requestHash}`
       const updated = await client.$executeRaw(Prisma.sql`
         UPDATE "JobRun"
-        SET "payload" = json_set("payload", '$.state', 'manual-review'),
+        SET "payload" = jsonb_set("payload", '{state}', '"manual-review"'),
             "status" = 'manual-review',
             "updatedAt" = ${updatedAt}
         WHERE "tenantId" = ${tenantId}
           AND "kind" = 'email-send-idempotency'
           AND "idempotencyKey" = ${idempotencyKey}
           AND "status" = 'pending'
-          AND json_extract("payload", '$.state') = 'pending'
+          AND "payload"->>'state' = 'pending'
           AND ${requestFence}
       `)
       return updated === 1

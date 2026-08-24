@@ -21,8 +21,8 @@ export function createQualificationV2LegacyReadRepository(
 ): QualificationV2LegacyReadRepository {
   return {
     async listBuyers({ tenantId, buyerId, limit }) {
-      await enforceSqliteQueryOnly(client)
-      const tables = await sqliteTables(client)
+      await enforceReadOnly(client)
+      const tables = await listTables(client)
       const leads = await client.lead.findMany({
         where: { tenantId, ...(buyerId ? { id: buyerId } : {}) },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -174,19 +174,23 @@ export function createQualificationV2LegacyReadRepository(
   }
 }
 
-async function enforceSqliteQueryOnly(client: PrismaClient): Promise<void> {
-  await client.$executeRawUnsafe("PRAGMA query_only = ON")
-  const rows = await client.$queryRawUnsafe<Array<{ query_only: number | bigint }>>("PRAGMA query_only")
-  if (Number(rows[0]?.query_only ?? 0) !== 1) throw new Error("QUALIFICATION_V2_READ_ONLY_MODE_REQUIRED")
+async function enforceReadOnly(client: PrismaClient): Promise<void> {
+  await client.$executeRawUnsafe("SET default_transaction_read_only = on")
+  const rows = await client.$queryRawUnsafe<Array<{ transaction_read_only: string }>>("SHOW transaction_read_only")
+  if ((rows[0]?.transaction_read_only ?? "off") !== "on") throw new Error("QUALIFICATION_V2_READ_ONLY_MODE_REQUIRED")
 }
 
-async function sqliteTables(client: PrismaClient): Promise<Set<string>> {
-  const rows = await client.$queryRawUnsafe<Array<{ name: string }>>("SELECT name FROM sqlite_master WHERE type = 'table'")
+async function listTables(client: PrismaClient): Promise<Set<string>> {
+  const rows = await client.$queryRawUnsafe<Array<{ name: string }>>(
+    "SELECT tablename AS name FROM pg_catalog.pg_tables WHERE schemaname = 'public'",
+  )
   return new Set(rows.map(({ name }) => name))
 }
 
-async function sqliteColumns(client: PrismaClient, table: string): Promise<Set<string>> {
-  const rows = await client.$queryRawUnsafe<Array<{ name: string }>>(`PRAGMA table_info("${table}")`)
+async function listColumns(client: PrismaClient, table: string): Promise<Set<string>> {
+  const rows = await client.$queryRawUnsafe<Array<{ name: string }>>(
+    `SELECT column_name AS name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '${table}'`,
+  )
   return new Set(rows.map(({ name }) => name))
 }
 
@@ -203,7 +207,7 @@ async function legacyCrmFields(client: PrismaClient, leadId: string): Promise<{
   maturity: number | null
   priority: number | null
 }> {
-  const columns = await sqliteColumns(client, "Lead")
+  const columns = await listColumns(client, "Lead")
   const required = ["currentCredibilityScore", "currentMaturityScore", "currentPriorityScore"]
   if (!required.every((column) => columns.has(column))) return { credibility: null, maturity: null, priority: null }
   const rows = await client.$queryRawUnsafe<Array<{

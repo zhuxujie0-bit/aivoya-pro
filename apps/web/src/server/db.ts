@@ -1,8 +1,10 @@
 import { PrismaClient } from "@prisma/client"
 import { PrismaLibSql } from "@prisma/adapter-libsql"
+import { PrismaPg } from "@prisma/adapter-pg"
 
-// Prisma 7 requires a driver adapter. libSQL ships prebuilt binaries and
-// points at the local SQLite file, so no database server is needed.
+// Prisma 7 requires a driver adapter. We pick it from the DATABASE_URL scheme:
+// postgres:// uses the pg adapter (server database); file: uses libSQL (local
+// SQLite file, no server needed — used by the test suites).
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
 }
@@ -16,9 +18,9 @@ function isLibSqlUrl(url: string): boolean {
 export function createPrismaClient(databaseUrl: string): PrismaClient {
   const url = databaseUrl.trim()
   if (!url) throw new Error("DATABASE_URL must be configured for Prisma")
-  const adapter = new PrismaLibSql({
-    url,
-  })
+  const adapter = /^postgres(ql)?:\/\//i.test(url)
+    ? new PrismaPg({ connectionString: url })
+    : new PrismaLibSql({ url })
   return new PrismaClient({ adapter })
 }
 
