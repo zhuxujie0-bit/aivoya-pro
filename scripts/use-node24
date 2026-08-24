@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -eq 0 ]; then
+  printf '%s\n' 'Usage: scripts/use-node24 <command> [args...]' >&2
+  exit 2
+fi
+
+node24_bin="${AIVOYA_NODE24_BIN:-}"
+
+if [ -z "$node24_bin" ]; then
+  for candidate in /opt/homebrew/opt/node@24/bin /usr/local/opt/node@24/bin; do
+    if [ -x "$candidate/node" ] && [ -x "$candidate/npm" ]; then
+      node24_bin="$candidate"
+      break
+    fi
+  done
+fi
+
+if [ -z "$node24_bin" ] || [ ! -x "$node24_bin/node" ] || [ ! -x "$node24_bin/npm" ]; then
+  printf '%s\n' 'Aivoya Node 24 toolchain not found. Install node@24 or set AIVOYA_NODE24_BIN.' >&2
+  exit 2
+fi
+
+node_version="$($node24_bin/node --version)"
+case "$node_version" in
+  v24.* | 24.*) ;;
+  *)
+    printf 'Aivoya requires Node 24; selected toolchain reports %s.\n' "$node_version" >&2
+    exit 2
+    ;;
+esac
+
+npm_version="$($node24_bin/npm --version)"
+case "$npm_version" in
+  11.*) ;;
+  *)
+    printf 'Aivoya requires npm 11; selected toolchain reports %s.\n' "$npm_version" >&2
+    exit 2
+    ;;
+esac
+
+PATH="$node24_bin:$PATH"
+export PATH
+exec "$@"
