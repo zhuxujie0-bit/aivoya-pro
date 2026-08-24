@@ -19,11 +19,11 @@ For a production worker process, install production dependencies (the `tsx` runn
 npm run whatsapp:worker
 ```
 
-Run Prisma migrations and `npm run db:generate` before starting either process. SQLite v1 supports exactly one WhatsApp worker against a database. Do not scale worker replicas until the queue and persistence design has changed.
+Run Prisma migrations and `npm run db:generate` before starting either process. PostgreSQL supports the worker persistence model and shared API/worker access. Do not scale worker replicas until the queue and persistence design has changed.
 
 ## Required environment
 
-`DATABASE_URL` is required by the worker, for example `file:/var/lib/aivoya/aivoya.db`. The API and worker must use the same database.
+`DATABASE_URL` is required by the worker and must be a PostgreSQL URL, for example `postgresql://aivoya_worker:password@127.0.0.1:5432/aivoya`. The API and worker must use the same PostgreSQL database.
 
 `WHATSAPP_API_AUTH_MODE=development` is only for a local, explicit development actor, which also requires `DEVELOPMENT_TENANT_ID`, `DEVELOPMENT_USER_ID`, and `DEVELOPMENT_USER_ROLE` (`sales` or `admin`). Production requires `WHATSAPP_API_AUTH_MODE=authenticated` and a real authenticated `ActorResolver` in the API host. The Vite middleware is not a production authentication integration and remains fail-closed without one.
 
