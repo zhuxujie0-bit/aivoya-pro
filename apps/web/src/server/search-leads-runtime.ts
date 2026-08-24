@@ -79,7 +79,7 @@ export function createSearchLeadsRuntime(options: SearchLeadsRuntimeOptions = {}
             env: options.env ?? {},
             runner: shadowRunner,
             reportFailure: (jobId, error) => {
-              if (env.NODE_ENV !== "production") console.error(`[v2-shadow:${jobId}]`, error)
+              if (options.env?.NODE_ENV !== "production") console.error(`[v2-shadow:${jobId}]`, error)
             },
           }),
         }))

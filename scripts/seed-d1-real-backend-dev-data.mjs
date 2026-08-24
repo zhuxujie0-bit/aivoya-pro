@@ -215,41 +215,20 @@ async function seedPostgres() {
   }
 }
 
-async function seedSqliteLead() {
-  // Written through Prisma rather than raw SQL on purpose: the lead store's DateTime and Json
-  // columns are stored in whatever encoding Prisma chooses, and seeding by hand would produce a
-  // row the application itself would never write — which would make the backend correct only
-  // against this script.
-  const { PrismaClient } = await import('@prisma/client')
-  const { PrismaLibSql } = await import('@prisma/adapter-libsql')
-  const url = process.env.WEB_DATABASE_URL ?? `file:${fileURLToPath(new URL('../apps/web/dev.db', import.meta.url))}`
-  const prisma = new PrismaClient({ adapter: new PrismaLibSql({ url }) })
+async function seedPostgresLead() {
+  const url = process.env.DATABASE_URL
+  if (!url) throw new Error('DATABASE_URL is required')
+  const client = new Client({ connectionString: url })
+  await client.connect()
   try {
-    await prisma.lead.upsert({
-      where: { id: DEV_LEAD_ID },
-      update: {},
-      create: {
-        id: DEV_LEAD_ID,
-        tenantId: DEV_TENANT_ID,
-        dedupKey: 'd1-dev-lead',
-        companyId: 'company-d1-000000000001',
-        contactId: 'contact-d1-000000000001',
-        stage: 'qualified',
-        sourceIds: ['source-d1-directory', 'source-d1-tradeshow'],
-        evidenceIds: ['lead-evidence-d1-a', 'lead-evidence-d1-b'],
-        scores: { credibility: 0.82, maturity: 0.64, priority: 0.9 },
-        verificationStatus: 'verified',
-        currentCredibilityScore: 0.82,
-        currentMaturityScore: 0.64,
-        currentPriorityScore: 0.9,
-        conversionProbability: 0.37,
-        conversionState: 'calibrated',
-        scoreUpdatedAt: new Date('2026-08-02T09:30:00.000Z'),
-        updatedAt: new Date('2026-08-02T09:30:00.000Z'),
-      },
-    })
+    await client.query(
+      `insert into "Lead" ("id", "tenantId", "dedupKey", "companyId", "contactId", "stage", "sourceIds", "evidenceIds", "scores", "verificationStatus", "currentCredibilityScore", "currentMaturityScore", "currentPriorityScore", "conversionProbability", "conversionState", "scoreUpdatedAt", "createdAt", "updatedAt")
+       values ($1, $2, 'd1-dev-lead', 'company-d1-000000000001', 'contact-d1-000000000001', 'qualified', $3::jsonb, $4::jsonb, $5::jsonb, 'verified', 0.82, 0.64, 0.9, 0.37, 'calibrated', $6, $6, $6)
+       on conflict ("id") do nothing`,
+      [DEV_LEAD_ID, DEV_TENANT_ID, JSON.stringify(['source-d1-directory', 'source-d1-tradeshow']), JSON.stringify(['lead-evidence-d1-a', 'lead-evidence-d1-b']), JSON.stringify({ credibility: 0.82, maturity: 0.64, priority: 0.9 }), '2026-08-02T09:30:00.000Z'],
+    )
   } finally {
-    await prisma.$disconnect()
+    await client.end()
   }
 }
 
@@ -377,7 +356,7 @@ async function seedXiweiCaseTenant() {
 async function main() {
   await seedPostgres()
   await seedXiweiCaseTenant()
-  await seedSqliteLead()
+  await seedPostgresLead()
   // Ids only. The connection strings these were written through stay out of stdout.
   console.log(JSON.stringify({
     tenantId: DEV_TENANT_ID,

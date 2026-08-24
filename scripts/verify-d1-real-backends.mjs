@@ -12,7 +12,6 @@ import { fileURLToPath } from 'node:url'
 
 import { config as loadEnv } from 'dotenv'
 import { Client } from 'pg'
-import { createClient } from '@libsql/client'
 
 import {
   createPortableCaseBackend,
@@ -21,10 +20,9 @@ import {
   productReadEvidencePort,
 } from '@aivoya/agent-ports'
 import {
-  createLibsqlExecutor,
   createPostgresEvidenceBackend,
   createPostgresExecutor,
-  createSqliteLeadBackend,
+  createPostgresLeadBackend,
 } from '@aivoya/agent-port-backends'
 
 loadEnv({ path: fileURLToPath(new URL('../.env', import.meta.url)), quiet: true })
@@ -63,18 +61,15 @@ async function main() {
   // security, so this is the connection whose reads can silently come back empty.
   const pg = new Client({ connectionString: databaseUrl })
   await pg.connect()
-  const sqlite = createClient({
-    url: process.env.WEB_DATABASE_URL ?? `file:${fileURLToPath(new URL('../apps/web/dev.db', import.meta.url))}`,
-  })
 
   try {
     const evidenceBackend = createPostgresEvidenceBackend({
       tenantId: TENANT,
       executor: createPostgresExecutor(pg),
     })
-    const leadBackend = createSqliteLeadBackend({
+    const leadBackend = createPostgresLeadBackend({
       tenantId: TENANT,
-      executor: createLibsqlExecutor(sqlite),
+      executor: createPostgresExecutor(pg),
     })
 
     // --- product.read-evidence, against Postgres -------------------------------------------
@@ -177,9 +172,9 @@ async function main() {
     }
     record('row-level security hides this tenant’s evidence from another tenant', foreignRefused, 'PORT_FIXTURE_NOT_FOUND')
 
-    // --- lead.read, against SQLite ----------------------------------------------------------
+    // --- lead.read, against PostgreSQL -------------------------------------------------------
     const lead = await invokePort(leadReadPort, context(), { leadId: LEAD }, leadBackend)
-    record('lead.read served by a non-fixture backend', lead.providerKey === 'sqlite-lead-store', lead.providerKey)
+    record('lead.read served by a non-fixture backend', lead.providerKey === 'postgres-lead-store', lead.providerKey)
     record('lead.read decoded its JSON columns', Array.isArray(lead.response.sourceRefs) && lead.response.sourceRefs.length === 2, lead.response.sourceRefs.join(','))
     record('lead.read normalized its timestamps to UTC Z form', lead.response.updatedAt.endsWith('Z'), lead.response.updatedAt)
 
@@ -189,7 +184,7 @@ async function main() {
         leadReadPort,
         context(otherTenant),
         { leadId: LEAD },
-        createSqliteLeadBackend({ tenantId: otherTenant, executor: createLibsqlExecutor(sqlite) }),
+        createPostgresLeadBackend({ tenantId: otherTenant, executor: createPostgresExecutor(pg) }),
       )
     } catch (error) {
       foreignLeadRefused = error?.code === 'PORT_FIXTURE_NOT_FOUND'
@@ -197,7 +192,6 @@ async function main() {
     record('the lead is invisible to another tenant', foreignLeadRefused, 'PORT_FIXTURE_NOT_FOUND')
   } finally {
     await pg.end()
-    sqlite.close?.()
   }
 
   const width = Math.max(...checks.map((c) => c.name.length))

@@ -24,7 +24,6 @@ import {
 } from "./src/server/search-leads-runtime"
 import { createPrismaSearchLeadsRepositoryFactory } from "./src/server/search-leads-prisma-repository"
 import {
-  createInMemorySearchLeadsRepositoryFactory,
   type SearchLeadsRepositoryFactory,
 } from "./src/server/search-leads-api"
 import { createLinkedInRuntime, isLinkedInApiPath } from "./src/server/linkedin-runtime"
@@ -148,14 +147,15 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
   })
   const emailEnv = createEmailRuntimeEnv(env, mode)
   const webDatabaseUrl = configuredWebDatabaseUrlFromEnvironment(env)
-  const webPrismaClient = webDatabaseUrl ? createPrismaClient(webDatabaseUrl) : undefined
+  if (!webDatabaseUrl) throw new Error("DATABASE_URL must be configured for PostgreSQL")
+  const webPrismaClient = createPrismaClient(webDatabaseUrl)
   const searchLeadsRuntimeOptions = createSearchLeadsRuntimeOptions(env, mode)
   const searchLeadsRuntime = createSearchLeadsRuntime(searchLeadsRuntimeOptions)
   const searchLeadsRepository = searchLeadsRuntimeOptions.repositoryFactory?.forTenant(
     emailEnv.DEVELOPMENT_TENANT_ID ?? "default",
   )
   const linkedinRuntime = createLinkedInRuntime({
-    repository: webPrismaClient ? createPrismaLinkedInRepository(webPrismaClient) : undefined,
+    repository: createPrismaLinkedInRepository(webPrismaClient),
     searchLeadsRepository,
     env: {
       LINKEDIN_PROVIDER: env.LINKEDIN_PROVIDER,
@@ -167,7 +167,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
   const mediaRuntime = createMediaRuntime({
-    repository: webPrismaClient ? createPrismaMediaRepository(webPrismaClient) : undefined,
+    repository: createPrismaMediaRepository(webPrismaClient),
     env: {
       AIVO_MEDIA_PROVIDER: env.AIVO_MEDIA_PROVIDER,
       AIVO_API_BASE_URL: env.AIVO_API_BASE_URL,
@@ -209,9 +209,9 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     if (emailRuntime) return emailRuntime
     assertWhatsAppApiServeConfiguration({ ...env, NODE_ENV: emailEnv.NODE_ENV })
     emailRuntime = createEmailRuntime({
-      repository: webPrismaClient ? createPrismaEmailRepository(webPrismaClient) : undefined,
-      inboundRepository: webPrismaClient ? createPrismaInboundEmailRepository(webPrismaClient) : undefined,
-      enableRolloutJobs: Boolean(webPrismaClient),
+      repository: createPrismaEmailRepository(webPrismaClient),
+      inboundRepository: createPrismaInboundEmailRepository(webPrismaClient),
+      enableRolloutJobs: true,
       actorResolver,
       env: emailEnv,
       linkedinReply: (conversationId, request) => linkedinRuntime.handleReply(conversationId, request),
@@ -227,7 +227,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     return runtime
   }
   const getStartedLinkedInRuntime = () => {
-    if (!linkedinRuntimeStarted && webPrismaClient) {
+    if (!linkedinRuntimeStarted) {
       linkedinRuntime.start()
       linkedinRuntimeStarted = true
     }
@@ -322,7 +322,13 @@ export function createSearchLeadsRuntimeOptions(
   } = {},
 ): SearchLeadsRuntimeOptions {
   const actorEnv = createEmailRuntimeEnv(env, mode)
-  const webDatabaseUrl = configuredWebDatabaseUrlFromEnvironment(env)
+  const repositoryFactory = factories.createPrismaFactory
+    ? factories.createPrismaFactory()
+    : (() => {
+        const webDatabaseUrl = configuredWebDatabaseUrlFromEnvironment(env)
+        if (!webDatabaseUrl) throw new Error("DATABASE_URL must be configured for PostgreSQL")
+        return createPrismaSearchLeadsRepositoryFactory(createPrismaClient(webDatabaseUrl))
+      })()
   return {
     env: {
       TRADE_DATA_PROVIDER: env.TRADE_DATA_PROVIDER,
@@ -351,11 +357,7 @@ export function createSearchLeadsRuntimeOptions(
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
     actorResolver: createRuntimeActorResolver(env, mode),
-    repositoryFactory: webDatabaseUrl
-      ? (factories.createPrismaFactory ?? (() => createPrismaSearchLeadsRepositoryFactory(
-        createPrismaClient(webDatabaseUrl),
-      )))()
-      : (factories.createInMemoryFactory ?? createInMemorySearchLeadsRepositoryFactory)(),
+    repositoryFactory: repositoryFactory,
   }
 }
 

@@ -11,6 +11,7 @@ import type { SqlExecutor } from './sql-executor.js'
  * and two different tenant mechanisms, is the useful part: it is what shows the Port layer is a
  * boundary rather than a thin wrapper over one client.
  */
+/** @deprecated Server-side lead persistence uses PostgreSQL; desktop SQLite is isolated to apps/desktop. */
 export const SQLITE_LEAD_PROVIDER_KEY = 'sqlite-lead-store'
 
 export interface SqliteLeadBackendOptions {

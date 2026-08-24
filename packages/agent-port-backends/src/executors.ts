@@ -12,6 +12,7 @@ export interface PostgresLikeClient {
   query(text: string, values?: readonly unknown[]): Promise<{ rows: Record<string, unknown>[] }>
 }
 
+/** @deprecated PostgreSQL is the only server-side executor; desktop owns SQLite storage. */
 export interface LibsqlLikeClient {
   execute(statement: { sql: string; args: readonly unknown[] }): Promise<{ rows: Record<string, unknown>[] }>
 }
@@ -50,6 +51,7 @@ export function createPostgresExecutor(client: PostgresLikeClient): SqlExecutor 
  * its tenant in the WHERE clause — and each read is a single statement, which SQLite already runs
  * atomically. Opening an explicit transaction would add a write lock and buy nothing.
  */
+/** @deprecated PostgreSQL transactions are required for server-side reads. */
 export function createLibsqlExecutor(client: LibsqlLikeClient): SqlExecutor {
   return {
     transaction: <T>(body: (query: SqlQuery) => Promise<T>): Promise<T> => {
