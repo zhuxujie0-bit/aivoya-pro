@@ -4,19 +4,25 @@ import type { PrismaClient } from "@prisma/client"
 import { createLazyPrismaClient, databaseUrlFromEnvironment } from "./db"
 
 describe("lazy Prisma client", () => {
-  it("uses the legacy Web database instead of the canonical PostgreSQL URL", () => {
+  it("uses the canonical PostgreSQL URL for the Web runtime", () => {
     expect(databaseUrlFromEnvironment({
       NODE_ENV: "production",
       DATABASE_URL: "postgresql://canonical.example/aivoya",
-      WEB_DATABASE_URL: "file:/opt/aivoya/shared/web.db",
-    })).toBe("file:/opt/aivoya/shared/web.db")
+    })).toBe("postgresql://canonical.example/aivoya")
   })
 
-  it("does not pass the canonical PostgreSQL URL to libSQL in development", () => {
+  it("accepts the optional Web variable only when it is PostgreSQL", () => {
     expect(databaseUrlFromEnvironment({
+      NODE_ENV: "production",
+      WEB_DATABASE_URL: "postgresql://web.example/aivoya",
+    })).toBe("postgresql://web.example/aivoya")
+  })
+
+  it("rejects SQLite URLs", () => {
+    expect(() => databaseUrlFromEnvironment({
       NODE_ENV: "development",
-      DATABASE_URL: "postgresql://canonical.example/aivoya",
-    })).toBe("file:./dev.db")
+      DATABASE_URL: "file:./dev.db",
+    })).toThrow("DATABASE_URL must use a PostgreSQL URL")
   })
 
   it("constructs one client for repeated production model and client property access", () => {

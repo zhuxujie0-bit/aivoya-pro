@@ -1,53 +1,34 @@
--- Abort before changing the schema when a legacy email conversation cannot be
--- assigned to exactly one account. A temporary trigger gives SQLite a useful
--- diagnostic without requiring application code in the migration path.
-CREATE TEMP TABLE "_NativeWhatsAppMigrationGuard" (
-    "ambiguous" INTEGER NOT NULL
-);
-
-CREATE TEMP TRIGGER "_NativeWhatsAppMigrationGuard_abort"
-BEFORE INSERT ON "_NativeWhatsAppMigrationGuard"
-WHEN NEW."ambiguous" = 1
+-- Validate legacy email ownership before changing the schema.
+-- PostgreSQL raises a clear exception without SQLite-only temporary triggers.
+DO $$
 BEGIN
-    SELECT RAISE(ABORT, 'native WhatsApp migration aborted: ambiguous legacy conversation has messages from multiple channel accounts');
-END;
-
-CREATE TEMP TRIGGER "_NativeWhatsAppMigrationGuard_abort_missing"
-BEFORE INSERT ON "_NativeWhatsAppMigrationGuard"
-WHEN NEW."ambiguous" = 0
-BEGIN
-    SELECT RAISE(ABORT, 'native WhatsApp migration aborted: legacy email conversation has no channel account');
-END;
-
-INSERT INTO "_NativeWhatsAppMigrationGuard" ("ambiguous")
-SELECT 0
-WHERE EXISTS (
-    SELECT "Conversation"."id"
-    FROM "Conversation"
-    WHERE "Conversation"."channel" = 'email'
+  IF EXISTS (
+    SELECT 1
+    FROM "Conversation" AS conversation
+    WHERE conversation."channel" = 'email'
       AND NOT EXISTS (
-          SELECT 1
-          FROM "Message"
-          WHERE "Message"."conversationId" = "Conversation"."id"
-            AND "Message"."channelAccountId" IS NOT NULL
+        SELECT 1
+        FROM "Message" AS message
+        WHERE message."conversationId" = conversation."id"
+          AND message."channelAccountId" IS NOT NULL
       )
-);
+  ) THEN
+    RAISE EXCEPTION 'native WhatsApp migration aborted: legacy email conversation has no channel account';
+  END IF;
 
-INSERT INTO "_NativeWhatsAppMigrationGuard" ("ambiguous")
-SELECT 1
-WHERE EXISTS (
-    SELECT "Conversation"."id"
-    FROM "Conversation"
-    INNER JOIN "Message" ON "Message"."conversationId" = "Conversation"."id"
-    WHERE "Conversation"."channel" = 'email'
-      AND "Message"."channelAccountId" IS NOT NULL
-    GROUP BY "Conversation"."id"
-    HAVING COUNT(DISTINCT "Message"."channelAccountId") > 1
-);
-
-DROP TRIGGER "_NativeWhatsAppMigrationGuard_abort_missing";
-DROP TRIGGER "_NativeWhatsAppMigrationGuard_abort";
-DROP TABLE "_NativeWhatsAppMigrationGuard";
+  IF EXISTS (
+    SELECT conversation."id"
+    FROM "Conversation" AS conversation
+    INNER JOIN "Message" AS message ON message."conversationId" = conversation."id"
+    WHERE conversation."channel" = 'email'
+      AND message."channelAccountId" IS NOT NULL
+    GROUP BY conversation."id"
+    HAVING COUNT(DISTINCT message."channelAccountId") > 1
+  ) THEN
+    RAISE EXCEPTION 'native WhatsApp migration aborted: ambiguous legacy conversation has messages from multiple channel accounts';
+  END IF;
+END
+$$;
 
 -- AlterTable
 ALTER TABLE "Conversation" ADD COLUMN "channelAccountId" TEXT;

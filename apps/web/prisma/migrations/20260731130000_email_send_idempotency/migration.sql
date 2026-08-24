@@ -3,9 +3,9 @@
 ALTER TABLE "JobRun" ADD COLUMN "idempotencyKey" TEXT;
 
 UPDATE "JobRun"
-SET "idempotencyKey" = json_extract("payload", '$.key')
+SET "idempotencyKey" = "payload"->>'key'
 WHERE "kind" = 'email-send-idempotency'
-  AND json_extract("payload", '$.key') IS NOT NULL;
+  AND "payload"->>'key' IS NOT NULL;
 
 -- Legacy code could create duplicates under concurrency. Keep the safest
 -- durable receipt, then the newest deterministic row within that state.
@@ -18,7 +18,7 @@ WHERE "id" IN (
       ROW_NUMBER() OVER (
         PARTITION BY "tenantId", "kind", "idempotencyKey"
         ORDER BY
-          CASE COALESCE(json_extract("payload", '$.state'), "status")
+          CASE COALESCE("payload"->>'state', "status")
             WHEN 'completed' THEN 6
             WHEN 'done' THEN 6
             WHEN 'manual-review' THEN 5

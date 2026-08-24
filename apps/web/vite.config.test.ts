@@ -6,7 +6,6 @@ import createViteConfig, { mediaStorageDirFromEnvironment } from "./vite.config"
 describe("production Web Runtime startup", () => {
   beforeEach(() => {
     vi.stubEnv("DATABASE_URL", "postgresql://aivoya:aivoya@127.0.0.1:5432/aivoya")
-    vi.stubEnv("WEB_DATABASE_URL", "file:/opt/aivoya/shared/web.db")
   })
   afterEach(() => vi.unstubAllEnvs())
 

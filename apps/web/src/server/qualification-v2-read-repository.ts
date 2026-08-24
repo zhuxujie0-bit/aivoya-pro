@@ -12,7 +12,7 @@ export interface QualificationV2LegacyReadRepository {
 }
 
 /**
- * Reads the legacy SQLite model without updating any score, lead, campaign, or
+ * Reads the legacy PostgreSQL model without updating any score, lead, campaign, or
  * suppression state. Tenant predicates are repeated on every related query so
  * a malformed foreign key cannot cross a tenant boundary.
  */
@@ -214,7 +214,7 @@ async function legacyCrmFields(client: PrismaClient, leadId: string): Promise<{
     currentCredibilityScore: number | null
     currentMaturityScore: number | null
     currentPriorityScore: number | null
-  }>>("SELECT currentCredibilityScore, currentMaturityScore, currentPriorityScore FROM Lead WHERE id = ? LIMIT 1", leadId)
+  }>>('SELECT "currentCredibilityScore", "currentMaturityScore", "currentPriorityScore" FROM "Lead" WHERE "id" = $1 LIMIT 1', leadId)
   return {
     credibility: rows[0]?.currentCredibilityScore ?? null,
     maturity: rows[0]?.currentMaturityScore ?? null,

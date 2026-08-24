@@ -1,49 +1,34 @@
 import { PrismaClient } from "@prisma/client"
-import { PrismaLibSql } from "@prisma/adapter-libsql"
 import { PrismaPg } from "@prisma/adapter-pg"
 
-// Prisma 7 requires a driver adapter. We pick it from the DATABASE_URL scheme:
-// postgres:// uses the pg adapter (server database); file: uses libSQL (local
-// SQLite file, no server needed — used by the test suites).
 const globalForPrisma = globalThis as unknown as {
   prisma: PrismaClient | undefined
 }
 
-const LIBSQL_URL_PREFIXES = ["file:", "libsql:", "http:", "https:", "ws:", "wss:"] as const
-
-function isLibSqlUrl(url: string): boolean {
-  return LIBSQL_URL_PREFIXES.some((prefix) => url.startsWith(prefix))
+function isPostgresUrl(url: string): boolean {
+  return /^postgres(?:ql)?:\/\//i.test(url)
 }
 
 export function createPrismaClient(databaseUrl: string): PrismaClient {
   const url = databaseUrl.trim()
-  if (!url) throw new Error("DATABASE_URL must be configured for Prisma")
-  const adapter = /^postgres(ql)?:\/\//i.test(url)
-    ? new PrismaPg({ connectionString: url })
-    : new PrismaLibSql({ url })
-  return new PrismaClient({ adapter })
+  if (!url) throw new Error("DATABASE_URL must be configured for PostgreSQL")
+  if (!isPostgresUrl(url)) throw new Error("DATABASE_URL must use a PostgreSQL URL")
+  return new PrismaClient({ adapter: new PrismaPg({ connectionString: url }) })
 }
 
 export function databaseUrlFromEnvironment(env: NodeJS.ProcessEnv = process.env): string {
   const configured = configuredWebDatabaseUrlFromEnvironment(env)
-  if (configured) return configured
-  if (env.NODE_ENV === "production") throw new Error("Production requires WEB_DATABASE_URL for Prisma")
-  return "file:./dev.db"
+  if (!configured) throw new Error("DATABASE_URL must be configured for PostgreSQL")
+  return configured
 }
 
 export function configuredWebDatabaseUrlFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const explicit = env.WEB_DATABASE_URL?.trim()
-  if (explicit) {
-    if (!isLibSqlUrl(explicit)) {
-      throw new Error("WEB_DATABASE_URL must use a libSQL-compatible URL")
-    }
-    return explicit
-  }
-
-  const legacy = env.DATABASE_URL?.trim()
-  return legacy && isLibSqlUrl(legacy) ? legacy : undefined
+  const configured = env.DATABASE_URL?.trim() || env.WEB_DATABASE_URL?.trim()
+  if (!configured) return undefined
+  if (!isPostgresUrl(configured)) throw new Error("DATABASE_URL must use a PostgreSQL URL")
+  return configured
 }
 
 export function createLazyPrismaClient(createClient: () => PrismaClient): PrismaClient {

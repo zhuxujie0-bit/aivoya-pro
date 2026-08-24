@@ -98,7 +98,7 @@ async function main(): Promise<void> {
 
 export function readOnlyLegacyUrl(databaseUrl: string): string {
   const value = databaseUrl.trim()
-  if (!value.startsWith("file:")) throw new Error("QUALIFICATION_LEGACY_DATABASE_URL_MUST_BE_FILE")
+  if (!/^postgres(?:ql)?:\/\//i.test(value)) throw new Error("QUALIFICATION_LEGACY_DATABASE_URL_MUST_BE_POSTGRESQL")
   return value
 }
 
