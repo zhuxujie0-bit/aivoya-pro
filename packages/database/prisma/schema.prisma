@@ -95,6 +95,11 @@ enum FileUploadStatus {
   FAILED
 }
 
+enum FileUploadPurpose {
+  GENERIC
+  CONTENT_ASSET_WORKFLOW
+}
+
 enum ProductFileKind {
   DOCUMENT
   IMAGE
@@ -212,6 +217,48 @@ enum GenerationStatus {
   RUNNING
   SUCCEEDED
   FAILED
+}
+
+enum ContentAssetWorkflowCheckpointStep {
+  EVIDENCE
+  IMAGE_GENERATION
+  REGIONAL_COPY_ZH_CN
+  REGIONAL_COPY_EN_US
+  BROCHURE_SPEC_ZH_CN
+  BROCHURE_SPEC_EN_US
+  HTML_ZH_CN
+  HTML_EN_US
+  PDF_ZH_CN
+  PDF_EN_US
+  MANIFEST
+}
+
+enum ContentAssetWorkflowCheckpointStatus {
+  PENDING
+  RUNNING
+  WAITING_PROVIDER
+  SUCCEEDED
+  FAILED
+  SUBMISSION_UNKNOWN
+}
+
+enum ContentAssetWorkflowArtifactKind {
+  INPUT_IMAGE
+  EVIDENCE_BUNDLE
+  PRODUCT_PROFILE
+  GENERATED_IMAGE
+  REGIONAL_COPY
+  BROCHURE_SPEC
+  HTML
+  PDF
+  MANIFEST
+}
+
+enum ContentAssetWorkflowArtifactSourceRole {
+  INPUT
+  EVIDENCE
+  DERIVED_FROM
+  RENDERED_FROM
 }
 
 enum BuyerDiscoveryProviderExecutionState {
@@ -344,30 +391,12 @@ enum AgentReflectionStatus {
   FAILED
 }
 
-enum LeadImportBatchStatus {
-  PREVIEWED
-  COMPLETED
-  EXPIRED
-}
-
-enum LeadContactKind {
-  EMAIL
-  PHONE
-  CONTACT_PAGE
-  LINKEDIN
-  FACEBOOK
-  INSTAGRAM
-  YOUTUBE
-  X
-  WHATSAPP
-}
-
 model User {
   id                String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   emailNormalized   String       @unique @map("email_normalized") @db.VarChar(320)
   displayName       String       @map("display_name") @db.VarChar(160)
   status            UserStatus   @default(ACTIVE)
-  credentialHash    String?      @map("credential_hash") @db.Text
+  devCredentialHash String?      @map("dev_credential_hash") @db.Text
   locale            String       @default("zh-CN") @db.VarChar(16)
   createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -458,8 +487,10 @@ model Tenant {
   guanlanMarketEvidence GuanlanMarketEvidence[]
   guanlanMarketBriefVersions GuanlanMarketBriefVersion[]
   guanlanBuyerSearchStrategyVersions GuanlanBuyerSearchStrategyVersion[]
-  leads             Lead[]
-  leadImportBatches LeadImportBatch[]
+  contentAssetWorkflowRuns ContentAssetWorkflowRun[]
+  contentAssetWorkflowArtifacts ContentAssetWorkflowArtifact[]
+  contentAssetWorkflowCheckpoints ContentAssetWorkflowCheckpoint[]
+  contentAssetWorkflowArtifactSources ContentAssetWorkflowArtifactSource[]
 
   @@unique([id, createdById])
   @@map("tenants")
@@ -849,24 +880,10 @@ model Session {
   user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   tenant        Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   membership    Membership @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade)
-  desktopAccessTokens DesktopAccessToken[]
 
   @@index([userId, revokedAt])
   @@index([tenantId, membershipId, expiresAt])
   @@map("sessions")
-}
-
-model DesktopAccessToken {
-  id        String    @id @default(uuid()) @db.Uuid
-  tokenHash Bytes     @unique @map("token_hash") @db.ByteA
-  sessionId String    @map("session_id") @db.Uuid
-  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
-  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  session   Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-
-  @@index([sessionId, expiresAt])
-  @@map("desktop_access_tokens")
 }
 
 model Permission {
@@ -1082,150 +1099,6 @@ model IdempotencyRequest {
   @@map("idempotency_requests")
 }
 
-model Lead {
-  id                 String   @id @default(uuid()) @db.Uuid
-  tenantId           String   @map("tenant_id") @db.Uuid
-  displayName        String   @map("display_name") @db.VarChar(240)
-  legalName          String?  @map("legal_name") @db.VarChar(240)
-  normalizedName     String   @map("normalized_name") @db.VarChar(240)
-  companyRoles       String[] @default([]) @map("company_roles")
-  description        String?  @db.Text
-  primaryDomain      String?  @map("primary_domain") @db.VarChar(253)
-  websiteUrl         String?  @map("website_url") @db.Text
-  country            String?  @db.VarChar(80)
-  region             String?  @db.VarChar(120)
-  city               String?  @db.VarChar(120)
-  address            String?  @db.Text
-  normalizedAddress  String?  @map("normalized_address") @db.Text
-  latitude           Decimal? @db.Decimal(9, 6)
-  longitude          Decimal? @db.Decimal(9, 6)
-  relevanceReason    String?  @map("relevance_reason") @db.Text
-  confidence         Decimal  @default(0) @db.Decimal(5, 4)
-  manualFields       String[] @default([]) @map("manual_fields")
-  createdById        String   @map("created_by_id") @db.Uuid
-  updatedById        String   @map("updated_by_id") @db.Uuid
-  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
-  version            Int      @default(1)
-  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  contacts           LeadContactPoint[]
-  identities         LeadExternalIdentity[]
-  sources            LeadSource[]
-  evidence           LeadEvidence[]
-
-  @@unique([tenantId, id])
-  @@unique([tenantId, primaryDomain])
-  @@index([tenantId, updatedAt(sort: Desc), id(sort: Desc)])
-  @@index([tenantId, normalizedName])
-  @@map("desktop_leads")
-}
-
-model LeadContactPoint {
-  id              String          @id @default(uuid()) @db.Uuid
-  tenantId        String          @map("tenant_id") @db.Uuid
-  leadId          String          @map("lead_id") @db.Uuid
-  kind            LeadContactKind
-  value           String          @db.Text
-  normalizedValue String          @map("normalized_value") @db.Text
-  label           String?         @db.VarChar(120)
-  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
-  lead            Lead            @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
-
-  @@unique([tenantId, leadId, kind, normalizedValue])
-  @@index([tenantId, kind, normalizedValue])
-  @@map("lead_contact_points")
-}
-
-model LeadExternalIdentity {
-  id         String   @id @default(uuid()) @db.Uuid
-  tenantId   String   @map("tenant_id") @db.Uuid
-  leadId     String   @map("lead_id") @db.Uuid
-  provider   String   @db.VarChar(40)
-  externalId String   @map("external_id") @db.VarChar(512)
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  lead       Lead     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
-
-  @@unique([tenantId, provider, externalId])
-  @@index([tenantId, leadId])
-  @@map("lead_external_identities")
-}
-
-model LeadSource {
-  id          String   @id @db.Uuid
-  tenantId    String   @map("tenant_id") @db.Uuid
-  leadId      String   @map("lead_id") @db.Uuid
-  provider    String   @db.VarChar(40)
-  sourceUrl   String   @map("source_url") @db.Text
-  query       String?  @db.VarChar(500)
-  pageTitle   String?  @map("page_title") @db.VarChar(500)
-  collectedAt DateTime @map("collected_at") @db.Timestamptz(6)
-  metadata    Json     @default("{}")
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  lead        Lead     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
-
-  @@unique([tenantId, id])
-  @@index([tenantId, leadId, collectedAt(sort: Desc)])
-  @@map("desktop_lead_sources")
-}
-
-model LeadEvidence {
-  id          String   @id @default(uuid()) @db.Uuid
-  tenantId    String   @map("tenant_id") @db.Uuid
-  leadId      String   @map("lead_id") @db.Uuid
-  field       String   @db.VarChar(64)
-  value       String   @db.Text
-  sourceUrl   String   @map("source_url") @db.Text
-  pageTitle   String   @map("page_title") @db.VarChar(500)
-  collectedAt DateTime @map("collected_at") @db.Timestamptz(6)
-  method      String   @db.VarChar(40)
-  excerpt     String   @db.VarChar(500)
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  lead        Lead     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
-
-  @@index([tenantId, leadId, field])
-  @@map("desktop_lead_evidence")
-}
-
-model LeadImportBatch {
-  id            String                @id @default(uuid()) @db.Uuid
-  tenantId      String                @map("tenant_id") @db.Uuid
-  clientBatchId String                @map("client_batch_id") @db.Uuid
-  requestHash   String                @map("request_hash") @db.Char(64)
-  status        LeadImportBatchStatus @default(PREVIEWED)
-  expiresAt     DateTime              @map("expires_at") @db.Timestamptz(6)
-  completedAt   DateTime?             @map("completed_at") @db.Timestamptz(6)
-  result        Json?
-  createdById   String                @map("created_by_id") @db.Uuid
-  createdAt     DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
-  tenant        Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict)
-  items         LeadImportItem[]
-
-  @@unique([tenantId, id])
-  @@unique([tenantId, clientBatchId])
-  @@index([tenantId, status, expiresAt])
-  @@map("lead_import_batches")
-}
-
-model LeadImportItem {
-  id             String   @id @default(uuid()) @db.Uuid
-  tenantId       String   @map("tenant_id") @db.Uuid
-  batchId        String   @map("batch_id") @db.Uuid
-  candidateId    String   @map("candidate_id") @db.Uuid
-  candidate      Json
-  disposition    String   @db.VarChar(24)
-  matchLeadId    String?  @map("match_lead_id") @db.Uuid
-  conflicts      Json     @default("[]")
-  errors         Json     @default("[]")
-  committedLeadId String? @map("committed_lead_id") @db.Uuid
-  commitResult   Json?    @map("commit_result")
-  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  batch          LeadImportBatch @relation(fields: [tenantId, batchId], references: [tenantId, id], onDelete: Cascade)
-
-  @@unique([tenantId, batchId, candidateId])
-  @@index([tenantId, matchLeadId])
-  @@map("lead_import_items")
-}
-
 model BackgroundJob {
   id              String    @id @default(uuid()) @db.Uuid
   tenantId        String    @map("tenant_id") @db.Uuid
@@ -1259,6 +1132,7 @@ model BackgroundJob {
   buyerDiscoveryScheduleOccurrences BuyerDiscoveryScheduleOccurrence[]
   outboxEvents     OutboxEvent[]
   agentWorkflowExecution AgentWorkflowExecution?
+  contentAssetWorkflowRun ContentAssetWorkflowRun?
 
   @@unique([tenantId, type, businessKey])
   @@unique([tenantId, id])
@@ -1405,6 +1279,7 @@ model Product {
 model FileUpload {
   id                  String               @id @default(uuid()) @db.Uuid
   tenantId            String               @map("tenant_id") @db.Uuid
+  purpose             FileUploadPurpose    @default(GENERIC)
   providerKey         String               @map("provider_key") @db.VarChar(64)
   providerUploadId    String               @map("provider_upload_id") @db.VarChar(512)
   objectKey           String               @map("object_key") @db.Text
@@ -1429,6 +1304,7 @@ model FileUpload {
   tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict)
   productFile         ProductFile?
   contentAssetVersion ContentAssetVersion?
+  contentAssetWorkflowArtifacts ContentAssetWorkflowArtifact[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, objectKey])
@@ -1819,6 +1695,117 @@ model SearchOrchestrationShadowLegacyComparisonResult {
   @@unique([tenantId, id], map: "soslcr_tenant_id_id_key")
   @@unique([tenantId, shadowRunId, providerId, providerRequestId, comparisonKey], map: "soslcr_identity_key")
   @@map("search_orchestration_shadow_legacy_comparison_results")
+}
+
+model ContentAssetWorkflowRun {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @map("tenant_id") @db.Uuid
+  backgroundJobId    String   @map("background_job_id") @db.Uuid
+  workflowVersion    String   @map("workflow_version") @db.VarChar(128)
+  inputFingerprint   String   @map("input_fingerprint") @db.Char(64)
+  idempotencyKeyHash String   @map("idempotency_key_hash") @db.Char(64)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "cawr_tenant_fkey")
+  backgroundJob      BackgroundJob @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict, map: "cawr_job_fkey")
+  checkpoints        ContentAssetWorkflowCheckpoint[]
+  artifacts          ContentAssetWorkflowArtifact[]
+
+  @@unique([tenantId, id], map: "cawr_tenant_id_key")
+  @@unique([tenantId, backgroundJobId], map: "cawr_job_key")
+  @@unique([tenantId, idempotencyKeyHash], map: "cawr_idempotency_key")
+  @@index([tenantId, createdAt(sort: Desc), id(sort: Desc)], map: "cawr_created_idx")
+  @@map("content_asset_workflow_runs")
+}
+
+model ContentAssetWorkflowCheckpoint {
+  id                     String                               @id @default(uuid()) @db.Uuid
+  tenantId               String                               @map("tenant_id") @db.Uuid
+  workflowRunId          String                               @map("workflow_run_id") @db.Uuid
+  step                   ContentAssetWorkflowCheckpointStep
+  status                 ContentAssetWorkflowCheckpointStatus @default(PENDING)
+  jobGeneration          Int                                  @default(0) @map("job_generation")
+  attemptNumber          Int                                  @default(0) @map("attempt_number")
+  resourceVersion        Int                                  @default(0) @map("resource_version")
+  inputFingerprint       String?                              @map("input_fingerprint") @db.Char(64)
+  outputFingerprint      String?                              @map("output_fingerprint") @db.Char(64)
+  providerId             String?                              @map("provider_id") @db.VarChar(128)
+  modelId                String?                              @map("model_id") @db.VarChar(128)
+  modelVersion           String?                              @map("model_version") @db.VarChar(128)
+  profileVersion         String?                              @map("profile_version") @db.VarChar(128)
+  templateVersion        String?                              @map("template_version") @db.VarChar(128)
+  promptFingerprint      String?                              @map("prompt_fingerprint") @db.Char(64)
+  providerRequestKeyHash String?                              @map("provider_request_key_hash") @db.Char(64)
+  providerOperationId    String?                              @map("provider_operation_id") @db.VarChar(512)
+  failureCode            String?                              @map("failure_code") @db.VarChar(100)
+  startedAt              DateTime?                            @map("started_at") @db.Timestamptz(6)
+  finishedAt             DateTime?                            @map("finished_at") @db.Timestamptz(6)
+  createdAt              DateTime                             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime                             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant                 Tenant                               @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "cawc_tenant_fkey")
+  workflowRun            ContentAssetWorkflowRun              @relation(fields: [tenantId, workflowRunId], references: [tenantId, id], onDelete: Restrict, map: "cawc_run_fkey")
+
+  @@unique([tenantId, id], map: "cawc_tenant_id_key")
+  @@unique([tenantId, workflowRunId, step], map: "cawc_run_step_key")
+  @@unique([tenantId, providerId, providerRequestKeyHash], map: "cawc_provider_request_key")
+  @@unique([tenantId, providerId, providerOperationId], map: "cawc_provider_operation_key")
+  @@index([tenantId, workflowRunId, status, updatedAt], map: "cawc_run_status_idx")
+  @@map("content_asset_workflow_checkpoints")
+}
+
+model ContentAssetWorkflowArtifact {
+  id                 String                           @id @default(uuid()) @db.Uuid
+  tenantId           String                           @map("tenant_id") @db.Uuid
+  workflowRunId      String                           @map("workflow_run_id") @db.Uuid
+  artifactKey        String                           @map("artifact_key") @db.VarChar(160)
+  kind               ContentAssetWorkflowArtifactKind
+  locale             String?                          @db.VarChar(16)
+  checkpointStep     ContentAssetWorkflowCheckpointStep? @map("checkpoint_step")
+  schemaVersion      String                           @map("schema_version") @db.VarChar(128)
+  artifactVersion    String                           @map("artifact_version") @db.VarChar(128)
+  contentFingerprint String                           @map("content_fingerprint") @db.Char(64)
+  sha256             String                           @db.Char(64)
+  filename           String                           @db.VarChar(255)
+  mimeType           String                           @map("mime_type") @db.VarChar(127)
+  byteSize           BigInt                           @map("byte_size")
+  storageProvider    String                           @map("storage_provider") @db.VarChar(64)
+  objectKey          String                           @map("object_key") @db.Text
+  uploadId           String?                          @map("upload_id") @db.Uuid
+  providerId         String?                          @map("provider_id") @db.VarChar(128)
+  modelId            String?                          @map("model_id") @db.VarChar(128)
+  modelVersion       String?                          @map("model_version") @db.VarChar(128)
+  profileVersion     String?                          @map("profile_version") @db.VarChar(128)
+  templateVersion    String?                          @map("template_version") @db.VarChar(128)
+  promptFingerprint  String?                          @map("prompt_fingerprint") @db.Char(64)
+  sourcesSealedAt    DateTime?                        @map("sources_sealed_at") @db.Timestamptz(6)
+  createdAt          DateTime                         @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant             Tenant                           @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "cawa_tenant_fkey")
+  workflowRun        ContentAssetWorkflowRun          @relation(fields: [tenantId, workflowRunId], references: [tenantId, id], onDelete: Restrict, map: "cawa_run_fkey")
+  upload             FileUpload?                      @relation(fields: [tenantId, uploadId], references: [tenantId, id], onDelete: Restrict, map: "cawa_upload_fkey")
+  sourceLinks        ContentAssetWorkflowArtifactSource[] @relation("ContentAssetWorkflowArtifactSources")
+  derivedLinks       ContentAssetWorkflowArtifactSource[] @relation("ContentAssetWorkflowArtifactParents")
+
+  @@unique([tenantId, id], map: "cawa_tenant_id_key")
+  @@unique([tenantId, workflowRunId, artifactKey, artifactVersion], map: "cawa_run_key_version_key")
+  @@index([tenantId, workflowRunId, kind, locale, createdAt], map: "cawa_run_kind_locale_idx")
+  @@index([tenantId, uploadId], map: "cawa_upload_idx")
+  @@map("content_asset_workflow_artifacts")
+}
+
+model ContentAssetWorkflowArtifactSource {
+  tenantId         String                                 @map("tenant_id") @db.Uuid
+  artifactId       String                                 @map("artifact_id") @db.Uuid
+  sourceArtifactId String                                 @map("source_artifact_id") @db.Uuid
+  role             ContentAssetWorkflowArtifactSourceRole
+  sourceFingerprint String                                @map("source_fingerprint") @db.Char(64)
+  createdAt        DateTime                               @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant           Tenant                                 @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "cawas_tenant_fkey")
+  artifact         ContentAssetWorkflowArtifact           @relation("ContentAssetWorkflowArtifactSources", fields: [tenantId, artifactId], references: [tenantId, id], onDelete: Restrict, map: "cawas_artifact_fkey")
+  sourceArtifact   ContentAssetWorkflowArtifact           @relation("ContentAssetWorkflowArtifactParents", fields: [tenantId, sourceArtifactId], references: [tenantId, id], onDelete: Restrict, map: "cawas_source_fkey")
+
+  @@id([tenantId, artifactId, sourceArtifactId], map: "cawas_pkey")
+  @@index([tenantId, sourceArtifactId], map: "cawas_source_idx")
+  @@map("content_asset_workflow_artifact_sources")
 }
 
 model BuyerDiscoveryRequest {

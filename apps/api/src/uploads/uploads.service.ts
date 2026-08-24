@@ -11,6 +11,7 @@ import {
 } from '@aivoya/contracts'
 import {
   AuditService,
+  type FileUploadPurpose,
   IdempotentCommandService,
   UploadStore,
   withTenantTransaction,
@@ -63,6 +64,7 @@ export class UploadsService {
     idempotencyKey: string | undefined,
     body: CreateUploadRequest,
     signal: AbortSignal,
+    purpose: FileUploadPurpose = 'GENERIC',
   ) {
     const size = BigInt(body.size)
     this.validateDeclaredFile(body, size)
@@ -70,10 +72,10 @@ export class UploadsService {
     try {
       return await this.idempotency.execute({
         context,
-        scope: 'POST /api/v1/uploads',
+        scope: `POST ${uploadCollectionPath(purpose)}`,
         idempotencyKey,
         method: 'POST',
-        routeTemplate: '/api/v1/uploads',
+        routeTemplate: uploadCollectionPath(purpose),
         contentType: 'application/json',
         body,
       }, async (tx) => {
@@ -82,7 +84,7 @@ export class UploadsService {
         const provider = await this.storage.createMultipart({
           key: objectKey,
           contentType: body.declaredMimeType,
-          metadata: { uploadId: id, tenantId: auth.tenantId },
+          metadata: { uploadId: id, tenantId: auth.tenantId, purpose },
         }, this.providerContext(auth, requestId, signal))
         const partSize = BigInt(this.config.storage.partSizeBytes)
         const partCount = Number((size + partSize - 1n) / partSize)
@@ -90,6 +92,7 @@ export class UploadsService {
         const upload = await this.uploads.create(tx, {
           id,
           tenantId: auth.tenantId,
+          purpose,
           providerKey: 's3',
           providerUploadId: provider.uploadId,
           objectKey,
@@ -128,13 +131,17 @@ export class UploadsService {
     id: string,
     partNumbers: readonly number[],
     signal: AbortSignal,
+    requiredPurpose: FileUploadPurpose = 'GENERIC',
   ) {
     const context = this.context(auth, requestId)
     const result = await withTenantTransaction(context, async (tx) => {
-      const upload = await this.uploads.get(tx, id)
+      const upload = await this.uploads.get(tx, id, requiredPurpose)
       if (!upload) throw new UploadHttpError('UPLOAD_NOT_FOUND', 404)
       if (upload.expiresAt <= new Date() && ['INITIATED', 'UPLOADING', 'VERIFYING'].includes(upload.status)) {
-        return { upload: await this.uploads.expire(tx, id, new Date()), expired: true }
+        return {
+          upload: await this.uploads.expire(tx, id, new Date(), requiredPurpose),
+          expired: true,
+        }
       }
       return { upload, expired: false }
     })
@@ -165,6 +172,7 @@ export class UploadsService {
     id: string,
     body: CompleteUploadRequest,
     signal: AbortSignal,
+    requiredPurpose: FileUploadPurpose = 'GENERIC',
   ) {
     const context = this.context(auth, requestId)
     try {
@@ -175,20 +183,20 @@ export class UploadsService {
         UploadView | { error: true; code: string }
       >({
         context,
-        scope: `POST /api/v1/uploads/${id}/complete`,
+        scope: `POST ${uploadCollectionPath(requiredPurpose)}/${id}/complete`,
         idempotencyKey,
         method: 'POST',
-        routeTemplate: '/api/v1/uploads/:id/complete',
+        routeTemplate: `${uploadCollectionPath(requiredPurpose)}/:id/complete`,
         contentType: 'application/json',
         body,
       }, {
         prepare: async (tx) => {
-          const current = await this.uploads.get(tx, id)
+          const current = await this.uploads.get(tx, id, requiredPurpose)
           if (!current) throw new UploadHttpError('UPLOAD_NOT_FOUND', 404)
           if (!hasEveryPart(body.parts, current.partCount)) {
             throw new UploadHttpError('UPLOAD_PARTS_INCOMPLETE', 400)
           }
-          return this.uploads.markVerifying(tx, id, new Date())
+          return this.uploads.markVerifying(tx, id, new Date(), requiredPurpose)
         },
         execute: async (upload) => {
           const providerContext = this.providerContext(auth, requestId, signal)
@@ -221,7 +229,7 @@ export class UploadsService {
         },
         finalize: async (tx, upload, external) => {
           if (external.kind === 'rejected') {
-            await this.uploads.abort(tx, id)
+            await this.uploads.abort(tx, id, requiredPurpose)
             await this.audit.append(tx, context, {
               action: 'UPLOAD_VERIFICATION_FAILED', resourceType: 'file_upload', resourceId: upload.id, outcome: 'FAILURE',
               after: { status: 'ABORTED', code: external.code },
@@ -233,7 +241,7 @@ export class UploadsService {
             verifiedSize: external.size,
             sha256: external.sha256,
             completedAt: new Date(),
-          })
+          }, requiredPurpose)
           await this.audit.append(tx, context, {
             action: 'UPLOAD_COMPLETED', resourceType: 'file_upload', resourceId: completed.id, outcome: 'SUCCESS',
             after: { status: completed.status, detectedMimeType: completed.detectedMimeType, verifiedSize: completed.verifiedSize?.toString(), sha256: completed.sha256 },
@@ -241,7 +249,7 @@ export class UploadsService {
           return { statusCode: 200, body: this.view(completed) }
         },
         compensate: async (tx, upload, error) => {
-          const failed = await this.uploads.fail(tx, upload.id)
+          const failed = await this.uploads.fail(tx, upload.id, requiredPurpose)
           await this.audit.append(tx, context, {
             action: 'UPLOAD_VERIFICATION_FAILED', resourceType: 'file_upload', resourceId: upload.id, outcome: 'FAILURE',
             after: { status: failed.status, code: safeErrorCode(error) },
@@ -261,24 +269,25 @@ export class UploadsService {
     idempotencyKey: string | undefined,
     id: string,
     signal: AbortSignal,
+    requiredPurpose: FileUploadPurpose = 'GENERIC',
   ) {
     const context = this.context(auth, requestId)
     try {
       const result = await this.idempotency.execute<null | { error: true; code: string }>({
         context,
-        scope: `DELETE /api/v1/uploads/${id}`,
+        scope: `DELETE ${uploadCollectionPath(requiredPurpose)}/${id}`,
         idempotencyKey,
         method: 'DELETE',
-        routeTemplate: '/api/v1/uploads/:id',
+        routeTemplate: `${uploadCollectionPath(requiredPurpose)}/:id`,
         contentType: 'application/json',
         body: null,
       }, async (tx) => {
-        const upload = await this.uploads.get(tx, id)
+        const upload = await this.uploads.get(tx, id, requiredPurpose)
         if (!upload) return { statusCode: 404, body: { error: true as const, code: 'UPLOAD_NOT_FOUND' } }
         await this.storage.abortMultipart({
           key: upload.objectKey, uploadId: upload.providerUploadId,
         }, this.providerContext(auth, requestId, signal))
-        const aborted = await this.uploads.abort(tx, id)
+        const aborted = await this.uploads.abort(tx, id, requiredPurpose)
         await this.audit.append(tx, context, {
           action: 'UPLOAD_ABORTED', resourceType: 'file_upload', resourceId: id, outcome: 'SUCCESS',
           after: { status: aborted.status },
@@ -294,8 +303,16 @@ export class UploadsService {
     }
   }
 
-  async get(auth: AuthContext, requestId: string, id: string): Promise<UploadView> {
-    const upload = await withTenantTransaction(this.context(auth, requestId), (tx) => this.uploads.get(tx, id))
+  async get(
+    auth: AuthContext,
+    requestId: string,
+    id: string,
+    requiredPurpose: FileUploadPurpose = 'GENERIC',
+  ): Promise<UploadView> {
+    const upload = await withTenantTransaction(
+      this.context(auth, requestId),
+      (tx) => this.uploads.get(tx, id, requiredPurpose),
+    )
     if (!upload) throw new UploadHttpError('UPLOAD_NOT_FOUND', 404)
     return this.view(upload)
   }
@@ -337,6 +354,12 @@ export class UploadsService {
       createdAt: upload.createdAt.toISOString(),
     })
   }
+}
+
+function uploadCollectionPath(purpose: FileUploadPurpose): string {
+  return purpose === 'CONTENT_ASSET_WORKFLOW'
+    ? '/api/v1/content-assets/uploads'
+    : '/api/v1/uploads'
 }
 
 function hasEveryPart(parts: readonly { partNumber: number }[], partCount: number): boolean {

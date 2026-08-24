@@ -45,7 +45,14 @@ export class UploadsController {
   ) {
     const parsed = createUploadRequestSchema.safeParse(body)
     if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
-    const result = await this.service.create(request.auth, request.requestId, idempotencyKey, parsed.data, requestSignal(request))
+    const result = await this.service.create(
+      request.auth,
+      request.requestId,
+      idempotencyKey,
+      parsed.data,
+      requestSignal(request),
+      'GENERIC',
+    )
     applyIdempotencyHeaders(response, result)
     return result.body
   }
@@ -55,7 +62,14 @@ export class UploadsController {
   signParts(@Req() request: AuthenticatedRequest, @Param('id') id: string, @Body() body: unknown) {
     const parsed = signUploadPartsRequestSchema.safeParse(body)
     if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
-    return this.service.signParts(request.auth, request.requestId, id, parsed.data.partNumbers, requestSignal(request))
+    return this.service.signParts(
+      request.auth,
+      request.requestId,
+      id,
+      parsed.data.partNumbers,
+      requestSignal(request),
+      'GENERIC',
+    )
   }
 
   @Post(':id/complete')
@@ -69,7 +83,15 @@ export class UploadsController {
   ) {
     const parsed = completeUploadRequestSchema.safeParse(body)
     if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
-    const result = await this.service.complete(request.auth, request.requestId, idempotencyKey, id, parsed.data, requestSignal(request))
+    const result = await this.service.complete(
+      request.auth,
+      request.requestId,
+      idempotencyKey,
+      id,
+      parsed.data,
+      requestSignal(request),
+      'GENERIC',
+    )
     applyIdempotencyHeaders(response, result)
     return result.body
   }
@@ -82,14 +104,21 @@ export class UploadsController {
     @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Param('id') id: string,
   ) {
-    const result = await this.service.abort(request.auth, request.requestId, idempotencyKey, id, requestSignal(request))
+    const result = await this.service.abort(
+      request.auth,
+      request.requestId,
+      idempotencyKey,
+      id,
+      requestSignal(request),
+      'GENERIC',
+    )
     applyIdempotencyHeaders(response, result)
     return result.body
   }
 
   @Get(':id')
   get(@Req() request: AuthenticatedRequest, @Param('id') id: string) {
-    return this.service.get(request.auth, request.requestId, id)
+    return this.service.get(request.auth, request.requestId, id, 'GENERIC')
   }
 }
 

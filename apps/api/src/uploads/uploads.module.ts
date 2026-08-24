@@ -60,7 +60,7 @@ export class UploadsModule {
           }),
         },
       ],
-      exports: [OBJECT_STORAGE_PROVIDER, UploadStore],
+      exports: [OBJECT_STORAGE_PROVIDER, UploadStore, UploadsService],
     }
   }
 }

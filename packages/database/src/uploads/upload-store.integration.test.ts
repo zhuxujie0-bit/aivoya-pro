@@ -84,10 +84,30 @@ describe('UploadStore', () => {
     }))).rejects.toMatchObject({ code: 'UPLOAD_STATE_CONFLICT' })
   })
 
+  it('keeps server-set purpose immutable and hides it from the other purpose', async () => {
+    const uploadId = randomUUID()
+    await withTenantTransaction(tenantA, (tx) => store.create(tx, {
+      ...uploadInput(uploadId, tenantA.tenantId),
+      purpose: 'CONTENT_ASSET_WORKFLOW',
+    }))
+
+    await expect(withTenantTransaction(tenantA, (tx) => store.get(tx, uploadId)))
+      .resolves.toBeNull()
+    await expect(withTenantTransaction(
+      tenantA,
+      (tx) => store.get(tx, uploadId, 'CONTENT_ASSET_WORKFLOW'),
+    )).resolves.toMatchObject({ purpose: 'CONTENT_ASSET_WORKFLOW' })
+    await expect(withTenantTransaction(tenantA, (tx) => tx.fileUpload.update({
+      where: { id: uploadId },
+      data: { purpose: 'GENERIC' },
+    }))).rejects.toThrow(/purpose is immutable/u)
+  })
+
   function uploadInput(id: string, tenantId: string) {
     return {
       id,
       tenantId,
+      purpose: 'GENERIC' as const,
       providerKey: 'test',
       providerUploadId: `provider-${id}`,
       objectKey: `tenants/${tenantId}/uploads/${id}/manual.pdf`,

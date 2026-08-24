@@ -1,6 +1,7 @@
 import type { Prisma } from '../generated/prisma/client.js'
 
 export type UploadStoreErrorCode = 'UPLOAD_NOT_FOUND' | 'UPLOAD_STATE_CONFLICT'
+export type FileUploadPurpose = 'GENERIC' | 'CONTENT_ASSET_WORKFLOW'
 
 export class UploadStoreError extends Error {
   constructor(readonly code: UploadStoreErrorCode) {
@@ -12,6 +13,7 @@ export class UploadStoreError extends Error {
 export interface CreateUploadRecord {
   readonly id: string
   readonly tenantId: string
+  readonly purpose: FileUploadPurpose
   readonly providerKey: string
   readonly providerUploadId: string
   readonly objectKey: string
@@ -43,69 +45,116 @@ export class UploadStore {
     return tx.fileUpload.create({ data: input })
   }
 
-  get(tx: Prisma.TransactionClient, id: string) {
-    return tx.fileUpload.findUnique({ where: { id } })
+  get(tx: Prisma.TransactionClient, id: string, requiredPurpose: FileUploadPurpose = 'GENERIC') {
+    return tx.fileUpload.findFirst({ where: { id, purpose: requiredPurpose } })
   }
 
-  async markVerifying(tx: Prisma.TransactionClient, id: string, now: Date) {
-    await this.transition(tx, id, {
+  async markVerifying(
+    tx: Prisma.TransactionClient,
+    id: string,
+    now: Date,
+    requiredPurpose: FileUploadPurpose = 'GENERIC',
+  ) {
+    await this.transition(tx, id, requiredPurpose, {
       status: { in: ['INITIATED', 'UPLOADING'] },
       expiresAt: { gt: now },
       consumedAt: null,
     }, { status: 'VERIFYING' })
-    return this.getRequired(tx, id)
+    return this.getRequired(tx, id, requiredPurpose)
   }
 
-  async complete(tx: Prisma.TransactionClient, id: string, input: CompleteUploadRecord) {
-    await this.transition(tx, id, { status: 'VERIFYING', consumedAt: null }, {
+  async complete(
+    tx: Prisma.TransactionClient,
+    id: string,
+    input: CompleteUploadRecord,
+    requiredPurpose: FileUploadPurpose = 'GENERIC',
+  ) {
+    await this.transition(tx, id, requiredPurpose, { status: 'VERIFYING', consumedAt: null }, {
       status: 'COMPLETED',
       detectedMimeType: input.detectedMimeType,
       verifiedSize: input.verifiedSize,
       sha256: input.sha256,
       completedAt: input.completedAt,
     })
-    return this.getRequired(tx, id)
+    return this.getRequired(tx, id, requiredPurpose)
   }
 
-  async abort(tx: Prisma.TransactionClient, id: string) {
-    await this.transition(tx, id, {
+  async abort(
+    tx: Prisma.TransactionClient,
+    id: string,
+    requiredPurpose: FileUploadPurpose = 'GENERIC',
+  ) {
+    await this.transition(tx, id, requiredPurpose, {
       status: { in: ['INITIATED', 'UPLOADING', 'VERIFYING'] },
       consumedAt: null,
     }, { status: 'ABORTED' })
-    return this.getRequired(tx, id)
+    return this.getRequired(tx, id, requiredPurpose)
   }
 
-  async fail(tx: Prisma.TransactionClient, id: string) {
-    await this.transition(tx, id, { status: 'VERIFYING', consumedAt: null }, { status: 'FAILED' })
-    return this.getRequired(tx, id)
+  async fail(
+    tx: Prisma.TransactionClient,
+    id: string,
+    requiredPurpose: FileUploadPurpose = 'GENERIC',
+  ) {
+    await this.transition(
+      tx,
+      id,
+      requiredPurpose,
+      { status: 'VERIFYING', consumedAt: null },
+      { status: 'FAILED' },
+    )
+    return this.getRequired(tx, id, requiredPurpose)
   }
 
-  async expire(tx: Prisma.TransactionClient, id: string, now: Date) {
-    await this.transition(tx, id, {
+  async expire(
+    tx: Prisma.TransactionClient,
+    id: string,
+    now: Date,
+    requiredPurpose: FileUploadPurpose = 'GENERIC',
+  ) {
+    await this.transition(tx, id, requiredPurpose, {
       status: { in: ['INITIATED', 'UPLOADING', 'VERIFYING'] },
       expiresAt: { lte: now },
       consumedAt: null,
     }, { status: 'EXPIRED' })
-    return this.getRequired(tx, id)
+    return this.getRequired(tx, id, requiredPurpose)
   }
 
-  async consume(tx: Prisma.TransactionClient, id: string, input: ConsumeUploadRecord) {
-    await this.transition(tx, id, { status: 'COMPLETED', consumedAt: null }, input)
-    return this.getRequired(tx, id)
+  async consume(
+    tx: Prisma.TransactionClient,
+    id: string,
+    input: ConsumeUploadRecord,
+    requiredPurpose: FileUploadPurpose = 'GENERIC',
+  ) {
+    await this.transition(tx, id, requiredPurpose, { status: 'COMPLETED', consumedAt: null }, input)
+    return this.getRequired(tx, id, requiredPurpose)
   }
 
   private async transition(
     tx: Prisma.TransactionClient,
     id: string,
+    requiredPurpose: FileUploadPurpose,
     where: Prisma.FileUploadWhereInput,
     data: Prisma.FileUploadUpdateManyMutationInput,
   ): Promise<void> {
-    const result = await tx.fileUpload.updateMany({ where: { id, ...where }, data })
-    if (result.count !== 1) throw new UploadStoreError('UPLOAD_STATE_CONFLICT')
+    const result = await tx.fileUpload.updateMany({
+      where: { id, purpose: requiredPurpose, ...where },
+      data,
+    })
+    if (result.count === 1) return
+    const existsForPurpose = await tx.fileUpload.findFirst({
+      where: { id, purpose: requiredPurpose },
+      select: { id: true },
+    })
+    throw new UploadStoreError(existsForPurpose ? 'UPLOAD_STATE_CONFLICT' : 'UPLOAD_NOT_FOUND')
   }
 
-  private async getRequired(tx: Prisma.TransactionClient, id: string) {
-    const upload = await this.get(tx, id)
+  private async getRequired(
+    tx: Prisma.TransactionClient,
+    id: string,
+    requiredPurpose: FileUploadPurpose,
+  ) {
+    const upload = await this.get(tx, id, requiredPurpose)
     if (!upload) throw new UploadStoreError('UPLOAD_NOT_FOUND')
     return upload
   }
