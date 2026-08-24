@@ -48,8 +48,8 @@ export type AgentSkillId = (typeof AGENT_SKILL_IDS)[number]
 export const agentIdSchema = z.enum(AGENT_IDS)
 export const agentSkillIdSchema = z.enum(AGENT_SKILL_IDS)
 
-export const skillResultStatusSchema = z.enum(['completed', 'needs_review', 'stopped', 'failed'])
-export type SkillResultStatus = z.infer<typeof skillResultStatusSchema>
+export { skillResultStatusSchema, type SkillResultStatus } from './jobs.js'
+import { skillResultStatusSchema } from './jobs.js'
 
 const RFC3339_MS_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/
 

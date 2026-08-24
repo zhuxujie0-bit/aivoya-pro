@@ -26,6 +26,30 @@ const input = {
 }
 
 describe('OpenAiCompatibleLlmProvider', () => {
+  it('sends mixed text and image content in a strict structured-completion request', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ finish_reason: 'stop', message: { content: '{"entries":[]}', refusal: null } }],
+      usage: { prompt_tokens: 12, completion_tokens: 4 },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    const provider = createProvider(fetcher)
+    const multimodal = {
+      ...input,
+      messages: [{
+        role: 'user' as const,
+        content: [
+          { type: 'text' as const, text: 'Identify the manufactured product.' },
+          { type: 'image_url' as const, image_url: { url: 'data:image/webp;base64,UklGRg==', detail: 'low' as const } },
+        ],
+      }],
+    }
+
+    await provider.completeStructured(multimodal, context())
+
+    const body = String(fetcher.mock.calls[0]?.[1]?.body)
+    expect(body).toContain('data:image/webp;base64,UklGRg==')
+    expect(JSON.parse(body)).toMatchObject({ messages: multimodal.messages })
+  })
+
   it('sends strict JSON Schema and returns validated value with typed token usage', async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
       choices: [{ finish_reason: 'stop', message: { content: '{"entries":[]}', refusal: null } }],

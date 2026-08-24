@@ -118,8 +118,8 @@ describe('development seed', () => {
       'sales@aivoya.local',
     ])
     for (const user of users) {
-      expect(user.devCredentialHash).toMatch(/^\$argon2id\$/)
-      expect(user.devCredentialHash).not.toBe(password)
+      expect(user.credentialHash).toMatch(/^\$argon2id\$/)
+      expect(user.credentialHash).not.toBe(password)
     }
 
     expect(await admin.permission.count()).toBe(PERMISSION_KEYS.length)

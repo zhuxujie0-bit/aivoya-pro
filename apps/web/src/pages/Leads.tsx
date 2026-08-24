@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, MailCheck, Megaphone, Phone, RefreshCw, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus,
+  ChevronDown, ChevronLeft, ChevronRight, MailCheck, Phone, ShieldCheck, Ship, Target, Upload, UserPlus,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
@@ -17,7 +17,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { fmtNum, KPI } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
-  ALL_COUNTRIES, ALL_SOURCES, ALL_STAGES, SCORE_BANDS, getLeadsWithSavedBuyerIntelligence,
+  ALL_COUNTRIES, ALL_SOURCES, ALL_STAGES, SCORE_BANDS,
   type Lead, type LeadStageEx, type ScoreBand,
 } from '@/components/pages/leads/leads-data'
 import { LeadsTable, type SortKey, type SortState } from '@/components/pages/leads/LeadsTable'
@@ -29,7 +29,8 @@ import { ManualCustomerDialog } from '@/components/pages/leads/ManualCustomerDia
 import { listTask3Leads, normalizeTask3ApiBaseUrl } from '@/lib/search-leads/client'
 import { task3LeadToLead } from '@/components/pages/leads/task3-leads-adapter'
 import { mergePersistedLeads, upsertPersistedLead } from '@/components/pages/leads/persisted-leads'
-import { VOYA_IMPORTED_LEAD_TOTAL, VOYA_VISIBLE_LEAD_LIMIT } from '@/components/pages/leads/voya-lead-library'
+import { createWebLeadApi, loadLeadPage } from '@/lib/leads/lead-api'
+import type { LeadDetail, LeadListResponse } from '@aivoya/contracts'
 import {
   LEADS_PAGE_SIZE_OPTIONS, paginateItems, paginationWindow, parseLeadPageSize, type LeadsPageSize,
 } from '@/components/pages/leads/pagination'
@@ -73,7 +74,9 @@ function toggleInSet<T>(set: ReadonlySet<T>, v: T): Set<T> {
 
 export default function Leads() {
   const navigate = useNavigate()
-  const [leads, setLeads] = useState<Lead[]>(() => getLeadsWithSavedBuyerIntelligence())
+  const [leads, setLeads] = useState<Lead[]>([])
+  const [loadingLeads, setLoadingLeads] = useState(true)
+  const [loadError, setLoadError] = useState<string>()
   const [tab, setTab] = useState<TabKey>('pool')
   const [search, setSearch] = useState('')
   const [verifReq, setVerifReq] = useState<ReadonlySet<number>>(new Set())
@@ -91,7 +94,6 @@ export default function Leads() {
   const [importOpen, setImportOpen] = useState(false)
   const [manualCustomerOpen, setManualCustomerOpen] = useState(false)
   const [explainerOpen, setExplainerOpen] = useState(true)
-  const [syncingTask3Leads, setSyncingTask3Leads] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<LeadsPageSize>(20)
   const locallyMutatedIdsRef = useRef<Set<string>>(new Set())
@@ -124,6 +126,31 @@ export default function Leads() {
       ignored = true
       controller.abort()
     }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    const api = createWebLeadApi(import.meta.env.VITE_API_BASE_URL)
+    void loadLeadPage(api, new URLSearchParams(window.location.search)).then((state) => {
+      if (!active) return
+      const loaded = state.page.items.map(officialLeadToUi)
+      if (state.selectedLead) {
+        const selected = officialLeadToUi(state.selectedLead)
+        setLeads([selected, ...loaded.filter(({ id }) => id !== selected.id)])
+        setDrawerLead(selected)
+        setDrawerOpen(true)
+      } else {
+        setLeads(loaded)
+      }
+      if (state.selectedLeadNotFound) setLoadError('未找到这条客户记录，或你没有查看权限。')
+      setLoadingLeads(false)
+    }).catch(() => {
+      if (!active) return
+      setLeads([])
+      setLoadError('暂时无法加载客户库，请稍后重试。')
+      setLoadingLeads(false)
+    })
+    return () => { active = false }
   }, [])
 
   /* ---------- 筛选 + 排序 ---------- */
@@ -271,31 +298,7 @@ export default function Leads() {
     toast.success(`已删除 ${ids.size} 条线索`, { description: '仅影响当前演示视图，30 天内可在回收站恢复' })
   }
 
-  const syncTask3Leads = async () => {
-    if (syncingTask3Leads) return
-    setSyncingTask3Leads(true)
-    try {
-      const response = await listTask3Leads({
-        apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
-      })
-      if (!response.ok) throw new Error(response.error?.message || '真实数据线索同步失败')
-      const incoming = response.leads.map(task3LeadToLead)
-      setLeads((prev) => mergePersistedLeads(prev, incoming, new Set()))
-      toast.success(`已同步 ${incoming.length} 条真实数据线索`, {
-        description: incoming.length > 0 ? '可继续运行三级验证或加入触达活动。' : '当前还没有通过 Task 3 入池的线索。',
-      })
-    } catch (error) {
-      toast.error('同步真实数据失败', {
-        description: error instanceof Error ? error.message : '请确认后端服务已启动',
-      })
-    } finally {
-      setSyncingTask3Leads(false)
-    }
-  }
-
   const selectedLeads = leads.filter((l) => selected.has(l.id))
-  const buyerIntelligenceLeads = leads.filter((lead) => lead.source === '买家情报')
-  const voyaLeads = leads.filter((lead) => lead.source === 'Voya')
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
@@ -318,7 +321,7 @@ export default function Leads() {
       {/* Section 0 — PageHeader */}
       <PageHeader
         title="线索池"
-        description={`${fmtNum(KPI.verified.value)} 条已验证线索 · 本周新增 214 · 平均触达优先级 78`}
+        description={loadingLeads ? '正在从 Aivoya 客户库加载…' : `${fmtNum(leads.length)} 条正式客户记录 · 数据按当前企业空间隔离`}
         actions={
           <>
             <Button variant="outline" onClick={() => setManualCustomerOpen(true)}>
@@ -328,10 +331,6 @@ export default function Leads() {
             <Button variant="outline" onClick={() => setImportOpen(true)}>
               <Upload size={14} />
               导入 CSV
-            </Button>
-            <Button variant="outline" onClick={() => void syncTask3Leads()} disabled={syncingTask3Leads}>
-              <RefreshCw size={14} className={syncingTask3Leads ? 'animate-spin' : undefined} />
-              同步真实数据
             </Button>
             <Button
               variant="outline"
@@ -352,60 +351,7 @@ export default function Leads() {
           </>
         }
       />
-
-      {buyerIntelligenceLeads.length > 0 && (
-        <motion.section
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, delay: 0.04, ease: EASE }}
-          className="mb-4 rounded-lg border border-pine-200 bg-white p-4 shadow-card"
-          aria-label="买家情报线索下一步"
-        >
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-pine-50 text-pine-700">
-              <Sparkles size={18} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-body-sm font-semibold text-sand-900">已保存 {buyerIntelligenceLeads.length} 条买家情报线索</p>
-              <p className="mt-0.5 text-caption text-sand-600">
-                这些线索来自客户搜索，已保留进口证据、推荐角色和触达角度。下一步可补全联系人或进入多渠道触达。
-              </p>
-            </div>
-            <Button variant="outline" className="cursor-pointer border-sand-300 text-sand-700" onClick={() => setSources(new Set(['买家情报']))}>
-              只看买家情报
-            </Button>
-            <Button className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => navigate('/campaigns')}>
-              <Megaphone size={14} />
-              去创建触达
-            </Button>
-          </div>
-        </motion.section>
-      )}
-
-      {voyaLeads.length > 0 && (
-        <motion.section
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, delay: 0.06, ease: EASE }}
-          className="mb-4 rounded-lg border border-info/20 bg-white p-4 shadow-card"
-          aria-label="Voya 线索库"
-        >
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-info-bg text-info">
-              <Sparkles size={18} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-body-sm font-semibold text-sand-900">已导入 Voya 线索库</p>
-              <p className="mt-0.5 text-caption text-sand-600">
-                保留 Voya 的公司、联系人、邮箱、国家、行业、职位、来源、验证状态、ICP 分数和阶段字段；当前页面展示前 {fmtNum(VOYA_VISIBLE_LEAD_LIMIT)} 条，完整生成库 {fmtNum(VOYA_IMPORTED_LEAD_TOTAL)} 条可用于后续持久化导入。
-              </p>
-            </div>
-            <Button variant="outline" className="cursor-pointer border-sand-300 text-sand-700" onClick={() => setSources(new Set(['Voya']))}>
-              只看 Voya
-            </Button>
-          </div>
-        </motion.section>
-      )}
+      {loadError && <div className="mb-4 rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body-sm text-danger" role="status">{loadError}</div>}
 
       {/* Section 1 — Tabs + 统计条 */}
       <motion.div
@@ -622,8 +568,8 @@ export default function Leads() {
           {filtered.length === 0 ? (
             <EmptyState
               icon={Target}
-              title="还没有符合条件的线索"
-              description="调整筛选条件，或运行一次客户搜索让猎影 Agent 发现更多目标客户"
+              title={loadingLeads ? '正在加载客户库' : '还没有符合条件的线索'}
+              description={loadingLeads ? '正在读取当前企业空间可见的正式客户记录。' : '调整筛选条件，或使用桌面客户端采集并导入目标客户。'}
               actionLabel="去搜索"
               onAction={() => navigate('/search')}
             />
@@ -776,4 +722,46 @@ export default function Leads() {
       />
     </motion.div>
   )
+}
+
+function officialLeadToUi(value: LeadListResponse['items'][number] | LeadDetail): Lead {
+  const detail = 'contacts' in value ? value : undefined
+  const email = detail?.contacts.find(({ kind }) => kind === 'email')
+  const phone = detail?.contacts.find(({ kind }) => kind === 'phone')
+  const role = value.companyRoles[0] ?? 'possible_end_user'
+  const contactName = email?.value ? email.value.split('@')[0] ?? '待补全' : '待补全'
+  return {
+    id: value.id,
+    company: value.displayName,
+    country: value.country ?? '未知',
+    countryIso: value.country ?? '--',
+    role: roleLabel(role),
+    contact: { name: contactName, title: '公开联系人' },
+    verification: [phone ? 'pass' : 'pending', email ? 'pass' : 'pending', 'pending'],
+    scores: {
+      credibility: Math.min(100, 45 + value.evidenceCount * 4),
+      maturity: Math.min(100, 35 + value.contactCount * 8),
+      priority: Math.min(100, 50 + value.sourceCount * 5 + value.contactCount * 5),
+    },
+    stage: value.contactCount > 0 ? '已验证' : '新发现',
+    source: '搜索',
+    lastActivity: `更新于 ${new Date(value.updatedAt).toLocaleDateString('zh-CN')}`,
+    phone: phone ? {
+      number: phone.value, status: '已采集', region: [value.city, value.country].filter(Boolean).join(', '),
+      lineType: '公开号码', verifiedAt: value.updatedAt.slice(0, 10),
+    } : null,
+    email: email ? { address: email.value, format: true, mx: false, smtp: false, risk: '低', disposable: false } : null,
+    customs: null,
+    nextReview: value.updatedAt.slice(0, 10),
+    intentProducts: [],
+    timeline: detail?.sources.slice(0, 5).map(({ collectedAt, provider }) => ({
+      date: collectedAt.slice(5, 10), text: `桌面客户端采集 · ${provider}`,
+    })) ?? [{ date: value.updatedAt.slice(5, 10), text: '已导入 Aivoya 客户库', current: true }],
+    aiInsight: detail?.description ?? `该客户由桌面采集客户端导入，保留 ${value.sourceCount} 个来源和 ${value.evidenceCount} 条字段证据。`,
+    dealProbability: Math.min(60, 8 + value.contactCount * 6 + value.sourceCount * 2),
+  }
+}
+
+function roleLabel(value: string): string {
+  return ({ buyer: '采购商', distributor: '经销商', brand_owner: '品牌方', manufacturer: '制造商', service_provider: '服务商', possible_end_user: '潜在终端用户' } as Record<string, string>)[value] ?? value
 }

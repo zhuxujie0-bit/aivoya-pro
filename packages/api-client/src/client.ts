@@ -4,6 +4,8 @@ import { ApiError } from './api-error.js'
 export interface ApiClientOptions {
   readonly baseUrl: string
   readonly fetchImpl?: typeof fetch
+  readonly getAccessToken?: () => string | undefined
+  readonly getCookieHeader?: () => string | undefined
 }
 
 export interface RequestOptions {
@@ -93,7 +95,12 @@ function requestSignal(options: RequestOptions): {
   }
 }
 
-export function createApiClient({ baseUrl, fetchImpl = fetch }: ApiClientOptions): ApiClient {
+export function createApiClient({
+  baseUrl,
+  fetchImpl = fetch,
+  getAccessToken,
+  getCookieHeader,
+}: ApiClientOptions): ApiClient {
   async function request<T>(
     method: HttpMethod,
     path: string,
@@ -101,6 +108,10 @@ export function createApiClient({ baseUrl, fetchImpl = fetch }: ApiClientOptions
     options: RequestOptions = {},
   ): Promise<T> {
     const headers: Record<string, string> = { Accept: 'application/json' }
+    const accessToken = getAccessToken?.()
+    if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+    const cookieHeader = getCookieHeader?.()
+    if (cookieHeader) headers.Cookie = cookieHeader
     if (options.body !== undefined) headers['Content-Type'] = 'application/json'
     if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey
 

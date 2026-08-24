@@ -14,6 +14,7 @@ export * from './approval-state.js'
 export * from './approved-claim.js'
 export * from './corporate-hierarchy.js'
 export * from './cursor.js'
+export * from './desktop-auth.js'
 export * from './events.js'
 export * from './evidence-weighted-product-fit.js'
 export * from './feishu-send-lifecycle.js'
@@ -25,6 +26,8 @@ export * from './guanlan-runtime.js'
 export * from './health.js'
 export * from './idempotency.js'
 export * from './jobs.js'
+export * from './lead-import.js'
+export * from './lead-search.js'
 // Lieying is organized differently on the two sides that merged here: Owner keeps
 // discover and enrich in one module, we split them in two. Their export sets overlap
 // by 18 names but neither contains the other, so a union double-exports (TS2308) and

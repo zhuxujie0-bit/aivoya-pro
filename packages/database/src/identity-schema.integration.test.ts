@@ -73,13 +73,13 @@ describe('identity schema', () => {
       where: {
         id: systemActor.id,
         emailNormalized: { endsWith: '@aivoya.local' },
-        devCredentialHash: { not: null },
+        credentialHash: { not: null },
       },
     })
 
     expect(systemActor).toMatchObject({
       emailNormalized: 'system@internal.aivoya.invalid',
-      devCredentialHash: null,
+      credentialHash: null,
       memberships: [],
       sessions: [],
     })

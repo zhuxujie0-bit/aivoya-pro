@@ -22,6 +22,8 @@ import { JobsModule } from './jobs/jobs.module.js'
 import { KnowledgeModule } from './knowledge/knowledge.module.js'
 import { AssetsModule } from './assets/assets.module.js'
 import { ContentGenerationModule } from './content-generation/content-generation.module.js'
+import { LeadSearchPlansModule } from './lead-search-plans/lead-search-plans.module.js'
+import { LeadsModule } from './leads/leads.module.js'
 
 export const ERROR_REPORTER = Symbol('ERROR_REPORTER')
 
@@ -53,6 +55,9 @@ export class AppModule implements NestModule {
           ContentGenerationModule.register(config),
         ]
       : []
+    const leadPlannerImports = [uploadsModule && config.llm.enabled
+      ? LeadSearchPlansModule.register(config, uploadsModule)
+      : LeadSearchPlansModule.unavailable()]
     return {
       module: AppModule,
       imports: [
@@ -60,6 +65,8 @@ export class AppModule implements NestModule {
         EventsModule.register(config),
         SystemJobsModule.register(config),
         ...phaseOneImports,
+        ...leadPlannerImports,
+        LeadsModule.register(config),
         HealthModule.register(healthDependencies, closeHealthResources),
         ...environmentImports,
       ],

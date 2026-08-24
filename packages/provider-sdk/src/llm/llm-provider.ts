@@ -1,8 +1,15 @@
 import type { ProviderExecutionContext } from '../provider-adapter.js'
 
+export type LlmContentPart =
+  | Readonly<{ type: 'text'; text: string }>
+  | Readonly<{
+      type: 'image_url'
+      image_url: Readonly<{ url: string; detail: 'low' }>
+    }>
+
 export type LlmMessage = Readonly<{
   role: 'system' | 'user' | 'assistant'
-  content: string
+  content: string | readonly LlmContentPart[]
 }>
 
 export interface StructuredCompletionInput<T> {

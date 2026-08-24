@@ -1,0 +1,127 @@
+name: Desktop release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['desktop-v*']
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24', cache: npm }
+      - run: npm ci
+      - run: npm run lint --workspace @aivoya/desktop
+      - run: npm run typecheck --workspace @aivoya/desktop
+      - run: npm run typecheck:e2e --workspace @aivoya/desktop
+      - run: npm run test --workspace @aivoya/desktop
+      - run: npm run test --workspace @aivoya/web
+      - run: npm run test:integration --workspace @aivoya/api -- --run src/leads/leads.e2e.test.ts
+      - run: npm run test:e2e --workspace @aivoya/desktop
+
+  package:
+    needs: verify
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: macos-14
+            target: mac
+            arch: arm64
+          - os: macos-14
+            target: mac
+            arch: x64
+          - os: windows-2025
+            target: win
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24', cache: npm }
+      - run: npm ci
+      - name: Configure release label
+        shell: bash
+        run: echo "AIVOYA_RELEASE_LABEL=$([[ '${GITHUB_REF_TYPE}' == 'tag' ]] && echo SIGNED || echo UNSIGNED-DEV)" >> "$GITHUB_ENV"
+      - name: Require macOS signing secrets for a tag
+        if: runner.os == 'macOS' && github.ref_type == 'tag'
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          test -n "$CSC_LINK" && test -n "$CSC_KEY_PASSWORD"
+          test -n "$APPLE_ID" && test -n "$APPLE_APP_SPECIFIC_PASSWORD" && test -n "$APPLE_TEAM_ID"
+      - name: Require Windows signing secrets for a tag
+        if: runner.os == 'Windows' && github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if (-not $env:WIN_CSC_LINK -or -not $env:WIN_CSC_KEY_PASSWORD) { throw 'Windows signing secrets are required' }
+      - name: Build macOS artifacts
+        if: runner.os == 'macOS'
+        env:
+          CSC_LINK: ${{ github.ref_type == 'tag' && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ github.ref_type == 'tag' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ github.ref_type == 'tag' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ github.ref_type == 'tag' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ github.ref_type == 'tag' && secrets.APPLE_TEAM_ID || '' }}
+        run: npm run dist:mac --workspace @aivoya/desktop -- --${{ matrix.arch }}
+      - name: Build Windows artifacts
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          CSC_LINK: ${{ github.ref_type == 'tag' && secrets.WIN_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ github.ref_type == 'tag' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+        run: npm run dist:win --workspace @aivoya/desktop -- --${{ matrix.arch }}
+      - name: Verify macOS signature and notarization
+        if: runner.os == 'macOS' && github.ref_type == 'tag'
+        shell: bash
+        run: |
+          app_path=$(find apps/desktop/release -type d -name '*.app' | head -1)
+          codesign --verify --deep --strict --verbose=2 "$app_path"
+          spctl --assess --type execute --verbose=2 "$app_path"
+      - name: Smoke launch macOS package
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app_path=$(find apps/desktop/release -type d -name '*.app' | head -1)
+          "$app_path/Contents/MacOS/Aivoya Lead Collector" --version
+      - name: Verify Windows signature
+        if: runner.os == 'Windows' && github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem apps/desktop/release -Recurse -Filter *.exe | Select-Object -First 1
+          $signature = Get-AuthenticodeSignature $exe.FullName
+          if ($signature.Status -ne 'Valid') { throw "Invalid signature: $($signature.Status)" }
+      - name: Smoke launch Windows package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem apps/desktop/release/win-unpacked -Filter *.exe | Select-Object -First 1
+          & $exe.FullName --version
+          if ($LASTEXITCODE -ne 0) { throw 'Windows package smoke launch failed' }
+      - name: Generate SHA-256 checksums
+        run: node apps/desktop/scripts/checksums.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.target }}-${{ matrix.arch }}
+          path: |
+            apps/desktop/release/Aivoya-Lead-Collector-*
+            apps/desktop/release/SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        if: github.ref_type == 'tag'
+        with:
+          files: |
+            apps/desktop/release/Aivoya-Lead-Collector-*
+            apps/desktop/release/SHA256SUMS.txt

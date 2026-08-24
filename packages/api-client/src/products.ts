@@ -1,15 +1,15 @@
+import { acceptedJobSchema } from '@aivoya/contracts/assets'
+import { cursorPageSchema } from '@aivoya/contracts/cursor'
+import { jobViewSchema } from '@aivoya/contracts/jobs'
 import {
-  acceptedJobSchema,
   attachProductFileRequestSchema,
   createProductRequestSchema,
-  cursorPageSchema,
-  jobViewSchema,
   productFilePageSchema,
   productFileViewSchema,
   productPageSchema,
   productViewSchema,
   updateProductRequestSchema,
-} from '@aivoya/contracts'
+} from '@aivoya/contracts/products'
 import type { z } from 'zod'
 
 import type { ApiClient, CommandOptions, RequestControlOptions } from './client.js'

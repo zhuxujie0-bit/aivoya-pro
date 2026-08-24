@@ -7,6 +7,9 @@ dist
 *.local
 coverage
 *.tsbuildinfo
+apps/desktop/release/
+apps/desktop/test-results/
+apps/desktop/playwright-report/
 apps/*/package-lock.json
 packages/*/package-lock.json
 packages/database/src/generated

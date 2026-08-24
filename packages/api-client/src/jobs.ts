@@ -1,4 +1,4 @@
-import { jobViewSchema } from '@aivoya/contracts'
+import { jobViewSchema } from '@aivoya/contracts/jobs'
 import type { z } from 'zod'
 
 import type { ApiClient, RequestControlOptions } from './client.js'

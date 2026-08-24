@@ -4,6 +4,48 @@ import { ApiError } from './api-error.js'
 import { createApiClient } from './client.js'
 
 describe('createApiClient', () => {
+  it('reads the current main-process cookie header for each request', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ id: 'one' }))
+    let cookieHeader: string | undefined = '__Host-aivoya_session=web-session-token'
+    const client = createApiClient({
+      baseUrl: 'https://aivoya.szyqai.com/api/v1',
+      fetchImpl,
+      getCookieHeader: () => cookieHeader,
+    })
+
+    await client.get('/me', z.object({ id: z.string() }))
+    cookieHeader = undefined
+    await client.get('/me', z.object({ id: z.string() }))
+
+    expect(fetchImpl.mock.calls[0]?.[1]?.headers).toMatchObject({
+      Cookie: '__Host-aivoya_session=web-session-token',
+    })
+    expect(fetchImpl.mock.calls[1]?.[1]?.headers).not.toHaveProperty('Cookie')
+  })
+
+  it('injects the current desktop bearer token while preserving cookie credentials', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ id: 'one' }))
+    let accessToken: string | undefined = 'desktop-access-token'
+    const client = createApiClient({
+      baseUrl: 'http://127.0.0.1:3355/api/v1',
+      fetchImpl,
+      getAccessToken: () => accessToken,
+    })
+
+    await client.get('/me', z.object({ id: z.string() }))
+    accessToken = undefined
+    await client.get('/me', z.object({ id: z.string() }))
+
+    expect(fetchImpl.mock.calls[0]?.[1]).toMatchObject({
+      credentials: 'include',
+      headers: { Accept: 'application/json', Authorization: 'Bearer desktop-access-token' },
+    })
+    expect(fetchImpl.mock.calls[1]?.[1]).toMatchObject({
+      credentials: 'include',
+      headers: { Accept: 'application/json' },
+    })
+  })
+
   it('normalizes URL, includes credentials, and sends JSON headers and an idempotency key', async () => {
     const fetchImpl = vi.fn(async () => Response.json({ id: 'one' }))
     const client = createApiClient({ baseUrl: 'http://127.0.0.1:3355/api/v1/', fetchImpl })

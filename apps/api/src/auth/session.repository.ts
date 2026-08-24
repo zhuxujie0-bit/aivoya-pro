@@ -16,6 +16,7 @@ export type IssueSessionInput = Readonly<{
   remember: boolean
   ipAddress?: string
   userAgent?: string
+  hardExpiresAt?: Date
 }>
 
 const sessionPrincipalRow = z.object({
@@ -47,9 +48,12 @@ export class SessionRepository {
   ): Promise<{ token: string; expiresAt: Date }> {
     const token = createOpaqueSessionToken()
     const now = new Date()
-    const expiresAt = new Date(
+    const requestedExpiresAt = new Date(
       now.getTime() + (input.remember ? 30 : 0.5) * 24 * 60 * 60 * 1000,
     )
+    const expiresAt = input.hardExpiresAt && input.hardExpiresAt < requestedExpiresAt
+      ? input.hardExpiresAt
+      : requestedExpiresAt
     const idleExpiresAt = new Date(
       Math.min(expiresAt.getTime(), now.getTime() + 12 * 60 * 60 * 1000),
     )

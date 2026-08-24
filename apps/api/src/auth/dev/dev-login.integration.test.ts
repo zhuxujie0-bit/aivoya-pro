@@ -94,7 +94,7 @@ describe('development login', () => {
         emailNormalized: `dev-login-${suffix}@aivoya.local`,
         displayName: 'Dev Login',
         status: options.userStatus ?? 'ACTIVE',
-        devCredentialHash: credentialHash,
+        credentialHash,
       },
     })
     const memberships = await Promise.all(

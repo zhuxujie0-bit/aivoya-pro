@@ -5,7 +5,7 @@ import {
   signUploadPartsRequestSchema,
   signUploadPartsResponseSchema,
   uploadViewSchema,
-} from '@aivoya/contracts'
+} from '@aivoya/contracts/uploads'
 import { z } from 'zod'
 
 import type { ApiClient, CommandOptions, RequestControlOptions } from './client.js'

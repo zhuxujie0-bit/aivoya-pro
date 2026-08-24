@@ -12,7 +12,7 @@ import {
   signedDownloadResponseSchema,
   updateAssetRequestSchema,
   updateFolderRequestSchema,
-} from '@aivoya/contracts'
+} from '@aivoya/contracts/assets'
 import type { z } from 'zod'
 
 import type { ApiClient, CommandOptions, RequestControlOptions } from './client.js'

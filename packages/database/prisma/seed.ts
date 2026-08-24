@@ -90,12 +90,12 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
             emailNormalized: identity.email,
             displayName: identity.displayName,
             status: 'ACTIVE',
-            devCredentialHash: credentialHash,
+            credentialHash,
           },
           update: {
             displayName: identity.displayName,
             status: 'ACTIVE',
-            devCredentialHash: credentialHash,
+            credentialHash,
           },
         })
         actualUserIds[roleKey] = user.id

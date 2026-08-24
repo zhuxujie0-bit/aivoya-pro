@@ -20,7 +20,9 @@
     "qualification:shadow": "tsx src/server/qualification-v2-historical-cli.ts"
   },
   "dependencies": {
+    "@aivoya/api-client": "0.0.0",
     "@aivoya/buyer-qualification": "0.0.0",
+    "@aivoya/contracts": "0.0.0",
     "@aivoya/database": "0.0.0",
     "@hookform/resolvers": "^5.2.2",
     "@prisma/adapter-libsql": "^7.9.0",

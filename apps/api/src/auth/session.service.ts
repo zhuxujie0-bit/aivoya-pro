@@ -20,8 +20,14 @@ export class SessionService {
   authenticate(token: string): Promise<SessionPrincipal | null> {
     return this.sessions.resolve(token)
   }
+  revoke(
+    token: string,
+    reason: 'LOGOUT' | 'ROTATED' | 'ADMIN',
+  ): Promise<SessionPrincipal | null> {
+    return this.sessions.revoke(token, reason)
+  }
   async logout(token: string): Promise<void> {
-    const principal = await this.sessions.revoke(token, 'LOGOUT')
+    const principal = await this.revoke(token, 'LOGOUT')
     if (!principal) return
     try {
       await this.securityEvents.record({

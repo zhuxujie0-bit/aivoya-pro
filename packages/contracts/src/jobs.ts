@@ -1,6 +1,9 @@
 import { z } from 'zod'
 
-import { skillResultStatusSchema } from './agent-runtime.js'
+// 规范定义放在 jobs（底层模块），agent-runtime 反向 re-export，
+// 避免浏览器侧引用 jobs 时连带加载依赖 node:crypto 的 agent-runtime。
+export const skillResultStatusSchema = z.enum(['completed', 'needs_review', 'stopped', 'failed'])
+export type SkillResultStatus = z.infer<typeof skillResultStatusSchema>
 
 export const jobTypeSchema = z.enum([
   'system.test.echo.v1',

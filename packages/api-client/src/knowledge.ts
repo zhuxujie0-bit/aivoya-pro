@@ -1,5 +1,5 @@
+import { cursorPageSchema } from '@aivoya/contracts/cursor'
 import {
-  cursorPageSchema,
   knowledgeCommandResponseSchema,
   knowledgeEntryPageSchema,
   knowledgeEntryViewSchema,
@@ -7,7 +7,7 @@ import {
   optimisticCommandRequestSchema,
   reviseKnowledgeRequestSchema,
   rollbackKnowledgeRequestSchema,
-} from '@aivoya/contracts'
+} from '@aivoya/contracts/products'
 import type { z } from 'zod'
 
 import type { ApiClient, CommandOptions, RequestControlOptions } from './client.js'

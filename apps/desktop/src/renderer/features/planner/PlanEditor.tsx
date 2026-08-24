@@ -1,0 +1,61 @@
+import { SearchPlanSchema, type SearchPlan } from '@aivoya/contracts/lead-search'
+import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react'
+
+const surfaceLabels = {
+  google_search: 'Google 搜索', bing_search: 'Bing 搜索',
+  google_maps: 'Google 地图', bing_maps: 'Bing 地图',
+  google_lens: 'Google Lens', bing_visual_search: 'Bing 视觉搜索',
+} as const
+
+export function PlanEditor({
+  plan,
+  onChange,
+  onConfirm,
+}: {
+  readonly plan: SearchPlan
+  readonly onChange: (plan: SearchPlan) => void
+  readonly onConfirm: (plan: SearchPlan) => void
+}) {
+  const validation = SearchPlanSchema.safeParse(plan)
+
+  function patchTask(index: number, patch: Partial<SearchPlan['tasks'][number]>) {
+    commit({ ...plan, tasks: plan.tasks.map((task, taskIndex) => taskIndex === index ? { ...task, ...patch } : task) })
+  }
+
+  function commit(next: SearchPlan) {
+    const parsed = SearchPlanSchema.safeParse(next)
+    onChange(parsed.success ? parsed.data : next)
+  }
+
+  function move(index: number, direction: -1 | 1) {
+    const target = index + direction
+    if (target < 0 || target >= plan.tasks.length) return
+    const tasks = [...plan.tasks]
+    ;[tasks[index], tasks[target]] = [tasks[target]!, tasks[index]!]
+    commit({ ...plan, tasks })
+  }
+
+  return <div className="plan-editor">
+    <header><div><span className="eyebrow">搜索计划</span><h3>{plan.tasks.length} 个可编辑任务</h3></div><span>{plan.targetCount} 家目标企业</span></header>
+    <div className="plan-tasks">
+      {plan.tasks.map((task, index) => <article key={task.id} className={!task.enabled ? 'disabled' : ''}>
+        <label className="task-toggle"><input type="checkbox" checked={task.enabled} onChange={(event) => patchTask(index, { enabled: event.target.checked })} /> {surfaceLabels[task.surface]}</label>
+        <input aria-label={`搜索词 ${index + 1}`} value={task.englishQuery} onChange={(event) => patchTask(index, { englishQuery: event.target.value })} />
+        <input className="task-limit" type="number" min={1} max={500} value={task.resultLimit} onChange={(event) => patchTask(index, { resultLimit: Number(event.target.value) })} />
+        <button type="button" aria-label="上移" onClick={() => move(index, -1)}><ArrowUp /></button>
+        <button type="button" aria-label="下移" onClick={() => move(index, 1)}><ArrowDown /></button>
+        <button type="button" aria-label="删除" onClick={() => commit({ ...plan, tasks: plan.tasks.filter((_, taskIndex) => taskIndex !== index) })}><Trash2 /></button>
+      </article>)}
+    </div>
+    {plan.tasks.length < 12 && <button type="button" className="add-task" onClick={() => commit({
+      ...plan,
+      tasks: [...plan.tasks, {
+        id: crypto.randomUUID(), surface: 'google_search', englishQuery: '', resultLimit: plan.targetCount,
+        imageAssetIds: [], enabled: true, status: 'draft',
+      }],
+    })}><Plus /> 添加搜索词</button>}
+    {!validation.success && <div className="plan-error">请检查搜索词、任务数量和地图/图片条件。</div>}
+    <button type="button" className="confirm-plan" disabled={!validation.success} onClick={() => validation.success && onConfirm(validation.data)}>确认并开始采集</button>
+    <small className="privacy-note">浏览器启动前不会访问 Google/Bing</small>
+  </div>
+}

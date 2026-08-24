@@ -57,7 +57,12 @@ export class OpenAiCompatibleLlmProvider implements LlmProvider {
     if (!/^[A-Za-z0-9_-]{1,64}$/u.test(input.schemaName)) {
       throw new LlmProviderError('LLM_INVALID_RESPONSE', false)
     }
-    const inputCharacters = input.messages.reduce((total, message) => total + message.content.length, 0)
+    const inputCharacters = input.messages.reduce(
+      (total, message) => total + (typeof message.content === 'string'
+        ? message.content.length
+        : JSON.stringify(message.content).length),
+      0,
+    )
     if (inputCharacters > this.options.maxInputCharacters) {
       throw new LlmProviderError('LLM_INPUT_TOO_LARGE', false)
     }
