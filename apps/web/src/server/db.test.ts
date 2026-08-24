@@ -11,10 +11,10 @@ describe("lazy Prisma client", () => {
     })).toBe("postgresql://canonical.example/aivoya")
   })
 
-  it("accepts the optional Web variable only when it is PostgreSQL", () => {
+  it("accepts PostgreSQL through the canonical variable", () => {
     expect(databaseUrlFromEnvironment({
       NODE_ENV: "production",
-      WEB_DATABASE_URL: "postgresql://web.example/aivoya",
+      DATABASE_URL: "postgresql://web.example/aivoya",
     })).toBe("postgresql://web.example/aivoya")
   })
 
