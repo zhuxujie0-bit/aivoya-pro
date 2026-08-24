@@ -1,4 +1,6 @@
 import type { AppEnvironment } from '@aivoya/config'
+import { CONTENT_ASSET_WORKFLOW_JOB_TYPE } from '@aivoya/contracts'
+
 import { EchoProcessor } from './echo.processor.js'
 import type { JobProcessor } from './job-processor.js'
 
@@ -6,6 +8,7 @@ export type ProcessorRegistryOptions = Readonly<{
   productParse?: JobProcessor
   textGeneration?: JobProcessor
   buyerDiscovery?: JobProcessor
+  contentAssetWorkflow?: JobProcessor
 }>
 
 export function createProcessorRegistry(
@@ -17,5 +20,6 @@ export function createProcessorRegistry(
   if (options.productParse) registry.set('product.parse.v1', options.productParse)
   if (options.textGeneration) registry.set('content.generate-text.v1', options.textGeneration)
   if (options.buyerDiscovery) registry.set('buyer.discovery.v1', options.buyerDiscovery)
+  if (options.contentAssetWorkflow) registry.set(CONTENT_ASSET_WORKFLOW_JOB_TYPE, options.contentAssetWorkflow)
   return registry
 }

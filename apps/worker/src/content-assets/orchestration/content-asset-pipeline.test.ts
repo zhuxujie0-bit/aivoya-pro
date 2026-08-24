@@ -1,0 +1,594 @@
+import { createHash, randomUUID } from 'node:crypto'
+
+import {
+  CONTENT_ASSET_WORKFLOW_CHECKPOINT_STEPS,
+  contentAssetWorkflowArtifactSchema,
+  contentAssetWorkflowManifestSchema,
+  type ContentAssetRegionalCopy,
+  type ContentAssetWorkflowArtifact,
+  type ContentAssetWorkflowCheckpoint,
+  type ContentAssetWorkflowCheckpointStep,
+  type UploadView,
+} from '@aivoya/contracts'
+import { describe, expect, test } from 'vitest'
+
+import {
+  createContentAssetPipeline,
+  createExistingUploadAdmissionPort,
+  type AppendContentAssetWorkflowArtifactInput,
+  type ContentAssetImageGenerationRequest,
+  type ContentAssetPaidProviderPort,
+  type ContentAssetPipelineDependencies,
+  type ContentAssetPipelineInput,
+  type ContentAssetProviderIdentity,
+  type ContentAssetRegionalCopyInput,
+} from './index.js'
+
+const sha = (letter: string) => letter.repeat(64)
+const evidenceId = `visual:${sha('a')}`
+const tenantId = randomUUID()
+const jobId = randomUUID()
+
+class MemoryPersistence implements ContentAssetPipelineDependencies['persistence'] {
+  readonly checkpoints = new Map<ContentAssetWorkflowCheckpointStep, ContentAssetWorkflowCheckpoint>()
+  readonly artifacts: ContentAssetWorkflowArtifact[] = []
+  failGetCheckpointStepOnce: ContentAssetWorkflowCheckpointStep | undefined
+
+  constructor(inputArtifacts: ContentAssetWorkflowArtifact[]) {
+    for (const step of CONTENT_ASSET_WORKFLOW_CHECKPOINT_STEPS) this.checkpoints.set(step, checkpoint(step))
+    this.artifacts.push(...inputArtifacts)
+  }
+
+  async getCheckpoint(input: { step: ContentAssetWorkflowCheckpointStep }) {
+    if (this.failGetCheckpointStepOnce === input.step) {
+      this.failGetCheckpointStepOnce = undefined
+      throw new Error('DATABASE_UNAVAILABLE')
+    }
+    return structuredClone(this.checkpoints.get(input.step)!)
+  }
+
+  async startCheckpoint(input: {
+    step: ContentAssetWorkflowCheckpointStep
+    inputFingerprint: string
+    jobGeneration: number
+    attemptNumber: number
+    provider: null | {
+      providerId: string; modelId: string; modelVersion: string; profileVersion: string
+      templateVersion: string | null; promptFingerprint: string; providerRequestKeyHash: string
+    }
+  }) {
+    const current = this.checkpoints.get(input.step)!
+    if (current.status === 'SUCCEEDED') return { disposition: 'SUCCEEDED' as const, checkpoint: structuredClone(current) }
+    if (current.status === 'WAITING_PROVIDER') return { disposition: 'WAITING_PROVIDER' as const, checkpoint: structuredClone(current) }
+    const newer = input.attemptNumber > current.attemptNumber || input.jobGeneration > current.jobGeneration
+    const disposition = current.status === 'PENDING'
+      ? 'STARTED' as const
+      : newer ? 'RESTARTED' as const : 'RESUMED' as const
+    const next = checkpoint(input.step, {
+      status: 'RUNNING',
+      resourceVersion: current.resourceVersion + 1,
+      inputFingerprint: input.inputFingerprint,
+      jobGeneration: input.jobGeneration,
+      attemptNumber: input.attemptNumber,
+      startedAt: '2026-08-24T00:00:00.000Z',
+      providerId: input.provider?.providerId ?? null,
+      modelId: input.provider?.modelId ?? null,
+      modelVersion: input.provider?.modelVersion ?? null,
+      profileVersion: input.provider?.profileVersion ?? null,
+      templateVersion: input.provider?.templateVersion ?? null,
+      promptFingerprint: input.provider?.promptFingerprint ?? null,
+      providerRequestKeyHash: input.provider?.providerRequestKeyHash ?? null,
+    })
+    this.checkpoints.set(input.step, next)
+    return { disposition, checkpoint: structuredClone(next) }
+  }
+
+  async recordProviderOperation(input: { step: ContentAssetWorkflowCheckpointStep; providerOperationId: string }) {
+    return this.update(input.step, 'WAITING_PROVIDER', { providerOperationId: input.providerOperationId })
+  }
+  async markSubmissionUnknown(input: { step: ContentAssetWorkflowCheckpointStep; failureCode: string }) {
+    return this.update(input.step, 'SUBMISSION_UNKNOWN', { failureCode: input.failureCode })
+  }
+  async recordRecoveredProviderOperation(input: { step: ContentAssetWorkflowCheckpointStep; providerOperationId: string }) {
+    return this.update(input.step, 'WAITING_PROVIDER', { providerOperationId: input.providerOperationId })
+  }
+  async completeCheckpoint(input: { step: ContentAssetWorkflowCheckpointStep; outputFingerprint: string }) {
+    return this.update(input.step, 'SUCCEEDED', {
+      outputFingerprint: input.outputFingerprint,
+      finishedAt: '2026-08-24T00:00:01.000Z',
+    })
+  }
+  async failCheckpoint(input: { step: ContentAssetWorkflowCheckpointStep; failureCode: string }) {
+    return this.update(input.step, 'FAILED', {
+      failureCode: input.failureCode,
+      finishedAt: '2026-08-24T00:00:01.000Z',
+    })
+  }
+  async getArtifacts() { return structuredClone(this.artifacts) }
+  async appendArtifact(input: AppendContentAssetWorkflowArtifactInput) {
+    const existing = this.artifacts.find(({ artifactKey }) => artifactKey === input.artifactKey)
+    if (existing) return structuredClone(existing)
+    const artifact: ContentAssetWorkflowArtifact = {
+      artifactId: input.artifactId,
+      jobId: input.jobId,
+      artifactKey: input.artifactKey,
+      kind: input.kind,
+      locale: input.locale,
+      checkpointStep: input.checkpointStep,
+      schemaVersion: input.schemaVersion,
+      artifactVersion: input.artifactVersion,
+      contentFingerprint: input.contentFingerprint,
+      sha256: input.sha256,
+      filename: input.filename,
+      mimeType: input.mimeType,
+      byteSize: input.byteSize.toString(),
+      storageProvider: input.storageProvider,
+      objectKey: input.objectKey,
+      uploadId: null,
+      provenance: {
+        providerId: input.providerId, modelId: input.modelId, modelVersion: input.modelVersion,
+        profileVersion: input.profileVersion, templateVersion: input.templateVersion,
+        promptFingerprint: input.promptFingerprint,
+      },
+      sources: [...input.sources],
+      createdAt: '2026-08-24T00:00:00.000Z',
+    }
+    this.artifacts.push(artifact)
+    return structuredClone(artifact)
+  }
+  async buildSuccessResult() { throw new Error('processor completion owns buildSuccessResult') }
+
+  private update(
+    step: ContentAssetWorkflowCheckpointStep,
+    status: ContentAssetWorkflowCheckpoint['status'],
+    changes: Partial<ContentAssetWorkflowCheckpoint>,
+  ) {
+    const current = this.checkpoints.get(step)!
+    const next = checkpoint(step, { ...current, ...changes, status, resourceVersion: current.resourceVersion + 1 })
+    this.checkpoints.set(step, next)
+    return structuredClone(next)
+  }
+}
+
+class MemoryObjects implements ContentAssetPipelineDependencies['objects'] {
+  readonly values = new Map<string, Uint8Array>()
+  failGetOnce = false
+  failGetObjectKeyOnce: string | undefined
+  failPutArtifactKeyOnce: string | undefined
+
+  async put(input: { artifactKey: string; content: Uint8Array; mimeType: string }) {
+    if (this.failPutArtifactKeyOnce === input.artifactKey) {
+      this.failPutArtifactKeyOnce = undefined
+      throw new Error('OBJECT_STORAGE_UNAVAILABLE')
+    }
+    const objectKey = `workflow/${jobId}/${input.artifactKey}`
+    const existing = this.values.get(objectKey)
+    if (existing && !Buffer.from(existing).equals(Buffer.from(input.content))) throw new Error('OBJECT_CONFLICT')
+    this.values.set(objectKey, Uint8Array.from(input.content))
+    return {
+      storageProvider: 'memory', objectKey, sha256: hash(input.content), byteSize: BigInt(input.content.byteLength),
+    }
+  }
+  async get(input: { artifact: ContentAssetWorkflowArtifact }) {
+    if (this.failGetOnce) {
+      this.failGetOnce = false
+      throw new Error('OBJECT_STORAGE_UNAVAILABLE')
+    }
+    if (this.failGetObjectKeyOnce === input.artifact.objectKey) {
+      this.failGetObjectKeyOnce = undefined
+      throw new Error('OBJECT_STORAGE_UNAVAILABLE')
+    }
+    const value = this.values.get(input.artifact.objectKey)
+    if (!value) throw new Error('OBJECT_MISSING')
+    return Uint8Array.from(value)
+  }
+}
+
+function setup(options: {
+  driftEn?: boolean
+  pdfFailures?: number
+  uploadCount?: number
+  failObjectReadOnce?: boolean
+  failGeneratedImageWriteOnce?: boolean
+  failCheckpointReadStepOnce?: ContentAssetWorkflowCheckpointStep
+  failGeneratedImageReadOnce?: boolean
+} = {}) {
+  const input = pipelineInput(options.uploadCount ?? 5)
+  const objects = new MemoryObjects()
+  objects.failGetOnce = options.failObjectReadOnce ?? false
+  if (options.failGeneratedImageWriteOnce) objects.failPutArtifactKeyOnce = 'generated-image'
+  if (options.failGeneratedImageReadOnce) {
+    objects.failGetObjectKeyOnce = `workflow/${jobId}/generated-image`
+  }
+  for (const candidate of input.uploads) objects.values.set(candidate.inputArtifact.objectKey, Uint8Array.of(1, 2, 3))
+  const persistence = new MemoryPersistence(input.uploads.map(({ inputArtifact }) => inputArtifact))
+  persistence.failGetCheckpointStepOnce = options.failCheckpointReadStepOnce
+  const calls = { vision: 0, image: 0, copy: 0, pdf: 0 }
+  const imageReferenceOrder: string[] = []
+  let pdfFailures = options.pdfFailures ?? 0
+  const vision = paidProvider(identity('vision', 'vision-model', 'vision/1', 'b'), {
+    submit: async () => {
+      calls.vision += 1
+      return { status: 'SUCCEEDED', output: stageOneReview(input.uploads) }
+    },
+  })
+  const image = paidProvider<ContentAssetImageGenerationRequest, { bytes: Uint8Array; mimeType: 'image/png' }>(
+    identity('aivo-internal', 'gpt-image-2', 'r9/1', 'c'),
+    {
+      submit: async ({ request }) => {
+        calls.image += 1
+        imageReferenceOrder.push(...request.references.map(({ artifactId }) => artifactId))
+        return { status: 'ACCEPTED', operationId: 'aivo-operation-1' }
+      },
+      poll: async () => ({ status: 'SUCCEEDED', output: 'opaque-aivo-output' }),
+      persist: async () => ({ bytes: Uint8Array.of(137, 80, 78, 71), mimeType: 'image/png' }),
+    },
+  )
+  const copy = paidProvider<ContentAssetRegionalCopyInput, ContentAssetRegionalCopy>(
+    identity('deepseek', 'deepseek-v4-flash', 'copy/1', 'd'),
+    {
+      submit: async ({ request }) => {
+        calls.copy += 1
+        return { status: 'SUCCEEDED', output: localizedCopy(request, options.driftEn === true) }
+      },
+    },
+  )
+  const dependencies: ContentAssetPipelineDependencies = {
+    admission: createExistingUploadAdmissionPort((uploads) => ({
+      accepted: uploads.map((upload) => ({
+        sourceId: upload.id,
+        originalName: upload.originalName,
+        mimeType: 'image/png',
+        sha256: upload.sha256!,
+        sizeBytes: Number(upload.verifiedSize),
+      })),
+      rejected: [],
+    })),
+    vision,
+    imageGeneration: image,
+    regionalCopy: copy,
+    persistence,
+    objects,
+    pdfRenderer: {
+      async render() {
+        calls.pdf += 1
+        if (pdfFailures > 0) { pdfFailures -= 1; throw new Error('CHROMIUM_UNAVAILABLE') }
+        return Uint8Array.from(Buffer.from('%PDF-1.7\nfixture'))
+      },
+    },
+  }
+  return { input, dependencies, persistence, objects, calls, imageReferenceOrder }
+}
+
+describe('canonical content asset pipeline', () => {
+  test('classifies controlled object read transient before provider submission', async () => {
+    const fixture = setup({ failObjectReadOnce: true })
+
+    const result = await createContentAssetPipeline(fixture.dependencies).run(fixture.input)
+
+    expect(result).toMatchObject({
+      status: 'FAILED', failedStage: 'EVIDENCE',
+      errorCode: 'CONTENT_ASSET_OBJECT_READ_FAILED', retryable: true,
+    })
+    expect(fixture.calls).toEqual({ vision: 0, image: 0, copy: 0, pdf: 0 })
+  })
+
+  test('recovers an image object-write transient from WAITING_PROVIDER without resubmitting', async () => {
+    const fixture = setup({ failGeneratedImageWriteOnce: true })
+    const pipeline = createContentAssetPipeline(fixture.dependencies)
+
+    const first = await pipeline.run(fixture.input)
+    const resumed = await pipeline.run({ ...fixture.input, attemptNumber: 2 })
+
+    expect(first).toMatchObject({
+      status: 'FAILED', failedStage: 'IMAGE_GENERATION',
+      errorCode: 'CONTENT_ASSET_OBJECT_STORE_FAILED', retryable: true,
+    })
+    expect(resumed.status).toBe('SUCCEEDED')
+    expect(fixture.calls.image).toBe(1)
+  })
+
+  test('retries a deterministic checkpoint read transient after providers without re-invoking them', async () => {
+    const fixture = setup({ failCheckpointReadStepOnce: 'BROCHURE_SPEC_ZH_CN' })
+    const pipeline = createContentAssetPipeline(fixture.dependencies)
+
+    const first = await pipeline.run(fixture.input)
+    const calls = { ...fixture.calls }
+    const resumed = await pipeline.run({ ...fixture.input, attemptNumber: 2 })
+
+    expect(first).toMatchObject({
+      status: 'FAILED', failedStage: 'BROCHURE_SPEC_ZH_CN',
+      errorCode: 'CONTENT_ASSET_CHECKPOINT_READ_FAILED', retryable: true,
+    })
+    expect(resumed.status).toBe('SUCCEEDED')
+    expect(fixture.calls.vision).toBe(calls.vision)
+    expect(fixture.calls.image).toBe(calls.image)
+    expect(fixture.calls.copy).toBe(calls.copy)
+  })
+
+  test('retries a generated-image read transient without invoking any provider again', async () => {
+    const fixture = setup({ failGeneratedImageReadOnce: true })
+    const pipeline = createContentAssetPipeline(fixture.dependencies)
+
+    const first = await pipeline.run(fixture.input)
+    const calls = { ...fixture.calls }
+    const resumed = await pipeline.run({ ...fixture.input, attemptNumber: 2 })
+
+    expect(first).toMatchObject({
+      status: 'FAILED', failedStage: 'HTML_ZH_CN',
+      errorCode: 'CONTENT_ASSET_OBJECT_READ_FAILED', retryable: true,
+    })
+    expect(resumed.status).toBe('SUCCEEDED')
+    expect(fixture.calls.vision).toBe(calls.vision)
+    expect(fixture.calls.image).toBe(calls.image)
+    expect(fixture.calls.copy).toBe(calls.copy)
+  })
+
+  test.each([1, 3, 5, 8])('accepts %i uploaded images and gives Aivo the canonical first five at most', async (uploadCount) => {
+    const fixture = setup({ uploadCount })
+
+    const result = await createContentAssetPipeline(fixture.dependencies).run(fixture.input)
+
+    expect(result.status).toBe('SUCCEEDED')
+    const expected = fixture.input.uploads
+      .map(({ inputArtifact }) => inputArtifact.artifactId)
+      .sort()
+      .slice(0, 5)
+    expect(fixture.imageReferenceOrder).toEqual(expected)
+    expect(fixture.imageReferenceOrder).toHaveLength(Math.min(uploadCount, 5))
+  })
+
+  test('writes every canonical artifact and a seven-slot manifest without location fields', async () => {
+    const fixture = setup()
+    const pipeline = createContentAssetPipeline(fixture.dependencies)
+
+    const result = await pipeline.run(fixture.input)
+    const replay = await pipeline.run(fixture.input)
+
+    expect(result.status).toBe('SUCCEEDED')
+    expect(replay).toEqual(result)
+    if (result.status !== 'SUCCEEDED') throw new Error('expected success')
+    expect(() => contentAssetWorkflowManifestSchema.parse(result.manifest)).not.toThrow()
+    expect(result.manifest.artifacts).toHaveLength(7)
+    expect(JSON.stringify(result.manifest)).not.toMatch(/storageKey|objectKey|downloadRef|contentRef|prompt/iu)
+    const generatedKinds = fixture.persistence.artifacts.filter(({ kind }) => kind !== 'INPUT_IMAGE')
+      .map(({ kind, locale }) => `${kind}:${locale ?? 'global'}`)
+    expect(generatedKinds).toEqual(expect.arrayContaining([
+      'EVIDENCE_BUNDLE:global', 'PRODUCT_PROFILE:global', 'GENERATED_IMAGE:global',
+      'REGIONAL_COPY:zh-CN', 'REGIONAL_COPY:en-US', 'BROCHURE_SPEC:zh-CN', 'BROCHURE_SPEC:en-US',
+      'HTML:zh-CN', 'HTML:en-US', 'PDF:zh-CN', 'PDF:en-US', 'MANIFEST:global',
+    ]))
+    for (const artifact of fixture.persistence.artifacts) {
+      const parsed = contentAssetWorkflowArtifactSchema.safeParse(artifact)
+      expect(parsed.success, `${artifact.artifactKey}:${parsed.success ? '' : parsed.error.message}`).toBe(true)
+    }
+    const byKind = (kind: ContentAssetWorkflowArtifact['kind'], locale: 'zh-CN' | 'en-US' | null) =>
+      fixture.persistence.artifacts.find((artifact) => artifact.kind === kind && artifact.locale === locale)!
+    expect(byKind('EVIDENCE_BUNDLE', null).sources).toHaveLength(5)
+    expect(byKind('PRODUCT_PROFILE', null).sources).toHaveLength(1)
+    expect(byKind('GENERATED_IMAGE', null)).toMatchObject({
+      provenance: {
+        providerId: 'aivo-internal', modelId: 'gpt-image-2', modelVersion: '2026-08-24',
+        profileVersion: 'r9/1', promptFingerprint: hashText(fixture.input.imageGeneration.prompt),
+      },
+      sources: expect.arrayContaining([
+        expect.objectContaining({ role: 'INPUT' }),
+        expect.objectContaining({ role: 'EVIDENCE' }),
+      ]),
+    })
+    expect(byKind('GENERATED_IMAGE', null).sources).toHaveLength(6)
+    expect(byKind('REGIONAL_COPY', 'zh-CN').provenance.providerId).toBe('deepseek')
+    expect(byKind('HTML', 'zh-CN').sources).toEqual(expect.arrayContaining([
+      expect.objectContaining({ role: 'RENDERED_FROM', sourceArtifactId: byKind('BROCHURE_SPEC', 'zh-CN').artifactId }),
+      expect.objectContaining({ role: 'RENDERED_FROM', sourceArtifactId: byKind('GENERATED_IMAGE', null).artifactId }),
+    ]))
+    expect(byKind('MANIFEST', null).sources).toHaveLength(7)
+    expect(fixture.persistence.checkpoints.get('IMAGE_GENERATION')).toMatchObject({
+      status: 'SUCCEEDED',
+      providerId: 'aivo-internal',
+      modelId: 'gpt-image-2',
+      modelVersion: '2026-08-24',
+      profileVersion: 'r9/1',
+      promptFingerprint: hashText(fixture.input.imageGeneration.prompt),
+      providerRequestKeyHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      providerOperationId: 'aivo-operation-1',
+    })
+    expect(fixture.calls).toEqual({ vision: 1, image: 1, copy: 2, pdf: 2 })
+  })
+
+  test('uses one canonical upload order for fingerprinted image references and generated-image HTML closure', async () => {
+    const fixture = setup()
+    const result = await createContentAssetPipeline(fixture.dependencies).run(fixture.input)
+
+    expect(result.status).toBe('SUCCEEDED')
+    const expected = fixture.input.uploads
+      .map(({ inputArtifact }) => inputArtifact.artifactId)
+      .sort()
+      .slice(0, 5)
+    expect(fixture.imageReferenceOrder).toEqual(expected)
+    for (const locale of ['zh-CN', 'en-US']) {
+      const html = fixture.persistence.artifacts.find(({ artifactKey }) => artifactKey === `brochure-html:${locale}`)!
+      const content = Buffer.from(await fixture.objects.get({ artifact: html, signal: new AbortController().signal })).toString('utf8')
+      expect(content).toContain('data:image/png;base64,')
+      expect(content).not.toMatch(/https?:\/\//u)
+    }
+  })
+
+  test('rejects cross-locale fact drift before any brochure spec is persisted', async () => {
+    const fixture = setup({ driftEn: true })
+
+    const result = await createContentAssetPipeline(fixture.dependencies).run(fixture.input)
+
+    expect(result).toMatchObject({
+      status: 'FAILED', failedStage: 'BROCHURE_SPEC_ZH_CN', retryable: false,
+    })
+    expect(fixture.persistence.artifacts.some(({ kind }) => kind === 'BROCHURE_SPEC')).toBe(false)
+  })
+
+  test('retries a deterministic PDF failure from its checkpoint without invoking paid providers again', async () => {
+    const fixture = setup({ pdfFailures: 1 })
+    const pipeline = createContentAssetPipeline(fixture.dependencies)
+
+    const first = await pipeline.run(fixture.input)
+    const callsAfterFailure = { ...fixture.calls }
+    const retryInput = { ...fixture.input, attemptNumber: 2 }
+    const resumed = await pipeline.run(retryInput)
+
+    expect(first).toMatchObject({ status: 'FAILED', failedStage: 'PDF_ZH_CN', retryable: true })
+    expect(resumed.status).toBe('SUCCEEDED')
+    expect(fixture.calls.vision).toBe(callsAfterFailure.vision)
+    expect(fixture.calls.image).toBe(callsAfterFailure.image)
+    expect(fixture.calls.copy).toBe(callsAfterFailure.copy)
+    expect(fixture.calls.pdf).toBe(callsAfterFailure.pdf + 2)
+  })
+})
+
+function paidProvider<Request, Persisted>(
+  providerIdentity: ContentAssetProviderIdentity,
+  overrides: Partial<ContentAssetPaidProviderPort<Request, Persisted>>,
+) {
+  return {
+    identity: providerIdentity,
+    submit: async () => ({ status: 'SUCCEEDED' as const, output: undefined }),
+    recover: async () => ({ status: 'UNKNOWN' as const }),
+    poll: async () => ({ status: 'FAILED' as const, errorCode: 'POLL_UNSUPPORTED' }),
+    persist: async ({ output }) => output as Persisted,
+    ...overrides,
+  }
+}
+
+function pipelineInput(uploadCount = 5): ContentAssetPipelineInput {
+  const letters = ['8', '3', '6', '1', '7', '2', '5', '4'].slice(0, uploadCount)
+  const ordered = letters.map((letter) => {
+    const uploadId = `00000000-0000-4000-8000-${letter.repeat(12)}`
+    const artifact = inputArtifact(uploadId, letter)
+    return {
+      upload: upload(uploadId, letter),
+      width: 1200,
+      height: 1200,
+      privacyFlags: [],
+      inputArtifact: artifact,
+    }
+  })
+  return {
+    schemaVersion: 'content-asset-workflow-runtime-input/1',
+    tenantId,
+    jobId,
+    workflowRunId: jobId,
+    jobGeneration: 0,
+    attemptNumber: 1,
+    workflowVersion: 'content-asset-workflow/1',
+    inputFingerprint: sha('9'),
+    uploads: ordered,
+    imageGeneration: {
+      prompt: 'runtime-only prompt', promptProfileVersion: 'r9/1', providerProfileVersion: 'r9/1',
+    },
+    regionalCopy: {
+      promptProfileVersion: 'copy-prompt/1', modelProfileVersion: 'copy/1',
+      regionProfileVersions: { 'zh-CN': 'zh/1', 'en-US': 'en/1' },
+    },
+  }
+}
+
+function inputArtifact(uploadId: string, letter: string): ContentAssetWorkflowArtifact {
+  return {
+    artifactId: uploadId,
+    jobId,
+    artifactKey: `input-image:${uploadId}`,
+    kind: 'INPUT_IMAGE',
+    locale: null,
+    checkpointStep: null,
+    schemaVersion: 'content-asset-input-image/1',
+    artifactVersion: '1',
+    contentFingerprint: sha(letter),
+    sha256: sha(letter),
+    filename: `input-${letter}.png`,
+    mimeType: 'image/png',
+    byteSize: '3',
+    storageProvider: 'memory',
+    objectKey: `input/${uploadId}`,
+    uploadId,
+    provenance: { providerId: null, modelId: null, modelVersion: null, profileVersion: null,
+      templateVersion: null, promptFingerprint: null },
+    sources: [],
+    createdAt: '2026-08-24T00:00:00.000Z',
+  }
+}
+
+function upload(id: string, letter: string): UploadView {
+  return {
+    id,
+    originalName: `private-${letter}.png`,
+    declaredMimeType: 'image/png', detectedMimeType: 'image/png',
+    declaredSize: '3', verifiedSize: '3', sha256: sha(letter), status: 'COMPLETED',
+    partSize: '5242880', partCount: 1, expiresAt: '2026-08-25T00:00:00.000Z',
+    completedAt: '2026-08-24T00:00:00.000Z', createdAt: '2026-08-24T00:00:00.000Z',
+  }
+}
+
+function stageOneReview(uploads: ContentAssetPipelineInput['uploads']) {
+  const ordered = uploads.slice().sort((left, right) => left.upload.id.localeCompare(right.upload.id))
+  const sourceIds = ordered.map(({ upload }) => upload.id)
+  const source = sourceIds.slice().sort()[0]!
+  const observed = { state: 'OBSERVED' as const, value: 'Fixture Product', evidenceBlockIds: [evidenceId], confidence: 0.99 }
+  return {
+    schemaVersion: 'content-asset-stage-one/1' as const,
+    inputFingerprint: sha('7'), semanticOutputFingerprint: sha('8'),
+    evidenceBundle: {
+      schemaVersion: 'content-asset-evidence/1' as const,
+      sources: ordered.map(({ upload }) => ({ sourceId: upload.id, mimeType: 'image/png' as const,
+        sha256: upload.sha256!, sizeBytes: 3, width: 1200, height: 1200, privacyFlags: [] })),
+      evidenceBlocks: [{ evidenceBlockId: evidenceId, sourceId: source, modality: 'VISUAL' as const,
+        category: 'PRODUCT_IDENTITY' as const, region: { x: 0, y: 0, width: 1, height: 1 },
+        rawContent: 'Fixture Product', normalizedContent: 'Fixture Product', confidence: 0.99,
+        publicUse: 'ALLOW' as const }],
+      productGroup: { groupId: 'group-primary', sourceIds: sourceIds.slice().sort(),
+        evidenceBlockIds: [evidenceId], confidence: 0.99 },
+      warnings: [],
+    },
+    productProfile: { schemaVersion: 'content-asset-product-profile/1' as const,
+      productName: observed, category: observed, visibleFeatures: [observed], sensitiveFindings: [] },
+    readiness: { schemaVersion: 'content-asset-readiness/1' as const, level: 'LIGHT' as const,
+      status: 'REVIEW_REQUIRED' as const, missingEvidence: ['SPECIFICATION_SHEET' as const],
+      supplementSuggestions: ['SPECIFICATION_SHEET' as const] },
+  }
+}
+
+function localizedCopy(input: ContentAssetRegionalCopyInput, driftEn: boolean): ContentAssetRegionalCopy {
+  const drift = driftEn && input.locale === 'en-US'
+  return {
+    schemaVersion: 'content-asset-regional-copy/1', locale: input.locale,
+    profileReviewStatus: input.profileReviewStatus, inputFingerprint: sha(input.locale === 'zh-CN' ? '3' : '4'),
+    semanticOutputFingerprint: sha(input.locale === 'zh-CN' ? '5' : '6'),
+    sourceProfileFingerprint: input.sourceProfileFingerprint, regionProfileVersion: input.regionProfileVersion,
+    promptProfileVersion: input.promptProfileVersion, modelProfileVersion: input.modelProfileVersion,
+    immutableFacts: input.immutableFacts.map((fact, index) =>
+      drift && index === 0 ? { ...fact, value: 'Different Product' } : fact),
+    title: { claimStrength: 'HARD', text: 'Fixture Product', evidenceBlockIds: [evidenceId] },
+    summary: { claimStrength: 'SOFT', text: 'Visible facts.', evidenceBlockIds: [] },
+    visibleFeatures: [{ claimStrength: 'HARD', text: 'Visible feature.', evidenceBlockIds: [evidenceId] }],
+    disclaimer: { claimStrength: 'SOFT', text: 'Image evidence only.', evidenceBlockIds: [] },
+    cta: { claimStrength: 'SOFT', text: 'Contact us.', evidenceBlockIds: [] },
+  }
+}
+
+function identity(providerId: string, modelId: string, profileVersion: string, letter: string): ContentAssetProviderIdentity {
+  return { providerId, modelId, modelVersion: '2026-08-24', profileVersion,
+    templateVersion: null, promptFingerprint: sha(letter) }
+}
+
+function checkpoint(
+  step: ContentAssetWorkflowCheckpointStep,
+  overrides: Partial<ContentAssetWorkflowCheckpoint> = {},
+): ContentAssetWorkflowCheckpoint {
+  return {
+    checkpointId: randomUUID(), jobId, step, status: 'PENDING', jobGeneration: 0, attemptNumber: 0,
+    resourceVersion: 0, inputFingerprint: null, outputFingerprint: null, providerId: null, modelId: null,
+    modelVersion: null, profileVersion: null, templateVersion: null, promptFingerprint: null,
+    providerRequestKeyHash: null, providerOperationId: null, failureCode: null, startedAt: null,
+    finishedAt: null, updatedAt: '2026-08-24T00:00:00.000Z', ...overrides,
+  }
+}
+
+function hash(value: Uint8Array) { return createHash('sha256').update(value).digest('hex') }
+function hashText(value: string) { return createHash('sha256').update(value).digest('hex') }

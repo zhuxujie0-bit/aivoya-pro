@@ -1,3 +1,8 @@
+import {
+  CONTENT_ASSET_WORKFLOW_JOB_TYPE,
+  type ContentAssetWorkflowJobResult,
+} from '@aivoya/contracts'
+
 export type ProcessorContext = Readonly<{
   tenantId: string
   jobId: string
@@ -49,7 +54,12 @@ export type BuyerDiscoveryJobProcessorResult = Readonly<{
   }>
 }>
 
-export type JobProcessorResult = EchoJobProcessorResult | ProductParseJobProcessorResult | TextGenerationJobProcessorResult | BuyerDiscoveryJobProcessorResult
+export type ContentAssetWorkflowJobProcessorResult = Readonly<{
+  type: typeof CONTENT_ASSET_WORKFLOW_JOB_TYPE
+  payload: ContentAssetWorkflowJobResult
+}>
+
+export type JobProcessorResult = EchoJobProcessorResult | ProductParseJobProcessorResult | TextGenerationJobProcessorResult | BuyerDiscoveryJobProcessorResult | ContentAssetWorkflowJobProcessorResult
 
 export interface JobProcessor {
   execute(input: unknown, context: ProcessorContext): Promise<JobProcessorResult>
