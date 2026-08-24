@@ -16,7 +16,7 @@
 
 ## Manual Test
 
-1. Start the app with `DATABASE_URL="file:./dev.db"` and `EMAIL_CREDENTIAL_KEY` set.
+1. Start the app with `DATABASE_URL="postgresql://aivoya_app:password@127.0.0.1:5432/aivoya"` and `EMAIL_CREDENTIAL_KEY` set.
 2. Open `/#/settings`.
 3. In 企业邮箱（SMTP / IMAP）, click connect or reconfigure.
 4. Enter a mailbox, SMTP host/port, and app password.
