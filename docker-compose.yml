@@ -2,7 +2,7 @@ name: aivoya
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     restart: unless-stopped
     environment:
       POSTGRES_DB: aivoya
@@ -11,8 +11,11 @@ services:
       AIVOYA_MIGRATOR_PASSWORD: ${AIVOYA_MIGRATOR_PASSWORD:-dev-only-migrator}
       AIVOYA_APP_PASSWORD: ${AIVOYA_APP_PASSWORD:-dev-only-app}
       AIVOYA_WORKER_PASSWORD: ${AIVOYA_WORKER_PASSWORD:-dev-only-worker}
+      HINDSIGHT_DB_PASSWORD: ${HINDSIGHT_DB_PASSWORD:-dev-only-hindsight}
     ports: ["127.0.0.1:5432:5432"]
-    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
     networks: [backend]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aivoya_bootstrap -d aivoya"]
@@ -72,28 +75,12 @@ services:
       timeout: 2s
       retries: 30
 
-  hindsight-postgres:
-    image: pgvector/pgvector:pg16
-    profiles: [memory]
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: hindsight
-      POSTGRES_USER: hindsight
-      POSTGRES_PASSWORD: ${HINDSIGHT_DB_PASSWORD}
-    volumes: ["hindsight-postgres-data:/var/lib/postgresql/data"]
-    networks: [backend]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U hindsight -d hindsight"]
-      interval: 2s
-      timeout: 2s
-      retries: 30
-
   hindsight:
     image: ghcr.io/vectorize-io/hindsight:0.9.0
     profiles: [memory]
     restart: unless-stopped
     depends_on:
-      hindsight-postgres: { condition: service_healthy }
+      postgres: { condition: service_healthy }
     environment:
       HINDSIGHT_API_DATABASE_URL: ${HINDSIGHT_API_DATABASE_URL}
       HINDSIGHT_API_LLM_API_KEY: ${OPENAI_API_KEY}
@@ -113,4 +100,3 @@ volumes:
   postgres-data:
   redis-data:
   minio-data:
-  hindsight-postgres-data:
