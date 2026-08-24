@@ -1,0 +1,164 @@
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common'
+import { describe, expect, it } from 'vitest'
+
+import type { AuthContext } from '../auth/auth-context.js'
+import {
+  InMemoryContentAssetWorkflow,
+  UnavailableContentAssetWorkflow,
+  type ContentAssetWorkflowContext,
+} from './content-asset-workflow.port.js'
+import { ContentAssetsService } from './content-assets.service.js'
+
+const authA: AuthContext = {
+  actorId: '11111111-1111-4111-8111-111111111111',
+  tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+  membershipId: '22222222-2222-4222-8222-222222222222',
+  sessionId: '33333333-3333-4333-8333-333333333333',
+  permissions: ['content.manage'],
+}
+
+const authB: AuthContext = {
+  ...authA,
+  actorId: '44444444-4444-4444-8444-444444444444',
+  tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+}
+
+const sourceA = '55555555-5555-4555-8555-555555555555'
+const sourceB = '66666666-6666-4666-8666-666666666666'
+
+describe('ContentAssetsService', () => {
+  it('derives actor and tenant only from authenticated context and replays the same idempotent create', async () => {
+    const observed: ContentAssetWorkflowContext[] = []
+    const workflow = new InMemoryContentAssetWorkflow({
+      onCreate: (context) => { observed.push(context) },
+    })
+    const service = new ContentAssetsService(workflow)
+
+    const first = await service.createJob(authA, 'request-1', 'same-operation', {
+      sourceUploadIds: [sourceA, sourceB],
+    }, new AbortController().signal)
+    const replay = await service.createJob(authA, 'request-2', 'same-operation', {
+      sourceUploadIds: [sourceA, sourceB],
+    }, new AbortController().signal)
+
+    expect(first.body.jobId).toBe(replay.body.jobId)
+    expect(first.replayed).toBe(false)
+    expect(replay.replayed).toBe(true)
+    expect(workflow.createdJobCount).toBe(1)
+    expect(observed).toEqual([{
+      actorId: authA.actorId,
+      tenantId: authA.tenantId,
+      requestId: 'request-1',
+    }])
+  })
+
+  it('rejects a missing key, duplicate sources, and reuse of one key for another batch', async () => {
+    const service = new ContentAssetsService(new InMemoryContentAssetWorkflow())
+
+    await expect(service.createJob(authA, 'request-1', undefined, {
+      sourceUploadIds: [sourceA],
+    }, new AbortController().signal)).rejects.toBeInstanceOf(BadRequestException)
+    await expect(service.createJob(authA, 'request-1', 'duplicates', {
+      sourceUploadIds: [sourceA, sourceA],
+    }, new AbortController().signal)).rejects.toBeInstanceOf(BadRequestException)
+
+    await service.createJob(authA, 'request-1', 'reused', {
+      sourceUploadIds: [sourceA],
+    }, new AbortController().signal)
+    await expect(service.createJob(authA, 'request-2', 'reused', {
+      sourceUploadIds: [sourceB],
+    }, new AbortController().signal)).rejects.toBeInstanceOf(ConflictException)
+  })
+
+  it('keeps jobs and stable asset downloads tenant isolated', async () => {
+    const workflow = new InMemoryContentAssetWorkflow()
+    const service = new ContentAssetsService(workflow)
+    const created = await service.createJob(authA, 'request-1', 'tenant-a', {
+      sourceUploadIds: [sourceA],
+    }, new AbortController().signal)
+    workflow.complete(created.body.jobId, {
+      artifacts: [
+        {
+          artifactId: '77777777-7777-4777-8777-777777777777',
+          kind: 'PDF',
+          locale: 'zh-CN',
+          filename: 'brochure-zh-CN.pdf',
+          mimeType: 'application/pdf',
+          byteSize: '7',
+          bytes: new TextEncoder().encode('%PDF zh'),
+        },
+        {
+          artifactId: '88888888-8888-4888-8888-888888888888',
+          kind: 'PDF',
+          locale: 'en-US',
+          filename: 'brochure-en-US.pdf',
+          mimeType: 'application/pdf',
+          byteSize: '7',
+          bytes: new TextEncoder().encode('%PDF en'),
+        },
+        {
+          artifactId: '99999999-9999-4999-8999-999999999999',
+          kind: 'MANIFEST',
+          locale: null,
+          filename: 'manifest.json',
+          mimeType: 'application/json',
+          byteSize: '2',
+          bytes: new TextEncoder().encode('{}'),
+        },
+      ],
+    })
+
+    await expect(service.getJob(authB, 'request-2', created.body.jobId, new AbortController().signal))
+      .rejects.toBeInstanceOf(NotFoundException)
+    await expect(service.getArtifact(authB, 'request-2', '77777777-7777-4777-8777-777777777777', new AbortController().signal))
+      .rejects.toBeInstanceOf(NotFoundException)
+
+    const job = await service.getJob(authA, 'request-3', created.body.jobId, new AbortController().signal)
+    expect(job.status).toBe('SUCCEEDED')
+    expect(job.artifacts).toEqual([
+      expect.objectContaining({ artifactId: '77777777-7777-4777-8777-777777777777', locale: 'zh-CN', kind: 'PDF' }),
+      expect.objectContaining({ artifactId: '88888888-8888-4888-8888-888888888888', locale: 'en-US', kind: 'PDF' }),
+    ])
+    const file = await service.getArtifact(authA, 'request-4', '88888888-8888-4888-8888-888888888888', new AbortController().signal)
+    expect(new TextDecoder().decode(file.bytes)).toBe('%PDF en')
+    expect(file.filename).toBe('brochure-en-US.pdf')
+    await expect(service.getArtifact(
+      authA,
+      'request-5',
+      '99999999-9999-4999-8999-999999999999',
+      new AbortController().signal,
+    )).rejects.toBeInstanceOf(NotFoundException)
+  })
+
+  it('preserves an explicit failed terminal status without output artifacts', async () => {
+    const workflow = new InMemoryContentAssetWorkflow()
+    const service = new ContentAssetsService(workflow)
+    const created = await service.createJob(authA, 'request-1', 'failed', {
+      sourceUploadIds: [sourceA],
+    }, new AbortController().signal)
+    workflow.fail(created.body.jobId, {
+      code: 'CONTENT_ASSET_RENDER_FAILED',
+      message: '内容资产生成失败',
+    })
+
+    await expect(service.getJob(authA, 'request-2', created.body.jobId, new AbortController().signal))
+      .resolves.toMatchObject({
+        status: 'DEAD',
+        artifacts: [],
+        errorCode: 'CONTENT_ASSET_RENDER_FAILED',
+      })
+  })
+
+  it('fails closed when production orchestration has not registered an adapter', async () => {
+    const service = new ContentAssetsService(new UnavailableContentAssetWorkflow())
+
+    await expect(service.createJob(authA, 'request-1', 'unavailable', {
+      sourceUploadIds: [sourceA],
+    }, new AbortController().signal)).rejects.toBeInstanceOf(ServiceUnavailableException)
+  })
+})

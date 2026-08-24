@@ -28,6 +28,7 @@ import { ProductFolders, UNCLASSIFIED_PRODUCT } from '@/components/pages/content
 import { DigitalHumanSection } from '@/components/pages/content/DigitalHumanSection'
 import { AssetPreviewDrawer } from '@/components/pages/content/AssetPreviewDrawer'
 import { GenerateContentModal, type GenerateType } from '@/components/pages/content/GenerateContentModal'
+import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 
 type TabKey = AssetType | 'all'
@@ -54,6 +55,7 @@ export default function Content() {
   const [selectedIds, setSelectedIds] = useState<readonly string[]>([])
   const [preview, setPreview] = useState<ContentAsset | null>(null)
   const [genOpen, setGenOpen] = useState(false)
+  const [contentAssetOpen, setContentAssetOpen] = useState(false)
   const [genType, setGenType] = useState<GenerateType>('营销文案')
   const [assets, setAssets] = useState<readonly ContentAsset[]>([])
   const [assetsLoaded, setAssetsLoaded] = useState(false)
@@ -291,6 +293,12 @@ export default function Content() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuItem
+                  className="cursor-pointer font-medium text-pine-800"
+                  onClick={() => setContentAssetOpen(true)}
+                >
+                  产品内容套装
+                </DropdownMenuItem>
                 {GENERATE_MENU.map((t) => (
                   <DropdownMenuItem
                     key={t}
@@ -553,6 +561,11 @@ export default function Content() {
           void loadAssets()
           toast.success('已保存到内容资产', { description: '待人工审核后可用于外发' })
         }}
+      />
+
+      <ContentAssetWorkflowDialog
+        open={contentAssetOpen}
+        onOpenChange={setContentAssetOpen}
       />
 
       {/* 新建文件夹弹窗 */}
