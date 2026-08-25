@@ -22,6 +22,11 @@ set -a
 . ./.env
 set +a
 
+# Node's global fetch (undici) ignores http_proxy/https_proxy by default; enable Node 24's built-in
+# env-proxy support so external calls (OpenAI etc.) honour a proxy when present, and localhost stays
+# direct via no_proxy. No-op when no proxy env is set (direct internet).
+export NODE_USE_ENV_PROXY=1
+
 WEB_DATABASE_URL="${WEB_DATABASE_URL:-postgresql://aivoya_bootstrap:dev-only-bootstrap@127.0.0.1:55432/aivoya_web}"
 # The worker's outbox dispatcher/reconciler call app_private.list_active_tenant_ids(), granted to
 # aivoya_worker (not the least-privilege aivoya_app that DATABASE_URL carries). Give the worker its

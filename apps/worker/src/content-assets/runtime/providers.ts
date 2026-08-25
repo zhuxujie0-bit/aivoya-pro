@@ -40,7 +40,7 @@ async function openaiChatJson(
   const apiKey = process.env.OPENAI_API_KEY
   const baseUrl = (process.env.OPENAI_BASE_URL || 'https://api.openai.com').replace(/\/+$/u, '')
   const model = process.env.OPENAI_MODEL || 'gpt-4o'
-  if (!apiKey) return null
+  if (!apiKey) { console.error('[ca-ai] chat skipped: no OPENAI_API_KEY'); return null }
   const content: unknown[] = [{ type: 'text', text: userText }]
   for (const image of images.slice(0, 4)) {
     content.push({
@@ -59,12 +59,17 @@ async function openaiChatJson(
       }),
       signal: AbortSignal.timeout(30_000),
     })
-    if (!response.ok) return null
+    if (!response.ok) {
+      console.error('[ca-ai] chat', model, 'HTTP', response.status, (await response.text()).slice(0, 200))
+      return null
+    }
     const payload = await response.json() as { choices?: { message?: { content?: string } }[] }
     const text = payload.choices?.[0]?.message?.content
-    if (!text) return null
+    if (!text) { console.error('[ca-ai] chat', model, 'empty content'); return null }
+    console.error('[ca-ai] chat', model, 'OK', text.slice(0, 100))
     return JSON.parse(text) as Record<string, unknown>
-  } catch {
+  } catch (error) {
+    console.error('[ca-ai] chat', model, 'ERROR', (error as Error)?.message)
     return null
   }
 }
@@ -73,7 +78,7 @@ async function openaiImagePng(prompt: string): Promise<Uint8Array | null> {
   const apiKey = process.env.OPENAI_IMAGE_API_KEY || process.env.OPENAI_API_KEY
   const baseUrl = (process.env.OPENAI_IMAGE_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.openai.com').replace(/\/+$/u, '')
   const model = process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1'
-  if (!apiKey) return null
+  if (!apiKey) { console.error('[ca-ai] image skipped: no key'); return null }
   try {
     const response = await fetch(`${baseUrl}/v1/images/generations`, {
       method: 'POST',
@@ -81,17 +86,19 @@ async function openaiImagePng(prompt: string): Promise<Uint8Array | null> {
       body: JSON.stringify({ model, prompt, n: 1, size: '1024x1024' }),
       signal: AbortSignal.timeout(90_000),
     })
-    if (!response.ok) return null
+    if (!response.ok) { console.error('[ca-ai] image', model, 'HTTP', response.status, (await response.text()).slice(0, 200)); return null }
     const payload = await response.json() as { data?: { b64_json?: string; url?: string }[] }
     const b64 = payload.data?.[0]?.b64_json
-    if (b64) return Uint8Array.from(Buffer.from(b64, 'base64'))
+    if (b64) { console.error('[ca-ai] image', model, 'OK b64 bytes', b64.length); return Uint8Array.from(Buffer.from(b64, 'base64')) }
     const url = payload.data?.[0]?.url
     if (url) {
       const image = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-      if (image.ok) return new Uint8Array(await image.arrayBuffer())
+      if (image.ok) { console.error('[ca-ai] image', model, 'OK url'); return new Uint8Array(await image.arrayBuffer()) }
     }
+    console.error('[ca-ai] image', model, 'no data')
     return null
-  } catch {
+  } catch (error) {
+    console.error('[ca-ai] image', model, 'ERROR', (error as Error)?.message)
     return null
   }
 }
