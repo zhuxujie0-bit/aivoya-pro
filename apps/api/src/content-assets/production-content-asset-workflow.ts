@@ -7,6 +7,8 @@ import {
   ContentAssetWorkflowStoreError,
   EventStore,
   OutboxStore,
+  QuotaService,
+  jobQuotaOperationKeys,
   withTenantTransaction,
   type ContentAssetWorkflowInternalJobView,
 } from '@aivoya/database'
@@ -20,6 +22,11 @@ import {
 import type { ContentAssetWorkflowRequest } from '@aivoya/contracts'
 
 const MAX_ATTEMPTS = 3
+// Dev entitlement seeded by db:seed (quotaBucket phase0.test.jobs / development). The worker's
+// JobRunner.succeed() commits this reservation on success; without a reservation the commit throws
+// QUOTA_RESERVATION_NOT_FOUND and the SUCCEEDED transition rolls back (job loops in RUNNING).
+const CONTENT_ASSET_ENTITLEMENT_KEY = 'phase0.test.jobs'
+const CONTENT_ASSET_PERIOD_KEY = 'development'
 
 /**
  * Production ContentAssetWorkflowPort: createJob persists the run + enqueues the workflow job
@@ -29,6 +36,7 @@ const MAX_ATTEMPTS = 3
  */
 export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort {
   private readonly store: ContentAssetWorkflowStore
+  private readonly quota: QuotaService
   private readonly s3: S3Client
   private readonly bucket: string
 
@@ -44,6 +52,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
       }),
       new EventStore(),
     )
+    this.quota = new QuotaService()
     const storage = config.storage
     this.bucket = storage.bucket
     this.s3 = new S3Client({
@@ -61,8 +70,8 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
   ): Promise<Readonly<{ body: ContentAssetWorkflowBackendJob; replayed: boolean }>> {
     const jobId = randomUUID()
     try {
-      const created = await withTenantTransaction(this.txContext(context), (tx) =>
-        this.store.createOrReplay(tx, {
+      const created = await withTenantTransaction(this.txContext(context), async (tx) => {
+        const result = await this.store.createOrReplay(tx, {
           jobId,
           tenantId: context.tenantId,
           actorId: context.actorId,
@@ -72,8 +81,16 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
           sourceUploadIds: input.sourceUploadIds,
           workflowVersion: CONTENT_ASSET_WORKFLOW_VERSION,
           maxAttempts: MAX_ATTEMPTS,
-        }),
-      )
+        })
+        // Reserve quota (idempotent by operationKey) so the worker can commit it on success.
+        await this.quota.reserve(tx, this.txContext(context), {
+          entitlementKey: CONTENT_ASSET_ENTITLEMENT_KEY,
+          periodKey: CONTENT_ASSET_PERIOD_KEY,
+          amount: 1n,
+          operationKey: jobQuotaOperationKeys(result.jobId, 0).reserve,
+        })
+        return result
+      })
       const view = await withTenantTransaction(this.txContext(context), (tx) =>
         this.store.getView(tx, created.jobId),
       )
