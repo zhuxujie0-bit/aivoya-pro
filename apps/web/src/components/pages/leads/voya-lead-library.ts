@@ -1,0 +1,2 @@
+export const VOYA_IMPORTED_LEAD_TOTAL = 100_000
+export const VOYA_VISIBLE_LEAD_LIMIT = 2_000
