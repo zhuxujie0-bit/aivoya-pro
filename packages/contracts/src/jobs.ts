@@ -1,6 +1,8 @@
 import { z } from 'zod'
 
-import { skillResultStatusSchema } from './agent-runtime.js'
+export const skillResultStatusSchema = z.enum(['completed', 'needs_review', 'stopped', 'failed'])
+export type SkillResultStatus = z.infer<typeof skillResultStatusSchema>
+
 import {
   CONTENT_ASSET_WORKFLOW_JOB_TYPE,
   contentAssetWorkflowJobResultSchema,
