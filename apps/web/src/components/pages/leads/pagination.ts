@@ -24,7 +24,7 @@ export function paginateItems<T>(items: readonly T[], page: number, pageSize: Le
   }
 }
 
-export function paginationWindow(currentPage: number, totalPages: number): PaginationWindowItem[] {
+export function paginationItems(currentPage: number, totalPages: number, _radius = 2): PaginationWindowItem[] {
   return anchoredPaginationWindow(currentPage, totalPages)
 }
 import { anchoredPaginationWindow, type PaginationWindowItem } from '@/components/ui/pagination-window'
