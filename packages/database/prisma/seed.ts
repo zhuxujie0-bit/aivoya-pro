@@ -90,15 +90,24 @@ async function seedWithMigratorTransaction(password: string, directDatabaseUrl: 
             emailNormalized: identity.email,
             displayName: identity.displayName,
             status: 'ACTIVE',
-            credentialHash,
+            devCredentialHash: credentialHash,
           },
           update: {
             displayName: identity.displayName,
             status: 'ACTIVE',
-            credentialHash,
+            devCredentialHash: credentialHash,
           },
         })
         actualUserIds[roleKey] = user.id
+        // Two separate credential stores:
+        //   * users.credential_hash (devCredentialHash) -> POST /api/v1/dev/login
+        //   * password_credentials  -> POST /api/v1/auth/login (the formal flow the web UI uses)
+        // Seed both so either login path authenticates the same demo password.
+        await tx.passwordCredential.upsert({
+          where: { userId: user.id },
+          create: { userId: user.id, passwordHash: credentialHash, algorithm: 'ARGON2ID' },
+          update: { passwordHash: credentialHash, algorithm: 'ARGON2ID' },
+        })
       }
 
       await tx.tenant.upsert({

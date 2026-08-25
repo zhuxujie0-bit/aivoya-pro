@@ -6,6 +6,7 @@ import { defineConfig, loadEnv } from "vite"
 import { inspectAttr } from 'plugin-inspect-react-code'
 import { viteSingleFile } from 'vite-plugin-singlefile'
 import { createBuyerIntelligenceRuntime } from "./src/server/buyer-intelligence-runtime"
+import { createCampaignRuntime, isCampaignApiPath } from "./src/server/campaign-runtime"
 import { createCrmRuntime, isCrmRuntimePath } from "./src/server/crm/crm-runtime"
 import { createEmailRuntime, isEmailApiPath, type EmailRuntime, type EmailRuntimeEnv } from "./src/server/email-runtime"
 import { createPrismaInboundEmailRepository } from "./src/server/inbound-email-prisma-repository"
@@ -203,6 +204,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
   const crmRuntime = createCrmRuntime()
+  const campaignRuntime = createCampaignRuntime({ env, prisma: webPrismaClient })
   const actorResolver = createRuntimeActorResolver(env, mode)
   let emailRuntime: EmailRuntime | undefined
   let emailRuntimeStarted = false
@@ -252,6 +254,8 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
           ? crmRuntime
         : isEmailApiPath(pathname)
           ? getStartedEmailRuntime()
+        : isCampaignApiPath(pathname)
+          ? campaignRuntime
         : isSearchLeadsApiPath(pathname)
           ? searchLeadsRuntime
           : undefined

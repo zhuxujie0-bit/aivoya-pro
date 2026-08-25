@@ -396,7 +396,7 @@ model User {
   emailNormalized   String       @unique @map("email_normalized") @db.VarChar(320)
   displayName       String       @map("display_name") @db.VarChar(160)
   status            UserStatus   @default(ACTIVE)
-  devCredentialHash String?      @map("dev_credential_hash") @db.Text
+  devCredentialHash String?      @map("credential_hash") @db.Text
   locale            String       @default("zh-CN") @db.VarChar(16)
   createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)

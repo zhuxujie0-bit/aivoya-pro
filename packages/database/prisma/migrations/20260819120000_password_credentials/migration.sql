@@ -29,6 +29,9 @@ CREATE POLICY "password_credentials_owner_write" ON "password_credentials"
 REVOKE ALL ON "password_credentials" FROM PUBLIC, aivoya_app, aivoya_worker;
 GRANT SELECT ON "password_credentials" TO aivoya_auth_definer;
 
+DROP FUNCTION IF EXISTS app_private.resolve_password_login_identity(text);
+DROP TYPE IF EXISTS app_private.password_login_identity_row;
+
 CREATE TYPE app_private.password_login_identity_row AS (
     user_id uuid,
     user_status text,
