@@ -13,6 +13,7 @@ import {
 } from "./inbound-email-api"
 import type { InboundAiEnv } from "./inbound-email-ai"
 import { generateConversationDraft } from "./inbound-email-draft"
+import { isAutonomousReplyEnabled, maybeAutonomousReply } from "./inbound-autonomous-reply"
 import { createImapTransport } from "./inbound-email-imap"
 import {
   createFileSystemWhatsAppAttachmentStore,
@@ -206,6 +207,24 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
         message: messageInput.message,
         now,
       }).catch(() => undefined)
+    }
+    // Trust-mode ("不审核"): auto-follow-up on accepted replies, holding key nodes for a human.
+    if (
+      isAutonomousReplyEnabled(env)
+      && result.status === "accepted"
+      && "conversationId" in result
+      && result.conversationId
+      && outboundContext.conversationService
+    ) {
+      await maybeAutonomousReply({
+        tenantId: messageInput.tenantId,
+        conversationId: result.conversationId,
+        message: messageInput.message,
+        inboundRepository,
+        conversationService: outboundContext.conversationService,
+        env,
+        log: (message) => console.error(message),
+      }).catch((error) => console.error("[auto-reply] error", (error as Error)?.message))
     }
     return result
   })
