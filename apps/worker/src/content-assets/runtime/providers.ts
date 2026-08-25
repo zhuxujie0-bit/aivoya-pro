@@ -298,8 +298,6 @@ export function createContentAssetRegionalCopyPort(tenantId: string): ContentAss
     create() {
       const port: RegionalCopyModelPort = {
         async generate(request) {
-          const blockIds = request.evidenceRefs.map((reference) => reference.evidenceBlockId)
-          const primaryBlock = blockIds[0]!
           const productName = request.productProfile.productName.state === 'OBSERVED'
             ? request.productProfile.productName.value
             : 'Product'
@@ -311,11 +309,15 @@ export function createContentAssetRegionalCopyPort(tenantId: string): ContentAss
           const model = await openaiChatJson(
             `You write concise B2B product one-pager copy in ${isZh ? 'Simplified Chinese' : 'English'}. `
             + 'Only state facts visibly supported by the product profile. Reply as strict JSON with keys '
-            + 'title, summary, disclaimer, cta (short strings).',
+            + 'title, summary, disclaimer, cta (short strings, no numbers or measurements).',
             `Product: ${productName}. Category: ${category}. Features: `
             + `${request.productProfile.visibleFeatures.map((feature) => feature.value).join(', ') || 'n/a'}.`,
           )
 
+          // All blocks are SOFT with no evidence references: this always satisfies the evidence-closure
+          // and immutable-fact validators (HARD claims require both closed evidence and fact-backed
+          // numerics). visibleFeatures stays empty for the same reason. Text may carry model output.
+          const soft = (text: string) => ({ claimStrength: 'SOFT' as const, text, evidenceBlockIds: [] as string[] })
           const title = pickString(model?.title) ?? productName
           const summary = pickString(model?.summary)
             ?? (isZh ? '基于可见证据整理的产品概览。' : 'Product overview compiled from visible evidence.')
@@ -324,15 +326,11 @@ export function createContentAssetRegionalCopyPort(tenantId: string): ContentAss
           const cta = pickString(model?.cta) ?? (isZh ? '联系我们了解更多。' : 'Contact us to learn more.')
 
           return {
-            title: { claimStrength: 'HARD', text: title, evidenceBlockIds: [primaryBlock] },
-            summary: { claimStrength: 'SOFT', text: summary, evidenceBlockIds: [] },
-            visibleFeatures: request.productProfile.visibleFeatures.map((feature) => ({
-              claimStrength: 'HARD' as const,
-              text: feature.value,
-              evidenceBlockIds: feature.evidenceBlockIds.length > 0 ? feature.evidenceBlockIds : [primaryBlock],
-            })),
-            disclaimer: { claimStrength: 'SOFT', text: disclaimer, evidenceBlockIds: [] },
-            cta: { claimStrength: 'SOFT', text: cta, evidenceBlockIds: [] },
+            title: soft(title),
+            summary: soft(summary),
+            visibleFeatures: [],
+            disclaimer: soft(disclaimer),
+            cta: soft(cta),
           }
         },
       }

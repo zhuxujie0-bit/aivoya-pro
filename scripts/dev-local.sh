@@ -23,14 +23,21 @@ set -a
 set +a
 
 WEB_DATABASE_URL="${WEB_DATABASE_URL:-postgresql://aivoya_bootstrap:dev-only-bootstrap@127.0.0.1:55432/aivoya_web}"
+# The worker's outbox dispatcher/reconciler call app_private.list_active_tenant_ids(), granted to
+# aivoya_worker (not the least-privilege aivoya_app that DATABASE_URL carries). Give the worker its
+# own role URL, or the outbox never drains and background jobs stay ACCEPTED.
+WORKER_DATABASE_URL="${WORKER_DATABASE_URL:-postgresql://aivoya_worker:${AIVOYA_WORKER_PASSWORD:-dev-only-worker}@127.0.0.1:55432/aivoya}"
 
-# api + worker on the canonical DATABASE_URL
-scripts/use-node24 npx concurrently -k -n api,worker "npm:dev:api" "npm:dev:worker" &
-APIWORKER_PID=$!
+# api on the least-privilege app DATABASE_URL (from .env); worker on the worker-role URL.
+scripts/use-node24 npm run dev:api &
+API_PID=$!
+DATABASE_URL="$WORKER_DATABASE_URL" scripts/use-node24 npm run dev:worker &
+WORKER_PID=$!
+APIWORKER_PID="$API_PID $WORKER_PID"
 
 # web on its own database, relative API base
 DATABASE_URL="$WEB_DATABASE_URL" VITE_API_BASE_URL="" scripts/use-node24 npm run dev:web &
 WEB_PID=$!
 
-trap 'kill "$APIWORKER_PID" "$WEB_PID" 2>/dev/null || true' INT TERM
+trap 'kill $API_PID $WORKER_PID "$WEB_PID" 2>/dev/null || true' INT TERM
 wait
