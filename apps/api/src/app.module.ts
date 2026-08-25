@@ -25,6 +25,7 @@ import { ContentGenerationModule } from './content-generation/content-generation
 import { LeadSearchPlansModule } from './lead-search-plans/lead-search-plans.module.js'
 import { LeadsModule } from './leads/leads.module.js'
 import { ContentAssetsModule } from './content-assets/content-assets.module.js'
+import { ProductionContentAssetWorkflow } from './content-assets/production-content-asset-workflow.js'
 
 export const ERROR_REPORTER = Symbol('ERROR_REPORTER')
 
@@ -54,7 +55,7 @@ export class AppModule implements NestModule {
           KnowledgeModule.register(config),
           AssetsModule.register(config, uploadsModule),
           ContentGenerationModule.register(config),
-          ContentAssetsModule.register(undefined, uploadsModule),
+          ContentAssetsModule.register(new ProductionContentAssetWorkflow(config), uploadsModule),
         ]
       : []
     const leadPlannerImports = [uploadsModule && config.llm.enabled

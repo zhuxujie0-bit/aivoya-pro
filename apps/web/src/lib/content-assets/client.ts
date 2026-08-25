@@ -108,7 +108,10 @@ export function createBrowserContentAssetWorkflowPort(
   options: BrowserPortOptions = {},
 ): ContentAssetWorkflowPort {
   const fetchImpl = options.fetchImpl ?? fetch
-  const apiBaseUrl = normalizeApiBaseUrl(options.apiBaseUrl ?? import.meta.env.VITE_API_BASE_URL)
+  // Default to a relative /api/v1 base so the SPA reaches the canonical content-assets API
+  // via the Vite dev proxy (see createAuthProxyConfig), while leads/campaigns keep an empty
+  // base pointing at the web embedded server. An explicit VITE_API_BASE_URL still wins.
+  const apiBaseUrl = normalizeApiBaseUrl(options.apiBaseUrl ?? import.meta.env.VITE_API_BASE_URL) || '/api/v1'
   const storage = options.storage ?? (typeof localStorage === 'undefined' ? undefined : localStorage)
 
   const requireApiBaseUrl = (): string => {

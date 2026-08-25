@@ -114,6 +114,11 @@ export function createAuthProxyConfig(
   return {
     "/api/v1/auth": { target },
     "/api/v1/me": { target },
+    // Canonical content-assets workflow + uploads live on the API (3355). The SPA calls them
+    // with a relative /api/v1 base (see content-assets client), so proxy them here; leads/
+    // campaigns keep an empty base and stay on the web embedded server.
+    "/api/v1/content-assets": { target },
+    "/api/v1/uploads": { target },
   }
 }
 
