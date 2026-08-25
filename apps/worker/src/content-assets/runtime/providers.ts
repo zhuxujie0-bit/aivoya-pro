@@ -57,7 +57,7 @@ async function openaiChatJson(
         messages: [{ role: 'system', content: system }, { role: 'user', content }],
         response_format: { type: 'json_object' },
       }),
-      signal: AbortSignal.timeout(12_000),
+      signal: AbortSignal.timeout(30_000),
     })
     if (!response.ok) return null
     const payload = await response.json() as { choices?: { message?: { content?: string } }[] }
@@ -79,7 +79,7 @@ async function openaiImagePng(prompt: string): Promise<Uint8Array | null> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({ model, prompt, n: 1, size: '1024x1024' }),
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(90_000),
     })
     if (!response.ok) return null
     const payload = await response.json() as { data?: { b64_json?: string; url?: string }[] }
@@ -87,7 +87,7 @@ async function openaiImagePng(prompt: string): Promise<Uint8Array | null> {
     if (b64) return Uint8Array.from(Buffer.from(b64, 'base64'))
     const url = payload.data?.[0]?.url
     if (url) {
-      const image = await fetch(url, { signal: AbortSignal.timeout(12_000) })
+      const image = await fetch(url, { signal: AbortSignal.timeout(30_000) })
       if (image.ok) return new Uint8Array(await image.arrayBuffer())
     }
     return null
