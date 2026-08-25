@@ -57,7 +57,7 @@ async function openaiChatJson(
         messages: [{ role: 'system', content: system }, { role: 'user', content }],
         response_format: { type: 'json_object' },
       }),
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(12_000),
     })
     if (!response.ok) return null
     const payload = await response.json() as { choices?: { message?: { content?: string } }[] }
@@ -79,7 +79,7 @@ async function openaiImagePng(prompt: string): Promise<Uint8Array | null> {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({ model, prompt, n: 1, size: '1024x1024' }),
-      signal: AbortSignal.timeout(120_000),
+      signal: AbortSignal.timeout(15_000),
     })
     if (!response.ok) return null
     const payload = await response.json() as { data?: { b64_json?: string; url?: string }[] }
@@ -87,7 +87,7 @@ async function openaiImagePng(prompt: string): Promise<Uint8Array | null> {
     if (b64) return Uint8Array.from(Buffer.from(b64, 'base64'))
     const url = payload.data?.[0]?.url
     if (url) {
-      const image = await fetch(url, { signal: AbortSignal.timeout(60_000) })
+      const image = await fetch(url, { signal: AbortSignal.timeout(12_000) })
       if (image.ok) return new Uint8Array(await image.arrayBuffer())
     }
     return null
@@ -334,10 +334,35 @@ export function createContentAssetRegionalCopyPort(tenantId: string): ContentAss
           }
         },
       }
-      return port
+      const wrapped: RegionalCopyModelPort = {
+        async generate(request) {
+          try {
+            const out = await port.generate(request)
+            console.error('[ca-copy] generated', request.locale, JSON.stringify(out).slice(0, 160))
+            return out
+          } catch (error) {
+            console.error('[ca-copy] generate ERROR', request.locale, (error as Error)?.message, (error as Error)?.stack?.slice(0, 300))
+            throw error
+          }
+        },
+      }
+      return wrapped
     },
   }
-  return createRegionalCopyPaidProviderPort(factory, tenantId)
+  const base = createRegionalCopyPaidProviderPort(factory, tenantId)
+  return {
+    identity: base.identity,
+    submit: async (input) => {
+      try { return await base.submit(input) }
+      catch (e) { console.error('[ca-copy] submit ERROR', (e as Error)?.message); throw e }
+    },
+    recover: (input) => base.recover(input),
+    poll: (input) => base.poll(input),
+    persist: async (input) => {
+      try { return await base.persist(input) }
+      catch (e) { console.error('[ca-copy] persist ERROR', (e as Error)?.message, (e as Error)?.stack?.slice(0, 400)); throw e }
+    },
+  }
 }
 
 function pickString(value: unknown): string | undefined {

@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+
 import puppeteer, { type Browser } from 'puppeteer'
 
 import type { ContentAssetPdfRendererPort } from '../orchestration/types.js'
@@ -6,19 +8,39 @@ export interface PuppeteerPdfRenderer extends ContentAssetPdfRendererPort {
   close(): Promise<void>
 }
 
+/** Resolve a usable Chrome: env override, puppeteer's bundled browser, then the system Chrome. */
+function resolveChromePath(): string | undefined {
+  const override = process.env.PUPPETEER_EXECUTABLE_PATH
+  if (override && existsSync(override)) return override
+  try {
+    const bundled = puppeteer.executablePath()
+    if (bundled && existsSync(bundled)) return bundled
+  } catch {
+    // fall through to system Chrome
+  }
+  const systemCandidates = [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+  ]
+  return systemCandidates.find((candidate) => existsSync(candidate))
+}
+
 /**
- * Deterministic HTML→PDF renderer backed by headless Chromium (puppeteer's bundled
- * Chrome for Testing). The brochure HTML declares `@page{size:A4;margin:0}` print CSS,
- * so `preferCSSPageSize` honours the A4 geometry. A single browser is reused across renders.
+ * Deterministic HTML→PDF renderer backed by headless Chromium. The brochure HTML declares
+ * `@page{size:A4;margin:0}` print CSS, so `preferCSSPageSize` honours the A4 geometry. A single
+ * browser is reused across renders.
  */
 export function createPuppeteerPdfRenderer(): PuppeteerPdfRenderer {
   let browserPromise: Promise<Browser> | undefined
 
   const getBrowser = (): Promise<Browser> => {
     if (!browserPromise) {
+      const executablePath = resolveChromePath()
       browserPromise = puppeteer.launch({
         headless: true,
         args: ['--no-sandbox', '--disable-dev-shm-usage'],
+        ...(executablePath ? { executablePath } : {}),
       })
     }
     return browserPromise
