@@ -69,15 +69,14 @@ export async function syncInboundEmail(input: {
     const failedUids = new Set<string>()
     const fetchedUids = new Set<string>()
     let highestUid = continuing ? previous.highestUid : "0"
-    const request: ImapFetchRequest = continuing
-      ? {
-          uids: [...initialRetryUids].sort(compareUid),
-          ...(highestUid !== "0" ? { greaterThanUid: highestUid } : {}),
-        }
-      : {
-          since: subtractDays(input.now(), 7),
-          uids: [],
-        }
+    // Always fetch by UID range (never SEARCH SINCE): some IMAP servers — e.g. Aliyun 企业邮箱
+    // (imap.qiye.aliyun.com) — don't answer SEARCH SINCE reliably, which left highestUid stuck at
+    // "0" and ingested nothing. greaterThanUid "0" triggers a bounded recent-window fetch in the
+    // transport; a real watermark fetches strictly newer UIDs.
+    const request: ImapFetchRequest = {
+      uids: continuing ? [...initialRetryUids].sort(compareUid) : [],
+      greaterThanUid: highestUid,
+    }
 
     for await (const raw of session.fetch(request)) {
       fetchedUids.add(raw.uid)

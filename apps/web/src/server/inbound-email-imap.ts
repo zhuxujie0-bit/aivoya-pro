@@ -10,7 +10,7 @@ interface ImapFetchMessage {
 }
 
 interface ImapClientLike {
-  mailbox: false | { uidValidity: bigint }
+  mailbox: false | { uidValidity: bigint; uidNext?: bigint }
   connect(): Promise<void>
   logout(): Promise<void>
   getMailboxLock(path: string): Promise<{ release(): void }>
@@ -60,14 +60,23 @@ export function createImapTransport(options: {
         async *fetch(request) {
           if (request.since) {
             const found = await client.search({ since: request.since }, { uid: true })
-            if (found && found.length) yield* fetchRange(client, found, uidValidity)
-            return
+            if (found && found.length) { yield* fetchRange(client, found, uidValidity); return }
+            // Fall through to UID-range fetch when SEARCH yields nothing (some servers, e.g.
+            // Aliyun 企业邮箱, don't answer SEARCH SINCE reliably).
           }
           const retryUids = request.uids.map(toSafeUidNumber).filter((uid): uid is number => uid !== null)
           if (retryUids.length) yield* fetchRange(client, retryUids, uidValidity)
-          if (request.greaterThanUid) {
-            const next = BigInt(request.greaterThanUid) + 1n
-            yield* fetchRange(client, `${next}:*`, uidValidity)
+          if (request.greaterThanUid !== undefined) {
+            const watermark = BigInt(request.greaterThanUid)
+            if (watermark > 0n) {
+              yield* fetchRange(client, `${watermark + 1n}:*`, uidValidity)
+            } else {
+              // First sync (no watermark): fetch a bounded recent UID window instead of the whole
+              // history, without relying on server-side SEARCH. skipExisting dedups older messages.
+              const mailboxUidNext = client.mailbox ? client.mailbox.uidNext ?? 0n : 0n
+              const start = mailboxUidNext > 200n ? mailboxUidNext - 200n : 1n
+              yield* fetchRange(client, `${start}:*`, uidValidity)
+            }
           }
         },
         async close() {
