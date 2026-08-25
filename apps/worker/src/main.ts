@@ -64,6 +64,7 @@ import { OutboxDispatcher } from './outbox/outbox-dispatcher.js'
 import { JobReconciler } from './reconciler/job-reconciler.js'
 import { JobRunner } from './processors/job-runner.js'
 import { createProcessorRegistry } from './processors/processor-registry.js'
+import { createContentAssetWorkflowProcessor } from './content-assets/runtime/index.js'
 import { ProductParseProcessor } from './processors/product-parse.processor.js'
 import { TextGenerationProcessor } from './processors/text-generation.processor.js'
 import { closeJobQueue, createJobQueue } from './queues/job-queue.js'
@@ -159,10 +160,14 @@ await runWorkerStartupBoundary(async () => {
     )
     : undefined
   const textGeneration = llm ? createTextGenerationProcessor(config, llm) : undefined
+  const contentAssetWorkflow = config.storage.enabled
+    ? createContentAssetWorkflowProcessor(config)
+    : undefined
   const runner = new JobRunner(
     createProcessorRegistry(config.appEnv, {
       ...(productParseRuntime ? { productParse: productParseRuntime.processor } : {}),
       ...(textGeneration ? { textGeneration } : {}),
+      ...(contentAssetWorkflow ? { contentAssetWorkflow: contentAssetWorkflow.processor } : {}),
     }),
     config.reliability,
     new QuotaService(),
