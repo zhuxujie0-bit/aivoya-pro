@@ -209,6 +209,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
       }).catch(() => undefined)
     }
     // Trust-mode ("不审核"): auto-follow-up on accepted replies, holding key nodes for a human.
+    console.error(`[auto-reply] gate autonomous=${isAutonomousReplyEnabled(env)} status=${result.status} conv=${"conversationId" in result ? result.conversationId : "-"} service=${Boolean(outboundContext.conversationService)}`)
     if (
       isAutonomousReplyEnabled(env)
       && result.status === "accepted"

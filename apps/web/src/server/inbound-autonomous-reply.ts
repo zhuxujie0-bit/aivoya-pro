@@ -1,4 +1,3 @@
-import { generateConversationDraft } from "./inbound-email-draft"
 import type { ParsedInboundEmail } from "./inbound-email-message"
 import { developmentActorFromEnv, type DevelopmentActorEnv, type RequestActor } from "./request-actor"
 
@@ -6,9 +5,10 @@ import { developmentActorFromEnv, type DevelopmentActorEnv, type RequestActor } 
  * Trust-mode ("不审核") autonomous inbound follow-up.
  *
  * When INBOX_AUTONOMOUS_REPLY is enabled, an accepted customer reply is answered automatically by
- * the AI — EXCEPT at "key nodes" (quote/contract/pricing/complaint/legal/payment/…) or when the
- * draft confidence is low, where it holds the AI draft for a human instead of sending. This is the
- * backend for the Settings toggle 「全部外发内容需人工授权 · 关闭后 AI 将在授权模板范围内自动发送」.
+ * the AI — EXCEPT at "key nodes" (quote/contract/pricing/complaint/legal/payment/…), where the AI
+ * reply is held for a human. Unlike the lead-gated draft path, this generates its own reply so it
+ * also works for ad-hoc conversations without a linked CRM lead. Backend for the Settings toggle
+ * 「全部外发内容需人工授权 · 关闭后 AI 将在授权模板范围内自动发送」.
  */
 
 // Key nodes: never auto-send here — escalate to a human.
@@ -21,7 +21,6 @@ const ESCALATION_PATTERNS: readonly RegExp[] = [
   /付款|汇款|打款|银行|账号|wire\s*transfer|bank\s*account|payment\s*details/i,
   /折扣|优惠|discount|账期|payment\s*terms/i,
 ]
-const CONFIDENCE_FLOOR = 0.55
 
 export function isAutonomousReplyEnabled(env: Record<string, string | undefined>): boolean {
   return String(env.INBOX_AUTONOMOUS_REPLY ?? "").trim().toLowerCase() === "true"
@@ -46,6 +45,37 @@ interface LiveConversationLike {
   customerCompany?: string | null
 }
 
+/** Generate a concise, evidence-only sales reply via the configured OpenAI-compatible model. */
+async function generateReplyText(input: {
+  subject: string
+  customerText: string
+  customerName?: string
+  env: Record<string, string | undefined>
+}): Promise<string | null> {
+  const apiKey = input.env.OPENAI_API_KEY
+  const baseUrl = (input.env.OPENAI_BASE_URL || "https://api.openai.com").replace(/\/+$/u, "")
+  const model = input.env.OPENAI_MODEL || "gpt-4o"
+  if (!apiKey) return null
+  const system = "你是一名专业的 B2B 外贸销售代表。用与客户相同的语言，写一段简洁、真诚、有帮助的邮件回复正文。"
+    + "只依据客户来信内容作答，不虚构价格、规格、库存、交期或任何承诺；若客户询问这些，礼貌说明会尽快跟进。"
+    + "不要包含主题行、称呼占位或签名，只输出正文段落。"
+  const user = `客户姓名：${input.customerName || "客户"}\n邮件主题：${input.subject}\n客户来信：\n${input.customerText.slice(0, 4000)}`
+  try {
+    const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ model, messages: [{ role: "system", content: system }, { role: "user", content: user }] }),
+      signal: AbortSignal.timeout(30_000),
+    })
+    if (!response.ok) return null
+    const payload = await response.json() as { choices?: { message?: { content?: string } }[] }
+    const text = payload.choices?.[0]?.message?.content?.trim()
+    return text && text.length > 0 ? text : null
+  } catch {
+    return null
+  }
+}
+
 export async function maybeAutonomousReply(input: {
   tenantId: string
   conversationId: string
@@ -59,33 +89,29 @@ export async function maybeAutonomousReply(input: {
   const actor = developmentActorFromEnv({ ...input.env, DEVELOPMENT_TENANT_ID: input.tenantId })
   const conversation = await input.inboundRepository.findLiveConversation(actor, input.conversationId)
   if (!conversation || conversation.channel !== "email" || conversation.canReply === false) {
+    log(`[auto-reply] skipped (not-repliable) conv=${input.conversationId}`)
     return { status: "skipped", reason: "not-repliable" }
   }
 
-  // Always produce an AI suggestion so a human has a draft even when we hold.
-  const draftResult = await generateConversationDraft({
-    actor,
-    conversationId: input.conversationId,
-    repository: input.inboundRepository as never,
-    env: input.env,
-    skipExisting: false,
-  })
-  if (draftResult.status !== "generated") return { status: "skipped", reason: `draft-${draftResult.status}` }
-  const draft = draftResult.draft
-
-  // Key-node escalation → hold the draft for a human instead of auto-sending.
-  const scanned = `${input.message.subject ?? ""}\n${input.message.text ?? ""}`
-  const keyword = detectEscalation(scanned)
+  // Key-node escalation → hold for a human.
+  const customerText = (input.message.text ?? "").trim()
+  const keyword = detectEscalation(`${input.message.subject ?? ""}\n${customerText}`)
   if (keyword) {
     log(`[auto-reply] HELD (key node: ${keyword}) conv=${input.conversationId}`)
     return { status: "held", reason: `key-node:${keyword}` }
   }
-  if ((draft.confidence ?? 0) < CONFIDENCE_FLOOR) {
-    log(`[auto-reply] HELD (low confidence ${draft.confidence}) conv=${input.conversationId}`)
-    return { status: "held", reason: "low-confidence" }
+
+  const body = await generateReplyText({
+    subject: conversation.subject ?? input.message.subject ?? "",
+    customerText,
+    customerName: conversation.customerName ?? undefined,
+    env: input.env,
+  })
+  if (!body) {
+    log(`[auto-reply] skipped (reply-unavailable) conv=${input.conversationId}`)
+    return { status: "skipped", reason: "reply-unavailable" }
   }
 
-  const body = draft.paragraphs.join("\n\n")
   const baseSubject = conversation.subject ?? input.message.subject ?? ""
   const subject = /^re:/i.test(baseSubject) ? baseSubject : `Re: ${baseSubject}`
   const to = conversation.customerHandle ?? input.message.fromAddress
@@ -96,5 +122,7 @@ export async function maybeAutonomousReply(input: {
     idempotencyKey: `auto:${input.conversationId}:${input.message.uid ?? "0"}`,
   })
   log(`[auto-reply] ${result.status} conv=${input.conversationId} -> ${to}`)
-  return result.status === "sent" ? { status: "sent", subject, body } : { status: "skipped", reason: `send-${result.status}` }
+  return result.status === "sent"
+    ? { status: "sent", subject, body }
+    : { status: "skipped", reason: `send-${result.status}` }
 }
