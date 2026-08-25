@@ -134,6 +134,7 @@ export function createEmailRuntimeEnv(
     OPENAI_MODEL: env.OPENAI_MODEL,
     OPENAI_BASE_URL: env.OPENAI_BASE_URL,
     IMAP_SYNC_INTERVAL_SECONDS: env.IMAP_SYNC_INTERVAL_SECONDS,
+    INBOX_AUTONOMOUS_REPLY: env.INBOX_AUTONOMOUS_REPLY,
     WHATSAPP_WORKER_HEARTBEAT_STALE_AFTER_MS: heartbeat.heartbeatStaleAfterMs,
     NODE_ENV: nodeEnv,
     DEVELOPMENT_TENANT_ID: env.DEVELOPMENT_TENANT_ID ?? (nodeEnv === "production" ? undefined : "default"),
