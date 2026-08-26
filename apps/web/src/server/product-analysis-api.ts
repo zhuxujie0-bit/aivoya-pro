@@ -366,7 +366,7 @@ async function callOpenAiJson(input: {
       headers: { Authorization: `Bearer ${input.apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: input.model,
-        temperature: 0.2,
+        // gpt-5.6-luna and GPT-5.x models only allow the default temperature (1); sending 0.2 → HTTP 400.
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: input.system },
