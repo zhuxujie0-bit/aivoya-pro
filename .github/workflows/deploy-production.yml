@@ -21,6 +21,12 @@ jobs:
       PUPPETEER_SKIP_DOWNLOAD: '1'
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      # `apps/web` prebuild runs `prisma generate`, whose prisma.config.ts resolves DATABASE_URL at
+      # load time. Codegen is offline (no DB connection), so a well-formed dummy is enough for CI;
+      # the real DATABASE_URL/DATABASE_DIRECT_URL live in the VPS .env and are used only by the
+      # migration step inside deploy-prebuilt.sh.
+      DATABASE_URL: 'postgresql://ci:ci@127.0.0.1:5432/ci_offline'
+      DATABASE_DIRECT_URL: 'postgresql://ci:ci@127.0.0.1:5432/ci_offline'
     steps:
       - name: Check out triggering commit
         uses: actions/checkout@v4
