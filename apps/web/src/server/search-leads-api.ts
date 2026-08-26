@@ -1740,7 +1740,12 @@ function createApolloCompanyDiscoveryProvider(context: SearchLeadsServerContext)
       // — a non-ASCII/empty keyword (untranslated Chinese) as q_keywords matches ~all companies
       // (e.g. "美国轮胎" → 7.4M generic firms), which is worse than returning nothing.
       const fallbackText = tags.join(" ") || input.query.trim()
-      const fallbackSafe = /[a-z]/iu.test(fallbackText) && ![...fallbackText].some((ch) => ch.charCodeAt(0) > 127)
+      // Only free-text-fall-back for a SHORT clean English keyword. A long phrase as q_keywords
+      // matches ~everything (e.g. "automotive seat stamping parts distributor" → 1.27M generic German
+      // firms), which is far worse than the 0 the precise tag returned.
+      const fallbackSafe = /[a-z]/iu.test(fallbackText)
+        && ![...fallbackText].some((ch) => ch.charCodeAt(0) > 127)
+        && fallbackText.split(/\s+/u).filter(Boolean).length <= 2
       let useFallback = false
       let latest = await call(buildBody(1, false))
       if (normalizeApolloCompanies(latest.parsed).length === 0 && fallbackSafe) {
@@ -1823,13 +1828,14 @@ function apolloDiscoveryKeywordTags(input: SearchJobInput): string[] {
     const best = [...icpKeywords].sort((a, b) => a.length - b.length)[0]
     return best ? [best] : []
   }
-  const stop = new Set(["precision", "distributor", "distributors", "supplier", "suppliers", "manufacturer", "manufacturers", "manufacturing", "importer", "importers", "exporter", "exporters", "wholesaler", "wholesalers", "vendor", "vendors", "company", "companies", "the", "and", "for", "of", "a", "in", "on", "at", "to", "united", "states", "usa"])
+  const stop = new Set(["precision", "distributor", "distributors", "supplier", "suppliers", "manufacturer", "manufacturers", "manufacturing", "importer", "importers", "exporter", "exporters", "wholesaler", "wholesalers", "vendor", "vendors", "company", "companies", "the", "and", "for", "of", "a", "in", "on", "at", "to", "united", "states", "usa", "parts", "oem", "rfq", "components", "component"])
   const words = (input.query || "").toLowerCase().split(/[^a-z0-9]+/u).filter((w) => w && !stop.has(w))
-  const core = words.slice(0, 4).join(" ").trim()
+  // A 2-word core is much more likely to BE a real Apollo keyword tag ("automotive seat", "metal
+  // stamping") than a 3-4 word phrase ("automotive seat stamping" → 0 hits → junk free-text). The
+  // fan-out (猎影) feeds long derived phrases here, so keep it short.
+  const core = words.slice(0, 2).join(" ").trim()
   const tags = [core || input.query.trim()]
-  const buyerType = cleanString(input.buyerType)
-  if (buyerType) tags.push(buyerType)
-  return uniqueStrings(tags.filter(Boolean)).slice(0, 3)
+  return uniqueStrings(tags.filter(Boolean)).slice(0, 2)
 }
 
 function apolloDiscoveryLocation(country: string | undefined): string | undefined {
