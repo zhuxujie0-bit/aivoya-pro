@@ -873,7 +873,12 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
           })
           if (processedCompanyIds.has(companyResult.company.id)) continue
           processedCompanyIds.add(companyResult.company.id)
-          const scores = scoreLeadCandidate({ company: companyResult.company, contact: undefined, evidence: [] })
+          const scores = scoreLeadCandidate({
+            company: companyResult.company,
+            contact: undefined,
+            evidence: [],
+            search: { query: parsed.input.query, industryKeywords: parsed.input.icp?.industryKeywords, country: parsed.input.country },
+          })
           // Auto-persist every discovered company into the lead pool (线索池) so found customers
           // are durably saved and visible even without later enrichment stages.
           const leadResult = await context.repository.upsertLead({
@@ -980,7 +985,12 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
             now: context.now(),
           })
           for (const item of evidenceItems) await context.repository.appendEvidence(item)
-          const scores = scoreLeadCandidate({ company: resultCompany, contact: contactResult?.contact, evidence: evidenceItems })
+          const scores = scoreLeadCandidate({
+            company: resultCompany,
+            contact: contactResult?.contact,
+            evidence: evidenceItems,
+            search: { query: parsed.input.query, industryKeywords: parsed.input.icp?.industryKeywords, country: parsed.input.country },
+          })
           const intelligenceResult = await resolveLeadIntelligence({
             input: parsed.input,
             company: resultCompany,
@@ -1022,6 +1032,10 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
       await context.repository.appendUsage(fallbackDiscovery.usage)
       await processDiscovery(fallbackDiscovery)
     }
+
+    // Rank best buyers first (priority = maturity/credibility/relevance) so page 1 shows the
+    // strongest matches even across a 1000-company discovery batch.
+    results.sort((a, b) => (b.scores?.priority ?? 0) - (a.scores?.priority ?? 0))
 
     const job: SearchJobRecord = {
       id: jobId,
@@ -2994,31 +3008,71 @@ export function scoreLeadCandidate(input: {
   company: CompanyRecord
   contact?: ContactRecord
   evidence: LeadEvidence[]
+  /** Search intent — drives relevance so the best-matching, most-established buyers rank first. */
+  search?: { query?: string; industryKeywords?: string[]; country?: string }
 }): LeadScores {
+  const company = input.company
+  // credibility — legitimacy + reachability
   const credibility = clampScore(
-    30 +
-    (input.company.website ? 15 : 0) +
-    (input.company.phone ? 10 : 0) +
-    (input.contact?.email ? 15 : 0) +
-    (input.contact?.verificationStatus === "verified" ? 15 : 0) +
-    Math.min(15, input.evidence.length * 5),
+    24 +
+    (company.website || company.domain ? 18 : 0) +
+    (company.phone ? 14 : 0) +
+    (company.description ? 8 : 0) +
+    (input.contact?.email ? 14 : 0) +
+    (input.contact?.verificationStatus === "verified" ? 12 : 0) +
+    Math.min(12, input.evidence.length * 5),
   )
+  // maturity — company scale + establishment (uses real Apollo signals: employees, founded year)
+  const emp = company.employees ?? 0
+  const sizeScore = emp >= 1000 ? 30 : emp >= 200 ? 25 : emp >= 50 ? 19 : emp >= 10 ? 12 : emp > 0 ? 6 : 0
+  const age = company.foundedYear ? Math.max(0, new Date().getFullYear() - company.foundedYear) : 0
+  const ageScore = age >= 25 ? 15 : age >= 10 ? 11 : age >= 3 ? 6 : 0
+  const ratingScore = company.rating && company.rating >= 4 ? 8 : 0
   const maturity = clampScore(
-    35 +
-    (input.company.rating && input.company.rating >= 4 ? 15 : 0) +
-    (input.company.reviewCount && input.company.reviewCount >= 20 ? 15 : 0) +
-    (input.company.category ? 15 : 0) +
-    (input.contact?.title && /procurement|purchasing|sourcing|owner|president|supply/i.test(input.contact.title) ? 20 : 0),
+    16 + sizeScore + ageScore + ratingScore +
+    (company.industry || company.category ? 8 : 0) +
+    (input.contact?.title && /procurement|purchasing|sourcing|owner|president|supply|founder|ceo|import|export/i.test(input.contact.title) ? 15 : 0),
   )
-  const priority = clampScore(Math.round(credibility * 0.55 + maturity * 0.45))
+  // relevance — how well the company matches the search intent (name/industry/description hit)
+  const relevance = scoreCompanyRelevance(company, input.search)
+  // priority (ranking · 匹配度 · 采购可能性): established, legit, on-industry companies rank first
+  const priority = clampScore(Math.round(maturity * 0.4 + credibility * 0.3 + relevance * 0.3))
   const reasons = [
-    input.company.website ? "官网/域名已找到" : "",
-    input.company.phone ? "公开电话可用于电话或 WhatsApp 复核" : "",
+    relevance >= 75 ? "公司名/业务高度契合搜索行业" : relevance >= 60 ? "业务与搜索行业相关" : "",
+    emp >= 200 ? `规模较大（约 ${emp.toLocaleString()} 人），采购体量可观` : emp >= 50 ? `中型企业（约 ${emp} 人）` : emp > 0 ? `小微企业（约 ${emp} 人）` : "",
+    age >= 25 ? `成立 ${age} 年，经营稳定` : age >= 10 ? `成立 ${age} 年` : "",
+    company.website || company.domain ? "官网/域名已找到" : "",
+    company.phone ? "公开电话可用于电话或 WhatsApp 复核" : "",
     input.contact?.email ? "已找到采购相关联系人邮箱" : "",
     input.contact?.title ? `${input.contact.title} 符合采购/负责人角色` : "",
   ].filter(Boolean)
   return { credibility, maturity, priority, reasons }
 }
+
+/** Relevance 0-100: companies all came from the industry search (base 45), name/industry/description
+ * keyword hits and target-country match push the best-matching buyers to the top. */
+function scoreCompanyRelevance(
+  company: CompanyRecord,
+  search?: { query?: string; industryKeywords?: string[]; country?: string },
+): number {
+  if (!search) return 60
+  const generic = new Set(["the", "and", "for", "inc", "llc", "ltd", "co", "corp", "group", "company", "international", "global", "usa", "united", "states", "supplier", "suppliers", "manufacturer", "manufacturers", "distributor", "distributors", "services", "solutions"])
+  const tokens = uniqueStrings([
+    ...(search.industryKeywords ?? []),
+    ...(search.query ? [search.query] : []),
+  ].flatMap((k) => k.toLowerCase().split(/[^a-z0-9]+/u)).filter((w) => w.length >= 3 && !generic.has(w)))
+  if (tokens.length === 0) return 60
+  const name = (company.name ?? "").toLowerCase()
+  const industry = `${company.industry ?? ""} ${company.category ?? ""}`.toLowerCase()
+  const desc = (company.description ?? "").toLowerCase()
+  let score = 45 // baseline: the result matched the Apollo industry tag
+  if (tokens.some((t) => name.includes(t))) score += 35
+  else if (tokens.some((t) => industry.includes(t))) score += 22
+  else if (tokens.some((t) => desc.includes(t))) score += 12
+  if (search.country && company.country && normalizeName(company.country).includes(normalizeName(search.country))) score += 8
+  return clampScore(score)
+}
+
 
 async function resolveLeadIntelligence(input: {
   input: SearchJobInput

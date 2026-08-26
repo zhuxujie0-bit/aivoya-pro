@@ -171,9 +171,14 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return row ? expandLead(client, tenantId, row) : null
     },
 
-    async listLeads() {
-      const rows = await client.lead.findMany({ where: { tenantId }, orderBy: { createdAt: "asc" } })
-      return Promise.all(rows.map((row) => expandLead(client, tenantId, row)))
+    async listLeads(options?: { limit?: number }) {
+      // Cap + newest-first: the pool grows ~1000/search, and loading every lead (each expanded via
+      // its own company/contact/evidence queries = N+1) produced a 4000+-lead / multi-MB / ~10s
+      // response that dropped intermittently over the gateway ("Failed to fetch"). Batch-expand a
+      // bounded, most-recent page instead.
+      const take = Math.min(Math.max(options?.limit ?? 1500, 1), 3000)
+      const rows = await client.lead.findMany({ where: { tenantId }, orderBy: { createdAt: "desc" }, take })
+      return expandLeadsBatch(client, tenantId, rows)
     },
 
     async appendEvidence(evidence) {
@@ -478,6 +483,36 @@ async function expandLead(client: PrismaClient, tenantId: string, row: NonNullab
       return evidence ? [toLeadEvidence(evidence, tenantId)] : []
     }),
   }
+}
+
+/** Batch-expand many leads with 3 bulk queries total (companies/contacts/evidence by id), instead
+ * of expandLead's 3 queries per lead — avoids the N+1 that made the lead pool load slow/unreliable. */
+async function expandLeadsBatch(client: PrismaClient, tenantId: string, rows: NonNullable<LeadRow>[]) {
+  if (rows.length === 0) return []
+  const companyIds = [...new Set(rows.map((r) => r.companyId).filter((id): id is string => Boolean(id)))]
+  const contactIds = [...new Set(rows.map((r) => r.contactId).filter((id): id is string => Boolean(id)))]
+  const evidenceStorageIds = [...new Set(rows.flatMap((r) => stringArray(r.evidenceIds).flatMap((id) => compatibleStorageIds(tenantId, id))))]
+  const [companies, contacts, evidenceRows] = await Promise.all([
+    companyIds.length ? client.company.findMany({ where: { tenantId, id: { in: companyIds } } }) : Promise.resolve([]),
+    contactIds.length ? client.contact.findMany({ where: { tenantId, id: { in: contactIds } } }) : Promise.resolve([]),
+    evidenceStorageIds.length ? client.leadEvidence.findMany({ where: { tenantId, id: { in: evidenceStorageIds } } }) : Promise.resolve([]),
+  ])
+  const companyById = new Map(companies.map((c) => [c.id, c]))
+  const contactById = new Map(contacts.map((c) => [c.id, c]))
+  const evidenceByExternalId = new Map(evidenceRows.map((item) => [externalId(tenantId, item.id), item]))
+  return rows.map((row) => {
+    const company = companyById.get(row.companyId)
+    const contact = row.contactId ? contactById.get(row.contactId) : null
+    return {
+      ...toLeadRecord(row),
+      company: company ? toCompanyRecord(company) : emptyCompany(row.companyId),
+      ...(contact ? { contact: toContactRecord(contact) } : {}),
+      evidence: stringArray(row.evidenceIds).flatMap((id) => {
+        const evidence = evidenceByExternalId.get(id)
+        return evidence ? [toLeadEvidence(evidence, tenantId)] : []
+      }),
+    }
+  })
 }
 
 function searchJobData(tenantId: string, job: SearchJobRecord, results: SearchLeadResult[]) {
