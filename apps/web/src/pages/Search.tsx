@@ -141,7 +141,7 @@ export default function Search() {
     if (!cleanQuery) return false
     const runId = task3RunRef.current + 1
     task3RunRef.current = runId
-    setTask3Search((current) => ({ ...current, status: 'running', message: '正在查找真实买家 → 核验公司资料 → 补全联系人 → 去重评分' }))
+    setTask3Search((current) => ({ ...current, status: 'running', message: '正在查找真实买家 → 核验公司资料 → 去重评分（联系人可在客户详情中补全）' }))
     try {
       const result = await createSearchLeadJob({
         ...buildTask3SearchInput(cleanQuery),

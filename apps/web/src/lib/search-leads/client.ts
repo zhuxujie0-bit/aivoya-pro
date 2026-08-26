@@ -10,6 +10,12 @@ export interface Task3SearchLeadJobInput {
   limit?: number
   location?: string
   radiusMiles?: number
+  /**
+   * "discovery" returns company-only results fast (skips synchronous per-company contact/email/AI
+   * enrichment, ~24s/company). The interactive search page uses this so a single browser request
+   * finishes well within the gateway timeout; contacts are enriched on demand from the drawer.
+   */
+  detailLevel?: 'discovery' | 'full'
   country?: string
   buyerType?: string
   idempotencyKey?: string

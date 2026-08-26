@@ -26,6 +26,7 @@ export interface Task3SearchIntentInput {
   location?: string
   country?: string
   buyerType?: string
+  detailLevel?: 'discovery' | 'full'
 }
 
 /** 根据自然语言查询生成搜索策略（默认口径见 search.md Section 2） */
@@ -48,6 +49,11 @@ export function buildTask3SearchInput(query: string): Task3SearchIntentInput {
   return {
     query: query.trim(),
     limit: 20,
+    // Foreground search must return promptly (see foregroundSearchResultLimit): use discovery so a
+    // single browser request finds + scores + pool-writes real companies fast, instead of running
+    // ~24s/company synchronous enrichment which overruns the gateway timeout (→ non-JSON 504).
+    // Contacts/intelligence are enriched on demand from the company drawer.
+    detailLevel: 'discovery',
     ...(intent.location ? { location: intent.location } : {}),
     ...(intent.country ? { country: intent.country } : {}),
     ...(intent.buyerType ? { buyerType: intent.buyerType } : {}),
