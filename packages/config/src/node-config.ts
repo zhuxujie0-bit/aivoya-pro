@@ -64,6 +64,7 @@ export interface NodeConfig {
   readonly storage: Readonly<{
     enabled: boolean
     endpoint: string | undefined
+    publicEndpoint: string | undefined
     region: string | undefined
     accessKeyId: string | undefined
     secretAccessKey: string | undefined
@@ -148,6 +149,11 @@ const EnvironmentInputSchema = z.object({
   READINESS_REDIS_REQUIRED: z.stringbool().default(false),
   PHASE_ONE_ENABLED: z.stringbool().default(false),
   S3_ENDPOINT: z.string().url().optional(),
+  // Public/browser-facing S3 endpoint used ONLY for presigned URLs (upload PUT / download GET).
+  // Server-side ops keep using S3_ENDPOINT (internal). Needed when MinIO is fronted by a reverse
+  // proxy: the internal endpoint (e.g. http://127.0.0.1:9100) is unreachable + mixed-content-blocked
+  // from an https browser, so presigned URLs must carry the public host instead.
+  S3_PUBLIC_ENDPOINT: z.string().url().optional(),
   S3_REGION: z.string().min(1).optional(),
   S3_ACCESS_KEY_ID: z.string().min(1).optional(),
   S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
@@ -331,6 +337,7 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
     storage: {
       enabled: parsed.PHASE_ONE_ENABLED,
       endpoint: parsed.S3_ENDPOINT,
+      publicEndpoint: parsed.S3_PUBLIC_ENDPOINT,
       region: parsed.S3_REGION,
       accessKeyId: parsed.S3_ACCESS_KEY_ID,
       secretAccessKey: parsed.S3_SECRET_ACCESS_KEY,
