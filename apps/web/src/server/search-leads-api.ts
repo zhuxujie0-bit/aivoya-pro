@@ -1789,7 +1789,13 @@ function apolloDiscoveryKeywordTags(input: SearchJobInput): string[] {
     .filter((k): k is string => Boolean(k))
     // keep short, tag-like keywords (≤3 words) and drop generic location/role words
     .filter((k) => k.split(/\s+/u).length <= 3)
-  if (icpKeywords.length > 0) return uniqueStrings(icpKeywords).slice(0, 3)
+  if (icpKeywords.length > 0) {
+    // Use the SINGLE cleanest keyword (shortest ≈ the core industry noun, e.g. "tires"). OR-ing
+    // several ("tires" + "automotive tires" + …) broadens Apollo into adjacent/noisy results at
+    // depth; one precise tag stays on-industry through deep pagination.
+    const best = [...icpKeywords].sort((a, b) => a.length - b.length)[0]
+    return best ? [best] : []
+  }
   const stop = new Set(["precision", "distributor", "distributors", "supplier", "suppliers", "manufacturer", "manufacturers", "manufacturing", "importer", "importers", "exporter", "exporters", "wholesaler", "wholesalers", "vendor", "vendors", "company", "companies", "the", "and", "for", "of", "a", "in", "on", "at", "to", "united", "states", "usa"])
   const words = (input.query || "").toLowerCase().split(/[^a-z0-9]+/u).filter((w) => w && !stop.has(w))
   const core = words.slice(0, 4).join(" ").trim()
