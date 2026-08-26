@@ -75,7 +75,9 @@ export function ResultsTray({
     <footer className="result-tray">
       <span>采集结果</span><strong>{metrics.raw}</strong><small>个候选企业</small>
       {metrics.emails > 0 && <small>· {metrics.emails} 家有邮箱</small>}
-      <button disabled={!taskId || candidates.length === 0} onClick={() => setExpanded(true)}>审核并导入 Aivoya</button>
+      {/* 导入统一走线索池（LeadPoolPage 的「导入 Aivoya」）。候选采集后自动汇入线索池，
+          这里不再重复提供审核/导入入口。 */}
+      <small className="tray-hint">已汇入线索池，可在线索池统一导入</small>
     </footer>
     {expanded && <section className="results-workbench" aria-label="采集结果审核">
       <header className="results-header">

@@ -5,7 +5,11 @@ import { z } from 'zod'
 const PasswordLoginIdentityRowSchema = z.object({
   user_id: z.string().uuid(),
   user_status: z.enum(['ACTIVE', 'SUSPENDED', 'DISABLED']),
-  credential_hash: z.string().min(1).nullable(),
+  // app_private.resolve_password_login_identity() 返回的列是 password_hash + algorithm
+  // （与 password_credentials 表一致）。此前这里写作 credential_hash，字段缺失导致
+  // Zod 解析抛错 → 桌面端登录对**已存在的账号**一律返回 500，登录彻底不可用。
+  password_hash: z.string().min(1).nullable(),
+  algorithm: z.enum(['ARGON2ID']).nullable(),
   membership_id: z.string().uuid().nullable(),
   membership_status: z.enum(['ACTIVE', 'SUSPENDED', 'REMOVED']).nullable(),
   tenant_id: z.string().uuid().nullable(),

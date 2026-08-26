@@ -626,7 +626,8 @@ function companyData(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt"
     category: input.category ?? null,
     rating: input.rating ?? null,
     reviewCount: input.reviewCount ?? null,
-    socialLinks: input.socialLinks ? json(input.socialLinks) : null,
+    socialLinks: input.socialLinks ? json(input.socialLinks) : Prisma.JsonNull,
+    description: input.description ?? null,
     sourceIds: json(input.sourceIds),
   }
 }
@@ -650,9 +651,12 @@ function mergedCompanyData(
     category: next.category ?? existing.category,
     rating: next.rating ?? existing.rating,
     reviewCount: next.reviewCount ?? existing.reviewCount,
+    // Fill-only: never clobber an existing description (e.g. website/Prospeo-enriched) with a
+    // re-discovery that happens to carry a shorter one; only set it when the row has none.
+    description: existing.description ?? next.description,
     socialLinks: input.socialLinks
       ? json({ ...socialLinksFromRow(existing.socialLinks), ...input.socialLinks })
-      : existing.socialLinks ?? null,
+      : existing.socialLinks != null ? json(existing.socialLinks) : Prisma.JsonNull,
   }
 }
 

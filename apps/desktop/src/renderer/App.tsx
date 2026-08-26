@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Building2, History, Search, Settings2 } from 'lucide-react'
-import type { SearchPlan } from '@aivoya/contracts'
+import { Building2, History, Search, Settings2, Sparkles, SquarePen } from 'lucide-react'
+import type { SearchPlan, TaskDraft } from '@aivoya/contracts'
 import type { DesktopAuthState } from '../shared/ipc.js'
 import type { AivoyaDesktopBridge } from '../shared/ipc.js'
 import { LoginPage } from './features/auth/LoginPage.js'
 import { DirectSearch } from './features/planner/DirectSearch.js'
+import { GuidedChat } from './features/planner/GuidedChat.js'
 import { BrowserPane } from './features/browser/BrowserPane.js'
 import { LeadPoolPage } from './features/results/LeadPoolPage.js'
 import { SettingsPage } from './features/settings/SettingsPage.js'
@@ -20,6 +21,7 @@ export function App() {
   const [confirmedPlan, setConfirmedPlan] = useState<SearchPlan | undefined>(() => previewMode === 'results' ? previewPlan : undefined)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [view, setView] = useState<'search' | 'pool'>('search')
+  const [plannerMode, setPlannerMode] = useState<'guided' | 'direct'>('guided')
   const bridge = previewMode ? previewBridge : window.aivoyaDesktop
 
   useEffect(() => {
@@ -31,33 +33,43 @@ export function App() {
   if (!authState) return <main className="splash-page"><div className="brand-mark">A</div><span>正在启动 Aivoya…</span></main>
   if (!authState.signedIn) return <LoginPage auth={bridge.auth} onSignedIn={setAuthState} />
 
+  function startPlan(plan: SearchPlan, draft: TaskDraft) {
+    // 先渲染浏览器占位区域，useBrowserBounds 才能上报真实尺寸；
+    // 否则采集在 0x0 的 BrowserView 里跑，地图列表只能渲染第一条结果。
+    setConfirmedPlan(plan)
+    void bridge.tasks.savePlan({
+      taskId: plan.id,
+      draft,
+      plan,
+    }).then(() => bridge.browser.start(plan))
+      .catch((error: unknown) => console.error('启动采集失败', error))
+  }
+
   return <main className={`app-shell ${view === 'pool' ? 'pool-view' : ''}`}>
     <aside className="icon-rail" aria-label="主导航">
-      <div className="brand-mark">A</div>
+      <div className="brand-block">
+        <div className="brand-mark">A</div>
+        <span className="brand-name">Aivoya</span>
+      </div>
       <nav>
-        <button className={`rail-button ${view === 'search' ? 'active' : ''}`} title="找客户" onClick={() => setView('search')}><Search /></button>
-        <button className={`rail-button ${view === 'pool' ? 'active' : ''}`} title="线索池" onClick={() => setView('pool')}><Building2 /></button>
-        <button className="rail-button" title="任务"><History /></button>
+        <button className={`rail-button ${view === 'search' ? 'active' : ''}`} title="找客户" onClick={() => setView('search')}><Search /><span>找客户</span></button>
+        <button className={`rail-button ${view === 'pool' ? 'active' : ''}`} title="线索池" onClick={() => setView('pool')}><Building2 /><span>线索池</span></button>
+        <button className="rail-button" title="任务记录（即将上线）" disabled><History /><span>任务</span></button>
       </nav>
-      <button className={`rail-button bottom ${settingsOpen ? 'active' : ''}`} title="设置" onClick={() => setSettingsOpen(true)}><Settings2 /></button>
+      <button className={`rail-button bottom ${settingsOpen ? 'active' : ''}`} title="设置" onClick={() => setSettingsOpen(true)}><Settings2 /><span>设置</span></button>
     </aside>
-    {view === 'pool' ? <LeadPoolPage bridge={bridge} /> : <>
+    {view === 'pool' ? <LeadPoolPage bridge={bridge} onNewSearch={() => setView('search')} /> : <>
     <section className="guided-panel">
       <header className="panel-header">
-        <div><span className="eyebrow">AIVOYA DESKTOP</span><h1>智能找客户</h1></div>
-        <span className="status-dot">在线</span>
+        <div><span className="eyebrow">LEAD COLLECTOR</span><h1>智能找客户</h1></div>
+        <div className="planner-switch" role="tablist" aria-label="规划方式">
+          <button role="tab" aria-selected={plannerMode === 'guided'} className={plannerMode === 'guided' ? 'active' : ''} onClick={() => setPlannerMode('guided')}><Sparkles size={13} /> AI 引导</button>
+          <button role="tab" aria-selected={plannerMode === 'direct'} className={plannerMode === 'direct' ? 'active' : ''} onClick={() => setPlannerMode('direct')}><SquarePen size={13} /> 直接采集</button>
+        </div>
       </header>
-      <DirectSearch bridge={bridge} onPlan={(plan, draft) => {
-        // 先渲染浏览器占位区域，useBrowserBounds 才能上报真实尺寸；
-        // 否则采集在 0x0 的 BrowserView 里跑，地图列表只能渲染第一条结果。
-        setConfirmedPlan(plan)
-        void bridge.tasks.savePlan({
-          taskId: plan.id,
-          draft,
-          plan,
-        }).then(() => bridge.browser.start(plan))
-          .catch((error: unknown) => console.error('启动采集失败', error))
-      }} />
+      {plannerMode === 'guided'
+        ? <GuidedChat bridge={bridge} onPlan={startPlan} />
+        : <DirectSearch bridge={bridge} onPlan={startPlan} />}
     </section>
     <BrowserPane bridge={bridge} plan={confirmedPlan} reviewOpenByDefault={previewMode === 'results'} />
     </>}

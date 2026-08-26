@@ -1,5 +1,6 @@
 import { type INestApplication, RequestMethod } from '@nestjs/common'
 import { NestFactory } from '@nestjs/core'
+import { json } from 'express'
 import cookieParser from 'cookie-parser'
 import { Redis } from 'ioredis'
 import { loadNodeConfig, type NodeConfig } from '@aivoya/config'
@@ -91,6 +92,12 @@ export async function bootstrapApi(options: BootstrapApiOptions = {}): Promise<I
     get(path: string, handler: (request: { ip: string; ips: readonly string[] }, response: { json(body: unknown): void }) => void): void
   }
   expressApp.set('trust proxy', config.trustProxy ? 1 : false)
+  // 线索导入契约允许单批 500 条候选（LeadImportPreviewRequestSchema.candidates.max(500)），
+  // 实测每条含证据后约 20KB，满额约 10MB。而 Express 默认请求体上限是 100kb——
+  // 超过就在路由和鉴权之前失败，返回 500 且不留日志（现场表现：桌面端导入 154 条报
+  // "Internal server error"，服务端日志里连这条请求都看不到）。
+  // 上限按契约上限留足余量；该端点需登录且要求 lead.manage 权限，非匿名可达。
+  app.use(json({ limit: '16mb' }))
   app.use(cookieParser())
   app.enableCors({ origin: config.webOrigin, credentials: true })
   app.setGlobalPrefix('api/v1', {

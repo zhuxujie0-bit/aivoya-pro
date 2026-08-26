@@ -1,7 +1,7 @@
 import { getSavedBuyerLeads, type SavedBuyerLead } from '@/lib/buyer-intelligence'
 
 export type LeadStageEx = '新发现' | '已验证' | '已触达' | '已回复' | '询盘中' | '成交' | '高风险'
-export type LeadSource = '搜索' | '导入' | '转介绍' | '买家情报' | '手动添加'
+export type LeadSource = '搜索' | '导入' | '转介绍' | '买家情报' | '手动添加' | '桌面采集'
 export type VerificationStatus = 'pass' | 'pending' | 'fail'
 
 export interface PhoneCheck {

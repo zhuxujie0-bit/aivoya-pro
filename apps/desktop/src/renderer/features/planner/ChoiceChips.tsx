@@ -1,3 +1,5 @@
+import { Check } from 'lucide-react'
+
 export interface ChoiceChip {
   readonly value: string
   readonly label: string
@@ -15,14 +17,18 @@ export function ChoiceChips({
   readonly onToggle: (value: string) => void
 }) {
   return <div className="choice-chips">
-    {choices.map((choice) => <button
-      key={choice.value}
-      type="button"
-      disabled={choice.disabled}
-      aria-pressed={selected.includes(choice.value)}
-      onClick={() => onToggle(choice.value)}
-    >
-      {choice.label}{choice.recommended && <small>推荐</small>}
-    </button>)}
+    {choices.map((choice) => {
+      const pressed = selected.includes(choice.value)
+      return <button
+        key={choice.value}
+        type="button"
+        disabled={choice.disabled}
+        aria-pressed={pressed}
+        onClick={() => onToggle(choice.value)}
+      >
+        {pressed && <Check size={12} className="chip-check" />}
+        {choice.label}{choice.recommended && <small>推荐</small>}
+      </button>
+    })}
   </div>
 }

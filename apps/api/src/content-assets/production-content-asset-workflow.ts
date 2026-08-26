@@ -10,7 +10,6 @@ import {
   QuotaService,
   jobQuotaOperationKeys,
   withTenantTransaction,
-  type ContentAssetWorkflowInternalJobView,
 } from '@aivoya/database'
 import {
   ContentAssetWorkflowError,
@@ -19,7 +18,10 @@ import {
   type ContentAssetWorkflowContext,
   type ContentAssetWorkflowPort,
 } from './content-asset-workflow.port.js'
-import type { ContentAssetWorkflowRequest } from '@aivoya/contracts'
+import type {
+  ContentAssetWorkflowRequest,
+  ContentAssetWorkflowInternalJobView,
+} from '@aivoya/contracts'
 
 const MAX_ATTEMPTS = 3
 // Dev entitlement seeded by db:seed (quotaBucket phase0.test.jobs / development). The worker's
@@ -54,6 +56,9 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     )
     this.quota = new QuotaService()
     const storage = config.storage
+    if (!storage.bucket || !storage.endpoint || !storage.region || !storage.accessKeyId || !storage.secretAccessKey) {
+      throw new Error('Content asset object storage is not fully configured')
+    }
     this.bucket = storage.bucket
     this.s3 = new S3Client({
       endpoint: storage.endpoint,

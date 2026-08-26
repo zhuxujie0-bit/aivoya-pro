@@ -137,10 +137,6 @@ function incrementSummary(
   else summary.duplicate = (summary.duplicate ?? 0) + 1
 }
 
-function subtractDays(value: Date, days: number): Date {
-  return new Date(value.getTime() - days * 24 * 60 * 60 * 1000)
-}
-
 function compareUid(left: string, right: string): number {
   const leftValue = BigInt(left || "0")
   const rightValue = BigInt(right || "0")

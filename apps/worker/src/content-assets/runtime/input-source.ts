@@ -63,7 +63,7 @@ export function createContentAssetInputSource(
           where: { tenantId, purpose: 'CONTENT_ASSET_WORKFLOW', id: { in: inputArtifacts.map((a) => a.uploadId!).filter(Boolean) } },
         }),
       )
-      const uploadById = new Map(uploadRows.map((row: { id: string }) => [row.id, row]))
+      const uploadById = new Map(uploadRows.map((row) => [row.id, row]))
 
       const uploads: ContentAssetUploadCandidate[] = []
       for (const inputArtifact of inputArtifacts) {
@@ -145,7 +145,7 @@ function readImageDimensions(bytes: Uint8Array): { width: number; height: number
     while (offset + 9 < bytes.length) {
       if (bytes[offset] !== 0xff) { offset += 1; continue }
       const marker = bytes[offset + 1]
-      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (marker !== undefined && marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
         return { height: view.getUint16(offset + 5), width: view.getUint16(offset + 7) }
       }
       offset += 2 + view.getUint16(offset + 2)

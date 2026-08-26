@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Building2, CalendarDays, Download, Mail, Phone, Search, Share2, UploadCloud } from 'lucide-react'
+import {
+  Building2, CalendarDays, Download, ExternalLink, Facebook, Globe2, Instagram, Linkedin,
+  Mail, MessageCircle, Phone, Search, Share2, UploadCloud, Youtube,
+} from 'lucide-react'
 import type { z } from 'zod'
 import type { AivoyaDesktopBridge, LeadPoolRowSchema } from '../../../shared/ipc.js'
 import { ImportDialog } from './ImportDialog.js'
@@ -14,7 +17,7 @@ const providerLabels: Record<string, string> = {
 }
 
 // 线索池：跨任务汇总所有采集到的企业联系方式，支持筛选和 CSV 导出。
-export function LeadPoolPage({ bridge }: { readonly bridge: AivoyaDesktopBridge }) {
+export function LeadPoolPage({ bridge, onNewSearch }: { readonly bridge: AivoyaDesktopBridge; readonly onNewSearch?: () => void }) {
   const [rows, setRows] = useState<readonly LeadPoolRow[]>([])
   const [query, setQuery] = useState('')
   const [source, setSource] = useState('')
@@ -122,7 +125,11 @@ export function LeadPoolPage({ bridge }: { readonly bridge: AivoyaDesktopBridge 
       <div className="pool-row pool-head" role="row">
         <span>企业</span><span>官网</span><span>邮箱</span><span>电话</span><span>社媒</span><span>来源</span>
       </div>
-      {filtered.length === 0 && <p className="live-empty">{rows.length === 0 ? '还没有采集到线索，先去发起一次采集' : '没有符合筛选条件的线索'}</p>}
+      {filtered.length === 0 && <div className="live-empty pool-empty">
+        <span className="live-empty-radar"><Building2 size={22} /></span>
+        <p>{rows.length === 0 ? '还没有采集到线索，先去发起一次采集' : '没有符合筛选条件的线索'}</p>
+        {rows.length === 0 && onNewSearch && <button type="button" className="pool-empty-cta" onClick={onNewSearch}><Search size={14} /> 去找客户</button>}
+      </div>}
       {filtered.map((row) => <div className={`pool-row clickable ${activeId === row.candidateId ? 'active' : ''}`} role="row" key={row.candidateId}
         onClick={() => setActiveId(row.candidateId)}>
         <span className="pool-name"><strong>{row.displayName.split('\n')[0]}</strong>
@@ -179,17 +186,23 @@ function PoolDetailDrawer({ row, onClose }: { readonly row: LeadPoolRow; readonl
       </section>
       <section>
         <h3>社媒账号（{row.socials.length}）</h3>
-        {row.socials.length === 0 ? <p className="missing">未采集到</p> : row.socials.map(({ kind, value }) => (
-          <p key={`${kind}:${value}`}><em className="social-kind">{kind}</em> <a href={value} target="_blank" rel="noreferrer">{value}</a></p>
-        ))}
+        {row.socials.length === 0 ? <p className="missing">未采集到</p> : <div className="social-icons">
+          {row.socials.map(({ kind, value }) => (
+            <a key={`${kind}:${value}`} className={`social-icon ${kind}`} href={value}
+              target="_blank" rel="noreferrer" title={`${kind}：${socialHandle(value)}`}
+              aria-label={`${kind}：${socialHandle(value)}`}>
+              <SocialGlyph kind={kind} />
+            </a>
+          ))}
+        </div>}
       </section>
       <section>
         <h3>来源页面（{row.sources.length}）</h3>
         {row.sources.map((source) => (
-          <p key={source.sourceUrl}>
-            <em className="social-kind">{providerLabels[source.provider] ?? source.provider}</em>{' '}
+          <p key={source.sourceUrl} className="source-row">
+            <em className="social-kind">{providerLabels[source.provider] ?? source.provider}</em>
             <a href={source.sourceUrl} target="_blank" rel="noreferrer" title={source.sourceUrl}>
-              {source.pageTitle || source.sourceUrl}
+              <span>{source.pageTitle || hostOf(source.sourceUrl)}</span><ExternalLink size={12} />
             </a>
           </p>
         ))}
@@ -197,4 +210,33 @@ function PoolDetailDrawer({ row, onClose }: { readonly row: LeadPoolRow; readonl
       <footer>更新于 {new Date(row.updatedAt).toLocaleString()}</footer>
     </div>
   </aside>
+}
+
+
+// 社媒链接在详情里直接铺整条 URL 又长又读不出信息。改为图标 + 账号名，
+// 完整链接保留在 href 和 title 里（悬停可见，点击可开）。
+const socialGlyphs: Readonly<Record<string, typeof Globe2>> = {
+  linkedin: Linkedin, facebook: Facebook, instagram: Instagram,
+  youtube: Youtube, whatsapp: MessageCircle, x: Share2,
+}
+
+function SocialGlyph({ kind }: { readonly kind: string }) {
+  const Glyph = socialGlyphs[kind] ?? Globe2
+  return <Glyph size={14} aria-hidden="true" />
+}
+
+// 从社媒 URL 里取出账号标识：/company/keats-manufacturing-co- → keats-manufacturing-co-
+function socialHandle(value: string): string {
+  try {
+    const url = new URL(value)
+    const segments = url.pathname.split('/').filter(Boolean)
+    const handle = segments.at(-1) ?? url.hostname
+    return decodeURIComponent(handle).replace(/^@/u, '')
+  } catch {
+    return value
+  }
+}
+
+function hostOf(value: string): string {
+  try { return new URL(value).hostname.replace(/^www\./u, '') } catch { return value }
 }

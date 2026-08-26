@@ -24,6 +24,8 @@ import {
 } from '../shared/ipc.js'
 import type { DesktopApiRuntime } from './auth/desktop-api.js'
 import { localGeneratePlan, localInterpret } from './planner/local-planner.js'
+import { generateSearchQueries } from './planner/query-generator.js'
+import { dedupeForImport } from './storage/import-batch.js'
 import type { TaskRepository } from './storage/task-repository.js'
 import type { ImageAssetService } from './images/image-assets.js'
 import type { BrowserHost } from './automation/browser-host.js'
@@ -78,7 +80,13 @@ export function registerIpcHandlers(
   }))
   ipcMain.handle(IPC_CHANNELS.plannerGenerate, trusted(async (value: unknown) => {
     const request = GenerateSearchPlanRequestSchema.parse(value)
-    if (!(await api.session.state()).signedIn) return localGeneratePlan(request)
+    if (!(await api.session.state()).signedIn) {
+      // 本地模式没有服务端 AI。用设置里的 DeepSeek key 把中文产品词转成
+      // 面向企业的英文检索式；没配 key 或调用失败时回落到原始输入。
+      const apiKey = settings.get().deepseekApiKey
+      const queries = apiKey ? await generateSearchQueries(request.draft, apiKey) : null
+      return localGeneratePlan(request, queries ?? undefined)
+    }
     // planId 仅供本地模式使用，发往服务端前去掉，避免服务端严格校验报错。
     return api.authenticated(() => api.leads.generatePlan({ draft: request.draft }))
   }))
@@ -174,7 +182,17 @@ export function registerIpcHandlers(
     return resultList(candidates, input.taskId)
   }))
   ipcMain.handle(IPC_CHANNELS.leadsPoolList, trusted(() => ({ rows: poolRows(candidates) })))
-  ipcMain.handle(IPC_CHANNELS.leadsPoolCandidates, trusted(() => ({ candidates: candidates.listAll() })))
+  ipcMain.handle(IPC_CHANNELS.leadsPoolCandidates, trusted(() => {
+    // 发给导入前按可注册域合并：服务端一个域名只允许一条线索，
+    // 批次内同域重复会在 commit 阶段撞唯一索引并让整批回滚。
+    const stored = candidates.listAll()
+    const { candidates: deduped, merged } = dedupeForImport(stored.map(({ candidate }) => candidate))
+    if (merged > 0) console.warn(`[import] merged ${merged} same-domain candidates before import`)
+    // 保持原有返回结构（渲染层按 StoredCandidate 消费），只替换去重后的 payload。
+    const byId = new Map(deduped.map((candidate) => [candidate.candidateId, candidate]))
+    return { candidates: stored.filter(({ candidate }) => byId.has(candidate.candidateId))
+      .map((row) => ({ ...row, candidate: byId.get(row.candidate.candidateId)! })) }
+  }))
   ipcMain.handle(IPC_CHANNELS.leadsPoolExportCsv, trusted(async () => {
     const rows = poolRows(candidates)
     const { canceled, filePath } = await dialog.showSaveDialog({

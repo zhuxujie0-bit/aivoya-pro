@@ -12,6 +12,9 @@ import type { ContentAssetObjectStorePort } from '../orchestration/types.js'
 export function createContentAssetObjectStore(config: NodeConfig): ContentAssetObjectStorePort {
   const storage = config.storage
   const bucket = storage.bucket
+  if (!storage.endpoint || !storage.region || !storage.accessKeyId || !storage.secretAccessKey) {
+    throw new Error('Content asset object storage is not fully configured')
+  }
   const client = new S3Client({
     endpoint: storage.endpoint,
     region: storage.region,

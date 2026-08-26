@@ -1,5 +1,5 @@
 import type { AppEnvironment } from '@aivoya/config'
-import { CONTENT_ASSET_WORKFLOW_JOB_TYPE } from '@aivoya/contracts'
+import { CONTENT_ASSET_WORKFLOW_JOB_TYPE, FIND_CUSTOMERS_JOB_TYPE } from '@aivoya/contracts'
 
 import { EchoProcessor } from './echo.processor.js'
 import type { JobProcessor } from './job-processor.js'
@@ -9,6 +9,7 @@ export type ProcessorRegistryOptions = Readonly<{
   textGeneration?: JobProcessor
   buyerDiscovery?: JobProcessor
   contentAssetWorkflow?: JobProcessor
+  findCustomers?: JobProcessor
 }>
 
 export function createProcessorRegistry(
@@ -21,5 +22,6 @@ export function createProcessorRegistry(
   if (options.textGeneration) registry.set('content.generate-text.v1', options.textGeneration)
   if (options.buyerDiscovery) registry.set('buyer.discovery.v1', options.buyerDiscovery)
   if (options.contentAssetWorkflow) registry.set(CONTENT_ASSET_WORKFLOW_JOB_TYPE, options.contentAssetWorkflow)
+  if (options.findCustomers) registry.set(FIND_CUSTOMERS_JOB_TYPE, options.findCustomers)
   return registry
 }

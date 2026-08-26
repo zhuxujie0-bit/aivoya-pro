@@ -345,7 +345,7 @@ export default function Leads() {
 
   const selectedLeads = leads.filter((l) => selected.has(l.id))
   const buyerIntelligenceLeads = leads.filter((lead) => lead.source === '买家情报')
-  const voyaLeads = leads.filter((lead) => lead.source === 'Voya')
+  const voyaLeads = leads.filter((lead) => (lead.source as string) === 'Voya')
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))

@@ -160,6 +160,7 @@ model Company {
   rating         Float?
   reviewCount    Int?
   socialLinks    Json?
+  description    String?
   verificationStatus String @default("unknown") // verified | risky | unverified | unknown
   verificationSource    String?
   verificationCheckedAt DateTime?

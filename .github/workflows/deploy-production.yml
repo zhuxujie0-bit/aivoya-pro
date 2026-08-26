@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 45
     env:
       PUPPETEER_SKIP_DOWNLOAD: '1'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
     steps:
       - name: Check out triggering commit
         uses: actions/checkout@v4
@@ -106,6 +108,7 @@ jobs:
           tar --create --gzip --file="$ARCHIVE" \
             --exclude='./.git' \
             --exclude='./.worktrees' \
+            --exclude='./apps/desktop' \
             --exclude='./website/node_modules' \
             .
           ssh "${SSH_OPTIONS[@]}" "$TARGET" "install -d -m 700 '$REMOTE_DIR'"

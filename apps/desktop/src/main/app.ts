@@ -7,7 +7,9 @@ import { ImageTransfer } from './automation/image-transfer.js'
 import { registerIpcHandlers } from './ipc.js'
 import { openDesktopDatabase } from './storage/database.js'
 import { cleanupDirtyContacts } from './storage/contact-cleanup.js'
+import { repairPlaceholderNames } from './storage/name-repair.js'
 import { aiCleanCandidate, applyAiClean } from './extraction/ai-cleaner.js'
+import { judgeIndustryRelevance } from './extraction/industry-relevance.js'
 import type { LeadCandidatePayload } from '@aivoya/contracts'
 import { TaskRepository } from './storage/task-repository.js'
 import { CandidateRepository } from './storage/candidate-repository.js'
@@ -51,6 +53,13 @@ async function bootstrap(): Promise<void> {
   startupDiagnostic('session_restored')
   const database = openDesktopDatabase(join(app.getPath('userData'), 'lead-collector.sqlite'))
   // 存量数据清洗：提取规则升级前入库的脏电话/邮箱在这里幂等清掉。
+  // 存量修复是增强项，任何失败都不能阻断启动——这里曾因写错列名导致整个应用起不来。
+  try {
+    const names = repairPlaceholderNames(database.raw)
+    if (names.repaired > 0) console.warn(`[cleanup] repaired ${names.repaired} placeholder company names`)
+  } catch (error) {
+    console.warn('[cleanup] placeholder name repair skipped:', (error as Error).message)
+  }
   const cleanup = cleanupDirtyContacts(database.raw)
   if (cleanup.removedContacts > 0) {
     console.warn(`[cleanup] removed ${cleanup.removedContacts} dirty contacts from ${cleanup.updatedCandidates} candidates`)
@@ -80,7 +89,7 @@ async function bootstrap(): Promise<void> {
   const composition = await createDesktopWindow(undefined, imageTransfer)
   startupDiagnostic('window_created')
   let browser = composition.browser
-  collection = new CollectionOrchestrator(browser, tasks, candidates, telemetry, aiCleanWithDeepseek(settings))
+  collection = new CollectionOrchestrator(browser, tasks, candidates, telemetry, aiCleanWithDeepseek(settings), relevanceWithDeepseek(settings))
   registerIpcHandlers(
     api,
     tasks,
@@ -103,7 +112,7 @@ async function bootstrap(): Promise<void> {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) void createDesktopWindow(undefined, imageTransfer).then((next) => {
       browser = next.browser
-      collection = new CollectionOrchestrator(browser, tasks, candidates, telemetry, aiCleanWithDeepseek(settings))
+      collection = new CollectionOrchestrator(browser, tasks, candidates, telemetry, aiCleanWithDeepseek(settings), relevanceWithDeepseek(settings))
     })
   })
 }
@@ -154,6 +163,18 @@ function localImageUploadId(sha256: string): string {
   hex[12] = '4'
   hex[16] = ['8', '9', 'a', 'b'][Number.parseInt(hex[16]!, 16) % 4]!
   return `${hex.slice(0, 8).join('')}-${hex.slice(8, 12).join('')}-${hex.slice(12, 16).join('')}-${hex.slice(16, 20).join('')}-${hex.slice(20).join('')}`
+}
+
+// 行业相关性判定：没配 Key 时返回 null，等同于“无法判定”，候选照常保留。
+function relevanceWithDeepseek(settings: SettingsRepository) {
+  return async (
+    candidate: LeadCandidatePayload,
+    target: { product: string; roles: readonly string[] },
+  ) => {
+    const apiKey = settings.get().deepseekApiKey
+    if (!apiKey) return null
+    return judgeIndustryRelevance(candidate, target, apiKey)
+  }
 }
 
 // 每次清洗时实时读取设置里的 Key，用户在设置页改完立即生效。

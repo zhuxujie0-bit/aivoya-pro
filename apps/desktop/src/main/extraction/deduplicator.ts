@@ -1,4 +1,5 @@
 import type { LeadCandidatePayload } from '@aivoya/contracts'
+import { sameRegistrableDomain } from './registrable-domain.js'
 
 export type DuplicateDecision =
   | Readonly<{ kind: 'auto_merge'; reason: 'domain' | 'place_id' | 'phone_geo' | 'name_address' }>
@@ -6,7 +7,8 @@ export type DuplicateDecision =
   | Readonly<{ kind: 'distinct' }>
 
 export function decideDuplicate(left: LeadCandidatePayload, right: LeadCandidatePayload): DuplicateDecision {
-  if (left.primaryDomain && right.primaryDomain && left.primaryDomain === right.primaryDomain) return { kind: 'auto_merge', reason: 'domain' }
+  // 按可注册域比较：au.australiametalstamping.com 与 australiametalstamping.com 是同一家。
+  if (sameRegistrableDomain(left.primaryDomain, right.primaryDomain)) return { kind: 'auto_merge', reason: 'domain' }
   const places = new Set(left.externalIdentities.map(({ provider, externalId }) => `${provider}:${externalId}`))
   if (right.externalIdentities.some(({ provider, externalId }) => places.has(`${provider}:${externalId}`))) return { kind: 'auto_merge', reason: 'place_id' }
   const phones = new Set(left.contacts.filter(({ kind }) => kind === 'phone').map(({ normalizedValue }) => normalizedValue))

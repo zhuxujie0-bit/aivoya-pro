@@ -149,7 +149,14 @@ export class BrowserHost {
 
   async snapshot(): Promise<PageSnapshot> {
     const value = await this.view.webContents.executeJavaScript(`(() => {
-      const text = (node) => (node?.innerText || node?.textContent || '').trim().slice(0, 1000)
+      // 结果卡片的 innerText 是多行的（站点名 + 页面标题 + 商品名 + In stock）。
+      // publicPage 那边早就做了空白归一，snapshot 这边漏了，多行会一路写进公司名。
+      // 这里只取第一行非空内容——它才是站点/企业名。
+      const text = (node) => {
+        const raw = (node?.innerText || node?.textContent || '').trim()
+        const first = raw.split(/[\\r\\n]+/).map(s => s.trim()).find(s => s.length >= 2)
+        return (first || raw).slice(0, 1000)
+      }
       const href = (node) => node?.href && /^https:\\/\\//i.test(node.href) ? node.href : undefined
       // Lens 结果页只认结果卡片 a.LBcIee，否则会混入 AI Mode / Exact matches 等页面框架链接。
       const isLensResults = /lens\\.google\\.com\\/|\\/visualsearch|[?&](udm=26|vsrid=)/i.test(location.href)
@@ -163,17 +170,27 @@ export class BrowserHost {
         // 地图商家链接里 !1s0x...:0x... 是 Google 的稳定地点 ID，同一门店在不同网格格子里
         // 链接的 @视野坐标 会变、但这个 ID 不变——用它做跨格子去重的身份。
         const placeId = link ? (link.match(/!1s(0x[0-9a-f]+:0x[0-9a-f]+)/i) || [])[1] : undefined
+        const isMapPlace = node.matches('a.hfpxzc, a[data-entityid], a[href*="/maps/place/"]')
+        // Google 结果页里 a[data-ved] 挂在几乎所有埋点链接上——站内 sitelink、People also ask、
+        // 相关搜索、顶部标签栏。自然结果的标题一定在 h3 里，没有 h3 的一律不是结果条目，
+        // 否则会把 "About us"、"Products" 这类站内链接当成公司采进来。
+        // （Bing 走 li.b_algo h2 a，锚点本身就是标题，不适用这条。）
+        const heading = node.querySelector('h3')
+        const isGoogleOrganic = !isLensResults && !isMapPlace && node.matches('a[data-ved]')
+        if (isGoogleOrganic && !heading) return null
         return {
           id: 'result-' + index,
-          kind: isLensResults ? 'image_result'
-            : node.matches('a.hfpxzc, a[data-entityid], a[href*="/maps/place/"]') ? 'map_place' : 'search_result',
-          text: node.getAttribute('aria-label') || text(node.querySelector('h3, h2') || node) || text(node.closest('div, li') || node),
+          kind: isLensResults ? 'image_result' : isMapPlace ? 'map_place' : 'search_result',
+          // 地图商家卡片的 aria-label 就是商号，最准；Google 自然结果只认 h3，
+          // 不能退到 closest('div,li')——那会连摘要和站内链接文字一起吃进来。
+          text: isGoogleOrganic ? text(heading)
+            : node.getAttribute('aria-label') || text(node.querySelector('h3, h2') || node) || text(node.closest('div, li') || node),
           href: link,
           externalId: node.getAttribute('data-entityid') || placeId || undefined,
           latitude: coords ? parseFloat(coords[1]) : undefined,
           longitude: coords ? parseFloat(coords[2]) : undefined,
         }
-      }).filter((item) => item.text)
+      }).filter((item) => item && item.text)
       const next = [...document.querySelectorAll('a, button')].find((node) => /^(next|下一页|更多结果)$/i.test(text(node)))
       if (next) results.push({ id: 'next-page', kind: 'next_page', text: text(next), href: href(next) })
       const reject = [...document.querySelectorAll('button')].find((node) => /^(reject all|拒绝全部)$/i.test(text(node)))
@@ -192,7 +209,7 @@ export class BrowserHost {
       // 按 DOM 顺序截断会把页脚的联系链接丢掉（大导航/产品列表页常见）。
       const hostnameOf = href => { try { return new URL(href, location.href).hostname } catch { return '' } }
       const contactHref = href => /^(mailto:|tel:)/i.test(href || '')
-        || /(?:^|\\.)(facebook\\.com|fb\\.com|instagram\\.com|linkedin\\.com|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|wa\\.me|api\\.whatsapp\\.com|tiktok\\.com|pinterest\\.com|xing\\.com)$/i.test(hostnameOf(href || ''))
+        || /(?:^|\\.)(facebook\\.com|fb\\.com|fb\\.me|instagram\\.com|linkedin\\.(com|cn)|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|wa\\.me|whatsapp\\.com|api\\.whatsapp\\.com|tiktok\\.com|pinterest\\.[a-z.]{2,}|xing\\.com)$/i.test(hostnameOf(href || ''))
       const anchors = [...document.querySelectorAll('a[href]')]
       const priority = anchors.filter(node => contactHref(node.href))
       const rest = anchors.filter(node => !contactHref(node.href))

@@ -52,7 +52,7 @@ export interface AudienceMemberDto {
   stage: string
 }
 
-export interface CampaignMetricsDto extends CampaignDto["metrics"] {
+export type CampaignMetricsDto = CampaignDto["metrics"] & {
   opened: number
   audienceCount: number
 }

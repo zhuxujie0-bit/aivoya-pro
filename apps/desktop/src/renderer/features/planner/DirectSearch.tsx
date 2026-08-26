@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeft, ImagePlus, LoaderCircle, MapPinned, Search } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ImagePlus, LoaderCircle, Lock, MapPinned, Search } from 'lucide-react'
 import { SearchPlanSchema, type SearchPlan, type TaskDraft } from '@aivoya/contracts/lead-search'
 import type { AivoyaDesktopBridge } from '../../../shared/ipc.js'
 import { ChoiceChips } from './ChoiceChips.js'
@@ -95,24 +95,34 @@ export function DirectSearch({
 
   if (!mode) {
     return <div className="direct-search">
+      <p className="direct-intro">选择一种方式开始。整个过程在可见浏览器中执行，你可以随时接管。</p>
       <div className="entry-cards">
         <button type="button" className="entry-card" onClick={() => chooseMode('keyword')}>
-          <Search size={22} />
-          <strong>关键词找客户</strong>
-          <small>输入产品或行业关键词，用 Google 搜索潜在客户的官网，自动提取邮箱、电话和社媒账号。</small>
+          <span className="entry-icon"><Search size={20} /></span>
+          <span className="entry-text">
+            <strong>关键词找客户</strong>
+            <small>输入产品或行业关键词，用 Google 搜索潜在客户的官网，自动提取邮箱、电话和社媒账号。</small>
+          </span>
+          <span className="entry-go"><ArrowRight size={16} /></span>
         </button>
         <button type="button" className="entry-card" onClick={() => chooseMode('maps')}>
-          <MapPinned size={22} />
-          <strong>地图选范围找商家</strong>
-          <small>指定城市和半径范围，在 Google 地图上搜索该范围内的所有商家，爬取联系方式和客户数据。</small>
+          <span className="entry-icon"><MapPinned size={20} /></span>
+          <span className="entry-text">
+            <strong>地图选范围找商家</strong>
+            <small>指定城市和半径范围，在 Google 地图上搜索该范围内的所有商家，爬取联系方式和客户数据。</small>
+          </span>
+          <span className="entry-go"><ArrowRight size={16} /></span>
         </button>
         <button type="button" className="entry-card" onClick={() => chooseMode('image')}>
-          <ImagePlus size={22} />
-          <strong>图片搜客户</strong>
-          <small>上传产品图片，用 Google 以图搜图找到销售同类产品的企业官网，提取邮箱、电话和社媒账号。</small>
+          <span className="entry-icon"><ImagePlus size={20} /></span>
+          <span className="entry-text">
+            <strong>图片搜客户</strong>
+            <small>上传产品图片，用 Google 以图搜图找到销售同类产品的企业官网，提取邮箱、电话和社媒账号。</small>
+          </span>
+          <span className="entry-go"><ArrowRight size={16} /></span>
         </button>
       </div>
-      <small className="privacy-note">浏览器启动前不会访问 Google</small>
+      <small className="privacy-note"><Lock size={10} /> 浏览器启动前不会访问 Google</small>
     </div>
   }
 
@@ -120,8 +130,18 @@ export function DirectSearch({
     <button type="button" className="back-link" onClick={() => { setMode(null); setError(undefined) }}>
       <ArrowLeft size={15} /> 返回选择方式
     </button>
-    <section className="condition-card">
-      <strong>{mode === 'keyword' ? '关键词找客户' : mode === 'maps' ? '地图选范围找商家' : '图片搜客户'}</strong>
+    <section className="condition-card mode-card">
+      <header className="mode-card-header">
+        <span className="entry-icon">{mode === 'keyword' ? <Search size={18} /> : mode === 'maps' ? <MapPinned size={18} /> : <ImagePlus size={18} />}</span>
+        <div>
+          <strong>{mode === 'keyword' ? '关键词找客户' : mode === 'maps' ? '地图选范围找商家' : '图片搜客户'}</strong>
+          <small>{mode === 'keyword'
+            ? 'Google 搜索关键词，逐条访问企业官网提取联系方式。'
+            : mode === 'maps'
+              ? '在 Google 地图按半径搜索商家并提取联系方式。'
+              : '上传产品图片，用 Google 以图搜图匹配企业官网。'}</small>
+        </div>
+      </header>
       {mode === 'image' && <>
         <div className="field-label">
           产品图片（最多 5 张）
@@ -186,7 +206,7 @@ export function DirectSearch({
       <button type="button" className="generate-plan" disabled={!canStart} onClick={() => void start()}>
         {pending ? <LoaderCircle className="spin" /> : null} 开始采集
       </button>
-      <small>{mode === 'keyword'
+      <small className="mode-note">{mode === 'keyword'
         ? '将打开可见浏览器在 Google 搜索该关键词，逐条访问企业官网并提取公开联系方式。'
         : mode === 'maps'
           ? '将打开可见浏览器在 Google 地图搜索该范围内的商家，并提取公开联系方式。'

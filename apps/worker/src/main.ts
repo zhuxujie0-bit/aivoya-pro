@@ -49,12 +49,26 @@ import {
 } from './agents/prisma-agent-memory-infrastructure.js'
 import { ProfileScopedMemoryBankRouter } from './agents/profile-scoped-memory-router.js'
 import { createXiweiMemoryRegistration } from './agents/xiwei-memory-registration.js'
+import { createGuanlanMemoryRegistration } from './agents/guanlan-memory-registration.js'
+import { createFupanMemoryRegistration } from './agents/fupan-memory-registration.js'
+import { createLieyingMemoryRegistration } from './agents/lieying-memory-registration.js'
+import { createZhiyinMemoryRegistration } from './agents/zhiyin-memory-registration.js'
+import { createZhibiMemoryRegistration } from './agents/zhibi-memory-registration.js'
+import { createShouhengMemoryRegistration } from './agents/shouheng-memory-registration.js'
+import { createFeishuMemoryRegistration } from './agents/feishu-memory-registration.js'
 import { RunJournalEvidenceAuthority } from './agents/run-journal-evidence-authority.js'
 import { AgentRunPipeline } from './agents/agent-run-pipeline.js'
 import { PrismaAgentRunPipelinePersistence } from './agents/prisma-agent-run-pipeline-persistence.js'
 import { AgentRunRecoveryCoordinator } from './agents/agent-run-recovery.js'
 import { AgentRunSignalReflectionCoordinator } from './agents/agent-run-signal-reflection.js'
 import { createXiweiReflectionGenerator } from './agents/xiwei-reflection-generator.js'
+import { createGuanlanReflectionGenerator } from './agents/guanlan-reflection-generator.js'
+import { createFupanReflectionGenerator } from './agents/fupan-reflection-generator.js'
+import { createLieyingReflectionGenerator } from './agents/lieying-reflection-generator.js'
+import { createZhiyinReflectionGenerator } from './agents/zhiyin-reflection-generator.js'
+import { createZhibiReflectionGenerator } from './agents/zhibi-reflection-generator.js'
+import { createShouhengReflectionGenerator } from './agents/shouheng-reflection-generator.js'
+import { createFeishuReflectionGenerator } from './agents/feishu-reflection-generator.js'
 import { createWorkerShutdownOptions, installWorkerShutdown } from './lifecycle/graceful-shutdown.js'
 import { runWorkerStartupBoundary } from './lifecycle/startup-boundary.js'
 import { UploadMaintenance } from './maintenance/upload-maintenance.js'
@@ -65,6 +79,7 @@ import { JobReconciler } from './reconciler/job-reconciler.js'
 import { JobRunner } from './processors/job-runner.js'
 import { createProcessorRegistry } from './processors/processor-registry.js'
 import { createContentAssetWorkflowProcessor } from './content-assets/runtime/index.js'
+import { createFindCustomersRuntime } from './processors/find-customers-runtime.js'
 import { ProductParseProcessor } from './processors/product-parse.processor.js'
 import { TextGenerationProcessor } from './processors/text-generation.processor.js'
 import { closeJobQueue, createJobQueue } from './queues/job-queue.js'
@@ -118,11 +133,45 @@ await runWorkerStartupBoundary(async () => {
   const runReflectionMemoryData = new PrismaRunReflectionMemoryData('xiwei', database)
   const knowledgeEvidenceAuthority = new KnowledgeEvidenceAuthority(knowledgeMemoryData)
   const runJournalEvidenceAuthority = new RunJournalEvidenceAuthority('xiwei', runReflectionMemoryData)
+
+  const guanlanKnowledgeMemoryData = new PrismaKnowledgeMemoryData('guanlan', database)
+  const guanlanRunReflectionMemoryData = new PrismaRunReflectionMemoryData('guanlan', database)
+
+  const fupanKnowledgeMemoryData = new PrismaKnowledgeMemoryData('fupan', database)
+  const fupanRunReflectionMemoryData = new PrismaRunReflectionMemoryData('fupan', database)
+
+  const lieyingKnowledgeMemoryData = new PrismaKnowledgeMemoryData('lieying', database)
+  const lieyingRunReflectionMemoryData = new PrismaRunReflectionMemoryData('lieying', database)
+
+  const zhiyinKnowledgeMemoryData = new PrismaKnowledgeMemoryData('zhiyin', database)
+  const zhiyinRunReflectionMemoryData = new PrismaRunReflectionMemoryData('zhiyin', database)
+
+  const zhibiKnowledgeMemoryData = new PrismaKnowledgeMemoryData('zhibi', database)
+  const zhibiRunReflectionMemoryData = new PrismaRunReflectionMemoryData('zhibi', database)
+
+  const shouhengKnowledgeMemoryData = new PrismaKnowledgeMemoryData('shouheng', database)
+  const shouhengRunReflectionMemoryData = new PrismaRunReflectionMemoryData('shouheng', database)
+
+  const feishuKnowledgeMemoryData = new PrismaKnowledgeMemoryData('feishu', database)
+  const feishuRunReflectionMemoryData = new PrismaRunReflectionMemoryData('feishu', database)
+
+  // The run-journal evidence authority is resolved by its authorityId ('run-journal-evidence'),
+  // which every agent profile shares, so a single registered instance serves all agents. Registering
+  // one per agent would trip StaticEvidenceAuthorityRegistry's EVIDENCE_AUTHORITY_DUPLICATE guard.
   const evidenceAuthorities = new StaticEvidenceAuthorityRegistry([
     knowledgeEvidenceAuthority, runJournalEvidenceAuthority,
   ])
   const memoryRegistry = new AgentMemoryRegistry(
-    [createXiweiMemoryRegistration(knowledgeMemoryData, runReflectionMemoryData)],
+    [
+      createXiweiMemoryRegistration(knowledgeMemoryData, runReflectionMemoryData),
+      createGuanlanMemoryRegistration(guanlanKnowledgeMemoryData, guanlanRunReflectionMemoryData),
+      createFupanMemoryRegistration(fupanKnowledgeMemoryData, fupanRunReflectionMemoryData),
+      createLieyingMemoryRegistration(lieyingKnowledgeMemoryData, lieyingRunReflectionMemoryData),
+      createZhiyinMemoryRegistration(zhiyinKnowledgeMemoryData, zhiyinRunReflectionMemoryData),
+      createZhibiMemoryRegistration(zhibiKnowledgeMemoryData, zhibiRunReflectionMemoryData),
+      createShouhengMemoryRegistration(shouhengKnowledgeMemoryData, shouhengRunReflectionMemoryData),
+      createFeishuMemoryRegistration(feishuKnowledgeMemoryData, feishuRunReflectionMemoryData),
+    ],
     evidenceAuthorities.authorityIds(),
   )
   const memoryGateway = createMemoryGateway(config)
@@ -134,10 +183,54 @@ await runWorkerStartupBoundary(async () => {
     persistence: runPersistence,
     generator: createXiweiReflectionGenerator(),
   })
+  const additionalRunAgents = config.reliability.workerRoles.includes('processors')
+    ? [
+      { persistence: new PrismaAgentRunPipelinePersistence('guanlan', database), generator: createGuanlanReflectionGenerator() },
+      { persistence: new PrismaAgentRunPipelinePersistence('fupan', database), generator: createFupanReflectionGenerator() },
+      { persistence: new PrismaAgentRunPipelinePersistence('lieying', database), generator: createLieyingReflectionGenerator() },
+      { persistence: new PrismaAgentRunPipelinePersistence('zhiyin', database), generator: createZhiyinReflectionGenerator() },
+      { persistence: new PrismaAgentRunPipelinePersistence('zhibi', database), generator: createZhibiReflectionGenerator() },
+      { persistence: new PrismaAgentRunPipelinePersistence('shouheng', database), generator: createShouhengReflectionGenerator() },
+      { persistence: new PrismaAgentRunPipelinePersistence('feishu', database), generator: createFeishuReflectionGenerator() },
+    ].map(({ persistence, generator }) => {
+      const pipeline = new AgentRunPipeline({ persistence, generator })
+      return {
+        recovery: createAbortableLoopRole((signal) => new AgentRunRecoveryCoordinator({
+          source: persistence, pipeline, batchSize: 50,
+          intervalMs: Math.max(10_000, config.memory.consolidationIntervalMs),
+          onError: (runId) => reporter.capture(new Error('AGENT_RUN_RECOVERY_FAILED'), { runId }),
+        }).run(signal)),
+        signalReflection: createAbortableLoopRole((signal) => new AgentRunSignalReflectionCoordinator({
+          source: persistence, pipeline, batchSize: 50,
+          intervalMs: Math.max(10_000, config.memory.consolidationIntervalMs),
+          onError: (eventId) => reporter.capture(new Error('AGENT_RUN_SIGNAL_REFLECTION_FAILED'), { eventId }),
+        }).run(signal)),
+      }
+    })
+    : []
   const productParseRuntime = config.reliability.workerRoles.includes('processors')
     ? createProductParseRuntime(
       config, llm, agentMemory, runPipeline,
     )
+    : undefined
+  // find-customers 工作流（观澜→猎影→知音）需要三个专属的 AgentRunPipeline，各自绑定
+  // 自己 agent 的 persistence + reflection generator（与 additionalRunAgents 里的实例是
+  // 兄弟：设计允许「为 processor 单独构造三个 pipeline」，不必与 recovery 循环共享同一实例）。
+  const findCustomersRuntime = config.reliability.workerRoles.includes('processors') && llm
+    ? createFindCustomersRuntime(config, llm, agentMemory, {
+      guanlan: new AgentRunPipeline({
+        persistence: new PrismaAgentRunPipelinePersistence('guanlan', database),
+        generator: createGuanlanReflectionGenerator(),
+      }),
+      lieying: new AgentRunPipeline({
+        persistence: new PrismaAgentRunPipelinePersistence('lieying', database),
+        generator: createLieyingReflectionGenerator(),
+      }),
+      zhiyin: new AgentRunPipeline({
+        persistence: new PrismaAgentRunPipelinePersistence('zhiyin', database),
+        generator: createZhiyinReflectionGenerator(),
+      }),
+    })
     : undefined
   const runRecovery = config.reliability.workerRoles.includes('processors')
     ? createAbortableLoopRole((signal) => new AgentRunRecoveryCoordinator({
@@ -168,6 +261,7 @@ await runWorkerStartupBoundary(async () => {
       ...(productParseRuntime ? { productParse: productParseRuntime.processor } : {}),
       ...(textGeneration ? { textGeneration } : {}),
       ...(contentAssetWorkflow ? { contentAssetWorkflow: contentAssetWorkflow.processor } : {}),
+      ...(findCustomersRuntime ? { findCustomers: findCustomersRuntime.processor } : {}),
     }),
     config.reliability,
     new QuotaService(),
@@ -203,7 +297,10 @@ await runWorkerStartupBoundary(async () => {
     config,
     resources: [queueResource],
     health: dependencies,
-    workloads: [productParseRuntime, runRecovery, runSignalReflection, memoryRuntime, memoryEventProjector].filter(
+    workloads: [
+      productParseRuntime, findCustomersRuntime, runRecovery, runSignalReflection, memoryRuntime, memoryEventProjector,
+      ...additionalRunAgents.flatMap(({ recovery, signalReflection }) => [recovery, signalReflection]),
+    ].filter(
       (workload): workload is DependencyProbe => workload !== undefined,
     ),
     roles,

@@ -11,6 +11,11 @@
  *   GET  /jobs/{id}   返回 { status, agents:[{ key, name, cnName, status, output?, summary?, error? }], startedAt }
  */
 
+import {
+  isWorkerFindCustomersEnabled,
+  runFindCustomersViaWorker,
+} from "./growth-run-worker-bridge"
+
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 const DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 
@@ -82,6 +87,10 @@ export interface GrowthRunEnv {
   OPENAI_API_KEY?: string
   OPENAI_MODEL?: string
   OPENAI_BASE_URL?: string
+  /** 真值时把 观澜/猎影/知音 委托给 canonical worker 链（见 growth-run-worker-bridge）。 */
+  WORKER_FIND_CUSTOMERS?: string
+  /** canonical API 基址，默认 http://127.0.0.1:3355。worker 桥接入队/轮询用。 */
+  AIVO_API_BASE_URL?: string
 }
 
 export interface GrowthRunContext {
@@ -319,7 +328,34 @@ async function processRun(
     { cnName: "析微", name: "Product Analysis", output: run.agents[0]!.output },
   ]
 
+  // worker 模式：把 观澜/猎影/知音 委托给 canonical worker 链（入队 + 轮询）。
+  // 成功后这三步的 state 已被桥接写为 done/failed；把其产出注入 priorOutputs，
+  // 并在下面的 AGENT_DEFS 循环中跳过它们的 in-process LLM 调用。析微(第0步，已完成)
+  // 与尾部 执笔/守衡/拾节/复盘 仍在 web 内运行（本设计只把这三步路由到 worker）。
+  const workerAgentKeys = new Set<GrowthAgentKey>()
+  if (isWorkerFindCustomersEnabled(context.env) && context.fetch) {
+    for (const key of ["guanlan", "lieying", "zhiyin"] as const) workerAgentKeys.add(key)
+    const took = await runFindCustomersViaWorker(
+      run,
+      { env: context.env, fetch: context.fetch },
+      sessionCookie,
+    )
+    if (took) {
+      // 按链路顺序把三步产出注入 priorOutputs，供下游尾部 agent 消费。
+      for (const key of ["guanlan", "lieying", "zhiyin"] as const) {
+        const state = run.agents.find((a) => a.key === key)
+        const def = AGENT_DEFS.find((d) => d.key === key)
+        if (state && state.status === "done" && def) {
+          priorOutputs.push({ cnName: def.cnName, name: def.name, output: state.output })
+        }
+      }
+    }
+    // 无论成功与否都跳过这三步的 in-process 调用（失败时 state 已被标为 failed，
+    // 沿用 growth-run 语义：失败也继续链路，下游拿到已有上游输出）。
+  }
+
   for (const def of AGENT_DEFS) {
+    if (workerAgentKeys.has(def.key)) continue
     const state = run.agents.find((a) => a.key === def.key)!
     state.status = "running"
     try {
@@ -472,12 +508,12 @@ async function runLieyingDiscovery(input: {
     const mapped = buyers.map((b) => mapBuyerToLieying(b, countryCode))
     const output: Record<string, unknown> = {
       buyers: mapped,
-      source: "outscraper-live",
+      source: "apollo-live",
       count: mapped.length,
       queries: queries.map((q) => `${q.query}${q.country ? " · " + q.country : ""}`),
     }
     const names = mapped.map((m) => m.company).filter(Boolean)
-    const summary = `通过 OutScraper（Google Maps）跨 ${queries.length} 组查询发现 ${mapped.length} 家真实买家${names.length ? `（如 ${names.slice(0, 2).join("、")}）` : ""}。`
+    const summary = `通过 Apollo 企业库跨 ${queries.length} 组查询发现 ${mapped.length} 家真实买家${names.length ? `（如 ${names.slice(0, 2).join("、")}）` : ""}，已写入线索池。`
     return { output, summary }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
@@ -763,8 +799,10 @@ async function callOpenAiJson(input: {
       headers: { Authorization: `Bearer ${input.apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         model: input.model,
-        temperature: 0.3,
-        max_tokens: 1100,
+        // GPT-5.x models (e.g. gpt-5.6-luna) reject `max_tokens` (require `max_completion_tokens`)
+        // and only allow the default temperature — using either broke every LLM agent with HTTP 400.
+        // 4000 gives scoring agents (知音) room to emit many buyers without truncating the JSON.
+        max_completion_tokens: 4000,
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: input.system },

@@ -9,8 +9,8 @@ import {
   type SearchSurface,
   type TaskDraft,
 } from '@aivoya/contracts/lead-search'
-import { Bot, LoaderCircle, Send } from 'lucide-react'
-import { useReducer, useState, type FormEvent } from 'react'
+import { Bot, Check, LoaderCircle, Lock, Send, Wand2 } from 'lucide-react'
+import { useReducer, useState, type FormEvent, type ReactNode } from 'react'
 import type { AivoyaDesktopBridge } from '../../../shared/ipc.js'
 import { ChoiceChips } from './ChoiceChips.js'
 import { LocationFields } from './LocationFields.js'
@@ -111,22 +111,50 @@ export function GuidedChat({
     dispatch({ type: 'field_confirmed', field: 'channels' })
   }
 
-  const nextField = guidance?.nextField ?? (!state.draft.originalInput ? null : firstMissing(state.draft.confirmedFields))
+  // 一键采用推荐配置：采购商 · 当前市场范围 · 50 家 · Google + Bing 搜索。
+  function applyRecommended() {
+    if (state.draft.companyRoles.length === 0) dispatch({ type: 'roles_changed', roles: ['buyer'] })
+    dispatch({ type: 'field_confirmed', field: 'company_roles' })
+    dispatch({ type: 'field_confirmed', field: 'market' })
+    if (state.draft.location.mode === 'radius') dispatch({ type: 'field_confirmed', field: 'radius' })
+    dispatch({ type: 'target_count_changed', targetCount: 50 })
+    dispatch({ type: 'field_confirmed', field: 'target_count' })
+    if (state.draft.channels.length === 0) dispatch({ type: 'channels_changed', channels: ['google_search', 'bing_search'] })
+    dispatch({ type: 'field_confirmed', field: 'channels' })
+  }
+
+  const confirmed = state.draft.confirmedFields
+  const nextField = guidance?.nextField ?? (!state.draft.originalInput ? null : firstMissing(confirmed))
   const ready = state.draft.originalInput && executableDraftIssues(state.draft).length === 0
 
   return <div className="guided-chat">
     <div className="conversation">
-      <div className="assistant-message"><Bot size={18} /><p>告诉我产品或行业。输入可以很短，我会逐项帮你确认。</p></div>
+      <div className="assistant-message">
+        <span className="assistant-avatar"><Bot size={16} /></span>
+        <p>告诉我产品或行业。输入可以很短，我会逐项帮你确认。</p>
+      </div>
       {!state.draft.originalInput && <button className="example-card" type="button" onClick={() => setMessage('汽车冲压件')}>
-        <span>试试这样输入</span><strong>汽车冲压件</strong><small>无需一次写完整，后续会引导选择。</small>
+        <span className="eyebrow">试试这样输入</span><strong>汽车冲压件</strong><small>无需一次写完整，后续会引导选择。</small>
       </button>}
       {state.draft.originalInput && <div className="user-message">{state.draft.originalInput}</div>}
-      {(guidance?.question || nextField === 'company_roles') && <section className="guidance-card">
-        <strong>{guidance?.question ?? '你希望寻找哪类企业？'}</strong>
+      {pending && !plan && <div className="assistant-message thinking">
+        <span className="assistant-avatar"><Bot size={16} /></span>
+        <p className="typing-dots" aria-label="AI 正在思考"><i /><i /><i /></p>
+      </div>}
+
+      {(guidance?.question || nextField === 'company_roles') && <StepCard
+        index={1}
+        done={confirmed.includes('company_roles')}
+        title={guidance?.question ?? '你希望寻找哪类企业？'}
+      >
         <ChoiceChips choices={guidance?.nextField === 'company_roles' && guidance.choices.length > 0 ? guidance.choices : roles} selected={state.draft.companyRoles} onToggle={toggleRole} />
-      </section>}
-      {state.draft.originalInput && <section className="condition-card">
-        <strong>目标市场与地图范围</strong>
+      </StepCard>}
+
+      {state.draft.originalInput && <StepCard
+        index={2}
+        done={confirmed.includes('market')}
+        title="目标市场与地图范围"
+      >
         <ChoiceChips choices={[{ value: 'global', label: '全球 Web 搜索' }, { value: 'area', label: '指定国家/地区', recommended: true }]} selected={[locationEditorOpen ? 'area' : 'global']} onToggle={(value) => {
           setLocationEditorOpen(value === 'area')
           if (value === 'global') {
@@ -151,22 +179,30 @@ export function GuidedChat({
             }
           }}
         />}
-      </section>}
-      {state.draft.originalInput && <section className="condition-card">
-        <strong>寻找多少家？</strong>
+      </StepCard>}
+
+      {state.draft.originalInput && <StepCard
+        index={3}
+        done={confirmed.includes('target_count')}
+        title="寻找多少家？"
+      >
         <ChoiceChips choices={[20, 50, 100].map((value) => ({ value: String(value), label: `${value} 家`, recommended: value === 50 }))} selected={[String(state.draft.targetCount)]} onToggle={(value) => {
           dispatch({ type: 'target_count_changed', targetCount: Number(value) })
           dispatch({ type: 'field_confirmed', field: 'target_count' })
         }} />
-      </section>}
-      {state.draft.originalInput && <section className="condition-card">
-        <strong>使用哪些搜索渠道？</strong>
+      </StepCard>}
+
+      {state.draft.originalInput && <StepCard
+        index={4}
+        done={confirmed.includes('channels')}
+        title="使用哪些搜索渠道？"
+      >
         <ChoiceChips choices={channels.map((channel) => ({
           ...channel,
           disabled: (channel.value.includes('maps') && !state.controls.mapChannelsEnabled)
             || ((channel.value === 'google_lens' || channel.value === 'bing_visual_search') && !state.controls.visualChannelsEnabled),
         }))} selected={state.draft.channels} onToggle={toggleChannel} />
-        {!state.controls.mapChannelsEnabled && <small>选择城市后才可启用地图搜索与公里范围。</small>}
+        {!state.controls.mapChannelsEnabled && <small className="step-hint">选择城市后才可启用地图搜索与公里范围。</small>}
         <ImagePicker bridge={bridge} taskId={state.taskId} images={displayImages} onChange={(next) => {
           setDisplayImages(next)
           dispatch({ type: 'images_changed', images: next.map((image) => ({
@@ -178,17 +214,47 @@ export function GuidedChat({
           })) })
           if (next.length > 0) dispatch({ type: 'field_confirmed', field: 'image' })
         }} />
-      </section>}
+      </StepCard>}
+
+      {state.draft.originalInput && !ready && !plan && <button type="button" className="quick-accept" disabled={pending} onClick={applyRecommended}>
+        <Wand2 size={15} /> 使用推荐并继续
+        <small aria-hidden="true">采购商 · {state.draft.location.mode === 'radius' ? '当前地图范围' : '全球'} · 50 家 · Google + Bing</small>
+      </button>}
+
       {error && <div role="alert" className="plan-error">{error}</div>}
       {ready && !plan && <button type="button" className="generate-plan" disabled={pending} onClick={() => void generatePlan()}>{pending ? <LoaderCircle className="spin" /> : null} 生成英文搜索计划</button>}
-      {plan && <PlanEditor plan={plan} onChange={setPlan} onConfirm={(confirmed) => onPlan(confirmed, state.draft)} />}
-      <small className="privacy-note">浏览器启动前不会访问 Google/Bing</small>
+      {plan && <PlanEditor plan={plan} onChange={setPlan} onConfirm={(confirmedPlan) => onPlan(confirmedPlan, state.draft)} />}
+      {!plan && <small className="privacy-note"><Lock size={10} /> 浏览器启动前不会访问 Google/Bing</small>}
     </div>
     <form className="composer" onSubmit={submit}>
       <textarea aria-label="客户搜索描述" value={message} onChange={(event) => setMessage(event.target.value)} placeholder="例如：汽车冲压件" />
-      <button disabled={pending || !message.trim()}>{pending ? <LoaderCircle className="spin" /> : <Send />} {state.draft.originalInput ? '补充条件' : '开始规划'}</button>
+      <div className="composer-footer">
+        <small>描述越具体，关键词越准</small>
+        <button disabled={pending || !message.trim()}>{pending ? <LoaderCircle className="spin" /> : <Send />} {state.draft.originalInput ? '补充条件' : '开始规划'}</button>
+      </div>
     </form>
   </div>
+}
+
+function StepCard({
+  index,
+  done,
+  title,
+  children,
+}: {
+  readonly index: number
+  readonly done: boolean
+  readonly title: string
+  readonly children: ReactNode
+}) {
+  return <section className={`step-card ${done ? 'done' : ''}`}>
+    <header>
+      <span className="step-index">{done ? <Check size={12} /> : index}</span>
+      <strong>{title}</strong>
+      <span className="step-state">{done ? '已确认' : '待确认'}</span>
+    </header>
+    {children}
+  </section>
 }
 
 function firstMissing(confirmed: readonly GuidedField[]): GuidedField | null {

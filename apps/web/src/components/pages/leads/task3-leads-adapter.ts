@@ -28,6 +28,7 @@ export function task3LeadToLead(value: unknown): Lead {
   const country = stringValue(company.country)
   const capturedAt = stringValue(evidence[0]?.capturedAt)
   const manuallyAdded = evidence.some((item) => stringValue(item.providerId) === "manual")
+  const fromDesktop = evidence.some((item) => stringValue(item.providerId) === "desktop")
 
   return {
     id: stringValue(row.id) || `task3-${stringValue(company.name)}`,
@@ -52,8 +53,8 @@ export function task3LeadToLead(value: unknown): Lead {
       priority: numberValue(scores.priority),
     },
     stage: mapStage(stringValue(row.stage)),
-    source: manuallyAdded ? "手动添加" : "搜索",
-    lastActivity: manuallyAdded ? "手动添加客户 · 刚刚" : "Task 3 真实数据入池 · 刚刚",
+    source: manuallyAdded ? "手动添加" : fromDesktop ? "桌面采集" : "搜索",
+    lastActivity: manuallyAdded ? "手动添加客户 · 刚刚" : fromDesktop ? "桌面采集入池 · 刚刚" : "Task 3 真实数据入池 · 刚刚",
     phone: stringValue(company.phone) || stringValue(contact.phone)
       ? {
         number: stringValue(company.phone) || stringValue(contact.phone),
@@ -80,7 +81,7 @@ export function task3LeadToLead(value: unknown): Lead {
     timeline: [
       {
         date: capturedAt.slice(5, 10) || "今天",
-        text: manuallyAdded ? "手动添加客户入池" : "Task 3 真实数据搜索入池",
+        text: manuallyAdded ? "手动添加客户入池" : fromDesktop ? "桌面采集入池" : "Task 3 真实数据搜索入池",
         current: true,
       },
       ...evidence.slice(0, 2).map((item) => ({

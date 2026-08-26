@@ -61,6 +61,8 @@ import {
 export interface EmailRuntimeEnv extends EmailServerEnv, InboundAiEnv, DevelopmentActorEnv {
   IMAP_SYNC_INTERVAL_SECONDS?: string
   WHATSAPP_WORKER_HEARTBEAT_STALE_AFTER_MS?: number
+  INBOX_AUTONOMOUS_REPLY?: string
+  AGENT_POLICY_DIR?: string
 }
 
 export interface EmailRuntimeOptions {
@@ -209,9 +211,8 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
       }).catch(() => undefined)
     }
     // Trust-mode ("不审核"): auto-follow-up on accepted replies, holding key nodes for a human.
-    console.error(`[auto-reply] gate autonomous=${isAutonomousReplyEnabled(env)} status=${result.status} conv=${"conversationId" in result ? result.conversationId : "-"} service=${Boolean(outboundContext.conversationService)}`)
     if (
-      isAutonomousReplyEnabled(env)
+      isAutonomousReplyEnabled(env as Record<string, string | undefined>)
       && result.status === "accepted"
       && "conversationId" in result
       && result.conversationId
@@ -223,7 +224,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
         message: messageInput.message,
         inboundRepository,
         conversationService: outboundContext.conversationService,
-        env,
+        env: env as typeof env & Record<string, string | undefined>,
         log: (message) => console.error(message),
       }).catch((error) => console.error("[auto-reply] error", (error as Error)?.message))
     }

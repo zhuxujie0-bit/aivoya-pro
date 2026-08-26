@@ -5,6 +5,9 @@ import type { CandidateRepository } from '../storage/candidate-repository.js'
 import type { TaskRepository } from '../storage/task-repository.js'
 import { createSurfaceRegistry } from '../surfaces/surface-registry.js'
 import { SurfaceRunner } from '../surfaces/surface-runner.js'
+import { betterDisplayName, looksLikeGarbageName } from '../extraction/company-name.js'
+import { regionFromCountryName } from '../extraction/contact-extractor.js'
+import { isExcludedHost, looksLikeListicle } from '../extraction/official-site-ranker.js'
 import type { SourceCandidate } from '../surfaces/surface-adapter.js'
 import { SiteEnricher } from '../extraction/site-enricher.js'
 import { decideDuplicate } from '../extraction/deduplicator.js'
@@ -22,6 +25,11 @@ export class CollectionOrchestrator {
     private readonly candidates: CandidateRepository,
     private readonly telemetry?: DesktopTelemetry,
     private readonly aiClean?: (candidate: LeadCandidatePayload) => Promise<LeadCandidatePayload>,
+    // 行业相关性判定：域名黑名单拦不住“是真公司但不是目标行业”的混入（如律所写行业报告）。
+    private readonly judgeRelevance?: (
+      candidate: LeadCandidatePayload,
+      target: { product: string; roles: readonly string[] },
+    ) => Promise<{ kind: string } | null>,
   ) {}
 
   state() {
@@ -146,7 +154,7 @@ export class CollectionOrchestrator {
   }
 
   private async persistCandidates(plan: SearchPlan, values: readonly SourceCandidate[]): Promise<void> {
-    for (const value of values) {
+    for (const value of values.filter(isCompanyLikeResult)) {
       const incoming = candidatePayload(plan, value)
       const existing = this.candidates.listByTask(plan.id)
       const duplicate = existing.find(({ candidate }) => decideDuplicate(candidate, incoming).kind === 'auto_merge')
@@ -165,15 +173,33 @@ export class CollectionOrchestrator {
   private async enrichCandidates(plan: SearchPlan): Promise<void> {
     if (this.#runner?.state().status !== 'completed') return
     const enricher = new SiteEnricher(this.browser)
+    // 目标国家给电话解析兜底：官网是 .com 时推不出 ccTLD，用它解析国内写法。
+    const regionHint = regionFromCountryName(
+      plan.location.mode === 'global' ? undefined : plan.location.country,
+    )
+    const dropped = new Map<string, number>()
     for (const stored of this.candidates.listByTask(plan.id)) {
       if (this.tasks.get(plan.id)?.status !== 'running') return
       // 单个候选的增强失败（页面异常、数据超限等）不应让整个任务失败。
       try {
-        const result = await enricher.enrich(stored.candidate)
+        const result = await enricher.enrich(stored.candidate, regionHint)
         let enriched = result.candidate
         // 可选的 AI 清洗（配置了 DeepSeek Key 时）：规范公司名、生成业务简介。
         if (this.aiClean) {
           try { enriched = await this.aiClean(enriched) } catch { /* AI 清洗失败不影响主流程 */ }
+        }
+        // 行业相关性判定放在富化与 AI 清洗之后：此时才有简介和证据可供判断。
+        // 判定失败返回 null，按“无法判定”保留——宁可放过，不可错杀。
+        if (this.judgeRelevance) {
+          const verdict = await this.judgeRelevance(enriched, {
+            product: plan.originalInput,
+            roles: plan.companyRoles,
+          }).catch(() => null)
+          if (verdict && verdict.kind !== 'target') {
+            this.candidates.remove(stored.candidate.candidateId)
+            dropped.set(verdict.kind, (dropped.get(verdict.kind) ?? 0) + 1)
+            continue
+          }
         }
         this.candidates.replaceCandidate({
           ...enriched,
@@ -186,17 +212,24 @@ export class CollectionOrchestrator {
         console.warn('[enrich] candidate failed', stored.candidate.candidateId, error instanceof Error ? error.message.slice(0, 200) : error)
       }
     }
+    if (dropped.size > 0) {
+      const summary = [...dropped].map(([kind, count]) => `${kind}=${count}`).join(' ')
+      // 与存量清洗保持一致的可见性：丢弃了什么必须让用户看得到，不能静默。
+      console.log(`[relevance] dropped ${[...dropped.values()].reduce((a, b) => a + b, 0)} off-target candidates (${summary})`)
+    }
+
   }
 }
 
-function mergeCandidates(left: LeadCandidatePayload, right: LeadCandidatePayload): LeadCandidatePayload {
+export function mergeCandidates(left: LeadCandidatePayload, right: LeadCandidatePayload): LeadCandidatePayload {
   const contacts = [...left.contacts]
   for (const contact of right.contacts) {
     if (!contacts.some(({ kind, normalizedValue }) => kind === contact.kind && normalizedValue === contact.normalizedValue)) contacts.push(contact)
   }
   return {
     ...left,
-    displayName: left.displayName,
+    // 此前无条件保留首次采到的名字，导致 "About us" 这类占位名永远无法被后来更可靠的来源修正。
+    displayName: betterDisplayName(left.displayName, [right.displayName]),
     primaryDomain: left.primaryDomain ?? right.primaryDomain,
     websiteUrl: left.websiteUrl ?? right.websiteUrl,
     contacts,
@@ -273,6 +306,22 @@ function deterministicUuid(value: string): string {
   hex[12] = '4'
   hex[16] = ['8', '9', 'a', 'b'][Number.parseInt(hex[16]!, 16) % 4]!
   return `${hex.slice(0, 8).join('')}-${hex.slice(8, 12).join('')}-${hex.slice(12, 16).join('')}-${hex.slice(16, 20).join('')}-${hex.slice(20).join('')}`
+}
+
+// 搜索结果里混着社媒主页、维基条目、B2B 目录和“Top 14 厂商”这类榜单页——它们讲的是公司，
+// 本身不是公司。此前排除名单只作用在“要不要当官网去爬”，收候选这一步毫无过滤，
+// 于是 au.linkedin.com、ensun.io 这些照样占着候选名额。
+function isCompanyLikeResult(candidate: SourceCandidate): boolean {
+  // 地图商家的 websiteUrl 是 google.com/maps/place/…，真实官网要等详情面板读出来。
+  // 排除名单含 google.*，若不豁免会把所有地图候选全部误杀。
+  if (candidate.websiteUrl && /\/maps\/place\//iu.test(candidate.websiteUrl)) return true
+  if (candidate.websiteUrl && isExcludedHost(candidate.websiteUrl)) return false
+  // 搜索引擎结果页顶部的类型标签（Web / News / Maps / Images / Videos / Forums /
+  // Shopping / AI Mode）会被整排采成“企业”。它们的共同特征是：名字是占位词，且没有官网。
+  // 名字是占位词但**有**官网的情况要保留——那是真企业，只是链接文字写着 "Website"，
+  // 名字会在爬完官网后被更可靠的来源修正。
+  if (!candidate.websiteUrl && looksLikeGarbageName(candidate.name)) return false
+  return !looksLikeListicle(candidate.name)
 }
 
 // 地图候选的 websiteUrl 是 Google/Bing 地图详情页，不是企业官网。

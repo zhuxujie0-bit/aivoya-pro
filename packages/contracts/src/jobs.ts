@@ -7,6 +7,10 @@ import {
   CONTENT_ASSET_WORKFLOW_JOB_TYPE,
   contentAssetWorkflowJobResultSchema,
 } from './content-asset-workflow.js'
+import {
+  FIND_CUSTOMERS_JOB_TYPE,
+  findCustomersJobResultSchema,
+} from './find-customers-job.js'
 
 export const jobTypeSchema = z.enum([
   'system.test.echo.v1',
@@ -15,6 +19,7 @@ export const jobTypeSchema = z.enum([
   'buyer.discovery.v1',
   'agent.xiwei.v1',
   CONTENT_ASSET_WORKFLOW_JOB_TYPE,
+  FIND_CUSTOMERS_JOB_TYPE,
 ])
 export const jobStatusSchema = z.enum([
   'ACCEPTED', 'QUEUED', 'RUNNING', 'SUCCEEDED', 'DEAD', 'CANCELLED', 'BLOCKED',
@@ -100,6 +105,11 @@ export const jobViewSchema = z.discriminatedUnion('type', [
     ...jobViewBase,
     type: z.literal(CONTENT_ASSET_WORKFLOW_JOB_TYPE),
     result: contentAssetWorkflowJobResultSchema.nullable(),
+  }).strict(),
+  z.object({
+    ...jobViewBase,
+    type: z.literal(FIND_CUSTOMERS_JOB_TYPE),
+    result: findCustomersJobResultSchema.nullable(),
   }).strict(),
 ])
 export type JobView = z.infer<typeof jobViewSchema>

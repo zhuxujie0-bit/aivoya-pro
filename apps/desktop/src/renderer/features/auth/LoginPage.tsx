@@ -48,6 +48,11 @@ export function LoginPage({ auth, onSignedIn }: LoginPageProps) {
         <span className="eyebrow">LEAD COLLECTOR</span>
         <h1>把公开市场线索，<br />带回你的客户库。</h1>
         <p>可见的 Google / Bing 采集流程，逐条保留来源，确认后再导入 Aivoya。</p>
+        <ul className="login-points">
+          <li>采集过程在真实浏览器中可见，可随时接管</li>
+          <li>每个联系方式都保留来源页面与证据</li>
+          <li>人工审核后才写入客户库，不产生脏数据</li>
+        </ul>
       </div>
       <small>Windows · macOS</small>
     </section>

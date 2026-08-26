@@ -1,4 +1,5 @@
 import type { LeadCandidatePayload } from '@aivoya/contracts'
+import { looksLikeGarbageName } from './company-name.js'
 
 export interface AiCleanResult {
   readonly displayName?: string | undefined
@@ -68,8 +69,4 @@ export function applyAiClean(candidate: LeadCandidatePayload, clean: AiCleanResu
   if (clean.description && !candidate.description) next.description = clean.description
   if (clean.displayName && looksLikeGarbageName(candidate.displayName)) next.displayName = clean.displayName
   return next
-}
-
-function looksLikeGarbageName(name: string): boolean {
-  return /^(startseite|home|首页|主页|index)$/iu.test(name.trim()) || name.trim().length < 2
 }

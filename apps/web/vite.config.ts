@@ -33,6 +33,8 @@ import { createMediaRuntime, isMediaApiPath } from "./src/server/aivo-media-runt
 import { createPrismaMediaRepository } from "./src/server/aivo-media-prisma-repository"
 import { createProductAnalysisRuntime, isProductAnalysisApiPath } from "./src/server/product-analysis-runtime"
 import { createGrowthRunRuntime, isGrowthRunApiPath } from "./src/server/growth-run-runtime"
+import { createWebsiteBackfillRuntime, isWebsiteBackfillApiPath } from "./src/server/website-backfill-runtime"
+import { createDesktopLeadSyncRuntime, isDesktopLeadSyncApiPath, startDesktopLeadSyncPoll } from "./src/server/desktop-lead-sync-runtime"
 import { PRODUCTS } from "./src/data/mock"
 import {
   createAuthenticatedActorResolver,
@@ -119,6 +121,10 @@ export function createAuthProxyConfig(
     // campaigns keep an empty base and stay on the web embedded server.
     "/api/v1/content-assets": { target },
     "/api/v1/uploads": { target },
+    // Canonical find-customers agent-run enqueue/poll lives on the API (3355). The SPA /
+    // growth-run worker bridge call it with a relative or 3355-absolute base; proxy the
+    // relative path here so browser-originated calls reach the canonical DB.
+    "/api/v1/agent-runs": { target },
   }
 }
 
@@ -135,6 +141,7 @@ export function createEmailRuntimeEnv(
     OPENAI_BASE_URL: env.OPENAI_BASE_URL,
     IMAP_SYNC_INTERVAL_SECONDS: env.IMAP_SYNC_INTERVAL_SECONDS,
     INBOX_AUTONOMOUS_REPLY: env.INBOX_AUTONOMOUS_REPLY,
+    AGENT_POLICY_DIR: env.AGENT_POLICY_DIR,
     WHATSAPP_WORKER_HEARTBEAT_STALE_AFTER_MS: heartbeat.heartbeatStaleAfterMs,
     NODE_ENV: nodeEnv,
     DEVELOPMENT_TENANT_ID: env.DEVELOPMENT_TENANT_ID ?? (nodeEnv === "production" ? undefined : "default"),
@@ -206,11 +213,36 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
       OPENAI_API_KEY: env.OPENAI_API_KEY,
       OPENAI_MODEL: env.OPENAI_MODEL,
       OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+      // Canonical worker-chain API base. Decoupled from AIVO_API_BASE_URL (which the
+      // media provider points at the remote AIVO service). Prefer a dedicated override,
+      // else default to the local canonical API. Never falls back to the remote AIVO host.
+      AIVO_API_BASE_URL:
+        env.WORKER_CANONICAL_API_BASE_URL ?? "http://127.0.0.1:3355",
+      WORKER_FIND_CUSTOMERS: env.WORKER_FIND_CUSTOMERS,
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
   const crmRuntime = createCrmRuntime()
-  const campaignRuntime = createCampaignRuntime({ env, prisma: webPrismaClient })
+  const campaignRuntime = createCampaignRuntime({ env, prisma: webPrismaClient, actorResolver: createRuntimeActorResolver(env, mode) })
+  const websiteBackfillRuntime = createWebsiteBackfillRuntime({
+    prisma: webPrismaClient,
+    env: {
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      OPENAI_MODEL: env.OPENAI_MODEL,
+      OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+      PROSPEO_API_KEY: env.PROSPEO_API_KEY,
+      PROSPEO_BASE_URL: env.PROSPEO_BASE_URL,
+    },
+  })
+  // Desktop→web lead sync: reads canonical desktop_leads (CANONICAL_DATABASE_URL) and upserts them into
+  // the web customer pool. The env subset carries the canonical DB URL + poll config.
+  const desktopSyncEnv = {
+    CANONICAL_DATABASE_URL: env.CANONICAL_DATABASE_URL,
+    DESKTOP_LEAD_SYNC_ENABLED: env.DESKTOP_LEAD_SYNC_ENABLED,
+    DESKTOP_LEAD_SYNC_INTERVAL_SECONDS: env.DESKTOP_LEAD_SYNC_INTERVAL_SECONDS,
+    DESKTOP_LEAD_SYNC_TENANTS: env.DESKTOP_LEAD_SYNC_TENANTS,
+  }
+  const desktopLeadSyncRuntime = createDesktopLeadSyncRuntime({ env: desktopSyncEnv })
   const actorResolver = createRuntimeActorResolver(env, mode)
   let emailRuntime: EmailRuntime | undefined
   let emailRuntimeStarted = false
@@ -256,6 +288,10 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
           ? productAnalysisRuntime
         : isGrowthRunApiPath(pathname)
           ? growthRunRuntime
+        : isWebsiteBackfillApiPath(pathname)
+          ? websiteBackfillRuntime
+        : isDesktopLeadSyncApiPath(pathname)
+          ? desktopLeadSyncRuntime
         : isCrmRuntimePath(pathname)
           ? crmRuntime
         : isEmailApiPath(pathname)
@@ -309,16 +345,20 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
   return {
     name: "aivoya-buyer-intelligence-api",
     configureServer(server) {
+      const desktopSyncPoll = startDesktopLeadSyncPoll(desktopSyncEnv, (message) => server.config.logger.info(message))
       server.httpServer?.once("close", () => {
         if (emailRuntimeStarted) void emailRuntime?.stop()
         if (linkedinRuntimeStarted) void linkedinRuntime.stop()
+        desktopSyncPoll?.stop()
       })
       server.middlewares.use(middleware)
     },
     configurePreviewServer(server) {
+      const desktopSyncPoll = startDesktopLeadSyncPoll(desktopSyncEnv, (message) => server.config.logger.info(message))
       server.httpServer?.once("close", () => {
         if (emailRuntimeStarted) void emailRuntime?.stop()
         if (linkedinRuntimeStarted) void linkedinRuntime.stop()
+        desktopSyncPoll?.stop()
       })
       server.middlewares.use(middleware)
     },
@@ -350,6 +390,7 @@ export function createSearchLeadsRuntimeOptions(
       IMPORTYETI_SEARCH_CREDIT_COST: env.IMPORTYETI_SEARCH_CREDIT_COST,
       LEAD_SEARCH_PROVIDER: env.LEAD_SEARCH_PROVIDER,
       OUTSCRAPER_API_KEY: env.OUTSCRAPER_API_KEY,
+      COMPANY_DISCOVERY_PROVIDER: env.COMPANY_DISCOVERY_PROVIDER,
       LEAD_ENRICHMENT_PROVIDER: env.LEAD_ENRICHMENT_PROVIDER,
       APOLLO_API_KEY: env.APOLLO_API_KEY,
       APOLLO_ENABLE_PERSON_ENRICHMENT: env.APOLLO_ENABLE_PERSON_ENRICHMENT,
@@ -360,11 +401,6 @@ export function createSearchLeadsRuntimeOptions(
       OPENAI_API_KEY: env.OPENAI_API_KEY,
       OPENAI_MODEL: env.OPENAI_MODEL,
       OPENAI_BASE_URL: env.OPENAI_BASE_URL,
-      SEARCH_ORCHESTRATION_V2_SHADOW: env.SEARCH_ORCHESTRATION_V2_SHADOW,
-      SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS: env.SEARCH_ORCHESTRATION_V2_ALL_PROVIDERS,
-      SEARCH_ORCHESTRATION_V2_TELEMETRY: env.SEARCH_ORCHESTRATION_V2_TELEMETRY,
-      SEARCH_ORCHESTRATION_V2_WORKER_URL: env.SEARCH_ORCHESTRATION_V2_WORKER_URL,
-      SEARCH_ORCHESTRATION_V2_WORKER_TOKEN: env.SEARCH_ORCHESTRATION_V2_WORKER_TOKEN,
       ...actorEnv,
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,

@@ -54,7 +54,7 @@ export class DesktopAuthService {
     let passwordMatches = false
     try {
       passwordMatches = await argon2.verify(
-        identity?.credential_hash ?? invalidCredentialHash,
+        identity?.password_hash ?? invalidCredentialHash,
         input.password,
         { type: argon2.argon2id } as never,
       )

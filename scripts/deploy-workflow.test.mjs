@@ -15,6 +15,8 @@ test('production workflow deploys main through the protected VPS environment', (
   assert.equal(workflow.concurrency['cancel-in-progress'], false)
   assert.equal(deploy.environment, 'VPS_HOST')
   assert.equal(deploy.env.PUPPETEER_SKIP_DOWNLOAD, '1')
+  assert.equal(deploy.env.ELECTRON_SKIP_BINARY_DOWNLOAD, '1')
+  assert.equal(deploy.env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD, '1')
 })
 
 test('validation completes before the exact commit is uploaded and deployed', () => {
@@ -63,4 +65,18 @@ test('validation completes before the exact commit is uploaded and deployed', ()
   })
   assert.doesNotMatch(deployment.run, /git archive|deploy-production\.sh/u)
   assert.doesNotMatch(commands, /set -x/u)
+})
+
+test('the desktop client never reaches the production server', () => {
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  assert.match(deployment.run, /--exclude='\.\/apps\/desktop'/u)
+
+  // The desktop app is distributed as signed mac/windows installers by
+  // desktop-release.yml. It must stay out of the root build fanout so an
+  // Electron build failure can never block a backend deployment.
+  const desktop = JSON.parse(
+    readFileSync(new URL('../apps/desktop/package.json', import.meta.url), 'utf8'),
+  )
+  assert.equal(desktop.scripts.build, undefined)
+  assert.equal(typeof desktop.scripts['build:app'], 'string')
 })

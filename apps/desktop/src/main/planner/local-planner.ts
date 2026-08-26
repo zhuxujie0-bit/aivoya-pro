@@ -37,32 +37,57 @@ function locationText(draft: TaskDraft): string {
   return ''
 }
 
-export function localGeneratePlan(request: GenerateSearchPlanRequest): SearchPlan {
+const IMAGE_SURFACES = new Set(['google_lens', 'bing_visual_search'])
+const MAX_TASKS = 72
+
+// englishQueries 由 query-generator 用 AI 生成（准确行业术语 + 近义词 + 商业意图词）。
+// 拿不到时回落到用户原始输入——退化但不阻塞采集。
+export function localGeneratePlan(
+  request: GenerateSearchPlanRequest,
+  englishQueries?: readonly string[],
+): SearchPlan {
   const { draft } = request
   // 地图选点已有精确坐标，地名不再拼进查询词（地址文本会污染搜索，如 "Mosquito Killer 3372"）。
   const hasCenter = draft.location.mode === 'radius' && draft.location.center !== undefined
   const suffix = hasCenter ? '' : locationText(draft)
-  const query = suffix ? `${draft.originalInput} ${suffix}` : draft.originalInput
+  const base = englishQueries && englishQueries.length > 0 ? [...englishQueries] : [draft.originalInput]
+  const queries = base.map((query) => (suffix ? `${query} ${suffix}` : query))
+  // 目标数量在多条检索式之间平摊，避免 N 条查询各取 targetCount 造成 N 倍抓取量。
+  const perQueryLimit = Math.max(1, Math.ceil(draft.targetCount / queries.length))
+
+  const tasks = draft.channels.flatMap((surface) => {
+    // 以图搜图靠图片而非文字命中，多条检索式没有意义，保持单任务。
+    if (IMAGE_SURFACES.has(surface)) {
+      return [{
+        id: randomUUID(),
+        surface,
+        englishQuery: queries[0]!,
+        resultLimit: draft.targetCount,
+        imageAssetIds: draft.images.map((image) => image.localAssetId),
+        enabled: true,
+        status: 'draft' as const,
+      }]
+    }
+    return queries.map((englishQuery) => ({
+      id: randomUUID(),
+      surface,
+      englishQuery,
+      resultLimit: perQueryLimit,
+      imageAssetIds: [] as string[],
+      enabled: true,
+      status: 'draft' as const,
+    }))
+  }).slice(0, MAX_TASKS)
+
   return {
     id: request.planId ?? randomUUID(),
     originalInput: draft.originalInput,
-    translatedIntent: draft.originalInput,
+    translatedIntent: queries[0] ?? draft.originalInput,
     companyRoles: draft.companyRoles.length > 0 ? draft.companyRoles : ['buyer'],
     exclusions: draft.exclusions,
     location: draft.location,
     targetCount: draft.targetCount,
     images: draft.images,
-    tasks: draft.channels.map((surface) => ({
-      id: randomUUID(),
-      surface,
-      englishQuery: query,
-      resultLimit: draft.targetCount,
-      // 以图搜图渠道必须挂载图片资产，上传时才找得到文件。
-      imageAssetIds: surface === 'google_lens' || surface === 'bing_visual_search'
-        ? draft.images.map((image) => image.localAssetId)
-        : [],
-      enabled: true,
-      status: 'draft' as const,
-    })),
+    tasks,
   }
 }

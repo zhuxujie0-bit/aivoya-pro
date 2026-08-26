@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
   ArrowDownRight, ArrowUpRight, Building2, CalendarClock, Clipboard, Database, ExternalLink, Facebook, FileSearch,
-  Globe, Instagram, Lightbulb, Linkedin, Mail, MailCheck, Minus, Music2, Search, Send, Share2, ShieldCheck, Ship,
+  Globe, Instagram, Lightbulb, Linkedin, Mail, MailCheck, Minus, Music2, Search, Send, ShieldCheck, Ship,
   Truck, Twitter, Users, Youtube, type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -85,7 +85,6 @@ export function CompanyDrawer({
   onAddLead,
   onCreateCampaignDraft,
   loadTradeDetail,
-  onEnrichSocials,
   footer,
 }: CompanyDrawerProps) {
   const navigate = useNavigate()
@@ -101,41 +100,34 @@ export function CompanyDrawer({
   const [tradeDetail, setTradeDetail] = useState<CompanyTradeDetailDto | null>(null)
   const [tradeDetailState, setTradeDetailState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
   const [enrichedSocials, setEnrichedSocials] = useState<CompanySocialLinksDto | null>(null)
-  const [enrichingSocials, setEnrichingSocials] = useState(false)
+  const [dbSocials, setDbSocials] = useState<CompanySocialLinksDto | null>(null)
   const profile = customer ? profiles[customer.id] : null
   const dossier = customer ? dossiers?.[customer.id] : undefined
   const websiteUrl = profile ? normalizeExternalUrl(profile.website) : null
   const linkedinContact = profile?.contacts.find((c) => c.channel === 'linkedin')
   const linkedinContactUrl = linkedinContact ? extractLinkedInUrl(linkedinContact.value) : null
   const tradeSlug = profile?.importYetiSlug
-  // Newly-enriched links override the profile's; both display in 公司画像.
-  const mergedSocials = { ...profile?.socials, ...(enrichedSocials ?? {}) } as CompanySocialLinksDto
+  // Newly-enriched links override the profile's; DB socials (authoritative) sit in between.
+  const mergedSocials = { ...profile?.socials, ...(dbSocials ?? {}), ...(enrichedSocials ?? {}) } as CompanySocialLinksDto
   const socialDomain = profile ? (normalizeExternalUrl(profile.website) ? new URL(normalizeExternalUrl(profile.website)!).hostname.replace(/^www\./, '') : '') : ''
 
   // Reset per-open enrichment state when switching companies.
   useEffect(() => {
     setEnrichedSocials(null)
-    setEnrichingSocials(false)
   }, [customer?.id])
 
-  const handleEnrichSocials = async () => {
-    if (!customer || !onEnrichSocials || !socialDomain) return
-    setEnrichingSocials(true)
-    try {
-      const socials = await onEnrichSocials({ domain: socialDomain, name: customer.company })
-      const found = socials && Object.values(socials).some(Boolean)
-      setEnrichedSocials(socials ?? {})
-      if (found) {
-        toast.success('社媒已补全并保存', { description: `${customer.company} 的社媒主页已抓取并写入数据库（消耗 1 次 Outscraper 额度）` })
-      } else {
-        toast.info('未找到公开社媒主页', { description: `已消耗 1 次 Outscraper 额度，但该公司网站未检索到社媒链接` })
-      }
-    } catch (error) {
-      toast.error('社媒补全失败', { description: error instanceof Error ? error.message : '请稍后重试' })
-    } finally {
-      setEnrichingSocials(false)
-    }
-  }
+  // Social icons reflect the database directly: read this company's stored social links by domain
+  // whenever the drawer opens. Present → highlighted/clickable; absent → dimmed (no 补全 needed).
+  useEffect(() => {
+    setDbSocials(null)
+    if (!open || !socialDomain) return
+    let cancelled = false
+    fetch(`/api/v1/companies/social-links?domain=${encodeURIComponent(socialDomain)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (!cancelled && d?.socialLinks) setDbSocials(d.socialLinks as CompanySocialLinksDto) })
+      .catch(() => undefined)
+    return () => { cancelled = true }
+  }, [open, socialDomain, customer?.id])
 
   // Lazy: only spend an ImportYeti credit when a buyer card is actually opened.
   useEffect(() => {
@@ -426,37 +418,6 @@ export function CompanyDrawer({
                       <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{profile.website}</span>
                     )}
                   </span>
-                  {SOCIAL_CHANNELS.map(({ key, label, Icon }) => {
-                    const link = mergedSocials[key as keyof CompanySocialLinksDto]
-                    const href = link ? normalizeExternalUrl(link) : null
-                    if (!href) return null
-                    return (
-                      <a
-                        key={key}
-                        href={href}
-                        target="_blank"
-                        rel="noreferrer"
-                        aria-label={`打开 ${customer.company} 的 ${label} 主页`}
-                        className="inline-flex items-center gap-1 rounded bg-sand-100 px-1.5 py-0.5 text-[11px] text-sand-600 transition-colors duration-fast hover:bg-pine-50 hover:text-pine-700"
-                      >
-                        <Icon size={11} />
-                        {label}
-                        <ExternalLink size={9} />
-                      </a>
-                    )
-                  })}
-                  {onEnrichSocials && socialDomain && (
-                    <button
-                      type="button"
-                      disabled={enrichingSocials}
-                      onClick={handleEnrichSocials}
-                      title="通过 Outscraper 抓取该公司网站的社媒主页（消耗 1 次额度，结果写入数据库）"
-                      className="inline-flex cursor-pointer items-center gap-1 rounded border border-dashed border-sand-300 px-1.5 py-0.5 text-[11px] text-sand-500 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <Share2 size={11} />
-                      {enrichingSocials ? '补全中…' : '补全社媒'}
-                    </button>
-                  )}
                   <span className="inline-flex items-center gap-1.5">
                     <Building2 size={13} className="text-sand-400" />
                     {profile.city}
@@ -468,6 +429,35 @@ export function CompanyDrawer({
                   <span>
                     年营收 <span className="font-mono text-sand-800">{profile.revenue}</span>
                   </span>
+                </div>
+                {/* 第二行：社媒图标 — 数据库有则高亮可点，无则暗置不可点（不需要手动补全） */}
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  {SOCIAL_CHANNELS.map(({ key, label, Icon }) => {
+                    const link = mergedSocials[key as keyof CompanySocialLinksDto]
+                    const href = link ? normalizeExternalUrl(link) : null
+                    return href ? (
+                      <a
+                        key={key}
+                        href={href}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={label}
+                        aria-label={`${customer.company} · ${label}`}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-full bg-pine-50 text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
+                      >
+                        <Icon size={14} />
+                      </a>
+                    ) : (
+                      <span
+                        key={key}
+                        title={`${label}（数据库未收录）`}
+                        aria-disabled="true"
+                        className="inline-flex h-7 w-7 cursor-not-allowed items-center justify-center rounded-full bg-sand-50 text-sand-300"
+                      >
+                        <Icon size={14} />
+                      </span>
+                    )
+                  })}
                 </div>
                 <p className="mt-2.5 text-body text-sand-700">{profile.intro}</p>
                 <div className="mt-2.5 flex flex-wrap gap-1.5">

@@ -15,6 +15,7 @@ export interface SearchLeadsServerEnv {
   LEAD_SEARCH_PROVIDER?: string
   OUTSCRAPER_API_KEY?: string
   OUTSCRAPER_CONTACTS_ENRICHMENT?: string
+  COMPANY_DISCOVERY_PROVIDER?: string
   LEAD_ENRICHMENT_PROVIDER?: string
   APOLLO_API_KEY?: string
   APOLLO_ENABLE_PERSON_ENRICHMENT?: string
@@ -32,7 +33,7 @@ export interface SearchLeadsServerEnv {
 
 export type SearchLeadsFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
-const SEARCH_CACHE_VERSION = "task3-provider-chain-v3"
+const SEARCH_CACHE_VERSION = "task3-provider-chain-v4-enriched"
 const MANUAL_CUSTOMER_LICENSE = "User provided business contact; tenant is responsible for source permission."
 
 export interface SearchLeadsServerContext {
@@ -48,6 +49,15 @@ export type LeadStage = "new" | "verified" | "qualified" | "in_campaign" | "disq
 export type VerificationStatus = "verified" | "risky" | "undeliverable" | "unknown"
 export type SourceMode = "mock" | "live" | "manual" | "cached"
 
+export interface SearchIcp {
+  industryKeywords?: string[]
+  countries?: string[]
+  personTitles?: string[]
+  seniorities?: string[]
+  employeeRanges?: string[]
+  departments?: string[]
+}
+
 export interface SearchJobInput {
   query: string
   limit: number
@@ -55,6 +65,10 @@ export interface SearchJobInput {
   radiusMiles?: number
   country?: string
   buyerType?: string
+  /** "discovery" returns company-only results fast (skips per-company contact/email/AI enrichment). */
+  detailLevel?: "discovery" | "full"
+  /** Ideal-customer-profile filters (extracted from the query) — drives Apollo People discovery. */
+  icp?: SearchIcp
 }
 
 type CompanyCandidate = Omit<CompanyRecord, "id" | "createdAt" | "updatedAt" | "sourceIds">
@@ -202,7 +216,8 @@ export interface SearchLeadResult {
   scores: LeadScores
   evidence: LeadEvidence[]
   matchReasons: string[]
-  intelligence: LeadIntelligence
+  /** Present for full-detail results; omitted for fast discovery-only results. */
+  intelligence?: LeadIntelligence
   verification: {
     phone: VerificationStatus
     email: VerificationStatus
@@ -796,6 +811,10 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
   const parsed = await parseSearchJobInput(request)
   if (!parsed.ok) return jsonResponse({ ok: false, error: parsed.error }, 400)
 
+  // Preprocess Chinese/natural-language queries into English industry terms + a country, so
+  // discovery matches real companies instead of falling back to generic mega-corps.
+  parsed.input = await normalizeSearchInputWithAI(parsed.input, context)
+
   const idempotencyKey = cleanString(request.headers.get("Idempotency-Key")) || `search:${stableHash(JSON.stringify(parsed.input))}`
   const existingJobId = await context.repository.getJobIdByIdempotencyKey(idempotencyKey)
   if (existingJobId) {
@@ -844,6 +863,42 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     const processDiscovery = async (currentDiscovery: typeof discovery): Promise<void> => {
       for (const candidate of currentDiscovery.companies) {
         if (shouldSkipCompanyCandidate(candidate, parsed.input)) continue
+        // Discovery-only mode: persist the company and return it immediately, skipping the
+        // expensive per-company contact/email/AI enrichment. This is what the buyer-discovery
+        // fan-out (猎影) uses to aggregate ~100 real companies quickly and cheaply.
+        if (parsed.input.detailLevel === "discovery") {
+          const companyResult = await context.repository.upsertCompany({
+            ...candidate,
+            sourceIds: [currentDiscovery.source.id],
+          })
+          if (processedCompanyIds.has(companyResult.company.id)) continue
+          processedCompanyIds.add(companyResult.company.id)
+          const scores = scoreLeadCandidate({ company: companyResult.company, contact: undefined, evidence: [] })
+          // Auto-persist every discovered company into the lead pool (线索池) so found customers
+          // are durably saved and visible even without later enrichment stages.
+          const leadResult = await context.repository.upsertLead({
+            companyId: companyResult.company.id,
+            stage: "new",
+            sourceIds: [currentDiscovery.source.id],
+            evidenceIds: [],
+            scores,
+            verificationStatus: "unknown",
+          }).catch(() => undefined)
+          results.push({
+            id: `result-${stableHash(`${jobId}:${companyResult.company.id}:company`)}`,
+            company: companyResult.company,
+            ...(leadResult?.lead ? { lead: leadResult.lead } : {}),
+            scores,
+            evidence: [],
+            matchReasons: scores.reasons,
+            verification: {
+              phone: companyResult.company.phone ? "risky" : "unknown",
+              email: "unknown",
+              reverseEvidence: currentDiscovery.source.providerId === "importyeti" ? "verified" : "risky",
+            },
+          })
+          continue
+        }
         const resultSourceIds = [currentDiscovery.source.id]
         const verification = currentDiscovery.source.providerId === "outscraper"
           ? {}
@@ -1423,23 +1478,134 @@ class SearchLeadProviderError extends Error {
   }
 }
 
-function createCompanyDiscoveryProvider(context: SearchLeadsServerContext, input: SearchJobInput) {
-  const leadProvider = normalizeProviderName(context.env.LEAD_SEARCH_PROVIDER, "mock")
-  if (shouldPreferLocalBusinessSearch(input) && leadProvider === "outscraper") {
-    return createOutscraperProvider(context)
+// Preprocess a raw (often Chinese) find-customers query into English industry terms, a country, and
+// a structured ICP (target decision-maker titles/seniority, employee ranges, industries, countries),
+// so Apollo People discovery can target the right buyers precisely. English queries that already
+// carry a country AND run in discovery-mode (the 猎影 fan-out) skip this — no added latency.
+async function normalizeSearchInputWithAI(input: SearchJobInput, context: SearchLeadsServerContext): Promise<SearchJobInput> {
+  const apiKey = cleanString(context.env.OPENAI_API_KEY)
+  if (!apiKey || !context.fetch) return input
+  const hasNonAscii = [...`${input.query} ${input.buyerType ?? ""}`].some((ch) => ch.charCodeAt(0) > 127)
+  if (!hasNonAscii && input.country && input.detailLevel === "discovery") return input // 猎影 fan-out fast-path
+
+  const baseUrl = (cleanString(context.env.OPENAI_BASE_URL) || "https://api.openai.com").replace(/\/+$/u, "")
+  const model = cleanString(context.env.OPENAI_MODEL) || "gpt-4o"
+  const system = "你是 B2B 采购检索助手。把用户的自然语言找客户需求（可能是中文）解析成结构化的公司/决策人检索条件。只输出 JSON："
+    + "{\"query\":简洁英文行业检索词,\"country\":主要目标国家英文名或''(城市→其所属国家,如芝加哥→United States),"
+    + "\"industryKeywords\":[英文行业关键词...],\"countries\":[所有目标国家英文名...],"
+    + "\"personTitles\":[目标决策人英文职位,如'Purchasing Manager','Procurement Director','Head of Sourcing'(仅当需求提到采购/决策人角色时)],"
+    + "\"seniorities\":[取自 owner,founder,c_suite,partner,vp,head,director,manager,senior 的值],"
+    + "\"employeeRanges\":[Apollo 员工区间字符串,取自 '1,10','11,50','51,200','201,500','501,1000','1001,5000','5001,10000','10001'],"
+    + "\"departments\":[如 operations,purchasing,supply_chain]}。未提到的用空数组或''。禁止出现中文。"
+  const user = `原始需求：${input.query}${input.location ? `\n地点：${input.location}` : ""}${input.country ? `\n国家：${input.country}` : ""}`
+  try {
+    const response = await context.fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model,
+        max_completion_tokens: 600,
+        response_format: { type: "json_object" },
+        messages: [{ role: "system", content: system }, { role: "user", content: user }],
+      }),
+    })
+    if (!response.ok) return input
+    const payload = await safeJson(response) as { choices?: { message?: { content?: string } }[] }
+    const content = payload.choices?.[0]?.message?.content
+    if (!content) return input
+    const obj = recordValue(JSON.parse(content))
+    const strArr = (v: unknown): string[] => Array.isArray(v) ? v.map(cleanString).filter((x): x is string => Boolean(x)).slice(0, 12) : []
+    const englishQuery = cleanString(obj.query)
+    const country = cleanString(obj.country)
+    const icp: SearchIcp = {
+      industryKeywords: strArr(obj.industryKeywords),
+      countries: strArr(obj.countries),
+      personTitles: strArr(obj.personTitles),
+      seniorities: strArr(obj.seniorities),
+      employeeRanges: strArr(obj.employeeRanges),
+      departments: strArr(obj.departments),
+    }
+    const hasIcp = Object.values(icp).some((a) => a && a.length > 0)
+    return {
+      ...input,
+      query: englishQuery && /[A-Za-z]/u.test(englishQuery) ? englishQuery : input.query,
+      country: input.country || country || icp.countries?.[0] || undefined,
+      buyerType: input.buyerType && [...input.buyerType].some((ch) => ch.charCodeAt(0) > 127) ? undefined : input.buyerType,
+      icp: hasIcp ? icp : input.icp,
+    }
+  } catch {
+    return input
   }
-  const provider = normalizeProviderName(context.env.TRADE_DATA_PROVIDER, "")
-  if (provider === "importyeti" || (!provider && cleanString(context.env.IMPORTYETI_API_KEY))) {
-    return createImportYetiCompanyProvider(context)
-  }
-  return createOutscraperProvider(context)
 }
 
-function shouldPreferLocalBusinessSearch(input: SearchJobInput): boolean {
-  const country = normalizeName(input.country ?? "")
-  if (country && !countriesMatch(country, "united states")) return true
-  const searchText = normalizeName([input.query, input.buyerType, input.location].filter(Boolean).join(" "))
-  return /\b(laundromat|laundromats|laundry|restaurant|restaurants|contractor|contractors|clinic|clinics|salon|salons|retailer|retailers|store|stores|shop|shops|local|nearby|owners?|under\s+\d+\s+employees?)\b/.test(searchText)
+function createCompanyDiscoveryProvider(context: SearchLeadsServerContext, input: SearchJobInput) {
+  const discoveryProvider = normalizeProviderName(context.env.COMPANY_DISCOVERY_PROVIDER, "")
+  const apolloKey = cleanString(context.env.APOLLO_API_KEY)
+  const outscraperKey = cleanString(context.env.OUTSCRAPER_API_KEY)
+  const leadProvider = normalizeProviderName(context.env.LEAD_SEARCH_PROVIDER, "mock")
+  // Apollo People search (free) targets companies that HAVE the ICP's decision-maker role; otherwise
+  // Apollo org search returns companies by industry.
+  const hasBuyerIcp = Boolean(input.icp && ((input.icp.personTitles?.length ?? 0) > 0 || (input.icp.seniorities?.length ?? 0) > 0))
+  const apollo = () => hasBuyerIcp ? createApolloPeopleDiscoveryProvider(context) : createApolloCompanyDiscoveryProvider(context)
+
+  // Explicit single-provider override.
+  if (discoveryProvider === "apollo") return apollo()
+  if (discoveryProvider === "apollo-people") return createApolloPeopleDiscoveryProvider(context)
+  if (discoveryProvider === "outscraper") return createOutscraperProvider(context)
+  if (discoveryProvider === "importyeti") return createImportYetiCompanyProvider(context)
+
+  // Default: run Apollo (B2B companies + decision-makers) AND Outscraper (local/SMB via Google Maps)
+  // in PARALLEL and merge+dedupe — no intent routing; every search draws from both sources.
+  const subs: DiscoverySubProvider[] = []
+  if (apolloKey) subs.push(apollo())
+  // Outscraper (Google Maps, paid) runs only for user-facing FULL searches — NOT the 猎影 discovery
+  // fan-out (detailLevel="discovery"), which already aggregates ~100 real buyers from free Apollo.
+  // This conserves the Outscraper balance while still giving manual searches both sources.
+  if (outscraperKey && leadProvider === "outscraper" && input.detailLevel !== "discovery") subs.push(createOutscraperProvider(context))
+  if (subs.length === 0) {
+    if (cleanString(context.env.IMPORTYETI_API_KEY)) return createImportYetiCompanyProvider(context)
+    return createOutscraperProvider(context)
+  }
+  if (subs.length === 1) return subs[0]
+  return createParallelDiscoveryProvider(subs)
+}
+
+interface DiscoverySubProvider {
+  search(input: SearchJobInput, jobId: string): Promise<{ companies: CompanyCandidate[]; source: SearchSource; usage: ProviderUsageEntry }>
+}
+
+// Runs several discovery providers concurrently and merges their companies (dedupe by domain, else
+// normalized name). Tolerant: one provider failing doesn't fail the search; only if ALL fail do we
+// rethrow. Returns the first successful provider's source as representative, with credits summed.
+function createParallelDiscoveryProvider(subs: DiscoverySubProvider[]): DiscoverySubProvider {
+  return {
+    async search(input, jobId) {
+      const settled = await Promise.allSettled(subs.map((p) => p.search(input, jobId)))
+      const seen = new Set<string>()
+      const companies: CompanyCandidate[] = []
+      let source: SearchSource | undefined
+      let usage: ProviderUsageEntry | undefined
+      let credits = 0
+      const errors: unknown[] = []
+      for (const result of settled) {
+        if (result.status === "rejected") { errors.push(result.reason); continue }
+        if (!source) { source = result.value.source; usage = result.value.usage }
+        credits += result.value.usage?.credits ?? 0
+        for (const candidate of result.value.companies) {
+          const key = candidate.domain || candidate.normalizedName
+          if (!key || seen.has(key)) continue
+          seen.add(key)
+          companies.push(candidate)
+        }
+      }
+      if (!source || !usage) {
+        const providerErr = errors.find((e) => e instanceof SearchLeadProviderError)
+        if (providerErr instanceof SearchLeadProviderError) throw providerErr
+        throw new SearchLeadProviderError(providerError("discovery", "provider_unavailable", "All discovery providers failed.", true))
+      }
+      return { companies: companies.slice(0, input.limit), source, usage: { ...usage, credits } }
+    },
+  }
 }
 
 function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
@@ -1501,6 +1667,244 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
       }
     },
   }
+}
+
+function createApolloCompanyDiscoveryProvider(context: SearchLeadsServerContext) {
+  return {
+    async search(input: SearchJobInput, jobId: string): Promise<{
+      companies: CompanyCandidate[]
+      source: SearchSource
+      usage: ProviderUsageEntry
+    }> {
+      const apiKey = cleanString(context.env.APOLLO_API_KEY)
+      if (!apiKey) throw new SearchLeadProviderError(providerError("apollo", "missing_config", "Apollo API key is required for company discovery.", false))
+      if (!context.fetch) throw new SearchLeadProviderError(providerError("apollo", "provider_unavailable", "No server-side fetch implementation is available.", true))
+
+      const body: Record<string, unknown> = {
+        page: 1,
+        per_page: clampInt(input.limit, 1, 100),
+        q_organization_keyword_tags: apolloDiscoveryKeywordTags(input),
+      }
+      const location = apolloDiscoveryLocation(input.country)
+      if (location) body.organization_locations = [location]
+
+      const call = async (payloadBody: Record<string, unknown>) => {
+        const res = await context.fetch!("https://api.apollo.io/api/v1/mixed_companies/search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Accept": "application/json", "x-api-key": apiKey },
+          body: JSON.stringify(payloadBody),
+        })
+        captureApolloUsage(res, context.now())
+        const parsed = await safeJson(res)
+        if (!res.ok) throw new SearchLeadProviderError(providerError("apollo", categoryForStatus(res.status), `Apollo company search returned HTTP ${res.status}.`, retryableStatus(res.status), res.status, readRequestId(res) ?? undefined))
+        return { res, parsed }
+      }
+
+      let { res: response, parsed: payload } = await call(body)
+      let companies = normalizeApolloCompanies(payload)
+      // A curated keyword tag may not exist for this term → 0 hits. Fall back to broad free-text
+      // search so a valid-looking industry term still returns real companies instead of nothing.
+      if (companies.length === 0) {
+        const fallbackBody: Record<string, unknown> = {
+          page: 1,
+          per_page: clampInt(input.limit, 1, 100),
+          q_keywords: apolloDiscoveryKeywordTags(input).join(" ") || input.query.trim(),
+        }
+        if (location) fallbackBody.organization_locations = [location]
+        const fb = await call(fallbackBody)
+        response = fb.res
+        payload = fb.parsed
+        companies = normalizeApolloCompanies(payload)
+      }
+      const requestId = readRequestId(response) ?? `apollo-companies-${stableHash(`${jobId}:${input.query}:${input.country ?? ""}`)}`
+
+      const source: SearchSource = {
+        id: `source-${stableHash(`${jobId}:apollo-companies:${requestId}`)}`,
+        providerId: "apollo",
+        operation: "organization_search",
+        mode: "live",
+        status: "completed",
+        capturedAt: context.now(),
+        requestId,
+        license: "Apollo organization search response; use according to provider terms.",
+      }
+      return {
+        companies: companies.slice(0, input.limit),
+        source,
+        usage: usageEntry({
+          providerId: "apollo",
+          operation: "organization_search",
+          status: "completed",
+          totalCallCount: 1,
+          newCallCount: 1,
+          cachedCallCount: 0,
+          credits: 0,
+          requestId,
+          searchJobId: jobId,
+          now: context.now(),
+        }),
+      }
+    },
+  }
+}
+
+// Apollo matches organizations by loose keyword tags. Strip only role-suffix filler
+// (distributor/supplier/manufacturer/…) and keep the industry nouns (automotive/metal/stamping/…)
+// so the tag stays meaningful; the provider free-text-falls-back when a tag isn't curated.
+function apolloDiscoveryKeywordTags(input: SearchJobInput): string[] {
+  const stop = new Set(["precision", "distributor", "distributors", "supplier", "suppliers", "manufacturer", "manufacturers", "manufacturing", "importer", "importers", "exporter", "exporters", "wholesaler", "wholesalers", "vendor", "vendors", "company", "companies", "the", "and", "for", "of", "a"])
+  const words = (input.query || "").toLowerCase().split(/[^a-z0-9]+/u).filter((w) => w && !stop.has(w))
+  const core = words.slice(0, 4).join(" ").trim()
+  const tags = [core || input.query.trim()]
+  const buyerType = cleanString(input.buyerType)
+  if (buyerType) tags.push(buyerType)
+  return uniqueStrings(tags.filter(Boolean)).slice(0, 3)
+}
+
+function apolloDiscoveryLocation(country: string | undefined): string | undefined {
+  const value = cleanString(country)
+  if (!value) return undefined
+  return value
+}
+
+function normalizeApolloCompanies(payload: unknown): CompanyCandidate[] {
+  const root = recordValue(payload)
+  const rawOrgs = [
+    ...(Array.isArray(root.organizations) ? root.organizations : []),
+    ...(Array.isArray(root.accounts) ? root.accounts : []),
+  ]
+  return rawOrgs
+    .map((raw) => {
+      const row = recordValue(raw)
+      const name = firstString(row, ["name", "organization_name"])
+      const website = firstString(row, ["website_url", "primary_domain", "domain"])
+      const phoneObj = recordValue(row.primary_phone)
+      return {
+        name,
+        normalizedName: normalizeName(name),
+        domain: normalizeDomain(website),
+        website: normalizeUrl(website),
+        phone: firstString(row, ["phone", "sanitized_phone"]) || firstString(phoneObj, ["number", "sanitized_number"]) || undefined,
+        address: firstString(row, ["street_address", "raw_address"]) || undefined,
+        country: firstString(row, ["country", "organization_country"]) || undefined,
+        state: firstString(row, ["state"]) || undefined,
+        city: firstString(row, ["city"]) || undefined,
+        category: firstString(row, ["industry"]) || undefined,
+        industry: firstString(row, ["industry"]) || undefined,
+        employees: numberValue(row.estimated_num_employees),
+        foundedYear: numberValue(row.founded_year),
+        description: firstString(row, ["short_description"]) || undefined,
+      } satisfies CompanyCandidate
+    })
+    .filter((company) => company.name)
+    .filter((company) => !APOLLO_JUNK_NAMES.has(company.normalizedName))
+}
+
+// Broad free-text fallback occasionally surfaces mega-caps unrelated to the industry query.
+const APOLLO_JUNK_NAMES = new Set(["google", "facebook", "meta", "linkedin", "amazon", "microsoft", "apple", "youtube", "instagram", "twitter", "tiktok", "alibaba", "indeed", "yelp"])
+
+const APOLLO_DEFAULT_BUYER_TITLES = ["Purchasing Manager", "Procurement Manager", "Sourcing Manager", "Supply Chain Manager", "Head of Purchasing", "Procurement Director", "Buyer"]
+
+// Apollo People search (mixed_people/api_search) is FREE (counts against the request rate limit, not
+// email credits) and lets us target companies by ICP: decision-maker titles + seniority + country +
+// employee range + industry. We dedupe each person's organization into a company candidate — so the
+// result is "companies that have the target buyer role", far more precise than keyword org-search.
+function createApolloPeopleDiscoveryProvider(context: SearchLeadsServerContext) {
+  return {
+    async search(input: SearchJobInput, jobId: string): Promise<{
+      companies: CompanyCandidate[]
+      source: SearchSource
+      usage: ProviderUsageEntry
+    }> {
+      const apiKey = cleanString(context.env.APOLLO_API_KEY)
+      if (!apiKey) throw new SearchLeadProviderError(providerError("apollo", "missing_config", "Apollo API key is required for people discovery.", false))
+      if (!context.fetch) throw new SearchLeadProviderError(providerError("apollo", "provider_unavailable", "No server-side fetch implementation is available.", true))
+      const icp = input.icp ?? {}
+
+      const body: Record<string, unknown> = {
+        page: 1,
+        per_page: clampInt(input.limit, 1, 100),
+        person_titles: icp.personTitles?.length ? icp.personTitles : APOLLO_DEFAULT_BUYER_TITLES,
+      }
+      if (icp.seniorities?.length) body.person_seniorities = icp.seniorities
+      const locations = icp.countries?.length ? icp.countries : (input.country ? [input.country] : [])
+      if (locations.length) body.organization_locations = locations
+      if (icp.employeeRanges?.length) body.organization_num_employees_ranges = icp.employeeRanges
+      const industry = icp.industryKeywords?.length ? icp.industryKeywords : apolloDiscoveryKeywordTags(input)
+      if (industry.length) body.q_organization_keyword_tags = industry
+
+      const response = await context.fetch("https://api.apollo.io/api/v1/mixed_people/api_search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Accept": "application/json", "x-api-key": apiKey },
+        body: JSON.stringify(body),
+      })
+      const requestId = readRequestId(response) ?? `apollo-people-${stableHash(`${jobId}:${input.query}`)}`
+      captureApolloUsage(response, context.now())
+      const payload = await safeJson(response)
+      if (!response.ok) throw new SearchLeadProviderError(providerError("apollo", categoryForStatus(response.status), `Apollo people search returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId))
+
+      const source: SearchSource = {
+        id: `source-${stableHash(`${jobId}:apollo-people:${requestId}`)}`,
+        providerId: "apollo",
+        operation: "people_search",
+        mode: "live",
+        status: "completed",
+        capturedAt: context.now(),
+        requestId,
+        license: "Apollo people search response; use according to provider terms.",
+      }
+      return {
+        companies: normalizeApolloPeopleCompanies(payload).slice(0, input.limit),
+        source,
+        usage: usageEntry({
+          providerId: "apollo",
+          operation: "people_search",
+          status: "completed",
+          totalCallCount: 1,
+          newCallCount: 1,
+          cachedCallCount: 0,
+          credits: 0,
+          requestId,
+          searchJobId: jobId,
+          now: context.now(),
+        }),
+      }
+    },
+  }
+}
+
+// Dedupe each matched person's organization into a distinct company candidate.
+function normalizeApolloPeopleCompanies(payload: unknown): CompanyCandidate[] {
+  const root = recordValue(payload)
+  const people = Array.isArray(root.people) ? root.people : Array.isArray(root.contacts) ? root.contacts : []
+  const byKey = new Map<string, CompanyCandidate>()
+  for (const raw of people) {
+    const person = recordValue(raw)
+    const org = recordValue(person.organization)
+    const name = firstString(org, ["name", "organization_name"])
+    if (!name || APOLLO_JUNK_NAMES.has(normalizeName(name))) continue
+    const website = firstString(org, ["website_url", "primary_domain", "domain"])
+    const phoneObj = recordValue(org.primary_phone)
+    const role = firstString(person, ["title"])
+    const candidate: CompanyCandidate = {
+      name,
+      normalizedName: normalizeName(name),
+      domain: normalizeDomain(website),
+      website: normalizeUrl(website),
+      phone: firstString(org, ["phone", "sanitized_phone"]) || firstString(phoneObj, ["number", "sanitized_number"]) || undefined,
+      country: firstString(org, ["country", "organization_country"]) || undefined,
+      state: firstString(org, ["state"]) || undefined,
+      city: firstString(org, ["city"]) || undefined,
+      category: firstString(org, ["industry"]) || undefined,
+      industry: firstString(org, ["industry"]) || undefined,
+      employees: numberValue(org.estimated_num_employees),
+      // Capture that a target decision-maker role exists at this company (the reason it matched).
+      description: role ? `采购决策人角色：${role}` : undefined,
+    }
+    const key = candidate.domain || candidate.normalizedName
+    if (!byKey.has(key)) byKey.set(key, candidate)
+  }
+  return [...byKey.values()]
 }
 
 function createOutscraperProvider(context: SearchLeadsServerContext) {
@@ -2961,6 +3365,7 @@ function parseSearchJobInputResult(value: unknown): { ok: true; input: SearchJob
       radiusMiles: numberValue(body.radiusMiles),
       country: cleanString(body.country),
       buyerType: cleanString(body.buyerType),
+      detailLevel: cleanString(body.detailLevel) === "discovery" ? "discovery" : undefined,
     },
   }
 }

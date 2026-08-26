@@ -1,0 +1,19 @@
+{
+  "schema_version": "feishu-autonomous-inbox-send/v1",
+  "enabled": true,
+  "allowedChannels": ["email"],
+  "quietHours": null,
+  "dailyCapPerConversation": 20,
+  "dailyCapPerTenant": 500,
+  "minDelaySeconds": 0,
+  "idempotencyKeyTemplate": "auto:{conversationId}:{uid}",
+  "_notes": {
+    "enabled": "总开关(拾节层)；false 则起草与审核照常但不外发(相当于全部挂起)。注意还有环境变量 INBOX_AUTONOMOUS_REPLY 作为更上层的主开关。",
+    "allowedChannels": "允许自动外发的渠道；目前仅 email。",
+    "quietHours": "静默时段则挂起不发。null=不启用。示例 { \"start\": 22, \"end\": 8, \"tz\": \"Asia/Shanghai\" } 表示当地 22:00~次日 08:00 不自动发。start<end 为同日区间，start>end 为跨夜区间。",
+    "dailyCapPerConversation": "单个会话当日 outgoing 消息数上限，超出则挂起(防单会话刷屏)。",
+    "dailyCapPerTenant": "整个租户当日 outgoing 消息总数上限(含人工回复与活动外发)，作为防跑飞的全局背压阀；超出则挂起自动回复。",
+    "minDelaySeconds": "发送前最小延迟秒数(拟人化)；0=立即。",
+    "idempotencyKeyTemplate": "幂等键模板，占位符 {conversationId} {uid}。"
+  }
+}

@@ -80,6 +80,16 @@ export class CandidateRepository {
     return this.upsertSourceCandidate(stored.taskId, value)
   }
 
+  // 行业相关性判定为“非目标”时把候选整条移除：留在库里只会污染线索池。
+  remove(candidateId: string): void {
+    this.database.transaction(() => {
+      for (const table of ['candidate_contacts', 'candidate_sources', 'candidate_evidence']) {
+        this.database.raw.prepare(`DELETE FROM ${table} WHERE candidate_id = ?`).run(candidateId)
+      }
+      this.database.raw.prepare('DELETE FROM candidates WHERE id = ?').run(candidateId)
+    })
+  }
+
   get(id: string): StoredCandidate | null {
     const row = this.database.raw.prepare('SELECT * FROM candidates WHERE id = ?').get(id) as CandidateRow | undefined
     return row ? parseCandidate(row) : null

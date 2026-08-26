@@ -27,6 +27,8 @@ export function createGrowthRunRuntime(options: GrowthRunRuntimeOptions = {}): G
       ...(env.OPENAI_API_KEY ? { OPENAI_API_KEY: env.OPENAI_API_KEY } : {}),
       ...(env.OPENAI_MODEL ? { OPENAI_MODEL: env.OPENAI_MODEL } : {}),
       ...(env.OPENAI_BASE_URL ? { OPENAI_BASE_URL: env.OPENAI_BASE_URL } : {}),
+      ...(env.WORKER_FIND_CUSTOMERS ? { WORKER_FIND_CUSTOMERS: env.WORKER_FIND_CUSTOMERS } : {}),
+      ...(env.AIVO_API_BASE_URL ? { AIVO_API_BASE_URL: env.AIVO_API_BASE_URL } : {}),
     },
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.now ? { now: options.now } : {}),

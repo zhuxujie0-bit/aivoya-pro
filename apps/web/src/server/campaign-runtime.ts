@@ -2,7 +2,7 @@ import type { PrismaClient } from "@prisma/client"
 
 import { createPrismaClient, databaseUrlFromEnvironment } from "./db"
 import { createCampaignRepository, type CampaignRepository } from "./campaign-prisma-repository"
-import { handleCampaignApiRequest, isCampaignApiPath } from "./campaign-api"
+import { handleCampaignApiRequest } from "./campaign-api"
 import {
   createDevelopmentActorResolver,
   type ActorResolver,

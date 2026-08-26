@@ -491,6 +491,8 @@ model Tenant {
   contentAssetWorkflowArtifacts ContentAssetWorkflowArtifact[]
   contentAssetWorkflowCheckpoints ContentAssetWorkflowCheckpoint[]
   contentAssetWorkflowArtifactSources ContentAssetWorkflowArtifactSource[]
+  leads             Lead[]
+  leadImportBatches LeadImportBatch[]
 
   @@unique([id, createdById])
   @@map("tenants")
@@ -880,6 +882,7 @@ model Session {
   user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
   tenant        Tenant     @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   membership    Membership @relation(fields: [tenantId, membershipId], references: [tenantId, id], onDelete: Cascade)
+  desktopAccessTokens DesktopAccessToken[]
 
   @@index([userId, revokedAt])
   @@index([tenantId, membershipId, expiresAt])
@@ -2669,4 +2672,196 @@ model GuanlanBuyerSearchStrategyVersion {
   @@index([tenantId, marketBriefVersionId], map: "guanlan_strategies_brief_idx")
   @@index([tenantId, agentRunId, agentSkillRunId], map: "guanlan_strategies_producer_idx")
   @@map("guanlan_buyer_search_strategy_versions")
+}
+
+// ---------------------------------------------------------------------------
+// Desktop lead collector / import (additive; tables already exist in DB via
+// migration 20260812160000_desktop_lead_collector). Model + field names are
+// camelCase to match apps/api + packages/database code; @@map/@map point at
+// the real snake_case tables/columns.
+// ---------------------------------------------------------------------------
+
+enum LeadContactKind {
+  EMAIL
+  PHONE
+  CONTACT_PAGE
+  LINKEDIN
+  FACEBOOK
+  INSTAGRAM
+  YOUTUBE
+  X
+  WHATSAPP
+  TIKTOK
+  PINTEREST
+  XING
+}
+
+enum LeadImportBatchStatus {
+  PREVIEWED
+  COMPLETED
+  EXPIRED
+}
+
+model DesktopAccessToken {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tokenHash Bytes     @unique @map("token_hash")
+  sessionId String    @map("session_id") @db.Uuid
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(dbgenerated("statement_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  session   Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([sessionId, expiresAt])
+  @@map("desktop_access_tokens")
+}
+
+model Lead {
+  id                String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId          String                 @map("tenant_id") @db.Uuid
+  displayName       String                 @map("display_name") @db.VarChar(240)
+  legalName         String?                @map("legal_name") @db.VarChar(240)
+  normalizedName    String                 @map("normalized_name") @db.VarChar(240)
+  companyRoles      String[]               @default([]) @map("company_roles")
+  description       String?
+  primaryDomain     String?                @map("primary_domain") @db.VarChar(253)
+  websiteUrl        String?                @map("website_url")
+  country           String?                @db.VarChar(80)
+  region            String?                @db.VarChar(120)
+  city              String?                @db.VarChar(120)
+  address           String?
+  normalizedAddress String?                @map("normalized_address")
+  latitude          Decimal?               @db.Decimal(9, 6)
+  longitude         Decimal?               @db.Decimal(9, 6)
+  relevanceReason   String?                @map("relevance_reason")
+  confidence        Decimal                @default(0) @db.Decimal(5, 4)
+  manualFields      String[]               @default([]) @map("manual_fields")
+  createdById       String                 @map("created_by_id") @db.Uuid
+  updatedById       String                 @map("updated_by_id") @db.Uuid
+  createdAt         DateTime               @default(dbgenerated("statement_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  // @updatedAt: the DB column is NOT NULL with no default/trigger, so Prisma
+  // must populate it. The lead store never sets updatedAt in create/update
+  // data, relying on Prisma-managed timestamps (matches the other models here).
+  updatedAt         DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+  version           Int                    @default(1)
+  tenant            Tenant                 @relation(fields: [tenantId], references: [id], onUpdate: NoAction)
+  contacts          LeadContactPoint[]
+  identities        LeadExternalIdentity[]
+  sources           LeadSource[]
+  evidence          LeadEvidence[]
+
+  @@unique([tenantId, id])
+  // NOTE: the DB also has a PARTIAL unique index
+  //   UNIQUE (tenant_id, primary_domain) WHERE primary_domain IS NOT NULL
+  // Prisma cannot express partial-unique indexes. It is intentionally omitted
+  // here so `prisma generate` produces a correct client without ever trying to
+  // ALTER the real index. The constraint continues to be enforced by the DB.
+  @@index([tenantId, normalizedName])
+  @@index([tenantId, updatedAt(sort: Desc), id(sort: Desc)])
+  @@map("desktop_leads")
+}
+
+model LeadContactPoint {
+  id              String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String          @map("tenant_id") @db.Uuid
+  leadId          String          @map("lead_id") @db.Uuid
+  kind            LeadContactKind
+  value           String
+  normalizedValue String          @map("normalized_value")
+  label           String?         @db.VarChar(120)
+  createdAt       DateTime        @default(dbgenerated("statement_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  lead            Lead            @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction, map: "lead_contact_points_lead_fkey")
+
+  @@unique([tenantId, leadId, kind, normalizedValue])
+  @@index([tenantId, kind, normalizedValue])
+  @@map("lead_contact_points")
+}
+
+model LeadExternalIdentity {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  leadId     String   @map("lead_id") @db.Uuid
+  provider   String   @db.VarChar(40)
+  externalId String   @map("external_id") @db.VarChar(512)
+  createdAt  DateTime @default(dbgenerated("statement_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  lead       Lead     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction, map: "lead_external_identities_lead_fkey")
+
+  @@unique([tenantId, provider, externalId])
+  @@index([tenantId, leadId])
+  @@map("lead_external_identities")
+}
+
+model LeadSource {
+  id          String   @id @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  leadId      String   @map("lead_id") @db.Uuid
+  provider    String   @db.VarChar(40)
+  sourceUrl   String   @map("source_url")
+  query       String?  @db.VarChar(500)
+  pageTitle   String?  @map("page_title") @db.VarChar(500)
+  collectedAt DateTime @map("collected_at") @db.Timestamptz(6)
+  metadata    Json     @default("{}")
+  createdAt   DateTime @default(dbgenerated("statement_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  lead        Lead     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction, map: "desktop_lead_sources_lead_fkey")
+
+  @@unique([tenantId, id])
+  @@index([tenantId, leadId, collectedAt(sort: Desc)])
+  @@map("desktop_lead_sources")
+}
+
+model LeadEvidence {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  leadId      String   @map("lead_id") @db.Uuid
+  field       String   @db.VarChar(64)
+  value       String
+  sourceUrl   String   @map("source_url")
+  pageTitle   String   @map("page_title") @db.VarChar(500)
+  collectedAt DateTime @map("collected_at") @db.Timestamptz(6)
+  method      String   @db.VarChar(40)
+  excerpt     String   @db.VarChar(500)
+  createdAt   DateTime @default(dbgenerated("statement_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  lead        Lead     @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction, map: "desktop_lead_evidence_lead_fkey")
+
+  @@index([tenantId, leadId, field])
+  @@map("desktop_lead_evidence")
+}
+
+model LeadImportBatch {
+  id            String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String                @map("tenant_id") @db.Uuid
+  clientBatchId String                @map("client_batch_id") @db.Uuid
+  requestHash   String                @map("request_hash") @db.Char(64)
+  status        LeadImportBatchStatus @default(PREVIEWED)
+  expiresAt     DateTime              @map("expires_at") @db.Timestamptz(6)
+  completedAt   DateTime?             @map("completed_at") @db.Timestamptz(6)
+  result        Json?
+  createdById   String                @map("created_by_id") @db.Uuid
+  createdAt     DateTime              @default(dbgenerated("statement_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  tenant        Tenant                @relation(fields: [tenantId], references: [id], onUpdate: NoAction)
+  items         LeadImportItem[]
+
+  @@unique([tenantId, clientBatchId])
+  @@unique([tenantId, id])
+  @@index([tenantId, status, expiresAt])
+  @@map("lead_import_batches")
+}
+
+model LeadImportItem {
+  id              String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String          @map("tenant_id") @db.Uuid
+  batchId         String          @map("batch_id") @db.Uuid
+  candidateId     String          @map("candidate_id") @db.Uuid
+  candidate       Json
+  disposition     String          @db.VarChar(24)
+  matchLeadId     String?         @map("match_lead_id") @db.Uuid
+  conflicts       Json            @default("[]")
+  errors          Json            @default("[]")
+  committedLeadId String?         @map("committed_lead_id") @db.Uuid
+  commitResult    Json?           @map("commit_result")
+  createdAt       DateTime        @default(dbgenerated("statement_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  batch           LeadImportBatch @relation(fields: [tenantId, batchId], references: [tenantId, id], onDelete: Cascade, onUpdate: NoAction, map: "lead_import_items_batch_fkey")
+
+  @@unique([tenantId, batchId, candidateId])
+  @@index([tenantId, matchLeadId])
+  @@map("lead_import_items")
 }
