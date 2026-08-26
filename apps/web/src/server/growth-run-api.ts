@@ -26,7 +26,7 @@ const LIEYING_SEARCH_TIMEOUT_MS = 30_000
 /** 猎影多路查询上限（关键词 × 市场），避免过多 OutScraper 调用。 */
 const LIEYING_MAX_QUERIES = 15
 /** 猎影目标真实买家数量（聚合去重后）。 */
-const LIEYING_TARGET_BUYERS = 100
+const LIEYING_TARGET_BUYERS = 1000
 
 /* ============================== 类型 ============================== */
 
@@ -498,7 +498,7 @@ async function runLieyingDiscovery(input: {
     const buyers = await aggregateRealBuyers({
       fetchImpl,
       queries,
-      perQueryLimit: 40,
+      perQueryLimit: 200,
       targetTotal: LIEYING_TARGET_BUYERS,
       sessionCookie,
     })
