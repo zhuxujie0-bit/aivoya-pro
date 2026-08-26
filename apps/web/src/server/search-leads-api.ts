@@ -1048,8 +1048,13 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
       completedAt: context.now(),
     }
     await context.repository.saveJob(job, results)
-    await context.repository.saveCacheKey(cacheKey, job.id)
-    await context.repository.saveIdempotencyKey(idempotencyKey, job.id)
+    // Only cache NON-EMPTY searches. A 0-result search (transient provider blip, or one run before a
+    // relevance/location fix shipped) must stay retryable — caching it pins the browser's
+    // deterministic Idempotency-Key to a stale empty response, so re-searching returns 0 forever.
+    if (results.length > 0) {
+      await context.repository.saveCacheKey(cacheKey, job.id)
+      await context.repository.saveIdempotencyKey(idempotencyKey, job.id)
+    }
 
     return jsonResponse({ ok: true, job, results }, 201)
   } catch (error) {
