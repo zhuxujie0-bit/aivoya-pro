@@ -1680,13 +1680,21 @@ function createApolloCompanyDiscoveryProvider(context: SearchLeadsServerContext)
       if (!apiKey) throw new SearchLeadProviderError(providerError("apollo", "missing_config", "Apollo API key is required for company discovery.", false))
       if (!context.fetch) throw new SearchLeadProviderError(providerError("apollo", "provider_unavailable", "No server-side fetch implementation is available.", true))
 
-      const body: Record<string, unknown> = {
-        page: 1,
-        per_page: clampInt(input.limit, 1, 100),
-        q_organization_keyword_tags: apolloDiscoveryKeywordTags(input),
-      }
       const location = apolloDiscoveryLocation(input.country)
-      if (location) body.organization_locations = [location]
+      const tags = apolloDiscoveryKeywordTags(input)
+      // Discovery is free (rate-limited, 0 credits). Apollo per_page max = 100 and the free plan
+      // pages up to partial_results_limit (10000), so paginate to fill the requested target instead
+      // of taking only page 1 (which returns partial ~40-90 rows). Lets 猎影 / manual search pull
+      // hundreds–thousands of real companies per query.
+      const target = clampInt(input.limit, 1, 10000)
+      const maxPages = Math.min(100, Math.ceil(target / 40) + 3)
+      const buildBody = (page: number, useFallback: boolean): Record<string, unknown> => {
+        const payloadBody: Record<string, unknown> = { page, per_page: 100 }
+        if (useFallback) payloadBody.q_keywords = tags.join(" ") || input.query.trim()
+        else payloadBody.q_organization_keyword_tags = tags
+        if (location) payloadBody.organization_locations = [location]
+        return payloadBody
+      }
 
       const call = async (payloadBody: Record<string, unknown>) => {
         const res = await context.fetch!("https://api.apollo.io/api/v1/mixed_companies/search", {
@@ -1700,22 +1708,38 @@ function createApolloCompanyDiscoveryProvider(context: SearchLeadsServerContext)
         return { res, parsed }
       }
 
-      let { res: response, parsed: payload } = await call(body)
-      let companies = normalizeApolloCompanies(payload)
-      // A curated keyword tag may not exist for this term → 0 hits. Fall back to broad free-text
-      // search so a valid-looking industry term still returns real companies instead of nothing.
-      if (companies.length === 0) {
-        const fallbackBody: Record<string, unknown> = {
-          page: 1,
-          per_page: clampInt(input.limit, 1, 100),
-          q_keywords: apolloDiscoveryKeywordTags(input).join(" ") || input.query.trim(),
-        }
-        if (location) fallbackBody.organization_locations = [location]
-        const fb = await call(fallbackBody)
-        response = fb.res
-        payload = fb.parsed
-        companies = normalizeApolloCompanies(payload)
+      // Probe page 1 with curated tags; a curated tag may not exist for this term (0 hits), then
+      // fall back to broad free-text search for the whole pagination.
+      let useFallback = false
+      let latest = await call(buildBody(1, false))
+      if (normalizeApolloCompanies(latest.parsed).length === 0) {
+        useFallback = true
+        latest = await call(buildBody(1, true))
       }
+      let apiCallCount = useFallback ? 2 : 1
+      let response = latest.res
+      let payload = latest.parsed
+      const byKey = new Map<string, CompanyCandidate>()
+      const collect = (parsed: unknown): number => {
+        let added = 0
+        for (const candidate of normalizeApolloCompanies(parsed)) {
+          const key = (cleanString(candidate.domain) ?? cleanString(candidate.name) ?? "").toLowerCase()
+          if (!key || byKey.has(key)) continue
+          byKey.set(key, candidate)
+          added += 1
+        }
+        return added
+      }
+      collect(payload)
+      const totalPages = apolloTotalPages(payload)
+      for (let page = 2; byKey.size < target && page <= Math.min(maxPages, totalPages); page += 1) {
+        latest = await call(buildBody(page, useFallback))
+        apiCallCount += 1
+        response = latest.res
+        payload = latest.parsed
+        if (collect(payload) === 0) break // a page returned no new companies → pool exhausted
+      }
+      const companies = [...byKey.values()]
       const requestId = readRequestId(response) ?? `apollo-companies-${stableHash(`${jobId}:${input.query}:${input.country ?? ""}`)}`
 
       const source: SearchSource = {
@@ -1729,14 +1753,14 @@ function createApolloCompanyDiscoveryProvider(context: SearchLeadsServerContext)
         license: "Apollo organization search response; use according to provider terms.",
       }
       return {
-        companies: companies.slice(0, input.limit),
+        companies: companies.slice(0, target),
         source,
         usage: usageEntry({
           providerId: "apollo",
           operation: "organization_search",
           status: "completed",
-          totalCallCount: 1,
-          newCallCount: 1,
+          totalCallCount: apiCallCount,
+          newCallCount: apiCallCount,
           cachedCallCount: 0,
           credits: 0,
           requestId,
@@ -1765,6 +1789,13 @@ function apolloDiscoveryLocation(country: string | undefined): string | undefine
   const value = cleanString(country)
   if (!value) return undefined
   return value
+}
+
+function apolloTotalPages(payload: unknown): number {
+  const rec = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {}
+  const pag = rec.pagination && typeof rec.pagination === "object" ? (rec.pagination as Record<string, unknown>) : {}
+  const n = Number(pag.total_pages)
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1
 }
 
 function normalizeApolloCompanies(payload: unknown): CompanyCandidate[] {
@@ -3356,16 +3387,20 @@ function parseSearchJobInputResult(value: unknown): { ok: true; input: SearchJob
   const body = recordValue(value)
   const query = cleanString(body.query)
   if (!query) return { ok: false, error: providerError("task3", "validation_failed", "Search query is required.", false) }
+  const detailLevel = cleanString(body.detailLevel) === "discovery" ? "discovery" : undefined
   return {
     ok: true,
     input: {
       query,
-      limit: clampInt(numberValue(body.limit) ?? 20, 1, 100),
+      // Discovery is cheap (company-only, no per-company enrichment) so it can pull up to 1000 real
+      // companies per query via Apollo pagination. Full mode stays capped at 100 (each company runs
+      // ~24s of enrichment — a larger batch would overrun the gateway timeout).
+      limit: clampInt(numberValue(body.limit) ?? 20, 1, detailLevel === "discovery" ? 1000 : 100),
       location: cleanString(body.location),
       radiusMiles: numberValue(body.radiusMiles),
       country: cleanString(body.country),
       buyerType: cleanString(body.buyerType),
-      detailLevel: cleanString(body.detailLevel) === "discovery" ? "discovery" : undefined,
+      detailLevel,
     },
   }
 }

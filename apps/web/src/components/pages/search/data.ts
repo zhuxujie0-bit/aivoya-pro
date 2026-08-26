@@ -44,15 +44,18 @@ export function buildStrategy(query: string): SearchStrategy {
   }
 }
 
+/** Foreground discovery target — how many real companies one manual search pulls + pool-writes. */
+export const FOREGROUND_SEARCH_TARGET = 1000
+
 export function buildTask3SearchInput(query: string): Task3SearchIntentInput {
   const intent = parseSearchIntent(query)
   return {
     query: query.trim(),
-    limit: 20,
-    // Foreground search must return promptly (see foregroundSearchResultLimit): use discovery so a
-    // single browser request finds + scores + pool-writes real companies fast, instead of running
-    // ~24s/company synchronous enrichment which overruns the gateway timeout (→ non-JSON 504).
-    // Contacts/intelligence are enriched on demand from the company drawer.
+    // Discovery is company-only (no per-company enrichment) and free via Apollo pagination, so one
+    // search can pull + score + pool-write up to ~1000 real companies. Contacts/intelligence are
+    // enriched on demand from the company drawer. (Full sync enrichment ~24s/company would overrun
+    // the gateway timeout → the old "non-JSON 504" bug.)
+    limit: FOREGROUND_SEARCH_TARGET,
     detailLevel: 'discovery',
     ...(intent.location ? { location: intent.location } : {}),
     ...(intent.country ? { country: intent.country } : {}),
