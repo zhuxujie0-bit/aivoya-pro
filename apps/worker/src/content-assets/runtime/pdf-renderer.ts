@@ -52,7 +52,10 @@ export function createPuppeteerPdfRenderer(): PuppeteerPdfRenderer {
       const browser = await getBrowser()
       const page = await browser.newPage()
       try {
-        await page.setContent(html, { waitUntil: 'networkidle0', timeout: 60_000 })
+        // 'load' (not 'networkidle0'): the brochure HTML is fully self-contained (base64 data-URI
+        // images, inline CSS), so there is no real network to idle. Under a busy worker event loop /
+        // reused browser, networkidle0's 500ms-idle detection can fail to fire → 60s Navigation timeout.
+        await page.setContent(html, { waitUntil: 'load', timeout: 60_000 })
         const pdf = await page.pdf({
           format: 'A4',
           printBackground: true,
