@@ -1506,6 +1506,7 @@ async function normalizeSearchInputWithAI(input: SearchJobInput, context: Search
   const model = cleanString(context.env.OPENAI_MODEL) || "gpt-4o"
   const system = "你是 B2B 采购检索助手。把用户的自然语言找客户需求（可能是中文）解析成结构化的公司/决策人检索条件。只输出 JSON："
     + "{\"query\":简洁英文行业检索词,\"country\":主要目标国家英文名或''(城市→其所属国家,如芝加哥→United States),"
+    + "\"location\":目标城市或州/地区的英文名或''(如芝加哥→'Chicago',仅在需求明确提到城市/地区时给出,否则''),"
     + "\"industryKeywords\":[英文行业关键词...],\"countries\":[所有目标国家英文名...],"
     + "\"personTitles\":[目标决策人英文职位,如'Purchasing Manager','Procurement Director','Head of Sourcing'(仅当需求提到采购/决策人角色时)],"
     + "\"seniorities\":[取自 owner,founder,c_suite,partner,vp,head,director,manager,senior 的值],"
@@ -1531,6 +1532,7 @@ async function normalizeSearchInputWithAI(input: SearchJobInput, context: Search
     const strArr = (v: unknown): string[] => Array.isArray(v) ? v.map(cleanString).filter((x): x is string => Boolean(x)).slice(0, 12) : []
     const englishQuery = cleanString(obj.query)
     const country = cleanString(obj.country)
+    const translatedLocation = cleanString(obj.location)
     const icp: SearchIcp = {
       industryKeywords: strArr(obj.industryKeywords),
       countries: strArr(obj.countries),
@@ -1544,6 +1546,10 @@ async function normalizeSearchInputWithAI(input: SearchJobInput, context: Search
       ...input,
       query: englishQuery && /[A-Za-z]/u.test(englishQuery) ? englishQuery : input.query,
       country: input.country || country || icp.countries?.[0] || undefined,
+      // Preserve the requested city/region so it is passed to Apollo as a location filter AND matched
+      // by the post-filter — otherwise a city-scoped query ("芝加哥轮胎") searches Apollo country-wide
+      // but the post-filter demands the city → every result is dropped → 0 hits.
+      location: cleanString(input.location) || translatedLocation || undefined,
       buyerType: input.buyerType && [...input.buyerType].some((ch) => ch.charCodeAt(0) > 127) ? undefined : input.buyerType,
       icp: hasIcp ? icp : input.icp,
     }
@@ -1694,7 +1700,9 @@ function createApolloCompanyDiscoveryProvider(context: SearchLeadsServerContext)
       if (!apiKey) throw new SearchLeadProviderError(providerError("apollo", "missing_config", "Apollo API key is required for company discovery.", false))
       if (!context.fetch) throw new SearchLeadProviderError(providerError("apollo", "provider_unavailable", "No server-side fetch implementation is available.", true))
 
-      const location = apolloDiscoveryLocation(input.country)
+      // Prefer a requested city/region (e.g. "Chicago") as the Apollo location filter so a city-scoped
+      // query returns companies actually in that city; fall back to country.
+      const location = apolloDiscoveryLocation(cleanString(input.location) || input.country)
       const tags = apolloDiscoveryKeywordTags(input)
       // Discovery is free (rate-limited, 0 credits). Apollo per_page max = 100 and the free plan
       // pages up to partial_results_limit (10000), so paginate to fill the requested target instead
@@ -3669,14 +3677,15 @@ function matchesRequestedLocation(company: CompanyCandidate, input: SearchJobInp
     ["alberta", "ab"],
   ]
   const requestedState = targetStates.find(([name, abbr]) => requested.includes(name) || requested.split(" ").includes(abbr))
-  if (requestedState && !state && !address) return false
-  if (requestedState && !requestedState.some((token) => state === token || state.includes(token) || address.includes(token))) {
+  // Only reject an EXPLICIT mismatch. Apollo org-search rows often omit city/state, and when a city/
+  // region is requested it is already passed to Apollo as a location filter — so missing local fields
+  // should NOT drop the row (that dropped every result for city-scoped queries like "芝加哥轮胎").
+  if (requestedState && (state || address) && !requestedState.some((token) => state === token || state.includes(token) || address.includes(token))) {
     return false
   }
   const cityHints = ["little rock", "dallas", "los angeles", "chicago", "houston", "miami", "detroit", "philadelphia", "new york", "toronto", "vancouver", "montreal", "calgary", "ottawa"]
   const requestedCity = cityHints.find((hint) => requested.includes(hint))
-  if (requestedCity && !city && !address) return false
-  if (requestedCity && !city.includes(requestedCity) && !address.includes(requestedCity)) {
+  if (requestedCity && (city || address) && !city.includes(requestedCity) && !address.includes(requestedCity)) {
     return false
   }
   return true
