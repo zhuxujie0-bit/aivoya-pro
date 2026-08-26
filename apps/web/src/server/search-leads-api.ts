@@ -1709,10 +1709,14 @@ function createApolloCompanyDiscoveryProvider(context: SearchLeadsServerContext)
       }
 
       // Probe page 1 with curated tags; a curated tag may not exist for this term (0 hits), then
-      // fall back to broad free-text search for the whole pagination.
+      // fall back to broad free-text search. GUARD: only fall back when the keyword is clean English
+      // — a non-ASCII/empty keyword (untranslated Chinese) as q_keywords matches ~all companies
+      // (e.g. "美国轮胎" → 7.4M generic firms), which is worse than returning nothing.
+      const fallbackText = tags.join(" ") || input.query.trim()
+      const fallbackSafe = /[a-z]/iu.test(fallbackText) && ![...fallbackText].some((ch) => ch.charCodeAt(0) > 127)
       let useFallback = false
       let latest = await call(buildBody(1, false))
-      if (normalizeApolloCompanies(latest.parsed).length === 0) {
+      if (normalizeApolloCompanies(latest.parsed).length === 0 && fallbackSafe) {
         useFallback = true
         latest = await call(buildBody(1, true))
       }
@@ -1776,7 +1780,17 @@ function createApolloCompanyDiscoveryProvider(context: SearchLeadsServerContext)
 // (distributor/supplier/manufacturer/…) and keep the industry nouns (automotive/metal/stamping/…)
 // so the tag stays meaningful; the provider free-text-falls-back when a tag isn't curated.
 function apolloDiscoveryKeywordTags(input: SearchJobInput): string[] {
-  const stop = new Set(["precision", "distributor", "distributors", "supplier", "suppliers", "manufacturer", "manufacturers", "manufacturing", "importer", "importers", "exporter", "exporters", "wholesaler", "wholesalers", "vendor", "vendors", "company", "companies", "the", "and", "for", "of", "a"])
+  // Prefer AI-derived clean industry keywords (single nouns like "tires", "tire") — these map to
+  // real Apollo keyword tags. The raw query is often Chinese ("美国轮胎") or a verbose phrase
+  // ("tire suppliers and distributors in the United States") that stop-word stripping mangles into a
+  // non-existent tag ("tire in united states") → 0 hits → junk free-text fallback.
+  const icpKeywords = (input.icp?.industryKeywords ?? [])
+    .map((k) => cleanString(k))
+    .filter((k): k is string => Boolean(k))
+    // keep short, tag-like keywords (≤3 words) and drop generic location/role words
+    .filter((k) => k.split(/\s+/u).length <= 3)
+  if (icpKeywords.length > 0) return uniqueStrings(icpKeywords).slice(0, 3)
+  const stop = new Set(["precision", "distributor", "distributors", "supplier", "suppliers", "manufacturer", "manufacturers", "manufacturing", "importer", "importers", "exporter", "exporters", "wholesaler", "wholesalers", "vendor", "vendors", "company", "companies", "the", "and", "for", "of", "a", "in", "on", "at", "to", "united", "states", "usa"])
   const words = (input.query || "").toLowerCase().split(/[^a-z0-9]+/u).filter((w) => w && !stop.has(w))
   const core = words.slice(0, 4).join(" ").trim()
   const tags = [core || input.query.trim()]
