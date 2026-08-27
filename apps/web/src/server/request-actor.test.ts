@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest"
 
-import { createAuthenticatedActorResolver, createDevelopmentActorResolver } from "./request-actor"
+import { createAuthenticatedActorResolver, createDevelopmentActorResolver, tenantAutomationActor } from "./request-actor"
+
+describe("tenant automation actor", () => {
+  it("creates a production-safe, tenant-scoped sales service identity", () => {
+    expect(tenantAutomationActor("tenant-prod")).toEqual({
+      tenantId: "tenant-prod",
+      userId: "system:inbox-automation",
+      role: "sales",
+    })
+    expect(() => tenantAutomationActor(" ")).toThrow("tenantId is required")
+  })
+})
 
 describe("development request actor resolver", () => {
   it("resolves the explicitly configured non-production actor", async () => {

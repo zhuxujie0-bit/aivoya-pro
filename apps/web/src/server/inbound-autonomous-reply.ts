@@ -1,5 +1,5 @@
 import type { ParsedInboundEmail } from "./inbound-email-message"
-import { developmentActorFromEnv, type DevelopmentActorEnv, type RequestActor } from "./request-actor"
+import { type DevelopmentActorEnv, type RequestActor, tenantAutomationActor } from "./request-actor"
 import { prisma as defaultPrisma } from "./db"
 import { INBOX_AUTONOMOUS_REPLY_FLAG, getFeatureFlag } from "./tenant-feature-flag-repository"
 import { loadInboxPolicies } from "./agents/agent-policy-loader"
@@ -88,7 +88,7 @@ export async function maybeAutonomousReply(input: {
 }): Promise<AutonomousReplyOutcome> {
   const log = input.log ?? (() => undefined)
   const now = (input.now ?? (() => new Date()))()
-  const actor = developmentActorFromEnv({ ...input.env, DEVELOPMENT_TENANT_ID: input.tenantId })
+  const actor = tenantAutomationActor(input.tenantId)
 
   const conversation = await input.inboundRepository.findLiveConversation(actor, input.conversationId)
   if (!conversation || conversation.channel !== "email" || conversation.canReply === false) {

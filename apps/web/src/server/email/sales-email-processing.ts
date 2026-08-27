@@ -311,13 +311,13 @@ export async function processSalesEmail(input: {
       triggerRef: accepted.messageId ?? decision.id,
       idempotencyKey: operationKey,
       requestedAt: now(),
-    })
+    }).catch((error) => console.error("[inbound-email] score enqueue failed", safeSideEffectError(error)))
   }
   if (persisted.inserted && accepted?.leadId && accepted.draftEligible && input.draft) {
     await input.draft({
       tenantId: input.tenantId,
       conversationId: persisted.conversationId,
-    })
+    }).catch((error) => console.error("[inbound-email] advisory draft failed", safeSideEffectError(error)))
   }
 
   return persisted.inserted
@@ -335,6 +335,11 @@ export async function processSalesEmail(input: {
         decisionId: decision.id,
         conversationId: persisted.conversationId,
       }
+}
+
+function safeSideEffectError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error ?? "unknown")
+  return message.replace(/[\r\n]+/gu, " ").slice(0, 200)
 }
 
 function mailboxIdentity(input: {

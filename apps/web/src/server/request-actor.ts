@@ -55,6 +55,16 @@ export function createDevelopmentActorResolver(env: DevelopmentActorEnv): ActorR
   return { async resolve() { return actor } }
 }
 
+export function tenantAutomationActor(tenantId: string): RequestActor {
+  const normalized = tenantId.trim()
+  if (!normalized) throw new Error("tenantId is required for tenant automation")
+  return {
+    tenantId: normalized,
+    userId: "system:inbox-automation",
+    role: "sales",
+  }
+}
+
 export function developmentActorFromEnv(env: DevelopmentActorEnv): RequestActor {
   if (env.NODE_ENV === "production") {
     throw new Error("Production requires an authenticated actor resolver")

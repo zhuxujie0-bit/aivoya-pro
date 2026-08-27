@@ -41,7 +41,7 @@ import type { ChannelAccountRecord } from "./email-service"
 import type { WhatsAppConversationReplyRepository } from "./conversation-transport"
 import {
   createDevelopmentActorResolver,
-  developmentActorFromEnv,
+  tenantAutomationActor,
   type ActorResolver,
   type DevelopmentActorEnv,
 } from "./request-actor"
@@ -183,7 +183,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
       modelVersion: env.OPENAI_MODEL,
       now,
       draft: async ({ tenantId, conversationId }) => {
-        const actor = developmentActorFromEnv({ ...env, DEVELOPMENT_TENANT_ID: tenantId })
+        const actor = tenantAutomationActor(tenantId)
         let result = await generateConversationDraft({
           actor,
           conversationId,
@@ -225,15 +225,52 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
       && outboundContext.conversationService
       && (await resolveAutonomousReplyEnabled(messageInput.tenantId, env as Record<string, string | undefined>))
     ) {
-      await maybeAutonomousReply({
-        tenantId: messageInput.tenantId,
-        conversationId: result.conversationId,
-        message: messageInput.message,
-        inboundRepository,
-        conversationService: outboundContext.conversationService,
-        env: env as typeof env & Record<string, string | undefined>,
-        log: (message) => console.error(message),
-      }).catch((error) => console.error("[auto-reply] error", (error as Error)?.message))
+      try {
+        const outcome = await maybeAutonomousReply({
+          tenantId: messageInput.tenantId,
+          conversationId: result.conversationId,
+          message: messageInput.message,
+          inboundRepository,
+          conversationService: outboundContext.conversationService,
+          env: env as typeof env & Record<string, string | undefined>,
+          log: (message) => console.error(message),
+        })
+        const reason = "reason" in outcome ? outcome.reason : undefined
+        console.error("[auto-reply] outcome", {
+          tenantId: messageInput.tenantId,
+          conversationId: result.conversationId,
+          uid: messageInput.message.uid,
+          status: outcome.status,
+          reason,
+        })
+        await recordAutonomousReplyOutcome({
+          tenantId: messageInput.tenantId,
+          conversationId: result.conversationId,
+          leadId: result.leadId,
+          uid: messageInput.message.uid,
+          status: outcome.status,
+          reason,
+          now: now(),
+        }).catch(() => undefined)
+      } catch (error) {
+        const reason = safeAutomationError(error)
+        console.error("[auto-reply] outcome", {
+          tenantId: messageInput.tenantId,
+          conversationId: result.conversationId,
+          uid: messageInput.message.uid,
+          status: "error",
+          reason,
+        })
+        await recordAutonomousReplyOutcome({
+          tenantId: messageInput.tenantId,
+          conversationId: result.conversationId,
+          leadId: result.leadId,
+          uid: messageInput.message.uid,
+          status: "error",
+          reason,
+          now: now(),
+        }).catch(() => undefined)
+      }
     }
     return result
   })
@@ -443,6 +480,39 @@ export function inboundReplyCampaignRef(message: ParsedInboundEmail): CampaignMe
 // interaction event so per-campaign reply-rate metrics stay accurate. Every step
 // is defensive — a spoofed or non-matching header, a missing send, or a write
 // failure simply no-ops rather than disrupting inbound processing.
+async function recordAutonomousReplyOutcome(input: {
+  tenantId: string
+  conversationId: string
+  leadId: string | null
+  uid: string
+  status: string
+  reason?: string
+  now: Date
+}): Promise<void> {
+  if (!input.leadId) return
+  await defaultPrisma.interactionEvent.create({
+    data: {
+      tenantId: input.tenantId,
+      leadId: input.leadId,
+      channel: "system",
+      type: "note",
+      meta: {
+        automation: "autonomous-inbox",
+        conversationId: input.conversationId,
+        messageUid: input.uid,
+        status: input.status,
+        ...(input.reason ? { reason: input.reason } : {}),
+      },
+      createdAt: input.now,
+    },
+  })
+}
+
+function safeAutomationError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error ?? "unknown")
+  return message.replace(/[\r\n]+/gu, " ").slice(0, 200)
+}
+
 async function attributeInboundReplyToCampaign(input: {
   tenantId: string
   conversationId: string
