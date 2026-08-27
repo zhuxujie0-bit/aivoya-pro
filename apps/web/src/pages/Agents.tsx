@@ -12,7 +12,7 @@ import { AgentGrid } from '@/components/pages/agents/AgentGrid'
 import { TaskLog } from '@/components/pages/agents/TaskLog'
 import { ReviewQueue } from '@/components/pages/agents/ReviewQueue'
 import { AgentDrawer } from '@/components/pages/agents/AgentDrawer'
-import { REVIEW_ITEMS, type ReviewItem, type ReviewState } from '@/components/pages/agents/data'
+import { type ReviewItem, type ReviewState } from '@/components/pages/agents/data'
 import {
   approveCampaignReview,
   listCampaignReviews,
@@ -63,12 +63,11 @@ export default function Agents() {
   })
   const [realItems, setRealItems] = useState<ReviewItem[]>([])
   const realItemIds = useMemo(() => new Set(realItems.map((i) => i.id)), [realItems])
-  const [reviewStates, setReviewStates] = useState<Record<string, ReviewState>>(() =>
-    Object.fromEntries(REVIEW_ITEMS.map((i) => [i.id, 'pending' as ReviewState])),
-  )
+  const [reviewStates, setReviewStates] = useState<Record<string, ReviewState>>(() => ({}))
 
-  // 真实活动审核项在前，mock 兜底在后（保证页面永不为空）。
-  const items = useMemo<readonly ReviewItem[]>(() => [...realItems, ...REVIEW_ITEMS], [realItems])
+  // Only REAL campaign review items (per-lead pending-approval messages). No mock filler — an empty
+  // queue correctly shows the "全部内容已处理" state instead of demo clutter.
+  const items = useMemo<readonly ReviewItem[]>(() => realItems, [realItems])
 
   // 加载真实活动审核项：先取活动列表，再并发拉取各活动的待审核内容。
   const loadedRef = useRef(false)
