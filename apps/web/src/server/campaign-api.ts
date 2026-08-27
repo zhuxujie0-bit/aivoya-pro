@@ -1,4 +1,5 @@
 import type { RequestActor } from "./request-actor"
+import { EMAIL_TENANT_ID } from "./email-api"
 import type {
   AudienceMemberRecord,
   CampaignMetricsCounts,
@@ -408,7 +409,9 @@ async function handleApproveReview(
   }
 
   const result = await emailSender({
-    tenantId,
+    // The ChannelAccount + SMTP live under the email subsystem's tenant, not the campaign actor's,
+    // so resolve/send under EMAIL_TENANT_ID (the review status update stays under the actor tenant).
+    tenantId: EMAIL_TENANT_ID,
     campaignId: send.campaignId,
     leadId: send.leadId,
     email: send.email,

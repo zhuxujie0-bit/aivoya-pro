@@ -215,7 +215,11 @@ export function injectOpenTrackingPixel(
   return `${html}<img src="${src}" width="1" height="1" alt="" style="display:none" />`
 }
 
-const TENANT_ID = "default"
+// The email subsystem (channel accounts, SMTP send, IMAP sync) operates under this fixed tenant.
+// Exported so cross-runtime callers (e.g. the campaign approve→send path) resolve the SAME
+// ChannelAccount the email runtime uses, rather than the caller's own (different) tenant.
+export const EMAIL_TENANT_ID = "default"
+const TENANT_ID = EMAIL_TENANT_ID
 export function isEmailApiPath(pathname: string): boolean {
   if (pathname === "/api/v1/channel-accounts" || pathname.startsWith("/api/v1/channel-accounts/")) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/send-now$/.test(pathname)) return true
