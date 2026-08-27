@@ -416,6 +416,40 @@ export function summarizeLeadPool(
   }
 }
 
+export interface LeadPageQuery {
+  page: number
+  pageSize: 20 | 50 | 100
+  q: string
+  tab: "pool" | "all" | "pending" | "risk"
+  countries: string[]
+  stages: string[]
+  sources: string[]
+  verifications: Array<"phone" | "email" | "customs">
+  scoreBand: "all" | "high" | "mid" | "low"
+  sort: "priority" | "company"
+  dir: "asc" | "desc"
+}
+
+export interface LeadPageMetadata {
+  page: number
+  pageSize: number
+  total: number
+  totalPages: number
+  startItem: number
+  endItem: number
+}
+
+export interface LeadPageResult {
+  leads: Array<LeadRecord & {
+    company: CompanyRecord
+    contact?: ContactRecord
+    evidence: LeadEvidence[]
+    sourceCategory: "搜索" | "手动添加" | "桌面端导入" | "海外线索"
+  }>
+  page: LeadPageMetadata
+  facets: { countries: string[] }
+}
+
 export interface SearchLeadsRepository {
   getJob(id: string): Promise<SearchJobRecord | null>
   saveJob(job: SearchJobRecord, results: SearchLeadResult[]): Promise<void>
@@ -431,6 +465,7 @@ export interface SearchLeadsRepository {
   upsertLead(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">): Promise<{ lead: LeadRecord; duplicate: boolean }>
   getLead(id: string): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }) | null>
   listLeads(): Promise<Array<LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }>>
+  listLeadPage(input: LeadPageQuery): Promise<LeadPageResult>
   getLeadPoolSummary(): Promise<LeadPoolSummary>
   appendEvidence(evidence: LeadEvidence): Promise<void>
   appendUsage(entry: ProviderUsageEntry): Promise<void>
@@ -577,6 +612,30 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
     },
     async listLeads() {
       return Array.from(leads.values()).map((lead) => expandLead(lead, companies, contacts, evidence))
+    },
+    async listLeadPage(input) {
+      let items = Array.from(leads.values()).map((lead) => {
+        const expanded = expandLead(lead, companies, contacts, evidence)
+        return { ...expanded, sourceCategory: leadSourceCategory(lead.sourceIds) }
+      })
+      items = filterInMemoryLeadPage(items, input, verifications)
+      items.sort((left, right) => compareLeadPageRows(left, right, input))
+      const total = items.length
+      const totalPages = Math.max(1, Math.ceil(total / input.pageSize))
+      const page = Math.min(input.page, totalPages)
+      const start = (page - 1) * input.pageSize
+      return {
+        leads: items.slice(start, start + input.pageSize),
+        page: {
+          page,
+          pageSize: input.pageSize,
+          total,
+          totalPages,
+          startItem: total ? start + 1 : 0,
+          endItem: Math.min(start + input.pageSize, total),
+        },
+        facets: { countries: uniqueStrings(Array.from(companies.values()).map((company) => company.country ?? "").filter(Boolean)).sort() },
+      }
     },
     async getLeadPoolSummary() {
       return summarizeLeadPool(Array.from(leads.values()), companies.size, verifications)
@@ -780,6 +839,12 @@ export async function handleSearchLeadsApiRequest(
   }
   if (path === "/api/v1/search-jobs/strategy-handoff") {
     return requireMethod(request, "POST") ?? handleStrategyHandoff(request, context)
+  }
+  if (path === "/api/v1/leads/page") {
+    if (request.method !== "GET") return methodNotAllowed(["GET"])
+    const query = parseLeadPageQuery(url)
+    if (!query.ok) return jsonResponse({ ok: false, error: query.error }, 400)
+    return handleListLeadPage(query.value, context)
   }
   if (path === "/api/v1/leads") {
     if (request.method === "GET") return handleListLeads(context)
@@ -1300,6 +1365,55 @@ async function handleCompanySocialEnrich(request: Request, context: SearchLeadsS
   }
 
   return jsonResponse({ ok: true, socials: socials ?? {}, saved })
+}
+
+export function parseLeadPageQuery(url: URL): { ok: true; value: LeadPageQuery } | { ok: false; error: ProviderErrorBody } {
+  const pageRaw = url.searchParams.get("page") ?? "1"
+  const pageSizeRaw = url.searchParams.get("pageSize") ?? "20"
+  const page = Number(pageRaw)
+  const pageSize = Number(pageSizeRaw)
+  if (!Number.isInteger(page) || page < 1 || page > 100_000 || ![20, 50, 100].includes(pageSize)) {
+    return { ok: false, error: providerError("task3", "validation_failed", "分页参数无效。", false) }
+  }
+  const oneOf = <T extends string>(key: string, allowed: readonly T[], fallback: T): T | null => {
+    const value = (url.searchParams.get(key) ?? fallback) as T
+    return allowed.includes(value) ? value : null
+  }
+  const tab = oneOf("tab", ["pool", "all", "pending", "risk"] as const, "pool")
+  const scoreBand = oneOf("scoreBand", ["all", "high", "mid", "low"] as const, "all")
+  const sort = oneOf("sort", ["priority", "company"] as const, "priority")
+  const dir = oneOf("dir", ["asc", "desc"] as const, "desc")
+  const verificationValues = url.searchParams.getAll("verify")
+  if (!tab || !scoreBand || !sort || !dir || !verificationValues.every((value) => ["phone", "email", "customs"].includes(value))) {
+    return { ok: false, error: providerError("task3", "validation_failed", "线索筛选参数无效。", false) }
+  }
+  const uniqueBounded = (key: string): string[] => uniqueStrings(
+    url.searchParams.getAll(key).map((value) => value.trim()).filter(Boolean),
+  ).slice(0, 50)
+  return {
+    ok: true,
+    value: {
+      page,
+      pageSize: pageSize as LeadPageQuery["pageSize"],
+      q: (url.searchParams.get("q") ?? "").trim().slice(0, 200),
+      tab,
+      countries: uniqueBounded("country"),
+      stages: uniqueBounded("stage"),
+      sources: uniqueBounded("source"),
+      verifications: uniqueStrings(verificationValues) as LeadPageQuery["verifications"],
+      scoreBand,
+      sort,
+      dir,
+    },
+  }
+}
+
+async function handleListLeadPage(query: LeadPageQuery, context: SearchLeadsServerContext): Promise<Response> {
+  const [result, summary] = await Promise.all([
+    context.repository.listLeadPage(query),
+    context.repository.getLeadPoolSummary(),
+  ])
+  return jsonResponse({ ok: true, ...result, summary })
 }
 
 async function handleListLeads(context: SearchLeadsServerContext): Promise<Response> {
@@ -4249,6 +4363,51 @@ function unwrapRows(payload: unknown): unknown[] {
     if (values.length) return values
   }
   return []
+}
+
+function leadSourceCategory(sourceIds: readonly string[]): LeadPageResult["leads"][number]["sourceCategory"] {
+  if (sourceIds.some((id) => id.startsWith("overseas-"))) return "海外线索"
+  if (sourceIds.some((id) => id.startsWith("desktop:"))) return "桌面端导入"
+  if (sourceIds.some((id) => id.startsWith("source-manual-"))) return "手动添加"
+  return "搜索"
+}
+
+function filterInMemoryLeadPage(
+  items: LeadPageResult["leads"],
+  input: LeadPageQuery,
+  verifications: readonly VerificationResult[],
+): LeadPageResult["leads"] {
+  const stages: Record<string, LeadStage[]> = {
+    "新发现": ["new"], "已验证": ["verified", "qualified"], "已触达": ["in_campaign"],
+    "已回复": [], "询盘中": [], "成交": [], "高风险": ["disqualified"],
+  }
+  const latestReverseVerified = new Set(verifications.filter((row) => row.channel === "reverse_evidence" && row.status === "verified").map((row) => row.leadId))
+  return items.filter((lead) => {
+    const priority = lead.scores.priority
+    if (input.tab === "pending" && lead.verificationStatus === "verified") return false
+    if (input.tab === "risk" && lead.verificationStatus !== "undeliverable" && lead.stage !== "disqualified") return false
+    if (input.q && !`${lead.company.name} ${lead.contact?.fullName ?? ""} ${lead.contact?.email ?? ""}`.toLowerCase().includes(input.q.toLowerCase())) return false
+    if (input.countries.length && !input.countries.includes(lead.company.country ?? "")) return false
+    if (input.stages.length && !input.stages.some((stage) => (stages[stage] ?? []).includes(lead.stage))) return false
+    if (input.sources.length && !input.sources.includes(lead.sourceCategory)) return false
+    if (input.scoreBand === "high" && priority < 80) return false
+    if (input.scoreBand === "mid" && (priority < 60 || priority >= 80)) return false
+    if (input.scoreBand === "low" && priority >= 60) return false
+    if (input.verifications.includes("phone") && !lead.company.phone && !lead.contact?.phone) return false
+    if (input.verifications.includes("email") && lead.verificationStatus !== "verified" && lead.contact?.verificationStatus !== "verified") return false
+    if (input.verifications.includes("customs") && !latestReverseVerified.has(lead.id)) return false
+    return true
+  })
+}
+
+function compareLeadPageRows(left: LeadPageResult["leads"][number], right: LeadPageResult["leads"][number], input: LeadPageQuery): number {
+  const sign = input.dir === "asc" ? 1 : -1
+  const value = input.sort === "company"
+    ? left.company.name.localeCompare(right.company.name)
+    : left.scores.priority - right.scores.priority
+  if (value) return value * sign
+  const updated = left.updatedAt.localeCompare(right.updatedAt)
+  return updated ? -updated : left.id.localeCompare(right.id)
 }
 
 function recordValue(value: unknown): Record<string, unknown> {

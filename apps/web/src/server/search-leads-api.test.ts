@@ -5,12 +5,33 @@ import {
   createSearchLeadsServerContext,
   handleSearchLeadsApiRequest,
   ManualCustomerIdentityAmbiguityError,
+  parseLeadPageQuery,
 } from "./search-leads-api"
 import type { SaveManualCustomerInput, SearchLeadsFetch, SearchLeadsServerEnv } from "./search-leads-api"
 
 function apiRequest(path: string, init: RequestInit = {}) {
   return new Request(`https://aivoya.test${path}`, init)
 }
+
+describe("lead page query parser", () => {
+  it("parses repeated full-pool filters and server pagination", () => {
+    const result = parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?page=3&pageSize=100&q=tire&tab=pool&country=US&country=Germany&source=搜索&source=海外线索&verify=phone&verify=customs&scoreBand=high&sort=company&dir=asc"))
+    expect(result).toEqual({
+      ok: true,
+      value: {
+        page: 3, pageSize: 100, q: "tire", tab: "pool",
+        countries: ["US", "Germany"], stages: [], sources: ["搜索", "海外线索"],
+        verifications: ["phone", "customs"], scoreBand: "high", sort: "company", dir: "asc",
+      },
+    })
+  })
+
+  it("rejects unsafe page sizes and invalid filter enums", () => {
+    expect(parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?pageSize=1500")).ok).toBe(false)
+    expect(parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?sort=unknown")).ok).toBe(false)
+    expect(parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?verify=bad")).ok).toBe(false)
+  })
+})
 
 async function readJson(response: Response) {
   return response.json() as Promise<Record<string, unknown>>

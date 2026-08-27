@@ -6,13 +6,15 @@ import {
   ManualCustomerConflictError,
   ManualCustomerIdentityAmbiguityError,
   scoreLeadCandidate,
-  summarizeLeadPool,
 } from "./search-leads-api"
 import type {
   CompanyRecord,
   CompanySocialLinks,
   ContactRecord,
   LeadEvidence,
+  LeadPageQuery,
+  LeadPageResult,
+  LeadPoolSummary,
   LeadRecord,
   LeadScores,
   LeadStage,
@@ -203,35 +205,118 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return expandLeadsBatch(client, tenantId, rows)
     },
 
-    async getLeadPoolSummary() {
-      // Narrow all-tenant scans only (no company/contact/evidence expansion), so headline counts cover
-      // the full database while the visible list stays capped for latency/memory safety.
-      const [rows, companyCount, verificationRows] = await Promise.all([
-        client.lead.findMany({
-          where: { tenantId },
-          select: { id: true, stage: true, scores: true, verificationStatus: true },
-        }),
-        client.company.count({ where: { tenantId } }),
-        client.verificationResult.findMany({
-          where: { tenantId },
-          select: { leadId: true, channel: true, status: true, capturedAt: true },
-        }),
+    async listLeadPage(input) {
+      const where = leadPageWhere(tenantId, input)
+      const priority = Prisma.sql`COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0)`
+      const order = input.sort === "company"
+        ? input.dir === "asc"
+          ? Prisma.sql`c.name ASC, l."updatedAt" DESC, l.id ASC`
+          : Prisma.sql`c.name DESC, l."updatedAt" DESC, l.id ASC`
+        : input.dir === "asc"
+          ? Prisma.sql`${priority} ASC, l."updatedAt" DESC, l.id ASC`
+          : Prisma.sql`${priority} DESC, l."updatedAt" DESC, l.id ASC`
+      const offset = (input.page - 1) * input.pageSize
+      const [countRows, idRows, countryRows] = await client.$transaction([
+        client.$queryRaw<Array<{ total: bigint | number }>>(Prisma.sql`
+          SELECT COUNT(*) AS total
+          FROM "Lead" l
+          JOIN "Company" c ON c.id=l."companyId" AND c."tenantId"=l."tenantId"
+          LEFT JOIN "Contact" ct ON ct.id=l."contactId" AND ct."tenantId"=l."tenantId"
+          WHERE ${where}`),
+        client.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          SELECT l.id
+          FROM "Lead" l
+          JOIN "Company" c ON c.id=l."companyId" AND c."tenantId"=l."tenantId"
+          LEFT JOIN "Contact" ct ON ct.id=l."contactId" AND ct."tenantId"=l."tenantId"
+          WHERE ${where}
+          ORDER BY ${order}
+          LIMIT ${input.pageSize} OFFSET ${offset}`),
+        client.$queryRaw<Array<{ country: string }>>(Prisma.sql`
+          SELECT DISTINCT c.country
+          FROM "Company" c
+          WHERE c."tenantId"=${tenantId} AND COALESCE(BTRIM(c.country),'')<>''
+          ORDER BY c.country ASC`),
       ])
-      return summarizeLeadPool(
-        rows.map((row) => ({
-          id: row.id,
-          stage: parseLeadStage(row.stage),
-          scores: parseLeadScores(row.scores),
-          verificationStatus: parseVerificationStatus(row.verificationStatus),
-        })),
-        companyCount,
-        verificationRows.map((row) => ({
-          leadId: row.leadId,
-          channel: row.channel as VerificationResult["channel"],
-          status: parseVerificationStatus(row.status),
-          capturedAt: row.capturedAt.toISOString(),
-        })),
-      )
+      const total = safeCount(countRows[0]?.total)
+      const totalPages = Math.max(1, Math.ceil(total / input.pageSize))
+      const page = Math.min(input.page, totalPages)
+      // Clamp an out-of-range request to the last page. Re-run IDs only when needed.
+      const finalIdRows = page === input.page
+        ? idRows
+        : await client.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+            SELECT l.id
+            FROM "Lead" l
+            JOIN "Company" c ON c.id=l."companyId" AND c."tenantId"=l."tenantId"
+            LEFT JOIN "Contact" ct ON ct.id=l."contactId" AND ct."tenantId"=l."tenantId"
+            WHERE ${where}
+            ORDER BY ${order}
+            LIMIT ${input.pageSize} OFFSET ${(page - 1) * input.pageSize}`)
+      const rows = finalIdRows.length
+        ? await client.lead.findMany({ where: { tenantId, id: { in: finalIdRows.map((row) => row.id) } } })
+        : []
+      const expanded = await expandLeadsBatch(client, tenantId, rows)
+      const byId = new Map(expanded.map((lead) => [lead.id, lead]))
+      const leads = finalIdRows.flatMap(({ id }) => {
+        const lead = byId.get(id)
+        return lead ? [{ ...lead, sourceCategory: persistedLeadSourceCategory(lead.sourceIds) }] : []
+      })
+      const start = (page - 1) * input.pageSize
+      return {
+        leads,
+        page: {
+          page, pageSize: input.pageSize, total, totalPages,
+          startItem: total ? start + 1 : 0,
+          endItem: Math.min(start + leads.length, total),
+        },
+        facets: { countries: countryRows.map((row) => row.country) },
+      }
+    },
+
+    async getLeadPoolSummary() {
+      // Aggregate in PostgreSQL: pagination must not stream every Lead JSON row to Node just to render
+      // ten headline numbers on every page/filter change.
+      const rows = await client.$queryRaw<Array<{
+        leadCount: bigint | number
+        companyCount: bigint | number
+        pendingCount: bigint | number
+        highRiskCount: bigint | number
+        fullyVerifiedCount: bigint | number
+        verifiedLeadCount: bigint | number
+        averageCredibility: number | string | null
+        averagePriority: number | string | null
+        highPriorityCount: bigint | number
+      }>>(Prisma.sql`
+        SELECT
+          COUNT(*) AS "leadCount",
+          (SELECT COUNT(*) FROM "Company" c WHERE c."tenantId"=${tenantId}) AS "companyCount",
+          COUNT(*) FILTER (WHERE l."verificationStatus" <> 'verified' AND l."verificationStatus" <> 'undeliverable') AS "pendingCount",
+          COUNT(*) FILTER (WHERE l."verificationStatus"='undeliverable' OR l.stage='disqualified') AS "highRiskCount",
+          COUNT(*) FILTER (WHERE
+            EXISTS (SELECT 1 FROM "VerificationResult" v WHERE v."tenantId"=l."tenantId" AND v."leadId"=l.id AND v.channel='email' AND v.status='verified') AND
+            EXISTS (SELECT 1 FROM "VerificationResult" v WHERE v."tenantId"=l."tenantId" AND v."leadId"=l.id AND v.channel='phone' AND v.status='verified') AND
+            EXISTS (SELECT 1 FROM "VerificationResult" v WHERE v."tenantId"=l."tenantId" AND v."leadId"=l.id AND v.channel='reverse_evidence' AND v.status='verified')
+          ) AS "fullyVerifiedCount",
+          COUNT(*) FILTER (WHERE l."verificationStatus"='verified') AS "verifiedLeadCount",
+          AVG(COALESCE(l."currentCredibilityScore", NULLIF(l.scores->>'credibility','')::double precision, 0)) AS "averageCredibility",
+          AVG(COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0)) AS "averagePriority",
+          COUNT(*) FILTER (WHERE COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0) >= 80) AS "highPriorityCount"
+        FROM "Lead" l WHERE l."tenantId"=${tenantId}`)
+      const row = rows[0]
+      const leadCount = safeCount(row?.leadCount)
+      const fullyVerifiedCount = safeCount(row?.fullyVerifiedCount)
+      const verifiedLeadCount = safeCount(row?.verifiedLeadCount)
+      return {
+        leadCount,
+        companyCount: safeCount(row?.companyCount),
+        pendingCount: safeCount(row?.pendingCount),
+        highRiskCount: safeCount(row?.highRiskCount),
+        fullyVerifiedCount,
+        fullyVerifiedRate: leadCount ? fullyVerifiedCount * 100 / leadCount : 0,
+        verificationPassRate: leadCount ? verifiedLeadCount * 100 / leadCount : 0,
+        averageCredibility: Number(row?.averageCredibility ?? 0),
+        averagePriority: Number(row?.averagePriority ?? 0),
+        highPriorityCount: safeCount(row?.highPriorityCount),
+      } satisfies LeadPoolSummary
     },
 
     async appendEvidence(evidence) {
@@ -1013,6 +1098,58 @@ function parseLeadScores(value: unknown): LeadScores {
 
 function stringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []
+}
+
+function safeCount(value: bigint | number | undefined): number {
+  const number = typeof value === "bigint" ? Number(value) : Number(value ?? 0)
+  return Number.isSafeInteger(number) && number >= 0 ? number : 0
+}
+
+function persistedLeadSourceCategory(sourceIds: readonly string[]): LeadPageResult["leads"][number]["sourceCategory"] {
+  if (sourceIds.some((id) => id.startsWith("overseas-"))) return "海外线索"
+  if (sourceIds.some((id) => id.startsWith("desktop:"))) return "桌面端导入"
+  if (sourceIds.some((id) => id.startsWith("source-manual-"))) return "手动添加"
+  return "搜索"
+}
+
+function leadPageWhere(tenantId: string, input: LeadPageQuery): Prisma.Sql {
+  const conditions: Prisma.Sql[] = [Prisma.sql`l."tenantId"=${tenantId}`]
+  if (input.tab === "pending") conditions.push(Prisma.sql`l."verificationStatus" <> 'verified'`)
+  if (input.tab === "risk") conditions.push(Prisma.sql`(l."verificationStatus"='undeliverable' OR l.stage='disqualified')`)
+  if (input.q) {
+    const pattern = `%${input.q}%`
+    conditions.push(Prisma.sql`(c.name ILIKE ${pattern} OR COALESCE(ct."fullName",'') ILIKE ${pattern} OR COALESCE(ct.email,'') ILIKE ${pattern})`)
+  }
+  if (input.countries.length) conditions.push(Prisma.sql`c.country IN (${Prisma.join(input.countries)})`)
+  if (input.stages.length) {
+    const dbStages = uniqueStrings(input.stages.flatMap((stage) => ({
+      "新发现": ["new"], "已验证": ["verified", "qualified"], "已触达": ["in_campaign"],
+      "高风险": ["disqualified"],
+    }[stage] ?? [])))
+    conditions.push(dbStages.length ? Prisma.sql`l.stage IN (${Prisma.join(dbStages)})` : Prisma.sql`FALSE`)
+  }
+  if (input.sources.length) {
+    const predicates = input.sources.map((source) => {
+      if (source === "海外线索") return Prisma.sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(l."sourceIds"::jsonb) src WHERE src LIKE 'overseas-%')`
+      if (source === "桌面端导入") return Prisma.sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(l."sourceIds"::jsonb) src WHERE src LIKE 'desktop:%')`
+      if (source === "手动添加") return Prisma.sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(l."sourceIds"::jsonb) src WHERE src LIKE 'source-manual-%')`
+      if (source === "搜索") return Prisma.sql`NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(l."sourceIds"::jsonb) src WHERE src LIKE 'overseas-%' OR src LIKE 'desktop:%' OR src LIKE 'source-manual-%')`
+      return Prisma.sql`FALSE`
+    })
+    conditions.push(Prisma.sql`(${Prisma.join(predicates, " OR ")})`)
+  }
+  const priority = Prisma.sql`COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0)`
+  if (input.scoreBand === "high") conditions.push(Prisma.sql`${priority} >= 80`)
+  if (input.scoreBand === "mid") conditions.push(Prisma.sql`${priority} >= 60 AND ${priority} < 80`)
+  if (input.scoreBand === "low") conditions.push(Prisma.sql`${priority} < 60`)
+  if (input.verifications.includes("phone")) conditions.push(Prisma.sql`(COALESCE(BTRIM(c.phone),'')<>'' OR COALESCE(BTRIM(ct.phone),'')<>'')`)
+  if (input.verifications.includes("email")) conditions.push(Prisma.sql`(l."verificationStatus"='verified' OR ct."verificationStatus"='verified')`)
+  if (input.verifications.includes("customs")) conditions.push(Prisma.sql`EXISTS (
+    SELECT 1 FROM "VerificationResult" vr
+    WHERE vr."tenantId"=l."tenantId" AND vr."leadId"=l.id
+      AND vr.channel='reverse_evidence' AND vr.status='verified'
+  )`)
+  return Prisma.join(conditions, " AND ")
 }
 
 function storageId(tenantId: string, id: string): string {

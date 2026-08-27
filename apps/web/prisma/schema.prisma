@@ -233,6 +233,7 @@ model Lead {
   @@index([tenantId, stage])
   @@index([tenantId, createdByUserId])
   @@index([tenantId, ownerMemberId])
+  @@index([tenantId, updatedAt, id], map: "Lead_tenant_updated_id_idx")
 }
 
 model LeadEvidence {

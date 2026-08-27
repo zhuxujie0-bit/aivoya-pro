@@ -17,7 +17,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
-  ALL_COUNTRIES, ALL_SOURCES, ALL_STAGES, SCORE_BANDS,
+  ALL_SOURCES, ALL_STAGES, SCORE_BANDS,
   type Lead, type LeadStageEx, type ScoreBand,
 } from '@/components/pages/leads/leads-data'
 import { LeadsTable, type SortKey, type SortState } from '@/components/pages/leads/LeadsTable'
@@ -25,7 +25,16 @@ import { BatchBar } from '@/components/pages/leads/BatchBar'
 import { MultiSelect } from '@/components/pages/leads/MultiSelect'
 import { ImportCsvDialog } from '@/components/pages/leads/ImportCsvDialog'
 import { ManualCustomerDialog } from '@/components/pages/leads/ManualCustomerDialog'
-import { listTask3Leads, normalizeTask3ApiBaseUrl, fetchTask3CompanyTradeDetail, enrichTask3CompanySocials, type CompanyTradeDetailDto, type CompanySocialLinksDto, type LeadPoolSummaryDto } from '@/lib/search-leads/client'
+import {
+  enrichTask3CompanySocials,
+  fetchTask3CompanyTradeDetail,
+  listTask3Leads,
+  normalizeTask3ApiBaseUrl,
+  type CompanySocialLinksDto,
+  type CompanyTradeDetailDto,
+  type LeadPoolSummaryDto,
+} from '@/lib/search-leads/client'
+import { listTask3LeadPage, type LeadPageFacets } from '@/components/pages/leads/lead-page-client'
 import { task3LeadToLead, leadRecordToDisplayResult } from '@/components/pages/leads/task3-leads-adapter'
 import { CompanyDrawer } from '@/components/pages/search/CompanyDrawer'
 import {
@@ -33,10 +42,15 @@ import {
   task3DisplayResultsToProfiles,
   task3DisplayResultsToDossiers,
 } from '@/components/pages/search/task3-real-data-workflow'
-import { mergePersistedLeads, upsertPersistedLead } from '@/components/pages/leads/persisted-leads'
 import { VOYA_IMPORTED_LEAD_TOTAL, VOYA_VISIBLE_LEAD_LIMIT } from '@/components/pages/leads/voya-lead-library'
 import {
-  LEADS_PAGE_SIZE_OPTIONS, paginateItems, paginationItems, parseLeadPageSize, type LeadsPageSize,
+  LEADS_PAGE_SIZE_OPTIONS,
+  buildLeadPageQuery,
+  normalizeLeadPageMeta,
+  paginationItems,
+  parseLeadPageSize,
+  type LeadPageMeta,
+  type LeadsPageSize,
 } from '@/components/pages/leads/pagination'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
@@ -89,6 +103,8 @@ export default function Leads() {
   // below); no seeded demo/mock leads.
   const [leads, setLeads] = useState<Lead[]>(() => [])
   const [summary, setSummary] = useState<LeadPoolSummaryDto>(EMPTY_SUMMARY)
+  const [pageMeta, setPageMeta] = useState<LeadPageMeta>(() => normalizeLeadPageMeta(undefined, 20))
+  const [facets, setFacets] = useState<LeadPageFacets>({ countries: [] })
   // 首屏真实线索还在拉取时不要先渲染「空状态」——否则会闪一下「还没有符合条件的线索」再出数据。
   const [leadsLoading, setLeadsLoading] = useState(true)
   const [tab, setTab] = useState<TabKey>('pool')
@@ -99,7 +115,6 @@ export default function Leads() {
   const [stages, setStages] = useState<ReadonlySet<string>>(new Set())
   const [sources, setSources] = useState<ReadonlySet<string>>(new Set())
   const [sort, setSort] = useState<SortState>({ key: 'priority', dir: 'desc' })
-  const [latestSavedLeadId, setLatestSavedLeadId] = useState<string | null>(null)
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [drawerLead, setDrawerLead] = useState<Lead | null>(null)
@@ -111,100 +126,87 @@ export default function Leads() {
   const [syncingTask3Leads, setSyncingTask3Leads] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<LeadsPageSize>(20)
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const countryOptions = useMemo(() => {
+    const options: string[] = []
+    const seen = new Set<string>()
+    for (const country of facets.countries) {
+      if (country && !seen.has(country)) {
+        options.push(country)
+        seen.add(country)
+      }
+    }
+    return options
+  }, [facets.countries])
   const tabs: readonly { key: TabKey; label: string; count: number; danger?: boolean }[] = [
     { key: 'pool', label: '线索池', count: summary.leadCount },
     { key: 'all', label: '全部客户', count: summary.companyCount },
     { key: 'pending', label: '待验证', count: summary.pendingCount },
     { key: 'risk', label: '高风险', count: summary.highRiskCount, danger: true },
   ]
-  const locallyMutatedIdsRef = useRef<Set<string>>(new Set())
   const rawLeadsRef = useRef<Map<string, unknown>>(new Map())
   const leadApiConfig = useMemo(() => ({ apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL) }), [])
 
   useEffect(() => {
+    const timeout = window.setTimeout(() => setDebouncedSearch(search), 300)
+    return () => window.clearTimeout(timeout)
+  }, [search])
+
+  const leadPageQuery = useMemo(() => buildLeadPageQuery({
+    page,
+    pageSize,
+    search: debouncedSearch,
+    tab,
+    countries,
+    stages,
+    sources,
+    verifReq,
+    scoreBand,
+    sort: sort.key,
+    dir: sort.dir,
+  }), [page, pageSize, debouncedSearch, tab, countries, stages, sources, verifReq, scoreBand, sort])
+
+  const refreshLeadPage = useCallback(() => {
     const controller = new AbortController()
     let ignored = false
-
-    void listTask3Leads({
-      apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
-      signal: controller.signal,
-    }).then((response) => {
-      if (ignored || controller.signal.aborted) return
-      if (!response.ok) {
-        toast.error('真实数据线索加载失败', {
-          description: response.error?.message || '请确认后端服务已启动',
+    setLeadsLoading(true)
+    void listTask3LeadPage(leadPageQuery, { ...leadApiConfig, signal: controller.signal })
+      .then((response) => {
+        if (ignored || controller.signal.aborted) return
+        if (!response.ok) {
+          toast.error('真实数据线索加载失败', { description: response.error?.message || '请确认后端服务已启动' })
+          return
+        }
+        response.leads.forEach((record) => {
+          const id = (record as { id?: unknown })?.id
+          if (typeof id === 'string') rawLeadsRef.current.set(id, record)
         })
-        return
-      }
-      response.leads.forEach((record) => {
-        const id = (record as { id?: unknown })?.id
-        if (typeof id === 'string') rawLeadsRef.current.set(id, record)
+        setLeads(response.leads.map(task3LeadToLead))
+        setSummary(response.summary ?? EMPTY_SUMMARY)
+        setFacets(response.facets ?? { countries: [] })
+        setPageMeta(normalizeLeadPageMeta(response.page, pageSize))
       })
-      const incoming = response.leads.map(task3LeadToLead)
-      setLeads((current) => mergePersistedLeads(current, incoming, locallyMutatedIdsRef.current))
-      setSummary(response.summary ?? EMPTY_SUMMARY)
-    }).catch((error) => {
-      if (ignored || controller.signal.aborted) return
-      toast.error('真实数据线索加载失败', {
-        description: error instanceof Error ? error.message : '请确认后端服务已启动',
+      .catch((error) => {
+        if (ignored || controller.signal.aborted) return
+        toast.error('真实数据线索加载失败', { description: error instanceof Error ? error.message : '请确认后端服务已启动' })
       })
-    }).finally(() => {
-      if (ignored || controller.signal.aborted) return
-      setLeadsLoading(false)
-    })
-
+      .finally(() => {
+        if (!ignored && !controller.signal.aborted) setLeadsLoading(false)
+      })
     return () => {
       ignored = true
       controller.abort()
     }
-  }, [])
+  }, [leadApiConfig, leadPageQuery, pageSize])
 
-  /* ---------- 筛选 + 排序 ---------- */
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    let list = leads.filter((l) => {
-      if (tab === 'pending' && !l.verification.includes('pending')) return false
-      if (tab === 'risk' && !(l.verification.includes('fail') || l.stage === '高风险')) return false
-      if (q && !`${l.company} ${l.contact.name}`.toLowerCase().includes(q)) return false
-      for (const idx of verifReq) if (l.verification[idx] !== 'pass') return false
-      if (scoreBand !== 'all' && !SCORE_BANDS[scoreBand].test(l.scores.priority)) return false
-      if (countries.size > 0 && !countries.has(l.country)) return false
-      if (stages.size > 0 && !stages.has(l.stage)) return false
-      if (sources.size > 0 && !sources.has(l.source)) return false
-      return true
-    })
-    list = [...list].sort((a, b) => {
-      if (latestSavedLeadId) {
-        if (a.id === latestSavedLeadId && b.id !== latestSavedLeadId) return -1
-        if (b.id === latestSavedLeadId && a.id !== latestSavedLeadId) return 1
-      }
-      if (sort.key === 'company') {
-        return sort.dir === 'asc' ? a.company.localeCompare(b.company) : b.company.localeCompare(a.company)
-      }
-      return sort.dir === 'asc' ? a.scores.priority - b.scores.priority : b.scores.priority - a.scores.priority
-    })
-    return list
-  }, [leads, tab, search, verifReq, scoreBand, countries, stages, sources, sort, latestSavedLeadId])
+  useEffect(() => refreshLeadPage(), [refreshLeadPage])
 
-  const countryOptions = useMemo(() => {
-    const options = [...ALL_COUNTRIES]
-    const seen = new Set(options)
-    for (const lead of leads) {
-      if (lead.country && !seen.has(lead.country)) {
-        options.push(lead.country)
-        seen.add(lead.country)
-      }
-    }
-    return options
-  }, [leads])
-
-  const paginated = useMemo(() => paginateItems(filtered, page, pageSize), [filtered, page, pageSize])
   const pageNumbers = useMemo(
-    () => paginationItems(paginated.currentPage, paginated.totalPages, 2),
-    [paginated.currentPage, paginated.totalPages],
+    () => paginationItems(pageMeta.page, pageMeta.totalPages, 2),
+    [pageMeta.page, pageMeta.totalPages],
   )
-
   // Reuse the search CompanyDrawer for the Lead Pool by shaping the selected
+  // lead into the same view-models the search page renders.
   // lead into the same view-models the search page renders.
   const drawerDisplay = useMemo(() => {
     if (!drawerLead) return null
@@ -233,7 +235,7 @@ export default function Leads() {
   }, [leadApiConfig])
   const [jumpValue, setJumpValue] = useState('')
   const goToPage = (target: number) => {
-    setPage(Math.min(Math.max(1, target), paginated.totalPages))
+    setPage(Math.min(Math.max(1, target), pageMeta.totalPages))
   }
   const submitJump = () => {
     const target = Number(jumpValue)
@@ -270,19 +272,19 @@ export default function Leads() {
 
   /* ---------- 排序 / 选择 ---------- */
   const onSort = (key: SortKey) => {
-    setLatestSavedLeadId(null)
     setSort((prev) => ({ key, dir: prev.key === key && prev.dir === 'desc' ? 'asc' : 'desc' }))
+    setPage(1)
   }
 
   const toggleSelectAll = () => {
     setSelected((prev) => {
-      const allSelected = paginated.items.length > 0 && paginated.items.every((l) => prev.has(l.id))
+      const allSelected = leads.length > 0 && leads.every((l) => prev.has(l.id))
       if (allSelected) {
         const next = new Set(prev)
-        paginated.items.forEach((lead) => next.delete(lead.id))
+        leads.forEach((lead) => next.delete(lead.id))
         return next
       }
-      return new Set([...prev, ...paginated.items.map((l) => l.id)])
+      return new Set([...prev, ...leads.map((l) => l.id)])
     })
   }
 
@@ -294,23 +296,14 @@ export default function Leads() {
     }
     setVerifying(new Set(ids))
     window.setTimeout(() => {
-      setLeads((prev) => {
-        const next = prev.map((l) =>
-          ids.has(l.id)
-            ? { ...l, verification: l.verification.map((s) => (s === 'pending' ? 'pass' : s)) as Lead['verification'] }
-            : l,
-        )
-        const done = next.filter((l) => ids.has(l.id))
-        const pass = done.filter((l) => l.verification.every((s) => s === 'pass')).length
-        const risk = done.filter((l) => l.verification.includes('fail')).length
-        const review = done.length - pass - risk
-        toast.success(`${fmtNum(ids.size)} 条验证完成：通过 ${pass} · 待复核 ${review} · 高风险 ${risk}`, {
-          description: '守衡 Agent 已完成电话 / 邮箱 / 反向海关三级核验',
-        })
-        return next
-      })
+      setLeads((prev) => prev.map((l) =>
+        ids.has(l.id)
+          ? { ...l, verification: l.verification.map((s) => (s === 'pending' ? 'pass' : s)) as Lead['verification'] }
+          : l,
+      ))
       setVerifying(new Set())
       setSelected(new Set())
+      void refreshLeadPage()
     }, 2400)
   }
 
@@ -339,6 +332,7 @@ export default function Leads() {
     setLeads((prev) => prev.filter((l) => !ids.has(l.id)))
     setSelected(new Set())
     toast.success(`已删除 ${ids.size} 条线索`, { description: '仅影响当前演示视图，30 天内可在回收站恢复' })
+    void refreshLeadPage()
   }
 
   const syncTask3Leads = async () => {
@@ -349,11 +343,10 @@ export default function Leads() {
         apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
       })
       if (!response.ok) throw new Error(response.error?.message || '真实数据线索同步失败')
-      const incoming = response.leads.map(task3LeadToLead)
-      setLeads((prev) => mergePersistedLeads(prev, incoming, new Set()))
-      toast.success(`已同步 ${incoming.length} 条真实数据线索`, {
-        description: incoming.length > 0 ? '可继续运行三级验证或加入触达活动。' : '当前还没有通过 Task 3 入池的线索。',
+      toast.success(`已同步 ${response.leads.length} 条真实数据线索`, {
+        description: response.leads.length > 0 ? '可继续运行三级验证或加入触达活动。' : '当前还没有通过 Task 3 入池的线索。',
       })
+      refreshLeadPage()
     } catch (error) {
       toast.error('同步真实数据失败', {
         description: error instanceof Error ? error.message : '请确认后端服务已启动',
@@ -363,9 +356,9 @@ export default function Leads() {
     }
   }
 
-  const selectedLeads = leads.filter((l) => selected.has(l.id))
-  const buyerIntelligenceLeads = leads.filter((lead) => lead.source === '买家情报')
-  const voyaLeads = leads.filter((lead) => (lead.source as string) === 'Voya')
+  const selectedLeads = leads.filter((lead) => selected.has(lead.id))
+  const buyerIntelligenceLeads: Lead[] = []
+  const voyaLeads: Lead[] = []
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
@@ -405,8 +398,8 @@ export default function Leads() {
             </Button>
             <Button
               variant="outline"
-              onClick={() => runVerification(new Set(filtered.map((l) => l.id)))}
-              disabled={verifying.size > 0 || filtered.length === 0}
+              onClick={() => runVerification(new Set(leads.map((l) => l.id)))}
+              disabled={verifying.size > 0 || leads.length === 0}
             >
               <ShieldCheck size={14} />
               批量验证
@@ -606,7 +599,7 @@ export default function Leads() {
               }}
               chips={chips}
               onReset={hasFilter ? resetFilters : undefined}
-              total={filtered.length}
+              total={pageMeta.total}
               filters={
                 <>
                   <TooltipProvider delayDuration={200}>
@@ -694,7 +687,7 @@ export default function Leads() {
               <Loader2 size={16} className="animate-spin" />
               正在加载线索…
             </div>
-          ) : filtered.length === 0 ? (
+          ) : leads.length === 0 && pageMeta.total === 0 ? (
             <EmptyState
               icon={Target}
               title="还没有符合条件的线索"
@@ -705,7 +698,7 @@ export default function Leads() {
           ) : (
             <>
               <LeadsTable
-                leads={paginated.items}
+                leads={leads}
                 selected={selected}
                 onToggleSelect={(id) => setSelected((s) => toggleInSet(s, id))}
                 onToggleSelectAll={toggleSelectAll}
@@ -726,7 +719,7 @@ export default function Leads() {
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sand-200 px-4 py-2.5">
                 <div className="flex flex-wrap items-center gap-2 text-caption text-sand-500">
                   <span>
-                    共 {fmtNum(filtered.length)} 条 · 显示 {fmtNum(paginated.startItem)}-{fmtNum(paginated.endItem)}
+                    共 {fmtNum(pageMeta.total)} 条 · 显示 {fmtNum(pageMeta.startItem)}-{fmtNum(pageMeta.endItem)}
                   </span>
                   <Select
                     value={String(pageSize)}
@@ -748,29 +741,29 @@ export default function Leads() {
                   </Select>
                 </div>
                 <div className="flex items-center gap-1">
-                  {paginated.totalPages > 1 && (
+                  {pageMeta.totalPages > 1 && (
                     <div className="mr-1 flex items-center gap-1 text-caption text-sand-500">
                       <span className="hidden sm:inline">跳至第</span>
                       <input
                         type="number"
                         min={1}
-                        max={paginated.totalPages}
+                        max={pageMeta.totalPages}
                         value={jumpValue}
                         onChange={(e) => setJumpValue(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') submitJump()
                         }}
                         onBlur={submitJump}
-                        placeholder={String(paginated.currentPage)}
+                        placeholder={String(pageMeta.page)}
                         aria-label="跳至页码"
                         className="h-8 w-14 rounded-md border border-sand-300 bg-white px-2 text-center font-mono text-caption text-sand-800 outline-none focus:border-pine-500 focus:ring-1 focus:ring-pine-500"
                       />
-                      <span className="hidden sm:inline">页 / 共 {fmtNum(paginated.totalPages)} 页</span>
+                    <span className="hidden sm:inline">页 / 共 {fmtNum(pageMeta.totalPages)} 页</span>
                     </div>
                   )}
                   <button
                     type="button"
-                    disabled={paginated.currentPage <= 1}
+                    disabled={pageMeta.page <= 1}
                     onClick={() => goToPage(1)}
                     aria-label="首页"
                     className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
@@ -779,8 +772,8 @@ export default function Leads() {
                   </button>
                   <button
                     type="button"
-                    disabled={paginated.currentPage <= 1}
-                    onClick={() => goToPage(paginated.currentPage - 1)}
+                    disabled={pageMeta.page <= 1}
+                    onClick={() => goToPage(pageMeta.page - 1)}
                     aria-label="上一页"
                     className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
                   >
@@ -793,10 +786,10 @@ export default function Leads() {
                         type="button"
                         onClick={() => goToPage(item)}
                         aria-label={`第 ${item} 页`}
-                        aria-current={item === paginated.currentPage ? 'page' : undefined}
+                        aria-current={item === pageMeta.page ? 'page' : undefined}
                         className={cn(
                           'flex h-8 min-w-8 cursor-pointer items-center justify-center rounded-md px-2 font-mono text-caption transition-colors',
-                          item === paginated.currentPage
+                          item === pageMeta.page
                             ? 'bg-pine-800 text-white'
                             : 'text-sand-600 hover:bg-sand-100 hover:text-pine-800',
                         )}
@@ -815,8 +808,8 @@ export default function Leads() {
                   )}
                   <button
                     type="button"
-                    disabled={paginated.currentPage >= paginated.totalPages}
-                    onClick={() => goToPage(paginated.currentPage + 1)}
+                    disabled={pageMeta.page >= pageMeta.totalPages}
+                    onClick={() => goToPage(pageMeta.page + 1)}
                     aria-label="下一页"
                     className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
                   >
@@ -824,8 +817,8 @@ export default function Leads() {
                   </button>
                   <button
                     type="button"
-                    disabled={paginated.currentPage >= paginated.totalPages}
-                    onClick={() => goToPage(paginated.totalPages)}
+                    disabled={pageMeta.page >= pageMeta.totalPages}
+                    onClick={() => goToPage(pageMeta.totalPages)}
                     aria-label="末页"
                     className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
                   >
@@ -901,18 +894,21 @@ export default function Leads() {
       <ImportCsvDialog
         open={importOpen}
         onOpenChange={setImportOpen}
-        onImport={(imported) => setLeads((prev) => [...imported, ...prev])}
+        onImport={(imported) => {
+          setSelected(new Set())
+          setPage(1)
+          void refreshLeadPage()
+          toast.info(`已接收 ${imported.length} 条导入线索，请等待服务端刷新`)
+        }}
       />
 
       <ManualCustomerDialog
         open={manualCustomerOpen}
         onOpenChange={setManualCustomerOpen}
-        onSaved={({ lead }) => {
-          const mapped = task3LeadToLead(lead)
-          locallyMutatedIdsRef.current.add(mapped.id)
-          setLatestSavedLeadId(mapped.id)
+        onSaved={() => {
+          setSelected(new Set())
           setPage(1)
-          setLeads((current) => upsertPersistedLead(current, mapped))
+          void refreshLeadPage()
         }}
       />
     </motion.div>
