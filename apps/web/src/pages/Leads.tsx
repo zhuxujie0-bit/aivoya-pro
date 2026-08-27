@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Handshake, MailCheck, Megaphone, Phone, RefreshCw, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus, UserRoundPlus,
+  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Handshake, Loader2, MailCheck, Megaphone, Phone, RefreshCw, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus, UserRoundPlus,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
@@ -81,6 +81,8 @@ export default function Leads() {
   // Start empty and show only real persisted leads (loaded from the database
   // below); no seeded demo/mock leads.
   const [leads, setLeads] = useState<Lead[]>(() => [])
+  // 首屏真实线索还在拉取时不要先渲染「空状态」——否则会闪一下「还没有符合条件的线索」再出数据。
+  const [leadsLoading, setLeadsLoading] = useState(true)
   const [tab, setTab] = useState<TabKey>('pool')
   const [search, setSearch] = useState('')
   const [verifReq, setVerifReq] = useState<ReadonlySet<number>>(new Set())
@@ -131,6 +133,9 @@ export default function Leads() {
       toast.error('真实数据线索加载失败', {
         description: error instanceof Error ? error.message : '请确认后端服务已启动',
       })
+    }).finally(() => {
+      if (ignored || controller.signal.aborted) return
+      setLeadsLoading(false)
     })
 
     return () => {
@@ -669,7 +674,12 @@ export default function Leads() {
             />
           </div>
 
-          {filtered.length === 0 ? (
+          {leadsLoading && leads.length === 0 ? (
+            <div className="flex items-center justify-center gap-2 rounded-lg border border-sand-200 bg-white p-12 text-body-sm text-sand-500 shadow-card">
+              <Loader2 size={16} className="animate-spin" />
+              正在加载线索…
+            </div>
+          ) : filtered.length === 0 ? (
             <EmptyState
               icon={Target}
               title="还没有符合条件的线索"
