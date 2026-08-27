@@ -9,6 +9,7 @@ import { createBuyerIntelligenceRuntime } from "./src/server/buyer-intelligence-
 import { createCampaignRuntime, isCampaignApiPath } from "./src/server/campaign-runtime"
 import { createCrmRuntime, isCrmRuntimePath } from "./src/server/crm/crm-runtime"
 import { createEmailRuntime, isEmailApiPath, type EmailRuntime, type EmailRuntimeEnv } from "./src/server/email-runtime"
+import { createEmailServerContext, sendCampaignEmail } from "./src/server/email-api"
 import { createPrismaInboundEmailRepository } from "./src/server/inbound-email-prisma-repository"
 import { createPrismaEmailRepository } from "./src/server/email-prisma-repository"
 import { configuredWebDatabaseUrlFromEnvironment, createPrismaClient } from "./src/server/db"
@@ -232,7 +233,36 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
   const crmRuntime = createCrmRuntime()
-  const campaignRuntime = createCampaignRuntime({ env, prisma: webPrismaClient, actorResolver: createRuntimeActorResolver(env, mode) })
+  // Give the campaign approve flow the SAME SMTP send path the email runtime uses
+  // (shared prisma email repository + nodemailer transport + idempotency/logging).
+  // No SMTP is re-implemented here — sendCampaignEmail wraps email-api's executeSend.
+  const campaignEmailContext = createEmailServerContext({
+    env: { EMAIL_CREDENTIAL_KEY: emailEnv.EMAIL_CREDENTIAL_KEY },
+    repository: createPrismaEmailRepository(webPrismaClient),
+  })
+  const campaignRuntime = createCampaignRuntime({
+    env,
+    prisma: webPrismaClient,
+    actorResolver: createRuntimeActorResolver(env, mode),
+    emailSender: async (input) => {
+      const result = await sendCampaignEmail(campaignEmailContext, {
+        tenantId: input.tenantId,
+        campaignId: input.campaignId,
+        recipient: {
+          ...(input.leadId ? { leadId: input.leadId } : {}),
+          email: input.email,
+          fullName: input.fullName,
+          company: input.company,
+        },
+        subject: input.subject,
+        body: input.body,
+        ...(input.origin ? { origin: input.origin } : {}),
+      })
+      return result.ok
+        ? { ok: true, duplicate: result.duplicate }
+        : { ok: false, reason: result.reason }
+    },
+  })
   const websiteBackfillRuntime = createWebsiteBackfillRuntime({
     prisma: webPrismaClient,
     env: {

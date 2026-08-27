@@ -64,6 +64,25 @@ export interface PendingReviewRecord {
 }
 
 /**
+ * Everything the approve step needs to send one review's email: the resolved
+ * recipient (from the lead's Contact, or the Message toHandle when it already
+ * holds an email), the outreach subject/body, and the owning campaign/lead so
+ * sends stay attributable. `email` is empty when the lead has no contact email
+ * — the review is then approved but non-sendable.
+ */
+export interface ReviewSendContext {
+  messageId: string
+  conversationId: string
+  campaignId: string
+  leadId: string | null
+  email: string
+  fullName: string
+  company: string
+  subject: string
+  body: string
+}
+
+/**
  * A (lead x step) pairing for a running campaign that has no SendJob yet and
  * whose dayOffset window has elapsed relative to the campaign start anchor.
  */
@@ -109,6 +128,19 @@ export interface CampaignRepository {
   approveReview(tenantId: string, messageId: string): Promise<boolean>
   rejectReview(tenantId: string, messageId: string): Promise<boolean>
   /**
+   * Resolves the recipient + content for a review message so the approve step
+   * can send it. Returns null only when the message does not exist for this
+   * tenant. `email` is empty (but the record still returned) when the lead has
+   * no contact email, so the caller can approve-without-send and report why.
+   */
+  getReviewSendContext(tenantId: string, messageId: string): Promise<ReviewSendContext | null>
+  /**
+   * Transitions an approved review message from "pending" to "sent" (stamping
+   * sentAt). Idempotent: a message already "sent" is left untouched and this
+   * returns false, so a double-approve never double-counts a send.
+   */
+  markReviewSent(tenantId: string, messageId: string): Promise<boolean>
+  /**
    * For every 'running' campaign, returns the (lead x step) SendJob rows that
    * should exist because their dayOffset window has elapsed by `now` but which
    * have not been materialized yet.
@@ -136,6 +168,11 @@ const DAY_MS = 24 * 60 * 60 * 1000
 /** Deterministic scheduledAt for a step: campaign anchor + dayOffset days. */
 export function stepScheduledAt(anchor: Date, dayOffset: number): Date {
   return new Date(anchor.getTime() + Math.max(0, dayOffset) * DAY_MS)
+}
+
+/** True when a Message.toHandle already holds a plausible email address. */
+function isEmailHandle(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())
 }
 
 function toCampaignRow(row: {
@@ -375,8 +412,12 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
     },
 
     async approveReview(tenantId, messageId) {
+      // Match "pending-approval" (first approve) and "pending" (a prior approve
+      // whose send failed / had no channel account) so approve can retry the
+      // send. Never matches "sent", so an already-delivered review is left
+      // alone and its send is not repeated.
       const result = await client.message.updateMany({
-        where: { tenantId, id: messageId, status: "pending-approval" },
+        where: { tenantId, id: messageId, status: { in: ["pending-approval", "pending"] } },
         data: { status: "pending" },
       })
       return result.count > 0
@@ -386,6 +427,65 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       const result = await client.message.updateMany({
         where: { tenantId, id: messageId, status: "pending-approval" },
         data: { status: "manual-review" },
+      })
+      return result.count > 0
+    },
+
+    async getReviewSendContext(tenantId, messageId) {
+      const message = await client.message.findFirst({
+        where: { tenantId, id: messageId },
+        select: { id: true, conversationId: true, toHandle: true, originalText: true },
+      })
+      if (!message) return null
+      const conversation = await client.conversation.findFirst({
+        where: { tenantId, id: message.conversationId },
+        select: {
+          leadId: true,
+          campaignId: true,
+          customerName: true,
+          customerCompany: true,
+          subject: true,
+        },
+      })
+
+      // Prefer the live Contact email (kept in sync with the CRM); fall back to
+      // the Message toHandle when it already looks like an email address.
+      let email = ""
+      let fullName = conversation?.customerName ?? ""
+      const company = conversation?.customerCompany ?? ""
+      if (conversation?.leadId) {
+        const lead = await client.lead.findFirst({
+          where: { tenantId, id: conversation.leadId },
+          select: { contactId: true },
+        })
+        if (lead?.contactId) {
+          const contact = await client.contact.findFirst({
+            where: { tenantId, id: lead.contactId },
+            select: { fullName: true, email: true },
+          })
+          email = contact?.email ?? ""
+          if (contact?.fullName) fullName = contact.fullName
+        }
+      }
+      if (!email && isEmailHandle(message.toHandle)) email = message.toHandle
+
+      return {
+        messageId: message.id,
+        conversationId: message.conversationId,
+        campaignId: conversation?.campaignId ?? "",
+        leadId: conversation?.leadId ?? null,
+        email,
+        fullName,
+        company,
+        subject: conversation?.subject ?? "",
+        body: message.originalText,
+      }
+    },
+
+    async markReviewSent(tenantId, messageId) {
+      const result = await client.message.updateMany({
+        where: { tenantId, id: messageId, status: { in: ["pending-approval", "pending"] } },
+        data: { status: "sent", sentAt: new Date() },
       })
       return result.count > 0
     },
@@ -542,12 +642,14 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
           select: { name: true, country: true },
         })
         let contactName = ""
+        let contactEmail = ""
         if (lead.contactId) {
           const contactRow = await client.contact.findFirst({
             where: { tenantId, id: lead.contactId },
-            select: { fullName: true },
+            select: { fullName: true, email: true },
           })
           contactName = contactRow?.fullName ?? ""
+          contactEmail = contactRow?.email ?? ""
         }
         const company = companyRow?.name ?? ""
 
@@ -601,7 +703,10 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
             channel,
             direction: "outgoing",
             fromName: "执笔 Agent",
-            toHandle: company,
+            // Recipient handle: prefer the contact EMAIL so the approve step can
+            // send. Fall back to the company name when no email is on file (the
+            // review row still surfaces in the queue but is non-sendable).
+            toHandle: contactEmail || company,
             originalText: firstStep.body,
             status: "pending-approval",
           },

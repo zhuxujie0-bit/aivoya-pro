@@ -11,9 +11,31 @@ import type {
 } from "./campaign-prisma-repository"
 import { runCampaignTick } from "./campaign-scheduler"
 
+/**
+ * Sends one approved campaign review email. Injected from the composition root
+ * (vite.config.ts) where the email runtime's SMTP transport + repository live,
+ * so the campaign runtime reuses the exact send path without re-implementing
+ * SMTP. A missing connected channel account or invalid recipient surfaces as
+ * `{ ok: false, reason }` rather than throwing.
+ */
+export interface CampaignEmailSender {
+  (input: {
+    tenantId: string
+    campaignId: string
+    leadId: string | null
+    email: string
+    fullName: string
+    company: string
+    subject: string
+    body: string
+    origin?: string
+  }): Promise<{ ok: true; duplicate: boolean } | { ok: false; reason: string }>
+}
+
 export interface CampaignServerContext {
   actor: RequestActor
   repository: CampaignRepository
+  emailSender?: CampaignEmailSender
 }
 
 export interface CampaignDto {
@@ -203,9 +225,7 @@ export async function handleCampaignApiRequest(
   const approveMatch = path.match(/^\/api\/v1\/campaigns\/reviews\/([^/]+)\/approve$/)
   if (approveMatch) {
     if (request.method !== "POST") return methodNotAllowed(["POST"])
-    const ok = await repository.approveReview(tenantId, decodeURIComponent(approveMatch[1]!))
-    if (!ok) return notFound("待审批消息不存在或状态已变更。")
-    return jsonResponse({ ok: true })
+    return handleApproveReview(decodeURIComponent(approveMatch[1]!), request, context)
   }
 
   const rejectMatch = path.match(/^\/api\/v1\/campaigns\/reviews\/([^/]+)\/reject$/)
@@ -354,6 +374,58 @@ async function handleMaterializeReviews(
     alreadyDone: result.alreadyDone,
     skipped: result.skipped,
   })
+}
+
+/**
+ * Approves a pending-approval review and, when the lead has a contact email and
+ * a connected email channel account exists, actually SENDS the outreach through
+ * the shared SMTP path. Idempotent on re-approve: the email path's idempotency
+ * key guards the transport, so a re-approve reports `sent: true` (duplicate)
+ * without re-delivering.
+ */
+async function handleApproveReview(
+  messageId: string,
+  request: Request,
+  context: CampaignServerContext,
+): Promise<Response> {
+  const { actor, repository, emailSender } = context
+  const tenantId = actor.tenantId
+
+  const ok = await repository.approveReview(tenantId, messageId)
+  if (!ok) return notFound("待审批消息不存在或状态已变更。")
+
+  // Approved. Now try to actually send it.
+  if (!emailSender) {
+    return jsonResponse({ ok: true, sent: false, reason: "邮件发送通道未启用。" })
+  }
+
+  const send = await repository.getReviewSendContext(tenantId, messageId)
+  if (!send) {
+    return jsonResponse({ ok: true, sent: false, reason: "无法解析发送收件人。" })
+  }
+  if (!send.email) {
+    return jsonResponse({ ok: true, sent: false, reason: "该线索没有可发送邮箱。" })
+  }
+
+  const result = await emailSender({
+    tenantId,
+    campaignId: send.campaignId,
+    leadId: send.leadId,
+    email: send.email,
+    fullName: send.fullName,
+    company: send.company,
+    subject: send.subject || "Re:",
+    body: send.body,
+    origin: new URL(request.url).origin,
+  })
+
+  if (!result.ok) {
+    // Leave the message approved (status "pending") so it can be retried; report why.
+    return jsonResponse({ ok: true, sent: false, reason: result.reason })
+  }
+
+  await repository.markReviewSent(tenantId, messageId)
+  return jsonResponse({ ok: true, sent: true })
 }
 
 function parseSteps(value: unknown): CreateCampaignInput["steps"] | null {

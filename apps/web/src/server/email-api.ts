@@ -511,6 +511,60 @@ async function handleCampaignSend(campaignId: string, request: Request, context:
   }))
 }
 
+export interface CampaignReviewSendInput {
+  tenantId: string
+  campaignId: string
+  recipient: EmailRecipient
+  subject: string
+  body: string
+  origin?: string
+  channelAccountId?: string
+}
+
+export type CampaignReviewSendResult =
+  | { ok: true; sent: number; skipped: number; failed: number; duplicate: boolean }
+  | { ok: false; reason: string }
+
+/**
+ * Sends a single approved campaign review email through the SAME transport +
+ * idempotency + logging path that `handleCampaignSend` uses (`executeSend`), so
+ * no SMTP is re-implemented. Returns a normalized result the campaign approve
+ * handler can turn into its JSON response. A missing/invalid recipient email or
+ * a missing connected channel account surfaces as `{ ok: false, reason }`
+ * rather than throwing, so approve never crashes on a non-sendable lead.
+ *
+ * Note: conversationId is intentionally NOT forwarded. The review's Conversation
+ * has no channelAccountId, but recordOutboundMessage requires a conversation to
+ * match the sending account; letting it upsert a fresh email conversation by
+ * thread key (campaignId:email) keeps the send record + reply threading correct.
+ */
+export async function sendCampaignEmail(
+  context: EmailServerContext,
+  input: CampaignReviewSendInput,
+): Promise<CampaignReviewSendResult> {
+  const result = await executeSend({
+    tenantId: input.tenantId,
+    campaignId: input.campaignId,
+    subject: input.subject,
+    body: input.body,
+    recipients: [input.recipient],
+    channelAccountId: input.channelAccountId,
+    idempotencyKey: `campaign-review:${input.campaignId}:${input.recipient.email}`,
+    origin: input.origin,
+    context,
+  })
+  if (result.ok) {
+    return {
+      ok: true,
+      sent: result.summary.sent,
+      skipped: result.summary.skipped,
+      failed: result.summary.failed,
+      duplicate: result.summary.duplicate,
+    }
+  }
+  return { ok: false, reason: result.message }
+}
+
 async function handleConversationReply(
   conversationId: string,
   request: Request,

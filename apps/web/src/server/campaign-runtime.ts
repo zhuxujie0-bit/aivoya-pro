@@ -2,7 +2,7 @@ import type { PrismaClient } from "@prisma/client"
 
 import { createPrismaClient, databaseUrlFromEnvironment } from "./db"
 import { createCampaignRepository, type CampaignRepository } from "./campaign-prisma-repository"
-import { handleCampaignApiRequest } from "./campaign-api"
+import { handleCampaignApiRequest, type CampaignEmailSender } from "./campaign-api"
 import {
   createDevelopmentActorResolver,
   type ActorResolver,
@@ -16,6 +16,12 @@ export interface CampaignRuntimeOptions {
   actorResolver?: ActorResolver
   repository?: CampaignRepository
   prisma?: PrismaClient
+  /**
+   * Sends an approved review's email through the shared SMTP path. Injected
+   * from the composition root so the campaign runtime never re-implements SMTP.
+   * When omitted, approving a review only marks it approved (no send).
+   */
+  emailSender?: CampaignEmailSender
 }
 
 export interface CampaignRuntime {
@@ -47,6 +53,7 @@ export function createCampaignRuntime(options: CampaignRuntimeOptions = {}): Cam
         return handleCampaignApiRequest(request, {
           actor,
           repository: resolveRepository(),
+          ...(options.emailSender ? { emailSender: options.emailSender } : {}),
         })
       } catch {
         return new Response(JSON.stringify({
