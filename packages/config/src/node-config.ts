@@ -32,6 +32,9 @@ export interface AuthLoginAbuseConfig {
   readonly ipLongWindowSeconds: number
   readonly identityMaxFailures: number
   readonly identityWindowSeconds: number
+  readonly identityChallengeFailures: number
+  readonly ipChallengeFailures: number
+  readonly ipFailureWindowSeconds: number
   readonly localArgon2MaxActive: number
   readonly localArgon2MaxWaiting: number
   readonly localArgon2MaxWaitMs: number
@@ -136,6 +139,12 @@ const EnvironmentInputSchema = z.object({
   AUTH_LOGIN_IP_LONG_WINDOW_SECONDS: z.coerce.number().int().min(1).max(604_800).default(900),
   AUTH_LOGIN_IDENTITY_MAX_FAILURES: z.coerce.number().int().min(1).max(10_000).default(8),
   AUTH_LOGIN_IDENTITY_WINDOW_SECONDS: z.coerce.number().int().min(1).max(604_800).default(900),
+  // 人机验证的触发阈值。与上面的硬限流分开：硬限流决定「拒绝」，这里决定「要不要先证明是人」。
+  // 此前这两个阈值硬编码在服务里（identity >= 2、IP 取硬限流的一半），演示或展会撞上时只能改代码。
+  AUTH_LOGIN_IDENTITY_CHALLENGE_FAILURES: z.coerce.number().int().min(1).max(10_000).default(2),
+  // 按 IP 统计的「失败」次数，不是尝试次数。计尝试会让同一出口 IP 下正常登录的人互相拖累。
+  AUTH_LOGIN_IP_CHALLENGE_FAILURES: z.coerce.number().int().min(1).max(10_000).default(5),
+  AUTH_LOGIN_IP_FAILURE_WINDOW_SECONDS: z.coerce.number().int().min(1).max(604_800).default(900),
   AUTH_LOGIN_LOCAL_ARGON2_MAX_ACTIVE: z.coerce.number().int().min(1).max(64).default(2),
   AUTH_LOGIN_LOCAL_ARGON2_MAX_WAITING: z.coerce.number().int().min(1).max(256).default(8),
   AUTH_LOGIN_LOCAL_ARGON2_MAX_WAIT_MS: z.coerce.number().int().min(1).max(60_000).default(1_000),
@@ -327,6 +336,9 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       ipLongMaxAttempts: parsed.AUTH_LOGIN_IP_LONG_MAX_ATTEMPTS,
       ipLongWindowSeconds: parsed.AUTH_LOGIN_IP_LONG_WINDOW_SECONDS,
       identityMaxFailures: parsed.AUTH_LOGIN_IDENTITY_MAX_FAILURES,
+      identityChallengeFailures: parsed.AUTH_LOGIN_IDENTITY_CHALLENGE_FAILURES,
+      ipChallengeFailures: parsed.AUTH_LOGIN_IP_CHALLENGE_FAILURES,
+      ipFailureWindowSeconds: parsed.AUTH_LOGIN_IP_FAILURE_WINDOW_SECONDS,
       identityWindowSeconds: parsed.AUTH_LOGIN_IDENTITY_WINDOW_SECONDS,
       localArgon2MaxActive: parsed.AUTH_LOGIN_LOCAL_ARGON2_MAX_ACTIVE,
       localArgon2MaxWaiting: parsed.AUTH_LOGIN_LOCAL_ARGON2_MAX_WAITING,

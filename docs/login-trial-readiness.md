@@ -4,7 +4,7 @@
 
 ## 结论
 
-本地正式登录链路已具备人工试用入口。Web 先向 API 提交不含密码的 login intent；新浏览器选择“保持登录 30 天”、同账号 15 分钟内已有两次凭据失败、或 IP 达到软风险阈值时，API 要求人机验证。验证完成后，短期 challenge 兑换为账号/IP 绑定、一次性消费的 proof，正式登录成功才签发 HttpOnly session 与账号绑定的 30 天 trusted-device cookie。现有 Redis 硬限流、Argon2 本机/全局 admission、失败计数与成功清理已接入 `PasswordLoginService`。
+本地正式登录链路已具备人工试用入口。Web 先向 API 提交不含密码的 login intent；未选择“保持登录 30 天”、同账号在窗口内失败次数达到阈值、或同一 IP 在窗口内失败次数达到阈值时，API 要求人机验证。验证完成后，短期 challenge 兑换为账号/IP 绑定、一次性消费的 proof，正式登录成功才签发 HttpOnly session 与账号绑定的 30 天 trusted-device cookie。现有 Redis 硬限流、Argon2 本机/全局 admission、失败计数与成功清理已接入 `PasswordLoginService`。
 
 ## 数据与权限边界
 
@@ -26,6 +26,9 @@
 - Task 1 本地代理：`apps/web/vite.config.ts` 的 `createAuthProxyConfig` 同时挂载到 dev `server.proxy` 与 preview `preview.proxy`。
 - Task 2 abuse runtime：专用 fail-fast Redis client、HMAC subject key、Redis Lua counter/TTL、local Argon2 admission、global lease、关闭清理及单元/Redis 集成测试已存在并已接入正式密码登录。
 - 自适应人机验证：login intent、一次性 challenge/proof、同账号可信设备与 PlayCaptcha Web 交互已接通；客户端在需要验证前不发送密码。
+- 验证触发口径（2026-08-27 修订）：勾选“保持登录 30 天（仅限私人设备）”时首次登录不再要求验证，密码正确即进入，成功后签发 30 天 trusted-device cookie；不勾选按公共/临时设备处理，每次登录都要求验证。触发条件在 login intent 与 login 两侧由同一份策略实现，避免两处漂移导致客户端拿到“无需验证”却被服务端以缺少 proof 拒绝。
+- 风险触发改用失败计数（2026-08-27 修订）：此前 IP 维度读的是 preflight 的**尝试**计数器，而该计数器对每一次登录（含全部成功）递增，导致共用出口 IP 的团队互相拖累、本地反复测试必然反复弹验证。现由独立的按 IP **失败**计数驱动；硬限流仍按尝试数计，未改动。阈值不再硬编码，见 `AUTH_LOGIN_IDENTITY_CHALLENGE_FAILURES`、`AUTH_LOGIN_IP_CHALLENGE_FAILURES`、`AUTH_LOGIN_IP_FAILURE_WINDOW_SECONDS`。
+- 已知取舍：IP 失败计数不随某个账号登录成功而清零，只随窗口自然过期。否则攻击者用自己的账号成功登录一次即可清掉整个 IP 的失败记录。代价是同一 IP 在失败越线后的窗口期内，正常用户也会被要求验证一次。
 - 密码管理器兼容语义：正式登录表单使用稳定的原生表单字段及 `autocomplete="username"` / `autocomplete="current-password"`；真实 Edge Dev 验收未出现保存密码提示，此浏览器侧兼容细节不阻断登录链路，作为后续集成项保留。
 - Task 1 trusted login boundary 基座：生产配置要求 server-only `AUTH_LOGIN_HMAC_SECRET`（至少 32 字符），`TRUST_PROXY` 控制恰好一跳 Express trust proxy，Nginx 覆盖客户端 `X-Forwarded-For`。
 
