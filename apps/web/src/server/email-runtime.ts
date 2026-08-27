@@ -13,7 +13,7 @@ import {
 } from "./inbound-email-api"
 import type { InboundAiEnv } from "./inbound-email-ai"
 import { generateConversationDraft } from "./inbound-email-draft"
-import { isAutonomousReplyEnabled, maybeAutonomousReply } from "./inbound-autonomous-reply"
+import { maybeAutonomousReply, resolveAutonomousReplyEnabled } from "./inbound-autonomous-reply"
 import { createImapTransport } from "./inbound-email-imap"
 import {
   createFileSystemWhatsAppAttachmentStore,
@@ -215,12 +215,15 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
       }).catch(() => undefined)
     }
     // Trust-mode ("不审核"): auto-follow-up on accepted replies, holding key nodes for a human.
+    // The switch is per-tenant (系统设置 → 合规与安全), read from tenant_feature_flags with the env
+    // flag as fallback. Cheap sync gates run first so an inbound that could never auto-reply skips
+    // the DB read entirely.
     if (
-      isAutonomousReplyEnabled(env as Record<string, string | undefined>)
-      && result.status === "accepted"
+      result.status === "accepted"
       && "conversationId" in result
       && result.conversationId
       && outboundContext.conversationService
+      && (await resolveAutonomousReplyEnabled(messageInput.tenantId, env as Record<string, string | undefined>))
     ) {
       await maybeAutonomousReply({
         tenantId: messageInput.tenantId,

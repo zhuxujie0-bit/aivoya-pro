@@ -37,6 +37,7 @@ import { createCampaignContentRuntime, isCampaignContentApiPath } from "./src/se
 import { createGrowthRunRuntime, isGrowthRunApiPath } from "./src/server/growth-run-runtime"
 import { createWebsiteBackfillRuntime, isWebsiteBackfillApiPath } from "./src/server/website-backfill-runtime"
 import { createDesktopLeadSyncRuntime, isDesktopLeadSyncApiPath, startDesktopLeadSyncPoll } from "./src/server/desktop-lead-sync-runtime"
+import { createSettingsRuntime, isSettingsApiPath } from "./src/server/settings-runtime"
 import { PRODUCTS } from "./src/data/mock"
 import {
   createAuthenticatedActorResolver,
@@ -284,6 +285,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
   }
   const desktopLeadSyncRuntime = createDesktopLeadSyncRuntime({ env: desktopSyncEnv })
   const actorResolver = createRuntimeActorResolver(env, mode)
+  const settingsRuntime = createSettingsRuntime({ prisma: webPrismaClient, actorResolver })
   let emailRuntime: EmailRuntime | undefined
   let emailRuntimeStarted = false
   let linkedinRuntimeStarted = false
@@ -334,6 +336,8 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
           ? websiteBackfillRuntime
         : isDesktopLeadSyncApiPath(pathname)
           ? desktopLeadSyncRuntime
+        : isSettingsApiPath(pathname)
+          ? settingsRuntime
         : isCrmRuntimePath(pathname)
           ? crmRuntime
         : isEmailApiPath(pathname)

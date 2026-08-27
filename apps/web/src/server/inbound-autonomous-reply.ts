@@ -1,6 +1,7 @@
 import type { ParsedInboundEmail } from "./inbound-email-message"
 import { developmentActorFromEnv, type DevelopmentActorEnv, type RequestActor } from "./request-actor"
 import { prisma as defaultPrisma } from "./db"
+import { INBOX_AUTONOMOUS_REPLY_FLAG, getFeatureFlag } from "./tenant-feature-flag-repository"
 import { loadInboxPolicies } from "./agents/agent-policy-loader"
 import { draftInboxReply } from "./agents/zhibi-inbox-writer"
 import { reviewDraft, reviewInbound } from "./agents/shouheng-inbox-reviewer"
@@ -22,6 +23,26 @@ import { preflightSend, sendReply } from "./agents/feishu-inbox-sender"
 
 export function isAutonomousReplyEnabled(env: Record<string, string | undefined>): boolean {
   return String(env.INBOX_AUTONOMOUS_REPLY ?? "").trim().toLowerCase() === "true"
+}
+
+/**
+ * Resolves the effective autonomous-reply switch for a tenant. The per-tenant
+ * `tenant_feature_flags` row (set from 系统设置 → 合规与安全) is authoritative when
+ * present; otherwise we fall back to the INBOX_AUTONOMOUS_REPLY env flag (legacy /
+ * global default). A DB error never enables auto-send silently — it degrades to
+ * the env default.
+ */
+export async function resolveAutonomousReplyEnabled(
+  tenantId: string,
+  env: Record<string, string | undefined>,
+): Promise<boolean> {
+  try {
+    const stored = await getFeatureFlag(tenantId, INBOX_AUTONOMOUS_REPLY_FLAG)
+    if (stored !== null) return stored
+  } catch (error) {
+    console.error("[auto-reply] feature-flag read failed, using env default", (error as Error)?.message)
+  }
+  return isAutonomousReplyEnabled(env)
 }
 
 export type AutonomousReplyOutcome =
