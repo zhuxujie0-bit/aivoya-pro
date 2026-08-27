@@ -25,9 +25,12 @@ export function task3LeadToLead(value: unknown): Lead {
   const contact = recordValue(row.contact)
   const scores = recordValue(row.scores)
   const evidence = arrayValue(row.evidence).map(recordValue)
+  const sourceIds = arrayValue(row.sourceIds).map(stringValue)
   const country = stringValue(company.country)
   const capturedAt = stringValue(evidence[0]?.capturedAt)
-  const fromOverseas = evidence.some((item) => stringValue(item.providerId) === "overseas")
+  // Provenance belongs to the Lead itself, not every company-level evidence row. A newly imported
+  // overseas company can dedup into an existing company; that must not relabel the original lead.
+  const fromOverseas = sourceIds.some((id) => id.startsWith("overseas-"))
   const manuallyAdded = evidence.some((item) => stringValue(item.providerId) === "manual")
   const fromDesktop = evidence.some((item) => stringValue(item.providerId) === "desktop")
 

@@ -173,12 +173,30 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
     },
 
     async listLeads(options?: { limit?: number }) {
-      // Cap + newest-first: the pool grows ~1000/search, and loading every lead (each expanded via
-      // its own company/contact/evidence queries = N+1) produced a 4000+-lead / multi-MB / ~10s
-      // response that dropped intermittently over the gateway ("Failed to fetch"). Batch-expand a
-      // bounded, most-recent page instead.
+      // Keep the payload bounded, but do NOT let one large import hide every pre-existing lead. Read
+      // only identity/provenance for the full pool, then return a balanced window: half overseas,
+      // half original sources (filling spare capacity from either side). This preserves the fast
+      // 1,500-row response while source filters still expose the user's original records.
       const take = Math.min(Math.max(options?.limit ?? 1500, 1), 3000)
-      const rows = await client.lead.findMany({ where: { tenantId }, orderBy: { createdAt: "desc" }, take })
+      const identities = await client.lead.findMany({
+        where: { tenantId },
+        orderBy: { createdAt: "desc" },
+        select: { id: true, sourceIds: true },
+      })
+      const overseas = identities.filter((row) => stringArray(row.sourceIds).some((id) => id.startsWith("overseas-")))
+      const original = identities.filter((row) => !stringArray(row.sourceIds).some((id) => id.startsWith("overseas-")))
+      const half = Math.floor(take / 2)
+      const selected = [...overseas.slice(0, half), ...original.slice(0, half)]
+      if (selected.length < take) {
+        const selectedIds = new Set(selected.map((row) => row.id))
+        selected.push(...identities.filter((row) => !selectedIds.has(row.id)).slice(0, take - selected.length))
+      }
+      const rows = selected.length > 0
+        ? await client.lead.findMany({
+            where: { tenantId, id: { in: selected.map((row) => row.id) } },
+            orderBy: { createdAt: "desc" },
+          })
+        : []
       return expandLeadsBatch(client, tenantId, rows)
     },
 

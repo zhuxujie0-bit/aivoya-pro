@@ -45,6 +45,7 @@ describe("Task 3 leads adapter", () => {
       stage: "new",
       verificationStatus: "unknown",
       scores: { credibility: 62, maturity: 55, priority: 70 },
+      sourceIds: ["overseas-abc123"],
       company: { name: "Atlantic Imports", country: "Germany" },
       contact: { fullName: "Alex Morgan" },
       evidence: [{ providerId: "overseas", claim: "Imported from overseas CSV", capturedAt: "2026-08-05T10:00:00.000Z" }],
