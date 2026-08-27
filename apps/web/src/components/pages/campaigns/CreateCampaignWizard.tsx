@@ -2,7 +2,7 @@
  * 创建活动向导（campaigns.md §B5）：Modal 880px，4 步——受众 → 内容 → 节奏 → 审核授权。
  * 最后一步突出"等待人工授权"合规话术：守衡 Agent 预检 → 逐批人工授权 → 未授权不外发。
  */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Check, Database, FileUp, Loader2, RefreshCw, Radar, ShieldCheck, Sparkles, Users,
@@ -10,14 +10,18 @@ import {
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { ChannelIcon, EvidenceChip } from '@/components/shared'
 import { CHANNEL_MAP, PRODUCTS, type ChannelKey } from '@/data/mock'
 import { createCampaign } from '@/lib/campaigns/client'
+import { generateCampaignContent, type CampaignContentChannel } from '@/lib/campaigns/content-client'
+import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { cn } from '@/lib/utils'
 import { RhythmTimeline } from './RhythmTimeline'
+import { useAudienceLeads } from './useAudienceLeads'
 import type { RhythmStep } from './data'
 
 /* ============================== 步骤配置 ============================== */
@@ -33,26 +37,14 @@ type Outbound = Exclude<ChannelKey, 'landing'>
 
 const OUTBOUND: readonly Outbound[] = ['email', 'linkedin', 'whatsapp']
 
-const GENERATED: Record<Outbound, { title: string; lines: string[] }> = {
-  email: {
-    title: '主题：Ihre Feinschneidteile – montagefertig ohne Nachbearbeitung',
-    lines: [
-      'Sehr geehrte Damen und Herren, als IATF16949-zertifizierter Hersteller liefern wir {公司名} montagefertige {产品线}…',
-      '…reduzieren die Montagezeit um bis zu 32 % (Referenz 2024). Gerne sende ich ein kostenloses Musterset.',
-    ],
-  },
-  linkedin: {
-    title: '邀请备注（298 / 300 字符）',
-    lines: [
-      'Hallo, ich habe gesehen, dass {公司名} die Produktion erweitert. Wir fertigen IATF16949-zertifizierte {产品线} – gerne kurz austauschen?',
-    ],
-  },
-  whatsapp: {
-    title: '开场消息（含 1 张产品图附件）',
-    lines: [
-      'Guten Tag, hier ist Zhang Rui von Ningbo Jingcheng (IATF16949). Anbei ein Foto unserer {产品线} – passt ein kurzer Call diese Woche?',
-    ],
-  },
+/** 单个渠道的真实生成预览（为首个选中线索生成）。 */
+interface ChannelPreview {
+  subject?: string
+  body: string
+  /** 目标语言（后端按线索国家推断） */
+  language: string
+  /** 该预览生成时所用线索的公司名 */
+  company: string
 }
 
 const DEFAULT_RHYTHM: RhythmStep[] = [
@@ -75,28 +67,155 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
   const [role, setRole] = useState('采购负责人')
   const [tone, setTone] = useState('正式商务')
   const [generating, setGenerating] = useState(false)
-  const [generated, setGenerated] = useState(false)
+  const [previews, setPreviews] = useState<Partial<Record<Outbound, ChannelPreview>>>({})
   const [rhythm, setRhythm] = useState<RhythmStep[]>(DEFAULT_RHYTHM)
   const [dailyCap, setDailyCap] = useState(200)
   const [tzOptimize, setTzOptimize] = useState(true)
   const [authScope, setAuthScope] = useState('batch')
   const [submitting, setSubmitting] = useState(false)
 
-  const audienceCount = 412
+  // 受众：真实线索池
+  const { loading: leadsLoading, error: leadsError, leads } = useAudienceLeads(open && source === 'pool')
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [countryFilter, setCountryFilter] = useState('all')
+  const [companyQuery, setCompanyQuery] = useState('')
+
+  // 真实产品：优先使用用户上传析微分析产品，空则回退 mock。
+  const analyzedProducts = useAnalyzedProducts()
+  const productOptions = useMemo(
+    () =>
+      analyzedProducts.length > 0
+        ? analyzedProducts.map((p) => ({ id: p.id, name: p.productName }))
+        : PRODUCTS.map((p) => ({ id: p.id, name: p.name })),
+    [analyzedProducts],
+  )
+  const selectedAnalyzed = useMemo(
+    () => analyzedProducts.find((p) => p.id === product),
+    [analyzedProducts, product],
+  )
+
+  // 产品来源变化时，把选中项对齐到当前可用选项，避免空选。
+  useEffect(() => {
+    if (productOptions.length === 0) return
+    if (!productOptions.some((p) => p.id === product)) {
+      setProduct(productOptions[0].id)
+    }
+  }, [productOptions, product])
+
+  const distinctCountries = useMemo(() => {
+    const set = new Set<string>()
+    leads.forEach((l) => {
+      if (l.country) set.add(l.country)
+    })
+    return Array.from(set).sort()
+  }, [leads])
+
+  const filteredLeads = useMemo(() => {
+    const q = companyQuery.trim().toLowerCase()
+    return leads.filter((l) => {
+      if (countryFilter !== 'all' && l.country !== countryFilter) return false
+      if (q && !l.company.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [leads, countryFilter, companyQuery])
+
+  const selectedLeads = useMemo(
+    () => leads.filter((l) => selectedIds.has(l.id)),
+    [leads, selectedIds],
+  )
+  const audienceCount = selectedIds.size
+
+  const productName = productOptions.find((p) => p.id === product)?.name ?? '触达活动'
   const canNext = step !== 1 || channels.length > 0
+
+  const toggleLead = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const selectAllFiltered = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      filteredLeads.forEach((l) => next.add(l.id))
+      return next
+    })
+  }
+
+  const clearSelection = () => setSelectedIds(new Set())
 
   const toggleChannel = (ch: Outbound) => {
     setChannels((prev) => (prev.includes(ch) ? prev.filter((c) => c !== ch) : [...prev, ch]))
-    setGenerated(false)
+    setPreviews({})
   }
 
-  const generate = () => {
+  const generate = async () => {
+    if (selectedLeads.length === 0) {
+      toast.error('请先在「目标客户」步骤选择受众', {
+        description: '内容按所选真实线索逐条生成，至少选择 1 家客户。',
+      })
+      return
+    }
     setGenerating(true)
-    setGenerated(false)
-    window.setTimeout(() => {
+    setPreviews({})
+
+    const productInput = {
+      productName,
+      summary: selectedAnalyzed?.summary,
+      knowledge: selectedAnalyzed?.knowledge,
+    }
+    // 预览：取首个选中线索为每个渠道各生成 1 条真实文案。
+    const lead = selectedLeads[0]
+    const leadInput = {
+      company: lead.company,
+      contactName: lead.contactName || undefined,
+      contactTitle: lead.contactTitle || undefined,
+      country: lead.country || undefined,
+      website: lead.website || undefined,
+    }
+
+    try {
+      const results = await Promise.all(
+        channels.map(async (ch) => {
+          const res = await generateCampaignContent({
+            product: productInput,
+            lead: leadInput,
+            channel: ch as CampaignContentChannel,
+            role,
+            tone,
+          })
+          return { ch, res }
+        }),
+      )
+
+      const nextPreviews: Partial<Record<Outbound, ChannelPreview>> = {}
+      const failed: Outbound[] = []
+      for (const { ch, res } of results) {
+        if (res.ok) {
+          nextPreviews[ch] = {
+            subject: res.subject,
+            body: res.body,
+            language: res.language,
+            company: lead.company,
+          }
+        } else {
+          failed.push(ch)
+        }
+      }
+      setPreviews(nextPreviews)
+      if (failed.length > 0) {
+        toast.error('部分渠道内容生成失败', {
+          description: `${failed.map((c) => CHANNEL_MAP[c].label).join(' / ')} 生成未成功，请稍后重试。`,
+        })
+      }
+    } catch {
+      toast.error('内容生成失败', { description: '无法连接内容生成服务，请稍后重试。' })
+    } finally {
       setGenerating(false)
-      setGenerated(true)
-    }, 1200)
+    }
   }
 
   const recomputeDays = (steps: RhythmStep[]) => {
@@ -126,24 +245,23 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
   const submit = async () => {
     setSubmitting(true)
     try {
-      const productName = PRODUCTS.find((p) => p.id === product)?.name ?? '触达活动'
       const name = `${productName} · ${role}触达`
       // 主渠道取所选渠道的首项，默认 email
       const primaryChannel: Outbound = channels[0] ?? 'email'
-      // 由发送节奏节点生成投放步骤；未生成文案时以渠道模板兜底，绝不虚构。
+      // 由发送节奏节点生成投放步骤；已生成的真实预览按渠道填入，未生成的渠道留空——绝不虚构文案。
       const steps = rhythm.map((s, i) => {
         const dayOffset = Number(String(s.day).replace(/^D/, '')) || 0
-        const content = GENERATED[s.channel as Outbound] ?? GENERATED.email
+        const preview = previews[s.channel as Outbound]
         return {
           position: i,
           dayOffset,
-          subject: s.channel === 'email' ? content.title : '',
-          body: content.lines.join('\n\n'),
+          subject: s.channel === 'email' ? preview?.subject ?? '' : '',
+          body: preview?.body ?? '',
         }
       })
 
-      // 向导当前 props 未携带受众 leadIds，故以「名称 + 步骤」创建，受众留空——不臆造 lead id。
-      const result = await createCampaign({ name, channel: primaryChannel, steps })
+      const leadIds = Array.from(selectedIds)
+      const result = await createCampaign({ name, channel: primaryChannel, steps, leadIds })
 
       if (!result.ok) {
         toast.error('活动创建失败', {
@@ -166,12 +284,12 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
 
   const summaryItems = useMemo(
     () => [
-      `受众 ${audienceCount} 家（德国 · 座椅系统 · ${role}）`,
+      `受众 ${audienceCount} 家（真实线索池筛选）`,
       `渠道 ${channels.map((c) => CHANNEL_MAP[c].label).join(' / ') || '未选择'}`,
       `节奏 ${rhythm.length} 个节点 · 每日上限 ${dailyCap} · 时区优化${tzOptimize ? '开' : '关'}`,
-      `产品 ${PRODUCTS.find((p) => p.id === product)?.name ?? '-'} · 语气：${tone}`,
+      `产品 ${productName} · 语气：${tone}`,
     ],
-    [channels, rhythm.length, dailyCap, tzOptimize, product, role, tone, audienceCount],
+    [channels, rhythm.length, dailyCap, tzOptimize, productName, tone, audienceCount],
   )
 
   return (
@@ -258,21 +376,135 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
                     ))}
                   </RadioGroup>
 
-                  <div className="rounded-md border border-sand-200 bg-sand-50/60 p-4">
-                    <p className="flex items-center gap-2 text-body-sm font-semibold text-sand-900">
-                      <Users size={14} className="text-pine-600" />
-                      已选受众预览
-                    </p>
-                    <div className="mt-2.5 flex flex-wrap gap-1.5">
-                      {['德国', '座椅系统制造商', '采购负责人', '验证 3/3 全通过'].map((t) => (
-                        <span key={t} className="rounded-full bg-pine-100 px-2.5 py-1 text-caption font-medium text-pine-700">{t}</span>
-                      ))}
-                      <span className="rounded-full bg-sand-900 px-2.5 py-1 font-mono text-caption font-semibold text-white">共 {audienceCount} 家</span>
+                  {source === 'pool' ? (
+                    <div className="space-y-3">
+                      {/* 筛选行：国家 + 公司名搜索 + 全选/清空 */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Select value={countryFilter} onValueChange={setCountryFilter}>
+                          <SelectTrigger className="h-9 w-40"><SelectValue placeholder="全部国家" /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">全部国家</SelectItem>
+                            {distinctCountries.map((c) => (
+                              <SelectItem key={c} value={c}>{c}</SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <Input
+                          value={companyQuery}
+                          onChange={(e) => setCompanyQuery(e.target.value)}
+                          placeholder="搜索公司名…"
+                          className="h-9 w-48"
+                        />
+                        <div className="ml-auto flex items-center gap-3 text-caption">
+                          <button
+                            type="button"
+                            onClick={selectAllFiltered}
+                            className="cursor-pointer font-medium text-pine-700 hover:text-pine-800"
+                          >
+                            全选当前 {filteredLeads.length} 家
+                          </button>
+                          <button
+                            type="button"
+                            onClick={clearSelection}
+                            className="cursor-pointer font-medium text-sand-500 hover:text-sand-700"
+                          >
+                            清空
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* 线索列表：可滚动、可勾选 */}
+                      <div className="max-h-[240px] overflow-y-auto rounded-md border border-sand-200">
+                        {leadsLoading ? (
+                          <div className="flex items-center justify-center gap-2 py-10 text-caption text-sand-500">
+                            <Loader2 size={14} className="animate-spin" />
+                            正在加载真实线索池…
+                          </div>
+                        ) : leadsError ? (
+                          <div className="py-10 text-center text-caption text-sand-500">
+                            线索池加载失败，请确认线索服务正在运行后重试。
+                          </div>
+                        ) : filteredLeads.length === 0 ? (
+                          <div className="py-10 text-center text-caption text-sand-500">
+                            {leads.length === 0 ? '线索池暂无线索，请先在「线索」页采集或导入。' : '没有符合筛选条件的线索。'}
+                          </div>
+                        ) : (
+                          <ul className="divide-y divide-sand-100">
+                            {filteredLeads.map((l) => {
+                              const on = selectedIds.has(l.id)
+                              return (
+                                <li key={l.id}>
+                                  <label
+                                    className={cn(
+                                      'flex cursor-pointer items-center gap-3 px-3.5 py-2.5 transition-colors duration-fast',
+                                      on ? 'bg-pine-50' : 'hover:bg-sand-50',
+                                    )}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={on}
+                                      onChange={() => toggleLead(l.id)}
+                                      className="h-4 w-4 cursor-pointer accent-pine-600"
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <p className="truncate text-body-sm font-medium text-sand-900">{l.company}</p>
+                                      <p className="truncate text-caption text-sand-500">
+                                        {[l.contactName, l.contactTitle].filter(Boolean).join(' · ') || '待补全联系人'}
+                                      </p>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      {l.country && (
+                                        <span className="rounded-full bg-sand-100 px-2 py-0.5 text-micro font-medium text-sand-600">{l.country}</span>
+                                      )}
+                                      {l.verified ? (
+                                        <span className="inline-flex items-center gap-0.5 rounded-full bg-success-bg px-2 py-0.5 text-micro font-medium text-success">
+                                          <ShieldCheck size={9} />
+                                          已验证
+                                        </span>
+                                      ) : (
+                                        <span className="rounded-full bg-sand-100 px-2 py-0.5 text-micro font-medium text-sand-500">待验证</span>
+                                      )}
+                                      {l.priority > 0 && (
+                                        <span className="font-mono text-micro text-amber-600">P{l.priority}</span>
+                                      )}
+                                    </div>
+                                  </label>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        )}
+                      </div>
+
+                      {/* 已选预览摘要 */}
+                      <div className="rounded-md border border-sand-200 bg-sand-50/60 p-4">
+                        <p className="flex items-center gap-2 text-body-sm font-semibold text-sand-900">
+                          <Users size={14} className="text-pine-600" />
+                          已选受众预览
+                          <span className="ml-auto rounded-full bg-sand-900 px-2.5 py-1 font-mono text-caption font-semibold text-white">共 {audienceCount} 家</span>
+                        </p>
+                        {audienceCount > 0 ? (
+                          <p className="mt-3 text-caption text-sand-600">
+                            预估触达：首轮 {audienceCount} 家，按每日上限 {dailyCap} 家分批发完；未授权内容不会外发。
+                          </p>
+                        ) : (
+                          <p className="mt-3 text-caption text-sand-500">尚未选择受众，请在上方勾选目标客户。</p>
+                        )}
+                      </div>
                     </div>
-                    <p className="mt-3 text-caption text-sand-600">
-                      预估触达：首轮 {audienceCount} 家，按每日上限 200 家分 3 天发完；D14 随访按行为条件自动圈选。
-                    </p>
-                  </div>
+                  ) : (
+                    <div className="rounded-md border border-sand-200 bg-sand-50/60 p-4">
+                      <p className="flex items-center gap-2 text-body-sm font-semibold text-sand-900">
+                        <Users size={14} className="text-pine-600" />
+                        {source === 'search' ? '新建搜索' : '导入名单'}
+                      </p>
+                      <p className="mt-2.5 text-caption text-sand-600">
+                        {source === 'search'
+                          ? '猎影 Agent 多源发现即将上线，当前请切换到「从线索池筛选」以选择真实受众。'
+                          : 'CSV / Excel 批量导入即将上线，当前请切换到「从线索池筛选」以选择真实受众。'}
+                      </p>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -308,7 +540,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
                       <Select value={product} onValueChange={setProduct}>
                         <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {PRODUCTS.map((p) => (
+                          {productOptions.map((p) => (
                             <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
                           ))}
                         </SelectContent>
@@ -338,22 +570,33 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
                     </div>
                   </div>
 
-                  <Button
-                    onClick={generate}
-                    disabled={generating || channels.length === 0}
-                    className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
-                  >
-                    {generating ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : <Sparkles size={14} className="mr-1.5" />}
-                    {generating ? '执笔 Agent 生成中…' : '生成渠道原生内容'}
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button
+                      onClick={generate}
+                      disabled={generating || channels.length === 0}
+                      className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
+                    >
+                      {generating ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : <Sparkles size={14} className="mr-1.5" />}
+                      {generating ? '执笔 Agent 生成中…' : '生成渠道原生内容'}
+                    </Button>
+                    {selectedLeads.length === 0 ? (
+                      <span className="text-caption text-amber-600">请先在「目标客户」步骤选择受众，再生成内容。</span>
+                    ) : (
+                      <span className="text-caption text-sand-500">
+                        预览将为首个选中线索「{selectedLeads[0].company}」逐渠道生成真实文案。
+                      </span>
+                    )}
+                  </div>
 
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    {channels.map((ch) => (
+                    {channels.map((ch) => {
+                      const preview = previews[ch]
+                      return (
                       <div key={ch} className="rounded-md border border-sand-200">
                         <div className="flex items-center gap-2 border-b border-sand-200 px-3.5 py-2">
                           <ChannelIcon channel={ch} chip size={12} />
                           <span className="text-body-sm font-medium text-sand-900">{CHANNEL_MAP[ch].label}</span>
-                          {generated && (
+                          {preview && (
                             <button
                               type="button"
                               onClick={generate}
@@ -372,12 +615,17 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
                               <div className="h-3 w-5/6 rounded bg-sand-100" />
                               <div className="pointer-events-none absolute inset-0 -translate-x-full animate-shimmer bg-gradient-to-r from-transparent via-white/70 to-transparent" />
                             </div>
-                          ) : generated ? (
+                          ) : preview ? (
                             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3 }}>
-                              <p className="text-body-sm font-medium text-sand-900">{GENERATED[ch].title}</p>
-                              {GENERATED[ch].lines.map((l) => (
-                                <p key={l} className="mt-1.5 text-caption leading-5 text-sand-600">{l}</p>
-                              ))}
+                              <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex items-center gap-1 rounded-full bg-pine-100 px-2 py-0.5 text-[11px] font-medium text-pine-700">
+                                  为 {preview.company} · {preview.language}
+                                </span>
+                              </div>
+                              {preview.subject && (
+                                <p className="text-body-sm font-medium text-sand-900">主题：{preview.subject}</p>
+                              )}
+                              <p className="mt-1.5 whitespace-pre-wrap text-caption leading-5 text-sand-600">{preview.body}</p>
                               <div className="mt-2.5 flex items-center gap-2">
                                 <EvidenceChip count={3} />
                                 <span className="inline-flex items-center gap-1 rounded-full bg-success-bg px-2 py-0.5 text-[11px] font-medium text-success">
@@ -391,7 +639,8 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
                           )}
                         </div>
                       </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 </div>
               )}

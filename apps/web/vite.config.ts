@@ -32,6 +32,7 @@ import { createPrismaLinkedInRepository } from "./src/server/linkedin-prisma-rep
 import { createMediaRuntime, isMediaApiPath } from "./src/server/aivo-media-runtime"
 import { createPrismaMediaRepository } from "./src/server/aivo-media-prisma-repository"
 import { createProductAnalysisRuntime, isProductAnalysisApiPath } from "./src/server/product-analysis-runtime"
+import { createCampaignContentRuntime, isCampaignContentApiPath } from "./src/server/campaign-content-runtime"
 import { createGrowthRunRuntime, isGrowthRunApiPath } from "./src/server/growth-run-runtime"
 import { createWebsiteBackfillRuntime, isWebsiteBackfillApiPath } from "./src/server/website-backfill-runtime"
 import { createDesktopLeadSyncRuntime, isDesktopLeadSyncApiPath, startDesktopLeadSyncPoll } from "./src/server/desktop-lead-sync-runtime"
@@ -208,6 +209,14 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
+  const campaignContentRuntime = createCampaignContentRuntime({
+    env: {
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      OPENAI_MODEL: env.OPENAI_MODEL,
+      OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+    },
+    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+  })
   const growthRunRuntime = createGrowthRunRuntime({
     env: {
       OPENAI_API_KEY: env.OPENAI_API_KEY,
@@ -286,6 +295,8 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
           ? mediaRuntime
         : isProductAnalysisApiPath(pathname)
           ? productAnalysisRuntime
+        : isCampaignContentApiPath(pathname)
+          ? campaignContentRuntime
         : isGrowthRunApiPath(pathname)
           ? growthRunRuntime
         : isWebsiteBackfillApiPath(pathname)

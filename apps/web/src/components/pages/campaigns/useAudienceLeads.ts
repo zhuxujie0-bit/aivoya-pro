@@ -1,0 +1,95 @@
+import { useEffect, useState } from 'react'
+import { listTask3Leads } from '@/lib/search-leads/client'
+
+/**
+ * 「多渠道触达」向导受众步骤用的线索池加载器。
+ *
+ * 直接从 GET /api/v1/leads 拉取真实线索，抽取向导所需的最小字段
+ * （公司名 / 联系人 / 国家 / 优先级 / 验证态 / 站点等），供勾选与筛选。
+ */
+
+export interface AudienceLead {
+  id: string
+  company: string
+  contactName: string
+  contactTitle: string
+  country: string
+  website: string
+  priority: number
+  /** 是否已通过验证（用于列表小提示） */
+  verified: boolean
+}
+
+export interface AudienceLeadsState {
+  loading: boolean
+  error: boolean
+  leads: AudienceLead[]
+}
+
+function recordValue(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+function stringValue(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function numberValue(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : 0
+}
+
+/** 把后端返回的原始 lead 记录裁剪为受众勾选所需的最小形态。 */
+export function toAudienceLead(value: unknown): AudienceLead {
+  const row = recordValue(value)
+  const company = recordValue(row.company)
+  const contact = recordValue(row.contact)
+  const scores = recordValue(row.scores)
+  const verificationStatus = stringValue(row.verificationStatus) || stringValue(contact.verificationStatus)
+  return {
+    id: stringValue(row.id) || `lead-${stringValue(company.name)}`,
+    company: stringValue(company.name) || '未命名公司',
+    contactName: stringValue(contact.fullName),
+    contactTitle: stringValue(contact.title),
+    country: stringValue(company.country),
+    website: stringValue(company.website) || stringValue(company.domain),
+    priority: numberValue(scores.priority),
+    verified: verificationStatus === 'verified',
+  }
+}
+
+/** 拉取真实线索池并映射为受众行；带加载态与错误降级。 */
+export function useAudienceLeads(enabled: boolean): AudienceLeadsState {
+  const [state, setState] = useState<AudienceLeadsState>({
+    loading: enabled,
+    error: false,
+    leads: [],
+  })
+
+  useEffect(() => {
+    if (!enabled) return
+    const controller = new AbortController()
+    let cancelled = false
+    setState((prev) => ({ ...prev, loading: true, error: false }))
+
+    async function load() {
+      const result = await listTask3Leads({ signal: controller.signal })
+      if (cancelled || controller.signal.aborted) return
+      if (!result.ok) {
+        setState({ loading: false, error: true, leads: [] })
+        return
+      }
+      const leads = result.leads.map(toAudienceLead)
+      setState({ loading: false, error: false, leads })
+    }
+
+    void load()
+    return () => {
+      cancelled = true
+      controller.abort()
+    }
+  }, [enabled])
+
+  return state
+}
