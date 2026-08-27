@@ -107,6 +107,12 @@ export default function Campaigns() {
   const items = campaigns.map(toCampaignItem)
   const activeCount = campaigns.filter((c) => c.status === 'running').length
   const reviewCount = campaigns.filter((c) => c.status === 'draft').length
+  // Real aggregates from each campaign's server-computed metrics. Open-rate is intentionally NOT a
+  // headline number — open tracking (pixel/webhook) isn't implemented, so a fabricated rate would
+  // be dishonest; sent/replied come from real message rows.
+  const totalSent = campaigns.reduce((sum, c) => sum + (c.reached ?? 0), 0)
+  const totalReplied = campaigns.reduce((sum, c) => sum + (c.metrics?.replied ?? 0), 0)
+  const replyRate = totalSent > 0 ? (totalReplied / totalSent) * 100 : 0
 
   const notify = (msg: string) => toast.success(msg)
   const launchHandoff = async (handoff: BuyerCampaignHandoff) => {
@@ -155,7 +161,7 @@ export default function Campaigns() {
       {/* A0 — PageHeader */}
       <PageHeader
         title="多渠道触达"
-        description="4 个进行中活动 · 本月触达 1,842 · 综合回复率 18.6%"
+        description={`${activeCount} 个进行中活动 · 累计触达 ${totalSent} · 回复率 ${totalSent > 0 ? replyRate.toFixed(1) + '%' : '—'}`}
         actions={
           <>
             <Button variant="outline" className="cursor-pointer" onClick={() => setTemplatesOpen(true)}>
@@ -178,8 +184,8 @@ export default function Campaigns() {
         transition={{ delay: 0.08, duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
       >
         <StatCard label="进行中活动" value={activeCount} icon={Send} deltaLabel={`共 ${campaigns.length} 个活动`} />
-        <StatCard label="今日已发送" value={126} icon={Gauge} deltaLabel="配额 200 / 天" />
-        <StatCard label="平均打开率" value={54.3} icon={MailOpen} decimals={1} suffix="%" delta={3.2} deltaSuffix="pt" />
+        <StatCard label="累计已发送" value={totalSent} icon={Gauge} deltaLabel="真实发送计数" />
+        <StatCard label="回复率" value={totalSent > 0 ? replyRate : 0} icon={MailOpen} decimals={1} suffix="%" deltaLabel={totalSent > 0 ? `${totalReplied}/${totalSent} 已回复` : '开信/退信追踪未接入'} />
         <div
           role="button"
           tabIndex={0}
