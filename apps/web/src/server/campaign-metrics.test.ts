@@ -7,6 +7,7 @@ import {
   toCampaignMetricsDto,
 } from "./campaign-api"
 import type { CampaignMetricsCounts } from "./campaign-prisma-repository"
+import { buildCumulativeTrend } from "./campaign-prisma-repository"
 
 // These tests exercise the PURE metrics rate-derivation logic added by this
 // swarm (campaign-api.ts). They deliberately complement, not duplicate, the
@@ -107,5 +108,54 @@ describe("toCampaignMetricsDto — DTO adds opened + audienceCount", () => {
     expect(dto.openRate).toBe("25%")
     // still carries the base metrics fields
     expect(dto.sent).toBe(8)
+  })
+})
+
+describe("buildCumulativeTrend", () => {
+  // Fixed anchor so the test is timezone-deterministic. 2026-08-27T02:00:00Z is
+  // 2026-08-27 10:00 in Asia/Shanghai, so "today" (CST) is 08-27.
+  const now = new Date("2026-08-27T02:00:00.000Z")
+
+  it("returns `days` points ending on today's CST calendar day", () => {
+    const points = buildCumulativeTrend({ days: 30, reachedAt: [], repliedAt: [], openedAt: [], now })
+    expect(points).toHaveLength(30)
+    expect(points[points.length - 1]!.date).toBe("08-27")
+    expect(points[0]!.date).toBe("07-29") // 29 days earlier
+  })
+
+  it("accumulates and the final point equals the all-time totals (matches headline)", () => {
+    const points = buildCumulativeTrend({
+      days: 30,
+      reachedAt: [new Date("2026-08-25T03:00:00Z"), new Date("2026-08-27T01:00:00Z")],
+      repliedAt: [new Date("2026-08-27T01:30:00Z")],
+      openedAt: [],
+      now,
+    })
+    const last = points[points.length - 1]!
+    expect(last.reached).toBe(2)
+    expect(last.replied).toBe(1)
+    expect(last.opened).toBe(0)
+    // cumulative never decreases
+    for (let i = 1; i < points.length; i++) {
+      expect(points[i]!.reached).toBeGreaterThanOrEqual(points[i - 1]!.reached)
+      expect(points[i]!.replied).toBeGreaterThanOrEqual(points[i - 1]!.replied)
+    }
+    // the 08-25 send shows up on the 08-25 point, not before
+    const d25 = points.find((p) => p.date === "08-25")!
+    const d24 = points.find((p) => p.date === "08-24")!
+    expect(d24.reached).toBe(0)
+    expect(d25.reached).toBe(1)
+  })
+
+  it("counts events older than the window as baseline on every point", () => {
+    const points = buildCumulativeTrend({
+      days: 30,
+      reachedAt: [new Date("2026-06-01T00:00:00Z")], // well before the 30-day window
+      repliedAt: [],
+      openedAt: [],
+      now,
+    })
+    expect(points[0]!.reached).toBe(1)
+    expect(points[points.length - 1]!.reached).toBe(1)
   })
 })

@@ -47,6 +47,14 @@ export interface CampaignMetricsDto extends CampaignMetricsSummary {
   audienceCount: number
 }
 
+/** One day of the 近30天效果趋势 chart — cumulative counts (server: CampaignTrendPoint). */
+export interface CampaignTrendPointDto {
+  date: string
+  reached: number
+  opened: number
+  replied: number
+}
+
 export interface ReviewItemDto {
   messageId: string
   campaignId: string
@@ -105,6 +113,7 @@ export async function getCampaign(
   steps: CampaignStepDto[]
   audience: AudienceMemberDto[]
   metrics: CampaignMetricsDto
+  trend: CampaignTrendPointDto[]
 }>> {
   return requestCampaignsApi(`/api/v1/campaigns/${encodeURIComponent(id)}`, { method: "GET" }, config)
 }

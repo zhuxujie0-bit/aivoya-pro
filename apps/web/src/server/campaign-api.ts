@@ -310,12 +310,14 @@ async function handleGetCampaign(
   const result = await repository.getCampaign(actor.tenantId, id)
   if (!result) return notFound(`Campaign ${id} was not found.`)
   const counts = await repository.computeMetrics(actor.tenantId, id)
+  const trend = await repository.computeDailyTrend(actor.tenantId, id)
   return jsonResponse({
     ok: true,
     campaign: toCampaignDto(result.campaign, counts),
     steps: result.steps.map(toCampaignStepDto),
     audience: result.audience.map(toAudienceMemberDto),
     metrics: toCampaignMetricsDto(counts),
+    trend,
   })
 }
 

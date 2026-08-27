@@ -39,6 +39,64 @@ export interface CampaignMetricsCounts {
   audienceCount: number
 }
 
+/** One day of the 近30天效果趋势 chart — cumulative counts up to and including that day. */
+export interface CampaignTrendPoint {
+  /** 'MM-DD' label (Asia/Shanghai calendar day). */
+  date: string
+  /** cumulative 触达 (sent SendJobs). */
+  reached: number
+  /** cumulative 打开 — 0 until open tracking (pixel/webhook) is wired. */
+  opened: number
+  /** cumulative 回复 (incoming messages in the campaign's conversations). */
+  replied: number
+}
+
+const TREND_TZ = "Asia/Shanghai"
+const TREND_DAY_MS = 86_400_000
+
+/** 'YYYY-MM-DD' for a date in the Asia/Shanghai calendar (keys sort chronologically). */
+function trendDayKey(date: Date): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: TREND_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date)
+}
+
+/**
+ * Builds `days` cumulative trend points ending today (Asia/Shanghai). Each point
+ * counts every timestamp on or before that calendar day, so events older than the
+ * window still form the baseline and the final point equals the all-time totals
+ * (matching the headline metric cards). Pure + timezone-deterministic for tests.
+ */
+export function buildCumulativeTrend(input: {
+  days: number
+  reachedAt: Date[]
+  repliedAt: Date[]
+  openedAt: Date[]
+  now?: Date
+}): CampaignTrendPoint[] {
+  const now = input.now ?? new Date()
+  const dayKeys: string[] = []
+  for (let i = input.days - 1; i >= 0; i--) {
+    dayKeys.push(trendDayKey(new Date(now.getTime() - i * TREND_DAY_MS)))
+  }
+  const cumulative = (times: Date[]): number[] => {
+    const keys = times.map(trendDayKey)
+    return dayKeys.map((dk) => keys.reduce((n, k) => (k <= dk ? n + 1 : n), 0))
+  }
+  const reached = cumulative(input.reachedAt)
+  const replied = cumulative(input.repliedAt)
+  const opened = cumulative(input.openedAt)
+  return dayKeys.map((dk, i) => ({
+    date: dk.slice(5), // 'MM-DD'
+    reached: reached[i]!,
+    opened: opened[i]!,
+    replied: replied[i]!,
+  }))
+}
+
 export interface CampaignStepInput {
   position: number
   dayOffset?: number
@@ -124,6 +182,7 @@ export interface CampaignRepository {
     pauseReason?: string,
   ): Promise<CampaignRow | null>
   computeMetrics(tenantId: string, campaignId: string): Promise<CampaignMetricsCounts>
+  computeDailyTrend(tenantId: string, campaignId: string, days?: number): Promise<CampaignTrendPoint[]>
   listPendingReviews(tenantId: string, campaignId: string): Promise<PendingReviewRecord[]>
   approveReview(tenantId: string, messageId: string): Promise<boolean>
   rejectReview(tenantId: string, messageId: string): Promise<boolean>
@@ -371,6 +430,37 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       })
 
       return { sent, replied, bounced, unsubscribed, opened, audienceCount }
+    },
+
+    async computeDailyTrend(tenantId, campaignId, days = 30) {
+      // All-time timestamps (no lower bound) so pre-window events form the cumulative
+      // baseline and the final point equals the headline totals. Same sources as
+      // computeMetrics: sent SendJobs, incoming messages in the campaign's conversations.
+      const sentJobs = await client.sendJob.findMany({
+        where: { tenantId, campaignId, status: "sent" },
+        select: { updatedAt: true },
+      })
+      const conversations = await client.conversation.findMany({
+        where: { tenantId, campaignId },
+        select: { id: true },
+      })
+      const conversationIds = conversations.map((row) => row.id)
+      const replies = conversationIds.length > 0
+        ? await client.message.findMany({
+            where: { tenantId, direction: "incoming", conversationId: { in: conversationIds } },
+            select: { createdAt: true },
+          })
+        : []
+      const opens = await client.interactionEvent.findMany({
+        where: { tenantId, type: "opened", meta: { path: ["campaignId"], equals: campaignId } },
+        select: { createdAt: true },
+      })
+      return buildCumulativeTrend({
+        days,
+        reachedAt: sentJobs.map((row) => row.updatedAt),
+        repliedAt: replies.map((row) => row.createdAt),
+        openedAt: opens.map((row) => row.createdAt),
+      })
     },
 
     async listPendingReviews(tenantId, campaignId) {

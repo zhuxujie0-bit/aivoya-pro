@@ -27,6 +27,7 @@ import {
   type AudienceMemberDto,
   type CampaignDto,
   type CampaignMetricsDto,
+  type CampaignTrendPointDto,
   type CampaignStatus,
   type CampaignStepDto,
 } from '@/lib/campaigns/client'
@@ -85,6 +86,7 @@ export default function CampaignDetail() {
   const [steps, setSteps] = useState<CampaignStepDto[]>([])
   const [audience, setAudience] = useState<AudienceMemberDto[]>([])
   const [metrics, setMetrics] = useState<CampaignMetricsDto | null>(null)
+  const [trend, setTrend] = useState<CampaignTrendPointDto[]>([])
   const [statusPending, setStatusPending] = useState(false)
 
   const notify = (msg: string) => toast.success(msg)
@@ -110,6 +112,7 @@ export default function CampaignDetail() {
         setSteps(res.steps ?? [])
         setAudience(res.audience ?? [])
         setMetrics(res.metrics ?? null)
+        setTrend(res.trend ?? [])
       })
       .finally(() => {
         if (alive) setLoading(false)
@@ -161,6 +164,8 @@ export default function CampaignDetail() {
   const bounceRateNum = parseRate(campaign.metrics.bounceRate)
   const reached = campaign.reached
   const audienceCount = metrics?.audienceCount ?? campaign.audienceCount
+  // 有真实触达或回复才画曲线，否则显示「暂无外发数据」而不是空图。
+  const trendHasActivity = trend.some((p) => p.reached > 0 || p.replied > 0)
 
   return (
     <motion.div
@@ -279,22 +284,25 @@ export default function CampaignDetail() {
         </div>
       </div>
 
-      {/* 30 天趋势 — 每日口径未接入，展示占位而非虚构数字 */}
-      <SectionCard title="近 30 天效果趋势" description="触达 / 打开 / 回复累计曲线">
+      {/* 30 天趋势 — 触达/回复真实每日累计；打开待开信追踪接入 */}
+      <SectionCard title="近 30 天效果趋势" description="触达 / 回复累计曲线（打开率待开信追踪接入）">
         <div className="relative h-[220px] w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={[]} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
+            <AreaChart data={trend} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
               <CartesianGrid vertical={false} stroke="#E8E3D6" strokeDasharray="4 4" />
-              <XAxis dataKey="d" tickLine={false} axisLine={false} tick={{ fontSize: 12, fill: '#948B77' }} />
-              <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 12, fill: '#948B77' }} />
+              <XAxis dataKey="date" tickLine={false} axisLine={false} tick={{ fontSize: 12, fill: '#948B77' }} minTickGap={24} />
+              <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 12, fill: '#948B77' }} allowDecimals={false} />
               <Tooltip content={<TrendTooltip />} />
-              <Area type="monotone" dataKey="reached" name="触达" stroke="#265947" strokeWidth={2} fill="none" />
+              <Area type="monotone" dataKey="reached" name="触达" stroke="#265947" strokeWidth={2} fill="#265947" fillOpacity={0.08} />
+              <Area type="monotone" dataKey="replied" name="回复" stroke="#C77D3A" strokeWidth={2} fill="#C77D3A" fillOpacity={0.08} />
             </AreaChart>
           </ResponsiveContainer>
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-center">
-            <span className="rounded-full bg-sand-100 px-3 py-1 text-caption font-medium text-sand-600">数据接入中</span>
-            <p className="text-caption text-sand-500">每日趋势口径正在接入，暂不展示估算数据。</p>
-          </div>
+          {trendHasActivity ? null : (
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-center">
+              <span className="rounded-full bg-sand-100 px-3 py-1 text-caption font-medium text-sand-600">暂无外发数据</span>
+              <p className="text-caption text-sand-500">该活动还没有真实触达/回复，发出后曲线会自动出现。</p>
+            </div>
+          )}
         </div>
       </SectionCard>
 
