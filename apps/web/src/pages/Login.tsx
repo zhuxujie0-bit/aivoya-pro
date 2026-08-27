@@ -15,6 +15,12 @@ import { allFunctionIds, grantableFunctionIds } from '@/lib/team/workspace-acces
 
 const EASE_EXPO = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
+// ClawCaptcha 的 assetBase 默认值是硬编码绝对路径 '/toys/'，会绕过 vite 的 base。
+// 本应用用 base: './' 构建（vite.config.ts），产物要能在任意子路径下打开，
+// 因此必须由 BASE_URL 推导，否则非根路径部署时 12 张玩具图全部 404——
+// 抓娃娃机本体是 CSS 画的，照常显示，只有玩具不出现。
+const CAPTCHA_ASSET_BASE = `${import.meta.env.BASE_URL}toys/`
+
 /* ============================== 增长闭环（7 节点 snake 4+3） ============================== */
 
 const LOOP_NODES = ['理解产品', '提炼价值', '发现客户', '生成内容', '发起触达', '统一回复', '数据优化'] as const
@@ -541,6 +547,7 @@ export default function Login() {
               </button>
               <ClawCaptcha
                 title="请完成人机验证"
+                assetBase={CAPTCHA_ASSET_BASE}
                 onVerify={completeHumanVerification}
               />
             </motion.div>
