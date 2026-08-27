@@ -8,8 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import Login from "./Login"
 
 vi.mock("playcaptcha", () => ({
-  ClawCaptcha: ({ onVerify }: { onVerify: () => void }) => (
-    <button type="button" onClick={onVerify}>完成抓取验证</button>
+  ClawCaptcha: ({ onVerify, assetBase }: { onVerify: () => void; assetBase?: string }) => (
+    <button type="button" data-asset-base={assetBase} onClick={onVerify}>完成抓取验证</button>
   ),
 }))
 
@@ -113,7 +113,13 @@ describe("production login", () => {
     })
     expect(screen.getByRole("dialog", { name: "请完成人机验证" })).toBeTruthy()
 
-    await user.click(screen.getByRole("button", { name: "完成抓取验证" }))
+    // 玩具图必须跟随 vite base 解析。ClawCaptcha 默认的绝对路径 '/toys/' 会在
+    // 子路径部署下 404，导致验证框弹出但娃娃机里空无一物。
+    const captchaButton = screen.getByRole("button", { name: "完成抓取验证" })
+    // 断言 prop 存在且由 BASE_URL 推导：删掉这个 prop 会让属性变成 null，用例即失败。
+    expect(captchaButton.getAttribute("data-asset-base")).toBe(`${import.meta.env.BASE_URL}toys/`)
+
+    await user.click(captchaButton)
 
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
     expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/v1/auth/human-verification")
