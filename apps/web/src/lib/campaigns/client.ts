@@ -129,6 +129,20 @@ export async function listCampaignReviews(
   return requestCampaignsApi(`/api/v1/campaigns/${encodeURIComponent(id)}/reviews`, { method: "GET" }, config)
 }
 
+/**
+ * Materializes the campaign's first-round content into the Agent-center
+ * review queue (Conversation + pending-approval Message rows). Idempotent;
+ * the wizard calls this right after createCampaign so content is authorizable.
+ */
+export async function materializeCampaign(
+  id: string,
+  config: CampaignsClientConfig = {},
+): Promise<CampaignsApiResponse<{ created: number; alreadyDone: number; skipped: number }>> {
+  return requestCampaignsApi(`/api/v1/campaigns/${encodeURIComponent(id)}/materialize`, {
+    method: "POST",
+  }, config)
+}
+
 export async function approveCampaignReview(
   messageId: string,
   config: CampaignsClientConfig = {},

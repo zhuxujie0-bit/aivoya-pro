@@ -178,6 +178,7 @@ export function isCampaignApiPath(pathname: string): boolean {
   if (/^\/api\/v1\/campaigns\/[^/]+$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/status$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/reviews$/.test(pathname)) return true
+  if (/^\/api\/v1\/campaigns\/[^/]+\/materialize$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/advance$/.test(pathname)) return true
   return false
 }
@@ -226,6 +227,12 @@ export async function handleCampaignApiRequest(
     if (request.method !== "GET") return methodNotAllowed(["GET"])
     const items = await repository.listPendingReviews(tenantId, decodeURIComponent(reviewsMatch[1]!))
     return jsonResponse({ ok: true, items: items.map(toReviewItemDto) })
+  }
+
+  const materializeMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)\/materialize$/)
+  if (materializeMatch) {
+    if (request.method !== "POST") return methodNotAllowed(["POST"])
+    return handleMaterializeReviews(decodeURIComponent(materializeMatch[1]!), context)
   }
 
   const advanceMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)\/advance$/)
@@ -325,6 +332,27 @@ async function handleAdvanceCampaign(
     ok: true,
     scheduled: result.scheduled,
     alreadyDone: result.alreadyDone,
+  })
+}
+
+/**
+ * Materializes the campaign's first-round content into reviewable
+ * Conversation + pending-approval Message rows so the Agent-center
+ * authorization queue is fed. Idempotent — safe to call after every create.
+ */
+async function handleMaterializeReviews(
+  id: string,
+  context: CampaignServerContext,
+): Promise<Response> {
+  const { actor, repository } = context
+  const existing = await repository.getCampaign(actor.tenantId, id)
+  if (!existing) return notFound(`Campaign ${id} was not found.`)
+  const result = await repository.materializeReviews(actor.tenantId, id)
+  return jsonResponse({
+    ok: true,
+    created: result.created,
+    alreadyDone: result.alreadyDone,
+    skipped: result.skipped,
   })
 }
 

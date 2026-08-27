@@ -81,6 +81,16 @@ export interface MaterializeResult {
   alreadyDone: number
 }
 
+/**
+ * Result of materializing per-lead review records (Conversation + pending
+ * Message rows) for one campaign so the Agent-center authorization queue is fed.
+ */
+export interface MaterializeReviewsResult {
+  created: number
+  alreadyDone: number
+  skipped: number
+}
+
 export interface CampaignRepository {
   listCampaigns(tenantId: string): Promise<CampaignRow[]>
   createCampaign(tenantId: string, input: CreateCampaignInput): Promise<CampaignRow>
@@ -110,6 +120,15 @@ export interface CampaignRepository {
    * newly scheduled versus already present.
    */
   materializeCampaignJobs(tenantId: string, campaignId: string, now: Date): Promise<MaterializeResult>
+  /**
+   * Idempotently materializes the first-round outreach content for every
+   * audience lead into a `Conversation` (one per lead x campaign) plus a
+   * `Message` with status "pending-approval", so the content surfaces in the
+   * Agent-center review queue and can be authorized. Safe to call repeatedly:
+   * conversations are keyed by a deterministic externalThreadId and messages
+   * are not duplicated when a review row already exists for that lead.
+   */
+  materializeReviews(tenantId: string, campaignId: string): Promise<MaterializeReviewsResult>
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -477,6 +496,120 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         })
       }
       return { scheduled: toCreate.length, alreadyDone }
+    },
+
+    async materializeReviews(tenantId, campaignId) {
+      const campaign = await client.campaign.findFirst({
+        where: { tenantId, id: campaignId },
+        select: { id: true, channel: true },
+      })
+      if (!campaign) return { created: 0, alreadyDone: 0, skipped: 0 }
+
+      // First-round content = the lowest-position step that carries a non-empty
+      // body. If nothing was generated yet there is nothing to authorize.
+      const steps = await client.campaignStep.findMany({
+        where: { tenantId, campaignId },
+        orderBy: { position: "asc" },
+        select: { subject: true, body: true },
+      })
+      const firstStep = steps.find((step) => step.body.trim().length > 0)
+      if (!firstStep) return { created: 0, alreadyDone: 0, skipped: 0 }
+
+      const audience = await client.campaignAudience.findMany({
+        where: { tenantId, campaignId },
+        select: { leadId: true },
+        orderBy: { createdAt: "asc" },
+      })
+      if (audience.length === 0) return { created: 0, alreadyDone: 0, skipped: 0 }
+
+      const channel = campaign.channel && campaign.channel.trim() ? campaign.channel.trim() : "email"
+      let created = 0
+      let alreadyDone = 0
+      let skipped = 0
+
+      for (const member of audience) {
+        // Resolve the lead's company/contact so the conversation is addressable.
+        const lead = await client.lead.findFirst({
+          where: { tenantId, id: member.leadId },
+          select: { companyId: true, contactId: true },
+        })
+        if (!lead) {
+          skipped += 1
+          continue
+        }
+        const companyRow = await client.company.findFirst({
+          where: { tenantId, id: lead.companyId },
+          select: { name: true, country: true },
+        })
+        let contactName = ""
+        if (lead.contactId) {
+          const contactRow = await client.contact.findFirst({
+            where: { tenantId, id: lead.contactId },
+            select: { fullName: true },
+          })
+          contactName = contactRow?.fullName ?? ""
+        }
+        const company = companyRow?.name ?? ""
+
+        // Deterministic thread id → one conversation per (campaign, lead). This
+        // keeps the whole materialization idempotent across repeated calls.
+        const externalThreadId = `campaign:${campaignId}:lead:${member.leadId}`
+        const existingConversation = await client.conversation.findFirst({
+          where: { tenantId, campaignId, externalThreadId },
+          select: { id: true },
+        })
+
+        let conversationId: string
+        if (existingConversation) {
+          conversationId = existingConversation.id
+        } else {
+          const conversation = await client.conversation.create({
+            data: {
+              id: `conversation-${randomUUID()}`,
+              tenantId,
+              leadId: member.leadId,
+              campaignId,
+              channel,
+              externalThreadId,
+              customerName: contactName,
+              customerCompany: company,
+              subject: firstStep.subject ?? "",
+              intent: "多渠道触达",
+              status: "waiting",
+            },
+            select: { id: true },
+          })
+          conversationId = conversation.id
+        }
+
+        // Skip if a review message already exists for this conversation (in any
+        // state) so re-materialization never duplicates or resurrects rows.
+        const existingMessage = await client.message.findFirst({
+          where: { tenantId, conversationId },
+          select: { id: true, status: true },
+        })
+        if (existingMessage) {
+          alreadyDone += 1
+          continue
+        }
+
+        await client.message.create({
+          data: {
+            id: `message-${randomUUID()}`,
+            tenantId,
+            conversationId,
+            channel,
+            direction: "outgoing",
+            fromName: "执笔 Agent",
+            toHandle: company,
+            originalText: firstStep.body,
+            status: "pending-approval",
+          },
+        })
+        created += 1
+      }
+
+      return { created, alreadyDone, skipped }
     },
   }
 }

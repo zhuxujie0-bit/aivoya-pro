@@ -16,7 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { ChannelIcon, EvidenceChip } from '@/components/shared'
 import { CHANNEL_MAP, PRODUCTS, type ChannelKey } from '@/data/mock'
-import { createCampaign } from '@/lib/campaigns/client'
+import { createCampaign, materializeCampaign } from '@/lib/campaigns/client'
 import { generateCampaignContent, type CampaignContentChannel } from '@/lib/campaigns/content-client'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { cn } from '@/lib/utils'
@@ -269,6 +269,15 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
         })
         setSubmitting(false)
         return
+      }
+
+      // 关键闭环：把首轮内容落为可授权记录（Conversation + pending-approval Message），
+      // 使其出现在 AI Agent 中心的「等待人工授权」队列。幂等，失败不阻断活动创建。
+      const materialized = await materializeCampaign(result.campaign.id)
+      if (!materialized.ok) {
+        toast.warning('活动已创建，但待授权内容生成失败', {
+          description: '请稍后在活动详情重试，或确认活动服务正在运行。',
+        })
       }
 
       setSubmitting(false)
