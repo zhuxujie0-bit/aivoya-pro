@@ -12,6 +12,8 @@ const config = (overrides: Record<string, unknown> = {}) => ({
     ipShortMaxAttempts: 20, ipShortWindowSeconds: 60,
     ipLongMaxAttempts: 100, ipLongWindowSeconds: 900,
     identityMaxFailures: 8, identityWindowSeconds: 900,
+    identityChallengeFailures: 2,
+    ipChallengeFailures: 5, ipFailureWindowSeconds: 900,
     localArgon2MaxActive: 2, localArgon2MaxWaiting: 8, localArgon2MaxWaitMs: 1_000,
     globalArgon2MaxActive: 4, globalArgon2LeaseSeconds: 30,
   },
@@ -41,7 +43,7 @@ describe('AuthLoginAbuseService', () => {
   it('rejects the ninth identity failure and keeps tenant changes out of the key space', async () => {
     const redis = fakeRedis(0)
     const service = new AuthLoginAbuseService(config(), redis)
-    for (let i = 0; i < 8; i += 1) await service.recordInvalidCredential('person@example.com')
+    for (let i = 0; i < 8; i += 1) await service.recordInvalidCredential({ normalizedEmail: 'person@example.com', ipAddress: undefined })
     ;(redis as { eval: ReturnType<typeof vi.fn> }).eval.mockResolvedValueOnce(1)
 
     await expect(service.preflight({ normalizedEmail: 'person@example.com', ipAddress: '203.0.113.8' }))

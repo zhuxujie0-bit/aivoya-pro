@@ -7,6 +7,6 @@ export interface AuthLoginAbuseGate {
   preflight(input: AuthLoginAttempt): Promise<void>
   requiresHumanVerification(input: AuthLoginAttempt): Promise<boolean>
   acquireArgon2(): Promise<() => Promise<void>>
-  recordInvalidCredential(normalizedEmail: string): Promise<void>
+  recordInvalidCredential(input: AuthLoginAttempt): Promise<void>
   clearIdentityFailures(normalizedEmail: string): Promise<void>
 }

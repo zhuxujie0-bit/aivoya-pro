@@ -24,6 +24,7 @@ import {
   trustedDeviceCookieName,
   trustedDeviceCookieOptions,
 } from './trusted-device-cookie.js'
+import { challengeRequiredForDevicePosture } from './login-challenge-policy.js'
 
 @Controller()
 export class AuthController {
@@ -43,11 +44,7 @@ export class AuthController {
     const input = parsed.data
     const subject = { normalizedEmail: input.email, ipAddress: request.ip }
     const riskRequiresVerification = await this.abuse.requiresHumanVerification(subject)
-    const trustedDevice = await this.humanVerification.isTrustedDevice(
-      extractTrustedDeviceToken(request),
-      input.email,
-    )
-    const challengeRequired = riskRequiresVerification || (input.remember && !trustedDevice)
+    const challengeRequired = riskRequiresVerification || challengeRequiredForDevicePosture(input.remember)
     if (!challengeRequired) return { challengeRequired: false }
     return {
       challengeRequired: true,

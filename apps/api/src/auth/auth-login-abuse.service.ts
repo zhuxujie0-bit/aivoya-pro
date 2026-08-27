@@ -114,11 +114,23 @@ export class AuthLoginAbuseService implements AuthLoginAbuseGate, OnModuleDestro
     }
   }
 
-  async recordInvalidCredential(normalizedEmail: string): Promise<void> {
+  async recordInvalidCredential(input: AuthLoginAttempt): Promise<void> {
     await this.runRedis(
       INCREMENT_COUNTER_SCRIPT,
-      [this.subjectKey('email', normalizedEmail)],
+      [this.subjectKey('email', input.normalizedEmail)],
       [this.config.authLoginAbuse.identityMaxFailures, this.config.authLoginAbuse.identityWindowSeconds],
+    )
+    // 按 IP 单独记失败。风险判定读这个计数器，而不是 preflight 里那两个尝试计数器——
+    // 后者对每一次登录（包括全部成功的）都递增，会让同一出口 IP 下的正常用户互相拖累。
+    if (!input.ipAddress) return
+    await this.runRedis(
+      INCREMENT_COUNTER_SCRIPT,
+      [this.subjectKey('ip', input.ipAddress, 'failures')],
+      [
+        // 上限取判定阈值的若干倍：计数器只需支撑「是否越线」的判断，不必无限增长。
+        this.config.authLoginAbuse.ipChallengeFailures * 100,
+        this.config.authLoginAbuse.ipFailureWindowSeconds,
+      ],
     )
   }
 
@@ -128,18 +140,16 @@ export class AuthLoginAbuseService implements AuthLoginAbuseGate, OnModuleDestro
       READ_RISK_COUNTERS_SCRIPT,
       [
         this.subjectKey('email', input.normalizedEmail),
-        input.ipAddress ? this.subjectKey('ip', input.ipAddress, 'short') : noIpKey,
-        input.ipAddress ? this.subjectKey('ip', input.ipAddress, 'long') : noIpKey,
+        input.ipAddress ? this.subjectKey('ip', input.ipAddress, 'failures') : noIpKey,
+        noIpKey,
       ],
       [],
     )
     if (!Array.isArray(result)) return false
     const identityFailures = Number(result[0] ?? 0)
-    const ipShortAttempts = Number(result[1] ?? 0)
-    const ipLongAttempts = Number(result[2] ?? 0)
-    return identityFailures >= 2
-      || ipShortAttempts >= Math.ceil(this.config.authLoginAbuse.ipShortMaxAttempts / 2)
-      || ipLongAttempts >= Math.ceil(this.config.authLoginAbuse.ipLongMaxAttempts / 2)
+    const ipFailures = Number(result[1] ?? 0)
+    return identityFailures >= this.config.authLoginAbuse.identityChallengeFailures
+      || ipFailures >= this.config.authLoginAbuse.ipChallengeFailures
   }
 
   async clearIdentityFailures(normalizedEmail: string): Promise<void> {
@@ -199,7 +209,7 @@ export class AuthLoginAbuseService implements AuthLoginAbuseGate, OnModuleDestro
     this.redis.disconnect()
   }
 
-  private subjectKey(kind: 'ip' | 'email', value: string, bucket?: 'short' | 'long'): string {
+  private subjectKey(kind: 'ip' | 'email', value: string, bucket?: 'short' | 'long' | 'failures'): string {
     const digest = createHmac('sha256', this.config.authLoginAbuse.hmacSecret ?? 'aivoya-development-hmac')
       .update(`${kind}\0${value}`)
       .digest('hex')

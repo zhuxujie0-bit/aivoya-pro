@@ -13,6 +13,7 @@ import { z } from 'zod'
 import { SessionService } from './session.service.js'
 import { AuthLoginAbuseService } from './auth-login-abuse.service.js'
 import { AuthHumanVerificationService } from './auth-human-verification.service.js'
+import { challengeRequiredForDevicePosture } from './login-challenge-policy.js'
 
 const invalidCredentialHash = '$argon2id$v=19$m=65536,p=4,t=3$G9qOhVglY0swIZ189bl3Yw$8TL/zTSRD5NKxiYidorDfEulrk31VesRsGrQV5wAHKw'
 const argon2idHashMarker = /^\$argon2id\$/
@@ -78,7 +79,7 @@ export class PasswordLoginService {
   }
 
   private async reject(normalizedEmail: string, metadata: PasswordLoginMetadata): Promise<never> {
-    await this.abuse.recordInvalidCredential(normalizedEmail)
+    await this.abuse.recordInvalidCredential({ normalizedEmail, ipAddress: metadata.ipAddress })
     await this.recordSecurityEvent({
       type: 'LOGIN_FAILED',
       outcome: 'DENIED',
@@ -101,7 +102,7 @@ export class PasswordLoginService {
       metadata.trustedDeviceToken,
       input.email,
     )
-    if (riskRequiresVerification || (input.remember && !trustedDevice)) {
+    if (riskRequiresVerification || challengeRequiredForDevicePosture(input.remember)) {
       await this.humanVerification.consumeProof({
         ...subject,
         proof: input.humanVerificationProof,

@@ -19,6 +19,8 @@ function makeConfig(overrides: Record<string, unknown> = {}) {
       ipShortMaxAttempts: 20, ipShortWindowSeconds: 60,
       ipLongMaxAttempts: 100, ipLongWindowSeconds: 900,
       identityMaxFailures: 8, identityWindowSeconds: 900,
+      identityChallengeFailures: 2,
+      ipChallengeFailures: 5, ipFailureWindowSeconds: 900,
       localArgon2MaxActive: 2, localArgon2MaxWaiting: 8, localArgon2MaxWaitMs: 1_000,
       globalArgon2MaxActive: 4, globalArgon2LeaseSeconds: 30,
       ...overrides,
@@ -57,7 +59,7 @@ describe('AuthLoginAbuseService Redis 7 integration', () => {
 
   it('limits identity failures across IPs without a tenant dimension', async () => {
     const service = new AuthLoginAbuseService(makeConfig(), new Redis(redisUrl(), { lazyConnect: true, enableOfflineQueue: false, maxRetriesPerRequest: 1 }))
-    for (let i = 0; i < 8; i += 1) await service.recordInvalidCredential('person@example.com')
+    for (let i = 0; i < 8; i += 1) await service.recordInvalidCredential({ normalizedEmail: 'person@example.com', ipAddress: undefined })
     await expect(service.preflight({ normalizedEmail: 'person@example.com', ipAddress: '198.51.100.20' })).rejects.toMatchObject({ status: 429 })
     await service.onModuleDestroy()
   })
@@ -66,12 +68,41 @@ describe('AuthLoginAbuseService Redis 7 integration', () => {
     const service = new AuthLoginAbuseService(makeConfig(), new Redis(redisUrl(), { lazyConnect: true, enableOfflineQueue: false, maxRetriesPerRequest: 1 }))
     const attempt = { normalizedEmail: 'adaptive@example.com', ipAddress: '198.51.100.21' }
     await expect(service.requiresHumanVerification(attempt)).resolves.toBe(false)
-    await service.recordInvalidCredential(attempt.normalizedEmail)
+    await service.recordInvalidCredential(attempt)
     await expect(service.requiresHumanVerification(attempt)).resolves.toBe(false)
-    await service.recordInvalidCredential(attempt.normalizedEmail)
+    await service.recordInvalidCredential(attempt)
     await expect(service.requiresHumanVerification(attempt)).resolves.toBe(true)
     await service.clearIdentityFailures(attempt.normalizedEmail)
     await expect(service.requiresHumanVerification(attempt)).resolves.toBe(false)
+    await service.onModuleDestroy()
+  })
+
+  it('does not ask for human verification because of successful logins from a shared IP', async () => {
+    // 回归：风险判定曾经读 preflight 的尝试计数器，而那个计数器对每一次登录（包括全部成功的）
+    // 都递增。共用出口 IP 的团队因此互相拖累，本地反复测登录也会在一分钟内自己把自己锁进验证。
+    const service = new AuthLoginAbuseService(makeConfig(), new Redis(redisUrl(), { lazyConnect: true, enableOfflineQueue: false, maxRetriesPerRequest: 1 }))
+    const sharedIp = '198.51.100.30'
+    // 15 次：低于硬限流上限（ipShortMaxAttempts 20，越线会直接 429），但高于旧的验证触发线
+    // （取硬限流的一半，即 10）。旧实现到这里必然要求验证，新实现不会——差别只在这段区间里看得见。
+    for (let i = 0; i < 15; i += 1) {
+      await service.preflight({ normalizedEmail: `colleague-${i}@example.com`, ipAddress: sharedIp })
+    }
+    await expect(
+      service.requiresHumanVerification({ normalizedEmail: 'newcomer@example.com', ipAddress: sharedIp }),
+    ).resolves.toBe(false)
+    await service.onModuleDestroy()
+  })
+
+  it('asks for human verification once one IP accumulates enough real failures', async () => {
+    const service = new AuthLoginAbuseService(makeConfig(), new Redis(redisUrl(), { lazyConnect: true, enableOfflineQueue: false, maxRetriesPerRequest: 1 }))
+    const attackerIp = '198.51.100.31'
+    // 失败分散在不同账号上——单个账号的失败计数都没越线，越线的是这个 IP。
+    for (let i = 0; i < 5; i += 1) {
+      await service.recordInvalidCredential({ normalizedEmail: `victim-${i}@example.com`, ipAddress: attackerIp })
+    }
+    await expect(
+      service.requiresHumanVerification({ normalizedEmail: 'victim-9@example.com', ipAddress: attackerIp }),
+    ).resolves.toBe(true)
     await service.onModuleDestroy()
   })
 
