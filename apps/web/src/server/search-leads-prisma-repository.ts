@@ -180,13 +180,16 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       const take = Math.min(Math.max(options?.limit ?? 1500, 1), 3000)
       const identities = await client.lead.findMany({
         where: { tenantId },
-        orderBy: { createdAt: "desc" },
+        orderBy: { updatedAt: "desc" },
         select: { id: true, sourceIds: true },
       })
       const overseas = identities.filter((row) => stringArray(row.sourceIds).some((id) => id.startsWith("overseas-")))
       const original = identities.filter((row) => !stringArray(row.sourceIds).some((id) => id.startsWith("overseas-")))
-      const half = Math.floor(take / 2)
-      const selected = [...overseas.slice(0, half), ...original.slice(0, half)]
+      // Reserve 1,000 slots for original/search leads so a 1,000-result customer search remains
+      // fully visible under 来源=搜索; use the remaining bounded window for overseas imports.
+      const originalQuota = Math.min(take, Math.max(Math.ceil(take * 2 / 3), Math.min(1000, take)))
+      const overseasQuota = take - originalQuota
+      const selected = [...original.slice(0, originalQuota), ...overseas.slice(0, overseasQuota)]
       if (selected.length < take) {
         const selectedIds = new Set(selected.map((row) => row.id))
         selected.push(...identities.filter((row) => !selectedIds.has(row.id)).slice(0, take - selected.length))
@@ -194,7 +197,7 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       const rows = selected.length > 0
         ? await client.lead.findMany({
             where: { tenantId, id: { in: selected.map((row) => row.id) } },
-            orderBy: { createdAt: "desc" },
+            orderBy: { updatedAt: "desc" },
           })
         : []
       return expandLeadsBatch(client, tenantId, rows)

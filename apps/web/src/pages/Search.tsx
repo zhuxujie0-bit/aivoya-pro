@@ -27,6 +27,14 @@ import {
 } from '@/components/pages/search/task3-real-data-workflow'
 
 type Phase = 'idle' | 'strategy' | 'searching' | 'done'
+
+/** Result rows with a persisted `lead` were auto-materialized by the search API. */
+export function autoSavedSearchResultIds(rawResults: readonly unknown[], rows: readonly Task3DisplayResult[]): Set<string> {
+  return new Set(rows.filter((_, index) => {
+    const raw = rawResults[index]
+    return Boolean(raw && typeof raw === 'object' && 'lead' in raw && (raw as { lead?: unknown }).lead)
+  }).map((row) => row.id))
+}
 type Task3SearchState =
   | { status: 'idle'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string }
   | { status: 'running'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string }
@@ -149,15 +157,18 @@ export default function Search() {
       if (!result.ok) {
         throw new Error(result.error?.message || '真实数据搜索未完成')
       }
-      const rows = Array.isArray(result.results)
-        ? result.results.map(task3SearchResultToDisplayResult)
-        : []
+      const rawResults = Array.isArray(result.results) ? result.results : []
+      const rows = rawResults.map(task3SearchResultToDisplayResult)
+      // Search discovery persists every company as a Lead on the server. Reflect that durable state
+      // immediately so the UI does not offer a second 994-request, browser-serial "batch add" that
+      // can be interrupted and create duplicate manual-contact graphs.
+      const autoSavedIds = autoSavedSearchResultIds(rawResults, rows)
       if (task3RunRef.current !== runId) return false
       const job = result.job && typeof result.job === 'object' ? result.job as { id?: string; cacheState?: string } : {}
       setTask3Search((current) => ({
         status: 'done',
         results: rows,
-        savedIds: current.savedIds,
+        savedIds: new Set([...current.savedIds, ...autoSavedIds]),
         jobId: job.id,
         message: `${rows.length} 条结果 · ${job.cacheState === 'search_cache_hit' ? '命中缓存，未重复消耗外部调用' : '已完成数据检索与去重'}`,
       }))
