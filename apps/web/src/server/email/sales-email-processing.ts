@@ -298,7 +298,11 @@ export async function processSalesEmail(input: {
     input.tenantId,
     persisted.conversationId,
   )
-  if (accepted?.leadId) {
+  // Side effects belong only to the first durable insert. Some IMAP servers can return recent UIDs
+  // even when fetching above a watermark; replaying an already-persisted message must stay a clean
+  // duplicate and must not re-run score/draft generation (which can be busy/stale and poison the
+  // checkpoint retry set forever).
+  if (persisted.inserted && accepted?.leadId) {
     await input.scores.enqueue({
       tenantId: input.tenantId,
       leadId: accepted.leadId,
@@ -309,7 +313,7 @@ export async function processSalesEmail(input: {
       requestedAt: now(),
     })
   }
-  if (accepted?.leadId && accepted.draftEligible && input.draft) {
+  if (persisted.inserted && accepted?.leadId && accepted.draftEligible && input.draft) {
     await input.draft({
       tenantId: input.tenantId,
       conversationId: persisted.conversationId,
