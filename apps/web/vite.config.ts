@@ -138,6 +138,7 @@ export function createEmailRuntimeEnv(
   const heartbeat = parseWhatsAppHeartbeatConfiguration(env)
   return {
     EMAIL_CREDENTIAL_KEY: env.EMAIL_CREDENTIAL_KEY,
+    EMAIL_TENANT_ID: env.EMAIL_TENANT_ID,
     OPENAI_API_KEY: env.OPENAI_API_KEY,
     OPENAI_MODEL: env.OPENAI_MODEL,
     OPENAI_BASE_URL: env.OPENAI_BASE_URL,

@@ -36,6 +36,7 @@ import { WhatsAppSendConflictError } from "./whatsapp-prisma-repository"
 
 export interface EmailServerEnv {
   EMAIL_CREDENTIAL_KEY?: string
+  EMAIL_TENANT_ID?: string
 }
 
 export interface EmailServerContext {
@@ -188,7 +189,7 @@ export function decodeEmailOpenToken(token: string): EmailOpenTrackingPayload | 
     const l = typeof record.l === "string" ? record.l : ""
     const m = typeof record.m === "string" ? record.m : ""
     if (!c || !l) return null
-    return { t: t || TENANT_ID, c, l, m }
+    return { t: t || EMAIL_TENANT_ID, c, l, m }
   } catch {
     return null
   }
@@ -215,11 +216,20 @@ export function injectOpenTrackingPixel(
   return `${html}<img src="${src}" width="1" height="1" alt="" style="display:none" />`
 }
 
-// The email subsystem (channel accounts, SMTP send, IMAP sync) operates under this fixed tenant.
-// Exported so cross-runtime callers (e.g. the campaign approve→send path) resolve the SAME
-// ChannelAccount the email runtime uses, rather than the caller's own (different) tenant.
-export const EMAIL_TENANT_ID = "default"
-const TENANT_ID = EMAIL_TENANT_ID
+// The email subsystem (channel accounts, SMTP send, IMAP sync) operates under this configured
+// tenant. Set EMAIL_TENANT_ID to align it with the login tenant the Unibox reads under; it
+// defaults to "default" (matching dev's DEVELOPMENT_TENANT_ID) when unset. Exported so
+// cross-runtime callers (e.g. the campaign approve→send path) resolve the SAME ChannelAccount
+// the email runtime uses, rather than the caller's own (different) tenant.
+export const EMAIL_TENANT_ID = process.env.EMAIL_TENANT_ID ?? "default"
+
+// The tenant used for a given request. Prefer the runtime-threaded env (which vite populates
+// from EMAIL_TENANT_ID and which is guaranteed to reach handleEmailApiRequest via the context),
+// falling back to the module-level exported constant read from process.env. The two agree in
+// prod because both derive from the same EMAIL_TENANT_ID.
+function emailTenantId(context: EmailServerContext): string {
+  return context.env.EMAIL_TENANT_ID ?? EMAIL_TENANT_ID
+}
 export function isEmailApiPath(pathname: string): boolean {
   if (pathname === "/api/v1/channel-accounts" || pathname.startsWith("/api/v1/channel-accounts/")) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/send-now$/.test(pathname)) return true
@@ -289,7 +299,7 @@ export async function handleEmailApiRequest(
   if (!isEmailApiPath(pathname)) return json({ ok: false, error: { message: "接口不存在" } }, 404)
 
   if (pathname === "/api/v1/channel-accounts" && request.method === "GET") {
-    const accounts = await context.repository.listChannelAccounts(TENANT_ID)
+    const accounts = await context.repository.listChannelAccounts(emailTenantId(context))
     return json({ ok: true, connections: accounts.map(publicChannelAccount) })
   }
 
@@ -458,7 +468,7 @@ async function handleTestConnection(request: Request, context: EmailServerContex
   try {
     const input = normalizeEmailConnectionInput(parsed.body)
     const encryptedSecret = encryptEmailSecret(input.authSecret, context.env.EMAIL_CREDENTIAL_KEY)
-    const draft = draftAccount(input, encryptedSecret, context.now())
+    const draft = draftAccount(input, encryptedSecret, context.now(), emailTenantId(context))
     await context.transportFactory(draft, context.env.EMAIL_CREDENTIAL_KEY).verify()
     return json({ ok: true })
   } catch (error) {
@@ -473,9 +483,9 @@ async function handleSaveConnection(request: Request, context: EmailServerContex
   try {
     const input = normalizeEmailConnectionInput(parsed.body)
     const encryptedSecret = encryptEmailSecret(input.authSecret, context.env.EMAIL_CREDENTIAL_KEY)
-    const draft = draftAccount(input, encryptedSecret, context.now())
+    const draft = draftAccount(input, encryptedSecret, context.now(), emailTenantId(context))
     await context.transportFactory(draft, context.env.EMAIL_CREDENTIAL_KEY).verify()
-    const connection = await context.repository.upsertChannelAccount(TENANT_ID, {
+    const connection = await context.repository.upsertChannelAccount(emailTenantId(context), {
       provider: input.providerId,
       email: input.email,
       displayName: input.email,
@@ -684,7 +694,7 @@ async function executeSend(input: {
   origin?: string
   context: EmailServerContext
 }): Promise<SendExecutionResult> {
-  const tenantId = input.tenantId ?? TENANT_ID
+  const tenantId = input.tenantId ?? emailTenantId(input.context)
   const now = input.context.now()
   const requestHash = await emailSendRequestHash(input)
   const existingRecord = await input.context.repository.getSendIdempotencyState(
@@ -985,10 +995,10 @@ function normalizeRecipient(value: unknown): EmailRecipient | null {
   }
 }
 
-function draftAccount(input: ReturnType<typeof normalizeEmailConnectionInput>, encryptedSecret: string, now: Date): ChannelAccountRecord {
+function draftAccount(input: ReturnType<typeof normalizeEmailConnectionInput>, encryptedSecret: string, now: Date, tenantId: string): ChannelAccountRecord {
   return {
     id: "draft",
-    tenantId: TENANT_ID,
+    tenantId,
     provider: input.providerId,
     email: input.email,
     displayName: input.email,

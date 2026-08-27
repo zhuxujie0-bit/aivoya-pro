@@ -102,6 +102,10 @@ export interface EmailRuntime {
 export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRuntime {
   const now = options.now ?? (() => new Date())
   const env = options.env ?? {}
+  // The tenant the email subsystem operates under (channel accounts, send, IMAP sync, cleanup).
+  // Must match the tenant the Unibox reads conversations under. Configurable via EMAIL_TENANT_ID
+  // (threaded from EmailServerEnv), defaulting to "default" so dev is unaffected.
+  const emailTenantId = env.EMAIL_TENANT_ID ?? "default"
   const inboundRepository = options.inboundRepository
   const actorResolver = options.actorResolver ?? createDevelopmentActorResolver(env)
   const defaultWhatsAppRepository = options.whatsappRepository
@@ -155,7 +159,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
     ? createPrismaUniboxBackfill(defaultPrisma, { now })
     : undefined)
   const rolloutCleanup = options.rolloutCleanup ?? (options.enableRolloutJobs
-    ? () => cleanupUniboxRolloutData(defaultPrisma, { tenantId: "default", now: now(), limit: 100 })
+    ? () => cleanupUniboxRolloutData(defaultPrisma, { tenantId: emailTenantId, now: now(), limit: 100 })
     : undefined)
   let timer: ReturnType<typeof setInterval> | undefined
   let running: Promise<EmailSyncSummary[]> | undefined
@@ -336,7 +340,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
       if (maintenanceRunning) return maintenanceRunning
       maintenanceRunning = (async () => {
         if (!inboundRepository) return 0
-        return inboundRepository.cleanupExpiredFiltered("default")
+        return inboundRepository.cleanupExpiredFiltered(emailTenantId)
       })().finally(() => {
         maintenanceRunning = undefined
       })
@@ -363,7 +367,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
       }
       if (backfillRunning) return backfillRunning
       backfillRunning = backfill.runBatch({
-        tenantId: "default",
+        tenantId: emailTenantId,
         cursor: null,
         limit: 50,
       }).finally(() => {
@@ -376,7 +380,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
       if (running) return running
       running = (async () => {
         if (!inboundRepository) return []
-        const accounts = await inboundRepository.listSyncableAccounts("default")
+        const accounts = await inboundRepository.listSyncableAccounts(emailTenantId)
         const summaries: EmailSyncSummary[] = []
         for (const account of accounts) summaries.push(await syncAccount(account))
         lastRunAt = now().toISOString()
