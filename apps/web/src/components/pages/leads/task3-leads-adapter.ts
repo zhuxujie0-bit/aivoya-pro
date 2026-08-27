@@ -12,6 +12,7 @@ export function leadRecordToDisplayResult(value: unknown): Task3DisplayResult {
   return task3SearchResultToDisplayResult({
     ...row,
     intelligence: {
+      companyOverview: stringValue(recordValue(row.company).description),
       evidenceSummary: evidence.map((item) => stringValue(item.claim)).filter(Boolean),
       whyMatches: [],
       dataSources: arrayValue(row.sourceIds),

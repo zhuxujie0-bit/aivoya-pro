@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { task3LeadToLead } from "./task3-leads-adapter"
+import { leadRecordToDisplayResult, task3LeadToLead } from "./task3-leads-adapter"
 import { ALL_SOURCES } from "./leads-data"
 
 describe("Task 3 leads adapter", () => {
@@ -16,6 +16,8 @@ describe("Task 3 leads adapter", () => {
         city: "Little Rock",
         state: "Arkansas",
         phone: "+1 501-555-0100",
+        description: "Regional HVAC parts distributor serving commercial contractors.",
+        category: "hvac_supplier",
       },
       contact: {
         fullName: "Morgan Chen",
@@ -37,6 +39,16 @@ describe("Task 3 leads adapter", () => {
       source: "搜索",
     })
     expect(lead.timeline[0].text).toBe("Task 3 真实数据搜索入池")
+    const display = leadRecordToDisplayResult({
+      company: {
+        name: "Little Rock HVAC Supply",
+        description: "Regional HVAC parts distributor serving commercial contractors.",
+        category: "hvac_supplier",
+      },
+      evidence: [],
+    })
+    expect(display.companyOverview).toBe("Regional HVAC parts distributor serving commercial contractors.")
+    expect(display.industry).toBe("hvac_supplier")
   })
 
   it("maps the overseas evidence marker to the overseas lead-pool display semantics", () => {

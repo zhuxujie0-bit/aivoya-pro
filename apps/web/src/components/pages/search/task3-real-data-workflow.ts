@@ -73,7 +73,7 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     socialLinks: socialLinksValue(company.socialLinks),
     employees: numberValue(company.employees),
     revenue: stringValue(company.revenue),
-    industry: stringValue(company.industry),
+    industry: stringValue(company.industry) || stringValue(company.category),
     foundedYear: numberValue(company.foundedYear),
     tradeStats: tradeStatsValue(company.tradeStats),
     contact: stringValue(contact.fullName) || "待补全联系人",
