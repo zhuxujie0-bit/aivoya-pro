@@ -138,9 +138,22 @@ export async function createManualCustomer(
   return { ok: true, lead: response.lead, duplicate: response.duplicate }
 }
 
+export interface LeadPoolSummaryDto {
+  leadCount: number
+  companyCount: number
+  pendingCount: number
+  highRiskCount: number
+  fullyVerifiedCount: number
+  fullyVerifiedRate: number
+  verificationPassRate: number
+  averageCredibility: number
+  averagePriority: number
+  highPriorityCount: number
+}
+
 export async function listTask3Leads(
   config: Task3ClientConfig = {},
-): Promise<Task3ApiResponse<{ leads: unknown[] }>> {
+): Promise<Task3ApiResponse<{ leads: unknown[]; summary: LeadPoolSummaryDto }>> {
   return requestTask3Api("/api/v1/leads", { method: "GET" }, config)
 }
 

@@ -98,7 +98,7 @@ export class InboundEmailRepositoryError extends Error {
 
 export interface InboundEmailRepository {
   listSyncableAccounts(tenantId: string): Promise<ChannelAccountRecord[]>
-  getSyncState(channelAccountId: string, mailboxName: "INBOX"): Promise<EmailSyncStateRecord | null>
+  getSyncState(tenantId: string, channelAccountId: string, mailboxName: "INBOX"): Promise<EmailSyncStateRecord | null>
   saveSyncState(state: Omit<EmailSyncStateRecord, "updatedAt">): Promise<void>
   commitSyncProgress(input: {
     tenantId: string
@@ -281,9 +281,9 @@ export function createPrismaInboundEmailRepository(
       return rows
     },
 
-    async getSyncState(channelAccountId, mailboxName) {
-      const row = await client.emailSyncState.findUnique({
-        where: { channelAccountId_mailboxName: { channelAccountId, mailboxName } },
+    async getSyncState(tenantId, channelAccountId, mailboxName) {
+      const row = await client.emailSyncState.findFirst({
+        where: { tenantId, channelAccountId, mailboxName },
       })
       if (!row) return null
       return {
@@ -300,25 +300,13 @@ export function createPrismaInboundEmailRepository(
     },
 
     async saveSyncState(state) {
-      await client.emailSyncState.upsert({
+      const updated = await client.emailSyncState.updateMany({
         where: {
-          channelAccountId_mailboxName: {
-            channelAccountId: state.channelAccountId,
-            mailboxName: state.mailboxName,
-          },
-        },
-        create: {
           tenantId: state.tenantId,
           channelAccountId: state.channelAccountId,
           mailboxName: state.mailboxName,
-          uidValidity: state.uidValidity,
-          highestUid: state.highestUid,
-          retryUids: state.retryUids,
-          lastSuccessAt: state.lastSuccessAt,
-          lastError: state.lastError,
         },
-        update: {
-          tenantId: state.tenantId,
+        data: {
           uidValidity: state.uidValidity,
           highestUid: state.highestUid,
           retryUids: state.retryUids,
@@ -326,16 +314,53 @@ export function createPrismaInboundEmailRepository(
           lastError: state.lastError,
         },
       })
+      if (updated.count === 1) return
+      try {
+        await client.emailSyncState.create({
+          data: {
+            tenantId: state.tenantId,
+            channelAccountId: state.channelAccountId,
+            mailboxName: state.mailboxName,
+            uidValidity: state.uidValidity,
+            highestUid: state.highestUid,
+            retryUids: state.retryUids,
+            lastSuccessAt: state.lastSuccessAt,
+            lastError: state.lastError,
+          },
+        })
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          const retried = await client.emailSyncState.updateMany({
+            where: {
+              tenantId: state.tenantId,
+              channelAccountId: state.channelAccountId,
+              mailboxName: state.mailboxName,
+            },
+            data: {
+              uidValidity: state.uidValidity,
+              highestUid: state.highestUid,
+              retryUids: state.retryUids,
+              lastSuccessAt: state.lastSuccessAt,
+              lastError: state.lastError,
+            },
+          })
+          if (retried.count === 1) return
+          throw new InboundEmailRepositoryError(
+            "invalid_state",
+            `Email sync state already exists for ${state.channelAccountId}/${state.mailboxName} under another tenant`,
+          )
+        }
+        throw error
+      }
     },
 
     async commitSyncProgress(input) {
       if (!input.observedState) {
-        const current = await client.emailSyncState.findUnique({
+        const current = await client.emailSyncState.findFirst({
           where: {
-            channelAccountId_mailboxName: {
-              channelAccountId: input.channelAccountId,
-              mailboxName: input.mailboxName,
-            },
+            tenantId: input.tenantId,
+            channelAccountId: input.channelAccountId,
+            mailboxName: input.mailboxName,
           },
           select: { id: true },
         })
@@ -392,12 +417,11 @@ export function createPrismaInboundEmailRepository(
       }
 
       for (let attempt = 0; attempt < 12; attempt += 1) {
-        const current = await client.emailSyncState.findUnique({
+        const current = await client.emailSyncState.findFirst({
           where: {
-            channelAccountId_mailboxName: {
-              channelAccountId: input.channelAccountId,
-              mailboxName: input.mailboxName,
-            },
+            tenantId: input.tenantId,
+            channelAccountId: input.channelAccountId,
+            mailboxName: input.mailboxName,
           },
         })
         if (
@@ -418,6 +442,7 @@ export function createPrismaInboundEmailRepository(
           const updated = await transaction.emailSyncState.updateMany({
             where: {
               id: current.id,
+              tenantId: input.tenantId,
               updatedAt: current.updatedAt,
               uidValidity: current.uidValidity,
             },

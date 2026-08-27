@@ -357,6 +357,65 @@ export class ManualCustomerIdentityAmbiguityError extends Error {
   }
 }
 
+export interface LeadPoolSummary {
+  /** All persisted Lead rows for the tenant (not the paged/capped list). */
+  leadCount: number
+  /** All persisted Company rows for the tenant. */
+  companyCount: number
+  pendingCount: number
+  highRiskCount: number
+  fullyVerifiedCount: number
+  fullyVerifiedRate: number
+  verificationPassRate: number
+  averageCredibility: number
+  averagePriority: number
+  highPriorityCount: number
+}
+
+/** Pure aggregate used by both the in-memory and Prisma repositories. */
+export function summarizeLeadPool(
+  leads: Array<Pick<LeadRecord, "id" | "stage" | "scores" | "verificationStatus">>,
+  companyCount: number,
+  verifications: Array<Pick<VerificationResult, "leadId" | "channel" | "status" | "capturedAt">>,
+): LeadPoolSummary {
+  const latest = new Map<string, Pick<VerificationResult, "leadId" | "channel" | "status" | "capturedAt">>()
+  for (const item of verifications) {
+    const key = `${item.leadId}:${item.channel}`
+    const prior = latest.get(key)
+    if (!prior || Date.parse(item.capturedAt) >= Date.parse(prior.capturedAt)) latest.set(key, item)
+  }
+  let pendingCount = 0
+  let highRiskCount = 0
+  let fullyVerifiedCount = 0
+  let credibility = 0
+  let priority = 0
+  let highPriorityCount = 0
+  let verifiedLeadCount = 0
+  for (const lead of leads) {
+    if (lead.verificationStatus === "verified") verifiedLeadCount++
+    else if (lead.verificationStatus !== "undeliverable") pendingCount++
+    if (lead.verificationStatus === "undeliverable" || lead.stage === "disqualified") highRiskCount++
+    const channels = ["email", "phone", "reverse_evidence"] as const
+    if (channels.every((channel) => latest.get(`${lead.id}:${channel}`)?.status === "verified")) fullyVerifiedCount++
+    credibility += Number.isFinite(lead.scores.credibility) ? lead.scores.credibility : 0
+    priority += Number.isFinite(lead.scores.priority) ? lead.scores.priority : 0
+    if (lead.scores.priority >= 80) highPriorityCount++
+  }
+  const leadCount = leads.length
+  return {
+    leadCount,
+    companyCount,
+    pendingCount,
+    highRiskCount,
+    fullyVerifiedCount,
+    fullyVerifiedRate: leadCount > 0 ? (fullyVerifiedCount / leadCount) * 100 : 0,
+    verificationPassRate: leadCount > 0 ? (verifiedLeadCount / leadCount) * 100 : 0,
+    averageCredibility: leadCount > 0 ? credibility / leadCount : 0,
+    averagePriority: leadCount > 0 ? priority / leadCount : 0,
+    highPriorityCount,
+  }
+}
+
 export interface SearchLeadsRepository {
   getJob(id: string): Promise<SearchJobRecord | null>
   saveJob(job: SearchJobRecord, results: SearchLeadResult[]): Promise<void>
@@ -372,6 +431,7 @@ export interface SearchLeadsRepository {
   upsertLead(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">): Promise<{ lead: LeadRecord; duplicate: boolean }>
   getLead(id: string): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }) | null>
   listLeads(): Promise<Array<LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }>>
+  getLeadPoolSummary(): Promise<LeadPoolSummary>
   appendEvidence(evidence: LeadEvidence): Promise<void>
   appendUsage(entry: ProviderUsageEntry): Promise<void>
   listUsage(): Promise<ProviderUsageEntry[]>
@@ -517,6 +577,9 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
     },
     async listLeads() {
       return Array.from(leads.values()).map((lead) => expandLead(lead, companies, contacts, evidence))
+    },
+    async getLeadPoolSummary() {
+      return summarizeLeadPool(Array.from(leads.values()), companies.size, verifications)
     },
     async appendEvidence(item) {
       evidence.set(item.id, item)
@@ -1240,7 +1303,11 @@ async function handleCompanySocialEnrich(request: Request, context: SearchLeadsS
 }
 
 async function handleListLeads(context: SearchLeadsServerContext): Promise<Response> {
-  return jsonResponse({ ok: true, leads: await context.repository.listLeads() })
+  const [leads, summary] = await Promise.all([
+    context.repository.listLeads(),
+    context.repository.getLeadPoolSummary(),
+  ])
+  return jsonResponse({ ok: true, leads, summary })
 }
 
 async function handleGetLead(leadId: string, context: SearchLeadsServerContext): Promise<Response> {

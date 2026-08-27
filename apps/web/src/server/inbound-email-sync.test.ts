@@ -302,7 +302,7 @@ describe("inbound email synchronization", () => {
         error: "Inbound email sync checkpoint became stale",
       })
       expect(repository.savedStates).toEqual([])
-      await expect(repository.getSyncState("account-1", "INBOX")).resolves.toMatchObject({
+      await expect(repository.getSyncState("default", "account-1", "INBOX")).resolves.toMatchObject({
         retryUids: ["41"],
       })
     } finally {
@@ -323,7 +323,7 @@ function fakeRepository(options: {
   return {
     savedStates,
     unrecoverableBatches,
-    async getSyncState() { return current },
+    async getSyncState(_tenantId, _channelAccountId, _mailboxName) { return current },
     async commitSyncProgress(input) {
       const previous = current
       if (!input.observedState) {

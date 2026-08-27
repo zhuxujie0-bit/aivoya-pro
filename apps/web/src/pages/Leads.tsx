@@ -14,7 +14,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { fmtNum, KPI } from '@/data/mock'
+import { fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
   ALL_COUNTRIES, ALL_SOURCES, ALL_STAGES, SCORE_BANDS,
@@ -25,7 +25,7 @@ import { BatchBar } from '@/components/pages/leads/BatchBar'
 import { MultiSelect } from '@/components/pages/leads/MultiSelect'
 import { ImportCsvDialog } from '@/components/pages/leads/ImportCsvDialog'
 import { ManualCustomerDialog } from '@/components/pages/leads/ManualCustomerDialog'
-import { listTask3Leads, normalizeTask3ApiBaseUrl, fetchTask3CompanyTradeDetail, enrichTask3CompanySocials, type CompanyTradeDetailDto, type CompanySocialLinksDto } from '@/lib/search-leads/client'
+import { listTask3Leads, normalizeTask3ApiBaseUrl, fetchTask3CompanyTradeDetail, enrichTask3CompanySocials, type CompanyTradeDetailDto, type CompanySocialLinksDto, type LeadPoolSummaryDto } from '@/lib/search-leads/client'
 import { task3LeadToLead, leadRecordToDisplayResult } from '@/components/pages/leads/task3-leads-adapter'
 import { CompanyDrawer } from '@/components/pages/search/CompanyDrawer'
 import {
@@ -42,12 +42,19 @@ import {
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
 type TabKey = 'pool' | 'all' | 'pending' | 'risk'
-const TABS: readonly { key: TabKey; label: string; count: number; danger?: boolean }[] = [
-  { key: 'pool', label: '线索池', count: KPI.verified.value },
-  { key: 'all', label: '全部客户', count: KPI.discovered.value },
-  { key: 'pending', label: '待验证', count: 1086 },
-  { key: 'risk', label: '高风险', count: 47, danger: true },
-]
+
+const EMPTY_SUMMARY: LeadPoolSummaryDto = {
+  leadCount: 0,
+  companyCount: 0,
+  pendingCount: 0,
+  highRiskCount: 0,
+  fullyVerifiedCount: 0,
+  fullyVerifiedRate: 0,
+  verificationPassRate: 0,
+  averageCredibility: 0,
+  averagePriority: 0,
+  highPriorityCount: 0,
+}
 
 const VERIF_FILTERS = [
   { idx: 0, label: '电话核验', icon: Phone },
@@ -81,6 +88,7 @@ export default function Leads() {
   // Start empty and show only real persisted leads (loaded from the database
   // below); no seeded demo/mock leads.
   const [leads, setLeads] = useState<Lead[]>(() => [])
+  const [summary, setSummary] = useState<LeadPoolSummaryDto>(EMPTY_SUMMARY)
   // 首屏真实线索还在拉取时不要先渲染「空状态」——否则会闪一下「还没有符合条件的线索」再出数据。
   const [leadsLoading, setLeadsLoading] = useState(true)
   const [tab, setTab] = useState<TabKey>('pool')
@@ -103,6 +111,12 @@ export default function Leads() {
   const [syncingTask3Leads, setSyncingTask3Leads] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<LeadsPageSize>(20)
+  const tabs: readonly { key: TabKey; label: string; count: number; danger?: boolean }[] = [
+    { key: 'pool', label: '线索池', count: summary.leadCount },
+    { key: 'all', label: '全部客户', count: summary.companyCount },
+    { key: 'pending', label: '待验证', count: summary.pendingCount },
+    { key: 'risk', label: '高风险', count: summary.highRiskCount, danger: true },
+  ]
   const locallyMutatedIdsRef = useRef<Set<string>>(new Set())
   const rawLeadsRef = useRef<Map<string, unknown>>(new Map())
   const leadApiConfig = useMemo(() => ({ apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL) }), [])
@@ -128,6 +142,7 @@ export default function Leads() {
       })
       const incoming = response.leads.map(task3LeadToLead)
       setLeads((current) => mergePersistedLeads(current, incoming, locallyMutatedIdsRef.current))
+      setSummary(response.summary ?? EMPTY_SUMMARY)
     }).catch((error) => {
       if (ignored || controller.signal.aborted) return
       toast.error('真实数据线索加载失败', {
@@ -373,7 +388,7 @@ export default function Leads() {
       {/* Section 0 — PageHeader */}
       <PageHeader
         title="线索池"
-        description={`${fmtNum(KPI.verified.value)} 条已验证线索 · 本周新增 214 · 平均触达优先级 78`}
+        description={`${fmtNum(summary.fullyVerifiedCount)} 条三级验证全通过 · 共 ${fmtNum(summary.leadCount)} 条线索 · 平均优先级 ${summary.averagePriority.toFixed(1)}`}
         actions={
           <>
             <Button variant="outline" onClick={() => setManualCustomerOpen(true)}>
@@ -471,7 +486,7 @@ export default function Leads() {
       >
         <div className="flex items-end justify-between gap-4 border-b border-sand-200">
           <div className="flex gap-1" role="tablist" aria-label="线索视图">
-            {TABS.map((t) => {
+            {tabs.map((t) => {
               const active = tab === t.key
               return (
                 <button
@@ -510,10 +525,10 @@ export default function Leads() {
           </div>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-2">
-          <MiniStat label="三级全通过" value={58.2} suffix="%" decimals={1} />
-          <MiniStat label="本周验证通过率" value={KPI.verified.passRate} suffix="%" decimals={1} />
-          <MiniStat label="平均线索可信度" value={74} />
-          <MiniStat label="高优先级（≥80）" value={412} suffix=" 条" />
+          <MiniStat label="三级全通过" value={summary.fullyVerifiedRate} suffix="%" decimals={1} />
+          <MiniStat label="验证通过率（当前）" value={summary.verificationPassRate} suffix="%" decimals={1} />
+          <MiniStat label="平均线索可信度" value={summary.averageCredibility} />
+          <MiniStat label="高优先级（≥80）" value={summary.highPriorityCount} suffix=" 条" />
         </div>
       </motion.div>
 

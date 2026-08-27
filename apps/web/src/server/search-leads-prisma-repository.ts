@@ -6,6 +6,7 @@ import {
   ManualCustomerConflictError,
   ManualCustomerIdentityAmbiguityError,
   scoreLeadCandidate,
+  summarizeLeadPool,
 } from "./search-leads-api"
 import type {
   CompanyRecord,
@@ -179,6 +180,37 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       const take = Math.min(Math.max(options?.limit ?? 1500, 1), 3000)
       const rows = await client.lead.findMany({ where: { tenantId }, orderBy: { createdAt: "desc" }, take })
       return expandLeadsBatch(client, tenantId, rows)
+    },
+
+    async getLeadPoolSummary() {
+      // Narrow all-tenant scans only (no company/contact/evidence expansion), so headline counts cover
+      // the full database while the visible list stays capped for latency/memory safety.
+      const [rows, companyCount, verificationRows] = await Promise.all([
+        client.lead.findMany({
+          where: { tenantId },
+          select: { id: true, stage: true, scores: true, verificationStatus: true },
+        }),
+        client.company.count({ where: { tenantId } }),
+        client.verificationResult.findMany({
+          where: { tenantId },
+          select: { leadId: true, channel: true, status: true, capturedAt: true },
+        }),
+      ])
+      return summarizeLeadPool(
+        rows.map((row) => ({
+          id: row.id,
+          stage: parseLeadStage(row.stage),
+          scores: parseLeadScores(row.scores),
+          verificationStatus: parseVerificationStatus(row.verificationStatus),
+        })),
+        companyCount,
+        verificationRows.map((row) => ({
+          leadId: row.leadId,
+          channel: row.channel as VerificationResult["channel"],
+          status: parseVerificationStatus(row.status),
+          capturedAt: row.capturedAt.toISOString(),
+        })),
+      )
     },
 
     async appendEvidence(evidence) {

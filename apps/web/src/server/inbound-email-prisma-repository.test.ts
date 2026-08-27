@@ -147,7 +147,7 @@ describe("Prisma inbound email repository", () => {
       lastError: null,
     })
 
-    await expect(repository.getSyncState("account-1", "INBOX")).resolves.toMatchObject({
+    await expect(repository.getSyncState("default", "account-1", "INBOX")).resolves.toMatchObject({
       tenantId: "default",
       channelAccountId: "account-1",
       mailboxName: "INBOX",
@@ -157,6 +157,61 @@ describe("Prisma inbound email repository", () => {
       lastSuccessAt: new Date("2026-07-29T09:00:00.000Z"),
       lastError: null,
       updatedAt: expect.any(Date),
+    })
+  })
+
+  it("scopes sync state reads and initial commits by tenant without adopting a foreign row", async () => {
+    const tenantId = "00000000-0000-4000-8000-000000000001"
+    const account = await channelAccount(prisma, tenantId, "account-sync-wrong-tenant", "szyqai.com")
+    const foreignState = await prisma.emailSyncState.create({
+      data: {
+        tenantId: "default",
+        channelAccountId: account.id,
+        mailboxName: "INBOX",
+        uidValidity: "foreign-validity",
+        highestUid: "99",
+        retryUids: ["98"],
+        lastSuccessAt: null,
+        lastError: null,
+      },
+    })
+    const repository = createPrismaInboundEmailRepository(prisma)
+
+    await expect(repository.getSyncState(tenantId, account.id, "INBOX")).resolves.toBeNull()
+    await expect(repository.commitSyncProgress({
+      tenantId,
+      channelAccountId: account.id,
+      mailboxName: "INBOX",
+      observedState: null,
+      uidValidity: "tenant-validity",
+      highestUid: "1",
+      successfulRetryUids: [],
+      failedUids: [],
+      lastSuccessAt: new Date("2026-08-01T00:00:00.000Z"),
+      lastError: null,
+    })).resolves.toEqual({ status: "stale" })
+    await expect(repository.commitSyncProgress({
+      tenantId,
+      channelAccountId: account.id,
+      mailboxName: "INBOX",
+      observedState: {
+        uidValidity: foreignState.uidValidity,
+        updatedAt: foreignState.updatedAt,
+      },
+      uidValidity: foreignState.uidValidity,
+      highestUid: "100",
+      successfulRetryUids: [],
+      failedUids: [],
+      lastSuccessAt: new Date("2026-08-01T00:00:00.000Z"),
+      lastError: null,
+    })).resolves.toEqual({ status: "stale" })
+
+    await expect(prisma.emailSyncState.findFirst({
+      where: { channelAccountId: account.id, mailboxName: "INBOX" },
+    })).resolves.toMatchObject({
+      tenantId: "default",
+      uidValidity: "foreign-validity",
+      highestUid: "99",
     })
   })
 
@@ -173,7 +228,7 @@ describe("Prisma inbound email repository", () => {
       lastSuccessAt: null,
       lastError: null,
     })
-    const observedByA = await repository.getSyncState(account.id, "INBOX")
+    const observedByA = await repository.getSyncState("default", account.id, "INBOX")
     if (!observedByA) throw new Error("Expected validity A sync state")
 
     const validityB = await repository.commitSyncProgress({
@@ -235,7 +290,7 @@ describe("Prisma inbound email repository", () => {
 
     expect(validityB).toEqual({ status: "committed" })
     expect(staleA).toEqual({ status: "stale" })
-    await expect(repository.getSyncState(account.id, "INBOX")).resolves.toMatchObject({
+    await expect(repository.getSyncState("default", account.id, "INBOX")).resolves.toMatchObject({
       uidValidity: "validity-b",
       highestUid: "20",
       retryUids: ["12"],
@@ -293,7 +348,7 @@ describe("Prisma inbound email repository", () => {
         reason: "filtered_mail_restore",
       },
     })
-    const observed = await repository.getSyncState(account.id, "INBOX")
+    const observed = await repository.getSyncState("default", account.id, "INBOX")
     if (!observed) throw new Error("Expected old validity sync state")
 
     await expect(repository.commitSyncProgress({
@@ -309,7 +364,7 @@ describe("Prisma inbound email repository", () => {
       lastSuccessAt: new Date("2026-07-31T05:03:00.000Z"),
       lastError: "Inbound message processing failed",
     })).resolves.toEqual({ status: "committed" })
-    await expect(repository.getSyncState(account.id, "INBOX")).resolves.toMatchObject({
+    await expect(repository.getSyncState("default", account.id, "INBOX")).resolves.toMatchObject({
       uidValidity: "validity-new",
       highestUid: "7",
       retryUids: ["6"],
@@ -333,7 +388,7 @@ describe("Prisma inbound email repository", () => {
   it("allows only one checkpoint to create an initially absent sync state", async () => {
     const account = await channelAccount(prisma, "default", "account-sync-initial-race", "szyqai.com")
     const repository = createPrismaInboundEmailRepository(prisma)
-    expect(await repository.getSyncState(account.id, "INBOX")).toBeNull()
+    expect(await repository.getSyncState("default", account.id, "INBOX")).toBeNull()
 
     const [first, second] = await Promise.all([
       repository.commitSyncProgress({
@@ -366,7 +421,7 @@ describe("Prisma inbound email repository", () => {
     const winner = first.status === "committed"
       ? { uidValidity: "initial-a", highestUid: "10", retryUids: ["8"] }
       : { uidValidity: "initial-b", highestUid: "20", retryUids: ["18"] }
-    await expect(repository.getSyncState(account.id, "INBOX")).resolves.toMatchObject(winner)
+    await expect(repository.getSyncState("default", account.id, "INBOX")).resolves.toMatchObject(winner)
   })
 
   it("preserves a lower restore UID queued while mailbox synchronization is in flight", async () => {
@@ -471,7 +526,7 @@ describe("Prisma inbound email repository", () => {
       },
     })
 
-    await expect(repository.getSyncState(account.id, "INBOX")).resolves.toMatchObject({
+    await expect(repository.getSyncState("default", account.id, "INBOX")).resolves.toMatchObject({
       uidValidity: "sync-merge-validity",
       highestUid: "101",
       retryUids: ["50"],

@@ -62,7 +62,7 @@ export async function syncInboundEmail(input: {
   try {
     const secret = decryptEmailSecret(input.account.encryptedSecret, input.credentialKey)
     session = await input.transport.connect(input.account, secret)
-    const previous = await input.repository.getSyncState(input.account.id, "INBOX")
+    const previous = await input.repository.getSyncState(input.tenantId, input.account.id, "INBOX")
     const continuing = previous?.uidValidity === session.uidValidity
     const initialRetryUids = new Set(continuing ? previous.retryUids : [])
     const successfulRetryUids = new Set<string>()
