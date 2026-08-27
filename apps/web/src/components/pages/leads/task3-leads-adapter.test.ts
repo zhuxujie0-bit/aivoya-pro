@@ -39,6 +39,25 @@ describe("Task 3 leads adapter", () => {
     expect(lead.timeline[0].text).toBe("Task 3 真实数据搜索入池")
   })
 
+  it("maps the overseas evidence marker to the overseas lead-pool display semantics", () => {
+    const lead = task3LeadToLead({
+      id: "lead-overseas-1",
+      stage: "new",
+      verificationStatus: "unknown",
+      scores: { credibility: 62, maturity: 55, priority: 70 },
+      company: { name: "Atlantic Imports", country: "Germany" },
+      contact: { fullName: "Alex Morgan" },
+      evidence: [{ providerId: "overseas", claim: "Imported from overseas CSV", capturedAt: "2026-08-05T10:00:00.000Z" }],
+    })
+
+    expect(lead).toMatchObject({
+      source: "海外线索",
+      lastActivity: "海外线索",
+      stage: "新发现",
+    })
+    expect(lead.timeline[0].text).toBe("海外线索入池")
+  })
+
   it("maps manual evidence into the approved hand-added lead display semantics", () => {
     const lead = task3LeadToLead({
       id: "lead-manual-1",
@@ -61,8 +80,7 @@ describe("Task 3 leads adapter", () => {
     })
     expect(lead.timeline[0].text).toBe("手动添加客户入池")
   })
-
   it("makes hand-added leads available through the existing source filter", () => {
-    expect(ALL_SOURCES).toEqual(["搜索", "导入", "转介绍", "买家情报", "手动添加"])
+    expect(ALL_SOURCES).toEqual(["搜索", "导入", "转介绍", "买家情报", "手动添加", "海外线索"])
   })
 })

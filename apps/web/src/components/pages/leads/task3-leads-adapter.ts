@@ -27,6 +27,7 @@ export function task3LeadToLead(value: unknown): Lead {
   const evidence = arrayValue(row.evidence).map(recordValue)
   const country = stringValue(company.country)
   const capturedAt = stringValue(evidence[0]?.capturedAt)
+  const fromOverseas = evidence.some((item) => stringValue(item.providerId) === "overseas")
   const manuallyAdded = evidence.some((item) => stringValue(item.providerId) === "manual")
   const fromDesktop = evidence.some((item) => stringValue(item.providerId) === "desktop")
 
@@ -53,8 +54,8 @@ export function task3LeadToLead(value: unknown): Lead {
       priority: numberValue(scores.priority),
     },
     stage: mapStage(stringValue(row.stage)),
-    source: manuallyAdded ? "手动添加" : fromDesktop ? "桌面采集" : "搜索",
-    lastActivity: manuallyAdded ? "手动添加客户 · 刚刚" : fromDesktop ? "桌面采集入池 · 刚刚" : "Task 3 真实数据入池 · 刚刚",
+    source: fromOverseas ? "海外线索" : manuallyAdded ? "手动添加" : fromDesktop ? "桌面采集" : "搜索",
+    lastActivity: fromOverseas ? "海外线索" : manuallyAdded ? "手动添加客户 · 刚刚" : fromDesktop ? "桌面采集入池 · 刚刚" : "Task 3 真实数据入池 · 刚刚",
     phone: stringValue(company.phone) || stringValue(contact.phone)
       ? {
         number: stringValue(company.phone) || stringValue(contact.phone),
@@ -81,7 +82,7 @@ export function task3LeadToLead(value: unknown): Lead {
     timeline: [
       {
         date: capturedAt.slice(5, 10) || "今天",
-        text: manuallyAdded ? "手动添加客户入池" : fromDesktop ? "桌面采集入池" : "Task 3 真实数据搜索入池",
+        text: fromOverseas ? "海外线索入池" : manuallyAdded ? "手动添加客户入池" : fromDesktop ? "桌面采集入池" : "Task 3 真实数据搜索入池",
         current: true,
       },
       ...evidence.slice(0, 2).map((item) => ({
