@@ -1,0 +1,70 @@
+{
+  "fetchedAt": "2026-08-26T01:17:48.783Z",
+  "term": "expandable protective tubing",
+  "rulings": [
+    {
+      "id": 221846,
+      "rulingNumber": "N362091",
+      "subject": "The tariff classification of CORUS Implants and CORUS Surgical Systems from Costa Rica",
+      "categories": "Classification",
+      "rulingDate": "2026-06-30T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "H359802",
+        "H353886"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "9021.10.0050",
+        "9817.00.96"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": ""
+    },
+    {
+      "id": 205233,
+      "rulingNumber": "H283893",
+      "subject": "Request for Binding Ruling; Classification; TIDI Products, LLC (“TIDI”), drapes, covers, and miscellaneous disposables",
+      "categories": "Classification",
+      "rulingDate": "2019-11-15T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "085064",
+        "962181",
+        "883919",
+        "C81283",
+        "870868",
+        "I88352",
+        "556798",
+        "966911",
+        "958710",
+        "950166",
+        "966216",
+        "H265244",
+        "N041298",
+        "N108695",
+        "N254836",
+        "N245526",
+        "N028698"
+      ],
+      "modifiedBy": [
+        "H308383"
+      ],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "3926.90.99"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    }
+  ]
+}

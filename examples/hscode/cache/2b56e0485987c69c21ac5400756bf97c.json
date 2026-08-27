@@ -1,0 +1,258 @@
+{
+  "fetchedAt": "2026-08-26T01:19:10.436Z",
+  "term": "automotive seat mechanism",
+  "rulings": [
+    {
+      "id": 198279,
+      "rulingNumber": "R03543",
+      "subject": "The tariff classification of a Bar Seat Adjuster Actuator from China.",
+      "categories": "Classification",
+      "rulingDate": "2006-03-29T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "9401.90.1085"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 209362,
+      "rulingNumber": "N319963",
+      "subject": "The tariff classification of a steel motor vehicle seat cable bracket from Mexico",
+      "categories": "Classification",
+      "rulingDate": "2021-07-07T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8302.42.3065"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 62755,
+      "rulingNumber": "B81316",
+      "subject": "The tariff classification of an automotive seat belt retractor and insert assembly from Mexico",
+      "categories": "Classification",
+      "rulingDate": "1997-01-30T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8708.29.5060"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 84672,
+      "rulingNumber": "E86507",
+      "subject": "The tariff classification of cable assemblies from Mexico.",
+      "categories": "Classification",
+      "rulingDate": "1999-09-09T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "9401.90.1080",
+        "8708.99.8080",
+        "7312.10.2000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 7219,
+      "rulingNumber": "950834",
+      "subject": "IA 70/91; Automotive Passive Seat Belt Rail Assemblies;\"electric motors;\" 8501; EN 85.01; Section XVI, Note 1(l);Section XVII, Note 2(f); HQ 083955; HQ 086832; HQ 087909; HQ950557; HQ 950870",
+      "categories": "Classification",
+      "rulingDate": "1992-03-06T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "083955",
+        "086832",
+        "087909",
+        "950557",
+        "950870"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8708.29.00"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 4213,
+      "rulingNumber": "087588",
+      "subject": "Automotive Seat Belt Retractor Subassembly; Springs; Base    Metal; Parts And Accessories Of Motor Vehicles",
+      "categories": "Classification",
+      "rulingDate": "1991-04-16T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "7320.90.50",
+        "8708.29.00"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 22207,
+      "rulingNumber": "H004652",
+      "subject": "Internal Advice Request (I/A) 06-032; classification of a temperature control unit (TCU) with detachable wiring harnesses",
+      "categories": "Classification",
+      "rulingDate": "2007-10-10T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "9032.89.6025"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 217858,
+      "rulingNumber": "N348721",
+      "subject": "The tariff classification and country of origin of a seat component.",
+      "categories": "Classification, Origin",
+      "rulingDate": "2025-05-29T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "H301619"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "9401.99.1085",
+        "9903.01.24",
+        "9903.01.25",
+        "9903.88.15"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 201502,
+      "rulingNumber": "N300683",
+      "subject": "The tariff classification of door module components from South Korea",
+      "categories": "Classification",
+      "rulingDate": "2018-10-16T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8302.30.3010",
+        "8302.30.3060",
+        "8708.29.5060"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 212913,
+      "rulingNumber": "H319996",
+      "subject": "Application for Further Review (AFR) of Protest No. 2402-19-100089 (lead); electro-mechanical actuators; drive shift actuators; vehicle seat actuators NAFTA parts exclusion",
+      "categories": "Classification and NAFTA",
+      "rulingDate": "2023-04-10T00:00:00",
+      "isUsmca": true,
+      "isNafta": true,
+      "collection": "hq",
+      "relatedRulings": [
+        "957575",
+        "962289",
+        "954581",
+        "966036",
+        "957555",
+        "086832",
+        "955037",
+        "083955",
+        "087909",
+        "950557",
+        "562196",
+        "N313648",
+        "W968210",
+        "N030575"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8501.10.60",
+        "8501.31.20"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 19066,
+      "rulingNumber": "965363",
+      "subject": "Protest 3001-01-100347;  Cab Assemblies",
+      "categories": "Classification",
+      "rulingDate": "2002-07-19T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8707.90.50"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    }
+  ]
+}

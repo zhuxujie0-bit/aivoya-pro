@@ -1,0 +1,381 @@
+{
+  "fetchedAt": "2026-08-25T23:48:00.421Z",
+  "term": "polyester protective sleeve",
+  "rulings": [
+    {
+      "id": 47888,
+      "rulingNumber": "H281032",
+      "subject": "Tariff classification of Elbow/Knee Pad, Forearm Sleeve, Arm Sleeve",
+      "categories": "Classification",
+      "rulingDate": "2017-02-06T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "M86348",
+        "965110",
+        "N240246",
+        "N248199"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "9506.99.6080",
+        "6307.90.9889"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 16013,
+      "rulingNumber": "959595",
+      "subject": "Ruling Request for Tariff Classification of Chainsaw Protective Vest",
+      "categories": "Classification",
+      "rulingDate": "1999-03-24T00:00:00",
+      "isUsmca": false,
+      "isNafta": true,
+      "collection": "hq",
+      "relatedRulings": [
+        "854188",
+        "951357"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6211.43.0076"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 2761,
+      "rulingNumber": "086505",
+      "subject": "Athletic supporter is a body supporting garment, not a partor accessory of athletic equipment.  Protective cup is part ofjockstrap.",
+      "categories": "Classification",
+      "rulingDate": "1990-04-12T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "833791"
+      ],
+      "modifiedBy": [
+        "967619"
+      ],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6212.90.0030"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 170265,
+      "rulingNumber": "N019532",
+      "subject": "The tariff classification of sleeve protectors from Canada.",
+      "categories": "Classification",
+      "rulingDate": "2007-11-29T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6117.80.9540"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 201545,
+      "rulingNumber": "N300909",
+      "subject": "The tariff classification of  men’s jackets from Vietnam and China",
+      "categories": "Classification",
+      "rulingDate": "2018-10-18T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6201.93.6000",
+        "6201.93.6511"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 26478,
+      "rulingNumber": "H145551",
+      "subject": "Reconsideration of New York Ruling Letters NY L86737, NY L87997, and NY N090792; Tariff Classification of a sleeve protector",
+      "categories": "Classification",
+      "rulingDate": "2011-11-07T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "L86737",
+        "L87997",
+        "700745",
+        "35127",
+        "35128",
+        "962072",
+        "963581",
+        "I81715",
+        "965821",
+        "958710",
+        "950166",
+        "966216",
+        "965135",
+        "961080",
+        "961108",
+        "959595",
+        "20026",
+        "N090792",
+        "H090861",
+        "H006230"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6217.10.95"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 209259,
+      "rulingNumber": "N319809",
+      "subject": "The tariff classification of an elbow sleeve from Vietnam",
+      "categories": "Classification",
+      "rulingDate": "2021-06-17T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6307.90.9891"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 17850,
+      "rulingNumber": "964170",
+      "subject": "\"Pit Passes;\" PVC Sleeves Suspended from Textile Lanyards with Swivel Hooks;Composite Goods; Not Imitation Jewelry; Not Other Made Up Clothing Accessories",
+      "categories": "Classification",
+      "rulingDate": "2001-06-05T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "F82652",
+        "088540",
+        "951316",
+        "955811",
+        "961820"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6307.90.9989"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 208889,
+      "rulingNumber": "N318627",
+      "subject": "The tariff classification of snow suits from Vietnam",
+      "categories": "Classification\u000b\u000bTARIFF NO. 6210.40.2540; 6210.50.0540",
+      "rulingDate": "2021-04-22T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6210.40.2540",
+        "6210.50.0540"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 99530,
+      "rulingNumber": "N250958",
+      "subject": "The tariff classification of a men’s motorcycle garment from Pakistan.",
+      "categories": "Classification",
+      "rulingDate": "2014-03-26T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6114.30.1010"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 18132,
+      "rulingNumber": "965072",
+      "subject": "Revocation of NY F82652; Plastic Sleeve Suspended from Textile Lanyard with Swivel Hook; Composite Good; Not Imitation Jewelry; NotOther Made Up Clothing Accessory.",
+      "categories": "Classification",
+      "rulingDate": "2001-09-19T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "F82652",
+        "088540",
+        "951316",
+        "955811",
+        "964170",
+        "961820"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [
+        "F82652"
+      ],
+      "tariffs": [
+        "6307.90.9989"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 206783,
+      "rulingNumber": "N310577",
+      "subject": "The tariff classification of a women’s jacket from Vietnam",
+      "categories": "Classification",
+      "rulingDate": "2020-06-05T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6210.50.5520"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 101936,
+      "rulingNumber": "N259736",
+      "subject": "The tariff classification of a polyester tubular braided protective sleeve from Mexico",
+      "categories": "Classification",
+      "rulingDate": "2014-12-24T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "890332"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "5808.10.7000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 206340,
+      "rulingNumber": "H262218",
+      "subject": "Revocation of NY N258826; classification of arm sleeves",
+      "categories": "Classification",
+      "rulingDate": "2020-02-06T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "L88410",
+        "963782",
+        "950659",
+        "086378",
+        "965110",
+        "G80012",
+        "965234",
+        "952568",
+        "964317",
+        "N258826",
+        "N012644",
+        "N276138",
+        "H281032",
+        "N240245",
+        "N057848",
+        "N248199",
+        "N221556"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [
+        "N258826"
+      ],
+      "tariffs": [
+        "6307.90.98"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 101935,
+      "rulingNumber": "N259735",
+      "subject": "The tariff classification of a polyester tubular braided protective sleeve from Mexico",
+      "categories": "Classification",
+      "rulingDate": "2014-12-23T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "890332"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "5808.10.7000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    }
+  ]
+}

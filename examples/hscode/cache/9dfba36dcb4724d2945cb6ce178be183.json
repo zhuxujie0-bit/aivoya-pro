@@ -1,0 +1,74 @@
+{
+  "fetchedAt": "2026-08-25T23:34:39.858Z",
+  "term": "PET braided sleeve",
+  "rulings": [
+    {
+      "id": 108804,
+      "rulingNumber": "N270762",
+      "subject": "The tariff classification of a sport retriever dog toy from China",
+      "categories": "Classification",
+      "rulingDate": "2015-12-09T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6307.90.7500"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 183236,
+      "rulingNumber": "N088150",
+      "subject": "The tariff classification of an HDMI (High Definition Multimedia Interface) cable from China",
+      "categories": "Classification",
+      "rulingDate": "2010-01-08T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [
+        "H100096"
+      ],
+      "revokes": [],
+      "tariffs": [
+        "8544.42.9000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 176171,
+      "rulingNumber": "N037030",
+      "subject": "The tariff classification of an HDMI (High Definition Multimedia Interface) cable from China",
+      "categories": "Classification",
+      "rulingDate": "2008-09-24T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "R04989",
+        "K87746",
+        "N018675"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [
+        "H100097"
+      ],
+      "revokes": [],
+      "tariffs": [
+        "8544.42.9000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    }
+  ]
+}

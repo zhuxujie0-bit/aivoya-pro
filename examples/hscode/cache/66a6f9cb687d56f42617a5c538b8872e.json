@@ -1,0 +1,73 @@
+{
+  "fetchedAt": "2026-08-25T23:44:12.625Z",
+  "term": "liquid CPU cooler",
+  "rulings": [
+    {
+      "id": 157956,
+      "rulingNumber": "M82308",
+      "subject": "The tariff classification of a CPU Cooler and USB Beverage Chiller from China.",
+      "categories": "Classification",
+      "rulingDate": "2006-06-01T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8419.89.9540",
+        "8419.89.9520"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 211416,
+      "rulingNumber": "N327369",
+      "subject": "The classification of fans and coolers from China",
+      "categories": "Classification",
+      "rulingDate": "2022-08-18T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8414.59.1500",
+        "8473.30.5100",
+        "9903.88.03"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 15300,
+      "rulingNumber": "960415",
+      "subject": "Protest 2809-95-101066; Coolant Distribution and ControlUnit; Cooler Header      Assembly",
+      "categories": "Classification",
+      "rulingDate": "1998-06-09T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "958017",
+        "960980"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8419.89.50",
+        "8419.90.90"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    }
+  ]
+}

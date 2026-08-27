@@ -1,0 +1,35 @@
+{
+  "fetchedAt": "2026-08-25T23:46:51.819Z",
+  "term": "braided wire harness cover",
+  "rulings": [
+    {
+      "id": 22099,
+      "rulingNumber": "W967779",
+      "subject": "Internal Advice 05/021; Cable Assemblies",
+      "categories": "Classification",
+      "rulingDate": "2006-03-30T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "952350",
+        "964018",
+        "961830",
+        "088496"
+      ],
+      "modifiedBy": [
+        "H127136"
+      ],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8544.20.0000",
+        "8544.41.8000",
+        "8544.49.8000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    }
+  ]
+}

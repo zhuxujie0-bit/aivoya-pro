@@ -1,0 +1,265 @@
+{
+  "fetchedAt": "2026-08-25T23:39:28.242Z",
+  "term": "toothed plate",
+  "rulings": [
+    {
+      "id": 82886,
+      "rulingNumber": "E83886",
+      "subject": "The tariff classification of an Engine Plate Cover and a Toothed Belt Cover from Germany",
+      "categories": "Classification",
+      "rulingDate": "1999-07-21T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8708.99.8080"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 11204,
+      "rulingNumber": "956032",
+      "subject": "Conveyor Belts of Metal Wire, Belts With Plate Links of     Welded Stainless or Galvanized Wire; Drive Sprockets for     Continuous Conveyors; Section XVI, Note 1(ij), Note 2;     HQ 955730 Modified",
+      "categories": "Classification",
+      "rulingDate": "1994-03-17T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "955730"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8483.90.10"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 62941,
+      "rulingNumber": "B82004",
+      "subject": "The tariff classification and status under the North American Free Trade Agreement (NAFTA), of plastic injection molding machine castings; Article 509",
+      "categories": "Classification",
+      "rulingDate": "1997-06-03T00:00:00",
+      "isUsmca": false,
+      "isNafta": true,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8477.90.8010",
+        "8483.40.9000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 217596,
+      "rulingNumber": "N348906",
+      "subject": "The classification and country of origin of worm gear operators",
+      "categories": "Classification, Origin",
+      "rulingDate": "2025-06-04T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "H301619"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8483.40.9000",
+        "9903.88.01",
+        "9903.01.24",
+        "9903.01.25"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 11047,
+      "rulingNumber": "955730",
+      "subject": "Conveyor Belts of Metal Wire, Belts With Plate Links of     Welded Stainless or Galvanized Wire; Drive Sprockets for     Continuous Conveyors; Section XVI, Note 1(ij), Note 2   Dear Mr. Meeker:",
+      "categories": "Classification",
+      "rulingDate": "1994-02-03T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "7326.20.00",
+        "8431.39.00"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 33177,
+      "rulingNumber": "864594",
+      "subject": "The tariff classification of automotive transmission gearsfrom Mexico",
+      "categories": "Classification",
+      "rulingDate": "1991-07-05T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8708.99.5085"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 108528,
+      "rulingNumber": "N248108",
+      "subject": "The tariff classification of a Scrap Metal Pre-Shredding Machine from the United Kingdom.",
+      "categories": "Classification",
+      "rulingDate": "2013-12-10T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8479.89.9899"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 217693,
+      "rulingNumber": "N349379",
+      "subject": "The classification and country of origin of worm gear operators",
+      "categories": "Classification, Origin",
+      "rulingDate": "2025-06-04T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "H301619"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8483.40.9000",
+        "9903.88.01",
+        "9903.01.24",
+        "9903.01.25"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 17782,
+      "rulingNumber": "963653",
+      "subject": "Protest 1703-99-100259; \"Transcut 2\" portable crosscut saw",
+      "categories": "Classification",
+      "rulingDate": "2001-05-11T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8465.91.00"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 131749,
+      "rulingNumber": "I89200",
+      "subject": "The tariff classification of All Terrain Vehicle parts: a Stator Assembly and a Flywheel Assembly from Italy, and a Gear Shaft Assembly from Japan",
+      "categories": "Classification",
+      "rulingDate": "2002-12-09T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8511.90.6040",
+        "8708.99.6790"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 13418,
+      "rulingNumber": "958421",
+      "subject": "NYRL 813420 revoked;  wall shelf/towel rack; ENs 73.24, 83.02;     HRL 957427",
+      "categories": "Classification",
+      "rulingDate": "1996-03-18T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "813420",
+        "957427"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8302.50.00"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 221621,
+      "rulingNumber": "N361345",
+      "subject": "The tariff classification of rope clamp ascenders from Taiwan and a quickdraw device from Italy",
+      "categories": "Classification",
+      "rulingDate": "2026-05-28T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "7616.99.5190",
+        "9506.99.6080"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": ""
+    }
+  ]
+}

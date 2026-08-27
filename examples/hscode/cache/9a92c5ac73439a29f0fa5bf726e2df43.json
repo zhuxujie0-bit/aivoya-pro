@@ -1,0 +1,302 @@
+{
+  "fetchedAt": "2026-08-26T01:25:36.185Z",
+  "term": "cooling system",
+  "rulings": [
+    {
+      "id": 131790,
+      "rulingNumber": "I89252",
+      "subject": "The tariff classification of a truck Drivemaster Cooling Fan Clutch from the United States",
+      "categories": "Classification",
+      "rulingDate": "2002-12-11T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "I88483"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [
+        "966972"
+      ],
+      "revokes": [],
+      "tariffs": [
+        "8708.99.8080"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 190661,
+      "rulingNumber": "N175755",
+      "subject": "The tariff classification of a body cooling system from China",
+      "categories": "Classification",
+      "rulingDate": "2011-08-15T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "30349"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8419.89.9540"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 131165,
+      "rulingNumber": "I88483",
+      "subject": "The tariff classification of a truck Drivemaster Cooling Fan Clutch from Germany",
+      "categories": "Classification",
+      "rulingDate": "2002-12-06T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [
+        "966972"
+      ],
+      "revokes": [],
+      "tariffs": [
+        "8708.99.8080"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 169373,
+      "rulingNumber": "N017292",
+      "subject": "The tariff classification of a body cooling system from Canada",
+      "categories": "Classification",
+      "rulingDate": "2007-10-12T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8419.89.9540"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 33090,
+      "rulingNumber": "864296",
+      "subject": "The tariff classification of a body cooling system fromCanada.",
+      "categories": "Classification",
+      "rulingDate": "1991-07-09T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8419.50.0080"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 72963,
+      "rulingNumber": "C88951",
+      "subject": "The tariff classification of a body cooling system from Canada.",
+      "categories": "Classification",
+      "rulingDate": "1998-06-16T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8419.50.5000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 136796,
+      "rulingNumber": "J85709",
+      "subject": "The tariff classification of the Sandvik cooling conveyor system from Canada.",
+      "categories": "Classification",
+      "rulingDate": "2003-06-19T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8419.89.9540"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 131163,
+      "rulingNumber": "I88481",
+      "subject": "The tariff classification of a truck Viscous Fan Clutch from Germany",
+      "categories": "Classification",
+      "rulingDate": "2002-12-06T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [
+        "966972"
+      ],
+      "revokes": [],
+      "tariffs": [
+        "8708.99.8080"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 131164,
+      "rulingNumber": "I88482",
+      "subject": "The tariff classification of a truck PTO Fan Clutch from Germany",
+      "categories": "Classification",
+      "rulingDate": "2002-12-06T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [
+        "966972"
+      ],
+      "revokes": [],
+      "tariffs": [
+        "8708.99.8080"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 131789,
+      "rulingNumber": "I89251",
+      "subject": "The tariff classification of a truck PTO Fan Clutch from the United States",
+      "categories": "Classification",
+      "rulingDate": "2002-12-11T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "I88482"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [
+        "966972"
+      ],
+      "revokes": [],
+      "tariffs": [
+        "8708.99.8080"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 68670,
+      "rulingNumber": "C82409",
+      "subject": "The tariff classification of the Rotoform from Canada.",
+      "categories": "Classification",
+      "rulingDate": "1997-12-11T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8419.90.8080"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 136320,
+      "rulingNumber": "J85041",
+      "subject": "The tariff classification of the Rotoform \"dropformer\" from Canada.",
+      "categories": "Classification",
+      "rulingDate": "2003-06-18T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8419.90.9580"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 110690,
+      "rulingNumber": "N279024",
+      "subject": "The tariff classification of a cooling module.",
+      "categories": "Classification",
+      "rulingDate": "2016-09-23T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8419.89.9540"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 60587,
+      "rulingNumber": "A87138",
+      "subject": "The tariff classification of CPU Cooling System Module from       Taiwan",
+      "categories": "Classification",
+      "rulingDate": "1996-09-25T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8414.59.6090"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    }
+  ]
+}

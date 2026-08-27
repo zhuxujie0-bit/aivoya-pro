@@ -1,0 +1,138 @@
+{
+  "fetchedAt": "2026-08-25T23:34:41.559Z",
+  "term": "braided wire harness sleeve",
+  "rulings": [
+    {
+      "id": 101936,
+      "rulingNumber": "N259736",
+      "subject": "The tariff classification of a polyester tubular braided protective sleeve from Mexico",
+      "categories": "Classification",
+      "rulingDate": "2014-12-24T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "890332"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "5808.10.7000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 101937,
+      "rulingNumber": "N259738",
+      "subject": "The tariff classification of a tubular braided protective sleeve from Mexico",
+      "categories": "Classification",
+      "rulingDate": "2014-12-24T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "890332"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "5808.10.7000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 101939,
+      "rulingNumber": "N259741",
+      "subject": "The tariff classification of a polyester tubular braided protective sleeve from Mexico",
+      "categories": "Classification",
+      "rulingDate": "2014-12-23T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "890332"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "5808.10.7000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 101940,
+      "rulingNumber": "N259743",
+      "subject": "The tariff classification of a polyester tubular braided protective sleeve from Mexico",
+      "categories": "Classification",
+      "rulingDate": "2014-12-24T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "890332"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "5808.10.7000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 101941,
+      "rulingNumber": "N259744",
+      "subject": "The tariff classification of a polyester tubular braided protective sleeve from Mexico",
+      "categories": "Classification",
+      "rulingDate": "2014-12-23T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "890332"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "5808.10.7000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 101942,
+      "rulingNumber": "N259745",
+      "subject": "The tariff classification of a polyester tubular braided protective sleeve from Mexico",
+      "categories": "Classification",
+      "rulingDate": "2014-12-23T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "890332"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "5808.10.7000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    }
+  ]
+}

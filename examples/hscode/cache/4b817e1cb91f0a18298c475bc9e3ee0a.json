@@ -1,0 +1,63 @@
+{
+  "fetchedAt": "2026-08-26T01:15:06.777Z",
+  "term": "PET protective sleeve",
+  "rulings": [
+    {
+      "id": 55555,
+      "rulingNumber": "816807",
+      "subject": "The tariff classification, country of origin marking requirements, and status under the North American Free Trade Agreement (NAFTA), of a Tracker Security Kit from Canada; Article 509",
+      "categories": "Classification",
+      "rulingDate": "1995-12-27T00:00:00",
+      "isUsmca": false,
+      "isNafta": true,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "3919.90.5060"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 28252,
+      "rulingNumber": "H073928",
+      "subject": "Modification of New York Ruling Letter N068477; Tariff Classification of a Dry Suit; NAFTA status of Dry Suits from Canada",
+      "categories": "Classification",
+      "rulingDate": "2013-05-06T00:00:00",
+      "isUsmca": false,
+      "isNafta": true,
+      "collection": "hq",
+      "relatedRulings": [
+        "087527",
+        "080817",
+        "959732",
+        "M82475",
+        "L80809",
+        "L89462",
+        "K87940",
+        "N068477",
+        "H042543",
+        "H087157",
+        "H087156",
+        "H086504",
+        "H005538",
+        "W968304"
+      ],
+      "modifiedBy": [],
+      "modifies": [
+        "N068477"
+      ],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6210.50.50"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    }
+  ]
+}

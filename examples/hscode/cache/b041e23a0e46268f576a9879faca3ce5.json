@@ -1,0 +1,100 @@
+{
+  "fetchedAt": "2026-08-26T01:29:48.225Z",
+  "term": "tubular plastic sleeving",
+  "rulings": [
+    {
+      "id": 3895,
+      "rulingNumber": "555564",
+      "subject": "Applicability of the duty exemption under HTSUS subheadings     9802.00.80 and 9801.00.10 to Cell-U-Phones to be imported     from Mexico",
+      "categories": "CLASSIFICATION",
+      "rulingDate": "1990-05-01T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "555503"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "9802.00.80",
+        "9801.00.10"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 3890,
+      "rulingNumber": "555553",
+      "subject": "Applicability of duty exemption under HTSUS subheadings     9802.00.80 and 9801.00.10 to various models of antennas and     a support structure for cellular telephone antennas",
+      "categories": "CLASSIFICATION",
+      "rulingDate": "1990-04-11T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "555503"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "9802.00.80",
+        "9801.00.10"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 3861,
+      "rulingNumber": "555503",
+      "subject": "Applicability of the duty exemption under subheading     9802.00.80, HTSUS, to dual section, ferrite isolators     imported from Mexico",
+      "categories": "CLASSIFICATION",
+      "rulingDate": "1990-03-15T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "ny30500",
+        "052076"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "9802.00.80"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 3815,
+      "rulingNumber": "555239",
+      "subject": "Tariff treatment and country of origin marking requirements     applicable to batteries and an adapter module to be imported     from Mexico",
+      "categories": "CLASSIFICATION",
+      "rulingDate": "1990-05-14T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "hq",
+      "relatedRulings": [
+        "079133",
+        "555503"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "9801.00.10",
+        "9802.00.80",
+        "8507.30.00"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    }
+  ]
+}

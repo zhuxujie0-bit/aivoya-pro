@@ -1,0 +1,27 @@
+{
+  "fetchedAt": "2026-08-26T01:14:23.906Z",
+  "term": "expandable wire sleeve",
+  "rulings": [
+    {
+      "id": 220686,
+      "rulingNumber": "N352488",
+      "subject": "The tariff classification of a glove and a mitt from Sri Lanka",
+      "categories": "Classification",
+      "rulingDate": "2026-02-27T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6116.93.8800",
+        "6116.99.9530"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": ""
+    }
+  ]
+}

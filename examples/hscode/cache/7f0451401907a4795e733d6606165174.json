@@ -1,0 +1,74 @@
+{
+  "fetchedAt": "2026-08-25T23:48:03.802Z",
+  "term": "braided filament tube",
+  "rulings": [
+    {
+      "id": 125964,
+      "rulingNumber": "I81867",
+      "subject": "The tariff classification of twines from China.",
+      "categories": "Classification",
+      "rulingDate": "2002-05-22T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "5607.50.4000",
+        "5607.50.3500"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 136614,
+      "rulingNumber": "J85490",
+      "subject": "The tariff classification of a sleeping bag, backpack, water bottle, and a flashlight from China.",
+      "categories": "Classification",
+      "rulingDate": "2003-06-19T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "9404.30.8000",
+        "4202.92.3031",
+        "3926.90.9880",
+        "8513.10.2000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 136613,
+      "rulingNumber": "J85489",
+      "subject": "The tariff classification of a tent, sleeping bag, backpack, water bottle, and a flashlight from China.",
+      "categories": "Classification",
+      "rulingDate": "2003-06-19T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "6306.22.1000",
+        "9404.30.8000",
+        "4202.92.3031",
+        "3926.90.9880",
+        "8513.10.2000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    }
+  ]
+}

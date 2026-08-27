@@ -1,0 +1,115 @@
+{
+  "fetchedAt": "2026-08-25T23:35:10.916Z",
+  "term": "wire harness protection",
+  "rulings": [
+    {
+      "id": 179876,
+      "rulingNumber": "N058639",
+      "subject": "The tariff classification, and status under the North American Free Trade Agreement (NAFTA), of automobile wiring harnesses from Mexico; Article 509",
+      "categories": "Classification",
+      "rulingDate": "2009-05-13T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8544.30.0000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 213055,
+      "rulingNumber": "N333685",
+      "subject": "The tariff classification of an automotive wire harness from Vietnam",
+      "categories": "Classification",
+      "rulingDate": "2023-07-10T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8544.30.0000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 211114,
+      "rulingNumber": "N326429",
+      "subject": "The tariff classification of a wire harness from China",
+      "categories": "Classification",
+      "rulingDate": "2022-06-16T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8544.30.0000",
+        "9903.88.01"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 188056,
+      "rulingNumber": "N140135",
+      "subject": "The tariff classification of a synthetic jet, a heat sink and wire harness from China",
+      "categories": "Classification",
+      "rulingDate": "2011-01-21T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [
+        "78735",
+        "01000"
+      ],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8414.80.9000",
+        "8414.90.9080",
+        "8544.42.9000"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    },
+    {
+      "id": 211997,
+      "rulingNumber": "N329603",
+      "subject": "The tariff classification of an electrical transfer device from China",
+      "categories": "Classification",
+      "rulingDate": "2022-12-06T00:00:00",
+      "isUsmca": false,
+      "isNafta": false,
+      "collection": "ny",
+      "relatedRulings": [],
+      "modifiedBy": [],
+      "modifies": [],
+      "revokedBy": [],
+      "revokes": [],
+      "tariffs": [
+        "8544.49.3080",
+        "8544.42.9090",
+        "9903.88.01",
+        "9903.88.03"
+      ],
+      "operationallyRevoked": false,
+      "commodityGrouping": null
+    }
+  ]
+}
