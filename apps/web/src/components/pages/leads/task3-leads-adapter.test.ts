@@ -37,8 +37,9 @@ describe("Task 3 leads adapter", () => {
       scores: { credibility: 90, maturity: 78, priority: 84 },
       stage: "新发现",
       source: "搜索",
+      lastActivity: "搜索",
     })
-    expect(lead.timeline[0].text).toBe("Task 3 真实数据搜索入池")
+    expect(lead.timeline[0].text).toBe("搜索")
     const display = leadRecordToDisplayResult({
       company: {
         name: "Little Rock HVAC Supply",
@@ -93,7 +94,25 @@ describe("Task 3 leads adapter", () => {
     })
     expect(lead.timeline[0].text).toBe("手动添加客户入池")
   })
+  it("maps desktop evidence to 桌面端导入 and exposes the source filter", () => {
+    const lead = task3LeadToLead({
+      id: "lead-desktop-1",
+      sourceIds: ["desktop:canonical-lead-1"],
+      stage: "new",
+      verificationStatus: "unknown",
+      scores: { credibility: 60, maturity: 30, priority: 45 },
+      company: { name: "Desktop Collected Co.", country: "US" },
+      evidence: [{ providerId: "desktop", claim: "Desktop collector", capturedAt: "2026-08-27T00:00:00Z" }],
+    })
+    expect(lead).toMatchObject({
+      source: "桌面端导入",
+      lastActivity: "桌面端导入",
+    })
+    expect(lead.timeline[0].text).toBe("桌面端导入")
+    expect(ALL_SOURCES).toContain("桌面端导入")
+  })
+
   it("makes hand-added leads available through the existing source filter", () => {
-    expect(ALL_SOURCES).toEqual(["搜索", "导入", "转介绍", "买家情报", "手动添加", "海外线索"])
+    expect(ALL_SOURCES).toEqual(["搜索", "导入", "转介绍", "买家情报", "手动添加", "桌面端导入", "海外线索"])
   })
 })
