@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import { AgentAvatar, SectionCard } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import { addAnalyzedProduct, makeThumbnailDataUrl, newAnalyzedId } from '@/lib/products/analyzed-store'
+import { createProductWithFile } from '@/lib/products/client'
 import { setGrowthRunRef } from '@/lib/products/growth-run-store'
 import { GrowthRunPanel } from './GrowthRunPanel'
 
@@ -414,7 +415,15 @@ export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
         setResults((prev) => [r, ...prev])
         // 落库：分析产品成为产品资料库网格中的真实卡片（含降采样缩略图）
         const thumbnailDataUrl = await makeThumbnailDataUrl(file)
-        const analyzedId = newAnalyzedId()
+        let analyzedId = newAnalyzedId()
+        try {
+          const canonical = await createProductWithFile({ name: r.productName, description: r.summary, file })
+          analyzedId = canonical.id
+        } catch (error) {
+          toast.warning('产品分析已完成，但原始资料未持久化', {
+            description: error instanceof Error ? error.message : '可稍后重新上传到产品资料库。',
+          })
+        }
         addAnalyzedProduct({
           id: analyzedId,
           productName: r.productName,

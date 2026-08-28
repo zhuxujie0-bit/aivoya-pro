@@ -44,6 +44,56 @@ export async function createProduct(
   }, productViewSchema.parse, options)
 }
 
+export async function createProductWithFile(
+  input: { name: string; description?: string; file: File },
+  options: ProductsClientOptions = {},
+): Promise<ProductView> {
+  const product = await createProduct({ name: input.name, description: input.description }, options)
+  const fetchImpl = options.fetchImpl ?? fetch
+  const uploadId = await uploadGenericFile(input.file, fetchImpl)
+  const response = await fetchImpl(`/api/v1/products/${encodeURIComponent(product.id)}/files`, {
+    method: 'POST', credentials: 'include',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify({ uploadId }),
+  })
+  if (!response.ok) throw new ProductsApiError(response.status, await response.json().catch(() => undefined))
+  return product
+}
+
+async function uploadGenericFile(file: File, fetchImpl: typeof fetch): Promise<string> {
+  const json = async (url: string, init: RequestInit) => {
+    const response = await fetchImpl(url, { ...init, credentials: 'include' })
+    if (!response.ok) throw new ProductsApiError(response.status, await response.json().catch(() => undefined))
+    return response.json() as Promise<Record<string, unknown>>
+  }
+  const created = await json('/api/v1/uploads', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify({ originalName: file.name, declaredMimeType: file.type || 'application/octet-stream', size: String(file.size) }),
+  })
+  const id = String(created.id ?? created.uploadId ?? '')
+  const partSize = Number(created.partSize)
+  const partCount = Number(created.partCount)
+  if (!id || !Number.isSafeInteger(partSize) || !Number.isSafeInteger(partCount)) throw new Error('上传初始化响应无效')
+  const partNumbers = Array.from({ length: partCount }, (_, index) => index + 1)
+  const signed = await json(`/api/v1/uploads/${encodeURIComponent(id)}/parts`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ partNumbers }),
+  })
+  const rawParts = Array.isArray(signed.parts) ? signed.parts as Array<Record<string, unknown>> : []
+  const parts: Array<{ partNumber: number; etag: string }> = []
+  for (const part of rawParts) {
+    const number = Number(part.partNumber); const url = String(part.url ?? '')
+    const response = await fetchImpl(url, { method: 'PUT', credentials: 'omit', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file.slice((number - 1) * partSize, Math.min(number * partSize, file.size)) })
+    const etag = response.headers.get('etag')
+    if (!response.ok || !etag) throw new Error('文件分片上传失败')
+    parts.push({ partNumber: number, etag })
+  }
+  await json(`/api/v1/uploads/${encodeURIComponent(id)}/complete`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+    body: JSON.stringify({ parts: parts.sort((a, b) => a.partNumber - b.partNumber) }),
+  })
+  return id
+}
+
 async function request<T>(
   path: string,
   init: RequestInit,
