@@ -29,11 +29,17 @@ export function createComposerAssetsHandler(input: { prisma: PrismaClient; actor
     if (contentMatch) return contentResponse(decodeURIComponent(contentMatch[1]!), input)
     const kind = url.searchParams.get("kind")?.toUpperCase()
     const query = (url.searchParams.get("q") ?? "").trim().slice(0, 200)
-    return listResponse({ ...input, kind, query })
+    const library = url.searchParams.get("library")?.toUpperCase()
+    return listResponse({ ...input, kind, library, query })
   }
 }
 
 interface RawArtifact {
+  source: "PRODUCT_FILE" | "CONTENT_ASSET" | "WORKFLOW_ARTIFACT"
+  productId: string | null
+  productName: string | null
+  status: "READY" | "APPROVED" | "UNASSOCIATED"
+  objectKey: string
   id: string
   workflowRunId: string
   kind: string
@@ -45,37 +51,46 @@ interface RawArtifact {
   createdAt: Date
 }
 
-async function listResponse(input: { prisma: PrismaClient; actor: RequestActor; env: ComposerAssetEnv; kind?: string; query: string }): Promise<Response> {
-  const rows = await tenantTransaction(input.prisma, input.actor.tenantId, async (tx) => {
-    const predicates: Prisma.Sql[] = [
-      Prisma.sql`a.kind IN ('GENERATED_IMAGE','PDF')`,
-      Prisma.sql`j.status = 'SUCCEEDED'`,
-    ]
-    if (input.kind === "IMAGE") predicates.push(Prisma.sql`a.kind='GENERATED_IMAGE'`)
-    if (input.kind === "DOCUMENT") predicates.push(Prisma.sql`a.kind='PDF'`)
-    if (input.query) predicates.push(Prisma.sql`a.filename ILIKE ${`%${input.query}%`}`)
-    return tx.$queryRaw<RawArtifact[]>(Prisma.sql`
-      SELECT a.id,a.workflow_run_id AS "workflowRunId",a.kind,a.locale,a.filename,a.mime_type AS "mimeType",a.byte_size AS "byteSize",a.sha256,a.created_at AS "createdAt"
-      FROM content_asset_workflow_artifacts a
-      JOIN background_jobs j ON j.id=a.workflow_run_id AND j.tenant_id=a.tenant_id
-      WHERE a.tenant_id=${input.actor.tenantId}::uuid AND ${Prisma.join(predicates, " AND ")}
-      ORDER BY a.created_at DESC,a.id DESC LIMIT 100`)
-  })
+async function listResponse(input: { prisma: PrismaClient; actor: RequestActor; env: ComposerAssetEnv; kind?: string; library?: string; query: string }): Promise<Response> {
+  const rows = await tenantTransaction(input.prisma, input.actor.tenantId, (tx) => tx.$queryRaw<RawArtifact[]>(Prisma.sql`
+    SELECT * FROM (
+      SELECT 'WORKFLOW_ARTIFACT' AS source,a.id,a.workflow_run_id AS "workflowRunId",NULL::uuid AS "productId",NULL::text AS "productName",
+        'UNASSOCIATED' AS status,a.kind::text AS kind,a.locale,a.filename,a.mime_type AS "mimeType",a.byte_size AS "byteSize",a.sha256,a.object_key AS "objectKey",a.created_at AS "createdAt"
+      FROM content_asset_workflow_artifacts a JOIN background_jobs j ON j.id=a.workflow_run_id AND j.tenant_id=a.tenant_id
+      WHERE a.tenant_id=${input.actor.tenantId}::uuid AND a.kind IN ('GENERATED_IMAGE','PDF') AND j.status='SUCCEEDED'
+      UNION ALL
+      SELECT 'PRODUCT_FILE',pf.id,NULL,pf.product_id,p.name,pf.status::text,pf.kind::text,NULL,pf.original_name,pf.mime_type,pf.size,pf.sha256,pf.object_key,pf.created_at
+      FROM product_files pf JOIN products p ON p.id=pf.product_id AND p.tenant_id=pf.tenant_id
+      WHERE pf.tenant_id=${input.actor.tenantId}::uuid AND pf.deleted_at IS NULL AND pf.status IN ('READY','PARSED') AND p.status='ACTIVE'
+      UNION ALL
+      SELECT 'CONTENT_ASSET',a.id,NULL,a.product_id,p.name,'APPROVED',a.kind::text,v.language,v.title,v.mime_type,v.size,v.sha256,v.object_key,v.created_at
+      FROM content_assets a JOIN content_asset_versions v ON v.asset_id=a.id AND v.tenant_id=a.tenant_id AND v.version_number=a.current_version_number
+      LEFT JOIN products p ON p.id=a.product_id AND p.tenant_id=a.tenant_id
+      WHERE a.tenant_id=${input.actor.tenantId}::uuid AND a.status='APPROVED' AND v.object_key IS NOT NULL
+    ) candidates ORDER BY "createdAt" DESC,id DESC LIMIT 300`))
+  const filtered = rows.filter((row) => {
+    const normalizedKind = row.kind === "PDF" || row.kind === "DOCUMENT" ? "DOCUMENT" : row.kind === "VIDEO" ? "VIDEO" : "IMAGE"
+    if (input.kind && normalizedKind !== input.kind) return false
+    if (input.library === "PRODUCT" && row.source !== "PRODUCT_FILE") return false
+    if (input.library === "CONTENT" && row.source === "PRODUCT_FILE") return false
+    if (input.query && !`${row.filename} ${row.productName ?? ""}`.toLowerCase().includes(input.query.toLowerCase())) return false
+    return true
+  }).slice(0, 100)
   return json({
     ok: true,
-    assets: rows.map((row) => ({
-      source: "WORKFLOW_ARTIFACT",
+    assets: filtered.map((row) => ({
+      source: row.source,
       id: row.id,
       workflowRunId: row.workflowRunId,
-      productId: null,
-      productName: null,
+      productId: row.productId,
+      productName: row.productName,
       filename: row.filename,
       mimeType: row.mimeType,
-      kind: row.kind === "PDF" ? "DOCUMENT" : "IMAGE",
+      kind: row.kind === "PDF" || row.kind === "DOCUMENT" ? "DOCUMENT" : row.kind === "VIDEO" ? "VIDEO" : "IMAGE",
       size: Number(row.byteSize),
       sha256: row.sha256,
       locale: row.locale,
-      status: "UNASSOCIATED",
+      status: row.status,
       createdAt: row.createdAt.toISOString(),
       contentPath: `/api/v1/composer-assets/${encodeURIComponent(row.id)}/content`,
     })),
@@ -107,12 +122,22 @@ async function bindConversationAssetWorkflow(conversationId: string, workflowRun
 
 async function contentResponse(id: string, input: { prisma: PrismaClient; actor: RequestActor; env: ComposerAssetEnv }): Promise<Response> {
   if (!/^[0-9a-f-]{36}$/iu.test(id)) return json({ ok: false, error: { message: "Invalid asset id." } }, 400)
-  const rows = await tenantTransaction(input.prisma, input.actor.tenantId, (tx) => tx.$queryRaw<Array<RawArtifact & { objectKey: string }>>(Prisma.sql`
-    SELECT a.id,a.kind,a.locale,a.filename,a.mime_type AS "mimeType",a.byte_size AS "byteSize",a.sha256,a.created_at AS "createdAt",a.object_key AS "objectKey"
-    FROM content_asset_workflow_artifacts a
-    JOIN background_jobs j ON j.id=a.workflow_run_id AND j.tenant_id=a.tenant_id
-    WHERE a.tenant_id=${input.actor.tenantId}::uuid AND a.id=${id}::uuid
-      AND a.kind IN ('GENERATED_IMAGE','PDF') AND j.status='SUCCEEDED' LIMIT 1`))
+  const rows = await tenantTransaction(input.prisma, input.actor.tenantId, (tx) => tx.$queryRaw<RawArtifact[]>(Prisma.sql`
+    SELECT * FROM (
+      SELECT 'WORKFLOW_ARTIFACT' AS source,a.id,a.workflow_run_id AS "workflowRunId",NULL::uuid AS "productId",NULL::text AS "productName",'UNASSOCIATED' AS status,
+        a.kind::text AS kind,a.locale,a.filename,a.mime_type AS "mimeType",a.byte_size AS "byteSize",a.sha256,a.object_key AS "objectKey",a.created_at AS "createdAt"
+      FROM content_asset_workflow_artifacts a JOIN background_jobs j ON j.id=a.workflow_run_id AND j.tenant_id=a.tenant_id
+      WHERE a.tenant_id=${input.actor.tenantId}::uuid AND a.id=${id}::uuid AND a.kind IN ('GENERATED_IMAGE','PDF') AND j.status='SUCCEEDED'
+      UNION ALL
+      SELECT 'PRODUCT_FILE',pf.id,NULL,pf.product_id,p.name,pf.status::text,pf.kind::text,NULL,pf.original_name,pf.mime_type,pf.size,pf.sha256,pf.object_key,pf.created_at
+      FROM product_files pf JOIN products p ON p.id=pf.product_id AND p.tenant_id=pf.tenant_id
+      WHERE pf.tenant_id=${input.actor.tenantId}::uuid AND pf.id=${id}::uuid AND pf.deleted_at IS NULL AND pf.status IN ('READY','PARSED') AND p.status='ACTIVE'
+      UNION ALL
+      SELECT 'CONTENT_ASSET',a.id,NULL,a.product_id,p.name,'APPROVED',a.kind::text,v.language,v.title,v.mime_type,v.size,v.sha256,v.object_key,v.created_at
+      FROM content_assets a JOIN content_asset_versions v ON v.asset_id=a.id AND v.tenant_id=a.tenant_id AND v.version_number=a.current_version_number
+      LEFT JOIN products p ON p.id=a.product_id AND p.tenant_id=a.tenant_id
+      WHERE a.tenant_id=${input.actor.tenantId}::uuid AND a.id=${id}::uuid AND a.status='APPROVED' AND v.object_key IS NOT NULL
+    ) owned LIMIT 1`))
   const asset = rows[0]
   if (!asset) return json({ ok: false, error: { message: "Asset not found." } }, 404)
   const s3 = s3Client(input.env)

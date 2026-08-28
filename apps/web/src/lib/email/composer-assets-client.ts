@@ -1,7 +1,7 @@
 export interface ComposerAssetDto {
-  source: 'WORKFLOW_ARTIFACT'
+  source: 'WORKFLOW_ARTIFACT' | 'PRODUCT_FILE' | 'CONTENT_ASSET'
   id: string
-  workflowRunId: string
+  workflowRunId: string | null
   productId: string | null
   productName: string | null
   filename: string
@@ -15,9 +15,10 @@ export interface ComposerAssetDto {
   contentPath: string
 }
 
-export async function listComposerAssets(kind?: 'IMAGE' | 'DOCUMENT' | 'VIDEO'): Promise<{ ok: true; assets: ComposerAssetDto[] } | { ok: false; error: { message: string } }> {
+export async function listComposerAssets(kind?: 'IMAGE' | 'DOCUMENT' | 'VIDEO', library?: 'PRODUCT' | 'CONTENT'): Promise<{ ok: true; assets: ComposerAssetDto[] } | { ok: false; error: { message: string } }> {
   const params = new URLSearchParams()
   if (kind) params.set('kind', kind)
+  if (library) params.set('library', library)
   const response = await fetch(`/api/v1/composer-assets${params.size ? `?${params}` : ''}`, { credentials: 'include' })
   return response.json().catch(() => ({ ok: false, error: { message: '资产接口返回了非 JSON 响应。' } }))
 }

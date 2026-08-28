@@ -426,7 +426,7 @@ export function MessageThread(props: MessageThreadProps) {
         onPickLocal={() => assetPickerKind === 'IMAGE' ? imageInputRef.current?.click() : documentInputRef.current?.click()}
         onSelect={(file, asset) => {
           onAddAttachments([file], asset.kind === 'IMAGE' ? 'image' : asset.kind === 'VIDEO' ? 'video' : 'document')
-          void bindConversationAssetWorkflow(conv.customerId, asset.workflowRunId).catch(() => undefined)
+          if (asset.workflowRunId) void bindConversationAssetWorkflow(conv.customerId, asset.workflowRunId).catch(() => undefined)
         }}
       />
     </section>
