@@ -75,6 +75,12 @@ describe("email attachment rules", () => {
       .toEqual({ code: "unsupported-type", fileName: "quote.pdf" })
   })
 
+  it("accepts matching real video attachments and rejects MIME spoofing", () => {
+    expect(validateAttachmentSelection([descriptor("demo.mp4", 1024, "video/mp4")])).toBeNull()
+    expect(attachmentKind(descriptor("installation.mov", 1024, "video/quicktime"))).toBe("video")
+    expect(validateAttachmentSelection([descriptor("demo.mp4", 1024, "application/pdf")])).toEqual({ code: "mime-mismatch", fileName: "demo.mp4" })
+  })
+
   it("provides stable Chinese validation copy", () => {
     expect(attachmentErrorMessage({ code: "too-many" })).toContain("5")
     expect(attachmentErrorMessage({ code: "file-too-large", fileName: "large.pdf" })).toContain("50 MB")

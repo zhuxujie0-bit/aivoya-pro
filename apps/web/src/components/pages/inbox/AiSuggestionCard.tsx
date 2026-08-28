@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { RefreshCw, Sparkles } from 'lucide-react'
+import { useEffect, useId, useMemo, useState } from 'react'
+import { ChevronDown, RefreshCw, Sparkles } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import type { ReactNode } from 'react'
 import { EvidenceChip } from '@/components/shared'
@@ -72,17 +72,21 @@ interface AiSuggestionCardProps {
   onAdopt: (text: string) => void
   onEdit: (text: string) => void
   onDismiss: () => void
+  expanded: boolean
+  onToggleExpanded: () => void
   readOnly?: boolean
 }
 
 /** AI 建议回复卡（inbox.md §2：amber-50 底 + EvidenceChip 证据链 + 打字机 16ms/字符） */
 export function AiSuggestionCard({
-  conv, tone, onToneChange, nonce, regenerating, onRegenerate, onAdopt, onEdit, onDismiss, readOnly = false,
+  conv, tone, onToneChange, nonce, regenerating, onRegenerate, onAdopt, onEdit, onDismiss,
+  expanded, onToggleExpanded, readOnly = false,
 }: AiSuggestionCardProps) {
   const paragraphs = useMemo(() => tonedParagraphs(conv, tone), [conv, tone])
   const fullText = useMemo(() => paragraphs.join('\n\n'), [paragraphs])
   const { typed, done } = useTypewriter(fullText, nonce)
   const typedParas = typed.split('\n\n')
+  const contentId = useId()
 
   return (
     <motion.div
@@ -95,66 +99,91 @@ export function AiSuggestionCard({
       <div className="rounded-lg border border-amber-200 bg-amber-50 p-4">
         {/* 标题行 */}
         <div className="flex flex-wrap items-center gap-2">
-          <Sparkles size={15} className="text-amber-500" />
-          <span className="text-body-sm font-semibold text-sand-900">执笔 Agent 建议回复</span>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={contentId}
+            onClick={onToggleExpanded}
+            className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md text-left text-sand-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/50"
+          >
+            <Sparkles size={15} className="shrink-0 text-amber-500" />
+            <span className="text-body-sm font-semibold">执笔 Agent 建议回复</span>
+            <ChevronDown size={15} className={cn('shrink-0 text-amber-600 transition-transform duration-fast', expanded && 'rotate-180')} />
+            <span className="sr-only">{expanded ? '收起建议回复' : '展开建议回复'}</span>
+          </button>
           <span className="text-caption text-sand-500">基于 {conv.draft.basedOn}</span>
           <EvidenceChip items={conv.draft.evidence} />
-          <div className="ml-auto flex items-center gap-1.5">
-            {/* 语气 segmented */}
-            <div className="flex rounded-md border border-sand-300 bg-white p-0.5">
-              {TONES.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  disabled={readOnly}
-                  onClick={() => onToneChange(t)}
-                  className={cn(
-                    'cursor-pointer rounded px-2 py-0.5 text-caption transition-colors duration-fast',
-                    tone === t ? 'bg-pine-800 font-medium text-white' : 'text-sand-500 hover:text-sand-800',
-                  )}
-                >
-                  {t}
-                </button>
-              ))}
+          {expanded && (
+            <div className="ml-auto flex items-center gap-1.5">
+              {/* 语气 segmented */}
+              <div className="flex rounded-md border border-sand-300 bg-white p-0.5">
+                {TONES.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    disabled={readOnly}
+                    onClick={() => onToneChange(t)}
+                    className={cn(
+                      'cursor-pointer rounded px-2 py-0.5 text-caption transition-colors duration-fast',
+                      tone === t ? 'bg-pine-800 font-medium text-white' : 'text-sand-500 hover:text-sand-800',
+                    )}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={onRegenerate}
+                disabled={readOnly || regenerating}
+                aria-label="重新生成"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors duration-fast hover:bg-white hover:text-pine-700 disabled:opacity-50"
+              >
+                <RefreshCw size={13} className={cn(regenerating && 'animate-spin')} />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onRegenerate}
-              disabled={readOnly || regenerating}
-              aria-label="重新生成"
-              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors duration-fast hover:bg-white hover:text-pine-700 disabled:opacity-50"
+          )}
+        </div>
+
+        <AnimatePresence initial={false}>
+          {expanded && (
+            <motion.div
+              id={contentId}
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.2, ease: EASE }}
+              className="overflow-hidden"
             >
-              <RefreshCw size={13} className={cn(regenerating && 'animate-spin')} />
-            </button>
-          </div>
-        </div>
+              {/* 草稿正文（打字机） */}
+              <div className="mt-2.5 flex flex-col gap-2 text-body-sm leading-6 text-sand-800">
+                {typedParas.map((p, i) => (
+                  <p key={i}>{renderVars(p)}</p>
+                ))}
+                {!done && <span className="inline-block h-4 w-1.5 animate-caret-blink bg-amber-500" />}
+              </div>
 
-        {/* 草稿正文（打字机） */}
-        <div className="mt-2.5 flex flex-col gap-2 text-body-sm leading-6 text-sand-800">
-          {typedParas.map((p, i) => (
-            <p key={i}>{renderVars(p)}</p>
-          ))}
-          {!done && <span className="inline-block h-4 w-1.5 animate-caret-blink bg-amber-500" />}
-        </div>
-
-        {/* 操作 */}
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            className="bg-pine-800 text-white hover:bg-pine-700"
-            disabled={readOnly || !done || regenerating}
-            onClick={() => onAdopt(fullText)}
-          >
-            采用并发送
-          </Button>
-          <Button size="sm" variant="outline" disabled={readOnly || !done || regenerating} onClick={() => onEdit(fullText)}>
-            编辑后发送
-          </Button>
-          <Button size="sm" variant="ghost" className="text-sand-500" disabled={readOnly} onClick={onDismiss}>
-            忽略
-          </Button>
-          <span className="ml-auto text-caption text-sand-400">AI 生成 · 可溯源</span>
-        </div>
+              {/* 操作 */}
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  className="bg-pine-800 text-white hover:bg-pine-700"
+                  disabled={readOnly || !done || regenerating}
+                  onClick={() => onAdopt(fullText)}
+                >
+                  采用并发送
+                </Button>
+                <Button size="sm" variant="outline" disabled={readOnly || !done || regenerating} onClick={() => onEdit(fullText)}>
+                  编辑后发送
+                </Button>
+                <Button size="sm" variant="ghost" className="text-sand-500" disabled={readOnly} onClick={onDismiss}>
+                  忽略
+                </Button>
+                <span className="ml-auto text-caption text-sand-400">AI 生成 · 可溯源</span>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </motion.div>
   )

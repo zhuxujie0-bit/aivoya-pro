@@ -11,7 +11,9 @@ import {
 import { cn } from '@/lib/utils'
 import { customerOf, type ChatMessage, type Conversation } from './inbox-data'
 import { AiSuggestionCard, SuggestionCollapsed, type Tone } from './AiSuggestionCard'
+import { ComposerAssetPicker } from './ComposerAssetPicker'
 import { formatAttachmentSize } from './attachment-selection'
+import { bindConversationAssetWorkflow } from '@/lib/email/composer-assets-client'
 import type { AttachmentKind } from '@/lib/email/attachment-rules'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
@@ -161,6 +163,8 @@ interface MessageThreadProps {
   onArchive: () => void
   onView360: () => void
   suggestionVisible: boolean
+  suggestionExpanded: boolean
+  onToggleSuggestionExpanded: () => void
   tone: Tone
   onToneChange: (t: Tone) => void
   nonce: number
@@ -182,7 +186,7 @@ export function MessageThread(props: MessageThreadProps) {
   const {
     conv, messages, showTranslated, onToggleTranslate,
     starred, onToggleStar, onAssign, onMarkUnread, onArchive, onView360,
-    suggestionVisible, tone, onToneChange, nonce, regenerating,
+    suggestionVisible, suggestionExpanded, onToggleSuggestionExpanded, tone, onToneChange, nonce, regenerating,
     onRegenerate, onAdopt, onEditDraft, onDismissSuggestion, onGenerateSuggestion,
     input, onInputChange, attachments, onAddAttachments, onRemoveAttachment, onSend,
   } = props
@@ -193,6 +197,8 @@ export function MessageThread(props: MessageThreadProps) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const documentInputRef = useRef<HTMLInputElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
+  const [assetPickerKind, setAssetPickerKind] = useState<'IMAGE' | 'DOCUMENT' | 'VIDEO' | undefined>()
+  const [assetPickerOpen, setAssetPickerOpen] = useState(false)
 
   useEffect(() => {
     const el = scrollRef.current
@@ -299,6 +305,8 @@ export function MessageThread(props: MessageThreadProps) {
               <AiSuggestionCard
                 key="suggestion"
                 conv={conv}
+                expanded={suggestionExpanded}
+                onToggleExpanded={onToggleSuggestionExpanded}
                 tone={tone}
                 onToneChange={onToneChange}
                 nonce={nonce}
@@ -355,9 +363,9 @@ export function MessageThread(props: MessageThreadProps) {
               <button
                 type="button"
                 aria-label="添加附件"
-                title={canAttach ? '添加附件' : '该渠道暂不支持附件'}
+                title={canAttach ? '从本地或资料库添加附件' : '该渠道暂不支持附件'}
                 disabled={!canAttach}
-                onClick={() => documentInputRef.current?.click()}
+                onClick={() => { setAssetPickerKind(undefined); setAssetPickerOpen(true) }}
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-100"
               >
                 <Paperclip size={15} />
@@ -377,9 +385,9 @@ export function MessageThread(props: MessageThreadProps) {
               <button
                 type="button"
                 aria-label="添加图片"
-                title={canAttach ? '添加图片' : '该渠道暂不支持附件'}
+                title={canAttach ? '从本地或内容资产库添加图片' : '该渠道暂不支持附件'}
                 disabled={!canAttach}
-                onClick={() => imageInputRef.current?.click()}
+                onClick={() => { setAssetPickerKind('IMAGE'); setAssetPickerOpen(true) }}
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-100"
               >
                 <Image size={15} />
@@ -411,6 +419,16 @@ export function MessageThread(props: MessageThreadProps) {
           </div>
         </div>
       </div>
+      <ComposerAssetPicker
+        open={assetPickerOpen}
+        kind={assetPickerKind}
+        onClose={() => setAssetPickerOpen(false)}
+        onPickLocal={() => assetPickerKind === 'IMAGE' ? imageInputRef.current?.click() : documentInputRef.current?.click()}
+        onSelect={(file, asset) => {
+          onAddAttachments([file], asset.kind === 'IMAGE' ? 'image' : asset.kind === 'VIDEO' ? 'video' : 'document')
+          void bindConversationAssetWorkflow(conv.customerId, asset.workflowRunId).catch(() => undefined)
+        }}
+      />
     </section>
   )
 }

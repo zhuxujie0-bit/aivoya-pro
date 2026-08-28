@@ -56,6 +56,7 @@ export default function Inbox() {
   const [aiMode, setAiMode] = useState(true)
   const [threads, setThreads] = useState<Record<string, ChatMessage[]>>({})
   const [sugStates, setSugStates] = useState<Record<string, SugState>>({})
+  const [suggestionExpandedByConversation, setSuggestionExpandedByConversation] = useState<Record<string, boolean>>({})
   const [tones, setTones] = useState<Record<string, Tone>>({})
   const [nonces, setNonces] = useState<Record<string, number>>({})
   const [regenerating, setRegenerating] = useState(false)
@@ -169,6 +170,7 @@ export default function Inbox() {
     setInput('')
     setPendingAttachments([])
     setSugStates((s) => ({ ...s, [selectedConv.customerId]: 'sent' }))
+    setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.customerId]: false }))
     setReadIds((prev) => new Set(prev).add(selectedConv.customerId))
     setConfirmText(null)
     if (selectedConv.channel !== 'whatsapp') {
@@ -216,6 +218,7 @@ export default function Inbox() {
   }
 
   const sugState: SugState = selectedConv ? (sugStates[selectedConv.customerId] ?? 'visible') : 'collapsed'
+  const suggestionExpanded = selectedConv ? (suggestionExpandedByConversation[selectedConv.customerId] ?? false) : false
   const tone: Tone = selectedConv ? (tones[selectedConv.customerId] ?? '正式') : '正式'
   const nonce = selectedConv ? (nonces[selectedConv.customerId] ?? 0) : 0
 
@@ -223,6 +226,7 @@ export default function Inbox() {
     if (!selectedConv || regenerating) return
     if (!force && selectedConv.draft.paragraphs.length > 0) {
       setSugStates((states) => ({ ...states, [selectedConv.customerId]: 'visible' }))
+      setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.customerId]: false }))
       setNonces((values) => ({ ...values, [selectedConv.customerId]: (values[selectedConv.customerId] ?? 0) + 1 }))
       return
     }
@@ -258,6 +262,7 @@ export default function Inbox() {
         }
       : item))
     setSugStates((states) => ({ ...states, [selectedConv.customerId]: 'visible' }))
+    setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.customerId]: false }))
     setNonces((values) => ({ ...values, [selectedConv.customerId]: (values[selectedConv.customerId] ?? 0) + 1 }))
     toast.success(force ? '已重新生成建议回复' : '已生成建议回复')
   }
@@ -343,9 +348,10 @@ export default function Inbox() {
               setAiMode(next)
               if (selectedConv) {
                 setSugStates((s) => ({ ...s, [selectedConv.customerId]: next ? 'visible' : 'collapsed' }))
+                setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.customerId]: false }))
               }
               toast.info(next ? 'AI 辅助模式已开启' : 'AI 辅助模式已关闭', {
-                description: next ? 'AI 建议回复将自动展开' : '发送前不再弹出人工授权确认',
+                description: next ? 'AI 建议回复将自动显示（默认折叠）' : '发送前不再弹出人工授权确认',
               })
             }}
           >
@@ -426,6 +432,11 @@ export default function Inbox() {
               }}
               onView360={() => navigate('/leads')}
               suggestionVisible={sugState === 'visible' && selectedConv.draft.paragraphs.length > 0}
+              suggestionExpanded={suggestionExpanded}
+              onToggleSuggestionExpanded={() => setSuggestionExpandedByConversation((states) => ({
+                ...states,
+                [selectedConv.customerId]: !suggestionExpanded,
+              }))}
               tone={tone}
               onToneChange={(t) => setTones((prev) => ({ ...prev, [selectedConv.customerId]: t }))}
               nonce={nonce}
@@ -435,9 +446,13 @@ export default function Inbox() {
               onEditDraft={(text) => {
                 setInput(text)
                 setSugStates((s) => ({ ...s, [selectedConv.customerId]: 'collapsed' }))
+                setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.customerId]: false }))
                 toast.info('草稿已载入输入框', { description: '可编辑后发送（Ctrl+Enter）' })
               }}
-              onDismissSuggestion={() => setSugStates((s) => ({ ...s, [selectedConv.customerId]: 'collapsed' }))}
+              onDismissSuggestion={() => {
+                setSugStates((s) => ({ ...s, [selectedConv.customerId]: 'collapsed' }))
+                setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.customerId]: false }))
+              }}
               onGenerateSuggestion={() => {
                 void generateSuggestion(false)
               }}

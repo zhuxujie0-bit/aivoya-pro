@@ -166,6 +166,64 @@ describe('Unibox UI preservation', () => {
   })
 })
 
+describe('Unibox AI suggestion disclosure', () => {
+  it('keeps an existing suggestion collapsed by default and exposes its controls after expansion', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ conversations: [conversation()], ok: true })
+    const user = userEvent.setup()
+    renderInbox()
+
+    await screen.findByText('预测成交概率')
+    expect(screen.queryByRole('button', { name: '采用并发送' })).toBeNull()
+
+    const toggle = screen.getByRole('button', { name: /执笔 Agent 建议回复/ })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    await user.click(toggle)
+
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(await screen.findByText('I can share the catalog.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '采用并发送' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '编辑后发送' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '忽略' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '重新生成' })).toBeTruthy()
+  })
+
+  it('stores expansion independently for each conversation', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({
+      conversations: [conversation(), conversation({
+        id: 'conversation-2',
+        externalThreadId: 'thread-2',
+        customerName: 'Ada',
+        customerCompany: 'Example',
+        customerHandle: 'ada@example.com',
+        customer: {
+          company: 'Example',
+          country: 'United States',
+          city: 'New York',
+          contactName: 'Ada',
+          contactTitle: 'Buyer',
+          stage: 'qualified',
+          scores: { credibility: 80, maturity: 70, priority: 90 },
+        },
+      })],
+      ok: true,
+    })
+    const user = userEvent.setup()
+    renderInbox()
+
+    await screen.findByText('预测成交概率')
+    const firstToggle = screen.getByRole('button', { name: /执笔 Agent 建议回复/ })
+    await user.click(firstToggle)
+    expect(firstToggle.getAttribute('aria-expanded')).toBe('true')
+
+    await user.click(screen.getByRole('button', { name: /Ada · Example/ }))
+    const secondToggle = screen.getByRole('button', { name: /执笔 Agent 建议回复/ })
+    expect(secondToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByRole('button', { name: '采用并发送' })).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: /Postmaster · SZYQAI/ }))
+    expect(screen.getByRole('button', { name: /执笔 Agent 建议回复/ }).getAttribute('aria-expanded')).toBe('true')
+  })
+})
 describe('Unibox accurate live data', () => {
   it('shows pending score data and uncalibrated conversion without numeric zero', async () => {
     emailApi.listLiveConversations.mockResolvedValue({
@@ -183,7 +241,7 @@ describe('Unibox accurate live data', () => {
     await screen.findByText('预测成交概率')
     const panel = screen.getByText('三维评分').parentElement!
     expect(within(panel).getAllByText('—')).toHaveLength(3)
-    expect(screen.getByText('待校准')).toBeTruthy()
+    expect(screen.getByText('证据不足')).toBeTruthy()
     expect(within(panel).queryByText('0')).toBeNull()
   })
 

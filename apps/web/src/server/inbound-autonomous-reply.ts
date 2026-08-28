@@ -2,6 +2,7 @@ import type { ParsedInboundEmail } from "./inbound-email-message"
 import { type DevelopmentActorEnv, type RequestActor, tenantAutomationActor } from "./request-actor"
 import { prisma as defaultPrisma } from "./db"
 import { INBOX_AUTONOMOUS_REPLY_FLAG, getFeatureFlag } from "./tenant-feature-flag-repository"
+import type { ConversationReplyAttachment } from "./conversation-transport"
 import { loadInboxPolicies } from "./agents/agent-policy-loader"
 import { draftInboxReply } from "./agents/zhibi-inbox-writer"
 import { reviewDraft, reviewInbound } from "./agents/shouheng-inbox-reviewer"
@@ -82,6 +83,10 @@ export async function maybeAutonomousReply(input: {
   message: ParsedInboundEmail
   inboundRepository: { findLiveConversation(actor: RequestActor, id: string): Promise<LiveConversationLike | null> }
   conversationService: { reply(actor: RequestActor, id: string, payload: unknown): Promise<{ status: string }> }
+  attachmentResolver?: (input: { tenantId: string; conversationId: string; customerText: string; language?: string | null }) => Promise<{
+    decision: { decision: string; reasons: string[] }
+    attachments: ConversationReplyAttachment[]
+  }>
   env: DevelopmentActorEnv & Record<string, string | undefined>
   now?: () => Date
   log?: (message: string) => void
@@ -139,6 +144,18 @@ export async function maybeAutonomousReply(input: {
     return { status: "held", reason: draftVerdict.reason }
   }
 
+  // 守衡 · resolve and validate an immutable exact-product attachment plan. No product binding or
+  // no relevant match is safe: the text reply continues without arbitrary attachments.
+  const attachmentPlan = input.attachmentResolver
+    ? await input.attachmentResolver({
+        tenantId: input.tenantId,
+        conversationId: input.conversationId,
+        customerText,
+        language: conversation.language,
+      })
+    : { decision: { decision: "NO_MATCH", reasons: ["resolver_unavailable"] }, attachments: [] }
+  log(`[守衡] attachment ${attachmentPlan.decision.decision} (${attachmentPlan.decision.reasons.join(",")}) conv=${input.conversationId}`)
+
   // 拾节 · send through the existing conversation transport (real SMTP).
   const baseSubject = conversation.subject ?? input.message.subject ?? ""
   const subject = /^re:/i.test(baseSubject) ? baseSubject : `Re: ${baseSubject}`
@@ -153,6 +170,7 @@ export async function maybeAutonomousReply(input: {
     customerCompany: conversation.customerCompany,
     uid: input.message.uid ?? "0",
     policy: policies.send,
+    attachments: attachmentPlan.attachments,
     conversationService: input.conversationService,
   })
   log(`[拾节] ${result.status} conv=${input.conversationId} -> ${to}`)

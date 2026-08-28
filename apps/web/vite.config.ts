@@ -38,6 +38,7 @@ import { createGrowthRunRuntime, isGrowthRunApiPath } from "./src/server/growth-
 import { createWebsiteBackfillRuntime, isWebsiteBackfillApiPath } from "./src/server/website-backfill-runtime"
 import { createDesktopLeadSyncRuntime, isDesktopLeadSyncApiPath, startDesktopLeadSyncPoll } from "./src/server/desktop-lead-sync-runtime"
 import { createSettingsRuntime, isSettingsApiPath } from "./src/server/settings-runtime"
+import { createComposerAssetsRuntime, isComposerAssetsApiPath } from "./src/server/composer-assets-runtime"
 import { PRODUCTS } from "./src/data/mock"
 import {
   createAuthenticatedActorResolver,
@@ -146,6 +147,12 @@ export function createEmailRuntimeEnv(
     IMAP_SYNC_INTERVAL_SECONDS: env.IMAP_SYNC_INTERVAL_SECONDS,
     INBOX_AUTONOMOUS_REPLY: env.INBOX_AUTONOMOUS_REPLY,
     AGENT_POLICY_DIR: env.AGENT_POLICY_DIR,
+    S3_ENDPOINT: env.S3_ENDPOINT,
+    S3_REGION: env.S3_REGION,
+    S3_BUCKET: env.S3_BUCKET,
+    S3_ACCESS_KEY_ID: env.S3_ACCESS_KEY_ID,
+    S3_SECRET_ACCESS_KEY: env.S3_SECRET_ACCESS_KEY,
+    S3_FORCE_PATH_STYLE: env.S3_FORCE_PATH_STYLE,
     WHATSAPP_WORKER_HEARTBEAT_STALE_AFTER_MS: heartbeat.heartbeatStaleAfterMs,
     NODE_ENV: nodeEnv,
     DEVELOPMENT_TENANT_ID: env.DEVELOPMENT_TENANT_ID ?? (nodeEnv === "production" ? undefined : "default"),
@@ -286,6 +293,18 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
   const desktopLeadSyncRuntime = createDesktopLeadSyncRuntime({ env: desktopSyncEnv })
   const actorResolver = createRuntimeActorResolver(env, mode)
   const settingsRuntime = createSettingsRuntime({ prisma: webPrismaClient, actorResolver })
+  const composerAssetsRuntime = createComposerAssetsRuntime({
+    prisma: webPrismaClient,
+    actorResolver,
+    env: {
+      S3_ENDPOINT: env.S3_ENDPOINT,
+      S3_REGION: env.S3_REGION,
+      S3_BUCKET: env.S3_BUCKET,
+      S3_ACCESS_KEY_ID: env.S3_ACCESS_KEY_ID,
+      S3_SECRET_ACCESS_KEY: env.S3_SECRET_ACCESS_KEY,
+      S3_FORCE_PATH_STYLE: env.S3_FORCE_PATH_STYLE,
+    },
+  })
   let emailRuntime: EmailRuntime | undefined
   let emailRuntimeStarted = false
   let linkedinRuntimeStarted = false
@@ -338,6 +357,8 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
           ? desktopLeadSyncRuntime
         : isSettingsApiPath(pathname)
           ? settingsRuntime
+        : isComposerAssetsApiPath(pathname)
+          ? composerAssetsRuntime
         : isCrmRuntimePath(pathname)
           ? crmRuntime
         : isEmailApiPath(pathname)

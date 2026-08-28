@@ -2,7 +2,7 @@ export const MAX_ATTACHMENT_COUNT = 5
 export const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
 export const MAX_TOTAL_ATTACHMENT_BYTES = 250 * 1024 * 1024
 
-export type AttachmentKind = "document" | "image"
+export type AttachmentKind = "document" | "image" | "video"
 
 export interface AttachmentDescriptor {
   name: string
@@ -30,6 +30,7 @@ const DOCUMENT_EXTENSIONS = new Set([
   "obj", "3mf", "zip",
 ])
 const IMAGE_EXTENSIONS = new Set(["jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "tif", "tiff"])
+const VIDEO_EXTENSIONS = new Set(["mp4", "mov", "webm"])
 const CAD_EXTENSIONS = new Set(["dwg", "dxf", "step", "stp", "iges", "igs", "stl", "obj", "3mf"])
 const TEXT_EXTENSIONS = new Set(["txt", "rtf", "csv"])
 
@@ -54,6 +55,7 @@ export function sanitizeAttachmentName(value: string): string {
 export function attachmentKind(value: Pick<AttachmentDescriptor, "name" | "type">): AttachmentKind | null {
   const extension = fileExtension(value.name)
   if (IMAGE_EXTENSIONS.has(extension)) return "image"
+  if (VIDEO_EXTENSIONS.has(extension)) return "video"
   if (DOCUMENT_EXTENSIONS.has(extension)) return "document"
   return null
 }
@@ -129,6 +131,7 @@ function mimeMatches(file: AttachmentDescriptor): boolean {
   if (!mime) return true
   const extension = fileExtension(file.name)
   if (IMAGE_EXTENSIONS.has(extension)) return mime.startsWith("image/")
+  if (VIDEO_EXTENSIONS.has(extension)) return mime.startsWith("video/")
   if (CAD_EXTENSIONS.has(extension) || extension === "zip") {
     return mime === "application/octet-stream" || mime.startsWith("application/") || mime.startsWith("model/")
   }

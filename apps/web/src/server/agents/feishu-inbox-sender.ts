@@ -1,3 +1,4 @@
+import type { ConversationReplyAttachment } from "../conversation-transport"
 import type { RequestActor } from "../request-actor"
 import type { QuietHours, SendPolicy } from "./agent-policy-loader"
 
@@ -65,6 +66,7 @@ export async function sendReply(input: {
   customerCompany?: string | null
   uid: string
   policy: SendPolicy
+  attachments?: ConversationReplyAttachment[]
   conversationService: { reply(actor: RequestActor, id: string, payload: unknown): Promise<{ status: string }> }
 }): Promise<{ status: string }> {
   if (input.policy.minDelaySeconds > 0) {
@@ -78,6 +80,7 @@ export async function sendReply(input: {
       fullName: input.customerName || input.recipient,
       company: input.customerCompany || "",
     }],
+    attachments: input.attachments ?? [],
     idempotencyKey: renderIdempotencyKey(input.policy.idempotencyKeyTemplate, input.conversationId, input.uid),
   })
 }

@@ -92,20 +92,32 @@ export function CustomerPanel({ conv, onView360, onCreateQuote, onTransfer }: Cu
               ))}
             </div>
             <div>
-              <div className="flex items-baseline justify-between">
-                <span className="text-caption text-sand-500">预测成交概率</span>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-caption text-sand-500">
+                  {conv.conversion?.state === 'estimated' ? '预计成交倾向' : '预测成交概率'}
+                </span>
                 <span className="font-mono text-body-sm font-semibold text-amber-600">
-                  {conv.dealProbability === null ? '待校准' : `${conv.dealProbability}%`}
+                  {conv.dealProbability === null ? '证据不足' : `${conv.dealProbability}%`}
+                  {conv.conversion?.state === 'estimated' && (
+                    <span className="ml-1 font-sans text-[10px] font-normal text-sand-500">· 规则估计</span>
+                  )}
                 </span>
               </div>
-              <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-sand-200">
-                <motion.div
-                  className="h-full rounded-full bg-amber-500"
-                  initial={{ width: 0 }}
-                  animate={{ width: `${conv.dealProbability ?? 0}%` }}
-                  transition={{ duration: 0.7, ease: EASE }}
-                />
-              </div>
+              {conv.dealProbability !== null ? (
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-sand-200">
+                  <motion.div
+                    className="h-full rounded-full bg-amber-500"
+                    initial={{ width: 0 }}
+                    animate={{ width: `${conv.dealProbability}%` }}
+                    transition={{ duration: 0.7, ease: EASE }}
+                  />
+                </div>
+              ) : null}
+              {conv.conversion?.reasons?.length ? (
+                <p className="mt-1.5 text-[10px] leading-4 text-sand-500" title={conv.conversion.reasons.join('；')}>
+                  依据：{conv.conversion.reasons.slice(0, 2).join(' · ')}
+                </p>
+              ) : null}
             </div>
           </div>
         </Section>

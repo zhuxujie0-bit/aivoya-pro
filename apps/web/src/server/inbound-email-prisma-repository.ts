@@ -34,6 +34,7 @@ import {
 } from "./crm/email-identity-resolution"
 import { createPrismaCrmRepository } from "./crm/crm-prisma-repository"
 import { enqueueLeadScoreJob } from "./crm/lead-score-prisma-repository"
+import { estimateConversion, type ConversionEstimate } from "./crm/conversion-estimator"
 import type { RequestActor } from "./request-actor"
 
 export interface EmailSyncStateRecord {
@@ -235,6 +236,7 @@ export interface LiveConversationRecord {
   priorityScore?: number | null
   conversionProbability?: number | null
   conversionState?: "uncalibrated" | "calibrated"
+  conversionEstimate?: ConversionEstimate
   scoreUpdatedAt?: string | null
   lastMessageAt: string
   draft?: { paragraphs: string[]; evidence: ConversationEvidenceContext["evidence"] } | null
@@ -1231,6 +1233,8 @@ export function createPrismaInboundEmailRepository(
                 currentCredibilityScore: true,
                 currentMaturityScore: true,
                 currentPriorityScore: true,
+                stage: true,
+                verificationStatus: true,
                 conversionProbability: true,
                 conversionState: true,
                 scoreUpdatedAt: true,
@@ -1241,6 +1245,19 @@ export function createPrismaInboundEmailRepository(
         const conversionState = linkedLead?.conversionState === "calibrated"
           ? "calibrated"
           : "uncalibrated"
+        const conversionEstimate = linkedLead
+          ? estimateConversion({
+              credibility: linkedLead.currentCredibilityScore,
+              maturity: linkedLead.currentMaturityScore,
+              priority: linkedLead.currentPriorityScore,
+              stage: linkedLead.stage,
+              verificationStatus: linkedLead.verificationStatus,
+              intent: row.intent,
+              inboundCount: messages.filter((message) => message.direction === "incoming").length,
+              outgoingCount: messages.filter((message) => message.direction === "outgoing").length,
+              lastInteractionAt: row.lastMessageAt,
+            })
+          : undefined
         result.push({
           id: row.id,
           externalThreadId: row.externalThreadId,
@@ -1284,6 +1301,7 @@ export function createPrismaInboundEmailRepository(
               ? linkedLead?.conversionProbability ?? null
               : null,
             conversionState,
+            conversionEstimate,
             scoreUpdatedAt: linkedLead?.scoreUpdatedAt?.toISOString() ?? null,
             draft,
             ...(context?.contact ? {

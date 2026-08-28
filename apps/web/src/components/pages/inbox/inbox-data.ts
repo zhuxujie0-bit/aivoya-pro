@@ -76,6 +76,13 @@ export interface Conversation {
   touchTimeline: readonly { date: string; text: string }[]
   intentProducts: readonly string[]
   dealProbability: number | null
+  conversion?: {
+    state: 'estimated' | 'calibrated' | 'insufficient_data'
+    label: string
+    reasons: readonly string[]
+    asOf: string | null
+    dataCompleteness: number | null
+  }
 }
 
 export function customerOf(conv: Conversation): InboxCustomer {

@@ -51,6 +51,15 @@ export interface LiveConversationDto {
   priorityScore?: number | null
   conversionProbability?: number | null
   conversionState?: "uncalibrated" | "calibrated"
+  conversionEstimate?: {
+    valuePercent: number | null
+    state: "estimated" | "insufficient_data"
+    label: string
+    version: string | null
+    reasons: string[]
+    asOf: string | null
+    dataCompleteness: number
+  }
   scoreUpdatedAt?: string | null
   lastMessageAt: string
   draft?: {

@@ -14,6 +14,8 @@ import {
 import type { InboundAiEnv } from "./inbound-email-ai"
 import { generateConversationDraft } from "./inbound-email-draft"
 import { maybeAutonomousReply, resolveAutonomousReplyEnabled } from "./inbound-autonomous-reply"
+import { createAutomaticAttachmentResolver } from "./automatic-attachment-resolver"
+import type { ComposerAssetEnv } from "./composer-assets-api"
 import { createImapTransport } from "./inbound-email-imap"
 import {
   createFileSystemWhatsAppAttachmentStore,
@@ -58,7 +60,7 @@ import {
   type UniboxBackfillBatchResult,
 } from "./email/unibox-backfill"
 
-export interface EmailRuntimeEnv extends EmailServerEnv, InboundAiEnv, DevelopmentActorEnv {
+export interface EmailRuntimeEnv extends EmailServerEnv, InboundAiEnv, DevelopmentActorEnv, ComposerAssetEnv {
   IMAP_SYNC_INTERVAL_SECONDS?: string
   WHATSAPP_WORKER_HEARTBEAT_STALE_AFTER_MS?: number
   INBOX_AUTONOMOUS_REPLY?: string
@@ -107,6 +109,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
   // (threaded from EmailServerEnv), defaulting to "default" so dev is unaffected.
   const emailTenantId = env.EMAIL_TENANT_ID ?? "default"
   const inboundRepository = options.inboundRepository
+  const automaticAttachmentResolver = createAutomaticAttachmentResolver({ prisma: defaultPrisma, env })
   const actorResolver = options.actorResolver ?? createDevelopmentActorResolver(env)
   const defaultWhatsAppRepository = options.whatsappRepository
     ? undefined
@@ -232,6 +235,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
           message: messageInput.message,
           inboundRepository,
           conversationService: outboundContext.conversationService,
+          attachmentResolver: automaticAttachmentResolver,
           env: env as typeof env & Record<string, string | undefined>,
           log: (message) => console.error(message),
         })

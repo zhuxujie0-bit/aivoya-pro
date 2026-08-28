@@ -38,7 +38,10 @@ export function mapLiveConversation(dto: LiveConversationDto): Conversation {
       text: `${message.direction === 'incoming' ? '收到' : '发送'} ${dto.channel === 'whatsapp' ? 'WhatsApp' : 'Email'}`,
     })),
     intentProducts: [],
-    dealProbability: uncertain ? null : calibratedConversion(dto),
+    dealProbability: uncertain ? null : conversionValue(dto),
+    conversion: uncertain ? {
+      state: 'insufficient_data', label: '证据不足', reasons: [], asOf: null, dataCompleteness: null,
+    } : conversionView(dto),
   }
 }
 
@@ -142,6 +145,30 @@ function scoreRecord(value: unknown): InboxCustomer['scores'] {
     maturity: numericScore(typeof record.maturity === 'number' ? record.maturity : null),
     priority: numericScore(typeof record.priority === 'number' ? record.priority : null),
   }
+}
+
+function conversionValue(dto: LiveConversationDto): number | null {
+  const calibrated = calibratedConversion(dto)
+  if (calibrated !== null) return calibrated
+  const estimate = dto.conversionEstimate
+  return estimate?.state === 'estimated' && typeof estimate.valuePercent === 'number'
+    ? Math.round(Math.max(0, Math.min(100, estimate.valuePercent)))
+    : null
+}
+
+function conversionView(dto: LiveConversationDto): NonNullable<Conversation['conversion']> {
+  const calibrated = calibratedConversion(dto)
+  if (calibrated !== null) {
+    return { state: 'calibrated', label: '已校准', reasons: [], asOf: dto.scoreUpdatedAt ?? null, dataCompleteness: null }
+  }
+  const estimate = dto.conversionEstimate
+  if (estimate?.state === 'estimated') {
+    return {
+      state: 'estimated', label: '规则估计', reasons: estimate.reasons,
+      asOf: estimate.asOf, dataCompleteness: estimate.dataCompleteness,
+    }
+  }
+  return { state: 'insufficient_data', label: '证据不足', reasons: estimate?.reasons ?? [], asOf: null, dataCompleteness: estimate?.dataCompleteness ?? null }
 }
 
 function calibratedConversion(dto: LiveConversationDto): number | null {
