@@ -22,3 +22,15 @@ test('the included legacy location cannot capture formal password login', () => 
   assert.equal(includedLocation.test('/api/v1/auth/login'), false)
   assert.match(includedConfig, /proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;/)
 })
+
+test('desktop lead import routes bypass the legacy web backend', () => {
+  const locationMatch = includedConfig.match(/^location ~ ([^\{]+)\{/m)
+  assert.ok(locationMatch, 'missing included location regex')
+  const includedLocation = new RegExp(locationMatch[1].trim())
+  // 桌面端导入预览/提交由 apps/api（3355）实现，不能被旧 web（3344）捕获。
+  assert.equal(includedLocation.test('/api/v1/leads/imports/preview'), false)
+  assert.equal(includedLocation.test('/api/v1/leads/imports/10000000-0000-4000-8000-000000000030/commit'), false)
+  // 旧 web 自己的 leads 页面/列表路由仍然走 3344。
+  assert.equal(includedLocation.test('/api/v1/leads/page'), true)
+  assert.equal(includedLocation.test('/api/v1/leads'), true)
+})
