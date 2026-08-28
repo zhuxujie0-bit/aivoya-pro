@@ -85,6 +85,19 @@ describe("authenticated request actor resolver", () => {
     })
   })
 
+  it("maps a reviewer without inbox.manage to a non-send-capable viewer", async () => {
+    const resolver = createAuthenticatedActorResolver({
+      apiBaseUrl: "http://127.0.0.1:3355",
+      fetch: async () => new Response(JSON.stringify({
+        user: { id: "11111111-1111-4111-8111-111111111111", email: "reviewer@example.com", displayName: "Reviewer", locale: "zh-CN" },
+        tenant: { id: "22222222-2222-4222-8222-222222222222", slug: "example", name: "Example", timezone: "Asia/Shanghai", locale: "zh-CN" },
+        membership: { id: "33333333-3333-4333-8333-333333333333", roles: ["reviewer"] },
+        permissions: ["inbox.read"], entitlements: [], sessionExpiresAt: "2026-09-18T00:00:00.000Z",
+      }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    })
+    await expect(resolver.resolve(new Request("https://aivoya.test", { headers: { cookie: "session=x" } }))).resolves.toMatchObject({ role: "viewer" })
+  })
+
   it("rejects a request without a valid API session", async () => {
     const resolver = createAuthenticatedActorResolver({
       apiBaseUrl: "http://127.0.0.1:3355",

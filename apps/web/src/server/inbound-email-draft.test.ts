@@ -87,7 +87,7 @@ describe("on-demand inbound email drafting", () => {
     expect(savedDrafts).toEqual([])
   })
 
-  it("rejects admins before reading conversation data or invoking AI", async () => {
+  it("rejects viewers before reading conversation data or invoking AI", async () => {
     const repository = {
       findLiveConversation: vi.fn(),
       loadEvidenceForSender: vi.fn(),
@@ -96,7 +96,7 @@ describe("on-demand inbound email drafting", () => {
     const ai = vi.fn()
 
     const result = await generateConversationDraft({
-      actor: { tenantId: "tenant-a", userId: "admin-a", role: "admin" },
+      actor: { tenantId: "tenant-a", userId: "reviewer-a", role: "viewer" },
       conversationId: "conversation-1",
       repository,
       env: {},

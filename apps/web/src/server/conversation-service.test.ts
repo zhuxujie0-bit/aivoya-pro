@@ -35,6 +35,21 @@ describe("conversation reply service", () => {
     expect(whatsapp.reply).not.toHaveBeenCalled()
   })
 
+  it("allows a tenant admin to reply to a replyable email conversation", async () => {
+    const email = transport("email")
+    const service = new ConversationService(repository(conversation("email")), new ConversationTransportRegistry([email]))
+    const result = await service.reply({ tenantId: "tenant-a", userId: "admin-a", role: "admin" }, "conversation-1", replyInput())
+    expect(result).toMatchObject({ status: "sent", channel: "email" })
+    expect(email.reply).toHaveBeenCalledOnce()
+  })
+
+  it("keeps viewer roles blocked even when a repository marks the conversation replyable", async () => {
+    const email = transport("email")
+    const service = new ConversationService(repository(conversation("email")), new ConversationTransportRegistry([email]))
+    expect(await service.reply({ tenantId: "tenant-a", userId: "reviewer-a", role: "viewer" }, "conversation-1", replyInput())).toEqual({ status: "forbidden" })
+    expect(email.reply).not.toHaveBeenCalled()
+  })
+
   it("returns forbidden for an admin-visible read-only conversation", async () => {
     const email = transport("email")
     const service = new ConversationService(

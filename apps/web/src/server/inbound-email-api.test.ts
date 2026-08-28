@@ -81,12 +81,12 @@ describe("inbound email API", () => {
     })
   })
 
-  it("rejects admin draft generation before invoking the drafting backend", async () => {
+  it("rejects viewer draft generation before invoking the drafting backend", async () => {
     const generateDraft = vi.fn(async () => ({ status: "unavailable" as const }))
     const response = await handleInboundEmailApiRequest(
       request("/api/v1/conversations/conversation-1/draft", { method: "POST" }),
       contextWith({
-        actor: { tenantId: "tenant-a", userId: "admin-a", role: "admin" },
+        actor: { tenantId: "tenant-a", userId: "reviewer-a", role: "viewer" },
         generateDraft,
       }),
     )
@@ -94,7 +94,7 @@ describe("inbound email API", () => {
     expect(response.status).toBe(403)
     expect(await response.json()).toEqual({
       ok: false,
-      error: { message: "管理员仅可查看邮件会话。" },
+      error: { message: "当前角色仅可查看邮件会话。" },
     })
     expect(generateDraft).not.toHaveBeenCalled()
   })

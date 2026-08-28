@@ -30,6 +30,18 @@ describe("automatic attachment policy", () => {
     expect(decision.attachments.map((item) => item.id)).toEqual(["asset-image"])
   })
 
+  it("selects an image for explicit multilingual image/photo intent", () => {
+    for (const customerText of ["Please send me a photo.", "请发送产品图片。", "写真を見せてください。", "Por favor, envíame una imagen."]) {
+      const decision = decideAutomaticAttachments({
+        productId: "product-a",
+        customerText,
+        candidates: [asset()],
+      })
+      expect(decision.decision).toBe("ATTACHED")
+      expect(decision.attachments.map((item) => item.id)).toEqual(["asset-image"])
+      expect(decision.reasons).toContain("explicit_image_request")
+    }
+  })
   it("chooses matching-language PDF and one image when product material is requested", () => {
     const decision = decideAutomaticAttachments({
       productId: "product-a",

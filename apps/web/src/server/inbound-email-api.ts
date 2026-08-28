@@ -1,7 +1,7 @@
 import type { LiveConversationRecord } from "./inbound-email-prisma-repository"
 import type { GenerateConversationDraftResult } from "./inbound-email-draft"
 import type { EmailSyncSummary } from "./inbound-email-sync"
-import type { RequestActor } from "./request-actor"
+import { hasInboxReplyRole, type RequestActor } from "./request-actor"
 import { projectFilteredEmailPage, projectQueuedRestore } from "../lib/filter-log-contract"
 import {
   EmailClassificationRepositoryError,
@@ -228,13 +228,13 @@ export async function handleInboundEmailApiRequest(
     }
     const conversationId = draftConversationId(pathname)
     if (conversationId && request.method === "POST") {
-      if (context.actor.role !== "sales") {
-        return json({ ok: false, error: { message: "管理员仅可查看邮件会话。" } }, 403)
+      if (!hasInboxReplyRole(context.actor)) {
+        return json({ ok: false, error: { message: "当前角色仅可查看邮件会话。" } }, 403)
       }
       const result = await context.generateDraft(context.actor, conversationId)
       if (result.status === "generated") return json({ ok: true, draft: result.draft })
       if (result.status === "forbidden") {
-        return json({ ok: false, error: { message: "管理员仅可查看邮件会话。" } }, 403)
+        return json({ ok: false, error: { message: "当前角色仅可查看邮件会话。" } }, 403)
       }
       if (result.status === "not-found") {
         return json({ ok: false, error: { message: "未找到该邮件会话。" } }, 404)

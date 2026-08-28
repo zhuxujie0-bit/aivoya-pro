@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto"
+
 import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3"
 import { Prisma, type PrismaClient } from "@prisma/client"
 import { decideAutomaticAttachments, type AutomaticAttachmentCandidate, type AutomaticAttachmentDecision } from "./automatic-attachment-policy"
@@ -9,7 +11,7 @@ export interface ResolvedAutomaticAttachments {
   attachments: ConversationReplyAttachment[]
 }
 
-export function createAutomaticAttachmentResolver(input: { prisma: PrismaClient; env: ComposerAssetEnv }) {
+export function createAutomaticAttachmentResolver(input: { prisma: PrismaClient; env: ComposerAssetEnv; s3?: S3Client }) {
   return async (request: {
     tenantId: string
     conversationId: string
@@ -64,7 +66,7 @@ export function createAutomaticAttachmentResolver(input: { prisma: PrismaClient;
       candidates,
     })
     if (decision.decision !== "ATTACHED") return { decision, attachments: [] }
-    const s3 = client(input.env)
+    const s3 = input.s3 ?? client(input.env)
     const attachments: ConversationReplyAttachment[] = []
     for (const selected of decision.attachments) {
       const metadata = context.find((row) => row.id === selected.id)
@@ -74,6 +76,8 @@ export function createAutomaticAttachmentResolver(input: { prisma: PrismaClient;
       if (!body) throw new Error("Automatic attachment bytes are unavailable")
       const bytes = Buffer.from(await body.transformToByteArray())
       if (bytes.byteLength !== selected.size) throw new Error("Automatic attachment size mismatch")
+      const sha256 = createHash("sha256").update(bytes).digest("hex")
+      if (sha256 !== selected.sha256) throw new Error("Automatic attachment SHA256 mismatch")
       attachments.push({ filename: selected.filename, contentType: selected.mimeType, content: bytes, size: bytes.byteLength })
     }
     return { decision, attachments }

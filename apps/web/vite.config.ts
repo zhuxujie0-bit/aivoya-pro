@@ -312,6 +312,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     if (emailRuntime) return emailRuntime
     assertWhatsAppApiServeConfiguration({ ...env, NODE_ENV: emailEnv.NODE_ENV })
     emailRuntime = createEmailRuntime({
+      prisma: webPrismaClient,
       repository: createPrismaEmailRepository(webPrismaClient),
       inboundRepository: createPrismaInboundEmailRepository(webPrismaClient),
       enableRolloutJobs: true,

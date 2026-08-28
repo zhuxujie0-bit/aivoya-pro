@@ -1,3 +1,5 @@
+import type { PrismaClient } from "@prisma/client"
+
 import type { ParsedInboundEmail } from "./inbound-email-message"
 import { type DevelopmentActorEnv, type RequestActor, tenantAutomationActor } from "./request-actor"
 import { prisma as defaultPrisma } from "./db"
@@ -36,9 +38,10 @@ export function isAutonomousReplyEnabled(env: Record<string, string | undefined>
 export async function resolveAutonomousReplyEnabled(
   tenantId: string,
   env: Record<string, string | undefined>,
+  prisma: PrismaClient = defaultPrisma,
 ): Promise<boolean> {
   try {
-    const stored = await getFeatureFlag(tenantId, INBOX_AUTONOMOUS_REPLY_FLAG)
+    const stored = await getFeatureFlag(tenantId, INBOX_AUTONOMOUS_REPLY_FLAG, prisma)
     if (stored !== null) return stored
   } catch (error) {
     console.error("[auto-reply] feature-flag read failed, using env default", (error as Error)?.message)
@@ -47,7 +50,12 @@ export async function resolveAutonomousReplyEnabled(
 }
 
 export type AutonomousReplyOutcome =
-  | { status: "sent"; subject: string; body: string }
+  | {
+      status: "sent"
+      subject: string
+      body: string
+      attachmentDecision: { decision: string; reasons: string[]; attachmentCount: number }
+    }
   | { status: "held"; reason: string }
   | { status: "skipped"; reason: string }
 
@@ -61,13 +69,13 @@ interface LiveConversationLike {
   language?: string | null
 }
 
-async function countTodaysAutoSends(tenantId: string, conversationId: string, now: Date): Promise<{ conversation: number; tenant: number }> {
+async function countTodaysAutoSends(tenantId: string, conversationId: string, now: Date, prisma: PrismaClient): Promise<{ conversation: number; tenant: number }> {
   const startOfDay = new Date(now)
   startOfDay.setHours(0, 0, 0, 0)
   try {
     const [conversation, tenant] = await Promise.all([
-      defaultPrisma.message.count({ where: { tenantId, conversationId, direction: "outgoing", createdAt: { gte: startOfDay } } }),
-      defaultPrisma.message.count({ where: { tenantId, direction: "outgoing", createdAt: { gte: startOfDay } } }),
+      prisma.message.count({ where: { tenantId, conversationId, direction: "outgoing", createdAt: { gte: startOfDay } } }),
+      prisma.message.count({ where: { tenantId, direction: "outgoing", createdAt: { gte: startOfDay } } }),
     ])
     return { conversation, tenant }
   } catch {
@@ -87,11 +95,13 @@ export async function maybeAutonomousReply(input: {
     decision: { decision: string; reasons: string[] }
     attachments: ConversationReplyAttachment[]
   }>
+  prisma?: PrismaClient
   env: DevelopmentActorEnv & Record<string, string | undefined>
   now?: () => Date
   log?: (message: string) => void
 }): Promise<AutonomousReplyOutcome> {
   const log = input.log ?? (() => undefined)
+  const prisma = input.prisma ?? defaultPrisma
   const now = (input.now ?? (() => new Date()))()
   const actor = tenantAutomationActor(input.tenantId)
 
@@ -112,7 +122,7 @@ export async function maybeAutonomousReply(input: {
   }
 
   // 拾节 · draft-independent send checks first, to avoid spending an LLM call we can't send.
-  const counts = await countTodaysAutoSends(input.tenantId, input.conversationId, now)
+  const counts = await countTodaysAutoSends(input.tenantId, input.conversationId, now, prisma)
   const preflight = preflightSend({ channel: "email", policy: policies.send, now, counts })
   if (!preflight.ok) {
     log(`[拾节] HELD ${preflight.reason} conv=${input.conversationId}`)
@@ -175,6 +185,15 @@ export async function maybeAutonomousReply(input: {
   })
   log(`[拾节] ${result.status} conv=${input.conversationId} -> ${to}`)
   return result.status === "sent"
-    ? { status: "sent", subject, body }
+    ? {
+        status: "sent",
+        subject,
+        body,
+        attachmentDecision: {
+          decision: attachmentPlan.decision.decision,
+          reasons: attachmentPlan.decision.reasons,
+          attachmentCount: attachmentPlan.attachments.length,
+        },
+      }
     : { status: "skipped", reason: `send-${result.status}` }
 }

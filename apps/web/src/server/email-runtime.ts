@@ -23,6 +23,7 @@ import {
   defaultWhatsAppAttachmentRoot,
 } from "./attachment-storage"
 import { prisma as defaultPrisma } from "./db"
+import type { PrismaClient } from "@prisma/client"
 import type { ConversationDraftRepository } from "./inbound-email-prisma-repository"
 import { createPrismaLeadScoreRepository } from "./crm/lead-score-prisma-repository"
 import { createPrismaEmailClassificationRepository } from "./email/email-classification-prisma-repository"
@@ -69,6 +70,7 @@ export interface EmailRuntimeEnv extends EmailServerEnv, InboundAiEnv, Developme
 
 export interface EmailRuntimeOptions {
   env?: EmailRuntimeEnv
+  prisma?: PrismaClient
   now?: () => Date
   repository?: EmailRepository
   inboundRepository?: ConversationDraftRepository
@@ -104,12 +106,13 @@ export interface EmailRuntime {
 export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRuntime {
   const now = options.now ?? (() => new Date())
   const env = options.env ?? {}
+  const prisma = options.prisma ?? defaultPrisma
   // The tenant the email subsystem operates under (channel accounts, send, IMAP sync, cleanup).
   // Must match the tenant the Unibox reads conversations under. Configurable via EMAIL_TENANT_ID
   // (threaded from EmailServerEnv), defaulting to "default" so dev is unaffected.
   const emailTenantId = env.EMAIL_TENANT_ID ?? "default"
   const inboundRepository = options.inboundRepository
-  const automaticAttachmentResolver = createAutomaticAttachmentResolver({ prisma: defaultPrisma, env })
+  const automaticAttachmentResolver = createAutomaticAttachmentResolver({ prisma, env })
   const actorResolver = options.actorResolver ?? createDevelopmentActorResolver(env)
   const defaultWhatsAppRepository = options.whatsappRepository
     ? undefined
@@ -147,9 +150,9 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
     ...(defaultWhatsAppRepository ? { repository: defaultWhatsAppRepository } : {}),
   })
   const classificationRepository = options.classificationRepository
-    ?? createPrismaEmailClassificationRepository(defaultPrisma)
+    ?? createPrismaEmailClassificationRepository(prisma)
   const scoreRepository = options.scoreRepository
-    ?? createPrismaLeadScoreRepository(defaultPrisma)
+    ?? createPrismaLeadScoreRepository(prisma)
   const imapTransport = options.imapTransport ?? createImapTransport()
   const attachmentStore = createFileSystemWhatsAppAttachmentStore(
     defaultWhatsAppAttachmentRoot(process.env),
@@ -159,10 +162,10 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
   )
   const intervalMs = parseInterval(env.IMAP_SYNC_INTERVAL_SECONDS)
   const backfill = options.backfill ?? (options.enableRolloutJobs
-    ? createPrismaUniboxBackfill(defaultPrisma, { now })
+    ? createPrismaUniboxBackfill(prisma, { now })
     : undefined)
   const rolloutCleanup = options.rolloutCleanup ?? (options.enableRolloutJobs
-    ? () => cleanupUniboxRolloutData(defaultPrisma, { tenantId: emailTenantId, now: now(), limit: 100 })
+    ? () => cleanupUniboxRolloutData(prisma, { tenantId: emailTenantId, now: now(), limit: 100 })
     : undefined)
   let timer: ReturnType<typeof setInterval> | undefined
   let running: Promise<EmailSyncSummary[]> | undefined
@@ -226,7 +229,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
       && "conversationId" in result
       && result.conversationId
       && outboundContext.conversationService
-      && (await resolveAutonomousReplyEnabled(messageInput.tenantId, env as Record<string, string | undefined>))
+      && (await resolveAutonomousReplyEnabled(messageInput.tenantId, env as Record<string, string | undefined>, prisma))
     ) {
       try {
         const outcome = await maybeAutonomousReply({
@@ -236,6 +239,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
           inboundRepository,
           conversationService: outboundContext.conversationService,
           attachmentResolver: automaticAttachmentResolver,
+          prisma,
           env: env as typeof env & Record<string, string | undefined>,
           log: (message) => console.error(message),
         })
@@ -246,6 +250,7 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
           uid: messageInput.message.uid,
           status: outcome.status,
           reason,
+          ...(outcome.status === "sent" ? { attachmentDecision: outcome.attachmentDecision } : {}),
         })
         await recordAutonomousReplyOutcome({
           tenantId: messageInput.tenantId,

@@ -28,6 +28,7 @@ export interface AutomaticAttachmentDecision {
 
 const VIDEO_REQUEST = /\b(video|demo|demonstration|installation|installing|walkthrough|footage)\b|视频|演示|安装/iu
 const DOCUMENT_REQUEST = /\b(pdf|catalog(?:ue)?|brochure|datasheet|specification|specs|technical data|document|manual)\b|资料|目录|手册|规格|参数|说明书/iu
+const IMAGE_REQUEST = /\b(image|images|photo|photos|picture|pictures|photograph|photographs|visual|render|snapshot)\b|图片|照片|图像|相片|图片|画像|写真|이미지|사진|imagen|imágenes|foto|fotos|fotografía|fotografías|imagem|imagens|photographie|bild|bilder|изображение|изображения|фото|immagine|immagini|صورة|صور/iu
 const INTRODUCTION_REQUEST = /\b(introduce|introduction|tell me about|show me|product information)\b|介绍|了解产品|产品信息/iu
 const KEY_NODE = /\b(price|pricing|quotation|quote|contract|complaint|legal|invoice|payment|discount)\b|价格|报价|合同|投诉|法律|发票|付款|折扣/iu
 
@@ -46,6 +47,7 @@ export function decideAutomaticAttachments(input: {
 
   const requestedVideo = VIDEO_REQUEST.test(input.customerText)
   const requestedDocument = DOCUMENT_REQUEST.test(input.customerText)
+  const requestedImage = IMAGE_REQUEST.test(input.customerText)
   const requestedIntroduction = INTRODUCTION_REQUEST.test(input.customerText)
   const locale = preferredLocale(input.language)
   const eligible = input.candidates
@@ -59,12 +61,12 @@ export function decideAutomaticAttachments(input: {
   if (requestedDocument) {
     pushFirst(selected, eligible, "DOCUMENT", locale)
     pushFirst(selected, eligible, "IMAGE")
-  } else if (requestedIntroduction) {
+  } else if (requestedIntroduction || requestedImage) {
     pushFirst(selected, eligible, "IMAGE")
   }
 
   if (!selected.length) {
-    return decision("NO_MATCH", [], [requestedVideo ? "requested_video_unavailable" : requestedDocument ? "requested_document_unavailable" : requestedIntroduction ? "product_image_unavailable" : "intent_does_not_require_attachment"])
+    return decision("NO_MATCH", [], [requestedVideo ? "requested_video_unavailable" : requestedDocument ? "requested_document_unavailable" : (requestedIntroduction || requestedImage) ? "product_image_unavailable" : "intent_does_not_require_attachment"])
   }
   const validation = validateAttachmentSelection(selected.map((item) => ({ name: item.filename, size: item.size, type: item.mimeType })))
   if (validation) return decision("OVER_LIMIT", [], [`attachment_policy:${validation.code}`])
@@ -72,6 +74,7 @@ export function decideAutomaticAttachments(input: {
     `exact_product:${input.productId}`,
     ...(requestedVideo ? ["explicit_video_request"] : []),
     ...(requestedDocument ? ["explicit_document_request"] : []),
+    ...(requestedImage ? ["explicit_image_request"] : []),
     ...(requestedIntroduction ? ["explicit_product_introduction_request"] : []),
   ])
 }

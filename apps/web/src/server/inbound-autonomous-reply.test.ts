@@ -30,7 +30,7 @@ function message(text: string): ParsedInboundEmail {
   }
 }
 
-function harness(text = "Could you introduce this product to me?") {
+function harness(text = "Could you introduce this product to me?", attachmentResolver?: NonNullable<Parameters<typeof maybeAutonomousReply>[0]["attachmentResolver"]>) {
   const reply = vi.fn(async () => ({ status: "sent" }))
   const logs: string[] = []
   return {
@@ -55,6 +55,7 @@ function harness(text = "Could you introduce this product to me?") {
         },
       },
       conversationService: { reply },
+      ...(attachmentResolver ? { attachmentResolver } : {}),
       env: {
         NODE_ENV: "production",
         OPENAI_API_KEY: "test-key",
@@ -78,10 +79,42 @@ describe("production autonomous inbox reply", () => {
     expect(h.reply.mock.calls[0]?.[2]).toMatchObject({
       idempotencyKey: "auto:conversation-1:73",
       recipients: [{ email: "customer@example.com" }],
+      attachments: [],
     })
     expect(h.logs.some((line) => line.includes("[拾节] sent"))).toBe(true)
   })
 
+  it("passes resolver attachments through conversationService.reply", async () => {
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: "Here is the product information." } }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch
+    const attachment = {
+      filename: "product.png",
+      contentType: "image/png",
+      content: Buffer.from("image-bytes"),
+      size: 11,
+    }
+    const resolver = vi.fn(async () => ({
+      decision: { decision: "ATTACHED", reasons: ["exact_product:product-a"] },
+      attachments: [attachment],
+    }))
+    const h = harness("Please send me a photo.", resolver)
+    await expect(h.run()).resolves.toMatchObject({
+      status: "sent",
+      attachmentDecision: { decision: "ATTACHED", attachmentCount: 1 },
+    })
+    expect(resolver).toHaveBeenCalledWith({
+      tenantId: "tenant-production",
+      conversationId: "conversation-1",
+      customerText: "Please send me a photo.",
+      language: "en",
+    })
+    expect(h.reply).toHaveBeenCalledWith(
+      expect.anything(),
+      "conversation-1",
+      expect.objectContaining({ attachments: [attachment] }),
+    )
+  })
   it("holds price/quotation key nodes before writer or SMTP", async () => {
     const fetchSpy = vi.fn()
     globalThis.fetch = fetchSpy as typeof fetch

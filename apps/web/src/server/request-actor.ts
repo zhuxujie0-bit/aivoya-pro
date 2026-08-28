@@ -3,7 +3,7 @@ import { MeResponseSchema } from "@aivoya/contracts"
 export interface RequestActor {
   tenantId: string
   userId: string
-  role: "admin" | "sales"
+  role: "admin" | "sales" | "viewer"
 }
 
 export interface ActorResolver {
@@ -38,13 +38,11 @@ export function createAuthenticatedActorResolver(
       })
       if (!response.ok) throw new Error("AUTH_REQUIRED")
       const current = MeResponseSchema.parse(await response.json())
-      const isAdmin = current.membership.roles.some((role) =>
-        role === "admin" || role === "tenant_admin" || role.endsWith("_admin"),
-      )
+      const role = resolveRequestActorRole(current.membership.roles, current.permissions)
       return {
         tenantId: current.tenant.id,
         userId: current.user.id,
-        role: isAdmin ? "admin" : "sales",
+        role,
       }
     },
   }
@@ -76,6 +74,19 @@ export function developmentActorFromEnv(env: DevelopmentActorEnv): RequestActor 
   }
 }
 
+export function hasInboxReplyRole(actor: RequestActor): boolean {
+  return actor.role === "admin" || actor.role === "sales"
+}
+
+function resolveRequestActorRole(
+  roles: readonly string[],
+  permissions: readonly string[],
+): RequestActor["role"] {
+  if (roles.some((role) => role === "admin" || role === "tenant_admin" || role.endsWith("_admin"))) return "admin"
+  if (permissions.includes("inbox.manage")) return "sales"
+  return "viewer"
+}
+
 function required(value: string | undefined, name: string): string {
   const normalized = value?.trim()
   if (!normalized) throw new Error(`${name} must be configured for the development actor`)
@@ -83,8 +94,8 @@ function required(value: string | undefined, name: string): string {
 }
 
 function developmentRole(value: string | undefined): RequestActor["role"] {
-  if (value === "admin" || value === "sales") return value
-  throw new Error("DEVELOPMENT_USER_ROLE must be admin or sales")
+  if (value === "admin" || value === "sales" || value === "viewer") return value
+  throw new Error("DEVELOPMENT_USER_ROLE must be admin, sales, or viewer")
 }
 
 function ensureTrailingSlash(value: string): string {

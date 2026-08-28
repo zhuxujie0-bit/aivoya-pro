@@ -6,7 +6,7 @@ import {
 } from "./inbound-email-ai"
 import type { InboxIntent } from "./inbound-email-message"
 import type { ConversationDraftRepository } from "./inbound-email-prisma-repository"
-import type { RequestActor } from "./request-actor"
+import { hasInboxReplyRole, type RequestActor } from "./request-actor"
 
 export interface GeneratedConversationDraft {
   intent: InboxIntent
@@ -46,7 +46,7 @@ export async function generateConversationDraft(input: {
     userId: "development-user",
     role: "sales" as const,
   }
-  if (actor.role !== "sales") return { status: "forbidden" }
+  if (!hasInboxReplyRole(actor)) return { status: "forbidden" }
   const conversation = await input.repository.findLiveConversation(actor, input.conversationId)
   if (!conversation) return { status: "not-found" }
   if (conversation.channel !== "email"

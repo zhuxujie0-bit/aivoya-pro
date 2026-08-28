@@ -4,7 +4,7 @@ import {
   type ConversationTransportResult,
   type PersistedConversationReplyTarget,
 } from "./conversation-transport"
-import type { RequestActor } from "./request-actor"
+import { hasInboxReplyRole, type RequestActor } from "./request-actor"
 
 export interface ReplyableConversationRecord extends PersistedConversationReplyTarget {
   canReply: boolean
@@ -40,7 +40,7 @@ export class ConversationService {
   ): Promise<ConversationServiceReplyResult> {
     const conversation = await this.#repository.findConversation(actor, conversationId)
     if (!conversation) return { status: "not-found" }
-    if (actor.role !== "sales" || !conversation.canReply) return { status: "forbidden" }
+    if (!hasInboxReplyRole(actor) || !conversation.canReply) return { status: "forbidden" }
     return this.#transports.reply({ actor, conversation, request })
   }
 }
