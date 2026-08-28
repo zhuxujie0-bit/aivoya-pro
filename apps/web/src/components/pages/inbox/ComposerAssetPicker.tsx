@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react'
 import { FileText, Image, Loader2, Upload, Video } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { composerAssetToFile, listComposerAssets, type ComposerAssetDto } from '@/lib/email/composer-assets-client'
+
+async function fileFromThumbnail(dataUrl: string, filename: string): Promise<File> {
+  const response = await fetch(dataUrl)
+  const blob = await response.blob()
+  return new File([blob], filename.replace(/[^\p{L}\p{N}._-]+/gu, '_'), { type: blob.type || 'image/jpeg', lastModified: Date.now() })
+}
 
 export function ComposerAssetPicker({
   open, kind, onClose, onSelect, onPickLocal,
@@ -13,6 +20,7 @@ export function ComposerAssetPicker({
   onPickLocal: () => void
 }) {
   const [assets, setAssets] = useState<ComposerAssetDto[]>([])
+  const analyzedProducts = useAnalyzedProducts()
   const [library, setLibrary] = useState<'PRODUCT' | 'CONTENT'>('CONTENT')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -45,8 +53,29 @@ export function ComposerAssetPicker({
           <p className="mb-2 text-caption font-medium text-sand-700">{library === 'PRODUCT' ? '产品资料库' : '内容资产库'}</p>
           {loading ? <p className="flex items-center gap-2 py-8 text-caption text-sand-500"><Loader2 size={14} className="animate-spin" /> 正在加载资产…</p> : null}
           {error ? <p className="py-8 text-caption text-danger">{error}</p> : null}
-          {!loading && !error && assets.length === 0 ? <p className="py-8 text-center text-caption text-sand-500">暂无可发送的真实资产</p> : null}
+          {!loading && !error && assets.length === 0 && !(library === 'PRODUCT' && analyzedProducts.some((product) => product.thumbnailDataUrl)) ? <p className="py-8 text-center text-caption text-sand-500">暂无可发送的真实资产</p> : null}
           <div className="grid gap-2 sm:grid-cols-2">
+            {library === 'PRODUCT' && (kind === undefined || kind === 'IMAGE') && analyzedProducts.filter((product) => product.thumbnailDataUrl).map((product) => (
+              <button
+                key={`local-${product.id}`}
+                type="button"
+                onClick={() => {
+                  void fileFromThumbnail(product.thumbnailDataUrl!, `${product.productName}.jpg`).then((file) => {
+                    onSelect(file, {
+                      source: 'PRODUCT_FILE', id: `local:${product.id}`, workflowRunId: null,
+                      productId: product.id, productName: product.productName, filename: file.name,
+                      mimeType: file.type, kind: 'IMAGE', size: file.size, sha256: '', locale: null,
+                      status: 'READY', createdAt: product.analyzedAt, contentPath: '',
+                    })
+                    onClose()
+                  }).catch((reason) => setError(reason instanceof Error ? reason.message : '产品封面读取失败'))
+                }}
+                className="flex min-w-0 items-center gap-3 rounded-lg border border-sand-200 p-3 text-left hover:border-pine-400 hover:bg-pine-50/30"
+              >
+                <img src={product.thumbnailDataUrl} alt="" className="h-10 w-10 shrink-0 rounded object-cover" />
+                <span className="min-w-0"><span className="block truncate text-body-sm font-medium text-sand-800">{product.productName}</span><span className="text-caption text-sand-500">产品封面 · 浏览器缓存图片</span></span>
+              </button>
+            ))}
             {assets.map((asset) => (
               <button
                 key={asset.id}
