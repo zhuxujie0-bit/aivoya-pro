@@ -25,12 +25,13 @@ import {
 import type { DesktopApiRuntime } from './auth/desktop-api.js'
 import { localGeneratePlan, localInterpret } from './planner/local-planner.js'
 import { generateSearchQueries } from './planner/query-generator.js'
-import { dedupeForImport } from './storage/import-batch.js'
+import { committedRemovalIds, dedupeForImport } from './storage/import-batch.js'
 import type { TaskRepository } from './storage/task-repository.js'
 import type { ImageAssetService } from './images/image-assets.js'
 import type { BrowserHost } from './automation/browser-host.js'
 import type { CollectionOrchestrator } from './automation/collection-orchestrator.js'
 import type { CandidateRepository } from './storage/candidate-repository.js'
+import { commitImportMarks, previewImportMarks, type ImportMarkRepository } from './storage/import-mark-repository.js'
 import type { SettingsRepository } from './storage/settings-repository.js'
 import type { DesktopTelemetry } from './telemetry.js'
 import { loginFailure } from './auth/login-failure.js'
@@ -39,6 +40,7 @@ export function registerIpcHandlers(
   api: DesktopApiRuntime,
   tasks: TaskRepository,
   candidates: CandidateRepository,
+  importMarks: ImportMarkRepository,
   settings: SettingsRepository,
   telemetry: DesktopTelemetry,
   webOrigin: string,
@@ -80,15 +82,12 @@ export function registerIpcHandlers(
   }))
   ipcMain.handle(IPC_CHANNELS.plannerGenerate, trusted(async (value: unknown) => {
     const request = GenerateSearchPlanRequestSchema.parse(value)
-    if (!(await api.session.state()).signedIn) {
-      // 本地模式没有服务端 AI。用设置里的 DeepSeek key 把中文产品词转成
-      // 面向企业的英文检索式；没配 key 或调用失败时回落到原始输入。
-      const apiKey = settings.get().deepseekApiKey
-      const queries = apiKey ? await generateSearchQueries(request.draft, apiKey) : null
-      return localGeneratePlan(request, queries ?? undefined)
-    }
-    // planId 仅供本地模式使用，发往服务端前去掉，避免服务端严格校验报错。
-    return api.authenticated(() => api.leads.generatePlan({ draft: request.draft }))
+    // 计划生成始终走本地，已登录也不调服务端 LLM：服务端 prompt 规则曾与本地不一致
+    // （把坐标编进检索式导致地图搜索定位错误）。用设置里的 DeepSeek key 把中文产品词
+    // 转成面向企业的英文检索式；没配 key 或调用失败时回落到原始输入。
+    const apiKey = settings.get().deepseekApiKey
+    const queries = apiKey ? await generateSearchQueries(request.draft, apiKey) : null
+    return localGeneratePlan(request, queries ?? undefined)
   }))
   ipcMain.handle(IPC_CHANNELS.tasksList, trusted(() => tasks.list()))
   ipcMain.handle(IPC_CHANNELS.tasksSavePlan, trusted((value: unknown) => {
@@ -181,7 +180,7 @@ export function registerIpcHandlers(
     candidates.saveDuplicateDecision(input.taskId, input.candidateIds, input.decision)
     return resultList(candidates, input.taskId)
   }))
-  ipcMain.handle(IPC_CHANNELS.leadsPoolList, trusted(() => ({ rows: poolRows(candidates) })))
+  ipcMain.handle(IPC_CHANNELS.leadsPoolList, trusted(() => ({ rows: poolRows(candidates, importMarks) })))
   ipcMain.handle(IPC_CHANNELS.leadsPoolCandidates, trusted(() => {
     // 发给导入前按可注册域合并：服务端一个域名只允许一条线索，
     // 批次内同域重复会在 commit 阶段撞唯一索引并让整批回滚。
@@ -194,7 +193,7 @@ export function registerIpcHandlers(
       .map((row) => ({ ...row, candidate: byId.get(row.candidate.candidateId)! })) }
   }))
   ipcMain.handle(IPC_CHANNELS.leadsPoolExportCsv, trusted(async () => {
-    const rows = poolRows(candidates)
+    const rows = poolRows(candidates, importMarks)
     const { canceled, filePath } = await dialog.showSaveDialog({
       title: '导出线索 CSV',
       defaultPath: `aivoya-leads-${new Date().toISOString().slice(0, 10)}.csv`,
@@ -209,6 +208,8 @@ export function registerIpcHandlers(
     const result = await api.authenticated(() => api.leads.previewImport(input, {
       idempotencyKey: input.clientBatchId,
     }))
+    // 只读比对也算“已知存在”：线上已匹配的候选先记下来，线索池标「已汇入」。
+    importMarks.markImported(previewImportMarks(result.items))
     telemetry.record('import_previewed', { candidateCount: input.candidates.length, status: 'success' })
     return result
   }))
@@ -219,6 +220,15 @@ export function registerIpcHandlers(
       parsed.input,
       { idempotencyKey: parsed.batchId },
     ))
+    importMarks.markImported(commitImportMarks(result.items))
+    // 导入成功的从本地线索池清掉（含被 dedupeForImport 合并进主体的同域候选）；
+    // failed 的保留在池里，用户修正后可重试。
+    const committedIds = result.items.filter((item) => item.leadId !== null).map((item) => item.candidateId)
+    if (committedIds.length > 0) {
+      for (const candidateId of committedRemovalIds(candidates.listAll(), committedIds)) {
+        candidates.remove(candidateId)
+      }
+    }
     telemetry.record('import_completed', {
       candidateCount: result.items.length, errorCount: result.summary.failed, status: 'success',
     })
@@ -309,11 +319,13 @@ function isTrustedSender(value: string): boolean {
 
 const poolSocialKinds = new Set(['linkedin', 'facebook', 'instagram', 'youtube', 'x', 'whatsapp', 'tiktok', 'pinterest', 'xing'])
 
-// 线索池聚合：所有任务的候选拍平成展示行。
-function poolRows(candidates: CandidateRepository) {
+// 线索池聚合：所有任务的候选拍平成展示行；imported 标记来自本地导入记录（preview/commit 成功后写入）。
+function poolRows(candidates: CandidateRepository, importMarks: ImportMarkRepository) {
+  const importedIds = importMarks.listImportedCandidateIds()
   return candidates.listAll().map(({ candidate, updatedAt }) => ({
     candidateId: candidate.candidateId,
     displayName: candidate.displayName,
+    imported: importedIds.has(candidate.candidateId),
     ...(candidate.primaryDomain ? { primaryDomain: candidate.primaryDomain } : {}),
     ...(candidate.websiteUrl ? { websiteUrl: candidate.websiteUrl } : {}),
     ...(candidate.address ? { address: candidate.address } : {}),

@@ -75,13 +75,19 @@ export async function generateSearchQueries(
         ],
       }),
     })
-    if (!response.ok) return null
+    if (!response.ok) {
+      // 402 = 余额不足，401 = key 失效。必须留痕：静默退化会让用户以为 AI 扩词生效了，
+      // 实际是原始关键词裸奔（"tire" 直接搜 Google，全是目录站，最终 0 入库）。
+      console.warn(`[query-generator] DeepSeek 返回 HTTP ${response.status}，检索式退化为原始输入`)
+      return null
+    }
     const data = await response.json() as { choices?: Array<{ message?: { content?: string } }> }
     const content = data.choices?.[0]?.message?.content
     if (!content) return null
     const parsed = JSON.parse(content) as { queries?: unknown }
     return sanitizeQueries(parsed.queries)
-  } catch {
+  } catch (error) {
+    console.warn('[query-generator] DeepSeek 调用异常，检索式退化为原始输入:', error instanceof Error ? error.message : error)
     return null
   }
 }
