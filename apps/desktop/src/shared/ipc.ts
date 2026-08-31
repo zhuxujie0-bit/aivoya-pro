@@ -100,6 +100,8 @@ export const LeadPoolRowSchema = z.object({
     pageTitle: z.string().optional(),
   }).strict()).max(100),
   updatedAt: z.string(),
+  // 本地导入标记：preview/commit 确认该候选已存在于线上客户库后为 true。
+  imported: z.boolean(),
 }).strict()
 
 export const LeadPoolListSchema = z.object({ rows: z.array(LeadPoolRowSchema).max(5_000) }).strict()

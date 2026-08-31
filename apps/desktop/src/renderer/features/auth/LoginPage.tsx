@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from 'react'
+import { Building2, Globe, LoaderCircle, Lock, Sparkles, Upload, User } from 'lucide-react'
 import type { DesktopAuthBridge, DesktopAuthState } from '../../../shared/ipc.js'
+import './login.css'
 
 export interface LoginPageProps {
   readonly auth: DesktopAuthBridge
@@ -41,32 +43,78 @@ export function LoginPage({ auth, onSignedIn }: LoginPageProps) {
     }
   }
 
-  return <main className="login-page">
-    <section className="login-story">
-      <div className="login-brand"><span>A</span> Aivoya</div>
-      <div>
-        <span className="eyebrow">LEAD COLLECTOR</span>
-        <h1>把公开市场线索，<br />带回你的客户库。</h1>
-        <p>可见的 Google / Bing 采集流程，逐条保留来源，确认后再导入 Aivoya。</p>
-        <ul className="login-points">
-          <li>采集过程在真实浏览器中可见，可随时接管</li>
-          <li>每个联系方式都保留来源页面与证据</li>
-          <li>人工审核后才写入客户库，不产生脏数据</li>
-        </ul>
+  return <main className="login-view">
+    <section className="lb-brand">
+      <div className="lb-noise" />
+      <div className="lb-inner">
+        <div className="lb-logo-row">
+          <div className="lb-logo">A</div>
+          <div>
+            <div className="lb-logo-name">Aivoya</div>
+            <div className="lb-logo-sub">LEAD COLLECTOR</div>
+          </div>
+        </div>
+        <div className="lb-hero">
+          <div className="lb-kicker">DESKTOP CLIENT</div>
+          <h1>看得见的采集，<br />信得过的线索。</h1>
+          <div className="lb-slogan">GROWTH OS · 外贸增长操作系统</div>
+          <div className="lb-points">
+            <div className="lb-point">
+              <span className="lb-pt-ic"><Globe size={17} /></span>
+              可见浏览器采集，每一步都在你眼前执行
+            </div>
+            <div className="lb-point">
+              <span className="lb-pt-ic"><Sparkles size={17} /></span>
+              AI 数据清洗，规范公司名并挑出主联系方式
+            </div>
+            <div className="lb-point">
+              <span className="lb-pt-ic"><Upload size={17} /></span>
+              一键汇入线索池，与 Aivoya Web 无缝同步
+            </div>
+          </div>
+        </div>
+        <div className="lb-copy">© 2026 Aivoya · SZYQAI. All rights reserved.</div>
       </div>
-      <small>Windows · macOS</small>
+      <div className="lb-ver">v2.2.0 macOS</div>
     </section>
-    <section className="login-form-wrap">
-      <form className="login-form" onSubmit={submit}>
-        <div><span className="eyebrow">欢迎回来</span><h2>登录 Aivoya</h2><p>使用你的 Web 端账号继续。</p></div>
-        <label>邮箱<input aria-label="邮箱" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-        <label>密码<input aria-label="密码" type="password" autoComplete="current-password" minLength={12} required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-        {tenantRequired && <label>企业空间<input aria-label="企业空间" autoComplete="organization" required value={tenantSlug} onChange={(event) => setTenantSlug(event.target.value)} placeholder="例如：aivoya" /></label>}
-        <label className="remember-row"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} /> 在此设备保持登录</label>
-        {error && <div className="login-error" role="alert">{error}</div>}
-        <button className="login-button" disabled={pending}>{pending ? '正在登录…' : '登录 Aivoya'}</button>
-        <small className="login-security">刷新凭证由系统安全存储加密；密码不会保存在客户端。</small>
+    <section className="login-panel">
+      <form className="login-card" onSubmit={submit}>
+        <h2>欢迎回来</h2>
+        <div className="lc-sub">登录 Aivoya Lead Collector 桌面端</div>
+        <div className="lg-field">
+          <label htmlFor="lg-account">账号</label>
+          <div className="lg-input">
+            <User size={15} />
+            <input id="lg-account" aria-label="邮箱" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} />
+          </div>
+        </div>
+        <div className="lg-field">
+          <label htmlFor="lg-password">密码</label>
+          <div className="lg-input">
+            <Lock size={15} />
+            <input id="lg-password" aria-label="密码" type="password" autoComplete="current-password" minLength={12} required value={password} onChange={(event) => setPassword(event.target.value)} />
+          </div>
+        </div>
+        {tenantRequired && (
+          <div className="lg-field">
+            <label htmlFor="lg-tenant">企业空间</label>
+            <div className="lg-input">
+              <Building2 size={15} />
+              <input id="lg-tenant" aria-label="企业空间" autoComplete="organization" required value={tenantSlug} onChange={(event) => setTenantSlug(event.target.value)} placeholder="例如：aivoya" />
+            </div>
+          </div>
+        )}
+        <div className="lg-row">
+          <label className="lg-remember"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />记住我</label>
+          <span className="lg-forgot">忘记密码？</span>
+        </div>
+        {error && <div className="lg-error" role="alert">{error}</div>}
+        <button className="btn-login" type="submit" disabled={pending}>
+          {pending ? <><LoaderCircle size={16} className="spin" />正在登录…</> : '登录 Aivoya'}
+        </button>
+        <div className="lg-signup">还没有账号？<b>联系管理员开通</b></div>
       </form>
+      <div className="lg-terms">登录即代表同意<a>《服务协议》</a>与<a>《隐私政策》</a></div>
     </section>
   </main>
 }

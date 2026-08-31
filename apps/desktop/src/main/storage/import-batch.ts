@@ -39,3 +39,23 @@ export function dedupeForImport(
 
   return { candidates: [...byDomain.values(), ...withoutDomain], merged }
 }
+
+// commit 成功后的本地清理范围：成功条目本身 + 本地同可注册域的其它候选。
+// 发出前 dedupeForImport 已把同域候选合并进主体，门店级候选的数据随主体进了线上库，
+// 不一起删掉的话线索池里还会剩下它们。
+export function committedRemovalIds(
+  stored: readonly { candidate: LeadCandidatePayload }[],
+  committedCandidateIds: readonly string[],
+): Set<string> {
+  const committed = new Set(committedCandidateIds)
+  const domains = new Set<string>()
+  for (const { candidate } of stored) {
+    if (committed.has(candidate.candidateId) && candidate.primaryDomain) {
+      domains.add(registrableDomain(candidate.primaryDomain))
+    }
+  }
+  return new Set(stored
+    .filter(({ candidate }) => committed.has(candidate.candidateId)
+      || (candidate.primaryDomain !== undefined && domains.has(registrableDomain(candidate.primaryDomain))))
+    .map(({ candidate }) => candidate.candidateId))
+}

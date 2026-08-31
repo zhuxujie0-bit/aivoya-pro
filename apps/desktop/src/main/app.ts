@@ -13,6 +13,7 @@ import { judgeIndustryRelevance } from './extraction/industry-relevance.js'
 import type { LeadCandidatePayload } from '@aivoya/contracts'
 import { TaskRepository } from './storage/task-repository.js'
 import { CandidateRepository } from './storage/candidate-repository.js'
+import { ImportMarkRepository } from './storage/import-mark-repository.js'
 import { SettingsRepository } from './storage/settings-repository.js'
 import { DesktopTelemetry } from './telemetry.js'
 import { createDesktopWindow, registerRendererProtocol } from './window.js'
@@ -66,6 +67,7 @@ async function bootstrap(): Promise<void> {
   }
   const tasks = new TaskRepository(database)
   const candidates = new CandidateRepository(database)
+  const importMarks = new ImportMarkRepository(database)
   const settings = new SettingsRepository(database)
   const telemetry = new DesktopTelemetry({
     enabled: () => settings.get().analyticsEnabled,
@@ -94,6 +96,7 @@ async function bootstrap(): Promise<void> {
     api,
     tasks,
     candidates,
+    importMarks,
     settings,
     telemetry,
     webOrigin,

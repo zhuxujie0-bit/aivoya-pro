@@ -132,6 +132,16 @@ export const desktopMigrations: readonly DesktopMigration[] = [{
       updated_at TEXT NOT NULL
     ) STRICT;
   `,
+}, {
+  version: 3,
+  sql: `
+    CREATE TABLE import_marks (
+      candidate_id TEXT PRIMARY KEY,
+      lead_id TEXT,
+      disposition TEXT NOT NULL,
+      marked_at TEXT NOT NULL
+    ) STRICT;
+  `,
 }] as const
 
 export function applyDesktopMigrations(database: DatabaseSync): void {
