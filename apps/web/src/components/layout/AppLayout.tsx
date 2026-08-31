@@ -402,8 +402,8 @@ function Topbar({ session, onLogout, onOpenCommand, onOpenMobileNav }: TopbarPro
             {notifications.loading ? (
               <div className="flex flex-col gap-2 px-4 py-3">
                 {[0, 1, 2].map((i) => (
-                  <div key={i} className="flex items-start gap-2">
-                    <div className="mt-0.5 h-4 w-4 animate-pulse rounded bg-sand-200" />
+                  <div key={i} className="flex items-center gap-2.5">
+                    <div className="h-6 w-6 shrink-0 animate-pulse rounded-full bg-sand-200" />
                     <div className="flex-1 space-y-1">
                       <div className="h-3 w-4/5 animate-pulse rounded bg-sand-200" />
                       <div className="h-2.5 w-1/3 animate-pulse rounded bg-sand-100" />
@@ -412,24 +412,26 @@ function Topbar({ session, onLogout, onOpenCommand, onOpenMobileNav }: TopbarPro
                 ))}
               </div>
             ) : notifications.items.length > 0 ? (
-              notifications.items.map((n) => {
-                const Icon = NOTIFICATION_ICON[n.kind]
-                return (
-                  <DropdownMenuItem
-                    key={n.id}
-                    className="flex cursor-pointer items-start gap-2.5 px-4 py-2.5"
-                    onSelect={() => navigate(n.route)}
-                  >
-                    <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-sand-100 text-sand-600">
-                      <Icon size={13} />
-                    </span>
-                    <span className="flex min-w-0 flex-col gap-0.5">
-                      <span className="line-clamp-2 text-caption text-sand-700">{n.title}</span>
-                      <span className="font-mono text-[10px] text-sand-400">{formatRelativeTime(n.at)}</span>
-                    </span>
-                  </DropdownMenuItem>
-                )
-              })
+              <div className="max-h-[360px] overflow-y-auto py-1">
+                {notifications.items.map((n) => {
+                  const Icon = NOTIFICATION_ICON[n.kind]
+                  return (
+                    <DropdownMenuItem
+                      key={n.id}
+                      className="flex cursor-pointer items-center gap-2.5 px-4 py-2"
+                      onSelect={() => navigate(n.route)}
+                    >
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-sand-100 text-sand-600">
+                        <Icon size={13} />
+                      </span>
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate text-caption text-sand-700" title={n.title}>{n.title}</span>
+                        <span className="font-mono text-[10px] text-sand-400">{formatRelativeTime(n.at)}</span>
+                      </span>
+                    </DropdownMenuItem>
+                  )
+                })}
+              </div>
             ) : (
               <div className="px-4 py-8 text-center">
                 <p className="text-caption text-sand-500">

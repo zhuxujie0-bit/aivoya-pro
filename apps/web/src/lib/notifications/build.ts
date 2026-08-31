@@ -34,8 +34,8 @@ export interface BuildNotificationsResult {
 }
 
 /** 各来源单独限流，避免某一类（如批量线索入池）淹没整条流。 */
-const PER_SOURCE = { inquiry: 5, lead: 3, campaign: 3 } as const
-const TOTAL_LIMIT = 8
+const PER_SOURCE = { inquiry: 4, lead: 3, campaign: 3 } as const
+const TOTAL_LIMIT = 6
 
 export function buildNotifications(input: BuildNotificationsInput): BuildNotificationsResult {
   const inquiries = buildInquiryItems(input.conversations)
