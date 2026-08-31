@@ -198,7 +198,7 @@ async function handleGenerate(
   let raw: string | null
   try {
     raw = await callOpenAiJson({
-      baseUrl: normalizeBaseUrl(context.env.OPENAI_BASE_URL) || DEFAULT_OPENAI_BASE_URL,
+      baseUrl: resolveOpenAiBaseUrl(context.env.OPENAI_BASE_URL),
       model: stringValue(context.env.OPENAI_MODEL) ?? DEFAULT_OPENAI_MODEL,
       apiKey,
       fetchImpl,
@@ -576,6 +576,15 @@ function asArray(value: unknown): unknown[] {
 
 function normalizeBaseUrl(value: string | undefined): string {
   return value?.trim().replace(/\/+$/, "") ?? ""
+}
+
+/**
+ * 解析 OpenAI 基址。与 growth-run 等模块保持一致：OPENAI_BASE_URL 通常写成主机根
+ * （https://api.openai.com），/v1 由这里补；若用户已写到 /v1 则不重复拼接。两种写法都兼容。
+ */
+function resolveOpenAiBaseUrl(value: string | undefined): string {
+  const raw = normalizeBaseUrl(value) || DEFAULT_OPENAI_BASE_URL
+  return raw.endsWith("/v1") ? raw : `${raw}/v1`
 }
 
 function parseJson(raw: string): Record<string, unknown> {

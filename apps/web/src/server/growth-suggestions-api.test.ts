@@ -237,6 +237,55 @@ describe("POST /api/v1/growth-suggestions/generate", () => {
     expect(await get2.json()).toMatchObject({ suggestions: [], generatedAt: null })
   })
 
+  it("appends /v1 to a host-root OPENAI_BASE_URL when calling OpenAI", async () => {
+    const suggestions = [
+      { type: "线索补全", title: "t", desc: "d", dataPoint: "待验证 30 条", evidenceCount: 1, primaryRoute: "/search", primaryLabel: "去", secondaryLabel: "忽略", secondaryAction: "dismiss" },
+    ]
+    let openAiUrl = ""
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const jr = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { "Content-Type": "application/json" } })
+      if (url.includes("/api/v1/campaigns")) return jr({ ok: true, campaigns: FULL_SOURCES.campaigns })
+      if (url.includes("/api/v1/conversations")) return jr({ ok: true, conversations: FULL_SOURCES.conversations })
+      if (url.includes("/api/v1/leads")) return jr({ ok: true, summary: FULL_SOURCES.leads })
+      if (url.includes("/chat/completions")) { openAiUrl = url; return jr({ choices: [{ message: { content: JSON.stringify({ suggestions }) } }] }) }
+      return jr({ ok: false }, 404)
+    })
+    const context = createGrowthSuggestionsContext({
+      env: { OPENAI_API_KEY: "openai_test", OPENAI_BASE_URL: "https://api.openai.com" },
+      fetch: fetchSpy,
+      now: () => NOW,
+      actorResolver: resolverFor("tenant-1"),
+    })
+    await handleGrowthSuggestionsRequest(request("/api/v1/growth-suggestions/generate", { method: "POST" }), context)
+    // 主机根须补 /v1，避免 404。
+    expect(openAiUrl).toBe("https://api.openai.com/v1/chat/completions")
+  })
+
+  it("does not double-append /v1 when OPENAI_BASE_URL already includes it", async () => {
+    const suggestions = [
+      { type: "线索补全", title: "t", desc: "d", dataPoint: "待验证 30 条", evidenceCount: 1, primaryRoute: "/search", primaryLabel: "去", secondaryLabel: "忽略", secondaryAction: "dismiss" },
+    ]
+    let openAiUrl = ""
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      const jr = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { "Content-Type": "application/json" } })
+      if (url.includes("/api/v1/campaigns")) return jr({ ok: true, campaigns: FULL_SOURCES.campaigns })
+      if (url.includes("/api/v1/conversations")) return jr({ ok: true, conversations: FULL_SOURCES.conversations })
+      if (url.includes("/api/v1/leads")) return jr({ ok: true, summary: FULL_SOURCES.leads })
+      if (url.includes("/chat/completions")) { openAiUrl = url; return jr({ choices: [{ message: { content: JSON.stringify({ suggestions }) } }] }) }
+      return jr({ ok: false }, 404)
+    })
+    const context = createGrowthSuggestionsContext({
+      env: { OPENAI_API_KEY: "openai_test", OPENAI_BASE_URL: "https://proxy.example/v1/" },
+      fetch: fetchSpy,
+      now: () => NOW,
+      actorResolver: resolverFor("tenant-1"),
+    })
+    await handleGrowthSuggestionsRequest(request("/api/v1/growth-suggestions/generate", { method: "POST" }), context)
+    expect(openAiUrl).toBe("https://proxy.example/v1/chat/completions")
+  })
+
   it("keeps existing cache and reports a soft error when OpenAI fails", async () => {
     const suggestions = [
       { type: "线索补全", title: "t", desc: "d", dataPoint: "待验证 30 条", evidenceCount: 1, primaryRoute: "/search", primaryLabel: "去", secondaryLabel: "忽略", secondaryAction: "dismiss" },
