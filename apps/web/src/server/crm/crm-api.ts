@@ -214,6 +214,11 @@ export async function handleCrmApiRequest(
   const pathname = new URL(request.url).pathname
   try {
     if (pathname === "/api/v1/workspace-members") {
+      // Admin-only: the member roster backs 系统设置·团队 and the lead-assign
+      // dialog, both admin surfaces. Sales accounts never need the full list.
+      if (context.actorRole && context.actorRole !== "admin") {
+        return apiError(403, "forbidden", "仅管理员可管理团队成员。")
+      }
       if (request.method === "GET") {
         return json({
           ok: true,

@@ -1,6 +1,6 @@
 import { Fragment } from 'react'
 import {
-  ArrowUpDown, ChevronRight, Info, Mail, MailCheck, MoreHorizontal, Phone, Ship, UserRound,
+  ArrowUpDown, ChevronRight, Info, Mail, MailCheck, MoreHorizontal, Phone, Ship, UserRound, UserRoundPlus,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ScoreTrio, VerificationBadge } from '@/components/shared'
@@ -61,6 +61,9 @@ interface LeadsTableProps {
   onReverify: (lead: Lead) => void
   onManualReview: (lead: Lead) => void
   onRowAction: (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => void
+  /** 管理员：显示「归属」列并在行内提供分配入口。 */
+  showOwner?: boolean
+  onAssign?: (lead: Lead) => void
 }
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
@@ -70,6 +73,7 @@ export function LeadsTable({
   expandedId, onToggleExpand, onOpenDrawer,
   verifying, sort, onSort,
   onSendContent, onReverify, onManualReview, onRowAction,
+  showOwner = false, onAssign,
 }: LeadsTableProps) {
   const allSelected = leads.length > 0 && leads.every((l) => selected.has(l.id))
   const someSelected = leads.some((l) => selected.has(l.id))
@@ -127,6 +131,7 @@ export function LeadsTable({
                 </span>
               </th>
               <th className="bg-sand-100 px-3 py-2.5">阶段</th>
+              {showOwner && <th className="bg-sand-100 px-3 py-2.5">归属</th>}
               <th className="bg-sand-100 px-3 py-2.5">最近活动</th>
               <th className="w-[110px] bg-sand-100 px-3 py-2.5 text-right">操作</th>
             </tr>
@@ -209,11 +214,40 @@ export function LeadsTable({
                       <td className="px-3 py-2">
                         <StageBadge stage={lead.stage} />
                       </td>
+                      {showOwner && (
+                        <td className="max-w-[120px] px-3 py-2">
+                          {lead.ownerName ? (
+                            <span className="inline-flex max-w-full items-center gap-1.5">
+                              <span className="flex h-5 w-5 flex-none items-center justify-center rounded-full bg-pine-800 text-[10px] font-semibold text-white">
+                                {Array.from(lead.ownerName.trim())[0] ?? '?'}
+                              </span>
+                              <span className="truncate text-caption text-sand-700">{lead.ownerName}</span>
+                            </span>
+                          ) : (
+                            <span className="text-caption text-sand-400">—</span>
+                          )}
+                        </td>
+                      )}
                       <td className="max-w-[180px] px-3 py-2">
                         <span className="block truncate text-caption text-sand-500">{lead.lastActivity}</span>
                       </td>
                       <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-end gap-0.5 opacity-0 transition-opacity duration-fast group-hover:opacity-100">
+                          {onAssign && (
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  onClick={() => onAssign(lead)}
+                                  aria-label="分配销售"
+                                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
+                                >
+                                  <UserRoundPlus size={14} />
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent side="top" className="bg-pine-950 text-caption text-white">分配销售</TooltipContent>
+                            </Tooltip>
+                          )}
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <button
@@ -275,7 +309,7 @@ export function LeadsTable({
                     <AnimatePresence>
                       {isExpanded && (
                         <tr key={`${lead.id}-expand`}>
-                          <td colSpan={9} className="border-b border-sand-200 bg-sand-50 p-0">
+                          <td colSpan={showOwner ? 10 : 9} className="border-b border-sand-200 bg-sand-50 p-0">
                             <motion.div
                               initial={{ height: 0, opacity: 0 }}
                               animate={{ height: 'auto', opacity: 1 }}

@@ -134,6 +134,22 @@ describe("CRM-lite API", () => {
     })
   })
 
+  it("guards the workspace-member roster: non-admin actors get 403", async () => {
+    const repository = repositoryStub()
+    for (const apiRequest of [
+      request("/api/v1/workspace-members"),
+      request("/api/v1/workspace-members", {
+        method: "POST",
+        json: { email: "owner@example.com", displayName: "Owner", role: "member" },
+      }),
+    ]) {
+      const response = await handleCrmApiRequest(apiRequest, { ...context(), repository, actorRole: "sales" })
+      expect(response.status).toBe(403)
+    }
+    expect(repository.listWorkspaceMembers).not.toHaveBeenCalled()
+    expect(repository.createWorkspaceMember).not.toHaveBeenCalled()
+  })
+
   it("rejects an ambiguous date-only quote deadline", async () => {
     const createQuoteTask = vi.fn()
     const response = await handleCrmApiRequest(

@@ -3,6 +3,16 @@ import type { PrismaClient } from "@prisma/client"
 
 export type CampaignStatus = "draft" | "running" | "paused" | "done"
 
+/**
+ * Visibility scope for campaign reads/writes. `null`/`undefined` means
+ * unrestricted (admins, the scheduler and other background flows); a scope
+ * restricts every match to campaigns the user created — pre-RBAC rows
+ * (createdByUserId NULL) stay admin-only.
+ */
+export interface CampaignScope {
+  userId: string
+}
+
 export interface CampaignRow {
   id: string
   tenantId: string
@@ -10,6 +20,8 @@ export interface CampaignRow {
   channel: string
   status: string
   pauseReason: string | null
+  /** Canonical User.id of the creator; null on pre-RBAC rows. */
+  createdByUserId?: string | null
   createdAt: Date
   updatedAt: Date
 }
@@ -109,6 +121,8 @@ export interface CreateCampaignInput {
   channel?: string
   steps?: CampaignStepInput[]
   leadIds?: string[]
+  /** Canonical User.id of the creator; members only see campaigns they created. */
+  createdByUserId?: string | null
 }
 
 export interface PendingReviewRecord {
@@ -169,9 +183,11 @@ export interface MaterializeReviewsResult {
 }
 
 export interface CampaignRepository {
-  listCampaigns(tenantId: string): Promise<CampaignRow[]>
+  listCampaigns(tenantId: string, scope?: CampaignScope | null): Promise<CampaignRow[]>
   createCampaign(tenantId: string, input: CreateCampaignInput): Promise<CampaignRow>
-  getCampaign(tenantId: string, id: string): Promise<
+  /** Lightweight scoped lookup (no steps/audience) for existence + ownership checks. */
+  findCampaign(tenantId: string, id: string, scope?: CampaignScope | null): Promise<CampaignRow | null>
+  getCampaign(tenantId: string, id: string, scope?: CampaignScope | null): Promise<
     | { campaign: CampaignRow; steps: CampaignStepRecord[]; audience: AudienceMemberRecord[] }
     | null
   >
@@ -180,6 +196,7 @@ export interface CampaignRepository {
     id: string,
     status: CampaignStatus,
     pauseReason?: string,
+    scope?: CampaignScope | null,
   ): Promise<CampaignRow | null>
   computeMetrics(tenantId: string, campaignId: string): Promise<CampaignMetricsCounts>
   computeDailyTrend(tenantId: string, campaignId: string, days?: number): Promise<CampaignTrendPoint[]>
@@ -248,6 +265,7 @@ function toCampaignRow(row: {
   channel: string
   status: string
   pauseReason: string | null
+  createdByUserId?: string | null
   createdAt: Date
   updatedAt: Date
 }): CampaignRow {
@@ -258,16 +276,22 @@ function toCampaignRow(row: {
     channel: row.channel,
     status: row.status,
     pauseReason: row.pauseReason,
+    createdByUserId: row.createdByUserId ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   }
 }
 
+/** Prisma where fragment enforcing a CampaignScope; {} when unrestricted. */
+function scopeWhere(scope: CampaignScope | null | undefined): { createdByUserId?: string } {
+  return scope ? { createdByUserId: scope.userId } : {}
+}
+
 export function createCampaignRepository(client: PrismaClient): CampaignRepository {
   return {
-    async listCampaigns(tenantId) {
+    async listCampaigns(tenantId, scope) {
       const rows = await client.campaign.findMany({
-        where: { tenantId },
+        where: { tenantId, ...scopeWhere(scope) },
         orderBy: { createdAt: "desc" },
       })
       return rows.map(toCampaignRow)
@@ -281,6 +305,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
           name: input.name,
           channel: input.channel && input.channel.trim() ? input.channel.trim() : "email",
           status: "draft",
+          createdByUserId: input.createdByUserId ?? null,
         },
       })
       const steps = input.steps ?? []
@@ -312,8 +337,17 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       return toCampaignRow(campaign)
     },
 
-    async getCampaign(tenantId, id) {
-      const campaign = await client.campaign.findFirst({ where: { tenantId, id } })
+    async findCampaign(tenantId, id, scope) {
+      const campaign = await client.campaign.findFirst({
+        where: { tenantId, id, ...scopeWhere(scope) },
+      })
+      return campaign ? toCampaignRow(campaign) : null
+    },
+
+    async getCampaign(tenantId, id, scope) {
+      const campaign = await client.campaign.findFirst({
+        where: { tenantId, id, ...scopeWhere(scope) },
+      })
       if (!campaign) return null
       const stepRows = await client.campaignStep.findMany({
         where: { tenantId, campaignId: id },
@@ -367,8 +401,10 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       return { campaign: toCampaignRow(campaign), steps, audience }
     },
 
-    async updateStatus(tenantId, id, status, pauseReason) {
-      const existing = await client.campaign.findFirst({ where: { tenantId, id } })
+    async updateStatus(tenantId, id, status, pauseReason, scope) {
+      const existing = await client.campaign.findFirst({
+        where: { tenantId, id, ...scopeWhere(scope) },
+      })
       if (!existing) return null
       const updated = await client.campaign.update({
         where: { id },

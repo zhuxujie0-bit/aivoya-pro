@@ -178,3 +178,116 @@ describe("handleApproveReview → promote campaign draft→running", () => {
     expect(promoted).toEqual([])
   })
 })
+
+describe("member scoping (创建人隔离) and function gates", () => {
+  const memberActor: RequestActor = { tenantId: "default", userId: "user-li", role: "sales" }
+  const adminActor: RequestActor = { tenantId: "default", userId: "user-admin", role: "admin" }
+  const viewerActor: RequestActor = { tenantId: "default", userId: "user-view", role: "viewer", permissions: [] }
+
+  const ownCampaign: CampaignRow = {
+    id: "campaign-own",
+    tenantId: "default",
+    name: "我的活动",
+    channel: "email",
+    status: "draft",
+    pauseReason: null,
+    createdByUserId: "user-li",
+    createdAt: new Date("2026-08-01T00:00:00.000Z"),
+    updatedAt: new Date("2026-08-01T00:00:00.000Z"),
+  }
+  const counts: CampaignMetricsCounts = { sent: 0, replied: 0, bounced: 0, unsubscribed: 0, opened: 0, audienceCount: 0 }
+
+  it("passes the member's ownership scope to listCampaigns; admin stays unrestricted", async () => {
+    const scopes: unknown[] = []
+    const repository = {
+      listCampaigns: async (_tenantId: string, scope?: unknown) => {
+        scopes.push(scope ?? null)
+        return [ownCampaign]
+      },
+      computeMetrics: async () => counts,
+    } as unknown as CampaignRepository
+
+    for (const requester of [memberActor, adminActor]) {
+      const response = await handleCampaignApiRequest(
+        new Request("http://localhost/api/v1/campaigns"),
+        { actor: requester, repository },
+      )
+      expect(response.status).toBe(200)
+    }
+    expect(scopes).toEqual([{ userId: "user-li" }, null])
+  })
+
+  it("member fetching someone else's campaign gets 404 (existence unleaked)", async () => {
+    const repository = {
+      getCampaign: async (_tenantId: string, _id: string, scope?: { userId: string } | null) =>
+        scope ? null : { campaign: ownCampaign, steps: [], audience: [] },
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/campaign-other"),
+      { actor: memberActor, repository },
+    )
+    expect(response.status).toBe(404)
+  })
+
+  it("create stamps the actor as createdByUserId", async () => {
+    let created: { createdByUserId?: string | null } | undefined
+    const repository = {
+      createCampaign: async (_tenantId: string, input: { createdByUserId?: string | null }) => {
+        created = input
+        return ownCampaign
+      },
+      computeMetrics: async () => counts,
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns", {
+        method: "POST",
+        body: JSON.stringify({ name: "新活动" }),
+      }),
+      { actor: memberActor, repository },
+    )
+    expect(response.status).toBe(201)
+    expect(created?.createdByUserId).toBe("user-li")
+  })
+
+  it("actors without the campaign function get 403 on every route", async () => {
+    const repository = {} as CampaignRepository
+    const list = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns"),
+      { actor: viewerActor, repository },
+    )
+    expect(list.status).toBe(403)
+    const create = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns", { method: "POST", body: "{}" }),
+      { actor: viewerActor, repository },
+    )
+    expect(create.status).toBe(403)
+  })
+
+  it("member approving a review of someone else's campaign gets 404 before any mutation", async () => {
+    let approved = false
+    const repository = {
+      getReviewSendContext: async () => ({
+        messageId: "msg-1",
+        conversationId: "conv-1",
+        campaignId: "campaign-other",
+        leadId: null,
+        email: "",
+        fullName: "",
+        company: "",
+        subject: "",
+        body: "",
+      }),
+      findCampaign: async () => null, // not visible under the member's scope
+      approveReview: async () => {
+        approved = true
+        return true
+      },
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/reviews/msg-1/approve", { method: "POST" }),
+      { actor: memberActor, repository },
+    )
+    expect(response.status).toBe(404)
+    expect(approved).toBe(false)
+  })
+})

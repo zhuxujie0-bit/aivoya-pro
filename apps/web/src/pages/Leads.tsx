@@ -36,7 +36,7 @@ import {
 } from '@/lib/search-leads/client'
 import { listTask3LeadPage, type LeadPageFacets } from '@/components/pages/leads/lead-page-client'
 import { assignLeadOwner, listWorkspaceMembers } from '@/lib/crm/client'
-import { getSession } from '@/lib/team/session'
+import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import type { WorkspaceMemberDto } from '@/server/crm/crm-api'
 import { task3LeadToLead, leadRecordToDisplayResult } from '@/components/pages/leads/task3-leads-adapter'
 import { CompanyDrawer } from '@/components/pages/search/CompanyDrawer'
@@ -133,7 +133,8 @@ export default function Leads() {
   // 工作区成员（可被分配的销售）——仅在管理员打开分配弹窗时惰性拉取。
   const [members, setMembers] = useState<WorkspaceMemberDto[]>([])
   const [membersLoaded, setMembersLoaded] = useState(false)
-  const [assignOpen, setAssignOpen] = useState(false)
+  /** 待分配的目标线索：行内入口传单条,批量条传已选集合;null = 弹窗关闭。 */
+  const [assignTarget, setAssignTarget] = useState<Lead[] | null>(null)
   const [assigning, setAssigning] = useState(false)
   const countryOptions = useMemo(() => {
     const options: string[] = []
@@ -160,9 +161,12 @@ export default function Leads() {
     return () => window.clearTimeout(timeout)
   }, [search])
 
-  // 分配仅管理员可用（服务端 PUT /owner 亦二次校验）。可分配成员在
-  // 首次打开分配弹窗时惰性拉取——绝不在挂载时请求，避免污染线索加载。
-  const canAssign = useMemo(() => getSession()?.role === 'admin', [])
+  // 分配仅管理员可用（服务端 PUT /owner 亦二次校验）。会话响应式读取——
+  // AppLayout 挂载后用 /me 刷新会话时,分配入口即时出现,不再需要刷新页面。
+  // 可分配成员在首次打开分配弹窗时惰性拉取——绝不在挂载时请求,避免污染线索加载。
+  const workspaceSession = useWorkspaceSession()
+  const canAssign = workspaceSession?.role === 'admin'
+  const assignOpen = assignTarget !== null
   useEffect(() => {
     if (!assignOpen || membersLoaded) return
     let cancelled = false
@@ -383,10 +387,11 @@ export default function Leads() {
   const buyerIntelligenceLeads: Lead[] = []
   const voyaLeads: Lead[] = []
 
-  // Assign every selected lead to one member via the guarded owner endpoint. Each call is
-  // idempotent (per lead + member), so a partial failure can be safely retried.
+  // Assign the target leads (single row or batch selection) to one member via the
+  // guarded owner endpoint. Each call is idempotent (per lead + member), so a
+  // partial failure can be safely retried.
   async function assignSelectedTo(member: WorkspaceMemberDto) {
-    const targets = selectedLeads
+    const targets = assignTarget ?? []
     if (targets.length === 0) return
     setAssigning(true)
     let ok = 0
@@ -404,7 +409,7 @@ export default function Leads() {
       else failed += 1
     }
     setAssigning(false)
-    setAssignOpen(false)
+    setAssignTarget(null)
     setSelected(new Set())
     if (failed === 0) {
       toast.success('已分配', { description: `${ok} 条线索已分配给 ${member.displayName}` })
@@ -413,6 +418,8 @@ export default function Leads() {
     } else {
       toast.warning('部分分配成功', { description: `成功 ${ok} 条，失败 ${failed} 条` })
     }
+    // 重拉当前页,让「归属」列立即反映新归属。
+    if (ok > 0) refreshLeadPage()
   }
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
@@ -769,6 +776,8 @@ export default function Leads() {
                   toast.info('已提交人工复核', { description: `${lead.company} · 守衡 Agent 将在 2 小时内处理` })
                 }
                 onRowAction={onRowAction}
+                showOwner={canAssign}
+                onAssign={canAssign ? (lead) => setAssignTarget([lead]) : undefined}
               />
               {/* 分页 */}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sand-200 px-4 py-2.5">
@@ -896,7 +905,7 @@ export default function Leads() {
           toast.success('已加入活动', { description: `${selected.size} 条线索已加入「德国座椅系统 Q1」` })
           setSelected(new Set())
         }}
-        onAssign={() => setAssignOpen(true)}
+        onAssign={() => setAssignTarget(selectedLeads)}
         onExport={() => {
           exportLeads(selectedLeads, 'aivoya-线索导出.csv')
           toast.success(`已导出 ${selected.size} 条线索`)
@@ -909,10 +918,10 @@ export default function Leads() {
         <AssignOwnerDialog
           members={members}
           loading={!membersLoaded}
-          count={selected.size}
+          count={assignTarget?.length ?? 0}
           busy={assigning}
           onPick={(member) => void assignSelectedTo(member)}
-          onClose={() => setAssignOpen(false)}
+          onClose={() => setAssignTarget(null)}
         />
       )}
 

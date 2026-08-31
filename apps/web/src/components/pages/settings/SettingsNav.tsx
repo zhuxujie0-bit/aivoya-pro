@@ -12,9 +12,15 @@ export const SETTINGS_SECTIONS = [
 ] as const
 
 export type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]['id']
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
+
+interface SettingsNavProps {
+  /** 该账号可见的区块（成员仅团队区块）；默认全部。 */
+  sections?: readonly SettingsSection[]
+}
 
 /** 左侧锚点子导航（settings.md §Section 0：sticky top 88px + scrollspy 高亮 + layout 指示条） */
-export function SettingsNav() {
+export function SettingsNav({ sections = SETTINGS_SECTIONS }: SettingsNavProps) {
   const [active, setActive] = useState<SettingsSectionId>('team')
 
   /* scrollspy：以视口顶部 88px 以下为判定线 */
@@ -27,12 +33,12 @@ export function SettingsNav() {
       },
       { rootMargin: '-88px 0px -65% 0px', threshold: 0 },
     )
-    SETTINGS_SECTIONS.forEach(({ id }) => {
+    sections.forEach(({ id }) => {
       const el = document.getElementById(id)
       if (el) observer.observe(el)
     })
     return () => observer.disconnect()
-  }, [])
+  }, [sections])
 
   const jump = (id: SettingsSectionId) => {
     setActive(id)
@@ -41,7 +47,7 @@ export function SettingsNav() {
 
   return (
     <nav className="sticky top-[88px] hidden w-[200px] shrink-0 flex-col gap-0.5 self-start lg:flex">
-      {SETTINGS_SECTIONS.map((s) => (
+      {sections.map((s) => (
         <button
           key={s.id}
           type="button"
@@ -66,13 +72,13 @@ export function SettingsNav() {
 }
 
 /** 移动端横向滚动 Tab 条 */
-export function SettingsNavMobile() {
+export function SettingsNavMobile({ sections = SETTINGS_SECTIONS }: SettingsNavProps) {
   const jump = (id: SettingsSectionId) => {
     document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
   return (
     <div className="mb-4 flex gap-2 overflow-x-auto pb-1 lg:hidden">
-      {SETTINGS_SECTIONS.map((s) => (
+      {sections.map((s) => (
         <button
           key={s.id}
           type="button"

@@ -1,10 +1,11 @@
-import type { RequestActor } from "./request-actor"
+import { actorCan, type RequestActor } from "./request-actor"
 import { EMAIL_TENANT_ID } from "./email-api"
 import type {
   AudienceMemberRecord,
   CampaignMetricsCounts,
   CampaignRepository,
   CampaignRow,
+  CampaignScope,
   CampaignStatus,
   CampaignStepRecord,
   CreateCampaignInput,
@@ -206,6 +207,15 @@ export function isCampaignApiPath(pathname: string): boolean {
   return false
 }
 
+/**
+ * Ownership scope for the actor: admins are unrestricted, everyone else sees
+ * only their own campaigns. Actors without a userId (legacy fixtures/dev
+ * fallbacks) stay unrestricted — production actors always carry one.
+ */
+export function campaignScope(actor: RequestActor): CampaignScope | null {
+  return actor.role === "admin" || !actor.userId ? null : { userId: actor.userId }
+}
+
 export async function handleCampaignApiRequest(
   request: Request,
   context: CampaignServerContext,
@@ -214,8 +224,14 @@ export async function handleCampaignApiRequest(
   const path = url.pathname
   const { actor, repository } = context
   const tenantId = actor.tenantId
+  const scope = campaignScope(actor)
 
   if (request.method === "OPTIONS") return jsonResponse({}, 204)
+
+  // Function gate: reads need campaign.read, every mutation needs campaign.manage.
+  if (!actorCan(actor, request.method === "GET" ? "campaign.read" : "campaign.manage")) {
+    return errorResponse("forbidden", "当前账号无触达活动权限。", false, 403)
+  }
 
   if (path === CAMPAIGNS_PATH) {
     if (request.method === "GET") return handleListCampaigns(context)
@@ -232,7 +248,11 @@ export async function handleCampaignApiRequest(
   const rejectMatch = path.match(/^\/api\/v1\/campaigns\/reviews\/([^/]+)\/reject$/)
   if (rejectMatch) {
     if (request.method !== "POST") return methodNotAllowed(["POST"])
-    const ok = await repository.rejectReview(tenantId, decodeURIComponent(rejectMatch[1]!))
+    const messageId = decodeURIComponent(rejectMatch[1]!)
+    if (!(await reviewVisibleToScope(repository, tenantId, messageId, scope))) {
+      return notFound("待审批消息不存在或状态已变更。")
+    }
+    const ok = await repository.rejectReview(tenantId, messageId)
     if (!ok) return notFound("待审批消息不存在或状态已变更。")
     return jsonResponse({ ok: true })
   }
@@ -246,7 +266,11 @@ export async function handleCampaignApiRequest(
   const reviewsMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)\/reviews$/)
   if (reviewsMatch) {
     if (request.method !== "GET") return methodNotAllowed(["GET"])
-    const items = await repository.listPendingReviews(tenantId, decodeURIComponent(reviewsMatch[1]!))
+    const campaignId = decodeURIComponent(reviewsMatch[1]!)
+    if (!(await repository.findCampaign(tenantId, campaignId, scope))) {
+      return notFound(`Campaign ${campaignId} was not found.`)
+    }
+    const items = await repository.listPendingReviews(tenantId, campaignId)
     return jsonResponse({ ok: true, items: items.map(toReviewItemDto) })
   }
 
@@ -273,7 +297,7 @@ export async function handleCampaignApiRequest(
 
 async function handleListCampaigns(context: CampaignServerContext): Promise<Response> {
   const { actor, repository } = context
-  const campaigns = await repository.listCampaigns(actor.tenantId)
+  const campaigns = await repository.listCampaigns(actor.tenantId, campaignScope(actor))
   const dtos: CampaignDto[] = []
   for (const campaign of campaigns) {
     const counts = await repository.computeMetrics(actor.tenantId, campaign.id)
@@ -296,7 +320,7 @@ async function handleCreateCampaign(
   if (steps === null) return validationFailed("steps must include position and body.")
   const leadIds = arrayValue(body.leadIds).map(cleanString).filter(Boolean)
 
-  const input: CreateCampaignInput = { name, channel, steps, leadIds }
+  const input: CreateCampaignInput = { name, channel, steps, leadIds, createdByUserId: actor.userId }
   const campaign = await repository.createCampaign(actor.tenantId, input)
   const counts = await repository.computeMetrics(actor.tenantId, campaign.id)
   return jsonResponse({ ok: true, campaign: toCampaignDto(campaign, counts) }, 201)
@@ -307,7 +331,7 @@ async function handleGetCampaign(
   context: CampaignServerContext,
 ): Promise<Response> {
   const { actor, repository } = context
-  const result = await repository.getCampaign(actor.tenantId, id)
+  const result = await repository.getCampaign(actor.tenantId, id, campaignScope(actor))
   if (!result) return notFound(`Campaign ${id} was not found.`)
   const counts = await repository.computeMetrics(actor.tenantId, id)
   const trend = await repository.computeDailyTrend(actor.tenantId, id)
@@ -333,7 +357,7 @@ async function handleUpdateStatus(
     return validationFailed("status must be one of draft, running, paused, done.")
   }
   const pauseReason = cleanString(body.pauseReason) || undefined
-  const campaign = await repository.updateStatus(actor.tenantId, id, status, pauseReason)
+  const campaign = await repository.updateStatus(actor.tenantId, id, status, pauseReason, campaignScope(actor))
   if (!campaign) return notFound(`Campaign ${id} was not found.`)
   const counts = await repository.computeMetrics(actor.tenantId, id)
   return jsonResponse({ ok: true, campaign: toCampaignDto(campaign, counts) })
@@ -344,7 +368,7 @@ async function handleAdvanceCampaign(
   context: CampaignServerContext,
 ): Promise<Response> {
   const { actor, repository } = context
-  const existing = await repository.getCampaign(actor.tenantId, id)
+  const existing = await repository.findCampaign(actor.tenantId, id, campaignScope(actor))
   if (!existing) return notFound(`Campaign ${id} was not found.`)
   const result = await runCampaignTick({
     tenantId: actor.tenantId,
@@ -368,7 +392,7 @@ async function handleMaterializeReviews(
   context: CampaignServerContext,
 ): Promise<Response> {
   const { actor, repository } = context
-  const existing = await repository.getCampaign(actor.tenantId, id)
+  const existing = await repository.findCampaign(actor.tenantId, id, campaignScope(actor))
   if (!existing) return notFound(`Campaign ${id} was not found.`)
   const result = await repository.materializeReviews(actor.tenantId, id)
   return jsonResponse({
@@ -393,6 +417,12 @@ async function handleApproveReview(
 ): Promise<Response> {
   const { actor, repository, emailSender } = context
   const tenantId = actor.tenantId
+
+  // Ownership gate BEFORE the mutation: a member may only authorize reviews of
+  // their own campaigns (404 keeps other campaigns' existence unleaked).
+  if (!(await reviewVisibleToScope(repository, tenantId, messageId, campaignScope(actor)))) {
+    return notFound("待审批消息不存在或状态已变更。")
+  }
 
   const ok = await repository.approveReview(tenantId, messageId)
   if (!ok) return notFound("待审批消息不存在或状态已变更。")
@@ -440,8 +470,24 @@ async function handleApproveReview(
   return jsonResponse({ ok: true, sent: true })
 }
 
-function parseSteps(value: unknown): CreateCampaignInput["steps"] | null {
-  if (value === undefined || value === null) return undefined
+/**
+ * Whether a review message is visible under the actor's campaign scope: the
+ * message must resolve to a campaign the scope can see. Unrestricted (null)
+ * scopes only require the message to exist.
+ */
+async function reviewVisibleToScope(
+  repository: CampaignRepository,
+  tenantId: string,
+  messageId: string,
+  scope: CampaignScope | null,
+): Promise<boolean> {
+  if (!scope) return true
+  const send = await repository.getReviewSendContext(tenantId, messageId)
+  if (!send?.campaignId) return false
+  return Boolean(await repository.findCampaign(tenantId, send.campaignId, scope))
+}
+
+function parseSteps(value: unknown): CreateCampaignInput["steps"] | null {  if (value === undefined || value === null) return undefined
   if (!Array.isArray(value)) return null
   const steps: NonNullable<CreateCampaignInput["steps"]> = []
   for (const entry of value) {

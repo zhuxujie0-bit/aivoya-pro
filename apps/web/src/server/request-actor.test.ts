@@ -8,6 +8,7 @@ describe("tenant automation actor", () => {
       tenantId: "tenant-prod",
       userId: "system:inbox-automation",
       role: "sales",
+      permissions: ["inbox.read", "inbox.manage"],
     })
     expect(() => tenantAutomationActor(" ")).toThrow("tenantId is required")
   })
@@ -82,6 +83,7 @@ describe("authenticated request actor resolver", () => {
       tenantId: "22222222-2222-4222-8222-222222222222",
       userId: "11111111-1111-4111-8111-111111111111",
       role: "admin",
+      permissions: [],
     })
   })
 

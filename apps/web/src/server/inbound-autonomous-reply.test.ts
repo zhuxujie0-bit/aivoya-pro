@@ -42,7 +42,7 @@ function harness(text = "Could you introduce this product to me?", attachmentRes
       message: message(text),
       inboundRepository: {
         findLiveConversation: async (actor) => {
-          expect(actor).toEqual({ tenantId: "tenant-production", userId: "system:inbox-automation", role: "sales" })
+          expect(actor).toEqual({ tenantId: "tenant-production", userId: "system:inbox-automation", role: "sales", permissions: ["inbox.read", "inbox.manage"] })
           return {
             channel: "email",
             canReply: true,

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { Prisma, type PrismaClient } from "@prisma/client"
 
 import { createPrismaClient, databaseUrlFromEnvironment } from "./db"
+import { ownershipPrismaWhere, ownershipSql } from "./lead-ownership"
 import {
   ManualCustomerConflictError,
   ManualCustomerIdentityAmbiguityError,
@@ -14,7 +15,6 @@ import type {
   LeadEvidence,
   LeadPageQuery,
   LeadPageResult,
-  LeadOwnershipScope,
   LeadPoolSummary,
   LeadRecord,
   LeadScores,
@@ -639,20 +639,27 @@ async function expandLeadsBatch(client: PrismaClient, tenantId: string, rows: No
   if (rows.length === 0) return []
   const companyIds = [...new Set(rows.map((r) => r.companyId).filter((id): id is string => Boolean(id)))]
   const contactIds = [...new Set(rows.map((r) => r.contactId).filter((id): id is string => Boolean(id)))]
+  const ownerMemberIds = [...new Set(rows.map((r) => r.ownerMemberId).filter((id): id is string => Boolean(id)))]
   const evidenceStorageIds = [...new Set(rows.flatMap((r) => stringArray(r.evidenceIds).flatMap((id) => compatibleStorageIds(tenantId, id))))]
-  const [companies, contacts, evidenceRows] = await Promise.all([
+  const [companies, contacts, owners, evidenceRows] = await Promise.all([
     companyIds.length ? client.company.findMany({ where: { tenantId, id: { in: companyIds } } }) : Promise.resolve([]),
     contactIds.length ? client.contact.findMany({ where: { tenantId, id: { in: contactIds } } }) : Promise.resolve([]),
+    ownerMemberIds.length
+      ? client.workspaceMember.findMany({ where: { tenantId, id: { in: ownerMemberIds } }, select: { id: true, displayName: true, email: true } })
+      : Promise.resolve([]),
     evidenceStorageIds.length ? client.leadEvidence.findMany({ where: { tenantId, id: { in: evidenceStorageIds } } }) : Promise.resolve([]),
   ])
   const companyById = new Map(companies.map((c) => [c.id, c]))
   const contactById = new Map(contacts.map((c) => [c.id, c]))
+  const ownerNameById = new Map(owners.map((m) => [m.id, m.displayName || m.email]))
   const evidenceByExternalId = new Map(evidenceRows.map((item) => [externalId(tenantId, item.id), item]))
   return rows.map((row) => {
     const company = companyById.get(row.companyId)
     const contact = row.contactId ? contactById.get(row.contactId) : null
+    const ownerName = row.ownerMemberId ? ownerNameById.get(row.ownerMemberId) : undefined
     return {
       ...toLeadRecord(row),
+      ...(ownerName ? { ownerName } : {}),
       company: company ? toCompanyRecord(company) : emptyCompany(row.companyId),
       ...(contact ? { contact: toContactRecord(contact) } : {}),
       evidence: stringArray(row.evidenceIds).flatMap((id) => {
@@ -1031,6 +1038,7 @@ function toLeadRecord(row: NonNullable<LeadRow>): LeadRecord {
     scores: parseLeadScores(row.scores),
     verificationStatus: parseVerificationStatus(row.verificationStatus),
     createdByUserId: row.createdByUserId ?? undefined,
+    ownerMemberId: row.ownerMemberId ?? undefined,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
@@ -1120,51 +1128,6 @@ function persistedLeadSourceCategory(sourceIds: readonly string[]): LeadPageResu
   if (sourceIds.some((id) => id.startsWith("desktop:"))) return "桌面端导入"
   if (sourceIds.some((id) => id.startsWith("source-manual-"))) return "手动添加"
   return "搜索"
-}
-
-// Resolve the WorkspaceMember ids linked to a login account, so leads assigned to any of
-// that user's member rows count as "visible to me" alongside the ones they created.
-async function resolveOwnerMemberIds(
-  client: PrismaClient,
-  tenantId: string,
-  userId: string,
-): Promise<string[]> {
-  const members = await client.workspaceMember.findMany({
-    where: { tenantId, userId },
-    select: { id: true },
-  })
-  return members.map((member) => member.id)
-}
-
-// Raw-SQL ownership predicate for a given Lead alias: null (admins) means no restriction.
-async function ownershipSql(
-  client: PrismaClient,
-  tenantId: string,
-  scope: LeadOwnershipScope | null | undefined,
-  alias: string,
-): Promise<Prisma.Sql | null> {
-  if (!scope) return null
-  const memberIds = await resolveOwnerMemberIds(client, tenantId, scope.userId)
-  const a = Prisma.raw(alias)
-  const clauses: Prisma.Sql[] = [Prisma.sql`${a}."createdByUserId" = ${scope.userId}`]
-  if (memberIds.length) clauses.push(Prisma.sql`${a}."ownerMemberId" IN (${Prisma.join(memberIds)})`)
-  return Prisma.sql`(${Prisma.join(clauses, " OR ")})`
-}
-
-// Prisma-object ownership filter (for findMany where clauses): {} means no restriction.
-async function ownershipPrismaWhere(
-  client: PrismaClient,
-  tenantId: string,
-  scope: LeadOwnershipScope | null | undefined,
-): Promise<Prisma.LeadWhereInput> {
-  if (!scope) return {}
-  const memberIds = await resolveOwnerMemberIds(client, tenantId, scope.userId)
-  return {
-    OR: [
-      { createdByUserId: scope.userId },
-      ...(memberIds.length ? [{ ownerMemberId: { in: memberIds } }] : []),
-    ],
-  }
 }
 
 function leadPageWhere(tenantId: string, input: LeadPageQuery, ownership?: Prisma.Sql | null): Prisma.Sql {

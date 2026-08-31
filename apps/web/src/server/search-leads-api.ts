@@ -204,6 +204,10 @@ export interface LeadRecord {
   scores: LeadScores
   verificationStatus: VerificationStatus
   createdByUserId?: string
+  /** WorkspaceMember id this lead is assigned to (线索归属), when assigned. */
+  ownerMemberId?: string
+  /** Assigned owner's display name, batch-resolved for list rendering. */
+  ownerName?: string
   createdAt: string
   updatedAt: string
 }

@@ -19,6 +19,17 @@ import { findRegisteredAccount, type RegisteredAccount } from "./account-registr
 
 export const SESSION_STORAGE_KEY = "aivoya.team.session.v1"
 
+/**
+ * Fired on `window` whenever setSession/clearSession mutate the persisted
+ * session, so `useWorkspaceSession` re-reads it without a page reload.
+ * (The browser's `storage` event only fires in OTHER tabs.)
+ */
+export const SESSION_CHANGE_EVENT = "aivoya:workspace-session"
+
+function notifySessionChange(): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(SESSION_CHANGE_EVENT))
+}
+
 /** How a session was established. Enterprise SSO providers sign in as the admin. */
 export type AuthMethod = "password" | "wecom" | "dingtalk"
 export type EnterpriseProvider = Exclude<AuthMethod, "password">
@@ -103,12 +114,14 @@ export function resolveLogin(
 
 export function setSession(session: WorkspaceSession, storage: TeamStorage | null = getBrowserStorage()): void {
   storage?.setItem(SESSION_STORAGE_KEY, JSON.stringify(session))
+  notifySessionChange()
 }
 
 export function clearSession(storage: TeamStorage | null = getBrowserStorage()): void {
   if (!storage) return
   if (storage.removeItem) storage.removeItem(SESSION_STORAGE_KEY)
   else storage.setItem(SESSION_STORAGE_KEY, '')
+  notifySessionChange()
 }
 
 export function getSession(storage: TeamStorage | null = getBrowserStorage()): WorkspaceSession | null {

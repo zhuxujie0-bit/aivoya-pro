@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { Prisma, type PrismaClient } from "@prisma/client"
 
 import { prisma as defaultPrisma } from "./db"
+import { ownershipPrismaWhere } from "./lead-ownership"
 import type { ChannelAccountRecord } from "./email-service"
 import type { ConversationEvidenceContext } from "./inbound-email-ai"
 import {
@@ -1195,11 +1196,13 @@ export function createPrismaInboundEmailRepository(
         : category === "uncertain"
           ? { OR: [{ salesCategory: "uncertain" }, { salesCategory: null }] }
           : category ? { salesCategory: category } : {}
+      // AND-combine with the ownership filter — both sides may carry their own OR.
+      const scopeWhere = await memberConversationWhere(client, actor)
       const rows = await client.conversation.findMany({
         where: {
           tenantId,
           channel: "email",
-          ...categoryWhere,
+          AND: [categoryWhere, scopeWhere],
         },
         orderBy: { lastMessageAt: "desc" },
       })
@@ -1331,14 +1334,18 @@ export function createPrismaInboundEmailRepository(
 
     async countLiveConversations(actor) {
       const tenantId = typeof actor === "string" ? actor : actor.tenantId
+      const scopeWhere = await memberConversationWhere(client, actor)
       const rows = await client.conversation.groupBy({
         by: ["salesCategory"],
         where: {
           tenantId,
           channel: "email",
-          OR: [
-            { salesCategory: { in: ["customer_buyer", "qualified_prospect", "uncertain"] } },
-            { salesCategory: null },
+          AND: [
+            { OR: [
+              { salesCategory: { in: ["customer_buyer", "qualified_prospect", "uncertain"] } },
+              { salesCategory: null },
+            ] },
+            scopeWhere,
           ],
         },
         _count: { _all: true },
@@ -1527,6 +1534,33 @@ export function createPrismaInboundEmailRepository(
         throw error
       }
     },
+  }
+}
+
+/**
+ * Ownership filter for email conversations. System/admin actors are
+ * unrestricted; members see conversations that are (a) explicitly owned by
+ * them, (b) linked to a lead they can see (created by them OR assigned to one
+ * of their workspace-member rows — same rule as the lead pool), or (c) spawned
+ * by a campaign they created. A brand-new member therefore sees zero rows.
+ */
+async function memberConversationWhere(
+  client: PrismaClient,
+  actor: RequestActor | string,
+): Promise<Prisma.ConversationWhereInput> {
+  if (typeof actor === "string" || actor.role === "admin") return {}
+  const tenantId = actor.tenantId
+  const ownership = await ownershipPrismaWhere(client, tenantId, { userId: actor.userId })
+  const [myLeads, myCampaigns] = await Promise.all([
+    client.lead.findMany({ where: { tenantId, ...ownership }, select: { id: true } }),
+    client.campaign.findMany({ where: { tenantId, createdByUserId: actor.userId }, select: { id: true } }),
+  ])
+  return {
+    OR: [
+      { ownerUserId: actor.userId },
+      ...(myLeads.length ? [{ leadId: { in: myLeads.map((lead) => lead.id) } }] : []),
+      ...(myCampaigns.length ? [{ campaignId: { in: myCampaigns.map((campaign) => campaign.id) } }] : []),
+    ],
   }
 }
 

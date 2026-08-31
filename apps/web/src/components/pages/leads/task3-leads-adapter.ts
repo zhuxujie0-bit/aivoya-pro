@@ -81,6 +81,8 @@ export function task3LeadToLead(value: unknown): Lead {
       : null,
     customs: null,
     nextReview: "2026-07-29",
+    ...(stringValue(row.ownerMemberId) ? { ownerMemberId: stringValue(row.ownerMemberId) } : {}),
+    ...(stringValue(row.ownerName) ? { ownerName: stringValue(row.ownerName) } : {}),
     intentProducts: evidence.map((item) => stringValue(item.claim)).filter(Boolean).slice(0, 3),
     campaign: "待加入首轮触达活动",
     timeline: [
