@@ -1,0 +1,195 @@
+/* ==========================================================================
+   Facebook 获客页（scoped）：仅服务于 features/channels/facebook/FacebookPage.tsx
+   配色一律走 index.css 现有令牌（--pine-* / --sand-* / --amber-*），禁改 index.css。
+   ========================================================================== */
+.fb-page {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--sand-50);
+}
+.fb-page .panel-header { background: rgba(255, 255, 255, .62); }
+.fb-sub { margin: 5px 0 0; font-size: 12.5px; color: var(--sand-600); }
+
+.fb-badge {
+  align-self: center;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--sand-100);
+  color: var(--sand-600);
+  border: 1px solid var(--sand-200);
+  white-space: nowrap;
+}
+
+.fb-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 20px 24px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* ---------- 搜索表单卡 ---------- */
+.fb-search-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px;
+  background: #fff;
+  border: 1px solid var(--sand-200);
+  border-radius: 14px;
+  box-shadow: 0 1px 3px rgba(46, 42, 35, .05);
+}
+
+.fb-tabs {
+  display: inline-flex;
+  gap: 2px;
+  align-self: flex-start;
+  padding: 3px;
+  border: 1px solid var(--sand-200);
+  border-radius: 10px;
+  background: var(--sand-100);
+}
+.fb-tabs button {
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 14px;
+  background: transparent;
+  color: var(--sand-600);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background .15s ease, color .15s ease;
+}
+.fb-tabs button.active {
+  background: #fff;
+  color: var(--pine-700);
+  box-shadow: 0 1px 4px rgba(46, 42, 35, .1);
+}
+
+.fb-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+}
+.fb-field { display: grid; gap: 6px; font-size: 12px; font-weight: 600; color: var(--sand-700); }
+.fb-field input {
+  width: 100%;
+  height: 40px;
+  border: 1px solid var(--sand-300);
+  border-radius: 10px;
+  padding: 0 12px;
+  background: var(--sand-50);
+  color: var(--sand-800);
+  font-size: 13px;
+  outline: 0;
+  transition: border-color .15s ease, background .15s ease;
+}
+.fb-field input:focus { border-color: var(--pine-600); background: #fff; }
+
+.fb-search-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--pine-600);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: background .15s ease;
+}
+.fb-search-btn:hover:not(:disabled) { background: var(--pine-700); }
+.fb-search-btn:disabled { opacity: .55; }
+
+/* ---------- 提示条 ---------- */
+.fb-notice {
+  padding: 11px 15px;
+  border: 1px solid #ecd3a8;
+  border-radius: 10px;
+  background: var(--amber-100);
+  color: var(--amber-700);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* ---------- 结果表格 ---------- */
+.fb-table {
+  background: #fff;
+  border: 1px solid var(--sand-200);
+  border-radius: 14px;
+  box-shadow: 0 1px 3px rgba(46, 42, 35, .05);
+  overflow: hidden;
+}
+.fb-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, .9fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr) 96px;
+  gap: 12px;
+  align-items: center;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--sand-100);
+  font-size: 13px;
+}
+.fb-row:last-child { border-bottom: 0; }
+.fb-head {
+  background: var(--sand-100);
+  border-bottom: 1px solid var(--sand-200);
+  padding: 11px 18px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sand-600);
+  white-space: nowrap;
+}
+.fb-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.fb-import-btn {
+  border: 1px solid var(--sand-200);
+  border-radius: 8px;
+  padding: 6px 12px;
+  background: var(--pine-50);
+  color: var(--pine-700);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.fb-import-btn:disabled { opacity: .45; }
+
+/* ---------- 空状态 ---------- */
+.fb-empty {
+  padding: 46px 22px;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  text-align: center;
+  color: var(--sand-600);
+  font-size: 13px;
+}
+.fb-empty-ic {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  background: var(--pine-50);
+  border: 1px solid #d8e7dc;
+  color: var(--pine-600);
+}
+.fb-empty p { margin: 0; }
+
+/* ---------- 底部合规说明 ---------- */
+.fb-note {
+  margin: 0;
+  text-align: center;
+  color: #8f8778;
+  font-size: 11px;
+  line-height: 1.6;
+}

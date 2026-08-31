@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Building2, History, Search, Settings2, Sparkles, SquarePen } from 'lucide-react'
+import { Building2, Facebook, History, Linkedin, MessageCircle, Search, Settings2, Sparkles, SquarePen } from 'lucide-react'
 import type { SearchPlan, TaskDraft } from '@aivoya/contracts'
 import type { DesktopAuthState } from '../shared/ipc.js'
 import type { AivoyaDesktopBridge } from '../shared/ipc.js'
@@ -8,7 +8,11 @@ import { DirectSearch } from './features/planner/DirectSearch.js'
 import { GuidedChat } from './features/planner/GuidedChat.js'
 import { BrowserPane } from './features/browser/BrowserPane.js'
 import { LeadPoolPage } from './features/results/LeadPoolPage.js'
+import { TasksPage } from './features/tasks/TasksPage.js'
 import { SettingsPage } from './features/settings/SettingsPage.js'
+import { LinkedInPage } from './features/channels/linkedin/LinkedInPage.js'
+import { FacebookPage } from './features/channels/facebook/FacebookPage.js'
+import { WhatsAppPage } from './features/channels/whatsapp/WhatsAppPage.js'
 
 const previewMode = import.meta.env.DEV ? new URLSearchParams(location.search).get('preview') : null
 
@@ -20,14 +24,14 @@ export function App() {
   })
   const [confirmedPlan, setConfirmedPlan] = useState<SearchPlan | undefined>(() => previewMode === 'results' ? previewPlan : undefined)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [view, setView] = useState<'search' | 'pool'>('search')
+  const [view, setView] = useState<'search' | 'pool' | 'tasks' | 'linkedin' | 'facebook' | 'whatsapp'>('search')
   const [plannerMode, setPlannerMode] = useState<'guided' | 'direct'>('guided')
   const bridge = previewMode ? previewBridge : window.aivoyaDesktop
 
   useEffect(() => {
     if (previewMode) return
-    // 免密本地模式：未登录时使用本地访客身份直接进入，采集流程全部在本机运行。
-    void bridge.auth.state().then((state) => setAuthState(state.signedIn ? state : guestAuthState))
+    // 正式登录流程：未登录时渲染 LoginPage，登录成功后由 onSignedIn 写入状态。
+    void bridge.auth.state().then(setAuthState)
   }, [bridge])
 
   if (!authState) return <main className="splash-page"><div className="brand-mark">A</div><span>正在启动 Aivoya…</span></main>
@@ -45,20 +49,24 @@ export function App() {
       .catch((error: unknown) => console.error('启动采集失败', error))
   }
 
-  return <main className={`app-shell ${view === 'pool' ? 'pool-view' : ''}`}>
+  return <main className={`app-shell ${view !== 'search' ? 'pool-view' : ''}`}>
     <aside className="icon-rail" aria-label="主导航">
       <div className="brand-block">
         <div className="brand-mark">A</div>
         <span className="brand-name">Aivoya</span>
       </div>
       <nav>
-        <button className={`rail-button ${view === 'search' ? 'active' : ''}`} title="找客户" onClick={() => setView('search')}><Search /><span>找客户</span></button>
-        <button className={`rail-button ${view === 'pool' ? 'active' : ''}`} title="线索池" onClick={() => setView('pool')}><Building2 /><span>线索池</span></button>
-        <button className="rail-button" title="任务记录（即将上线）" disabled><History /><span>任务</span></button>
+        {/* 设置弹层打开时点击导航：先关弹层再切换视图，否则会误以为导航失效 */}
+        <button className={`rail-button ${view === 'search' ? 'active' : ''}`} title="找客户" onClick={() => { setSettingsOpen(false); setView('search') }}><Search /><span>找客户</span></button>
+        <button className={`rail-button ${view === 'pool' ? 'active' : ''}`} title="线索池" onClick={() => { setSettingsOpen(false); setView('pool') }}><Building2 /><span>线索池</span></button>
+        <button className={`rail-button ${view === 'tasks' ? 'active' : ''}`} title="任务记录" onClick={() => { setSettingsOpen(false); setView('tasks') }}><History /><span>任务</span></button>
+        <button className={`rail-button ${view === 'linkedin' ? 'active' : ''}`} title="领英获客" onClick={() => { setSettingsOpen(false); setView('linkedin') }}><Linkedin /><span>领英</span></button>
+        <button className={`rail-button ${view === 'facebook' ? 'active' : ''}`} title="Facebook 获客" onClick={() => { setSettingsOpen(false); setView('facebook') }}><Facebook /><span>Facebook</span></button>
+        <button className={`rail-button ${view === 'whatsapp' ? 'active' : ''}`} title="WhatsApp 获客" onClick={() => { setSettingsOpen(false); setView('whatsapp') }}><MessageCircle /><span>WhatsApp</span></button>
       </nav>
       <button className={`rail-button bottom ${settingsOpen ? 'active' : ''}`} title="设置" onClick={() => setSettingsOpen(true)}><Settings2 /><span>设置</span></button>
     </aside>
-    {view === 'pool' ? <LeadPoolPage bridge={bridge} onNewSearch={() => setView('search')} /> : <>
+    {view === 'tasks' ? <TasksPage bridge={bridge} onNewSearch={() => setView('search')} /> : view === 'pool' ? <LeadPoolPage bridge={bridge} onNewSearch={() => setView('search')} /> : view === 'linkedin' ? <LinkedInPage /> : view === 'facebook' ? <FacebookPage /> : view === 'whatsapp' ? <WhatsAppPage /> : <>
     <section className="guided-panel">
       <header className="panel-header">
         <div><span className="eyebrow">LEAD COLLECTOR</span><h1>智能找客户</h1></div>
@@ -73,36 +81,13 @@ export function App() {
     </section>
     <BrowserPane bridge={bridge} plan={confirmedPlan} reviewOpenByDefault={previewMode === 'results'} />
     </>}
-    {settingsOpen && <SettingsPage bridge={bridge} onClose={() => setSettingsOpen(false)} />}
+    {settingsOpen && <SettingsPage bridge={bridge} accountEmail={authState.principal.user.email}
+      onClose={() => setSettingsOpen(false)}
+      onLogout={() => {
+        setSettingsOpen(false)
+        void bridge.auth.logout().then(() => bridge.auth.state()).then(setAuthState)
+      }} />}
   </main>
-}
-
-const guestAuthState: DesktopAuthState = {
-  signedIn: true,
-  secureStorageUnavailable: false,
-  principal: {
-    user: {
-      id: '00000000-0000-4000-8000-000000000001',
-      email: 'guest@aivoya.local',
-      displayName: '本地用户',
-      locale: 'zh-CN',
-    },
-    tenant: {
-      id: '00000000-0000-4000-8000-000000000002',
-      slug: 'local',
-      name: 'Aivoya 本地模式',
-      timezone: 'Asia/Shanghai',
-      locale: 'zh-CN',
-    },
-    membership: {
-      id: '00000000-0000-4000-8000-000000000003',
-      roles: ['owner'],
-    },
-    permissions: [],
-    entitlements: [],
-    sessionExpiresAt: '2099-01-01T00:00:00.000Z',
-  },
-  accessExpiresAt: '2099-01-01T00:00:00.000Z',
 }
 
 const previewSignedInState: DesktopAuthState = {
