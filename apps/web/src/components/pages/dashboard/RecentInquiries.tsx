@@ -1,68 +1,166 @@
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
+import { Inbox } from 'lucide-react'
 import { ChannelIcon } from '@/components/shared'
+import { Skeleton } from '@/components/ui/skeleton'
 import type { ChannelKey } from '@/data/mock'
+import { listLiveConversations, type LiveConversationDto } from '@/lib/email/inbox-client'
 import { cn } from '@/lib/utils'
 
-type InquiryStatus = '新询盘' | '跟进中' | '已报价'
+/** 销售分类 → 中文标签（诚实对齐真实 salesCategory 字段；缺失按「待判断」）。 */
+const CATEGORY_LABEL: Record<string, { label: string; className: string }> = {
+  customer_buyer: { label: '客户', className: 'bg-success-bg text-success' },
+  qualified_prospect: { label: '优质潜客', className: 'bg-pine-100 text-pine-700' },
+  uncertain: { label: '待判断', className: 'bg-amber-100 text-amber-600' },
+}
 
-interface Inquiry {
+const CHANNEL_LABEL: Record<string, string> = {
+  email: 'Email',
+  linkedin: 'LinkedIn',
+  whatsapp: 'WhatsApp',
+}
+
+const HEADERS = ['客户', '渠道', '意图', '摘要', '时间', '分类'] as const
+const MAX_ROWS = 5
+
+/** 工作台最近询盘的一行（全部来自真实会话字段，无「意向产品」等无来源列）。 */
+export interface RecentInquiryRow {
   id: string
   company: string
   country: string
   channel: ChannelKey
   channelLabel: string
-  product: string
+  intent: string
   summary: string
   time: string
-  status: InquiryStatus
+  categoryLabel: string
+  categoryClass: string
 }
 
-/** 最近询盘（dashboard.md §6：客户与 design.md §10 目标客户表口径一致） */
-const INQUIRIES: readonly Inquiry[] = [
-  {
-    id: 'q1', company: 'Bayern Sitzsysteme GmbH', country: '德国',
-    channel: 'email', channelLabel: 'Email',
-    product: '座椅调角器精冲齿板', summary: '询问 DC04 钢齿板 MOQ 与交期，附图纸',
-    time: '10 分钟前', status: '新询盘',
-  },
-  {
-    id: 'q2', company: 'Aurora Casa Ltda', country: '巴西',
-    channel: 'whatsapp', channelLabel: 'WhatsApp',
-    product: '精冲模具定制服务', summary: '希望安排视频会议看厂',
-    time: '2 小时前', status: '跟进中',
-  },
-  {
-    id: 'q3', company: 'Meridian Automotive Interiors', country: '美国',
-    channel: 'linkedin', channelLabel: 'LinkedIn',
-    product: '安全带锁扣精冲组件', summary: '索取 IATF16949 证书与 PPAP 文件',
-    time: '昨天 18:42', status: '已报价',
-  },
-  {
-    id: 'q4', company: 'Rheinland Werkzeugbau AG', country: '德国',
-    channel: 'email', channelLabel: 'Email',
-    product: '精冲模具定制服务', summary: '询问复杂齿形模具开发周期与报价',
-    time: '昨天 16:05', status: '跟进中',
-  },
-  {
-    id: 'q5', company: 'Grupo Norteño Autopartes', country: '墨西哥',
-    channel: 'whatsapp', channelLabel: 'WhatsApp',
-    product: '新能源电池连接排（铜铝排）', summary: '咨询铜铝排 MOQ 与样品交付周期',
-    time: '3 天前', status: '已报价',
-  },
-]
-
-const STATUS_STYLES: Record<InquiryStatus, string> = {
-  新询盘: 'bg-amber-100 text-amber-600',
-  跟进中: 'bg-pine-100 text-pine-700',
-  已报价: 'bg-success-bg text-success',
+/** 相对时间：刚刚 / N 分钟前 / N 小时前 / N 天前，超过 7 天回落到日期。 */
+export function formatRelativeTime(iso: string, now: number = Date.now()): string {
+  const then = new Date(iso).getTime()
+  if (!Number.isFinite(then)) return ''
+  const diffMs = now - then
+  if (diffMs < 0) return '刚刚'
+  const min = Math.floor(diffMs / 60000)
+  if (min < 1) return '刚刚'
+  if (min < 60) return `${min} 分钟前`
+  const hours = Math.floor(min / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const days = Math.floor(hours / 24)
+  if (days <= 7) return `${days} 天前`
+  return new Date(then).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
 }
 
-const HEADERS = ['客户', '渠道', '意向产品', '摘要', '时间', '状态'] as const
+/** 把真实会话映射为最近询盘行（纯函数，便于单测）。 */
+export function mapConversationToRow(dto: LiveConversationDto, now: number = Date.now()): RecentInquiryRow {
+  const channel = (dto.channel ?? 'email') as ChannelKey
+  const category = dto.salesCategory ? CATEGORY_LABEL[dto.salesCategory] : undefined
+  const fallback = CATEGORY_LABEL.uncertain
+  return {
+    id: dto.id,
+    company: dto.customerCompany ?? dto.customer?.company ?? dto.customerName ?? '未知客户',
+    country: dto.customer?.country ?? '',
+    channel,
+    channelLabel: CHANNEL_LABEL[channel] ?? channel,
+    intent: dto.intent,
+    summary: dto.preview || dto.subject || '',
+    time: formatRelativeTime(dto.lastMessageAt, now),
+    categoryLabel: (category ?? fallback).label,
+    categoryClass: (category ?? fallback).className,
+  }
+}
 
-/** 最近询盘迷你表格（design.md §7.8 表格规范，5 行，点击行进 /inbox） */
+interface InquiriesState {
+  loading: boolean
+  rows: RecentInquiryRow[]
+  error: string | null
+}
+
+/** 最近询盘迷你表格（design.md §7.8）：接真实 all_valid 会话，取最新 5 条，无 mock 兜底。 */
 export function RecentInquiries() {
   const navigate = useNavigate()
+  const [state, setState] = useState<InquiriesState>({ loading: true, rows: [], error: null })
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    void (async () => {
+      const result = await listLiveConversations({ category: 'all_valid' })
+      if (!mountedRef.current) return
+      if (!result.ok) {
+        setState({ loading: false, rows: [], error: result.error?.message ?? '询盘服务暂不可用。' })
+        return
+      }
+      const now = Date.now()
+      const rows = [...result.conversations]
+        .sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime())
+        .slice(0, MAX_ROWS)
+        .map((c) => mapConversationToRow(c, now))
+      setState({ loading: false, rows, error: null })
+    })()
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  if (state.loading) {
+    return (
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[760px] border-collapse text-left">
+          <thead>
+            <tr className="bg-sand-100">
+              {HEADERS.map((h) => (
+                <th
+                  key={h}
+                  className={cn(
+                    'px-4 py-2.5 text-caption font-medium text-sand-600 first:pl-5 last:pr-5',
+                    h === '分类' && 'text-right',
+                  )}
+                >
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {[0, 1, 2, 3, 4].map((i) => (
+              <tr key={i} className="border-b border-sand-200 last:border-0">
+                {HEADERS.map((h, j) => (
+                  <td key={h} className={cn('h-[52px] px-4 first:pl-5 last:pr-5', h === '分类' && 'text-right')}>
+                    <Skeleton className={cn('h-4', j === 0 ? 'w-32' : j === 3 ? 'w-40' : 'w-16', h === '分类' && 'ml-auto w-16')} />
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+  }
+
+  if (state.error) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-sand-300 bg-white px-6 py-10 text-center">
+        <Inbox size={22} className="text-sand-400" />
+        <p className="text-body-sm font-medium text-sand-800">询盘服务暂不可用</p>
+        <p className="text-caption text-sand-500">{state.error}</p>
+      </div>
+    )
+  }
+
+  if (state.rows.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-sand-300 bg-white px-6 py-10 text-center">
+        <Inbox size={22} className="text-sand-400" />
+        <p className="text-body-sm font-medium text-sand-800">暂无最近询盘</p>
+        <p className="text-caption text-sand-500">收到客户来信后会实时出现在这里。</p>
+      </div>
+    )
+  }
+
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[760px] border-collapse text-left">
@@ -73,7 +171,7 @@ export function RecentInquiries() {
                 key={h}
                 className={cn(
                   'px-4 py-2.5 text-caption font-medium text-sand-600 first:pl-5 last:pr-5',
-                  h === '状态' && 'text-right',
+                  h === '分类' && 'text-right',
                 )}
               >
                 {h}
@@ -82,7 +180,7 @@ export function RecentInquiries() {
           </tr>
         </thead>
         <tbody>
-          {INQUIRIES.map((q, i) => (
+          {state.rows.map((q, i) => (
             <motion.tr
               key={q.id}
               initial={{ opacity: 0, y: 8 }}
@@ -94,7 +192,7 @@ export function RecentInquiries() {
             >
               <td className="h-[52px] px-4 pl-5">
                 <p className="text-body-sm font-semibold text-sand-900">{q.company}</p>
-                <p className="text-caption text-sand-500">{q.country}</p>
+                {q.country && <p className="text-caption text-sand-500">{q.country}</p>}
               </td>
               <td className="px-4">
                 <span className="inline-flex items-center gap-1.5 text-body-sm text-sand-700">
@@ -102,7 +200,7 @@ export function RecentInquiries() {
                   {q.channelLabel}
                 </span>
               </td>
-              <td className="max-w-[160px] truncate px-4 text-body-sm text-sand-800">{q.product}</td>
+              <td className="max-w-[160px] truncate px-4 text-body-sm text-sand-800">{q.intent}</td>
               <td className="max-w-[240px] truncate px-4 text-caption text-sand-600" title={q.summary}>
                 {q.summary}
               </td>
@@ -113,9 +211,9 @@ export function RecentInquiries() {
                   whileInView={{ scale: 1, opacity: 1 }}
                   viewport={{ once: true }}
                   transition={{ duration: 0.3, delay: 0.15 + i * 0.05, ease: [0.34, 1.56, 0.64, 1] }}
-                  className={cn('inline-block rounded-full px-2 py-0.5 text-caption font-medium', STATUS_STYLES[q.status])}
+                  className={cn('inline-block rounded-full px-2 py-0.5 text-caption font-medium', q.categoryClass)}
                 >
-                  {q.status}
+                  {q.categoryLabel}
                 </motion.span>
               </td>
             </motion.tr>

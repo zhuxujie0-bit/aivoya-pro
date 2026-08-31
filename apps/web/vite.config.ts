@@ -35,6 +35,10 @@ import { createPrismaMediaRepository } from "./src/server/aivo-media-prisma-repo
 import { createProductAnalysisRuntime, isProductAnalysisApiPath } from "./src/server/product-analysis-runtime"
 import { createCampaignContentRuntime, isCampaignContentApiPath } from "./src/server/campaign-content-runtime"
 import { createGrowthRunRuntime, isGrowthRunApiPath } from "./src/server/growth-run-runtime"
+import {
+  createGrowthSuggestionsRuntime,
+  isGrowthSuggestionsApiPath,
+} from "./src/server/growth-suggestions-runtime"
 import { createWebsiteBackfillRuntime, isWebsiteBackfillApiPath } from "./src/server/website-backfill-runtime"
 import { createDesktopLeadSyncRuntime, isDesktopLeadSyncApiPath, startDesktopLeadSyncPoll } from "./src/server/desktop-lead-sync-runtime"
 import { createSettingsRuntime, isSettingsApiPath } from "./src/server/settings-runtime"
@@ -293,6 +297,18 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
   const desktopLeadSyncRuntime = createDesktopLeadSyncRuntime({ env: desktopSyncEnv })
   const actorResolver = createRuntimeActorResolver(env, mode)
   const settingsRuntime = createSettingsRuntime({ prisma: webPrismaClient, actorResolver })
+  // 工作台「AI 增长建议」：复盘 Agent 基于近 30 天真实经营快照（活动/会话/线索）产出建议，按租户内存缓存。
+  const growthSuggestionsRuntime = createGrowthSuggestionsRuntime({
+    actorResolver,
+    env: {
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      OPENAI_MODEL: env.OPENAI_MODEL,
+      OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+      // 线索池走 canonical API；与 growth-run 同一口径，默认本机 3355，不回退到远端 AIVO。
+      AIVO_API_BASE_URL: env.WORKER_CANONICAL_API_BASE_URL ?? "http://127.0.0.1:3355",
+    },
+    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+  })
   const composerAssetsRuntime = createComposerAssetsRuntime({
     prisma: webPrismaClient,
     actorResolver,
@@ -352,6 +368,8 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
           ? campaignContentRuntime
         : isGrowthRunApiPath(pathname)
           ? growthRunRuntime
+        : isGrowthSuggestionsApiPath(pathname)
+          ? growthSuggestionsRuntime
         : isWebsiteBackfillApiPath(pathname)
           ? websiteBackfillRuntime
         : isDesktopLeadSyncApiPath(pathname)
