@@ -31,7 +31,7 @@ export function listWorkspaceMembers(config: CrmClientConfig = {}) {
 }
 
 export function createWorkspaceMember(
-  input: { email: string; displayName: string; role?: WorkspaceMemberRole },
+  input: { email: string; displayName: string; role?: WorkspaceMemberRole; userId?: string | null },
   config: CrmClientConfig = {},
 ) {
   return request<{ member: WorkspaceMemberDto }>(

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TeamSection } from './TeamSection'
@@ -22,6 +22,33 @@ const MEMBER_SESSION: WorkspaceSession = {
   role: 'member',
   functions: ['leads'],
   authMethod: 'password',
+}
+
+function memberRow(overrides: Record<string, unknown> = {}) {
+  return {
+    membershipId: '20000000-0000-4000-8000-000000000001',
+    userId: '30000000-0000-4000-8000-000000000001',
+    email: 'sales-anna@aivoya.test',
+    displayName: 'Anna Sales',
+    status: 'ACTIVE',
+    isAdmin: false,
+    functions: ['leads', 'inbox'],
+    isSelf: false,
+    joinedAt: '2026-08-01T00:00:00.000Z',
+    ...overrides,
+  }
+}
+
+function stubFetch(handler: (path: string) => { ok: boolean; status?: number; body: unknown }) {
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const path = typeof input === 'string' ? input : input.toString()
+    const result = handler(path)
+    return {
+      ok: result.ok,
+      status: result.status ?? (result.ok ? 200 : 400),
+      json: async () => result.body,
+    } as Response
+  }))
 }
 
 beforeEach(() => {
@@ -62,29 +89,53 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('TeamSection preset accounts', () => {
-  it('shows the current administrator and no self-service account controls', () => {
+describe('TeamSection read-only fallback', () => {
+  it('falls back to the current admin card when member listing is forbidden', async () => {
     setSession(ADMIN_SESSION)
+    stubFetch(() => ({ ok: false, status: 403, body: { code: 'FORBIDDEN' } }))
     render(<TeamSection />)
 
-    expect(screen.getByText('Aivoya Workspace Admin')).toBeTruthy()
+    expect(await screen.findByText('Aivoya Workspace Admin')).toBeTruthy()
     expect(screen.getByText('workspace-admin@aivoya.syzqai.com')).toBeTruthy()
     expect(screen.getByText('管理员')).toBeTruthy()
-    expect(screen.getByText('当前账户与功能权限')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '新建子账号' })).toBeNull()
-    expect(screen.queryByRole('button', { name: '编辑功能' })).toBeNull()
-    expect(screen.queryByText(/试产|预置|Owner|1 个管理员|10 个体验账号/)).toBeNull()
+    expect(screen.queryByRole('button', { name: '新增账号' })).toBeNull()
   })
 
-  it('identifies a signed-in experience account without exposing management actions', () => {
+  it('shows a signed-in member without any management actions', async () => {
     setSession(MEMBER_SESSION)
+    stubFetch(() => ({ ok: false, status: 403, body: { code: 'FORBIDDEN' } }))
     render(<TeamSection />)
 
-    expect(screen.getByText('Aivoya 特邀先享 · LP-001')).toBeTruthy()
-    expect(screen.getByText('launch-001@aivoya.syzqai.com')).toBeTruthy()
+    expect(await screen.findByText('Aivoya 特邀先享 · LP-001')).toBeTruthy()
     expect(screen.getByText('成员')).toBeTruthy()
     expect(screen.queryByText('管理员')).toBeNull()
-    expect(screen.queryByRole('button', { name: '新建子账号' })).toBeNull()
-    expect(screen.queryByText(/试产|预置|Owner|1 个管理员|10 个体验账号/)).toBeNull()
+    expect(screen.queryByRole('button', { name: '新增账号' })).toBeNull()
+  })
+})
+
+describe('TeamSection management view', () => {
+  it('renders the member roster and the create action for admins', async () => {
+    setSession(ADMIN_SESSION)
+    stubFetch((path) => {
+      if (path.endsWith('/api/v1/members')) {
+        return { ok: true, body: { members: [memberRow(), memberRow({
+          membershipId: '20000000-0000-4000-8000-000000000002',
+          userId: '30000000-0000-4000-8000-000000000002',
+          email: 'admin-self@aivoya.test',
+          displayName: 'Admin Self',
+          isAdmin: true,
+          functions: [],
+          isSelf: true,
+        }) ] } }
+      }
+      return { ok: false, status: 404, body: {} }
+    })
+    render(<TeamSection />)
+
+    expect(await screen.findByText('Anna Sales')).toBeTruthy()
+    expect(screen.getByText('Admin Self')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '新增账号' })).toBeTruthy()
+    // Function labels are rendered for a scoped member.
+    await waitFor(() => expect(screen.getByText('线索池、统一回复')).toBeTruthy())
   })
 })

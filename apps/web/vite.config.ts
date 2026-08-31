@@ -133,6 +133,10 @@ export function createAuthProxyConfig(
     // growth-run worker bridge call it with a relative or 3355-absolute base; proxy the
     // relative path here so browser-originated calls reach the canonical DB.
     "/api/v1/agent-runs": { target },
+    // Canonical team/members provisioning (create login accounts, grant per-function
+    // permissions) lives on the API (3355). The web embedded server owns no /members
+    // route, so proxy it through to the canonical RBAC tables.
+    "/api/v1/members": { target },
   }
 }
 
@@ -245,7 +249,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
-  const crmRuntime = createCrmRuntime()
+  const crmRuntime = createCrmRuntime({ actorResolver: createRuntimeActorResolver(env, mode) })
   // Give the campaign approve flow the SAME SMTP send path the email runtime uses
   // (shared prisma email repository + nodemailer transport + idempotency/logging).
   // No SMTP is re-implemented here — sendCampaignEmail wraps email-api's executeSend.

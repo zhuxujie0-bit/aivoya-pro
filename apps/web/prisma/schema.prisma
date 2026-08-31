@@ -780,6 +780,9 @@ model WorkspaceMember {
   displayName String   @default("")
   role        String   @default("member") // admin | member
   status      String   @default("active") // active | inactive
+  // Canonical User.id (apps/api auth DB). Links this assignment target to the real login
+  // account so a signed-in user maps to their own WorkspaceMember for "assigned to me" scoping.
+  userId      String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
@@ -790,6 +793,7 @@ model WorkspaceMember {
   @@unique([tenantId, email])
   @@unique([tenantId, id])
   @@index([tenantId, status])
+  @@index([tenantId, userId])
 }
 
 model AssignmentHistory {

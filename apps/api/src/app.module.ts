@@ -24,6 +24,7 @@ import { AssetsModule } from './assets/assets.module.js'
 import { ContentGenerationModule } from './content-generation/content-generation.module.js'
 import { LeadSearchPlansModule } from './lead-search-plans/lead-search-plans.module.js'
 import { LeadsModule } from './leads/leads.module.js'
+import { MembersModule } from './members/members.module.js'
 import { ContentAssetsModule } from './content-assets/content-assets.module.js'
 import { ProductionContentAssetWorkflow } from './content-assets/production-content-asset-workflow.js'
 import { AgentRunsModule } from './agent-runs/agent-runs.module.js'
@@ -72,6 +73,7 @@ export class AppModule implements NestModule {
         ...phaseOneImports,
         ...leadPlannerImports,
         LeadsModule.register(config),
+        MembersModule.register(config),
         HealthModule.register(healthDependencies, closeHealthResources),
         ...environmentImports,
       ],

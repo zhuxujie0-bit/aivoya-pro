@@ -14,6 +14,7 @@ import type {
   LeadEvidence,
   LeadPageQuery,
   LeadPageResult,
+  LeadOwnershipScope,
   LeadPoolSummary,
   LeadRecord,
   LeadScores,
@@ -174,14 +175,15 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return row ? expandLead(client, tenantId, row) : null
     },
 
-    async listLeads(options?: { limit?: number }) {
+    async listLeads(scope) {
       // Keep the payload bounded, but do NOT let one large import hide every pre-existing lead. Read
       // only identity/provenance for the full pool, then return a balanced window: half overseas,
       // half original sources (filling spare capacity from either side). This preserves the fast
       // 1,500-row response while source filters still expose the user's original records.
-      const take = Math.min(Math.max(options?.limit ?? 1500, 1), 3000)
+      const take = 1500
+      const scopeWhere = await ownershipPrismaWhere(client, tenantId, scope)
       const identities = await client.lead.findMany({
-        where: { tenantId },
+        where: { tenantId, ...scopeWhere },
         orderBy: { updatedAt: "desc" },
         select: { id: true, sourceIds: true },
       })
@@ -205,8 +207,9 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return expandLeadsBatch(client, tenantId, rows)
     },
 
-    async listLeadPage(input) {
-      const where = leadPageWhere(tenantId, input)
+    async listLeadPage(input, scope) {
+      const ownership = await ownershipSql(client, tenantId, scope, "l")
+      const where = leadPageWhere(tenantId, input, ownership)
       const priority = Prisma.sql`COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0)`
       const order = input.sort === "company"
         ? input.dir === "asc"
@@ -272,9 +275,16 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       }
     },
 
-    async getLeadPoolSummary() {
+    async getLeadPoolSummary(scope) {
       // Aggregate in PostgreSQL: pagination must not stream every Lead JSON row to Node just to render
       // ten headline numbers on every page/filter change.
+      const ownership = await ownershipSql(client, tenantId, scope, "l")
+      const ownershipAnd = ownership ? Prisma.sql`AND ${ownership}` : Prisma.empty
+      // Company count must match the visible pool: a scoped user sees only companies behind
+      // their own/assigned leads, not the whole tenant. Reuse the same ownership predicate.
+      const companyCount = ownership
+        ? Prisma.sql`(SELECT COUNT(DISTINCT l."companyId") FROM "Lead" l WHERE l."tenantId"=${tenantId} AND ${ownership})`
+        : Prisma.sql`(SELECT COUNT(*) FROM "Company" c WHERE c."tenantId"=${tenantId})`
       const rows = await client.$queryRaw<Array<{
         leadCount: bigint | number
         companyCount: bigint | number
@@ -288,7 +298,7 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       }>>(Prisma.sql`
         SELECT
           COUNT(*) AS "leadCount",
-          (SELECT COUNT(*) FROM "Company" c WHERE c."tenantId"=${tenantId}) AS "companyCount",
+          ${companyCount} AS "companyCount",
           COUNT(*) FILTER (WHERE l."verificationStatus" <> 'verified' AND l."verificationStatus" <> 'undeliverable') AS "pendingCount",
           COUNT(*) FILTER (WHERE l."verificationStatus"='undeliverable' OR l.stage='disqualified') AS "highRiskCount",
           COUNT(*) FILTER (WHERE
@@ -300,7 +310,7 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
           AVG(COALESCE(l."currentCredibilityScore", NULLIF(l.scores->>'credibility','')::double precision, 0)) AS "averageCredibility",
           AVG(COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0)) AS "averagePriority",
           COUNT(*) FILTER (WHERE COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0) >= 80) AS "highPriorityCount"
-        FROM "Lead" l WHERE l."tenantId"=${tenantId}`)
+        FROM "Lead" l WHERE l."tenantId"=${tenantId} ${ownershipAnd}`)
       const row = rows[0]
       const leadCount = safeCount(row?.leadCount)
       const fullyVerifiedCount = safeCount(row?.fullyVerifiedCount)
@@ -1112,8 +1122,54 @@ function persistedLeadSourceCategory(sourceIds: readonly string[]): LeadPageResu
   return "搜索"
 }
 
-function leadPageWhere(tenantId: string, input: LeadPageQuery): Prisma.Sql {
+// Resolve the WorkspaceMember ids linked to a login account, so leads assigned to any of
+// that user's member rows count as "visible to me" alongside the ones they created.
+async function resolveOwnerMemberIds(
+  client: PrismaClient,
+  tenantId: string,
+  userId: string,
+): Promise<string[]> {
+  const members = await client.workspaceMember.findMany({
+    where: { tenantId, userId },
+    select: { id: true },
+  })
+  return members.map((member) => member.id)
+}
+
+// Raw-SQL ownership predicate for a given Lead alias: null (admins) means no restriction.
+async function ownershipSql(
+  client: PrismaClient,
+  tenantId: string,
+  scope: LeadOwnershipScope | null | undefined,
+  alias: string,
+): Promise<Prisma.Sql | null> {
+  if (!scope) return null
+  const memberIds = await resolveOwnerMemberIds(client, tenantId, scope.userId)
+  const a = Prisma.raw(alias)
+  const clauses: Prisma.Sql[] = [Prisma.sql`${a}."createdByUserId" = ${scope.userId}`]
+  if (memberIds.length) clauses.push(Prisma.sql`${a}."ownerMemberId" IN (${Prisma.join(memberIds)})`)
+  return Prisma.sql`(${Prisma.join(clauses, " OR ")})`
+}
+
+// Prisma-object ownership filter (for findMany where clauses): {} means no restriction.
+async function ownershipPrismaWhere(
+  client: PrismaClient,
+  tenantId: string,
+  scope: LeadOwnershipScope | null | undefined,
+): Promise<Prisma.LeadWhereInput> {
+  if (!scope) return {}
+  const memberIds = await resolveOwnerMemberIds(client, tenantId, scope.userId)
+  return {
+    OR: [
+      { createdByUserId: scope.userId },
+      ...(memberIds.length ? [{ ownerMemberId: { in: memberIds } }] : []),
+    ],
+  }
+}
+
+function leadPageWhere(tenantId: string, input: LeadPageQuery, ownership?: Prisma.Sql | null): Prisma.Sql {
   const conditions: Prisma.Sql[] = [Prisma.sql`l."tenantId"=${tenantId}`]
+  if (ownership) conditions.push(ownership)
   if (input.tab === "pending") conditions.push(Prisma.sql`l."verificationStatus" <> 'verified'`)
   if (input.tab === "risk") conditions.push(Prisma.sql`(l."verificationStatus"='undeliverable' OR l.stage='disqualified')`)
   if (input.q) {

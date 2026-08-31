@@ -219,6 +219,7 @@ describe("Task 3 search leads runtime", () => {
       evidenceIds: [],
       scores: { credibility: 1, maturity: 1, priority: 1, reasons: [] },
       verificationStatus: "unknown",
+      createdByUserId: "sales-a",
     })
     const runtime = createSearchLeadsRuntime({
       repositoryFactory,

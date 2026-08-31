@@ -11,10 +11,12 @@ interface BatchBarProps {
   onExport: () => void
   onDelete: () => void
   onClear: () => void
+  /** Hide the assign action when the signed-in user cannot reassign owners (non-admin). */
+  showAssign?: boolean
 }
 
 /** 多选行后底部浮起批量条（leads.md §交互补充） */
-export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAssign, onExport, onDelete, onClear }: BatchBarProps) {
+export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAssign, onExport, onDelete, onClear, showAssign = true }: BatchBarProps) {
   return (
     <AnimatePresence>
       {count > 0 && (
@@ -41,10 +43,12 @@ export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAssign
             <FolderPlus size={14} />
             加入活动
           </Button>
-          <Button size="sm" variant="outline" onClick={onAssign} disabled={verifying}>
-            <UserRoundPlus size={14} />
-            分配
-          </Button>
+          {showAssign && (
+            <Button size="sm" variant="outline" onClick={onAssign} disabled={verifying}>
+              <UserRoundPlus size={14} />
+              分配
+            </Button>
+          )}
           <Button size="sm" variant="ghost" className="text-sand-600" onClick={onExport} disabled={verifying}>
             导出
           </Button>

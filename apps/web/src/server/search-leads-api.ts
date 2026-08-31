@@ -450,6 +450,20 @@ export interface LeadPageResult {
   facets: { countries: string[] }
 }
 
+/**
+ * Restricts a lead read to a single user's visible pool: leads they created
+ * (`createdByUserId`) OR leads assigned to a WorkspaceMember linked to their account.
+ * A null scope (admins) sees the whole tenant.
+ */
+export interface LeadOwnershipScope {
+  userId: string
+}
+
+/** Admins see the full tenant pool; everyone else is scoped to own + assigned leads. */
+export function leadScopeForActor(actor: RequestActor): LeadOwnershipScope | null {
+  return actor.role === "admin" ? null : { userId: actor.userId }
+}
+
 export interface SearchLeadsRepository {
   getJob(id: string): Promise<SearchJobRecord | null>
   saveJob(job: SearchJobRecord, results: SearchLeadResult[]): Promise<void>
@@ -464,9 +478,9 @@ export interface SearchLeadsRepository {
   upsertContact(input: Omit<ContactRecord, "id" | "createdAt" | "updatedAt">): Promise<{ contact: ContactRecord; duplicate: boolean }>
   upsertLead(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">): Promise<{ lead: LeadRecord; duplicate: boolean }>
   getLead(id: string): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }) | null>
-  listLeads(): Promise<Array<LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }>>
-  listLeadPage(input: LeadPageQuery): Promise<LeadPageResult>
-  getLeadPoolSummary(): Promise<LeadPoolSummary>
+  listLeads(scope?: LeadOwnershipScope | null): Promise<Array<LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }>>
+  listLeadPage(input: LeadPageQuery, scope?: LeadOwnershipScope | null): Promise<LeadPageResult>
+  getLeadPoolSummary(scope?: LeadOwnershipScope | null): Promise<LeadPoolSummary>
   appendEvidence(evidence: LeadEvidence): Promise<void>
   appendUsage(entry: ProviderUsageEntry): Promise<void>
   listUsage(): Promise<ProviderUsageEntry[]>
@@ -610,14 +624,18 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       const lead = leads.get(id)
       return lead ? expandLead(lead, companies, contacts, evidence) : null
     },
-    async listLeads() {
-      return Array.from(leads.values()).map((lead) => expandLead(lead, companies, contacts, evidence))
+    async listLeads(scope) {
+      return Array.from(leads.values())
+        .filter((lead) => inMemoryLeadInScope(lead, scope))
+        .map((lead) => expandLead(lead, companies, contacts, evidence))
     },
-    async listLeadPage(input) {
-      let items = Array.from(leads.values()).map((lead) => {
-        const expanded = expandLead(lead, companies, contacts, evidence)
-        return { ...expanded, sourceCategory: leadSourceCategory(lead.sourceIds) }
-      })
+    async listLeadPage(input, scope) {
+      let items = Array.from(leads.values())
+        .filter((lead) => inMemoryLeadInScope(lead, scope))
+        .map((lead) => {
+          const expanded = expandLead(lead, companies, contacts, evidence)
+          return { ...expanded, sourceCategory: leadSourceCategory(lead.sourceIds) }
+        })
       items = filterInMemoryLeadPage(items, input, verifications)
       items.sort((left, right) => compareLeadPageRows(left, right, input))
       const total = items.length
@@ -637,8 +655,10 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
         facets: { countries: uniqueStrings(Array.from(companies.values()).map((company) => company.country ?? "").filter(Boolean)).sort() },
       }
     },
-    async getLeadPoolSummary() {
-      return summarizeLeadPool(Array.from(leads.values()), companies.size, verifications)
+    async getLeadPoolSummary(scope) {
+      const scoped = Array.from(leads.values()).filter((lead) => inMemoryLeadInScope(lead, scope))
+      const companyIds = new Set(scoped.map((lead) => lead.companyId))
+      return summarizeLeadPool(scoped, scope ? companyIds.size : companies.size, verifications)
     },
     async appendEvidence(item) {
       evidence.set(item.id, item)
@@ -1016,6 +1036,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
             evidenceIds: [],
             scores,
             verificationStatus: "unknown",
+            createdByUserId: context.actor.userId,
           }).catch(() => undefined)
           results.push({
             id: `result-${stableHash(`${jobId}:${companyResult.company.id}:company`)}`,
@@ -1409,17 +1430,19 @@ export function parseLeadPageQuery(url: URL): { ok: true; value: LeadPageQuery }
 }
 
 async function handleListLeadPage(query: LeadPageQuery, context: SearchLeadsServerContext): Promise<Response> {
+  const scope = leadScopeForActor(context.actor)
   const [result, summary] = await Promise.all([
-    context.repository.listLeadPage(query),
-    context.repository.getLeadPoolSummary(),
+    context.repository.listLeadPage(query, scope),
+    context.repository.getLeadPoolSummary(scope),
   ])
   return jsonResponse({ ok: true, ...result, summary })
 }
 
 async function handleListLeads(context: SearchLeadsServerContext): Promise<Response> {
+  const scope = leadScopeForActor(context.actor)
   const [leads, summary] = await Promise.all([
-    context.repository.listLeads(),
-    context.repository.getLeadPoolSummary(),
+    context.repository.listLeads(scope),
+    context.repository.getLeadPoolSummary(scope),
   ])
   return jsonResponse({ ok: true, leads, summary })
 }
@@ -1594,6 +1617,7 @@ async function persistImportedRow(
     evidenceIds: [evidenceItem.id],
     scores,
     verificationStatus: contactResult?.contact.verificationStatus ?? "unknown",
+    createdByUserId: context.actor.userId,
   })
   return { lead: leadResult.lead, duplicate: leadResult.duplicate }
 }
@@ -3379,6 +3403,9 @@ async function searchStoredLeadsFallback(
 ): Promise<SearchLeadResult[]> {
   let leads: Array<LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }>
   try {
+    // Discovery fallback is tenant-wide on purpose: surfacing existing matches for a NEW
+    // search is a discovery concern, not the owned/assigned pool view (which listLeads scopes
+    // via the /api/v1/leads handler). Leaving this unscoped keeps discovery behavior intact.
     leads = await context.repository.listLeads()
   } catch {
     return []
@@ -4370,6 +4397,13 @@ function leadSourceCategory(sourceIds: readonly string[]): LeadPageResult["leads
   if (sourceIds.some((id) => id.startsWith("desktop:"))) return "桌面端导入"
   if (sourceIds.some((id) => id.startsWith("source-manual-"))) return "手动添加"
   return "搜索"
+}
+
+// In-memory ownership scope: the mock repo has no assignment table, so it can only honor
+// the "self-created" half of the visibility rule. The Prisma repo adds "assigned to me".
+function inMemoryLeadInScope(lead: { createdByUserId?: string }, scope?: LeadOwnershipScope | null): boolean {
+  if (!scope) return true
+  return lead.createdByUserId === scope.userId
 }
 
 function filterInMemoryLeadPage(

@@ -143,6 +143,7 @@ export interface CrmActionRepository {
     email: string
     displayName: string
     role: WorkspaceMemberRole
+    userId?: string | null
   }): Promise<WorkspaceMemberDto>
   createQuoteTask(input: {
     tenantId: string
@@ -177,6 +178,8 @@ export interface CrmActionRepository {
 export interface CrmApiContext {
   tenantId: string
   actorMemberId: string | null
+  /** Resolved actor role. When present and not "admin", owner reassignment is rejected. */
+  actorRole?: "admin" | "sales" | "viewer"
   repository: CrmActionRepository
 }
 
@@ -254,6 +257,10 @@ export async function handleCrmApiRequest(
       }, 201)
     }
     if (route.action === "owner" && request.method === "PUT") {
+      // Only admins may reassign lead ownership. Sales accounts work their own scoped pool.
+      if (context.actorRole && context.actorRole !== "admin") {
+        return apiError(403, "forbidden", "仅管理员可分配线索归属。")
+      }
       const key = idempotencyKey(request)
       const input = await ownerInput(request)
       if (!key || !input) return invalidRequest()
@@ -292,6 +299,7 @@ async function memberInput(request: Request): Promise<{
   email: string
   displayName: string
   role: WorkspaceMemberRole
+  userId: string | null
 } | null> {
   const body = await recordBody(request)
   if (!body) return null
@@ -302,14 +310,20 @@ async function memberInput(request: Request): Promise<{
     : body.role === "admin" || body.role === "member"
       ? body.role
       : null
+  const userId = body.userId === undefined || body.userId === null || body.userId === ""
+    ? null
+    : typeof body.userId === "string" && body.userId.trim().length > 0 && body.userId.trim().length <= 64
+      ? body.userId.trim()
+      : undefined
   if (
     role === null
+    || userId === undefined
     || email.length > 254
     || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
     || !displayName
     || displayName.length > 120
   ) return null
-  return { email, displayName, role }
+  return { email, displayName, role, userId }
 }
 
 async function quoteInput(request: Request): Promise<{

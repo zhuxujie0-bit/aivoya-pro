@@ -35,6 +35,9 @@ import {
   type LeadPoolSummaryDto,
 } from '@/lib/search-leads/client'
 import { listTask3LeadPage, type LeadPageFacets } from '@/components/pages/leads/lead-page-client'
+import { assignLeadOwner, listWorkspaceMembers } from '@/lib/crm/client'
+import { getSession } from '@/lib/team/session'
+import type { WorkspaceMemberDto } from '@/server/crm/crm-api'
 import { task3LeadToLead, leadRecordToDisplayResult } from '@/components/pages/leads/task3-leads-adapter'
 import { CompanyDrawer } from '@/components/pages/search/CompanyDrawer'
 import {
@@ -127,6 +130,11 @@ export default function Leads() {
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<LeadsPageSize>(20)
   const [debouncedSearch, setDebouncedSearch] = useState('')
+  // 工作区成员（可被分配的销售）——仅在管理员打开分配弹窗时惰性拉取。
+  const [members, setMembers] = useState<WorkspaceMemberDto[]>([])
+  const [membersLoaded, setMembersLoaded] = useState(false)
+  const [assignOpen, setAssignOpen] = useState(false)
+  const [assigning, setAssigning] = useState(false)
   const countryOptions = useMemo(() => {
     const options: string[] = []
     const seen = new Set<string>()
@@ -151,6 +159,21 @@ export default function Leads() {
     const timeout = window.setTimeout(() => setDebouncedSearch(search), 300)
     return () => window.clearTimeout(timeout)
   }, [search])
+
+  // 分配仅管理员可用（服务端 PUT /owner 亦二次校验）。可分配成员在
+  // 首次打开分配弹窗时惰性拉取——绝不在挂载时请求，避免污染线索加载。
+  const canAssign = useMemo(() => getSession()?.role === 'admin', [])
+  useEffect(() => {
+    if (!assignOpen || membersLoaded) return
+    let cancelled = false
+    void (async () => {
+      const result = await listWorkspaceMembers(leadApiConfig)
+      if (cancelled) return
+      if (result.ok) setMembers(result.members.filter((member) => member.status === 'active'))
+      setMembersLoaded(true)
+    })()
+    return () => { cancelled = true }
+  }, [assignOpen, membersLoaded, leadApiConfig])
 
   const leadPageQuery = useMemo(() => buildLeadPageQuery({
     page,
@@ -359,6 +382,38 @@ export default function Leads() {
   const selectedLeads = leads.filter((lead) => selected.has(lead.id))
   const buyerIntelligenceLeads: Lead[] = []
   const voyaLeads: Lead[] = []
+
+  // Assign every selected lead to one member via the guarded owner endpoint. Each call is
+  // idempotent (per lead + member), so a partial failure can be safely retried.
+  async function assignSelectedTo(member: WorkspaceMemberDto) {
+    const targets = selectedLeads
+    if (targets.length === 0) return
+    setAssigning(true)
+    let ok = 0
+    let failed = 0
+    for (const lead of targets) {
+      const result = await assignLeadOwner(
+        {
+          leadId: lead.id,
+          ownerMemberId: member.id,
+          idempotencyKey: `assign-${lead.id}-${member.id}`,
+        },
+        leadApiConfig,
+      )
+      if (result.ok) ok += 1
+      else failed += 1
+    }
+    setAssigning(false)
+    setAssignOpen(false)
+    setSelected(new Set())
+    if (failed === 0) {
+      toast.success('已分配', { description: `${ok} 条线索已分配给 ${member.displayName}` })
+    } else if (ok === 0) {
+      toast.error('分配失败', { description: '仅管理员可分配线索归属，或服务暂时不可用。' })
+    } else {
+      toast.warning('部分分配成功', { description: `成功 ${ok} 条，失败 ${failed} 条` })
+    }
+  }
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
@@ -835,15 +890,13 @@ export default function Leads() {
       <BatchBar
         count={selected.size}
         verifying={verifying.size > 0}
+        showAssign={canAssign}
         onVerify={() => runVerification(selected)}
         onAddToCampaign={() => {
           toast.success('已加入活动', { description: `${selected.size} 条线索已加入「德国座椅系统 Q1」` })
           setSelected(new Set())
         }}
-        onAssign={() => {
-          toast.success('已分配', { description: `${selected.size} 条线索已分配给 李婷（欧洲区）` })
-          setSelected(new Set())
-        }}
+        onAssign={() => setAssignOpen(true)}
         onExport={() => {
           exportLeads(selectedLeads, 'aivoya-线索导出.csv')
           toast.success(`已导出 ${selected.size} 条线索`)
@@ -851,6 +904,17 @@ export default function Leads() {
         onDelete={() => removeLeads(selected)}
         onClear={() => setSelected(new Set())}
       />
+
+      {assignOpen && (
+        <AssignOwnerDialog
+          members={members}
+          loading={!membersLoaded}
+          count={selected.size}
+          busy={assigning}
+          onPick={(member) => void assignSelectedTo(member)}
+          onClose={() => setAssignOpen(false)}
+        />
+      )}
 
       {/* 客户 360 Drawer — reuses the search CompanyDrawer for a consistent rich layout */}
       <CompanyDrawer
@@ -914,3 +978,62 @@ export default function Leads() {
     </motion.div>
   )
 }
+
+/** 分配归属弹窗：从工作区成员中选一位销售，把已选线索批量分配给他/她。 */
+function AssignOwnerDialog({
+  members,
+  loading,
+  count,
+  busy,
+  onPick,
+  onClose,
+}: {
+  members: WorkspaceMemberDto[]
+  loading: boolean
+  count: number
+  busy: boolean
+  onPick: (member: WorkspaceMemberDto) => void
+  onClose: () => void
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-sand-900/40 p-4" role="dialog" aria-modal="true">
+      <div className="w-full max-w-sm rounded-lg border border-sand-200 bg-white shadow-xl">
+        <div className="border-b border-sand-100 px-4 py-3">
+          <h3 className="text-body font-semibold text-sand-900">分配 {count} 条线索</h3>
+          <p className="mt-0.5 text-caption text-sand-500">选择一位销售，被分配的线索将出现在其线索池中。</p>
+        </div>
+        <div className="max-h-72 overflow-y-auto p-2">
+          {loading ? (
+            <p className="px-2 py-6 text-center text-caption text-sand-500">正在加载可分配成员…</p>
+          ) : members.length === 0 ? (
+            <p className="px-2 py-6 text-center text-caption text-sand-500">暂无可分配成员，请先在「设置 · 团队与权限」中创建销售账号。</p>
+          ) : (
+            members.map((member) => (
+              <button
+                key={member.id}
+                type="button"
+                disabled={busy}
+                onClick={() => onPick(member)}
+                className="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left transition hover:bg-pine-50 disabled:opacity-50"
+              >
+                <span className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-pine-800 text-body-sm font-semibold text-white">
+                  {Array.from(member.displayName.trim())[0] ?? '?'}
+                </span>
+                <span className="min-w-0">
+                  <span className="block truncate text-body-sm font-medium text-sand-900">{member.displayName}</span>
+                  <span className="block truncate font-mono text-caption text-sand-500">{member.email}</span>
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+        <div className="flex justify-end border-t border-sand-100 px-4 py-3">
+          <Button size="sm" variant="outline" onClick={onClose} disabled={busy}>
+            取消
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+

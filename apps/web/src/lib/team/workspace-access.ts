@@ -8,22 +8,17 @@
 //
 // This module is pure (no storage, no React) so every rule is unit-testable.
 
+import type { WorkspaceFunctionId } from "@aivoya/contracts"
+
 export const SUB_ACCOUNT_LIMIT = 10
 
 export type WorkspaceRole = "admin" | "member"
 export type SubAccountStatus = "active" | "inactive"
 
-export type WorkspaceFunctionId =
-  | "leads"
-  | "discovery"
-  | "campaigns"
-  | "inbox"
-  | "content"
-  | "analytics"
-  | "integrations"
-  | "billing"
-  | "compliance"
-  | "team"
+// WorkspaceFunctionId is the single source of truth in @aivoya/contracts (auth/members),
+// where each id also maps to canonical permission keys. Re-exported here so existing
+// imports from "@/lib/team/workspace-access" keep working.
+export type { WorkspaceFunctionId }
 
 export interface WorkspaceFunction {
   id: WorkspaceFunctionId

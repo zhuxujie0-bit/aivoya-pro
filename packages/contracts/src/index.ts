@@ -1,6 +1,7 @@
 export * from './account-accessibility.js'
 export * from './agent-runtime.js'
 export * from './assets.js'
+export * from './auth/members.js'
 export * from './auth/permissions.js'
 export * from './auth/session.js'
 export * from './buyer-archetype.js'

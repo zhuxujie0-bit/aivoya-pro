@@ -301,8 +301,9 @@ export function createPrismaCrmActionRepository(client: PrismaClient): CrmAction
       if (matchingMembers.length > 1) {
         throw new CrmRepositoryError("conflict", "Multiple members share the normalized email")
       }
+      const userId = input.userId ?? null
       if (matchingMembers.length === 1) {
-        return sameMember(matchingMembers[0], input.displayName, input.role)
+        return reconcileMember(client, matchingMembers[0], input.displayName, input.role, userId)
       }
       try {
         const member = await client.workspaceMember.create({
@@ -313,6 +314,7 @@ export function createPrismaCrmActionRepository(client: PrismaClient): CrmAction
             displayName: input.displayName,
             role: input.role,
             status: "active",
+            userId,
           },
         })
         return memberDto(member)
@@ -322,7 +324,7 @@ export function createPrismaCrmActionRepository(client: PrismaClient): CrmAction
           where: { tenantId_email: { tenantId: input.tenantId, email } },
         })
         if (!raced) throw error
-        return sameMember(raced, input.displayName, input.role)
+        return reconcileMember(client, raced, input.displayName, input.role, userId)
       }
     },
 
@@ -1024,7 +1026,10 @@ function memberDto(member: {
   }
 }
 
-function sameMember(
+// Idempotent re-provision of an existing member: verifies immutable props match, then
+// backfills the canonical userId link if this member had none yet (email-created rows).
+async function reconcileMember(
+  client: CrmPrismaClient,
   member: {
     id: string
     email: string
@@ -1032,12 +1037,24 @@ function sameMember(
     role: string
     status: string
     createdAt: Date
+    userId: string | null
   },
   displayName: string,
   role: string,
-): WorkspaceMemberDto {
+  userId: string | null,
+): Promise<WorkspaceMemberDto> {
   if (member.displayName !== displayName || member.role !== role) {
     throw new CrmRepositoryError("idempotency_conflict", "Member already exists with different properties")
+  }
+  if (userId && member.userId !== userId) {
+    if (member.userId) {
+      throw new CrmRepositoryError("idempotency_conflict", "Member already linked to a different account")
+    }
+    const updated = await client.workspaceMember.update({
+      where: { id: member.id },
+      data: { userId },
+    })
+    return memberDto(updated)
   }
   return memberDto(member)
 }

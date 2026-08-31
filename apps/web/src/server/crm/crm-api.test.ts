@@ -59,6 +59,7 @@ describe("CRM-lite API", () => {
       email: "owner@example.com",
       displayName: "Owner",
       role: "admin",
+      userId: null,
     })
   })
 
