@@ -6,12 +6,13 @@ import {
   Target, TrendingUp, UserPlus,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { AGENT_RUNNING_COUNT, PENDING_REVIEW_COUNT } from '@/data/mock'
+import { AGENT_RUNNING_COUNT } from '@/data/mock'
 import { cn } from '@/lib/utils'
-import { clearSession, getSession, setSession, type WorkspaceSession } from '@/lib/team/session'
+import { clearSession, setSession, type WorkspaceSession } from '@/lib/team/session'
+import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import { canAccessPath, sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { useNotifications } from './useNotifications'
+import { useNotifications, type NotificationsState } from './useNotifications'
 import { formatRelativeTime, type NotificationKind } from '@/lib/notifications/build'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import {
@@ -96,6 +97,8 @@ function isItemActive(pathname: string, to: string): boolean {
 interface SidebarProps {
   collapsed: boolean
   session: WorkspaceSession
+  /** 真实的待人工审核数（草稿活动，已按 actor 隔离）；0 时隐藏审核卡片。 */
+  pendingReviewCount: number
   onLogout: () => void
   onToggleCollapse?: () => void
   onNavigate?: () => void
@@ -109,7 +112,7 @@ function sessionAvatarChar(session: WorkspaceSession): string {
   return Array.from(session.displayName.trim())[0] ?? '?'
 }
 
-function Sidebar({ collapsed, session, onLogout, onToggleCollapse, onNavigate }: SidebarProps) {
+function Sidebar({ collapsed, session, pendingReviewCount, onLogout, onToggleCollapse, onNavigate }: SidebarProps) {
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -210,7 +213,7 @@ function Sidebar({ collapsed, session, onLogout, onToggleCollapse, onNavigate }:
         {/* 底部：额度余额（管理员）+ 待审核快捷卡 + 用户卡 + 折叠按钮 */}
         <div className="shrink-0 border-t border-white/[0.06] p-3">
           <CreditBalanceBox collapsed={collapsed} />
-          {collapsed ? (
+          {pendingReviewCount > 0 && (collapsed ? (
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
@@ -223,7 +226,7 @@ function Sidebar({ collapsed, session, onLogout, onToggleCollapse, onNavigate }:
                 </button>
               </TooltipTrigger>
               <TooltipContent side="right" className="bg-pine-950 text-caption text-white">
-                {PENDING_REVIEW_COUNT} 条内容待人工审核
+                {pendingReviewCount} 条内容待人工审核
               </TooltipContent>
             </Tooltip>
           ) : (
@@ -234,10 +237,10 @@ function Sidebar({ collapsed, session, onLogout, onToggleCollapse, onNavigate }:
             >
               <ShieldCheck size={16} className="shrink-0 text-amber-500" />
               <span className="min-w-0 flex-1 text-caption leading-4 text-[#9DB3A6]">
-                <span className="font-semibold text-amber-400">{PENDING_REVIEW_COUNT}</span> 条内容待人工审核
+                <span className="font-semibold text-amber-400">{pendingReviewCount}</span> 条内容待人工审核
               </span>
             </button>
-          )}
+          ))}
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -309,17 +312,17 @@ const NOTIFICATION_ICON: Record<NotificationKind, LucideIcon> = {
 
 interface TopbarProps {
   session: WorkspaceSession
+  notifications: NotificationsState
   onLogout: () => void
   onOpenCommand: () => void
   onOpenMobileNav: () => void
 }
 
-function Topbar({ session, onLogout, onOpenCommand, onOpenMobileNav }: TopbarProps) {
+function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileNav }: TopbarProps) {
   const location = useLocation()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const meta = pageMeta(location.pathname)
-  const notifications = useNotifications()
 
   return (
     <header
@@ -376,12 +379,14 @@ function Topbar({ session, onLogout, onOpenCommand, onOpenMobileNav }: TopbarPro
           type="button"
           onClick={() => navigate('/agents')}
           className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-sand-600 transition-colors duration-fast hover:bg-sand-100"
-          aria-label={`${PENDING_REVIEW_COUNT} 条内容待人工审核`}
+          aria-label={notifications.pendingReviewCount > 0 ? `${notifications.pendingReviewCount} 条内容待人工审核` : 'AI Agent 审核队列'}
         >
           <ShieldCheck size={17} />
-          <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[9px] font-semibold text-pine-950">
-            {PENDING_REVIEW_COUNT}
-          </span>
+          {notifications.pendingReviewCount > 0 && (
+            <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[9px] font-semibold text-pine-950">
+              {notifications.pendingReviewCount}
+            </span>
+          )}
         </button>
 
         <DropdownMenu>
@@ -509,7 +514,9 @@ function Topbar({ session, onLogout, onOpenCommand, onOpenMobileNav }: TopbarPro
 export default function AppLayout() {
   const navigate = useNavigate()
   const location = useLocation()
-  const [session, setSessionState] = useState(() => getSession())
+  // 响应式会话：setSession/clearSession（含 /me 刷新与登出）后所有订阅组件自动重渲染。
+  const session = useWorkspaceSession()
+  const notifications = useNotifications()
   const [collapsed, setCollapsed] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -523,11 +530,7 @@ export default function AppLayout() {
         const response = await fetch('/api/v1/me', { credentials: 'include', headers: { Accept: 'application/json' } })
         if (!response.ok) return
         const me = await response.json() as MeSnapshot
-        const next = sessionFromMe(me)
-        if (!cancelled) {
-          setSession(next)
-          setSessionState(next)
-        }
+        if (!cancelled) setSession(sessionFromMe(me))
       } catch {
         // 网络波动时沿用本地会话。
       }
@@ -570,14 +573,14 @@ export default function AppLayout() {
           collapsed ? 'md:w-[68px]' : 'md:w-[232px]',
         )}
       >
-        <Sidebar session={session} collapsed={collapsed} onLogout={() => void logout()} onToggleCollapse={() => setCollapsed((v) => !v)} />
+        <Sidebar session={session} collapsed={collapsed} pendingReviewCount={notifications.pendingReviewCount} onLogout={() => void logout()} onToggleCollapse={() => setCollapsed((v) => !v)} />
       </aside>
 
       {/* 移动端抽屉导航 */}
       <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
         <SheetContent side="left" className="w-[260px] gap-0 border-0 bg-pine-950 p-0 text-[#E9F0EA]">
           <SheetTitle className="sr-only">导航菜单</SheetTitle>
-          <Sidebar session={session} collapsed={false} onLogout={() => void logout()} onNavigate={() => setMobileNavOpen(false)} />
+          <Sidebar session={session} collapsed={false} pendingReviewCount={notifications.pendingReviewCount} onLogout={() => void logout()} onNavigate={() => setMobileNavOpen(false)} />
         </SheetContent>
       </Sheet>
 
@@ -587,7 +590,7 @@ export default function AppLayout() {
           collapsed ? 'md:pl-[68px]' : 'md:pl-[232px]',
         )}
       >
-        <Topbar session={session} onLogout={() => void logout()} onOpenCommand={() => setCommandOpen(true)} onOpenMobileNav={() => setMobileNavOpen(true)} />
+        <Topbar session={session} notifications={notifications} onLogout={() => void logout()} onOpenCommand={() => setCommandOpen(true)} onOpenMobileNav={() => setMobileNavOpen(true)} />
         <main className="flex-1 px-4 py-6 md:px-6 min-[1440px]:px-8">
           <div className="mx-auto w-full max-w-[1440px]">
             <Outlet />

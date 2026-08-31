@@ -12,6 +12,8 @@ export interface NotificationsState {
   loading: boolean
   items: NotificationItem[]
   unreadCount: number
+  /** 待人工审核的活动数（= 草稿活动，与触达活动页「待审核」同源）。 */
+  pendingReviewCount: number
   /** 三源是否全部失败（用于展示轻错误提示）。 */
   error: boolean
 }
@@ -21,6 +23,7 @@ export function useNotifications(): NotificationsState {
     loading: true,
     items: [],
     unreadCount: 0,
+    pendingReviewCount: 0,
     error: false,
   })
   const mountedRef = useRef(true)
@@ -50,7 +53,9 @@ export function useNotifications(): NotificationsState {
         leads: leads.data,
       })
       const allFailed = !conversations.ok && !campaigns.ok && !leads.ok
-      setState({ loading: false, items, unreadCount, error: allFailed })
+      // 待审核 = 草稿状态的活动数；接口已按 actor 归属隔离,成员只统计自己的。
+      const pendingReviewCount = campaigns.data.filter((campaign) => campaign.status === "draft").length
+      setState({ loading: false, items, unreadCount, pendingReviewCount, error: allFailed })
     })()
     return () => {
       mountedRef.current = false

@@ -56,6 +56,9 @@ export interface Lead {
   nextReview: string
   intentProducts: readonly string[]
   campaign?: string
+  /** 线索归属（被分配的 WorkspaceMember）；未分配时为空。 */
+  ownerMemberId?: string
+  ownerName?: string
   timeline: readonly TimelineNode[]
   aiInsight: string
   dealProbability: number

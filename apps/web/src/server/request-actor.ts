@@ -4,6 +4,8 @@ export interface RequestActor {
   tenantId: string
   userId: string
   role: "admin" | "sales" | "viewer"
+  /** Canonical permission keys from /me. Optional: legacy call sites/tests omit it. */
+  permissions?: readonly string[]
 }
 
 export interface ActorResolver {
@@ -43,6 +45,7 @@ export function createAuthenticatedActorResolver(
         tenantId: current.tenant.id,
         userId: current.user.id,
         role,
+        permissions: current.permissions,
       }
     },
   }
@@ -60,6 +63,7 @@ export function tenantAutomationActor(tenantId: string): RequestActor {
     tenantId: normalized,
     userId: "system:inbox-automation",
     role: "sales",
+    permissions: ["inbox.read", "inbox.manage"],
   }
 }
 
@@ -77,6 +81,25 @@ export function developmentActorFromEnv(env: DevelopmentActorEnv): RequestActor 
 export function hasInboxReplyRole(actor: RequestActor): boolean {
   return actor.role === "admin" || actor.role === "sales"
 }
+
+/**
+ * Permission gate for web embedded endpoints. Admins hold everything; other
+ * actors are checked against the canonical permission keys carried from /me.
+ * Actors without a permissions array (legacy tests, dev resolver) fall back to
+ * role: sales passes business keys, viewer passes nothing.
+ */
+export function actorCan(actor: RequestActor, permission: string): boolean {
+  // Legacy/test actors without a role predate the permission model; production
+  // actors always carry one (resolveRequestActorRole never returns undefined).
+  if (!actor.role || actor.role === "admin") return true
+  if (actor.permissions) return actor.permissions.includes(permission)
+  return actor.role === "sales" && !ADMIN_ONLY_PERMISSIONS.has(permission)
+}
+
+const ADMIN_ONLY_PERMISSIONS = new Set([
+  "member.read", "member.manage", "role.read", "role.manage",
+  "integration.read", "integration.manage", "audit.read",
+])
 
 function resolveRequestActorRole(
   roles: readonly string[],

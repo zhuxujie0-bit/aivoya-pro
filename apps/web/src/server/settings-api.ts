@@ -36,6 +36,11 @@ export async function handleSettingsApiRequest(
 
   const { actor, prisma } = context
 
+  // Tenant automation settings are admin-only (合规与安全 section of 系统设置).
+  if (actor.role !== "admin") {
+    return errorResponse("forbidden", "仅管理员可访问自动化设置。", false, 403)
+  }
+
   if (request.method === "GET") {
     const stored = await getFeatureFlag(actor.tenantId, INBOX_AUTONOMOUS_REPLY_FLAG, prisma)
     return jsonResponse({ ok: true, inboxAutonomousReply: stored ?? false })

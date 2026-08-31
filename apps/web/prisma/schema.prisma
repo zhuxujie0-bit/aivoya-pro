@@ -391,10 +391,14 @@ model Campaign {
   templateVersionId String?
   channelAccountId  String?
   stats             Json?
+  // Canonical User.id of the creator. Members only see their own campaigns; NULL
+  // (all pre-RBAC rows) means admin-only visibility.
+  createdByUserId   String?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
   @@index([tenantId, status])
+  @@index([tenantId, createdByUserId])
 }
 
 model CampaignAudience {

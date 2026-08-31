@@ -1,7 +1,7 @@
 import type { LiveConversationRecord } from "./inbound-email-prisma-repository"
 import type { GenerateConversationDraftResult } from "./inbound-email-draft"
 import type { EmailSyncSummary } from "./inbound-email-sync"
-import { hasInboxReplyRole, type RequestActor } from "./request-actor"
+import { actorCan, hasInboxReplyRole, type RequestActor } from "./request-actor"
 import { projectFilteredEmailPage, projectQueuedRestore } from "../lib/filter-log-contract"
 import {
   EmailClassificationRepositoryError,
@@ -155,6 +155,10 @@ export async function handleInboundEmailApiRequest(
       return json({ ok: true, status: context.getStatus() })
     }
     if (pathname === "/api/v1/conversations" && request.method === "GET") {
+      // Function gate: the unified inbox requires the inbox.read grant.
+      if (!actorCan(context.actor, "inbox.read")) {
+        return apiError(403, "forbidden", "当前账号无统一回复权限。")
+      }
       const category = liveConversationCategory(url.searchParams.get("category"))
       if (!category) return apiError(400, "invalid_category", "不支持该邮件分类。")
       const [conversations, counts] = await Promise.all([

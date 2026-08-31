@@ -43,6 +43,7 @@ import {
 import type { ChannelAccountRecord } from "./email-service"
 import type { WhatsAppConversationReplyRepository } from "./conversation-transport"
 import {
+  actorCan,
   createDevelopmentActorResolver,
   tenantAutomationActor,
   type ActorResolver,
@@ -354,6 +355,33 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
             : Promise.resolve({ status: "unavailable" }),
         })
       }
+      // Admin-only: channel-account management backs the API 集成 section of 系统设置.
+      if (pathname === "/api/v1/channel-accounts" || pathname.startsWith("/api/v1/channel-accounts/")) {
+        const accountActor = await actorResolver.resolve(request)
+        if (accountActor.role !== "admin") {
+          return guardError(403, "forbidden", "仅管理员可管理邮箱连接。")
+        }
+      }
+      // Campaign send-now: requires the campaign.manage grant, and non-admins may
+      // only send campaigns they created (404 keeps existence unleaked).
+      const sendNowMatch = pathname.match(/^\/api\/v1\/campaigns\/([^/]+)\/send-now$/)
+      if (sendNowMatch && request.method === "POST") {
+        const sendActor = await actorResolver.resolve(request)
+        if (!actorCan(sendActor, "campaign.manage")) {
+          return guardError(403, "forbidden", "当前账号无触达活动权限。")
+        }
+        if (sendActor.role !== "admin" && sendActor.userId) {
+          const owned = await prisma.campaign.findFirst({
+            where: {
+              tenantId: sendActor.tenantId,
+              id: decodeURIComponent(sendNowMatch[1]!),
+              createdByUserId: sendActor.userId,
+            },
+            select: { id: true },
+          })
+          if (!owned) return guardError(404, "record_not_found", "触达活动不存在。")
+        }
+      }
       const actor = /^\/api\/v1\/conversations\/[^/]+\/reply$/.test(pathname)
         ? replyActor ?? await actorResolver.resolve(request)
         : undefined
@@ -452,6 +480,14 @@ export function isEmailApiPath(pathname: string): boolean {
 function parseInterval(value: string | undefined): number {
   const seconds = Number.parseInt(value ?? "60", 10)
   return Number.isFinite(seconds) && seconds >= 5 ? seconds * 1000 : 60_000
+}
+
+// Guard rejection for the email HTTP surface, matching email-api's error shape.
+function guardError(status: number, category: string, message: string): Response {
+  return new Response(JSON.stringify({ ok: false, error: { category, message, retryable: false } }), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  })
 }
 
 // Outbound sends stamp a Message-ID of the form <aivoya-{campaignId}-{leadId}@local>
