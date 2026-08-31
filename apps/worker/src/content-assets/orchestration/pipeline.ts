@@ -268,6 +268,24 @@ async function runImageStage(
         await findArtifact(dependencies, execution, 'product-profile'),
         'product profile',
       )
+      // Identity closure gate: the generated image is what actually gets attached and sent, so it
+      // must depict the product the workflow identified. A vision hallucination in the EVIDENCE
+      // stage (or an image-gen fallback drifting to a different source) otherwise ships a mismatched
+      // photo (e.g. a bag under a "security camera" profile). Verify before persisting so a clear
+      // mismatch fails IMAGE_GENERATION with no orphaned artifact; an unavailable/unsure verifier is
+      // fail-open (INCONCLUSIVE) to avoid blocking the whole line on a transient vision outage.
+      const verdict = await dependencies.imageConsistency.verify({
+        imageBytes: image.bytes,
+        mimeType: image.mimeType,
+        productName: review.productProfile.productName.state === 'OBSERVED'
+          ? review.productProfile.productName.value : '',
+        category: review.productProfile.category.state === 'OBSERVED'
+          ? review.productProfile.category.value : '',
+        signal,
+      })
+      if (verdict.decision === 'INCONSISTENT') {
+        throw new ContentAssetPipelineExecutionError('CONTENT_ASSET_IMAGE_PROFILE_INCONSISTENT', false)
+      }
       const artifact = await writeBinaryArtifact(dependencies, execution, {
         artifactKey: 'generated-image',
         kind: 'GENERATED_IMAGE',

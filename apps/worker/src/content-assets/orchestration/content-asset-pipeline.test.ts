@@ -192,6 +192,7 @@ function setup(options: {
   failGeneratedImageWriteOnce?: boolean
   failCheckpointReadStepOnce?: ContentAssetWorkflowCheckpointStep
   failGeneratedImageReadOnce?: boolean
+  imageConsistencyDecision?: 'CONSISTENT' | 'INCONSISTENT' | 'INCONCLUSIVE'
 } = {}) {
   const input = pipelineInput(options.uploadCount ?? 5)
   const objects = new MemoryObjects()
@@ -203,7 +204,7 @@ function setup(options: {
   for (const candidate of input.uploads) objects.values.set(candidate.inputArtifact.objectKey, Uint8Array.of(1, 2, 3))
   const persistence = new MemoryPersistence(input.uploads.map(({ inputArtifact }) => inputArtifact))
   persistence.failGetCheckpointStepOnce = options.failCheckpointReadStepOnce
-  const calls = { vision: 0, image: 0, copy: 0, pdf: 0 }
+  const calls = { vision: 0, image: 0, copy: 0, pdf: 0, consistency: 0 }
   const imageReferenceOrder: string[] = []
   let pdfFailures = options.pdfFailures ?? 0
   const vision = paidProvider(identity('vision', 'vision-model', 'vision/1', 'b'), {
@@ -246,6 +247,12 @@ function setup(options: {
     })),
     vision,
     imageGeneration: image,
+    imageConsistency: {
+      async verify() {
+        calls.consistency += 1
+        return { decision: options.imageConsistencyDecision ?? 'CONSISTENT', observed: 'observed-object' }
+      },
+    },
     regionalCopy: copy,
     persistence,
     objects,
@@ -270,7 +277,7 @@ describe('canonical content asset pipeline', () => {
       status: 'FAILED', failedStage: 'EVIDENCE',
       errorCode: 'CONTENT_ASSET_OBJECT_READ_FAILED', retryable: true,
     })
-    expect(fixture.calls).toEqual({ vision: 0, image: 0, copy: 0, pdf: 0 })
+    expect(fixture.calls).toEqual({ vision: 0, image: 0, copy: 0, pdf: 0, consistency: 0 })
   })
 
   test('recovers an image object-write transient from WAITING_PROVIDER without resubmitting', async () => {
@@ -393,7 +400,7 @@ describe('canonical content asset pipeline', () => {
       providerRequestKeyHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
       providerOperationId: 'aivo-operation-1',
     })
-    expect(fixture.calls).toEqual({ vision: 1, image: 1, copy: 2, pdf: 2 })
+    expect(fixture.calls).toEqual({ vision: 1, image: 1, copy: 2, pdf: 2, consistency: 1 })
   })
 
   test('uses one canonical upload order for fingerprinted image references and generated-image HTML closure', async () => {
@@ -423,6 +430,33 @@ describe('canonical content asset pipeline', () => {
       status: 'FAILED', failedStage: 'BROCHURE_SPEC_ZH_CN', retryable: false,
     })
     expect(fixture.persistence.artifacts.some(({ kind }) => kind === 'BROCHURE_SPEC')).toBe(false)
+  })
+
+  test('blocks a generated image that does not depict the identified product', async () => {
+    const fixture = setup({ imageConsistencyDecision: 'INCONSISTENT' })
+
+    const result = await createContentAssetPipeline(fixture.dependencies).run(fixture.input)
+
+    expect(result).toMatchObject({
+      status: 'FAILED',
+      failedStage: 'IMAGE_GENERATION',
+      errorCode: 'CONTENT_ASSET_IMAGE_PROFILE_INCONSISTENT',
+      retryable: false,
+    })
+    expect(fixture.calls.consistency).toBe(1)
+    expect(fixture.calls.copy).toBe(0)
+    expect(fixture.calls.pdf).toBe(0)
+    expect(fixture.persistence.artifacts.some(({ kind }) => kind === 'GENERATED_IMAGE')).toBe(false)
+  })
+
+  test('does not block the line when the consistency verdict is inconclusive', async () => {
+    const fixture = setup({ imageConsistencyDecision: 'INCONCLUSIVE' })
+
+    const result = await createContentAssetPipeline(fixture.dependencies).run(fixture.input)
+
+    expect(result.status).toBe('SUCCEEDED')
+    expect(fixture.calls.consistency).toBe(1)
+    expect(fixture.persistence.artifacts.some(({ kind }) => kind === 'GENERATED_IMAGE')).toBe(true)
   })
 
   test('retries a deterministic PDF failure from its checkpoint without invoking paid providers again', async () => {

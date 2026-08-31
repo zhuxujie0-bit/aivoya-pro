@@ -8,6 +8,7 @@ import { createContentAssetObjectStore } from './object-store.js'
 import { createContentAssetPersistence } from './persistence.js'
 import { createPuppeteerPdfRenderer, type PuppeteerPdfRenderer } from './pdf-renderer.js'
 import {
+  createContentAssetImageConsistencyProvider,
   createContentAssetImageGenerationPort,
   createContentAssetRegionalCopyPort,
   createContentAssetVisionProvider,
@@ -40,6 +41,7 @@ export function createContentAssetWorkflowProcessor(
     admission,
     vision: createContentAssetVisionProvider(),
     imageGeneration: createContentAssetImageGenerationPort(),
+    imageConsistency: createContentAssetImageConsistencyProvider(),
     regionalCopy: createContentAssetRegionalCopyPort('content-asset-runtime'),
     persistence,
     objects,

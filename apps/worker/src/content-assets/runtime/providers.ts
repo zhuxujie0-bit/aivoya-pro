@@ -14,6 +14,8 @@ import {
   type RegionalCopyModelPortFactory,
 } from '../orchestration/adapters.js'
 import type {
+  ContentAssetImageConsistencyPort,
+  ContentAssetImageConsistencyVerdict,
   ContentAssetImageGenerationPort,
   ContentAssetProviderIdentity,
   ContentAssetRegionalCopyPort,
@@ -286,6 +288,41 @@ export function createContentAssetImageGenerationPort(): ContentAssetImageGenera
       promptFingerprint: sha256hex(IMAGE_PROMPT),
     },
   })
+}
+
+// ---------------------------------------------------------------------------
+// Image ↔ product-profile consistency verifier
+// ---------------------------------------------------------------------------
+
+/**
+ * Confirms a generated product image actually depicts the identified product before it can be
+ * persisted (and later attached to customer emails). Uses a vision chat call: on a confident "no"
+ * it returns INCONSISTENT so the pipeline blocks the stage; when the model is unavailable or its
+ * answer is unparseable it returns INCONCLUSIVE (fail-open) so a transient outage never blocks the
+ * whole line. Only a clear, model-asserted mismatch stops a workflow.
+ */
+export function createContentAssetImageConsistencyProvider(): ContentAssetImageConsistencyPort {
+  return {
+    async verify(input): Promise<ContentAssetImageConsistencyVerdict> {
+      const analysis = await openaiChatJson(
+        'You verify whether a product photo depicts a stated product. Compare the image to the '
+        + 'claimed product name and category. Reply as strict JSON with keys consistent (boolean: '
+        + 'true only if the image plausibly shows that product) and observed (string: what the image '
+        + 'actually shows). Judge by the visible object, ignoring background and styling.',
+        `Claimed product name: ${input.productName}. Claimed category: ${input.category}. `
+        + 'Does the image depict this product?',
+        [{ mimeType: input.mimeType, bytes: input.imageBytes }],
+      )
+      if (!analysis || typeof analysis.consistent !== 'boolean') {
+        console.error('[ca-consistency] inconclusive', JSON.stringify(analysis)?.slice(0, 120))
+        return { decision: 'INCONCLUSIVE', observed: pickString(analysis?.observed) ?? '' }
+      }
+      const observed = pickString(analysis.observed) ?? ''
+      if (analysis.consistent) return { decision: 'CONSISTENT', observed }
+      console.error('[ca-consistency] INCONSISTENT claimed', input.productName, 'observed', observed)
+      return { decision: 'INCONSISTENT', observed }
+    },
+  }
 }
 
 // ---------------------------------------------------------------------------
