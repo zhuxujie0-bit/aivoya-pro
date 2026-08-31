@@ -70,7 +70,13 @@ export function DirectSearch({
         void thumbnailDataUrl
         return image
       }),
-      confirmedFields: ['company_roles', 'market', 'target_count', 'channels'],
+      // 服务端 generate 会按 executableDraftIssues 校验「已确认」字段：
+      // 地图模式缺 radius、图片模式缺 image 都会被判 SEARCH_DRAFT_INCOMPLETE。
+      confirmedFields: [
+        'company_roles', 'market', 'target_count', 'channels',
+        ...(mode === 'maps' ? ['radius' as const] : []),
+        ...(mode === 'image' ? ['image' as const] : []),
+      ],
     }
     try {
       const plan = SearchPlanSchema.parse(await bridge.planner.generate({ draft, planId }))
