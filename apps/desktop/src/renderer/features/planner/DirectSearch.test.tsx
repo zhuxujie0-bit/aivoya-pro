@@ -29,7 +29,8 @@ describe('DirectSearch', () => {
   })
 
   it('starts a google_search collection from a keyword', async () => {
-    const generate = vi.fn(async () => ({
+    type PlannerGenerateInput = Parameters<AivoyaDesktopBridge['planner']['generate']>[0]
+    const generate = vi.fn(async (_input: PlannerGenerateInput) => ({
       id: '10000000-0000-4000-8000-000000000010',
       originalInput: 'stainless steel fasteners',
       translatedIntent: 'stainless steel fasteners',
@@ -57,7 +58,7 @@ describe('DirectSearch', () => {
     await user.click(screen.getByRole('button', { name: /开始采集/ }))
 
     expect(generate).toHaveBeenCalledOnce()
-    const draft = (generate.mock.calls[0] as [{ draft: { channels: string[]; location: { mode: string } } }])[0].draft
+    const draft = generate.mock.calls[0][0].draft
     expect(draft.channels).toEqual(['google_search'])
     expect(draft.location.mode).toBe('global')
     expect(onPlan).toHaveBeenCalledOnce()

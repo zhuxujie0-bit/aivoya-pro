@@ -1,0 +1,67 @@
+name: Pull request smoke
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aivoya-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      DATABASE_URL: 'postgresql://ci:ci@127.0.0.1:5432/ci_offline'
+      DATABASE_DIRECT_URL: 'postgresql://ci:ci@127.0.0.1:5432/ci_offline'
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Set up npm 11
+        run: npm install --global npm@11.17.0
+
+      - name: Install application dependencies
+        run: npm ci --include=dev
+
+      - name: Build shared workspace declarations
+        run: node scripts/build-shared-workspaces.mjs
+
+      - name: Generate web Prisma client
+        run: npm run db:generate --workspace @aivoya/web
+
+      - name: Check pull request diff
+        run: |
+          set -euo pipefail
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
+          git diff --check "$BASE_SHA...HEAD"
+
+      - name: Verify pull request workflow contract
+        run: node --test scripts/build-shared-workspaces.test.mjs scripts/pull-request-smoke.test.mjs
+
+      - name: Type-check all workspaces
+        run: npm run typecheck
+
+      - name: Test desktop planner boundary
+        run: npm test --workspace @aivoya/desktop -- src/renderer/features/planner/DirectSearch.test.tsx
+
+      - name: Test provider SDK boundary
+        run: npm test --workspace @aivoya/provider-sdk -- src/llm/llm-provider.test.ts
