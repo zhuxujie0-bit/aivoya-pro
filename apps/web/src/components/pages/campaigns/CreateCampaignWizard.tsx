@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
-  Check, Database, FileUp, Loader2, RefreshCw, Radar, ShieldCheck, Sparkles, Users,
+  Check, Database, FileUp, LayoutTemplate, Loader2, RefreshCw, Radar, ShieldCheck, Sparkles, Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -22,6 +22,7 @@ import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { cn } from '@/lib/utils'
 import { RhythmTimeline } from './RhythmTimeline'
 import { useAudienceLeads } from './useAudienceLeads'
+import { saveOutreachTemplate, type OutreachTemplate, type TemplateAuthScope } from '@/lib/campaigns/templates'
 import type { RhythmStep } from './data'
 
 /* ============================== 步骤配置 ============================== */
@@ -57,9 +58,11 @@ interface CreateCampaignWizardProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onCreated: () => void
+  /** 「模板库」选中的预设：打开向导时带入渠道 + 节奏 + 角色 + 语气 + 授权范围。 */
+  preset?: OutreachTemplate | null
 }
 
-export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCampaignWizardProps) {
+export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset }: CreateCampaignWizardProps) {
   const [step, setStep] = useState(0)
   const [source, setSource] = useState('pool')
   const [channels, setChannels] = useState<Outbound[]>(['email', 'linkedin'])
@@ -73,6 +76,20 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
   const [tzOptimize, setTzOptimize] = useState(true)
   const [authScope, setAuthScope] = useState('batch')
   const [submitting, setSubmitting] = useState(false)
+  const [templateName, setTemplateName] = useState('')
+
+  // 「模板库」带入预设：打开向导且携带 preset 时，套用其渠道 / 节奏 / 角色 / 语气 / 授权范围。
+  // 复制对象，避免与内置常量共享引用被后续编辑改动。
+  useEffect(() => {
+    if (!open || !preset) return
+    setChannels(preset.channels.length > 0 ? [...preset.channels] : ['email'])
+    setRhythm(preset.rhythm.map((s) => ({ ...s })))
+    setRole(preset.role)
+    setTone(preset.tone)
+    setAuthScope(preset.authScope)
+    setPreviews({})
+    setStep(0)
+  }, [open, preset])
 
   // 受众：真实线索池
   const { loading: leadsLoading, error: leadsError, leads } = useAudienceLeads(open && source === 'pool')
@@ -242,23 +259,94 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
     })
   }
 
+  /** 逐节点换渠道：更新该节点渠道并按位置刷新默认标签（首节点=首轮，其余=跟进）。 */
+  const channelStepLabel = (ch: Outbound, index: number) =>
+    index === 0 ? `${CHANNEL_MAP[ch].label} 首轮` : `${CHANNEL_MAP[ch].label} 跟进`
+
+  const onNodeChannelChange = (index: number, ch: Outbound) => {
+    setRhythm((prev) => prev.map((s, i) => (i === index ? { ...s, channel: ch, label: channelStepLabel(ch, i) } : s)))
+  }
+
+  /** 另存为授权模板：以节奏节点渠道为准落库，供「模板库」一键复用。 */
+  const saveAsTemplate = () => {
+    const name = templateName.trim()
+    if (!name) return
+    const rhythmChannels = Array.from(
+      new Set(rhythm.map((s) => s.channel).filter((c): c is Outbound => c !== 'landing')),
+    )
+    saveOutreachTemplate({
+      name,
+      channels: rhythmChannels.length > 0 ? rhythmChannels : channels,
+      rhythm: rhythm.map((s) => ({ ...s })),
+      role,
+      tone,
+      authScope: (authScope === 'template' ? 'template' : 'batch') as TemplateAuthScope,
+    })
+    setTemplateName('')
+    toast.success('已保存为授权模板', { description: `「${name}」已加入模板库，可在模板库一键复用。` })
+  }
+
   const submit = async () => {
     setSubmitting(true)
     try {
       const name = `${productName} · ${role}触达`
-      // 主渠道取所选渠道的首项，默认 email
-      const primaryChannel: Outbound = channels[0] ?? 'email'
-      // 由发送节奏节点生成投放步骤；已生成的真实预览按渠道填入，未生成的渠道留空——绝不虚构文案。
-      const steps = rhythm.map((s, i) => {
-        const dayOffset = Number(String(s.day).replace(/^D/, '')) || 0
-        const preview = previews[s.channel as Outbound]
-        return {
-          position: i,
-          dayOffset,
-          subject: s.channel === 'email' ? preview?.subject ?? '' : '',
-          body: preview?.body ?? '',
+      // 主渠道取节奏首节点渠道，回退到所选渠道首项。
+      const primaryChannel: Outbound = rhythm[0]?.channel as Outbound ?? channels[0] ?? 'email'
+
+      // 逐节点生成「差异化」真实文案：每个触点按其在节奏中的序号（首轮/跟进/收尾）
+      // 生成不同内容——不再让多个节点复用同一份预览。首节点若已有对应渠道的预览则复用，
+      // 省一次调用；生成失败的节点留空并在稍后剔除，绝不虚构文案。
+      const lead = selectedLeads[0]
+      let droppedSteps = 0
+      let steps: Array<{ position: number; dayOffset: number; subject: string; body: string }> = []
+      if (lead) {
+        const productInput = {
+          productName,
+          summary: selectedAnalyzed?.summary,
+          knowledge: selectedAnalyzed?.knowledge,
         }
-      })
+        const leadInput = {
+          company: lead.company,
+          contactName: lead.contactName || undefined,
+          contactTitle: lead.contactTitle || undefined,
+          country: lead.country || undefined,
+          website: lead.website || undefined,
+        }
+        const generated = await Promise.all(
+          rhythm.map(async (s, i) => {
+            const channel = s.channel as Outbound
+            // 首节点复用 step-2 已生成的对应渠道预览（首轮示例），避免重复调用。
+            if (i === 0) {
+              const pv = previews[channel]
+              if (pv) return { subject: pv.subject, body: pv.body }
+            }
+            const res = await generateCampaignContent({
+              product: productInput,
+              lead: leadInput,
+              channel: channel as CampaignContentChannel,
+              role,
+              tone,
+              sequenceIndex: i,
+              totalSteps: rhythm.length,
+            })
+            return res.ok ? { subject: res.subject, body: res.body } : { subject: undefined, body: '' }
+          }),
+        )
+        // 落为投放步骤；剔除生成失败（空 body）的节点并按顺序重排 position。
+        steps = rhythm
+          .map((s, i) => {
+            const dayOffset = Number(String(s.day).replace(/^D/, '')) || 0
+            const g = generated[i]
+            return {
+              dayOffset,
+              subject: s.channel === 'email' ? g?.subject ?? '' : '',
+              body: g?.body ?? '',
+            }
+          })
+          .filter((step) => step.body.trim().length > 0)
+          .map((step, position) => ({ position, ...step }))
+        droppedSteps = rhythm.length - steps.length
+      }
 
       const leadIds = Array.from(selectedIds)
       const result = await createCampaign({ name, channel: primaryChannel, steps, leadIds })
@@ -269,6 +357,12 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
         })
         setSubmitting(false)
         return
+      }
+
+      if (droppedSteps > 0) {
+        toast.warning(`${droppedSteps} 个触达节点内容未生成成功`, {
+          description: '这些节点已跳过（不虚构文案），其余节点内容已按触点差异化生成。',
+        })
       }
 
       // 关键闭环：把首轮内容落为可授权记录（Conversation + pending-approval Message），
@@ -560,7 +654,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
                       <Select value={role} onValueChange={setRole}>
                         <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {['采购负责人', '工程主管', '企业高管'].map((r) => (
+                          {['采购负责人', '企业高管'].map((r) => (
                             <SelectItem key={r} value={r}>{r}</SelectItem>
                           ))}
                         </SelectContent>
@@ -658,7 +752,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
                 <div className="space-y-5">
                   <div className="rounded-md border border-sand-200 p-4">
                     <p className="mb-3 text-body-sm font-medium text-sand-900">触达节点编排（间隔天数可调，节点可增删）</p>
-                    <RhythmTimeline steps={rhythm} editable onWaitChange={onWaitChange} onRemove={onRemove} onAdd={onAdd} />
+                    <RhythmTimeline steps={rhythm} editable onWaitChange={onWaitChange} onRemove={onRemove} onAdd={onAdd} onChannelChange={onNodeChannelChange} />
                   </div>
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                     <div className="rounded-md border border-sand-200 px-4 py-3">
@@ -724,6 +818,32 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated }: CreateCa
                         </label>
                       ))}
                     </RadioGroup>
+                  </div>
+
+                  <div className="rounded-md border border-sand-200 p-4">
+                    <p className="mb-1 flex items-center gap-2 text-body-sm font-medium text-sand-900">
+                      <LayoutTemplate size={14} className="text-pine-600" />
+                      另存为授权模板
+                    </p>
+                    <p className="mb-3 text-caption text-sand-500">
+                      保存当前渠道、节奏、目标角色、语气与授权范围，下次可在「模板库」一键复用。
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Input
+                        value={templateName}
+                        onChange={(e) => setTemplateName(e.target.value)}
+                        placeholder="模板名称，如「汽配-高管-三邮」"
+                        className="h-9 flex-1"
+                      />
+                      <Button
+                        variant="outline"
+                        className="cursor-pointer whitespace-nowrap"
+                        disabled={!templateName.trim()}
+                        onClick={saveAsTemplate}
+                      >
+                        保存模板
+                      </Button>
+                    </div>
                   </div>
 
                   <div className="rounded-md bg-sand-50 px-4 py-3">

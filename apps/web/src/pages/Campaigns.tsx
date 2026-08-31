@@ -17,7 +17,8 @@ import { RESULT_PROFILES } from '@/components/pages/search/data'
 import { getBuyerCampaignHandoffs, removeBuyerCampaignHandoff, type BuyerCampaignHandoff } from '@/lib/buyer-intelligence'
 import { sendCampaignEmailNow, type EmailRecipientInput } from '@/lib/email/client'
 import { listCampaigns, type CampaignDto } from '@/lib/campaigns/client'
-import type { ChannelKey } from '@/data/mock'
+import { getOutreachTemplates, removeOutreachTemplate, type OutreachTemplate } from '@/lib/campaigns/templates'
+import { CHANNEL_MAP, type ChannelKey } from '@/data/mock'
 
 /** 后端活动状态 → 卡片视图状态。draft 视为待审核（review），running 视为进行中（active）。 */
 function mapStatus(status: CampaignDto['status']): CampaignCardStatus {
@@ -79,6 +80,8 @@ export default function Campaigns() {
   const navigate = useNavigate()
   const [wizardOpen, setWizardOpen] = useState(false)
   const [templatesOpen, setTemplatesOpen] = useState(false)
+  const [templates, setTemplates] = useState<OutreachTemplate[]>([])
+  const [preset, setPreset] = useState<OutreachTemplate | null>(null)
   const [handoffs, setHandoffs] = useState<BuyerCampaignHandoff[]>(() => getBuyerCampaignHandoffs())
   const [campaigns, setCampaigns] = useState<CampaignDto[]>([])
   const [loading, setLoading] = useState(true)
@@ -150,6 +153,23 @@ export default function Campaigns() {
     toast.success('已从待启动列表移除')
   }
 
+  // 模板库：内置 12 套 + 用户「另存为授权模板」保存的（localStorage）。打开时刷新，
+  // 以便刚在向导保存的模板即时出现。
+  const openTemplates = () => {
+    setTemplates(getOutreachTemplates())
+    setTemplatesOpen(true)
+  }
+  const useTemplate = (template: OutreachTemplate) => {
+    setPreset(template)
+    setTemplatesOpen(false)
+    setWizardOpen(true)
+  }
+  const deleteTemplate = (id: string) => {
+    removeOutreachTemplate(id)
+    setTemplates(getOutreachTemplates())
+    toast.success('已删除该模板')
+  }
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 12 }}
@@ -164,7 +184,7 @@ export default function Campaigns() {
         description={`${activeCount} 个进行中活动 · 累计触达 ${totalSent} · 回复率 ${totalSent > 0 ? replyRate.toFixed(1) + '%' : '—'}`}
         actions={
           <>
-            <Button variant="outline" className="cursor-pointer" onClick={() => setTemplatesOpen(true)}>
+            <Button variant="outline" className="cursor-pointer" onClick={openTemplates}>
               <LayoutTemplate size={15} className="mr-1.5" />
               模板库
             </Button>
@@ -326,7 +346,11 @@ export default function Campaigns() {
       {/* B5 — 创建活动向导 */}
       <CreateCampaignWizard
         open={wizardOpen}
-        onOpenChange={setWizardOpen}
+        preset={preset}
+        onOpenChange={(open) => {
+          setWizardOpen(open)
+          if (!open) setPreset(null)
+        }}
         onCreated={() => {
           toast.success('活动已创建 · 等待 守衡 Agent 预检（约 2 分钟）', { description: '预检通过后将逐批提交人工授权，未授权内容不会外发。' })
           void loadCampaigns()
@@ -347,26 +371,44 @@ export default function Campaigns() {
               <h3 className="text-body font-semibold text-sand-900">节奏模板库</h3>
               <button type="button" className="cursor-pointer rounded-md p-1 text-sand-400 hover:bg-sand-100" onClick={() => setTemplatesOpen(false)}>✕</button>
             </div>
-            <p className="mb-4 text-caption text-sand-500">12 套行业验证的触达节奏,点「使用模板」直接以此新建活动。</p>
+            <p className="mb-4 text-caption text-sand-500">内置 12 套行业验证节奏 + 你保存的授权模板，点「使用模板」即以其渠道 / 节奏 / 角色 / 语气新建活动。</p>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {CAMPAIGN_TEMPLATES.map((t) => (
-                <div key={t.name} className="rounded-lg border border-sand-200 p-3 transition-colors hover:border-pine-400">
-                  <div className="mb-1 flex items-center justify-between">
-                    <span className="text-body-sm font-semibold text-sand-900">{t.name}</span>
-                    <span className="rounded-full bg-pine-50 px-2 py-0.5 text-[11px] text-pine-700">{t.channel}</span>
+              {templates.map((t) => (
+                <div key={t.id} className="rounded-lg border border-sand-200 p-3 transition-colors hover:border-pine-400">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate text-body-sm font-semibold text-sand-900">{t.name}</span>
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${t.builtin ? 'bg-pine-50 text-pine-700' : 'bg-amber-50 text-amber-700'}`}>
+                      {t.builtin ? '内置' : '我的模板'}
+                    </span>
                   </div>
-                  <p className="mb-2 text-caption leading-5 text-sand-600">{t.desc}</p>
-                  <div className="mb-2 flex gap-3 text-[11px] text-sand-500">
-                    <span>{t.steps} 步节奏</span><span>{t.span}</span><span>行业回复率 {t.replyRate}</span>
+                  {t.description && <p className="mb-2 line-clamp-2 text-caption leading-5 text-sand-600">{t.description}</p>}
+                  <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-sand-500">
+                    <span>{t.rhythm.length} 步节奏</span>
+                    <span>·</span>
+                    <span>{t.channels.map((c) => CHANNEL_MAP[c].label).join(' / ')}</span>
+                    <span>·</span>
+                    <span>{t.role}</span>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="w-full cursor-pointer"
-                    onClick={() => { setTemplatesOpen(false); setWizardOpen(true) }}
-                  >
-                    使用模板
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="flex-1 cursor-pointer"
+                      onClick={() => useTemplate(t)}
+                    >
+                      使用模板
+                    </Button>
+                    {!t.builtin && (
+                      <button
+                        type="button"
+                        onClick={() => deleteTemplate(t.id)}
+                        className="shrink-0 cursor-pointer rounded-md border border-sand-200 p-1.5 text-sand-400 transition-colors hover:border-danger/40 hover:text-danger"
+                        title="删除模板"
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -376,22 +418,6 @@ export default function Campaigns() {
     </motion.div>
   )
 }
-
-/** 12 套行业节奏模板(模板库弹窗数据) */
-const CAMPAIGN_TEMPLATES = [
-  { name: '汽配首触三邮', channel: 'Email', steps: 3, span: '14 天', replyRate: '17.8%', desc: '首封价值切入 → 第 4 天案例跟进 → 第 14 天技术资料收尾。' },
-  { name: '领英建立连接', channel: 'LinkedIn', steps: 4, span: '21 天', replyRate: '21.4%', desc: '连接请求 → 行业洞察私信 → 公司页内容 → 正式方案。' },
-  { name: 'WhatsApp 样品跟单', channel: 'WhatsApp', steps: 3, span: '7 天', replyRate: '24.8%', desc: '开场白 → 样品政策 → 产线视频,高频即时。' },
-  { name: 'Tier1 采购委员会', channel: 'Email', steps: 5, span: '30 天', replyRate: '12.6%', desc: '面向多角色的分层内容,覆盖工程师与采购双视角。' },
-  { name: '展会线索激活', channel: 'Email + LinkedIn', steps: 3, span: '10 天', replyRate: '19.2%', desc: '会后 48 小时黄金跟进,展中话题延续。' },
-  { name: '经销商网络拓展', channel: 'WhatsApp', steps: 3, span: '14 天', replyRate: '22.1%', desc: '区域独家政策 + 库存周转卖点,西语本地化。' },
-  { name: '技术认证驱动', channel: 'Email', steps: 4, span: '21 天', replyRate: '16.4%', desc: '以 DIN/IATF 认证为切入,附检测报告与公差链。' },
-  { name: '断供替换方案', channel: 'Email', steps: 3, span: '14 天', replyRate: '18.9%', desc: '双产线冗余 + 交期承诺,直击断供风险痛点。' },
-  { name: '成本优化提案', channel: 'Email', steps: 3, span: '14 天', replyRate: '15.7%', desc: '综合成本对比表 + 降本测算,面向财务型采购。' },
-  { name: '新市场破冰', channel: 'LinkedIn', steps: 4, span: '28 天', replyRate: '13.5%', desc: '目标国行业内容预热,先建认知再谈合作。' },
-  { name: '老客户复购激活', channel: 'Email', steps: 2, span: '7 天', replyRate: '31.2%', desc: '历史订单回顾 + 新品适配建议,短链路高转化。' },
-  { name: '询盘快速响应', channel: 'WhatsApp', steps: 2, span: '3 天', replyRate: '42.5%', desc: '询盘后 24 小时内报价跟进,抢占决策窗口。' },
-] as const
 
 function recipientFromHandoff(handoff: BuyerCampaignHandoff): EmailRecipientInput | null {
   const profile = handoff.buyer.id ? RESULT_PROFILES[handoff.buyer.id] : undefined

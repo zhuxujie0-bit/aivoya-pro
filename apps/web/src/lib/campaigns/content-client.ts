@@ -36,6 +36,10 @@ export interface GenerateCampaignContentInput {
   channel: CampaignContentChannel
   role: string
   tone: string
+  /** 该内容在触达节奏中的触点序号（0=首轮）。用于生成差异化的逐触点文案。 */
+  sequenceIndex?: number
+  /** 节奏总触点数（配合 sequenceIndex 判断是否为收尾触点）。 */
+  totalSteps?: number
 }
 
 export interface CampaignContentSuccess {

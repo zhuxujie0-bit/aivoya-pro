@@ -187,6 +187,13 @@ export interface CampaignRepository {
   approveReview(tenantId: string, messageId: string): Promise<boolean>
   rejectReview(tenantId: string, messageId: string): Promise<boolean>
   /**
+   * Transitions a campaign from "draft" to "running" the first time any of its
+   * review content is authorized, so the card leaves the "等待人工授权" state and
+   * drops out of the 待审核 count. Idempotent + status-guarded: a campaign already
+   * running/paused/done is left untouched (updateMany matches nothing).
+   */
+  promoteToRunningIfDraft(tenantId: string, campaignId: string): Promise<void>
+  /**
    * Resolves the recipient + content for a review message so the approve step
    * can send it. Returns null only when the message does not exist for this
    * tenant. `email` is empty (but the record still returned) when the lead has
@@ -519,6 +526,16 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         data: { status: "manual-review" },
       })
       return result.count > 0
+    },
+
+    async promoteToRunningIfDraft(tenantId, campaignId) {
+      if (!campaignId) return
+      // Status-guarded: only a draft moves to running, so re-approvals and
+      // already-live campaigns are no-ops.
+      await client.campaign.updateMany({
+        where: { tenantId, id: campaignId, status: "draft" },
+        data: { status: "running" },
+      })
     },
 
     async getReviewSendContext(tenantId, messageId) {

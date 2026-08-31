@@ -4,22 +4,27 @@
  */
 import { motion } from 'framer-motion'
 import { Plus, Trash2 } from 'lucide-react'
-import { CHANNEL_MAP } from '@/data/mock'
+import { CHANNEL_MAP, type ChannelKey } from '@/data/mock'
 import { ChannelIcon } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import type { RhythmStep } from './data'
 
+/** 可切换的外发渠道（着陆页不参与节奏编排）。 */
+const SWITCHABLE_CHANNELS: readonly Exclude<ChannelKey, 'landing'>[] = ['email', 'linkedin', 'whatsapp']
+
 interface RhythmTimelineProps {
   steps: readonly RhythmStep[]
-  /** 可编辑（向导内）：间隔输入 + 增删节点 */
+  /** 可编辑（向导内）：间隔输入 + 增删节点 + 逐节点换渠道 */
   editable?: boolean
   onWaitChange?: (index: number, days: number) => void
   onRemove?: (index: number) => void
   onAdd?: () => void
+  /** 逐节点切换渠道（可编辑态）。 */
+  onChannelChange?: (index: number, channel: Exclude<ChannelKey, 'landing'>) => void
   className?: string
 }
 
-export function RhythmTimeline({ steps, editable = false, onWaitChange, onRemove, onAdd, className }: RhythmTimelineProps) {
+export function RhythmTimeline({ steps, editable = false, onWaitChange, onRemove, onAdd, onChannelChange, className }: RhythmTimelineProps) {
   return (
     <div className={cn('overflow-x-auto pb-1', className)}>
       <div className="flex min-w-[640px] items-start">
@@ -58,6 +63,28 @@ export function RhythmTimeline({ steps, editable = false, onWaitChange, onRemove
                 </motion.span>
                 <p className="mt-2 font-mono text-caption font-semibold text-sand-900">{step.day}</p>
                 <p className="text-body-sm font-medium text-sand-800">{step.label}</p>
+                {editable && onChannelChange && (
+                  <div className="mt-1.5 flex items-center gap-1 rounded-full border border-sand-200 bg-white p-0.5 shadow-card">
+                    {SWITCHABLE_CHANNELS.map((ch) => {
+                      const active = step.channel === ch
+                      return (
+                        <button
+                          key={ch}
+                          type="button"
+                          onClick={() => onChannelChange(i, ch)}
+                          title={`切换为${CHANNEL_MAP[ch].label}`}
+                          className={cn(
+                            'flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors duration-fast',
+                            active ? 'text-white' : 'text-sand-400 hover:bg-sand-100 hover:text-sand-600',
+                          )}
+                          style={active ? { backgroundColor: color } : undefined}
+                        >
+                          <ChannelIcon channel={ch} size={12} />
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
                 {step.stat && <p className="mt-0.5 max-w-[132px] text-caption leading-4 text-sand-500">{step.stat}</p>}
                 {step.done && (
                   <span className="mt-1 rounded-full bg-success-bg px-1.5 py-px text-[10px] font-medium text-success">已完成</span>

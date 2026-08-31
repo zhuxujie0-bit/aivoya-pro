@@ -95,6 +95,9 @@ async function handleGenerate(request: Request, context: CampaignContentContext)
 
   const role = stringValue(body.role) ?? "采购负责人"
   const tone = stringValue(body.tone) ?? "正式商务"
+  const sequenceIndex = intValue(body.sequenceIndex) ?? 0
+  const totalSteps = intValue(body.totalSteps) ?? 1
+  const touch = buildTouchGuidance(sequenceIndex, totalSteps)
 
   const product: ProductInput = {
     productName,
@@ -121,7 +124,7 @@ async function handleGenerate(request: Request, context: CampaignContentContext)
     return json({ ok: false, error: { message: "服务器无法访问 OpenAI，请稍后重试。" } }, 502)
   }
 
-  const generated = await runContentGeneration({ product, lead, channel, role, tone, language, apiKey, context })
+  const generated = await runContentGeneration({ product, lead, channel, role, tone, touch, language, apiKey, context })
 
   return json({
     ok: true,
@@ -184,11 +187,12 @@ async function runContentGeneration(input: {
   channel: CampaignChannel
   role: string
   tone: string
+  touch: string
   language: string
   apiKey: string
   context: CampaignContentContext
 }): Promise<GeneratedContent> {
-  const { product, lead, channel, role, tone, language, apiKey, context } = input
+  const { product, lead, channel, role, tone, touch, language, apiKey, context } = input
   const model = stringValue(context.env.OPENAI_MODEL) ?? DEFAULT_OPENAI_MODEL
   // 与其它模块保持一致：OPENAI_BASE_URL 是主机根（https://api.openai.com），
   // /v1 由这里补；若用户已写到 /v1 则不重复拼接（两种写法都兼容）。
@@ -196,7 +200,7 @@ async function runContentGeneration(input: {
   const baseUrl = rawBaseUrl.endsWith("/v1") ? rawBaseUrl : `${rawBaseUrl}/v1`
 
   const system = buildSystemPrompt(channel, language)
-  const userContent = buildUserContent({ product, lead, channel, role, tone, language })
+  const userContent = buildUserContent({ product, lead, channel, role, tone, touch, language })
 
   const first = await callOpenAiJson({ baseUrl, model, apiKey, fetchImpl: context.fetch!, system, userContent })
   let parsed = coerceContent(first, channel)
@@ -246,15 +250,33 @@ function buildSystemPrompt(channel: CampaignChannel, language: string): string {
   ].join("\n")
 }
 
+/**
+ * Per-touch guidance so each node of a multi-step cadence produces DISTINCT
+ * copy instead of repeating the first message. index 0 = cold intro; the last
+ * index = polite close; middle = a fresh-angle follow-up.
+ */
+function buildTouchGuidance(sequenceIndex: number, totalSteps: number): string {
+  const total = Math.max(1, totalSteps)
+  const idx = Math.max(0, Math.min(sequenceIndex, total - 1))
+  if (total <= 1 || idx === 0) {
+    return "This is the FIRST touch (cold intro). Lead with the value proposition and a clear, low-friction call-to-action. Keep it fresh and specific."
+  }
+  if (idx >= total - 1) {
+    return `This is the FINAL follow-up (touch #${idx + 1} of ${total}). Keep it short and polite, acknowledge the earlier messages, and create gentle urgency or offer to close the loop. Do NOT repeat earlier wording.`
+  }
+  return `This is follow-up #${idx + 1} of ${total}. Do NOT repeat the first message. Add a NEW angle for this touch (a customer case study, a concrete proof point, a different benefit, or a specific question). Assume the recipient already saw the earlier touches.`
+}
+
 function buildUserContent(input: {
   product: ProductInput
   lead: LeadInput
   channel: CampaignChannel
   role: string
   tone: string
+  touch: string
   language: string
 }): string {
-  const { product, lead, channel, role, tone, language } = input
+  const { product, lead, channel, role, tone, touch, language } = input
   const languageName = LANGUAGE_NAMES[language] ?? "English"
   const lines: string[] = []
 
@@ -262,6 +284,7 @@ function buildUserContent(input: {
   lines.push(`Write in language: ${languageName} (code: ${language})`)
   lines.push(`Target buyer role (角色): ${role}`)
   lines.push(`Tone (语气): ${tone}`)
+  if (touch) lines.push(`Sequence step: ${touch}`)
   lines.push("")
   lines.push("Product:")
   lines.push(`- Name: ${product.productName}`)
@@ -407,6 +430,15 @@ function parseJson(raw: string): Record<string, unknown> {
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined
+}
+
+/** Parses a non-negative integer from JSON (number or numeric string); undefined otherwise. */
+function intValue(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return Math.max(0, Math.trunc(value))
+  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) {
+    return Math.max(0, Math.trunc(Number(value)))
+  }
+  return undefined
 }
 
 function json(body: unknown, status = 200): Response {

@@ -3,13 +3,15 @@ import { describe, expect, it } from "vitest"
 import {
   deriveOpenRate,
   deriveRate,
+  handleCampaignApiRequest,
   isCampaignApiPath,
   isCampaignStatus,
   statusLabel,
   toCampaignDto,
   toCampaignMetricsDto,
 } from "./campaign-api"
-import type { CampaignMetricsCounts, CampaignRow } from "./campaign-prisma-repository"
+import type { CampaignMetricsCounts, CampaignRepository, CampaignRow, ReviewSendContext } from "./campaign-prisma-repository"
+import type { RequestActor } from "./request-actor"
 
 describe("statusLabel", () => {
   it("maps each status to its zh label", () => {
@@ -122,5 +124,57 @@ describe("isCampaignApiPath", () => {
   it("does not match unrelated paths", () => {
     expect(isCampaignApiPath("/api/v1/leads")).toBe(false)
     expect(isCampaignApiPath("/api/v1/campaigns/abc/other")).toBe(false)
+  })
+})
+
+describe("handleApproveReview → promote campaign draft→running", () => {
+  const actor: RequestActor = { tenantId: "default" } as RequestActor
+  const sendContext: ReviewSendContext = {
+    messageId: "msg-1",
+    conversationId: "conv-1",
+    campaignId: "campaign-1",
+    leadId: "lead-1",
+    email: "", // no email → approve without send
+    fullName: "Stefan Wagner",
+    company: "Bayern GmbH",
+    subject: "Re:",
+    body: "hello",
+  }
+
+  function fakeRepository(overrides: Partial<CampaignRepository> = {}): {
+    repository: CampaignRepository
+    promoted: string[]
+  } {
+    const promoted: string[] = []
+    const base: Partial<CampaignRepository> = {
+      approveReview: async () => true,
+      getReviewSendContext: async () => sendContext,
+      promoteToRunningIfDraft: async (_tenantId, campaignId) => {
+        promoted.push(campaignId)
+      },
+      ...overrides,
+    }
+    return { repository: base as CampaignRepository, promoted }
+  }
+
+  it("flips the owning campaign to running on the first authorization", async () => {
+    const { repository, promoted } = fakeRepository()
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/reviews/msg-1/approve", { method: "POST" }),
+      { actor, repository },
+    )
+    const body = (await response.json()) as { ok: boolean }
+    expect(body.ok).toBe(true)
+    expect(promoted).toEqual(["campaign-1"])
+  })
+
+  it("does not promote when the review message no longer exists", async () => {
+    const { repository, promoted } = fakeRepository({ approveReview: async () => false })
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/reviews/msg-x/approve", { method: "POST" }),
+      { actor, repository },
+    )
+    expect(response.status).toBe(404)
+    expect(promoted).toEqual([])
   })
 })

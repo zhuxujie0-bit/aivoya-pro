@@ -397,12 +397,19 @@ async function handleApproveReview(
   const ok = await repository.approveReview(tenantId, messageId)
   if (!ok) return notFound("待审批消息不存在或状态已变更。")
 
+  // Resolve the owning campaign + recipient once. The send context carries the
+  // campaignId, which we also use to flip the campaign draft→running on the
+  // first authorization so it leaves the 待审核 state.
+  const send = await repository.getReviewSendContext(tenantId, messageId)
+  if (send?.campaignId) {
+    await repository.promoteToRunningIfDraft(tenantId, send.campaignId)
+  }
+
   // Approved. Now try to actually send it.
   if (!emailSender) {
     return jsonResponse({ ok: true, sent: false, reason: "邮件发送通道未启用。" })
   }
 
-  const send = await repository.getReviewSendContext(tenantId, messageId)
   if (!send) {
     return jsonResponse({ ok: true, sent: false, reason: "无法解析发送收件人。" })
   }
