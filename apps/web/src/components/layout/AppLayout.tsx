@@ -3,13 +3,15 @@ import { Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 import {
   Bell, Bot, Boxes, ChevronsUpDown, CircleHelp, FolderOpen, Inbox, LayoutDashboard,
   Menu, PanelLeftClose, PanelLeftOpen, Radar, Search, Send, Settings, ShieldCheck,
-  Target, TrendingUp,
+  Target, TrendingUp, UserPlus,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { ACTIVITY_POOL, AGENT_RUNNING_COUNT, PENDING_REVIEW_COUNT } from '@/data/mock'
+import { AGENT_RUNNING_COUNT, PENDING_REVIEW_COUNT } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { clearSession, getSession, type WorkspaceSession } from '@/lib/team/session'
 import { useIsMobile } from '@/hooks/use-mobile'
+import { useNotifications } from './useNotifications'
+import { formatRelativeTime, type NotificationKind } from '@/lib/notifications/build'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
@@ -288,6 +290,13 @@ function Sidebar({ collapsed, session, onLogout, onToggleCollapse, onNavigate }:
 
 /* ============================== 顶栏 ============================== */
 
+/** 通知类型 → 图标（真实经营事件流）。 */
+const NOTIFICATION_ICON: Record<NotificationKind, LucideIcon> = {
+  inquiry: Inbox,
+  lead: UserPlus,
+  campaign: Send,
+}
+
 interface TopbarProps {
   session: WorkspaceSession
   onLogout: () => void
@@ -300,7 +309,7 @@ function Topbar({ session, onLogout, onOpenCommand, onOpenMobileNav }: TopbarPro
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const meta = pageMeta(location.pathname)
-  const notifications = useMemo(() => ACTIVITY_POOL.slice(0, 5), [])
+  const notifications = useNotifications()
 
   return (
     <header
@@ -370,28 +379,74 @@ function Topbar({ session, onLogout, onOpenCommand, onOpenMobileNav }: TopbarPro
             <button
               type="button"
               className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-sand-600 transition-colors duration-fast hover:bg-sand-100"
-              aria-label="通知"
+              aria-label={notifications.unreadCount > 0 ? `${notifications.unreadCount} 条未读询盘` : '通知'}
             >
               <Bell size={17} />
-              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-danger" />
+              {notifications.unreadCount > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 font-mono text-[9px] font-semibold text-white">
+                  {notifications.unreadCount > 99 ? '99+' : notifications.unreadCount}
+                </span>
+              )}
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-[340px] rounded-lg p-0">
             <DropdownMenuLabel className="border-b border-sand-200 px-4 py-2.5 text-body-sm font-semibold text-sand-900">
               通知
+              {notifications.unreadCount > 0 && (
+                <span className="ml-1.5 font-mono text-caption font-normal text-danger">
+                  {notifications.unreadCount} 未读询盘
+                </span>
+              )}
             </DropdownMenuLabel>
-            {notifications.map((n) => (
-              <DropdownMenuItem key={n.id} className="flex cursor-pointer flex-col items-start gap-0.5 px-4 py-2.5">
-                <span className="line-clamp-2 text-caption text-sand-700">{n.text}</span>
-                <span className="font-mono text-[10px] text-sand-400">{n.time}</span>
-              </DropdownMenuItem>
-            ))}
+
+            {notifications.loading ? (
+              <div className="flex flex-col gap-2 px-4 py-3">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="flex items-start gap-2">
+                    <div className="mt-0.5 h-4 w-4 animate-pulse rounded bg-sand-200" />
+                    <div className="flex-1 space-y-1">
+                      <div className="h-3 w-4/5 animate-pulse rounded bg-sand-200" />
+                      <div className="h-2.5 w-1/3 animate-pulse rounded bg-sand-100" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : notifications.items.length > 0 ? (
+              notifications.items.map((n) => {
+                const Icon = NOTIFICATION_ICON[n.kind]
+                return (
+                  <DropdownMenuItem
+                    key={n.id}
+                    className="flex cursor-pointer items-start gap-2.5 px-4 py-2.5"
+                    onSelect={() => navigate(n.route)}
+                  >
+                    <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-sand-100 text-sand-600">
+                      <Icon size={13} />
+                    </span>
+                    <span className="flex min-w-0 flex-col gap-0.5">
+                      <span className="line-clamp-2 text-caption text-sand-700">{n.title}</span>
+                      <span className="font-mono text-[10px] text-sand-400">{formatRelativeTime(n.at)}</span>
+                    </span>
+                  </DropdownMenuItem>
+                )
+              })
+            ) : (
+              <div className="px-4 py-8 text-center">
+                <p className="text-caption text-sand-500">
+                  {notifications.error ? '通知服务暂不可用' : '暂无新通知'}
+                </p>
+                {!notifications.error && (
+                  <p className="mt-1 text-[10px] text-sand-400">收到新询盘、新增线索或活动发送后会出现在这里</p>
+                )}
+              </div>
+            )}
+
             <DropdownMenuSeparator className="m-0" />
             <DropdownMenuItem
               className="cursor-pointer justify-center py-2 text-caption font-medium text-pine-700"
-              onSelect={() => navigate('/agents')}
+              onSelect={() => navigate('/inbox')}
             >
-              查看全部动态
+              进入统一回复
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
