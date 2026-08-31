@@ -11,7 +11,7 @@ import { ACTIVITY_POOL, KPI, fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
 import { setSession, type WorkspaceSession } from '@/lib/team/session'
-import { allFunctionIds, grantableFunctionIds } from '@/lib/team/workspace-access'
+import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
 
 const EASE_EXPO = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -206,22 +206,9 @@ export default function Login() {
         headers: { Accept: 'application/json' },
       })
       if (!meResponse.ok) throw new Error('AUTH_REQUIRED')
-      const current = await meResponse.json() as {
-        user: { id: string; email: string; displayName: string }
-        membership: { roles: string[] }
-      }
-      const isAdmin = current.membership.roles.some((role) =>
-        role === 'admin' || role === 'tenant_admin' || role.endsWith('_admin'),
-      )
-      const isBusinessEditor = current.membership.roles.includes('sales')
-      enterWith({
-        userId: current.user.id,
-        email: current.user.email,
-        displayName: current.user.displayName,
-        role: isAdmin ? 'admin' : 'member',
-        functions: isAdmin ? allFunctionIds() : isBusinessEditor ? grantableFunctionIds() : [],
-        authMethod: 'password',
-      })
+      const current = await meResponse.json() as MeSnapshot
+      // 会话（角色 + 已授权功能）统一由 /me 的真实权限派生 — 见 sessionFromMe。
+      enterWith(sessionFromMe(current))
     } catch {
       setError(true)
       setErrorMessage('邮箱或密码错误，请重新输入')

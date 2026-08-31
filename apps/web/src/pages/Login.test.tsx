@@ -158,7 +158,7 @@ describe("production login", () => {
     ])
   })
 
-  it("gives a preset sales identity every business workspace function", async () => {
+  it("derives member functions from the real /me permission keys", async () => {
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(JSON.stringify({ challengeRequired: false }), {
         status: 200,
@@ -172,6 +172,16 @@ describe("production login", () => {
           displayName: "Aivoya 特邀先享 · LP-001",
         },
         membership: { roles: ["sales"] },
+        // 功能集合从真实权限键反解（不再按角色名推测）——这组键覆盖全部业务功能。
+        permissions: [
+          "tenant.read",
+          "lead.read", "lead.manage",
+          "job.create", "job.read",
+          "campaign.read", "campaign.manage",
+          "inbox.read", "inbox.manage",
+          "content.read", "content.manage",
+          "usage.read",
+        ],
       }), { status: 200, headers: { "Content-Type": "application/json" } }))
 
     render(<MemoryRouter><Login /></MemoryRouter>)

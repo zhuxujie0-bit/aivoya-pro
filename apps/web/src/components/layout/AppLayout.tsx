@@ -8,7 +8,8 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import { AGENT_RUNNING_COUNT, PENDING_REVIEW_COUNT } from '@/data/mock'
 import { cn } from '@/lib/utils'
-import { clearSession, getSession, type WorkspaceSession } from '@/lib/team/session'
+import { clearSession, getSession, setSession, type WorkspaceSession } from '@/lib/team/session'
+import { canAccessPath, sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useNotifications } from './useNotifications'
 import { formatRelativeTime, type NotificationKind } from '@/lib/notifications/build'
@@ -112,6 +113,15 @@ function Sidebar({ collapsed, session, onLogout, onToggleCollapse, onNavigate }:
   const location = useLocation()
   const navigate = useNavigate()
 
+  // 功能门禁：只渲染该账号被授权的功能入口；整组皆不可见时隐藏组标题。
+  const visibleGroups = useMemo(
+    () =>
+      NAV_GROUPS
+        .map((group) => ({ ...group, items: group.items.filter((item) => canAccessPath(session, item.to)) }))
+        .filter((group) => group.items.length > 0),
+    [session],
+  )
+
   const go = (to: string) => {
     navigate(to)
     onNavigate?.()
@@ -140,7 +150,7 @@ function Sidebar({ collapsed, session, onLogout, onToggleCollapse, onNavigate }:
 
         {/* 导航分组 */}
         <nav data-lenis-prevent className="flex-1 overflow-y-auto px-3 py-4">
-          {NAV_GROUPS.map((group) => (
+          {visibleGroups.map((group) => (
             <div key={group.en} className="mb-4">
               {!collapsed && (
                 <p className="mb-1.5 px-2 text-micro uppercase text-[#5F7A6D]">
@@ -498,10 +508,32 @@ function Topbar({ session, onLogout, onOpenCommand, onOpenMobileNav }: TopbarPro
 
 export default function AppLayout() {
   const navigate = useNavigate()
-  const session = useMemo(() => getSession(), [])
+  const location = useLocation()
+  const [session, setSessionState] = useState(() => getSession())
   const [collapsed, setCollapsed] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+
+  // 打开应用时用 /me 的真实权限刷新会话（管理员改了成员权限后，成员刷新页面即生效，
+  // 无需重新登录）。请求失败时保留本地会话，交由各 API 的服务端校验兜底。
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const response = await fetch('/api/v1/me', { credentials: 'include', headers: { Accept: 'application/json' } })
+        if (!response.ok) return
+        const me = await response.json() as MeSnapshot
+        const next = sessionFromMe(me)
+        if (!cancelled) {
+          setSession(next)
+          setSessionState(next)
+        }
+      } catch {
+        // 网络波动时沿用本地会话。
+      }
+    })()
+    return () => { cancelled = true }
+  }, [])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -526,6 +558,8 @@ export default function AppLayout() {
   }
 
   if (!session) return <Navigate to="/login" replace />
+  // 功能门禁：成员访问未授权功能页时回到增长工作台（管理员不受限）。
+  if (!canAccessPath(session, location.pathname)) return <Navigate to="/" replace />
 
   return (
     <div className="min-h-[100dvh] bg-sand-50">
