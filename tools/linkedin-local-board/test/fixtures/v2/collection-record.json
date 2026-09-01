@@ -1,0 +1,81 @@
+{
+  "fullName": "Synthetic Person",
+  "headline": "Director at Synthetic Manufacturing",
+  "title": "Director",
+  "companyName": "Synthetic Manufacturing",
+  "location": "Shenzhen",
+  "profileUrl": "https://www.linkedin.com/in/synthetic-person/",
+  "observedAt": "2026-09-01T16:40:00+08:00",
+  "evidence": [
+    {
+      "field": "fullName",
+      "status": "OBSERVED",
+      "value": "Synthetic Person",
+      "sourceUrl": "https://www.linkedin.com/in/synthetic-person/",
+      "pageTitle": "Synthetic Person | LinkedIn",
+      "observedAt": "2026-09-01T16:40:00+08:00",
+      "method": "accessibility_snapshot",
+      "excerpt": "Synthetic Person"
+    },
+    {
+      "field": "headline",
+      "status": "OBSERVED",
+      "value": "Director at Synthetic Manufacturing",
+      "sourceUrl": "https://www.linkedin.com/in/synthetic-person/",
+      "pageTitle": "Synthetic Person | LinkedIn",
+      "observedAt": "2026-09-01T16:40:00+08:00",
+      "method": "accessibility_snapshot",
+      "excerpt": "Director at Synthetic Manufacturing"
+    },
+    {
+      "field": "title",
+      "status": "OBSERVED",
+      "value": "Director",
+      "sourceUrl": "https://www.linkedin.com/in/synthetic-person/",
+      "pageTitle": "Synthetic Person | LinkedIn",
+      "observedAt": "2026-09-01T16:40:00+08:00",
+      "method": "accessibility_snapshot",
+      "excerpt": "Director · Present"
+    },
+    {
+      "field": "companyName",
+      "status": "OBSERVED",
+      "value": "Synthetic Manufacturing",
+      "sourceUrl": "https://www.linkedin.com/in/synthetic-person/",
+      "pageTitle": "Synthetic Person | LinkedIn",
+      "observedAt": "2026-09-01T16:40:00+08:00",
+      "method": "accessibility_snapshot",
+      "excerpt": "Synthetic Manufacturing · Present"
+    },
+    {
+      "field": "location",
+      "status": "OBSERVED",
+      "value": "Shenzhen",
+      "sourceUrl": "https://www.linkedin.com/in/synthetic-person/",
+      "pageTitle": "Synthetic Person | LinkedIn",
+      "observedAt": "2026-09-01T16:40:00+08:00",
+      "method": "accessibility_snapshot",
+      "excerpt": "Shenzhen"
+    },
+    {
+      "field": "profileUrl",
+      "status": "OBSERVED",
+      "value": "https://www.linkedin.com/in/synthetic-person/",
+      "sourceUrl": "https://www.linkedin.com/in/synthetic-person/",
+      "pageTitle": "Synthetic Person | LinkedIn",
+      "observedAt": "2026-09-01T16:40:00+08:00",
+      "method": "requested_profile_url",
+      "excerpt": "https://www.linkedin.com/in/synthetic-person/"
+    },
+    {
+      "field": "observedAt",
+      "status": "OBSERVED",
+      "value": "2026-09-01T16:40:00+08:00",
+      "sourceUrl": "https://www.linkedin.com/in/synthetic-person/",
+      "pageTitle": "Synthetic Person | LinkedIn",
+      "observedAt": "2026-09-01T16:40:00+08:00",
+      "method": "local_clock",
+      "excerpt": "2026-09-01T16:40:00+08:00"
+    }
+  ]
+}

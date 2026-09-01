@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "updatedAt": "2026-09-01T15:36:00+08:00",
+  "browser": {
+    "status": "等待登录",
+    "currentUrl": null,
+    "aiStatus": "等待任务",
+    "needsHuman": false
+  },
+  "account": null,
+  "job": {
+    "status": "等待任务",
+    "total": 0,
+    "completed": 0,
+    "failed": 0,
+    "needsHuman": 0,
+    "currentName": null,
+    "currentAction": "等待开始"
+  },
+  "currentRecord": null,
+  "recentResults": [],
+  "collectionCache": []
+}
