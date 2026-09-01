@@ -8,6 +8,8 @@ import test from 'node:test'
 
 import {
   buildWorkerRuntimeDiagnosis,
+  collectWorkerRuntimeDiagnosis,
+  parseWorkerProcessEnvironment,
   parseDatabaseRole,
   parseWorkerRoles,
 } from './diagnose-worker-runtime.mjs'
@@ -46,10 +48,95 @@ test('malformed database URLs and unknown roles fail closed without throwing', (
   })
 })
 
+test('active worker diagnosis reads only the active process environment, not shared configuration', () => {
+  const calls = []
+  const sharedEnv = {
+    DATABASE_URL: 'postgresql://aivoya_app:shared@db.invalid/aivoya',
+    WORKER_ROLES: 'reconciler',
+    BULLMQ_PREFIX: 'shared-prefix',
+    AIVOYA_WORKER_PASSWORD: '',
+  }
+  const diagnosis = collectWorkerRuntimeDiagnosis({
+    execFileSyncImpl(command, args) {
+      calls.push([command, args])
+      if (args[0] === 'is-active') return Buffer.alloc(0)
+      return '4242\n'
+    },
+    readFileSyncImpl(path) {
+      assert.equal(path, '/proc/4242/environ')
+      return Buffer.from([
+        'DATABASE_URL=postgresql://aivoya_worker:active@db.invalid/aivoya',
+        'WORKER_ROLES=processors,outbox',
+        'BULLMQ_PREFIX=active-prefix',
+        'AIVOYA_WORKER_PASSWORD=active-password',
+        'SHARED_ONLY=must-not-be-read',
+      ].join('\0'))
+    },
+  })
+
+  assert.deepEqual(diagnosis, {
+    serviceActive: true,
+    databaseRoleIsWorker: true,
+    workerPasswordConfigured: true,
+    roles: { processors: true, outbox: true, reconciler: false },
+    bullmqPrefixConfigured: true,
+  })
+  assert.deepEqual(calls, [
+    ['systemctl', ['is-active', '--quiet', 'aivoya-worker.service']],
+    ['systemctl', ['show', '--property', 'MainPID', '--value', 'aivoya-worker.service']],
+  ])
+  assert.equal(buildWorkerRuntimeDiagnosis({ serviceActive: true, env: sharedEnv }).databaseRoleIsWorker, false)
+  assert.equal(diagnosis.roles.reconciler, false)
+})
+
+test('process environment parsing is null-separated and allowlisted', () => {
+  const parsed = parseWorkerProcessEnvironment(Buffer.from([
+    'DATABASE_URL=postgresql://aivoya_worker@db.invalid/aivoya',
+    'WORKER_ROLES=processors',
+    'BULLMQ_PREFIX=prefix',
+    'AIVOYA_WORKER_PASSWORD=password',
+    'HOME=/root',
+    'DATABASE_URL=last-value',
+  ].join('\0') + '\0'))
+  assert.deepEqual(parsed, {
+    DATABASE_URL: 'last-value',
+    WORKER_ROLES: 'processors',
+    BULLMQ_PREFIX: 'prefix',
+    AIVOYA_WORKER_PASSWORD: 'password',
+  })
+  assert.doesNotMatch(JSON.stringify(parsed), /\/root/u)
+})
+
+test('invalid PID and process environment failures preserve only the real service boolean', () => {
+  for (const { pid, readError } of [
+    { pid: '0\n', readError: false },
+    { pid: 'not-a-pid\n', readError: false },
+    { pid: '123\n', readError: true },
+  ]) {
+    const diagnosis = collectWorkerRuntimeDiagnosis({
+      execFileSyncImpl(_command, args) {
+        if (args[0] === 'is-active') return Buffer.alloc(0)
+        return pid
+      },
+      readFileSyncImpl() {
+        if (readError) throw new Error('raw read failure')
+        return Buffer.from('DATABASE_URL=postgresql://aivoya_worker@db.invalid/aivoya\0')
+      },
+    })
+    assert.deepEqual(diagnosis, {
+      serviceActive: true,
+      databaseRoleIsWorker: false,
+      workerPasswordConfigured: false,
+      roles: { processors: false, outbox: false, reconciler: false },
+      bullmqPrefixConfigured: false,
+    })
+  }
+})
+
 test('CLI uses systemctl quietly and redacts every source value from stdout', () => {
   const directory = mkdtempSync(join(tmpdir(), 'aivoya-worker-diagnose-'))
   const systemctl = join(directory, 'systemctl')
-  writeFileSync(systemctl, '#!/usr/bin/env bash\nexit 0\n')
+  writeFileSync(systemctl, '#!/usr/bin/env bash\nif [[ "${1:-}" == show ]]; then printf "999999\\n"; fi\nexit 0\n')
   chmodSync(systemctl, 0o755)
   const result = spawnSync(process.execPath, [script], {
     encoding: 'utf8',
@@ -66,10 +153,10 @@ test('CLI uses systemctl quietly and redacts every source value from stdout', ()
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout), {
     serviceActive: true,
-    databaseRoleIsWorker: true,
-    workerPasswordConfigured: true,
-    roles: { processors: true, outbox: false, reconciler: false },
-    bullmqPrefixConfigured: true,
+    databaseRoleIsWorker: false,
+    workerPasswordConfigured: false,
+    roles: { processors: false, outbox: false, reconciler: false },
+    bullmqPrefixConfigured: false,
   })
   assert.doesNotMatch(result.stdout, /db\.private\.invalid|opaque|sensitive|aivoya_worker/u)
   assert.equal(result.stderr, '')

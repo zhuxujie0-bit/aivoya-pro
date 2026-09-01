@@ -229,7 +229,7 @@ jobs:
           [[ -z "$CONTENT_QUOTA_TENANT_SLUG" ]] || { echo "quota tenant slug must be empty for diagnostics" >&2; exit 1; }
           [[ -z "$CONTENT_QUOTA_REQUEST_ID" ]] || { echo "quota request id must be empty for diagnostics" >&2; exit 1; }
 
-      - name: Upload redacted diagnostic script
+      - name: Upload and run redacted diagnostic script
         env:
           GITHUB_RUN_ID: ${{ github.run_id }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -242,39 +242,23 @@ jobs:
           [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
           [[ -n "$VPS_SSH_KEY" && "$VPS_SSH_KEY" == *"PRIVATE KEY"* ]] || { echo "invalid VPS_SSH_KEY" >&2; exit 1; }
           TEMP_DIR="$(mktemp -d)"
-          trap 'rm -f "$TEMP_DIR/deploy-key" "$TEMP_DIR/known-hosts"; rmdir "$TEMP_DIR" 2>/dev/null || true' EXIT
           KEY_FILE="$TEMP_DIR/deploy-key"
           KNOWN_HOSTS="$TEMP_DIR/known-hosts"
           REMOTE_PATH="/tmp/aivoya-worker-runtime-diagnose-${GITHUB_RUN_ID}.mjs"
-          printf '%s\n' "$VPS_SSH_KEY" >"$KEY_FILE"
-          chmod 600 "$KEY_FILE"
-          ssh-keyscan -H "$VPS_HOST" >"$KNOWN_HOSTS" 2>/dev/null
-          chmod 600 "$KNOWN_HOSTS"
-          SSH_OPTIONS=(-q -i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS")
-          scp "${SSH_OPTIONS[@]}" scripts/diagnose-worker-runtime.mjs "$VPS_USER@$VPS_HOST:$REMOTE_PATH"
-
-      - name: Run redacted diagnostic script
-        env:
-          GITHUB_RUN_ID: ${{ github.run_id }}
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]] || { echo "invalid workflow run id" >&2; exit 1; }
-          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
-          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
-          [[ -n "$VPS_SSH_KEY" && "$VPS_SSH_KEY" == *"PRIVATE KEY"* ]] || { echo "invalid VPS_SSH_KEY" >&2; exit 1; }
-          TEMP_DIR="$(mktemp -d)"
-          trap 'rm -f "$TEMP_DIR/deploy-key" "$TEMP_DIR/known-hosts"; rmdir "$TEMP_DIR" 2>/dev/null || true' EXIT
-          KEY_FILE="$TEMP_DIR/deploy-key"
-          KNOWN_HOSTS="$TEMP_DIR/known-hosts"
-          REMOTE_PATH="/tmp/aivoya-worker-runtime-diagnose-${GITHUB_RUN_ID}.mjs"
-          printf '%s\n' "$VPS_SSH_KEY" >"$KEY_FILE"
-          chmod 600 "$KEY_FILE"
-          ssh-keyscan -H "$VPS_HOST" >"$KNOWN_HOSTS" 2>/dev/null
-          chmod 600 "$KNOWN_HOSTS"
-          SSH_OPTIONS=(-q -i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS")
           TARGET="$VPS_USER@$VPS_HOST"
+          SSH_OPTIONS=(-q -i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS")
+          cleanup() {
+            ssh "${SSH_OPTIONS[@]}" "$TARGET" "rm -f '$REMOTE_PATH'" >/dev/null 2>&1 || true
+            rm -f "$KEY_FILE" "$KNOWN_HOSTS"
+            rmdir "$TEMP_DIR" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          printf '%s\n' "$VPS_SSH_KEY" >"$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          ssh-keyscan -H "$VPS_HOST" >"$KNOWN_HOSTS" 2>/dev/null
+          chmod 600 "$KNOWN_HOSTS"
+          scp "${SSH_OPTIONS[@]}" scripts/diagnose-worker-runtime.mjs "$VPS_USER@$VPS_HOST:$REMOTE_PATH"
+          # The remote trap covers normal completion and SSH-side failures; this
+          # local trap is a best-effort fallback when the SSH session disappears.
           ssh "${SSH_OPTIONS[@]}" "$TARGET" \
-            "set -euo pipefail; trap \"rm -f '$REMOTE_PATH'\" EXIT; source /opt/aivoya/shared/.env; export DATABASE_URL=\"\${DATABASE_URL-}\" WORKER_ROLES=\"\${WORKER_ROLES-}\" BULLMQ_PREFIX=\"\${BULLMQ_PREFIX-}\" AIVOYA_WORKER_PASSWORD=\"\${AIVOYA_WORKER_PASSWORD-}\"; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DATABASE_URL=\"\${DATABASE_URL-}\" WORKER_ROLES=\"\${WORKER_ROLES-}\" BULLMQ_PREFIX=\"\${BULLMQ_PREFIX-}\" AIVOYA_WORKER_PASSWORD=\"\${AIVOYA_WORKER_PASSWORD-}\" node '$REMOTE_PATH'"
+            "set -euo pipefail; trap \"rm -f '$REMOTE_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_PATH'"

@@ -216,15 +216,14 @@ test('worker diagnostics are a workflow-dispatch-only exact-integration job', ()
   assert.match(guards.run, /VPS_SSH_KEY/u)
 })
 
-test('worker diagnostics use only the redacted script and never dangerous worker operations', () => {
+test('worker diagnostics use one cleanup-safe remote step and never dangerous worker operations', () => {
   const diagnose = workflow.jobs.diagnose_worker_runtime
   const run = diagnose.steps.filter((step) => step.run).map((step) => step.run).join('\n')
   assert.match(run, /diagnose-worker-runtime/u)
-  assert.match(run, /\/opt\/aivoya\/shared\/\.env/u)
-  assert.match(run, /DATABASE_URL/u)
-  assert.match(run, /WORKER_ROLES/u)
-  assert.match(run, /BULLMQ_PREFIX/u)
-  assert.match(run, /AIVOYA_WORKER_PASSWORD/u)
+  assert.equal(diagnose.steps.filter((step) => step.name === 'Upload and run redacted diagnostic script').length, 1)
+  assert.doesNotMatch(run, /source\s+\/opt\/aivoya\/shared\/\.env/u)
+  assert.doesNotMatch(run, /export\s+(DATABASE_URL|WORKER_ROLES|BULLMQ_PREFIX|AIVOYA_WORKER_PASSWORD)/u)
+  assert.match(run, /env -i PATH=.*node/u)
   assert.match(run, /rm -f/u)
   assert.doesNotMatch(run, /systemctl\s+(restart|stop|start)/u)
   assert.doesNotMatch(run, /journalctl|psql|prisma|npm\s+run\s+db/u)
