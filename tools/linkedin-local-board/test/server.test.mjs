@@ -10,12 +10,34 @@ const SAMPLE_RUNTIME = {
   schemaVersion: 2,
   updatedAt: '2026-09-01T15:36:00+08:00',
   browser: { status: '等待登录', currentUrl: null, aiStatus: '等待任务', needsHuman: false },
+  account: null,
   job: {
     status: '等待任务', total: 0, completed: 0, failed: 0, needsHuman: 0,
     currentName: null, currentAction: '等待开始',
   },
   currentRecord: null,
-  recentResults: [],
+  recentResults: [
+    {
+      recordId: 'record-1',
+      fullName: '张三',
+      title: '采购经理',
+      companyName: '甲公司',
+      linkedinUrl: 'https://www.linkedin.com/in/zhang-san',
+      sourceUrl: 'https://www.linkedin.com/in/zhang-san',
+      collectedAt: '2026-09-01T15:36:00+08:00',
+      status: '采集成功',
+    },
+    {
+      recordId: 'record-2',
+      fullName: '李四',
+      title: '质量总监',
+      companyName: '乙公司',
+      linkedinUrl: 'https://www.linkedin.com/in/li-si',
+      sourceUrl: 'https://www.linkedin.com/in/li-si',
+      collectedAt: '2026-09-01T15:37:00+08:00',
+      status: '需要人工处理',
+    },
+  ],
 };
 
 async function makeFixture() {
@@ -71,6 +93,54 @@ test('状态接口每次请求重新读取原子替换的运行快照', async (t
   assert.equal((await (await fetch(`${baseUrl}/api/state`)).json()).runtime.job.total, 12);
 });
 
+test('记录查询接口可按姓名、公司和状态筛选 JSON 数据', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const server = createBoardServer(fixture);
+  t.after(() => server.close());
+  const baseUrl = await listen(server);
+
+  const byName = await (await fetch(`${baseUrl}/api/records?name=%E5%BC%A0`)).json();
+  assert.deepEqual(byName.items.map(({ recordId }) => recordId), ['record-1']);
+
+  const byCompany = await (await fetch(`${baseUrl}/api/records?company=%E4%B9%99`)).json();
+  assert.deepEqual(byCompany.items.map(({ recordId }) => recordId), ['record-2']);
+
+  const byStatus = await (await fetch(`${baseUrl}/api/records?status=%E9%9C%80%E8%A6%81%E4%BA%BA%E5%B7%A5%E5%A4%84%E7%90%86`)).json();
+  assert.deepEqual(byStatus.items.map(({ recordId }) => recordId), ['record-2']);
+});
+
+test('账号头像只从本机字节文件提供且没有文件时返回 404', async (t) => {
+  const fixture = await makeFixture();
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  const server = createBoardServer(fixture);
+  t.after(() => server.close());
+  const baseUrl = await listen(server);
+
+  assert.equal((await fetch(`${baseUrl}/api/account/avatar`)).status, 404);
+  const runtime = structuredClone(SAMPLE_RUNTIME);
+  runtime.account = {
+    publicId: 'sample-person',
+    fullName: 'Sample Person',
+    headline: 'Product Manager at Example Manufacturing',
+    title: 'Product Manager',
+    companyName: 'Example Manufacturing',
+    location: 'Hong Kong SAR',
+    profileUrl: 'https://www.linkedin.com/in/sample-person/',
+    sourceUrl: 'https://www.linkedin.com/in/sample-person/',
+    observedAt: '2026-09-01T16:40:00+08:00',
+    avatarAvailable: true,
+    avatarContentType: 'image/jpeg',
+  };
+  await writeFile(join(fixture.dataDir, 'runtime-snapshot.json'), JSON.stringify(runtime));
+  await writeFile(join(fixture.dataDir, 'account-avatar.bin'), Buffer.from([1, 2, 3]));
+
+  const response = await fetch(`${baseUrl}/api/account/avatar`);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from([1, 2, 3]));
+});
+
 test('HEAD 返回响应头但没有响应体', async (t) => {
   const fixture = await makeFixture();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
@@ -103,4 +173,3 @@ test('状态文件损坏时关闭失败而不是显示旧数据', async (t) => {
   await writeFile(join(fixture.dataDir, 'runtime-snapshot.json'), '{not-json');
   await assert.rejects(() => loadBoardState(fixture.dataDir), /Invalid JSON/);
 });
-

@@ -3,19 +3,74 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { validateCollectionRecord } from './collection-contract.mjs';
+
 export const HOST = '127.0.0.1';
 export const PORT = 3377;
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = join(ROOT, 'public');
 const DEFAULT_DATA_DIR = join(ROOT, 'data');
-const ALLOWED_FIELDS = new Set([
-  '联系人姓名',
-  '当前职位',
-  '所属公司',
-  'LinkedIn 主页',
-  '采集来源',
-  '采集时间',
+const STORED_FIELD_KEYS = [
+  'fullName',
+  'title',
+  'companyName',
+  'linkedinUrl',
+  'sourceUrl',
+  'collectedAt',
+];
+const RECORD_KEYS = new Set([
+  'recordId',
+  ...STORED_FIELD_KEYS,
+  'fieldStates',
+  'evidence',
+]);
+const RECENT_RESULT_KEYS = new Set([
+  'recordId',
+  ...STORED_FIELD_KEYS,
+  'status',
+]);
+const RUNTIME_KEYS = new Set([
+  'schemaVersion',
+  'updatedAt',
+  'browser',
+  'account',
+  'job',
+  'currentRecord',
+  'recentResults',
+  'collectionCache',
+]);
+const BROWSER_KEYS = new Set(['status', 'currentUrl', 'aiStatus', 'needsHuman']);
+const JOB_KEYS = new Set([
+  'status',
+  'total',
+  'completed',
+  'failed',
+  'needsHuman',
+  'currentName',
+  'currentAction',
+]);
+const EVIDENCE_KEYS = new Set([
+  'field',
+  'value',
+  'sourceUrl',
+  'pageTitle',
+  'collectedAt',
+  'method',
+  'excerpt',
+]);
+const ACCOUNT_KEYS = new Set([
+  'publicId',
+  'fullName',
+  'headline',
+  'title',
+  'companyName',
+  'location',
+  'profileUrl',
+  'sourceUrl',
+  'observedAt',
+  'avatarAvailable',
+  'avatarContentType',
 ]);
 const FIELD_STATUSES = new Set([
   '等待获取',
@@ -87,13 +142,21 @@ function assertCount(value, label) {
   }
 }
 
+function assertOnlyKeys(value, allowed, label) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw new TypeError(`不支持的${label}字段：${key}`);
+  }
+}
+
 export function validateRuntimeSnapshot(runtime) {
   assertObject(runtime, 'runtime snapshot');
+  assertOnlyKeys(runtime, RUNTIME_KEYS, '运行快照');
   if (runtime.schemaVersion !== 2) {
     throw new TypeError('runtime snapshot schemaVersion must be 2');
   }
   assertString(runtime.updatedAt, 'updatedAt');
   assertObject(runtime.browser, 'browser');
+  assertOnlyKeys(runtime.browser, BROWSER_KEYS, '浏览器');
   assertString(runtime.browser.status, 'browser.status');
   assertNullableString(runtime.browser.currentUrl, 'browser.currentUrl');
   assertString(runtime.browser.aiStatus, 'browser.aiStatus');
@@ -101,6 +164,7 @@ export function validateRuntimeSnapshot(runtime) {
     throw new TypeError('browser.needsHuman must be a boolean');
   }
   assertObject(runtime.job, 'job');
+  assertOnlyKeys(runtime.job, JOB_KEYS, '任务');
   assertString(runtime.job.status, 'job.status');
   assertNullableString(runtime.job.currentName, 'job.currentName');
   assertString(runtime.job.currentAction, 'job.currentAction');
@@ -108,30 +172,65 @@ export function validateRuntimeSnapshot(runtime) {
     assertCount(runtime.job[key], `job.${key}`);
   }
 
-  if (runtime.currentRecord !== null) {
-    assertObject(runtime.currentRecord, 'currentRecord');
-    assertString(runtime.currentRecord.recordId, 'currentRecord.recordId');
-    assertArray(runtime.currentRecord.fields, 'currentRecord.fields');
-    const seen = new Set();
-    for (const field of runtime.currentRecord.fields) {
-      assertObject(field, 'field');
-      assertString(field.name, 'field.name');
-      if (!ALLOWED_FIELDS.has(field.name)) {
-        throw new TypeError(`不支持的采集字段：${field.name}`);
-      }
-      if (seen.has(field.name)) {
-        throw new TypeError(`重复的采集字段：${field.name}`);
-      }
-      seen.add(field.name);
-      if (!FIELD_STATUSES.has(field.status)) {
-        throw new TypeError(`不支持的字段状态：${field.status}`);
-      }
-      assertNullableString(field.value, 'field.value');
-      assertNullableString(field.evidence, 'field.evidence');
+  if (runtime.account !== null) {
+    assertObject(runtime.account, 'account');
+    for (const key of Object.keys(runtime.account)) {
+      if (!ACCOUNT_KEYS.has(key)) throw new TypeError(`不支持的账号字段：${key}`);
+    }
+    for (const key of ['publicId', 'fullName', 'profileUrl', 'sourceUrl', 'observedAt']) {
+      assertString(runtime.account[key], `account.${key}`);
+    }
+    for (const key of ['headline', 'title', 'companyName', 'location', 'avatarContentType']) {
+      assertNullableString(runtime.account[key], `account.${key}`);
+    }
+    if (typeof runtime.account.avatarAvailable !== 'boolean') {
+      throw new TypeError('account.avatarAvailable must be a boolean');
     }
   }
+
+  if (runtime.currentRecord !== null) {
+    validateRecord(runtime.currentRecord, 'currentRecord', true);
+  }
   assertArray(runtime.recentResults, 'recentResults');
+  for (const result of runtime.recentResults) {
+    validateRecord(result, 'recentResult', false);
+  }
+  if (runtime.collectionCache !== undefined) {
+    assertArray(runtime.collectionCache, 'collectionCache');
+    for (const record of runtime.collectionCache) validateCollectionRecord(record);
+  }
   return runtime;
+}
+
+function validateRecord(record, label, withEvidence) {
+  assertObject(record, label);
+  assertOnlyKeys(record, withEvidence ? RECORD_KEYS : RECENT_RESULT_KEYS, '记录');
+  assertString(record.recordId, `${label}.recordId`);
+  for (const key of STORED_FIELD_KEYS) {
+    assertNullableString(record[key], `${label}.${key}`);
+  }
+  if (!withEvidence) {
+    assertString(record.status, `${label}.status`);
+    return;
+  }
+  assertObject(record.fieldStates, `${label}.fieldStates`);
+  assertOnlyKeys(record.fieldStates, new Set(STORED_FIELD_KEYS), '字段状态');
+  for (const key of STORED_FIELD_KEYS) {
+    if (!FIELD_STATUSES.has(record.fieldStates[key])) {
+      throw new TypeError(`不支持的字段状态：${key}`);
+    }
+  }
+  assertArray(record.evidence, `${label}.evidence`);
+  for (const evidence of record.evidence) {
+    assertObject(evidence, 'evidence');
+    assertOnlyKeys(evidence, EVIDENCE_KEYS, '证据');
+    for (const key of ['field', 'value', 'sourceUrl', 'pageTitle', 'collectedAt', 'method', 'excerpt']) {
+      assertString(evidence[key], `evidence.${key}`);
+    }
+    if (!STORED_FIELD_KEYS.includes(evidence.field)) {
+      throw new TypeError(`不支持的证据字段：${evidence.field}`);
+    }
+  }
 }
 
 async function readJson(pathname) {
@@ -224,17 +323,46 @@ export function createBoardServer({
       return;
     }
 
-    let pathname;
+    let parsedUrl;
     try {
-      pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
+      parsedUrl = new URL(request.url ?? '/', 'http://localhost');
     } catch {
       sendJson(response, method, 400, { error: 'BAD_REQUEST' });
       return;
     }
+    const { pathname } = parsedUrl;
 
     try {
       if (pathname === '/api/state') {
         sendJson(response, method, 200, await loadBoardState(dataDir));
+        return;
+      }
+      if (pathname === '/api/records') {
+        const { runtime } = await loadBoardState(dataDir);
+        const name = (parsedUrl.searchParams.get('name') ?? '').trim().toLocaleLowerCase('zh-CN');
+        const company = (parsedUrl.searchParams.get('company') ?? '').trim().toLocaleLowerCase('zh-CN');
+        const status = (parsedUrl.searchParams.get('status') ?? '').trim();
+        const limit = Math.min(100, Math.max(1, Number.parseInt(parsedUrl.searchParams.get('limit') ?? '50', 10) || 50));
+        const items = runtime.recentResults
+          .filter((item) => !name || (item.fullName ?? '').toLocaleLowerCase('zh-CN').includes(name))
+          .filter((item) => !company || (item.companyName ?? '').toLocaleLowerCase('zh-CN').includes(company))
+          .filter((item) => !status || item.status === status)
+          .slice(0, limit);
+        sendJson(response, method, 200, { items, total: items.length });
+        return;
+      }
+      if (pathname === '/api/account/avatar') {
+        const { runtime } = await loadBoardState(dataDir);
+        if (!runtime.account?.avatarAvailable || !runtime.account.avatarContentType) {
+          sendJson(response, method, 404, { error: 'ACCOUNT_AVATAR_NOT_FOUND' });
+          return;
+        }
+        try {
+          const bytes = await readFile(join(dataDir, 'account-avatar.bin'));
+          send(response, method, 200, bytes, runtime.account.avatarContentType);
+        } catch {
+          sendJson(response, method, 404, { error: 'ACCOUNT_AVATAR_NOT_FOUND' });
+        }
         return;
       }
 
@@ -257,8 +385,8 @@ export function createBoardServer({
   });
 }
 
-export function startBoardServer() {
-  const server = createBoardServer();
+export function startBoardServer(options) {
+  const server = createBoardServer(options);
   server.listen(PORT, HOST, () => {
     process.stdout.write(`LinkedIn local board: http://${HOST}:${PORT}\n`);
   });
