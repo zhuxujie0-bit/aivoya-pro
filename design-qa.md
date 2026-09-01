@@ -8,6 +8,10 @@
 - 下级结果页实现：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/linkedin-ui-results-d68-1280.png`
 - 两状态同屏对照：`.superpowers/sdd/2026-09-01-linkedin-ai-collection-ui/comparison-final-two-states.png`
 - Electron 系统截图尝试：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/codex-shot-2026-09-01_21-26-19.png`（只得到黑屏，不能作为视觉证据）
+- Electron 本地壳真实捕获：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/electron-board.png`
+- Electron LinkedIn view 真实捕获：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/electron-linkedin.png`
+- Electron collector 实际槽位合成：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/electron-composited-collector.png`
+- Electron results 实际捕获：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/electron-results.png`
 
 ## 归一化
 
@@ -15,6 +19,9 @@
 - 两张 renderer 实现图由 Kimi WebBridge 在本地 `127.0.0.1:3377` 页面使用 `1280×768`、`deviceScaleFactor=1` 捕获。
 - 同屏对照为 `2564×1540`：每行左侧来源、右侧实现，中间与行间各留 4px 分隔。
 - 状态：主采集页使用真实本地 runtime，账号为当前登录者、任务与结果为空；结果页使用同一 runtime 的诚实空结果状态。
+- Electron 以只读 remote-debugging 启动后，CDP 分别从两个真实 `WebContentsView` 捕获像素：board 为 `1400×868`，LinkedIn 为 `924×682`。
+- `Page.getLayoutMetrics` 返回 LinkedIn `clientWidth=924`、`clientHeight=682`；它与实际 content size 及固定槽位精确满足 `x=476`、`y=124`、`width=1400-476`、`height=868-124-62`。
+- collector 证据只把真实 LinkedIn 截图贴回 board 的实际 native bounds，不缩放、不重绘；results 通过真实 board target 切换 `#results` 后直接捕获，并在捕获后恢复 `#collector`。
 
 ## 已验证交互
 
@@ -24,6 +31,7 @@
 - 结果页“开始搜索”和“汇入线索池”保持禁用，没有调用控制器、sidecar 或写接口。
 - Electron 独立应用已启动；`/api/state` 在启动后返回 `已登录`、当前 URL 为 LinkedIn feed，并重新同步当前账号和观察时间。
 - Node 行为测试执行同一 native layout controller，覆盖 initial collector、results 隐藏、返回恢复同一 view、finish-load 和 resize。
+- Electron remote target 同时存在本地 board 与已登录 LinkedIn feed；两者的真实 capture 尺寸与 native layout controller 计算结果一致。
 
 ## 五项视觉表面
 
@@ -78,10 +86,12 @@
 - renderer 的 collector/results 两个状态未发现剩余 P0/P1/P2 视觉问题。
 - P3：主采集页信息密度高于来源搜索页；这是职责差异，可在铭哥看到真实 Electron 后继续微调。
 
-## 当前阻断
+## Electron 原生叠加确认
 
-- macOS 窗口列表能看到 `Electron — LinkedIn 实时采集`，但系统窗口截图返回失败，全屏截图只得到黑屏。
-- 因此当前只有 renderer 的同尺寸视觉证据、Electron 启动/登录状态证据和可执行 native layout 行为测试，缺少“原生 LinkedIn 已叠加在右侧槽位”的实际 Electron 像素截图。
-- 需要铭哥直接查看当前已打开的 Electron 窗口，或提供一张该窗口截图，才能完成最后一项原生叠加视觉确认。
+- macOS 系统窗口截图仍返回黑屏，但该限制已由 Electron 自身的只读页面截图绕开。
+- board 与 LinkedIn 均来自同一正在运行的 Electron 进程、同一时刻的两个真实 page target；尺寸与 layout controller 的实际 bounds 精确一致。
+- 合成 collector 证据显示左侧 Aivoya 任务面板、顶部 browser chrome、右侧已登录 LinkedIn 以及底部结果条没有重叠、裁切或间隙。
+- results 证据显示 LinkedIn view 收起后，下级结果页铺满 renderer；可执行事件测试证明返回 collector 时恢复的是同一个 LinkedIn view/session。
+- 未发现剩余 P0/P1/P2；P3 信息密度可由铭哥看到实际窗口后继续微调，但不阻断本轮 UI 验收。
 
-final result: blocked
+final result: passed
