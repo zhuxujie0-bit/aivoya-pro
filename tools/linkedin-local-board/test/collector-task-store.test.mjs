@@ -324,3 +324,39 @@ test('commitTaskTransition 对 transitionId 或计划冲突 fail closed', async 
   await assert.rejects(() => store.commitTaskTransition({ ...input, nextTask: differentPlan }), /计划|planHash|冲突/iu);
   assert.equal((await eventStore.readVerified(planned.taskId)).filter((item) => item.type === 'TASK_STARTED').length, 1);
 });
+
+test('commitTaskTransition 拒绝同一 from epoch 的第二个 transitionId', async (t) => {
+  const { eventStore, store } = await makeStores(t);
+  const planned = await store.createTask(task());
+  const started = structuredClone(planned);
+  started.status = 'RUNNING';
+  await store.commitTaskTransition({
+    taskId: planned.taskId, expectedEpoch: 0, transitionId: 'start.task-commit-001.0.0',
+    eventType: 'TASK_STARTED', nextTask: started, occurredAt: NOW,
+  });
+  const marked = structuredClone(started);
+  marked.currentOperator = 'search.apply@1';
+  await store.commitTaskTransition({
+    taskId: planned.taskId, expectedEpoch: 0, transitionId: 'runtime.task-commit-001.0.a',
+    eventType: 'TASK_RECOVERED', nextTask: marked, occurredAt: NOW,
+  });
+  const paused = structuredClone(marked);
+  paused.currentOperator = null;
+  await assert.rejects(() => store.commitTaskTransition({
+    taskId: planned.taskId, expectedEpoch: 0, transitionId: 'runtime.task-commit-001.0.b',
+    eventType: 'TASK_RECOVERED', nextTask: paused, occurredAt: NOW,
+  }), /from|transition|冲突|epoch/iu);
+  assert.equal((await eventStore.readVerified(planned.taskId)).filter((item) => item.type === 'TASK_RECOVERED').length, 1);
+});
+
+test('commitTaskTransition 已有 event 且 task 已到位时忽略过期 expectedEpoch 并幂等返回', async (t) => {
+  const { store } = await makeStores(t);
+  const planned = await store.createTask(task());
+  const started = structuredClone(planned); started.status = 'RUNNING';
+  const input = {
+    taskId: planned.taskId, expectedEpoch: 0, transitionId: 'start.task-commit-001.0.0',
+    eventType: 'TASK_STARTED', nextTask: started, occurredAt: NOW,
+  };
+  await store.commitTaskTransition(input);
+  await assert.doesNotReject(() => store.commitTaskTransition({ ...input, expectedEpoch: 99 }));
+});

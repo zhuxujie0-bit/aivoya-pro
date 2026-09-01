@@ -54,7 +54,6 @@ async function commitTaskTransition(dataDir, eventStore, input, fsOps) {
   const release = await acquireTaskLock(dataDir, taskId, fsOps);
   try {
     const current = await readOfficialTask(dataDir, taskId, fsOps);
-    if (current.epoch !== expectedEpoch) throw blocked(`任务 epoch 不匹配：期望 ${expectedEpoch}，实际 ${current.epoch}`);
     assertPlanUnchanged(current, nextTask);
     if (nextTask.epoch < current.epoch || nextTask.epoch > current.epoch + 1) throw blocked('状态转换 epoch 必须保持或递增一次');
     const from = transitionState(current);
@@ -68,9 +67,15 @@ async function commitTaskTransition(dataDir, eventStore, input, fsOps) {
         || canonicalJson(existing.payload?.to) !== canonicalJson(to)
         || existing.payload?.nextTaskHash !== nextTaskHash) throw blocked('transitionId 已存在但状态转换内容冲突');
       if (canonicalJson(current) === canonicalJson(nextTask)) return current;
+      if (current.epoch !== expectedEpoch) throw blocked(`任务 epoch 不匹配：期望 ${expectedEpoch}，实际 ${current.epoch}`);
       if (canonicalJson(existing.payload?.from) !== canonicalJson(from)) throw blocked('已有状态事件与权威 task 不一致');
       await writeJsonAtomic(taskPath(dataDir, taskId), nextTask, join(dataDir, 'tasks'), fsOps);
       return nextTask;
+    }
+    if (current.epoch !== expectedEpoch) throw blocked(`任务 epoch 不匹配：期望 ${expectedEpoch}，实际 ${current.epoch}`);
+    if (events.some((event) => event.payload?.from?.epoch === current.epoch
+      && canonicalJson(event.payload.from) === canonicalJson(from))) {
+      throw blocked('同一 from epoch 已存在其它状态转换');
     }
     if (canonicalJson(current) === canonicalJson(nextTask)) throw blocked('task 已是目标状态但缺少对应 transition event');
     await eventStore.append(taskId, { type: eventType, payload, occurredAt });

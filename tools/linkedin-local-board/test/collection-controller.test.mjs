@@ -50,6 +50,17 @@ async function waitForCall(driver, name) {
   for (let attempt = 0; attempt < 100 && !driver.calls.includes(name); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 5));
 }
 
+function immediateDriver() {
+  const calls = [];
+  return {
+    calls, viewId: 'view-immediate', sessionPartition: 'persist:immediate',
+    async assertSession() { calls.push('assertSession'); },
+    async snapshot() { calls.push('snapshot'); return { pageType: 'AUTHENTICATED', anchorKey: 'SEARCH_FORM', currentUrl: 'https://www.linkedin.com/feed/', allowedTargets: [] }; },
+    async execute(invocation, { signal }) { calls.push(invocation.operatorId); if (signal.aborted) { const error = new Error('aborted'); error.code = 'ABORT_ERR'; throw error; } return { result: { status: 'OK' } }; },
+    abort() { calls.push('abort'); },
+  };
+}
+
 test('controller does not execute before explicit start and executes a started task serially', async (t) => {
   const driver = driverWithGate();
   const { controller } = await fixture(t, driver);
@@ -114,6 +125,85 @@ test('rerunCurrent increments epoch and starts with session, page, then standard
   assert.equal(rerun.epoch, 2);
   await waitForCall(driver, 'profile.enter-standard@1');
   assert.deepEqual(driver.calls.slice(0, 3), ['assertSession', 'snapshot', 'profile.enter-standard@1']);
+  driver.release();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
+test('natural minimal queue ends PAUSED/HUMAN with an explicit continuation step', async (t) => {
+  const driver = immediateDriver();
+  const { controller } = await fixture(t, driver);
+  const started = await controller.startTask(plan('collection-controller-natural'));
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const state = await controller.getState(started.taskId);
+    if (state.status === 'PAUSED') {
+      assert.equal(state.controlOwner, 'HUMAN');
+      assert.equal(state.epoch, 1);
+      assert.equal(state.safeNextStep, 'WAIT_FOR_WORKFLOW');
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.fail('natural queue did not settle');
+});
+
+test('concurrent starts reserve one controller slot before filesystem awaits', async (t) => {
+  const driver = driverWithGate();
+  const { controller } = await fixture(t, driver);
+  const results = await Promise.allSettled([controller.startTask(plan('collection-controller-busy-a')), controller.startTask(plan('collection-controller-busy-b'))]);
+  assert.equal(results.filter((item) => item.status === 'fulfilled').length, 1);
+  const rejected = results.find((item) => item.status === 'rejected');
+  assert.equal(rejected?.reason?.code, 'BUSY');
+  driver.release();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+});
+
+test('concurrent shutdown pause and cancel settle every waiter without hanging', async (t) => {
+  const driver = driverWithGate();
+  const { controller } = await fixture(t, driver);
+  const started = await controller.startTask(plan('collection-controller-shutdown-cancel'));
+  await waitForCall(driver, 'search.apply@1');
+  const pause = controller.pauseForShutdown();
+  const cancel = controller.cancelTask({ taskId: started.taskId, expectedEpoch: 0 });
+  driver.release();
+  const settled = await Promise.race([
+    Promise.allSettled([pause, cancel]),
+    new Promise((resolve) => setTimeout(() => resolve('timeout'), 500)),
+  ]);
+  assert.notEqual(settled, 'timeout');
+  assert.equal(settled[1].status, 'fulfilled');
+  assert.equal(settled[0].status, 'rejected');
+});
+
+test('status/owner change observed after snapshot blocks the next command', async (t) => {
+  let releaseSnapshot;
+  const snapshotGate = new Promise((resolve) => { releaseSnapshot = resolve; });
+  const driver = immediateDriver();
+  driver.snapshot = async () => {
+    driver.calls.push('snapshot');
+    await snapshotGate;
+    return { pageType: 'AUTHENTICATED', anchorKey: 'SEARCH_FORM', currentUrl: 'https://www.linkedin.com/feed/', allowedTargets: [] };
+  };
+  const { controller, taskStore } = await fixture(t, driver);
+  const started = await controller.startTask(plan('collection-controller-pre-command'));
+  await waitForCall(driver, 'snapshot');
+  const changed = structuredClone(await taskStore.readTask(started.taskId));
+  changed.controlOwner = 'HUMAN';
+  await taskStore.writeCheckpoint(changed);
+  releaseSnapshot();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(driver.calls.includes('search.apply@1'), false);
+});
+
+test('pause/cancel reject a RUNNING task that no longer belongs to AUTOMATION', async (t) => {
+  const driver = driverWithGate();
+  const { controller, taskStore } = await fixture(t, driver);
+  const started = await controller.startTask(plan('collection-controller-human-owner'));
+  await waitForCall(driver, 'search.apply@1');
+  const changed = structuredClone(await taskStore.readTask(started.taskId));
+  changed.controlOwner = 'HUMAN';
+  await taskStore.writeCheckpoint(changed);
+  await assert.rejects(() => controller.pauseAndTakeOver({ taskId: started.taskId, expectedEpoch: 0 }), { code: 'INVALID_CONTROL_STATE' });
+  await assert.rejects(() => controller.cancelTask({ taskId: started.taskId, expectedEpoch: 0 }), { code: 'INVALID_CONTROL_STATE' });
   driver.release();
   await new Promise((resolve) => setTimeout(resolve, 100));
 });
