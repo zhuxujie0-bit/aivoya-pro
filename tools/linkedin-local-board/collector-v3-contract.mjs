@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 
 import { canonicalizeLinkedInProfileUrl } from './collection-contract.mjs';
 
@@ -27,8 +28,24 @@ const TASK_STATUSES = new Set(['IDLE', 'RUNNING', 'PAUSED', 'BLOCKED', 'COMPLETE
 const TASK_PHASES = new Set(['SEARCH', 'RESULTS', 'PROFILE_ENTRY', 'PROFILE_SECTION', 'COMPANY', 'COMMIT', 'ADVANCE']);
 const EVIDENCE_STATUSES = new Set(['UNKNOWN', 'NOT_PUBLIC', 'NOT_LOADED', 'BLOCKED', 'OBSERVED']);
 const SUBJECT_TYPES = new Set(['PERSON', 'COMPANY', 'CONTACT', 'ACTIVITY']);
-const URL_KEYS = new Set(['sourceUrl', 'linkedinUrl', 'websiteUrl', 'url']);
+const URL_KEYS = new Set(['sourceUrl', 'linkedinUrl', 'websiteUrl', 'companyUrl', 'url']);
 const HASH_PATTERN = /^[a-f0-9]{64}$/u;
+const MAX_NESTED_STRING_LENGTH = 5_000;
+const MAX_RECORD_BYTES = 200_000;
+const MAX_NESTED_DEPTH = 6;
+const MAX_ARRAY_LENGTH = 200;
+const SENSITIVE_KEY_PATTERN = /password|cookie|token|csrf|secret|authorization|credential|rawhtml|html|storage|headers/iu;
+const NESTED_SCHEMAS = {
+  currentRoles: new Set(['title', 'companyName', 'companyUrl', 'location', 'startDate', 'endDate', 'isCurrent', 'observedAt', 'sourceUrl']),
+  experiences: new Set(['title', 'companyName', 'companyUrl', 'location', 'startDate', 'endDate', 'isCurrent', 'description', 'observedAt', 'sourceUrl']),
+  education: new Set(['schoolName', 'degree', 'fieldOfStudy', 'startDate', 'endDate', 'description', 'observedAt', 'sourceUrl']),
+  skills: new Set(['name', 'endorsementsCount', 'observedAt', 'sourceUrl']),
+  certifications: new Set(['name', 'issuer', 'issuedAt', 'expiresAt', 'credentialId', 'observedAt', 'sourceUrl']),
+  languages: new Set(['name', 'proficiency', 'observedAt', 'sourceUrl']),
+  contacts: new Set(['type', 'kind', 'channel', 'value', 'email', 'phone', 'websiteUrl', 'observedAt', 'sourceUrl']),
+  activities: new Set(['type', 'title', 'excerpt', 'publishedAt', 'likeCount', 'commentCount', 'observedAt', 'sourceUrl']),
+  companies: new Set(['name', 'linkedinUrl', 'industry', 'size', 'headquarters', 'websiteUrl', 'description', 'followersCount', 'observedAt', 'sourceUrl']),
+};
 
 export function createTaskPlan(input, { now = new Date() } = {}) {
   assertPlainObject(input, '任务输入');
@@ -118,51 +135,53 @@ export function computePlanHash(plan) {
   return sha256(canonicalJson(plan));
 }
 
-export function createCollectorRecord(input) {
+export function createCollectorRecord(input, options = {}) {
   assertPlainObject(input, '采集记录输入');
   assertKeysSubset(input, new Set([...RECORD_KEYS]), '采集记录输入');
   const taskId = boundedIdentifier(input.taskId, 'taskId');
   const canonicalProfileUrl = canonicalizeLinkedInProfileUrl(input.canonicalProfileUrl);
+  const derivedRecordId = deriveRecordId(taskId, canonicalProfileUrl);
+  if (input.recordId !== undefined && input.recordId !== derivedRecordId) throw new TypeError('recordId 必须绑定稳定身份');
   const record = {
     recordSchemaVersion: 3,
-    recordId: input.recordId === undefined
-      ? `record-${sha256(`${taskId}\n${canonicalProfileUrl}`).slice(0, 32)}`
-      : boundedIdentifier(input.recordId, 'recordId'),
+    recordId: derivedRecordId,
     taskId,
     canonicalProfileUrl,
     identity: normalizeIdentity(input.identity),
-    currentRoles: normalizeList(input.currentRoles, 'currentRoles'),
-    experiences: normalizeList(input.experiences, 'experiences'),
-    education: normalizeList(input.education, 'education'),
-    skills: normalizeList(input.skills, 'skills'),
-    certifications: normalizeList(input.certifications, 'certifications'),
-    languages: normalizeList(input.languages, 'languages'),
-    contacts: normalizeList(input.contacts, 'contacts'),
-    activities: normalizeList(input.activities, 'activities'),
-    companies: normalizeList(input.companies, 'companies'),
+    currentRoles: normalizeList(input.currentRoles, 'currentRoles', options),
+    experiences: normalizeList(input.experiences, 'experiences', options),
+    education: normalizeList(input.education, 'education', options),
+    skills: normalizeList(input.skills, 'skills', options),
+    certifications: normalizeList(input.certifications, 'certifications', options),
+    languages: normalizeList(input.languages, 'languages', options),
+    contacts: normalizeList(input.contacts, 'contacts', options),
+    activities: normalizeList(input.activities, 'activities', options),
+    companies: normalizeList(input.companies, 'companies', options),
     evidenceRefs: normalizeStringList(input.evidenceRefs ?? [], 'evidenceRefs'),
     operatorEventRefs: normalizeStringList(input.operatorEventRefs ?? [], 'operatorEventRefs'),
     contentHash: null,
     observedAt: normalizeTimestamp(input.observedAt, '记录观察时间'),
   };
   const { contentHash: _ignoredContentHash, ...recordWithoutHash } = record;
+  if (Buffer.byteLength(canonicalJson(recordWithoutHash), 'utf8') > MAX_RECORD_BYTES) throw new TypeError('采集记录体积超过上限');
   const content = sha256(canonicalJson(recordWithoutHash));
   if (input.contentHash !== undefined && input.contentHash !== content) throw new TypeError('采集记录 contentHash 不匹配');
   record.contentHash = content;
   return deepFreeze(record);
 }
 
-export function validateCollectorRecord(record) {
+export function validateCollectorRecord(record, options = {}) {
   assertPlainObject(record, '采集记录');
   assertExactKeys(record, RECORD_KEYS, '采集记录');
   if (record.recordSchemaVersion !== 3) throw new TypeError('采集记录 schemaVersion 无效');
   boundedIdentifier(record.recordId, '记录 recordId');
   boundedIdentifier(record.taskId, '记录 taskId');
   canonicalizeProfile(record.canonicalProfileUrl);
+  if (record.recordId !== deriveRecordId(record.taskId, record.canonicalProfileUrl)) throw new TypeError('记录 recordId 与稳定身份不一致');
   const normalizedIdentity = normalizeIdentity(record.identity);
   if (canonicalJson(normalizedIdentity) !== canonicalJson(record.identity)) throw new TypeError('人员身份未规范化');
   for (const key of ['currentRoles', 'experiences', 'education', 'skills', 'certifications', 'languages', 'contacts', 'activities', 'companies']) {
-    const normalized = normalizeList(record[key], key);
+    const normalized = normalizeList(record[key], key, options);
     if (canonicalJson(normalized) !== canonicalJson(record[key])) throw new TypeError(`${key} 未规范化`);
   }
   normalizeStringList(record.evidenceRefs, 'evidenceRefs');
@@ -170,12 +189,13 @@ export function validateCollectorRecord(record) {
   normalizeTimestamp(record.observedAt, '记录观察时间');
   if (!HASH_PATTERN.test(record.contentHash)) throw new TypeError('采集记录 contentHash 无效');
   const { contentHash: _ignoredContentHash, ...recordWithoutHash } = record;
+  if (Buffer.byteLength(canonicalJson(recordWithoutHash), 'utf8') > MAX_RECORD_BYTES) throw new TypeError('采集记录体积超过上限');
   const expected = sha256(canonicalJson(recordWithoutHash));
   if (record.contentHash !== expected) throw new TypeError('采集记录 contentHash 不匹配');
   return record;
 }
 
-export function createEvidence(input) {
+export function createEvidence(input, options = {}) {
   assertPlainObject(input, '证据输入');
   assertKeysSubset(input, EVIDENCE_KEYS, '证据输入');
   const evidence = {
@@ -183,35 +203,35 @@ export function createEvidence(input) {
     subjectKey: boundedText(input.subjectKey, 500, '证据主体键'),
     fieldPath: boundedText(input.fieldPath, 300, '证据字段路径'),
     value: input.value === undefined ? null : cloneValue(input.value),
-    sourceUrl: sanitizeEvidenceUrl(input.sourceUrl),
+    sourceUrl: sanitizeEvidenceUrl(input.sourceUrl, options),
     pageType: boundedText(input.pageType, 100, '证据页面类型'),
     section: boundedText(input.section, 200, '证据区块'),
     observedAt: normalizeTimestamp(input.observedAt, '证据观察时间'),
     operatorVersion: boundedText(input.operatorVersion, 100, '证据算子版本'),
-    excerpt: input.excerpt === null ? null : boundedText(input.excerpt, 2_000, '证据摘录'),
+    excerpt: input.excerpt === null ? null : boundedText(input.excerpt, 500, '证据摘录'),
     contentHash: input.contentHash,
     confidence: input.confidence,
     status: input.status,
   };
   if (evidence.contentHash === undefined) evidence.contentHash = sha256(canonicalJson({ value: evidence.value, excerpt: evidence.excerpt }));
-  validateEvidence(evidence);
+  validateEvidence(evidence, options);
   return deepFreeze(evidence);
 }
 
-export function validateEvidence(evidence) {
+export function validateEvidence(evidence, options = {}) {
   assertPlainObject(evidence, '证据');
   assertExactKeys(evidence, EVIDENCE_KEYS, '证据');
   if (!SUBJECT_TYPES.has(evidence.subjectType)) throw new TypeError('证据主体类型无效');
   boundedText(evidence.subjectKey, 500, '证据主体键');
   boundedText(evidence.fieldPath, 300, '证据字段路径');
   cloneValue(evidence.value);
-  const sanitizedSourceUrl = sanitizeEvidenceUrl(evidence.sourceUrl);
+  const sanitizedSourceUrl = sanitizeEvidenceUrl(evidence.sourceUrl, options);
   if (sanitizedSourceUrl !== evidence.sourceUrl) throw new TypeError('证据来源 URL 未规范化');
   boundedText(evidence.pageType, 100, '证据页面类型');
   boundedText(evidence.section, 200, '证据区块');
   normalizeTimestamp(evidence.observedAt, '证据观察时间');
   if (!/^[\w.-]+@[1-9]\d*$/u.test(evidence.operatorVersion)) throw new TypeError('证据算子版本无效');
-  if (evidence.excerpt !== null) boundedText(evidence.excerpt, 2_000, '证据摘录');
+  if (evidence.excerpt !== null) boundedText(evidence.excerpt, 500, '证据摘录');
   if (!HASH_PATTERN.test(evidence.contentHash)) throw new TypeError('证据 contentHash 无效');
   if (!Number.isFinite(evidence.confidence) || evidence.confidence < 0 || evidence.confidence > 1) throw new TypeError('证据置信度无效');
   if (!EVIDENCE_STATUSES.has(evidence.status)) throw new TypeError('证据状态无效');
@@ -225,7 +245,9 @@ export function validateEvidence(evidence) {
   return evidence;
 }
 
-export function sanitizeEvidenceUrl(value) {
+export function sanitizeEvidenceUrl(value, options = {}) {
+  assertPlainObject(options, '证据来源上下文');
+  assertKeysSubset(options, new Set(['canonicalCompanyWebsiteOrigin']), '证据来源上下文');
   let url;
   try { url = new URL(value); } catch { throw new TypeError('证据来源 URL 无效'); }
   if (url.protocol !== 'https:' || url.username || url.password) throw new TypeError('证据来源必须是无凭据 HTTPS URL');
@@ -234,11 +256,13 @@ export function sanitizeEvidenceUrl(value) {
     if (/^\/in\/[^/]+(?:\/|$)/u.test(url.pathname)) return canonicalizeLinkedInProfileUrl(url.toString());
     return `${url.origin}${url.pathname.replace(/\/+$|^$/u, '/')}`;
   }
+  const companyOrigin = normalizeCompanyWebsiteOrigin(options.canonicalCompanyWebsiteOrigin);
+  if (companyOrigin === null || url.origin !== companyOrigin) throw new TypeError('证据来源必须是 LinkedIn 或已验证公司官网');
   return `${url.origin}${url.pathname || '/'}`;
 }
 
-export function projectV3RecordToLegacy(record) {
-  validateCollectorRecord(record);
+export function projectV3RecordToLegacy(record, options = {}) {
+  validateCollectorRecord(record, options);
   const roles = record.currentRoles;
   const warnings = [];
   let title = null;
@@ -311,9 +335,16 @@ function normalizeIdentity(value) {
   return cloneValue(value);
 }
 
-function normalizeList(value, label) {
-  assertArray(value ?? [], label);
-  return value === undefined ? [] : value.map((item) => normalizeNested(item, label));
+function normalizeList(value, label, options = {}) {
+  if (value === undefined) return [];
+  assertArray(value, label);
+  if (value.length > MAX_ARRAY_LENGTH) throw new TypeError(`${label} 数组超过上限`);
+  const schema = NESTED_SCHEMAS[label];
+  if (!schema) throw new TypeError(`${label} 字段集合未定义`);
+  if (label === 'currentRoles' && value.some((item) => !item || item.isCurrent !== true)) throw new TypeError('currentRoles 必须包含明确 isCurrent=true');
+  const result = value.map((item) => normalizeNested(item, label, schema, options, 0));
+  if (Buffer.byteLength(canonicalJson(result), 'utf8') > MAX_RECORD_BYTES) throw new TypeError(`${label} 体积超过上限`);
+  return result;
 }
 
 function normalizeStringList(value, label) {
@@ -321,22 +352,26 @@ function normalizeStringList(value, label) {
   return value.map((item) => boundedText(item, 500, label));
 }
 
-function normalizeNested(value, label) {
+function normalizeNested(value, label, allowedKeys, options, depth) {
   if (value === null || typeof value !== 'object') throw new TypeError(`${label} 必须包含对象`);
-  return normalizeNestedObject(value, label);
+  return normalizeNestedObject(value, label, allowedKeys, options, depth);
 }
 
-function normalizeNestedObject(value, label) {
+function normalizeNestedObject(value, label, allowedKeys, options, depth) {
+  if (depth > MAX_NESTED_DEPTH) throw new TypeError(`${label} 嵌套层级超过上限`);
   assertPlainObject(value, label);
+  assertKeysSubset(value, allowedKeys, label);
   const result = {};
   for (const [key, item] of Object.entries(value)) {
+    if (SENSITIVE_KEY_PATTERN.test(key)) throw new TypeError(`${label}.${key} 包含敏感字段`);
+    if (typeof item === 'string' && item.length > MAX_NESTED_STRING_LENGTH) throw new TypeError(`${label}.${key} 字符串超过上限`);
+    if (typeof item === 'string' && /<!doctype|<html(?:\s|>)|<body(?:\s|>)/iu.test(item)) throw new TypeError(`${label}.${key} 不能包含完整 HTML`);
     if (URL_KEYS.has(key) && item !== null) {
-      result[key] = sanitizeEvidenceUrl(item);
+      result[key] = sanitizeEvidenceUrl(item, options);
     } else if (Array.isArray(item)) {
-      assertArray(item, `${label}.${key}`);
-      result[key] = item.map((nested) => nested && typeof nested === 'object' ? normalizeNestedObject(nested, `${label}.${key}`) : cloneValue(nested));
+      throw new TypeError(`${label}.${key} 不允许嵌套数组`);
     } else if (item && typeof item === 'object') {
-      result[key] = normalizeNestedObject(item, `${label}.${key}`);
+      result[key] = normalizeNestedObject(item, `${label}.${key}`, allowedKeys, options, depth + 1);
     } else {
       result[key] = cloneValue(item);
     }
@@ -367,6 +402,10 @@ function canonicalizeProfile(value) {
   const normalized = canonicalizeLinkedInProfileUrl(value);
   if (normalized !== value) throw new TypeError('个人主页 URL 未规范化');
   return normalized;
+}
+
+function deriveRecordId(taskId, canonicalProfileUrl) {
+  return `record-${sha256(`${taskId}\n${canonicalProfileUrl}`).slice(0, 32)}`;
 }
 
 function normalizeTimestamp(value, label) {
@@ -453,9 +492,62 @@ function isLinkedInHostname(hostname) {
 }
 
 function isPrivateOrLocalHostname(hostname) {
-  if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local')) return true;
-  if (hostname.endsWith('.example') || hostname.endsWith('.invalid') || hostname.endsWith('.test')) return true;
-  if (/^127\.|^10\.|^192\.168\.|^169\.254\./u.test(hostname)) return true;
-  const match = hostname.match(/^172\.(\d+)\./u);
-  return Boolean(match && Number(match[1]) >= 16 && Number(match[1]) <= 31);
+  const normalized = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+  if (normalized === 'localhost' || normalized.endsWith('.localhost') || normalized.endsWith('.local')) return true;
+  if (normalized.endsWith('.example') || normalized.endsWith('.invalid') || normalized.endsWith('.test')) return true;
+  if (isIP(normalized) === 4) return isBlockedIPv4(normalized);
+  if (isIP(normalized) === 6) {
+    const groups = parseIPv6Groups(normalized);
+    if (!groups) return true;
+    if (groups.every((group) => group === 0n) || (groups.slice(0, 7).every((group) => group === 0n) && groups[7] === 1n)) return true;
+    if ((groups[0] & 0xfe00n) === 0xfc00n || (groups[0] & 0xffc0n) === 0xfe80n) return true;
+    if (groups.slice(0, 5).every((group) => group === 0n) && groups[5] === 0xffffn) {
+      return isBlockedIPv4(`${Number(groups[6] >> 8n)}.${Number(groups[6] & 255n)}.${Number(groups[7] >> 8n)}.${Number(groups[7] & 255n)}`);
+    }
+  }
+  return false;
+}
+
+function isBlockedIPv4(value) {
+  const parts = value.split('.').map(Number);
+  if (parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
+  const [first, second] = parts;
+  if (first === 0 || first === 10 || first === 127 || (first === 169 && second === 254) || (first === 192 && second === 168)) return true;
+  if (first === 172 && second >= 16 && second <= 31) return true;
+  if (first === 100 && second >= 64 && second <= 127) return true;
+  if (first === 192 && second === 0) return true;
+  if (first === 198 && second >= 18 && second <= 19) return true;
+  return false;
+}
+
+function parseIPv6Groups(value) {
+  const halves = value.split('::');
+  if (halves.length > 2) return null;
+  const expand = (part) => {
+    if (!part) return [];
+    const groups = [];
+    for (const token of part.split(':')) {
+      if (token.includes('.')) {
+        const octets = token.split('.').map(Number);
+        if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) return null;
+        groups.push(BigInt((octets[0] << 8) | octets[1]), BigInt((octets[2] << 8) | octets[3]));
+      } else if (/^[0-9a-f]{1,4}$/iu.test(token)) {
+        groups.push(BigInt(`0x${token}`));
+      } else return null;
+    }
+    return groups;
+  };
+  const left = expand(halves[0]);
+  const right = halves.length === 2 ? expand(halves[1]) : [];
+  if (!left || !right || (halves.length === 1 && left.length !== 8) || (halves.length === 2 && left.length + right.length >= 8)) return null;
+  return halves.length === 2 ? [...left, ...Array.from({ length: 8 - left.length - right.length }, () => 0n), ...right] : left;
+}
+
+function normalizeCompanyWebsiteOrigin(value) {
+  if (value === undefined) return null;
+  if (typeof value !== 'string') throw new TypeError('已验证公司官网 origin 无效');
+  let url;
+  try { url = new URL(value); } catch { throw new TypeError('已验证公司官网 origin 无效'); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash || isPrivateOrLocalHostname(url.hostname)) throw new TypeError('已验证公司官网 origin 无效');
+  return url.origin;
 }

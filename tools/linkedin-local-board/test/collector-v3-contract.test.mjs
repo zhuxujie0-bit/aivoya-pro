@@ -29,7 +29,6 @@ function taskInput(overrides = {}) {
 
 function recordInput(overrides = {}) {
   return {
-    recordId: 'record-synthetic-001',
     taskId: 'task-synthetic-001',
     canonicalProfileUrl: PROFILE_URL,
     identity: {
@@ -129,6 +128,7 @@ test('EvidenceV3 严格区分五种状态及其置信度边界', () => {
   assert.throws(() => createEvidence(evidenceInput({ status: 'OBSERVED', confidence: 0.84 })), /confidence|置信/iu);
   assert.throws(() => createEvidence(evidenceInput({ status: 'UNKNOWN', value: null, confidence: 0.9 })), /confidence|置信/iu);
   assert.throws(() => createEvidence(evidenceInput({ status: 'INVALID' })), /status|状态/iu);
+  assert.throws(() => createEvidence(evidenceInput({ excerpt: 'x'.repeat(501) })), /excerpt|摘录/iu);
 });
 
 test('人员、公司、联系方式和动态来源 URL 统一去除 query、fragment 与 tracking 参数', () => {
@@ -137,22 +137,41 @@ test('人员、公司、联系方式和动态来源 URL 统一去除 query、fra
     'https://www.linkedin.com/company/synthetic-manufacturing/?utm_source=x#overview',
     'https://example.com/contact?utm_campaign=x&email=synthetic@example.com#contact',
   ];
-  assert.deepEqual(inputs.map(sanitizeEvidenceUrl), [
+  assert.deepEqual(inputs.slice(0, 2).map((value) => sanitizeEvidenceUrl(value)), [
     PROFILE_URL,
     'https://www.linkedin.com/company/synthetic-manufacturing/',
-    'https://example.com/contact',
   ]);
+  assert.equal(sanitizeEvidenceUrl(inputs[2], { canonicalCompanyWebsiteOrigin: 'https://example.com' }), 'https://example.com/contact');
   assert.throws(() => sanitizeEvidenceUrl('http://example.com/insecure'), /URL|来源|HTTPS/iu);
-  assert.throws(() => sanitizeEvidenceUrl('https://evil.example/redirect?next=https://www.linkedin.com/in/x'), /URL|来源|允许/iu);
+  assert.throws(() => sanitizeEvidenceUrl('https://evil.com/redirect?next=https://www.linkedin.com/in/x'), /URL|来源|允许/iu);
+  assert.throws(() => sanitizeEvidenceUrl('https://example.com/contact'), /URL|来源|允许/iu);
+  assert.doesNotThrow(() => sanitizeEvidenceUrl('https://example.com/contact', { canonicalCompanyWebsiteOrigin: 'https://example.com' }));
+  assert.throws(() => sanitizeEvidenceUrl('https://other.example.com/contact', { canonicalCompanyWebsiteOrigin: 'https://example.com' }), /URL|来源|origin/iu);
+  for (const localUrl of ['https://127.0.0.1/', 'https://0.0.0.0/', 'https://[::1]/', 'https://[::]/', 'https://[fc00::1]/', 'https://[fe80::1]/', 'https://[::ffff:127.0.0.1]/']) {
+    assert.throws(() => sanitizeEvidenceUrl(localUrl), /URL|本地|私有/iu);
+  }
   assert.throws(() => sanitizeEvidenceUrl('file:///tmp/secret'), /URL|来源/iu);
   const record = createCollectorRecord(recordInput({
     companies: [{ name: 'Synthetic Manufacturing', sourceUrl: inputs[1] }],
     contacts: [{ type: 'email', value: 'synthetic@example.com', sourceUrl: inputs[2] }],
     activities: [{ title: 'Synthetic update', sourceUrl: inputs[0] }],
-  }));
+  }), { canonicalCompanyWebsiteOrigin: 'https://example.com' });
   assert.equal(record.companies[0].sourceUrl, 'https://www.linkedin.com/company/synthetic-manufacturing/');
   assert.equal(record.contacts[0].sourceUrl, 'https://example.com/contact');
   assert.equal(record.activities[0].sourceUrl, PROFILE_URL);
+});
+
+test('RecordV3 嵌套区块拒绝凭据、完整 HTML、超大内容和未受控字段', () => {
+  assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'email', password: 'secret' }] })), /password|凭据|不支持/iu);
+  assert.throws(() => createCollectorRecord(recordInput({ experiences: [{ description: '<html>secret</html>' }] })), /HTML|不支持/iu);
+  assert.throws(() => createCollectorRecord(recordInput({ experiences: [{ description: 'x'.repeat(200_001) }] })), /长度|体积|上限/iu);
+  assert.throws(() => createCollectorRecord(recordInput({ companies: [{ name: 'Synthetic', unexpected: true }] })), /不支持|字段/iu);
+});
+
+test('currentRoles 只接受明确 isCurrent=true，且 recordId 必须绑定稳定身份', () => {
+  assert.throws(() => createCollectorRecord(recordInput({ currentRoles: [{ title: 'Director', companyName: 'Synthetic Manufacturing', isCurrent: false }] })), /current|当前/iu);
+  assert.throws(() => createCollectorRecord(recordInput({ currentRoles: [{ title: 'Director', companyName: 'Synthetic Manufacturing' }] })), /current|当前/iu);
+  assert.throws(() => createCollectorRecord(recordInput({ recordId: 'record-wrong' })), /recordId|稳定|身份/iu);
 });
 
 test('人员、公司、联系方式和动态证据都必须使用安全来源 URL', () => {
@@ -166,7 +185,7 @@ test('v2 兼容投影只读且能输出单一当前任职的旧形状', () => {
   const record = createCollectorRecord(recordInput());
   const legacy = projectV3RecordToLegacy(record);
   assert.deepEqual(legacy, {
-    recordId: 'record-synthetic-001',
+    recordId: 'record-af967a60cf280db9cf6ed4a9ef667644',
     fullName: 'Synthetic Person',
     title: 'Director',
     companyName: 'Synthetic Manufacturing',
