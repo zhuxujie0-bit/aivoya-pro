@@ -1,13 +1,13 @@
 # LinkedIn 实时采集监控台
 
-一个独立、本地运行的基础版本：
+一个独立、本地运行的 UI 验证版本。当前交付顺序固定为：**先完成 UI → 再接入 Kimi WebBridge 控制器 → 真实采集功能继续等待讨论与批准**。
 
-- 最快主路径是在 Microsoft Edge 中打开 localhost 中文监控台；
-- Electron 版本作为可选回退，可在同一窗口左侧显示看板、右侧显示完整 LinkedIn 页面；
+- 当前 UI 验证主路径是 Electron 独立应用：同一窗口铺满 Aivoya renderer，并在 collector 状态下把完整 LinkedIn 页面放入右侧原生槽位；
+- localhost + Microsoft Edge 仍保留为 renderer 预览路径，用于检查本地状态接口和纯页面效果，不代表 Electron 双窗最终组合；
 - 看板每秒读取本地 JSON，不保存密码、Cookie 或验证码；
 - 当前不包含自动发消息、加好友、点赞、评论或发帖。
 
-## 最快启动：localhost 网页
+## Renderer 预览：localhost 网页
 
 在项目根执行：
 
@@ -26,9 +26,9 @@ scripts/use-node24 npm run dev:linkedin-board:web -- --no-open
 
 然后手动打开 `http://127.0.0.1:3377`。
 
-## 可选回退：Electron 桌面窗口
+## UI 验证主路径：Electron 桌面窗口
 
-需要在同一窗口同时查看监控台和可人工操作的 LinkedIn 页面时执行：
+需要验证同一窗口中的 Aivoya UI 与可人工操作 LinkedIn 页面时执行：
 
 ```bash
 scripts/use-node24 npm run dev:linkedin-board
@@ -92,9 +92,9 @@ GET /api/records?status=需要人工处理
 
 浏览器状态、登录账号和采集缓存统一通过带跨进程锁的原子更新入口写入，避免多个写者各自读取旧快照后互相覆盖。`collectionCache` 最多保留 50 条最小采集记录，用于按 LinkedIn 主页和观察时间判断新鲜度；它不保存完整 HTML、浏览器存储或头像 CDN URL。
 
-## Kimi WebBridge 只读采集底座
+## 下一阶段：Kimi WebBridge 只读控制器底座
 
-本目录包含一个尚未接入生产任务的只读底座：
+本目录包含一个尚未接入 UI、也未启用生产任务的只读底座。它属于 UI 完成后的下一阶段控制器准备，不代表真实采集功能已经完成：
 
 - daemon 地址固定为 `http://127.0.0.1:10086`；默认关闭，调用方必须同时对 runner 和 client 明确传入 live flag 才可能触达 daemon；
 - 输入只接受已知的 LinkedIn `/in/.../` 主页列表；一项任务固定一个 session、一个标签页、一个并发；

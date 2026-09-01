@@ -6,28 +6,60 @@ import {
   isAllowedBoardUrl,
   isAllowedLoginPopupUrl,
   isAllowedLinkedInUrl,
+  isLinkedInViewVisible,
+  viewFromBoardUrl,
+  viewFromHash,
 } from '../desktop-layout.mjs';
 
-test('常规窗口为中文监控栏保留约三成八宽度', () => {
-  assert.deepEqual(calculateDesktopLayout({ width: 1400, height: 900 }), {
-    board: { x: 0, y: 0, width: 532, height: 900 },
-    linkedin: { x: 533, y: 0, width: 867, height: 900 },
+test('collector 让本地看板铺满窗口并把 LinkedIn 放入右侧原生槽位', () => {
+  assert.deepEqual(calculateDesktopLayout({ width: 1280, height: 768, view: 'collector' }), {
+    shell: { x: 0, y: 0, width: 1280, height: 768 },
+    board: { x: 0, y: 0, width: 1280, height: 768 },
+    linkedin: { x: 476, y: 124, width: 804, height: 582 },
   });
 });
 
-test('较窄窗口仍保留可操作的监控栏且没有负尺寸', () => {
-  assert.deepEqual(calculateDesktopLayout({ width: 800, height: 600 }), {
-    board: { x: 0, y: 0, width: 340, height: 600 },
-    linkedin: { x: 341, y: 0, width: 459, height: 600 },
+test('results 收起 LinkedIn 但保留本地看板完整窗口', () => {
+  assert.deepEqual(calculateDesktopLayout({ width: 1280, height: 768, view: 'results' }), {
+    shell: { x: 0, y: 0, width: 1280, height: 768 },
+    board: { x: 0, y: 0, width: 1280, height: 768 },
+    linkedin: { x: 476, y: 124, width: 0, height: 0 },
+  });
+});
+
+test('较窄窗口保持固定槽位且没有负尺寸', () => {
+  assert.deepEqual(calculateDesktopLayout({ width: 1100, height: 700, view: 'collector' }), {
+    shell: { x: 0, y: 0, width: 1100, height: 700 },
+    board: { x: 0, y: 0, width: 1100, height: 700 },
+    linkedin: { x: 476, y: 124, width: 624, height: 514 },
   });
 });
 
 test('异常尺寸会被归一化为安全整数', () => {
   const layout = calculateDesktopLayout({ width: 1400.8, height: -1 });
   assert.deepEqual(layout, {
-    board: { x: 0, y: 0, width: 532, height: 1 },
-    linkedin: { x: 533, y: 0, width: 868, height: 1 },
+    shell: { x: 0, y: 0, width: 1401, height: 1 },
+    board: { x: 0, y: 0, width: 1401, height: 1 },
+    linkedin: { x: 476, y: 124, width: 925, height: 0 },
   });
+});
+
+test('hash 只有 results 会收起原生 LinkedIn，其余都显示', () => {
+  assert.equal(calculateDesktopLayout({ width: 1280, height: 768, view: 'collector' }).linkedin.width > 0, true);
+  assert.equal(calculateDesktopLayout({ width: 1280, height: 768, view: 'unknown' }).linkedin.width > 0, true);
+  assert.equal(calculateDesktopLayout({ width: 1280, height: 768, view: 'results' }).linkedin.width, 0);
+});
+
+test('原生视图可见性由 board hash 决定且未知 hash 回 collector', () => {
+  assert.equal(viewFromHash('#results'), 'results');
+  assert.equal(viewFromHash('#collector'), 'collector');
+  assert.equal(viewFromHash('#unexpected'), 'collector');
+  assert.equal(viewFromBoardUrl('http://127.0.0.1:3377/#results'), 'results');
+  assert.equal(viewFromBoardUrl('http://127.0.0.1:3377/#collector'), 'collector');
+  assert.equal(viewFromBoardUrl('not-a-url'), 'collector');
+  assert.equal(isLinkedInViewVisible('results'), false);
+  assert.equal(isLinkedInViewVisible('collector'), true);
+  assert.equal(isLinkedInViewVisible('unexpected'), true);
 });
 
 test('内嵌视图只允许安全的 LinkedIn 页面地址', () => {

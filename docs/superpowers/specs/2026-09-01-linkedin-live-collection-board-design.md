@@ -2,13 +2,13 @@
 
 ## 目标
 
-把现有项目建设演示页重做为 AI 只读观察 LinkedIn 时的本地实时监控台。最快主路径是 localhost 看板 + Microsoft Edge + Kimi WebBridge；第一阶段先完成客户资料界面探索地图，只解决“看见状态、理解页面、留下最小证据、看见可入库字段”，不加入评分、触达、复杂队列、模拟数据或生产采集。
+把现有项目建设演示页重做为 AI 只读观察 LinkedIn 时的本地实时监控台。当前顺序是 **先完成 Electron 独立应用 UI 验证 → 再接入 Kimi WebBridge 控制器 → 真实采集与其他功能继续等待讨论和批准**。localhost 看板 + Microsoft Edge 保留为 renderer 预览路径；第一阶段只解决“看见状态、理解页面、留下最小证据、看见可入库字段”，不加入评分、触达、复杂队列、模拟数据或生产采集。
 
 ## 页面
 
 localhost 启动器只监听 `127.0.0.1:3377`，读取个人数据目录，并默认用 Microsoft Edge 打开中文看板。真实 LinkedIn 页面与登录会话保留在用户日常 Edge 中；Kimi WebBridge 只观察可见页面和 accessibility snapshot，不接管凭据。用户自行登录并处理验证码或检查点；看板和研究留痕不得读取或保存密码、Cookie、验证码和浏览器存储。
 
-此前完成的 Electron 双 `WebContentsView` 窗口和个人签名安装版继续保留为已验证的可选回退：需要单窗口左右分栏时仍可使用，但不再是最快主路径，也不在当前阶段继续扩展。
+Electron 双 `WebContentsView` 窗口和个人签名安装版是当前 UI 验证主路径：本地 renderer 铺满 content size，collector 状态下真实 LinkedIn 只覆盖右侧 native slot；localhost 仍可用于预览 renderer，但不代表双窗最终效果。当前不扩展控制器或真实功能。
 
 左侧显示：当前登录账号、头像、资料声明职位/公司、地区、观察时间；以及当前采集对象、总进度、AI 当前动作、成功/失败/需人工处理数量和可入库字段。登录账号来自同一 Session 的当前用户资料页，不能硬编码或混入被采集联系人。字段状态只有“等待获取、正在获取、已获取、未获取、需要人工处理”。没有真实任务时显示空状态，不生成演示记录。
 
@@ -44,7 +44,7 @@ Task 7 在主控完成最终现场验证前保持“进行中”。地图不是�
 
 - `npm run dev:linkedin-board:web` 后只在 `127.0.0.1:3377` 提供个人数据看板，并默认由 Microsoft Edge 打开；`-- --no-open` 可禁用自动打开。
 - Edge 使用用户现有浏览器资料与登录会话，启动器不启动 Electron、不复制 Cookie，也不触达 LinkedIn/WebBridge。
-- Electron 双视图、Google 登录弹窗、标准编辑快捷键和个人签名安装版继续作为已验证可选回退保留。
+- Electron 双视图、Google 登录弹窗、标准编辑快捷键和个人签名安装版用于当前 UI 验证；localhost 预览与 Electron 双窗不是同一最终组合。
 - 没有任何合成人物、任务、证据或演示事件。
 - 未运行采集器时，页面明确显示“等待采集任务”。
 - Node 内置测试覆盖空状态、字段合同、中文可见文案、localhost 初始化/loopback/`--no-open`/失败路径和 Electron 回退布局；当前基线为 80/80。

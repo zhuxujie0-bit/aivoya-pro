@@ -1,6 +1,6 @@
 # Codex 主控交接｜Aivoya 2026-09-01
 
-> 后续状态：本文件的初始合成看板和“Electron 为主路径”说明均已被铭哥后续现场决策取代。当前事实源以本目录 README、实施计划/设计和 Local Forge PR #12 最新状态为准：合成数据已删除；localhost + Microsoft Edge + Kimi WebBridge 是最快主路径；Electron 双视图和个人签名版保留为已验证可选回退；当前优先完成 LinkedIn 客户资料界面探索地图，生产采集和全部写操作仍未启用。
+> 后续状态：本文件的初始合成看板说明已被铭哥后续决策取代。当前事实源以本目录 README、实施计划/设计和 Local Forge PR #12 最新状态为准：当前先完成 Electron 独立应用 UI 验证；localhost + Microsoft Edge 仅作为 renderer 预览；下一阶段再接 Kimi WebBridge 控制器；真实采集和全部写操作仍未启用。
 
 ## 交接结论
 
@@ -53,7 +53,7 @@ Project Knowledge 活动决策：
 AIVOYA-DECISION-20260901-LINKEDIN-LOCAL-CLIENT-003
 ```
 
-历史决定是不再做 MCP、以 Aivoya Electron 客户端承载可见会话。该方向已经完成双视图、动态账号和个人签名版验证，但最新优先级进一步收缩：**最快主路径改为 localhost 看板 + 用户日常 Microsoft Edge + Kimi WebBridge；Electron 不删除，只作为可选回退。** 密码与 Cookie 只留在用户选择的浏览器 Session；不使用账号池、代理轮换或验证码绕过。
+历史决定是不再做 MCP、以 Aivoya Electron 客户端承载可见会话。当前阶段先以 Electron 独立应用完成双视图 UI 与 native slot 验证；**localhost 看板 + 用户日常 Microsoft Edge 仅作为 renderer 预览，Kimi WebBridge 控制器排在 UI 之后，真实功能继续等待讨论与批准。** 密码与 Cookie 只留在用户选择的浏览器 Session；不使用账号池、代理轮换或验证码绕过。
 
 完整事实源入口：
 
@@ -70,7 +70,7 @@ AIVOYA-DECISION-20260901-LINKEDIN-LOCAL-CLIENT-003
 - 分支引用 3 个未提交文件，Renderer 不能作为绿色基线直接开发；
 - 目标验证合同应是“姓名 + 目标公司 + 可选 LinkedIn URL → Profile/Experience 证据 + 可解释 verdict”，不能只替换 stub 内部实现。
 
-铭哥最新要求：**先用 localhost 主路径完成客户资料界面探索与地图，再讨论只读采集实现；当前不启用生产采集或任何写操作。**
+铭哥最新要求：**先完成 Electron 独立应用 UI 与双视图/native slot 验证，再接 Kimi WebBridge 控制器；真实采集和任何写操作继续等待讨论与批准。localhost 只作为 renderer 预览。**
 
 ### 4. HSCOD 历史确认
 
@@ -98,7 +98,7 @@ tools/linkedin-local-board/
 - `data/runtime-snapshot.json`：仓库只保留无人物、无任务、无证据的空模板；
 - `public/index.html`、`poll-state.js`、`view-model.js`、`app.js`、`styles.css`：全中文只读监控台；
 - WebBridge 只读底座：默认 live disabled、单 session/单标签/单并发、严格 envelope/snapshot/证据合同；
-- Electron 双视图、动态 `runtime.account` 和个人签名版：实测可用，但仅为可选回退；
+- Electron 双视图、动态 `runtime.account` 和个人签名版：当前 UI 验证主路径；localhost 仅作为 renderer 预览；
 - 当前 Node 内置测试基线为 80/80，含 localhost 路径、初始化、loopback、`--no-open` 与失败测试。
 
 ## Codex 接手顺序

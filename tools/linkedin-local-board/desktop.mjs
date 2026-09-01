@@ -25,6 +25,8 @@ import {
   isAllowedBoardUrl,
   isAllowedLoginPopupUrl,
   isAllowedLinkedInUrl,
+  isLinkedInViewVisible,
+  viewFromBoardUrl,
 } from './desktop-layout.mjs';
 import { HOST, PORT, startBoardServer } from './server.mjs';
 import { updateBrowserSnapshot } from './runtime-store.mjs';
@@ -79,11 +81,12 @@ async function resolveDataDir() {
   return dataDir;
 }
 
-function applyLayout(window, boardView, linkedinView) {
+function applyLayout(window, boardView, linkedinView, view = 'collector') {
   const [width, height] = window.getContentSize();
-  const layout = calculateDesktopLayout({ width, height });
+  const layout = calculateDesktopLayout({ width, height, view });
   boardView.setBounds(layout.board);
   linkedinView.setBounds(layout.linkedin);
+  linkedinView.setVisible(isLinkedInViewVisible(view));
 }
 
 async function createWindow() {
@@ -96,8 +99,8 @@ async function createWindow() {
     title: 'LinkedIn 实时采集',
     width: 1400,
     height: 900,
-    minWidth: 800,
-    minHeight: 600,
+    minWidth: 1100,
+    minHeight: 700,
     backgroundColor: '#101513',
   });
   const boardView = new WebContentsView({
@@ -189,8 +192,13 @@ async function createWindow() {
 
   window.contentView.addChildView(boardView);
   window.contentView.addChildView(linkedinView);
-  applyLayout(window, boardView, linkedinView);
-  window.on('resize', () => applyLayout(window, boardView, linkedinView));
+  let currentView = 'collector';
+  const syncLayout = (url = boardView.webContents.getURL()) => {
+    currentView = viewFromBoardUrl(url);
+    applyLayout(window, boardView, linkedinView, currentView);
+  };
+  syncLayout();
+  window.on('resize', () => syncLayout());
 
   boardView.webContents.on('will-navigate', (event, url) => {
     if (!isAllowedBoardUrl(url)) event.preventDefault();
@@ -199,6 +207,8 @@ async function createWindow() {
     if (!isAllowedBoardUrl(url)) event.preventDefault();
   });
   boardView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  boardView.webContents.on('did-navigate-in-page', (_event, url) => syncLayout(url));
+  boardView.webContents.on('did-finish-load', () => syncLayout());
 
   linkedinView.webContents.on('will-navigate', (event, url) => {
     if (!isAllowedLinkedInUrl(url)) event.preventDefault();

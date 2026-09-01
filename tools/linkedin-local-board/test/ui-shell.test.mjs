@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
@@ -71,4 +72,17 @@ test('React production renderer 静态服务维持 allowlist', async (t) => {
 
   assert.equal((await fetch(`${baseUrl}/public/app.js`)).status, 404);
   assert.equal((await fetch(`${baseUrl}/secret.txt`)).status, 404);
+});
+
+test('Electron 壳层使用全窗口 renderer、固定 native slot 和视图同步事件', async () => {
+  const source = await readFile(new URL('../desktop.mjs', import.meta.url), 'utf8');
+
+  assert.match(source, /minWidth:\s*1100/u);
+  assert.match(source, /minHeight:\s*700/u);
+  assert.match(source, /boardView\.setBounds\(layout\.board\)/u);
+  assert.match(source, /linkedinView\.setBounds\(layout\.linkedin\)/u);
+  assert.match(source, /linkedinView\.setVisible\(isLinkedInViewVisible\(view\)\)/u);
+  assert.match(source, /boardView\.webContents\.on\('did-navigate-in-page'/u);
+  assert.match(source, /boardView\.webContents\.on\('did-finish-load'/u);
+  assert.match(source, /window\.on\('resize'/u);
 });
