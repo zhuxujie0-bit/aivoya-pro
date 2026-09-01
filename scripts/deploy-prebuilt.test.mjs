@@ -187,6 +187,15 @@ test('health failure restores the old worker systemd drop-in with both release l
   assert.match(fixture.calls(), /systemctl restart aivoya-web-runtime\.service aivoya-api\.service aivoya-worker\.service/u)
 })
 
+test('deployment resets worker failed state after reload and before starting it', () => {
+  const fixture = createFixture()
+  const result = fixture.run()
+  assert.equal(result.status, 0, result.stderr)
+  const calls = fixture.calls()
+  assert.ok(calls.indexOf('systemctl daemon-reload') < calls.indexOf('systemctl reset-failed aivoya-worker.service'))
+  assert.ok(calls.indexOf('systemctl reset-failed aivoya-worker.service') < calls.indexOf('systemctl start aivoya-worker.service'))
+})
+
 test('an existing worker drop-in symlink fails closed before release switching', () => {
   const fixture = createFixture({ symlinkDropIn: true })
   const result = fixture.run()
