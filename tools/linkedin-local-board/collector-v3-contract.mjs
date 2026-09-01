@@ -42,7 +42,7 @@ const NESTED_SCHEMAS = {
   skills: new Set(['name', 'endorsementsCount', 'observedAt', 'sourceUrl']),
   certifications: new Set(['name', 'issuer', 'issuedAt', 'expiresAt', 'credentialId', 'observedAt', 'sourceUrl']),
   languages: new Set(['name', 'proficiency', 'observedAt', 'sourceUrl']),
-  contacts: new Set(['type', 'kind', 'channel', 'value', 'email', 'phone', 'websiteUrl', 'observedAt', 'sourceUrl']),
+  contacts: new Set(['type', 'value', 'label', 'observedAt', 'sourceUrl']),
   activities: new Set(['type', 'title', 'excerpt', 'publishedAt', 'likeCount', 'commentCount', 'observedAt', 'sourceUrl']),
   companies: new Set(['name', 'linkedinUrl', 'industry', 'size', 'headquarters', 'websiteUrl', 'description', 'followersCount', 'observedAt', 'sourceUrl']),
 };

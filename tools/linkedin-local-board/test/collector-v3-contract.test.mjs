@@ -176,6 +176,9 @@ test('contacts 只接受 canonical type，并按 email、phone、website、linke
   assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'password', value: 'secret' }] })), /contact|type|password|凭据/iu);
   assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'apiKey', value: 'secret' }] })), /contact|type|apiKey|凭据/iu);
   assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ kind: 'email', value: 'synthetic@example.com' }] })), /kind|canonical|不支持/iu);
+  for (const alias of ['kind', 'channel', 'email', 'phone', 'url', 'linkedinUrl']) {
+    assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'email', [alias]: 'email', value: 'synthetic@example.com' }] })), /contact|alias|不支持|字段/iu);
+  }
   assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'email', value: { password: 'secret' } }] })), /email|字符串|凭据|字段/iu);
   assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'email', value: 'not-an-email' }] })), /email/iu);
   assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'phone', value: 'call-me' }] })), /phone|电话/iu);
