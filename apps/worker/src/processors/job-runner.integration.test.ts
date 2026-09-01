@@ -737,6 +737,35 @@ describe('JobRunner', () => {
     ])
   })
 
+  // job_attempts 的每一行在结算事务里一次性写入、之后不再 UPDATE，所以不存在半开的尝试
+  // 记录。这条测试盯的是那一行写进去的内容是不是真的：startedAt 必须是 claim 时刻而不是
+  // 结算时刻，durationMs 必须是真实耗时而不是常量 0 —— 假的耗时比没有耗时更坏，它会让人
+  // 拿着一列 0 去做延迟分析。
+  it('seals each attempt once, with the real claim time and elapsed duration', async () => {
+    const executionMs = 40
+    fixture = await createWorkerIntegrationFixture({
+      processor: {
+        type: 'system.test.echo.v1',
+        async execute() {
+          await new Promise((resolve) => setTimeout(resolve, executionMs))
+          return completed('slow but successful')
+        },
+      },
+    })
+    const job = await fixture.seedQueuedEchoJob()
+
+    await fixture.runner.run(fixture.bullJob(job, 0) as never)
+
+    const attempts = await fixture.readAttempts(job)
+    expect(attempts).toHaveLength(1)
+    const [attempt] = attempts
+    expect(attempt!.outcome).toBe('SUCCEEDED')
+    expect(attempt!.startedAt!.getTime()).toBeLessThan(attempt!.finishedAt!.getTime())
+    // 用执行耗时的一半做下界：既能证明它不是硬编码的 0，又不会因为调度抖动而 flaky。
+    expect(attempt!.durationMs).toBeGreaterThanOrEqual(executionMs / 2)
+    expect(attempt!.durationMs).toBe(attempt!.finishedAt!.getTime() - attempt!.startedAt!.getTime())
+  })
+
   it('terminates an execution when its progress fence is superseded by a newer attempt', async () => {
     fixture = await createWorkerIntegrationFixture()
     let releaseFirst!: () => void

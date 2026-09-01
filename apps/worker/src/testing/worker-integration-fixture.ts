@@ -47,7 +47,14 @@ export interface WorkerIntegrationFixture {
   readOutbox(job: FixtureJob): Promise<{ status: string; leaseOwner: string | null; leaseUntil: Date | null }>
   bullJob(job: FixtureJob, attemptsMade: number): { data: { jobId: string; tenantId: string; generation: number; type: 'system.test.echo.v1'; schemaVersion: 1 }; attemptsMade: number }
   readJob(job: FixtureJob): Promise<{ status: string; result: unknown; errorCode: string | null; attemptCount: number; progress: number } | null>
-  readAttempts(job: FixtureJob): Promise<Array<{ id: string; attemptNumber: number; outcome: string | null; finishedAt: Date | null }>>
+  readAttempts(job: FixtureJob): Promise<Array<{
+    id: string
+    attemptNumber: number
+    outcome: string | null
+    startedAt: Date | null
+    finishedAt: Date | null
+    durationMs: number | null
+  }>>
   readEventNames(job: FixtureJob): Promise<string[]>
   countEchoResults(job: FixtureJob): Promise<number>
   countDeadLetters(job: FixtureJob): Promise<number>
@@ -335,7 +342,7 @@ export async function createWorkerIntegrationFixture(
     readAttempts: (job) => admin.jobAttempt.findMany({
       where: { tenantId: job.tenantId, backgroundJobId: job.id },
       orderBy: { attemptNumber: 'asc' },
-      select: { id: true, attemptNumber: true, outcome: true, finishedAt: true },
+      select: { id: true, attemptNumber: true, outcome: true, startedAt: true, finishedAt: true, durationMs: true },
     }),
     bullJob: (job, attemptsMade) => ({
       data: { jobId: job.id, tenantId: job.tenantId, generation: 0, type: 'system.test.echo.v1', schemaVersion: 1 },

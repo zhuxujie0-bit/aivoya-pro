@@ -15,7 +15,9 @@ import { executeProcessorWithTimeout } from './processor-execution.js'
 
 const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
 
-type ExecutionToken = Readonly<{ attemptNumber: number }>
+// startedAt 是 claim 事务里本次尝试真正开始的时刻，一路带到结算时写 job_attempts。
+// 不带的话只能在结算时现取 new Date()，那样 startedAt 会等于 finishedAt、durationMs 恒为 0。
+type ExecutionToken = Readonly<{ attemptNumber: number; startedAt: Date }>
 type ClaimedExecution = Readonly<{
   type: string
   input: Prisma.JsonValue
@@ -155,7 +157,7 @@ export class JobRunner {
         type: updated.type,
         input: updated.input,
         maxAttempts: updated.maxAttempts,
-        token: { attemptNumber: updated.attemptCount },
+        token: { attemptNumber: updated.attemptCount, startedAt },
       }
     })
   }
@@ -436,6 +438,10 @@ export class JobRunner {
     error: JobErrorClassification | null,
     caught?: unknown,
   ) {
+    // 这一行是"已封口"的：结算事务里一次性 INSERT，之后不再 UPDATE，
+    // 所以不存在半开的尝试记录。代价是崩溃/被杀的进程不会留下任何 attempt 行 —— 那种
+    // 情况下证据在 background_jobs 的 heartbeatAt 停摆上，由 reconciler 认领。
+    const finishedAt = new Date()
     return tx.jobAttempt.create({
       data: {
         tenantId: envelope.tenantId,
@@ -443,13 +449,13 @@ export class JobRunner {
         generation: envelope.generation,
         attemptNumber: token.attemptNumber,
         workerId: process.env.HOSTNAME ?? `worker-${process.pid}`,
-        startedAt: new Date(),
-        finishedAt: new Date(),
+        startedAt: token.startedAt,
+        finishedAt,
         outcome,
         errorClass: error === null ? null : caught instanceof Error ? caught.name : 'UnknownError',
         errorCode: error?.code ?? null,
         errorMessage: error?.safeMessage ?? null,
-        durationMs: 0,
+        durationMs: Math.max(0, finishedAt.getTime() - token.startedAt.getTime()),
       },
     })
   }
