@@ -1,8 +1,28 @@
 {
-  "name": "aivoya-linkedin-collector-personal",
+  "name": "@aivoya/linkedin-collector",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "main": "desktop.mjs",
-  "description": "Aivoya LinkedIn 个人本地采集监控台"
+  "description": "Aivoya LinkedIn 个人本地采集监控台",
+  "scripts": {
+    "build:renderer": "vite build",
+    "test:renderer": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.5",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.1",
+    "autoprefixer": "^10.4.23",
+    "postcss": "^8.5.6",
+    "tailwindcss": "^3.4.19",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.4",
+    "vitest": "^4.1.10"
+  }
 }

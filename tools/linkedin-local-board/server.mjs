@@ -9,7 +9,7 @@ export const HOST = '127.0.0.1';
 export const PORT = 3377;
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
-const DEFAULT_PUBLIC_DIR = join(ROOT, 'public');
+const DEFAULT_PUBLIC_DIR = join(ROOT, 'dist', 'renderer');
 const DEFAULT_DATA_DIR = join(ROOT, 'data');
 const STORED_FIELD_KEYS = [
   'fullName',
@@ -83,6 +83,9 @@ const FIELD_STATUSES = new Set([
 const STATIC_FILES = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
+  ['/assets/renderer.js', ['assets/renderer.js', 'text/javascript; charset=utf-8']],
+  ['/assets/styles.css', ['assets/styles.css', 'text/css; charset=utf-8']],
+  // 保持测试夹具和旧版本机静态资源的显式兼容；生产根目录已经切至 Vite 产物。
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/poll-state.js', ['poll-state.js', 'text/javascript; charset=utf-8']],

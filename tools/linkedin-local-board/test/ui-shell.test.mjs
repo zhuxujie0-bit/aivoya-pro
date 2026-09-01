@@ -13,100 +13,62 @@ async function listen(server) {
   return `http://127.0.0.1:${address.port}`;
 }
 
-test('页面只保留实时采集监控所需区域', async (t) => {
+test('React production renderer 提供中文 root', async (t) => {
   const server = createBoardServer();
   t.after(() => server.close());
-  const html = await (await fetch(`${await listen(server)}/`)).text();
+  const baseUrl = await listen(server);
+  const response = await fetch(`${baseUrl}/`);
+  const html = await response.text();
+  const dom = new JSDOM(html);
 
-  for (const id of [
-    'collection-overview',
-    'browser-status',
-    'account-avatar',
-    'account-name',
-    'account-role',
-    'account-company',
-    'account-observed',
-    'field-list',
-    'recent-results',
-    'poll-status',
-  ]) {
-    assert.match(html, new RegExp(`id="${id}"`));
-  }
-  for (const oldId of ['truth-banner', 'milestone-list', 'connection-list', 'task-stats', 'task-list', 'task-detail', 'event-list']) {
-    assert.doesNotMatch(html, new RegExp(`id="${oldId}"`));
-  }
+  assert.equal(response.status, 200);
+  assert.equal(dom.window.document.documentElement.lang, 'zh-CN');
+  assert.ok(dom.window.document.querySelector('#root'));
 });
 
-test('页面可见文案使用中文且不包含模拟与工程装饰文案', async (t) => {
+test('React production renderer 不内联可执行内容', async (t) => {
   const server = createBoardServer();
   t.after(() => server.close());
   const html = await (await fetch(`${await listen(server)}/`)).text();
-  const visibleText = html.replace(/<script[\s\S]*?<\/script>/giu, '').replace(/<style[\s\S]*?<\/style>/giu, '').replace(/<[^>]+>/gu, ' ');
 
-  assert.match(visibleText, /LinkedIn 实时采集/);
-  assert.match(visibleText, /等待采集任务/);
-  assert.doesNotMatch(visibleText, /synthetic|fixture|mock|local read|board|truth boundary|模拟|演示/iu);
-});
-
-test('页面在严格内容策略下继续使用外部脚本和样式', async (t) => {
-  const server = createBoardServer();
-  t.after(() => server.close());
-  const html = await (await fetch(`${await listen(server)}/`)).text();
-  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/iu);
   assert.doesNotMatch(html, /<style\b/iu);
-  assert.match(html, /<script type="module" src="\/app\.js"><\/script>/);
-  assert.match(html, /<link rel="stylesheet" href="\/styles\.css">/);
+  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/iu);
+  assert.doesNotMatch(html, /https?:\/\//iu);
 });
 
-test('监控台使用浅色系统主题与统一线性图标', async (t) => {
+test('React production renderer 仅引用同源外部资源', async (t) => {
   const server = createBoardServer();
   t.after(() => server.close());
   const baseUrl = await listen(server);
-  const html = await (await fetch(`${baseUrl}/`)).text();
-  const css = await (await fetch(`${baseUrl}/styles.css`)).text();
+  const response = await fetch(`${baseUrl}/`);
+  const html = await response.text();
   const dom = new JSDOM(html);
-  const style = dom.window.document.createElement('style');
-  style.textContent = css;
-  dom.window.document.head.append(style);
+  const resources = [...dom.window.document.querySelectorAll('script[src], link[href]')]
+    .map((element) => element.getAttribute('src') ?? element.getAttribute('href'));
 
-  assert.equal(
-    dom.window.document.querySelector('meta[name="color-scheme"]')?.content,
-    'light',
-  );
-  const rootStyle = [...style.sheet.cssRules].find((rule) => rule.selectorText === ':root')?.style;
-  assert.equal(rootStyle?.getPropertyValue('--canvas').trim(), '#f4f2ee');
-  assert.equal(rootStyle?.getPropertyValue('--surface').trim(), '#ffffff');
-  assert.equal(rootStyle?.getPropertyValue('--primary').trim(), '#0a66c2');
-  assert.match(rootStyle?.fontFamily ?? '', /-apple-system/);
+  assert.deepEqual(resources, ['./assets/renderer.js']);
 
-  const icons = [...dom.window.document.querySelectorAll('svg.ui-icon')];
-  assert.ok(icons.length >= 5);
-  for (const icon of icons) {
-    assert.equal(icon.getAttribute('fill'), 'none');
-    assert.equal(icon.getAttribute('stroke'), 'currentColor');
-    assert.equal(icon.getAttribute('stroke-linecap'), 'round');
-    assert.equal(icon.getAttribute('stroke-linejoin'), 'round');
+  for (const resource of resources) {
+    const url = new URL(resource, `${baseUrl}/`);
+    assert.equal(url.origin, baseUrl);
+    assert.equal((await fetch(url)).status, 200);
   }
 });
 
-test('无需人工处理时提示必须真正隐藏', async (t) => {
+test('React production renderer 响应保留严格 CSP', async (t) => {
+  const server = createBoardServer();
+  t.after(() => server.close());
+  const response = await fetch(`${await listen(server)}/`);
+
+  assert.match(response.headers.get('content-security-policy') ?? '', /script-src 'self'/);
+  assert.match(response.headers.get('content-security-policy') ?? '', /style-src 'self'/);
+});
+
+test('React production renderer 静态服务维持 allowlist', async (t) => {
   const server = createBoardServer();
   t.after(() => server.close());
   const baseUrl = await listen(server);
-  const html = await (await fetch(`${baseUrl}/`)).text();
-  const css = await (await fetch(`${baseUrl}/styles.css`)).text();
-  const dom = new JSDOM(html);
-  const style = dom.window.document.createElement('style');
-  style.textContent = css;
-  dom.window.document.head.append(style);
-  const alert = dom.window.document.querySelector('#human-alert');
-  const hasExplicitHiddenRule = [...style.sheet.cssRules].some((rule) => (
-    rule.selectorText === '.human-alert[hidden]'
-    && rule.style.display === 'none'
-  ));
 
-  assert.equal(hasExplicitHiddenRule, true);
-  assert.equal(dom.window.getComputedStyle(alert).display, 'none');
-  alert.hidden = false;
-  assert.notEqual(dom.window.getComputedStyle(alert).display, 'none');
+  assert.equal((await fetch(`${baseUrl}/public/app.js`)).status, 404);
+  assert.equal((await fetch(`${baseUrl}/secret.txt`)).status, 404);
 });

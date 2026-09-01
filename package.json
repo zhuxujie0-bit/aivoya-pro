@@ -26,7 +26,8 @@
     "apps/web",
     "apps/api",
     "apps/worker",
-    "apps/desktop"
+    "apps/desktop",
+    "tools/linkedin-local-board"
   ],
   "scripts": {
     "verify:runtime": "node scripts/verify-runtime.mjs",

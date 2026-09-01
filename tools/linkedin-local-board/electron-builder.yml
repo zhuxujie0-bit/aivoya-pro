@@ -21,7 +21,7 @@ files:
   - webbridge-client.mjs
   - profile-page-parser.mjs
   - server.mjs
-  - public/**/*
+  - dist/renderer/**
   - data/runtime-snapshot.json
   - package.json
 mac:
