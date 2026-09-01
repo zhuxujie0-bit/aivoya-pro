@@ -2,9 +2,6 @@ import { Client } from 'pg'
 import { z } from 'zod'
 
 const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
-const PLAN_KEY = 'integration-content-test'
-const PLAN_VERSION = 1
-const PLAN_NAME = 'Integration Content Test'
 const CONTENT_ASSET_PERIOD = 'development'
 const LIMIT = '1000'
 
@@ -19,6 +16,7 @@ const OffsetAwareTimestamp = z.string().datetime({ offset: true }).refine(
 )
 
 const IntegrationContentQuotaInputSchema = z.object({
+  tenantId: z.string().uuid(),
   tenantSlug: TenantSlug,
   requestId: z.string().uuid(),
   productParseLimit: z.literal(1000),
@@ -30,8 +28,8 @@ export type IntegrationContentQuotaInput = Readonly<z.infer<typeof IntegrationCo
 
 export type IntegrationContentQuotaResult = Readonly<{
   status: 'PROVISIONED' | 'NOOP'
-  planKey: 'integration-content-test'
-  planVersion: 1
+  planKey: string
+  planVersion: number
   productParsePeriod: string
   productParseLimit: '1000'
   contentAssetPeriod: 'development'
@@ -44,7 +42,6 @@ export type IntegrationContentQuotaErrorCode =
   | 'TENANT_NOT_FOUND'
   | 'TENANT_NOT_ACTIVE'
   | 'ENTITLEMENT_CONFLICT'
-  | 'PLAN_CONFLICT'
   | 'ACTIVE_SUBSCRIPTION_CONFLICT'
   | 'QUOTA_BUCKET_CONFLICT'
   | 'DATABASE_CONFLICT'
@@ -72,9 +69,7 @@ export type OwnerQueryPort = Readonly<{
 
 type TenantRow = { id: string; status: string }
 type DefinitionRow = { key: string; kind: string; unit: string | null }
-type PlanRow = { id: string; key: string; version: number; name: string; published_at: Date | string | null }
-type PlanEntitlementRow = { entitlement_key: string; enabled: boolean; limit_value: string | null }
-type SubscriptionRow = { id: string; plan_id: string; plan_version: number }
+type SubscriptionRow = { id: string; plan_id: string; plan_version: number; plan_key: string }
 type BucketRow = {
   id: string
   subscription_id: string
@@ -128,18 +123,18 @@ async function performProvision(
   input: IntegrationContentQuotaInput,
 ): Promise<IntegrationContentQuotaResult> {
   const productParsePeriod = new Date(input.now).toISOString().slice(0, 7)
+  await port.query(
+    "SELECT set_config('app.tenant_id', $1, true), set_config('app.actor_id', $2, true), set_config('app.request_id', $3, true)",
+    [input.tenantId, SYSTEM_ACTOR_ID, input.requestId],
+  )
+
   const tenants = await port.query<TenantRow>(
-    'SELECT id, status FROM public.tenants WHERE slug = $1 FOR UPDATE',
-    [input.tenantSlug],
+    'SELECT id, status FROM public.tenants WHERE id = $1 AND slug = $2 FOR UPDATE',
+    [input.tenantId, input.tenantSlug],
   )
   if (tenants.rows.length !== 1) throw new IntegrationContentQuotaError('TENANT_NOT_FOUND')
   const tenant = tenants.rows[0]!
   if (tenant.status !== 'ACTIVE') throw new IntegrationContentQuotaError('TENANT_NOT_ACTIVE')
-
-  await port.query(
-    "SELECT set_config('app.tenant_id', $1, true), set_config('app.actor_id', $2, true), set_config('app.request_id', $3, true)",
-    [tenant.id, SYSTEM_ACTOR_ID, input.requestId],
-  )
 
   let changed = false
   for (const entitlement of ENTITLEMENTS) {
@@ -164,72 +159,17 @@ async function performProvision(
     }
   }
 
-  const plans = await port.query<PlanRow>(
-    'SELECT id, key, version, name, published_at FROM public.plans WHERE key = $1 AND version = $2 FOR UPDATE',
-    [PLAN_KEY, PLAN_VERSION],
-  )
-  if (plans.rows.length > 1) throw new IntegrationContentQuotaError('PLAN_CONFLICT')
-
-  let plan = plans.rows[0]
-  if (!plan) {
-    const inserted = await port.query<PlanRow>(
-      'INSERT INTO public.plans (key, version, name) VALUES ($1, $2, $3) RETURNING id, key, version, name, published_at',
-      [PLAN_KEY, PLAN_VERSION, PLAN_NAME],
-    )
-    if (inserted.rows.length !== 1) throw new IntegrationContentQuotaError('PLAN_CONFLICT')
-    plan = inserted.rows[0]!
-    for (const entitlement of ENTITLEMENTS) {
-      await port.query(
-        'INSERT INTO public.plan_entitlements (plan_id, plan_version, entitlement_key, enabled, limit_value) VALUES ($1, $2, $3, true, $4::bigint)',
-        [plan.id, PLAN_VERSION, entitlement.key, LIMIT],
-      )
-    }
-    const published = await port.query<PlanRow>(
-      'UPDATE public.plans SET published_at = $1::timestamptz WHERE id = $2 AND version = $3 AND published_at IS NULL RETURNING id, key, version, name, published_at',
-      [input.now, plan.id, PLAN_VERSION],
-    )
-    if (published.rows.length !== 1) throw new IntegrationContentQuotaError('PLAN_CONFLICT')
-    plan = published.rows[0]!
-    changed = true
-  } else {
-    if (
-      plan.key !== PLAN_KEY
-      || plan.version !== PLAN_VERSION
-      || plan.name !== PLAN_NAME
-      || plan.published_at === null
-    ) {
-      throw new IntegrationContentQuotaError('PLAN_CONFLICT')
-    }
-    const grants = await port.query<PlanEntitlementRow>(
-      'SELECT entitlement_key, enabled, limit_value::text FROM public.plan_entitlements WHERE plan_id = $1 AND plan_version = $2 ORDER BY entitlement_key FOR UPDATE',
-      [plan.id, PLAN_VERSION],
-    )
-    assertExactPlanEntitlements(grants.rows)
-  }
-
   const subscriptions = await port.query<SubscriptionRow>(
-    `SELECT id, plan_id, plan_version
-     FROM public.tenant_subscriptions
-     WHERE tenant_id = $1 AND status = 'ACTIVE'
-     ORDER BY id FOR UPDATE`,
+    `SELECT subscription.id, subscription.plan_id, subscription.plan_version, plan.key AS plan_key
+     FROM public.tenant_subscriptions subscription
+     JOIN public.plans plan
+       ON plan.id = subscription.plan_id AND plan.version = subscription.plan_version
+     WHERE subscription.tenant_id = $1 AND subscription.status = 'ACTIVE'
+     ORDER BY subscription.id FOR UPDATE OF subscription`,
     [tenant.id],
   )
-  if (subscriptions.rows.length > 1) throw new IntegrationContentQuotaError('ACTIVE_SUBSCRIPTION_CONFLICT')
-  let subscription = subscriptions.rows[0]
-  if (subscription && (subscription.plan_id !== plan.id || subscription.plan_version !== PLAN_VERSION)) {
-    throw new IntegrationContentQuotaError('ACTIVE_SUBSCRIPTION_CONFLICT')
-  }
-  if (!subscription) {
-    const inserted = await port.query<SubscriptionRow>(
-      `INSERT INTO public.tenant_subscriptions (tenant_id, plan_id, plan_version, status, starts_at, ends_at)
-       VALUES ($1, $2, $3, 'ACTIVE', $4::timestamptz, NULL)
-       RETURNING id, plan_id, plan_version`,
-      [tenant.id, plan.id, PLAN_VERSION, input.now],
-    )
-    if (inserted.rows.length !== 1) throw new IntegrationContentQuotaError('ACTIVE_SUBSCRIPTION_CONFLICT')
-    subscription = inserted.rows[0]!
-    changed = true
-  }
+  if (subscriptions.rows.length !== 1) throw new IntegrationContentQuotaError('ACTIVE_SUBSCRIPTION_CONFLICT')
+  const subscription = subscriptions.rows[0]!
 
   for (const bucket of [
     { entitlementKey: ENTITLEMENTS[0].key, periodKey: productParsePeriod },
@@ -273,8 +213,8 @@ async function performProvision(
         'tenant',
         tenant.id,
         JSON.stringify({
-          planKey: PLAN_KEY,
-          planVersion: PLAN_VERSION,
+          planKey: subscription.plan_key,
+          planVersion: subscription.plan_version,
           productParsePeriod,
           productParseLimit: LIMIT,
           contentAssetPeriod: CONTENT_ASSET_PERIOD,
@@ -286,22 +226,12 @@ async function performProvision(
 
   return {
     status: changed ? 'PROVISIONED' : 'NOOP',
-    planKey: PLAN_KEY,
-    planVersion: PLAN_VERSION,
+    planKey: subscription.plan_key,
+    planVersion: subscription.plan_version,
     productParsePeriod,
     productParseLimit: LIMIT,
     contentAssetPeriod: CONTENT_ASSET_PERIOD,
     contentAssetLimit: LIMIT,
-  }
-}
-
-function assertExactPlanEntitlements(rows: PlanEntitlementRow[]): void {
-  if (rows.length !== ENTITLEMENTS.length) throw new IntegrationContentQuotaError('PLAN_CONFLICT')
-  for (const entitlement of ENTITLEMENTS) {
-    const matching = rows.filter((row) => row.entitlement_key === entitlement.key)
-    if (matching.length !== 1 || !matching[0]!.enabled || matching[0]!.limit_value !== LIMIT) {
-      throw new IntegrationContentQuotaError('PLAN_CONFLICT')
-    }
   }
 }
 

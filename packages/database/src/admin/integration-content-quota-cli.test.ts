@@ -6,6 +6,7 @@ import { runIntegrationContentQuotaCli } from './integration-content-quota-cli.j
 const cli = fileURLToPath(new URL('./integration-content-quota-cli.ts', import.meta.url))
 const invalidDatabaseUrl = 'postgresql://operator:credential@127.0.0.1:1/aivoya'
 const validInput = JSON.stringify({
+  tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   tenantSlug: 'integration-tenant',
   requestId: '11111111-1111-4111-8111-111111111111',
   productParseLimit: 1000,
@@ -24,8 +25,8 @@ describe('integration content quota CLI', () => {
       writeStderr: (value) => stderr.push(value),
       provision: async () => ({
         status: 'PROVISIONED',
-        planKey: 'integration-content-test',
-        planVersion: 1,
+        planKey: 'phase0-dev',
+        planVersion: 7,
         productParsePeriod: '2026-09',
         productParseLimit: '1000',
         contentAssetPeriod: 'development',
@@ -35,7 +36,7 @@ describe('integration content quota CLI', () => {
 
     expect(exitCode).toBe(0)
     expect(stdout).toEqual([`${JSON.stringify({
-      status: 'PROVISIONED', planKey: 'integration-content-test', planVersion: 1,
+      status: 'PROVISIONED', planKey: 'phase0-dev', planVersion: 7,
       productParsePeriod: '2026-09', productParseLimit: '1000',
       contentAssetPeriod: 'development', contentAssetLimit: '1000',
     })}\n`])

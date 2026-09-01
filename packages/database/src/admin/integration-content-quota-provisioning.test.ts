@@ -6,7 +6,12 @@ import {
   type OwnerQueryPort,
 } from './integration-content-quota-provisioning.js'
 
+const TENANT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const PLAN_ID = '22222222-2222-4222-8222-222222222222'
+const SUBSCRIPTION_ID = '33333333-3333-4333-8333-333333333333'
+
 const validInput = {
+  tenantId: TENANT_ID,
   tenantSlug: 'integration-tenant-01',
   requestId: '11111111-1111-4111-8111-111111111111',
   productParseLimit: 1000,
@@ -31,6 +36,7 @@ describe('integration content quota input', () => {
   })
 
   it.each([
+    { tenantId: 'not-a-uuid' },
     { requestId: 'not-a-uuid' },
     { productParseLimit: 999 },
     { contentAssetLimit: 1001 },
@@ -41,7 +47,7 @@ describe('integration content quota input', () => {
     expectInputInvalid({ ...validInput, ...change })
   })
 
-  it.each(['tenantSlug', 'requestId', 'productParseLimit', 'contentAssetLimit', 'now'] as const)(
+  it.each(['tenantId', 'tenantSlug', 'requestId', 'productParseLimit', 'contentAssetLimit', 'now'] as const)(
     'rejects a missing %s field',
     (field) => {
       const input: Record<string, unknown> = { ...validInput }
@@ -63,15 +69,22 @@ function expectInputInvalid(input: unknown): void {
 }
 
 describe('integration content quota owner operation', () => {
-  it('resolves an exact active tenant before performing any tenant-scoped work', async () => {
+  it('sets tenant context before locking the exact active tenant by ID and slug', async () => {
     const missing = new FakeOwnerQueryPort({ tenants: [] })
     await expect(provisionIntegrationContentQuotaWithPort(missing, validInput)).rejects.toMatchObject({ code: 'TENANT_NOT_FOUND' })
-    expect(missing.calls).toHaveLength(1)
-    expect(missing.calls[0]!.values).toEqual([validInput.tenantSlug])
+    expect(missing.calls).toHaveLength(2)
+    expect(missing.calls[0]!.sql).toContain("set_config('app.tenant_id'")
+    expect(missing.calls[0]!.values).toEqual([
+      validInput.tenantId,
+      '00000000-0000-4000-8000-000000000000',
+      validInput.requestId,
+    ])
+    expect(missing.calls[1]!.sql).toContain('FROM public.tenants')
+    expect(missing.calls[1]!.values).toEqual([validInput.tenantId, validInput.tenantSlug])
 
-    const inactive = new FakeOwnerQueryPort({ tenants: [{ id: TENANT_ID, status: 'SUSPENDED' }] })
+    const inactive = new FakeOwnerQueryPort({ tenants: [{ id: TENANT_ID, slug: validInput.tenantSlug, status: 'SUSPENDED' }] })
     await expect(provisionIntegrationContentQuotaWithPort(inactive, validInput)).rejects.toMatchObject({ code: 'TENANT_NOT_ACTIVE' })
-    expect(inactive.calls).toHaveLength(1)
+    expect(inactive.calls).toHaveLength(2)
   })
 
   it('creates missing quota definitions and rejects kind or unit drift', async () => {
@@ -93,61 +106,25 @@ describe('integration content quota owner operation', () => {
         ]),
       })
       await expect(provisionIntegrationContentQuotaWithPort(drifted, validInput)).rejects.toMatchObject({ code: 'ENTITLEMENT_CONFLICT' })
-      expect(drifted.plan).toBeNull()
+      expect(drifted.writes).toEqual([])
     }
   })
 
-  it('builds the fixed unpublished plan with exactly two quota grants before publishing it', async () => {
+  it('requires exactly one active subscription and returns its current plan without mutating plan state', async () => {
+    for (const subscriptions of [
+      [],
+      [activeSubscription(), { ...activeSubscription(), id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }],
+    ]) {
+      const invalid = readyPort({ subscriptions })
+      await expect(provisionIntegrationContentQuotaWithPort(invalid, validInput)).rejects.toMatchObject({ code: 'ACTIVE_SUBSCRIPTION_CONFLICT' })
+    }
+
     const port = new FakeOwnerQueryPort()
     const result = await provisionIntegrationContentQuotaWithPort(port, validInput)
-
-    expect(result).toMatchObject({ status: 'PROVISIONED', planKey: 'integration-content-test', planVersion: 1 })
-    expect(port.plan).toEqual({ id: PLAN_ID, key: 'integration-content-test', version: 1, name: 'Integration Content Test', published_at: validInput.now })
-    expect(port.planEntitlements).toEqual([
-      { entitlement_key: 'product.parse', enabled: true, limit_value: '1000' },
-      { entitlement_key: 'phase0.test.jobs', enabled: true, limit_value: '1000' },
-    ])
-    expect(port.writes.indexOf('plan:insert')).toBeLessThan(port.writes.indexOf('plan-entitlement:insert:product.parse'))
-    expect(port.writes.indexOf('plan-entitlement:insert:phase0.test.jobs')).toBeLessThan(port.writes.indexOf('plan:publish'))
-  })
-
-  it('accepts only an exactly matching published plan', async () => {
-    const exact = readyPort()
-    await expect(provisionIntegrationContentQuotaWithPort(exact, validInput)).resolves.toMatchObject({ status: 'NOOP' })
-
-    const invalidSets = [
-      [{ entitlement_key: 'product.parse', enabled: true, limit_value: '1000' }],
-      [
-        { entitlement_key: 'product.parse', enabled: true, limit_value: '1000' },
-        { entitlement_key: 'phase0.test.jobs', enabled: false, limit_value: '1000' },
-      ],
-      [
-        { entitlement_key: 'product.parse', enabled: true, limit_value: '999' },
-        { entitlement_key: 'phase0.test.jobs', enabled: true, limit_value: '1000' },
-      ],
-      [
-        { entitlement_key: 'product.parse', enabled: true, limit_value: '1000' },
-        { entitlement_key: 'phase0.test.jobs', enabled: true, limit_value: '1000' },
-        { entitlement_key: 'unexpected', enabled: true, limit_value: '1000' },
-      ],
-    ]
-    for (const planEntitlements of invalidSets) {
-      const drifted = readyPort({ planEntitlements })
-      await expect(provisionIntegrationContentQuotaWithPort(drifted, validInput)).rejects.toMatchObject({ code: 'PLAN_CONFLICT' })
-    }
-  })
-
-  it('creates the fixed subscription, replays it, and rejects another active plan', async () => {
-    const absent = readyPort({ subscriptions: [], buckets: [] })
-    await expect(provisionIntegrationContentQuotaWithPort(absent, validInput)).resolves.toMatchObject({ status: 'PROVISIONED' })
-    expect(absent.subscriptions).toEqual([{ id: SUBSCRIPTION_ID, plan_id: PLAN_ID, plan_version: 1 }])
-    expect(absent.calls.find((call) => call.sql.includes('FROM public.tenant_subscriptions'))?.values).toEqual([TENANT_ID])
-
-    const exact = readyPort()
-    await expect(provisionIntegrationContentQuotaWithPort(exact, validInput)).resolves.toMatchObject({ status: 'NOOP' })
-
-    const conflicting = readyPort({ subscriptions: [{ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', plan_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', plan_version: 7 }] })
-    await expect(provisionIntegrationContentQuotaWithPort(conflicting, validInput)).rejects.toMatchObject({ code: 'ACTIVE_SUBSCRIPTION_CONFLICT' })
+    expect(result).toMatchObject({ status: 'PROVISIONED', planKey: 'phase0-dev', planVersion: 7 })
+    expect(port.calls.find((call) => call.sql.includes('FROM public.tenant_subscriptions'))?.values).toEqual([TENANT_ID])
+    expect(port.calls.some((call) => /(?:INSERT INTO|UPDATE) public\.(?:plans|plan_entitlements|tenant_subscriptions)/.test(call.sql))).toBe(false)
+    expect(port.writes.some((write) => write.startsWith('plan:') || write.startsWith('subscription:'))).toBe(false)
   })
 
   it('creates the product UTC-month and content development buckets', async () => {
@@ -156,8 +133,8 @@ describe('integration content quota owner operation', () => {
 
     expect(result).toEqual({
       status: 'PROVISIONED',
-      planKey: 'integration-content-test',
-      planVersion: 1,
+      planKey: 'phase0-dev',
+      planVersion: 7,
       productParsePeriod: '2026-09',
       productParseLimit: '1000',
       contentAssetPeriod: 'development',
@@ -212,6 +189,7 @@ describe('integration content quota owner operation', () => {
       action: 'INTEGRATION_CONTENT_QUOTA_PROVISIONED',
       resource_type: 'tenant',
       resource_id: TENANT_ID,
+      metadata: expect.objectContaining({ planKey: 'phase0-dev', planVersion: 7 }),
     })
   })
 
@@ -230,14 +208,8 @@ describe('integration content quota owner operation', () => {
   })
 })
 
-const TENANT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-const PLAN_ID = '22222222-2222-4222-8222-222222222222'
-const SUBSCRIPTION_ID = '33333333-3333-4333-8333-333333333333'
-
 type DefinitionRow = { kind: string; unit: string }
-type PlanRow = { id: string; key: string; version: number; name: string; published_at: string | null }
-type PlanEntitlementRow = { entitlement_key: string; enabled: boolean; limit_value: string | null }
-type SubscriptionRow = { id: string; plan_id: string; plan_version: number }
+type SubscriptionRow = { id: string; plan_id: string; plan_version: number; plan_key: string }
 type BucketRow = {
   id: string
   subscription_id: string
@@ -249,10 +221,8 @@ type BucketRow = {
 }
 
 type FakeState = {
-  tenants?: Array<{ id: string; status: string }>
+  tenants?: Array<{ id: string; slug: string; status: string }>
   definitions?: Map<string, DefinitionRow>
-  plan?: PlanRow | null
-  planEntitlements?: PlanEntitlementRow[]
   subscriptions?: SubscriptionRow[]
   buckets?: BucketRow[]
 }
@@ -261,19 +231,16 @@ class FakeOwnerQueryPort implements OwnerQueryPort {
   readonly calls: Array<{ sql: string; values: readonly unknown[] }> = []
   readonly writes: string[] = []
   readonly audits: Array<Record<string, unknown>> = []
-  readonly tenants: Array<{ id: string; status: string }>
+  readonly tenants: Array<{ id: string; slug: string; status: string }>
   readonly definitions: Map<string, DefinitionRow>
-  plan: PlanRow | null
-  readonly planEntitlements: PlanEntitlementRow[]
   readonly subscriptions: SubscriptionRow[]
   readonly buckets: BucketRow[]
+  private contextTenantId: string | undefined
 
   constructor(state: FakeState = {}) {
-    this.tenants = state.tenants ?? [{ id: TENANT_ID, status: 'ACTIVE' }]
+    this.tenants = state.tenants ?? [{ id: TENANT_ID, slug: validInput.tenantSlug, status: 'ACTIVE' }]
     this.definitions = state.definitions ?? new Map()
-    this.plan = state.plan === undefined ? null : state.plan
-    this.planEntitlements = state.planEntitlements ?? []
-    this.subscriptions = state.subscriptions ?? []
+    this.subscriptions = state.subscriptions ?? [activeSubscription()]
     this.buckets = state.buckets ?? []
   }
 
@@ -283,8 +250,15 @@ class FakeOwnerQueryPort implements OwnerQueryPort {
   ): Promise<{ rows: Row[]; rowCount: number | null }> {
     this.calls.push({ sql, values })
     const normalized = sql.replace(/\s+/g, ' ').trim()
-    if (normalized.includes('FROM public.tenants')) return result(this.tenants)
-    if (normalized.includes("set_config('app.tenant_id'")) return result([{ configured: true }])
+    if (normalized.includes("set_config('app.tenant_id'")) {
+      this.contextTenantId = String(values[0])
+      return result([{ configured: true }])
+    }
+    if (normalized.includes('FROM public.tenants')) {
+      return result(this.tenants.filter((tenant) => (
+        this.contextTenantId === tenant.id && tenant.id === values[0] && tenant.slug === values[1]
+      )))
+    }
     if (normalized.startsWith('SELECT key, kind, unit FROM public.entitlement_definitions')) {
       const key = String(values[0])
       const definition = this.definitions.get(key)
@@ -296,32 +270,7 @@ class FakeOwnerQueryPort implements OwnerQueryPort {
       this.writes.push(`definition:insert:${key}`)
       return result([])
     }
-    if (normalized.includes('FROM public.plans') && normalized.startsWith('SELECT')) return result(this.plan ? [this.plan] : [])
-    if (normalized.startsWith('INSERT INTO public.plans')) {
-      this.plan = { id: PLAN_ID, key: String(values[0]), version: Number(values[1]), name: String(values[2]), published_at: null }
-      this.writes.push('plan:insert')
-      return result([this.plan])
-    }
-    if (normalized.startsWith('SELECT entitlement_key, enabled, limit_value::text FROM public.plan_entitlements')) return result(this.planEntitlements)
-    if (normalized.startsWith('INSERT INTO public.plan_entitlements')) {
-      const row = { entitlement_key: String(values[2]), enabled: true, limit_value: String(values[3]) }
-      this.planEntitlements.push(row)
-      this.writes.push(`plan-entitlement:insert:${row.entitlement_key}`)
-      return result([])
-    }
-    if (normalized.startsWith('UPDATE public.plans SET published_at')) {
-      if (!this.plan) throw new Error('plan missing')
-      this.plan.published_at = String(values[0])
-      this.writes.push('plan:publish')
-      return result([this.plan])
-    }
     if (normalized.includes('FROM public.tenant_subscriptions')) return result(this.subscriptions)
-    if (normalized.startsWith('INSERT INTO public.tenant_subscriptions')) {
-      const row = { id: SUBSCRIPTION_ID, plan_id: String(values[1]), plan_version: Number(values[2]) }
-      this.subscriptions.push(row)
-      this.writes.push('subscription:insert')
-      return result([row])
-    }
     if (normalized.includes('FROM public.quota_buckets')) {
       return result(this.buckets.filter((bucket) => bucket.entitlement_key === values[1] && bucket.period_key === values[2]))
     }
@@ -357,15 +306,14 @@ function readyPort(overrides: FakeState = {}): FakeOwnerQueryPort {
       ['product.parse', { kind: 'QUOTA', unit: 'file' }],
       ['phase0.test.jobs', { kind: 'QUOTA', unit: 'job' }],
     ]),
-    plan: { id: PLAN_ID, key: 'integration-content-test', version: 1, name: 'Integration Content Test', published_at: validInput.now },
-    planEntitlements: [
-      { entitlement_key: 'product.parse', enabled: true, limit_value: '1000' },
-      { entitlement_key: 'phase0.test.jobs', enabled: true, limit_value: '1000' },
-    ],
-    subscriptions: [{ id: SUBSCRIPTION_ID, plan_id: PLAN_ID, plan_version: 1 }],
+    subscriptions: [activeSubscription()],
     buckets: [productBucket(), contentBucket()],
     ...overrides,
   })
+}
+
+function activeSubscription(): SubscriptionRow {
+  return { id: SUBSCRIPTION_ID, plan_id: PLAN_ID, plan_version: 7, plan_key: 'phase0-dev' }
 }
 
 function productBucket(): BucketRow {
