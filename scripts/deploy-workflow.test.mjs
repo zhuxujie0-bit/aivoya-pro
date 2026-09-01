@@ -9,7 +9,32 @@ const deploy = workflow.jobs.deploy
 
 test('production workflow deploys main through the protected VPS environment', () => {
   assert.deepEqual(workflow.on.push.branches, ['main'])
-  assert.deepEqual(workflow.on.workflow_dispatch, null)
+  assert.deepEqual(workflow.on.workflow_dispatch.inputs, {
+    provision_integration_content_quota: {
+      description: 'Provision the integration content quota on the exact integration branch',
+      required: true,
+      type: 'boolean',
+      default: false,
+    },
+    content_quota_tenant_id: {
+      description: 'Tenant UUID for integration content quota provisioning',
+      required: false,
+      type: 'string',
+      default: '',
+    },
+    content_quota_tenant_slug: {
+      description: 'Tenant slug for integration content quota provisioning',
+      required: false,
+      type: 'string',
+      default: '',
+    },
+    content_quota_request_id: {
+      description: 'Request UUID for integration content quota provisioning',
+      required: false,
+      type: 'string',
+      default: '',
+    },
+  })
   assert.deepEqual(workflow.permissions, { contents: 'read' })
   assert.equal(workflow.concurrency.group, 'aivoya-production')
   assert.equal(workflow.concurrency['cancel-in-progress'], false)
@@ -62,9 +87,71 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     VPS_HOST: '${{ secrets.VPS_HOST }}',
     VPS_USER: '${{ secrets.VPS_USER }}',
     VPS_SSH_KEY: '${{ secrets.VPS_SSH_KEY }}',
+    PROVISION_INTEGRATION_CONTENT_QUOTA: '${{ inputs.provision_integration_content_quota }}',
+    CONTENT_QUOTA_TENANT_ID: '${{ inputs.content_quota_tenant_id }}',
+    CONTENT_QUOTA_TENANT_SLUG: '${{ inputs.content_quota_tenant_slug }}',
+    CONTENT_QUOTA_REQUEST_ID: '${{ inputs.content_quota_request_id }}',
   })
   assert.doesNotMatch(deployment.run, /git archive|deploy-production\.sh/u)
   assert.doesNotMatch(commands, /set -x/u)
+})
+
+test('quota provisioning has an explicit event, ref, and input guard before SSH material', () => {
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  const run = deployment.run
+  const matrix = run.indexOf('GITHUB_EVENT_NAME')
+  const tempMaterial = run.indexOf('TEMP_DIR=')
+  assert.ok(matrix >= 0)
+  assert.ok(tempMaterial > matrix)
+  assert.match(run, /GITHUB_EVENT_NAME.*workflow_dispatch/su)
+  assert.match(run, /GITHUB_REF.*refs\/heads\/integration\/content-pipeline-test-20260901/su)
+  assert.match(run, /PROVISION_INTEGRATION_CONTENT_QUOTA.*true/su)
+  assert.match(run, /PROVISION_INTEGRATION_CONTENT_QUOTA.*false/su)
+  assert.match(run, /CONTENT_QUOTA_TENANT_ID.*UUID|UUID.*CONTENT_QUOTA_TENANT_ID/su)
+  assert.match(run, /CONTENT_QUOTA_TENANT_SLUG.*[a-z0-9]/su)
+  assert.match(run, /CONTENT_QUOTA_REQUEST_ID.*UUID|UUID.*CONTENT_QUOTA_REQUEST_ID/su)
+  assert.match(run, /push/su)
+})
+
+test('quota inputs stay in Deploy step env and never interpolate directly into a run expression', () => {
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  const inputExpressions = /\$\{\{\s*inputs\.[^}]+\}\}/gu
+  assert.equal((deployment.run.match(inputExpressions) ?? []).length, 0)
+  for (const step of deploy.steps) {
+    if (step === deployment) continue
+    assert.equal((JSON.stringify(step).match(inputExpressions) ?? []).length, 0)
+  }
+  assert.match(deployment.env.PROVISION_INTEGRATION_CONTENT_QUOTA, /\$\{\{\s*inputs\.[^}]+\}\}/u)
+  assert.match(deployment.env.CONTENT_QUOTA_TENANT_ID, /\$\{\{\s*inputs\.[^}]+\}\}/u)
+  assert.match(deployment.env.CONTENT_QUOTA_TENANT_SLUG, /\$\{\{\s*inputs\.[^}]+\}\}/u)
+  assert.match(deployment.env.CONTENT_QUOTA_REQUEST_ID, /\$\{\{\s*inputs\.[^}]+\}\}/u)
+})
+
+test('quota payload is compact JSON on the second SSH and preserves only DATABASE_DIRECT_URL', () => {
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  const run = deployment.run
+  const deployCall = run.indexOf("deploy-prebuilt.sh")
+  const quotaCall = run.indexOf('db:provision-integration-content-quota')
+  assert.ok(deployCall >= 0)
+  assert.ok(quotaCall > deployCall)
+  assert.match(run, /printf.*tenantId.*tenantSlug.*requestId.*productParseLimit.*1000.*contentAssetLimit.*1000.*now/su)
+  assert.match(run, /\|\s*ssh[\s\S]*db:provision-integration-content-quota/u)
+  assert.match(run, /source \/opt\/aivoya\/shared\/\.env/su)
+  assert.match(run, /cd \/opt\/aivoya\/current/su)
+  assert.match(run, /sudo -n -u aivoya[^\n]*preserve-env=DATABASE_DIRECT_URL/su)
+  assert.doesNotMatch(run.slice(quotaCall), /DATABASE_URL(?!_DIRECT_URL)|VPS_SSH_KEY|CONTENT_QUOTA_/u)
+  assert.doesNotMatch(run, /set -x/u)
+  assert.doesNotMatch(run.slice(quotaCall), /\|\|\s*true/u)
+})
+
+test('quota failure is not masked or rolled back after a successful exact-SHA deploy', () => {
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  const run = deployment.run
+  const deployCall = run.indexOf("deploy-prebuilt.sh")
+  const quotaCall = run.indexOf('db:provision-integration-content-quota')
+  assert.ok(quotaCall > deployCall)
+  assert.doesNotMatch(run.slice(quotaCall), /\|\|\s*true|rollback|deploy-prebuilt\.sh/u)
+  assert.doesNotMatch(run.slice(quotaCall), /healthy|release rollback|rolled back/u)
 })
 
 test('the desktop client never reaches the production server', () => {
