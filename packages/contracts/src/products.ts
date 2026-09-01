@@ -7,6 +7,19 @@ const positiveIntegerStringSchema = z.string().regex(/^[1-9]\d*$/)
 const optimisticVersionSchema = z.number().int().positive()
 
 export const PRODUCT_MATERIAL_MAX_INPUT_BYTES = 64 * 1024 * 1024
+export const MAX_ARCHIVE_ENTRY_PATH_LENGTH = 512
+
+export function isSafeArchiveEntryPath(value: string): boolean {
+  if (value.length < 1 || value.length > MAX_ARCHIVE_ENTRY_PATH_LENGTH
+    || value.startsWith('/') || value.includes('\\') || /^[a-z]:/iu.test(value)
+    || /\p{Cc}/u.test(value)) return false
+  return value.split('/').every((part) => part.length > 0 && part !== '.' && part !== '..')
+}
+
+export const archiveEntryPathSchema = z.string()
+  .min(1)
+  .max(MAX_ARCHIVE_ENTRY_PATH_LENGTH)
+  .refine(isSafeArchiveEntryPath, { message: 'Archive entry path must be a safe normalized relative path' })
 
 export const productStatusSchema = z.enum(['ACTIVE', 'ARCHIVED'])
 export const productFileKindSchema = z.enum(['DOCUMENT', 'IMAGE', 'VIDEO', 'ARCHIVE', 'OTHER'])
@@ -80,7 +93,7 @@ const sheetCellLocatorSchema = z.object({
 const slideLocatorSchema = z.object({ type: z.literal('SLIDE'), slideNumber: z.number().int().positive() }).strict()
 const wholeFileLocatorSchema = z.object({ type: z.literal('WHOLE_FILE') }).strict()
 
-export const knowledgeEvidenceLocatorSchema = z.union([
+export const directKnowledgeEvidenceLocatorSchema = z.union([
   pageLocatorSchema,
   paragraphLocatorSchema,
   tableLocatorSchema,
@@ -89,6 +102,17 @@ export const knowledgeEvidenceLocatorSchema = z.union([
   sheetCellLocatorSchema,
   slideLocatorSchema,
   wholeFileLocatorSchema,
+])
+
+const archiveEntryLocatorSchema = z.object({
+  type: z.literal('ARCHIVE_ENTRY'),
+  path: archiveEntryPathSchema,
+  locator: directKnowledgeEvidenceLocatorSchema,
+}).strict()
+
+export const knowledgeEvidenceLocatorSchema = z.union([
+  directKnowledgeEvidenceLocatorSchema,
+  archiveEntryLocatorSchema,
 ])
 
 export const knowledgeEvidenceViewSchema = z.object({

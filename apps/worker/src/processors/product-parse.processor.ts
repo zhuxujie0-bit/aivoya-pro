@@ -28,6 +28,7 @@ import {
 import { DocumentExtractorRegistry } from '../extractors/extractor-registry.js'
 import {
   DocumentExtractionError,
+  type DirectSourceLocator,
   type ExtractedSegment,
   type SourceLocator,
 } from '../extractors/extractor.types.js'
@@ -586,7 +587,15 @@ function groundedEntries(
 }
 
 function evidenceLocator(locator: SourceLocator): ExtractionEvidenceInput['locator'] {
-  if (locator.type === 'ARCHIVE_ENTRY') return { type: 'WHOLE_FILE' }
+  if (locator.type === 'ARCHIVE_ENTRY') {
+    return { type: 'ARCHIVE_ENTRY', path: locator.path, locator: directEvidenceLocator(locator.locator) }
+  }
+  return directEvidenceLocator(locator)
+}
+
+function directEvidenceLocator(
+  locator: DirectSourceLocator,
+): Exclude<ExtractionEvidenceInput['locator'], { type: 'ARCHIVE_ENTRY' }> {
   switch (locator.type) {
     case 'PAGE': return { type: 'PAGE', pageNumber: locator.pageNumber }
     case 'PARAGRAPH': return { type: 'PARAGRAPH', paragraphNumber: locator.paragraphNumber }

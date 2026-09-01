@@ -451,7 +451,7 @@ describe('ProductParseProcessor', () => {
     expect(commit.entries[0].evidence[0].excerpt).toHaveLength(4000)
   })
 
-  it('maps only lossless source locators and conservatively grounds archive evidence to the whole file', async () => {
+  it('maps direct locators unchanged and preserves archive member provenance around the inner locator', async () => {
     const fixture = createFixture()
     fixture.extractors.extract.mockResolvedValue({
       mimeType: 'application/zip',
@@ -464,11 +464,38 @@ describe('ProductParseProcessor', () => {
           text: 'archived page',
           locator: { type: 'ARCHIVE_ENTRY', path: 'nested/source.pdf', locator: { type: 'PAGE', pageNumber: 9 } },
         },
+        {
+          id: 'segment-000005',
+          text: 'archived cell',
+          locator: {
+            type: 'ARCHIVE_ENTRY',
+            path: 'nested/specs.xlsx',
+            locator: { type: 'CELL', sheetName: 'Data', cell: 'C7' },
+          },
+        },
+        {
+          id: 'segment-000006',
+          text: 'archived paragraph',
+          locator: {
+            type: 'ARCHIVE_ENTRY',
+            path: 'nested/manual.docx',
+            locator: { type: 'PARAGRAPH', paragraphNumber: 4 },
+          },
+        },
+        {
+          id: 'segment-000007',
+          text: 'archived table',
+          locator: {
+            type: 'ARCHIVE_ENTRY',
+            path: 'nested/manual.docx',
+            locator: { type: 'TABLE', tableNumber: 2 },
+          },
+        },
       ],
     })
     fixture.llm.completeStructured.mockResolvedValue({
       value: { entries: [modelEntry({
-        evidence: [1, 2, 3, 4].map((number) => ({
+        evidence: [1, 2, 3, 4, 5, 6, 7].map((number) => ({
           segmentId: `segment-${String(number).padStart(6, '0')}`,
           confidence: 90,
         })),
@@ -485,7 +512,26 @@ describe('ProductParseProcessor', () => {
       { type: 'PAGE', pageNumber: 2 },
       { type: 'SLIDE', slideNumber: 3 },
       { type: 'SHEET_CELL', sheetName: 'Specs', cellRange: 'B4' },
-      { type: 'WHOLE_FILE' },
+      {
+        type: 'ARCHIVE_ENTRY',
+        path: 'nested/source.pdf',
+        locator: { type: 'PAGE', pageNumber: 9 },
+      },
+      {
+        type: 'ARCHIVE_ENTRY',
+        path: 'nested/specs.xlsx',
+        locator: { type: 'SHEET_CELL', sheetName: 'Data', cellRange: 'C7' },
+      },
+      {
+        type: 'ARCHIVE_ENTRY',
+        path: 'nested/manual.docx',
+        locator: { type: 'PARAGRAPH', paragraphNumber: 4 },
+      },
+      {
+        type: 'ARCHIVE_ENTRY',
+        path: 'nested/manual.docx',
+        locator: { type: 'TABLE', tableNumber: 2 },
+      },
     ])
   })
 
