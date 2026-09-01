@@ -61,6 +61,39 @@ describe("CompanyDrawer", () => {
     expect(screen.getByText("Acme overseas purchasing address")).toBeTruthy()
   })
 
+  it("resolves and loads customs intelligence when a discovered company has no slug", async () => {
+    const resolveTradeSlug = vi.fn(async () => "samsung-electronics-america")
+    const loadTradeDetail = vi.fn(async () => tradeDetail)
+    const samsung: Customer = { ...customer, id: "samsung", company: "Samsung Electronics" }
+
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={samsung}
+          open
+          onOpenChange={() => undefined}
+          profiles={{
+            samsung: {
+              ...profile,
+              website: "https://samsung.com",
+              importYetiSlug: undefined,
+            },
+          }}
+          resolveTradeSlug={resolveTradeSlug}
+          loadTradeDetail={loadTradeDetail}
+        />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(resolveTradeSlug).toHaveBeenCalledWith({
+      name: "Samsung Electronics",
+      website: "https://samsung.com",
+      country: "US",
+    }))
+    expect(loadTradeDetail).toHaveBeenCalledWith("samsung-electronics-america")
+    expect(await screen.findByRole("article", { name: "海关企业档案" })).toBeTruthy()
+  })
+
   it("fills missing website, address, and phone in the drawer from customs intelligence", async () => {
     render(
       <MemoryRouter>

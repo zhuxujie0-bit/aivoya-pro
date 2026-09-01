@@ -357,6 +357,17 @@ export async function fetchTask3CompanyTradeDetail(
   return requestTask3Api(`/api/v1/companies/${encodeURIComponent(slug)}/trade-detail`, { method: "GET" }, config)
 }
 
+/** Resolve a general-discovery company to its customs profile, then load cached detail. */
+export async function resolveTask3CompanyTradeDetail(
+  input: { name: string; website?: string; country?: string },
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ slug?: string }>> {
+  const params = new URLSearchParams({ name: input.name })
+  if (input.website) params.set("website", input.website)
+  if (input.country) params.set("country", input.country)
+  return requestTask3Api(`/api/v1/companies/resolve-trade-detail?${params.toString()}`, { method: "GET" }, config)
+}
+
 /** Explicitly refresh one cached ImportYeti company profile after paid confirmation. */
 export async function refreshTask3CompanyTradeDetail(
   slug: string,

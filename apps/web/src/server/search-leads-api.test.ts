@@ -1327,6 +1327,125 @@ describe("Task 3 search and leads API", () => {
     expect(JSON.stringify(body)).not.toContain("importyeti_secret")
   })
 
+  it("resolves a discovered company to a canonical customs profile before loading detail", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input))
+      if (url.pathname === "/v1.0/company/search") {
+        if (!url.searchParams.get("name")) {
+          expect(url.searchParams.get("website")).toBe("samsung.com")
+          return new Response(JSON.stringify({ requestCost: 0, data: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        }
+        expect(url.searchParams.get("name")).toBe("Samsung Electronics")
+        return new Response(JSON.stringify({
+          requestCost: 0,
+          data: [
+            {
+              title: "Samsung Electronics Chile",
+              countryCode: "CL",
+              type: "company",
+              totalShipments: 900_000,
+              key: "company/samsung-electronics-chile",
+            },
+            {
+              title: "Samsung Electronics Home Appliance",
+              countryCode: "US",
+              type: "company",
+              totalShipments: 41_497,
+              key: "company/samsung-electronics-home-appliance",
+            },
+            {
+              title: "Samsung Electronics America",
+              countryCode: "US",
+              type: "company",
+              totalShipments: 604_889,
+              key: "company/samsung-electronics-america",
+            },
+          ],
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: { IMPORTYETI_API_KEY: "iy-test" },
+      fetch: fetchSpy,
+      now: () => "2026-09-01T12:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/resolve-trade-detail?name=Samsung%20Electronics&website=https%3A%2F%2Fsamsung.com&country=US"),
+      context,
+    )
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body.ok).toBe(true)
+    expect(body.slug).toBe("samsung-electronics-america")
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect(fetchSpy.mock.calls.every(([input]) => new URL(String(input)).pathname === "/v1.0/company/search")).toBe(true)
+  })
+
+  it("does not load paid detail when the free company resolver has no safe match", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      requestCost: 0,
+      data: [{
+        title: "Samsung Heavy Industries",
+        countryCode: "US",
+        type: "company",
+        totalShipments: 900_000,
+        key: "company/samsung-heavy-industries",
+      }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      env: { IMPORTYETI_API_KEY: "iy-test" },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/resolve-trade-detail?name=Samsung%20Electronics"),
+      context,
+    )
+    const body = await readJson(response)
+
+    expect(response.status).toBe(404)
+    expect((body.error as { category: string }).category).toBe("record_not_found")
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("tolerates minor typos, spacing, and regional suffixes during company resolution", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input))
+      if (url.pathname === "/v1.0/company/search") {
+        return new Response(JSON.stringify({
+          requestCost: 0,
+          data: [{
+            title: "Lg Electronics U S A",
+            type: "company",
+            totalShipments: 302_426,
+            key: "company/lg-electronics-u-s-a",
+          }],
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: { IMPORTYETI_API_KEY: "iy-test" },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/resolve-trade-detail?name=LG%20Electroncs"),
+      context,
+    )
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body.slug).toBe("lg-electronics-u-s-a")
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
   it("persists a paid company detail for a cache-first restart and records both miss and durable read usage", async () => {
     const actor = { tenantId: "tenant-durable", userId: "sales-durable", role: "sales" as const }
     const profileFactory = createInMemoryImportYetiCompanyProfileRepositoryFactory()

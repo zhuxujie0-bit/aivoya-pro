@@ -16,6 +16,7 @@ import {
 } from '@/components/pages/search/buyer-connected-workflow'
 import {
   createSearchLeadJob, createTask3Lead, enrichTask3CompanySocials, fetchTask3CompanyTradeDetail,
+  resolveTask3CompanyTradeDetail,
   refreshTask3CompanyTradeDetail, type CompanySocialLinksDto, type CompanyTradeDetailEnvelopeDto,
 } from '@/lib/search-leads/client'
 import { redactProviderNames } from '@/lib/user-facing-provider-labels'
@@ -67,6 +68,18 @@ export default function Search() {
     try {
       const result = await fetchTask3CompanyTradeDetail(slug, task3ApiConfig)
       return result.ok && result.detail ? result : null
+    } catch {
+      return null
+    }
+  }, [task3ApiConfig])
+
+  const resolveTradeSlug = useCallback(async (
+    input: { name: string; website?: string; country?: string },
+  ): Promise<string | null> => {
+    if (!input.name && !input.website) return null
+    try {
+      const result = await resolveTask3CompanyTradeDetail(input, task3ApiConfig)
+      return result.ok && result.slug ? result.slug : null
     } catch {
       return null
     }
@@ -383,6 +396,7 @@ export default function Search() {
         onAddLead={addResultToLeadPool}
         onCreateCampaignDraft={createResultCampaignDraft}
         loadTradeDetail={loadTradeDetail}
+        resolveTradeSlug={resolveTradeSlug}
         refreshTradeDetail={refreshTradeDetail}
         onEnrichSocials={enrichSocials}
         open={drawerId !== null}

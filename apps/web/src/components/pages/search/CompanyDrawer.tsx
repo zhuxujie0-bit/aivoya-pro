@@ -59,6 +59,7 @@ interface CompanyDrawerProps {
   onAddLead?: (id: string) => void | Promise<void>
   onCreateCampaignDraft?: (id: string) => void | Promise<void>
   loadTradeDetail?: (slug: string) => Promise<CompanyTradeDetailEnvelopeDto | CompanyTradeDetailDto | null>
+  resolveTradeSlug?: (input: { name: string; website?: string; country?: string }) => Promise<string | null>
   refreshTradeDetail?: (slug: string, idempotencyKey: string) => Promise<CompanyTradeDetailEnvelopeDto | null>
   onEnrichSocials?: (input: { domain: string; name?: string }) => Promise<CompanySocialLinksDto | null>
   /** Optional footer override (receives the customer id); used by the Lead Pool. */
@@ -75,6 +76,7 @@ export function CompanyDrawer({
   onAddLead,
   onCreateCampaignDraft,
   loadTradeDetail,
+  resolveTradeSlug,
   refreshTradeDetail,
   footer,
 }: CompanyDrawerProps) {
@@ -112,6 +114,9 @@ export function CompanyDrawer({
   const linkedinContact = profile?.contacts.find((c) => c.channel === 'linkedin')
   const linkedinContactUrl = linkedinContact ? extractLinkedInUrl(linkedinContact.value) : null
   const tradeSlug = profile?.importYetiSlug
+  const resolvedTradeSlug = tradeDetail?.detail?.slug || tradeSlug
+  const resolverCompanyName = customer?.company
+  const resolverCountry = customer?.countryIso || customer?.country
   // Newly-enriched links override the profile's; DB socials (authoritative) sit in between.
   const mergedSocials = { ...profile?.socials, ...(dbSocials ?? {}), ...(enrichedSocials ?? {}) } as CompanySocialLinksDto
   const socialDomain = websiteUrl ? new URL(websiteUrl).hostname.replace(/^www\./, '') : ''
@@ -134,9 +139,21 @@ export function CompanyDrawer({
     return () => { cancelled = true }
   }, [open, socialDomain, customer?.id])
 
-  // Lazy: only spend an ImportYeti credit when a buyer card is actually opened.
+  // Lazy: resolve and load deep customs detail only when a buyer card is opened.
   useEffect(() => {
-    if (!open || !tradeSlug || !loadTradeDetail) {
+    const request = tradeSlug && loadTradeDetail
+      ? () => loadTradeDetail(tradeSlug)
+      : resolverCompanyName && resolveTradeSlug && loadTradeDetail
+        ? async () => {
+            const slug = await resolveTradeSlug({
+              name: resolverCompanyName,
+              ...(firstUsableValue(profile?.website) ? { website: firstUsableValue(profile?.website) } : {}),
+              ...(resolverCountry ? { country: resolverCountry } : {}),
+            })
+            return slug ? loadTradeDetail(slug) : null
+          }
+        : null
+    if (!open || !request) {
       setTradeDetail(null)
       setTradeDetailState('idle')
       return
@@ -144,7 +161,7 @@ export function CompanyDrawer({
     let cancelled = false
     setTradeDetail(null)
     setTradeDetailState('loading')
-    loadTradeDetail(tradeSlug)
+    request()
       .then((detail) => {
         if (cancelled) return
         setTradeDetail(detail ? toTradeDetailEnvelope(detail) : null)
@@ -156,16 +173,16 @@ export function CompanyDrawer({
     return () => {
       cancelled = true
     }
-  }, [open, tradeSlug, loadTradeDetail])
+  }, [open, tradeSlug, loadTradeDetail, resolveTradeSlug, resolverCompanyName, resolverCountry, profile?.website])
 
   const handleRefreshTradeDetail = async () => {
-    if (!tradeSlug || !refreshTradeDetail || refreshIdempotencyKeyRef.current) return
+    if (!resolvedTradeSlug || !refreshTradeDetail || refreshIdempotencyKeyRef.current) return
     const idempotencyKey = `importyeti-refresh-${crypto.randomUUID()}`
     refreshIdempotencyKeyRef.current = idempotencyKey
     setRefreshingTradeDetail(true)
     setRefreshConfirmationOpen(false)
     try {
-      const detail = await refreshTradeDetail(tradeSlug, idempotencyKey)
+      const detail = await refreshTradeDetail(resolvedTradeSlug, idempotencyKey)
       setTradeDetail(detail)
       setTradeDetailState(detail ? 'done' : 'error')
       if (detail) toast.success('海关数据已刷新')
@@ -503,12 +520,12 @@ export function CompanyDrawer({
             </motion.div>
 
             {/* 2b. ImportYeti 完整企业档案：打开仅读取缓存；付费刷新必须显式确认。 */}
-            {tradeSlug && tradeDetailState !== 'idle' && (
+            {tradeDetailState !== 'idle' && (
               <motion.div custom={2} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
                 <SectionCard
                   title="供应链与采购时效"
                   description="海关深度数据 · 打开时优先读取缓存"
-                  actions={refreshTradeDetail ? (
+                  actions={refreshTradeDetail && resolvedTradeSlug ? (
                     <Button
                       type="button"
                       variant="outline"

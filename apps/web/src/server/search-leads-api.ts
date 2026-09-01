@@ -891,6 +891,10 @@ export async function handleSearchLeadsApiRequest(
     return requireMethod(request, "POST") ?? handleImportLeads(request, context)
   }
 
+  if (path === "/api/v1/companies/resolve-trade-detail") {
+    return requireMethod(request, "GET") ?? handleResolvedCompanyTradeDetail(url, context)
+  }
+
   const tradeDetailRefreshMatch = path.match(/^\/api\/v1\/companies\/([^/]+)\/trade-detail\/refresh$/)
   if (tradeDetailRefreshMatch) {
     return requireMethod(request, "POST") ?? handleCompanyTradeDetailRefresh(decodeURIComponent(tradeDetailRefreshMatch[1]), request, context)
@@ -1317,6 +1321,33 @@ async function handleCompanyTradeDetail(slug: string, context: SearchLeadsServer
   if (result.cacheState === "durable_hit") await appendCachedTradeDetailUsage(context)
   const snapshot = await ensureSalesBrief(result.snapshot, context)
   return jsonResponse(tradeDetailResponse(snapshot, result.cacheState, context))
+}
+
+async function handleResolvedCompanyTradeDetail(url: URL, context: SearchLeadsServerContext): Promise<Response> {
+  const name = cleanString(url.searchParams.get("name"))
+  const website = cleanString(url.searchParams.get("website"))
+  const country = cleanString(url.searchParams.get("country"))
+  if (!name && !website) {
+    return jsonResponse({
+      ok: false,
+      error: providerError("importyeti", "validation_failed", "Company name or website is required.", false),
+    }, 400)
+  }
+
+  const resolved = await resolveCompanyTradeSlug({ name, website, country }, context)
+  if ("error" in resolved) {
+    return jsonResponse(
+      { ok: false, error: resolved.error },
+      statusCodeForCategory(resolved.error.category, resolved.error.statusCode),
+    )
+  }
+  if (!resolved.slug) {
+    return jsonResponse({
+      ok: false,
+      error: providerError("importyeti", "record_not_found", "No matching customs profile was found.", false),
+    }, 404)
+  }
+  return jsonResponse({ ok: true, slug: resolved.slug })
 }
 
 async function handleCompanyTradeDetailRefresh(
@@ -2505,6 +2536,179 @@ async function refreshImportYetiCredits(context: SearchLeadsServerContext): Prom
   } catch {
     // A refresh failure must not break the balance widget.
   }
+}
+
+interface CompanyTradeResolverInput {
+  name: string
+  website: string
+  country: string
+}
+
+interface CompanyTradeResolverCandidate {
+  slug: string
+  title: string
+  website: string
+  totalShipments: number
+}
+
+async function resolveCompanyTradeSlug(
+  input: CompanyTradeResolverInput,
+  context: SearchLeadsServerContext,
+): Promise<{ slug?: string } | { error: ReturnType<typeof providerError> }> {
+  const apiKey = cleanString(context.env.IMPORTYETI_API_KEY)
+  if (!apiKey) {
+    return { error: providerError("importyeti", "missing_config", "Customs data access is not configured.", false) }
+  }
+  if (!context.fetch) {
+    return { error: providerError("importyeti", "provider_unavailable", "Customs company resolution is unavailable.", true) }
+  }
+
+  const baseUrl = cleanString(context.env.IMPORTYETI_BASE_URL) || "https://data.importyeti.com"
+  const attempts: Array<["name" | "website", string]> = []
+  if (input.name) attempts.push(["name", input.name])
+  if (input.website) attempts.push(["website", normalizeDomain(input.website) || input.website])
+
+  const candidates = new Map<string, CompanyTradeResolverCandidate>()
+  for (const [field, query] of attempts) {
+    const searchUrl = new URL(`${baseUrl.replace(/\/+$/, "")}/v1.0/company/search`)
+    // The endpoint ranks many regional and facility variants ahead of the canonical importer.
+    // Search the complete bounded result set before scoring (Samsung America is outside the first 10).
+    searchUrl.searchParams.set("page_size", "50")
+    searchUrl.searchParams.set("offset", "0")
+    searchUrl.searchParams.set(field, query)
+    try {
+      const response = await context.fetch(searchUrl, {
+        method: "GET",
+        headers: { "Accept": "application/json", "IYApiKey": apiKey },
+      })
+      const payload = recordValue(await safeJson(response))
+      if (response.ok) {
+        captureImportYetiCredits(payload, context.now())
+        for (const candidate of companyTradeResolverCandidates(payload)) candidates.set(candidate.slug, candidate)
+        continue
+      }
+      if (response.status === 404) continue
+      const category = categoryForStatus(response.status)
+      return {
+        error: providerError(
+          "importyeti",
+          category,
+          `Customs company resolution returned HTTP ${response.status}.`,
+          retryableStatus(response.status),
+          response.status,
+          requestIdFromPayload(payload) ?? readRequestId(response),
+        ),
+      }
+    } catch {
+      return { error: providerError("importyeti", "provider_unavailable", "Customs company resolution is unavailable.", true) }
+    }
+  }
+  return { slug: selectCompanyTradeResolverCandidate([...candidates.values()], input)?.slug }
+}
+
+function companyTradeResolverCandidates(payload: Record<string, unknown>): CompanyTradeResolverCandidate[] {
+  const rawData = payload.data
+  const rows = Array.isArray(rawData)
+    ? rawData
+    : arrayValue(recordValue(rawData).data)
+  return rows.flatMap((value) => {
+    const row = recordValue(value)
+    const slug = normalizeImportYetiSlug(firstString(row, ["key", "company_link", "company_url", "slug"]))
+    const title = firstString(row, ["title", "company_name", "name"])
+    if (!slug || !title) return []
+    return [{
+      slug,
+      title,
+      website: firstString(row, ["website", "company_website", "domain"]),
+      totalShipments: numberValue(row.totalShipments) ?? numberValue(row.total_shipments) ?? 0,
+    }]
+  })
+}
+
+function selectCompanyTradeResolverCandidate(
+  candidates: CompanyTradeResolverCandidate[],
+  input: CompanyTradeResolverInput,
+): CompanyTradeResolverCandidate | undefined {
+  const expectedDomain = normalizeDomain(input.website)
+  const scored = candidates.flatMap((candidate) => {
+    const candidateDomain = normalizeDomain(candidate.website)
+    const domainMatch = Boolean(expectedDomain && candidateDomain && expectedDomain === candidateDomain)
+    const nameScore = fuzzyCompanyNameScore(input.name, candidate.title)
+    // A shared corporate domain cannot override a clearly incompatible entity name.
+    if (input.name && nameScore === undefined) return []
+    if (!input.name && !domainMatch) return []
+    return [{ candidate, score: (domainMatch ? 1_000 : 0) + (nameScore ?? 0) }]
+  })
+  scored.sort((left, right) => right.score - left.score
+    || right.candidate.totalShipments - left.candidate.totalShipments
+    || left.candidate.slug.localeCompare(right.candidate.slug))
+  const first = scored[0]
+  const second = scored[1]
+  if (!first || (second && first.score - second.score < 5)) return undefined
+  return first.candidate
+}
+
+function fuzzyCompanyNameScore(expected: string, candidate: string): number | undefined {
+  const expectedTokens = resolverCompanyNameTokens(expected)
+  const candidateTokens = resolverCompanyNameTokens(candidate)
+  if (!expectedTokens.length || !candidateTokens.length) return undefined
+  const matched = expectedTokens.filter((expectedToken) => candidateTokens.some(
+    (candidateToken) => companyTokenSimilarity(expectedToken, candidateToken) >= 0.8,
+  ))
+  if (matched.length !== expectedTokens.length) return undefined
+  if (expectedTokens.length === 1 && companyTokenSimilarity(expectedTokens[0], candidateTokens[0] ?? "") < 1) {
+    return undefined
+  }
+  const extras = Math.max(0, candidateTokens.length - expectedTokens.length)
+  if (extras > 0) return undefined
+  const exact = expectedTokens.join(" ") === candidateTokens.join(" ")
+  return 100 + (exact ? 30 : 0)
+}
+
+function resolverCompanyNameTokens(value: string): string[] {
+  const stop = new Set([
+    "inc", "incorporated", "llc", "ltd", "limited", "co", "company", "corp", "corporation", "plc",
+    "the", "usa", "us", "america", "american", "holdings", "holding", "group",
+  ])
+  const raw = normalizeName(value).split(/\s+/).filter(Boolean)
+  const joined: string[] = []
+  for (let index = 0; index < raw.length; index += 1) {
+    if (raw[index]?.length === 1) {
+      let compact = ""
+      while (raw[index]?.length === 1) {
+        compact += raw[index]
+        index += 1
+      }
+      index -= 1
+      if (compact) joined.push(compact)
+    } else {
+      joined.push(raw[index] ?? "")
+    }
+  }
+  return joined.filter((token) => token && !stop.has(token))
+}
+
+function companyTokenSimilarity(left: string, right: string): number {
+  if (left === right) return 1
+  if (!left || !right || Math.min(left.length, right.length) < 4) return 0
+  const distance = levenshteinDistance(left, right)
+  return 1 - distance / Math.max(left.length, right.length)
+}
+
+function levenshteinDistance(left: string, right: string): number {
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index)
+  for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
+    const current = [leftIndex]
+    for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
+      current[rightIndex] = Math.min(
+        (current[rightIndex - 1] ?? 0) + 1,
+        (previous[rightIndex] ?? 0) + 1,
+        (previous[rightIndex - 1] ?? 0) + (left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1),
+      )
+    }
+    previous = current
+  }
+  return previous[right.length] ?? right.length
 }
 
 async function loadOrFetchTradeDetail(
