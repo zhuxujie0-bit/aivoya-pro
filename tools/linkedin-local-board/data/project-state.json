@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "projectName": "LinkedIn 本地只读任务看板",
+  "updatedAt": "2026-09-01T09:00:00+08:00",
+  "overallProgress": 75,
+  "milestones": [
+    {
+      "id": "M-01",
+      "title": "localhost 安全边界",
+      "status": "COMPLETE",
+      "progress": 100,
+      "note": "仅绑定 127.0.0.1:3377；GET/HEAD only；no-store 与 CSP 已启用。"
+    },
+    {
+      "id": "M-02",
+      "title": "只读快照合同",
+      "status": "COMPLETE",
+      "progress": 100,
+      "note": "平台进度与运行快照分离；浏览器仅读取 /api/state。"
+    },
+    {
+      "id": "M-03",
+      "title": "确定性合成重放",
+      "status": "COMPLETE",
+      "progress": 100,
+      "note": "当前任务、结果和证据均为固定 fixture，可重复核验。"
+    },
+    {
+      "id": "M-04",
+      "title": "真实抓取器接入",
+      "status": "NOT_STARTED",
+      "progress": 0,
+      "note": "LIVE_DISABLED；未来由独立进程原子替换 runtime-snapshot.json，本看板不负责抓取。"
+    }
+  ]
+}
