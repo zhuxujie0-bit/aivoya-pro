@@ -156,6 +156,7 @@ function validateOutputNode(spec, value, path, context) {
   if (spec.kind === 'string') {
     if (typeof value !== 'string' || value.length < (spec.min ?? 1) || value.length > (spec.max ?? 500)) fail('INVALID_OUTPUT', `${path} 字符串无效`);
     if (spec.enum && !spec.enum.includes(value)) fail('INVALID_OUTPUT', `${path} 枚举值无效`);
+    if (spec.pattern && !spec.pattern.test(value)) fail('INVALID_OUTPUT', `${path} 格式无效`);
     if (spec.format === 'linkedinTarget') validateOutputUrl('profileUrl', value, context);
     if (spec.format === 'companyTarget') validateOutputUrl('companyUrl', value, context);
     if (spec.format === 'linkedinPage') validateOutputUrl('currentUrl', value, context);
@@ -309,7 +310,7 @@ const inputSchemas = {
   contactAdvance: pageInput('contact.advance@1', ['candidateCursor'], (value) => assertInteger(value.candidateCursor, 'candidateCursor')),
 };
 
-const identifierResultArray = arraySpec(stringSpec({ max: 128 }));
+const identifierResultArray = arraySpec(stringSpec({ max: 128, pattern: IDENTIFIER_PATTERN }));
 const commonResultProperties = {
   status: stringSpec({ enum: ['OK', 'BLOCKED', 'NO_PROGRESS', 'NEEDS_USER', 'UNCHANGED'] }),
   blockedReason: stringSpec({ max: 500 }),
@@ -355,7 +356,7 @@ function outputSchemaFor(id, anchor, allowedPageTypes) {
       ? objectSpec({ pageType: stringSpec({ enum: [...allowedPageTypes] }), currentUrl: stringSpec({ format: 'linkedinPage' }), ...commonResultProperties }, ['pageType', 'currentUrl'])
       : resultSpecs[id] ?? minimalResultSpec,
     errorCode: nullableSpec(stringSpec({ enum: [...OUTPUT_ERROR_CODES], max: 100 })),
-    evidenceRefs: arraySpec(stringSpec({ max: 128 })),
+    evidenceRefs: identifierResultArray,
     before: snapshotSpec,
     after: snapshotSpec,
   });

@@ -359,3 +359,20 @@ test('input and output array schemas reject holes, non-contiguous indices, and e
     assert.throws(() => outputDefinition.outputSchema.validate({ ...output, result: { candidates } }), /array|数组|hole|连续|属性|结果/iu);
   }
 });
+
+test('top-level and nested evidenceRefs accept only identifier-shaped internal references', () => {
+  const definition = OPERATOR_REGISTRY['results.read@1'];
+  const state = pageState(definition, { allowedTargets: [] });
+  const output = {
+    result: { candidates: [], evidenceRefs: ['evidence-1', 'operator.event_2'] },
+    errorCode: null,
+    evidenceRefs: ['evidence-1', 'operator.event_2'],
+    before: { pageType: 'SEARCH_RESULTS', anchorKey: definition.anchor, currentUrl: state.currentUrl, targetUrl: null },
+    after: { pageType: 'SEARCH_RESULTS', anchorKey: definition.anchor, currentUrl: state.currentUrl, targetUrl: null },
+  };
+  assert.doesNotThrow(() => definition.outputSchema.validate(output, { task: TASK, pageState: state }));
+  for (const ref of ['https://evil.example/', ' evidence-1', 'evidence/1', 'operator:event']) {
+    assert.throws(() => definition.outputSchema.validate({ ...output, evidenceRefs: [ref] }, { task: TASK, pageState: state }), /evidenceRefs|identifier|内部|引用/iu);
+    assert.throws(() => definition.outputSchema.validate({ ...output, result: { candidates: [], evidenceRefs: [ref] } }, { task: TASK, pageState: state }), /evidenceRefs|identifier|内部|引用/iu);
+  }
+});
