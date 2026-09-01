@@ -188,6 +188,8 @@ jobs:
           tar --create --gzip --file="$ARCHIVE" \
             --exclude='./.git' \
             --exclude='./.worktrees' \
+            --exclude='./.env' \
+            --exclude='./.env.*' \
             --exclude='./apps/desktop' \
             --exclude='./website/node_modules' \
             .

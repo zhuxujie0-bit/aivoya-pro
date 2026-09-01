@@ -2,19 +2,21 @@
 
 本文描述当前工厂巡礼媒体管线的 provider 开关、沙箱约束、临时目录幂等边界和 Ark 配置。本文不改变 worker runtime 的模块注册状态；该可达性问题不在本次改动范围内。
 
-## 快速启动（开包即用）
+## 快速启动
 
-仓库根目录提交了 `.env.shared`：一份可直接使用的完整环境配置（本仓库为私有仓库，由仓库所有方决定随库分发；其中不含任何个人本机专用的订阅 key）。新机器 clone 后：
+仓库只跟踪 `.env.example`，用于列出配置项和非敏感的本地开发默认值。真实凭据不得写入仓库，即使仓库为私有仓库；生产机由运维侧在 `/opt/aivoya/shared/.env` 维护私密配置（建议权限为 `0600`）。发布归档会显式排除 `.env` 和 `.env.*`，运行时从运维侧配置读取。
+
+新机器 clone 后，本地开发可先复制示例并按需填入本地配置：
 
 ```bash
-cp .env.shared .env
+cp .env.example .env
 docker compose up -d
 npm ci
 npm run db:deploy
 npm run dev
 ```
 
-需要按机器调整的通常只有本机路径类变量（如浏览器可执行路径）；接口与模型的 key 已就绪，无需另行申请。
+生产部署不依赖仓库内的 `.env` 文件；请由运维流程在 `/opt/aivoya/shared/.env` 注入生产配置，并按机器调整本机路径类变量（如浏览器可执行路径）。
 
 ## 首帧 provider
 
@@ -30,7 +32,7 @@ OpenAI 图片配置遵循内容资产管线的回退顺序：
 2. base URL：`OPENAI_IMAGE_BASE_URL`，回退 `OPENAI_BASE_URL`，再回退 `https://api.openai.com`；
 3. model：`OPENAI_IMAGE_MODEL`，回退 `gpt-image-1`。
 
-OpenAI key 缺失时首帧生成明确失败，不切换到本地 Codex、不生成占位图。运行时代码只从进程环境读取凭据，不把凭据写入日志或输出；团队共享配置的分发以 `.env.shared` 为准（见「快速启动」）。
+OpenAI key 缺失时首帧生成明确失败，不切换到本地 Codex、不生成占位图。运行时代码只从进程环境读取凭据，不把凭据写入日志或输出；生产共享配置由运维侧私密文件 `/opt/aivoya/shared/.env` 提供（见「快速启动」）。
 
 ## Codex CLI 沙箱
 
