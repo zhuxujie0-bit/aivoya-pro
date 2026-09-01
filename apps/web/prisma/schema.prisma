@@ -959,3 +959,21 @@ model ContentAssetFolder {
   @@unique([tenantId, name])
   @@index([tenantId])
 }
+
+model ImportYetiCompanyProfile {
+  id                        String   @id @default(cuid())
+  tenantId                  String
+  slug                      String
+  profileDataJson           Json
+  schemaVersion             String
+  requestId                 String?
+  requestCost               Float?
+  executionTime             String?
+  lastRefreshIdempotencyKey String?
+  fetchedAt                 DateTime
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+
+  @@unique([tenantId, slug])
+  @@index([tenantId, fetchedAt])
+}

@@ -1,0 +1,85 @@
+import { Prisma, type PrismaClient } from "@prisma/client"
+
+import { createPrismaClient, databaseUrlFromEnvironment } from "./db"
+import {
+  cloneProfileData,
+  type ImportYetiCompanyProfileRepository,
+  type ImportYetiCompanyProfileRepositoryFactory,
+  type ImportYetiCompanyProfileSnapshot,
+} from "./importyeti-company-profile-repository"
+
+export type { ImportYetiCompanyProfileRepositoryFactory } from "./importyeti-company-profile-repository"
+
+type ProfileRow = NonNullable<Awaited<ReturnType<PrismaClient["importYetiCompanyProfile"]["findUnique"]>>>
+
+export function createPrismaImportYetiCompanyProfileRepositoryFactory(
+  prisma: PrismaClient = createPrismaClient(databaseUrlFromEnvironment()),
+): ImportYetiCompanyProfileRepositoryFactory {
+  const repositories = new Map<string, ImportYetiCompanyProfileRepository>()
+
+  return {
+    forTenant(tenantId) {
+      const existing = repositories.get(tenantId)
+      if (existing) return existing
+
+      const repository = createTenantRepository(prisma, tenantId)
+      repositories.set(tenantId, repository)
+      return repository
+    },
+  }
+}
+
+function createTenantRepository(prisma: PrismaClient, tenantId: string): ImportYetiCompanyProfileRepository {
+  return {
+    async getBySlug(slug) {
+      const row = await prisma.importYetiCompanyProfile.findUnique({
+        where: { tenantId_slug: { tenantId, slug } },
+      })
+      return row ? snapshotFromRow(row) : null
+    },
+
+    async upsertSuccessfulSnapshot(input) {
+      if (input.tenantId !== tenantId) throw new Error("ImportYeti profile tenant mismatch")
+
+      const row = await prisma.importYetiCompanyProfile.upsert({
+        where: { tenantId_slug: { tenantId, slug: input.slug } },
+        create: rowInput(tenantId, input),
+        update: rowInput(tenantId, input),
+      })
+      return snapshotFromRow(row)
+    },
+  }
+}
+
+function rowInput(
+  tenantId: string,
+  input: Omit<ImportYetiCompanyProfileSnapshot, "createdAt" | "updatedAt">,
+): Prisma.ImportYetiCompanyProfileCreateInput {
+  return {
+    tenantId,
+    slug: input.slug,
+    profileDataJson: cloneProfileData(input.profileData) as Prisma.InputJsonValue,
+    schemaVersion: input.schemaVersion,
+    requestId: input.requestId ?? null,
+    requestCost: input.requestCost ?? null,
+    executionTime: input.executionTime ?? null,
+    lastRefreshIdempotencyKey: input.lastRefreshIdempotencyKey ?? null,
+    fetchedAt: new Date(input.fetchedAt),
+  }
+}
+
+function snapshotFromRow(row: ProfileRow): ImportYetiCompanyProfileSnapshot {
+  return {
+    tenantId: row.tenantId,
+    slug: row.slug,
+    profileData: cloneProfileData(row.profileDataJson as Record<string, import("./importyeti-company-profile-repository").SafeProviderValue>),
+    schemaVersion: row.schemaVersion,
+    ...(row.requestId === null ? {} : { requestId: row.requestId }),
+    ...(row.requestCost === null ? {} : { requestCost: row.requestCost }),
+    ...(row.executionTime === null ? {} : { executionTime: row.executionTime }),
+    ...(row.lastRefreshIdempotencyKey === null ? {} : { lastRefreshIdempotencyKey: row.lastRefreshIdempotencyKey }),
+    fetchedAt: row.fetchedAt.toISOString(),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  }
+}
