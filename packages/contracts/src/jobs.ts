@@ -11,6 +11,10 @@ import {
   FIND_CUSTOMERS_JOB_TYPE,
   findCustomersJobResultSchema,
 } from './find-customers-job.js'
+import {
+  digitalHumanExecutionBindingSchema,
+  digitalHumanLiveProvenanceSchema,
+} from './digital-human.js'
 
 export const FIXED_CONTENT_ASSET_JOB_TYPE = 'content.asset.fixed-generation.v1' as const
 
@@ -114,10 +118,8 @@ export const xiweiAgentJobResultSchema = z.object({
 }).strict()
 export type XiweiAgentJobResult = z.infer<typeof xiweiAgentJobResultSchema>
 
-export const fixedContentAssetJobResultSchema = z.object({
+const fixedContentAssetResultShape = {
   generationRecordId: z.string().uuid(),
-  generationType: z.enum(['FACTORY_TOUR', 'DIGITAL_HUMAN']),
-  truthLabel: z.enum(['OFFLINE_FIXTURE', 'MOCK']),
   // Descriptor of the object the processor wrote to storage; job-runner re-reads and verifies this
   // (sha256 + byte length) before materializing the ContentAsset, and fails closed on mismatch.
   objectKey: z.string().min(1).max(2_048),
@@ -127,7 +129,28 @@ export const fixedContentAssetJobResultSchema = z.object({
   filename: z.string().trim().min(1).max(255),
   contentAssetId: z.string().uuid().optional(),
   contentAssetVersionId: z.string().uuid().optional(),
-}).strict().superRefine(({ contentAssetId, contentAssetVersionId }, context) => {
+} as const
+
+const fixtureContentAssetJobResultSchema = z.object({
+  ...fixedContentAssetResultShape,
+  generationType: z.enum(['FACTORY_TOUR', 'DIGITAL_HUMAN']),
+  truthLabel: z.enum(['OFFLINE_FIXTURE', 'MOCK']),
+}).strict()
+
+const digitalHumanLiveJobResultSchema = z.object({
+  ...fixedContentAssetResultShape,
+  generationType: z.literal('DIGITAL_HUMAN'),
+  truthLabel: z.literal('PROVIDER_GENERATED'),
+  storageProvider: z.literal('s3-compatible'),
+  videoId: z.string().trim().min(1).max(256).regex(/^[A-Za-z0-9_-]+$/u),
+  executionBinding: digitalHumanExecutionBindingSchema,
+  provenance: digitalHumanLiveProvenanceSchema,
+}).strict()
+
+export const fixedContentAssetJobResultSchema = z.union([
+  fixtureContentAssetJobResultSchema,
+  digitalHumanLiveJobResultSchema,
+]).superRefine(({ contentAssetId, contentAssetVersionId }, context) => {
   if ((contentAssetId === undefined) !== (contentAssetVersionId === undefined)) {
     context.addIssue({ code: 'custom', message: 'materialized asset identity must be complete' })
   }

@@ -81,6 +81,9 @@ import { createProcessorRegistry } from './processors/processor-registry.js'
 import { createContentAssetWorkflowProcessor } from './content-assets/runtime/index.js'
 import { createFixedContentAssetObjectStore } from './content-assets/fixed/index.js'
 import { FixedContentAssetProcessor } from './processors/fixed-content-asset.processor.js'
+import { createDigitalHumanModule } from './content-assets/modules/digital-human/index.js'
+import { createDigitalHumanLiveRuntime } from './content-assets/modules/digital-human/live-runtime.js'
+import { createDigitalHumanRecoveryPersistence } from './content-assets/modules/digital-human/recovery.js'
 import { createFindCustomersRuntime } from './processors/find-customers-runtime.js'
 import { ProductParseProcessor } from './processors/product-parse.processor.js'
 import { TextGenerationProcessor } from './processors/text-generation.processor.js'
@@ -258,10 +261,35 @@ await runWorkerStartupBoundary(async () => {
   const contentAssetWorkflow = config.storage.enabled
     ? createContentAssetWorkflowProcessor(config)
     : undefined
-  // FACTORY_TOUR/DIGITAL_HUMAN never call a paid provider or need the LLM — only object storage,
-  // wired the same way contentAssetWorkflow is above.
+  const digitalHumanRecovery = createDigitalHumanRecoveryPersistence()
+  const digitalHumanRuntime = config.digitalHuman.enabled
+    ? createDigitalHumanLiveRuntime({
+      config: {
+        llm: config.digitalHuman.llm,
+        heyGen: config.digitalHuman.heyGen,
+      },
+      recordSubmitted: digitalHumanRecovery.recordSubmitted,
+      llmTimeoutMs: config.digitalHuman.budgets.llmTimeoutMs,
+      requestTimeoutMs: config.digitalHuman.budgets.requestTimeoutMs,
+      downloadTimeoutMs: config.digitalHuman.budgets.downloadTimeoutMs,
+      downloadMaxBytes: config.digitalHuman.budgets.downloadMaxBytes,
+      downloadMaxRedirects: config.digitalHuman.budgets.downloadMaxRedirects,
+      maxPollAttempts: config.digitalHuman.budgets.maxPollAttempts,
+      pollIntervalMs: config.digitalHuman.budgets.pollIntervalMs,
+    })
+    : undefined
+  // FACTORY_TOUR stays local; DIGITAL_HUMAN is live only when the complete worker-only provider
+  // configuration passed startup validation. Missing development config fails that request closed.
   const fixedContentAsset = config.storage.enabled
-    ? new FixedContentAssetProcessor({ objects: createFixedContentAssetObjectStore(config) })
+    ? new FixedContentAssetProcessor({
+      objects: createFixedContentAssetObjectStore(config),
+      ...(digitalHumanRuntime ? {
+        digitalHuman: {
+          module: createDigitalHumanModule(digitalHumanRuntime),
+          recovery: digitalHumanRecovery,
+        },
+      } : {}),
+    })
     : undefined
   // Shared by JobRunner below for the content-asset job types' outer GenerationRecord RUNNING
   // transition; wired unconditionally because contentAssetWorkflow/fixedContentAsset only depend

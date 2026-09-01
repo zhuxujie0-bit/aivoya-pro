@@ -110,13 +110,17 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
             status: 'PARSED',
             deletedAt: null,
           },
-          select: { id: true, uploadId: true, sha256: true, mimeType: true },
+          select: {
+            id: true, uploadId: true, objectKey: true, originalName: true,
+            mimeType: true, size: true, sha256: true, kind: true,
+          },
         })
         if (files.length !== input.sourceFileIds.length) {
           throw new ContentAssetWorkflowError('CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE', 400)
         }
         const fileById = new Map(files.map((file) => [file.id, file]))
         const orderedFiles = input.sourceFileIds.map((fileId) => fileById.get(fileId)!)
+        const sourceFiles = orderedFiles.map(toFrozenProductFile)
         const sourceUploadIds = orderedFiles
           .filter(({ mimeType }) => mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp')
           .map(({ uploadId }) => uploadId)
@@ -190,7 +194,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
             requestSnapshot: {
               schemaVersion: 'content-asset-generation-request/1',
               request: input,
-              sourceFiles: orderedFiles.map(({ id, sha256, mimeType }) => ({ id, sha256, mimeType })),
+              sourceFiles,
               knowledgeVersionIds,
               evidenceIds,
               truthLabel: 'UNVERIFIED',
@@ -253,7 +257,10 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
         status: 'PARSED',
         deletedAt: null,
       },
-      select: { id: true, sha256: true, mimeType: true },
+      select: {
+        id: true, uploadId: true, objectKey: true, originalName: true,
+        mimeType: true, size: true, sha256: true, kind: true,
+      },
     })
     if (files.length !== input.sourceFileIds.length) {
       throw new ContentAssetWorkflowError('CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE', 400)
@@ -291,13 +298,11 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
       throw new ContentAssetWorkflowError('CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED', 400)
     }
 
-    // Both fixed types replay committed, human-reviewed footage today (see the worker's
-    // content-assets/modules/): FACTORY_TOUR its offline fixture, DIGITAL_HUMAN the accepted
-    // build-v2 cut. Neither is a live per-request render, so both freeze OFFLINE_FIXTURE — and the
-    // worker's materialization step rejects any payload whose truthLabel disagrees with this frozen
-    // value, so changing one side without the other fails loudly.
-    const truthLabel = 'OFFLINE_FIXTURE'
-    const sourceFiles = orderedFiles.map(({ id, sha256, mimeType }) => ({ id, sha256, mimeType }))
+    // FACTORY_TOUR remains the committed offline fixture. DIGITAL_HUMAN freezes UNVERIFIED because
+    // provider truth is recorded only after HeyGen output bytes have been downloaded, verified and
+    // materialized; request-time configuration is not proof that a provider produced anything.
+    const truthLabel = input.generationType === 'DIGITAL_HUMAN' ? 'UNVERIFIED' : 'OFFLINE_FIXTURE'
+    const sourceFiles = orderedFiles.map(toFrozenProductFile)
     const inputFingerprint = canonicalValueHash({
       schemaVersion: 'fixed-content-asset-input/1',
       request: input,
@@ -361,7 +366,9 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
       purpose: 'PRODUCT_INTRODUCTION',
       status: 'PENDING',
       promptTemplateKey: `content-asset/${input.generationType.toLowerCase()}`,
-      promptTemplateVersion: 'fixed-generation/1',
+      promptTemplateVersion: input.generationType === 'DIGITAL_HUMAN'
+        ? 'live-generation/1'
+        : 'fixed-generation/1',
       requestHash: inputFingerprint,
       requestSnapshot: {
         schemaVersion: 'content-asset-generation-request/1',
@@ -487,6 +494,37 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     requestId: string
   } {
     return { tenantId: context.tenantId, actorId: context.actorId, requestId: context.requestId }
+  }
+}
+
+function toFrozenProductFile(file: Readonly<{
+  id: string
+  uploadId: string
+  objectKey: string
+  originalName: string
+  mimeType: string
+  size: bigint
+  sha256: string
+  kind: string
+}>): Readonly<{
+  id: string
+  uploadId: string
+  objectKey: string
+  originalName: string
+  mimeType: string
+  size: string
+  sha256: string
+  kind: string
+}> {
+  return {
+    id: file.id,
+    uploadId: file.uploadId,
+    objectKey: file.objectKey,
+    originalName: file.originalName,
+    mimeType: file.mimeType,
+    size: String(file.size),
+    sha256: file.sha256,
+    kind: file.kind,
   }
 }
 

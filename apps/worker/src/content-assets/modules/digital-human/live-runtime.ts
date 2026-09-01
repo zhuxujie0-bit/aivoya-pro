@@ -1,7 +1,7 @@
 import type { withTenantTransaction } from '@aivoya/database'
 import { OpenAiCompatibleLlmProvider } from '@aivoya/provider-sdk'
 
-import { loadCurrentDigitalHumanKnowledge } from './current-knowledge.js'
+import { loadFrozenDigitalHumanKnowledge } from './current-knowledge.js'
 import { generateGroundedDigitalHumanScript } from './grounded-script.js'
 import { HeyGenV3Client } from './heygen-v3.js'
 import {
@@ -10,7 +10,7 @@ import {
   type DigitalHumanRecoveryState,
   type DigitalHumanExecutionBinding,
 } from './live-core.js'
-import { readDigitalHumanLiveConfig } from './live-config.js'
+import { readDigitalHumanLiveConfig, type DigitalHumanLiveConfig } from './live-config.js'
 import { downloadValidatedDigitalHumanMp4 } from './mp4-download.js'
 
 type Sleep = (milliseconds: number, signal: AbortSignal) => Promise<void>
@@ -22,6 +22,9 @@ export type DigitalHumanLiveRuntime = Readonly<{
     requestId: string
     signal: AbortSignal
     executionBinding: DigitalHumanExecutionBinding
+    attemptNumber: number
+    knowledgeVersionIds: readonly string[]
+    evidenceIds: readonly string[]
     resume?: DigitalHumanRecoveryState
   }>): Promise<DigitalHumanLiveGenerationOutput>
 }>
@@ -29,11 +32,12 @@ export type DigitalHumanLiveRuntime = Readonly<{
 /**
  * Server-only composition root for the detached live core. Constructing it validates every paid
  * provider setting immediately; calling it is the only operation that can perform network work.
- * The current DIGITAL_HUMAN module intentionally does not import this file, so adding the core does
- * not activate live generation or expose either key to the browser bundle.
+ * Only the worker composition root constructs and injects this runtime, so provider keys never
+ * enter the browser bundle and missing configuration fails the DIGITAL_HUMAN request closed.
  */
 export function createDigitalHumanLiveRuntime(options: Readonly<{
   recordSubmitted(recovery: DigitalHumanRecoveryState): Promise<void>
+  config?: DigitalHumanLiveConfig
   env?: Readonly<Record<string, string | undefined>>
   fetch?: typeof fetch
   runTransaction?: typeof withTenantTransaction
@@ -46,7 +50,7 @@ export function createDigitalHumanLiveRuntime(options: Readonly<{
   maxPollAttempts?: number
   pollIntervalMs?: number
 }>): DigitalHumanLiveRuntime {
-  const config = readDigitalHumanLiveConfig(options.env ?? process.env)
+  const config = options.config ?? readDigitalHumanLiveConfig(options.env ?? process.env)
   const fetcher = options.fetch ?? fetch
   const llm = new OpenAiCompatibleLlmProvider({
     baseUrl: config.llm.baseUrl,
@@ -87,7 +91,7 @@ export function createDigitalHumanLiveRuntime(options: Readonly<{
         {
           knowledgeSource: {
             load(knowledgeInput) {
-              return loadCurrentDigitalHumanKnowledge({
+              return loadFrozenDigitalHumanKnowledge({
                 ...knowledgeInput,
                 ...(options.runTransaction ? { runTransaction: options.runTransaction } : {}),
               })

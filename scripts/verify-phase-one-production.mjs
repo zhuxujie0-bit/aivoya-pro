@@ -11,6 +11,13 @@ const STORAGE_KEYS = [
   'S3_BUCKET',
 ]
 const LLM_KEYS = ['LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL']
+const DIGITAL_HUMAN_KEYS = [
+  'DIGITAL_HUMAN_LLM_PROFILE_VERSION',
+  'HEYGEN_API_KEY',
+  'HEYGEN_VOICE_ID',
+  'HEYGEN_AVATAR_IMAGE_URL',
+  'HEYGEN_CDN_HOST_ALLOWLIST',
+]
 const SUBJECT_PATHS = {
   config: 'packages/config/dist/index.js',
   registry: 'apps/worker/dist/processors/processor-registry.js',
@@ -40,7 +47,12 @@ export function createProductionEnv(overrides = {}) {
     S3_FORCE_PATH_STYLE: 'false',
     LLM_BASE_URL: 'https://llm.example.invalid',
     LLM_API_KEY: 'fixture-llm-key-not-a-credential',
-    LLM_MODEL: 'fixture-model',
+    LLM_MODEL: 'gpt-5.6-luna',
+    DIGITAL_HUMAN_LLM_PROFILE_VERSION: 'digital-human-script/en-grounded/2',
+    HEYGEN_API_KEY: 'fixture-heygen-key-not-a-credential',
+    HEYGEN_VOICE_ID: 'fixture-voice-01',
+    HEYGEN_AVATAR_IMAGE_URL: 'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-01.png',
+    HEYGEN_CDN_HOST_ALLOWLIST: 'videos.example.invalid',
     AUTH_LOGIN_HMAC_SECRET: 'fixture-auth-login-hmac-secret-not-a-credential-32',
     DEV_LOGIN_ENABLED: 'false',
     LOG_LEVEL: 'error',
@@ -69,13 +81,20 @@ function assertConfigShape(config, serviceName) {
   invariant(config?.serviceName === serviceName, 'PRODUCTION_CONFIG_SERVICE_INVALID')
   invariant(config?.storage?.enabled === true, 'PRODUCTION_STORAGE_DISABLED')
   invariant(config?.llm?.enabled === true, 'PRODUCTION_LLM_DISABLED')
-  if (serviceName === 'api') invariant(config.port === 3355, 'PRODUCTION_API_PORT_INVALID')
-  else invariant(config.port === undefined, 'PRODUCTION_WORKER_PORT_INVALID')
+  if (serviceName === 'api') {
+    invariant(config.port === 3355, 'PRODUCTION_API_PORT_INVALID')
+  } else {
+    invariant(config.port === undefined, 'PRODUCTION_WORKER_PORT_INVALID')
+    invariant(config?.digitalHuman?.enabled === true, 'PRODUCTION_DIGITAL_HUMAN_DISABLED')
+  }
 }
 
 export function assertProductionConfig(loadNodeConfig) {
   for (const key of [...STORAGE_KEYS, ...LLM_KEYS]) {
     assertMissingKeyRejected(loadNodeConfig, key, 'api')
+    assertMissingKeyRejected(loadNodeConfig, key, 'worker')
+  }
+  for (const key of DIGITAL_HUMAN_KEYS) {
     assertMissingKeyRejected(loadNodeConfig, key, 'worker')
   }
   const env = createProductionEnv()

@@ -46,8 +46,16 @@ function config(): NodeConfig {
 }
 
 const productFileRows = [
-  { id: pdfFileId, uploadId: pdfUploadId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
-  { id: imageFileId, uploadId: imageUploadId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
+  {
+    id: pdfFileId, uploadId: pdfUploadId, objectKey: 'products/manual.pdf',
+    originalName: 'manual.pdf', sha256: 'c'.repeat(64), mimeType: 'application/pdf',
+    size: 1_024n, kind: 'DOCUMENT',
+  },
+  {
+    id: imageFileId, uploadId: imageUploadId, objectKey: 'products/hero.png',
+    originalName: 'hero.png', sha256: 'd'.repeat(64), mimeType: 'image/png',
+    size: 2_048n, kind: 'IMAGE',
+  },
 ]
 
 /** Backing store mutated by test-specific overrides; a fresh object per test via `tx()`. */
@@ -164,8 +172,16 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
         requestHash: inputFingerprint,
         requestSnapshot: expect.objectContaining({
           sourceFiles: [
-            { id: pdfFileId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
-            { id: imageFileId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
+            {
+              id: pdfFileId, uploadId: pdfUploadId, objectKey: 'products/manual.pdf',
+              originalName: 'manual.pdf', sha256: 'c'.repeat(64), mimeType: 'application/pdf',
+              size: '1024', kind: 'DOCUMENT',
+            },
+            {
+              id: imageFileId, uploadId: imageUploadId, objectKey: 'products/hero.png',
+              originalName: 'hero.png', sha256: 'd'.repeat(64), mimeType: 'image/png',
+              size: '2048', kind: 'IMAGE',
+            },
           ],
           knowledgeVersionIds: [knowledgeVersionId],
           evidenceIds: [evidenceId],
@@ -235,8 +251,16 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
         backgroundJobId: createdJobId,
         requestSnapshot: expect.objectContaining({
           sourceFiles: [
-            { id: pdfFileId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
-            { id: imageFileId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
+            {
+              id: pdfFileId, uploadId: pdfUploadId, objectKey: 'products/manual.pdf',
+              originalName: 'manual.pdf', sha256: 'c'.repeat(64), mimeType: 'application/pdf',
+              size: '1024', kind: 'DOCUMENT',
+            },
+            {
+              id: imageFileId, uploadId: imageUploadId, objectKey: 'products/hero.png',
+              originalName: 'hero.png', sha256: 'd'.repeat(64), mimeType: 'image/png',
+              size: '2048', kind: 'IMAGE',
+            },
           ],
           knowledgeVersionIds: [knowledgeVersionId],
           evidenceIds: [evidenceId],
@@ -260,7 +284,7 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
     expect(result.replayed).toBe(false)
   })
 
-  it('DIGITAL_HUMAN does not require a reference image and freezes truthLabel OFFLINE_FIXTURE (never LIVE)', async () => {
+  it('DIGITAL_HUMAN does not require a reference image and freezes live inputs as UNVERIFIED', async () => {
     const { workflow, createOrReplay } = subject()
     const currentTx = state.tx as Tx
     const request = {
@@ -279,8 +303,16 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
     const call = (currentTx.generationRecord.create as ReturnType<typeof vi.fn>).mock.calls[0]![0] as {
       data: { requestSnapshot: { truthLabel: string } }
     }
-    expect(call.data.requestSnapshot.truthLabel).toBe('OFFLINE_FIXTURE')
-    expect(call.data.requestSnapshot.truthLabel).not.toBe('LIVE')
+    expect(call.data.requestSnapshot.truthLabel).toBe('UNVERIFIED')
+    expect(call.data.requestSnapshot).toMatchObject({
+      sourceFiles: [{
+        id: pdfFileId, uploadId: pdfUploadId, objectKey: 'products/manual.pdf',
+        originalName: 'manual.pdf', mimeType: 'application/pdf', size: '1024',
+        sha256: 'c'.repeat(64), kind: 'DOCUMENT',
+      }],
+      knowledgeVersionIds: [knowledgeVersionId],
+      evidenceIds: [evidenceId],
+    })
   })
 
   it('still requires at least one grounded KnowledgeVersion for FACTORY_TOUR', async () => {
@@ -307,8 +339,16 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
       generationType: 'FACTORY_TOUR' as const,
     }
     const sourceFiles = [
-      { id: pdfFileId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
-      { id: imageFileId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
+      {
+        id: pdfFileId, uploadId: pdfUploadId, objectKey: 'products/manual.pdf',
+        originalName: 'manual.pdf', sha256: 'c'.repeat(64), mimeType: 'application/pdf',
+        size: '1024', kind: 'DOCUMENT',
+      },
+      {
+        id: imageFileId, uploadId: imageUploadId, objectKey: 'products/hero.png',
+        originalName: 'hero.png', sha256: 'd'.repeat(64), mimeType: 'image/png',
+        size: '2048', kind: 'IMAGE',
+      },
     ]
     const expectedFingerprint = canonicalValueHash({
       schemaVersion: 'fixed-content-asset-input/1',

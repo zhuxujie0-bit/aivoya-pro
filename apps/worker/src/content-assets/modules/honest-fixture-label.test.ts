@@ -8,12 +8,11 @@ import { factoryTourModule } from './factory-tour/index.js'
 import type { ContentAssetFixedModule } from './types.js'
 
 /**
- * Guards the transition both fixture-backed modules are about to make.
+ * Guards the fixture/live declaration for both modular video routes.
  *
- * FACTORY_TOUR and DIGITAL_HUMAN each declare `isFixedFixture`, and each returns a committed
- * placeholder video today. Real generation for both is being built in other sessions, and landing it
- * means editing this directory: replace `generate()`'s body, flip `isFixedFixture` to false. Those
- * are two separate edits to two separate lines, and nothing but attention connects them.
+ * FACTORY_TOUR still returns committed local bytes. DIGITAL_HUMAN is provider-backed and must never
+ * reference any local accepted cut or fallback truth label. Source inspection is deliberate here:
+ * invoking the live module would spend provider quota.
  *
  * The failure that matters is not "the flag is wrong". It is that a run which quietly falls back to
  * the placeholder still succeeds: the job completes, an asset materializes, and the asset is

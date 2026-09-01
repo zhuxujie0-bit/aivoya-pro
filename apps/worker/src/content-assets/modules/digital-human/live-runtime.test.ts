@@ -71,25 +71,24 @@ describe('createDigitalHumanLiveRuntime', () => {
       throw new Error(`unexpected mock URL: ${url}`)
     })
     const tx = {
-      knowledgeEntry: { findMany: vi.fn(async () => [{ id: 'entry-one', currentVersionNumber: 3 }]) },
       knowledgeVersion: { findMany: vi.fn(async () => [{
         id: 'version-one', entryId: 'entry-one', versionNumber: 3,
         title: 'Rated input', body: scriptSentences.join('\n'),
         confidence: 94, origin: 'AI_EXTRACTED', evidence: [{ id: 'evidence-one' }],
+        entry: { productId: '22222222-2222-4222-8222-222222222222' },
       }]) },
     }
     const runTransaction: typeof withTenantTransaction = async (_context, callback) => callback(tx as never)
     const runtime = createDigitalHumanLiveRuntime({
-      env: {
-        LLM_BASE_URL: 'https://luna.example/v1',
-        LLM_API_KEY: 'llm-test-secret',
-        LLM_MODEL: 'gpt-5.6-luna',
-        DIGITAL_HUMAN_LLM_PROFILE_VERSION: 'digital-human-script/en-grounded/2',
-        HEYGEN_BASE_URL: 'https://api.heygen.test',
-        HEYGEN_API_KEY: 'heygen-test-secret',
-        HEYGEN_VOICE_ID: 'voice-01',
-        HEYGEN_AVATAR_IMAGE_URL: HEYGEN_PRESET_AVATAR_IMAGE_URLS[0],
-        HEYGEN_CDN_HOST_ALLOWLIST: 'files.heygen.test',
+      config: {
+        llm: {
+          baseUrl: 'https://luna.example/v1', apiKey: 'llm-test-secret', model: 'gpt-5.6-luna',
+          profileVersion: 'digital-human-script/en-grounded/2',
+        },
+        heyGen: {
+          baseUrl: 'https://api.heygen.test', apiKey: 'heygen-test-secret', voiceId: 'voice-01',
+          avatarImageUrl: HEYGEN_PRESET_AVATAR_IMAGE_URLS[0], cdnAllowedHosts: ['files.heygen.test'],
+        },
       },
       fetch: fetcher,
       runTransaction,
@@ -105,7 +104,14 @@ describe('createDigitalHumanLiveRuntime', () => {
       tenantId: '11111111-1111-4111-8111-111111111111',
       productId: '22222222-2222-4222-8222-222222222222',
       requestId: 'request-one',
-      executionBinding: { jobId: 'job-one', generation: 3 },
+      executionBinding: {
+        jobId: '33333333-3333-4333-8333-333333333333',
+        generationRecordId: '44444444-4444-4444-8444-444444444444',
+        generation: 3,
+      },
+      attemptNumber: 1,
+      knowledgeVersionIds: ['version-one'],
+      evidenceIds: ['evidence-one'],
       signal: new AbortController().signal,
     })
 

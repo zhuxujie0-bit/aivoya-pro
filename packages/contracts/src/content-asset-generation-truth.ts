@@ -19,9 +19,8 @@ export const CONTENT_ASSET_GENERATION_RESPONSE_SCHEMA_VERSION = 'content-asset-g
 /**
  * Every reason a content-asset generation's output is not the record of a real, configured paid
  * provider call:
- *  - OFFLINE_FIXTURE / MOCK: FACTORY_TOUR / DIGITAL_HUMAN (apps/worker/src/content-assets/fixed/*)
- *    never call a paid provider at all — the distinction between the two is which fixed asset type,
- *    not how "real" the output is.
+ *  - OFFLINE_FIXTURE / MOCK: historical results and the current FACTORY_TOUR fixture. The live
+ *    DIGITAL_HUMAN path uses PROVIDER_GENERATED only after verified HeyGen bytes materialize.
  *  - LOCAL_PLACEHOLDER: the brochure pipeline (POSTER / PRODUCT_MANUAL) fell back to a local
  *    no-network placeholder port because no provider key was configured (see providers.ts above).
  *  - PROVIDER_GENERATED is the only value that means a configured paid provider actually produced
