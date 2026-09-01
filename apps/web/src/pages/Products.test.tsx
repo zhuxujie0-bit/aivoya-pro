@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import type { ProductFileView, ProductView } from '@aivoya/contracts/products'
+import { addAnalyzedProduct } from '../lib/products/analyzed-store'
 
 import Products from './Products'
 import ProductDetail from './ProductDetail'
@@ -87,6 +88,38 @@ describe('canonical product library and generation entry', () => {
     expect(await screen.findByText('将自动使用该产品已解析的 1 份资料')).toBeTruthy()
     expect(screen.queryAllByText('parsed-manual.pdf').length).toBe(1)
     expect(screen.queryAllByText('processing.pdf').length).toBe(1)
+  })
+
+  it('keeps a canonical detail in loading state while delayed data supersedes local analyzed data', async () => {
+    let releaseProduct!: (response: Response) => void
+    let releaseFiles!: (response: Response) => void
+    const delayedProduct = new Promise<Response>((resolve) => { releaseProduct = resolve })
+    const delayedFiles = new Promise<Response>((resolve) => { releaseFiles = resolve })
+    const staleAnalyzed = {
+      id: productId,
+      productName: '旧的本地分析产品',
+      confidence: 97,
+      summary: '旧的本地分析摘要',
+      knowledge: {
+        facts: ['旧事实'], advantages: ['旧优势'], benefits: ['旧收益'], roles: ['旧角色'],
+        scenarios: ['旧场景'], limits: ['旧限制'], credibility: ['旧可信度'],
+      },
+      knowledgeCount: 31,
+      fileName: 'old-analysis.pdf',
+      analyzedAt: now,
+    }
+    addAnalyzedProduct(staleAnalyzed)
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => String(input).endsWith('/files?limit=100') ? delayedFiles : delayedProduct))
+
+    render(<MemoryRouter initialEntries={[`/products/${productId}`]}><Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes></MemoryRouter>)
+
+    expect(await screen.findByText('正在读取 canonical 产品档案…')).toBeTruthy()
+    expect(screen.queryByText('旧的本地分析产品')).toBeNull()
+    expect(screen.queryByText('按角色生成价值主张')).toBeNull()
+
+    releaseProduct(json(product))
+    releaseFiles(json({ items: files, nextCursor: null }))
+    expect(await screen.findByRole('heading', { name: product.name })).toBeTruthy()
   })
 
   it('polls PROCESSING to PARSED and then enables generation', async () => {

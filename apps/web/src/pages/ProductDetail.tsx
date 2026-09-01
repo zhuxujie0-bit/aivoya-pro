@@ -35,31 +35,47 @@ export default function ProductDetail() {
   const [canonicalProduct, setCanonicalProduct] = useState<ProductView | null>(null)
   const [canonicalFiles, setCanonicalFiles] = useState<readonly ProductFileView[]>([])
   const [canonicalLoading, setCanonicalLoading] = useState(Boolean(id && isCanonicalId(id)))
+  const [canonicalRequestId, setCanonicalRequestId] = useState<string | undefined>()
   const [canonicalError, setCanonicalError] = useState('')
   const [dim, setDim] = useState<DimensionKey>('advantages')
   const [genOpen, setGenOpen] = useState(false)
 
   useEffect(() => {
-    if (!id || !isCanonicalId(id)) return
+    const canonicalId = id && isCanonicalId(id) ? id : undefined
     let active = true
-    void Promise.all([getProduct(id), listProductFiles(id)]).then(([loadedProduct, files]) => {
+    void Promise.resolve().then(() => {
       if (!active) return
+      setCanonicalProduct(null)
+      setCanonicalFiles([])
+      setCanonicalError('')
+      setCanonicalRequestId(undefined)
+      setCanonicalLoading(Boolean(canonicalId))
+      if (!canonicalId) return
+      return Promise.all([getProduct(canonicalId), listProductFiles(canonicalId)])
+    }).then((result) => {
+      if (!active || !result) return
+      const [loadedProduct, files] = result
       setCanonicalProduct(loadedProduct)
       setCanonicalFiles(files.items)
       setCanonicalError('')
     }).catch(() => {
       if (active) { setCanonicalProduct(null); setCanonicalError('产品详情加载失败') }
     }).finally(() => {
-      if (active) setCanonicalLoading(false)
+      if (active) {
+        setCanonicalLoading(false)
+        setCanonicalRequestId(canonicalId)
+      }
     })
     return () => { active = false }
   }, [id])
 
-  if (!product && !analyzed && canonicalLoading) {
+  const canonicalPending = Boolean(id && isCanonicalId(id) && (canonicalLoading || canonicalRequestId !== id))
+
+  if (!product && canonicalPending) {
     return <SectionCard noPadding><div className="p-8 text-body-sm text-sand-500">正在读取 canonical 产品档案…</div></SectionCard>
   }
 
-  if (!product && canonicalProduct) {
+  if (!product && canonicalProduct && canonicalRequestId === id && canonicalProduct.id === id) {
     return <CanonicalProductDetail
       product={canonicalProduct}
       files={canonicalFiles}
