@@ -6,7 +6,9 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
-import {
+import * as runtime from './diagnose-worker-runtime.mjs'
+
+const {
   buildWorkerRuntimeDiagnosis,
   buildSharedProviderConfigDiagnosis,
   collectWorkerRuntimeDiagnosis,
@@ -16,9 +18,27 @@ import {
   parseWorkerProcessEnvironment,
   parseDatabaseRole,
   parseWorkerRoles,
-} from './diagnose-worker-runtime.mjs'
+} = runtime
 
 const script = fileURLToPath(new URL('./diagnose-worker-runtime.mjs', import.meta.url))
+
+const EMPTY_SYSTEMD_DIAGNOSIS = {
+  restartPolicyEnabled: false,
+  nRestarts: null,
+  result: 'UNKNOWN',
+  execMainCode: null,
+  execMainStatus: null,
+}
+
+function parseLifecycleCodes(...args) {
+  assert.equal(typeof runtime.parseLifecycleCodes, 'function')
+  return runtime.parseLifecycleCodes(...args)
+}
+
+function parseSystemdServiceProperties(...args) {
+  assert.equal(typeof runtime.parseSystemdServiceProperties, 'function')
+  return runtime.parseSystemdServiceProperties(...args)
+}
 
 test('diagnosis returns only fixed booleans and detects the worker role, roles, prefix, and password', () => {
   assert.deepEqual(
@@ -33,6 +53,9 @@ test('diagnosis returns only fixed booleans and detects the worker role, roles, 
         OPENAI_API_KEY: 'opaque-openai-key',
         PRODUCT_VISION_API_KEY: 'opaque-vision-key',
         PRODUCT_VISION_MODEL: 'gpt-5.6-luna',
+        LLM_BASE_URL: 'https://llm.invalid/v1',
+        LLM_API_KEY: 'opaque-llm-key',
+        LLM_MODEL: 'gpt-5.6-luna',
       },
     }),
     {
@@ -45,6 +68,9 @@ test('diagnosis returns only fixed booleans and detects the worker role, roles, 
       openAiKeyConfigured: true,
       productVisionKeyConfigured: true,
       productVisionModelConfigured: true,
+      llmBaseUrlConfigured: true,
+      llmKeyConfigured: true,
+      llmModelIsLuna: true,
     },
   )
 })
@@ -73,6 +99,9 @@ test('content provider requirement accepts only z.stringbool truthy values and c
         OPENAI_API_KEY: ' ',
         PRODUCT_VISION_API_KEY: '',
         PRODUCT_VISION_MODEL: '\t',
+        LLM_BASE_URL: ' ',
+        LLM_API_KEY: '',
+        LLM_MODEL: 'gpt-4o',
       },
     }),
     {
@@ -85,7 +114,42 @@ test('content provider requirement accepts only z.stringbool truthy values and c
       openAiKeyConfigured: false,
       productVisionKeyConfigured: false,
       productVisionModelConfigured: false,
+      llmBaseUrlConfigured: false,
+      llmKeyConfigured: false,
+      llmModelIsLuna: false,
     },
+  )
+})
+
+test('LLM readiness exposes only configured booleans and recognizes Luna models case-insensitively', () => {
+  assert.deepEqual(
+    buildWorkerRuntimeDiagnosis({
+      serviceActive: true,
+      env: {
+        LLM_BASE_URL: ' https://llm.invalid/v1 ',
+        LLM_API_KEY: 'opaque-llm-key',
+        LLM_MODEL: 'GPT-5.6-LUNA',
+      },
+    }),
+    {
+      serviceActive: true,
+      databaseRoleIsWorker: false,
+      workerPasswordConfigured: false,
+      roles: { processors: true, outbox: true, reconciler: true },
+      bullmqPrefixConfigured: false,
+      contentAssetRequireProvider: false,
+      openAiKeyConfigured: false,
+      productVisionKeyConfigured: false,
+      productVisionModelConfigured: false,
+      llmBaseUrlConfigured: true,
+      llmKeyConfigured: true,
+      llmModelIsLuna: true,
+    },
+  )
+  assert.equal(
+    buildWorkerRuntimeDiagnosis({ serviceActive: true, env: { LLM_MODEL: 'gpt-4o' } })
+      .llmModelIsLuna,
+    false,
   )
 })
 
@@ -145,6 +209,9 @@ test('active worker diagnosis reads only the active process environment, not sha
         'OPENAI_API_KEY=active-openai-key',
         'PRODUCT_VISION_API_KEY=active-vision-key',
         'PRODUCT_VISION_MODEL=active-luna-model',
+        'LLM_BASE_URL=https://llm.invalid/v1',
+        'LLM_API_KEY=active-llm-key',
+        'LLM_MODEL=gpt-5.6-luna',
         'SHARED_ONLY=must-not-be-read',
       ].join('\0'))
     },
@@ -160,15 +227,22 @@ test('active worker diagnosis reads only the active process environment, not sha
     openAiKeyConfigured: true,
     productVisionKeyConfigured: true,
     productVisionModelConfigured: true,
+    llmBaseUrlConfigured: true,
+    llmKeyConfigured: true,
+    llmModelIsLuna: true,
     databaseTargetMatchesShared: false,
     redisTargetMatchesShared: false,
     bullmqPrefixMatchesShared: false,
     processCwdMatchesCurrentRelease: false,
     processReleaseMatchesCurrentRelease: false,
     commandTargetsCanonicalWorker: false,
+    systemd: EMPTY_SYSTEMD_DIAGNOSIS,
+    lifecycleCodes: [],
   })
   assert.deepEqual(calls, [
     ['systemctl', ['is-active', '--quiet', 'aivoya-worker.service']],
+    ['systemctl', ['show', '--property', 'Restart,NRestarts,Result,ExecMainCode,ExecMainStatus', 'aivoya-worker.service']],
+    ['journalctl', ['-u', 'aivoya-worker.service', '-n', '100', '--no-pager', '-o', 'cat']],
     ['systemctl', ['show', '--property', 'MainPID', '--value', 'aivoya-worker.service']],
   ])
   assert.equal(buildWorkerRuntimeDiagnosis({ serviceActive: true, env: sharedEnv }).databaseRoleIsWorker, false)
@@ -186,6 +260,9 @@ test('process environment parsing is null-separated and allowlisted', () => {
     'OPENAI_API_KEY=openai-key',
     'PRODUCT_VISION_API_KEY=vision-key',
     'PRODUCT_VISION_MODEL=luna-model',
+    'LLM_BASE_URL=https://llm.invalid/v1',
+    'LLM_API_KEY=llm-key',
+    'LLM_MODEL=gpt-5.6-luna',
     'HOME=/root',
     'DATABASE_URL=last-value',
   ].join('\0') + '\0'))
@@ -199,6 +276,9 @@ test('process environment parsing is null-separated and allowlisted', () => {
     OPENAI_API_KEY: 'openai-key',
     PRODUCT_VISION_API_KEY: 'vision-key',
     PRODUCT_VISION_MODEL: 'luna-model',
+    LLM_BASE_URL: 'https://llm.invalid/v1',
+    LLM_API_KEY: 'llm-key',
+    LLM_MODEL: 'gpt-5.6-luna',
   })
   assert.doesNotMatch(JSON.stringify(parsed), /\/root/u)
 })
@@ -309,6 +389,8 @@ test('active diagnosis compares process targets and release markers without expo
   assert.doesNotMatch(JSON.stringify(diagnosis), /db\.invalid|redis\.invalid|production|012345|node|dist|release/u)
   assert.deepEqual(calls, [
     ['systemctl', ['is-active', '--quiet', 'aivoya-worker.service']],
+    ['systemctl', ['show', '--property', 'Restart,NRestarts,Result,ExecMainCode,ExecMainStatus', 'aivoya-worker.service']],
+    ['journalctl', ['-u', 'aivoya-worker.service', '-n', '100', '--no-pager', '-o', 'cat']],
     ['systemctl', ['show', '--property', 'MainPID', '--value', 'aivoya-worker.service']],
   ])
 })
@@ -392,19 +474,24 @@ test('invalid PID and process environment failures preserve only the real servic
       serviceActive: true,
       databaseRoleIsWorker: false,
       workerPasswordConfigured: false,
-    roles: { processors: true, outbox: true, reconciler: true },
-    bullmqPrefixConfigured: false,
-    contentAssetRequireProvider: false,
-    openAiKeyConfigured: false,
-    productVisionKeyConfigured: false,
-    productVisionModelConfigured: false,
+      roles: { processors: true, outbox: true, reconciler: true },
+      bullmqPrefixConfigured: false,
+      contentAssetRequireProvider: false,
+      openAiKeyConfigured: false,
+      productVisionKeyConfigured: false,
+      productVisionModelConfigured: false,
+      llmBaseUrlConfigured: false,
+      llmKeyConfigured: false,
+      llmModelIsLuna: false,
       databaseTargetMatchesShared: false,
       redisTargetMatchesShared: false,
       bullmqPrefixMatchesShared: false,
       processCwdMatchesCurrentRelease: false,
       processReleaseMatchesCurrentRelease: false,
       commandTargetsCanonicalWorker: false,
-  })
+      systemd: EMPTY_SYSTEMD_DIAGNOSIS,
+      lifecycleCodes: [],
+    })
   }
 })
 
@@ -440,12 +527,17 @@ test('CLI uses systemctl quietly and redacts every source value from stdout', ()
     openAiKeyConfigured: false,
     productVisionKeyConfigured: false,
     productVisionModelConfigured: false,
+    llmBaseUrlConfigured: false,
+    llmKeyConfigured: false,
+    llmModelIsLuna: false,
     databaseTargetMatchesShared: false,
     redisTargetMatchesShared: false,
     bullmqPrefixMatchesShared: false,
     processCwdMatchesCurrentRelease: false,
     processReleaseMatchesCurrentRelease: false,
     commandTargetsCanonicalWorker: false,
+    systemd: EMPTY_SYSTEMD_DIAGNOSIS,
+    lifecycleCodes: [],
   })
   assert.doesNotMatch(result.stdout, /db\.private\.invalid|opaque|sensitive|aivoya_worker/u)
   assert.equal(result.stderr, '')
@@ -461,12 +553,18 @@ test('shared-provider-config loads the fixed dotenv path through an injectable n
     `OPENAI_API_KEY='$(touch ${marker})'`,
     'PRODUCT_VISION_API_KEY="quoted-vision-key"',
     "PRODUCT_VISION_MODEL='quoted-vision-model'",
+    'LLM_BASE_URL="https://llm.invalid/v1"',
+    'LLM_API_KEY="quoted-llm-key"',
+    "LLM_MODEL='gpt-5.6-luna'",
   ].join('\n'))
   const providerEnvNames = [
     'CONTENT_ASSET_REQUIRE_PROVIDER',
     'OPENAI_API_KEY',
     'PRODUCT_VISION_API_KEY',
     'PRODUCT_VISION_MODEL',
+    'LLM_BASE_URL',
+    'LLM_API_KEY',
+    'LLM_MODEL',
   ]
   const originalProcessEnv = Object.fromEntries(
     providerEnvNames.map((name) => [name, process.env[name]]),
@@ -497,9 +595,15 @@ test('shared-provider-config loads the fixed dotenv path through an injectable n
     openAiKeyConfigured: true,
     productVisionKeyConfigured: true,
     productVisionModelConfigured: true,
+    llmBaseUrlConfigured: true,
+    llmKeyConfigured: true,
+    llmModelIsLuna: true,
   })
   assert.equal(env.OPENAI_API_KEY, `$(touch ${marker})`)
   assert.equal(env.PRODUCT_VISION_API_KEY, 'quoted-vision-key')
+  assert.equal(env.LLM_BASE_URL, 'https://llm.invalid/v1')
+  assert.equal(env.LLM_API_KEY, 'quoted-llm-key')
+  assert.equal(env.LLM_MODEL, 'gpt-5.6-luna')
   assert.equal(existsSync(marker), false)
 })
 
@@ -549,12 +653,134 @@ test('service failure keeps probes false while absent worker roles use the effec
     openAiKeyConfigured: false,
     productVisionKeyConfigured: false,
     productVisionModelConfigured: false,
+    llmBaseUrlConfigured: false,
+    llmKeyConfigured: false,
+    llmModelIsLuna: false,
     databaseTargetMatchesShared: false,
     redisTargetMatchesShared: false,
     bullmqPrefixMatchesShared: false,
     processCwdMatchesCurrentRelease: false,
     processReleaseMatchesCurrentRelease: false,
     commandTargetsCanonicalWorker: false,
+    systemd: EMPTY_SYSTEMD_DIAGNOSIS,
+    lifecycleCodes: [],
   })
   assert.equal(result.stderr, '')
+})
+
+test('systemd property parser returns a fixed safe nested diagnosis and fails closed', () => {
+  assert.deepEqual(
+    parseSystemdServiceProperties([
+      'Restart=on-failure',
+      'NRestarts=7',
+      'Result=exit-code',
+      'ExecMainCode=1',
+      'ExecMainStatus=-2',
+    ].join('\n')),
+    {
+      restartPolicyEnabled: true,
+      nRestarts: 7,
+      result: 'exit-code',
+      execMainCode: 1,
+      execMainStatus: -2,
+    },
+  )
+  assert.deepEqual(
+    parseSystemdServiceProperties([
+      'Restart=no',
+      'NRestarts=9007199254740992',
+      'Result=not-allowlisted',
+      'ExecMainCode=1.0',
+      'ExecMainStatus=1e3',
+    ].join('\n')),
+    EMPTY_SYSTEMD_DIAGNOSIS,
+  )
+})
+
+test('lifecycle parser accepts exact plain or top-level safe JSON codes only, sorted and bounded', () => {
+  const journal = [
+    'WORKER_STARTUP_FAILURE',
+    'prefix WORKER_STARTUP_FAILURE',
+    '{"message":"WORKER_STARTUP_FAILURE"}',
+    '{"error":{"code":"PROCESS_UNCAUGHT_EXCEPTION"}}',
+    '{"code":"WORKER_TERMINAL_FAILURE","message":"WORKER_STARTUP_FAILURE"}',
+    '{"safeCode":"PROCESS_UNHANDLED_REJECTION","message":"opaque-token"}',
+    '{"code":"UNKNOWN_CODE"}',
+    'not-json',
+  ].join('\n')
+  assert.deepEqual(parseLifecycleCodes(Buffer.from(journal)), [
+    { code: 'PROCESS_UNHANDLED_REJECTION', count: 1 },
+    { code: 'WORKER_STARTUP_FAILURE', count: 1 },
+    { code: 'WORKER_TERMINAL_FAILURE', count: 1 },
+  ])
+
+  const bounded = Array.from({ length: 150 }, () => 'WORKER_STARTUP_FAILURE').join('\n')
+  assert.deepEqual(parseLifecycleCodes(`${bounded}\n`), [
+    { code: 'WORKER_STARTUP_FAILURE', count: 100 },
+  ])
+  assert.deepEqual(parseLifecycleCodes(Buffer.from('WORKER_STARTUP_FAILURE')), [
+    { code: 'WORKER_STARTUP_FAILURE', count: 1 },
+  ])
+  assert.doesNotMatch(
+    JSON.stringify(parseLifecycleCodes('{"message":"opaque-journal-token"}')),
+    /opaque-journal-token/u,
+  )
+})
+
+test('inactive diagnosis still collects fixed systemd and journal evidence without reading process files', () => {
+  const calls = []
+  const diagnosis = collectWorkerRuntimeDiagnosis({
+    execFileSyncImpl(command, args, options) {
+      calls.push({ command, args, options })
+      if (args[0] === 'is-active') throw new Error('inactive')
+      if (command === 'systemctl') {
+        return [
+          'Restart=always',
+          'NRestarts=3',
+          'Result=watchdog',
+          'ExecMainCode=2',
+          'ExecMainStatus=6',
+        ].join('\n')
+      }
+      return '{"safeCode":"WORKER_STARTUP_FAILURE"}\n'
+    },
+    readFileSyncImpl() {
+      throw new Error('inactive diagnosis must not read process files')
+    },
+  })
+
+  assert.equal(diagnosis.serviceActive, false)
+  assert.deepEqual(diagnosis.systemd, {
+    restartPolicyEnabled: true,
+    nRestarts: 3,
+    result: 'watchdog',
+    execMainCode: 2,
+    execMainStatus: 6,
+  })
+  assert.deepEqual(diagnosis.lifecycleCodes, [{ code: 'WORKER_STARTUP_FAILURE', count: 1 }])
+  assert.deepEqual(calls.map(({ command, args }) => [command, args]), [
+    ['systemctl', ['is-active', '--quiet', 'aivoya-worker.service']],
+    ['systemctl', ['show', '--property', 'Restart,NRestarts,Result,ExecMainCode,ExecMainStatus', 'aivoya-worker.service']],
+    ['journalctl', ['-u', 'aivoya-worker.service', '-n', '100', '--no-pager', '-o', 'cat']],
+  ])
+  assert.equal(calls[1].options.timeout, 5000)
+  assert.equal(calls[1].options.maxBuffer, 64 * 1024)
+  assert.equal(calls[2].options.timeout, 5000)
+  assert.equal(calls[2].options.maxBuffer, 64 * 1024)
+})
+
+test('systemd and journal command failures return safe empty evidence without exposing command output', () => {
+  const diagnosis = collectWorkerRuntimeDiagnosis({
+    execFileSyncImpl(command, args) {
+      if (args[0] === 'is-active') throw new Error('inactive')
+      throw new Error(`${command} opaque-url=https://secret.invalid token=secret-token`)
+    },
+    readFileSyncImpl() {
+      throw new Error('inactive diagnosis must not read process files')
+    },
+  })
+
+  assert.deepEqual(diagnosis.systemd, EMPTY_SYSTEMD_DIAGNOSIS)
+  assert.deepEqual(diagnosis.lifecycleCodes, [])
+  assert.doesNotMatch(JSON.stringify(diagnosis), /secret\.invalid|secret-token|opaque-url/u)
 })
