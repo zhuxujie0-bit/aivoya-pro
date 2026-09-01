@@ -8,6 +8,9 @@ dist
 coverage
 *.tsbuildinfo
 apps/desktop/release/
+tools/linkedin-local-board/release/
+tools/linkedin-local-board/macos-signing/*.xcodeproj/
+tools/linkedin-local-board/macos-signing/SigningHost.entitlements
 apps/desktop/test-results/
 apps/desktop/playwright-report/
 apps/*/package-lock.json

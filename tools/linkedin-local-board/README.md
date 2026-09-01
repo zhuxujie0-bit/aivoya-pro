@@ -2,17 +2,35 @@
 
 一个独立、本地运行的基础版本：
 
-- 左侧显示 AI 浏览器采集进度和可入库字段；
-- 右侧显示完整 LinkedIn 页面，可登录、跳转和人工操作；
+- 最快主路径是在 Microsoft Edge 中打开 localhost 中文监控台；
+- Electron 版本作为可选回退，可在同一窗口左侧显示看板、右侧显示完整 LinkedIn 页面；
 - 看板每秒读取本地 JSON，不保存密码、Cookie 或验证码；
 - 当前不包含自动发消息、加好友、点赞、评论或发帖。
 
-## 启动桌面窗口
+## 最快启动：localhost 网页
 
 在项目根执行：
 
 ```bash
 scripts/use-node24 npm ci
+scripts/use-node24 npm run dev:linkedin-board:web
+```
+
+启动器只监听 `127.0.0.1:3377`，默认优先执行 `open -a "Microsoft Edge" http://127.0.0.1:3377`；正式 Edge 未安装或打开失败时，只回退一次 `Microsoft Edge Dev`，两者都失败才报错，不尝试其他浏览器。它与个人 Electron 应用复用同一个数据目录，不会启动 Electron，也不会触达 LinkedIn 或 WebBridge。
+
+只启动服务、不自动打开浏览器：
+
+```bash
+scripts/use-node24 npm run dev:linkedin-board:web -- --no-open
+```
+
+然后手动打开 `http://127.0.0.1:3377`。
+
+## 可选回退：Electron 桌面窗口
+
+需要在同一窗口同时查看监控台和可人工操作的 LinkedIn 页面时执行：
+
+```bash
 scripts/use-node24 npm run dev:linkedin-board
 ```
 
@@ -27,15 +45,6 @@ scripts/use-node24 npm run install:linkedin-board:mac
 桌面窗口使用项目已经锁定的 Electron 43，不新增第三方内嵌插件。LinkedIn 登录状态保存在独立的本机会话中。
 需要删除本机登录状态时，使用应用菜单“会话 → 清除 LinkedIn 登录会话”；操作前会再次确认，且不会删除采集记录。
 应用菜单“编辑”保留 macOS 标准复制、粘贴、剪切、全选和撤销动作；可从系统“密码”应用复制后粘贴到登录框，但 Electron 不直接读取钥匙串。
-
-如只需要查看左侧监控台：
-
-```bash
-cd tools/linkedin-local-board
-../../scripts/use-node24 node server.mjs
-```
-
-然后打开 `http://127.0.0.1:3377`。
 
 ## JSON 存储与接口
 
@@ -100,6 +109,7 @@ GET /api/records?status=需要人工处理
 
 ```bash
 scripts/use-node24 node --test tools/linkedin-local-board/test/*.test.mjs
+scripts/use-node24 node --check tools/linkedin-local-board/localhost.mjs
 scripts/use-node24 node --check tools/linkedin-local-board/server.mjs
 scripts/use-node24 node --check tools/linkedin-local-board/public/app.js
 scripts/use-node24 node --check tools/linkedin-local-board/desktop.mjs

@@ -26,6 +26,9 @@ The commands below assume the verified wrapper prefix `scripts/use-node24`, for 
   `DATABASE_URL="$DATABASE_DIRECT_URL" npm run db:deploy`. Running them with the app role fails with `permission denied for schema public`. This mirrors the test fixture, which invokes Prisma with `env: { DATABASE_URL: urls.migrator }` (`packages/database/src/testing/postgres16-fixture.ts:164`)
 - `npm run infra:up` / `infra:wait` / `infra:down` — start the Compose stack and bootstrap runtime roles / wait for readiness / tear down
 - `npm run dev:whatsapp` — WhatsApp worker entry (`src/server/whatsapp-worker-entry.ts`, uses whatsapp-web.js)
+- `npm run dev:linkedin-board:web` — LinkedIn 看板最快主路径；只在 `127.0.0.1:3377` 启动 localhost，优先用正式 Microsoft Edge 打开、失败时仅回退 Edge Dev，追加 `-- --no-open` 可只启动服务
+- `npm run dev:linkedin-board` — 可选 Electron 回退；左侧中文监控台，右侧隔离会话中的完整 LinkedIn 页面
+- `npm run install:linkedin-board:mac` — 使用本机 Apple Development 身份构建并安装个人长期使用版到 `~/Applications`
 - LinkedIn sidecar: `cd linkedin-sidecar && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100`
 
 ## Layout
