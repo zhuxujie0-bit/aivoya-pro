@@ -70,6 +70,7 @@ describe("ImportYeti company profile repository", () => {
     ["available credits aliases", { financials: { availableCredits: 12 } }],
     ["response errors", { response: { response_error: { message: "raw upstream failure" } } }],
     ["upstream errors", { response: { upstreamError: { message: "raw upstream failure" } } }],
+    ["array-nested error aliases", { shipments: [{ observations: [{ response_error: { message: "raw upstream failure" } }] }] }],
   ])("rejects recursively nested %s before either repository persists it", async (_label, profileData) => {
     const memoryRepository = createInMemoryImportYetiCompanyProfileRepositoryFactory().forTenant("tenant-a")
     const prismaCalls: unknown[] = []
