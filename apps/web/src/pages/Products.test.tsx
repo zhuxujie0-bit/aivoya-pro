@@ -84,7 +84,8 @@ describe('canonical product library and generation entry', () => {
     fireEvent.click(screen.getByRole('button', { name: '生成内容资产' }))
     expect(await screen.findByRole('heading', { name: '生成内容资产' })).toBeTruthy()
     await waitFor(() => expect((screen.getByLabelText('产品') as HTMLSelectElement).value).toBe(productId))
-    expect((await screen.findAllByText('parsed-manual.pdf')).length).toBeGreaterThanOrEqual(2)
+    expect(await screen.findByText('将自动使用该产品已解析的 1 份资料')).toBeTruthy()
+    expect(screen.queryAllByText('parsed-manual.pdf').length).toBe(1)
     expect(screen.queryAllByText('processing.pdf').length).toBe(1)
   })
 
