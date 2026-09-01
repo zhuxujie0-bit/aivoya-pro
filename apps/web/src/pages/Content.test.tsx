@@ -5,10 +5,11 @@ import { MemoryRouter } from 'react-router'
 
 import Content from './Content'
 import { PRODUCTS } from '@/data/mock'
-import type { MediaAssetDto } from '@/lib/media/client'
+import type { MediaAssetDto, MediaFolderDto } from '@/lib/media/client'
 import {
   addAnalyzedProduct, removeAnalyzedProduct, EMPTY_KNOWLEDGE, type AnalyzedProduct,
 } from '@/lib/products/analyzed-store'
+import { toast } from 'sonner'
 
 vi.mock('framer-motion', async () => {
   const React = await import('react')
@@ -259,5 +260,163 @@ describe('Content 产品文件夹视图（集成）', () => {
     expect(screen.getByRole('heading', { name: '产品内容套装' })).toBeTruthy()
     expect(screen.getByLabelText('上传产品图片')).toBeTruthy()
     expect(screen.queryByText(/prompt|模型|参数/iu)).toBeNull()
+  })
+})
+
+/**
+ * 自定义文件夹（小类归档，独立于产品大类）持久化：一个路由感知的 stateful fetch，
+ * 模拟真实后端对 /api/v1/media/folders 与 PATCH /api/v1/media/assets/:id 的行为
+ * （含重名 409），验证 Content.tsx 从本地 state 换成后端后交互仍然工作。
+ */
+function createFolderAwareFetch(seed: { folders?: MediaFolderDto[]; assets?: MediaAssetDto[] } = {}) {
+  let folders: MediaFolderDto[] = seed.folders ? [...seed.folders] : []
+  let assets: MediaAssetDto[] = seed.assets ? [...seed.assets] : [...SERVER_ASSETS]
+  let counter = 0
+  const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = new URL(String(input), 'http://localhost')
+    const method = (init?.method ?? 'GET').toUpperCase()
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {}
+
+    if (url.pathname === '/api/v1/media/assets' && method === 'GET') return json({ ok: true, assets })
+    if (url.pathname === '/api/v1/media/folders' && method === 'GET') return json({ ok: true, folders })
+
+    if (url.pathname === '/api/v1/media/folders' && method === 'POST') {
+      const name = String(body.name ?? '').trim()
+      if (folders.some((f) => f.name === name)) {
+        return json({ ok: false, error: { message: `文件夹「${name}」已存在。` } })
+      }
+      counter += 1
+      const folder: MediaFolderDto = { id: `folder-${counter}`, name, createdAt: '2025-01-01T00:00:00.000Z' }
+      folders = [...folders, folder]
+      return json({ ok: true, folder })
+    }
+
+    const folderMatch = url.pathname.match(/^\/api\/v1\/media\/folders\/([^/]+)$/)
+    if (folderMatch && method === 'PATCH') {
+      const id = folderMatch[1]!
+      const name = String(body.name ?? '').trim()
+      if (folders.some((f) => f.id !== id && f.name === name)) {
+        return json({ ok: false, error: { message: `文件夹「${name}」已存在。` } })
+      }
+      folders = folders.map((f) => (f.id === id ? { ...f, name } : f))
+      return json({ ok: true, folder: folders.find((f) => f.id === id) })
+    }
+    if (folderMatch && method === 'DELETE') {
+      const id = folderMatch[1]!
+      folders = folders.filter((f) => f.id !== id)
+      assets = assets.map((a) => (a.folderId === id ? { ...a, folderId: null } : a))
+      return json({ ok: true })
+    }
+
+    const assetMatch = url.pathname.match(/^\/api\/v1\/media\/assets\/([^/]+)$/)
+    if (assetMatch && method === 'PATCH') {
+      const id = assetMatch[1]!
+      assets = assets.map((a) => (a.id === id ? { ...a, ...body } : a))
+      return json({ ok: true, asset: assets.find((a) => a.id === id) })
+    }
+
+    return json({ ok: true, assets })
+  }
+  return {
+    fetch: vi.fn(fetchImpl) as unknown as typeof fetch,
+    getFolders: () => folders,
+    getAssets: () => assets,
+  }
+}
+
+describe('自定义文件夹（持久化，独立于产品大类）', () => {
+  it('新建文件夹 → 调 POST，出现在「我的文件夹」里且可点击筛选', async () => {
+    const mock = createFolderAwareFetch()
+    vi.stubGlobal('fetch', mock.fetch)
+    await renderContent()
+
+    fireEvent.click(screen.getByRole('button', { name: /新建文件夹/ }))
+    const input = await screen.findByPlaceholderText('如:Q1 德国活动素材')
+    fireEvent.change(input, { target: { value: 'Q1 德国活动素材' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+
+    await waitFor(() => expect(screen.getByText(/Q1 德国活动素材/)).toBeTruthy())
+    expect(mock.getFolders()).toHaveLength(1)
+    expect(mock.getFolders()[0]!.name).toBe('Q1 德国活动素材')
+  })
+
+  it('新建重名文件夹 → 409 被翻译成中文提示，不新增第二条记录', async () => {
+    const mock = createFolderAwareFetch({
+      folders: [{ id: 'f1', name: '已存在的文件夹', createdAt: '2025-01-01T00:00:00.000Z' }],
+    })
+    vi.stubGlobal('fetch', mock.fetch)
+    await renderContent()
+    await waitFor(() => expect(screen.getByText(/已存在的文件夹/)).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: /新建文件夹/ }))
+    const input = await screen.findByPlaceholderText('如:Q1 德国活动素材')
+    fireEvent.change(input, { target: { value: '已存在的文件夹' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+
+    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalled())
+    // 用户看到的是中文错误文案，不是裸的 409 状态码。
+    const [, options] = vi.mocked(toast.error).mock.calls[0]!
+    expect((options as { description?: string })?.description).toContain('已存在')
+    expect(mock.getFolders()).toHaveLength(1)
+  })
+
+  it('重命名文件夹 → 复用新建弹窗，标签更新为新名称', async () => {
+    const mock = createFolderAwareFetch({
+      folders: [{ id: 'f1', name: '旧名字', createdAt: '2025-01-01T00:00:00.000Z' }],
+    })
+    vi.stubGlobal('fetch', mock.fetch)
+    await renderContent()
+    await waitFor(() => expect(screen.getByText(/旧名字/)).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: '重命名「旧名字」' }))
+    const input = await screen.findByPlaceholderText('如:Q1 德国活动素材')
+    expect((input as HTMLInputElement).value).toBe('旧名字')
+    fireEvent.change(input, { target: { value: '新名字' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    await waitFor(() => expect(screen.getByText(/新名字/)).toBeTruthy())
+    expect(screen.queryByText(/旧名字/)).toBeNull()
+    expect(mock.getFolders()[0]!.name).toBe('新名字')
+  })
+
+  it('删除文件夹 → 从「我的文件夹」消失，toast 说明资产已回到未分类；资产不被删除', async () => {
+    const mock = createFolderAwareFetch({
+      folders: [{ id: 'f1', name: '待删除', createdAt: '2025-01-01T00:00:00.000Z' }],
+      assets: [{ ...dto('g1', 'gear'), folderId: 'f1' }, dto('g2', 'gear'), dto('bb1', 'busbar')],
+    })
+    vi.stubGlobal('fetch', mock.fetch)
+    await renderContent()
+    await waitFor(() => expect(screen.getByText(/待删除/)).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: '删除「待删除」' }))
+
+    await waitFor(() => expect(screen.queryByText(/待删除/)).toBeNull())
+    expect(mock.getFolders()).toHaveLength(0)
+    // 服务端真的把该文件夹删了，资产还在（只是 folderId 清空）——不是级联删除。
+    expect(mock.getAssets().find((a) => a.id === 'g1')).toBeDefined()
+    expect(mock.getAssets().find((a) => a.id === 'g1')?.folderId).toBeNull()
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith(expect.stringContaining('已移至未分类'))
+  })
+
+  it('批量选中 → 移动到自定义文件夹 → 持久化且视图切到该文件夹', async () => {
+    const mock = createFolderAwareFetch({
+      folders: [{ id: 'f1', name: '待归类', createdAt: '2025-01-01T00:00:00.000Z' }],
+    })
+    vi.stubGlobal('fetch', mock.fetch)
+    await renderContent()
+    await waitFor(() => expect(screen.getByText(/待归类/)).toBeTruthy())
+    expect(screen.getByText('资产标题-g1')).toBeTruthy()
+
+    fireEvent.click(screen.getByLabelText('选择 资产标题-g1'))
+    fireEvent.pointerDown(screen.getByRole('button', { name: /移动/ }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '待归类' }))
+
+    // 移动后视图自动切到该文件夹：刚移入的资产还在，没移入的从视图消失。
+    await waitFor(() => {
+      expect(screen.getByText('资产标题-g1')).toBeTruthy()
+      expect(screen.queryByText('资产标题-g2')).toBeNull()
+      expect(screen.queryByText('资产标题-bb1')).toBeNull()
+    })
+    await waitFor(() => expect(mock.getAssets().find((a) => a.id === 'g1')?.folderId).toBe('f1'))
   })
 })

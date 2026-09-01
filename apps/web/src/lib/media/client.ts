@@ -15,6 +15,8 @@ export interface MediaAssetDto {
   title: string
   prompt: string
   productId?: string | null
+  /** 自定义文件夹（小类归档）；独立于 productId（大类/产品归档）。 */
+  folderId?: string | null
   market: string
   channel: string
   role: string
@@ -81,6 +83,60 @@ export function updateMediaAssetProduct(
     { method: "PATCH", body: JSON.stringify({ productId }) },
     config,
   )
+}
+
+/** 移入/移出自定义文件夹（folderId=null 表示移出到未归类）。与 productId 归类相互独立。 */
+export function updateMediaAssetFolder(
+  assetId: string,
+  folderId: string | null,
+  config: MediaClientConfig = {},
+): Promise<MediaApiResponse<{ asset: MediaAssetDto }>> {
+  return request(
+    `/api/v1/media/assets/${encodeURIComponent(assetId)}`,
+    { method: "PATCH", body: JSON.stringify({ folderId }) },
+    config,
+  )
+}
+
+export interface MediaFolderDto {
+  id: string
+  name: string
+  createdAt: string
+}
+
+export async function listMediaFolders(
+  config: MediaClientConfig = {},
+): Promise<MediaApiResponse<{ folders: MediaFolderDto[] }>> {
+  const result = await request<{ folders: MediaFolderDto[] }>("/api/v1/media/folders", { method: "GET" }, config)
+  // 与 listMediaAssets 同一防御：响应形状异常时兜底成空数组，不让调用方对 undefined 做 .map。
+  if (result.ok) return { ...result, folders: Array.isArray(result.folders) ? result.folders : [] }
+  return result
+}
+
+export function createMediaFolder(
+  name: string,
+  config: MediaClientConfig = {},
+): Promise<MediaApiResponse<{ folder: MediaFolderDto }>> {
+  return request("/api/v1/media/folders", { method: "POST", body: JSON.stringify({ name }) }, config)
+}
+
+export function renameMediaFolder(
+  folderId: string,
+  name: string,
+  config: MediaClientConfig = {},
+): Promise<MediaApiResponse<{ folder: MediaFolderDto }>> {
+  return request(
+    `/api/v1/media/folders/${encodeURIComponent(folderId)}`,
+    { method: "PATCH", body: JSON.stringify({ name }) },
+    config,
+  )
+}
+
+export function deleteMediaFolder(
+  folderId: string,
+  config: MediaClientConfig = {},
+): Promise<MediaApiResponse<Record<string, never>>> {
+  return request(`/api/v1/media/folders/${encodeURIComponent(folderId)}`, { method: "DELETE" }, config)
 }
 
 async function request<T extends Record<string, unknown>>(

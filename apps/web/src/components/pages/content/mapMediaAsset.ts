@@ -34,6 +34,7 @@ export function mapMediaAsset(asset: MediaAssetDto): ContentAsset {
     market: asset.market,
     language: MARKET_LANGUAGE[asset.market] ?? '通用',
     ...(asset.productId ? { productId: asset.productId } : {}),
+    ...(asset.folderId ? { folderId: asset.folderId } : {}),
     ...(asset.fileUrl ? { cover: asset.fileUrl } : {}),
     ...(lines.length > 0 ? { previewLines: lines.slice(0, 3) } : {}),
     usage: 0,

@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Archive, ChevronDown, FolderInput, FolderPlus, SearchX, Sparkles, Trash2, X } from 'lucide-react'
+import { Archive, ChevronDown, FolderInput, FolderPlus, Pencil, SearchX, Sparkles, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
@@ -21,7 +21,10 @@ import {
   LANGUAGE_OPTIONS, MARKET_OPTIONS, SORT_OPTIONS,
   type AssetType, type ContentAsset, type SortKey,
 } from '@/components/pages/content/data'
-import { listMediaAssets, updateMediaAssetProduct } from '@/lib/media/client'
+import {
+  createMediaFolder, deleteMediaFolder, listMediaAssets, listMediaFolders, renameMediaFolder,
+  updateMediaAssetFolder, updateMediaAssetProduct, type MediaFolderDto,
+} from '@/lib/media/client'
 import { mapMediaAsset } from '@/components/pages/content/mapMediaAsset'
 import { AssetCard } from '@/components/pages/content/AssetCard'
 import { ProductFolders, UNCLASSIFIED_PRODUCT } from '@/components/pages/content/ProductFolders'
@@ -61,11 +64,14 @@ export default function Content() {
   const [assetsLoaded, setAssetsLoaded] = useState(false)
   const [assetsError, setAssetsError] = useState('')
   const analyzedProducts = useAnalyzedProducts()
-  const [customFolders, setCustomFolders] = useState<readonly string[]>([])
-  const [assetFolder, setAssetFolder] = useState<Record<string, string>>({})
+  // 自定义文件夹（小类归档）：持久化在后端 /api/v1/media/folders，不再是纯本地 state。
+  const [folders, setFolders] = useState<readonly MediaFolderDto[]>([])
   const [activeFolder, setActiveFolder] = useState<string | null>(null)
   const [folderDialogOpen, setFolderDialogOpen] = useState(false)
   const [newFolderName, setNewFolderName] = useState('')
+  // 非 null = 弹窗处于「重命名」模式（复用同一个弹窗，避免另起一套 UI）。
+  const [renamingFolder, setRenamingFolder] = useState<MediaFolderDto | null>(null)
+  const [savingFolder, setSavingFolder] = useState(false)
 
   const loadAssets = useCallback(async () => {
     const res = await listMediaAssets()
@@ -78,9 +84,16 @@ export default function Content() {
     setAssetsLoaded(true)
   }, [])
 
+  const loadFolders = useCallback(async () => {
+    const res = await listMediaFolders()
+    // 静默失败:文件夹加载失败不阻塞资产网格；新建/重命名/删除时若服务不可用会再次提示。
+    if (res.ok) setFolders(res.folders)
+  }, [])
+
   useEffect(() => {
     void Promise.resolve().then(loadAssets)
-  }, [loadAssets])
+    void Promise.resolve().then(loadFolders)
+  }, [loadAssets, loadFolders])
 
   const notify = (msg: string) => toast.success(msg)
 
@@ -106,40 +119,80 @@ export default function Content() {
   const deleteAsset = useCallback((asset: ContentAsset) => {
     setAssets((prev) => prev.filter((a) => a.id !== asset.id))
     setSelectedIds((prev) => prev.filter((id) => id !== asset.id))
-    setAssetFolder((prev) => {
-      if (!(asset.id in prev)) return prev
-      const next = { ...prev }
-      delete next[asset.id]
-      return next
-    })
     notify(`已删除「${asset.title}」`)
   }, [])
 
-  const createFolder = useCallback(() => {
+  const openCreateFolder = useCallback(() => {
+    setRenamingFolder(null)
+    setNewFolderName('')
+    setFolderDialogOpen(true)
+  }, [])
+
+  const openRenameFolder = useCallback((folder: MediaFolderDto) => {
+    setRenamingFolder(folder)
+    setNewFolderName(folder.name)
+    setFolderDialogOpen(true)
+  }, [])
+
+  /** 新建/重命名共用一个弹窗；renamingFolder 决定调用哪个后端接口。 */
+  const submitFolderDialog = useCallback(async () => {
     const name = newFolderName.trim()
     if (!name) return
-    if (customFolders.includes(name)) {
-      notify(`文件夹「${name}」已存在`)
+    setSavingFolder(true)
+    const res = renamingFolder
+      ? await renameMediaFolder(renamingFolder.id, name)
+      : await createMediaFolder(name)
+    setSavingFolder(false)
+    if (!res.ok) {
+      toast.error(renamingFolder ? '重命名失败' : '新建失败', { description: res.error.message })
       return
     }
-    setCustomFolders((prev) => [...prev, name])
+    await loadFolders()
     setNewFolderName('')
     setFolderDialogOpen(false)
-    setActiveFolder(name)
-    notify(`已新建文件夹「${name}」`)
-  }, [newFolderName, customFolders])
+    if (!renamingFolder) setActiveFolder(res.folder.id)
+    notify(renamingFolder ? `已重命名为「${name}」` : `已新建文件夹「${name}」`)
+    setRenamingFolder(null)
+  }, [newFolderName, renamingFolder, loadFolders])
 
-  const moveSelectedToFolder = useCallback((folder: string) => {
+  // 无二次确认：删文件夹不删资产（资产回到未分类），后果可逆，直接删 + toast 说清楚发生了什么
+  // 比事先弹窗问一句更有用。
+  const handleDeleteFolder = useCallback(async (folder: MediaFolderDto) => {
+    const affected = assets.filter((a) => a.folderId === folder.id).length
+    const res = await deleteMediaFolder(folder.id)
+    if (!res.ok) {
+      toast.error('删除失败', { description: res.error.message })
+      return
+    }
+    setFolders((prev) => prev.filter((f) => f.id !== folder.id))
+    // 服务端已把其下资产的 folderId 清空（回到未归类），本地同步一致，不用重新拉取列表。
+    setAssets((prev) => prev.map((a) => (a.folderId === folder.id ? { ...a, folderId: undefined } : a)))
+    setActiveFolder((prev) => (prev === folder.id ? null : prev))
+    notify(
+      affected > 0
+        ? `已删除「${folder.name}」，${affected} 个资产已移至未分类`
+        : `已删除文件夹「${folder.name}」`,
+    )
+  }, [assets])
+
+  /** 批量移动选中资产到自定义文件夹：先本地乐观更新，逐个持久化，失败的那份回滚。 */
+  const moveSelectedToFolder = useCallback((folder: MediaFolderDto) => {
     if (selectedIds.length === 0) return
-    setAssetFolder((prev) => {
-      const next = { ...prev }
-      for (const id of selectedIds) next[id] = folder
-      return next
-    })
-    notify(`已移动 ${selectedIds.length} 份资产至「${folder}」`)
+    const ids = [...selectedIds]
+    const prevFolderIds = new Map(ids.map((id) => [id, assets.find((a) => a.id === id)?.folderId]))
+    setAssets((prev) => prev.map((a) => (ids.includes(a.id) ? { ...a, folderId: folder.id } : a)))
     setSelectedIds([])
-    setActiveFolder(folder)
-  }, [selectedIds])
+    setActiveFolder(folder.id)
+    void Promise.all(ids.map((id) => updateMediaAssetFolder(id, folder.id))).then((results) => {
+      const failedIds = ids.filter((_id, i) => !results[i]!.ok)
+      if (failedIds.length > 0) {
+        setAssets((prev) => prev.map((a) => (failedIds.includes(a.id) ? { ...a, folderId: prevFolderIds.get(a.id) } : a)))
+        toast.error(`${failedIds.length} 份资产移动失败`, { description: '请重试' })
+      } else {
+        notify(`已移动 ${ids.length} 份资产至「${folder.name}」`)
+      }
+    })
+  }, [selectedIds, assets])
 
   /** 复制资产:生成一份真实副本(新 id + 「副本」后缀),插入列表最前 */
   const copyAsset = useCallback((asset: ContentAsset) => {
@@ -159,11 +212,6 @@ export default function Content() {
     if (selectedIds.length === 0) return
     const ids = new Set(selectedIds)
     setAssets((prev) => prev.filter((a) => !ids.has(a.id)))
-    setAssetFolder((prev) => {
-      const next = { ...prev }
-      for (const id of ids) delete next[id]
-      return next
-    })
     notify(`已删除 ${selectedIds.length} 份资产`)
     setSelectedIds([])
   }, [selectedIds])
@@ -215,8 +263,8 @@ export default function Content() {
 
   const filtered = useMemo(() => {
     let list = assets.filter((a) => (tab === 'all' ? true : a.type === tab))
-    if (activeFolder) list = list.filter((a) => assetFolder[a.id] === activeFolder)
-    else list = list.filter((a) => !assetFolder[a.id])
+    if (activeFolder) list = list.filter((a) => a.folderId === activeFolder)
+    else list = list.filter((a) => !a.folderId)
     if (search) list = list.filter((a) => a.title.toLowerCase().includes(search.toLowerCase()))
     if (channels.length > 0) list = list.filter((a) => channels.includes(a.channel))
     if (market !== 'all') list = list.filter((a) => a.market === market)
@@ -228,7 +276,7 @@ export default function Content() {
     else if (sort === 'adoption') sorted.sort((a, b) => b.adoption - a.adoption)
     else sorted.sort((a, b) => b.updated.localeCompare(a.updated))
     return sorted
-  }, [assets, tab, search, channels, market, language, product, sort, activeFolder, assetFolder])
+  }, [assets, tab, search, channels, market, language, product, sort, activeFolder])
 
   const resetFilters = () => {
     setSearch('')
@@ -280,7 +328,7 @@ export default function Content() {
         description={assetsError ? '资产加载失败' : assetsLoaded ? `共 ${tabCounts.all} 份资产` : '资产加载中…'}
         actions={
           <>
-            <Button variant="outline" className="cursor-pointer" onClick={() => setFolderDialogOpen(true)}>
+            <Button variant="outline" className="cursor-pointer" onClick={openCreateFolder}>
               <FolderPlus size={15} className="mr-1.5" />
               新建文件夹
             </Button>
@@ -445,7 +493,7 @@ export default function Content() {
       <ProductFolders assets={assets} product={product} onSelect={setProduct} onAssetDrop={handleAssetDrop} />
 
       {/* Section 1.6 — 我的文件夹（用户自建,点击筛选;移入的资产从默认视图隐藏） */}
-      {customFolders.length > 0 && (
+      {folders.length > 0 && (
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <span className="text-caption text-sand-500">我的文件夹:</span>
           <button
@@ -455,15 +503,35 @@ export default function Content() {
           >
             全部
           </button>
-          {customFolders.map((f) => (
-            <button
-              key={f}
-              type="button"
-              onClick={() => setActiveFolder(activeFolder === f ? null : f)}
-              className={`cursor-pointer rounded-full border px-3 py-1 text-caption transition-colors ${activeFolder === f ? 'border-pine-600 bg-pine-50 text-pine-700' : 'border-sand-200 bg-white text-sand-600 hover:border-sand-300'}`}
+          {folders.map((f) => (
+            <div
+              key={f.id}
+              className={`group flex cursor-pointer items-center gap-0.5 rounded-full border py-1 pl-3 pr-1 text-caption transition-colors ${activeFolder === f.id ? 'border-pine-600 bg-pine-50 text-pine-700' : 'border-sand-200 bg-white text-sand-600 hover:border-sand-300'}`}
             >
-              📁 {f} · {Object.values(assetFolder).filter((x) => x === f).length}
-            </button>
+              <button
+                type="button"
+                onClick={() => setActiveFolder(activeFolder === f.id ? null : f.id)}
+                className="cursor-pointer"
+              >
+                📁 {f.name} · {assets.filter((a) => a.folderId === f.id).length}
+              </button>
+              <button
+                type="button"
+                onClick={() => openRenameFolder(f)}
+                aria-label={`重命名「${f.name}」`}
+                className="cursor-pointer rounded-full p-1 text-sand-400 opacity-0 transition-opacity hover:bg-sand-100 hover:text-sand-700 group-hover:opacity-100"
+              >
+                <Pencil size={11} />
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeleteFolder(f)}
+                aria-label={`删除「${f.name}」`}
+                className="cursor-pointer rounded-full p-1 text-sand-400 opacity-0 transition-opacity hover:bg-danger/10 hover:text-danger group-hover:opacity-100"
+              >
+                <Trash2 size={11} />
+              </button>
+            </div>
           ))}
         </div>
       )}
@@ -568,7 +636,7 @@ export default function Content() {
         onOpenChange={setContentAssetOpen}
       />
 
-      {/* 新建文件夹弹窗 */}
+      {/* 新建/重命名文件夹弹窗（同一个弹窗按 renamingFolder 是否非空切换文案与目标接口） */}
       <AnimatePresence>
         {folderDialogOpen && (
           <motion.div
@@ -576,7 +644,7 @@ export default function Content() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="fixed inset-0 z-40 flex items-center justify-center bg-pine-950/40 backdrop-blur-sm"
-            onClick={() => setFolderDialogOpen(false)}
+            onClick={() => { setFolderDialogOpen(false); setRenamingFolder(null) }}
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
@@ -585,19 +653,35 @@ export default function Content() {
               className="w-full max-w-sm rounded-xl border border-sand-200 bg-white p-5 shadow-overlay"
               onClick={(e) => e.stopPropagation()}
             >
-              <h3 className="mb-1 text-body font-semibold text-sand-900">新建文件夹</h3>
-              <p className="mb-4 text-caption text-sand-500">把同类素材归类到一个文件夹,便于批量管理。</p>
+              <h3 className="mb-1 text-body font-semibold text-sand-900">{renamingFolder ? '重命名文件夹' : '新建文件夹'}</h3>
+              <p className="mb-4 text-caption text-sand-500">
+                {renamingFolder ? '修改文件夹名称，其中的资产保持不变。' : '把同类素材归类到一个文件夹,便于批量管理。'}
+              </p>
               <input
                 autoFocus
                 value={newFolderName}
                 onChange={(e) => setNewFolderName(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter') createFolder() }}
+                onKeyDown={(e) => { if (e.key === 'Enter') void submitFolderDialog() }}
                 placeholder="如:Q1 德国活动素材"
                 className="mb-4 w-full rounded-lg border border-sand-200 px-3 py-2 text-body-sm outline-none focus:border-pine-500 focus:ring-2 focus:ring-pine-100"
               />
               <div className="flex justify-end gap-2">
-                <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => { setFolderDialogOpen(false); setNewFolderName('') }}>取消</Button>
-                <Button size="sm" className="cursor-pointer" onClick={createFolder} disabled={!newFolderName.trim()}>创建</Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="cursor-pointer"
+                  onClick={() => { setFolderDialogOpen(false); setNewFolderName(''); setRenamingFolder(null) }}
+                >
+                  取消
+                </Button>
+                <Button
+                  size="sm"
+                  className="cursor-pointer"
+                  onClick={() => void submitFolderDialog()}
+                  disabled={!newFolderName.trim() || savingFolder}
+                >
+                  {renamingFolder ? '保存' : '创建'}
+                </Button>
               </div>
             </motion.div>
           </motion.div>
@@ -623,15 +707,15 @@ export default function Content() {
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size="sm" variant="outline" className="cursor-pointer" disabled={customFolders.length === 0} title={customFolders.length === 0 ? '先新建一个文件夹' : '移动到文件夹'}>
+                <Button size="sm" variant="outline" className="cursor-pointer" disabled={folders.length === 0} title={folders.length === 0 ? '先新建一个文件夹' : '移动到文件夹'}>
                   <FolderInput size={13} className="mr-1.5" />
                   移动
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start">
-                {customFolders.map((f) => (
-                  <DropdownMenuItem key={f} className="cursor-pointer" onClick={() => moveSelectedToFolder(f)}>
-                    {f}
+                {folders.map((f) => (
+                  <DropdownMenuItem key={f.id} className="cursor-pointer" onClick={() => moveSelectedToFolder(f)}>
+                    {f.name}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>

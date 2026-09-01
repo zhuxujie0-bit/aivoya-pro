@@ -921,6 +921,10 @@ model ContentAsset {
   title       String   @default("")
   prompt      String   @default("")
   productId   String?
+  // Custom folder (small-category, user-defined) on top of the big-category productId
+  // grouping above. Nullable = unclassified. Deleting the folder must not delete the
+  // asset, so this is SET NULL on delete (mirrors QuoteTask.ownerMemberId), not RESTRICT.
+  folderId    String?
   market      String   @default("")
   channel     String   @default("")
   role        String   @default("")
@@ -933,4 +937,25 @@ model ContentAsset {
   provider    String?  // mock | aivo | openai — where the asset was generated
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+
+  folder ContentAssetFolder? @relation(fields: [folderId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, folderId])
+}
+
+// User-defined content-asset folders (the "small category" dimension on top of
+// productId's "big category"). Must exist independently of assets — creating an
+// empty folder and refreshing must not lose it — so this is its own table rather
+// than a distinct-folderId view derived from ContentAsset rows.
+model ContentAssetFolder {
+  id        String   @id @default(cuid())
+  tenantId  String   @default("default")
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  assets ContentAsset[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
 }

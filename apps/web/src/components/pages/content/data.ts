@@ -32,6 +32,8 @@ export interface ContentAsset {
   market: string
   language: string
   productId?: string
+  /** 自定义文件夹 id（小类归档，用户自建）；独立于 productId 的产品归档（大类）。 */
+  folderId?: string
   /** 封面图（海报 4:5 / 视频 16:9 / 数字人与图片 1:1）；空则按类型渲染占位 */
   cover?: string
   /** 纯 CSS 渐变占位封面（pine-800→pine-600） */

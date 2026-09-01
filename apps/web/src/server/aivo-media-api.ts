@@ -70,6 +70,8 @@ export interface MediaAssetRecord {
   title: string
   prompt: string
   productId: string | null
+  /** 自定义文件夹（小类）；null = 未归类。独立于 productId 的产品归档（大类）。 */
+  folderId: string | null
   market: string
   channel: string
   role: string
@@ -83,6 +85,27 @@ export interface MediaAssetRecord {
   createdAt: Date
   updatedAt: Date
 }
+
+/** 自定义文件夹（内容资产的小类归档，独立于产品大类）。 */
+export interface MediaFolderRecord {
+  id: string
+  tenantId: string
+  name: string
+  createdAt: Date
+  updatedAt: Date
+}
+
+// 文件夹新建/重命名的结果：用判别联合区分"重名冲突"与"目标不存在"，不用 null 兼两义。
+// 新建不存在"目标不存在"这一分支，单独建一个更窄的类型，让调用方在 switch 后无需处理
+// 不可能出现的 "not_found" 分支。
+export type MediaFolderCreateOutcome =
+  | { outcome: "ok"; folder: MediaFolderRecord }
+  | { outcome: "conflict" }
+
+export type MediaFolderRenameOutcome =
+  | { outcome: "ok"; folder: MediaFolderRecord }
+  | { outcome: "conflict" }
+  | { outcome: "not_found" }
 
 export interface MediaJobRecord {
   jobId: string
@@ -114,12 +137,18 @@ export interface MediaRepository {
   createAsset(input: Omit<MediaAssetRecord, "id" | "createdAt" | "updatedAt">): Promise<MediaAssetRecord>
   listAssets(tenantId: string): Promise<MediaAssetRecord[]>
   getAsset(tenantId: string, id: string): Promise<MediaAssetRecord | null>
-  /** 重新归类（拖拽到产品文件夹）。返回更新后的资产；资产不存在返回 null。 */
+  /** 重新归类（拖拽到产品文件夹，或移入/移出自定义文件夹）。返回更新后的资产；资产不存在返回 null。 */
   updateAsset(
     tenantId: string,
     id: string,
-    patch: Partial<Pick<MediaAssetRecord, "productId">>,
+    patch: Partial<Pick<MediaAssetRecord, "productId" | "folderId">>,
   ): Promise<MediaAssetRecord | null>
+  listFolders(tenantId: string): Promise<MediaFolderRecord[]>
+  /** 重名（同租户）→ { outcome: "conflict" }，不用抛异常/500 表达业务冲突。 */
+  createFolder(tenantId: string, name: string): Promise<MediaFolderCreateOutcome>
+  renameFolder(tenantId: string, id: string, name: string): Promise<MediaFolderRenameOutcome>
+  /** 删除文件夹；其下资产回到未归类（folderId=null），不级联删除资产。返回 false = 文件夹不存在。 */
+  deleteFolder(tenantId: string, id: string): Promise<boolean>
 }
 
 export interface MediaServerEnv {
@@ -179,12 +208,17 @@ export async function handleMediaApiRequest(request: Request, context: MediaServ
   try {
     if (pathname === "/api/v1/media/jobs" && request.method === "POST") return handleJobCreate(request, context)
     if (pathname === "/api/v1/media/assets" && request.method === "GET") return handleAssetList(context)
+    if (pathname === "/api/v1/media/folders" && request.method === "GET") return handleFolderList(context)
+    if (pathname === "/api/v1/media/folders" && request.method === "POST") return handleFolderCreate(request, context)
     const jobMatch = pathname.match(/^\/api\/v1\/media\/jobs\/([^/]+)$/)
     if (jobMatch && request.method === "GET") return handleJobPoll(decodeURIComponent(jobMatch[1]!), context)
     const fileMatch = pathname.match(/^\/api\/v1\/media\/assets\/([^/]+)\/file$/)
     if (fileMatch && request.method === "GET") return handleAssetFile(decodeURIComponent(fileMatch[1]!), context)
     const assetMatch = pathname.match(/^\/api\/v1\/media\/assets\/([^/]+)$/)
     if (assetMatch && request.method === "PATCH") return handleAssetReassign(request, decodeURIComponent(assetMatch[1]!), context)
+    const folderMatch = pathname.match(/^\/api\/v1\/media\/folders\/([^/]+)$/)
+    if (folderMatch && request.method === "PATCH") return handleFolderRename(request, decodeURIComponent(folderMatch[1]!), context)
+    if (folderMatch && request.method === "DELETE") return handleFolderDelete(decodeURIComponent(folderMatch[1]!), context)
     return json({ ok: false, error: { message: "媒体接口不存在。" } }, 404)
   } catch (error) {
     return mediaErrorResponse(error)
@@ -327,6 +361,7 @@ async function handleTextJob(input: JobInput, context: MediaServerContext): Prom
     title: `${input.market}·${input.role}·${label}`,
     prompt: input.userPrompt ?? brief,
     productId: input.productId,
+    folderId: null,
     market: input.market,
     channel: input.channel,
     role: input.role,
@@ -521,6 +556,7 @@ async function handleOpenAIImageJob(
     title: `${input.market}·${input.role}·${MEDIA_TYPE_LABELS[input.type]}`,
     prompt,
     productId: input.productId,
+    folderId: null,
     market: input.market,
     channel: input.channel,
     role: input.role,
@@ -629,6 +665,7 @@ async function handleJobPoll(jobId: string, context: MediaServerContext): Promis
     title: `${job.input.market}·${job.input.role}·${MEDIA_TYPE_LABELS[job.type]}`,
     prompt: job.input.prompt ?? "",
     productId: job.input.productId,
+    folderId: null,
     market: job.input.market,
     channel: job.input.channel,
     role: job.input.role,
@@ -682,23 +719,111 @@ async function handleAssetList(context: MediaServerContext): Promise<Response> {
   return json({ ok: true, assets: assets.map((asset) => serializeMediaAsset(asset, asset.provider === "mock")) })
 }
 
-/** PATCH /api/v1/media/assets/:id — 拖拽重新归类。body: { productId: string | null }。 */
+/**
+ * PATCH /api/v1/media/assets/:id — 重新归类。body 可携带 productId（大类/产品文件夹）
+ * 和/或 folderId（小类/自定义文件夹），两者互相独立、按 key 是否存在于 body 中决定是否
+ * 更新——缺省的 key 保持原值不变（不是"清空"）。值为 null / 空串表示移出该维度归类。
+ */
 async function handleAssetReassign(request: Request, id: string, context: MediaServerContext): Promise<Response> {
   const body = parseJson(await request.text())
-  const raw = body.productId
-  // productId 允许 string（归入该产品文件夹）或 null / 空串（归入未归类）；其它类型一律 400
-  if (raw !== null && typeof raw !== "string") {
-    return json({ ok: false, error: { message: "productId 必须是字符串或 null。" } }, 400)
+  const patch: Partial<Pick<MediaAssetRecord, "productId" | "folderId">> = {}
+
+  if ("productId" in body) {
+    const raw = body.productId
+    if (raw !== null && typeof raw !== "string") {
+      return json({ ok: false, error: { message: "productId 必须是字符串或 null。" } }, 400)
+    }
+    const productId = typeof raw === "string" ? raw.trim() || null : null
+    if (productId && productId.length > 100) {
+      return json({ ok: false, error: { message: "productId 过长（最多100字符）。" } }, 400)
+    }
+    patch.productId = productId
   }
-  const productId = typeof raw === "string" ? raw.trim() || null : null
-  if (productId && productId.length > 100) {
-    return json({ ok: false, error: { message: "productId 过长（最多100字符）。" } }, 400)
+
+  if ("folderId" in body) {
+    const raw = body.folderId
+    if (raw !== null && typeof raw !== "string") {
+      return json({ ok: false, error: { message: "folderId 必须是字符串或 null。" } }, 400)
+    }
+    const folderId = typeof raw === "string" ? raw.trim() || null : null
+    if (folderId && folderId.length > 100) {
+      return json({ ok: false, error: { message: "folderId 过长（最多100字符）。" } }, 400)
+    }
+    patch.folderId = folderId
   }
-  const updated = await context.repository.updateAsset(context.tenantId, id, { productId })
+
+  if (Object.keys(patch).length === 0) {
+    return json({ ok: false, error: { message: "请提供要更新的字段（productId 或 folderId）。" } }, 400)
+  }
+
+  // 目标文件夹必须属于当前租户。数据库那道 FK 只保证 id 全局存在，不保证同租户
+  // （ContentAsset.folderId 是单列 FK，没带 tenantId），所以这层校验不能省：
+  // 少了它，调用方可以把自己的资产挂到别的租户的文件夹上。
+  // 顺带把"文件夹不存在"从 P2003 外键异常（会兜底成通用的服务不可用文案）
+  // 变成明确的 404。用 listFolders 而不是新增 getFolder：单租户文件夹数量由
+  // 用户手动创建，量级很小，且这个列表本来每次进页面就要拉一遍。
+  if (patch.folderId) {
+    const folders = await context.repository.listFolders(context.tenantId)
+    if (!folders.some((folder) => folder.id === patch.folderId)) {
+      return json({ ok: false, error: { message: "文件夹不存在。" } }, 404)
+    }
+  }
+
+  const updated = await context.repository.updateAsset(context.tenantId, id, patch)
   if (!updated) {
     return json({ ok: false, error: { message: "资产不存在。" } }, 404)
   }
   return json({ ok: true, asset: serializeMediaAsset(updated, updated.provider === "mock") })
+}
+
+const FOLDER_NAME_MAX_LENGTH = 60 // 与「新建文件夹」弹窗输入框的实际展示宽度匹配
+
+function normalizeFolderName(value: unknown): string {
+  return typeof value === "string" ? value.trim() : ""
+}
+
+/** GET /api/v1/media/folders — 列出当前租户下全部自定义文件夹。 */
+async function handleFolderList(context: MediaServerContext): Promise<Response> {
+  const folders = await context.repository.listFolders(context.tenantId)
+  return json({ ok: true, folders: folders.map(serializeMediaFolder) })
+}
+
+/** POST /api/v1/media/folders — 新建文件夹。body: { name: string }。重名返回 409，不是 500。 */
+async function handleFolderCreate(request: Request, context: MediaServerContext): Promise<Response> {
+  const body = parseJson(await request.text())
+  const name = normalizeFolderName(body.name)
+  if (!name) return json({ ok: false, error: { message: "文件夹名称不能为空。" } }, 400)
+  if (name.length > FOLDER_NAME_MAX_LENGTH) {
+    return json({ ok: false, error: { message: `文件夹名称过长（最多${FOLDER_NAME_MAX_LENGTH}字符）。` } }, 400)
+  }
+  const outcome = await context.repository.createFolder(context.tenantId, name)
+  if (outcome.outcome === "conflict") {
+    return json({ ok: false, error: { message: `文件夹「${name}」已存在。` } }, 409)
+  }
+  return json({ ok: true, folder: serializeMediaFolder(outcome.folder) })
+}
+
+/** PATCH /api/v1/media/folders/:id — 重命名。body: { name: string }。 */
+async function handleFolderRename(request: Request, id: string, context: MediaServerContext): Promise<Response> {
+  const body = parseJson(await request.text())
+  const name = normalizeFolderName(body.name)
+  if (!name) return json({ ok: false, error: { message: "文件夹名称不能为空。" } }, 400)
+  if (name.length > FOLDER_NAME_MAX_LENGTH) {
+    return json({ ok: false, error: { message: `文件夹名称过长（最多${FOLDER_NAME_MAX_LENGTH}字符）。` } }, 400)
+  }
+  const outcome = await context.repository.renameFolder(context.tenantId, id, name)
+  if (outcome.outcome === "not_found") return json({ ok: false, error: { message: "文件夹不存在。" } }, 404)
+  if (outcome.outcome === "conflict") {
+    return json({ ok: false, error: { message: `文件夹「${name}」已存在。` } }, 409)
+  }
+  return json({ ok: true, folder: serializeMediaFolder(outcome.folder) })
+}
+
+/** DELETE /api/v1/media/folders/:id — 删除；其下资产解除关联回到未归类，不级联删除资产。 */
+async function handleFolderDelete(id: string, context: MediaServerContext): Promise<Response> {
+  const deleted = await context.repository.deleteFolder(context.tenantId, id)
+  if (!deleted) return json({ ok: false, error: { message: "文件夹不存在。" } }, 404)
+  return json({ ok: true })
 }
 
 async function handleAssetFile(id: string, context: MediaServerContext): Promise<Response> {
@@ -729,6 +854,7 @@ export function serializeMediaAsset(asset: MediaAssetRecord, demo: boolean): Rec
     title: asset.title,
     prompt: asset.prompt,
     productId: asset.productId,
+    folderId: asset.folderId,
     market: asset.market,
     channel: asset.channel,
     role: asset.role,
@@ -738,6 +864,14 @@ export function serializeMediaAsset(asset: MediaAssetRecord, demo: boolean): Rec
     mimeType: asset.mimeType,
     demo,
     createdAt: asset.createdAt.toISOString(),
+  }
+}
+
+function serializeMediaFolder(folder: MediaFolderRecord): Record<string, unknown> {
+  return {
+    id: folder.id,
+    name: folder.name,
+    createdAt: folder.createdAt.toISOString(),
   }
 }
 
@@ -778,7 +912,9 @@ function readChatCompletion(payload: Record<string, unknown>): string | null {
 export function createInMemoryMediaRepository(): MediaRepository {
   const jobs = new Map<string, MediaJobRecord>()
   const assets = new Map<string, MediaAssetRecord>()
+  const folders = new Map<string, MediaFolderRecord>()
   let counter = 0
+  let folderCounter = 0
   return {
     async saveJob(job) {
       jobs.set(`${job.tenantId}:${job.jobId}`, { ...job })
@@ -816,6 +952,43 @@ export function createInMemoryMediaRepository(): MediaRepository {
       const updated: MediaAssetRecord = { ...existing, ...patch, updatedAt: new Date() }
       assets.set(key, updated)
       return { ...updated }
+    },
+    async listFolders(tenantId) {
+      return [...folders.values()]
+        .filter((folder) => folder.tenantId === tenantId)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id))
+        .map((folder) => ({ ...folder }))
+    },
+    async createFolder(tenantId, name) {
+      const conflict = [...folders.values()].some((f) => f.tenantId === tenantId && f.name === name)
+      if (conflict) return { outcome: "conflict" }
+      folderCounter += 1
+      const now = new Date()
+      const folder: MediaFolderRecord = { id: `folder-${folderCounter}`, tenantId, name, createdAt: now, updatedAt: now }
+      folders.set(`${tenantId}:${folder.id}`, folder)
+      return { outcome: "ok", folder: { ...folder } }
+    },
+    async renameFolder(tenantId, id, name) {
+      const key = `${tenantId}:${id}`
+      const existing = folders.get(key)
+      if (!existing) return { outcome: "not_found" }
+      const conflict = [...folders.values()].some((f) => f.tenantId === tenantId && f.id !== id && f.name === name)
+      if (conflict) return { outcome: "conflict" }
+      const updated: MediaFolderRecord = { ...existing, name, updatedAt: new Date() }
+      folders.set(key, updated)
+      return { outcome: "ok", folder: { ...updated } }
+    },
+    async deleteFolder(tenantId, id) {
+      const key = `${tenantId}:${id}`
+      if (!folders.has(key)) return false
+      folders.delete(key)
+      // 镜像 DB 侧 ON DELETE SET NULL：文件夹删除后，其下资产回到未归类，不级联删除资产。
+      for (const [assetKey, asset] of assets) {
+        if (asset.tenantId === tenantId && asset.folderId === id) {
+          assets.set(assetKey, { ...asset, folderId: null, updatedAt: new Date() })
+        }
+      }
+      return true
     },
   }
 }

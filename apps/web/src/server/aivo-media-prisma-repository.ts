@@ -1,6 +1,6 @@
 import { prisma } from "./db"
 import type { PrismaClient } from "@prisma/client"
-import type { MediaAssetRecord, MediaJobRecord, MediaRepository } from "./aivo-media-api"
+import type { MediaAssetRecord, MediaFolderRecord, MediaJobRecord, MediaRepository } from "./aivo-media-api"
 
 const MEDIA_JOB_KIND = "media"
 
@@ -58,6 +58,7 @@ export function createPrismaMediaRepository(client: PrismaClient = prisma): Medi
           title: input.title,
           prompt: input.prompt,
           productId: input.productId,
+          folderId: input.folderId,
           market: input.market,
           channel: input.channel,
           role: input.role,
@@ -88,11 +89,53 @@ export function createPrismaMediaRepository(client: PrismaClient = prisma): Medi
       if (!row) return null
       const updated = await client.contentAsset.update({
         where: { id: row.id },
-        data: { ...(patch.productId !== undefined ? { productId: patch.productId } : {}) },
+        data: {
+          ...(patch.productId !== undefined ? { productId: patch.productId } : {}),
+          ...(patch.folderId !== undefined ? { folderId: patch.folderId } : {}),
+        },
       })
       return toMediaAssetRecord(updated)
     },
+    async listFolders(tenantId) {
+      const rows = await client.contentAssetFolder.findMany({
+        where: { tenantId },
+        orderBy: { createdAt: "asc" },
+      })
+      return rows.map(toMediaFolderRecord)
+    },
+    async createFolder(tenantId, name) {
+      try {
+        const row = await client.contentAssetFolder.create({ data: { tenantId, name } })
+        return { outcome: "ok", folder: toMediaFolderRecord(row) }
+      } catch (error) {
+        if (isUniqueConflict(error)) return { outcome: "conflict" }
+        throw error
+      }
+    },
+    async renameFolder(tenantId, id, name) {
+      const row = await client.contentAssetFolder.findFirst({ where: { tenantId, id } })
+      if (!row) return { outcome: "not_found" }
+      try {
+        const updated = await client.contentAssetFolder.update({ where: { id: row.id }, data: { name } })
+        return { outcome: "ok", folder: toMediaFolderRecord(updated) }
+      } catch (error) {
+        if (isUniqueConflict(error)) return { outcome: "conflict" }
+        throw error
+      }
+    },
+    async deleteFolder(tenantId, id) {
+      const row = await client.contentAssetFolder.findFirst({ where: { tenantId, id } })
+      if (!row) return false
+      // FK is ON DELETE SET NULL (see migration), so ContentAsset.folderId clears itself —
+      // no need to touch ContentAsset rows here.
+      await client.contentAssetFolder.delete({ where: { id: row.id } })
+      return true
+    },
   }
+}
+
+function isUniqueConflict(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "code" in error && error.code === "P2002")
 }
 
 function toMediaJobRecord(payload: unknown): MediaJobRecord | null {
@@ -107,6 +150,7 @@ type ContentAssetRow = {
   title: string
   prompt: string
   productId: string | null
+  folderId: string | null
   market: string
   channel: string
   role: string
@@ -127,4 +171,16 @@ function toMediaAssetRecord(row: ContentAssetRow): MediaAssetRecord {
     type: row.type as MediaAssetRecord["type"],
     provider: (row.provider ?? null) as MediaAssetRecord["provider"],
   }
+}
+
+type ContentAssetFolderRow = {
+  id: string
+  tenantId: string
+  name: string
+  createdAt: Date
+  updatedAt: Date
+}
+
+function toMediaFolderRecord(row: ContentAssetFolderRow): MediaFolderRecord {
+  return { ...row }
 }
