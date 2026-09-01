@@ -479,6 +479,20 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
   if (hasAnyVisionSetting && missingVisionSettings.length > 0) {
     throw new Error(`${missingVisionSettings.join(', ')} required for PRODUCT_VISION configuration`)
   }
+  const productionProcessorRequiresProvider = serviceName === 'worker'
+    && parsed.APP_ENV === 'production'
+    && parsed.PHASE_ONE_ENABLED
+    && workerRoles.includes('processors')
+  const reusesLunaLlmForProductVision = !hasAnyVisionSetting
+    && missingLlmSettings.length === 0
+    && serviceName === 'worker'
+    && workerRoles.includes('processors')
+    && /luna/iu.test(parsed.LLM_MODEL!)
+  const productVisionEnabled = (hasAnyVisionSetting && missingVisionSettings.length === 0)
+    || reusesLunaLlmForProductVision
+  if (productionProcessorRequiresProvider && !productVisionEnabled) {
+    throw new Error('PRODUCT_VISION configuration requires a complete dedicated provider or a Luna LLM fallback')
+  }
   if (Math.ceil(parsed.UPLOAD_MAX_BYTES / parsed.UPLOAD_PART_SIZE_BYTES) > 10_000) {
     throw new Error('UPLOAD_MAX_BYTES requires more than 10,000 multipart parts')
   }
@@ -494,10 +508,6 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
   if (parsed.NODE_ENV === 'production' && parsed.APP_ENV === 'production' && !parsed.AUTH_LOGIN_HMAC_SECRET) {
     throw new Error('AUTH_LOGIN_HMAC_SECRET required in production')
   }
-  const productionProcessorRequiresProvider = serviceName === 'worker'
-    && parsed.APP_ENV === 'production'
-    && parsed.PHASE_ONE_ENABLED
-    && workerRoles.includes('processors')
   const digitalHuman = loadDigitalHumanConfig(parsed, serviceName)
   if (productionProcessorRequiresProvider) {
     const requiredAivoSettings = [
@@ -624,10 +634,10 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       maxOutputTokens: parsed.LLM_MAX_OUTPUT_TOKENS,
     },
     productVision: {
-      enabled: hasAnyVisionSetting && missingVisionSettings.length === 0,
-      baseUrl: parsed.PRODUCT_VISION_BASE_URL,
-      apiKey: parsed.PRODUCT_VISION_API_KEY,
-      model: parsed.PRODUCT_VISION_MODEL,
+      enabled: productVisionEnabled,
+      baseUrl: hasAnyVisionSetting ? parsed.PRODUCT_VISION_BASE_URL : (reusesLunaLlmForProductVision ? parsed.LLM_BASE_URL : undefined),
+      apiKey: hasAnyVisionSetting ? parsed.PRODUCT_VISION_API_KEY : (reusesLunaLlmForProductVision ? parsed.LLM_API_KEY : undefined),
+      model: hasAnyVisionSetting ? parsed.PRODUCT_VISION_MODEL : (reusesLunaLlmForProductVision ? parsed.LLM_MODEL : undefined),
       profileVersion: parsed.PRODUCT_VISION_PROFILE_VERSION,
       maxTransportBytes: parsed.PRODUCT_VISION_MAX_TRANSPORT_BYTES,
       maxDimension: parsed.PRODUCT_VISION_MAX_DIMENSION,
