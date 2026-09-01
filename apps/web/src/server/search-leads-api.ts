@@ -7,6 +7,11 @@ import {
   sanitizeImportYetiProfileData,
 } from "./importyeti-company-profile"
 import type { CompanyTradeDetail } from "./importyeti-company-profile"
+import {
+  createInMemoryImportYetiCompanyProfileRepositoryFactory,
+  type ImportYetiCompanyProfileRepository,
+  type ImportYetiCompanyProfileSnapshot,
+} from "./importyeti-company-profile-repository"
 import { compileMarketSearchStrategy, MarketSearchStrategyCompileError } from "./market-search-strategy-compiler"
 import type { MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
 import type { RequestActor } from "./request-actor"
@@ -56,7 +61,19 @@ export interface SearchLeadsServerContext {
   fetch?: SearchLeadsFetch
   now: () => string
   repository: SearchLeadsRepository
+  importYetiProfileRepository: ImportYetiCompanyProfileRepository
   marketSearchStrategyRepository?: MarketSearchStrategyRepository
+}
+
+export type TradeDetailCacheState = "miss" | "durable_hit" | "idempotency_hit"
+
+export interface CompanyTradeDetailResponse {
+  ok: true
+  detail: CompanyTradeDetail
+  cacheState: TradeDetailCacheState
+  fetchedAt: string
+  requestCost?: number
+  schemaVersion: string
 }
 
 export type LeadStage = "new" | "verified" | "qualified" | "in_campaign" | "disqualified"
@@ -822,14 +839,18 @@ export function createSearchLeadsServerContext(input: {
   fetch?: SearchLeadsFetch
   now?: () => string
   repository?: SearchLeadsRepository
+  importYetiProfileRepository?: ImportYetiCompanyProfileRepository
   marketSearchStrategyRepository?: MarketSearchStrategyRepository
 } = {}): SearchLeadsServerContext {
+  const actor = input.actor ?? { tenantId: "default", userId: "development-user", role: "sales" as const }
   return {
-    actor: input.actor ?? { tenantId: "default", userId: "development-user", role: "sales" },
+    actor,
     env: input.env ?? {},
     fetch: input.fetch ?? defaultFetch(),
     now: input.now ?? (() => new Date().toISOString()),
     repository: input.repository ?? createInMemorySearchLeadsRepository(),
+    importYetiProfileRepository: input.importYetiProfileRepository
+      ?? createInMemoryImportYetiCompanyProfileRepositoryFactory().forTenant(actor.tenantId),
     marketSearchStrategyRepository: input.marketSearchStrategyRepository,
   }
 }
@@ -867,6 +888,11 @@ export async function handleSearchLeadsApiRequest(
   }
   if (path === "/api/v1/leads/imports") {
     return requireMethod(request, "POST") ?? handleImportLeads(request, context)
+  }
+
+  const tradeDetailRefreshMatch = path.match(/^\/api\/v1\/companies\/([^/]+)\/trade-detail\/refresh$/)
+  if (tradeDetailRefreshMatch) {
+    return requireMethod(request, "POST") ?? handleCompanyTradeDetailRefresh(decodeURIComponent(tradeDetailRefreshMatch[1]), request, context)
   }
 
   const tradeDetailMatch = path.match(/^\/api\/v1\/companies\/([^/]+)\/trade-detail$/)
@@ -1283,15 +1309,40 @@ async function handleProviderCredits(url: URL, context: SearchLeadsServerContext
 }
 
 async function handleCompanyTradeDetail(slug: string, context: SearchLeadsServerContext): Promise<Response> {
-  const result = await fetchImportYetiCompanyDetail(slug, context)
-  if (result.usage) await context.repository.appendUsage(result.usage)
-  if (result.error) {
+  const result = await loadOrFetchTradeDetail(slug, context)
+  if ("error" in result) {
     return jsonResponse({ ok: false, error: result.error }, statusCodeForCategory(result.error.category, result.error.statusCode))
   }
-  if (!result.detail) {
-    return jsonResponse({ ok: false, error: providerError("importyeti", "record_not_found", `No trade detail found for ${slug}.`, false) }, 404)
+  if (result.cacheState === "durable_hit") await appendCachedTradeDetailUsage(context)
+  return jsonResponse(tradeDetailResponse(result.snapshot, result.cacheState, context))
+}
+
+async function handleCompanyTradeDetailRefresh(
+  slug: string,
+  request: Request,
+  context: SearchLeadsServerContext,
+): Promise<Response> {
+  const body = recordValue(await readJsonBody(request))
+  if (body.confirmPaidRefresh !== true) {
+    return jsonResponse({ ok: false, error: providerError("importyeti", "validation_failed", "确认后将消耗 1 credit。", false) }, 409)
   }
-  return jsonResponse({ ok: true, detail: result.detail })
+  const idempotencyKey = cleanString(request.headers.get("Idempotency-Key"))
+  if (!idempotencyKey) {
+    return jsonResponse({ ok: false, error: providerError("importyeti", "validation_failed", "Idempotency-Key is required for paid refresh.", false) }, 400)
+  }
+
+  const clean = cleanString(slug).toLowerCase()
+  const cached = clean ? await context.importYetiProfileRepository.getBySlug(clean) : null
+  if (cached?.lastRefreshIdempotencyKey === idempotencyKey) {
+    await appendCachedTradeDetailUsage(context)
+    return jsonResponse(tradeDetailResponse(cached, "idempotency_hit", context))
+  }
+
+  const result = await fetchSanitizePersistAndNormalize(slug, context, idempotencyKey)
+  if ("error" in result) {
+    return jsonResponse({ ok: false, error: result.error }, statusCodeForCategory(result.error.category, result.error.statusCode))
+  }
+  return jsonResponse(tradeDetailResponse(result.snapshot, "miss", context))
 }
 
 /**
@@ -2384,8 +2435,18 @@ function normalizeImportYetiTradeStats(row: Record<string, unknown>): CompanyTra
   }
 }
 
-// Public ImportYeti company data is process-global; cache to avoid re-charging credits.
-const tradeDetailCache = new Map<string, CompanyTradeDetail>()
+const IMPORTYETI_COMPANY_PROFILE_SCHEMA_VERSION = "importyeti-company-profile-v1"
+
+type StoredTradeDetailResult = {
+  snapshot: ImportYetiCompanyProfileSnapshot
+  cacheState: TradeDetailCacheState
+}
+
+type TradeDetailLoadResult = StoredTradeDetailResult | { error: ProviderErrorBody }
+
+// Coalesce only concurrent cache misses. Durable snapshots remain the source of
+// truth across runtime restarts and are always checked again within the flight.
+const detailFlights = new Map<string, Promise<TradeDetailLoadResult>>()
 
 // Provider balances/usage, captured for free from responses we already make.
 let importYetiCreditsRemaining: { remaining: number; updatedAt: string } | null = null
@@ -2444,14 +2505,35 @@ async function refreshImportYetiCredits(context: SearchLeadsServerContext): Prom
   }
 }
 
-async function fetchImportYetiCompanyDetail(
+async function loadOrFetchTradeDetail(
   slug: string,
   context: SearchLeadsServerContext,
-): Promise<{ detail?: CompanyTradeDetail; usage?: ProviderUsageEntry; error?: ProviderErrorBody }> {
+): Promise<TradeDetailLoadResult> {
   const clean = cleanString(slug).toLowerCase()
   if (!clean) return { error: providerError("importyeti", "validation_failed", "Company slug is required.", false) }
-  const cached = tradeDetailCache.get(clean)
-  if (cached) return { detail: cached }
+  const cached = await context.importYetiProfileRepository.getBySlug(clean)
+  if (cached) return { snapshot: cached, cacheState: "durable_hit" }
+
+  const key = `${context.actor.tenantId}:${clean}`
+  const existing = detailFlights.get(key)
+  if (existing) return existing
+
+  const flight = (async () => {
+    const rechecked = await context.importYetiProfileRepository.getBySlug(clean)
+    if (rechecked) return { snapshot: rechecked, cacheState: "durable_hit" as const }
+    return fetchSanitizePersistAndNormalize(clean, context)
+  })().finally(() => detailFlights.delete(key))
+  detailFlights.set(key, flight)
+  return flight
+}
+
+async function fetchSanitizePersistAndNormalize(
+  slug: string,
+  context: SearchLeadsServerContext,
+  lastRefreshIdempotencyKey?: string,
+): Promise<TradeDetailLoadResult> {
+  const clean = cleanString(slug).toLowerCase()
+  if (!clean) return { error: providerError("importyeti", "validation_failed", "Company slug is required.", false) }
 
   const apiKey = cleanString(context.env.IMPORTYETI_API_KEY)
   if (!apiKey) return { error: providerError("importyeti", "missing_config", "ImportYeti API key is required for trade detail.", false) }
@@ -2468,11 +2550,21 @@ async function fetchImportYetiCompanyDetail(
   const observedAt = context.now()
   captureImportYetiCredits(payload, observedAt)
   const profileData = sanitizeImportYetiProfileData(recordValue(payload).data)
-  const detail = profileData && Object.keys(profileData).length > 0
-    ? normalizeCompleteImportYetiProfile({ slug: clean, profileData, now: observedAt })
-    : undefined
-  if (detail) tradeDetailCache.set(clean, detail)
-  const usage = usageEntry({
+  if (!profileData || Object.keys(profileData).length === 0) {
+    return { error: providerError("importyeti", "record_not_found", `No trade detail found for ${clean}.`, false) }
+  }
+  const snapshot = await context.importYetiProfileRepository.upsertSuccessfulSnapshot({
+    tenantId: context.actor.tenantId,
+    slug: clean,
+    profileData,
+    schemaVersion: IMPORTYETI_COMPANY_PROFILE_SCHEMA_VERSION,
+    requestId,
+    requestCost: numberValue(recordValue(payload).requestCost),
+    executionTime: cleanString(recordValue(payload).executionTime),
+    ...(lastRefreshIdempotencyKey ? { lastRefreshIdempotencyKey } : {}),
+    fetchedAt: observedAt,
+  })
+  await context.repository.appendUsage(usageEntry({
     providerId: "importyeti",
     operation: "trade_company_detail",
     status: "completed",
@@ -2482,8 +2574,40 @@ async function fetchImportYetiCompanyDetail(
     credits: 1,
     requestId,
     now: observedAt,
-  })
-  return { detail, usage }
+  }))
+  return { snapshot, cacheState: "miss" }
+}
+
+function tradeDetailResponse(
+  snapshot: ImportYetiCompanyProfileSnapshot,
+  cacheState: TradeDetailCacheState,
+  context: SearchLeadsServerContext,
+): CompanyTradeDetailResponse {
+  const response: CompanyTradeDetailResponse = {
+    ok: true,
+    detail: normalizeCompleteImportYetiProfile({ slug: snapshot.slug, profileData: snapshot.profileData, now: context.now() }),
+    cacheState,
+    fetchedAt: snapshot.fetchedAt,
+    schemaVersion: snapshot.schemaVersion,
+  }
+  if (snapshot.requestCost !== undefined) response.requestCost = snapshot.requestCost
+  return response
+}
+
+async function appendCachedTradeDetailUsage(
+  context: SearchLeadsServerContext,
+): Promise<void> {
+  await context.repository.appendUsage(usageEntry({
+    providerId: "importyeti",
+    operation: "trade_company_detail",
+    status: "cached",
+    totalCallCount: 1,
+    cachedCallCount: 1,
+    newCallCount: 0,
+    credits: 0,
+    requestId: `cache-${randomUUID()}`,
+    now: context.now(),
+  }))
 }
 
 type EnrichmentContact = Omit<ContactRecord, "id" | "createdAt" | "updatedAt" | "sourceIds" | "companyId">

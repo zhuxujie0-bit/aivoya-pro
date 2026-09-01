@@ -55,7 +55,7 @@ export interface ManualCustomerInput {
   }
 }
 
-export type Task3ApiResponse<T extends Record<string, unknown>> = T & {
+export type Task3ApiResponse<T extends object> = T & {
   ok: boolean
   error?: {
     providerId?: string
@@ -163,6 +163,71 @@ export interface TradeSupplierDto {
   shipments12m?: number
   businessLength?: string
   isNew?: boolean
+  additionalFields: Record<string, SafeProviderValueDto>
+}
+
+export type SafeProviderValueDto = null | string | number | boolean | SafeProviderValueDto[] | {
+  [key: string]: SafeProviderValueDto
+}
+
+export interface ImportYetiHsCodeNodeDto {
+  hsCode?: string
+  shipments?: number
+  shipments12m?: number
+  weight?: number
+  teu?: number
+  description?: string
+  isActive?: boolean
+  children: ImportYetiHsCodeNodeDto[]
+  additionalFields: Record<string, SafeProviderValueDto>
+}
+
+export interface ImportYetiProfileRowDto {
+  name?: string
+  country?: string
+  shipments?: number
+  shipments12m?: number
+  businessLength?: string
+  isNew?: boolean
+  additionalFields: Record<string, SafeProviderValueDto>
+}
+
+export interface CompleteImportYetiCompanyProfileDto {
+  identity?: {
+    title?: string
+    aliases: string[]
+    country?: string
+    countryCode?: string
+  }
+  contacts?: {
+    address?: string
+    addressPlain?: string
+    website?: string
+    phoneNumber?: string
+    otherWebsites: Array<{
+      website?: string
+      frequency?: number
+      additionalFields: Record<string, SafeProviderValueDto>
+    }>
+    otherAddresses: Array<Record<string, SafeProviderValueDto>>
+    contactInfo?: SafeProviderValueDto
+  }
+  shipmentSummary: {
+    firstShipmentDate?: string
+    lastShipmentDate?: string
+    totalShipments?: number
+    monthlyTeuRecent?: number
+    monthlyTeuPrior?: number
+    activeYears?: number
+    monthsSinceLastShipment?: number
+    trend?: "increasing" | "declining" | "steady"
+    chinaShipmentSharePct?: number
+  }
+  hsCodes: ImportYetiHsCodeNodeDto[]
+  suppliers: ImportYetiProfileRowDto[]
+  tradingPartners: ImportYetiProfileRowDto[]
+  logistics: Record<string, SafeProviderValueDto>
+  additionalFields: Record<string, SafeProviderValueDto>
 }
 
 export interface CompanyTradeDetailDto {
@@ -178,13 +243,22 @@ export interface CompanyTradeDetailDto {
   chinaShipmentSharePct?: number
   suppliers?: TradeSupplierDto[]
   newSupplierSignal?: boolean
+  profile: CompleteImportYetiCompanyProfileDto
 }
 
-/** Lazily fetch ImportYeti deep trade detail for one company (costs 1 credit server-side). */
+export interface CompanyTradeDetailEnvelopeDto {
+  detail?: CompanyTradeDetailDto
+  cacheState?: "miss" | "durable_hit" | "idempotency_hit"
+  fetchedAt?: string
+  requestCost?: number
+  schemaVersion?: string
+}
+
+/** Lazily fetch ImportYeti deep trade detail for one company. Cache provenance is returned with the detail. */
 export async function fetchTask3CompanyTradeDetail(
   slug: string,
   config: Task3ClientConfig = {},
-): Promise<Task3ApiResponse<{ detail?: CompanyTradeDetailDto }>> {
+): Promise<Task3ApiResponse<CompanyTradeDetailEnvelopeDto>> {
   return requestTask3Api(`/api/v1/companies/${encodeURIComponent(slug)}/trade-detail`, { method: "GET" }, config)
 }
 
@@ -262,7 +336,7 @@ export async function verifyTask3Lead(
   }, config)
 }
 
-async function requestTask3Api<T extends Record<string, unknown>>(
+async function requestTask3Api<T extends object>(
   path: string,
   init: RequestInit,
   config: Task3ClientConfig,

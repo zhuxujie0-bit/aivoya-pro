@@ -2,9 +2,12 @@ import type { UserConfig } from "vite"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import createViteConfig, {
+  createSearchLeadsRuntimeOptions,
   mediaStorageDirFromEnvironment,
   requiresAuthenticatedSession,
 } from "./vite.config"
+import { createInMemoryImportYetiCompanyProfileRepositoryFactory } from "./src/server/importyeti-company-profile-repository"
+import { createInMemorySearchLeadsRepositoryFactory } from "./src/server/search-leads-api"
 
 describe("production Web Runtime startup", () => {
   beforeEach(() => {
@@ -28,6 +31,17 @@ describe("production Web Runtime startup", () => {
       isSsrBuild: false,
       isPreview: true,
     })).not.toThrow()
+  })
+
+  it("passes an injected tenant-scoped ImportYeti profile factory to the search runtime", () => {
+    const profileFactory = createInMemoryImportYetiCompanyProfileRepositoryFactory()
+    const options = createSearchLeadsRuntimeOptions({}, "test", {
+      createInMemoryFactory: () => createInMemorySearchLeadsRepositoryFactory(),
+      createInMemoryProfileFactory: () => profileFactory,
+    })
+
+    expect(options.importYetiProfileRepositoryFactory?.forTenant("tenant-a")).toBe(profileFactory.forTenant("tenant-a"))
+    expect(options.importYetiProfileRepositoryFactory?.forTenant("tenant-b")).not.toBe(profileFactory.forTenant("tenant-a"))
   })
 
   it("accepts the production hostname when serving the preview runtime", () => {
