@@ -37,6 +37,20 @@ test('diagnosis returns only fixed booleans and detects the worker role, roles, 
   )
 })
 
+test('effective worker roles distinguish the absent default from an explicit empty value', () => {
+  const allRoles = { processors: true, outbox: true, reconciler: true }
+  const noRoles = { processors: false, outbox: false, reconciler: false }
+
+  assert.deepEqual(parseWorkerRoles(undefined), allRoles)
+  assert.deepEqual(buildWorkerRuntimeDiagnosis({ serviceActive: true, env: {} }).roles, allRoles)
+  assert.deepEqual(buildWorkerRuntimeDiagnosis({ serviceActive: true, env: { WORKER_ROLES: undefined } }).roles, allRoles)
+  assert.deepEqual(parseWorkerRoles(''), noRoles)
+  assert.deepEqual(parseWorkerRoles('   '), noRoles)
+  assert.deepEqual(parseWorkerRoles('unknown'), noRoles)
+  assert.deepEqual(buildWorkerRuntimeDiagnosis({ serviceActive: true, env: { WORKER_ROLES: '' } }).roles, noRoles)
+  assert.deepEqual(parseWorkerRoles('outbox'), { processors: false, outbox: true, reconciler: false })
+})
+
 test('malformed database URLs and unknown roles fail closed without throwing', () => {
   assert.equal(parseDatabaseRole('not a URL'), false)
   assert.equal(parseDatabaseRole('postgresql://aivoya_app@db.invalid/aivoya'), false)
@@ -127,7 +141,7 @@ test('invalid PID and process environment failures preserve only the real servic
       serviceActive: true,
       databaseRoleIsWorker: false,
       workerPasswordConfigured: false,
-      roles: { processors: false, outbox: false, reconciler: false },
+      roles: { processors: true, outbox: true, reconciler: true },
       bullmqPrefixConfigured: false,
     })
   }
@@ -155,14 +169,14 @@ test('CLI uses systemctl quietly and redacts every source value from stdout', ()
     serviceActive: true,
     databaseRoleIsWorker: false,
     workerPasswordConfigured: false,
-    roles: { processors: false, outbox: false, reconciler: false },
+    roles: { processors: true, outbox: true, reconciler: true },
     bullmqPrefixConfigured: false,
   })
   assert.doesNotMatch(result.stdout, /db\.private\.invalid|opaque|sensitive|aivoya_worker/u)
   assert.equal(result.stderr, '')
 })
 
-test('service failure and absent optional values remain fixed false booleans', () => {
+test('service failure keeps probes false while absent worker roles use the effective default', () => {
   const directory = mkdtempSync(join(tmpdir(), 'aivoya-worker-diagnose-'))
   const systemctl = join(directory, 'systemctl')
   writeFileSync(systemctl, '#!/usr/bin/env bash\nprintf "raw failure" >&2\nexit 3\n')
@@ -184,7 +198,7 @@ test('service failure and absent optional values remain fixed false booleans', (
     serviceActive: false,
     databaseRoleIsWorker: false,
     workerPasswordConfigured: false,
-    roles: { processors: false, outbox: false, reconciler: false },
+    roles: { processors: true, outbox: true, reconciler: true },
     bullmqPrefixConfigured: false,
   })
   assert.equal(result.stderr, '')
