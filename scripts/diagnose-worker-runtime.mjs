@@ -4,7 +4,25 @@ import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 
 const WORKER_ROLE_NAMES = ['processors', 'outbox', 'reconciler']
-const WORKER_ENV_NAMES = ['DATABASE_URL', 'WORKER_ROLES', 'BULLMQ_PREFIX', 'AIVOYA_WORKER_PASSWORD']
+const WORKER_ENV_NAMES = [
+  'DATABASE_URL',
+  'WORKER_ROLES',
+  'BULLMQ_PREFIX',
+  'AIVOYA_WORKER_PASSWORD',
+  'CONTENT_ASSET_REQUIRE_PROVIDER',
+  'OPENAI_API_KEY',
+  'PRODUCT_VISION_API_KEY',
+  'PRODUCT_VISION_MODEL',
+]
+const STRINGBOOL_TRUTHY_VALUES = new Set(['true', '1', 'yes', 'on', 'y', 'enabled'])
+
+function parseStringBoolTruthy(value) {
+  return typeof value === 'string' && STRINGBOOL_TRUTHY_VALUES.has(value.toLowerCase())
+}
+
+function isConfigured(value) {
+  return typeof value === 'string' && value.trim().length > 0
+}
 
 export function parseDatabaseRole(value) {
   if (typeof value !== 'string' || value.trim() === '') return false
@@ -35,8 +53,22 @@ export function buildWorkerRuntimeDiagnosis({ serviceActive, env = process.env }
     workerPasswordConfigured: typeof env.AIVOYA_WORKER_PASSWORD === 'string'
       && env.AIVOYA_WORKER_PASSWORD.trim().length > 0,
     roles: parseWorkerRoles(env.WORKER_ROLES),
-    bullmqPrefixConfigured: typeof env.BULLMQ_PREFIX === 'string'
-      && env.BULLMQ_PREFIX.trim().length > 0,
+    bullmqPrefixConfigured: isConfigured(env.BULLMQ_PREFIX),
+    contentAssetRequireProvider: parseStringBoolTruthy(env.CONTENT_ASSET_REQUIRE_PROVIDER),
+    openAiKeyConfigured: isConfigured(env.OPENAI_API_KEY),
+    productVisionKeyConfigured: isConfigured(env.PRODUCT_VISION_API_KEY),
+    productVisionModelConfigured: isConfigured(env.PRODUCT_VISION_MODEL),
+  }
+}
+
+export function buildSharedProviderConfigDiagnosis(env = process.env) {
+  const diagnosis = buildWorkerRuntimeDiagnosis({ serviceActive: false, env })
+  return {
+    source: 'shared-provider-config',
+    contentAssetRequireProvider: diagnosis.contentAssetRequireProvider,
+    openAiKeyConfigured: diagnosis.openAiKeyConfigured,
+    productVisionKeyConfigured: diagnosis.productVisionKeyConfigured,
+    productVisionModelConfigured: diagnosis.productVisionModelConfigured,
   }
 }
 
@@ -98,7 +130,10 @@ export function collectWorkerRuntimeDiagnosis({
 }
 
 export function main() {
-  process.stdout.write(`${JSON.stringify(collectWorkerRuntimeDiagnosis())}\n`)
+  const diagnosis = process.argv[2] === '--shared-provider-config'
+    ? buildSharedProviderConfigDiagnosis()
+    : collectWorkerRuntimeDiagnosis()
+  process.stdout.write(`${JSON.stringify(diagnosis)}\n`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main()
