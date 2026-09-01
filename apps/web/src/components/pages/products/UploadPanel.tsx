@@ -368,9 +368,10 @@ async function triggerGrowthRun(productId: string, result: AnalysisResult): Prom
 interface UploadPanelProps {
   /** Lets the page's upload buttons open the native file picker. */
   openPickerRef?: MutableRefObject<() => void>
+  onCanonicalProductChanged?: () => void
 }
 
-export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
+export function UploadPanel({ openPickerRef, onCanonicalProductChanged }: UploadPanelProps = {}) {
   const [queue, setQueue] = useState<readonly QueueItem[]>([])
   const [results, setResults] = useState<readonly AnalysisResult[]>([])
   const [runId, setRunId] = useState<string | undefined>(undefined)
@@ -413,6 +414,7 @@ export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
         try {
           const canonical = await createProductWithFile({ name: r.productName, description: r.summary, file })
           analyzedId = canonical.id
+          onCanonicalProductChanged?.()
         } catch (error) {
           toast.warning('产品分析已完成，但原始资料未持久化', {
             description: error instanceof Error ? error.message : '可稍后重新上传到产品资料库。',

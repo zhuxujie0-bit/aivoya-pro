@@ -4,6 +4,7 @@ import {
   assetListQuerySchema,
   createAssetRequestSchema,
   listQuerySchema,
+  restoreAssetRequestSchema,
   updateAssetRequestSchema,
 } from '@aivoya/contracts'
 import type { Request, Response } from 'express'
@@ -52,6 +53,14 @@ export class AssetsController {
     @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Body() body: unknown) {
     return respond(res, await this.service.archive(
       req.auth, req.requestId, key, parseUuid(id), parse(approveAssetRequestSchema, body),
+    ))
+  }
+
+  @Post(':id/restore') @requirePermission('content.manage') @HttpCode(200)
+  async restore(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,
+    @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Body() body: unknown) {
+    return respond(res, await this.service.restore(
+      req.auth, req.requestId, key, parseUuid(id), parse(restoreAssetRequestSchema, body),
     ))
   }
 

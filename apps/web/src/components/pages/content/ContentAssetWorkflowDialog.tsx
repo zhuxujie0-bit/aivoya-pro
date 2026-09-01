@@ -34,6 +34,8 @@ interface ContentAssetWorkflowDialogProps {
   readonly pollIntervalMs?: number
   /** Preselects a generation type when the dialog opens (e.g. a direct "工厂巡礼" menu entry). */
   readonly initialGenerationType?: ContentAssetGenerationType
+  /** Preselects the canonical product when opened from a product detail page. */
+  readonly initialProductId?: string
 }
 
 export function ContentAssetWorkflowDialog({
@@ -42,6 +44,7 @@ export function ContentAssetWorkflowDialog({
   port = defaultPort,
   pollIntervalMs = 2_000,
   initialGenerationType,
+  initialProductId,
 }: ContentAssetWorkflowDialogProps) {
   const [products, setProducts] = useState<readonly ProductView[]>([])
   const [productId, setProductId] = useState('')
@@ -74,9 +77,10 @@ export function ContentAssetWorkflowDialog({
     if (open && !wasOpenRef.current) {
       window.localStorage.removeItem(activeOperationStorageKey)
       setGenerationType(initialGenerationType ?? 'PRODUCT_MANUAL')
+      if (initialProductId) setProductId(initialProductId)
     }
     wasOpenRef.current = open
-  }, [open, initialGenerationType])
+  }, [open, initialGenerationType, initialProductId])
 
   // The generation request is anchored on a product and its PARSED files, so opening the
   // dialog loads the product list, and picking a product loads its files.
@@ -264,8 +268,13 @@ export function ContentAssetWorkflowDialog({
     ? missingPdfLabel(outputs.pdf)
     : ''
 
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && (presentation === 'COMPLETED' || presentation === 'FAILED')) reset()
+    onOpenChange(nextOpen)
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-4xl">
         <DialogHeader>
           <DialogTitle>生成内容资产</DialogTitle>

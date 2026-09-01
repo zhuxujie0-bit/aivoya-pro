@@ -3,9 +3,8 @@
  */
 import { motion } from 'framer-motion'
 import {
-  Archive, BadgeCheck, Clapperboard, Copy, Eye, FileText, Frame, Image as ImageIcon, Pencil, Play, ScanFace, Trash2,
+  Archive, BadgeCheck, Clapperboard, Eye, FileText, Frame, Image as ImageIcon, Play, RotateCcw, ScanFace,
 } from 'lucide-react'
-import { ASSET_DRAG_MIME } from './ProductFolders'
 import type { LucideIcon } from 'lucide-react'
 import { ChannelIcon } from '@/components/shared'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -19,6 +18,7 @@ const TYPE_ICON: Record<AssetType, LucideIcon> = {
   poster: Frame,
   video: Clapperboard,
   dh: ScanFace,
+  document: FileText,
 }
 
 const TYPE_TINT: Record<AssetType, string> = {
@@ -27,6 +27,7 @@ const TYPE_TINT: Record<AssetType, string> = {
   poster: 'bg-amber-100 text-amber-600',
   video: 'bg-[#BE4A38]/10 text-[#BE4A38]',
   dh: 'bg-[#946B2D]/10 text-[#946B2D]',
+  document: 'bg-pine-100 text-pine-700',
 }
 
 interface AssetCardProps {
@@ -35,26 +36,17 @@ interface AssetCardProps {
   selected: boolean
   onToggleSelect: (id: string) => void
   onPreview: (asset: ContentAsset) => void
-  onDelete: (asset: ContentAsset) => void
-  onCopy: (asset: ContentAsset) => void
   onArchive: (asset: ContentAsset) => void
+  onRestore?: (asset: ContentAsset) => void
 }
 
-export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, onDelete, onCopy, onArchive }: AssetCardProps) {
+export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, onArchive, onRestore }: AssetCardProps) {
   const TypeIcon = TYPE_ICON[asset.type]
 
   // 演示资产只在本地存在（服务端无记录），不可拖拽改归类。
   // 注意：HTML5 拖拽挂在普通 div 上——framer-motion 会拦截 motion 组件的 onDragStart。
-  const draggable = asset.topBadge !== '演示'
   return (
-    <div
-      draggable={draggable}
-      onDragStart={(e) => {
-        if (!draggable) return
-        e.dataTransfer.setData(ASSET_DRAG_MIME, asset.id)
-        e.dataTransfer.effectAllowed = 'move'
-      }}
-    >
+    <div>
     <motion.article
       layout="position"
       initial={{ opacity: 0, y: 16 }}
@@ -68,7 +60,7 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
       )}
     >
       {/* ================= 封面区 ================= */}
-      <div className={cn('relative overflow-hidden', asset.type === 'poster' && 'aspect-[4/5]', asset.type === 'video' && 'aspect-video', (asset.type === 'image' || asset.type === 'dh') && 'aspect-square', asset.type === 'copy' && 'h-[132px]')}>
+      <div className={cn('relative overflow-hidden', asset.type === 'poster' && 'aspect-[4/5]', asset.type === 'video' && 'aspect-video', (asset.type === 'image' || asset.type === 'dh') && 'aspect-square', (asset.type === 'copy' || asset.type === 'document') && 'h-[132px]')}>
         {asset.cover ? (
           <img
             src={asset.cover}
@@ -147,16 +139,18 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
           onClick={(e) => e.stopPropagation()}
         >
           {[
-            { icon: Eye, label: '预览', act: () => onPreview(asset), danger: false },
-            { icon: Pencil, label: '编辑', act: () => onPreview(asset), danger: false },
-            { icon: Copy, label: '复制', act: () => onCopy(asset), danger: false },
-            { icon: Archive, label: '归档', act: () => onArchive(asset), danger: false },
-            { icon: Trash2, label: '删除', act: () => onDelete(asset), danger: true },
+            { icon: Eye, label: '预览', act: () => onPreview(asset), danger: false, disabled: false },
+            asset.assetStatus === 'ARCHIVED'
+              ? asset.archiveRestoreKnown
+                ? { icon: RotateCcw, label: '恢复', act: () => onRestore?.(asset), danger: false, disabled: false }
+                : { icon: RotateCcw, label: '无法恢复', act: () => {}, danger: false, disabled: true }
+              : { icon: Archive, label: '归档', act: () => onArchive(asset), danger: false, disabled: false },
           ].map((a) => (
             <button
               key={a.label}
               type="button"
               onClick={a.act}
+              disabled={a.disabled}
               title={a.label}
               className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-md backdrop-blur-sm transition-colors duration-fast ${
                 a.danger
@@ -176,7 +170,7 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
           {asset.title}
         </h4>
         <div className="mt-1.5 flex items-center gap-1.5 text-caption text-sand-500">
-          <ChannelIcon channel={asset.channel} size={12} />
+          {asset.channel === 'general' ? <span>通用</span> : <ChannelIcon channel={asset.channel} size={12} />}
           <span>{asset.market}</span>
           <span className="text-sand-300">·</span>
           <span>{asset.language}</span>

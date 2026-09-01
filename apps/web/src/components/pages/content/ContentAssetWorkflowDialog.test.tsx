@@ -2,6 +2,7 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useState } from 'react'
 
 import { ContentAssetClientError } from '@/lib/content-assets/client'
 import type {
@@ -104,6 +105,23 @@ describe('ContentAssetWorkflowDialog', () => {
     expect((radio as HTMLInputElement).checked).toBe(true)
     const manualRadio = screen.getByRole('radio', { name: /产品手册/ })
     expect((manualRadio as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('preselects a canonical product when opened from its detail page', async () => {
+    vi.mocked(listProducts).mockResolvedValue({ items: [product()], nextCursor: null })
+    vi.mocked(listProductFiles).mockResolvedValue({
+      items: [productFile('parsed-file', 'parsed.pdf', 'PARSED')], nextCursor: null,
+    })
+
+    render(<ContentAssetWorkflowDialog
+      open
+      onOpenChange={() => {}}
+      port={new WorkflowFake([])}
+      initialProductId={productId}
+    />)
+
+    await waitFor(() => expect((screen.getByLabelText('产品') as HTMLSelectElement).value).toBe(productId))
+    expect(await screen.findByText('parsed.pdf')).toBeTruthy()
   })
 
   it('clears the old idempotency key when reopening with another generation type', async () => {
@@ -269,7 +287,24 @@ describe('ContentAssetWorkflowDialog', () => {
     unmount()
     expect(port.lastSignal?.aborted).toBe(true)
   })
+
+  it.each(['SUCCEEDED', 'DEAD'] as const)('clears a terminal %s job on close so reopen starts fresh', async (status) => {
+    localStorage.setItem('aivoya.content-asset.active-job', jobId)
+    const port = new WorkflowFake([status === 'SUCCEEDED' ? completedJob() : job('DEAD', { statusMessage: '生成失败' })])
+    render(<TerminalHarness port={port} />)
+    expect((await screen.findAllByText(status === 'SUCCEEDED' ? '内容资产已生成' : '生成失败')).length).toBeGreaterThan(0)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await user.click(screen.getByRole('button', { name: '重新打开' }))
+    expect(await screen.findByLabelText('产品')).toBeTruthy()
+    expect(localStorage.getItem('aivoya.content-asset.active-job')).toBeNull()
+  })
 })
+
+function TerminalHarness({ port }: { port: ContentAssetWorkflowPort }) {
+  const [open, setOpen] = useState(true)
+  return <><button type="button" onClick={() => setOpen(true)}>重新打开</button><ContentAssetWorkflowDialog open={open} onOpenChange={setOpen} port={port} pollIntervalMs={60_000} /></>
+}
 
 class WorkflowFake implements ContentAssetWorkflowPort {
   startCalls = 0

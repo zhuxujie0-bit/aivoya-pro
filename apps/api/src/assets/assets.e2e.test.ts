@@ -10,6 +10,7 @@ import cookieParser from 'cookie-parser'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { AuthLoginAbuseModule } from '../auth/auth-login-abuse.module.js'
 import { SessionService } from '../auth/session.service.js'
 import { RequestContextMiddleware } from '../common/request-context.middleware.js'
 import { AssetsModule } from './assets.module.js'
@@ -51,7 +52,9 @@ describe('asset folders and assets API', () => {
 
   beforeAll(async () => {
     admin = createDatabaseClient(getPostgres16Fixture().urls.admin)
-    const module = await Test.createTestingModule({ imports: [AssetsModule.register(config())] })
+    const module = await Test.createTestingModule({
+      imports: [AuthLoginAbuseModule.register(config()), AssetsModule.register(config())],
+    })
       .overrideProvider(OBJECT_STORAGE_PROVIDER)
       .useValue(storage)
       .compile()
@@ -207,11 +210,42 @@ describe('asset folders and assets API', () => {
     const archived = await request(app.getHttpServer()).delete(`/api/v1/assets/${text.body.id}`)
       .set('Cookie', owner.cookie).set('Idempotency-Key', 'archive-asset')
       .send({ version: 3 }).expect(200)
-    expect(archived.body).toMatchObject({ status: 'ARCHIVED', version: 4 })
+    expect(archived.body).toMatchObject({
+      status: 'ARCHIVED', version: 4, archivedFromStatus: 'APPROVED',
+      archivedAt: expect.any(String), archivedById: owner.actorId,
+    })
+    await request(app.getHttpServer()).get('/api/v1/assets?limit=100')
+      .set('Cookie', owner.cookie).expect(200)
+      .expect(({ body }) => expect(body.items.map((item: { id: string }) => item.id)).not.toContain(text.body.id))
+    await request(app.getHttpServer()).get('/api/v1/assets?status=ARCHIVED&limit=100')
+      .set('Cookie', owner.cookie).expect(200)
+      .expect(({ body }) => expect(body.items.map((item: { id: string }) => item.id)).toContain(text.body.id))
     await request(app.getHttpServer()).post(`/api/v1/assets/${text.body.id}/approve`)
       .set('Cookie', owner.cookie).set('Idempotency-Key', 'approve-archived')
       .send({ version: 4 }).expect(409)
       .expect(({ body }) => expect(body).toMatchObject({ code: 'ASSET_NOT_APPROVABLE' }))
+
+    const restored = await request(app.getHttpServer()).post(`/api/v1/assets/${text.body.id}/restore`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'restore-asset')
+      .send({ version: 4 }).expect(200)
+    expect(restored.body).toMatchObject({
+      status: 'APPROVED', version: 5, archivedAt: null, archivedById: null, archivedFromStatus: null,
+    })
+    await request(app.getHttpServer()).post(`/api/v1/assets/${text.body.id}/restore`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'restore-not-archived')
+      .send({ version: 5 }).expect(409)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'ASSET_NOT_ARCHIVED' }))
+
+    const legacy = await request(app.getHttpServer()).post('/api/v1/assets')
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'legacy-unknown-asset')
+      .send({ kind: 'COPY', title: 'Legacy unknown archive', body: 'Body' }).expect(201)
+    await admin.contentAsset.update({ where: { id: legacy.body.id }, data: {
+      status: 'ARCHIVED', archivedAt: new Date(), archivedById: owner.actorId, archivedFromStatus: null,
+    } })
+    await request(app.getHttpServer()).post(`/api/v1/assets/${legacy.body.id}/restore`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'legacy-unknown-restore')
+      .send({ version: legacy.body.version }).expect(409)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'ASSET_RESTORE_STATUS_UNKNOWN' }))
 
     await request(app.getHttpServer()).post('/api/v1/assets')
       .set('Cookie', outsider.cookie).set('Idempotency-Key', 'wrong-folder')

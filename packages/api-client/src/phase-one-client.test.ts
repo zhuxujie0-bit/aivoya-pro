@@ -209,6 +209,7 @@ describe('createPhaseOneClient', () => {
       width: null,
       height: null,
       generationRecordId: null,
+      generationTruth: null,
       createdAt: NOW,
     }
     const asset = { id: ID, folderId: null, productId: THIRD_ID, kind: 'COPY', status: 'DRAFT', version: 1, currentVersion: version, createdAt: NOW, updatedAt: NOW }
@@ -224,7 +225,8 @@ describe('createPhaseOneClient', () => {
       asset,
       { items: [version], nextCursor: null },
       asset,
-      { ...asset, status: 'ARCHIVED', version: 3 },
+      { ...asset, status: 'ARCHIVED', version: 3, archivedAt: NOW, archivedById: OTHER_ID, archivedFromStatus: 'APPROVED' },
+      { ...asset, status: 'APPROVED', version: 4 },
       { url: 'https://storage.test/download', expiresAt: NOW },
       { jobId: OTHER_ID, status: 'ACCEPTED' },
     ]
@@ -242,6 +244,7 @@ describe('createPhaseOneClient', () => {
     await client.assets.listVersions(ID, { limit: 10 })
     await client.assets.approve(ID, { version: 2 }, { idempotencyKey: 'asset-approve' })
     await client.assets.archive(ID, { version: 2 }, { idempotencyKey: 'asset-archive' })
+    await client.assets.restore(ID, { version: 3 }, { idempotencyKey: 'asset-restore' })
     await client.assets.download(ID)
     await client.generation.generateText({
       productId: THIRD_ID,
@@ -265,9 +268,13 @@ describe('createPhaseOneClient', () => {
       [`https://api.test/api/v1/assets/${ID}/versions?limit=10`, 'GET'],
       [`https://api.test/api/v1/assets/${ID}/approve`, 'POST'],
       [`https://api.test/api/v1/assets/${ID}`, 'DELETE'],
+      [`https://api.test/api/v1/assets/${ID}/restore`, 'POST'],
       [`https://api.test/api/v1/assets/${ID}/download`, 'GET'],
       ['https://api.test/api/v1/content/generate-text', 'POST'],
     ])
+    const restoreInit = fetchImpl.mock.calls[11]?.[1]
+    expect(JSON.parse(String(restoreInit?.body))).toEqual({ version: 3 })
+    expect(new Headers(restoreInit?.headers).get('Idempotency-Key')).toBe('asset-restore')
   })
 
   it('forwards abort and timeout controls through domain methods', async () => {
