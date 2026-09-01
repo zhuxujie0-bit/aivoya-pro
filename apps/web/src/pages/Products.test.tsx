@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useNavigate } from 'react-router'
 import type { ProductFileView, ProductView } from '@aivoya/contracts/products'
 import { addAnalyzedProduct } from '../lib/products/analyzed-store'
 
@@ -117,9 +117,68 @@ describe('canonical product library and generation entry', () => {
     expect(screen.queryByText('旧的本地分析产品')).toBeNull()
     expect(screen.queryByText('按角色生成价值主张')).toBeNull()
 
-    releaseProduct(json(product))
+    releaseProduct(json({ ...product, knowledgePointCount: 0 }))
     releaseFiles(json({ items: files, nextCursor: null }))
     expect(await screen.findByRole('heading', { name: product.name })).toBeTruthy()
+    expect(screen.getByText((_text, element) => element?.textContent === '2 份 canonical 资料 · 0 条知识点')).toBeTruthy()
+  })
+
+  it('does not let an earlier canonical request win after switching to another product', async () => {
+    const productAId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const productBId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const productA: ProductView = { ...product, id: productAId, name: 'canonical 产品 A', knowledgePointCount: 4 }
+    const productB: ProductView = { ...product, id: productBId, name: 'canonical 产品 B', knowledgePointCount: 7 }
+    const fileA: ProductFileView = { ...files[0]!, id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', productId: productAId }
+    const fileB: ProductFileView = { ...files[0]!, id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', productId: productBId }
+    let releaseAProduct!: (response: Response) => void
+    let releaseAFiles!: (response: Response) => void
+    let releaseBProduct!: (response: Response) => void
+    let releaseBFiles!: (response: Response) => void
+    const pending = {
+      [productAId]: {
+        product: new Promise<Response>((resolve) => { releaseAProduct = resolve }),
+        files: new Promise<Response>((resolve) => { releaseAFiles = resolve }),
+      },
+      [productBId]: {
+        product: new Promise<Response>((resolve) => { releaseBProduct = resolve }),
+        files: new Promise<Response>((resolve) => { releaseBFiles = resolve }),
+      },
+    }
+    addAnalyzedProduct({
+      id: productAId, productName: '本地 A 旧分析', confidence: 95, summary: '', knowledge: {
+        facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [],
+      }, knowledgeCount: 31, fileName: 'stale-a.pdf', analyzedAt: now,
+    })
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      const id = url.includes(productBId) ? productBId : productAId
+      return url.endsWith('/files?limit=100') ? pending[id].files : pending[id].product
+    }))
+
+    function SwitchToB() {
+      const navigate = useNavigate()
+      return <button type="button" onClick={() => navigate(`/products/${productBId}`)}>切换到 B</button>
+    }
+
+    render(
+      <MemoryRouter initialEntries={[`/products/${productAId}`]}>
+        <Routes><Route path="/products/:id" element={<><SwitchToB /><ProductDetail /></>} /></Routes>
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('正在读取 canonical 产品档案…')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '切换到 B' }))
+    expect(await screen.findByText('正在读取 canonical 产品档案…')).toBeTruthy()
+
+    releaseAProduct(json(productA))
+    releaseAFiles(json({ items: [fileA], nextCursor: null }))
+    await waitFor(() => expect(screen.getByText('正在读取 canonical 产品档案…')).toBeTruthy())
+    expect(screen.queryByRole('heading', { name: productA.name })).toBeNull()
+    expect(screen.queryByText('本地 A 旧分析')).toBeNull()
+
+    releaseBProduct(json(productB))
+    releaseBFiles(json({ items: [fileB], nextCursor: null }))
+    expect(await screen.findByRole('heading', { name: productB.name })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: productA.name })).toBeNull()
   })
 
   it('polls PROCESSING to PARSED and then enables generation', async () => {
