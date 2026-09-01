@@ -37,6 +37,15 @@ describe('LinkedIn collector App', () => {
     expect(screen.getByRole('heading', { name: 'AI 实时采集' })).toBeTruthy()
     expect(screen.queryByRole('heading', { name: '领英获客' })).toBeNull()
     expect(screen.getByLabelText('可见 LinkedIn 浏览器')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '找客户' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: '线索池' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: '领英' })).toHaveProperty('disabled', false)
+    expect(screen.getAllByTitle('集成后开放')).toHaveLength(6)
+    expect(screen.getByRole('status').textContent).toContain('0/0 位')
+    expect(screen.getByRole('contentinfo').textContent).toContain('位候选联系人')
+    expect(screen.getByRole('contentinfo').textContent).not.toMatch(/候选企业|家/u)
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    expect(screen.queryByRole('tab', { name: '公开页面' })).toBeNull()
 
     await user.click(screen.getByRole('button', { name: '采集结果' }))
     expect(screen.getByRole('heading', { name: '领英获客' })).toBeTruthy()
@@ -91,6 +100,7 @@ describe('LinkedIn collector App', () => {
     expect(screen.getByRole('button', { name: '开始搜索' })).toHaveProperty('disabled', true)
     expect(screen.queryByRole('button', { name: '汇入线索池' })).toBeNull()
     expect(screen.getByText('输入关键词，搜索领英上的潜在客户')).toBeTruthy()
+    expect(screen.getByText('AI 控制器接入后，采集到的联系人会显示在这里，并可继续汇入线索池。')).toBeTruthy()
   })
 
   it('结果页只映射真实记录，缺失字段显示破折号且操作始终禁用', async () => {

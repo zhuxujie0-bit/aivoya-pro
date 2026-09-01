@@ -41,7 +41,7 @@ export function CollectionResults({
           <thead><tr><th>姓名</th><th>职位</th><th>公司</th><th>地区</th><th>邮箱</th><th>操作</th></tr></thead>
           <tbody>{rows.map((row) => <tr key={row.recordId}><td><strong>{row.name}</strong></td><td>{row.title}</td><td>{row.company}</td><td>—</td><td>—</td><td><button type="button" className="li-import-btn" disabled>汇入线索池</button></td></tr>)}</tbody>
         </table>
-        {rows.length === 0 && <div className="li-empty"><span className="li-empty-icon"><Linkedin size={28} /></span><p>输入关键词，搜索领英上的潜在客户</p><small>接入本地领英助手后，将支持关键词 / 职位 / 地区组合搜索，结果可一键汇入线索池。</small></div>}
+        {rows.length === 0 && <div className="li-empty"><span className="li-empty-icon"><Linkedin size={28} /></span><p>输入关键词，搜索领英上的潜在客户</p><small>AI 控制器接入后，采集到的联系人会显示在这里，并可继续汇入线索池。</small></div>}
       </section>
     </div>
   </section>

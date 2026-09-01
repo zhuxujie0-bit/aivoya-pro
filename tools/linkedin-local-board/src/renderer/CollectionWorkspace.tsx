@@ -1,7 +1,6 @@
 import {
   Activity,
   ClipboardList,
-  Globe2,
   Linkedin,
   LockKeyhole,
   ShieldAlert,
@@ -97,20 +96,19 @@ export function CollectionWorkspace({
       <header className="browser-chrome">
         <div className="chrome-tabs" role="tablist" aria-label="浏览器标签">
           <span className="chrome-tab active" role="tab" aria-selected="true"><Linkedin size={13} /> LinkedIn</span>
-          <span className="chrome-tab" role="tab" aria-selected="false"><Globe2 size={13} /> 公开页面</span>
         </div>
         <div className="chrome-address"><LockKeyhole size={12} /><span className="address-dot idle" />{stringValue(browser.currentUrl) ?? '等待 AI 任务'}</div>
       </header>
       <div className={`automation-bar ${needsHuman ? 'needs-human' : ''}`} role="status" aria-live="polite">
         <span className={`auto-pulse ${needsHuman ? 'paused' : 'waiting'}`} />
         <span>{needsHuman ? '等待人工处理' : stringValue(job.status) === '等待任务' ? '等待 AI 任务' : 'AI 正在采集，浏览过程完全可见'}</span>
-        <div className="auto-progress"><div className="auto-progress-track"><i style={{ width: `${progress.percent}%` }} /></div><small>{progress.processed}/{numberValue(job.total)} 家</small></div>
+        <div className="auto-progress"><div className="auto-progress-track"><i style={{ width: `${progress.percent}%` }} /></div><small>{progress.processed}/{numberValue(job.total)} 位</small></div>
       </div>
       <div className="workspace-body">
         <div className="browser-native-slot" aria-label="可见 LinkedIn 浏览器" />
       </div>
       <footer className="result-tray">
-        <span>采集结果</span><strong>{recent.length}</strong><small>个候选企业</small>
+        <span>采集结果</span><strong>{recent.length}</strong><small>位候选联系人</small>
         <button type="button" onClick={onOpenResults}>采集结果</button>
       </footer>
     </section>
