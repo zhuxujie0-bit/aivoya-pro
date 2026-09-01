@@ -9,8 +9,21 @@ export const PORT = 3377;
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PUBLIC_DIR = join(ROOT, 'public');
 const DEFAULT_DATA_DIR = join(ROOT, 'data');
-const PRESENT_DISPLAY = '资料声明当前任职';
-const UNKNOWN_DISPLAY = '未知（证据不足，不代表否定）';
+const ALLOWED_FIELDS = new Set([
+  '联系人姓名',
+  '当前职位',
+  '所属公司',
+  'LinkedIn 主页',
+  '采集来源',
+  '采集时间',
+]);
+const FIELD_STATUSES = new Set([
+  '等待获取',
+  '正在获取',
+  '已获取',
+  '未获取',
+  '需要人工处理',
+]);
 
 const STATIC_FILES = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -62,69 +75,62 @@ function assertArray(value, label) {
   }
 }
 
-function assertPercent(value, label) {
-  if (!Number.isFinite(value) || value < 0 || value > 100) {
-    throw new TypeError(`${label} must be between 0 and 100`);
+function assertNullableString(value, label) {
+  if (value !== null && typeof value !== 'string') {
+    throw new TypeError(`${label} must be a string or null`);
   }
 }
 
-export function validateProjectState(project) {
-  assertObject(project, 'project state');
-  if (project.schemaVersion !== 1) {
-    throw new TypeError('project state schemaVersion must be 1');
+function assertCount(value, label) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(`${label} must be a non-negative integer`);
   }
-  assertString(project.projectName, 'projectName');
-  assertString(project.updatedAt, 'updatedAt');
-  assertPercent(project.overallProgress, 'overallProgress');
-  assertArray(project.milestones, 'milestones');
-  for (const milestone of project.milestones) {
-    assertObject(milestone, 'milestone');
-    assertString(milestone.id, 'milestone.id');
-    assertString(milestone.title, 'milestone.title');
-    assertString(milestone.status, 'milestone.status');
-    assertPercent(milestone.progress, 'milestone.progress');
-    assertString(milestone.note, 'milestone.note');
-  }
-  return project;
 }
 
 export function validateRuntimeSnapshot(runtime) {
   assertObject(runtime, 'runtime snapshot');
-  if (runtime.schemaVersion !== 1) {
-    throw new TypeError('runtime snapshot schemaVersion must be 1');
+  if (runtime.schemaVersion !== 2) {
+    throw new TypeError('runtime snapshot schemaVersion must be 2');
   }
-  for (const key of ['snapshotId', 'generatedAt', 'sourceMode', 'liveAccess']) {
-    assertString(runtime[key], key);
+  assertString(runtime.updatedAt, 'updatedAt');
+  assertObject(runtime.browser, 'browser');
+  assertString(runtime.browser.status, 'browser.status');
+  assertNullableString(runtime.browser.currentUrl, 'browser.currentUrl');
+  assertString(runtime.browser.aiStatus, 'browser.aiStatus');
+  if (typeof runtime.browser.needsHuman !== 'boolean') {
+    throw new TypeError('browser.needsHuman must be a boolean');
   }
-  for (const key of ['connections', 'tasks', 'evidence', 'events']) {
-    assertArray(runtime[key], key);
+  assertObject(runtime.job, 'job');
+  assertString(runtime.job.status, 'job.status');
+  assertNullableString(runtime.job.currentName, 'job.currentName');
+  assertString(runtime.job.currentAction, 'job.currentAction');
+  for (const key of ['total', 'completed', 'failed', 'needsHuman']) {
+    assertCount(runtime.job[key], `job.${key}`);
   }
 
-  for (const task of runtime.tasks) {
-    assertObject(task, 'task');
-    for (const key of ['id', 'title', 'target', 'status', 'stage']) {
-      assertString(task[key], `task.${key}`);
-    }
-    assertObject(task.result, 'task.result');
-    assertString(task.result.summary, 'task.result.summary');
-    assertString(task.result.confidence, 'task.result.confidence');
-    assertArray(task.evidenceIds, 'task.evidenceIds');
-
-    if (task.employmentClaim !== undefined) {
-      assertObject(task.employmentClaim, 'task.employmentClaim');
-      const { state, display } = task.employmentClaim;
-      if (state === 'PRESENT' && display !== PRESENT_DISPLAY) {
-        throw new TypeError('PRESENT must display exactly “资料声明当前任职”');
+  if (runtime.currentRecord !== null) {
+    assertObject(runtime.currentRecord, 'currentRecord');
+    assertString(runtime.currentRecord.recordId, 'currentRecord.recordId');
+    assertArray(runtime.currentRecord.fields, 'currentRecord.fields');
+    const seen = new Set();
+    for (const field of runtime.currentRecord.fields) {
+      assertObject(field, 'field');
+      assertString(field.name, 'field.name');
+      if (!ALLOWED_FIELDS.has(field.name)) {
+        throw new TypeError(`不支持的采集字段：${field.name}`);
       }
-      if (state === 'UNKNOWN' && display !== UNKNOWN_DISPLAY) {
-        throw new TypeError('UNKNOWN must remain evidence-insufficient, never false');
+      if (seen.has(field.name)) {
+        throw new TypeError(`重复的采集字段：${field.name}`);
       }
-      if (!['PRESENT', 'UNKNOWN', 'NOT_PRESENT'].includes(state)) {
-        throw new TypeError('employmentClaim.state is unsupported');
+      seen.add(field.name);
+      if (!FIELD_STATUSES.has(field.status)) {
+        throw new TypeError(`不支持的字段状态：${field.status}`);
       }
-      assertString(display, 'employmentClaim.display');
+      assertNullableString(field.value, 'field.value');
+      assertNullableString(field.evidence, 'field.evidence');
     }
   }
+  assertArray(runtime.recentResults, 'recentResults');
   return runtime;
 }
 
@@ -144,20 +150,14 @@ async function readJson(pathname) {
 }
 
 export async function loadBoardState(dataDir = DEFAULT_DATA_DIR) {
-  const [project, runtime] = await Promise.all([
-    readJson(join(dataDir, 'project-state.json')),
-    readJson(join(dataDir, 'runtime-snapshot.json')),
-  ]);
-  validateProjectState(project);
+  const runtime = await readJson(join(dataDir, 'runtime-snapshot.json'));
   validateRuntimeSnapshot(runtime);
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     truth: {
-      unknownMeaning: 'UNKNOWN ≠ FALSE',
-      presentMeaning: PRESENT_DISPLAY,
-      networkBoundary: '看板仅读取本地 JSON；不访问 LinkedIn，不读取 .env，不调用外部服务。',
+      unknownMeaning: '证据不足不代表否定',
+      storageBoundary: '密码、Cookie 和验证码不会进入看板数据',
     },
-    project,
     runtime,
   };
 }
