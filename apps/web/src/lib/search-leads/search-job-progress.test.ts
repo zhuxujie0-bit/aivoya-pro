@@ -54,4 +54,21 @@ describe("liveSearchProgressView", () => {
       detail: "正在并行搜索数据源 · Outscraper 搜索中",
     })
   })
+
+  it("uses a provider-neutral label for customs-data progress", () => {
+    const view = liveSearchProgressView({
+      phase: "discovering",
+      discovered: 8,
+      unique: 7,
+      processed: 0,
+      target: 20,
+      estimatedRemainingSeconds: 18,
+      updatedAt: "2026-08-24T09:00:00.000Z",
+      providers: [{ providerId: "importyeti", status: "running", raw: 8, unique: 7 }],
+    }, new Date("2026-08-24T09:00:02.000Z"))
+
+    expect(view.secondary).toBe("预计剩余 ~00:16")
+    expect(view.detail).toBe("正在并行搜索数据源 · 海关数据 搜索中")
+    expect(JSON.stringify(view)).not.toContain("ImportYeti")
+  })
 })

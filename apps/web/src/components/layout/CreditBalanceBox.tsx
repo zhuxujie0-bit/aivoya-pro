@@ -9,7 +9,7 @@ interface CreditBalanceBoxProps {
 }
 
 const PROVIDERS: ReadonlyArray<{ key: keyof ProviderCreditsDto; label: string }> = [
-  { key: 'importyeti', label: 'ImportYeti' },
+  { key: 'importyeti', label: '海关数据' },
   { key: 'outscraper', label: 'Outscraper' },
   { key: 'apollo', label: 'Apollo' },
   { key: 'openai', label: 'OpenAI' },
@@ -64,7 +64,7 @@ export function CreditBalanceBox({ collapsed }: CreditBalanceBoxProps) {
 
   if (collapsed) {
     const iy = credits?.importyeti
-    const title = iy && iy.kind === 'balance' ? `ImportYeti 余额 ${iy.value.toFixed(1)}（点击刷新全部）` : '额度余额（点击刷新）'
+    const title = iy && iy.kind === 'balance' ? `海关数据余额 ${iy.value.toFixed(1)}（点击刷新全部）` : '额度余额（点击刷新）'
     return (
       <button
         type="button"
@@ -87,7 +87,7 @@ export function CreditBalanceBox({ collapsed }: CreditBalanceBoxProps) {
           onClick={() => void load(true)}
           disabled={refreshing}
           aria-label="刷新余额"
-          title="刷新余额（ImportYeti 约 0.1 积分，其余免费）"
+          title="刷新余额（海关数据约 0.1 积分，其余免费）"
           className="shrink-0 rounded p-0.5 text-[#5F7A6D] transition-colors duration-fast hover:bg-white/[0.05] hover:text-[#E9F0EA] disabled:opacity-50"
         >
           <RefreshCw size={12} className={cn(refreshing && 'animate-spin')} />

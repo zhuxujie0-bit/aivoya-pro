@@ -16,7 +16,7 @@ describe("ImportYetiCompanyProfile", () => {
     const user = userEvent.setup()
     const fetchSpy = vi.spyOn(globalThis, "fetch")
 
-    render(
+    const { container } = render(
       <ImportYetiCompanyProfile
         detail={detail}
         cacheState="durable_hit"
@@ -33,6 +33,8 @@ describe("ImportYetiCompanyProfile", () => {
     expect(screen.getByText("以替代供应、交期稳定和样品验证切入。")).toBeTruthy()
     expect(screen.queryByText("Yokohama OHT")).toBeNull()
     expect(screen.getByText(/缓存读取不消耗 credits/)).toBeTruthy()
+    expect(screen.getByRole("article", { name: "海关企业档案" })).toBeTruthy()
+    expect(container.textContent).not.toContain("ImportYeti")
 
     await user.click(screen.getByRole("button", { name: /展开原始海关数据/ }))
     expect(screen.getByText("69,664")).toBeTruthy()

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
   Building2, Clipboard, Database, ExternalLink, Facebook, FileSearch, Globe, Instagram, Lightbulb, Linkedin,
-  Mail, MailCheck, Music2, Search, Send, ShieldCheck, Twitter, Users, Youtube, type LucideIcon,
+  Mail, MailCheck, Music2, Phone, Search, Send, ShieldCheck, Twitter, Users, Youtube, type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Customer } from '@/data/mock'
@@ -97,13 +97,24 @@ export function CompanyDrawer({
   const [dbSocials, setDbSocials] = useState<CompanySocialLinksDto | null>(null)
   const profile = customer ? profiles[customer.id] : null
   const dossier = customer ? dossiers?.[customer.id] : undefined
-  const websiteUrl = profile ? normalizeExternalUrl(profile.website) : null
+  const tradeContacts = tradeDetail?.detail?.profile.contacts
+  const displayWebsite = firstUsableValue(
+    profile?.website,
+    tradeContacts?.website,
+    ...((tradeContacts?.otherWebsites ?? []).map((entry) => entry.website)),
+  )
+  const displayAddress = firstUsableValue(profile?.city, tradeContacts?.addressPlain, tradeContacts?.address)
+  const displayPhone = firstUsableValue(
+    ...(profile?.contacts.map((contact) => contact.phone) ?? []),
+    tradeContacts?.phoneNumber,
+  )
+  const websiteUrl = normalizeExternalUrl(displayWebsite ?? '')
   const linkedinContact = profile?.contacts.find((c) => c.channel === 'linkedin')
   const linkedinContactUrl = linkedinContact ? extractLinkedInUrl(linkedinContact.value) : null
   const tradeSlug = profile?.importYetiSlug
   // Newly-enriched links override the profile's; DB socials (authoritative) sit in between.
   const mergedSocials = { ...profile?.socials, ...(dbSocials ?? {}), ...(enrichedSocials ?? {}) } as CompanySocialLinksDto
-  const socialDomain = profile ? (normalizeExternalUrl(profile.website) ? new URL(normalizeExternalUrl(profile.website)!).hostname.replace(/^www\./, '') : '') : ''
+  const socialDomain = websiteUrl ? new URL(websiteUrl).hostname.replace(/^www\./, '') : ''
 
   // Reset per-open enrichment state when switching companies.
   useEffect(() => {
@@ -157,11 +168,11 @@ export function CompanyDrawer({
       const detail = await refreshTradeDetail(tradeSlug, idempotencyKey)
       setTradeDetail(detail)
       setTradeDetailState(detail ? 'done' : 'error')
-      if (detail) toast.success('ImportYeti 数据已刷新')
-      else toast.error('ImportYeti 数据刷新失败，请稍后重试')
+      if (detail) toast.success('海关数据已刷新')
+      else toast.error('海关数据刷新失败，请稍后重试')
     } catch {
       setTradeDetailState('error')
-      toast.error('ImportYeti 数据刷新失败，请稍后重试')
+      toast.error('海关数据刷新失败，请稍后重试')
     } finally {
       refreshIdempotencyKeyRef.current = null
       setRefreshingTradeDetail(false)
@@ -428,17 +439,23 @@ export function CompanyDrawer({
                         aria-label={`访问 ${customer.company} 官网`}
                         className="inline-flex items-center gap-1 rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
                       >
-                        {profile.website}
+                        {displayWebsite}
                         <ExternalLink size={10} />
                       </a>
                     ) : (
-                      <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{profile.website}</span>
+                      <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{displayWebsite ?? profile.website}</span>
                     )}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <Building2 size={13} className="text-sand-400" />
-                    {profile.city}
+                    {displayAddress ?? profile.city}
                   </span>
+                  {displayPhone && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Phone size={13} className="text-sand-400" />
+                      <span className="font-mono text-sand-800">{displayPhone}</span>
+                    </span>
+                  )}
                   <span className="inline-flex items-center gap-1.5">
                     <Users size={13} className="text-sand-400" />
                     员工 <span className="font-mono text-sand-800">{profile.employees}</span>
@@ -490,7 +507,7 @@ export function CompanyDrawer({
               <motion.div custom={2} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
                 <SectionCard
                   title="供应链与采购时效"
-                  description="ImportYeti 海关深度数据 · 打开时仅读取缓存"
+                  description="海关深度数据 · 打开时优先读取缓存"
                   actions={refreshTradeDetail ? (
                     <Button
                       type="button"
@@ -500,7 +517,7 @@ export function CompanyDrawer({
                       onClick={() => setRefreshConfirmationOpen(true)}
                       className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
                     >
-                      {refreshingTradeDetail ? '刷新中...' : '刷新 ImportYeti 数据'}
+                      {refreshingTradeDetail ? '刷新中...' : '刷新海关数据'}
                     </Button>
                   ) : undefined}
                   contentClassName="p-4"
@@ -874,7 +891,7 @@ export function CompanyDrawer({
       <AlertDialog open={refreshConfirmationOpen} onOpenChange={setRefreshConfirmationOpen}>
         <AlertDialogContent className="rounded-xl sm:max-w-[460px]">
           <AlertDialogHeader>
-            <AlertDialogTitle>刷新 ImportYeti 数据？</AlertDialogTitle>
+            <AlertDialogTitle>刷新海关数据？</AlertDialogTitle>
             <AlertDialogDescription>
               此操作会消耗 1 个公司档案 credit 并请求最新数据；重新打开已缓存的档案不会消耗 credit。
             </AlertDialogDescription>
@@ -893,4 +910,14 @@ export function CompanyDrawer({
       </AlertDialog>
     </>
   )
+}
+
+function firstUsableValue(...values: Array<string | undefined>): string | undefined {
+  return values.find((value) => value !== undefined && !isPlaceholderValue(value))?.trim()
+}
+
+function isPlaceholderValue(value: string): boolean {
+  const normalized = value.trim().toLowerCase()
+  if (!normalized || normalized === '-' || normalized === '—') return true
+  return /待(确认|补全|核验|公开网页核验)|未知|未收录|not available|unknown/u.test(normalized)
 }

@@ -27,7 +27,7 @@ export function ImportYetiCompanyProfile({
   const summary = profile.shipmentSummary
 
   return (
-    <article className="space-y-4" aria-label="ImportYeti 企业档案">
+    <article className="space-y-4" aria-label="海关企业档案">
       {detail.salesBrief && <SalesBrief brief={detail.salesBrief} />}
 
       <CollapsibleSection label="原始海关数据">

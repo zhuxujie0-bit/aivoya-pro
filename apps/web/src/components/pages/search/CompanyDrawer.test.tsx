@@ -37,7 +37,7 @@ describe("CompanyDrawer", () => {
     expect(link.getAttribute("target")).toBe("_blank")
   })
 
-  it("cache-loads and renders the complete ImportYeti profile when opened", async () => {
+  it("cache-loads complete customs intelligence without exposing the provider name", async () => {
     const user = userEvent.setup()
     const loadTradeDetail = vi.fn(async () => tradeDetail)
 
@@ -55,9 +55,62 @@ describe("CompanyDrawer", () => {
 
     await waitFor(() => expect(loadTradeDetail).toHaveBeenCalledTimes(1))
     expect(loadTradeDetail).toHaveBeenCalledWith("acme-hvac-supply")
-    expect(await screen.findByRole("article", { name: "ImportYeti 企业档案" })).toBeTruthy()
+    expect(await screen.findByRole("article", { name: "海关企业档案" })).toBeTruthy()
+    expect(document.body.textContent).not.toContain("ImportYeti")
     await user.click(screen.getByRole("button", { name: /展开原始海关数据/ }))
     expect(screen.getByText("Acme overseas purchasing address")).toBeTruthy()
+  })
+
+  it("fills missing website, address, and phone in the drawer from customs intelligence", async () => {
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{
+            [customer.id]: {
+              ...profile,
+              website: "官网待确认",
+              city: "地址待确认",
+              contacts: profile.contacts.map((contact) => ({
+                name: contact.name,
+                title: contact.title,
+                channel: contact.channel,
+                value: contact.value,
+                verified: contact.verified,
+              })),
+            },
+          }}
+          loadTradeDetail={async () => tradeDetail}
+        />
+      </MemoryRouter>,
+    )
+
+    const website = await screen.findByRole("link", { name: "访问 Acme HVAC Supply 官网" })
+    expect(website.getAttribute("href")).toBe("https://customs-acme.example")
+    expect(screen.getByText("Acme standardized purchasing address")).toBeTruthy()
+    expect(screen.getByText("+1 781 555 0100")).toBeTruthy()
+    expect(document.body.textContent).not.toContain("ImportYeti")
+  })
+
+  it("keeps existing lead website and address ahead of customs fallbacks", async () => {
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{ [customer.id]: profile }}
+          loadTradeDetail={async () => tradeDetail}
+        />
+      </MemoryRouter>,
+    )
+
+    await screen.findByRole("article", { name: "海关企业档案" })
+    expect(screen.getByRole("link", { name: "访问 Acme HVAC Supply 官网" }).getAttribute("href"))
+      .toBe("https://acmehvacsupply.example")
+    expect(screen.getByText("New York, United States")).toBeTruthy()
   })
 
   it("only refreshes after paid-refresh confirmation with one idempotency key", async () => {
@@ -81,11 +134,11 @@ describe("CompanyDrawer", () => {
     await waitFor(() => expect(loadTradeDetail).toHaveBeenCalledTimes(1))
     expect(refreshTradeDetail).not.toHaveBeenCalled()
 
-    await user.click(screen.getByRole("button", { name: "刷新 ImportYeti 数据" }))
+    await user.click(screen.getByRole("button", { name: "刷新海关数据" }))
     await user.click(screen.getByRole("button", { name: "取消" }))
     expect(refreshTradeDetail).not.toHaveBeenCalled()
 
-    await user.click(screen.getByRole("button", { name: "刷新 ImportYeti 数据" }))
+    await user.click(screen.getByRole("button", { name: "刷新海关数据" }))
     await user.click(screen.getByRole("button", { name: "确认消耗 1 credit 并刷新" }))
 
     await waitFor(() => expect(refreshTradeDetail).toHaveBeenCalledTimes(1))
@@ -129,6 +182,9 @@ const tradeDetail: CompanyTradeDetailEnvelopeDto = {
     profile: {
       contacts: {
         address: "Acme overseas purchasing address",
+        addressPlain: "Acme standardized purchasing address",
+        website: "customs-acme.example",
+        phoneNumber: "+1 781 555 0100",
         otherWebsites: [],
         otherAddresses: [],
       },
