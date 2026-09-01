@@ -606,6 +606,9 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
           const merged = {
             ...existing,
             ...input,
+            // Ownership only backfills, never overwrites (mirrors the Prisma repository): the
+            // desktop sync re-upserts every 30s and must not undo a manual reassignment.
+            ownerMemberId: existing.ownerMemberId ?? input.ownerMemberId,
             sourceIds: uniqueStrings([...existing.sourceIds, ...input.sourceIds]),
             evidenceIds: uniqueStrings([...existing.evidenceIds, ...input.evidenceIds]),
             updatedAt: isoNow(),

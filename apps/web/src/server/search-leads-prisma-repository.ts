@@ -157,6 +157,11 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
           where: { tenantId, id: existing.id },
           data: {
             ...leadData(input),
+            // Ownership only backfills a NULL, never overwrites: desktop sync re-upserts every 30s,
+            // and a manual reassignment must not be flipped back to the original importer.
+            ...(existing.ownerMemberId == null && input.ownerMemberId
+              ? { ownerMemberId: input.ownerMemberId }
+              : {}),
             sourceIds: json(uniqueStrings([...stringArray(existing.sourceIds), ...input.sourceIds])),
             evidenceIds: json(uniqueStrings([...stringArray(existing.evidenceIds), ...input.evidenceIds])),
           },
@@ -165,7 +170,13 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
         return { lead: toLeadRecord(updated), duplicate: true }
       }
       const row = await client.lead.create({
-        data: { id: `lead-${randomUUID()}`, tenantId, dedupKey, ...leadData(input) },
+        data: {
+          id: `lead-${randomUUID()}`,
+          tenantId,
+          dedupKey,
+          ...leadData(input),
+          ownerMemberId: input.ownerMemberId ?? null,
+        },
       })
       return { lead: toLeadRecord(row), duplicate: false }
     },
