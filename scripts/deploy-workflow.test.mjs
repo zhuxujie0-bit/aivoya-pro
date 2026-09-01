@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { parse } from 'yaml'
+import { z } from 'zod'
 
 const source = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8')
 const workflow = parse(source)
@@ -111,6 +112,25 @@ test('quota provisioning has an explicit event, ref, and input guard before SSH 
   assert.match(run, /CONTENT_QUOTA_TENANT_SLUG.*[a-z0-9]/su)
   assert.match(run, /CONTENT_QUOTA_REQUEST_ID.*UUID|UUID.*CONTENT_QUOTA_REQUEST_ID/su)
   assert.match(run, /push/su)
+})
+
+test('quota UUID guard matches the database CLI UUID contract', () => {
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  const uuidSource = deployment.run.match(/UUID_RE='([^']+)'/u)?.[1]
+  assert.ok(uuidSource)
+  const workflowUuid = new RegExp(uuidSource)
+  const cases = [
+    ['00000000-0000-4000-8000-000000000000', true],
+    ['00000000-0000-9000-8000-000000000000', false],
+    ['00000000-0000-4000-7000-000000000000', false],
+    ['00000000-0000-0000-0000-000000000000', true],
+    ['ffffffff-ffff-ffff-ffff-ffffffffffff', true],
+    ['FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF', false],
+  ]
+  for (const [value, expected] of cases) {
+    assert.equal(workflowUuid.test(value), expected, `workflow UUID result for ${value}`)
+    assert.equal(z.string().uuid().safeParse(value).success, expected, `Zod UUID result for ${value}`)
+  }
 })
 
 test('quota inputs stay in Deploy step env and never interpolate directly into a run expression', () => {
