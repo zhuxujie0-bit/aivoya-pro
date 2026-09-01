@@ -714,6 +714,159 @@ describe("Task 3 search and leads API", () => {
     })
   })
 
+  it("uses ImportYeti company_link when key is a human-readable company name", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        data: [{
+          key: "Goodyear Tire & Rubber",
+          company_link: "/company/goodyear-tire-rubber",
+          company_country: "United States",
+        }],
+      },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      env: {
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+      },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "importyeti-company-link" },
+      body: JSON.stringify({
+        query: "tire distributor",
+        limit: 3,
+        country: "United States",
+        detailLevel: "discovery",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    expect(body.results[0].company).toMatchObject({
+      name: "Goodyear Tire & Rubber",
+      importYetiSlug: "goodyear-tire-rubber",
+    })
+  })
+
+  it("derives an ImportYeti slug from the display name instead of an internal key", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        data: [{
+          key: "12345",
+          title: "Enercon Technologies",
+          company_country: "United States",
+        }],
+      },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      env: {
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+      },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "importyeti-name-fallback" },
+      body: JSON.stringify({
+        query: "wind tower lifting equipment importers",
+        limit: 3,
+        country: "United States",
+        detailLevel: "discovery",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    expect(body.results[0].company).toMatchObject({
+      name: "Enercon Technologies",
+      importYetiSlug: "enercon-technologies",
+    })
+  })
+
+  it("prefers an explicit ImportYeti slug over a conflicting company link", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        data: [{
+          title: "Acme Imports",
+          import_yeti_slug: "acme-imports-canonical",
+          company_link: "/company/acme-imports-stale",
+        }],
+      },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      env: {
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+      },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "importyeti-explicit-slug" },
+      body: JSON.stringify({
+        query: "industrial importers",
+        limit: 3,
+        country: "United States",
+        detailLevel: "discovery",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    expect(body.results[0].company).toMatchObject({
+      name: "Acme Imports",
+      importYetiSlug: "acme-imports-canonical",
+    })
+  })
+
+  it("caps paid ImportYeti discovery at three companies", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        data: [
+          { key: "buyer-one", title: "Buyer One" },
+          { key: "buyer-two", title: "Buyer Two" },
+          { key: "buyer-three", title: "Buyer Three" },
+          { key: "buyer-four", title: "Buyer Four" },
+        ],
+      },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      env: {
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery/us-import/companies?page_size=99",
+      },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "importyeti-three-company-cap" },
+      body: JSON.stringify({
+        query: "tire distributor",
+        limit: 1000,
+        country: "United States",
+        detailLevel: "discovery",
+      }),
+    }), context)
+    const body = await readJson(response)
+    const importYetiUrl = new URL(String(fetchSpy.mock.calls[0]?.[0]))
+
+    expect(response.status).toBe(201)
+    expect(importYetiUrl.searchParams.get("page_size")).toBe("3")
+    expect(body.results).toHaveLength(3)
+
+    const usageResponse = await handleSearchLeadsApiRequest(apiRequest("/api/v1/provider-usage"), context)
+    const usageBody = await readJson(usageResponse)
+    expect(usageBody.summary).toMatchObject({ credits: 1 })
+  })
+
   it("runs Apollo company discovery and Outscraper in parallel by default, merges + dedupes by domain, and does not call ImportYeti", async () => {
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)

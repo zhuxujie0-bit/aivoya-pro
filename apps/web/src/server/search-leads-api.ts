@@ -35,6 +35,7 @@ export type SearchLeadsFetch = (input: RequestInfo | URL, init?: RequestInit) =>
 
 const SEARCH_CACHE_VERSION = "task3-provider-chain-v4-enriched"
 const MANUAL_CUSTOMER_LICENSE = "User provided business contact; tenant is responsible for source permission."
+const IMPORTYETI_DISCOVERY_RESULT_CAP = 3
 
 export interface SearchLeadsServerContext {
   actor: RequestActor
@@ -1858,7 +1859,8 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
 
       const baseUrl = cleanString(context.env.IMPORTYETI_BASE_URL) || "https://data.importyeti.com"
       const url = new URL(cleanString(context.env.IMPORTYETI_SEARCH_URL) || `${baseUrl.replace(/\/+$/, "")}/v1.0/powerquery/us-import/companies`)
-      setSearchParamIfMissing(url, "page_size", String(clampInt(input.limit, 1, 100)))
+      const resultLimit = Math.min(clampInt(input.limit, 1, 100), IMPORTYETI_DISCOVERY_RESULT_CAP)
+      url.searchParams.set("page_size", String(resultLimit))
       setSearchParamIfMissing(url, "offset", "0")
       setSearchParamIfMissing(url, "product_description", buildTradeProductQuery(input))
       setSearchParamIfMissing(url, "supplier_country", "China")
@@ -1887,7 +1889,7 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
       }
       const creditCost = numberValue(context.env.IMPORTYETI_SEARCH_CREDIT_COST) ?? 1
       return {
-        companies: normalizeImportYetiCompanies(payload, input).slice(0, input.limit),
+        companies: normalizeImportYetiCompanies(payload, input).slice(0, resultLimit),
         source,
         usage: usageEntry({
           providerId: "importyeti",
@@ -1896,7 +1898,7 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
           totalCallCount: 1,
           newCallCount: 1,
           cachedCallCount: 0,
-          credits: Math.max(creditCost, Math.ceil(input.limit / 10) * creditCost),
+          credits: Math.max(creditCost, Math.ceil(resultLimit / 10) * creditCost),
           requestId,
           searchJobId: jobId,
           now: context.now(),
@@ -3824,10 +3826,37 @@ function mergeCompanyCandidate(primary: CompanyCandidate, verification: CompanyC
 }
 
 function resolveImportYetiSlug(row: Record<string, unknown>): string | undefined {
-  return normalizeImportYetiSlug(
-    firstString(row, ["importYetiSlug", "import_yeti_slug", "company_slug", "slug", "key", "company_key"]) ||
+  const explicitSlug = normalizeImportYetiSlug(
+    firstString(row, ["importYetiSlug", "import_yeti_slug", "company_slug", "slug", "company_key"]),
+  )
+  if (explicitSlug) return explicitSlug
+
+  const linkedSlug = normalizeImportYetiSlug(
     firstString(row, ["company_link", "company_url", "url", "link", "href"]),
   )
+  if (linkedSlug) return linkedSlug
+
+  // PowerQuery's live faceted shape can expose only a human-readable company key. ImportYeti's
+  // detail route uses the corresponding URL slug, so preserve the connection for those rows.
+  return slugifyImportYetiCompanyName(firstString(row, [
+    "title",
+    "company_name",
+    "consignee_name",
+    "buyer_name",
+    "importer_name",
+    "name",
+    "key",
+  ]))
+}
+
+function slugifyImportYetiCompanyName(value: string | undefined): string | undefined {
+  const slug = cleanString(value)
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+  return slug && /[a-z]/.test(slug) ? slug : undefined
 }
 
 function normalizeImportYetiSlug(value: string | undefined): string | undefined {
