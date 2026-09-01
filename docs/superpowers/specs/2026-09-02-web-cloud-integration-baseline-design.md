@@ -1,7 +1,7 @@
 # Aivoya Web 云端统一集成基线设计
 
 **日期：** 2026-09-02
-**状态：** 待 owner 书面复核
+**状态：** Owner 已批准，进入实施
 **决策 owner：** 铭哥
 **实现范围：** Web、Canonical API/Worker/PostgreSQL、GitHub integration branch 与 production
 **明确排除：** Desktop 客户端、Local Forge、默认分支合并
