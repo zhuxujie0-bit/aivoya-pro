@@ -22,8 +22,7 @@ export function App({ initialState }: AppProps) {
   }, [])
 
   function navigate(nextView: LinkedInView) {
-    setView(nextView)
-    window.history.replaceState({}, '', `#${nextView}`)
+    if (view !== nextView) window.location.hash = `#${nextView}`
   }
 
   return <main className={`app-shell ${view === 'results' ? 'results-view' : ''}`}>

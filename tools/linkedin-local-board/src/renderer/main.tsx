@@ -1,15 +1,21 @@
 import { createRoot } from 'react-dom/client'
 
+import { App } from './App'
 import { useBoardState } from './board-state'
 import './styles.css'
 
-function BoardRenderer() {
-  const { connection } = useBoardState()
-  return <main aria-live="polite">{connection === 'error' ? '状态读取失败' : '正在连接本地看板'}</main>
+export function BoardRenderer() {
+  const { state, connection } = useBoardState()
+  if (!state) {
+    return <main aria-live="polite">{connection === 'error' ? '状态读取失败，正在重试' : '正在连接本地状态'}</main>
+  }
+  return <App initialState={state} />
 }
 
-const root = document.querySelector('#root')
+export function mountRenderer(root: HTMLElement) {
+  createRoot(root).render(<BoardRenderer />)
+}
 
-if (!root) throw new Error('找不到 renderer 根节点')
+const root = document.querySelector<HTMLElement>('#root')
 
-createRoot(root).render(<BoardRenderer />)
+if (root) mountRenderer(root)

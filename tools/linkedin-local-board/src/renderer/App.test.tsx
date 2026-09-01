@@ -62,6 +62,23 @@ describe('LinkedIn collector App', () => {
     expect(screen.getByRole('heading', { name: 'AI 实时采集' })).toBeTruthy()
   })
 
+  it('点击进入结果后，浏览器后退和前进使用真实 history 恢复视图', async () => {
+    const user = userEvent.setup()
+    render(<App initialState={emptyBoardState} />)
+
+    await user.click(screen.getByRole('button', { name: '采集结果' }))
+    expect(window.location.hash).toBe('#results')
+    expect(screen.getByRole('heading', { name: '领英获客' })).toBeTruthy()
+
+    window.history.back()
+    await screen.findByRole('heading', { name: 'AI 实时采集' })
+    expect(window.location.hash).toBe('#collector')
+
+    window.history.forward()
+    await screen.findByRole('heading', { name: '领英获客' })
+    expect(window.location.hash).toBe('#results')
+  })
+
   it('空状态不出现模拟人物、证据或虚假连接状态', async () => {
     const user = userEvent.setup()
     render(<App initialState={emptyBoardState} />)
@@ -74,5 +91,28 @@ describe('LinkedIn collector App', () => {
     expect(screen.getByRole('button', { name: '开始搜索' })).toHaveProperty('disabled', true)
     expect(screen.queryByRole('button', { name: '汇入线索池' })).toBeNull()
     expect(screen.getByText('输入关键词，搜索领英上的潜在客户')).toBeTruthy()
+  })
+
+  it('结果页只映射真实记录，缺失字段显示破折号且操作始终禁用', async () => {
+    const user = userEvent.setup()
+    const stateWithResult = {
+      runtime: {
+        ...emptyBoardState.runtime,
+        recentResults: [{
+          recordId: 'record-1', fullName: '真实联系人', title: '采购经理', companyName: '真实公司',
+          linkedinUrl: 'https://www.linkedin.com/in/real', sourceUrl: 'https://www.linkedin.com/in/real',
+          collectedAt: '2026-09-01T00:00:00.000Z', status: '已获取',
+        }],
+      },
+    } as unknown as BoardState
+    render(<App initialState={stateWithResult} />)
+    await user.click(screen.getByRole('button', { name: '采集结果' }))
+
+    expect(screen.getByText('真实联系人')).toBeTruthy()
+    expect(screen.getByText('采购经理')).toBeTruthy()
+    expect(screen.getByText('真实公司')).toBeTruthy()
+    expect(screen.getAllByText('—')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: '开始搜索' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: '汇入线索池' })).toHaveProperty('disabled', true)
   })
 })
