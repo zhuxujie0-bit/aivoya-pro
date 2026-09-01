@@ -88,6 +88,7 @@ done
 ARCHIVE="$(realpath "$ARCHIVE_INPUT")"
 ARCHIVE_ROOT="$(realpath "$DEPLOY_ROOT/incoming")"
 [[ "$ARCHIVE" == "$ARCHIVE_ROOT/$SHA-prebuilt.tar.gz" ]] || fail 'archive path does not match commit SHA'
+[[ ! -L "$WORKER_DROPIN" ]] || fail 'worker systemd drop-in symlink is not allowed'
 [[ -L "$BACKEND_CURRENT" && -L "$WEBSITE_CURRENT" ]] || fail 'current release links are missing'
 OLD_BACKEND="$(realpath "$BACKEND_CURRENT")"
 OLD_WEBSITE="$(realpath "$WEBSITE_CURRENT")"

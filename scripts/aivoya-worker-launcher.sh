@@ -6,24 +6,28 @@ set -Eeuo pipefail
 if [[ "${AIVOYA_WORKER_TEST_MODE:-0}" == 1 ]]; then
   SHARED_ENV_FILE="${AIVOYA_WORKER_SHARED_ENV_FILE:?AIVOYA_WORKER_SHARED_ENV_FILE is required in test mode}"
   CURRENT_RELEASE="${AIVOYA_WORKER_CURRENT_RELEASE:?AIVOYA_WORKER_CURRENT_RELEASE is required in test mode}"
+  [[ -f "$SHARED_ENV_FILE" && ! -L "$SHARED_ENV_FILE" ]] || {
+    printf '%s\n' 'worker launcher shared environment is unavailable' >&2
+    exit 1
+  }
+  set -a
+  # shellcheck disable=SC1090
+  source "$SHARED_ENV_FILE"
+  set +a
 else
   SHARED_ENV_FILE=/opt/aivoya/shared/.env
   CURRENT_RELEASE=/opt/aivoya/current
 fi
 
-[[ -f "$SHARED_ENV_FILE" && ! -L "$SHARED_ENV_FILE" ]] || {
-  printf '%s\n' 'worker launcher shared environment is unavailable' >&2
-  exit 1
-}
 [[ -d "$CURRENT_RELEASE" ]] || {
   printf '%s\n' 'worker launcher current release is unavailable' >&2
   exit 1
 }
 
-set -a
-# shellcheck disable=SC1090
-source "$SHARED_ENV_FILE"
-set +a
+# Production gets this invariant from the deployment contract even when the
+# shared file deliberately leaves the setting false for the web runtime.
+CONTENT_ASSET_REQUIRE_PROVIDER=true
+export CONTENT_ASSET_REQUIRE_PROVIDER
 
 worker_database_url="${WORKER_DATABASE_URL:-}"
 if [[ -n "$worker_database_url" ]]; then

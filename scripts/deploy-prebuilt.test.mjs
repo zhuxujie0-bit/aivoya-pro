@@ -24,7 +24,7 @@ function executable(path, content) {
   chmodSync(path, 0o755)
 }
 
-function createFixture({ healthExit = 0 } = {}) {
+function createFixture({ healthExit = 0, symlinkDropIn = false } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'aivoya-prebuilt-'))
   const backendRoot = join(directory, 'opt', 'aivoya')
   const websiteRoot = join(directory, 'opt', 'aivoya-website')
@@ -61,7 +61,10 @@ function createFixture({ healthExit = 0 } = {}) {
   symlinkSync(oldBackend, backendCurrent)
   symlinkSync(oldWebsite, websiteCurrent)
   writeFileSync(join(systemdDir, 'aivoya-worker.service'), '[Unit]\nDescription=worker\n')
-  writeFileSync(oldDropIn, '[Service]\nEnvironment=OLD_DROPIN=1\n')
+  const oldDropInTarget = join(systemdDir, 'old-dropin-target.conf')
+  writeFileSync(oldDropInTarget, '[Service]\nEnvironment=OLD_DROPIN=1\n')
+  if (symlinkDropIn) symlinkSync(oldDropInTarget, oldDropIn)
+  else writeFileSync(oldDropIn, '[Service]\nEnvironment=OLD_DROPIN=1\n')
   writeFileSync(join(backendRoot, 'shared', '.env'), [
     'DATABASE_DIRECT_URL=postgresql://migrator:secret@localhost/aivoya',
     'DATABASE_URL=postgresql://app:secret@localhost/aivoya',
@@ -82,6 +85,10 @@ function createFixture({ healthExit = 0 } = {}) {
   writeFileSync(join(source, 'scripts', 'aivoya-worker-launcher.sh'), '#!/usr/bin/env bash\n')
   writeFileSync(join(source, 'scripts', 'systemd', 'aivoya-worker.service.d', '10-runtime-contract.conf'), [
     '[Service]',
+    'User=aivoya',
+    'Group=aivoya',
+    'Restart=on-failure',
+    'RestartSec=5s',
     'WorkingDirectory=/opt/aivoya/current',
     'EnvironmentFile=/opt/aivoya/shared/.env',
     'ExecStart=',
@@ -120,12 +127,13 @@ if [[ "\${AIVOYA_HEALTH_EXIT:-0}" == 1 ]]; then exit 1; fi
     AIVOYA_HEALTH_EXIT: String(healthExit),
   }
 
-  const oldDropInContents = readFileSync(oldDropIn, 'utf8')
+  const oldDropInContents = readFileSync(oldDropInTarget, 'utf8')
   return {
     backendCurrent,
     oldBackend,
     oldDropIn,
     oldDropInContents,
+    oldDropInTarget,
     run: () => spawnSync('bash', [script, sha, archive], {
       encoding: 'utf8',
       env: { ...process.env, ...env },
@@ -158,4 +166,13 @@ test('health failure restores the old worker systemd drop-in with both release l
   assert.equal(realpathSync(fixture.websiteCurrent), realpathSync(fixture.oldWebsite))
   assert.equal(readFileSync(fixture.systemdDropIn, 'utf8'), fixture.oldDropInContents)
   assert.match(fixture.calls(), /systemctl restart aivoya-web-runtime\.service aivoya-api\.service aivoya-worker\.service/u)
+})
+
+test('an existing worker drop-in symlink fails closed before release switching', () => {
+  const fixture = createFixture({ symlinkDropIn: true })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0)
+  assert.equal(readlinkSync(fixture.systemdDropIn), fixture.oldDropInTarget)
+  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
 })
