@@ -58,8 +58,9 @@ const DEFAULT_AUTH_API_BASE_URL = "http://127.0.0.1:3355"
 const BUYER_INTELLIGENCE_API_PREFIX = "/api/v1/buyer-intelligence"
 const MAX_JSON_REQUEST_BODY_BYTES = 1024 * 1024
 const MAX_MULTIPART_REQUEST_BODY_BYTES = 64 * 1024 * 1024
-// 产品资料上传走 base64 JSON，15MB 文件约 20MB base64，需放宽该路径的 JSON 体积上限。
-const MAX_PRODUCT_ANALYSIS_BODY_BYTES = 24 * 1024 * 1024
+// 遗留产品分析上传走 base64 JSON：60MiB 文件约为 80MiB base64，
+// 再保留 4MiB 给 JSON 字段与元数据。canonical 上传仍走对象存储分片。
+const MAX_PRODUCT_ANALYSIS_BODY_BYTES = 84 * 1024 * 1024
 
 interface ApiRuntime { handle(request: Request): Promise<Response> }
 

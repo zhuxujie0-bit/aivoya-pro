@@ -166,8 +166,14 @@ describe('content asset upload facade', () => {
 
     await request(app.getHttpServer())
       .post('/api/v1/content-assets/uploads')
+      .set('Idempotency-Key', 'image-at-limit')
+      .send({ originalName: 'at-limit.png', declaredMimeType: 'image/png', size: String(60 * 1024 * 1024) })
+      .expect(201)
+
+    await request(app.getHttpServer())
+      .post('/api/v1/content-assets/uploads')
       .set('Idempotency-Key', 'image-too-large')
-      .send({ originalName: 'huge.png', declaredMimeType: 'image/png', size: String(15 * 1024 * 1024 + 1) })
+      .send({ originalName: 'huge.png', declaredMimeType: 'image/png', size: String(60 * 1024 * 1024 + 1) })
       .expect(413)
       .expect(({ body }) => expect(body).toMatchObject({ code: 'CONTENT_ASSET_IMAGE_TOO_LARGE' }))
   })

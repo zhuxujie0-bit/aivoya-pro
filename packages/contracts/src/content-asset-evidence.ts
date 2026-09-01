@@ -15,7 +15,7 @@ export const contentAssetImageSourceSchema = z.object({
   sourceId: stableIdSchema,
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
   sha256: sha256Schema,
-  sizeBytes: z.number().int().positive().max(15 * 1024 * 1024),
+  sizeBytes: z.number().int().positive().max(60 * 1024 * 1024),
   width: z.number().int().positive(),
   height: z.number().int().positive(),
   privacyFlags: z.array(z.enum([
