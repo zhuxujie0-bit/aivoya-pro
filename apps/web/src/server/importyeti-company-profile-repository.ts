@@ -31,10 +31,9 @@ const FORBIDDEN_PROVIDER_KEY_PATTERNS = [
   /secret/u,
   /password/u,
   /header/u,
-  /accountbalance/u,
-  /^(creditsremaining|remainingcredits|balance)$/u,
-  /^error/u,
-  /providererror/u,
+  /balance/u,
+  /^(creditsremaining|remainingcredits|availablecredits|creditbalance)$/u,
+  /error/u,
 ]
 
 export function createInMemoryImportYetiCompanyProfileRepositoryFactory(): ImportYetiCompanyProfileRepositoryFactory {

@@ -64,6 +64,12 @@ describe("ImportYeti company profile repository", () => {
     ["request headers", { request_headers: { accept: "application/json" } }],
     ["credit and account balance metadata", { metadata: { creditsRemaining: 12, account_balance: 5 } }],
     ["provider error bodies", { provider_error: { error_body: { message: "raw upstream failure" } } }],
+    ["available balance aliases", { financials: { available_balance: 12 } }],
+    ["currency balance aliases", { financials: { balance_usd: 12 } }],
+    ["credit balance aliases", { financials: { creditBalance: 12 } }],
+    ["available credits aliases", { financials: { availableCredits: 12 } }],
+    ["response errors", { response: { response_error: { message: "raw upstream failure" } } }],
+    ["upstream errors", { response: { upstreamError: { message: "raw upstream failure" } } }],
   ])("rejects recursively nested %s before either repository persists it", async (_label, profileData) => {
     const memoryRepository = createInMemoryImportYetiCompanyProfileRepositoryFactory().forTenant("tenant-a")
     const prismaCalls: unknown[] = []
