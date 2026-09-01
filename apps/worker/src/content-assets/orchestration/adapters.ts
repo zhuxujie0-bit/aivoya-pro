@@ -74,7 +74,7 @@ export type AivoInternalSubmitInput = Readonly<{
   operation: 'product-image'
   requestKeyHash: string
   prompt: string
-  model: 'gpt-image-2'
+  model: ContentAssetProviderIdentity['modelId']
   quality: 'high'
   size: 'auto'
   n: 1
@@ -119,7 +119,7 @@ export function createAivoInternalImageGenerationPort(options: Readonly<{
           operation: 'product-image',
           requestKeyHash: input.requestKeyHash,
           prompt: input.request.prompt,
-          model: 'gpt-image-2',
+          model: options.identity.modelId,
           quality: 'high',
           size: 'auto',
           n: 1,
