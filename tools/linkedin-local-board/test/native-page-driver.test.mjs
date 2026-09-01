@@ -26,7 +26,7 @@ async function taskFixture(t) {
   const taskStore = createCollectorTaskStore(dataDir, eventStore);
   const task = createTaskPlan({ taskId: 'driver-task-1', search: { keyword: 'automation', title: '', location: '' }, scope: ['PERSON_BASIC'], targetCount: 1, activityLimit: 0 }, { now: '2026-09-02T00:00:00.000Z' });
   await taskStore.createTask(task);
-  return { taskStore, task };
+  return { taskStore, eventStore, task };
 }
 
 test('driver binds one webContents/view/session and returns minimal page metadata', async (t) => {
@@ -39,7 +39,7 @@ test('driver binds one webContents/view/session and returns minimal page metadat
   assert.equal(driver.sessionPartition, 'persist:aivoya-linkedin-local-board');
   assert.equal(await driver.assertSession(), true);
   assert.deepEqual(await driver.snapshot(), {
-    pageType: 'AUTHENTICATED', anchorKey: 'SEARCH_FORM', currentUrl: 'https://www.linkedin.com/feed/', allowedTargets: [],
+    pageType: 'AUTHENTICATED', anchorKey: 'SEARCH_FORM', currentUrl: 'https://www.linkedin.com/feed/', resultKeys: [], allowedTargets: [],
   });
 });
 
@@ -96,4 +96,45 @@ test('driver registers abort listener before the immediate aborted recheck', asy
   const invocation = { operatorId: 'search.apply@1', taskId: task.taskId, epoch: task.epoch, planHash: task.planHash, pageType: 'AUTHENTICATED', anchorKey: 'SEARCH_FORM', input: { search: task.search, scope: task.scope } };
   const signal = { aborted: false, addEventListener(_name, callback) { callback(); }, removeEventListener() {} };
   await assert.rejects(() => driver.execute(invocation, { signal }), { code: 'ABORT_ERR' });
+});
+
+test('driver uses only fixed Electron page scripts and identifies search pages', async (t) => {
+  const webContents = fakeContents('https://www.linkedin.com/search/results/people/?keywords=synthetic');
+  webContents.session = { partition: 'persist:aivoya-linkedin-local-board' };
+  const { taskStore, task } = await taskFixture(t);
+  const scripts = [];
+  webContents.executeJavaScript = async (script) => {
+    scripts.push(script);
+    return { url: webContents.url, title: 'People search', text: 'Synthetic results', pageType: 'SEARCH_RESULTS', resultKeys: [], cards: [], nextPage: { count: 0, enabled: 0 }, noResults: true };
+  };
+  const driver = createNativePageDriver({ webContents, viewId: 'linkedin-view', sessionPartition: 'persist:aivoya-linkedin-local-board', expectedSession: webContents.session, taskStore, registry: OPERATOR_REGISTRY, pageContext: { readPage: () => { throw new Error('injected'); } } });
+  const snapshot = await driver.snapshot();
+  assert.equal(snapshot.pageType, 'SEARCH_RESULTS');
+  assert.equal(snapshot.anchorKey, 'RESULTS_LIST');
+  assert.ok(scripts.some((script) => script.includes('resultKeys')));
+  assert.equal(scripts.some((script) => script.includes('injected')), false);
+  const invocation = { operatorId: 'page.snapshot@1', taskId: task.taskId, epoch: task.epoch, planHash: task.planHash, pageType: 'SEARCH_RESULTS', anchorKey: 'PAGE_DOCUMENT', input: {} };
+  const output = await driver.execute(invocation);
+  assert.equal(output.result.pageType, 'SEARCH_RESULTS');
+  assert.equal(output.before.currentUrl, 'https://www.linkedin.com/search/results/people/');
+  assert.equal(output.after.currentUrl, output.before.currentUrl);
+});
+
+test('native results output retains discovered source evidence and writes a balanced finish event', async (t) => {
+  const webContents = fakeContents('https://www.linkedin.com/search/results/people/');
+  webContents.session = { partition: 'persist:aivoya-linkedin-local-board' };
+  const { taskStore, eventStore, task } = await taskFixture(t);
+  webContents.executeJavaScript = async () => ({
+    url: webContents.url, title: 'People search', text: 'Synthetic results', pageType: 'SEARCH_RESULTS',
+    resultKeys: ['https://www.linkedin.com/in/native-person/'],
+    cards: [{ profileUrl: 'https://www.linkedin.com/in/native-person/?trk=ignored', fullName: 'Native Person', headline: 'Director', location: 'Shenzhen' }],
+    nextPage: { count: 0, enabled: 0 }, noResults: false,
+  });
+  const driver = createNativePageDriver({ webContents, viewId: 'linkedin-view', sessionPartition: 'persist:aivoya-linkedin-local-board', expectedSession: webContents.session, taskStore, eventStore, registry: OPERATOR_REGISTRY });
+  const output = await driver.execute({ operatorId: 'results.read@1', taskId: task.taskId, epoch: task.epoch, planHash: task.planHash, pageType: 'SEARCH_RESULTS', anchorKey: 'RESULTS_LIST', input: {} });
+  assert.equal(output.result.discoveredCandidates[0].profileUrl, 'https://www.linkedin.com/in/native-person/');
+  assert.equal(output.result.discoveredCandidates[0].sourceUrl, 'https://www.linkedin.com/search/results/people/');
+  const events = await eventStore.readVerified(task.taskId);
+  const finished = events.filter((event) => event.type === 'OPERATOR_FINISHED');
+  assert.ok(finished.some((event) => event.payload?.status === 'OK' && event.payload?.discoveredCandidates?.[0]?.sourceUrl === 'https://www.linkedin.com/search/results/people/'));
 });

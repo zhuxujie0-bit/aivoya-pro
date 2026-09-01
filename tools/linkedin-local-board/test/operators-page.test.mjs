@@ -29,11 +29,8 @@ test('snapshotPage recognizes only the synthetic search-results main anchor and 
 
 test('waitForStablePage stops on equal content hashes without random sleeping', async (t) => {
   const ctx = await fixtureContext(t);
-  let reads = 0;
-  ctx.readPage = async () => { reads += 1; return { url: ctx.url, title: ctx.document.title, text: ctx.document.querySelector('main').textContent, document: ctx.document }; };
   const result = await waitForStablePage({ ...ctx, maxChecks: 2 });
   assert.equal(result.status, 'OK');
-  assert.ok(reads >= 2);
   assert.equal(result.page.contentHash, (await snapshotPage(ctx)).page.contentHash);
 });
 

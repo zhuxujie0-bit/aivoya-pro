@@ -75,7 +75,7 @@ function taskFixture(overrides = {}) {
   return {
     ...task,
     status: 'RUNNING', controlOwner: 'AUTOMATION', epoch: 4, phase: 'PROFILE_SECTION',
-    candidateQueue: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, observedAt: '2026-09-02T01:00:00.000Z' }],
+    candidateQueue: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, observedAt: '2026-09-02T01:00:00.000Z', sourceUrl: 'https://www.linkedin.com/search/results/people/', evidenceRefs: ['registry-candidate'] }],
     currentContact: { profileUrl: PROFILE_URL, companyUrl: COMPANY_URL },
     counts: { target: 2, discovered: 1, completed: 0, failed: 0, blocked: 0 },
     safeNextStep: 'PROFILE', ...overrides,
@@ -215,7 +215,7 @@ test('schemas validate real values, reject unknown keys, and invocation returns 
   assert.throws(() => OPERATOR_REGISTRY['page.scroll-next@1'].inputSchema.validate({ amount: 4 }), /unknown|未知|键/u);
   assert.throws(() => OPERATOR_REGISTRY['results.read@1'].outputSchema.validate({ result: {}, javascript: 'alert(1)' }), /unknown|未知|键/u);
   assert.doesNotThrow(() => OPERATOR_REGISTRY['results.read@1'].outputSchema.validate({
-    result: { candidates: [] }, errorCode: null, evidenceRefs: [],
+    result: { discoveredCandidates: [] }, errorCode: null, evidenceRefs: [],
     before: { pageType: 'SEARCH_RESULTS', anchorKey: 'RESULTS_LIST', currentUrl: 'https://www.linkedin.com/search/results/people/', targetUrl: null },
     after: { pageType: 'SEARCH_RESULTS', anchorKey: 'RESULTS_LIST', currentUrl: 'https://www.linkedin.com/search/results/people/', targetUrl: null },
   }));
@@ -309,10 +309,10 @@ test('all twenty operators accept task-derived inputs through the updated invoca
 
 test('output schemas recursively reject unknown nested fields and untrusted sourceUrl/href while allowing the declared result shape', () => {
   const definition = OPERATOR_REGISTRY['results.read@1'];
-  const state = pageState(definition, { allowedTargets: [PROFILE_URL] });
+  const state = pageState(definition, { pageType: 'SEARCH_RESULTS', currentUrl: 'https://www.linkedin.com/search/results/people/', allowedTargets: [PROFILE_URL] });
   const context = { task: TASK, pageState: state };
   const valid = {
-    result: { candidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1 }] },
+    result: { discoveredCandidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, sourceUrl: state.currentUrl, evidenceRefs: ['candidate-evidence'], page: 1 }] },
     errorCode: null,
     evidenceRefs: [],
     before: { pageType: 'SEARCH_RESULTS', anchorKey: definition.anchor, currentUrl: state.currentUrl, targetUrl: null },
@@ -320,11 +320,11 @@ test('output schemas recursively reject unknown nested fields and untrusted sour
   };
   assert.doesNotThrow(() => definition.outputSchema.validate(valid, context));
   for (const result of [
-    { candidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, sourceUrl: 'https://evil.example/' }] },
-    { candidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, href: 'https://evil.example/' }] },
-    { candidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, nested: { renderer: 'x' } }] },
-    { candidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, nested: { script: 'alert(1)' } }] },
-    { candidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, nested: { selector: '#x' } }] },
+    { discoveredCandidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, sourceUrl: 'https://evil.example/', evidenceRefs: ['candidate-evidence'] }] },
+    { discoveredCandidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, sourceUrl: state.currentUrl, evidenceRefs: ['candidate-evidence'], href: 'https://evil.example/' }] },
+    { discoveredCandidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, sourceUrl: state.currentUrl, evidenceRefs: ['candidate-evidence'], nested: { renderer: 'x' } }] },
+    { discoveredCandidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, sourceUrl: state.currentUrl, evidenceRefs: ['candidate-evidence'], nested: { script: 'alert(1)' } }] },
+    { discoveredCandidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, sourceUrl: state.currentUrl, evidenceRefs: ['candidate-evidence'], nested: { selector: '#x' } }] },
   ]) {
     assert.throws(() => definition.outputSchema.validate({ ...valid, result }, context), /unknown|未知|URL|renderer|script|selector|键/iu);
   }
@@ -347,7 +347,7 @@ test('input and output array schemas reject holes, non-contiguous indices, and e
   }
   const outputDefinition = OPERATOR_REGISTRY['results.read@1'];
   const output = {
-    result: { candidates: [] }, errorCode: null, evidenceRefs: [],
+    result: { discoveredCandidates: [] }, errorCode: null, evidenceRefs: [],
     before: { pageType: 'SEARCH_RESULTS', anchorKey: outputDefinition.anchor, currentUrl: 'https://www.linkedin.com/search/results/people/', targetUrl: null },
     after: { pageType: 'SEARCH_RESULTS', anchorKey: outputDefinition.anchor, currentUrl: 'https://www.linkedin.com/search/results/people/', targetUrl: null },
   };
@@ -356,7 +356,7 @@ test('input and output array schemas reject holes, non-contiguous indices, and e
   const extraCandidates = [];
   extraCandidates.note = 'unexpected';
   for (const candidates of [sparseCandidates, extraCandidates]) {
-    assert.throws(() => outputDefinition.outputSchema.validate({ ...output, result: { candidates } }), /array|数组|hole|连续|属性|结果/iu);
+    assert.throws(() => outputDefinition.outputSchema.validate({ ...output, result: { discoveredCandidates: candidates } }), /array|数组|hole|连续|属性|结果/iu);
   }
 });
 
@@ -364,7 +364,7 @@ test('top-level and nested evidenceRefs accept only identifier-shaped internal r
   const definition = OPERATOR_REGISTRY['results.read@1'];
   const state = pageState(definition, { allowedTargets: [] });
   const output = {
-    result: { candidates: [], evidenceRefs: ['evidence-1', 'operator.event_2'] },
+    result: { discoveredCandidates: [], evidenceRefs: ['evidence-1', 'operator.event_2'] },
     errorCode: null,
     evidenceRefs: ['evidence-1', 'operator.event_2'],
     before: { pageType: 'SEARCH_RESULTS', anchorKey: definition.anchor, currentUrl: state.currentUrl, targetUrl: null },
@@ -373,6 +373,18 @@ test('top-level and nested evidenceRefs accept only identifier-shaped internal r
   assert.doesNotThrow(() => definition.outputSchema.validate(output, { task: TASK, pageState: state }));
   for (const ref of ['https://evil.example/', ' evidence-1', 'evidence/1', 'operator:event']) {
     assert.throws(() => definition.outputSchema.validate({ ...output, evidenceRefs: [ref] }, { task: TASK, pageState: state }), /evidenceRefs|identifier|内部|引用/iu);
-    assert.throws(() => definition.outputSchema.validate({ ...output, result: { candidates: [], evidenceRefs: [ref] } }, { task: TASK, pageState: state }), /evidenceRefs|identifier|内部|引用/iu);
+    assert.throws(() => definition.outputSchema.validate({ ...output, result: { discoveredCandidates: [], evidenceRefs: [ref] } }, { task: TASK, pageState: state }), /evidenceRefs|identifier|内部|引用/iu);
   }
+});
+
+test('results.read exposes newly discovered candidates with canonical source and evidence refs', () => {
+  const definition = OPERATOR_REGISTRY['results.read@1'];
+  const state = pageState(definition, { pageType: 'SEARCH_RESULTS', anchorKey: 'RESULTS_LIST', currentUrl: 'https://www.linkedin.com/search/results/people/' });
+  const output = {
+    result: { discoveredCandidates: [{ profileUrl: 'https://www.linkedin.com/in/new-person/', fullName: 'New Person', headline: 'Director', location: 'Shenzhen', rank: 1, page: 1, sourceUrl: state.currentUrl, evidenceRefs: ['result-evidence-1'] }] },
+    errorCode: null, evidenceRefs: ['result-evidence-1'],
+    before: { pageType: 'SEARCH_RESULTS', anchorKey: 'RESULTS_LIST', currentUrl: state.currentUrl, targetUrl: null },
+    after: { pageType: 'SEARCH_RESULTS', anchorKey: 'RESULTS_LIST', currentUrl: state.currentUrl, targetUrl: null },
+  };
+  assert.doesNotThrow(() => definition.outputSchema.validate(output, { task: TASK, pageState: state }));
 });

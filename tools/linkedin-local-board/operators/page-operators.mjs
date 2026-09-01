@@ -2,16 +2,16 @@ import { createHash } from 'node:crypto';
 
 const MAX_TEXT = 12_000;
 const MAX_OBSERVATION = 500;
+export const PAGE_SCRIPT_VERSION = 'linkedin-local-board.page@1';
+export const PAGE_READ_SCRIPT = `(() => { const main = document.querySelector('main'); const text = (main?.innerText || main?.textContent || '').slice(0, 12000); const path = location.pathname; const cards = [...(main?.querySelectorAll('[data-result-card]') || [])].map((card) => ({ profileUrl: card.querySelector('a[href*="/in/"]')?.href || null, fullName: (card.querySelector('[data-field="name"],h3,h2')?.textContent || '').trim().slice(0,200), headline: (card.querySelector('[data-field="headline"],[data-field="title"]')?.textContent || '').trim().slice(0,500), location: (card.querySelector('[data-field="location"]')?.textContent || '').trim().slice(0,300), excluded: Boolean(card.matches('[data-sponsored],[data-promoted],[data-recommended],[data-overlay]')) })); const form = document.querySelector('[data-search-form],form[role="search"]'); return { url: location.href, title: document.title, text, resultKeys: cards.map((card) => card.profileUrl || ''), cards, searchForm: form ? { keyword: form.querySelector('[name="keywords"],[name="keyword"]')?.value || '', title: form.querySelector('[name="title"]')?.value || '', location: form.querySelector('[name="location"]')?.value || '' } : null, nextPage: { count: document.querySelectorAll('[data-next-page],nav[aria-label*="pagination" i] button').length, enabled: [...document.querySelectorAll('[data-next-page],nav[aria-label*="pagination" i] button')].filter((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true').length }, noResults: Boolean(document.querySelector('[data-no-results],[aria-label*="no results" i]')) }; })()`;
+export const PAGE_SCROLL_SCRIPT = `(() => { const main = document.querySelector('main'); const before = [...(main?.querySelectorAll('[data-result-card]') || [])].length; (main || document.scrollingElement || document.documentElement).scrollBy?.(0, window.innerHeight || 1); return { before }; })()`;
+export const PAGE_SUBMIT_SEARCH_SCRIPT = `(input) => { const forms = [...document.querySelectorAll('[data-search-form],form[role="search"]')]; if (forms.length !== 1) return { ok: false, reason: 'SEARCH_FORM_NOT_UNIQUE' }; const form = forms[0]; const set = (selector, value) => { const nodes = [...form.querySelectorAll(selector)]; if (nodes.length !== 1) return false; nodes[0].value = value; nodes[0].dispatchEvent(new Event('input', { bubbles: true })); nodes[0].dispatchEvent(new Event('change', { bubbles: true })); return true; }; if (!set('[name="keywords"],[name="keyword"]', input.search.keyword) || !set('[name="title"]', input.search.title) || !set('[name="location"]', input.search.location)) return { ok: false, reason: 'SEARCH_FIELD_NOT_UNIQUE' }; const people = [...form.querySelectorAll('[data-people-filter],[aria-label="People" i]')]; if (people.length !== 1) return { ok: false, reason: 'PEOPLE_FILTER_NOT_UNIQUE' }; const submit = [...form.querySelectorAll('[data-search-submit],button[type="submit"],[aria-label="Search" i]')]; if (submit.length !== 1) return { ok: false, reason: 'SEARCH_SUBMIT_NOT_UNIQUE' }; people[0].setAttribute('aria-pressed', 'true'); if (typeof form.requestSubmit === 'function') form.requestSubmit(submit[0]); else submit[0].click(); return { ok: true, url: location.href }; }`;
+export const PAGE_NEXT_SCRIPT = `(() => { const nodes = [...document.querySelectorAll('[data-next-page],nav[aria-label*="pagination" i] button')]; const enabled = nodes.filter((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true'); if (nodes.length !== 1 || enabled.length !== 1) return { ok: false, reason: 'PAGINATION_NOT_UNIQUE' }; enabled[0].click(); return { ok: true }; })()`;
 
 export async function readPageData(ctx = {}) {
-  if (!ctx._skipReadPage && typeof ctx.readPage === 'function') {
-    const value = await ctx.readPage();
-    if (value?.page && value?.pageType) return value;
-    if (value && value.url) return normalizePageData(value, ctx);
-  }
-  if (typeof ctx.getPage === 'function') {
-    const value = await ctx.getPage();
-    if (value?.url) return normalizePageData(value, ctx);
+  if (!ctx.document && ctx.webContents?.executeJavaScript) {
+    const value = await ctx.webContents.executeJavaScript(PAGE_READ_SCRIPT);
+    return normalizePageData(value, ctx);
   }
   const document = ctx.document ?? null;
   let url = ctx.url;
@@ -28,19 +28,22 @@ export function normalizePageData(raw, ctx = {}) {
   const title = boundedText(raw.title ?? '', 300);
   const text = boundedText(raw.text ?? raw.accessibilitySnapshot ?? '', MAX_TEXT);
   const document = raw.document ?? ctx.document ?? null;
-  const pageType = identifyPageType(url, document, text);
+  const pageType = raw.pageType ?? identifyPageType(url, document, text);
   const contentHash = raw.contentHash ?? sha256(`${url}\n${title}\n${text}`);
-  return { url, title, text, document, pageType, contentHash };
+  const domCards = document ? [...document.querySelectorAll('[data-result-card]')].map((card) => ({ profileUrl: card.querySelector('a[href*="/in/"]')?.href ?? null, fullName: boundedText(card.querySelector('[data-field="name"],h3,h2')?.textContent ?? '', 200), headline: boundedText(card.querySelector('[data-field="headline"],[data-field="title"]')?.textContent ?? '', 500), location: boundedText(card.querySelector('[data-field="location"]')?.textContent ?? '', 300), excluded: card.matches('[data-sponsored],[data-promoted],[data-recommended],[data-overlay]') || Boolean(card.closest('aside,[role="dialog"],[data-overlay]')) })) : [];
+  const resultKeys = raw.resultKeys ?? domCards.map((card) => card.profileUrl ?? '');
+  return { url, title, text, document, pageType, contentHash, resultKeys, cards: raw.cards ?? domCards, searchForm: raw.searchForm ?? null, nextPage: raw.nextPage ?? null, noResults: raw.noResults === true };
 }
 
 export function identifyPageType(url, document, text = '') {
   const path = new URL(url).pathname.toLocaleLowerCase('en-US');
   const visible = text.toLocaleLowerCase('en-US');
   if (path.startsWith('/search/results/people') || document?.querySelector?.('[data-result-list], [aria-label*="search results" i]')) return 'SEARCH_RESULTS';
-  if (/^\/in\/[^/]+\/$/u.test(path)) return 'PROFILE';
-  if (/^\/company\/[^/]+\/$/u.test(path)) return 'COMPANY';
+  if (/^\/in\/[^/]+\/?$/u.test(path)) return 'PROFILE';
+  if (/^\/company\/[^/]+\/?$/u.test(path)) return 'COMPANY';
+  if (/^\/(?:feed|jobs|mynetwork|messaging|notifications)\/?$/u.test(path)) return 'AUTHENTICATED';
   if (path.includes('/checkpoint/') || path.includes('/challenge/') || path.startsWith('/login') || path.startsWith('/authwall') || visible.includes('sign in to linkedin')) return 'AUTHENTICATED';
-  return 'AUTHENTICATED';
+  return 'UNKNOWN';
 }
 
 export async function snapshotPage(ctx = {}) { return withOperatorEvents(ctx, 'page.snapshot@1', () => snapshotPageImpl(ctx)); }
@@ -61,12 +64,7 @@ async function waitForStablePageImpl(ctx = {}) {
   let previous = null;
   let latest = null;
   for (let attempt = 0; attempt < maxChecks; attempt += 1) {
-    if (typeof ctx.readPage === 'function') {
-      const sampled = await ctx.readPage();
-      latest = sampled?.page?.contentHash
-        ? sampled
-        : operatorResult({ status: 'OK', page: pageFor(normalizePageData(sampled, ctx)), observations: [], evidenceRefs: [], blockedReason: null });
-    } else latest = await snapshotPage(ctx);
+    latest = await snapshotPage(ctx);
     if (previous && previous.page.contentHash === latest.page.contentHash) {
       return { ...latest, observations: [...latest.observations, 'PAGE_STABLE'] };
     }
@@ -86,10 +84,11 @@ async function scrollNextViewportImpl(ctx = {}) {
   let before = await snapshotPage(ctx);
   for (let attempt = 0; attempt < maxScrolls; attempt += 1) {
     if (typeof ctx.scrollNextViewport === 'function') await ctx.scrollNextViewport({ viewport: 1, attempt });
-    else if (typeof ctx.scroll === 'function') await ctx.scroll({ viewport: 1, attempt });
     else if (ctx.document?.defaultView?.scrollBy) ctx.document.defaultView.scrollBy(0, ctx.document.defaultView.innerHeight || 1);
+    else if (ctx.webContents?.executeJavaScript) await ctx.webContents.executeJavaScript(PAGE_SCROLL_SCRIPT);
     const after = await snapshotPage(ctx);
-    const hasNewContent = after.page.contentHash !== before.page.contentHash || hasNewResultAfter(ctx.document, before.page.contentHash, after.page.contentHash);
+    const beforeKeys = new Set((before.page.resultKeys ?? []).filter(Boolean));
+    const hasNewContent = (after.page.resultKeys ?? []).some((key) => key && !beforeKeys.has(key));
     if (hasNewContent) return { ...after, observations: [...after.observations, 'NEW_CONTENT_VISIBLE'] };
     before = after;
   }
@@ -101,10 +100,11 @@ async function restoreSearchResultsImpl(ctx = {}) {
   let current = await snapshotPage(ctx);
   if (current.page.pageType === 'SEARCH_RESULTS' && searchMatches(ctx, current.page)) return { ...current, observations: [...current.observations, 'SEARCH_CONTEXT_VERIFIED'] };
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (typeof ctx.goBack !== 'function' && typeof ctx.webContents?.goBack !== 'function') {
+    if (typeof ctx.webContents?.goBack !== 'function') {
       return operatorResult({ status: 'BLOCKED', page: current.page, observations: current.observations, evidenceRefs: current.evidenceRefs, blockedReason: 'RESULTS_CONTEXT_UNAVAILABLE' });
     }
-    if (typeof ctx.goBack === 'function') await ctx.goBack(); else await ctx.webContents.goBack();
+    if (ctx.webContents.canGoBack && !ctx.webContents.canGoBack()) return operatorResult({ status: 'BLOCKED', page: current.page, observations: ['RESULTS_HISTORY_EXHAUSTED'], evidenceRefs: current.evidenceRefs, blockedReason: 'RESULTS_CONTEXT_UNAVAILABLE' });
+    await ctx.webContents.goBack();
     current = await snapshotPage(ctx);
     if (current.page.pageType === 'SEARCH_RESULTS' && searchMatches(ctx, current.page)) return { ...current, observations: [...current.observations, 'SEARCH_CONTEXT_RESTORED'] };
   }
@@ -112,7 +112,7 @@ async function restoreSearchResultsImpl(ctx = {}) {
 }
 
 export function pageFor(data) {
-  return { pageType: data.pageType, anchorKey: 'PAGE_DOCUMENT', currentUrl: data.url, contentHash: data.contentHash };
+  return { pageType: data.pageType, anchorKey: data.anchorKey ?? 'PAGE_DOCUMENT', currentUrl: data.url, contentHash: data.contentHash, resultKeys: data.resultKeys ?? [], cards: data.cards ?? [], searchForm: data.searchForm ?? null, nextPage: data.nextPage ?? null, noResults: data.noResults === true };
 }
 
 export function operatorResult({ status, page, observations = [], evidenceRefs = [], blockedReason = null, ...extra }) {
@@ -133,13 +133,13 @@ export function canonicalPageUrl(value) {
 
 export function codeError(code, message) { const error = new TypeError(message); error.code = code; return error; }
 
-export async function recordOperatorEvent(ctx, operatorId, status, evidenceRefs = []) {
+export async function recordOperatorEvent(ctx, operatorId, status, evidenceRefs = [], details = {}) {
   const store = ctx.eventStore;
   if (!store?.append || !ctx.task?.taskId) return [`operator-${operatorId.replaceAll(/[^A-Za-z0-9.-]/gu, '-')}`];
   const occurredAt = typeof ctx.now === 'function' ? new Date(ctx.now()).toISOString() : new Date().toISOString();
   const refs = [];
   try {
-    const event = await store.append(ctx.task.taskId, { type: status === 'STARTED' ? 'OPERATOR_STARTED' : 'OPERATOR_FINISHED', payload: { operatorId, status, evidenceRefs }, occurredAt });
+    const event = await store.append(ctx.task.taskId, { type: status === 'STARTED' ? 'OPERATOR_STARTED' : 'OPERATOR_FINISHED', payload: { operatorId, status, evidenceRefs, ...details }, occurredAt });
     if (event?.eventId) refs.push(event.eventId);
   } catch (error) {
     if (error?.code === 'STORAGE_BLOCKED') throw error;
@@ -162,14 +162,15 @@ function hasNewResultAfter(document, beforeHash, afterHash) {
 function boundedObservations(items) { return items.map((item) => boundedText(item, MAX_OBSERVATION)).filter(Boolean).slice(0, 20); }
 function sha256(value) { return createHash('sha256').update(value, 'utf8').digest('hex'); }
 
-async function withOperatorEvents(ctx, operatorId, operation) {
+export async function withOperatorEvents(ctx, operatorId, operation) {
   const startRefs = await recordOperatorEvent(ctx, operatorId, 'STARTED');
   try {
     const result = await operation();
-    const finishRefs = await recordOperatorEvent(ctx, operatorId, result?.status ?? 'OK', result?.evidenceRefs ?? []);
+    const details = result?.candidates ? { discoveredCandidates: result.candidates } : {};
+    const finishRefs = await recordOperatorEvent(ctx, operatorId, result?.status ?? 'OK', result?.evidenceRefs ?? [], details);
     return operatorResult({ ...result, evidenceRefs: [...(result?.evidenceRefs ?? []), ...startRefs, ...finishRefs] });
   } catch (error) {
     await recordOperatorEvent(ctx, operatorId, 'BLOCKED', []);
-    throw error;
+    return operatorResult({ status: 'BLOCKED', page: null, observations: [error.code ?? 'OPERATOR_FAILED'], evidenceRefs: [], blockedReason: error.code ?? 'OPERATOR_FAILED' });
   }
 }

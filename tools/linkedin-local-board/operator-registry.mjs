@@ -158,6 +158,7 @@ function validateOutputNode(spec, value, path, context) {
     if (spec.enum && !spec.enum.includes(value)) fail('INVALID_OUTPUT', `${path} 枚举值无效`);
     if (spec.pattern && !spec.pattern.test(value)) fail('INVALID_OUTPUT', `${path} 格式无效`);
     if (spec.format === 'linkedinTarget') validateOutputUrl('profileUrl', value, context);
+    if (spec.format === 'linkedinDiscoveredProfile') validateLinkedInTarget(value, 'profileUrl');
     if (spec.format === 'companyTarget') validateOutputUrl('companyUrl', value, context);
     if (spec.format === 'linkedinPage') validateOutputUrl('currentUrl', value, context);
     if (spec.format === 'authorizedTarget') validateOutputUrl('targetUrl', value, context);
@@ -180,12 +181,15 @@ function validateOutputNode(spec, value, path, context) {
     const keys = Object.keys(value);
     if (spec.additionalProperties !== false || keys.some((key) => !Object.hasOwn(spec.properties, key)) || spec.required.some((key) => !Object.hasOwn(value, key))) fail('INVALID_OUTPUT', `${path} 存在未知键或缺少必填键`);
     for (const key of keys) validateOutputNode(spec.properties[key], value[key], `${path}.${key}`, context);
+    if (spec.discoveredCandidate === true) {
+      if (context.pageState?.pageType !== 'SEARCH_RESULTS' || value.sourceUrl !== context.pageState.currentUrl) fail('INVALID_OUTPUT', `${path} sourceUrl 必须绑定 SEARCH_RESULTS 页面`);
+    }
     return;
   }
   fail('INVALID_OUTPUT', `${path} schema kind 无效`);
 }
 
-function executableOutputSchema(name, spec) {
+function executableOutputSchema(name, spec, postValidate = null) {
   return deepFreeze({
     name,
     kind: spec.kind,
@@ -194,10 +198,12 @@ function executableOutputSchema(name, spec) {
     additionalProperties: spec.additionalProperties,
     validate(value, context = {}) {
       validateOutputNode(spec, value, name, context);
+      postValidate?.(value, context);
       return value;
     },
     parse(value, context = {}) {
       validateOutputNode(spec, value, name, context);
+      postValidate?.(value, context);
       return value;
     },
   });
@@ -323,13 +329,25 @@ const candidateResultSpec = objectSpec({
   rank: numberSpec({ integer: true, min: 1, max: 200 }),
   page: numberSpec({ integer: true, min: 1, max: 10 }),
 }, ['profileUrl']);
+const discoveredCandidateResultSpec = schemaSpec('object', {
+  properties: {
+    profileUrl: stringSpec({ format: 'linkedinDiscoveredProfile' }),
+    fullName: stringSpec({ max: 200 }),
+    headline: stringSpec({ max: 500 }),
+    location: stringSpec({ max: 300 }),
+    rank: numberSpec({ integer: true, min: 1, max: 200 }),
+    page: numberSpec({ integer: true, min: 1, max: 10 }),
+    sourceUrl: stringSpec({ format: 'linkedinPage' }),
+    evidenceRefs: identifierResultArray,
+  }, required: ['profileUrl', 'fullName', 'rank', 'page', 'sourceUrl', 'evidenceRefs'], additionalProperties: false, discoveredCandidate: true,
+});
 const resultSpecs = {
   'page.snapshot@1': objectSpec({
     pageType: stringSpec({ enum: [...PAGE_TYPES] }),
     currentUrl: stringSpec({ format: 'linkedinPage' }),
     ...commonResultProperties,
   }, ['pageType', 'currentUrl']),
-  'results.read@1': objectSpec({ candidates: arraySpec(candidateResultSpec), ...commonResultProperties }, ['candidates']),
+  'results.read@1': objectSpec({ discoveredCandidates: arraySpec(discoveredCandidateResultSpec), ...commonResultProperties }, ['discoveredCandidates']),
   'results.next-page@1': objectSpec({ page: numberSpec({ integer: true, min: 1, max: 10 }), candidates: arraySpec(candidateResultSpec), ...commonResultProperties }, ['page']),
   'results.select-next@1': objectSpec({ selected: stringSpec({ format: 'linkedinTarget' }), ...commonResultProperties }, ['selected']),
   'profile.enter-standard@1': objectSpec({ profileUrl: stringSpec({ format: 'linkedinTarget' }), fullName: stringSpec({ max: 200 }), ...commonResultProperties }, ['profileUrl']),
@@ -360,7 +378,11 @@ function outputSchemaFor(id, anchor, allowedPageTypes) {
     before: snapshotSpec,
     after: snapshotSpec,
   });
-  return executableOutputSchema(`operator-output:${id}`, topSpec);
+  const postValidate = id === 'results.read@1' ? (value) => {
+    if (value.before.pageType !== 'SEARCH_RESULTS' || value.after.pageType !== 'SEARCH_RESULTS' || value.before.currentUrl !== value.after.currentUrl) fail('INVALID_OUTPUT', 'discoveredCandidates 必须来自同一 SEARCH_RESULTS 页面');
+    for (const candidate of value.result.discoveredCandidates) if (candidate.sourceUrl !== value.before.currentUrl) fail('INVALID_OUTPUT', '候选来源 URL 与前置搜索页面不一致');
+  } : null;
+  return executableOutputSchema(`operator-output:${id}`, topSpec, postValidate);
 }
 
 const definitions = [

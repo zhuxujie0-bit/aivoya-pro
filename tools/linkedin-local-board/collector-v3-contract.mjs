@@ -34,6 +34,8 @@ const MAX_NESTED_STRING_LENGTH = 5_000;
 const MAX_RECORD_BYTES = 200_000;
 const MAX_NESTED_DEPTH = 6;
 const MAX_ARRAY_LENGTH = 200;
+const CANDIDATE_KEYS = new Set(['profileUrl', 'fullName', 'headline', 'location', 'rank', 'page', 'observedAt', 'sourceUrl', 'evidenceRefs']);
+const IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const SENSITIVE_KEYS = new Set(['password', 'cookie', 'token', 'csrf', 'secret', 'authorization', 'apikey', 'api_key', 'rawhtml', 'html', 'storage', 'headers']);
 const NESTED_SCHEMAS = {
   currentRoles: new Set(['title', 'companyName', 'companyUrl', 'location', 'startDate', 'endDate', 'isCurrent', 'observedAt', 'sourceUrl']),
@@ -105,10 +107,7 @@ export function validateTask(task) {
   assertArray(task.candidateQueue, '候选队列');
   if (task.candidateQueue.length > task.plan.candidateQueueLimit) throw new TypeError('候选队列超过计划上限');
   task.candidateQueue.forEach((candidate) => {
-    assertPlainObject(candidate, '候选人');
-    assertKeysSubset(candidate, new Set(['profileUrl', 'fullName', 'rank', 'page', 'observedAt']), '候选人');
-    if (typeof candidate.profileUrl !== 'string') throw new TypeError('候选人缺少 profileUrl');
-    if (canonicalizeLinkedInProfileUrl(candidate.profileUrl) !== candidate.profileUrl) throw new TypeError('候选人主页 URL 未规范化');
+    validateCandidate(candidate);
   });
   if (task.currentContact !== null) {
     assertPlainObject(task.currentContact, '当前联系人');
@@ -127,6 +126,26 @@ export function validateTask(task) {
   if (task.blockedReason !== null) boundedText(task.blockedReason, 500, '阻断原因');
   boundedText(task.safeNextStep, 200, '安全下一步');
   return task;
+}
+
+export function validateCandidate(candidate) {
+  assertPlainObject(candidate, '候选人');
+  assertKeysSubset(candidate, CANDIDATE_KEYS, '候选人');
+  if (typeof candidate.profileUrl !== 'string') throw new TypeError('候选人缺少 profileUrl');
+  if (canonicalizeLinkedInProfileUrl(candidate.profileUrl) !== candidate.profileUrl) throw new TypeError('候选人主页 URL 未规范化');
+  boundedText(candidate.fullName, 200, '候选人姓名');
+  if (candidate.headline !== undefined) boundedText(candidate.headline, 500, '候选人 headline');
+  if (candidate.location !== undefined) boundedText(candidate.location, 300, '候选人 location');
+  boundedInteger(candidate.rank, 1, 200, '候选人 rank');
+  boundedInteger(candidate.page, 1, 10, '候选人 page');
+  normalizeTimestamp(candidate.observedAt, '候选人观察时间');
+  let source;
+  try { source = new URL(candidate.sourceUrl); } catch { throw new TypeError('候选人 sourceUrl 无效'); }
+  if (source.protocol !== 'https:' || source.hostname !== 'www.linkedin.com' || source.search || source.hash || !source.pathname.startsWith('/search/results/people/')) throw new TypeError('候选人 sourceUrl 必须是规范搜索结果 URL');
+  if (!Array.isArray(candidate.evidenceRefs) || candidate.evidenceRefs.length === 0) throw new TypeError('候选人 evidenceRefs 无效');
+  assertArray(candidate.evidenceRefs, '候选人 evidenceRefs');
+  if (candidate.evidenceRefs.some((ref) => typeof ref !== 'string' || !IDENTIFIER_PATTERN.test(ref)) || new Set(candidate.evidenceRefs).size !== candidate.evidenceRefs.length) throw new TypeError('候选人 evidenceRefs 无效');
+  return candidate;
 }
 
 export function computePlanHash(plan) {

@@ -104,6 +104,13 @@ test('候选队列上限为 targetCount 的两倍且不超过 200', () => {
   assert.equal(large.plan.candidateQueueLimit, 200);
 });
 
+test('candidate queue accepts the exact source/evidence shape and rejects non-search sources', () => {
+  const task = createTaskPlan(taskInput({ targetCount: 1 }), { now: NOW });
+  const candidate = { profileUrl: PROFILE_URL, fullName: 'Synthetic Person', headline: 'Director', location: 'Shenzhen', rank: 1, page: 1, observedAt: NOW, sourceUrl: 'https://www.linkedin.com/search/results/people/', evidenceRefs: ['candidate-evidence-1'] };
+  assert.doesNotThrow(() => validateTask({ ...task, candidateQueue: [candidate] }));
+  assert.throws(() => validateTask({ ...task, candidateQueue: [{ ...candidate, sourceUrl: PROFILE_URL }] }), /search|来源|source/iu);
+});
+
 test('多条明确当前任职全部保留，legacy 投影不擅自选择', () => {
   const record = createCollectorRecord(recordInput({
     currentRoles: [

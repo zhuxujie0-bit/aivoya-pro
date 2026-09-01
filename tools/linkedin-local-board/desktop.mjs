@@ -109,6 +109,7 @@ async function createWindow() {
     sessionPartition: LINKEDIN_PARTITION,
     expectedSession: linkedinSession,
     taskStore,
+    eventStore,
     registry: OPERATOR_REGISTRY,
   });
   const controller = createCollectionController({
