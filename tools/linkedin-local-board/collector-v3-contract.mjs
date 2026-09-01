@@ -34,7 +34,7 @@ const MAX_NESTED_STRING_LENGTH = 5_000;
 const MAX_RECORD_BYTES = 200_000;
 const MAX_NESTED_DEPTH = 6;
 const MAX_ARRAY_LENGTH = 200;
-const SENSITIVE_KEY_PATTERN = /password|cookie|token|csrf|secret|authorization|credential|rawhtml|html|storage|headers/iu;
+const SENSITIVE_KEYS = new Set(['password', 'cookie', 'token', 'csrf', 'secret', 'authorization', 'apikey', 'api_key', 'rawhtml', 'html', 'storage', 'headers']);
 const NESTED_SCHEMAS = {
   currentRoles: new Set(['title', 'companyName', 'companyUrl', 'location', 'startDate', 'endDate', 'isCurrent', 'observedAt', 'sourceUrl']),
   experiences: new Set(['title', 'companyName', 'companyUrl', 'location', 'startDate', 'endDate', 'isCurrent', 'description', 'observedAt', 'sourceUrl']),
@@ -343,6 +343,7 @@ function normalizeList(value, label, options = {}) {
   if (!schema) throw new TypeError(`${label} 字段集合未定义`);
   if (label === 'currentRoles' && value.some((item) => !item || item.isCurrent !== true)) throw new TypeError('currentRoles 必须包含明确 isCurrent=true');
   const result = value.map((item) => normalizeNested(item, label, schema, options, 0));
+  if (label === 'contacts') result.forEach((contact) => validateContactEntry(contact, options));
   if (Buffer.byteLength(canonicalJson(result), 'utf8') > MAX_RECORD_BYTES) throw new TypeError(`${label} 体积超过上限`);
   return result;
 }
@@ -350,6 +351,36 @@ function normalizeList(value, label, options = {}) {
 function normalizeStringList(value, label) {
   assertArray(value, label);
   return value.map((item) => boundedText(item, 500, label));
+}
+
+function validateContactEntry(contact, options) {
+  const allowedKeys = NESTED_SCHEMAS.contacts;
+  assertKeysSubset(contact, allowedKeys, 'contacts');
+  if (!Object.hasOwn(contact, 'type') || !Object.hasOwn(contact, 'value')) throw new TypeError('contact 必须包含 canonical type 和 value');
+  if (typeof contact.type !== 'string') throw new TypeError('contact type 无效');
+  const type = contact.type.toLowerCase();
+  if (!['email', 'phone', 'website', 'linkedin'].includes(type)) throw new TypeError(`contact type 不允许：${contact.type}`);
+  if (typeof contact.value !== 'string') throw new TypeError(`contact ${type} value 必须是字符串`);
+  const value = contact.value.trim();
+  if (!value) throw new TypeError(`contact ${type} value 不能为空`);
+  contact.type = type;
+  if (type === 'email') {
+    if (value.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(value)) throw new TypeError('contact email 格式无效');
+    contact.value = value;
+  } else if (type === 'phone') {
+    if (value.length > 50 || !/^[0-9+().\s-]+$/u.test(value) || !/\d/u.test(value)) throw new TypeError('contact phone 格式无效');
+    contact.value = value;
+  } else if (type === 'linkedin') {
+    const canonical = canonicalizeLinkedInProfileUrl(value);
+    contact.value = canonical;
+  } else {
+    const origin = normalizeCompanyWebsiteOrigin(options.canonicalCompanyWebsiteOrigin);
+    if (origin === null) throw new TypeError('contact website 必须绑定已验证公司官网');
+    const url = new URL(value);
+    if (url.origin !== origin) throw new TypeError('contact website 不匹配已验证公司官网');
+    contact.value = sanitizeEvidenceUrl(value, options);
+  }
+  return contact;
 }
 
 function normalizeNested(value, label, allowedKeys, options, depth) {
@@ -363,7 +394,7 @@ function normalizeNestedObject(value, label, allowedKeys, options, depth) {
   assertKeysSubset(value, allowedKeys, label);
   const result = {};
   for (const [key, item] of Object.entries(value)) {
-    if (SENSITIVE_KEY_PATTERN.test(key)) throw new TypeError(`${label}.${key} 包含敏感字段`);
+    if (SENSITIVE_KEYS.has(key.toLowerCase())) throw new TypeError(`${label}.${key} 包含敏感字段`);
     if (typeof item === 'string' && item.length > MAX_NESTED_STRING_LENGTH) throw new TypeError(`${label}.${key} 字符串超过上限`);
     if (typeof item === 'string' && /<!doctype|<html(?:\s|>)|<body(?:\s|>)/iu.test(item)) throw new TypeError(`${label}.${key} 不能包含完整 HTML`);
     if (URL_KEYS.has(key) && item !== null) {

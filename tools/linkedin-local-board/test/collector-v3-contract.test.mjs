@@ -166,6 +166,31 @@ test('RecordV3 嵌套区块拒绝凭据、完整 HTML、超大内容和未受控
   assert.throws(() => createCollectorRecord(recordInput({ experiences: [{ description: '<html>secret</html>' }] })), /HTML|不支持/iu);
   assert.throws(() => createCollectorRecord(recordInput({ experiences: [{ description: 'x'.repeat(200_001) }] })), /长度|体积|上限/iu);
   assert.throws(() => createCollectorRecord(recordInput({ companies: [{ name: 'Synthetic', unexpected: true }] })), /不支持|字段/iu);
+  const record = createCollectorRecord(recordInput({
+    certifications: [{ name: 'Synthetic Safety', issuer: 'Synthetic Board', credentialId: 'CERT-001' }],
+  }));
+  assert.equal(record.certifications[0].credentialId, 'CERT-001');
+});
+
+test('contacts 只接受 canonical type，并按 email、phone、website、linkedin 校验值', () => {
+  assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'password', value: 'secret' }] })), /contact|type|password|凭据/iu);
+  assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'apiKey', value: 'secret' }] })), /contact|type|apiKey|凭据/iu);
+  assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ kind: 'email', value: 'synthetic@example.com' }] })), /kind|canonical|不支持/iu);
+  assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'email', value: { password: 'secret' } }] })), /email|字符串|凭据|字段/iu);
+  assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'email', value: 'not-an-email' }] })), /email/iu);
+  assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'phone', value: 'call-me' }] })), /phone|电话/iu);
+  assert.doesNotThrow(() => createCollectorRecord(recordInput({ contacts: [
+    { type: 'email', value: 'synthetic@example.com' },
+    { type: 'phone', value: '+86 138-0000-0000' },
+    { type: 'linkedin', value: PROFILE_URL },
+  ] })));
+  const websiteRecord = createCollectorRecord(recordInput({ contacts: [{ type: 'website', value: 'https://example.com/contact?utm_source=synthetic' }] }), {
+    canonicalCompanyWebsiteOrigin: 'https://example.com',
+  });
+  assert.equal(websiteRecord.contacts[0].value, 'https://example.com/contact');
+  assert.throws(() => createCollectorRecord(recordInput({ contacts: [{ type: 'website', value: 'https://other.example.com/contact' }] }), {
+    canonicalCompanyWebsiteOrigin: 'https://example.com',
+  }), /website|官网|origin|来源/iu);
 });
 
 test('currentRoles 只接受明确 isCurrent=true，且 recordId 必须绑定稳定身份', () => {
