@@ -1,7 +1,10 @@
 import type { UserConfig } from "vite"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import createViteConfig, { mediaStorageDirFromEnvironment } from "./vite.config"
+import createViteConfig, {
+  mediaStorageDirFromEnvironment,
+  requiresAuthenticatedSession,
+} from "./vite.config"
 
 describe("production Web Runtime startup", () => {
   beforeEach(() => {
@@ -97,5 +100,57 @@ describe("production Web Runtime startup", () => {
       "/api/v1/me": { target: "http://127.0.0.1:43355" },
     })
     expect(config.preview?.proxy).toEqual(config.server?.proxy)
+  })
+})
+
+describe("embedded API session gate", () => {
+  it("protects the routes that hardcode the default tenant", () => {
+    for (const pathname of [
+      "/api/v1/media/jobs",
+      "/api/v1/media/assets/asset-1",
+      "/api/v1/linkedin/account",
+      "/api/v1/linkedin/outreach",
+      "/api/v1/product-analysis/jobs",
+      "/api/v1/campaign-content/generate",
+      "/api/v1/growth-run/jobs",
+      // Anonymous + tenantId-from-body + paid Prospeo credits / cross-database
+      // lead writes. No frontend caller; the real desktop sync uses the
+      // in-process poll, not this HTTP route.
+      "/api/v1/website-backfill",
+      "/api/v1/website-enrich",
+      "/api/v1/companies/social-links",
+      "/api/v1/companies/prospeo-enrich",
+      "/api/v1/contacts/prospeo-reveal",
+      "/api/v1/desktop-leads/sync",
+    ]) {
+      expect(requiresAuthenticatedSession(pathname), pathname).toBe(true)
+    }
+  })
+
+  it("leaves legitimately anonymous and already-guarded routes alone", () => {
+    for (const pathname of [
+      // Inbound webhooks and the open-tracking pixel are hit by mail servers and
+      // recipients, who have no session. Gating these breaks mail ingestion.
+      "/api/v1/email/inbound",
+      "/api/v1/tracking/open/abc",
+      // These enforce their own actor checks; double-gating here would only hide
+      // where the real authorization lives.
+      "/api/v1/workspace-members",
+      "/api/v1/leads/lead-1/owner",
+      "/api/v1/campaigns",
+      "/api/v1/buyer-intelligence/anything",
+      "/api/v1/settings/automation",
+      // Not an embedded route at all — proxied to the canonical API.
+      "/api/v1/me",
+    ]) {
+      expect(requiresAuthenticatedSession(pathname), pathname).toBe(false)
+    }
+  })
+
+  it("does not match unrelated paths that merely share a prefix", () => {
+    expect(requiresAuthenticatedSession("/api/v1/media-library")).toBe(false)
+    expect(requiresAuthenticatedSession("/api/v1/linkedinx")).toBe(false)
+    expect(requiresAuthenticatedSession("/api/v1/website-backfill-status")).toBe(false)
+    expect(requiresAuthenticatedSession("/api/v1/desktop-leads/sync-log")).toBe(false)
   })
 })

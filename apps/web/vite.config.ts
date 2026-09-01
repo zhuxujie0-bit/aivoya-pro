@@ -79,6 +79,34 @@ export function selectApiRuntime(pathname: string, runtimes: {
           : undefined
 }
 
+/**
+ * Routes that carry no actor concept of their own — they hardcode
+ * `TENANT_ID = "default"` and never read the session — so anyone could trigger
+ * image/text generation, write LinkedIn credentials, or push a 24MB upload.
+ * Requiring a session at the dispatch layer closes that without rewriting five
+ * runtimes.
+ *
+ * Deliberately a protect-list rather than deny-by-default: inbound email
+ * webhooks and the open-tracking pixel are legitimately anonymous, and blanket
+ * denial would break mail ingestion. Once each route carries its own permission
+ * key this can invert to deny-by-default plus a public allow-list.
+ */
+export function requiresAuthenticatedSession(pathname: string): boolean {
+  return isMediaApiPath(pathname)
+    || isLinkedInApiPath(pathname)
+    || isProductAnalysisApiPath(pathname)
+    || isCampaignContentApiPath(pathname)
+    || isGrowthRunApiPath(pathname)
+    // Same class of hole, worse blast radius: website-backfill reads tenantId
+    // from the request body and the prospeo routes burn paid enrichment
+    // credits; desktop-leads/sync writes leads cross-database. Neither has a
+    // frontend caller (the real desktop sync runs via the in-process poll,
+    // which never passes through this middleware), so gating them breaks
+    // nothing.
+    || isWebsiteBackfillApiPath(pathname)
+    || isDesktopLeadSyncApiPath(pathname)
+}
+
 export class RequestBodyTooLargeError extends Error {
   constructor() {
     super("Request body too large")
@@ -397,7 +425,22 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
         return
       }
 
-      const apiResponse = await withWebRequest(request, (converted) => runtime.handle(converted))
+      // The session check runs inside withWebRequest because converting the
+      // IncomingMessage consumes its body — a second conversion would hand the
+      // runtime an empty request.
+      const apiResponse = await withWebRequest(request, async (converted) => {
+        if (requiresAuthenticatedSession(pathname)) {
+          try {
+            await actorResolver.resolve(converted)
+          } catch {
+            return new Response(
+              JSON.stringify({ ok: false, error: { code: "unauthorized", message: "请先登录。" } }),
+              { status: 401, headers: { "Content-Type": "application/json; charset=utf-8" } },
+            )
+          }
+        }
+        return runtime.handle(converted)
+      })
       response.statusCode = apiResponse.status
       apiResponse.headers.forEach((value, key) => response.setHeader(key, value))
       response.end(Buffer.from(await apiResponse.arrayBuffer()))
