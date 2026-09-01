@@ -6,17 +6,18 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
-import { evaluateWorkerRuntimeDiagnosis, REQUIRED_RUNTIME_CHECKS } from './worker-runtime-health.mjs'
+import {
+  checkStableWorkerRuntime,
+  evaluateWorkerRuntimeDiagnosis,
+  REQUIRED_RUNTIME_CHECKS,
+} from './worker-runtime-health.mjs'
 
 const launcher = fileURLToPath(new URL('./aivoya-worker-launcher.sh', import.meta.url))
 const dropIn = fileURLToPath(new URL('./systemd/aivoya-worker.service.d/10-runtime-contract.conf', import.meta.url))
 
-function launcherTestEnvironment(shared, release) {
+function launcherTestEnvironment() {
   return {
     PATH: process.env.PATH ?? '/usr/bin:/bin',
-    AIVOYA_WORKER_TEST_MODE: '1',
-    AIVOYA_WORKER_SHARED_ENV_FILE: shared,
-    AIVOYA_WORKER_CURRENT_RELEASE: release,
   }
 }
 
@@ -45,6 +46,13 @@ function readyDiagnosis() {
     llmKeyConfigured: true,
     llmModelIsLuna: true,
     roles: { processors: true, outbox: true, reconciler: true },
+    systemd: {
+      restartPolicyEnabled: true,
+      nRestarts: 0,
+      result: 'success',
+      execMainCode: 1,
+      execMainStatus: 0,
+    },
   }
 }
 
@@ -66,6 +74,59 @@ test('runtime readiness fails closed when any release, target, or provider check
     'databaseRoleIsWorker',
     'databaseTargetMatchesShared',
   ])
+})
+
+test('runtime health requires two stable samples across the restart window', async () => {
+  const waits = []
+  let calls = 0
+  const result = await checkStableWorkerRuntime({
+    collectDiagnosis: () => {
+      calls += 1
+      return readyDiagnosis()
+    },
+    wait: async (milliseconds) => { waits.push(milliseconds) },
+  })
+  assert.deepEqual(result, { ready: true, failedChecks: [] })
+  assert.equal(calls, 2)
+  assert.deepEqual(waits, [6000])
+})
+
+test('runtime health rejects restart-count growth, start-limit, nonzero exit, and second-sample drift', async () => {
+  const cases = [
+    {
+      name: 'restart-count growth',
+      second: { systemd: { ...readyDiagnosis().systemd, nRestarts: 1 } },
+      failed: 'systemdRestartCountStable',
+    },
+    {
+      name: 'start-limit result',
+      first: { systemd: { ...readyDiagnosis().systemd, result: 'start-limit-hit' } },
+      failed: 'systemdResult',
+    },
+    {
+      name: 'nonzero exit',
+      first: { systemd: { ...readyDiagnosis().systemd, execMainStatus: 7 } },
+      failed: 'systemdExecMainStatus',
+    },
+    {
+      name: 'second-sample drift',
+      second: { commandTargetsCanonicalWorker: false },
+      failed: 'commandTargetsCanonicalWorker',
+    },
+  ]
+  for (const { name, first = {}, second = {}, failed } of cases) {
+    let calls = 0
+    const result = await checkStableWorkerRuntime({
+      collectDiagnosis: () => {
+        calls += 1
+        return { ...readyDiagnosis(), ...(calls === 1 ? first : second) }
+      },
+      wait: async () => {},
+    })
+    assert.equal(result.ready, false, name)
+    assert.ok(result.failedChecks.includes(failed), name)
+    assert.equal(calls, 2, name)
+  }
 })
 
 test('launcher derives a worker-role DATABASE_URL without putting credentials in argv', () => {
@@ -90,9 +151,9 @@ test('launcher derives a worker-role DATABASE_URL without putting credentials in
     'process.stdout.write(JSON.stringify(expected))',
   ].join('\n'))
 
-  const result = spawnSync('bash', [launcher], {
+  const result = spawnSync('bash', [launcher, '--test', shared, release], {
     encoding: 'utf8',
-    env: launcherTestEnvironment(shared, release),
+    env: launcherTestEnvironment(),
   })
   assert.equal(result.status, 0, result.stderr)
   const output = JSON.parse(result.stdout)
@@ -109,12 +170,38 @@ test('worker drop-in pins identity, restart policy, and bounded restart delay', 
   assert.match(source, /^Group=aivoya$/mu)
   assert.match(source, /^Restart=on-failure$/mu)
   assert.match(source, /^RestartSec=5s$/mu)
+  assert.match(source, /^Environment="PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin"$/mu)
 })
 
 test('production launcher does not source the root-owned shared dotenv file', () => {
   const source = readFileSync(launcher, 'utf8')
   const productionBranch = productionLauncherBranch(source)
   assert.doesNotMatch(productionBranch, /source "\$SHARED_ENV_FILE"/u)
+})
+
+test('production launcher ignores environment test-mode flags and arguments are required for fixtures', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'aivoya-launcher-'))
+  const shared = join(directory, 'shared.env')
+  const release = join(directory, 'release')
+  mkdirSync(join(release, 'apps', 'worker', 'dist'), { recursive: true })
+  writeFileSync(shared, [
+    'DATABASE_URL=postgresql://aivoya_worker:worker-secret@db.example.invalid/aivoya',
+    'REDIS_URL=redis://redis.example.invalid/0',
+    'BULLMQ_PREFIX=aivoya:production',
+  ].join('\n') + '\n')
+  writeFileSync(join(release, 'apps', 'worker', 'dist', 'main.js'), '')
+  const result = spawnSync('bash', [launcher], {
+    encoding: 'utf8',
+    env: {
+      ...launcherTestEnvironment(),
+      AIVOYA_WORKER_TEST_MODE: '1',
+      AIVOYA_WORKER_SHARED_ENV_FILE: shared,
+      AIVOYA_WORKER_CURRENT_RELEASE: release,
+    },
+  })
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /current release is unavailable/u)
+  assert.doesNotMatch(result.stderr, /worker-secret/u)
 })
 
 test('production launcher branch extraction catches an injected source in a fixture', () => {
@@ -139,9 +226,9 @@ test('launcher rejects a WORKER_DATABASE_URL that does not identify the worker r
     'BULLMQ_PREFIX=aivoya:production',
   ].join('\n') + '\n')
   writeFileSync(join(release, 'apps', 'worker', 'dist', 'main.js'), '')
-  const result = spawnSync('bash', [launcher], {
+  const result = spawnSync('bash', [launcher, '--test', shared, release], {
     encoding: 'utf8',
-    env: launcherTestEnvironment(shared, release),
+    env: launcherTestEnvironment(),
   })
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /WORKER_DATABASE_URL is invalid/u)
@@ -160,9 +247,9 @@ test('launcher prefers an explicit worker database URL over the shared app URL',
     'BULLMQ_PREFIX=aivoya:production',
   ].join('\n') + '\n')
   writeFileSync(join(release, 'apps', 'worker', 'dist', 'main.js'), 'process.stdout.write(process.env.DATABASE_URL)\n')
-  const result = spawnSync('bash', [launcher], {
+  const result = spawnSync('bash', [launcher, '--test', shared, release], {
     encoding: 'utf8',
-    env: launcherTestEnvironment(shared, release),
+    env: launcherTestEnvironment(),
   })
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, 'postgresql://aivoya_worker:worker-secret@db.example.invalid/aivoya')
@@ -175,9 +262,9 @@ test('launcher fails closed when the shared worker database configuration is mis
   mkdirSync(join(release, 'apps', 'worker', 'dist'), { recursive: true })
   writeFileSync(shared, 'REDIS_URL=redis://redis.example.invalid/0\nBULLMQ_PREFIX=aivoya:production\n')
   writeFileSync(join(release, 'apps', 'worker', 'dist', 'main.js'), '')
-  const result = spawnSync('bash', [launcher], {
+  const result = spawnSync('bash', [launcher, '--test', shared, release], {
     encoding: 'utf8',
-    env: launcherTestEnvironment(shared, release),
+    env: launcherTestEnvironment(),
   })
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /DATABASE_URL is required/u)

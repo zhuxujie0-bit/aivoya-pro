@@ -1,5 +1,7 @@
 import { collectWorkerRuntimeDiagnosis } from './diagnose-worker-runtime.mjs'
 
+export const WORKER_RESTART_STABILITY_WINDOW_MS = 6000
+
 export const REQUIRED_RUNTIME_CHECKS = [
   'serviceActive',
   'databaseRoleIsWorker',
@@ -16,6 +18,16 @@ export const REQUIRED_RUNTIME_CHECKS = [
   'llmModelIsLuna',
 ]
 
+function evaluateSystemdDiagnosis(systemd = {}) {
+  const failedChecks = []
+  if (systemd.restartPolicyEnabled !== true) failedChecks.push('systemdRestartPolicyEnabled')
+  if (systemd.result !== 'success') failedChecks.push('systemdResult')
+  if (systemd.execMainCode !== 1 || systemd.execMainStatus !== 0) {
+    failedChecks.push('systemdExecMainStatus')
+  }
+  return failedChecks
+}
+
 export function evaluateWorkerRuntimeDiagnosis(diagnosis) {
   const failedChecks = REQUIRED_RUNTIME_CHECKS.filter((name) => {
     if (name.startsWith('roles.')) return diagnosis.roles?.[name.slice('roles.'.length)] !== true
@@ -24,14 +36,46 @@ export function evaluateWorkerRuntimeDiagnosis(diagnosis) {
   for (const role of ['processors', 'outbox', 'reconciler']) {
     if (diagnosis?.roles?.[role] !== true) failedChecks.push(`roles.${role}`)
   }
-  return { ready: failedChecks.length === 0, failedChecks }
+  failedChecks.push(...evaluateSystemdDiagnosis(diagnosis?.systemd))
+  return { ready: failedChecks.length === 0, failedChecks: [...new Set(failedChecks)] }
 }
 
-export function main() {
-  const diagnosis = collectWorkerRuntimeDiagnosis()
-  const result = evaluateWorkerRuntimeDiagnosis(diagnosis)
+function sleep(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds))
+}
+
+export async function checkStableWorkerRuntime({
+  collectDiagnosis = collectWorkerRuntimeDiagnosis,
+  wait = sleep,
+} = {}) {
+  let first
+  try {
+    first = await collectDiagnosis()
+  } catch {
+    first = {}
+  }
+  await wait(WORKER_RESTART_STABILITY_WINDOW_MS)
+  let second
+  try {
+    second = await collectDiagnosis()
+  } catch {
+    second = {}
+  }
+  const firstResult = evaluateWorkerRuntimeDiagnosis(first)
+  const secondResult = evaluateWorkerRuntimeDiagnosis(second)
+  const failedChecks = [...new Set([...firstResult.failedChecks, ...secondResult.failedChecks])]
+  if (!Number.isSafeInteger(first?.systemd?.nRestarts)
+    || first.systemd.nRestarts < 0
+    || first.systemd.nRestarts !== second?.systemd?.nRestarts) {
+    failedChecks.push('systemdRestartCountStable')
+  }
+  return { ready: failedChecks.length === 0, failedChecks: [...new Set(failedChecks)] }
+}
+
+export async function main() {
+  const result = await checkStableWorkerRuntime()
   process.stdout.write(`${JSON.stringify(result)}\n`)
   if (!result.ready) process.exitCode = 1
 }
 
-if (process.argv[1]?.endsWith('/worker-runtime-health.mjs')) main()
+if (process.argv[1]?.endsWith('/worker-runtime-health.mjs')) await main()

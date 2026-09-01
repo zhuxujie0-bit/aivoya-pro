@@ -7,6 +7,15 @@ import { z } from 'zod'
 const source = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8')
 const workflow = parse(source)
 const deploy = workflow.jobs.deploy
+const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+
+test('deployment contract tests run through the deploy gate', () => {
+  assert.match(packageJson.scripts['test:deploy'], /deploy-workflow\.test\.mjs/u)
+  assert.match(packageJson.scripts['test:deploy'], /deploy-production\.test\.mjs/u)
+  assert.match(packageJson.scripts['test:deploy'], /deploy-prebuilt\.test\.mjs/u)
+  assert.match(packageJson.scripts['test:deploy'], /worker-runtime-contract\.test\.mjs/u)
+  assert.match(packageJson.scripts['test:deploy'], /diagnose-worker-runtime\.test\.mjs/u)
+})
 
 test('production workflow deploys main through the protected VPS environment', () => {
   assert.deepEqual(workflow.on.push.branches, ['main'])
@@ -83,6 +92,7 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     'npm run verify:phase-one:production',
     'npm --prefix website ci --include=dev',
     'npm --prefix website run build',
+    'npm run test:deploy',
   ])
   const required = [
     'npm --prefix website run build',
@@ -192,6 +202,12 @@ test('quota failure is not masked or rolled back after a successful exact-SHA de
   assert.ok(quotaCall > deployCall)
   assert.doesNotMatch(run.slice(quotaCall), /\|\|\s*true|rollback|deploy-prebuilt\.sh/u)
   assert.doesNotMatch(run.slice(quotaCall), /healthy|release rollback|rolled back/u)
+})
+
+test('remote deployment uses a clean fixed-path environment and cannot activate test mode', () => {
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  assert.match(deployment.run, /env -i PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin bash .*deploy-prebuilt\.sh/su)
+  assert.doesNotMatch(deployment.run, /AIVOYA_DEPLOY_TEST_MODE/u)
 })
 
 test('the desktop client never reaches the production server', () => {

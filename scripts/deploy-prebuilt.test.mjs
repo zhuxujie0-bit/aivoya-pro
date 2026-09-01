@@ -9,6 +9,7 @@ import {
   readlinkSync,
   realpathSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,7 +25,7 @@ function executable(path, content) {
   chmodSync(path, 0o755)
 }
 
-function createFixture({ healthExit = 0, symlinkDropIn = false } = {}) {
+function createFixture({ healthExit = 0, symlinkDropIn = false, symlinkArchivePath = '', rollbackRestartExit = 0 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'aivoya-prebuilt-'))
   const backendRoot = join(directory, 'opt', 'aivoya')
   const websiteRoot = join(directory, 'opt', 'aivoya-website')
@@ -89,12 +90,28 @@ function createFixture({ healthExit = 0, symlinkDropIn = false } = {}) {
     'Group=aivoya',
     'Restart=on-failure',
     'RestartSec=5s',
+    'Environment="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"',
     'WorkingDirectory=/opt/aivoya/current',
     'EnvironmentFile=/opt/aivoya/shared/.env',
     'ExecStart=',
     'ExecStart=/opt/aivoya/current/scripts/aivoya-worker-launcher.sh',
     '',
   ].join('\n'))
+  if (symlinkArchivePath === 'worker-main') {
+    writeFileSync(join(source, 'apps', 'worker', 'dist', 'main-real.js'), 'process.exit(0)\n')
+    unlinkSync(join(source, 'apps', 'worker', 'dist', 'main.js'))
+    symlinkSync('main-real.js', join(source, 'apps', 'worker', 'dist', 'main.js'))
+  }
+  if (symlinkArchivePath === 'launcher') {
+    writeFileSync(join(source, 'scripts', 'launcher-real.sh'), '#!/usr/bin/env bash\n')
+    unlinkSync(join(source, 'scripts', 'aivoya-worker-launcher.sh'))
+    symlinkSync('launcher-real.sh', join(source, 'scripts', 'aivoya-worker-launcher.sh'))
+  }
+  if (symlinkArchivePath === 'drop-in') {
+    writeFileSync(join(source, 'scripts', 'systemd', 'aivoya-worker.service.d', 'runtime-real.conf'), '[Service]\n')
+    unlinkSync(join(source, 'scripts', 'systemd', 'aivoya-worker.service.d', '10-runtime-contract.conf'))
+    symlinkSync('runtime-real.conf', join(source, 'scripts', 'systemd', 'aivoya-worker.service.d', '10-runtime-contract.conf'))
+  }
   execFileSync('tar', ['-czf', archive, '-C', source, '.'])
 
   executable(join(bin, 'node'), `
@@ -104,6 +121,7 @@ exec "${process.execPath}" "$@"
   executable(join(bin, 'systemctl'), [
     "printf 'systemctl %s\\\\n' \"$*\" >>\"$AIVOYA_CALL_LOG\"",
     `if [[ "\${1:-}" == is-active ]]; then exit ${healthExit === 1 ? '1' : '0'}; fi`,
+    `if [[ "\${1:-}" == restart && ${rollbackRestartExit} == 1 ]]; then exit 1; fi`,
   ].join('\n'))
   executable(join(bin, 'nginx'), `printf 'nginx %s\\\\n' "$*" >>"$AIVOYA_CALL_LOG"
 ${healthExit === 1 ? 'exit 1' : ''}
@@ -125,6 +143,7 @@ if [[ "\${AIVOYA_HEALTH_EXIT:-0}" == 1 ]]; then exit 1; fi
     AIVOYA_HEALTH_ATTEMPTS: '1',
     AIVOYA_HEALTH_INTERVAL: '0',
     AIVOYA_HEALTH_EXIT: String(healthExit),
+    AIVOYA_ROLLBACK_RESTART_EXIT: String(rollbackRestartExit),
   }
 
   const oldDropInContents = readFileSync(oldDropInTarget, 'utf8')
@@ -175,4 +194,21 @@ test('an existing worker drop-in symlink fails closed before release switching',
   assert.notEqual(result.status, 0)
   assert.equal(readlinkSync(fixture.systemdDropIn), fixture.oldDropInTarget)
   assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
+})
+
+test('release worker entrypoints reject archive symlinks before release switching', () => {
+  for (const symlinkArchivePath of ['worker-main', 'launcher', 'drop-in']) {
+    const fixture = createFixture({ symlinkArchivePath })
+    const result = fixture.run()
+    assert.notEqual(result.status, 0, symlinkArchivePath)
+    assert.doesNotMatch(fixture.calls(), /systemctl stop/u, symlinkArchivePath)
+  }
+})
+
+test('rollback failure emits only a stable operator-action marker', () => {
+  const fixture = createFixture({ healthExit: 1, rollbackRestartExit: 1 })
+  const result = fixture.run()
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /rollback failed; operator action required/u)
+  assert.doesNotMatch(result.stderr, /DATABASE_|password|secret|\/opt\/aivoya\/releases/u)
 })

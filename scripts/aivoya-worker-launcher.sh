@@ -3,9 +3,12 @@ set -Eeuo pipefail
 
 # systemd keeps these paths fixed in production. Test-only overrides make the
 # launcher contract executable without ever weakening the production unit.
-if [[ "${AIVOYA_WORKER_TEST_MODE:-0}" == 1 ]]; then
-  SHARED_ENV_FILE="${AIVOYA_WORKER_SHARED_ENV_FILE:?AIVOYA_WORKER_SHARED_ENV_FILE is required in test mode}"
-  CURRENT_RELEASE="${AIVOYA_WORKER_CURRENT_RELEASE:?AIVOYA_WORKER_CURRENT_RELEASE is required in test mode}"
+if [[ $# == 0 ]]; then
+  SHARED_ENV_FILE=/opt/aivoya/shared/.env
+  CURRENT_RELEASE=/opt/aivoya/current
+elif [[ $# == 3 && "$1" == --test ]]; then
+  SHARED_ENV_FILE="$2"
+  CURRENT_RELEASE="$3"
   [[ -f "$SHARED_ENV_FILE" && ! -L "$SHARED_ENV_FILE" ]] || {
     printf '%s\n' 'worker launcher shared environment is unavailable' >&2
     exit 1
@@ -15,8 +18,8 @@ if [[ "${AIVOYA_WORKER_TEST_MODE:-0}" == 1 ]]; then
   source "$SHARED_ENV_FILE"
   set +a
 else
-  SHARED_ENV_FILE=/opt/aivoya/shared/.env
-  CURRENT_RELEASE=/opt/aivoya/current
+  printf '%s\n' 'worker launcher accepts no production arguments or exactly --test <env> <release>' >&2
+  exit 1
 fi
 
 [[ -d "$CURRENT_RELEASE" ]] || {

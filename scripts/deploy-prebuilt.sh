@@ -25,6 +25,7 @@ WEBSITE_CURRENT="$WEBSITE_ROOT/current"
 ENV_FILE="$DEPLOY_ROOT/shared/.env"
 WORKER_DROPIN_RELATIVE="aivoya-worker.service.d/10-runtime-contract.conf"
 WORKER_DROPIN="$SYSTEMD_DIR/$WORKER_DROPIN_RELATIVE"
+WORKER_STANDARD_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 STAGE=preflight
 SWITCHED=0
 OLD_BACKEND=
@@ -49,17 +50,22 @@ atomic_link() {
 }
 
 rollback() {
+  local rollback_failed=0
+
   printf 'deployment rollback stage=%s\n' "$STAGE" >&2
-  atomic_link "$OLD_BACKEND" "$BACKEND_CURRENT" || true
-  atomic_link "$OLD_WEBSITE" "$WEBSITE_CURRENT" || true
+  atomic_link "$OLD_BACKEND" "$BACKEND_CURRENT" >/dev/null 2>&1 || rollback_failed=1
+  atomic_link "$OLD_WEBSITE" "$WEBSITE_CURRENT" >/dev/null 2>&1 || rollback_failed=1
   if [[ -n "$BACKUP_DIR" && -f "$BACKUP_DIR/worker-dropin" ]]; then
-    install -d -m 755 "$(dirname "$WORKER_DROPIN")" || true
-    install -m 644 "$BACKUP_DIR/worker-dropin" "$WORKER_DROPIN" || true
+    install -d -m 755 "$(dirname "$WORKER_DROPIN")" >/dev/null 2>&1 || rollback_failed=1
+    install -m 644 "$BACKUP_DIR/worker-dropin" "$WORKER_DROPIN" >/dev/null 2>&1 || rollback_failed=1
   elif [[ -n "$BACKUP_DIR" && -f "$BACKUP_DIR/worker-dropin-absent" ]]; then
-    rm -f -- "$WORKER_DROPIN" || true
+    rm -f -- "$WORKER_DROPIN" >/dev/null 2>&1 || rollback_failed=1
   fi
-  systemctl daemon-reload || true
-  systemctl restart "${SERVICES[@]}" || true
+  systemctl daemon-reload >/dev/null 2>&1 || rollback_failed=1
+  systemctl restart "${SERVICES[@]}" >/dev/null 2>&1 || rollback_failed=1
+  if (( rollback_failed )); then
+    printf '%s\n' 'rollback failed; operator action required' >&2
+  fi
 }
 
 on_error() {
@@ -81,6 +87,10 @@ ARCHIVE_INPUT="$2"
 for command in tar realpath node diff systemctl nginx curl sudo pg_dump pg_restore install; do
   command -v "$command" >/dev/null || fail "required command unavailable: $command"
 done
+if [[ "$TEST_MODE" != 1 ]]; then
+  PATH="$WORKER_STANDARD_PATH" command -v node >/dev/null \
+    || fail 'worker Node runtime unavailable on standard PATH'
+fi
 
 [[ "$HEALTH_ATTEMPTS" =~ ^[1-9][0-9]*$ ]] || fail 'invalid health attempt count'
 [[ "$HEALTH_INTERVAL" =~ ^[0-9]+$ ]] || fail 'invalid health interval'
@@ -115,6 +125,9 @@ tar --extract --gzip --no-same-owner --no-same-permissions --file="$ARCHIVE" --d
 [[ -f "$BACKEND_RELEASE/apps/worker/dist/main.js" ]] || fail 'canonical worker build is missing'
 [[ -f "$BACKEND_RELEASE/scripts/aivoya-worker-launcher.sh" ]] || fail 'worker launcher is missing'
 [[ -s "$BACKEND_RELEASE/scripts/systemd/$WORKER_DROPIN_RELATIVE" ]] || fail 'worker systemd drop-in is missing'
+[[ ! -L "$BACKEND_RELEASE/apps/worker/dist/main.js" ]] || fail 'canonical worker build must not be a symlink'
+[[ ! -L "$BACKEND_RELEASE/scripts/aivoya-worker-launcher.sh" ]] || fail 'worker launcher must not be a symlink'
+[[ ! -L "$BACKEND_RELEASE/scripts/systemd/$WORKER_DROPIN_RELATIVE" ]] || fail 'worker systemd drop-in must not be a symlink'
 chmod 750 "$BACKEND_RELEASE/scripts/aivoya-worker-launcher.sh"
 
 cp -R "$BACKEND_RELEASE/website/dist/." "$WEBSITE_RELEASE/"
