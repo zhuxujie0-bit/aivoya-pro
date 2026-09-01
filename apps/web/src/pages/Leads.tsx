@@ -35,6 +35,7 @@ import {
   type LeadPoolSummaryDto,
 } from '@/lib/search-leads/client'
 import { listTask3LeadPage, type LeadPageFacets } from '@/components/pages/leads/lead-page-client'
+import type { AudienceLead } from '@/components/pages/campaigns/useAudienceLeads'
 import { assignLeadOwner, listWorkspaceMembers } from '@/lib/crm/client'
 import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import type { WorkspaceMemberDto } from '@/server/crm/crm-api'
@@ -57,6 +58,20 @@ import {
 } from '@/components/pages/leads/pagination'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
+
+/** 「发内容」把线索带进新建活动向导：映射为受众行形态（邮箱验证态在三元组第 2 位）。 */
+function toPreselectLead(lead: Lead): AudienceLead {
+  return {
+    id: lead.id,
+    company: lead.company,
+    contactName: lead.contact.name,
+    contactTitle: lead.contact.title,
+    country: lead.country === '—' ? '' : lead.country,
+    website: '',
+    priority: lead.scores.priority,
+    verified: lead.verification[1] === 'pass',
+  }
+}
 
 type TabKey = 'pool' | 'all' | 'pending' | 'risk'
 
@@ -770,7 +785,7 @@ export default function Leads() {
                 verifying={verifying}
                 sort={sort}
                 onSort={onSort}
-                onSendContent={() => navigate('/inbox')}
+                onSendContent={(lead) => navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
                 onManualReview={(lead) =>
                   toast.info('已提交人工复核', { description: `${lead.company} · 守衡 Agent 将在 2 小时内处理` })

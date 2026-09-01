@@ -3,7 +3,7 @@
  * A0 PageHeader / A1 总览统计条 / A2 活动卡片列表 / B5 创建向导。
  */
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import { Clock3, FileText, Gauge, LayoutTemplate, Linkedin, ListChecks, Loader2, MailOpen, Plus, Send, ShieldCheck, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -13,6 +13,7 @@ import { PageHeader, StatCard } from '@/components/shared'
 import type { CampaignItem, CampaignCardStatus } from '@/components/pages/campaigns/data'
 import { CampaignCard } from '@/components/pages/campaigns/CampaignCard'
 import { CreateCampaignWizard } from '@/components/pages/campaigns/CreateCampaignWizard'
+import type { AudienceLead } from '@/components/pages/campaigns/useAudienceLeads'
 import { RESULT_PROFILES } from '@/components/pages/search/data'
 import { getBuyerCampaignHandoffs, removeBuyerCampaignHandoff, type BuyerCampaignHandoff } from '@/lib/buyer-intelligence'
 import { sendCampaignEmailNow, type EmailRecipientInput } from '@/lib/email/client'
@@ -78,13 +79,25 @@ function toCampaignItem(dto: CampaignDto): CampaignItem {
 
 export default function Campaigns() {
   const navigate = useNavigate()
+  const location = useLocation()
   const [wizardOpen, setWizardOpen] = useState(false)
   const [templatesOpen, setTemplatesOpen] = useState(false)
   const [templates, setTemplates] = useState<OutreachTemplate[]>([])
   const [preset, setPreset] = useState<OutreachTemplate | null>(null)
+  const [preselectLeads, setPreselectLeads] = useState<AudienceLead[]>([])
   const [handoffs, setHandoffs] = useState<BuyerCampaignHandoff[]>(() => getBuyerCampaignHandoffs())
   const [campaigns, setCampaigns] = useState<CampaignDto[]>([])
   const [loading, setLoading] = useState(true)
+
+  // 线索页「发内容」经导航状态带入线索：自动打开向导并预选受众；随后清掉
+  // 历史状态，避免后退/刷新重复弹窗。
+  useEffect(() => {
+    const state = location.state as { openWizard?: boolean; preselectLeads?: AudienceLead[] } | null
+    if (!state?.openWizard) return
+    setPreselectLeads(Array.isArray(state.preselectLeads) ? state.preselectLeads : [])
+    setWizardOpen(true)
+    navigate('.', { replace: true, state: null })
+  }, [location.state, navigate])
 
   const loadCampaigns = async (signal?: AbortSignal) => {
     setLoading(true)
@@ -347,9 +360,13 @@ export default function Campaigns() {
       <CreateCampaignWizard
         open={wizardOpen}
         preset={preset}
+        preselectLeads={preselectLeads}
         onOpenChange={(open) => {
           setWizardOpen(open)
-          if (!open) setPreset(null)
+          if (!open) {
+            setPreset(null)
+            setPreselectLeads([])
+          }
         }}
         onCreated={() => {
           toast.success('活动已创建 · 等待 守衡 Agent 预检（约 2 分钟）', { description: '预检通过后将逐批提交人工授权，未授权内容不会外发。' })

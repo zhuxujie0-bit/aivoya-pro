@@ -15,13 +15,13 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { ChannelIcon, EvidenceChip } from '@/components/shared'
-import { CHANNEL_MAP, PRODUCTS, type ChannelKey } from '@/data/mock'
+import { CHANNEL_MAP, PRODUCTS, fmtNum, type ChannelKey } from '@/data/mock'
 import { createCampaign, materializeCampaign } from '@/lib/campaigns/client'
 import { generateCampaignContent, type CampaignContentChannel } from '@/lib/campaigns/content-client'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { cn } from '@/lib/utils'
 import { RhythmTimeline } from './RhythmTimeline'
-import { useAudienceLeads } from './useAudienceLeads'
+import { useAudienceLeads, type AudienceLead } from './useAudienceLeads'
 import { saveOutreachTemplate, type OutreachTemplate, type TemplateAuthScope } from '@/lib/campaigns/templates'
 import type { RhythmStep } from './data'
 
@@ -60,9 +60,11 @@ interface CreateCampaignWizardProps {
   onCreated: () => void
   /** 「模板库」选中的预设：打开向导时带入渠道 + 节奏 + 角色 + 语气 + 授权范围。 */
   preset?: OutreachTemplate | null
+  /** 线索页「发内容」带入的线索：打开向导时预勾选进受众（不在加载窗口内也会合并显示）。 */
+  preselectLeads?: AudienceLead[]
 }
 
-export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset }: CreateCampaignWizardProps) {
+export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, preselectLeads }: CreateCampaignWizardProps) {
   const [step, setStep] = useState(0)
   const [source, setSource] = useState('pool')
   const [channels, setChannels] = useState<Outbound[]>(['email', 'linkedin'])
@@ -96,6 +98,24 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset }: 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [countryFilter, setCountryFilter] = useState('all')
   const [companyQuery, setCompanyQuery] = useState('')
+  const [verifiedOnly, setVerifiedOnly] = useState(false)
+
+  // 「发内容」带入的线索：打开向导即切到线索池来源并预勾选。
+  useEffect(() => {
+    if (!open || !preselectLeads?.length) return
+    setSource('pool')
+    setSelectedIds(new Set(preselectLeads.map((l) => l.id)))
+    setStep(0)
+  }, [open, preselectLeads])
+
+  // 服务端受众列表是 1,500 行的均衡窗口，预选线索可能不在其中——合并到列表最前，
+  // 保证它在勾选列表与「已选预览」里可见、可反选。
+  const mergedLeads = useMemo(() => {
+    if (!preselectLeads?.length) return leads
+    const known = new Set(leads.map((l) => l.id))
+    const extras = preselectLeads.filter((l) => !known.has(l.id))
+    return extras.length > 0 ? [...extras, ...leads] : leads
+  }, [leads, preselectLeads])
 
   // 真实产品：优先使用用户上传析微分析产品，空则回退 mock。
   const analyzedProducts = useAnalyzedProducts()
@@ -121,24 +141,27 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset }: 
 
   const distinctCountries = useMemo(() => {
     const set = new Set<string>()
-    leads.forEach((l) => {
+    mergedLeads.forEach((l) => {
       if (l.country) set.add(l.country)
     })
     return Array.from(set).sort()
-  }, [leads])
+  }, [mergedLeads])
+
+  const verifiedCount = useMemo(() => mergedLeads.filter((l) => l.verified).length, [mergedLeads])
 
   const filteredLeads = useMemo(() => {
     const q = companyQuery.trim().toLowerCase()
-    return leads.filter((l) => {
+    return mergedLeads.filter((l) => {
+      if (verifiedOnly && !l.verified) return false
       if (countryFilter !== 'all' && l.country !== countryFilter) return false
       if (q && !l.company.toLowerCase().includes(q)) return false
       return true
     })
-  }, [leads, countryFilter, companyQuery])
+  }, [mergedLeads, countryFilter, companyQuery, verifiedOnly])
 
   const selectedLeads = useMemo(
-    () => leads.filter((l) => selectedIds.has(l.id)),
-    [leads, selectedIds],
+    () => mergedLeads.filter((l) => selectedIds.has(l.id)),
+    [mergedLeads, selectedIds],
   )
   const audienceCount = selectedIds.size
 
@@ -456,7 +479,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset }: 
                 <div className="space-y-5">
                   <RadioGroup value={source} onValueChange={setSource} className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
                     {[
-                      { v: 'pool', icon: Database, label: '从线索池筛选', desc: '复用已验证线索 3,296 条' },
+                      { v: 'pool', icon: Database, label: '从线索池筛选', desc: '复用线索池真实线索，可筛邮箱已验证' },
                       { v: 'search', icon: Radar, label: '新建搜索', desc: '猎影 Agent 多源发现' },
                       { v: 'import', icon: FileUp, label: '导入名单', desc: 'CSV / Excel 批量导入' },
                     ].map((o) => (
@@ -498,6 +521,20 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset }: 
                           placeholder="搜索公司名…"
                           className="h-9 w-48"
                         />
+                        <button
+                          type="button"
+                          onClick={() => setVerifiedOnly((v) => !v)}
+                          aria-pressed={verifiedOnly}
+                          className={cn(
+                            'inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-md border px-3 text-caption font-medium transition-colors duration-fast',
+                            verifiedOnly
+                              ? 'border-pine-600 bg-pine-50 text-pine-700'
+                              : 'border-sand-300 bg-white text-sand-600 hover:border-sand-400',
+                          )}
+                        >
+                          <ShieldCheck size={12} />
+                          仅邮箱已验证 ({fmtNum(verifiedCount)})
+                        </button>
                         <div className="ml-auto flex items-center gap-3 text-caption">
                           <button
                             type="button"
@@ -529,7 +566,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset }: 
                           </div>
                         ) : filteredLeads.length === 0 ? (
                           <div className="py-10 text-center text-caption text-sand-500">
-                            {leads.length === 0 ? '线索池暂无线索，请先在「线索」页采集或导入。' : '没有符合筛选条件的线索。'}
+                            {mergedLeads.length === 0 ? '线索池暂无线索，请先在「线索」页采集或导入。' : '没有符合筛选条件的线索。'}
                           </div>
                         ) : (
                           <ul className="divide-y divide-sand-100">
