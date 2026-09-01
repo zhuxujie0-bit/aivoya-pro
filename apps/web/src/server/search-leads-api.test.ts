@@ -572,7 +572,7 @@ function inMemoryManualCustomerInput(
 }
 
 describe("Task 3 search and leads API", () => {
-  it("chains ImportYeti buyer discovery through Outscraper verification, Apollo contacts, ZeroBounce email verification, and outreach intelligence", async () => {
+  it("chains explicit ImportYeti discovery (COMPANY_DISCOVERY_PROVIDER=importyeti) through Outscraper verification, Apollo contacts, ZeroBounce email verification, and outreach intelligence", async () => {
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes("powerquery/us-import/companies")) {
@@ -606,7 +606,7 @@ describe("Task 3 search and leads API", () => {
     })
     const context = createSearchLeadsServerContext({
       env: {
-        TRADE_DATA_PROVIDER: "importyeti",
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
         IMPORTYETI_API_KEY: "importyeti_secret",
         LEAD_SEARCH_PROVIDER: "outscraper",
         OUTSCRAPER_API_KEY: "outscraper_secret",
@@ -714,6 +714,92 @@ describe("Task 3 search and leads API", () => {
     })
   })
 
+  it("runs Apollo company discovery and Outscraper in parallel by default, merges + dedupes by domain, and does not call ImportYeti", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("mixed_companies/search")) {
+        return new Response(JSON.stringify({
+          organizations: [
+            {
+              id: "apollo-org-parallel-1",
+              name: "Little Rock HVAC Supply",
+              website_url: "https://littlerockhvacsupply.example",
+              city: "Little Rock",
+              state: "Arkansas",
+              country: "United States",
+              industry: "Wholesale HVAC distribution",
+            },
+            {
+              id: "apollo-org-parallel-2",
+              name: "Apollo Only Distribution",
+              website_url: "https://apolloonlydistribution.example",
+              city: "Little Rock",
+              state: "Arkansas",
+              country: "United States",
+              industry: "Wholesale HVAC distribution",
+            },
+          ],
+          pagination: { page: 1, total_pages: 1 },
+        }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "apollo-companies-parallel-1" },
+        })
+      }
+      if (url.includes("google-maps-search")) {
+        return new Response(JSON.stringify(outscraperResponse()), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "maps-parallel-1" },
+        })
+      }
+      if (url.includes("mixed_people")) {
+        return new Response(JSON.stringify({ people: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json", "x-request-id": "apollo-people-parallel-1" },
+        })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: {
+        // No COMPANY_DISCOVERY_PROVIDER: the default chain runs Apollo (mixed_companies) AND
+        // Outscraper (google-maps-search) in PARALLEL and merges+dedupes by domain. The ImportYeti
+        // key is set on purpose — the default chain must NOT call it (explicit override only).
+        IMPORTYETI_API_KEY: "importyeti_secret",
+        LEAD_SEARCH_PROVIDER: "outscraper",
+        OUTSCRAPER_API_KEY: "outscraper_secret",
+        LEAD_ENRICHMENT_PROVIDER: "apollo",
+        APOLLO_API_KEY: "apollo_secret",
+      },
+      fetch: fetchSpy,
+      now: () => "2026-07-22T08:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "task3-parallel-default" },
+      body: JSON.stringify({
+        query: "HVAC distributors in Little Rock Arkansas",
+        limit: 20,
+        location: "Little Rock, Arkansas",
+        country: "United States",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    const calledUrls = fetchSpy.mock.calls.map((call) => String(call[0]))
+    expect(calledUrls).toEqual(expect.arrayContaining([
+      expect.stringContaining("mixed_companies/search"),
+      expect.stringContaining("google-maps-search"),
+    ]))
+    expect(calledUrls.some((url) => url.includes("powerquery/us-import/companies"))).toBe(false)
+
+    const companyNames = (body.results as Array<{ company: { name: string } }>).map((result) => result.company.name)
+    // Apollo and Outscraper both surfaced littlerockhvacsupply.example → deduped to a single company.
+    expect(companyNames.filter((name) => name === "Little Rock HVAC Supply")).toHaveLength(1)
+    expect(companyNames).toContain("Apollo Only Distribution")
+  })
+
   it("backfills company website, domain, and social links from the Apollo organization when discovery has no website", async () => {
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
@@ -750,7 +836,7 @@ describe("Task 3 search and leads API", () => {
     })
     const context = createSearchLeadsServerContext({
       env: {
-        TRADE_DATA_PROVIDER: "importyeti",
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
         IMPORTYETI_API_KEY: "importyeti_secret",
         LEAD_SEARCH_PROVIDER: "outscraper",
         OUTSCRAPER_API_KEY: "outscraper_secret",
@@ -839,7 +925,7 @@ describe("Task 3 search and leads API", () => {
     })
     const context = createSearchLeadsServerContext({
       env: {
-        TRADE_DATA_PROVIDER: "importyeti",
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
         IMPORTYETI_API_KEY: "importyeti_secret",
         LEAD_SEARCH_PROVIDER: "outscraper",
         OUTSCRAPER_API_KEY: "outscraper_secret",
@@ -993,7 +1079,7 @@ describe("Task 3 search and leads API", () => {
     })
     const context = createSearchLeadsServerContext({
       env: {
-        TRADE_DATA_PROVIDER: "importyeti",
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
         IMPORTYETI_API_KEY: "importyeti_secret",
         LEAD_SEARCH_PROVIDER: "outscraper",
         OUTSCRAPER_API_KEY: "outscraper_secret",
@@ -1381,7 +1467,7 @@ describe("Task 3 search and leads API", () => {
     })
     const context = createSearchLeadsServerContext({
       env: {
-        TRADE_DATA_PROVIDER: "importyeti",
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
         IMPORTYETI_API_KEY: "importyeti_secret",
         LEAD_SEARCH_PROVIDER: "outscraper",
         OUTSCRAPER_API_KEY: "outscraper_secret",
@@ -1566,7 +1652,7 @@ describe("Task 3 search and leads API", () => {
     })
     const context = createSearchLeadsServerContext({
       env: {
-        TRADE_DATA_PROVIDER: "importyeti",
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
         IMPORTYETI_API_KEY: "importyeti_secret",
         LEAD_SEARCH_PROVIDER: "outscraper",
         OUTSCRAPER_API_KEY: "outscraper_secret",
