@@ -42,8 +42,13 @@ async function createTask(dataDir, eventStore, input, fsOps) {
   try {
     const pathname = taskPath(dataDir, input.taskId);
     const existingEvents = await eventStore.readVerified(input.taskId);
-    try { await fsOps.readFile(pathname, 'utf8'); throw new Error('任务已存在'); } catch (error) { if (error.message === '任务已存在') throw error; if (error.code !== 'ENOENT') throw error; }
+    const existingTask = await readOfficialTask(dataDir, input.taskId, fsOps, { allowMissing: true });
     const createdEvent = existingEvents.find((event) => event.type === 'TASK_CREATED');
+    if (existingTask) {
+      if (!createdEvent?.payload?.task || canonicalJson(createdEvent.payload.task) !== canonicalJson(input)) throw blocked('已有 task 与 TASK_CREATED 事件内容冲突');
+      if (existingTask.planHash !== input.planHash || canonicalJson(existingTask.plan) !== canonicalJson(input.plan)) throw blocked('已有 task 与重试计划不一致');
+      return existingTask;
+    }
     if (createdEvent) {
       if (!createdEvent.payload?.task || canonicalJson(createdEvent.payload.task) !== canonicalJson(input)) throw blocked('已有 TASK_CREATED 事件内容冲突');
     } else {
@@ -122,9 +127,17 @@ async function commitContact(dataDir, eventStore, input, fsOps) {
 }
 
 async function readTask(dataDir, taskIdInput, fsOps) {
+  return readOfficialTask(dataDir, taskIdInput, fsOps);
+}
+
+async function readOfficialTask(dataDir, taskIdInput, fsOps, options = {}) {
   const taskId = validateTaskId(taskIdInput);
   let info;
-  try { info = await fsOps.lstat(taskPath(dataDir, taskId)); } catch (error) { if (error.code === 'ENOENT') throw blocked(`任务不存在：${taskId}`); throw blocked(`任务文件无法读取：${error.message}`); }
+  try { info = await fsOps.lstat(taskPath(dataDir, taskId)); } catch (error) {
+    if (error.code === 'ENOENT' && options.allowMissing === true) return null;
+    if (error.code === 'ENOENT') throw blocked(`任务不存在：${taskId}`);
+    throw blocked(`任务文件无法读取：${error.message}`);
+  }
   if (!info.isFile() || (info.mode & 0o077) !== 0) throw blocked(`正式 task 文件权限或类型无效：${taskId}`);
   let parsed;
   try { parsed = JSON.parse(await fsOps.readFile(taskPath(dataDir, taskId), 'utf8')); } catch (error) {

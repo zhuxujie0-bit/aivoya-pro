@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -45,6 +45,63 @@ test('createTask 写入可恢复任务与 TASK_CREATED 事件，任务文件为 
   const taskPath = join(dataDir, 'tasks', created.taskId + '.json');
   assert.equal((await stat(taskPath)).mode & 0o777, 0o600);
   assert.deepEqual(await store.readTask(created.taskId), created);
+});
+
+test('相同 createTask 重试读取已有正式 task 且只保留一条 TASK_CREATED', async (t) => {
+  const { dataDir, eventStore, store } = await makeStores(t);
+  const planned = task();
+  const first = await store.createTask(planned);
+  const taskPath = join(dataDir, 'tasks', `${planned.taskId}.json`);
+  const originalBytes = await readFile(taskPath);
+  const retried = await store.createTask(planned);
+  assert.deepEqual(retried, first);
+  assert.deepEqual(await readFile(taskPath), originalBytes);
+  assert.equal((await stat(taskPath)).mode & 0o777, 0o600);
+  assert.equal((await eventStore.readVerified(planned.taskId)).filter((event) => event.type === 'TASK_CREATED').length, 1);
+});
+
+test('createTask 重试遇到 0644 正式 task 时 fail closed 且不修改历史', async (t) => {
+  const { dataDir, eventStore, store } = await makeStores(t);
+  const planned = task();
+  await store.createTask(planned);
+  const taskPath = join(dataDir, 'tasks', `${planned.taskId}.json`);
+  const originalBytes = await readFile(taskPath);
+  await chmod(taskPath, 0o644);
+  try {
+    await assert.rejects(() => store.createTask(planned), { code: 'STORAGE_BLOCKED' });
+    assert.deepEqual(await readFile(taskPath), originalBytes);
+    assert.equal((await stat(taskPath)).mode & 0o777, 0o644);
+    assert.equal((await eventStore.readVerified(planned.taskId)).filter((event) => event.type === 'TASK_CREATED').length, 1);
+  } finally {
+    await chmod(taskPath, 0o600);
+  }
+});
+
+test('createTask 重试遇到 symlink 或非 regular task 时 fail closed 且不修改原文件', async (t) => {
+  for (const replacement of ['symlink', 'directory']) {
+    await t.test(replacement, async (subtest) => {
+      const { dataDir, eventStore, store } = await makeStores(subtest);
+      const planned = task();
+      await store.createTask(planned);
+      const taskPath = join(dataDir, 'tasks', `${planned.taskId}.json`);
+      const savedPath = `${taskPath}.saved`;
+      const originalBytes = await readFile(taskPath);
+      await rename(taskPath, savedPath);
+      if (replacement === 'symlink') await symlink(savedPath, taskPath);
+      else await mkdir(taskPath, { mode: 0o700 });
+      try {
+        await assert.rejects(() => store.createTask(planned), { code: 'STORAGE_BLOCKED' });
+        const replacementInfo = await lstat(taskPath);
+        assert.equal(replacement === 'symlink' ? replacementInfo.isSymbolicLink() : replacementInfo.isDirectory(), true);
+        assert.deepEqual(await readFile(savedPath), originalBytes);
+        assert.equal((await stat(savedPath)).mode & 0o777, 0o600);
+        assert.equal((await eventStore.readVerified(planned.taskId)).filter((event) => event.type === 'TASK_CREATED').length, 1);
+      } finally {
+        await rm(taskPath, { recursive: replacement === 'directory', force: true });
+        await rename(savedPath, taskPath);
+      }
+    });
+  }
 });
 
 test('提交顺序是 record→CONTACT_COMMITTED→checkpoint→runtime，故障不会提前计数', async (t) => {
