@@ -249,6 +249,44 @@ export async function fetchTask3ProviderCredits(
   return requestTask3Api(`/api/v1/provider-credits${query}`, { method: "GET" }, config)
 }
 
+export type Task3VerificationStatus = 'verified' | 'risky' | 'undeliverable' | 'unknown'
+
+export interface Task3LeadVerificationChannels {
+  email: Task3VerificationStatus
+  phone: Task3VerificationStatus
+  reverseEvidence: Task3VerificationStatus
+}
+
+export interface Task3LeadVerificationResult {
+  leadId: string
+  verification: Task3LeadVerificationChannels
+  errors?: Array<{ channel: 'email' | 'phone' | 'reverse_evidence'; message: string }>
+}
+
+export interface Task3VerificationSummary {
+  requested: number
+  completed: number
+  partial: number
+  failed: number
+}
+
+export async function verifyTask3Leads(
+  leadIds: readonly string[],
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ results: Task3LeadVerificationResult[]; summary: Task3VerificationSummary }>> {
+  const idempotencyKey = config.idempotencyKey
+    ? normalizeHeaderIdempotencyKey(config.idempotencyKey, "task3-batch-verify")
+    : undefined
+  return requestTask3Api("/api/v1/leads/batch-verify", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+    },
+    body: JSON.stringify({ leadIds: [...new Set(leadIds)] }),
+  }, config)
+}
+
 export async function verifyTask3Lead(
   leadId: string,
   config: Task3ClientConfig = {},
