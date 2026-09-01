@@ -107,6 +107,9 @@ async function createWindow() {
     webContents: linkedinView.webContents,
     viewId: String(linkedinView.webContents.id ?? 'linkedin-view'),
     sessionPartition: LINKEDIN_PARTITION,
+    expectedSession: linkedinSession,
+    taskStore,
+    registry: OPERATOR_REGISTRY,
   });
   const controller = createCollectionController({
     taskStore,

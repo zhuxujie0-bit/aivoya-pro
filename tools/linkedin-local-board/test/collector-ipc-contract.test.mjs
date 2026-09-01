@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
+import vm from 'node:vm';
 import test from 'node:test';
 
 import { createTaskPlan } from '../collector-v3-contract.mjs';
@@ -104,6 +105,28 @@ test('preload source exposes only the four product intents', async () => {
   assert.doesNotMatch(source, /selector|executor|script|url/iu);
   const exposed = [...source.matchAll(/\b(startTask|pauseAndTakeOver|rerunCurrent|endTask)\b/gu)].map(([name]) => name);
   assert.deepEqual([...new Set(exposed)].sort(), ['endTask', 'pauseAndTakeOver', 'rerunCurrent', 'startTask']);
+});
+
+test('preload runs with only Electron require, forwards renderer nonce exactly, and rejects malformed arrays', async () => {
+  const source = await readFile(new URL('../collector-preload.cjs', import.meta.url), 'utf8');
+  const exposed = {};
+  const calls = [];
+  const context = {
+    Object, Array, Number, Set, TypeError, Promise, JSON,
+    require(name) {
+      assert.equal(name, 'electron');
+      return { contextBridge: { exposeInMainWorld(name, api) { exposed[name] = api; } }, ipcRenderer: { invoke(channel, input) { calls.push([channel, input]); return Promise.resolve(input); } } };
+    },
+  };
+  vm.runInNewContext(source, context);
+  context.api = exposed;
+  vm.runInNewContext("api.aivoyaLinkedInCollector.startTask({ requestNonce: 'nonce-fixed-1', search: { keyword: 'automation', title: '', location: '' }, scope: ['PERSON_BASIC'], targetCount: 1, activityLimit: 0 })", context);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls[0][0], COLLECTOR_IPC_CHANNELS.startTask);
+  assert.equal(calls[0][1].requestNonce, 'nonce-fixed-1');
+  assert.throws(() => exposed.aivoyaLinkedInCollector.startTask({ requestNonce: 'bad nonce', search: { keyword: 'automation', title: '', location: '' }, scope: ['PERSON_BASIC'], targetCount: 1, activityLimit: 0 }), { code: 'INVALID_INPUT' });
+  const sparse = ['PERSON_BASIC']; delete sparse[0];
+  assert.throws(() => exposed.aivoyaLinkedInCollector.startTask({ requestNonce: 'nonce-fixed-2', search: { keyword: 'automation', title: '', location: '' }, scope: sparse, targetCount: 1, activityLimit: 0 }), { code: 'INVALID_INPUT' });
 });
 
 test('plan input stays compatible with TaskV3 validation', () => {

@@ -388,12 +388,13 @@ export function createBoardServer({
   });
 }
 
-export async function startBoardServer(options = {}) {
+export async function startBoardServer({ port = PORT, host = HOST, onRuntimeError, ...options } = {}) {
   const server = createBoardServer(options);
+  let runtimeErrorHandler;
   await new Promise((resolveListen, rejectListen) => {
     const onError = (error) => {
       server.off('listening', onListening);
-      rejectListen(error);
+      void closeServer(server).finally(() => rejectListen(error));
     };
     const onListening = () => {
       server.off('error', onError);
@@ -401,16 +402,40 @@ export async function startBoardServer(options = {}) {
     };
     server.once('error', onError);
     server.once('listening', onListening);
-    server.listen(0, HOST);
+    try {
+      server.listen(port, host);
+    } catch (error) {
+      void closeServer(server).finally(() => rejectListen(error));
+    }
   });
   const address = server.address();
   if (!address || typeof address !== 'object' || !Number.isSafeInteger(address.port)) {
     await new Promise((resolve) => server.close(resolve));
     throw new Error('无法确认本地看板监听端口');
   }
-  const origin = `http://${HOST}:${address.port}`;
+  runtimeErrorHandler = (error) => {
+    try { onRuntimeError?.(error); } catch { /* runtime errors must not become unhandled events */ }
+  };
+  server.on('error', runtimeErrorHandler);
+  const origin = `http://${host}:${address.port}`;
   process.stdout.write(`LinkedIn local board: ${origin}\n`);
-  return { server, origin, port: address.port };
+  let disposed = false;
+  return {
+    server,
+    origin,
+    port: address.port,
+    async dispose() {
+      if (disposed) return;
+      disposed = true;
+      server.off('error', runtimeErrorHandler);
+      await closeServer(server);
+    },
+  };
+}
+
+function closeServer(server) {
+  if (!server || !server.listening) return Promise.resolve();
+  return new Promise((resolveClose) => server.close(() => resolveClose()));
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);

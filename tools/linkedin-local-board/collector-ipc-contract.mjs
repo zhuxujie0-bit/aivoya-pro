@@ -14,6 +14,7 @@ const START_KEYS = new Set(['requestNonce', 'search', 'scope', 'targetCount', 'a
 const COMMAND_KEYS = new Set(['taskId', 'expectedEpoch']);
 const SCOPE = new Set(['PERSON_BASIC', 'ABOUT', 'EXPERIENCE', 'EDUCATION', 'SKILLS', 'CONTACTS', 'ACTIVITIES', 'COMPANY_OVERVIEW']);
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const NONCE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
 function error(code, message) {
   const result = new TypeError(message);
@@ -34,13 +35,13 @@ function exact(value, allowed, label) {
 
 function validateStart(value) {
   exact(value, START_KEYS, 'startTask');
-  if (typeof value.requestNonce !== 'string' || value.requestNonce.length < 1 || value.requestNonce.length > 128) throw error('INVALID_INPUT', 'requestNonce 无效');
+  if (typeof value.requestNonce !== 'string' || !NONCE.test(value.requestNonce)) throw error('INVALID_INPUT', 'requestNonce 无效');
   exact(value.search, new Set(['keyword', 'title', 'location']), 'search');
-  for (const key of ['keyword', 'title', 'location']) {
-    if (typeof value.search[key] !== 'string' || value.search[key].length > 200 || value.search[key] !== value.search[key].trim()) throw error('INVALID_INPUT', `search.${key} 无效`);
+  if (typeof value.search.keyword !== 'string' || value.search.keyword.length < 1 || value.search.keyword.length > 200 || value.search.keyword !== value.search.keyword.trim()) throw error('INVALID_INPUT', 'search.keyword 无效');
+  for (const key of ['title', 'location']) {
+    if (typeof value.search[key] !== 'string' || value.search[key].length > 120 || value.search[key] !== value.search[key].trim()) throw error('INVALID_INPUT', `search.${key} 无效`);
   }
-  if (!value.search.keyword) throw error('INVALID_INPUT', 'search.keyword 无效');
-  if (!Array.isArray(value.scope) || value.scope.length === 0 || value.scope.length > 8
+  if (!Array.isArray(value.scope) || Object.keys(value.scope).length !== value.scope.length || Object.keys(value.scope).some((key, index) => key !== String(index)) || value.scope.length === 0 || value.scope.length > 8
     || value.scope.some((item) => typeof item !== 'string' || !SCOPE.has(item))
     || new Set(value.scope).size !== value.scope.length
     || JSON.stringify([...value.scope].sort()) !== JSON.stringify(value.scope)) throw error('INVALID_INPUT', 'scope 无效');

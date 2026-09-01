@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { createBoardServer, loadBoardState } from '../server.mjs';
+import { createBoardServer, loadBoardState, startBoardServer, PORT } from '../server.mjs';
 
 const SAMPLE_RUNTIME = {
   schemaVersion: 2,
@@ -172,4 +172,35 @@ test('状态文件损坏时关闭失败而不是显示旧数据', async (t) => {
   t.after(() => rm(fixture.root, { recursive: true, force: true }));
   await writeFile(join(fixture.dataDir, 'runtime-snapshot.json'), '{not-json');
   await assert.rejects(() => loadBoardState(fixture.dataDir), /Invalid JSON/);
+});
+
+test('正式 server 默认使用 3377、显式 port 0 返回动态 origin，且运行期 error 不会成为未处理事件', async (t) => {
+  const fixture = await makeFixture();
+  let defaultServer;
+  try {
+    defaultServer = await startBoardServer(fixture);
+  } catch (error) {
+    if (error.code !== 'EADDRINUSE') throw error;
+  }
+  if (defaultServer) {
+    t.after(() => defaultServer.dispose());
+    assert.equal(defaultServer.port, PORT);
+    await defaultServer.dispose();
+  }
+  let runtimeError = null;
+  const dynamic = await startBoardServer({ ...fixture, port: 0, onRuntimeError: (error) => { runtimeError = error; } });
+  t.after(() => dynamic.dispose());
+  assert.notEqual(dynamic.port, PORT);
+  assert.equal(dynamic.origin, `http://127.0.0.1:${dynamic.port}`);
+  dynamic.server.emit('error', new Error('runtime-test'));
+  assert.equal(runtimeError?.message, 'runtime-test');
+});
+
+test('server listen 失败会关闭新 server 并 reject', async (t) => {
+  const fixture = await makeFixture();
+  const blocker = createBoardServer(fixture);
+  blocker.listen(45823, '127.0.0.1');
+  await new Promise((resolve) => blocker.once('listening', resolve));
+  t.after(() => blocker.close());
+  await assert.rejects(() => startBoardServer({ ...fixture, port: 45823 }), /EADDRINUSE/);
 });
