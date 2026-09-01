@@ -388,18 +388,39 @@ export function createBoardServer({
   });
 }
 
-export function startBoardServer(options) {
+export async function startBoardServer(options = {}) {
   const server = createBoardServer(options);
-  server.listen(PORT, HOST, () => {
-    process.stdout.write(`LinkedIn local board: http://${HOST}:${PORT}\n`);
+  await new Promise((resolveListen, rejectListen) => {
+    const onError = (error) => {
+      server.off('listening', onListening);
+      rejectListen(error);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolveListen();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(0, HOST);
   });
-  return server;
+  const address = server.address();
+  if (!address || typeof address !== 'object' || !Number.isSafeInteger(address.port)) {
+    await new Promise((resolve) => server.close(resolve));
+    throw new Error('无法确认本地看板监听端口');
+  }
+  const origin = `http://${HOST}:${address.port}`;
+  process.stdout.write(`LinkedIn local board: ${origin}\n`);
+  return { server, origin, port: address.port };
 }
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  const server = startBoardServer();
-  server.on('error', (error) => {
+  startBoardServer({ port: PORT }).then(({ server }) => {
+    server.on('error', (error) => {
+      process.stderr.write(`Server failed: ${error.message}\n`);
+      process.exitCode = 1;
+    });
+  }).catch((error) => {
     process.stderr.write(`Server failed: ${error.message}\n`);
     process.exitCode = 1;
   });

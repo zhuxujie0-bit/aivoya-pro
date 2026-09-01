@@ -74,9 +74,9 @@ export function isAllowedLinkedInUrl(value) {
   }
 }
 
-export function isAllowedBoardUrl(value) {
+export function isAllowedBoardUrl(value, trustedOrigin = 'http://127.0.0.1:3377') {
   try {
-    return new URL(value).origin === 'http://127.0.0.1:3377';
+    return new URL(value).origin === trustedOrigin;
   } catch {
     return false;
   }

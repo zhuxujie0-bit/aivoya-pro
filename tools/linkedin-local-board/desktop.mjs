@@ -2,6 +2,7 @@ import {
   app,
   BaseWindow,
   dialog,
+  ipcMain,
   Menu,
   WebContentsView,
   session,
@@ -26,15 +27,20 @@ import {
   isAllowedLoginPopupUrl,
   isAllowedLinkedInUrl,
 } from './desktop-layout.mjs';
-import { HOST, PORT, startBoardServer } from './server.mjs';
+import { startBoardServer } from './server.mjs';
 import { updateBrowserSnapshot } from './runtime-store.mjs';
 import {
   extractAccountProfileFromDocument,
   extractOwnProfileUrlFromDocument,
 } from './profile-page-parser.mjs';
 import { claimSingleInstance } from './single-instance.mjs';
+import { createCollectorEventStore } from './collector-event-store.mjs';
+import { createCollectorTaskStore } from './collector-task-store.mjs';
+import { createCollectionController } from './collection-controller.mjs';
+import { OPERATOR_REGISTRY } from './operator-registry.mjs';
+import { createNativePageDriver } from './native-page-driver.mjs';
+import { registerCollectorIpc } from './collector-ipc-contract.mjs';
 
-const BOARD_URL = `http://${HOST}:${PORT}`;
 const LINKEDIN_URL = 'https://www.linkedin.com/';
 const LINKEDIN_PARTITION = 'persist:aivoya-linkedin-local-board';
 
@@ -45,26 +51,6 @@ app.setName('Aivoya LinkedIn 采集');
 app.setPath('userData', join(app.getPath('appData'), 'Aivoya LinkedIn 采集'));
 app.setPath('sessionData', join(app.getPath('userData'), '会话数据'));
 const ownsSingleInstance = claimSingleInstance(app, () => mainWindow);
-
-async function ensureBoardServer(dataDir) {
-  try {
-    const response = await fetch(`${BOARD_URL}/api/state`, {
-      signal: AbortSignal.timeout(800),
-    });
-    if (response.ok) return;
-  } catch {
-    // 没有现成服务时由桌面入口启动。
-  }
-  ownedServer = startBoardServer({ dataDir });
-  await new Promise((resolve, reject) => {
-    if (ownedServer.listening) {
-      resolve();
-      return;
-    }
-    ownedServer.once('listening', resolve);
-    ownedServer.once('error', reject);
-  });
-}
 
 async function resolveDataDir() {
   const dataDir = join(app.getPath('userData'), '看板数据');
@@ -83,7 +69,9 @@ async function createWindow() {
   const configuredDataDir = await resolveDataDir();
   const runtimeDataDir = configuredDataDir
     ?? fileURLToPath(new URL('./data', import.meta.url));
-  await ensureBoardServer(configuredDataDir);
+  const boardServer = await startBoardServer({ dataDir: configuredDataDir, port: 0 });
+  ownedServer = boardServer.server;
+  const boardOrigin = boardServer.origin;
 
   const window = new BaseWindow({
     title: 'LinkedIn 实时采集',
@@ -98,6 +86,7 @@ async function createWindow() {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      preload: fileURLToPath(new URL('./collector-preload.cjs', import.meta.url)),
     },
   });
 
@@ -111,6 +100,24 @@ async function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+  const eventStore = createCollectorEventStore(runtimeDataDir);
+  const taskStore = createCollectorTaskStore(runtimeDataDir, eventStore);
+  const driver = createNativePageDriver({
+    webContents: linkedinView.webContents,
+    viewId: String(linkedinView.webContents.id ?? 'linkedin-view'),
+    sessionPartition: LINKEDIN_PARTITION,
+  });
+  const controller = createCollectionController({
+    taskStore,
+    registry: OPERATOR_REGISTRY,
+    driver,
+  });
+  const disposeCollectorIpc = registerCollectorIpc({
+    ipcMain,
+    controller,
+    trustedOrigin: boardOrigin,
+    trustedWebContents: boardView.webContents,
   });
   let accountSyncInFlight = null;
   let accountClearedForLogin = false;
@@ -185,10 +192,10 @@ async function createWindow() {
   const layoutController = createDesktopLayoutController({ window, boardView, linkedinView });
 
   boardView.webContents.on('will-navigate', (event, url) => {
-    if (!isAllowedBoardUrl(url)) event.preventDefault();
+    if (!isAllowedBoardUrl(url, boardOrigin)) event.preventDefault();
   });
   boardView.webContents.on('will-redirect', (event, url) => {
-    if (!isAllowedBoardUrl(url)) event.preventDefault();
+    if (!isAllowedBoardUrl(url, boardOrigin)) event.preventDefault();
   });
   boardView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
@@ -261,6 +268,7 @@ async function createWindow() {
   linkedinView.webContents.on('did-finish-load', observeBrowser);
 
   window.on('closed', () => {
+    disposeCollectorIpc();
     layoutController.dispose();
     boardView.webContents.close();
     linkedinView.webContents.close();
@@ -268,7 +276,7 @@ async function createWindow() {
   });
 
   await Promise.all([
-    boardView.webContents.loadURL(BOARD_URL),
+    boardView.webContents.loadURL(boardOrigin),
     linkedinView.webContents.loadURL(LINKEDIN_URL),
   ]);
   observeBrowser();
