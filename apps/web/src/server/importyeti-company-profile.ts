@@ -113,7 +113,10 @@ export function normalizeCompleteImportYetiProfile(input: {
   const contacts = normalizeContacts(data)
   const shipmentSummary = normalizeShipmentSummary(data, input.now)
   const suppliers = rowsFrom(data.suppliers_table)
-  const tradingPartners = rowsFrom(data.trading_partners ?? data.trading_partners_table)
+  const tradingPartners = [
+    ...rowsFrom(data.trading_partners),
+    ...rowsFrom(data.trading_partners_table),
+  ]
   const legacySuppliers = suppliers.flatMap(toLegacySupplier)
   const chinaShipmentSharePct = chinaShare(legacySuppliers)
   const profile: CompleteImportYetiCompanyProfile = {
@@ -134,8 +137,8 @@ export function normalizeCompleteImportYetiProfile(input: {
     activeYears: shipmentSummary.activeYears,
     monthsSinceLastShipment: shipmentSummary.monthsSinceLastShipment,
     trend: shipmentSummary.trend,
-    monthlyTeuRecent: shipmentSummary.monthlyTeuRecent,
-    monthlyTeuPrior: shipmentSummary.monthlyTeuPrior,
+    monthlyTeuRecent: shipmentSummary.monthlyTeuRecent === undefined ? undefined : Math.round(shipmentSummary.monthlyTeuRecent),
+    monthlyTeuPrior: shipmentSummary.monthlyTeuPrior === undefined ? undefined : Math.round(shipmentSummary.monthlyTeuPrior),
     totalShipments: shipmentSummary.totalShipments,
     chinaShipmentSharePct,
     ...(legacySuppliers.length ? { suppliers: legacySuppliers } : {}),
@@ -223,9 +226,7 @@ function normalizeShipmentSummary(data: Record<string, SafeProviderValue>, now: 
   const lastShipmentDate = parseImportYetiDate(range?.end_date)
   const recent = numberValue(recordValue(data.avg_teu_per_month)?.["12m"])
   const prior = numberValue(recordValue(data.avg_teu_per_month)?.["12_24m"])
-  const monthlyTeuRecent = recent === undefined ? undefined : Math.round(recent)
-  const monthlyTeuPrior = prior === undefined ? undefined : Math.round(prior)
-  const trend = trendFrom(monthlyTeuRecent, monthlyTeuPrior)
+  const trend = trendFrom(recent, prior)
   const activeYears = firstShipmentDate && lastShipmentDate
     ? Math.max(0, new Date(lastShipmentDate).getUTCFullYear() - new Date(firstShipmentDate).getUTCFullYear())
     : undefined
@@ -233,8 +234,8 @@ function normalizeShipmentSummary(data: Record<string, SafeProviderValue>, now: 
     ...(firstShipmentDate === undefined ? {} : { firstShipmentDate }),
     ...(lastShipmentDate === undefined ? {} : { lastShipmentDate }),
     ...(numberValue(data.total_shipments) === undefined ? {} : { totalShipments: numberValue(data.total_shipments) }),
-    ...(monthlyTeuRecent === undefined ? {} : { monthlyTeuRecent }),
-    ...(monthlyTeuPrior === undefined ? {} : { monthlyTeuPrior }),
+    ...(recent === undefined ? {} : { monthlyTeuRecent: recent }),
+    ...(prior === undefined ? {} : { monthlyTeuPrior: prior }),
     ...(activeYears === undefined ? {} : { activeYears }),
     ...(monthsBetween(lastShipmentDate, now) === undefined ? {} : { monthsSinceLastShipment: monthsBetween(lastShipmentDate, now) }),
     ...(trend === undefined ? {} : { trend }),
@@ -257,6 +258,18 @@ function hsCodeNodeFrom(row: Record<string, SafeProviderValue>): ImportYetiHsCod
   const teu = numberValue(row.teu)
   const description = stringValue(row.description)
   const isActive = booleanValue(row.is_active)
+  const consumedKeys = [
+    ...(hsCode === undefined ? [] : ["hs_code"]),
+    ...(shipments === undefined ? [] : ["shipments"]),
+    ...(shipments12m === undefined ? [] : ["shipments_12m"]),
+    ...(weight === undefined ? [] : ["weight"]),
+    ...(teu === undefined ? [] : ["teu"]),
+    ...(description === undefined ? [] : ["description"]),
+    ...(isActive === undefined ? [] : ["is_active"]),
+    ...(Array.isArray(row.children) ? ["children"] : []),
+  ]
+  const additionalFields = omitKeys(row, consumedKeys)
+  addArrayRemainder(additionalFields, "children", row.children, isPlainSafeRecord)
   return {
     ...(hsCode === undefined ? {} : { hsCode }),
     ...(shipments === undefined ? {} : { shipments }),
@@ -266,7 +279,7 @@ function hsCodeNodeFrom(row: Record<string, SafeProviderValue>): ImportYetiHsCod
     ...(description === undefined ? {} : { description }),
     ...(isActive === undefined ? {} : { isActive }),
     children: hsCodeNodesFrom(row.children),
-    additionalFields: omitKeys(row, ["hs_code", "shipments", "shipments_12m", "weight", "teu", "description", "is_active", "children"]),
+    additionalFields,
   }
 }
 
@@ -279,23 +292,22 @@ function rowsFrom(value: SafeProviderValue | undefined): ImportYetiProfileRow[] 
 }
 
 function profileRowFrom(row: Record<string, SafeProviderValue>): ImportYetiProfileRow {
-  const name = firstString(row, ["supplier_name", "partner_name", "company_name", "name"])
-  const country = firstString(row, ["supplier_address_country", "partner_address_country", "country", "country_name"])
-  const shipments = firstNumber(row, ["shipments", "total_shipments"])
-  const shipments12m = firstNumber(row, ["shipments_12m"])
-  const businessLength = stringValue(row.business_length)
-  const isNew = booleanValue(row.is_new_supplier) ?? booleanValue(row.is_new)
+  const name = firstStringField(row, ["supplier_name", "partner_name", "company_name", "name"])
+  const country = firstStringField(row, ["supplier_address_country", "partner_address_country", "country", "country_name"])
+  const shipments = firstNumberField(row, ["shipments", "total_shipments"])
+  const shipments12m = firstNumberField(row, ["shipments_12m"])
+  const businessLength = fieldValue(row, "business_length", stringValue)
+  const isNew = firstBooleanField(row, ["is_new_supplier", "is_new"])
+  const consumedKeys = [name?.key, country?.key, shipments?.key, shipments12m?.key, businessLength?.key, isNew?.key]
+    .filter((key): key is string => key !== undefined)
   return {
-    ...(name === undefined ? {} : { name }),
-    ...(country === undefined ? {} : { country }),
-    ...(shipments === undefined ? {} : { shipments }),
-    ...(shipments12m === undefined ? {} : { shipments12m }),
-    ...(businessLength === undefined ? {} : { businessLength }),
-    ...(isNew === undefined ? {} : { isNew }),
-    additionalFields: omitKeys(row, [
-      "supplier_name", "partner_name", "company_name", "name", "supplier_address_country", "partner_address_country",
-      "country", "country_name", "shipments", "total_shipments", "shipments_12m", "business_length", "is_new_supplier", "is_new",
-    ]),
+    ...(name === undefined ? {} : { name: name.value }),
+    ...(country === undefined ? {} : { country: country.value }),
+    ...(shipments === undefined ? {} : { shipments: shipments.value }),
+    ...(shipments12m === undefined ? {} : { shipments12m: shipments12m.value }),
+    ...(businessLength === undefined ? {} : { businessLength: businessLength.value }),
+    ...(isNew === undefined ? {} : { isNew: isNew.value }),
+    additionalFields: omitKeys(row, consumedKeys),
   }
 }
 
@@ -316,12 +328,13 @@ function websiteRowsFrom(value: SafeProviderValue | undefined): Array<{ website?
   return value.flatMap((item) => {
     const row = recordValue(item)
     if (!row) return []
-    const website = firstString(row, ["website", "url"])
-    const frequency = numberValue(row.frequency)
+    const website = firstStringField(row, ["website", "url"])
+    const frequency = fieldValue(row, "frequency", numberValue)
+    const consumedKeys = [website?.key, frequency?.key].filter((key): key is string => key !== undefined)
     return [{
-      ...(website === undefined ? {} : { website }),
-      ...(frequency === undefined ? {} : { frequency }),
-      additionalFields: omitKeys(row, ["website", "url", "frequency"]),
+      ...(website === undefined ? {} : { website: website.value }),
+      ...(frequency === undefined ? {} : { frequency: frequency.value }),
+      additionalFields: omitKeys(row, consumedKeys),
     }]
   })
 }
@@ -345,19 +358,69 @@ function profileAdditionalFields(data: Record<string, SafeProviderValue>): Recor
     ...TOP_LEVEL_PROFILE_KEYS,
     ...LOGISTICS_KEYS,
   ])
-  addObjectRemainder(additional, "date_range", recordValue(data.date_range), ["start_date", "end_date"])
-  addObjectRemainder(additional, "avg_teu_per_month", recordValue(data.avg_teu_per_month), ["12m", "12_24m"])
+
+  for (const key of ["title", "country", "country_code", "address", "address_plain", "website", "phone_number"] as const) {
+    addMalformedValue(additional, key, data[key], (value) => stringValue(value) !== undefined)
+  }
+  addArrayRemainder(additional, "also_known_names", data.also_known_names, (value) => typeof value === "string")
+  addArrayRemainder(additional, "other_websites", data.other_websites, isPlainSafeRecord)
+  addArrayRemainder(additional, "other_addresses", data.other_addresses, isPlainSafeRecord)
+  addMalformedValue(additional, "total_shipments", data.total_shipments, (value) => numberValue(value) !== undefined)
+  addObjectValueRemainder(additional, "date_range", data.date_range, {
+    start_date: (value) => parseImportYetiDate(value) !== undefined,
+    end_date: (value) => parseImportYetiDate(value) !== undefined,
+  })
+  addObjectValueRemainder(additional, "avg_teu_per_month", data.avg_teu_per_month, {
+    "12m": (value) => numberValue(value) !== undefined,
+    "12_24m": (value) => numberValue(value) !== undefined,
+  })
+  addArrayRemainder(additional, "hs_codes", data.hs_codes, isPlainSafeRecord)
+  addArrayRemainder(additional, "suppliers_table", data.suppliers_table, isPlainSafeRecord)
+  addArrayRemainder(additional, "trading_partners", data.trading_partners, isPlainSafeRecord)
+  addArrayRemainder(additional, "trading_partners_table", data.trading_partners_table, isPlainSafeRecord)
   return additional
 }
 
-function addObjectRemainder(
+function addMalformedValue(
   target: Record<string, SafeProviderValue>,
   key: string,
-  source: Record<string, SafeProviderValue> | undefined,
-  consumedKeys: readonly string[],
+  value: SafeProviderValue | undefined,
+  isRepresented: (value: SafeProviderValue) => boolean,
 ): void {
-  if (!source) return
-  const remaining = omitKeys(source, consumedKeys)
+  if (value !== undefined && !isRepresented(value)) target[key] = value
+}
+
+function addArrayRemainder(
+  target: Record<string, SafeProviderValue>,
+  key: string,
+  value: SafeProviderValue | undefined,
+  isRepresented: (value: SafeProviderValue) => boolean,
+): void {
+  if (value === undefined) return
+  if (!Array.isArray(value)) {
+    target[key] = value
+    return
+  }
+  const remaining = value.filter((item) => !isRepresented(item))
+  if (remaining.length > 0) target[key] = remaining
+}
+
+function addObjectValueRemainder(
+  target: Record<string, SafeProviderValue>,
+  key: string,
+  value: SafeProviderValue | undefined,
+  representedFields: Record<string, (value: SafeProviderValue) => boolean>,
+): void {
+  if (value === undefined) return
+  const source = recordValue(value)
+  if (!source) {
+    target[key] = value
+    return
+  }
+  const remaining = Object.fromEntries(Object.entries(source).filter(([field, fieldValue]) => {
+    const isRepresented = representedFields[field]
+    return !isRepresented || !isRepresented(fieldValue)
+  }))
   if (Object.keys(remaining).length > 0) target[key] = remaining
 }
 
@@ -401,18 +464,40 @@ function monthsBetween(fromIso: string | undefined, nowIso: string): number | un
   return Math.max(0, (now.getUTCFullYear() - from.getUTCFullYear()) * 12 + now.getUTCMonth() - from.getUTCMonth())
 }
 
-function firstString(row: Record<string, SafeProviderValue>, keys: readonly string[]): string | undefined {
+interface ExtractedField<T> {
+  key: string
+  value: T
+}
+
+function fieldValue<T>(
+  row: Record<string, SafeProviderValue>,
+  key: string,
+  extract: (value: SafeProviderValue | undefined) => T | undefined,
+): ExtractedField<T> | undefined {
+  const value = extract(row[key])
+  return value === undefined ? undefined : { key, value }
+}
+
+function firstStringField(row: Record<string, SafeProviderValue>, keys: readonly string[]): ExtractedField<string> | undefined {
   for (const key of keys) {
     const value = stringValue(row[key])
-    if (value !== undefined) return value
+    if (value !== undefined) return { key, value }
   }
   return undefined
 }
 
-function firstNumber(row: Record<string, SafeProviderValue>, keys: readonly string[]): number | undefined {
+function firstNumberField(row: Record<string, SafeProviderValue>, keys: readonly string[]): ExtractedField<number> | undefined {
   for (const key of keys) {
     const value = numberValue(row[key])
-    if (value !== undefined) return value
+    if (value !== undefined) return { key, value }
+  }
+  return undefined
+}
+
+function firstBooleanField(row: Record<string, SafeProviderValue>, keys: readonly string[]): ExtractedField<boolean> | undefined {
+  for (const key of keys) {
+    const value = booleanValue(row[key])
+    if (value !== undefined) return { key, value }
   }
   return undefined
 }
@@ -426,7 +511,9 @@ function stringValue(value: SafeProviderValue | undefined): string | undefined {
 }
 
 function numberValue(value: SafeProviderValue | undefined): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined
+  if (typeof value === "number" && Number.isFinite(value)) return value
+  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value)
+  return undefined
 }
 
 function booleanValue(value: SafeProviderValue | undefined): boolean | undefined {
@@ -437,6 +524,10 @@ function recordValue(value: SafeProviderValue | undefined): Record<string, SafeP
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, SafeProviderValue>
     : undefined
+}
+
+function isPlainSafeRecord(value: SafeProviderValue): boolean {
+  return recordValue(value) !== undefined
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {

@@ -127,4 +127,98 @@ describe("ImportYeti complete company profiles", () => {
       avg_teu_per_month: { experimental_series: 7 },
     })
   })
+
+  it("accepts numeric strings without rounding complete-profile precision or coercing arbitrary text", () => {
+    const detail = normalizeCompleteImportYetiProfile({
+      slug: "numeric-company",
+      profileData: sanitizeImportYetiProfileData({
+        total_shipments: "727",
+        avg_teu_per_month: { "12m": 19.87, "12_24m": "38.54" },
+        hs_codes: [{ hs_code: "40", shipments: "10.5", shipments_12m: "not disclosed", teu: "9.25" }],
+        suppliers_table: [{ supplier_name: "Supplier A", shipments_12m: "8" }],
+      })!,
+      now: "2026-09-01T00:00:00.000Z",
+    })
+
+    expect(detail.profile.shipmentSummary).toMatchObject({
+      totalShipments: 727,
+      monthlyTeuRecent: 19.87,
+      monthlyTeuPrior: 38.54,
+    })
+    expect(detail).toMatchObject({
+      totalShipments: 727,
+      monthlyTeuRecent: 20,
+      monthlyTeuPrior: 39,
+    })
+    expect(detail.profile.hsCodes[0]).toMatchObject({
+      shipments: 10.5,
+      teu: 9.25,
+      additionalFields: { shipments_12m: "not disclosed" },
+    })
+    expect(detail.profile.suppliers[0]).toMatchObject({ name: "Supplier A", shipments12m: 8 })
+  })
+
+  it("keeps malformed safe recognized values, row extras, and trading partners visible", () => {
+    const detail = normalizeCompleteImportYetiProfile({
+      slug: "fallback-company",
+      profileData: sanitizeImportYetiProfileData({
+        title: { formatted: "Fallback Company" },
+        also_known_names: ["Typed Alias", 17, false],
+        address: ["Unstructured address"],
+        total_shipments: "not reported",
+        date_range: "pending",
+        other_websites: ["legacy.example", { website: 88, frequency: "5", website_fact: false }],
+        other_addresses: ["unstructured address", { city: "Ningbo", verified: false }],
+        hs_codes: [
+          "raw-hs-row",
+          {
+            hs_code: "40",
+            shipments: "unknown",
+            hs_fact: false,
+            children: [false, { hs_code: "4011", child_fact: 0 }],
+          },
+        ],
+        suppliers_table: [
+          false,
+          { supplier_name: "Supplier A", shipments_12m: "unknown", supplier_fact: 0 },
+        ],
+        trading_partners: [{ partner_name: "Partner A", shipments: "12", partner_fact: false }],
+        request_headers: { authorization: "must-not-survive" },
+        availableCredits: 4,
+        upstreamError: "must-not-survive",
+      })!,
+      now: "2026-09-01T00:00:00.000Z",
+    })
+
+    expect(detail.profile.identity).toEqual({ aliases: ["Typed Alias"] })
+    expect(detail.profile.contacts).toMatchObject({
+      otherWebsites: [{ frequency: 5, additionalFields: { website: 88, website_fact: false } }],
+      otherAddresses: [{ city: "Ningbo", verified: false }],
+    })
+    expect(detail.profile.hsCodes[0]).toMatchObject({
+      hsCode: "40",
+      additionalFields: { shipments: "unknown", hs_fact: false, children: [false] },
+      children: [{ hsCode: "4011", additionalFields: { child_fact: 0 } }],
+    })
+    expect(detail.profile.suppliers[0]).toMatchObject({
+      name: "Supplier A",
+      additionalFields: { shipments_12m: "unknown", supplier_fact: 0 },
+    })
+    expect(detail.profile.tradingPartners).toEqual([
+      expect.objectContaining({ name: "Partner A", shipments: 12, additionalFields: { partner_fact: false } }),
+    ])
+    expect(detail.profile.additionalFields).toEqual({
+      title: { formatted: "Fallback Company" },
+      also_known_names: [17, false],
+      address: ["Unstructured address"],
+      total_shipments: "not reported",
+      date_range: "pending",
+      other_websites: ["legacy.example"],
+      other_addresses: ["unstructured address"],
+      hs_codes: ["raw-hs-row"],
+      suppliers_table: [false],
+    })
+    expect(JSON.stringify(detail)).not.toContain("must-not-survive")
+    expect(JSON.stringify(detail)).not.toContain("availableCredits")
+  })
 })
