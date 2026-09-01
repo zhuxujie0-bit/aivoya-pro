@@ -7,6 +7,8 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common'
 
+import { contentAssetGenerationRequestSchema } from '@aivoya/contracts'
+
 import type { AuthContext } from '../auth/auth-context.js'
 import {
   CONTENT_ASSET_WORKFLOW_PORT,
@@ -30,23 +32,17 @@ export class ContentAssetsService {
     auth: AuthContext,
     requestId: string,
     idempotencyKey: string | undefined,
-    body: Readonly<{ sourceUploadIds: readonly string[] }>,
+    body: unknown,
     signal: AbortSignal,
   ) {
     const normalizedKey = idempotencyKey?.trim()
     if (!normalizedKey || normalizedKey.length > 255) {
       throw new BadRequestException({ code: 'IDEMPOTENCY_KEY_REQUIRED' })
     }
-    const sourceUploadIds = body.sourceUploadIds
-    if (sourceUploadIds.length < 1 || sourceUploadIds.length > 8
-      || sourceUploadIds.some((id) => !uuidPattern.test(id))
-      || new Set(sourceUploadIds).size !== sourceUploadIds.length) {
-      throw new BadRequestException({ code: 'CONTENT_ASSET_IMAGE_BATCH_INVALID' })
-    }
+    const parsed = contentAssetGenerationRequestSchema.safeParse(body)
+    if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
     try {
-      const result = await this.workflow.createJob(this.context(auth, requestId), {
-        sourceUploadIds: [...sourceUploadIds],
-      }, {
+      const result = await this.workflow.createJob(this.context(auth, requestId), parsed.data, {
         idempotencyKey: normalizedKey,
         signal,
       })
@@ -92,6 +88,7 @@ function publicJobView(job: ContentAssetWorkflowBackendJob): ContentAssetJobView
     progress: job.progress,
     statusMessage: statusMessage(job),
     errorCode: job.errorCode,
+    contentAssetId: job.contentAssetId,
     checkpoints: job.checkpoints.map(({ step, status }) => ({ step, status })),
     artifacts: job.artifacts
       .filter(isVisibleArtifact)

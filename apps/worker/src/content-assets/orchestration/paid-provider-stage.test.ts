@@ -20,6 +20,11 @@ const execution = {
 const requestKeyHash = '1'.repeat(64)
 const inputFingerprint = '2'.repeat(64)
 const outputFingerprint = '3'.repeat(64)
+// Stands in for the derived, checkpoint-row-scoped sentinel the real store writes in place of the
+// real request-key hash when a checkpoint enters provider-request reuse mode (see
+// content-asset-workflow-store.ts#deriveReuseRequestKeyHash). Any value distinct from requestKeyHash
+// is sufficient for these fakes: runPaidProviderStage only ever compares it against requestKeyHash.
+const reuseSentinelHash = '9'.repeat(64)
 
 function providerIdentity() {
   return {
@@ -38,6 +43,11 @@ class MemoryPaidPersistence implements ContentAssetPaidStagePersistencePort {
   failRecordOperationOnce = false
   failCompleteOnce = false
   failGetOnce = false
+  // When set, startCheckpoint admits the checkpoint into reuse mode (mirroring the real store's
+  // collision-detection in startCheckpoint) instead of a normal fresh claim, and
+  // findReusableProviderRequest resolves to this job id.
+  reuseSourceJobId: string | undefined
+  findReusableProviderRequestCalls: Array<{ providerRequestKeyHash: string }> = []
 
   async getCheckpoint() {
     if (this.failGetOnce) {
@@ -56,8 +66,16 @@ class MemoryPaidPersistence implements ContentAssetPaidStagePersistencePort {
     }
     if (this.checkpoint.status === 'SUBMISSION_UNKNOWN') throw new Error('CONTENT_ASSET_PROVIDER_RECOVERY_REQUIRED')
     const disposition = this.checkpoint.status === 'RUNNING' ? 'RESUMED' as const : 'STARTED' as const
-    this.checkpoint = checkpoint('RUNNING', { resourceVersion: this.checkpoint.resourceVersion + 1 })
+    this.checkpoint = checkpoint('RUNNING', {
+      resourceVersion: this.checkpoint.resourceVersion + 1,
+      ...(this.reuseSourceJobId !== undefined ? { providerRequestKeyHash: reuseSentinelHash } : {}),
+    })
     return { disposition, checkpoint: structuredClone(this.checkpoint) }
+  }
+
+  async findReusableProviderRequest(input: { providerRequestKeyHash: string }) {
+    this.findReusableProviderRequestCalls.push({ providerRequestKeyHash: input.providerRequestKeyHash })
+    return this.reuseSourceJobId === undefined ? undefined : { jobId: this.reuseSourceJobId }
   }
 
   async recordProviderOperation(input: { providerOperationId: string }) {
@@ -120,10 +138,13 @@ function asyncProvider(overrides: Partial<ContentAssetPaidProviderPort<string, s
   } satisfies ContentAssetPaidProviderPort<string, string>
 }
 
+type LoadReusableOutput = (source: Readonly<{ jobId: string }>) => Promise<string | undefined>
+
 function request(
   persistence: MemoryPaidPersistence,
   provider: ContentAssetPaidProviderPort<string, string>,
   persisted: { value?: string },
+  reusable: { output?: string, loadReusableOutput?: LoadReusableOutput } = {},
 ) {
   return {
     execution,
@@ -142,6 +163,8 @@ function request(
       persisted.value = value
       return { value, outputFingerprint }
     },
+    loadReusableOutput: reusable.loadReusableOutput
+      ?? vi.fn(async () => reusable.output),
   }
 }
 
@@ -249,6 +272,63 @@ describe('runPaidProviderStage', () => {
     expect(provider.submit).toHaveBeenCalledOnce()
     expect(provider.poll).not.toHaveBeenCalled()
     expect(persistence.checkpoint.status).toBe('SUBMISSION_UNKNOWN')
+  })
+
+  test('reuses another run\'s verified output instead of submitting when the store detects a collision', async () => {
+    const persistence = new MemoryPaidPersistence()
+    persistence.reuseSourceJobId = 'other-workflow-run'
+    const provider = asyncProvider()
+    const persisted: { value?: string } = {}
+    const loadReusableOutput = vi.fn(async () => 'other-run-raw-output')
+
+    await expect(runPaidProviderStage(request(persistence, provider, persisted, { loadReusableOutput })))
+      .resolves.toEqual({ status: 'SUCCEEDED', value: 'other-run-raw-output' })
+
+    // The whole point: no provider call happens at all — the request is never re-submitted or re-billed.
+    expect(provider.submit).not.toHaveBeenCalled()
+    expect(provider.recover).not.toHaveBeenCalled()
+    expect(provider.poll).not.toHaveBeenCalled()
+    expect(provider.persist).not.toHaveBeenCalled()
+    // The lookup that discovers which run to reuse from is keyed by the real request-key hash this
+    // stage computed, not by whatever sentinel the store happened to persist.
+    expect(persistence.findReusableProviderRequestCalls).toEqual([{ providerRequestKeyHash: requestKeyHash }])
+    expect(loadReusableOutput).toHaveBeenCalledWith({ jobId: 'other-workflow-run' })
+    // The reused raw value still goes through persistOutput (the same schema/fingerprint validation
+    // and object-storage write the normal submit path uses) rather than being trusted verbatim.
+    expect(persisted.value).toBe('other-run-raw-output')
+    expect(persistence.checkpoint.status).toBe('SUCCEEDED')
+  })
+
+  test('treats a reuse-mode collision with no resolvable source as retryable, not a shortcut', async () => {
+    const persistence = new MemoryPaidPersistence()
+    persistence.reuseSourceJobId = undefined // admitted into reuse mode, but the source has since
+    // gone from SUCCEEDED to something else (or was never found) by the time it is looked up.
+    const provider = asyncProvider()
+    const persisted: { value?: string } = {}
+    // Force the checkpoint's startCheckpoint response into reuse-mode shape directly, since this
+    // fake normally only fabricates reuse mode when reuseSourceJobId is set.
+    const originalStart = persistence.startCheckpoint.bind(persistence)
+    persistence.startCheckpoint = async () => {
+      const result = await originalStart()
+      return { ...result, checkpoint: { ...result.checkpoint, providerRequestKeyHash: reuseSentinelHash } }
+    }
+
+    await expect(runPaidProviderStage(request(persistence, provider, persisted)))
+      .rejects.toMatchObject({ code: 'CONTENT_ASSET_PROVIDER_REQUEST_IN_PROGRESS', retryable: true })
+    expect(provider.submit).not.toHaveBeenCalled()
+    expect(provider.persist).not.toHaveBeenCalled()
+  })
+
+  test('fails the stage without submitting when the reusable source never produced its artifact', async () => {
+    const persistence = new MemoryPaidPersistence()
+    persistence.reuseSourceJobId = 'other-workflow-run'
+    const provider = asyncProvider()
+    const persisted: { value?: string } = {}
+    const loadReusableOutput = vi.fn(async () => undefined)
+
+    await expect(runPaidProviderStage(request(persistence, provider, persisted, { loadReusableOutput })))
+      .resolves.toEqual({ status: 'FAILED', errorCode: 'CONTENT_ASSET_REUSABLE_ARTIFACT_MISSING', retryable: false })
+    expect(provider.submit).not.toHaveBeenCalled()
   })
 
   test('completes a synchronous model stage from its artifact before attempting recovery', async () => {

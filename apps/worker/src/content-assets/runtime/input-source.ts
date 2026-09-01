@@ -22,8 +22,12 @@ const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
 const IMAGE_PROMPT = 'Studio product photograph on a clean neutral background, faithful to the '
   + 'provided product reference images; realistic materials and proportions, soft even lighting, '
   + 'no added text, no logos, no people.'
-const IMAGE_PROMPT_PROFILE = 'r9/1'
-const IMAGE_PROVIDER_PROFILE = 'r9/1'
+// r9/1 -> r10/1: must match the bump in runtime/providers.ts (createContentAssetImageGenerationPort's
+// live and offline identities) — the live request shape changed from text-only generation to an
+// edits call that actually attaches reference images, so pre-bump checkpoints must never be treated
+// as reusable for a post-bump request. See the comment on that port's identity for the full reasoning.
+const IMAGE_PROMPT_PROFILE = 'r10/1'
+const IMAGE_PROVIDER_PROFILE = 'r10/1'
 const COPY_PROMPT_PROFILE = 'copy-prompt/1'
 const COPY_MODEL_PROFILE = 'copy/1'
 const REGION_PROFILE_VERSIONS = { 'zh-CN': 'zh/1', 'en-US': 'en/1' } as const

@@ -42,6 +42,8 @@ export function createContentAssetPersistence(config: NodeConfig): ContentAssetW
       run(input.tenantId, (tx) => store.recordRecoveredProviderOperation(tx, input)),
     completeCheckpoint: (input) => run(input.tenantId, (tx) => store.completeCheckpoint(tx, input)),
     failCheckpoint: (input) => run(input.tenantId, (tx) => store.failCheckpoint(tx, input)),
+    findReusableProviderRequest: (input) =>
+      run(input.tenantId, (tx) => store.findReusableProviderRequest(tx, input)),
     getArtifacts: (input) =>
       run(input.tenantId, async (tx) => (await store.getView(tx, input.jobId)).artifacts),
     appendArtifact: (input) => run(input.tenantId, (tx) => store.appendArtifact(tx, input)),

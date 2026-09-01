@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { assetGenerationTruthSchema } from './content-asset-generation-truth.js'
 import { cursorPageSchema } from './cursor.js'
 
 const dateTimeSchema = z.string().datetime({ offset: true })
@@ -85,6 +86,14 @@ export const assetVersionViewSchema = z.object({
   width: z.number().int().positive().nullable(),
   height: z.number().int().positive().nullable(),
   generationRecordId: z.string().uuid().nullable(),
+  /**
+   * Server-derived signal for whether this version was really produced by a configured paid
+   * provider, or by a local/offline placeholder — see deriveAssetGenerationTruth in
+   * content-asset-generation-truth.ts. null means unknown provenance (predates this field, or was
+   * never linked to a GenerationRecord that records a truthLabel at all): unknown must never be
+   * presented as PROVIDER_GENERATED.
+   */
+  generationTruth: assetGenerationTruthSchema.nullable(),
   createdAt: dateTimeSchema,
 }).strict()
 

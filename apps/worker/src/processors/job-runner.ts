@@ -1,19 +1,82 @@
 import { randomUUID } from 'node:crypto'
-import { jobEnvelopeSchema, type JobEnvelope } from '@aivoya/contracts'
+import {
+  CONTENT_ASSET_GENERATION_RESPONSE_SCHEMA_VERSION,
+  FIXED_CONTENT_ASSET_JOB_TYPE,
+  contentAssetGenerationTruthLabelFromProviderIds,
+  jobEnvelopeSchema,
+  type JobEnvelope,
+} from '@aivoya/contracts'
 import type { NodeConfig } from '@aivoya/config'
 import {
   EventStore,
+  GenerationStore,
   QuotaService,
   jobQuotaOperationKeys,
   withTenantTransaction,
   type Prisma,
 } from '@aivoya/database'
 import { UnrecoverableError, type Job } from 'bullmq'
+import {
+  FixedGenerationSnapshotError,
+  parseFixedGenerationRequestSnapshot,
+} from '../content-assets/fixed/index.js'
+import {
+  ContentAssetModuleOutputError,
+  getFixedContentAssetModule,
+  getPipelineContentAssetModule,
+  type ContentAssetModuleOutput,
+} from '../content-assets/modules/index.js'
 import { classifyJobError, JobExecutionError, type JobErrorClassification } from './job-errors.js'
 import type { JobProcessor, JobProcessorResult } from './job-processor.js'
 import { executeProcessorWithTimeout } from './processor-execution.js'
 
 const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
+
+/**
+ * Stable reason code for the product.parse.v1 reconciliation branch in `fail()` (see the comment
+ * there): the knowledge-extraction transaction committed durably, but the run left `fail()` unable
+ * to tell whether the processor finished everything and lost a bookkeeping race, or threw partway
+ * through before writing the Xiwei snapshot. Kept as one named constant rather than an inline
+ * literal so the result/event/attempt writers below cannot drift apart on the wording.
+ */
+const PRODUCT_PARSE_RECONCILIATION_REASON = 'KNOWLEDGE_COMMITTED_BEFORE_SNAPSHOT_OR_BOOKKEEPING'
+
+/**
+ * Honest provider/model identity for the two content-asset job types' *outer* GenerationRecord (the
+ * `generation_records` row the DB trigger in 20260723090000_generation_record_lifecycle governs).
+ * Neither value claims a paid provider actually produced this record's output:
+ *  - FACTORY_TOUR/DIGITAL_HUMAN (FixedContentAssetProcessor) never call a paid provider at all —
+ *    resolveFixedGenerationOutput always returns a deterministic committed fixture.
+ *  - The brochure pipeline (ContentAssetToPdfProcessor) is a multi-stage, multi-provider pipeline
+ *    (vision/image-generation/regional-copy) whose per-stage provenance is already tracked with real
+ *    granularity on ContentAssetWorkflowArtifact/ContentAssetWorkflowCheckpoint (providerId/modelId
+ *    per artifact). This outer record aggregates the whole job, so it is labelled as the pipeline
+ *    orchestrator itself, not any one sub-provider it may or may not have called.
+ */
+const CONTENT_ASSET_GENERATION_PROVIDER_IDENTITY = {
+  'content.asset.workflow.v1': {
+    providerKey: 'content-asset-pipeline',
+    model: 'brochure-workflow-orchestrator/1',
+  },
+  [FIXED_CONTENT_ASSET_JOB_TYPE]: {
+    providerKey: 'local-offline-fixture',
+    model: 'content-asset-fixed-generation-fixture/1',
+  },
+} as const satisfies Record<'content.asset.workflow.v1' | typeof FIXED_CONTENT_ASSET_JOB_TYPE, {
+  providerKey: string
+  model: string
+}>
+
+/**
+ * Default `generations` dependency for tests that construct JobRunner directly and never exercise a
+ * content-asset job type (none of this repo's current JobRunner tests do). Fails loudly rather than
+ * silently if that ever changes, instead of faking a working GenerationStore.
+ */
+const UNCONFIGURED_GENERATIONS: Pick<GenerationStore, 'beginProcessing'> = {
+  async beginProcessing(): Promise<never> {
+    throw new Error('JOB_RUNNER_GENERATIONS_NOT_CONFIGURED')
+  },
+}
 
 // startedAt 是 claim 事务里本次尝试真正开始的时刻，一路带到结算时写 job_attempts。
 // 不带的话只能在结算时现取 new Date()，那样 startedAt 会等于 finishedAt、durationMs 恒为 0。
@@ -27,6 +90,10 @@ type ClaimedExecution = Readonly<{
 export type JobRunnerHook = Readonly<{
   afterProcessorResultBeforeSuccess?(): Promise<void>
 }>
+type FailSettlement =
+  | 'UNCHANGED'
+  | 'BUSINESS_SUCCEEDED'
+  | Readonly<{ outcome: 'DEAD' | 'RETRY'; error: JobErrorClassification }>
 
 class JobInfrastructureError extends Error {
   constructor(readonly cause: unknown) {
@@ -42,6 +109,7 @@ export class JobRunner {
     private readonly reliability: NodeConfig['reliability'],
     private readonly quota: QuotaService,
     private readonly hook: JobRunnerHook = {},
+    private readonly generations: Pick<GenerationStore, 'beginProcessing'> = UNCONFIGURED_GENERATIONS,
   ) {}
 
   async run(bullJob: Job<JobEnvelope>): Promise<void> {
@@ -74,9 +142,9 @@ export class JobRunner {
         attemptNumber: claimed.token.attemptNumber,
         maxAttempts: claimed.maxAttempts,
         signal: controller.signal,
-        reportProgress: async (progress) => {
+        reportProgress: async (progress, checkpoint) => {
           try {
-            await this.progress(envelope, claimed.token, progress)
+            await this.progress(envelope, claimed.token, progress, checkpoint)
           } catch (caught) {
             if (isStaleExecution(caught)) controller.abort(caught)
             throw new JobInfrastructureError(caught)
@@ -86,7 +154,7 @@ export class JobRunner {
       result = await executeProcessorWithTimeout(
         processorPromise,
         controller,
-        this.reliability.jobTimeoutMs,
+        this.timeoutMsFor(claimed.type),
       )
     } catch (caught) {
       if (caught instanceof JobInfrastructureError) {
@@ -103,7 +171,17 @@ export class JobRunner {
         new JobExecutionError('JOB_RESULT_TYPE_MISMATCH', 'JOB_RESULT_TYPE_MISMATCH', false))
     }
     await this.hook.afterProcessorResultBeforeSuccess?.()
-    await this.succeed(envelope, claimed.token, result)
+    try {
+      await this.succeed(envelope, claimed.token, result)
+    } catch (caught) {
+      // succeed() failing (materialization conflict, quota commit error, an unexpected DB error —
+      // anything thrown out of its transaction) used to propagate straight out of run() uncaught:
+      // the job stayed RUNNING forever with no error_code, indistinguishable from a healthy job
+      // still in flight. Route it through the same fail() path a processor throw takes instead, so
+      // every way JobRunner can fail to finish a job converges on one place that is responsible for
+      // reaching a terminal, visible state (see fail()'s own settlement-failure fallback below).
+      return this.fail(envelope, claimed.type, claimed.token, claimed.maxAttempts, caught)
+    }
   }
 
   private async claim(
@@ -147,6 +225,39 @@ export class JobRunner {
       })
       if (transitioned.count === 0) return null
 
+      // content.generate-text.v1's processor (TextGenerationProcessor.prepare) owns its own RUNNING
+      // transition via GenerationStore.beginProcessing, once it has frozen its GenerationInputs — see
+      // apps/worker/src/processors/text-generation.processor.ts. It must not be transitioned here too:
+      // a bare update with no provider/model violates the generation_records_lifecycle trigger
+      // (packages/database/prisma/migrations/20260723090000_generation_record_lifecycle), and racing
+      // the processor's own transition risks the trigger's PENDING/RUNNING/FAILED state machine.
+      //
+      // The two content-asset job types freeze their GenerationInputs at job *creation* time
+      // (ProductionContentAssetWorkflow), so unlike text-generation there is no processor-side gating
+      // step to wait for. JobRunner already owns every other piece of their GenerationRecord lifecycle
+      // (loadRunningGeneration/finalizeGenerationSuccess below), so it transitions RUNNING here too,
+      // atomically with the BackgroundJob RUNNING transition above — but through the canonical
+      // GenerationStore.beginProcessing helper (honest provider/model, trigger-compliant shape)
+      // instead of a bare update.
+      if (job.type === 'content.asset.workflow.v1' || job.type === FIXED_CONTENT_ASSET_JOB_TYPE) {
+        const generation = await tx.generationRecord.findUnique({
+          where: { tenantId_backgroundJobId: { tenantId: envelope.tenantId, backgroundJobId: job.id } },
+          select: { id: true },
+        })
+        // Legacy content.asset.workflow.v1 jobs predate canonical GenerationRecord materialization
+        // (see materializeContentAsset's own `if (!generation) return` tolerance) and have none to
+        // transition.
+        if (generation) {
+          const identity = CONTENT_ASSET_GENERATION_PROVIDER_IDENTITY[job.type]
+          await this.generations.beginProcessing(tx, {
+            generationRecordId: generation.id,
+            generation: envelope.generation,
+            providerKey: identity.providerKey,
+            model: identity.model,
+            startedAt,
+          })
+        }
+      }
       const updated = await tx.backgroundJob.findUniqueOrThrow({ where: { id: job.id } })
       await this.events.append(tx, this.eventInput(updated, 'job.running', {
         jobId: updated.id,
@@ -170,12 +281,24 @@ export class JobRunner {
       }))
   }
 
-  private async progress(envelope: JobEnvelope, token: ExecutionToken, progress: number): Promise<void> {
+  private async progress(
+    envelope: JobEnvelope,
+    token: ExecutionToken,
+    progress: number,
+    checkpoint?: Record<string, unknown>,
+  ): Promise<void> {
     const context = executionContext(envelope.tenantId)
     await withTenantTransaction(context, async (tx) => {
       const changed = await tx.backgroundJob.updateMany({
         where: this.runningFence(envelope, token),
         data: { progress, heartbeatAt: new Date(), resourceVersion: { increment: 1 } },
+        // Deliberately NOT writing `checkpoint` into `result` here: apps/api's GET /jobs/:id
+        // (packages/database/src/jobs/job-store.ts's getView()) runs `jobViewSchema.parse()` on
+        // `result` unconditionally, at every status, not just SUCCEEDED — the web catalogue-review
+        // page polls that endpoint while the job is still RUNNING. An interim, differently-shaped
+        // checkpoint object in `result` would fail that parse and break the live poll. The
+        // job.progress event below (already schema-free JSON — see EventStore) is the safe home for
+        // this instead: operator/reconciler-facing, never read back through jobViewSchema.
       })
       if (changed.count === 0) {
         const current = await tx.backgroundJob.findUnique({
@@ -188,7 +311,11 @@ export class JobRunner {
         throw new JobExecutionError('JOB_EXECUTION_STALE', 'JOB_EXECUTION_STALE', true)
       }
       const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: envelope.jobId } })
-      await this.events.append(tx, this.eventInput(job, 'job.progress', { jobId: job.id, progress }))
+      await this.events.append(tx, this.eventInput(job, 'job.progress', {
+        jobId: job.id,
+        progress,
+        ...(checkpoint === undefined ? {} : { checkpoint }),
+      }))
     })
   }
 
@@ -216,6 +343,12 @@ export class JobRunner {
 
       const keys = jobQuotaOperationKeys(envelope.jobId, envelope.generation)
       await this.quota.commit(tx, context, { operationKey: keys.commit, reserveOperationKey: keys.reserve })
+      if (result.type === 'content.asset.workflow.v1') {
+        await this.materializeContentAsset(tx, envelope, result.payload)
+      }
+      if (result.type === FIXED_CONTENT_ASSET_JOB_TYPE) {
+        await this.materializeFixedContentAsset(tx, envelope, result.payload)
+      }
       if (result.type === 'system.test.echo.v1') {
         await tx.echoJobResult.upsert({
           where: { backgroundJobId: envelope.jobId },
@@ -237,6 +370,288 @@ export class JobRunner {
     })
   }
 
+  /**
+   * Shared by materializeContentAsset (brochure pipeline) and materializeFixedContentAsset
+   * (FACTORY_TOUR/DIGITAL_HUMAN): every content-asset job type freezes exactly one GenerationRecord
+   * 1:1 with its BackgroundJob at creation time (see ProductionContentAssetWorkflow), and only ever
+   * materializes once it's RUNNING with at least one frozen GenerationInput.
+   */
+  private async loadRunningGeneration(
+    tx: Prisma.TransactionClient,
+    envelope: JobEnvelope,
+  ): Promise<Readonly<{
+    id: string
+    status: string
+    requestSnapshot: Prisma.JsonValue
+    createdById: string
+    _count: Readonly<{ inputs: number }>
+  }> | null> {
+    return tx.generationRecord.findUnique({
+      where: { tenantId_backgroundJobId: {
+        tenantId: envelope.tenantId,
+        backgroundJobId: envelope.jobId,
+      } },
+      select: {
+        id: true,
+        status: true,
+        requestSnapshot: true,
+        createdById: true,
+        _count: { select: { inputs: true } },
+      },
+    })
+  }
+
+  /** ContentAssetVersion has a unique (tenantId, generationRecordId): a second materialization attempt must fail, not overwrite. */
+  private async assertNoExistingContentAssetVersion(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    generationRecordId: string,
+  ): Promise<void> {
+    const existing = await tx.contentAssetVersion.findUnique({
+      where: { tenantId_generationRecordId: { tenantId, generationRecordId } },
+      select: { id: true },
+    })
+    if (existing) {
+      throw new JobExecutionError('CONTENT_ASSET_MATERIALIZATION_CONFLICT', 'CONTENT_ASSET_MATERIALIZATION_CONFLICT', false)
+    }
+  }
+
+  /** Transitions the GenerationRecord to SUCCEEDED and folds the materialized asset ids into the stored job result. */
+  private async finalizeGenerationSuccess(
+    tx: Prisma.TransactionClient,
+    envelope: JobEnvelope,
+    generationId: string,
+    responseHash: string,
+    responseSnapshot: Prisma.InputJsonObject,
+    resultPayload: Record<string, unknown>,
+    assetId: string,
+    assetVersionId: string,
+  ): Promise<void> {
+    const completedAt = new Date()
+    const transitioned = await tx.generationRecord.updateMany({
+      where: { id: generationId, tenantId: envelope.tenantId, status: 'RUNNING' },
+      data: {
+        status: 'SUCCEEDED', responseHash, responseSnapshot, completedAt,
+        // The generation_records_lifecycle trigger requires input/output tokens and settled_units to
+        // be non-null on every SUCCEEDED row. Neither content-asset job type runs a metered LLM call
+        // through this record (see CONTENT_ASSET_GENERATION_PROVIDER_IDENTITY above), so zero is the
+        // honest usage figure here, not a placeholder standing in for real counts we chose not to
+        // track.
+        inputTokens: 0, outputTokens: 0, settledUnits: 0n,
+      },
+    })
+    if (transitioned.count !== 1) {
+      throw new JobExecutionError('CONTENT_ASSET_GENERATION_STATE_INVALID', 'CONTENT_ASSET_GENERATION_STATE_INVALID', false)
+    }
+    await tx.backgroundJob.update({
+      where: { id: envelope.jobId },
+      data: { result: { ...resultPayload, contentAssetId: assetId, contentAssetVersionId: assetVersionId } },
+    })
+  }
+
+  private async materializeContentAsset(
+    tx: Prisma.TransactionClient,
+    envelope: JobEnvelope,
+    payload: Extract<JobProcessorResult, { type: 'content.asset.workflow.v1' }>['payload'],
+  ): Promise<void> {
+    const generation = await this.loadRunningGeneration(tx, envelope)
+    // Legacy content-asset jobs predate canonical GenerationRecord materialization.
+    if (!generation) return
+    if (generation.status !== 'RUNNING' || generation._count.inputs === 0) {
+      throw new JobExecutionError('CONTENT_ASSET_GENERATION_STATE_INVALID', 'CONTENT_ASSET_GENERATION_STATE_INVALID', false)
+    }
+    const request = parseFixedGenerationSnapshot(generation.requestSnapshot)
+    // Both generation types carry a target locale now (POSTER used to materialize with `locale:
+    // null` — the raw generated image, with no text, was never actually locale-specific — but now
+    // that materialization renders locale-specific poster text, POSTER needs to know which one too).
+    const locale = request.locale?.toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN'
+    await this.assertNoExistingContentAssetVersion(tx, envelope.tenantId, generation.id)
+
+    // Registry dispatch instead of an inline `generationType === 'POSTER' ? ... : ...` branch: the
+    // pipeline itself already ran once for this job (generation-type-blind — see orchestration/
+    // pipeline.ts's header comment) and produced both a PDF and a poster PNG per locale; the module
+    // matching this request's generationType (PRODUCT_MANUAL or POSTER — see content-assets/
+    // modules/) picks its own artifact out of that shared result and declares its own
+    // assetKind/title/changeNote, so this method never re-derives them from generationType itself.
+    const module = getPipelineContentAssetModule(request.generationType)
+    let materialized: ContentAssetModuleOutput
+    try {
+      materialized = await module.select({
+        locale,
+        pdfArtifacts: payload.pdfArtifacts,
+        posterArtifacts: payload.posterArtifacts ?? [],
+        generatedImageArtifactId: payload.generatedImageArtifactId,
+        findPdfArtifact: (artifactId) => tx.contentAssetWorkflowArtifact.findFirst({
+          where: {
+            tenantId: envelope.tenantId,
+            workflowRunId: envelope.jobId,
+            id: artifactId,
+            kind: 'PDF',
+            locale,
+          },
+          select: {
+            id: true,
+            filename: true,
+            mimeType: true,
+            byteSize: true,
+            sha256: true,
+            objectKey: true,
+            contentFingerprint: true,
+          },
+        }),
+      })
+    } catch (error) {
+      if (error instanceof ContentAssetModuleOutputError) {
+        throw new JobExecutionError(error.code, error.code, false)
+      }
+      throw error
+    }
+
+    // Honest truth signal for the materialized asset: derived from the providerId actually recorded
+    // against every model-generating checkpoint of THIS run (EVIDENCE_BUNDLE/GENERATED_IMAGE/
+    // REGIONAL_COPY are the only artifact kinds the workflow ever writes a providerId for — see
+    // validateContentAssetWorkflowCheckpointProvenance in @aivoya/contracts). Both the vision,
+    // image-generation, and regional-copy ports are constructed once at worker startup from whichever
+    // provider keys are configured then (see apps/worker/src/content-assets/runtime/index.ts), so
+    // every checkpoint in a single run shares the same real/placeholder-ness per provider — but this
+    // still checks all of them, not just the one artifact this particular request materializes,
+    // because different provider keys can independently be configured or missing (e.g. only
+    // OPENAI_IMAGE_API_KEY set): any one placeholder means the whole asset is not fully the product
+    // of configured paid providers. Read from ContentAssetWorkflowArtifact, never from
+    // process.env/config — this cannot be spoofed by a caller and cannot go stale with configuration
+    // changed after the run completed.
+    const modeledArtifacts = await tx.contentAssetWorkflowArtifact.findMany({
+      where: {
+        tenantId: envelope.tenantId,
+        workflowRunId: envelope.jobId,
+        kind: { in: ['EVIDENCE_BUNDLE', 'GENERATED_IMAGE', 'REGIONAL_COPY'] },
+      },
+      select: { providerId: true },
+    })
+    const truthLabel = contentAssetGenerationTruthLabelFromProviderIds(
+      modeledArtifacts.map(({ providerId }) => providerId),
+    )
+
+    const assetId = randomUUID()
+    const assetVersionId = randomUUID()
+    await tx.contentAsset.create({ data: {
+      id: assetId,
+      tenantId: envelope.tenantId,
+      productId: request.productId,
+      kind: materialized.assetKind,
+      status: 'DRAFT',
+      currentVersionNumber: 1,
+      createdById: generation.createdById,
+      updatedById: generation.createdById,
+    } })
+    await tx.contentAssetVersion.create({ data: {
+      id: assetVersionId,
+      tenantId: envelope.tenantId,
+      assetId,
+      versionNumber: 1,
+      title: materialized.title,
+      language: locale,
+      market: request.targetMarket,
+      objectKey: materialized.objectKey,
+      mimeType: materialized.mimeType,
+      size: materialized.byteSize,
+      sha256: materialized.sha256,
+      generationRecordId: generation.id,
+      changeNote: materialized.changeNote,
+      createdById: generation.createdById,
+    } })
+    await this.finalizeGenerationSuccess(tx, envelope, generation.id, materialized.sha256, {
+      schemaVersion: CONTENT_ASSET_GENERATION_RESPONSE_SCHEMA_VERSION,
+      truthLabel,
+      generationType: request.generationType,
+      sourceArtifactId: materialized.sourceArtifactId,
+      contentAssetId: assetId,
+      contentAssetVersionId: assetVersionId,
+    }, payload, assetId, assetVersionId)
+  }
+
+  /**
+   * FACTORY_TOUR/DIGITAL_HUMAN materialization: unlike the brochure pipeline there is no
+   * ContentAssetWorkflowArtifact row to re-check — the processor (FixedContentAssetProcessor)
+   * already wrote the object, read it back, and verified sha256+byte length before returning, so
+   * this trusts payload.objectKey/mimeType/sha256/byteSize/filename directly (the same trust model
+   * materializeContentAsset uses for its own `artifact` row, which is likewise never re-read from
+   * S3 here). What IS re-verified: the GenerationRecord this job froze must still match
+   * payload.generationRecordId/generationType/truthLabel, and byteSize must be positive, so a
+   * mismatched or tampered result still fails closed instead of materializing a bad ContentAsset.
+   */
+  private async materializeFixedContentAsset(
+    tx: Prisma.TransactionClient,
+    envelope: JobEnvelope,
+    payload: Extract<JobProcessorResult, { type: typeof FIXED_CONTENT_ASSET_JOB_TYPE }>['payload'],
+  ): Promise<void> {
+    const generation = await this.loadRunningGeneration(tx, envelope)
+    if (!generation) {
+      throw new JobExecutionError('CONTENT_ASSET_GENERATION_STATE_INVALID', 'CONTENT_ASSET_GENERATION_STATE_INVALID', false)
+    }
+    if (generation.status !== 'RUNNING'
+      || generation._count.inputs === 0
+      || generation.id !== payload.generationRecordId) {
+      throw new JobExecutionError('CONTENT_ASSET_GENERATION_STATE_INVALID', 'CONTENT_ASSET_GENERATION_STATE_INVALID', false)
+    }
+
+    let request
+    try {
+      request = parseFixedGenerationRequestSnapshot(generation.requestSnapshot)
+    } catch (error) {
+      if (error instanceof FixedGenerationSnapshotError) {
+        throw new JobExecutionError(error.message, error.message, false)
+      }
+      throw error
+    }
+    const byteSize = BigInt(payload.byteSize)
+    if (request.generationType !== payload.generationType
+      || request.truthLabel !== payload.truthLabel
+      || byteSize <= 0n) {
+      throw new JobExecutionError('CONTENT_ASSET_OUTPUT_INVALID', 'CONTENT_ASSET_OUTPUT_INVALID', false)
+    }
+
+    await this.assertNoExistingContentAssetVersion(tx, envelope.tenantId, generation.id)
+
+    // Registry dispatch instead of an inline `generationType === 'FACTORY_TOUR' ? ... : ...` branch
+    // for title/changeNote/kind — the module matching this request's generationType (FACTORY_TOUR or
+    // DIGITAL_HUMAN — see content-assets/modules/) declares them; this method just reads them.
+    const module = getFixedContentAssetModule(request.generationType)
+    const assetId = randomUUID()
+    const assetVersionId = randomUUID()
+    await tx.contentAsset.create({ data: {
+      id: assetId,
+      tenantId: envelope.tenantId,
+      productId: request.productId,
+      kind: module.assetKind,
+      status: 'DRAFT',
+      currentVersionNumber: 1,
+      createdById: generation.createdById,
+      updatedById: generation.createdById,
+    } })
+    await tx.contentAssetVersion.create({ data: {
+      id: assetVersionId,
+      tenantId: envelope.tenantId,
+      assetId,
+      versionNumber: 1,
+      title: module.titleFor(null),
+      objectKey: payload.objectKey,
+      mimeType: payload.mimeType,
+      size: byteSize,
+      sha256: payload.sha256,
+      generationRecordId: generation.id,
+      changeNote: module.changeNote,
+      createdById: generation.createdById,
+    } })
+    await this.finalizeGenerationSuccess(tx, envelope, generation.id, payload.sha256, {
+      schemaVersion: CONTENT_ASSET_GENERATION_RESPONSE_SCHEMA_VERSION,
+      truthLabel: payload.truthLabel,
+      generationType: request.generationType,
+      contentAssetId: assetId,
+      contentAssetVersionId: assetVersionId,
+    }, payload, assetId, assetVersionId)
+  }
+
   private async fail(
     envelope: JobEnvelope,
     expectedType: string,
@@ -247,7 +662,9 @@ export class JobRunner {
     const classified = classifyJobError(caught)
     const terminal = !classified.retryable || token.attemptNumber >= maxAttempts
     const context = executionContext(envelope.tenantId)
-    const settlement = await withTenantTransaction(context, async (tx) => {
+    let settlement: FailSettlement
+    try {
+      settlement = await withTenantTransaction(context, async (tx) => {
       const transitioned = await tx.backgroundJob.updateMany({
         where: this.runningFence(envelope, token),
         data: {
@@ -277,6 +694,8 @@ export class JobRunner {
           })
         : null
       const generation = expectedType === 'content.generate-text.v1'
+        || expectedType === 'content.asset.workflow.v1'
+        || expectedType === FIXED_CONTENT_ASSET_JOB_TYPE
         ? await tx.generationRecord.findUnique({
             where: { tenantId_backgroundJobId: {
               tenantId: envelope.tenantId,
@@ -293,6 +712,24 @@ export class JobRunner {
 
       if (productParse?.productFile.status === 'PARSED'
         && productParse._count.knowledgeVersions > 0) {
+        // Reconciled from durably committed state, not from the processor's own return value —
+        // the run got here via a throw, so it never reached the xiwei-snapshot-writing step.
+        // This is intentionally a subset of productParseJobResultSchema
+        // (packages/contracts/src/jobs.ts): xiweiSnapshotFingerprint/xiweiSnapshotSha256 are
+        // optional there specifically so this shape stays valid to read back.
+        //
+        // fail() cannot tell "processor finished everything and merely lost the timeout/lock
+        // race on bookkeeping" (see the integration test 'converges to success when a product
+        // knowledge commit wins the timeout lock race') apart from "processor threw partway
+        // through, after the knowledge-extraction transaction committed but before it finished"
+        // (background job 4d3d7941-ae5c-5644-a970-2238037528da, a real, previously-silent
+        // instance) — both leave identical committed state. Converging to SUCCEEDED for both
+        // stays correct (it preserves the legitimate race case and avoids re-running paid
+        // provider work), but the caught error must not be discarded: `classified` is the
+        // real error that sent this run into fail() in the first place, so it is recorded
+        // on the attempt row, in the job result, and in the emitted event, instead of being
+        // replaced with the misleadingly clean `null`/`job.succeeded`-only shape this branch
+        // used to write.
         await tx.backgroundJob.update({
           where: { id: envelope.jobId },
           data: {
@@ -301,26 +738,49 @@ export class JobRunner {
               productId: productParse.productId,
               productFileId: productParse.productFileId,
               knowledgeVersionCount: productParse._count.knowledgeVersions,
+              // Lets any reader of the job result (API, UI, analytics) distinguish this salvaged
+              // completion from a clean one without needing job_attempts/system_events access.
+              // Deliberately just a boolean here, not the error detail: this field is part of
+              // the API-facing productParseJobResultSchema, and the underlying error code/message
+              // is an internal diagnostic, not something to surface to end users through the
+              // product's job-result API. The full detail lives in the job.succeeded event below
+              // and in the job_attempts row, both operator/audit-facing, not API-facing.
+              reconciled: true,
             },
             progress: 100,
             finishedAt: new Date(),
             heartbeatAt: new Date(),
+            // background_jobs.errorCode/errorMessage are deliberately left null here, matching
+            // every other SUCCEEDED job: apps/web/src/components/pages/products/UploadPanel.tsx
+            // and apps/web/src/pages/CatalogCandidatesReview.tsx both gate their "failed" UI on
+            // job.status (DEAD/CANCELLED/BLOCKED), not on errorCode, so this doesn't change what
+            // they render — but overloading a SUCCEEDED job's top-level errorCode with the
+            // reconciled-away error would break the "SUCCEEDED implies errorCode is null"
+            // invariant every other SUCCEEDED job in this codebase holds, for a consumer that
+            // does not exist yet. The real error is preserved below, where nothing depends on
+            // that invariant: the job_attempts row (queried by nothing but this class and its
+            // own tests) and the job.succeeded event payload (operator/audit channel).
             errorCode: null,
             errorMessage: null,
           },
         })
         const keys = jobQuotaOperationKeys(envelope.jobId, envelope.generation)
         await this.quota.commit(tx, context, { operationKey: keys.commit, reserveOperationKey: keys.reserve })
-        await this.appendAttempt(tx, envelope, token, 'SUCCEEDED', null)
+        await this.appendAttempt(tx, envelope, token, 'SUCCEEDED', classified, caught)
         const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: envelope.jobId } })
         await this.events.append(tx, this.eventInput(job, 'job.succeeded', {
           jobId: job.id,
           status: job.status,
+          reconciled: true,
+          reconciledReason: PRODUCT_PARSE_RECONCILIATION_REASON,
+          originalErrorCode: classified.code,
+          originalErrorMessage: classified.safeMessage,
         }))
         return 'BUSINESS_SUCCEEDED' as const
       }
 
-      if (generation?.status === 'SUCCEEDED'
+      if (expectedType === 'content.generate-text.v1'
+        && generation?.status === 'SUCCEEDED'
         && generation.assetVersion
         && generation._count.inputs > 0) {
         await tx.backgroundJob.update({
@@ -411,13 +871,133 @@ export class JobRunner {
         outcome: effectiveTerminal ? 'DEAD' as const : 'RETRY' as const,
         error: effectiveError,
       }
-    })
+      })
+    } catch (transactionError) {
+      // The settlement transaction above threw instead of committing — as opposed to committing
+      // successfully and this function *deliberately* throwing afterwards (the DEAD/RETRY branches
+      // below), to signal BullMQ. Before this catch existed, a throw here (e.g. the
+      // QUOTA_RESERVATION_NOT_FOUND incident found 2026-08-31: a job type whose quota reservation
+      // was never created at acceptance time, so this same fail() call's own `quota.release`
+      // inside the transaction throws) propagated straight out of fail() and out of run() uncaught.
+      // fail() exists specifically to be the place a stuck/errored job always reaches a visible
+      // terminal state or a legible retry — a throw from *inside* fail() itself defeats that
+      // purpose the same way the original incident did: the job is left exactly where it was
+      // (RUNNING, or QUEUED after a reconciler repair), heartbeat/status untouched, with nothing in
+      // background_jobs saying why. emergencyFail is the last-resort backstop for that: a minimal,
+      // single-table write with no dependency on whatever failed above (no quota, no
+      // parseJob/generationRecord lookups, no dead-letter/event bookkeeping), so it has the best
+      // chance of succeeding even when the reason the main transaction failed is itself a form of
+      // data inconsistency. It is best-effort, not guaranteed — if it *also* fails (e.g. the
+      // database itself is unreachable), the job is left as-is and JobReconciler.tick()'s
+      // heartbeat-staleness sweep is the next, cross-process backstop that will eventually catch it.
+      await this.emergencyFail(envelope, token, transactionError)
+      throw transactionError
+    }
 
     if (settlement === 'UNCHANGED' || settlement === 'BUSINESS_SUCCEEDED') return
     if (settlement.outcome === 'DEAD') {
       throw new UnrecoverableError(`${settlement.error.code}: ${settlement.error.safeMessage}`)
     }
     throw new Error(`${settlement.error.code}: ${settlement.error.safeMessage}`)
+  }
+
+  /**
+   * Last-resort backstop when fail()'s own settlement transaction throws instead of committing (see
+   * the catch block above) — writes just enough to `background_jobs` for the job to read back as a
+   * terminal, explained failure instead of silently staying RUNNING/QUEUED forever with whatever
+   * status/error_code it already had. Deliberately minimal and independent of everything the main
+   * transaction depends on:
+   *  - No parseJob/generationRecord/productFile lookups or updates — those are exactly the kind of
+   *    state the main transaction may have failed while touching.
+   *  - Quota release is attempted separately below, in its own try/catch, and never allowed to block
+   *    the status write — a job stuck RUNNING because *this* method also threw on quota would be the
+   *    same unrecoverable failure mode all over again.
+   *  - No job.failed event, no jobAttempt row, no deadLetterEntry: all secondary bookkeeping that
+   *    would only compound the chance of a second failure here. The status/errorCode/errorMessage on
+   *    background_jobs itself is the one write that every existing reader (apps/api's job view,
+   *    apps/web's polling UI, JobReconciler) already depends on to tell a job is done and why.
+   * Uses runningFence-shaped conditions manually rather than calling runningFence() itself: the job
+   * may have already left RUNNING (e.g. a reconciler repair moved it to QUEUED between claim and this
+   * failure), and this write must land regardless of which of those two states it is currently in.
+   */
+  private async emergencyFail(
+    envelope: JobEnvelope,
+    token: ExecutionToken,
+    cause: unknown,
+  ): Promise<void> {
+    const message = cause instanceof Error ? cause.message : String(cause)
+    try {
+      const context = executionContext(envelope.tenantId)
+      await withTenantTransaction(context, (tx) => tx.backgroundJob.updateMany({
+        where: {
+          tenantId: envelope.tenantId,
+          id: envelope.jobId,
+          generation: envelope.generation,
+          status: { in: ['RUNNING', 'QUEUED'] },
+          attemptCount: token.attemptNumber,
+        },
+        data: {
+          status: 'DEAD',
+          errorCode: 'JOB_FAIL_HANDLER_FAILED',
+          errorMessage: `fail() settlement threw: ${message}`.slice(0, 1_000),
+          finishedAt: new Date(),
+          heartbeatAt: new Date(),
+          resourceVersion: { increment: 1 },
+        },
+      }))
+    } catch {
+      // Swallowed deliberately: this is already the backstop for fail()'s own failure. If it also
+      // fails, JobReconciler.tick() is the ultimate cross-process backstop — it judges purely on
+      // heartbeat staleness (see job-reconciler.ts), not on any state this method was trying to
+      // write, so it still reclaims the job on its next tick regardless of what happened here.
+      // Rethrowing would just be a second uncaught throw layered on the first.
+    }
+    try {
+      const context = executionContext(envelope.tenantId)
+      const keys = jobQuotaOperationKeys(envelope.jobId, envelope.generation)
+      await withTenantTransaction(context, (tx) =>
+        this.quota.release(tx, context, { operationKey: keys.release, reserveOperationKey: keys.reserve }))
+    } catch {
+      // Best-effort only — see the comment on this method. A reservation that fails to release here
+      // (including the exact QUOTA_RESERVATION_NOT_FOUND case that routed the caller into
+      // emergencyFail in the first place, where release will predictably fail again for the same
+      // reason) is a quota-ledger inconsistency for a human to reconcile, not something worth a
+      // second layer of fallback logic — the job's terminal status above is already written and does
+      // not depend on this succeeding.
+    }
+  }
+
+  /**
+   * Every job type shares reliability.jobTimeoutMs except the three below, which each need a much
+   * larger budget than a single 30s provider call allows:
+   *  - product.parse.v1's raster-brochure path (up to ~130 sequential-wave vision calls plus two
+   *    more LLM calls — see PRODUCT_PARSE_JOB_TIMEOUT_MS in packages/config/src/node-config.ts).
+   *  - product.catalog-identify.v1, which runs the same page loop over the same document: it calls
+   *    understandBrochurePages on every rendered page of an uploaded catalogue (136 on the measured
+   *    sample) before grouping the result into candidates. It shares the parse budget rather than
+   *    getting its own because it is bounded by the identical arithmetic; anything that changes one
+   *    changes the other. Without this branch it inherited the 30s default and could never finish,
+   *    which made the whole catalogue path unreachable in a real run while every test passed —
+   *    tests stub the provider, so the page loop returns instantly there.
+   *  - content.asset.workflow.v1's brochure pipeline (4 sequential paid-provider calls — vision,
+   *    image generation, 2x regional copy — plus 2 sequential PDF renders; see
+   *    CONTENT_ASSET_WORKFLOW_JOB_TIMEOUT_MS in packages/config/src/node-config.ts for the
+   *    arithmetic).
+   * Keeping the branch here rather than in config keeps the shared default honest for every other
+   * job type instead of quietly raising it for all of them.
+   */
+  private timeoutMsFor(type: string): number {
+    if (type === 'product.parse.v1') return this.reliability.productParseJobTimeoutMs
+    if (type === 'content.asset.workflow.v1') return this.reliability.contentAssetWorkflowJobTimeoutMs
+    // Fixed-generation gets its own budget rather than falling to jobTimeoutMs's 30s default.
+    // Today's two modules return a committed fixture in milliseconds, so 30s was never hit — but
+    // both are being replaced with real remote video renders (submit, poll, download), and a real
+    // factory-tour run was measured end-to-end at 22min46s, so a 30s ceiling (or the brochure
+    // pipeline's 8min one) would kill a healthy render and report it as a timeout. See
+    // CONTENT_ASSET_FIXED_GENERATION_JOB_TIMEOUT_MS in packages/config for the measurement and for
+    // why this is not folded into the brochure pipeline's budget.
+    if (type === FIXED_CONTENT_ASSET_JOB_TYPE) return this.reliability.contentAssetFixedGenerationJobTimeoutMs
+    return this.reliability.jobTimeoutMs
   }
 
   private runningFence(envelope: JobEnvelope, token: ExecutionToken) {
@@ -479,6 +1059,37 @@ export class JobRunner {
       occurredAt: new Date(),
     }
   }
+}
+
+function parseFixedGenerationSnapshot(value: Prisma.JsonValue): {
+  productId: string
+  generationType: 'PRODUCT_MANUAL' | 'POSTER'
+  locale: string | null
+  targetMarket: string | null
+} {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return invalidGenerationSnapshot()
+  const request = (value as Record<string, unknown>).request
+  if (typeof request !== 'object' || request === null || Array.isArray(request)) return invalidGenerationSnapshot()
+  const fields = request as Record<string, unknown>
+  if (typeof fields.productId !== 'string'
+    || (fields.generationType !== 'PRODUCT_MANUAL' && fields.generationType !== 'POSTER')) {
+    return invalidGenerationSnapshot()
+  }
+  const parameters = typeof fields.parameters === 'object' && fields.parameters !== null && !Array.isArray(fields.parameters)
+    ? fields.parameters as Record<string, unknown>
+    : {}
+  const locale = typeof parameters.locale === 'string' ? parameters.locale : null
+  const targetMarket = typeof parameters.targetMarket === 'string' ? parameters.targetMarket : null
+  return {
+    productId: fields.productId,
+    generationType: fields.generationType,
+    locale,
+    targetMarket,
+  }
+}
+
+function invalidGenerationSnapshot(): never {
+  throw new JobExecutionError('CONTENT_ASSET_GENERATION_SNAPSHOT_INVALID', 'CONTENT_ASSET_GENERATION_SNAPSHOT_INVALID', false)
 }
 
 function executionContext(tenantId: string) {

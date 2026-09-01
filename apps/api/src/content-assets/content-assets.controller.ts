@@ -13,7 +13,7 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common'
-import { contentAssetWorkflowRequestSchema } from '@aivoya/contracts'
+import { contentAssetGenerationRequestSchema } from '@aivoya/contracts'
 import type { Request, Response } from 'express'
 
 import type { AuthContext } from '../auth/auth-context.js'
@@ -32,15 +32,15 @@ type AuthenticatedRequest = Request & { auth: AuthContext; requestId: string }
 export class ContentAssetsController {
   constructor(@Inject(ContentAssetsService) private readonly service: ContentAssetsService) {}
 
-  @Post('jobs')
+  @Post('generations')
   @HttpCode(202)
-  async createJob(
+  async createGeneration(
     @Req() request: AuthenticatedRequest,
     @Res({ passthrough: true }) response: Response,
     @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Body() body: unknown,
   ) {
-    const parsed = contentAssetWorkflowRequestSchema.safeParse(body)
+    const parsed = contentAssetGenerationRequestSchema.safeParse(body)
     if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
     const result = await this.service.createJob(
       request.auth,

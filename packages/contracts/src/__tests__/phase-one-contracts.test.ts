@@ -75,6 +75,7 @@ describe('phase one public contracts', () => {
     }).size).toBe('1024')
   })
 
+
   it('validates multipart upload commands without accepting object keys', () => {
     expect(createUploadRequestSchema.parse({
       originalName: 'manual.pdf',
@@ -242,6 +243,7 @@ describe('phase one public contracts', () => {
         width: null,
         height: null,
         generationRecordId: null,
+        generationTruth: null,
         createdAt: NOW,
       },
       createdAt: NOW,

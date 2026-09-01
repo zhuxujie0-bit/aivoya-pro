@@ -3,19 +3,19 @@ import { deflateSync } from 'node:zlib'
 
 import {
   contentAssetStageOneReviewSchema,
+  type ContentAssetProductProfile,
   type ContentAssetStageOneReview,
 } from '@aivoya/contracts'
 import type { RegionalCopyModelPort } from '@aivoya/buyer-qualification'
 
 import {
+  AivoInternalTerminalError,
   createAivoInternalImageGenerationPort,
   createRegionalCopyPaidProviderPort,
   type AivoInternalImageClient,
   type RegionalCopyModelPortFactory,
 } from '../orchestration/adapters.js'
 import type {
-  ContentAssetImageConsistencyPort,
-  ContentAssetImageConsistencyVerdict,
   ContentAssetImageGenerationPort,
   ContentAssetProviderIdentity,
   ContentAssetRegionalCopyPort,
@@ -28,21 +28,84 @@ const IMAGE_PROMPT = 'Studio product photograph on a clean neutral background, f
   + 'provided product reference images; realistic materials and proportions, soft even lighting, '
   + 'no added text, no logos, no people.'
 
+// A local, no-network placeholder is a legitimate, deterministic mode (used when no provider key is
+// configured, e.g. automated tests) — but it must never be mistaken for a live model result. Every
+// offline identity below uses these values, which cannot collide with any real vendor providerId,
+// modelId or modelVersion used elsewhere in this file.
+const OFFLINE_MODEL_ID = 'offline-placeholder-v1'
+const OFFLINE_MODEL_VERSION = 'offline'
+const OFFLINE_PLACEHOLDER_PRODUCT_NAME = 'Offline placeholder product (no vision model call was made)'
+const OFFLINE_PLACEHOLDER_CATEGORY = 'Offline placeholder category (no vision model call was made)'
+const OFFLINE_PLACEHOLDER_FEATURE = 'Offline placeholder feature (no vision model call was made)'
+const PLACEHOLDER_IMAGE_RGB: readonly [number, number, number] = [232, 230, 224]
+
 const sha256hex = (value: string | Uint8Array): string => createHash('sha256').update(value).digest('hex')
 
+/**
+ * Shared options for every factory below. `requireProvider` mirrors
+ * NodeConfig.contentAssets.requireProvider (packages/config/src/node-config.ts) — when true, a port
+ * that would otherwise run in offline/no-key mode must refuse to run (throw) instead of producing
+ * placeholder output. The port is still *constructed* in offline mode either way (so worker startup,
+ * which builds these ports unconditionally, never crashes just because no key is configured); only
+ * `submit()` — the point where output would actually be produced — enforces the refusal. Defaults to
+ * false everywhere so existing zero-arg call sites and tests are unaffected.
+ */
+export type ContentAssetProviderPortOptions = Readonly<{ requireProvider?: boolean }>
+
+const PROVIDER_REQUIRED_ERROR_CODE = {
+  vision: 'CONTENT_ASSET_VISION_PROVIDER_REQUIRED',
+  image: 'CONTENT_ASSET_IMAGE_PROVIDER_REQUIRED',
+  regionalCopy: 'CONTENT_ASSET_REGIONAL_COPY_PROVIDER_REQUIRED',
+} as const
+
 // ---------------------------------------------------------------------------
-// OpenAI helpers (best-effort; every provider degrades to schema-valid output).
+// Mode resolution. Whether a port is a live paid provider or an honest local
+// placeholder is decided once, when the port is constructed, from whether a
+// key is configured — not per call. This keeps provider identity honest by
+// construction: a port built with no key *is* a placeholder port and always
+// says so; a port built with a key only ever produces either a real result or
+// a hard failure, never a silently-substituted one.
 // ---------------------------------------------------------------------------
 
-async function openaiChatJson(
+type OpenAiTextConfig = Readonly<{ apiKey: string; baseUrl: string; model: string }>
+type OpenAiImageConfig = Readonly<{ apiKey: string; baseUrl: string; model: string }>
+
+function resolveOpenAiTextConfig(): OpenAiTextConfig | null {
+  const apiKey = process.env.OPENAI_API_KEY
+  if (!apiKey) return null
+  return {
+    apiKey,
+    baseUrl: (process.env.OPENAI_BASE_URL || 'https://api.openai.com').replace(/\/+$/u, ''),
+    model: process.env.OPENAI_MODEL || 'gpt-4o',
+  }
+}
+
+function resolveOpenAiImageConfig(): OpenAiImageConfig | null {
+  const apiKey = process.env.OPENAI_IMAGE_API_KEY || process.env.OPENAI_API_KEY
+  if (!apiKey) return null
+  return {
+    apiKey,
+    baseUrl: (process.env.OPENAI_IMAGE_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.openai.com')
+      .replace(/\/+$/u, ''),
+    model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1',
+  }
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI transport helpers. These are only ever invoked once a config has
+// been resolved (a key is present) — "no key" is handled entirely by the
+// offline branches below and never reaches here. Every failure path (network
+// error, non-2xx, empty content, unparseable JSON/response, non-PNG bytes)
+// throws; none of them return a fabricated success.
+// ---------------------------------------------------------------------------
+
+async function requestOpenAiChatJson(
+  config: OpenAiTextConfig,
+  failureCode: string,
   system: string,
   userText: string,
   images: readonly Readonly<{ mimeType: string; bytes: Uint8Array }>[] = [],
-): Promise<Record<string, unknown> | null> {
-  const apiKey = process.env.OPENAI_API_KEY
-  const baseUrl = (process.env.OPENAI_BASE_URL || 'https://api.openai.com').replace(/\/+$/u, '')
-  const model = process.env.OPENAI_MODEL || 'gpt-4o'
-  if (!apiKey) { console.error('[ca-ai] chat skipped: no OPENAI_API_KEY'); return null }
+): Promise<Record<string, unknown>> {
   const content: unknown[] = [{ type: 'text', text: userText }]
   for (const image of images.slice(0, 4)) {
     content.push({
@@ -50,66 +113,170 @@ async function openaiChatJson(
       image_url: { url: `data:${image.mimeType};base64,${Buffer.from(image.bytes).toString('base64')}` },
     })
   }
+  let response: Response
   try {
-    const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+    response = await fetch(`${config.baseUrl}/v1/chat/completions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
       body: JSON.stringify({
-        model,
+        model: config.model,
         messages: [{ role: 'system', content: system }, { role: 'user', content }],
         response_format: { type: 'json_object' },
       }),
       signal: AbortSignal.timeout(30_000),
     })
-    if (!response.ok) {
-      console.error('[ca-ai] chat', model, 'HTTP', response.status, (await response.text()).slice(0, 200))
-      return null
-    }
-    const payload = await response.json() as { choices?: { message?: { content?: string } }[] }
-    const text = payload.choices?.[0]?.message?.content
-    if (!text) { console.error('[ca-ai] chat', model, 'empty content'); return null }
-    console.error('[ca-ai] chat', model, 'OK', text.slice(0, 100))
+  } catch (error) {
+    console.error('[ca-ai] chat', config.model, 'NETWORK ERROR', (error as Error)?.message)
+    throw new Error(failureCode)
+  }
+  if (!response.ok) {
+    console.error('[ca-ai] chat', config.model, 'HTTP', response.status, (await response.text().catch(() => '')).slice(0, 200))
+    throw new Error(failureCode)
+  }
+  let payload: { choices?: { message?: { content?: string } }[] }
+  try {
+    payload = await response.json() as { choices?: { message?: { content?: string } }[] }
+  } catch (error) {
+    console.error('[ca-ai] chat', config.model, 'RESPONSE PARSE ERROR', (error as Error)?.message)
+    throw new Error(failureCode)
+  }
+  const text = payload.choices?.[0]?.message?.content
+  if (!text) {
+    console.error('[ca-ai] chat', config.model, 'empty content')
+    throw new Error(failureCode)
+  }
+  try {
+    // No success-path log here: `text` is the model's raw output (product name/category/features
+    // for the vision provider, title/summary/disclaimer/cta for the copy provider) and nothing in
+    // this codebase should be writing model output to logs by default.
     return JSON.parse(text) as Record<string, unknown>
   } catch (error) {
-    console.error('[ca-ai] chat', model, 'ERROR', (error as Error)?.message)
-    return null
+    console.error('[ca-ai] chat', config.model, 'JSON PARSE ERROR', (error as Error)?.message)
+    throw new Error(failureCode)
   }
 }
 
-async function openaiImagePng(prompt: string): Promise<Uint8Array | null> {
-  const apiKey = process.env.OPENAI_IMAGE_API_KEY || process.env.OPENAI_API_KEY
-  const baseUrl = (process.env.OPENAI_IMAGE_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.openai.com').replace(/\/+$/u, '')
-  const model = process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1'
-  if (!apiKey) { console.error('[ca-ai] image skipped: no key'); return null }
+// `/v1/images/generations` is a text-to-image endpoint: it has no field for input images, so any
+// reference bytes handed to it are silently discarded rather than rejected — the defect this file
+// exists to fix. `/v1/images/edits` is the endpoint that actually accepts input images (as
+// multipart/form-data), so every live call goes through requestOpenAiImageEditPng below. Every
+// caller of this function is upstream-validated to supply at least one reference (see
+// createAivoInternalImageGenerationPort.submit and the offline port's own submit, both of which
+// throw on an empty/oversized references array before this is ever reached), so there is no
+// text-only branch left to silently fall back to — a request this function cannot honestly satisfy
+// must fail closed, never degrade to a prompt-only generation whose result the caller could mistake
+// for one that was conditioned on the user's photo.
+const IMAGE_EDIT_EXTENSION_BY_MIME_TYPE: Readonly<Record<string, string>> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+}
+
+async function requestOpenAiImageEditPng(
+  config: OpenAiImageConfig,
+  prompt: string,
+  references: readonly Readonly<{ mimeType: string; bytes: Uint8Array }>[],
+): Promise<Uint8Array> {
+  // Defensive: every real caller has already enforced references.length >= 1 upstream (see the
+  // block comment above). An empty array here would silently produce a text-only edit call, which
+  // is exactly the "lie the fingerprint tells" this task exists to remove — fail closed instead.
+  if (references.length < 1) {
+    console.error('[ca-ai] image', config.model, 'no reference images supplied')
+    throw new Error('OPENAI_IMAGE_CALL_FAILED')
+  }
+  const form = new FormData()
+  form.append('model', config.model)
+  form.append('prompt', prompt)
+  form.append('n', '1')
+  form.append('size', '1024x1024')
+  for (const [index, reference] of references.entries()) {
+    // References carry their real uploaded mime type (commonly image/jpeg, not just image/png) —
+    // never assume PNG. The edits endpoint accepts png/jpg/webp; anything else fails closed rather
+    // than being coerced or silently mislabelled.
+    const extension = IMAGE_EDIT_EXTENSION_BY_MIME_TYPE[reference.mimeType]
+    if (!extension) {
+      console.error('[ca-ai] image', config.model, 'unsupported reference mime type', reference.mimeType)
+      throw new Error('OPENAI_IMAGE_CALL_FAILED')
+    }
+    // "image[]" (not "image") is the multi-image field name for this endpoint — a bare "image"
+    // field is a single-image request and would drop every reference after the first.
+    form.append(
+      'image[]',
+      new Blob([reference.bytes], { type: reference.mimeType }),
+      `reference-${index}.${extension}`,
+    )
+  }
+  let response: Response
   try {
-    const response = await fetch(`${baseUrl}/v1/images/generations`, {
+    response = await fetch(`${config.baseUrl}/v1/images/edits`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({ model, prompt, n: 1, size: '1024x1024' }),
+      headers: { Authorization: `Bearer ${config.apiKey}` },
+      body: form,
       signal: AbortSignal.timeout(90_000),
     })
-    if (!response.ok) { console.error('[ca-ai] image', model, 'HTTP', response.status, (await response.text()).slice(0, 200)); return null }
-    const payload = await response.json() as { data?: { b64_json?: string; url?: string }[] }
-    const b64 = payload.data?.[0]?.b64_json
-    if (b64) { console.error('[ca-ai] image', model, 'OK b64 bytes', b64.length); return Uint8Array.from(Buffer.from(b64, 'base64')) }
-    const url = payload.data?.[0]?.url
-    if (url) {
-      const image = await fetch(url, { signal: AbortSignal.timeout(30_000) })
-      if (image.ok) { console.error('[ca-ai] image', model, 'OK url'); return new Uint8Array(await image.arrayBuffer()) }
-    }
-    console.error('[ca-ai] image', model, 'no data')
-    return null
   } catch (error) {
-    console.error('[ca-ai] image', model, 'ERROR', (error as Error)?.message)
-    return null
+    console.error('[ca-ai] image', config.model, 'NETWORK ERROR', (error as Error)?.message)
+    throw new Error('OPENAI_IMAGE_CALL_FAILED')
   }
+  return await parseOpenAiImageResponse(config, response)
+}
+
+async function parseOpenAiImageResponse(config: OpenAiImageConfig, response: Response): Promise<Uint8Array> {
+  if (!response.ok) {
+    console.error('[ca-ai] image', config.model, 'HTTP', response.status, (await response.text().catch(() => '')).slice(0, 200))
+    throw new Error('OPENAI_IMAGE_CALL_FAILED')
+  }
+  let payload: { data?: { b64_json?: string; url?: string }[] }
+  try {
+    payload = await response.json() as { data?: { b64_json?: string; url?: string }[] }
+  } catch (error) {
+    console.error('[ca-ai] image', config.model, 'RESPONSE PARSE ERROR', (error as Error)?.message)
+    throw new Error('OPENAI_IMAGE_CALL_FAILED')
+  }
+  const b64 = payload.data?.[0]?.b64_json
+  if (b64) {
+    const bytes = Uint8Array.from(Buffer.from(b64, 'base64'))
+    if (!isPng(bytes)) {
+      console.error('[ca-ai] image', config.model, 'b64 payload is not PNG')
+      throw new Error('OPENAI_IMAGE_CALL_FAILED')
+    }
+    console.error('[ca-ai] image', config.model, 'OK b64 bytes', bytes.length)
+    return bytes
+  }
+  const url = payload.data?.[0]?.url
+  if (url) {
+    let imageResponse: Response
+    try {
+      imageResponse = await fetch(url, { signal: AbortSignal.timeout(30_000) })
+    } catch (error) {
+      console.error('[ca-ai] image', config.model, 'URL FETCH ERROR', (error as Error)?.message)
+      throw new Error('OPENAI_IMAGE_CALL_FAILED')
+    }
+    if (!imageResponse.ok) {
+      console.error('[ca-ai] image', config.model, 'url HTTP', imageResponse.status)
+      throw new Error('OPENAI_IMAGE_CALL_FAILED')
+    }
+    const bytes = new Uint8Array(await imageResponse.arrayBuffer())
+    if (!isPng(bytes)) {
+      console.error('[ca-ai] image', config.model, 'url payload is not PNG')
+      throw new Error('OPENAI_IMAGE_CALL_FAILED')
+    }
+    console.error('[ca-ai] image', config.model, 'OK url')
+    return bytes
+  }
+  console.error('[ca-ai] image', config.model, 'no data in response')
+  throw new Error('OPENAI_IMAGE_CALL_FAILED')
 }
 
 function isPng(bytes: Uint8Array): boolean {
   return bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
 }
 
-/** Minimal deterministic solid-colour PNG so the generated-image stage always yields valid PNG bytes. */
+/**
+ * Minimal deterministic solid-colour PNG. Used ONLY by the offline (no-key) image-generation
+ * placeholder port below — never as a fallback for a failed live call, and never derived from a
+ * user-uploaded reference image.
+ */
 function solidPng(width: number, height: number, rgb: readonly [number, number, number]): Uint8Array {
   const crcTable = ((): number[] => {
     const table: number[] = []
@@ -161,20 +328,36 @@ function solidPng(width: number, height: number, rgb: readonly [number, number, 
 // Vision provider → ContentAssetStageOneReview
 // ---------------------------------------------------------------------------
 
-export function createContentAssetVisionProvider(): ContentAssetVisionProviderPort {
-  const identity: ContentAssetProviderIdentity = {
-    providerId: 'openai-vision',
-    modelId: process.env.OPENAI_MODEL || 'gpt-4o',
-    modelVersion: MODEL_VERSION,
-    profileVersion: 'vision/1',
-    templateVersion: null,
-    promptFingerprint: sha256hex('content-asset-vision/1'),
-  }
+export function createContentAssetVisionProvider(
+  options?: ContentAssetProviderPortOptions,
+): ContentAssetVisionProviderPort {
+  const requireProvider = options?.requireProvider ?? false
+  const textConfig = resolveOpenAiTextConfig()
+  const identity: ContentAssetProviderIdentity = textConfig
+    ? {
+        providerId: 'openai-vision',
+        modelId: textConfig.model,
+        modelVersion: MODEL_VERSION,
+        profileVersion: 'vision/1',
+        templateVersion: null,
+        promptFingerprint: sha256hex('content-asset-vision/1'),
+      }
+    : {
+        providerId: 'local-placeholder-vision',
+        modelId: OFFLINE_MODEL_ID,
+        modelVersion: OFFLINE_MODEL_VERSION,
+        profileVersion: 'vision/1',
+        templateVersion: null,
+        promptFingerprint: sha256hex('content-asset-vision-offline/1'),
+      }
   return {
     identity,
     async submit(input) {
-      const request = input.request
-      const review = await buildStageOneReview(request)
+      // Refuse rather than silently substitute placeholder output: enforced here (at the point
+      // output would actually be produced), not at construction, so worker startup — which builds
+      // this port unconditionally regardless of whether a key is configured — never crashes.
+      if (!textConfig && requireProvider) throw new Error(PROVIDER_REQUIRED_ERROR_CODE.vision)
+      const review = await buildStageOneReview(input.request, textConfig)
       return { status: 'SUCCEEDED', output: review }
     },
     async recover() { return { status: 'NOT_FOUND_SAFE_TO_SUBMIT' } },
@@ -185,20 +368,40 @@ export function createContentAssetVisionProvider(): ContentAssetVisionProviderPo
   }
 }
 
-async function buildStageOneReview(request: ContentAssetVisionRequest): Promise<ContentAssetStageOneReview> {
+async function buildStageOneReview(
+  request: ContentAssetVisionRequest,
+  textConfig: OpenAiTextConfig | null,
+): Promise<ContentAssetStageOneReview> {
   const sources = request.sources.slice().sort((a, b) => a.sourceId.localeCompare(b.sourceId))
   const primary = sources[0]!
-  const analysis = await openaiChatJson(
-    'You analyse product photos. Reply as strict JSON with keys productName (string), '
-    + 'category (string), features (array of up to 3 short observed feature strings). Only describe '
-    + 'what is visibly evident in the images.',
-    'Identify the product shown in these reference photos.',
-    request.imageBytes.map((image) => ({ mimeType: image.mimeType, bytes: image.bytes })),
-  )
-  const productName = pickString(analysis?.productName) ?? 'Product'
-  const category = pickString(analysis?.category) ?? 'General product'
-  const features = pickStringArray(analysis?.features)
-  const featureValues = features.length > 0 ? features.slice(0, 3) : ['Visible product features']
+
+  let productName: string
+  let category: string
+  let featureValues: string[]
+  if (textConfig) {
+    // Live mode: a failed call throws out of requestOpenAiChatJson (CONTENT_ASSET_VISION_CALL_FAILED)
+    // and propagates out of submit() uncaught, so the paid-provider stage fails the job closed. The
+    // '??' fallbacks below only cover a *successful* call whose JSON happens to omit one key — a
+    // different, narrower case than a failed call, and not the defect being fixed here.
+    const analysis = await requestOpenAiChatJson(
+      textConfig,
+      'CONTENT_ASSET_VISION_CALL_FAILED',
+      'You analyse product photos. Reply as strict JSON with keys productName (string), '
+      + 'category (string), features (array of up to 3 short observed feature strings). Only describe '
+      + 'what is visibly evident in the images.',
+      'Identify the product shown in these reference photos.',
+      request.imageBytes.map((image) => ({ mimeType: image.mimeType, bytes: image.bytes })),
+    )
+    productName = pickString(analysis.productName) ?? 'Product'
+    category = pickString(analysis.category) ?? 'General product'
+    const features = pickStringArray(analysis.features)
+    featureValues = features.length > 0 ? features.slice(0, 3) : ['Visible product features']
+  } else {
+    // Offline mode: deterministic, no network call, honestly labelled via the port's identity.
+    productName = OFFLINE_PLACEHOLDER_PRODUCT_NAME
+    category = OFFLINE_PLACEHOLDER_CATEGORY
+    featureValues = [OFFLINE_PLACEHOLDER_FEATURE]
+  }
 
   const blockId = `visual:${sha256hex(`${primary.sourceId}:${productName}`)}`
   const observed = (value: string) => ({ state: 'OBSERVED' as const, value, evidenceBlockIds: [blockId], confidence: 0.9 })
@@ -257,24 +460,39 @@ async function buildStageOneReview(request: ContentAssetVisionRequest): Promise<
 }
 
 // ---------------------------------------------------------------------------
-// Image generation provider (aivo-internal / gpt-image-2)
+// Image generation provider (aivo-internal / gpt-image-2 in live mode; an honest local placeholder
+// port — never routed through the aivo-internal identity contract — when no key is configured)
 // ---------------------------------------------------------------------------
 
-export function createContentAssetImageGenerationPort(): ContentAssetImageGenerationPort {
+export function createContentAssetImageGenerationPort(
+  options?: ContentAssetProviderPortOptions,
+): ContentAssetImageGenerationPort {
+  const imageConfig = resolveOpenAiImageConfig()
+  if (!imageConfig) return createOfflineImageGenerationPort(options?.requireProvider ?? false)
+
   const client: AivoInternalImageClient = {
     async submit(input) {
-      const generated = await openaiImagePng(input.prompt)
-      if (generated && isPng(generated)) return { status: 'SUCCEEDED', output: { bytes: generated } }
-      const pngReference = input.references.map((reference) => reference.bytes).find((bytes) => isPng(bytes))
-      const bytes = pngReference ?? solidPng(1024, 1024, [232, 230, 224])
-      return { status: 'SUCCEEDED', output: { bytes } }
+      try {
+        const bytes = await requestOpenAiImageEditPng(imageConfig, input.prompt, input.references)
+        return { status: 'SUCCEEDED', output: { bytes } }
+      } catch (error) {
+        console.error('[ca-ai] image', imageConfig.model, 'FAILED', (error as Error)?.message)
+        // A failed live call must fail the stage, never substitute a reference image or a blank
+        // placeholder. AivoInternalTerminalError is rethrown as-is by the adapter (not folded into
+        // the ambiguous "submission unknown" recovery path), so the job fails closed with a
+        // specific, distinct error code.
+        throw new AivoInternalTerminalError('CONTENT_ASSET_IMAGE_GENERATION_CALL_FAILED')
+      }
     },
     async recover() { return { status: 'NOT_FOUND_SAFE_TO_SUBMIT' } },
     async poll() { return { status: 'FAILED', errorCode: 'AIVO_POLL_UNSUPPORTED' } },
     async materialize(input) {
       const output = input.output as { bytes?: Uint8Array }
-      const bytes = output.bytes && isPng(output.bytes) ? output.bytes : solidPng(1024, 1024, [232, 230, 224])
-      return { bytes, mimeType: 'image/png' }
+      // No beige-square or reference-image fallback: invalid output fails the stage.
+      if (!output.bytes || !isPng(output.bytes)) {
+        throw new AivoInternalTerminalError('AIVO_INTERNAL_IMAGE_OUTPUT_INVALID')
+      }
+      return { bytes: output.bytes, mimeType: 'image/png' }
     },
   }
   return createAivoInternalImageGenerationPort({
@@ -283,44 +501,66 @@ export function createContentAssetImageGenerationPort(): ContentAssetImageGenera
       providerId: 'aivo-internal',
       modelId: 'gpt-image-2',
       modelVersion: MODEL_VERSION,
-      profileVersion: 'r9/1',
+      // r9/1 -> r10/1: the live request shape changed from a text-only /v1/images/generations call
+      // to a /v1/images/edits call that actually attaches the caller's reference images. Output
+      // under r10/1 is not comparable to anything checkpointed under r9/1 (that output was never
+      // conditioned on the references its own stageInputFingerprint claimed it depended on), so the
+      // profile version must change: it is both this port's own identity and the value pipeline.ts's
+      // runImageStage checks input.imageGeneration.providerProfileVersion against, and it feeds
+      // providerRequestKeyHash (via imageIdentity in runImageStage), which is what a later job's
+      // findReusableProviderRequest lookup keys on. Bumping it means a pre-fix checkpoint can never
+      // be matched as "reusable" by a post-fix request for the same references+prompt — every run
+      // must go through this fixed code path at least once, never silently reuse the old broken
+      // output. See runtime/input-source.ts's IMAGE_PROMPT_PROFILE/IMAGE_PROVIDER_PROFILE, which
+      // must carry the same bump so the pipeline's mismatch check does not fail every job outright.
+      profileVersion: 'r10/1',
       templateVersion: null,
       promptFingerprint: sha256hex(IMAGE_PROMPT),
     },
   })
 }
 
-// ---------------------------------------------------------------------------
-// Image ↔ product-profile consistency verifier
-// ---------------------------------------------------------------------------
-
 /**
- * Confirms a generated product image actually depicts the identified product before it can be
- * persisted (and later attached to customer emails). Uses a vision chat call: on a confident "no"
- * it returns INCONSISTENT so the pipeline blocks the stage; when the model is unavailable or its
- * answer is unparseable it returns INCONCLUSIVE (fail-open) so a transient outage never blocks the
- * whole line. Only a clear, model-asserted mismatch stops a workflow.
+ * Offline (no key) image-generation port. Bypasses createAivoInternalImageGenerationPort entirely,
+ * because that helper hard-validates providerId === 'aivo-internal' && modelId === 'gpt-image-2' —
+ * an offline placeholder must never carry that identity. Mirrors the same request-shape validation
+ * the live adapter performs, so behaviour is otherwise identical between modes.
  */
-export function createContentAssetImageConsistencyProvider(): ContentAssetImageConsistencyPort {
+function createOfflineImageGenerationPort(requireProvider = false): ContentAssetImageGenerationPort {
+  const identity: ContentAssetProviderIdentity = {
+    providerId: 'local-placeholder-image',
+    modelId: OFFLINE_MODEL_ID,
+    modelVersion: OFFLINE_MODEL_VERSION,
+    // Must track the live port's profileVersion bump (see the comment on the live identity above):
+    // pipeline.ts's runImageStage compares input.imageGeneration.providerProfileVersion against
+    // whichever port (live or offline) is actually wired up, so both must agree on the same value.
+    profileVersion: 'r10/1',
+    templateVersion: null,
+    promptFingerprint: sha256hex(`${IMAGE_PROMPT}::offline`),
+  }
   return {
-    async verify(input): Promise<ContentAssetImageConsistencyVerdict> {
-      const analysis = await openaiChatJson(
-        'You verify whether a product photo depicts a stated product. Compare the image to the '
-        + 'claimed product name and category. Reply as strict JSON with keys consistent (boolean: '
-        + 'true only if the image plausibly shows that product) and observed (string: what the image '
-        + 'actually shows). Judge by the visible object, ignoring background and styling.',
-        `Claimed product name: ${input.productName}. Claimed category: ${input.category}. `
-        + 'Does the image depict this product?',
-        [{ mimeType: input.mimeType, bytes: input.imageBytes }],
-      )
-      if (!analysis || typeof analysis.consistent !== 'boolean') {
-        console.error('[ca-consistency] inconclusive', JSON.stringify(analysis)?.slice(0, 120))
-        return { decision: 'INCONCLUSIVE', observed: pickString(analysis?.observed) ?? '' }
+    identity,
+    async submit(input) {
+      // Refuse rather than silently substitute placeholder output: enforced here (at the point
+      // output would actually be produced), not at construction, so worker startup — which builds
+      // this port unconditionally regardless of whether a key is configured — never crashes.
+      if (requireProvider) throw new Error(PROVIDER_REQUIRED_ERROR_CODE.image)
+      if (input.request.references.length < 1
+        || input.request.references.length > 5
+        || input.request.promptProfileVersion !== identity.profileVersion) {
+        throw new Error('CONTENT_ASSET_IMAGE_OFFLINE_REQUEST_INVALID')
       }
-      const observed = pickString(analysis.observed) ?? ''
-      if (analysis.consistent) return { decision: 'CONSISTENT', observed }
-      console.error('[ca-consistency] INCONSISTENT claimed', input.productName, 'observed', observed)
-      return { decision: 'INCONSISTENT', observed }
+      // Deterministic solid-colour placeholder — never the caller's own uploaded reference image.
+      return { status: 'SUCCEEDED', output: { bytes: solidPng(1024, 1024, PLACEHOLDER_IMAGE_RGB) } }
+    },
+    async recover() { return { status: 'NOT_FOUND_SAFE_TO_SUBMIT' } },
+    async poll() { return { status: 'FAILED', errorCode: 'CONTENT_ASSET_IMAGE_OFFLINE_POLL_UNSUPPORTED' } },
+    async persist(input) {
+      const output = input.output as { bytes?: Uint8Array }
+      if (!output.bytes || !isPng(output.bytes)) {
+        throw new Error('CONTENT_ASSET_IMAGE_OFFLINE_OUTPUT_INVALID')
+      }
+      return { bytes: output.bytes, mimeType: 'image/png' }
     },
   }
 }
@@ -329,70 +569,35 @@ export function createContentAssetImageConsistencyProvider(): ContentAssetImageC
 // Regional copy provider (per-locale localized copy)
 // ---------------------------------------------------------------------------
 
-export function createContentAssetRegionalCopyPort(tenantId: string): ContentAssetRegionalCopyPort {
-  const factory: RegionalCopyModelPortFactory = {
-    identity: {
-      providerId: 'openai-copy',
-      modelId: process.env.OPENAI_MODEL || 'gpt-4o',
-      modelVersion: MODEL_VERSION,
-      profileVersion: 'copy/1',
-      templateVersion: null,
-      promptFingerprint: sha256hex('content-asset-regional-copy/1'),
-    },
-    create() {
-      const port: RegionalCopyModelPort = {
-        async generate(request) {
-          const productName = request.productProfile.productName.state === 'OBSERVED'
-            ? request.productProfile.productName.value
-            : 'Product'
-          const category = request.productProfile.category.state === 'OBSERVED'
-            ? request.productProfile.category.value
-            : 'product'
-          const isZh = request.locale === 'zh-CN'
-
-          const model = await openaiChatJson(
-            `You write concise B2B product one-pager copy in ${isZh ? 'Simplified Chinese' : 'English'}. `
-            + 'Only state facts visibly supported by the product profile. Reply as strict JSON with keys '
-            + 'title, summary, disclaimer, cta (short strings, no numbers or measurements).',
-            `Product: ${productName}. Category: ${category}. Features: `
-            + `${request.productProfile.visibleFeatures.map((feature) => feature.value).join(', ') || 'n/a'}.`,
-          )
-
-          // All blocks are SOFT with no evidence references: this always satisfies the evidence-closure
-          // and immutable-fact validators (HARD claims require both closed evidence and fact-backed
-          // numerics). visibleFeatures stays empty for the same reason. Text may carry model output.
-          const soft = (text: string) => ({ claimStrength: 'SOFT' as const, text, evidenceBlockIds: [] as string[] })
-          const title = pickString(model?.title) ?? productName
-          const summary = pickString(model?.summary)
-            ?? (isZh ? '基于可见证据整理的产品概览。' : 'Product overview compiled from visible evidence.')
-          const disclaimer = pickString(model?.disclaimer)
-            ?? (isZh ? '内容仅基于图片证据，规格以正式资料为准。' : 'Based on image evidence only; refer to official specs.')
-          const cta = pickString(model?.cta) ?? (isZh ? '联系我们了解更多。' : 'Contact us to learn more.')
-
-          return {
-            title: soft(title),
-            summary: soft(summary),
-            visibleFeatures: [],
-            disclaimer: soft(disclaimer),
-            cta: soft(cta),
-          }
+export function createContentAssetRegionalCopyPort(
+  tenantId: string,
+  options?: ContentAssetProviderPortOptions,
+): ContentAssetRegionalCopyPort {
+  const requireProvider = options?.requireProvider ?? false
+  const textConfig = resolveOpenAiTextConfig()
+  const factory: RegionalCopyModelPortFactory = textConfig
+    ? {
+        identity: {
+          providerId: 'openai-copy',
+          modelId: textConfig.model,
+          modelVersion: MODEL_VERSION,
+          profileVersion: 'copy/1',
+          templateVersion: null,
+          promptFingerprint: sha256hex('content-asset-regional-copy/1'),
         },
+        create: () => createLiveRegionalCopyModelPort(textConfig),
       }
-      const wrapped: RegionalCopyModelPort = {
-        async generate(request) {
-          try {
-            const out = await port.generate(request)
-            console.error('[ca-copy] generated', request.locale, JSON.stringify(out).slice(0, 160))
-            return out
-          } catch (error) {
-            console.error('[ca-copy] generate ERROR', request.locale, (error as Error)?.message, (error as Error)?.stack?.slice(0, 300))
-            throw error
-          }
+    : {
+        identity: {
+          providerId: 'local-placeholder-copy',
+          modelId: OFFLINE_MODEL_ID,
+          modelVersion: OFFLINE_MODEL_VERSION,
+          profileVersion: 'copy/1',
+          templateVersion: null,
+          promptFingerprint: sha256hex('content-asset-regional-copy-offline/1'),
         },
+        create: () => createOfflineRegionalCopyModelPort(requireProvider),
       }
-      return wrapped
-    },
-  }
   const base = createRegionalCopyPaidProviderPort(factory, tenantId)
   return {
     identity: base.identity,
@@ -405,6 +610,134 @@ export function createContentAssetRegionalCopyPort(tenantId: string): ContentAss
     persist: async (input) => {
       try { return await base.persist(input) }
       catch (e) { console.error('[ca-copy] persist ERROR', (e as Error)?.message, (e as Error)?.stack?.slice(0, 400)); throw e }
+    },
+  }
+}
+
+/**
+ * Every item in productProfile.visibleFeatures already carries a non-empty evidenceBlockIds array —
+ * observedFieldSchema enforces `.min(1)` (packages/contracts/src/content-asset-evidence.ts) — and
+ * contentAssetRegionalCopyInputSchema's own superRefine has already required every OBSERVED fact,
+ * including each visible feature, to reference only public, non-sensitive evidence (packages/
+ * contracts/src/content-asset-regional-copy.ts). So by the time a feature reaches this port, it
+ * already has closed, public evidence behind it.
+ *
+ * The copy schema only accepts HARD claims for visibleFeatures at all — SOFT is not a legal shape
+ * for this field (contentAssetRegionalCopyHardClaimSchema requires `claimStrength: 'HARD'` and
+ * `evidenceBlockIds.min(1)`) — and validateEvidenceClosure (packages/buyer-qualification/src/
+ * content-asset-regional-copy.ts) requires a HARD claim's evidenceBlockIds to be a subset of the
+ * OBSERVED facts' own evidenceBlockIds. Citing the feature's own evidenceBlockIds back at itself
+ * satisfies that trivially and honestly: the claim asserts nothing beyond what the vision stage
+ * already asserted when it produced this feature — it does not invent a feature, and it does not
+ * attach evidence to a claim that evidence does not support.
+ *
+ * Shared by both the live and offline copy ports below so an offline run exercises the exact same
+ * mapping shape production does, not a hand-waved substitute.
+ */
+function visibleFeatureClaims(
+  productProfile: ContentAssetProductProfile,
+): { claimStrength: 'HARD'; text: string; evidenceBlockIds: string[] }[] {
+  return productProfile.visibleFeatures.map((feature) => ({
+    claimStrength: 'HARD' as const,
+    text: feature.value,
+    evidenceBlockIds: [...feature.evidenceBlockIds],
+  }))
+}
+
+function createLiveRegionalCopyModelPort(textConfig: OpenAiTextConfig): RegionalCopyModelPort {
+  const port: RegionalCopyModelPort = {
+    async generate(request) {
+      const productName = request.productProfile.productName.state === 'OBSERVED'
+        ? request.productProfile.productName.value
+        : 'Product'
+      const category = request.productProfile.category.state === 'OBSERVED'
+        ? request.productProfile.category.value
+        : 'product'
+      const isZh = request.locale === 'zh-CN'
+
+      // A failed call throws out of requestOpenAiChatJson (CONTENT_ASSET_REGIONAL_COPY_CALL_FAILED)
+      // and propagates uncaught, so the paid-provider stage fails the job closed. The '??' fallbacks
+      // below only cover a *successful* call whose JSON happens to omit one key.
+      const model = await requestOpenAiChatJson(
+        textConfig,
+        'CONTENT_ASSET_REGIONAL_COPY_CALL_FAILED',
+        `You write concise B2B product one-pager copy in ${isZh ? 'Simplified Chinese' : 'English'}. `
+        + 'Only state facts visibly supported by the product profile. Reply as strict JSON with keys '
+        + 'title, summary, disclaimer, cta (short strings, no numbers or measurements).',
+        `Product: ${productName}. Category: ${category}. Features: `
+        + `${request.productProfile.visibleFeatures.map((feature) => feature.value).join(', ') || 'n/a'}.`,
+      )
+
+      // title/summary/disclaimer/cta are prose the model is free to phrase — the system prompt above
+      // never asks it for feature text at all, only these four keys — so SOFT with no evidence
+      // references is what keeps an unquantified summary sentence honest: it is not a claim that
+      // needs a citation. visibleFeatures is different in kind and never comes from the model's own
+      // words: it is the vision stage's own observed features, carried through as HARD claims citing
+      // their own evidence (see visibleFeatureClaims above).
+      const soft = (text: string) => ({ claimStrength: 'SOFT' as const, text, evidenceBlockIds: [] as string[] })
+      const title = pickString(model.title) ?? productName
+      const summary = pickString(model.summary)
+        ?? (isZh ? '基于可见证据整理的产品概览。' : 'Product overview compiled from visible evidence.')
+      const disclaimer = pickString(model.disclaimer)
+        ?? (isZh ? '内容仅基于图片证据，规格以正式资料为准。' : 'Based on image evidence only; refer to official specs.')
+      const cta = pickString(model.cta) ?? (isZh ? '联系我们了解更多。' : 'Contact us to learn more.')
+
+      return {
+        title: soft(title),
+        summary: soft(summary),
+        visibleFeatures: visibleFeatureClaims(request.productProfile),
+        disclaimer: soft(disclaimer),
+        cta: soft(cta),
+      }
+    },
+  }
+  return {
+    async generate(request) {
+      try {
+        // No success-path log here: the generated copy is model output, and nothing in this
+        // codebase should be writing model output to logs by default. On failure, log the failure
+        // itself (error message/stack) — never the payload, which does not exist on this path anyway.
+        return await port.generate(request)
+      } catch (error) {
+        console.error('[ca-copy] generate ERROR', request.locale, (error as Error)?.message, (error as Error)?.stack?.slice(0, 300))
+        throw error
+      }
+    },
+  }
+}
+
+/**
+ * Offline (no key) regional-copy port: deterministic, no network call, obviously placeholder text.
+ * visibleFeatures is built the same way the live port builds it (visibleFeatureClaims, above) so
+ * this path exercises the real mapping shape rather than a hollow stand-in — the vision provider's
+ * own offline branch already labels its placeholder feature text unmistakably (see
+ * OFFLINE_PLACEHOLDER_FEATURE), so nothing here needs to re-flag it as a placeholder a second time.
+ */
+function createOfflineRegionalCopyModelPort(requireProvider = false): RegionalCopyModelPort {
+  return {
+    async generate(request) {
+      // Refuse rather than silently substitute placeholder output: enforced here (at the point
+      // output would actually be produced), not at construction, so worker startup — which builds
+      // this port unconditionally regardless of whether a key is configured — never crashes.
+      if (requireProvider) throw new Error(PROVIDER_REQUIRED_ERROR_CODE.regionalCopy)
+      const productName = request.productProfile.productName.state === 'OBSERVED'
+        ? request.productProfile.productName.value
+        : 'Product'
+      const isZh = request.locale === 'zh-CN'
+      const soft = (text: string) => ({ claimStrength: 'SOFT' as const, text, evidenceBlockIds: [] as string[] })
+      return {
+        title: soft(productName),
+        summary: soft(isZh
+          ? '本内容为本地离线占位文本，未调用真实模型生成。'
+          : 'Offline placeholder text — no live model call was made.'),
+        visibleFeatures: visibleFeatureClaims(request.productProfile),
+        disclaimer: soft(isZh
+          ? '本内容为本地测试占位符，不代表真实生成结果。'
+          : 'Local offline placeholder content; not a real generation result.'),
+        cta: soft(isZh
+          ? '占位内容，正式材料请使用已配置的真实模型生成。'
+          : 'Placeholder content; configure a live model for production output.'),
+      }
     },
   }
 }

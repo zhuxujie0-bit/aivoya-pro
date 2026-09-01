@@ -98,6 +98,16 @@ export interface NodeConfig {
     consolidationIntervalMs: number
     globalBankSeed: string
   }>
+  readonly contentAssets: Readonly<{
+    /**
+     * When true, the content-asset vision/image/copy ports must refuse to run instead of
+     * falling back to the local placeholder output whenever no real provider key is configured.
+     * Defaults to false so unpaid/offline flows and existing tests keep working unchanged;
+     * flip this on only for a real, paid end-to-end run where a silent placeholder would be
+     * mistaken for genuine model output.
+     */
+    requireProvider: boolean
+  }>
   readonly sentry: Readonly<{
     dsn: string | undefined
     environment: string
@@ -107,7 +117,9 @@ export interface NodeConfig {
   readonly reliability: Readonly<{
     bullmqPrefix: string; workerRoles: readonly ('processors' | 'outbox' | 'reconciler')[];
     workerConcurrency: number; workerGlobalConcurrency: number; jobAttempts: number;
-    jobTimeoutMs: number; jobLockMs: number; jobHeartbeatMs: number;
+    jobTimeoutMs: number; productParseJobTimeoutMs: number; contentAssetWorkflowJobTimeoutMs: number;
+    contentAssetFixedGenerationJobTimeoutMs: number;
+    jobHeartbeatMs: number;
     outboxBatchSize: number; outboxPollMs: number; outboxLeaseMs: number;
     outboxMaxAttempts: number; outboxMaxAgeHours: number; outboxMaxDelayMs: number;
     reconcileIntervalMs: number; jobStaleAfterMs: number; idempotencyTtlHours: number;
@@ -177,7 +189,27 @@ const EnvironmentInputSchema = z.object({
   LLM_BASE_URL: z.string().url().optional(),
   LLM_API_KEY: z.string().min(1).optional(),
   LLM_MODEL: z.string().min(1).optional(),
-  LLM_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(30_000),
+  // Shared by every OpenAiCompatibleLlmProvider caller (apps/api's lead-search-plans module and
+  // apps/worker's single worker-wide provider — see createLlmProvider in apps/worker/src/main.ts
+  // — which covers every worker LLM call: understandBrochurePages's per-page vision calls,
+  // extractImageEvidence, the main product-knowledge completeStructured call, and
+  // extractXiweiObservations). Raising this raises the wall-clock budget for ALL of them, not
+  // just brochure pages — for lead-search-plans and the worker's non-vision calls (small text
+  // completions) that only means tolerating a slower response before failing, not a behavior
+  // change. Default raised from 30s to 60s specifically for understandBrochurePages
+  // (brochure-page-understanding.ts): measured mean per page is ~15s at the shipped concurrency
+  // of 4, but a page carrying several products' worth of specs, callouts and diagrams runs far
+  // longer than that (the densest observed page carries 6 — see MAX_PRODUCTS_PER_PAGE), and 30s
+  // was tight enough that a real run against the customer's actual catalogue hit LLM_TIMEOUT.
+  // 60s (4x the measured mean) gives real headroom for those pages without approaching the 120s
+  // ceiling below — deliberately not raised further, because this value is multiplied by wave
+  // count in PRODUCT_PARSE_JOB_TIMEOUT_MS's arithmetic (see its comment): a larger per-call
+  // ceiling here requires a proportionally larger job budget there, and pushing this toward 120s
+  // "for safety margin" would have converted a page-level timeout into a whole-job timeout — the
+  // exact failure this default is sized to avoid, not reintroduce. The 120s cap itself is
+  // unchanged: a real run against a different (slower) vision model hit LLM_TIMEOUT even at 120s,
+  // which is a reason not to raise the cap further, not a reason to raise this default that high.
+  LLM_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(60_000),
   LLM_MAX_INPUT_CHARACTERS: z.coerce.number().int().positive().max(1_000_000).default(200_000),
   LLM_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().max(32_768).default(4_096),
   MEMORY_ENABLED: z.stringbool().default(false),
@@ -188,14 +220,94 @@ const EnvironmentInputSchema = z.object({
   MEMORY_CONSOLIDATION_INTERVAL_MS: z.coerce.number().int().min(10_000).max(86_400_000).default(300_000),
   MEMORY_GLOBAL_BANK_SEED: z.string().min(8).max(160).default('aivoya-platform-global-v1'),
   MAILPIT_HEALTH_URL: z.string().url().optional(),
+  // Fails content-asset generation closed instead of silently producing local-placeholder output
+  // when no real provider key is configured. Default false: unpaid/offline flows and tests must
+  // keep working unchanged; turn on only for a real paid end-to-end run.
+  CONTENT_ASSET_REQUIRE_PROVIDER: z.stringbool().default(false),
   ...SmtpInputShape,
   BULLMQ_PREFIX: z.string().min(1).optional(),
   WORKER_ROLES: z.string().default('processors,outbox,reconciler'),
   WORKER_CONCURRENCY: z.coerce.number().int().positive().default(4),
   WORKER_GLOBAL_CONCURRENCY: z.coerce.number().int().positive().default(16),
   JOB_ATTEMPTS: z.coerce.number().int().positive().default(5),
+  // Wraps the *entire* processor.execute() call (see executeProcessorWithTimeout in
+  // job-runner.ts), not any single provider call. 30s is deliberately tight: most job types
+  // (echo, text-generation, the fixed content-asset fixtures) make at most one bounded call and
+  // a short ceiling catches a genuinely hung processor fast. It is NOT a fit for product.parse.v1
+  // — see PRODUCT_PARSE_JOB_TIMEOUT_MS below for why that job type needs its own budget.
   JOB_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
-  JOB_LOCK_MS: z.coerce.number().int().positive().default(60_000),
+  // product.parse.v1's raster-brochure path (see understandBrochurePages in
+  // brochure-page-understanding.ts) issues one LLM_TIMEOUT_MS-bounded vision call per page,
+  // DEFAULT_BROCHURE_PAGE_CONCURRENCY (4) pages at a time, for a real catalogue that measures to
+  // exactly 136 pages (both constants and the exact page count live in
+  // brochure-page-understanding.ts / its handoff doc). Concurrency, per-call timeout and this job
+  // budget are chosen together, not independently — raising LLM_TIMEOUT_MS alone (below, 30s to
+  // 60s, to stop dense pages losing a race against the per-call ceiling) would silently convert a
+  // page-level timeout into a whole-job timeout unless this budget is recomputed for the new
+  // ceiling, so it is:
+  //   page loop worst case   ceil(136/4)=34 waves x LLM_TIMEOUT_MS's new 60s default =  2_040s
+  //   post-loop LLM calls    2 sequential LLM_TIMEOUT_MS-bounded calls after the page loop
+  //                          (the main completeStructured extraction call and one
+  //                          extractXiweiObservations call), 2 x 60s                  =    120s
+  //   -----------------------------------------------------------------------------------------
+  //   LLM-bound floor                                                                  2_160s (36min)
+  //   non-LLM margin (object storage download, page rasterization, DB commits —
+  //     unchanged by this change; ~150s was enough headroom for the previous,
+  //     tighter budget, so keep comparable headroom here)                                180s
+  //   -----------------------------------------------------------------------------------------
+  //   total                                                                            2_340s (39min)
+  // 2_400_000ms (40min) rounds that up with a few seconds of margin. This worst case assumes
+  // every one of the 34 waves takes the full per-call ceiling; a run that is actually failing
+  // that consistently is caught far earlier by understandBrochurePages's widespread-page-failure
+  // guard (see WIDESPREAD_PAGE_FAILURE_RATE), so this budget is the backstop for a run that is
+  // genuinely succeeding but slow throughout, not the primary defense against a systemic failure.
+  // Still a hard ceiling, not a removal of the timeout, just sized to the work instead of the
+  // shared JOB_TIMEOUT_MS default that starves this job type. See job-runner.ts's timeoutMsFor.
+  PRODUCT_PARSE_JOB_TIMEOUT_MS: z.coerce.number().int().positive().default(2_400_000),
+  // content.asset.workflow.v1 (ContentAssetToPdfProcessor, apps/worker/src/content-assets/
+  // orchestration/pipeline.ts) is the other job type JOB_TIMEOUT_MS's 30s default starves: with
+  // placeholder ports this finishes in seconds, which is why it hasn't surfaced, but with a real
+  // key configured (createContentAssetVisionProvider/createContentAssetImageGenerationPort/
+  // createContentAssetRegionalCopyPort in apps/worker/src/content-assets/runtime/providers.ts)
+  // one run makes 4 sequential paid-provider calls plus 2 sequential PDF renders, each individually
+  // bounded but together far exceeding 30s:
+  //   EVIDENCE (vision, requestOpenAiChatJson)              30s
+  //   IMAGE_GENERATION (requestOpenAiImagePng)               90s
+  //     + worst-case URL-fetch fallback when no b64 body     30s
+  //   REGIONAL_COPY_ZH_CN (requestOpenAiChatJson)            30s
+  //   REGIONAL_COPY_EN_US (requestOpenAiChatJson)            30s
+  //   -------------------------------------------------------------
+  //   paid-provider floor                                   210s
+  //   PDF_ZH_CN + PDF_EN_US (createPuppeteerPdfRenderer in
+  //     apps/worker/src/content-assets/runtime/pdf-renderer.ts, each page.setContent bounded
+  //     at its own 60s Puppeteer timeout, run sequentially, not owned/changed by this file)
+  //                                                          120s
+  //   -------------------------------------------------------------
+  //   bounded worst-case floor                              330s (5.5min)
+  // The rest is margin for the ~15 object-storage puts/gets and ~15 checkpoint/DB transactions the
+  // same run makes (evidence, product-profile, generated-image, 2x regional-copy, 2x brochure-spec,
+  // 2x HTML, 2x PDF and the manifest artifacts, each with its own checkpoint row) plus one-time
+  // headless-browser launch — roughly another 100s — bringing the floor to ~430s. 480_000ms (8min)
+  // rounds that up with real headroom. Still a hard ceiling, not a removal of the timeout, just
+  // sized to the work instead of the shared JOB_TIMEOUT_MS default that starves this job type. See
+  // job-runner.ts's timeoutMsFor.
+  CONTENT_ASSET_WORKFLOW_JOB_TIMEOUT_MS: z.coerce.number().int().positive().default(480_000),
+  // content.asset.fixed-generation.v1 (FACTORY_TOUR / DIGITAL_HUMAN — see apps/worker/src/
+  // content-assets/modules/) needs its own budget rather than sharing either of the two above.
+  // Today's two modules return a committed fixture in milliseconds, but both are being replaced with
+  // real remote video generation, whose shape is an order of magnitude longer than the brochure
+  // pipeline's:
+  //   factory tour, measured end-to-end on a real paid 720p 5-shot run   22min 46s
+  //     first frame per shot   ~2min x 5      (image model)
+  //     clip render per shot   ~2.5-3min x 5  (video model)
+  //     + stitch and verification
+  //   digital human, reported range                                      1-10min
+  // 2_700_000ms (45min) clears the measured factory-tour figure with headroom for a slower run or a
+  // sixth shot. Deliberately NOT folded into CONTENT_ASSET_WORKFLOW_JOB_TIMEOUT_MS: raising that to
+  // 45min would also blind the brochure pipeline, whose own worst case is ~7min, to a genuinely
+  // stuck run for the other 38. Two job types with an order-of-magnitude difference in honest
+  // duration need two ceilings. See job-runner.ts's timeoutMsFor.
+  CONTENT_ASSET_FIXED_GENERATION_JOB_TIMEOUT_MS: z.coerce.number().int().positive().default(2_700_000),
   JOB_HEARTBEAT_MS: z.coerce.number().int().positive().default(10_000),
   OUTBOX_BATCH_SIZE: z.coerce.number().int().positive().default(100),
   OUTBOX_POLL_MS: z.coerce.number().int().positive().default(500),
@@ -282,7 +394,9 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
     workerGlobalConcurrency: parsed.WORKER_GLOBAL_CONCURRENCY,
     jobAttempts: parsed.JOB_ATTEMPTS,
     jobTimeoutMs: parsed.JOB_TIMEOUT_MS,
-    jobLockMs: parsed.JOB_LOCK_MS,
+    productParseJobTimeoutMs: parsed.PRODUCT_PARSE_JOB_TIMEOUT_MS,
+    contentAssetWorkflowJobTimeoutMs: parsed.CONTENT_ASSET_WORKFLOW_JOB_TIMEOUT_MS,
+    contentAssetFixedGenerationJobTimeoutMs: parsed.CONTENT_ASSET_FIXED_GENERATION_JOB_TIMEOUT_MS,
     jobHeartbeatMs: parsed.JOB_HEARTBEAT_MS,
     outboxBatchSize: parsed.OUTBOX_BATCH_SIZE,
     outboxPollMs: parsed.OUTBOX_POLL_MS,
@@ -379,6 +493,9 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       consolidatorEnabled: parsed.MEMORY_CONSOLIDATOR_ENABLED,
       consolidationIntervalMs: parsed.MEMORY_CONSOLIDATION_INTERVAL_MS,
       globalBankSeed: parsed.MEMORY_GLOBAL_BANK_SEED,
+    },
+    contentAssets: {
+      requireProvider: parsed.CONTENT_ASSET_REQUIRE_PROVIDER,
     },
     sentry: {
       dsn: parsed.SENTRY_DSN,

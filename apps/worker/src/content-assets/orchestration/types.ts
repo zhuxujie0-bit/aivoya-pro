@@ -8,6 +8,7 @@ import type {
   ContentAssetWorkflowCheckpointStep,
   ContentAssetWorkflowJobResult,
   ContentAssetWorkflowManifest,
+  ContentAssetWorkflowPosterResult,
   UploadView,
 } from '@aivoya/contracts'
 import type {
@@ -114,27 +115,6 @@ export interface ContentAssetImageGenerationPort
   readonly identity: ContentAssetProviderIdentity
 }
 
-/**
- * Verdict of checking that a generated product image actually depicts the identified product.
- * CONSISTENT: image matches the profile identity. INCONSISTENT: it clearly shows a different
- * product (must block the stage). INCONCLUSIVE: the verifier was unavailable or unsure (fail-open,
- * do not block the whole production line on a transient vision outage).
- */
-export type ContentAssetImageConsistencyVerdict = Readonly<{
-  decision: 'CONSISTENT' | 'INCONSISTENT' | 'INCONCLUSIVE'
-  observed: string
-}>
-
-export interface ContentAssetImageConsistencyPort {
-  verify(input: Readonly<{
-    imageBytes: Uint8Array
-    mimeType: string
-    productName: string
-    category: string
-    signal: AbortSignal
-  }>): Promise<ContentAssetImageConsistencyVerdict>
-}
-
 export interface ContentAssetRegionalCopyPort
   extends ContentAssetPaidProviderPort<ContentAssetRegionalCopyInput, ContentAssetRegionalCopy> {
   readonly identity: ContentAssetProviderIdentity
@@ -172,20 +152,42 @@ export interface ContentAssetPdfRendererPort {
   }>): Promise<Uint8Array>
 }
 
+/**
+ * Composes the single-page poster: the already-generated product photo plus a text panel (product
+ * name / one-line pitch / a few key specs) drawn from the same regional copy the brochure pages
+ * already use — no extra model call. Returns raw PNG bytes; the pipeline is responsible for writing
+ * them to object storage. A separate port (like ContentAssetPdfRendererPort) rather than inline
+ * pipeline code so unit tests can fake it instead of depending on the real Python/Pillow subprocess
+ * (see runtime/poster-compositor.ts) — the production implementation shells out because this
+ * machine's ffmpeg has no working drawtext and Node has no built-in CJK-safe text rasterizer.
+ */
+export interface ContentAssetPosterComposerPort {
+  compose(input: Readonly<{
+    locale: ContentAssetRegionalCopyLocale
+    productImage: Readonly<{ bytes: Uint8Array; mimeType: 'image/png' }>
+    copy: ContentAssetRegionalCopy
+    signal: AbortSignal
+  }>): Promise<Uint8Array>
+}
+
 export type ContentAssetPipelineDependencies = Readonly<{
   admission: ContentAssetUploadAdmissionPort
   vision: ContentAssetVisionProviderPort
   imageGeneration: ContentAssetImageGenerationPort
-  imageConsistency: ContentAssetImageConsistencyPort
   regionalCopy: ContentAssetRegionalCopyPort
   persistence: ContentAssetWorkflowPersistencePort
   objects: ContentAssetObjectStorePort
   pdfRenderer: ContentAssetPdfRendererPort
+  posterComposer: ContentAssetPosterComposerPort
 }>
 
 export type ContentAssetPipelineSucceeded = Readonly<{
   status: 'SUCCEEDED'
   manifest: ContentAssetWorkflowManifest
+  // Always produced (one per locale), regardless of whether this run's job type was POSTER or
+  // PRODUCT_MANUAL — the pipeline stays generation-type-blind (see pipeline.ts's header comment on
+  // why); only materialization (JobRunner) decides which output a given request actually surfaces.
+  posterArtifacts: readonly ContentAssetWorkflowPosterResult[]
 }>
 
 export type ContentAssetPipelineFailed = Readonly<{

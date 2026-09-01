@@ -61,11 +61,20 @@ export class ContentAssetToPdfProcessor {
     if (result.status !== 'SUCCEEDED') {
       throw new JobExecutionError(result.errorCode, result.errorCode, result.retryable)
     }
-    const payload = contentAssetWorkflowJobResultSchema.parse(await this.dependencies.completion.buildSuccessResult({
+    const builtResult = await this.dependencies.completion.buildSuccessResult({
       tenantId: context.tenantId,
       jobId: context.jobId,
       manifest: result.manifest,
-    }))
+    })
+    // buildSuccessResult (packages/database) only knows about the checkpointed manifest artifacts —
+    // the poster PNGs are written straight to object storage by the pipeline (see pipeline.ts's
+    // comment on why they are not ContentAssetWorkflowArtifact rows), so they are folded into the
+    // canonical result payload here, at the one place both halves are in scope, then validated
+    // together against the same schema buildSuccessResult's own output already satisfies.
+    const payload = contentAssetWorkflowJobResultSchema.parse({
+      ...builtResult,
+      posterArtifacts: result.posterArtifacts,
+    })
     await context.reportProgress(95)
     return { type: CONTENT_ASSET_WORKFLOW_JOB_TYPE, payload }
   }

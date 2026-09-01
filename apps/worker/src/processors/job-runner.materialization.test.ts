@@ -1,0 +1,411 @@
+import type { JobEnvelope } from '@aivoya/contracts'
+import type { NodeConfig } from '@aivoya/config'
+import type { Prisma } from '@aivoya/database'
+import { describe, expect, it, vi } from 'vitest'
+
+import { JobRunner } from './job-runner.js'
+
+const tenantId = '11111111-1111-4111-8111-111111111111'
+const jobId = '22222222-2222-4222-8222-222222222222'
+const generationRecordId = '33333333-3333-4333-8333-333333333333'
+const actorId = '44444444-4444-4444-8444-444444444444'
+const productId = '55555555-5555-4555-8555-555555555555'
+const zhPdfId = '66666666-6666-4666-8666-666666666666'
+const enPdfId = '77777777-7777-4777-8777-777777777777'
+const sha = 'a'.repeat(64)
+
+const payload = {
+  manifestArtifactId: '88888888-8888-4888-8888-888888888888',
+  manifestFingerprint: 'b'.repeat(64),
+  generatedImageArtifactId: '99999999-9999-4999-8999-999999999999',
+  pdfArtifacts: [
+    { locale: 'zh-CN' as const, artifactId: zhPdfId, contentFingerprint: sha },
+    { locale: 'en-US' as const, artifactId: enPdfId, contentFingerprint: 'c'.repeat(64) },
+  ],
+}
+
+const fixedPayload = {
+  generationRecordId,
+  generationType: 'DIGITAL_HUMAN' as const,
+  truthLabel: 'OFFLINE_FIXTURE' as const,
+  objectKey: `content-assets/${tenantId}/${jobId}/fixed/digital-human/spokesperson-360-argb-aio-v2.mp4`,
+  mimeType: 'video/mp4',
+  sha256: 'e'.repeat(64),
+  byteSize: '13092116',
+  filename: 'spokesperson-360-argb-aio-v2.mp4',
+}
+
+function subject() {
+  return new JobRunner(
+    new Map(),
+    {} as NodeConfig['reliability'],
+    {} as never,
+  ) as unknown as {
+    materializeContentAsset(tx: Prisma.TransactionClient, envelope: JobEnvelope, value: typeof payload): Promise<void>
+    materializeFixedContentAsset(
+      tx: Prisma.TransactionClient,
+      envelope: JobEnvelope,
+      value: typeof fixedPayload,
+    ): Promise<void>
+  }
+}
+
+function fixedTransaction() {
+  return {
+    generationRecord: {
+      findUnique: vi.fn(async () => ({
+        id: generationRecordId,
+        status: 'RUNNING',
+        requestSnapshot: {
+          schemaVersion: 'content-asset-generation-request/1',
+          request: {
+            productId,
+            sourceFileIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+            generationType: 'DIGITAL_HUMAN',
+          },
+          truthLabel: 'OFFLINE_FIXTURE',
+        },
+        createdById: actorId,
+        _count: { inputs: 1 },
+      })),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    contentAssetVersion: {
+      findUnique: vi.fn(async () => null),
+      create: vi.fn(async () => ({})),
+    },
+    contentAsset: { create: vi.fn(async () => ({})) },
+    backgroundJob: { update: vi.fn(async () => ({})) },
+  }
+}
+
+function transaction() {
+  return {
+    generationRecord: {
+      findUnique: vi.fn(async () => ({
+        id: generationRecordId,
+        status: 'RUNNING',
+        requestSnapshot: {
+          request: {
+            productId,
+            sourceFileIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+            generationType: 'PRODUCT_MANUAL',
+            parameters: { locale: 'zh-CN', targetMarket: '中国' },
+          },
+        },
+        createdById: actorId,
+        _count: { inputs: 1 },
+      })),
+      updateMany: vi.fn(async () => ({ count: 1 })),
+    },
+    contentAssetWorkflowArtifact: {
+      findFirst: vi.fn(async () => ({
+        id: zhPdfId,
+        filename: 'manual-zh-CN.pdf',
+        mimeType: 'application/pdf',
+        byteSize: 1024n,
+        sha256: sha,
+        objectKey: `content-assets/${tenantId}/${jobId}/manual-zh-CN.pdf`,
+        contentFingerprint: sha,
+      })),
+      // Default fixture: every model-generating checkpoint of this run used a configured paid
+      // provider (no 'local-placeholder-' providerId), so the derived truthLabel is PROVIDER_GENERATED.
+      findMany: vi.fn(async () => ([
+        { providerId: 'openai-vision' },
+        { providerId: 'aivo-internal' },
+        { providerId: 'openai-copy' },
+        { providerId: 'openai-copy' },
+      ])),
+    },
+    contentAssetVersion: {
+      findUnique: vi.fn(async () => null),
+      create: vi.fn(async () => ({})),
+    },
+    contentAsset: { create: vi.fn(async () => ({})) },
+    backgroundJob: { update: vi.fn(async () => ({})) },
+  }
+}
+
+describe('JobRunner content asset materialization', () => {
+  it('atomically links the verified workflow PDF to canonical content records', async () => {
+    const tx = transaction()
+    const envelope: JobEnvelope = {
+      jobId,
+      tenantId,
+      generation: 0,
+      type: 'content.asset.workflow.v1',
+      schemaVersion: 1,
+    }
+
+    await subject().materializeContentAsset(tx as unknown as Prisma.TransactionClient, envelope, payload)
+
+    expect(tx.contentAsset.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      tenantId,
+      productId,
+      kind: 'DOCUMENT',
+      status: 'DRAFT',
+    }) })
+    expect(tx.contentAssetVersion.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      tenantId,
+      generationRecordId,
+      objectKey: `content-assets/${tenantId}/${jobId}/manual-zh-CN.pdf`,
+      mimeType: 'application/pdf',
+      sha256: sha,
+    }) })
+    expect(tx.generationRecord.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: generationRecordId, status: 'RUNNING' }),
+      data: expect.objectContaining({ status: 'SUCCEEDED', responseHash: sha }),
+    }))
+    expect(tx.backgroundJob.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: { result: expect.objectContaining({ contentAssetId: expect.any(String) }) },
+    }))
+  })
+
+  it('records truthLabel PROVIDER_GENERATED when every model-generating checkpoint used a configured paid provider', async () => {
+    const tx = transaction()
+    const envelope: JobEnvelope = { jobId, tenantId, generation: 0, type: 'content.asset.workflow.v1', schemaVersion: 1 }
+
+    await subject().materializeContentAsset(tx as unknown as Prisma.TransactionClient, envelope, payload)
+
+    expect(tx.contentAssetWorkflowArtifact.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        tenantId,
+        workflowRunId: jobId,
+        kind: { in: ['EVIDENCE_BUNDLE', 'GENERATED_IMAGE', 'REGIONAL_COPY'] },
+      }),
+    }))
+    expect(tx.generationRecord.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        responseSnapshot: expect.objectContaining({ truthLabel: 'PROVIDER_GENERATED' }),
+      }),
+    }))
+  })
+
+  it('records truthLabel LOCAL_PLACEHOLDER when any model-generating checkpoint fell back to the local placeholder port', async () => {
+    const tx = transaction()
+    tx.contentAssetWorkflowArtifact.findMany = vi.fn(async () => ([
+      { providerId: 'openai-vision' },
+      // Only the image port lacked a configured key — a partially-real run still must not be
+      // presented as fully PROVIDER_GENERATED.
+      { providerId: 'local-placeholder-image' },
+      { providerId: 'openai-copy' },
+      { providerId: 'openai-copy' },
+    ]))
+    const envelope: JobEnvelope = { jobId, tenantId, generation: 0, type: 'content.asset.workflow.v1', schemaVersion: 1 }
+
+    await subject().materializeContentAsset(tx as unknown as Prisma.TransactionClient, envelope, payload)
+
+    expect(tx.generationRecord.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        responseSnapshot: expect.objectContaining({ truthLabel: 'LOCAL_PLACEHOLDER' }),
+      }),
+    }))
+  })
+
+  it('materializes the composed poster PNG as a canonical poster, trusting payload.posterArtifacts directly', async () => {
+    const tx = transaction()
+    tx.generationRecord.findUnique = vi.fn(async () => ({
+      id: generationRecordId,
+      status: 'RUNNING',
+      requestSnapshot: { request: { productId, generationType: 'POSTER', parameters: { locale: 'zh-CN' } } },
+      createdById: actorId,
+      _count: { inputs: 1 },
+    }))
+    // Unlike PRODUCT_MANUAL, the poster is not a ContentAssetWorkflowArtifact row (see pipeline.ts),
+    // so materialization must never look one up for it.
+    tx.contentAssetWorkflowArtifact.findFirst = vi.fn(async () => {
+      throw new Error('must not query contentAssetWorkflowArtifact for a POSTER request')
+    })
+    const posterPayload = {
+      ...payload,
+      posterArtifacts: [
+        {
+          locale: 'zh-CN' as const,
+          objectKey: `content-assets/${tenantId}/${jobId}/poster-image:zh-CN`,
+          sha256: sha,
+          byteSize: '2048',
+          mimeType: 'image/png' as const,
+          filename: 'poster-zh-CN.png',
+        },
+        {
+          locale: 'en-US' as const,
+          objectKey: `content-assets/${tenantId}/${jobId}/poster-image:en-US`,
+          sha256: 'd'.repeat(64),
+          byteSize: '2049',
+          mimeType: 'image/png' as const,
+          filename: 'poster-en-US.png',
+        },
+      ],
+    }
+
+    await subject().materializeContentAsset(tx as unknown as Prisma.TransactionClient, {
+      jobId,
+      tenantId,
+      generation: 0,
+      type: 'content.asset.workflow.v1',
+      schemaVersion: 1,
+    }, posterPayload)
+
+    expect(tx.contentAsset.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      productId,
+      kind: 'POSTER',
+    }) })
+    expect(tx.contentAssetVersion.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      title: '产品海报',
+      language: 'zh-CN',
+      mimeType: 'image/png',
+      sha256: sha,
+      objectKey: `content-assets/${tenantId}/${jobId}/poster-image:zh-CN`,
+      size: 2048n,
+    }) })
+  })
+
+  it('fails closed when a POSTER job succeeds with no poster for the requested locale', async () => {
+    const tx = transaction()
+    tx.generationRecord.findUnique = vi.fn(async () => ({
+      id: generationRecordId,
+      status: 'RUNNING',
+      requestSnapshot: { request: { productId, generationType: 'POSTER', parameters: { locale: 'zh-CN' } } },
+      createdById: actorId,
+      _count: { inputs: 1 },
+    }))
+
+    await expect(subject().materializeContentAsset(tx as unknown as Prisma.TransactionClient, {
+      jobId,
+      tenantId,
+      generation: 0,
+      type: 'content.asset.workflow.v1',
+      schemaVersion: 1,
+    }, payload)).rejects.toMatchObject({ code: 'CONTENT_ASSET_OUTPUT_INCOMPLETE' })
+    expect(tx.contentAsset.create).not.toHaveBeenCalled()
+  })
+
+  it('fails closed when the PDF fingerprint and stored digest disagree', async () => {
+    const tx = transaction()
+    tx.contentAssetWorkflowArtifact.findFirst = vi.fn(async () => ({
+      id: zhPdfId,
+      filename: 'manual-zh-CN.pdf',
+      mimeType: 'application/pdf',
+      byteSize: 1024n,
+      sha256: 'd'.repeat(64),
+      objectKey: 'content-assets/tampered.pdf',
+      contentFingerprint: sha,
+    }))
+
+    await expect(subject().materializeContentAsset(tx as unknown as Prisma.TransactionClient, {
+      jobId,
+      tenantId,
+      generation: 0,
+      type: 'content.asset.workflow.v1',
+      schemaVersion: 1,
+    }, payload)).rejects.toMatchObject({ code: 'CONTENT_ASSET_OUTPUT_INVALID' })
+    expect(tx.contentAsset.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('JobRunner fixed content asset materialization (FACTORY_TOUR/DIGITAL_HUMAN)', () => {
+  const fixedEnvelope: JobEnvelope = {
+    jobId,
+    tenantId,
+    generation: 0,
+    type: 'content.asset.fixed-generation.v1',
+    schemaVersion: 1,
+  }
+
+  it('materializes DIGITAL_HUMAN with kind DIGITAL_HUMAN and truthLabel OFFLINE_FIXTURE, trusting the already-verified payload descriptor', async () => {
+    const tx = fixedTransaction()
+
+    await subject().materializeFixedContentAsset(tx as unknown as Prisma.TransactionClient, fixedEnvelope, fixedPayload)
+
+    expect(tx.contentAsset.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      tenantId,
+      productId,
+      kind: 'DIGITAL_HUMAN',
+      status: 'DRAFT',
+    }) })
+    expect(tx.contentAssetVersion.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      tenantId,
+      generationRecordId,
+      title: '数字人产品讲解',
+      objectKey: fixedPayload.objectKey,
+      mimeType: 'video/mp4',
+      sha256: fixedPayload.sha256,
+      size: 13092116n,
+    }) })
+    expect(tx.generationRecord.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: generationRecordId, status: 'RUNNING' }),
+      data: expect.objectContaining({
+        status: 'SUCCEEDED',
+        responseHash: fixedPayload.sha256,
+        responseSnapshot: expect.objectContaining({ truthLabel: 'OFFLINE_FIXTURE', generationType: 'DIGITAL_HUMAN' }),
+      }),
+    }))
+    expect(tx.backgroundJob.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: { result: expect.objectContaining({
+        truthLabel: 'OFFLINE_FIXTURE',
+        contentAssetId: expect.any(String),
+        contentAssetVersionId: expect.any(String),
+      }) },
+    }))
+  })
+
+  it('materializes FACTORY_TOUR with kind VIDEO and truthLabel OFFLINE_FIXTURE', async () => {
+    const tx = fixedTransaction()
+    tx.generationRecord.findUnique = vi.fn(async () => ({
+      id: generationRecordId,
+      status: 'RUNNING',
+      requestSnapshot: {
+        schemaVersion: 'content-asset-generation-request/1',
+        request: { productId, generationType: 'FACTORY_TOUR' },
+        truthLabel: 'OFFLINE_FIXTURE',
+      },
+      createdById: actorId,
+      _count: { inputs: 1 },
+    }))
+    const factoryTourPayload = {
+      ...fixedPayload,
+      generationType: 'FACTORY_TOUR' as const,
+      truthLabel: 'OFFLINE_FIXTURE' as const,
+      objectKey: `content-assets/${tenantId}/${jobId}/factory-tour.mp4`,
+      filename: 'factory-tour-offline-fixture.mp4',
+      byteSize: '7030',
+    }
+
+    await subject().materializeFixedContentAsset(tx as unknown as Prisma.TransactionClient, fixedEnvelope, factoryTourPayload)
+
+    expect(tx.contentAsset.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'VIDEO' }) })
+    expect(tx.contentAssetVersion.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+      title: '工厂巡礼',
+      size: 7030n,
+    }) })
+  })
+
+  it('never materializes a ContentAsset when a second attempt finds a version already recorded (fail closed, no overwrite)', async () => {
+    const tx = fixedTransaction()
+    tx.contentAssetVersion.findUnique = vi.fn(async () => ({ id: 'existing-version' }))
+
+    await expect(subject().materializeFixedContentAsset(tx as unknown as Prisma.TransactionClient, fixedEnvelope, fixedPayload))
+      .rejects.toMatchObject({ code: 'CONTENT_ASSET_MATERIALIZATION_CONFLICT' })
+    expect(tx.contentAsset.create).not.toHaveBeenCalled()
+    expect(tx.contentAssetVersion.create).not.toHaveBeenCalled()
+  })
+
+  it('fails closed when the frozen requestSnapshot generationType disagrees with the processor result', async () => {
+    const tx = fixedTransaction()
+    tx.generationRecord.findUnique = vi.fn(async () => ({
+      id: generationRecordId,
+      status: 'RUNNING',
+      requestSnapshot: {
+        schemaVersion: 'content-asset-generation-request/1',
+        request: { productId, generationType: 'FACTORY_TOUR' },
+        truthLabel: 'OFFLINE_FIXTURE',
+      },
+      createdById: actorId,
+      _count: { inputs: 1 },
+    }))
+
+    await expect(subject().materializeFixedContentAsset(tx as unknown as Prisma.TransactionClient, fixedEnvelope, fixedPayload))
+      .rejects.toMatchObject({ code: 'CONTENT_ASSET_OUTPUT_INVALID' })
+    expect(tx.contentAsset.create).not.toHaveBeenCalled()
+  })
+})

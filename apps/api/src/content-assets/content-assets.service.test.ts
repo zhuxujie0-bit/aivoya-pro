@@ -28,8 +28,14 @@ const authB: AuthContext = {
   tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
 }
 
+const productId = '77777777-7777-4777-8777-777777777770'
 const sourceA = '55555555-5555-4555-8555-555555555555'
 const sourceB = '66666666-6666-4666-8666-666666666666'
+const generationRequest = (sourceFileIds: string[]) => ({
+  productId,
+  sourceFileIds,
+  generationType: 'PRODUCT_MANUAL' as const,
+})
 
 describe('ContentAssetsService', () => {
   it('derives actor and tenant only from authenticated context and replays the same idempotent create', async () => {
@@ -39,12 +45,8 @@ describe('ContentAssetsService', () => {
     })
     const service = new ContentAssetsService(workflow)
 
-    const first = await service.createJob(authA, 'request-1', 'same-operation', {
-      sourceUploadIds: [sourceA, sourceB],
-    }, new AbortController().signal)
-    const replay = await service.createJob(authA, 'request-2', 'same-operation', {
-      sourceUploadIds: [sourceA, sourceB],
-    }, new AbortController().signal)
+    const first = await service.createJob(authA, 'request-1', 'same-operation', generationRequest([sourceA, sourceB]), new AbortController().signal)
+    const replay = await service.createJob(authA, 'request-2', 'same-operation', generationRequest([sourceA, sourceB]), new AbortController().signal)
 
     expect(first.body.jobId).toBe(replay.body.jobId)
     expect(first.replayed).toBe(false)
@@ -60,27 +62,17 @@ describe('ContentAssetsService', () => {
   it('rejects a missing key, duplicate sources, and reuse of one key for another batch', async () => {
     const service = new ContentAssetsService(new InMemoryContentAssetWorkflow())
 
-    await expect(service.createJob(authA, 'request-1', undefined, {
-      sourceUploadIds: [sourceA],
-    }, new AbortController().signal)).rejects.toBeInstanceOf(BadRequestException)
-    await expect(service.createJob(authA, 'request-1', 'duplicates', {
-      sourceUploadIds: [sourceA, sourceA],
-    }, new AbortController().signal)).rejects.toBeInstanceOf(BadRequestException)
+    await expect(service.createJob(authA, 'request-1', undefined, generationRequest([sourceA]), new AbortController().signal)).rejects.toBeInstanceOf(BadRequestException)
+    await expect(service.createJob(authA, 'request-1', 'duplicates', generationRequest([sourceA, sourceA]), new AbortController().signal)).rejects.toBeInstanceOf(BadRequestException)
 
-    await service.createJob(authA, 'request-1', 'reused', {
-      sourceUploadIds: [sourceA],
-    }, new AbortController().signal)
-    await expect(service.createJob(authA, 'request-2', 'reused', {
-      sourceUploadIds: [sourceB],
-    }, new AbortController().signal)).rejects.toBeInstanceOf(ConflictException)
+    await service.createJob(authA, 'request-1', 'reused', generationRequest([sourceA]), new AbortController().signal)
+    await expect(service.createJob(authA, 'request-2', 'reused', generationRequest([sourceB]), new AbortController().signal)).rejects.toBeInstanceOf(ConflictException)
   })
 
   it('keeps jobs and stable asset downloads tenant isolated', async () => {
     const workflow = new InMemoryContentAssetWorkflow()
     const service = new ContentAssetsService(workflow)
-    const created = await service.createJob(authA, 'request-1', 'tenant-a', {
-      sourceUploadIds: [sourceA],
-    }, new AbortController().signal)
+    const created = await service.createJob(authA, 'request-1', 'tenant-a', generationRequest([sourceA]), new AbortController().signal)
     workflow.complete(created.body.jobId, {
       artifacts: [
         {
@@ -138,9 +130,7 @@ describe('ContentAssetsService', () => {
   it('preserves an explicit failed terminal status without output artifacts', async () => {
     const workflow = new InMemoryContentAssetWorkflow()
     const service = new ContentAssetsService(workflow)
-    const created = await service.createJob(authA, 'request-1', 'failed', {
-      sourceUploadIds: [sourceA],
-    }, new AbortController().signal)
+    const created = await service.createJob(authA, 'request-1', 'failed', generationRequest([sourceA]), new AbortController().signal)
     workflow.fail(created.body.jobId, {
       code: 'CONTENT_ASSET_RENDER_FAILED',
       message: '内容资产生成失败',
@@ -157,8 +147,6 @@ describe('ContentAssetsService', () => {
   it('fails closed when production orchestration has not registered an adapter', async () => {
     const service = new ContentAssetsService(new UnavailableContentAssetWorkflow())
 
-    await expect(service.createJob(authA, 'request-1', 'unavailable', {
-      sourceUploadIds: [sourceA],
-    }, new AbortController().signal)).rejects.toBeInstanceOf(ServiceUnavailableException)
+    await expect(service.createJob(authA, 'request-1', 'unavailable', generationRequest([sourceA]), new AbortController().signal)).rejects.toBeInstanceOf(ServiceUnavailableException)
   })
 })

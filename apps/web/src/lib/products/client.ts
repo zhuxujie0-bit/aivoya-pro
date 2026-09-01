@@ -1,11 +1,12 @@
 // Import from the product subpath (not the barrel) so the browser bundle does not
 // drag in server-only contracts modules (agent-runtime → node:crypto).
-import { createProductRequestSchema, productPageSchema, productViewSchema } from "@aivoya/contracts/products"
-import type { ProductView } from "@aivoya/contracts/products"
+import { createProductRequestSchema, productFilePageSchema, productPageSchema, productViewSchema } from "@aivoya/contracts/products"
+import type { ProductFileView, ProductView } from "@aivoya/contracts/products"
 import type { z } from "zod"
 
 export type ProductPage = z.output<typeof productPageSchema>
-export type { ProductView }
+export type ProductFilePage = z.output<typeof productFilePageSchema>
+export type { ProductFileView, ProductView }
 
 export interface ProductsClientOptions {
   readonly fetchImpl?: typeof fetch
@@ -26,6 +27,19 @@ export class ProductsApiError extends Error {
 /** List the current tenant's products (real DB data behind session/tenant guards). */
 export async function listProducts(options: ProductsClientOptions = {}): Promise<ProductPage> {
   return request<ProductPage>("/api/v1/products", { method: "GET" }, productPageSchema.parse, options)
+}
+
+/** List one product's files (the content-asset generation request wants PARSED ones). */
+export async function listProductFiles(
+  productId: string,
+  options: ProductsClientOptions = {},
+): Promise<ProductFilePage> {
+  return request<ProductFilePage>(
+    `/api/v1/products/${encodeURIComponent(productId)}/files`,
+    { method: "GET" },
+    productFilePageSchema.parse,
+    options,
+  )
 }
 
 /** Create a real product record. Requires the `product.manage` permission. */

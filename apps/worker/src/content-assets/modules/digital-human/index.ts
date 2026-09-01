@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 
+import { loadAcceptedDigitalHumanVideo } from '../../fixed/accepted-digital-human.js'
 import {
   ContentAssetModuleOutputError,
   type ContentAssetFixedGenerationMaterial,
@@ -65,3 +66,18 @@ export function createDigitalHumanModule(
     },
   }
 }
+
+/**
+ * The instance the module registry (../index.ts) serves. It replays the accepted build-v2 video
+ * itself — the bytes are committed at
+ * apps/worker/src/content-assets/fixed/fixtures/spokesperson-360-argb-aio-v2.mp4 and loaded by
+ * loadAcceptedDigitalHumanVideo, which is memoized because the file is 13MB.
+ *
+ * There is deliberately no placeholder fallback. If the committed bytes are ever missing, wrong or
+ * truncated, generate() throws and the job fails — a DIGITAL_HUMAN asset is either the reviewed cut
+ * or it does not exist. An earlier revision of this file served a labelled placeholder clip when
+ * the real asset was not yet deployed; that path is gone, because a reachable placeholder is
+ * exactly the shape ../honest-fixture-label.test.ts exists to refuse.
+ */
+export const digitalHumanModule: ContentAssetFixedModule =
+  createDigitalHumanModule(loadAcceptedDigitalHumanVideo)

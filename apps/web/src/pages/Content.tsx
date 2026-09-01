@@ -31,7 +31,11 @@ import { ProductFolders, UNCLASSIFIED_PRODUCT } from '@/components/pages/content
 import { DigitalHumanSection } from '@/components/pages/content/DigitalHumanSection'
 import { AssetPreviewDrawer } from '@/components/pages/content/AssetPreviewDrawer'
 import { GenerateContentModal, type GenerateType } from '@/components/pages/content/GenerateContentModal'
-import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
+import {
+  ContentAssetWorkflowDialog,
+} from '@/components/pages/content/ContentAssetWorkflowDialog'
+import { generationTypeOptions as contentAssetGenerationTypeOptions } from '@/components/pages/content/content-asset-generation-types'
+import type { ContentAssetGenerationType } from '@/lib/content-assets/client'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 
 type TabKey = AssetType | 'all'
@@ -45,7 +49,7 @@ const TABS: readonly { key: TabKey; label: string }[] = [
   { key: 'dh', label: '数字人' },
 ]
 
-const GENERATE_MENU: readonly GenerateType[] = ['营销文案', '海报', '产品图', '视频脚本', '数字人视频']
+const GENERATE_MENU: readonly GenerateType[] = ['营销文案', '产品图', '视频脚本']
 
 export default function Content() {
   const [tab, setTab] = useState<TabKey>('all')
@@ -59,6 +63,7 @@ export default function Content() {
   const [preview, setPreview] = useState<ContentAsset | null>(null)
   const [genOpen, setGenOpen] = useState(false)
   const [contentAssetOpen, setContentAssetOpen] = useState(false)
+  const [contentAssetInitialType, setContentAssetInitialType] = useState<ContentAssetGenerationType>()
   const [genType, setGenType] = useState<GenerateType>('营销文案')
   const [assets, setAssets] = useState<readonly ContentAsset[]>([])
   const [assetsLoaded, setAssetsLoaded] = useState(false)
@@ -343,10 +348,25 @@ export default function Content() {
               <DropdownMenuContent align="end" className="w-44">
                 <DropdownMenuItem
                   className="cursor-pointer font-medium text-pine-800"
-                  onClick={() => setContentAssetOpen(true)}
+                  onClick={() => {
+                    setContentAssetInitialType(undefined)
+                    setContentAssetOpen(true)
+                  }}
                 >
                   产品内容套装
                 </DropdownMenuItem>
+                {contentAssetGenerationTypeOptions.map((option) => (
+                  <DropdownMenuItem
+                    key={option.value}
+                    className="cursor-pointer"
+                    onClick={() => {
+                      setContentAssetInitialType(option.value)
+                      setContentAssetOpen(true)
+                    }}
+                  >
+                    {option.label}
+                  </DropdownMenuItem>
+                ))}
                 {GENERATE_MENU.map((t) => (
                   <DropdownMenuItem
                     key={t}
@@ -634,6 +654,7 @@ export default function Content() {
       <ContentAssetWorkflowDialog
         open={contentAssetOpen}
         onOpenChange={setContentAssetOpen}
+        initialGenerationType={contentAssetInitialType}
       />
 
       {/* 新建/重命名文件夹弹窗（同一个弹窗按 renamingFolder 是否非空切换文案与目标接口） */}

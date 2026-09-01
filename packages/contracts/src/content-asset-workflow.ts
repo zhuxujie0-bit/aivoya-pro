@@ -28,15 +28,41 @@ export const contentAssetWorkflowObjectKeySchema = z.string().min(1).max(2_048).
 
 export const contentAssetWorkflowLocaleSchema = z.enum(['zh-CN', 'en-US'])
 
+export const contentAssetGenerationTypeSchema = z.enum([
+  'POSTER',
+  'PRODUCT_MANUAL',
+  'FACTORY_TOUR',
+  'DIGITAL_HUMAN',
+])
+
+export const contentAssetGenerationParametersSchema = z.object({
+  locale: z.string().trim().min(2).max(35),
+  targetMarket: z.string().trim().min(1).max(64),
+  aspectRatio: z.string().trim().min(3).max(11).regex(/^[1-9]\d{0,3}:[1-9]\d{0,3}$/u),
+  durationSeconds: z.number().int().min(1).max(600),
+}).strict().partial()
+
+export const contentAssetGenerationRequestSchema = z.object({
+  productId: z.string().uuid(),
+  sourceFileIds: z.array(z.string().uuid()).min(1).max(2),
+  generationType: contentAssetGenerationTypeSchema,
+  parameters: contentAssetGenerationParametersSchema.optional(),
+}).strict().superRefine(({ sourceFileIds }, context) => {
+  if (new Set(sourceFileIds).size !== sourceFileIds.length) {
+    context.addIssue({
+      code: 'custom',
+      path: ['sourceFileIds'],
+      message: 'duplicate source file id',
+    })
+  }
+})
+
+/** Internal request retained by the existing image-to-brochure workflow. */
 export const contentAssetWorkflowRequestSchema = z.object({
   sourceUploadIds: z.array(z.string().uuid()).min(1).max(8),
 }).strict().superRefine(({ sourceUploadIds }, context) => {
   if (new Set(sourceUploadIds).size !== sourceUploadIds.length) {
-    context.addIssue({
-      code: 'custom',
-      path: ['sourceUploadIds'],
-      message: 'duplicate source upload id',
-    })
+    context.addIssue({ code: 'custom', path: ['sourceUploadIds'], message: 'duplicate source upload id' })
   }
 })
 
@@ -72,12 +98,37 @@ const contentAssetWorkflowPdfResultSchema = z.object({
   contentFingerprint: sha256Schema,
 }).strict()
 
+// The poster (text-over-photo composite of the same GENERATED_IMAGE artifact + regional copy every
+// brochure run already produces) is written straight to object storage by the pipeline — see
+// ContentAssetPosterComposerPort in apps/worker/src/content-assets/orchestration/types.ts — and is
+// deliberately NOT a ContentAssetWorkflowArtifact row: it has no checkpoint step of its own and is
+// not part of the 7-slot canonical manifest, so it carries its own storage descriptor (objectKey/
+// sha256/byteSize) here instead of an artifactId a caller could look up via getArtifact. Optional on
+// the result as a whole (unlike pdfArtifacts) only because this field did not exist on already-
+// materialized historical results; every current pipeline run always includes it, for both POSTER and
+// PRODUCT_MANUAL requests (this schema, like generatedImageArtifactId/pdfArtifacts, is deliberately
+// generation-type-blind — see pipeline.ts).
+const contentAssetWorkflowPosterResultSchema = z.object({
+  locale: contentAssetWorkflowLocaleSchema,
+  objectKey: contentAssetWorkflowObjectKeySchema,
+  sha256: sha256Schema,
+  byteSize: z.string().regex(/^[1-9]\d*$/u),
+  mimeType: z.literal('image/png'),
+  filename: z.string().trim().min(1).max(255),
+}).strict()
+
 export const contentAssetWorkflowJobResultSchema = z.object({
   manifestArtifactId: z.string().uuid(),
   manifestFingerprint: sha256Schema,
   generatedImageArtifactId: z.string().uuid(),
   pdfArtifacts: z.array(contentAssetWorkflowPdfResultSchema).length(2),
-}).strict().superRefine(({ pdfArtifacts }, context) => {
+  posterArtifacts: z.array(contentAssetWorkflowPosterResultSchema).length(2).optional(),
+  contentAssetId: z.string().uuid().optional(),
+  contentAssetVersionId: z.string().uuid().optional(),
+}).strict().superRefine(({ pdfArtifacts, posterArtifacts, contentAssetId, contentAssetVersionId }, context) => {
+  if ((contentAssetId === undefined) !== (contentAssetVersionId === undefined)) {
+    context.addIssue({ code: 'custom', path: ['contentAssetId'], message: 'materialized asset identity must be complete' })
+  }
   const locales = pdfArtifacts.map(({ locale }) => locale).sort()
   if (locales[0] !== 'en-US' || locales[1] !== 'zh-CN') {
     context.addIssue({
@@ -85,6 +136,16 @@ export const contentAssetWorkflowJobResultSchema = z.object({
       path: ['pdfArtifacts'],
       message: 'result requires exactly one zh-CN and one en-US PDF',
     })
+  }
+  if (posterArtifacts) {
+    const posterLocales = posterArtifacts.map(({ locale }) => locale).sort()
+    if (posterLocales[0] !== 'en-US' || posterLocales[1] !== 'zh-CN') {
+      context.addIssue({
+        code: 'custom',
+        path: ['posterArtifacts'],
+        message: 'result requires exactly one zh-CN and one en-US poster',
+      })
+    }
   }
 })
 
@@ -352,10 +413,14 @@ export const contentAssetWorkflowInternalJobViewSchema = z.object({
   updatedAt: dateTimeSchema,
 }).strict()
 
+export type ContentAssetGenerationType = z.infer<typeof contentAssetGenerationTypeSchema>
+export type ContentAssetGenerationParameters = z.infer<typeof contentAssetGenerationParametersSchema>
+export type ContentAssetGenerationRequest = z.infer<typeof contentAssetGenerationRequestSchema>
 export type ContentAssetWorkflowRequest = z.infer<typeof contentAssetWorkflowRequestSchema>
 export type ContentAssetWorkflowJobStatus = z.infer<typeof contentAssetWorkflowJobStatusSchema>
 export type ContentAssetWorkflowJobInput = z.infer<typeof contentAssetWorkflowJobInputSchema>
 export type ContentAssetWorkflowJobResult = z.infer<typeof contentAssetWorkflowJobResultSchema>
+export type ContentAssetWorkflowPosterResult = z.infer<typeof contentAssetWorkflowPosterResultSchema>
 export type ContentAssetWorkflowCheckpointStep = z.infer<typeof contentAssetWorkflowCheckpointStepSchema>
 export type ContentAssetWorkflowCheckpointStatus = z.infer<typeof contentAssetWorkflowCheckpointStatusSchema>
 export type ContentAssetWorkflowCheckpoint = z.infer<typeof contentAssetWorkflowCheckpointSchema>

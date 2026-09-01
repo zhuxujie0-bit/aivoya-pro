@@ -4,7 +4,7 @@ import type {
   ContentAssetWorkflowCheckpointStatus,
   ContentAssetWorkflowCheckpointStep,
   ContentAssetWorkflowJobStatus,
-  ContentAssetWorkflowRequest,
+  ContentAssetGenerationRequest,
 } from '@aivoya/contracts'
 
 export const CONTENT_ASSET_WORKFLOW_PORT = Symbol('CONTENT_ASSET_WORKFLOW_PORT')
@@ -34,6 +34,7 @@ export interface ContentAssetJobView {
   readonly progress: number
   readonly statusMessage: string
   readonly errorCode: string | null
+  readonly contentAssetId: string | null
   readonly checkpoints: readonly Readonly<{
     step: ContentAssetWorkflowCheckpointStep
     status: ContentAssetWorkflowCheckpointStatus
@@ -56,6 +57,7 @@ export interface ContentAssetWorkflowBackendJob {
   readonly status: ContentAssetWorkflowJobStatus
   readonly progress: number
   readonly errorCode: string | null
+  readonly contentAssetId: string | null
   readonly checkpoints: readonly Readonly<{
     step: ContentAssetWorkflowCheckpointStep
     status: ContentAssetWorkflowCheckpointStatus
@@ -77,7 +79,7 @@ export interface ContentAssetWorkflowBackendArtifact {
 export interface ContentAssetWorkflowPort {
   createJob(
     context: ContentAssetWorkflowContext,
-    input: ContentAssetWorkflowRequest,
+    input: ContentAssetGenerationRequest,
     options: Readonly<{ idempotencyKey: string; signal: AbortSignal }>,
   ): Promise<Readonly<{ body: ContentAssetWorkflowBackendJob; replayed: boolean }>>
   getJob(
@@ -122,7 +124,7 @@ interface InMemoryArtifact extends ContentAssetWorkflowBackendArtifact {
 
 interface InMemoryJob {
   readonly tenantId: string
-  readonly sourceUploadIds: readonly string[]
+  readonly request: ContentAssetGenerationRequest
   view: ContentAssetWorkflowBackendJob
   artifacts: readonly InMemoryArtifact[]
 }
@@ -145,12 +147,12 @@ export class InMemoryContentAssetWorkflow implements ContentAssetWorkflowPort {
 
   async createJob(
     context: ContentAssetWorkflowContext,
-    input: ContentAssetWorkflowRequest,
+    input: ContentAssetGenerationRequest,
     options: Readonly<{ idempotencyKey: string; signal: AbortSignal }>,
   ): Promise<Readonly<{ body: ContentAssetWorkflowBackendJob; replayed: boolean }>> {
     abortIfNeeded(options.signal)
     const operationKey = `${context.tenantId}:${options.idempotencyKey}`
-    const fingerprint = JSON.stringify([...input.sourceUploadIds])
+    const fingerprint = JSON.stringify(input)
     const prior = this.operationJobs.get(operationKey)
     if (prior) {
       if (prior.fingerprint !== fingerprint) {
@@ -166,6 +168,7 @@ export class InMemoryContentAssetWorkflow implements ContentAssetWorkflowPort {
       status: 'ACCEPTED',
       progress: 0,
       errorCode: null,
+      contentAssetId: null,
       checkpoints: [],
       artifacts: [],
       createdAt: timestamp,
@@ -173,7 +176,11 @@ export class InMemoryContentAssetWorkflow implements ContentAssetWorkflowPort {
     }
     this.jobs.set(jobId, {
       tenantId: context.tenantId,
-      sourceUploadIds: [...input.sourceUploadIds],
+      request: {
+        ...input,
+        sourceFileIds: [...input.sourceFileIds],
+        ...(input.parameters ? { parameters: { ...input.parameters } } : {}),
+      },
       view,
       artifacts: [],
     })

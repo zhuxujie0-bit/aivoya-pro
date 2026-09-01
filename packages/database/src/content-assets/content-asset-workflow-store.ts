@@ -32,6 +32,13 @@ const MAX_IMAGE_BYTES = 15n * 1024n * 1024n
 const allowedImageMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp'])
 const sha256Pattern = /^[a-f0-9]{64}$/u
 
+// Statuses BackgroundJob.status can settle into where apps/worker/src/processors/job-runner.ts's own
+// isTerminal() agrees the job-runner will never claim another attempt on its own — see fail() (DEAD
+// once attempts are exhausted or the error is non-retryable) and claim()'s isTerminal() gate. The only
+// way a job leaves one of these is an operator calling JobRecoveryService.retry (DEAD/BLOCKED only),
+// which bumps generation and starts a fresh attempt cycle.
+const TERMINAL_BACKGROUND_JOB_STATUSES = new Set(['SUCCEEDED', 'DEAD', 'CANCELLED', 'BLOCKED'])
+
 export type ContentAssetWorkflowStoreErrorCode =
   | 'CONTENT_ASSET_ARTIFACT_CONFLICT'
   | 'CONTENT_ASSET_ARTIFACT_NOT_FOUND'
@@ -44,6 +51,7 @@ export type ContentAssetWorkflowStoreErrorCode =
   | 'CONTENT_ASSET_PROVIDER_RECOVERY_REQUIRED'
   | 'CONTENT_ASSET_PROVIDER_OPERATION_CONFLICT'
   | 'CONTENT_ASSET_PROVIDER_REQUEST_KEY_CONFLICT'
+  | 'CONTENT_ASSET_PROVIDER_REQUEST_IN_PROGRESS'
   | 'CONTENT_ASSET_PROVENANCE_INVALID'
   | 'CONTENT_ASSET_WORKFLOW_INCOMPLETE'
   | 'CONTENT_ASSET_WORKFLOW_NOT_FOUND'
@@ -63,6 +71,7 @@ export type CreateContentAssetWorkflowInput = Readonly<{
   correlationId: string
   idempotencyKey: string
   sourceUploadIds: readonly string[]
+  generationRequest?: unknown
   workflowVersion: string
   maxAttempts: number
 }>
@@ -202,10 +211,16 @@ export class ContentAssetWorkflowStore {
     const lockKey = `${input.tenantId}:${CONTENT_ASSET_WORKFLOW_JOB_TYPE}:${idempotencyKeyHash}`
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, ${0n}))`
 
-    const uploads = await this.loadInputUploads(tx, input.tenantId, request.sourceUploadIds)
+    const uploads = await this.loadInputUploads(
+      tx,
+      input.tenantId,
+      request.sourceUploadIds,
+      input.generationRequest !== undefined,
+    )
     const inputFingerprint = canonicalValueHash({
       schemaVersion: 'content-asset-workflow-input/1',
       workflowVersion: input.workflowVersion,
+      ...(input.generationRequest === undefined ? {} : { generationRequest: input.generationRequest }),
       sources: uploads.map((upload) => ({
         uploadId: upload.id,
         sha256: upload.sha256,
@@ -349,6 +364,34 @@ export class ContentAssetWorkflowStore {
     return hydrateCheckpoint(input.jobId, row)
   }
 
+  /**
+   * Read-only lookup used to (re)discover which workflow run's checkpoint a caller should reuse
+   * the verified output of, once startCheckpoint has admitted a checkpoint into reuse mode (a
+   * RUNNING/RESUMED/RESTARTED checkpoint whose providerId is set but providerRequestKeyHash is
+   * null — see startCheckpoint). Never mutates state, so it is safe to call again on every retry.
+   */
+  async findReusableProviderRequest(
+    tx: Prisma.TransactionClient,
+    input: {
+      tenantId: string
+      providerId: string
+      providerRequestKeyHash: string
+      step: ContentAssetWorkflowCheckpointStep
+    },
+  ): Promise<Readonly<{ jobId: string }> | undefined> {
+    validateHash(input.providerRequestKeyHash)
+    const holder = await tx.contentAssetWorkflowCheckpoint.findUnique({
+      where: { tenantId_providerId_providerRequestKeyHash: {
+        tenantId: input.tenantId,
+        providerId: bounded(input.providerId, 128),
+        providerRequestKeyHash: input.providerRequestKeyHash,
+      } },
+      include: { workflowRun: { select: { backgroundJobId: true } } },
+    })
+    if (!holder || holder.status !== 'SUCCEEDED' || holder.step !== input.step) return undefined
+    return { jobId: holder.workflowRun.backgroundJobId }
+  }
+
   async getArtifact(
     tx: Prisma.TransactionClient,
     input: { tenantId: string, artifactId: string },
@@ -373,7 +416,9 @@ export class ContentAssetWorkflowStore {
     const provider = normalizeProvider(input.provider)
     await this.assertExecutionFence(tx, input)
     const row = await this.checkpointRow(tx, input)
-    if (row.status !== 'PENDING') assertCheckpointIdentity(row, input.inputFingerprint, provider)
+    if (row.status !== 'PENDING') {
+      assertCheckpointIdentity(row, input.inputFingerprint, provider)
+    }
 
     if (row.status === 'SUCCEEDED') {
       return { disposition: 'SUCCEEDED', checkpoint: hydrateCheckpoint(input.jobId, row) }
@@ -415,6 +460,82 @@ export class ContentAssetWorkflowStore {
       fail('CONTENT_ASSET_EXECUTION_STALE')
     }
 
+    // Claiming (or re-claiming, on restart of a crashed attempt) this step's provider-request key.
+    // Check up front — inside a still-healthy transaction — rather than reacting to the
+    // unique-constraint violation, because Postgres aborts the whole transaction on that error and no
+    // further queries would be possible. This check applies whether row.status is PENDING (a
+    // brand-new run) or a stale RUNNING (restarting this same run's own crashed attempt, or retrying
+    // an already-reuse-mode attempt — see below): on restart, the row itself may already be the sole
+    // holder of its own real key from the crashed attempt, so a self-hit (holder.id === row.id) is
+    // excluded — that is a normal re-claim, not a collision, and re-writing the same key to the same
+    // row cannot violate the index.
+    let writeProvider: ProviderWriteFields = provider
+    if (provider.providerId && provider.providerRequestKeyHash) {
+      const holder = await tx.contentAssetWorkflowCheckpoint.findUnique({
+        where: { tenantId_providerId_providerRequestKeyHash: {
+          tenantId: input.tenantId,
+          providerId: provider.providerId,
+          providerRequestKeyHash: provider.providerRequestKeyHash,
+        } },
+        include: { workflowRun: { select: { backgroundJobId: true } } },
+      })
+      if (holder && holder.id !== row.id) {
+        if (holder.step !== input.step) fail('CONTENT_ASSET_PROVIDER_REQUEST_KEY_CONFLICT')
+        if (holder.status === 'SUCCEEDED') {
+          // An equivalent provider request already completed successfully in another workflow run.
+          // Start this checkpoint too, but write a derived, this-row-scoped sentinel in place of the
+          // real request-key hash: the "all null or all set" DB check constraint on the provider
+          // identity columns forbids leaving providerRequestKeyHash null while providerId is set, so a
+          // plain null cannot mark reuse mode. The sentinel is a deterministic function of this row's
+          // own id and the real hash, so it can never collide with the real claimant's row (different
+          // value), with any other run independently entering reuse mode for the same real key
+          // (different row id), or — on every retry of this very row — with itself (same row id, same
+          // real hash in, same sentinel out every time). The caller is responsible for reusing the
+          // other run's verified output instead of submitting the request again; it detects this by
+          // comparing the returned checkpoint's providerRequestKeyHash against the real hash it computed.
+          writeProvider = { ...provider, providerRequestKeyHash: deriveReuseRequestKeyHash(row.id, provider.providerRequestKeyHash) }
+        } else if (holder.status === 'WAITING_PROVIDER') {
+          // recordProviderOperation only ever writes WAITING_PROVIDER after the provider already
+          // accepted the request and returned an operation id (see its own validation below), so a
+          // paid request was DEFINITELY submitted for this holder. "Still in flight" is only true while
+          // the holder's own background job can still produce another attempt to poll or recover it —
+          // the checkpoint's status never changes on its own, only in response to that job's process
+          // calling back into this store. If that job is abandoned, the submitted request itself did
+          // not go away, only the process tracking it did, so proceeding here risks paying twice.
+          if (await this.isBackgroundJobAbandoned(tx, holder.workflowRun.backgroundJobId)) {
+            failAbandonedProviderRequestHolder(holder.workflowRun.backgroundJobId, holder.id, holder.step, holder.status)
+          }
+          fail('CONTENT_ASSET_PROVIDER_REQUEST_IN_PROGRESS')
+        } else if (holder.status === 'RUNNING') {
+          // Unlike WAITING_PROVIDER, RUNNING is genuinely ambiguous about whether a paid request was
+          // ever submitted: startCheckpoint writes RUNNING before any provider call is made, so a crash
+          // here could equally mean "never reached the provider" or "reached it, but died before
+          // recordProviderOperation could record that" — the exact uncertainty this store already names
+          // below as SUBMISSION_UNKNOWN. While the holder's job is alive it will resolve this itself
+          // shortly; once abandoned, we cannot tell which happened, so — same as SUBMISSION_UNKNOWN —
+          // this must assume a request may already be out there and refuse to submit on its behalf.
+          if (await this.isBackgroundJobAbandoned(tx, holder.workflowRun.backgroundJobId)) {
+            failAbandonedProviderRequestHolder(holder.workflowRun.backgroundJobId, holder.id, holder.step, holder.status)
+          }
+          fail('CONTENT_ASSET_PROVIDER_REQUEST_IN_PROGRESS')
+        } else if (holder.status === 'SUBMISSION_UNKNOWN') {
+          // Already exactly the ambiguity described above, made explicit by the holder itself: it does
+          // not yet know whether its own submission landed. While its job is alive, its own crash
+          // recovery (calling the provider to check before ever resubmitting — see
+          // recoverUnknownSubmission in paid-provider-stage.ts) will resolve it; once abandoned, nothing
+          // ever will on its own.
+          if (await this.isBackgroundJobAbandoned(tx, holder.workflowRun.backgroundJobId)) {
+            failAbandonedProviderRequestHolder(holder.workflowRun.backgroundJobId, holder.id, holder.step, holder.status)
+          }
+          fail('CONTENT_ASSET_PROVIDER_REQUEST_IN_PROGRESS')
+        } else {
+          // The equivalent request already failed permanently elsewhere; the same deterministic
+          // request would fail again, so this is not retryable.
+          fail('CONTENT_ASSET_PROVIDER_REQUEST_KEY_CONFLICT')
+        }
+      }
+    }
+
     const now = new Date()
     let changed: { count: number }
     try {
@@ -432,7 +553,7 @@ export class ContentAssetWorkflowStore {
           attemptNumber: input.attemptNumber,
           inputFingerprint: input.inputFingerprint,
           outputFingerprint: null,
-          ...provider,
+          ...writeProvider,
           providerOperationId: null,
           failureCode: null,
           startedAt: now,
@@ -441,7 +562,10 @@ export class ContentAssetWorkflowStore {
         },
       })
     } catch (error: unknown) {
-      if (isUniqueViolation(error)) fail('CONTENT_ASSET_PROVIDER_REQUEST_KEY_CONFLICT')
+      // Only a race against a concurrent claimant of the same key can still reach here (the common
+      // case was already resolved above). The transaction is poisoned by this point, so classify it
+      // as transient rather than querying further; a retry will re-run the check above with full info.
+      if (isUniqueViolation(error)) fail('CONTENT_ASSET_PROVIDER_REQUEST_IN_PROGRESS')
       throw error
     }
     if (changed.count !== 1) fail('CONTENT_ASSET_CHECKPOINT_TRANSITION_INVALID')
@@ -732,12 +856,13 @@ export class ContentAssetWorkflowStore {
     tx: Prisma.TransactionClient,
     tenantId: string,
     sourceUploadIds: readonly string[],
+    allowProductUploads = false,
   ) {
     const uploads = await tx.fileUpload.findMany({
       where: {
         tenantId,
         id: { in: [...sourceUploadIds] },
-        purpose: 'CONTENT_ASSET_WORKFLOW',
+        purpose: allowProductUploads ? { in: ['GENERIC', 'CONTENT_ASSET_WORKFLOW'] } : 'CONTENT_ASSET_WORKFLOW',
       },
     })
     if (uploads.length !== sourceUploadIds.length) fail('CONTENT_ASSET_INPUT_INVALID')
@@ -746,7 +871,8 @@ export class ContentAssetWorkflowStore {
       const upload = byId.get(uploadId)
       if (!upload
         || upload.status !== 'COMPLETED'
-        || upload.purpose !== 'CONTENT_ASSET_WORKFLOW'
+        || (!allowProductUploads && upload.purpose !== 'CONTENT_ASSET_WORKFLOW')
+        || (allowProductUploads && upload.purpose !== 'GENERIC' && upload.purpose !== 'CONTENT_ASSET_WORKFLOW')
         || !upload.sha256
         || !upload.detectedMimeType
         || upload.verifiedSize === null
@@ -787,6 +913,26 @@ export class ContentAssetWorkflowStore {
       FOR UPDATE
     `)
     if (rows.length !== 1) fail('CONTENT_ASSET_EXECUTION_STALE')
+  }
+
+  /**
+   * True once the background job owning a provider-request-key holder checkpoint has reached a
+   * terminal status (see TERMINAL_BACKGROUND_JOB_STATUSES) — i.e. apps/worker's job-runner will never
+   * claim another attempt for it on its own (fail() only settles a job to DEAD once its attempts are
+   * exhausted or its error is non-retryable; claim() refuses any job whose status isTerminal()). A
+   * holder in that state left its checkpoint in whatever status it was last written — RUNNING,
+   * WAITING_PROVIDER, or SUBMISSION_UNKNOWN never change except in response to that same job's own
+   * process calling back into this store, so a terminal job means the checkpoint is now permanently
+   * stuck there, not "about to resolve." The only way out is an operator retrying that job (see
+   * JobRecoveryService.retry, gated to DEAD/BLOCKED), which bumps its generation and starts a fresh
+   * attempt — reclaiming this same checkpoint row through the ordinary RESTARTED/SUBMISSION_UNKNOWN
+   * recovery paths in startCheckpoint/paid-provider-stage.ts, which always verify with the provider
+   * before ever submitting again. A missing job row (should not happen; the relation is foreign-keyed)
+   * is treated the same as terminal: nothing resumes a checkpoint whose owning job cannot be found.
+   */
+  private async isBackgroundJobAbandoned(tx: Prisma.TransactionClient, backgroundJobId: string): Promise<boolean> {
+    const job = await tx.backgroundJob.findUnique({ where: { id: backgroundJobId }, select: { status: true } })
+    return job === null || TERMINAL_BACKGROUND_JOB_STATUSES.has(job.status)
   }
 
   private async transitionCheckpoint(
@@ -979,6 +1125,16 @@ function artifactIdentity(artifact: ContentAssetWorkflowArtifact) {
   }
 }
 
+type ProviderWriteFields = Readonly<{
+  providerId: string | null
+  modelId: string | null
+  modelVersion: string | null
+  profileVersion: string | null
+  templateVersion: string | null
+  promptFingerprint: string | null
+  providerRequestKeyHash: string | null
+}>
+
 function normalizeProvider(provider: ContentAssetWorkflowProviderIdentity | null) {
   if (!provider) return {
     providerId: null,
@@ -1007,6 +1163,15 @@ function assertCheckpointIdentity(
   inputFingerprint: string,
   provider: ReturnType<typeof normalizeProvider>,
 ): void {
+  // A row that entered provider-request reuse mode (see startCheckpoint) stores a derived,
+  // this-row-scoped sentinel in place of the real request-key hash, because the real hash was
+  // already claimed by another run's succeeded checkpoint. On every retry the caller still computes
+  // and passes the real hash (it has no notion of "reuse mode"), so the identity check must accept
+  // either an exact match (normal mode) or a match against that derived sentinel (reuse mode) —
+  // both are the same identity, just recorded differently depending on which mode this row is in.
+  const hashMatches = row.providerRequestKeyHash === provider.providerRequestKeyHash
+    || (provider.providerRequestKeyHash !== null
+      && row.providerRequestKeyHash === deriveReuseRequestKeyHash(row.id, provider.providerRequestKeyHash))
   if (row.inputFingerprint !== inputFingerprint
     || row.providerId !== provider.providerId
     || row.modelId !== provider.modelId
@@ -1014,7 +1179,7 @@ function assertCheckpointIdentity(
     || row.profileVersion !== provider.profileVersion
     || row.templateVersion !== provider.templateVersion
     || row.promptFingerprint !== provider.promptFingerprint
-    || row.providerRequestKeyHash !== provider.providerRequestKeyHash) {
+    || !hashMatches) {
     fail('CONTENT_ASSET_CHECKPOINT_CONFLICT')
   }
 }
@@ -1022,6 +1187,41 @@ function assertCheckpointIdentity(
 function isNewerExecution(input: ContentAssetWorkflowExecution, row: CheckpointRow): boolean {
   return input.jobGeneration > row.jobGeneration
     || (input.jobGeneration === row.jobGeneration && input.attemptNumber > row.attemptNumber)
+}
+
+/**
+ * Derives the value written to provider_request_key_hash for a checkpoint that is reusing another
+ * workflow run's already-succeeded provider request instead of submitting its own. The real hash is
+ * already held by the other run's row under the (tenantId, providerId, providerRequestKeyHash)
+ * unique index, and the "all null or all set" DB check constraint on the provider identity columns
+ * forbids writing providerId with a null hash — so a distinguishable non-null placeholder is needed.
+ * Deterministic in this row's own id, so retries of the same row reproduce the identical value
+ * (idempotent), while different rows (this run vs. any other run also entering reuse mode for the
+ * same real key) always produce different values (never collide with each other or the real holder).
+ */
+function deriveReuseRequestKeyHash(checkpointRowId: string, realProviderRequestKeyHash: string): string {
+  return sha256(`content-asset-workflow-reuse/1:${checkpointRowId}:${realProviderRequestKeyHash}`)
+}
+
+/**
+ * Fails a startCheckpoint call that collided with a provider-request-key holder whose owning
+ * background job is abandoned (see isBackgroundJobAbandoned) while the holder itself is RUNNING,
+ * WAITING_PROVIDER, or SUBMISSION_UNKNOWN. The message names the holder so an operator (or whatever
+ * reads the worker log — see checkpointWriteFailed in paid-provider-stage.ts) knows exactly which
+ * background job to retry to resolve this safely, rather than trying this run again forever.
+ */
+function failAbandonedProviderRequestHolder(
+  holderBackgroundJobId: string,
+  holderCheckpointId: string,
+  step: ContentAssetWorkflowCheckpointStep,
+  status: CheckpointRow['status'],
+): never {
+  fail(
+    'CONTENT_ASSET_PROVIDER_RECOVERY_REQUIRED',
+    `provider request held by an abandoned checkpoint (background job ${holderBackgroundJobId}, `
+    + `checkpoint ${holderCheckpointId}, step ${step}, status ${status}); retry that background job `
+    + 'to resolve it safely before this request can proceed',
+  )
 }
 
 function validateCreateInput(input: CreateContentAssetWorkflowInput): void {

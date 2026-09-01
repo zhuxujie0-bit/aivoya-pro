@@ -119,10 +119,9 @@ export interface ContentAssetPipelineModule extends ContentAssetModuleDescriptor
 // FACTORY_TOUR / DIGITAL_HUMAN (fixture-backed modules)
 // ---------------------------------------------------------------------------------------------
 
-/** Raw generated material for a fixture-backed module — mirrors FactoryTourFixtureOutput /
- *  DigitalHumanMockOutput's existing shape (apps/worker/src/content-assets/fixed/*.ts) so swapping a
- *  module's `generate()` body for real per-request generation later does not require changing this
- *  type. */
+/** Raw generated material for a fixture-backed module — mirrors FactoryTourFixtureOutput's
+ *  existing shape (apps/worker/src/content-assets/fixed/*.ts) so swapping a module's `generate()`
+ *  body for real per-request generation later does not require changing this type. */
 export type ContentAssetFixedGenerationMaterial = Readonly<{
   bytes: Uint8Array
   mimeType: string
@@ -140,8 +139,19 @@ export interface ContentAssetFixedModule extends ContentAssetModuleDescriptor {
    * real, per-product generation implementation but is intentionally unused today — see
    * `isFixedFixture` above and the module implementations, which return the same committed fixture
    * regardless of input.
+   *
+   * The awaitable shape is what the boundary has to be: a real implementation of either module is a
+   * long remote render (submit a job, poll for minutes, download the result). `signal` is how the
+   * caller cancels that poll — it is aborted when the job times out (see JobRunner.timeoutMsFor,
+   * which gives this job type the content-asset budget rather than the 30s default) or the worker
+   * shuts down; an implementation that polls must honor it rather than leaking a request past its
+   * own job's death. The synchronous arm of the union exists for replay-style modules that only
+   * hand back committed bytes (see createDigitalHumanModule) — the caller always awaits, so a sync
+   * implementation costs nothing and doesn't have to wrap itself in an async shell.
    */
-  generate(input: Readonly<{ tenantId: string; productId: string; signal: AbortSignal }>): ContentAssetFixedGenerationMaterial
+  generate(
+    input: Readonly<{ tenantId: string; productId: string; signal: AbortSignal }>,
+  ): ContentAssetFixedGenerationMaterial | Promise<ContentAssetFixedGenerationMaterial>
 }
 
 export type ContentAssetModule = ContentAssetPipelineModule | ContentAssetFixedModule

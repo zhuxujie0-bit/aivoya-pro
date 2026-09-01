@@ -12,6 +12,8 @@ import {
   findCustomersJobResultSchema,
 } from './find-customers-job.js'
 
+export const FIXED_CONTENT_ASSET_JOB_TYPE = 'content.asset.fixed-generation.v1' as const
+
 export const jobTypeSchema = z.enum([
   'system.test.echo.v1',
   'product.parse.v1',
@@ -19,6 +21,7 @@ export const jobTypeSchema = z.enum([
   'buyer.discovery.v1',
   'agent.xiwei.v1',
   CONTENT_ASSET_WORKFLOW_JOB_TYPE,
+  FIXED_CONTENT_ASSET_JOB_TYPE,
   FIND_CUSTOMERS_JOB_TYPE,
 ])
 export const jobStatusSchema = z.enum([
@@ -54,13 +57,45 @@ export const xiweiAgentJobInputSchema = z.object({
 }).strict()
 export type XiweiAgentJobInput = z.infer<typeof xiweiAgentJobInputSchema>
 
+export const fixedContentAssetJobInputSchema = z.object({
+  generationRecordId: z.string().uuid(),
+}).strict()
+export type FixedContentAssetJobInput = z.infer<typeof fixedContentAssetJobInputSchema>
+
 const dateTimeSchema = z.string().datetime({ offset: true })
+
+// Mirrors apps/worker/src/processors/brochure-page-understanding.ts BrochurePageKind exactly:
+// the producer only ever emits counts keyed by these five literals, so extra keys here would
+// silently accept a producer that has drifted.
+const brochurePageKindSchema = z.enum(['COVER', 'COMPANY_PROFILE', 'CREDENTIALS', 'PRODUCT', 'OTHER'])
+
+export const brochurePagesSummarySchema = z.object({
+  pagesTotal: z.number().int().nonnegative(),
+  pagesProcessed: z.number().int().nonnegative(),
+  pagesFailed: z.number().int().nonnegative(),
+  kinds: z.partialRecord(brochurePageKindSchema, z.number().int().nonnegative()),
+}).strict()
 
 export const echoJobResultSchema = z.object({ echoed: z.string(), completedAt: dateTimeSchema }).strict()
 export const productParseJobResultSchema = z.object({
   productId: z.string().uuid(),
   productFileId: z.string().uuid(),
   knowledgeVersionCount: z.number().int().nonnegative(),
+  // Absent, not nullable-and-required: JobRunner.fail() has a legitimate second success path.
+  // When product.parse.v1's business-critical work (the knowledge-extraction transaction) commits
+  // durably but the run is then aborted before it reaches the snapshot-writing step (e.g. it loses
+  // a timeout/lock race), JobRunner reconciles the job to SUCCEEDED from the committed state
+  // directly, without ever computing a snapshot — so these fields simply never existed for jobs
+  // that took that path, and making them required would 500 a real, already-committed success.
+  xiweiSnapshotFingerprint: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  xiweiSnapshotSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  // Absent for the same reason, and additionally absent on every job whose source never went
+  // through the raster-brochure understanding path at all.
+  brochurePages: brochurePagesSummarySchema.optional(),
+  // True only on the JobRunner.fail() reconciliation path described above. Absent (not `false`)
+  // on every normal completion, so existing readers see nothing different; lets a caller tell a
+  // salvaged completion apart from a clean one from the persisted result alone.
+  reconciled: z.literal(true).optional(),
 }).strict()
 export const generateTextJobResultSchema = z.object({
   assetId: z.string().uuid(),
@@ -78,6 +113,26 @@ export const xiweiAgentJobResultSchema = z.object({
   primaryArtifactId: z.string().uuid(),
 }).strict()
 export type XiweiAgentJobResult = z.infer<typeof xiweiAgentJobResultSchema>
+
+export const fixedContentAssetJobResultSchema = z.object({
+  generationRecordId: z.string().uuid(),
+  generationType: z.enum(['FACTORY_TOUR', 'DIGITAL_HUMAN']),
+  truthLabel: z.enum(['OFFLINE_FIXTURE', 'MOCK']),
+  // Descriptor of the object the processor wrote to storage; job-runner re-reads and verifies this
+  // (sha256 + byte length) before materializing the ContentAsset, and fails closed on mismatch.
+  objectKey: z.string().min(1).max(2_048),
+  mimeType: z.string().trim().min(1).max(127),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  byteSize: z.string().regex(/^[1-9]\d*$/u),
+  filename: z.string().trim().min(1).max(255),
+  contentAssetId: z.string().uuid().optional(),
+  contentAssetVersionId: z.string().uuid().optional(),
+}).strict().superRefine(({ contentAssetId, contentAssetVersionId }, context) => {
+  if ((contentAssetId === undefined) !== (contentAssetVersionId === undefined)) {
+    context.addIssue({ code: 'custom', message: 'materialized asset identity must be complete' })
+  }
+})
+export type FixedContentAssetJobResult = z.infer<typeof fixedContentAssetJobResultSchema>
 
 export const createEchoJobResponseSchema = z.object({
   jobId: z.string().uuid(),
@@ -105,6 +160,11 @@ export const jobViewSchema = z.discriminatedUnion('type', [
     ...jobViewBase,
     type: z.literal(CONTENT_ASSET_WORKFLOW_JOB_TYPE),
     result: contentAssetWorkflowJobResultSchema.nullable(),
+  }).strict(),
+  z.object({
+    ...jobViewBase,
+    type: z.literal(FIXED_CONTENT_ASSET_JOB_TYPE),
+    result: fixedContentAssetJobResultSchema.nullable(),
   }).strict(),
   z.object({
     ...jobViewBase,

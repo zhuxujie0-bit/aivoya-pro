@@ -54,7 +54,7 @@ describe("production Web Runtime startup", () => {
     })).toBe("/opt/aivoya/shared/data/assets")
   })
 
-  it("routes only the auth and exact me endpoints to the local auth API in dev and preview", () => {
+  it("routes canonical auth and content endpoints to the local auth API in dev and preview", () => {
     const buildConfig = createViteConfig as unknown as (environment: {
       command: "serve"
       mode: string
@@ -71,15 +71,36 @@ describe("production Web Runtime startup", () => {
     const expectedProxy = {
       "/api/v1/auth": { target: "http://127.0.0.1:3355" },
       "/api/v1/me": { target: "http://127.0.0.1:3355" },
+      "/api/v1/content-assets": { target: "http://127.0.0.1:3355" },
+      "/api/v1/uploads": { target: "http://127.0.0.1:3355" },
+      "/api/v1/agent-runs": { target: "http://127.0.0.1:3355" },
+      "/api/v1/members": { target: "http://127.0.0.1:3355" },
+      "/api/v1/products": { target: "http://127.0.0.1:3355" },
     }
 
     expect(config.server?.proxy).toEqual(expectedProxy)
     expect(config.preview?.proxy).toEqual(expectedProxy)
-    expect(Object.keys(config.server?.proxy ?? {})).toEqual(["/api/v1/auth", "/api/v1/me"])
-    expect(Object.keys(config.preview?.proxy ?? {})).toEqual(["/api/v1/auth", "/api/v1/me"])
+    expect(Object.keys(config.server?.proxy ?? {})).toEqual([
+      "/api/v1/auth",
+      "/api/v1/me",
+      "/api/v1/content-assets",
+      "/api/v1/uploads",
+      "/api/v1/agent-runs",
+      "/api/v1/members",
+      "/api/v1/products",
+    ])
+    expect(Object.keys(config.preview?.proxy ?? {})).toEqual([
+      "/api/v1/auth",
+      "/api/v1/me",
+      "/api/v1/content-assets",
+      "/api/v1/uploads",
+      "/api/v1/agent-runs",
+      "/api/v1/members",
+      "/api/v1/products",
+    ])
   })
 
-  it("uses AUTH_API_BASE_URL for both auth proxy routes", () => {
+  it("uses AUTH_API_BASE_URL for all canonical proxy routes", () => {
     vi.stubEnv("AUTH_API_BASE_URL", "http://127.0.0.1:43355")
     const buildConfig = createViteConfig as unknown as (environment: {
       command: "serve"
@@ -98,6 +119,11 @@ describe("production Web Runtime startup", () => {
     expect(config.server?.proxy).toEqual({
       "/api/v1/auth": { target: "http://127.0.0.1:43355" },
       "/api/v1/me": { target: "http://127.0.0.1:43355" },
+      "/api/v1/content-assets": { target: "http://127.0.0.1:43355" },
+      "/api/v1/uploads": { target: "http://127.0.0.1:43355" },
+      "/api/v1/agent-runs": { target: "http://127.0.0.1:43355" },
+      "/api/v1/members": { target: "http://127.0.0.1:43355" },
+      "/api/v1/products": { target: "http://127.0.0.1:43355" },
     })
     expect(config.preview?.proxy).toEqual(config.server?.proxy)
   })

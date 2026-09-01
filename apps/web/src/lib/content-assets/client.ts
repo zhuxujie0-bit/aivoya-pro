@@ -55,20 +55,25 @@ export interface ContentAssetJob {
   readonly updatedAt: string
 }
 
-export interface ContentAssetWorkflowProgress {
-  readonly stage: 'UPLOADING' | 'CREATING_JOB'
-  readonly completedFiles: number
-  readonly totalFiles: number
+export type ContentAssetGenerationType = 'PRODUCT_MANUAL' | 'POSTER' | 'FACTORY_TOUR' | 'DIGITAL_HUMAN'
+
+/**
+ * What POST /content-assets/generations wants: a generation is anchored on a product and its
+ * already-PARSED files (see contentAssetGenerationRequestSchema in @aivoya/contracts), not on ad-hoc
+ * uploads — uploading + parsing files belongs to the product-library flow, which the caller runs
+ * first. sourceFileIds are ProductFile ids, 1–2 of them, deduplicated.
+ */
+export interface ContentAssetGenerationSubmission {
+  readonly productId: string
+  readonly sourceFileIds: readonly string[]
+  readonly generationType: ContentAssetGenerationType
 }
 
 export interface ContentAssetWorkflowPort {
   start(
-    files: readonly File[],
+    submission: ContentAssetGenerationSubmission,
     idempotencyKey: string,
-    options?: Readonly<{
-      signal?: AbortSignal
-      onProgress?: (progress: ContentAssetWorkflowProgress) => void
-    }>,
+    options?: Readonly<{ signal?: AbortSignal }>,
   ): Promise<ContentAssetJob>
   resumePending(signal?: AbortSignal): Promise<ContentAssetJob | null>
   hasPendingIntent(): boolean
@@ -93,14 +98,35 @@ export class ContentAssetClientError extends Error {
   }
 }
 
+export function userFacingError(error: unknown): string {
+  if (error instanceof ContentAssetClientError) {
+    const messages: Record<string, string> = {
+      CONTENT_ASSET_API_NOT_CONFIGURED: '内容资产 API 未配置，请联系管理员',
+      CONTENT_ASSET_PRODUCT_REQUIRED: '请先选择产品',
+      CONTENT_ASSET_SOURCE_FILES_INVALID: '请选择 1–2 个资料文件',
+      CONTENT_ASSET_GENERATION_TYPE_INVALID: '请选择生成类型',
+      CONTENT_ASSET_PRODUCT_NOT_AVAILABLE: '产品不可用，请刷新后重试',
+      CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE: '所选资料文件不可用或尚未解析完成',
+      CONTENT_ASSET_REFERENCE_IMAGE_REQUIRED: '该生成类型需要至少一个图片资料文件',
+      CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED: '该产品还没有可用的产品知识，请先完成资料解析',
+      CONTENT_ASSET_GENERATION_TYPE_NOT_CONNECTED: '该生成类型暂未开通',
+      CONTENT_ASSET_WORKFLOW_UNAVAILABLE: '内容资产生成服务暂不可用',
+      CONTENT_ASSET_PENDING_SUBMISSION_EXISTS: '存在未完成的上次任务，请选择恢复或放弃后再开始',
+    }
+    return messages[error.code] ?? error.message
+  }
+  return error instanceof Error ? error.message : '操作失败，请重试'
+}
+
 interface BrowserPortOptions {
   readonly apiBaseUrl?: string
   readonly fetchImpl?: typeof fetch
   readonly storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 }
 
-const allowedImageTypes = new Set(['image/jpeg', 'image/png', 'image/webp'])
-const maxImageBytes = 15 * 1024 * 1024
+const generationTypes: readonly ContentAssetGenerationType[] = [
+  'PRODUCT_MANUAL', 'POSTER', 'FACTORY_TOUR', 'DIGITAL_HUMAN',
+]
 const pendingSubmissionStorageKey = 'aivoya.content-asset.pending-submission'
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 
@@ -108,10 +134,16 @@ export function createBrowserContentAssetWorkflowPort(
   options: BrowserPortOptions = {},
 ): ContentAssetWorkflowPort {
   const fetchImpl = options.fetchImpl ?? fetch
-  // Default to a relative /api/v1 base so the SPA reaches the canonical content-assets API
-  // via the Vite dev proxy (see createAuthProxyConfig), while leads/campaigns keep an empty
-  // base pointing at the web embedded server. An explicit VITE_API_BASE_URL still wins.
-  const apiBaseUrl = normalizeApiBaseUrl(options.apiBaseUrl ?? import.meta.env.VITE_API_BASE_URL) || '/api/v1'
+  // An explicit options.apiBaseUrl (including "" / whitespace) is the caller stating the base
+  // outright — normalize it but never paper over a blank value, so a caller that means "not
+  // configured" gets requireApiBaseUrl's CONTENT_ASSET_API_NOT_CONFIGURED instead of silently
+  // falling back. Only when the caller omits the option do we read VITE_API_BASE_URL and, if
+  // that's also blank, default to a relative /api/v1 so the SPA reaches the canonical
+  // content-assets API via the Vite dev proxy (see createAuthProxyConfig), while leads/campaigns
+  // keep an empty base pointing at the web embedded server.
+  const apiBaseUrl = options.apiBaseUrl !== undefined
+    ? normalizeApiBaseUrl(options.apiBaseUrl)
+    : normalizeApiBaseUrl(import.meta.env.VITE_API_BASE_URL) || '/api/v1'
   const storage = options.storage ?? (typeof localStorage === 'undefined' ? undefined : localStorage)
 
   const requireApiBaseUrl = (): string => {
@@ -120,8 +152,8 @@ export function createBrowserContentAssetWorkflowPort(
   }
 
   return {
-    async start(files, idempotencyKey, requestOptions = {}) {
-      validateFiles(files)
+    async start(submission, idempotencyKey, requestOptions = {}) {
+      validateSubmission(submission)
       const baseUrl = requireApiBaseUrl()
       const operationKey = idempotencyKey.trim()
       if (!operationKey) throw new ContentAssetClientError('IDEMPOTENCY_KEY_REQUIRED')
@@ -132,27 +164,14 @@ export function createBrowserContentAssetWorkflowPort(
         }
         return submitJob(baseUrl, fetchImpl, pending, requestOptions.signal)
       }
-      const sourceUploadIds: string[] = []
-      requestOptions.onProgress?.({ stage: 'UPLOADING', completedFiles: 0, totalFiles: files.length })
-
-      for (const [index, file] of files.entries()) {
-        const uploadId = await uploadFile(baseUrl, fetchImpl, file, `${operationKey}:upload:${index}`, requestOptions.signal)
-        sourceUploadIds.push(uploadId)
-        requestOptions.onProgress?.({
-          stage: 'UPLOADING',
-          completedFiles: sourceUploadIds.length,
-          totalFiles: files.length,
-        })
+      const next: PendingSubmission = {
+        operationKey,
+        productId: submission.productId,
+        sourceFileIds: [...submission.sourceFileIds],
+        generationType: submission.generationType,
       }
-
-      requestOptions.onProgress?.({
-        stage: 'CREATING_JOB',
-        completedFiles: files.length,
-        totalFiles: files.length,
-      })
-      const submission = { operationKey, sourceUploadIds }
-      writePendingSubmission(storage, submission)
-      return submitJob(baseUrl, fetchImpl, submission, requestOptions.signal)
+      writePendingSubmission(storage, next)
+      return submitJob(baseUrl, fetchImpl, next, requestOptions.signal)
     },
 
     async resumePending(signal) {
@@ -189,7 +208,9 @@ export function createBrowserContentAssetWorkflowPort(
 
 interface PendingSubmission {
   readonly operationKey: string
-  readonly sourceUploadIds: readonly string[]
+  readonly productId: string
+  readonly sourceFileIds: readonly string[]
+  readonly generationType: ContentAssetGenerationType
 }
 
 async function submitJob(
@@ -198,11 +219,15 @@ async function submitJob(
   submission: PendingSubmission,
   signal: AbortSignal | undefined,
 ): Promise<ContentAssetJob> {
-  const value = await apiJson(fetchImpl, `${baseUrl}/content-assets/jobs`, {
+  const value = await apiJson(fetchImpl, `${baseUrl}/content-assets/generations`, {
     method: 'POST',
     credentials: 'include',
     headers: jsonHeaders(submission.operationKey),
-    body: JSON.stringify({ sourceUploadIds: submission.sourceUploadIds }),
+    body: JSON.stringify({
+      productId: submission.productId,
+      sourceFileIds: submission.sourceFileIds,
+      generationType: submission.generationType,
+    }),
     signal,
   })
   return parseContentAssetJob(value)
@@ -213,28 +238,36 @@ function writePendingSubmission(
   submission: PendingSubmission,
 ): void {
   storage?.setItem(pendingSubmissionStorageKey, JSON.stringify({
-    version: 1,
+    version: 2,
     operationKey: submission.operationKey,
-    sourceUploadIds: submission.sourceUploadIds,
+    productId: submission.productId,
+    sourceFileIds: submission.sourceFileIds,
+    generationType: submission.generationType,
   }))
 }
 
+// version 1 entries (the retired upload-based flow, sourceUploadIds) are deliberately
+// dropped here: their ids mean nothing to POST /content-assets/generations.
 function readPendingSubmission(storage: BrowserPortOptions['storage']): PendingSubmission | null {
   const raw = storage?.getItem(pendingSubmissionStorageKey)
   if (!raw) return null
   try {
     const value = JSON.parse(raw) as Record<string, unknown>
-    if (value.version !== 1 || typeof value.operationKey !== 'string'
+    if (value.version !== 2 || typeof value.operationKey !== 'string'
       || value.operationKey.trim().length < 1 || value.operationKey.length > 255
-      || !Array.isArray(value.sourceUploadIds)
-      || value.sourceUploadIds.length < 1 || value.sourceUploadIds.length > 8
-      || value.sourceUploadIds.some((id) => typeof id !== 'string' || !uuidPattern.test(id))
-      || new Set(value.sourceUploadIds).size !== value.sourceUploadIds.length) {
+      || typeof value.productId !== 'string' || !uuidPattern.test(value.productId)
+      || !isGenerationType(value.generationType)
+      || !Array.isArray(value.sourceFileIds)
+      || value.sourceFileIds.length < 1 || value.sourceFileIds.length > 2
+      || value.sourceFileIds.some((id) => typeof id !== 'string' || !uuidPattern.test(id))
+      || new Set(value.sourceFileIds).size !== value.sourceFileIds.length) {
       throw new Error('invalid pending submission')
     }
     return {
       operationKey: value.operationKey,
-      sourceUploadIds: value.sourceUploadIds as string[],
+      productId: value.productId,
+      sourceFileIds: value.sourceFileIds as string[],
+      generationType: value.generationType,
     }
   } catch {
     storage?.removeItem(pendingSubmissionStorageKey)
@@ -249,72 +282,6 @@ export function mapContentAssetJobPresentation(
   if (status === 'DEAD' || status === 'CANCELLED' || status === 'BLOCKED') return 'FAILED'
   if (status === 'RUNNING') return 'RUNNING'
   return 'QUEUED'
-}
-
-async function uploadFile(
-  baseUrl: string,
-  fetchImpl: typeof fetch,
-  file: File,
-  idempotencyKey: string,
-  signal: AbortSignal | undefined,
-): Promise<string> {
-  const created = asRecord(await apiJson(fetchImpl, `${baseUrl}/content-assets/uploads`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: jsonHeaders(idempotencyKey),
-    body: JSON.stringify({
-      originalName: file.name,
-      declaredMimeType: file.type,
-      size: String(file.size),
-    }),
-    signal,
-  }))
-  const uploadId = requiredString(created.uploadId)
-  const partSize = positiveSafeInteger(created.partSize)
-  const partCount = positiveSafeInteger(created.partCount)
-  const partNumbers = Array.from({ length: partCount }, (_, index) => index + 1)
-  const signed = asRecord(await apiJson(fetchImpl, `${baseUrl}/content-assets/uploads/${encodeURIComponent(uploadId)}/parts`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: jsonHeaders(),
-    body: JSON.stringify({ partNumbers }),
-    signal,
-  }))
-  if (!Array.isArray(signed.parts) || signed.parts.length !== partCount) {
-    throw new ContentAssetClientError('UPLOAD_RESPONSE_INVALID')
-  }
-
-  const completedParts: Array<{ partNumber: number; etag: string }> = []
-  for (const rawPart of signed.parts) {
-    const part = asRecord(rawPart)
-    const partNumber = positiveSafeInteger(part.partNumber)
-    const url = requiredString(part.url)
-    const start = (partNumber - 1) * partSize
-    const uploadResponse = await fetchImpl(url, {
-      method: 'PUT',
-      credentials: 'omit',
-      headers: { 'Content-Type': file.type },
-      body: file.slice(start, Math.min(start + partSize, file.size)),
-      signal,
-    })
-    if (!uploadResponse.ok) throw await responseError(uploadResponse)
-    const etag = uploadResponse.headers.get('etag')
-    if (!etag) throw new ContentAssetClientError('UPLOAD_ETAG_MISSING')
-    completedParts.push({ partNumber, etag })
-  }
-  completedParts.sort((left, right) => left.partNumber - right.partNumber)
-
-  const completed = asRecord(await apiJson(fetchImpl, `${baseUrl}/content-assets/uploads/${encodeURIComponent(uploadId)}/complete`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: jsonHeaders(`${idempotencyKey}:complete`),
-    body: JSON.stringify({ parts: completedParts }),
-    signal,
-  }))
-  if (completed.status !== 'COMPLETED' || completed.id !== uploadId) {
-    throw new ContentAssetClientError('UPLOAD_NOT_COMPLETED')
-  }
-  return uploadId
 }
 
 async function apiJson(fetchImpl: typeof fetch, url: string, init: RequestInit): Promise<unknown> {
@@ -344,18 +311,23 @@ async function responseError(response: Response): Promise<ContentAssetClientErro
   )
 }
 
-function validateFiles(files: readonly File[]): void {
-  if (files.length < 1 || files.length > 8) {
-    throw new ContentAssetClientError('CONTENT_ASSET_IMAGE_COUNT_INVALID')
+function validateSubmission(submission: ContentAssetGenerationSubmission): void {
+  if (!uuidPattern.test(submission.productId)) {
+    throw new ContentAssetClientError('CONTENT_ASSET_PRODUCT_REQUIRED')
   }
-  for (const file of files) {
-    if (!allowedImageTypes.has(file.type)) {
-      throw new ContentAssetClientError('CONTENT_ASSET_IMAGE_TYPE_UNSUPPORTED')
-    }
-    if (file.size < 1 || file.size > maxImageBytes) {
-      throw new ContentAssetClientError('CONTENT_ASSET_IMAGE_SIZE_INVALID')
-    }
+  if (!isGenerationType(submission.generationType)) {
+    throw new ContentAssetClientError('CONTENT_ASSET_GENERATION_TYPE_INVALID')
   }
+  const ids = submission.sourceFileIds
+  if (ids.length < 1 || ids.length > 2
+    || ids.some((id) => !uuidPattern.test(id))
+    || new Set(ids).size !== ids.length) {
+    throw new ContentAssetClientError('CONTENT_ASSET_SOURCE_FILES_INVALID')
+  }
+}
+
+function isGenerationType(value: unknown): value is ContentAssetGenerationType {
+  return typeof value === 'string' && (generationTypes as readonly string[]).includes(value)
 }
 
 function parseContentAssetJob(value: unknown): ContentAssetJob {
@@ -431,14 +403,6 @@ function requiredIntegerString(value: unknown): string {
   const string = requiredString(value)
   if (!/^[1-9]\d*$/u.test(string)) throw new ContentAssetClientError('API_RESPONSE_INVALID')
   return string
-}
-
-function positiveSafeInteger(value: unknown): number {
-  const number = typeof value === 'string' ? Number(value) : value
-  if (!Number.isSafeInteger(number) || (number as number) < 1) {
-    throw new ContentAssetClientError('API_RESPONSE_INVALID')
-  }
-  return number as number
 }
 
 function boundedProgress(value: unknown): number {

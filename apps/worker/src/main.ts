@@ -79,6 +79,8 @@ import { JobReconciler } from './reconciler/job-reconciler.js'
 import { JobRunner } from './processors/job-runner.js'
 import { createProcessorRegistry } from './processors/processor-registry.js'
 import { createContentAssetWorkflowProcessor } from './content-assets/runtime/index.js'
+import { createFixedContentAssetObjectStore } from './content-assets/fixed/index.js'
+import { FixedContentAssetProcessor } from './processors/fixed-content-asset.processor.js'
 import { createFindCustomersRuntime } from './processors/find-customers-runtime.js'
 import { ProductParseProcessor } from './processors/product-parse.processor.js'
 import { TextGenerationProcessor } from './processors/text-generation.processor.js'
@@ -256,15 +258,33 @@ await runWorkerStartupBoundary(async () => {
   const contentAssetWorkflow = config.storage.enabled
     ? createContentAssetWorkflowProcessor(config)
     : undefined
+  // FACTORY_TOUR/DIGITAL_HUMAN never call a paid provider or need the LLM — only object storage,
+  // wired the same way contentAssetWorkflow is above.
+  const fixedContentAsset = config.storage.enabled
+    ? new FixedContentAssetProcessor({ objects: createFixedContentAssetObjectStore(config) })
+    : undefined
+  // Shared by JobRunner below for the content-asset job types' outer GenerationRecord RUNNING
+  // transition; wired unconditionally because contentAssetWorkflow/fixedContentAsset only depend
+  // on config.storage.enabled, not on llm being configured.
+  const generationStore = new GenerationStore(new JobStore(new OutboxStore({
+    batchSize: config.reliability.outboxBatchSize,
+    leaseMs: config.reliability.outboxLeaseMs,
+    maxAttempts: config.reliability.outboxMaxAttempts,
+    maxAgeMs: config.reliability.outboxMaxAgeHours * 60 * 60 * 1_000,
+    maxDelayMs: config.reliability.outboxMaxDelayMs,
+  }), new EventStore()))
   const runner = new JobRunner(
     createProcessorRegistry(config.appEnv, {
       ...(productParseRuntime ? { productParse: productParseRuntime.processor } : {}),
       ...(textGeneration ? { textGeneration } : {}),
       ...(contentAssetWorkflow ? { contentAssetWorkflow: contentAssetWorkflow.processor } : {}),
+      ...(fixedContentAsset ? { fixedContentAsset } : {}),
       ...(findCustomersRuntime ? { findCustomers: findCustomersRuntime.processor } : {}),
     }),
     config.reliability,
     new QuotaService(),
+    {},
+    generationStore,
   )
   const queueResource = {
     start: async () => undefined,

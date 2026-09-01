@@ -257,9 +257,43 @@ describe('Content 产品文件夹视图（集成）', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: '产品内容套装' }))
 
     expect(await screen.findByRole('dialog')).toBeTruthy()
-    expect(screen.getByRole('heading', { name: '产品内容套装' })).toBeTruthy()
-    expect(screen.getByLabelText('上传产品图片')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '生成内容资产' })).toBeTruthy()
+    expect(screen.getByLabelText('产品')).toBeTruthy()
     expect(screen.queryByText(/prompt|模型|参数/iu)).toBeNull()
+  })
+
+  it('AI 生成菜单不再显示与真实生成流重叠的旧条目', async () => {
+    await renderContent()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: /AI 生成内容/u }), {
+      button: 0,
+      ctrlKey: false,
+    })
+
+    expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+      '产品内容套装',
+      '产品手册',
+      '英文海报',
+      '工厂巡礼',
+      '数字人讲解',
+      '营销文案',
+      '产品图',
+      '视频脚本',
+    ])
+  })
+
+  it('从 AI 生成菜单直达「数字人讲解」，对应生成类型已预选', async () => {
+    await renderContent()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: /AI 生成内容/u }), {
+      button: 0,
+      ctrlKey: false,
+    })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '数字人讲解' }))
+
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+    const radio = screen.getByRole('radio', { name: /数字人讲解/ })
+    expect((radio as HTMLInputElement).checked).toBe(true)
   })
 })
 

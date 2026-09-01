@@ -24,7 +24,7 @@ const pngBytes = Buffer.from(
 )
 
 type Permission = 'content.manage' | 'product.manage'
-type Identity = Readonly<{ tenantId: string; cookie: string }>
+type Identity = Readonly<{ tenantId: string; actorId: string; cookie: string }>
 
 class StorageFake implements ObjectStorageProvider {
   readonly objects = new Map<string, Uint8Array>()
@@ -140,11 +140,16 @@ describe('content asset AppModule permission and tenant boundaries', () => {
       .expect(200)
       .expect(({ body }) => expect(body).toMatchObject({ status: 'COMPLETED' }))
 
+    const generationInput = await seedGenerationInput(contentOnly)
     await request(app.getHttpServer())
-      .post('/api/v1/content-assets/jobs')
+      .post('/api/v1/content-assets/generations')
       .set('Cookie', contentOnly.cookie)
       .set('Idempotency-Key', 'content-workflow')
-      .send({ sourceUploadIds: [created.body.uploadId] })
+      .send({
+        productId: generationInput.productId,
+        sourceFileIds: [generationInput.sourceFileId],
+        generationType: 'POSTER',
+      })
       .expect(202)
   })
 
@@ -180,11 +185,16 @@ describe('content asset AppModule permission and tenant boundaries', () => {
   it('filters internal artifacts, permits five public outputs, and keeps jobs tenant isolated', async () => {
     const owner = await seedIdentity(['content.manage'])
     const outsider = await seedIdentity(['content.manage'])
+    const generationInput = await seedGenerationInput(owner)
     const created = await request(app.getHttpServer())
-      .post('/api/v1/content-assets/jobs')
+      .post('/api/v1/content-assets/generations')
       .set('Cookie', owner.cookie)
       .set('Idempotency-Key', 'complete-output-fixture')
-      .send({ sourceUploadIds: ['55555555-5555-4555-8555-555555555555'] })
+      .send({
+        productId: generationInput.productId,
+        sourceFileIds: [generationInput.sourceFileId],
+        generationType: 'POSTER',
+      })
       .expect(202)
 
     const ids = {
@@ -269,8 +279,11 @@ describe('content asset AppModule permission and tenant boundaries', () => {
           displayName: 'Content Assets User',
         } })
     const membership = await admin.membership.create({ data: { tenantId, userId: user.id } })
+    // Role.key is VarChar(64); label is itself a UUID on the seedIdentity path, so the
+    // full `content-assets-<label>-<uuid>` form overflows. Uniqueness only has to hold
+    // within the tenant, which a truncated pair already gives.
     const role = await admin.role.create({ data: {
-      tenantId, key: `content-assets-${label}-${suffix}`, name: 'Content Assets Role',
+      tenantId, key: `ca-${label.slice(0, 12)}-${suffix.slice(0, 12)}`, name: 'Content Assets Role',
     } })
     for (const permission of ['content.manage', 'product.manage'] as const) {
       await admin.permission.upsert({ where: { key: permission }, update: {}, create: {
@@ -286,7 +299,52 @@ describe('content asset AppModule permission and tenant boundaries', () => {
     const session = await app.get(SessionService).issue({
       userId: user.id, tenantId, membershipId: membership.id, remember: false,
     })
-    return { tenantId, cookie: `aivoya_session=${session.token}` }
+    return { tenantId, actorId: user.id, cookie: `aivoya_session=${session.token}` }
+  }
+
+  /**
+   * POST /content-assets/generations validates Product → ProductFile → grounded
+   * KnowledgeVersion (reached via KnowledgeEvidence) inside one transaction — see
+   * production-content-asset-workflow.ts createJob. This suite overrides
+   * CONTENT_ASSET_WORKFLOW_PORT with InMemoryContentAssetWorkflow (needed so
+   * workflow.complete() can inject fake artifacts below without a real generation
+   * pipeline), so that DB validation isn't exercised through these HTTP calls today.
+   * The fixture still seeds a real, consistent chain rather than opaque UUIDs so the
+   * request body matches the public contract regardless of which port is wired up.
+   */
+  async function seedGenerationInput(owner: Identity): Promise<{ productId: string; sourceFileId: string }> {
+    const product = await admin.product.create({ data: {
+      tenantId: owner.tenantId, name: `Content Asset Product ${randomUUID()}`, status: 'ACTIVE',
+      createdById: owner.actorId, updatedById: owner.actorId,
+    } })
+    const upload = await admin.fileUpload.create({ data: {
+      tenantId: owner.tenantId, purpose: 'CONTENT_ASSET_WORKFLOW', providerKey: 's3',
+      providerUploadId: randomUUID(), objectKey: `tenants/${owner.tenantId}/uploads/${randomUUID()}/front.png`,
+      originalName: 'front.png', declaredMimeType: 'image/png', declaredSize: BigInt(pngBytes.byteLength),
+      detectedMimeType: 'image/png', verifiedSize: BigInt(pngBytes.byteLength), sha256: 'a'.repeat(64),
+      status: 'COMPLETED', partSize: 5_242_880n, partCount: 1,
+      expiresAt: new Date(Date.now() + 60_000), completedAt: new Date(), createdById: owner.actorId,
+    } })
+    const file = await admin.productFile.create({ data: {
+      tenantId: owner.tenantId, productId: product.id, uploadId: upload.id, objectKey: upload.objectKey,
+      originalName: 'front.png', mimeType: 'image/png', size: BigInt(pngBytes.byteLength), sha256: 'a'.repeat(64),
+      kind: 'IMAGE', status: 'PARSED', createdById: owner.actorId,
+    } })
+    const entry = await admin.knowledgeEntry.create({ data: {
+      tenantId: owner.tenantId, productId: product.id, dimension: 'FACTS', status: 'ACTIVE',
+      currentVersionNumber: 1, createdById: owner.actorId, updatedById: owner.actorId,
+    } })
+    const version = await admin.knowledgeVersion.create({ data: {
+      tenantId: owner.tenantId, entryId: entry.id, versionNumber: 1, title: 'Grounded fact',
+      body: 'Fact grounded in the uploaded product image for content asset generation.',
+      confidence: 90, origin: 'AI_EXTRACTED', createdById: owner.actorId,
+    } })
+    await admin.knowledgeEvidence.create({ data: {
+      tenantId: owner.tenantId, knowledgeVersionId: version.id, productFileId: file.id,
+      locatorType: 'WHOLE_FILE', excerpt: 'Product image evidence', excerptSha256: 'b'.repeat(64),
+      confidence: 90,
+    } })
+    return { productId: product.id, sourceFileId: file.id }
   }
 })
 

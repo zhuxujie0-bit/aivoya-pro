@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, FileDown, FileText, ImageIcon, Loader2, RotateCcw, Upload } from 'lucide-react'
+import { AlertCircle, FileDown, FileText, Loader2, RotateCcw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -11,13 +11,16 @@ import {
 } from '@/components/ui/dialog'
 import { Progress } from '@/components/ui/progress'
 import {
-  ContentAssetClientError,
   createBrowserContentAssetWorkflowPort,
   mapContentAssetJobPresentation,
   type ContentAssetArtifact,
+  type ContentAssetGenerationType,
   type ContentAssetJob,
   type ContentAssetWorkflowPort,
+  userFacingError,
 } from '@/lib/content-assets/client'
+import { listProductFiles, listProducts, type ProductFileView, type ProductView } from '@/lib/products/client'
+import { generationTypeOptions } from './content-asset-generation-types'
 import { cn } from '@/lib/utils'
 
 const activeJobStorageKey = 'aivoya.content-asset.active-job'
@@ -29,6 +32,8 @@ interface ContentAssetWorkflowDialogProps {
   readonly onOpenChange: (open: boolean) => void
   readonly port?: ContentAssetWorkflowPort
   readonly pollIntervalMs?: number
+  /** Preselects a generation type when the dialog opens (e.g. a direct "工厂巡礼" menu entry). */
+  readonly initialGenerationType?: ContentAssetGenerationType
 }
 
 export function ContentAssetWorkflowDialog({
@@ -36,10 +41,15 @@ export function ContentAssetWorkflowDialog({
   onOpenChange,
   port = defaultPort,
   pollIntervalMs = 2_000,
+  initialGenerationType,
 }: ContentAssetWorkflowDialogProps) {
-  const [files, setFiles] = useState<readonly File[]>([])
+  const [products, setProducts] = useState<readonly ProductView[]>([])
+  const [productId, setProductId] = useState('')
+  const [productFiles, setProductFiles] = useState<readonly ProductFileView[]>([])
+  const [filesLoading, setFilesLoading] = useState(false)
+  const [selectedFileIds, setSelectedFileIds] = useState<readonly string[]>([])
+  const [generationType, setGenerationType] = useState<ContentAssetGenerationType>('PRODUCT_MANUAL')
   const [job, setJob] = useState<ContentAssetJob | null>(null)
-  const [uploadProgress, setUploadProgress] = useState('')
   const [errorMessage, setErrorMessage] = useState('')
   const [restored, setRestored] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -48,10 +58,70 @@ export function ContentAssetWorkflowDialog({
   const mountedRef = useRef(true)
   const presentation = job ? mapContentAssetJobPresentation(job.status) : undefined
   const activeJobId = job?.jobId
+  const parsedFiles = useMemo(
+    () => productFiles.filter(({ status }) => status === 'PARSED'),
+    [productFiles],
+  )
 
   useEffect(() => () => {
     mountedRef.current = false
   }, [])
+
+  const wasOpenRef = useRef(false)
+  // Re-applies the caller's chosen entry type on every closed->open transition (not just at
+  // mount), since the caller may pick a different menu item the next time it opens the dialog.
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      window.localStorage.removeItem(activeOperationStorageKey)
+      setGenerationType(initialGenerationType ?? 'PRODUCT_MANUAL')
+    }
+    wasOpenRef.current = open
+  }, [open, initialGenerationType])
+
+  // The generation request is anchored on a product and its PARSED files, so opening the
+  // dialog loads the product list, and picking a product loads its files.
+  useEffect(() => {
+    if (!open || job) return
+    let cancelled = false
+    listProducts()
+      .then((page) => {
+        if (!cancelled && mountedRef.current) setProducts(page.items)
+      })
+      .catch((error: unknown) => {
+        if (cancelled || !mountedRef.current) return
+        console.error('[content-assets] product list loading failed', error)
+        setErrorMessage('产品列表加载失败，请稍后重试')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [job, open])
+
+  useEffect(() => {
+    if (!open || !productId) {
+      setProductFiles([])
+      setSelectedFileIds([])
+      return
+    }
+    let cancelled = false
+    setFilesLoading(true)
+    setSelectedFileIds([])
+    listProductFiles(productId)
+      .then((page) => {
+        if (!cancelled && mountedRef.current) setProductFiles(page.items)
+      })
+      .catch((error: unknown) => {
+        if (cancelled || !mountedRef.current) return
+        console.error('[content-assets] product file list loading failed', error)
+        setErrorMessage('资料文件列表加载失败，请稍后重试')
+      })
+      .finally(() => {
+        if (!cancelled && mountedRef.current) setFilesLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, productId])
 
   const loadJob = useCallback(async (
     jobId: string,
@@ -133,7 +203,7 @@ export function ContentAssetWorkflowDialog({
   }, [activeJobId, open, pollIntervalMs, port, presentation])
 
   const start = async () => {
-    if (files.length < 1) return
+    if (!productId || selectedFileIds.length < 1) return
     setLoading(true)
     setErrorMessage('')
     setRestored(false)
@@ -141,16 +211,12 @@ export function ContentAssetWorkflowDialog({
     try {
       const idempotencyKey = window.localStorage.getItem(activeOperationStorageKey) ?? operationId()
       window.localStorage.setItem(activeOperationStorageKey, idempotencyKey)
-      const created = await port.start(files, idempotencyKey, {
-        onProgress: ({ stage, completedFiles, totalFiles }) => {
-          setUploadProgress(stage === 'UPLOADING'
-            ? `正在上传 ${completedFiles} / ${totalFiles}`
-            : '正在创建生成任务')
-        },
-      })
+      const created = await port.start(
+        { productId, sourceFileIds: selectedFileIds, generationType },
+        idempotencyKey,
+      )
       window.localStorage.setItem(activeJobStorageKey, created.jobId)
       setJob(created)
-      setUploadProgress(`正在上传 ${files.length} / ${files.length}`)
     } catch (error) {
       setErrorMessage(userFacingError(error))
       setPendingRecoveryFailed(port.hasPendingIntent())
@@ -159,16 +225,17 @@ export function ContentAssetWorkflowDialog({
     }
   }
 
-  const chooseFiles = (nextFiles: FileList | null) => {
-    const selected = nextFiles ? Array.from(nextFiles) : []
+  const toggleFile = (fileId: string) => {
     window.localStorage.removeItem(activeOperationStorageKey)
-    if (selected.length > 8) {
-      setFiles([])
-      setErrorMessage('一次最多上传 8 张图片')
-      return
-    }
-    setFiles(selected)
     setErrorMessage('')
+    setSelectedFileIds((previous) => {
+      if (previous.includes(fileId)) return previous.filter((id) => id !== fileId)
+      if (previous.length >= 2) {
+        setErrorMessage('最多选择 2 个资料文件')
+        return previous
+      }
+      return [...previous, fileId]
+    })
   }
 
   const reset = () => {
@@ -176,9 +243,11 @@ export function ContentAssetWorkflowDialog({
     window.localStorage.removeItem(activeOperationStorageKey)
     port.clearPendingIntent()
     restoringRef.current = false
-    setFiles([])
+    setProductId('')
+    setProductFiles([])
+    setSelectedFileIds([])
+    setGenerationType('PRODUCT_MANUAL')
     setJob(null)
-    setUploadProgress('')
     setErrorMessage('')
     setRestored(false)
     setLoading(false)
@@ -186,7 +255,12 @@ export function ContentAssetWorkflowDialog({
   }
 
   const outputs = useMemo(() => groupOutputs(job?.artifacts ?? []), [job?.artifacts])
-  const missingPdf = presentation === 'COMPLETED'
+  // "missing PDF" only makes sense for the brochure pipeline, whose jobs always carry
+  // checkpoints/artifacts. Fixed-generation jobs (FACTORY_TOUR / DIGITAL_HUMAN) complete with
+  // both empty — their output is a ContentAsset, not job artifacts — so no PDF is "missing".
+  const isBrochureJob = (job?.checkpoints.length ?? 0) > 0
+    || outputs.png.length > 0 || outputs.html.length > 0 || outputs.pdf.length > 0
+  const missingPdf = presentation === 'COMPLETED' && isBrochureJob
     ? missingPdfLabel(outputs.pdf)
     : ''
 
@@ -194,52 +268,111 @@ export function ContentAssetWorkflowDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-4xl">
         <DialogHeader>
-          <DialogTitle>产品内容套装</DialogTitle>
+          <DialogTitle>生成内容资产</DialogTitle>
           <DialogDescription>
-            上传 1–8 张产品图，系统将自动生成产品图、中英文网页与 PDF。
+            选择产品与已解析的资料文件，系统将生成对应的内容资产。
           </DialogDescription>
         </DialogHeader>
 
         {!job ? (
           <section className="space-y-4">
-            <label className="flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-sand-300 bg-sand-50 px-6 py-8 text-center transition-colors hover:border-pine-500 hover:bg-pine-50/50">
-              <Upload className="mb-3 text-pine-700" size={24} />
-              <span className="font-medium text-sand-900">上传产品图片</span>
-              <span className="mt-1 text-caption text-sand-500">JPEG、PNG 或 WebP，每张不超过 15MB</span>
-              <input
-                aria-label="上传产品图片"
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                multiple
-                className="sr-only"
+            <div>
+              <label htmlFor="content-asset-product" className="mb-1.5 block text-body-sm font-medium text-sand-900">
+                产品
+              </label>
+              <select
+                id="content-asset-product"
+                className="w-full rounded-md border border-sand-300 bg-white px-3 py-2 text-body-sm text-sand-900"
+                value={productId}
                 disabled={loading}
-                onChange={(event) => chooseFiles(event.currentTarget.files)}
-              />
-            </label>
+                onChange={(event) => {
+                  window.localStorage.removeItem(activeOperationStorageKey)
+                  setProductId(event.currentTarget.value)
+                  setErrorMessage('')
+                }}
+              >
+                <option value="">选择产品…</option>
+                {products.map((product) => (
+                  <option key={product.id} value={product.id}>{product.name}</option>
+                ))}
+              </select>
+              {products.length === 0 && (
+                <p className="mt-1.5 text-caption text-sand-500">暂无产品，请先在产品资料库创建产品并上传资料</p>
+              )}
+            </div>
 
-            {files.length > 0 && (
+            {productId && (
               <div className="rounded-lg border border-sand-200 bg-white p-3">
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="text-body-sm font-medium text-sand-900">已选 {files.length} / 8 张</span>
-                  <button type="button" className="text-caption text-pine-700 hover:underline" onClick={() => setFiles([])}>
-                    清空
-                  </button>
+                  <span className="text-body-sm font-medium text-sand-900">
+                    资料文件（选 1–2 个，已选 {selectedFileIds.length}）
+                  </span>
+                  {filesLoading && <Loader2 size={14} className="animate-spin text-sand-400" />}
                 </div>
+                {!filesLoading && parsedFiles.length === 0 && (
+                  <p className="text-body-sm text-sand-500">该产品还没有解析完成的资料文件，请先在产品资料库上传并解析</p>
+                )}
                 <ul className="grid gap-2 sm:grid-cols-2">
-                  {files.map((file, index) => (
-                    <li key={`${file.name}:${file.size}:${index}`} className="flex items-center gap-2 rounded-md bg-sand-50 px-3 py-2 text-body-sm text-sand-700">
-                      <ImageIcon size={14} className="shrink-0 text-sand-400" />
-                      <span className="truncate">{file.name}</span>
+                  {parsedFiles.map((file) => (
+                    <li key={file.id}>
+                      <label className={cn(
+                        'flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-body-sm transition-colors',
+                        selectedFileIds.includes(file.id)
+                          ? 'border-pine-500 bg-pine-50 text-pine-900'
+                          : 'border-sand-200 bg-sand-50 text-sand-700 hover:border-pine-300',
+                      )}>
+                        <input
+                          type="checkbox"
+                          className="sr-only"
+                          checked={selectedFileIds.includes(file.id)}
+                          disabled={loading}
+                          onChange={() => toggleFile(file.id)}
+                        />
+                        <FileText size={14} className="shrink-0 text-sand-400" />
+                        <span className="truncate">{file.originalName}</span>
+                      </label>
                     </li>
                   ))}
                 </ul>
               </div>
             )}
 
-            {uploadProgress && <p className="text-body-sm text-pine-700">{uploadProgress}</p>}
+            <fieldset>
+              <legend className="mb-1.5 text-body-sm font-medium text-sand-900">生成类型</legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {generationTypeOptions.map((option) => (
+                  <label
+                    key={option.value}
+                    className={cn(
+                      'flex cursor-pointer flex-col rounded-md border px-3 py-2 transition-colors',
+                      generationType === option.value
+                        ? 'border-pine-500 bg-pine-50'
+                        : 'border-sand-200 bg-white hover:border-pine-300',
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="content-asset-generation-type"
+                      value={option.value}
+                      className="sr-only"
+                      checked={generationType === option.value}
+                      disabled={loading}
+                      onChange={() => {
+                        window.localStorage.removeItem(activeOperationStorageKey)
+                        setGenerationType(option.value)
+                        setErrorMessage('')
+                      }}
+                    />
+                    <span className="text-body-sm font-medium text-sand-900">{option.label}</span>
+                    <span className="text-caption text-sand-500">{option.description}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+
             <Button
               className="w-full bg-pine-800 text-white hover:bg-pine-700"
-              disabled={files.length < 1 || loading}
+              disabled={!productId || selectedFileIds.length < 1 || loading}
               onClick={() => void start()}
             >
               {loading ? <Loader2 size={15} className="mr-2 animate-spin" /> : null}
@@ -269,9 +402,6 @@ export function ContentAssetWorkflowDialog({
                 </span>
               </div>
               {presentation !== 'FAILED' && <Progress value={job.progress} className="h-2" />}
-              {uploadProgress && presentation === 'QUEUED' && (
-                <p className="mt-2 text-caption text-sand-500">{uploadProgress}</p>
-              )}
               {(presentation === 'QUEUED' || presentation === 'RUNNING') && (
                 <Button
                   variant="ghost"
@@ -287,6 +417,14 @@ export function ContentAssetWorkflowDialog({
                 <p className="text-body-sm text-red-700">{job.statusMessage || '生成失败，请重试'}</p>
               )}
             </div>
+
+            {presentation === 'COMPLETED' && !isBrochureJob && (
+              /* FACTORY_TOUR / DIGITAL_HUMAN: the produced video is materialized as a
+                 ContentAsset (no downloadable artifacts on the job), so point at the library. */
+              <p className="rounded-md border border-pine-200 bg-pine-50 px-3 py-2 text-body-sm text-pine-800">
+                已生成并存入内容资产库，关闭本窗口后在内容页查看
+              </p>
+            )}
 
             {presentation === 'COMPLETED' && (
               <div className="space-y-5">
@@ -415,18 +553,4 @@ function operationId(): string {
   return typeof crypto.randomUUID === 'function'
     ? `content-asset-${crypto.randomUUID()}`
     : `content-asset-${Date.now()}`
-}
-
-function userFacingError(error: unknown): string {
-  if (error instanceof ContentAssetClientError) {
-    const messages: Record<string, string> = {
-      CONTENT_ASSET_API_NOT_CONFIGURED: '内容资产 API 未配置，请联系管理员',
-      CONTENT_ASSET_IMAGE_COUNT_INVALID: '请选择 1–8 张产品图片',
-      CONTENT_ASSET_IMAGE_TYPE_UNSUPPORTED: '仅支持 JPEG、PNG 和 WebP 图片',
-      CONTENT_ASSET_IMAGE_SIZE_INVALID: '每张图片需小于 15MB 且不能为空',
-      CONTENT_ASSET_WORKFLOW_UNAVAILABLE: '内容资产生成服务暂不可用',
-    }
-    return messages[error.code] ?? error.message
-  }
-  return error instanceof Error ? error.message : '操作失败，请重试'
 }

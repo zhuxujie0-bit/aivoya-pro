@@ -5,6 +5,7 @@ import request from 'supertest'
 import { afterAll, beforeAll, describe, it, vi } from 'vitest'
 
 import { AuthenticatedRequestContextGuard } from '../auth/authenticated-request-context.guard.js'
+import { DesktopAccessTokenRepository } from '../auth/desktop/desktop-access-token.repository.js'
 import { PermissionGuard } from '../auth/permission.guard.js'
 import { SessionAuthGuard } from '../auth/session-auth.guard.js'
 import type { SessionPrincipal } from '../auth/session-principal.js'
@@ -46,6 +47,13 @@ describe('content asset upload real auth and permission guard chain', () => {
         PermissionGuard,
         { provide: SessionService, useValue: sessions },
         { provide: UploadsService, useValue: uploads },
+        // SessionAuthGuard also depends on DesktopAccessTokenRepository (normally supplied by
+        // AuthModule, which this handpicked provider list bypasses). Every request in this test
+        // authenticates via cookie session, so the desktop-token path is never exercised; a stub
+        // that fails loudly if it ever were called is enough, without touching the database.
+        { provide: DesktopAccessTokenRepository, useValue: {
+          resolve: async () => { throw new Error('unexpected desktop access token resolution') },
+        } },
       ],
     })
       .overrideGuard(TenantGuard).useValue({ canActivate: () => true })

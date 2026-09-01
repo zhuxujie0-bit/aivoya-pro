@@ -9,7 +9,7 @@ import {
   contentAssetWorkflowJobInputSchema,
   contentAssetWorkflowJobResultSchema,
   contentAssetWorkflowManifestSchema,
-  contentAssetWorkflowRequestSchema,
+  contentAssetGenerationRequestSchema,
   isContentAssetWorkflowTerminalStatus,
   validateContentAssetWorkflowManifestClosure,
   validateContentAssetWorkflowCheckpointProvenance,
@@ -18,20 +18,96 @@ import {
 } from './content-asset-workflow.js'
 
 const jobId = '11111111-1111-4111-8111-111111111111'
-const uploadA = '22222222-2222-4222-8222-222222222222'
-const uploadB = '33333333-3333-4333-8333-333333333333'
+const productId = '55555555-5555-4555-8555-555555555555'
+const sourceFileA = '22222222-2222-4222-8222-222222222222'
+const sourceFileB = '33333333-3333-4333-8333-333333333333'
+const sourceFileC = '44444444-4444-4444-8444-444444444444'
 const sha = (letter: string) => letter.repeat(64)
 
+const generationRequest = {
+  productId,
+  sourceFileIds: [sourceFileA, sourceFileB],
+  generationType: 'POSTER' as const,
+  parameters: {
+    locale: 'en-US',
+    targetMarket: 'United States',
+    aspectRatio: '4:5',
+    durationSeconds: 60,
+  },
+}
+
 describe('content asset workflow request', () => {
-  it('accepts one to eight unique upload references and rejects duplicate charging input', () => {
-    expect(contentAssetWorkflowRequestSchema.parse({ sourceUploadIds: [uploadA, uploadB] }))
-      .toEqual({ sourceUploadIds: [uploadA, uploadB] })
-    expect(contentAssetWorkflowRequestSchema.safeParse({ sourceUploadIds: [uploadA, uploadA] }).success)
-      .toBe(false)
-    expect(contentAssetWorkflowRequestSchema.safeParse({ sourceUploadIds: [] }).success).toBe(false)
-    expect(contentAssetWorkflowRequestSchema.safeParse({
-      sourceUploadIds: Array.from({ length: 9 }, (_, index) =>
-        `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`),
+  it.each(['POSTER', 'PRODUCT_MANUAL', 'FACTORY_TOUR', 'DIGITAL_HUMAN'] as const)(
+    'accepts the bounded public request for %s',
+    (generationType) => {
+      expect(contentAssetGenerationRequestSchema.parse({ ...generationRequest, generationType }))
+        .toEqual({ ...generationRequest, generationType })
+    },
+  )
+
+  it('requires exactly one or two unique source file references', () => {
+    expect(contentAssetGenerationRequestSchema.safeParse({
+      ...generationRequest,
+      sourceFileIds: [sourceFileA],
+    }).success).toBe(true)
+    for (const sourceFileIds of [
+      [],
+      [sourceFileA, sourceFileA],
+      [sourceFileA, sourceFileB, sourceFileC],
+    ]) {
+      expect(contentAssetGenerationRequestSchema.safeParse({
+        ...generationRequest,
+        sourceFileIds,
+      }).success).toBe(false)
+    }
+    expect(contentAssetGenerationRequestSchema.safeParse({
+      sourceUploadIds: [sourceFileA],
+      generationType: 'POSTER',
+    }).success).toBe(false)
+  })
+
+  it('bounds every optional public parameter and rejects arbitrary parameters', () => {
+    const invalidParameters = [
+      { locale: 'x' },
+      { locale: 'x'.repeat(36) },
+      { targetMarket: 'x'.repeat(65) },
+      { aspectRatio: 'auto' },
+      { aspectRatio: '12345:1' },
+      { durationSeconds: 0 },
+      { durationSeconds: 601 },
+      { durationSeconds: 1.5 },
+      { style: 'provider-specific' },
+    ]
+    for (const parameters of invalidParameters) {
+      expect(contentAssetGenerationRequestSchema.safeParse({
+        ...generationRequest,
+        parameters,
+      }).success).toBe(false)
+    }
+  })
+
+  it.each([
+    'tenantId',
+    'tenant',
+    'providerId',
+    'provider',
+    'modelId',
+    'model',
+    'prompt',
+    'executionMode',
+    'execution_mode',
+    'execution-mode',
+  ])('rejects the caller-controlled %s field at every request boundary', (field) => {
+    expect(contentAssetGenerationRequestSchema.safeParse({
+      ...generationRequest,
+      [field]: 'caller-controlled',
+    }).success).toBe(false)
+    expect(contentAssetGenerationRequestSchema.safeParse({
+      ...generationRequest,
+      parameters: {
+        ...generationRequest.parameters,
+        [field]: 'caller-controlled',
+      },
     }).success).toBe(false)
   })
 

@@ -15,7 +15,13 @@ import {
 import { ContentAssetsController } from './content-assets.controller.js'
 import { ContentAssetsService } from './content-assets.service.js'
 
+const productId = '44444444-4444-4444-8444-444444444444'
 const sourceId = '55555555-5555-4555-8555-555555555555'
+const generationRequest = {
+  productId,
+  sourceFileIds: [sourceId],
+  generationType: 'PRODUCT_MANUAL',
+}
 const auth: AuthContext = {
   actorId: '11111111-1111-4111-8111-111111111111',
   tenantId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -59,38 +65,38 @@ describe('content assets HTTP contract', () => {
 
   afterAll(async () => app?.close())
 
-  it('requires authentication and accepts only source upload ids, never browser tenant fields', async () => {
+  it('requires authentication and accepts product file ids without browser tenant fields', async () => {
     await request(app.getHttpServer())
-      .post('/api/v1/content-assets/jobs')
+      .post('/api/v1/content-assets/generations')
       .set('Idempotency-Key', 'unauthenticated')
-      .send({ sourceUploadIds: [sourceId] })
+      .send(generationRequest)
       .expect(403)
 
     await request(app.getHttpServer())
-      .post('/api/v1/content-assets/jobs')
+      .post('/api/v1/content-assets/generations')
       .set('x-test-auth', 'yes')
       .set('Idempotency-Key', 'tenant-in-body')
-      .send({ sourceUploadIds: [sourceId], tenantId: auth.tenantId })
+      .send({ ...generationRequest, tenantId: auth.tenantId })
       .expect(400)
       .expect(({ body }) => expect(body).toMatchObject({ code: 'VALIDATION_FAILED' }))
   })
 
   it('creates and replays a job with stable status and location routes', async () => {
     const created = await request(app.getHttpServer())
-      .post('/api/v1/content-assets/jobs')
+      .post('/api/v1/content-assets/generations')
       .set('x-test-auth', 'yes')
       .set('Idempotency-Key', 'http-create')
-      .send({ sourceUploadIds: [sourceId] })
+      .send(generationRequest)
       .expect(202)
 
     expect(created.headers.location).toBe(`/api/v1/content-assets/jobs/${created.body.jobId}`)
     expect(created.body).toMatchObject({ status: 'ACCEPTED', artifacts: [] })
 
     await request(app.getHttpServer())
-      .post('/api/v1/content-assets/jobs')
+      .post('/api/v1/content-assets/generations')
       .set('x-test-auth', 'yes')
       .set('Idempotency-Key', 'http-create')
-      .send({ sourceUploadIds: [sourceId] })
+      .send(generationRequest)
       .expect('Idempotency-Replayed', 'true')
       .expect(202)
       .expect(created.body)
@@ -105,10 +111,10 @@ describe('content assets HTTP contract', () => {
 
   it('serves completed files through stable asset ids without exposing provider URLs', async () => {
     const created = await request(app.getHttpServer())
-      .post('/api/v1/content-assets/jobs')
+      .post('/api/v1/content-assets/generations')
       .set('x-test-auth', 'yes')
       .set('Idempotency-Key', 'downloadable')
-      .send({ sourceUploadIds: [sourceId] })
+      .send(generationRequest)
       .expect(202)
     workflow.complete(created.body.jobId, { artifacts: [
       {

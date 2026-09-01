@@ -1,25 +1,51 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ContentAssetClientError } from '@/lib/content-assets/client'
 import type {
+  ContentAssetGenerationSubmission,
   ContentAssetJob,
   ContentAssetWorkflowPort,
-  ContentAssetWorkflowProgress,
 } from '@/lib/content-assets/client'
+import { listProductFiles, listProducts, type ProductFileView, type ProductView } from '@/lib/products/client'
 import { ContentAssetWorkflowDialog } from './ContentAssetWorkflowDialog'
+
+vi.mock('@/lib/products/client', () => ({
+  listProducts: vi.fn(),
+  listProductFiles: vi.fn(),
+}))
 
 const jobId = '22222222-2222-4222-8222-222222222222'
 const now = '2026-08-24T10:00:00.000Z'
+const productId = '11111111-1111-4111-8111-111111111111'
+
+beforeEach(() => {
+  // Default: no products, so the restore/poll/failure specs (which never touch the product
+  // form) don't trigger a real network call through the unmocked module.
+  vi.mocked(listProducts).mockResolvedValue({ items: [], nextCursor: null })
+  vi.mocked(listProductFiles).mockResolvedValue({ items: [], nextCursor: null })
+})
 
 afterEach(() => {
   cleanup()
   localStorage.clear()
+  vi.resetAllMocks()
 })
 
 describe('ContentAssetWorkflowDialog', () => {
-  it('uploads 1–8 images, shows canonical job progress, then previews and downloads generated outputs', async () => {
+  it('selects a product and its parsed files, shows canonical job progress, then previews and downloads generated outputs', async () => {
+    vi.mocked(listProducts).mockResolvedValue({ items: [product()], nextCursor: null })
+    vi.mocked(listProductFiles).mockResolvedValue({
+      items: [
+        productFile('front-file', 'front.pdf', 'PARSED'),
+        productFile('side-file', 'side.pdf', 'PARSED'),
+        productFile('third-file', 'third.pdf', 'PARSED'),
+        productFile('unparsed-file', 'unparsed.pdf', 'PROCESSING'),
+      ],
+      nextCursor: null,
+    })
     const port = new WorkflowFake([
       job('RUNNING', { progress: 52, statusMessage: '正在生成产品图' }),
       completedJob(),
@@ -27,17 +53,28 @@ describe('ContentAssetWorkflowDialog', () => {
     render(<ContentAssetWorkflowDialog open onOpenChange={() => {}} port={port} pollIntervalMs={5} />)
     const user = userEvent.setup()
 
-    await user.upload(screen.getByLabelText('上传产品图片'), [
-      new File(['image-a'], 'front.png', { type: 'image/png' }),
-      new File(['image-b'], 'side.webp', { type: 'image/webp' }),
-    ])
-    expect(screen.getByText('front.png')).toBeTruthy()
-    expect(screen.getByText('side.webp')).toBeTruthy()
-    expect(screen.getByText('已选 2 / 8 张')).toBeTruthy()
+    const productSelect = await screen.findByLabelText('产品')
+    await screen.findByRole('option', { name: '智能传感器' })
+    await user.selectOptions(productSelect, productId)
+    expect(await screen.findByText('front.pdf')).toBeTruthy()
+    expect(screen.getByText('side.pdf')).toBeTruthy()
+    // Only PARSED files are offered — the still-processing file is not selectable here.
+    expect(screen.queryByText('unparsed.pdf')).toBeNull()
+
+    await user.click(screen.getByText('front.pdf'))
+    await user.click(screen.getByText('side.pdf'))
+    expect(screen.getByText('资料文件（选 1–2 个，已选 2）')).toBeTruthy()
+    await user.click(screen.getByLabelText('third.pdf'))
+    expect(screen.getByText('资料文件（选 1–2 个，已选 2）')).toBeTruthy()
 
     await user.click(screen.getByRole('button', { name: '开始生成' }))
 
-    expect(await screen.findByText('正在上传 2 / 2')).toBeTruthy()
+    await waitFor(() => expect(port.startCalls).toBe(1))
+    expect(port.lastSubmission).toEqual({
+      productId,
+      sourceFileIds: ['front-file', 'side-file'],
+      generationType: 'PRODUCT_MANUAL',
+    })
     expect(localStorage.getItem('aivoya.content-asset.active-job')).toBe(jobId)
     expect(await screen.findByText('正在生成产品图')).toBeTruthy()
     expect(await screen.findByText('内容资产已生成')).toBeTruthy()
@@ -50,6 +87,91 @@ describe('ContentAssetWorkflowDialog', () => {
     )
     expect(screen.getByRole('link', { name: '下载中文 PDF' }).getAttribute('download')).toBe('brochure-zh-CN.pdf')
     expect(screen.getByRole('link', { name: '下载英文 PDF' }).getAttribute('download')).toBe('brochure-en-US.pdf')
+  })
+
+  it('applies the caller-provided generation type to the preselected radio on open', async () => {
+    const port = new WorkflowFake([])
+    render(
+      <ContentAssetWorkflowDialog
+        open
+        onOpenChange={() => {}}
+        port={port}
+        initialGenerationType="FACTORY_TOUR"
+      />,
+    )
+
+    const radio = await screen.findByRole('radio', { name: /工厂巡礼/ })
+    expect((radio as HTMLInputElement).checked).toBe(true)
+    const manualRadio = screen.getByRole('radio', { name: /产品手册/ })
+    expect((manualRadio as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('clears the old idempotency key when reopening with another generation type', async () => {
+    vi.mocked(listProducts).mockResolvedValue({ items: [product()], nextCursor: null })
+    vi.mocked(listProductFiles).mockResolvedValue({
+      items: [productFile('retry-file', 'retry.pdf', 'PARSED')],
+      nextCursor: null,
+    })
+    const port = new ReopeningWorkflowFake()
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <ContentAssetWorkflowDialog
+        open
+        onOpenChange={() => {}}
+        port={port}
+        initialGenerationType="POSTER"
+      />,
+    )
+
+    await user.selectOptions(await screen.findByLabelText('产品'), productId)
+    await user.click(await screen.findByText('retry.pdf'))
+    await user.click(screen.getByRole('button', { name: '开始生成' }))
+    await waitFor(() => expect(port.startKeys).toHaveLength(1))
+    const firstKey = port.startKeys[0]
+    expect(firstKey).toBeTruthy()
+    expect(localStorage.getItem('aivoya.content-asset.active-operation')).toBe(firstKey)
+
+    rerender(
+      <ContentAssetWorkflowDialog
+        open={false}
+        onOpenChange={() => {}}
+        port={port}
+        initialGenerationType="FACTORY_TOUR"
+      />,
+    )
+    rerender(
+      <ContentAssetWorkflowDialog
+        open
+        onOpenChange={() => {}}
+        port={port}
+        initialGenerationType="FACTORY_TOUR"
+      />,
+    )
+
+    await waitFor(() => expect(localStorage.getItem('aivoya.content-asset.active-operation')).toBeNull())
+    const factoryTourRadio = await screen.findByRole('radio', { name: /工厂巡礼/ })
+    expect((factoryTourRadio as HTMLInputElement).checked).toBe(true)
+    await user.click(await screen.findByText('retry.pdf'))
+    await user.click(screen.getByRole('button', { name: '开始生成' }))
+
+    await waitFor(() => expect(port.startKeys).toHaveLength(2))
+    expect(port.startKeys[1]).not.toBe(firstKey)
+    expect(port.submissions[1]?.generationType).toBe('FACTORY_TOUR')
+    expect(await screen.findByText('存在未完成的上次任务，请选择恢复或放弃后再开始')).toBeTruthy()
+  })
+
+  it('uses a Chinese fallback when product loading fails and keeps the raw error in the console', async () => {
+    const rawError = new Error('ZodError: invalid product response')
+    vi.mocked(listProducts).mockRejectedValueOnce(rawError)
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    render(<ContentAssetWorkflowDialog open onOpenChange={() => {}} port={new WorkflowFake([])} />)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toBe('产品列表加载失败，请稍后重试')
+    expect(alert.textContent).not.toContain(rawError.message)
+    expect(consoleError).toHaveBeenCalledWith('[content-assets] product list loading failed', rawError)
+    consoleError.mockRestore()
   })
 
   it('restores the active job after refresh without uploading or creating another job', async () => {
@@ -154,6 +276,7 @@ class WorkflowFake implements ContentAssetWorkflowPort {
   getCalls = 0
   resumeCalls = 0
   clearCalls = 0
+  lastSubmission: ContentAssetGenerationSubmission | undefined
   private readonly statuses: Array<ContentAssetJob | Error>
   private readonly pending: ContentAssetJob | Error | null
 
@@ -163,14 +286,14 @@ class WorkflowFake implements ContentAssetWorkflowPort {
   }
 
   async start(
-    _files: readonly File[],
-    _idempotencyKey: string,
-    options?: Readonly<{ onProgress?: (progress: ContentAssetWorkflowProgress) => void }>,
+    submission: ContentAssetGenerationSubmission,
+    idempotencyKey: string,
+    options?: Readonly<{ signal?: AbortSignal }>,
   ): Promise<ContentAssetJob> {
+    void idempotencyKey
+    void options
     this.startCalls += 1
-    options?.onProgress?.({ stage: 'UPLOADING', completedFiles: 0, totalFiles: 2 })
-    options?.onProgress?.({ stage: 'UPLOADING', completedFiles: 2, totalFiles: 2 })
-    options?.onProgress?.({ stage: 'CREATING_JOB', completedFiles: 2, totalFiles: 2 })
+    this.lastSubmission = submission
     return job('ACCEPTED')
   }
 
@@ -197,6 +320,41 @@ class WorkflowFake implements ContentAssetWorkflowPort {
 
   artifactContentUrl(artifactId: string): string {
     return `https://api.test/api/v1/content-assets/artifacts/${encodeURIComponent(artifactId)}/content`
+  }
+}
+
+class ReopeningWorkflowFake implements ContentAssetWorkflowPort {
+  readonly startKeys: string[] = []
+  readonly submissions: ContentAssetGenerationSubmission[] = []
+  resumeCalls = 0
+
+  async start(
+    submission: ContentAssetGenerationSubmission,
+    idempotencyKey: string,
+  ): Promise<ContentAssetJob> {
+    this.startKeys.push(idempotencyKey)
+    this.submissions.push(submission)
+    if (this.startKeys.length === 1) throw new Error('首次提交失败')
+    throw new ContentAssetClientError('CONTENT_ASSET_PENDING_SUBMISSION_EXISTS')
+  }
+
+  async resumePending(): Promise<ContentAssetJob | null> {
+    this.resumeCalls += 1
+    return null
+  }
+
+  hasPendingIntent(): boolean {
+    return true
+  }
+
+  clearPendingIntent(): void {}
+
+  async getJob(): Promise<ContentAssetJob> {
+    throw new Error('getJob is not expected')
+  }
+
+  artifactContentUrl(artifactId: string): string {
+    return artifactId
   }
 }
 
@@ -282,4 +440,36 @@ function artifact(
     byteSize: '7',
     contentPath: `/api/v1/content-assets/artifacts/${artifactId}/content`,
   } as const
+}
+
+function product(): ProductView {
+  return {
+    id: productId,
+    name: '智能传感器',
+    description: null,
+    status: 'ACTIVE',
+    knowledgePointCount: 0,
+    sourceFileCount: 2,
+    version: 1,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+function productFile(
+  id: string,
+  originalName: string,
+  status: ProductFileView['status'],
+): ProductFileView {
+  return {
+    id,
+    productId,
+    originalName,
+    mimeType: 'application/pdf',
+    size: '1024',
+    sha256: 'a'.repeat(64),
+    kind: 'DOCUMENT',
+    status,
+    createdAt: now,
+  }
 }

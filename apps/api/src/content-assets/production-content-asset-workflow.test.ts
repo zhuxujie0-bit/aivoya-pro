@@ -1,0 +1,372 @@
+import type { NodeConfig } from '@aivoya/config'
+import { CONTENT_ASSET_WORKFLOW_CHECKPOINT_STEPS } from '@aivoya/contracts'
+import { canonicalValueHash } from '@aivoya/database'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { ContentAssetWorkflowError } from './content-asset-workflow.port.js'
+import { ProductionContentAssetWorkflow } from './production-content-asset-workflow.js'
+
+const state = vi.hoisted(() => ({ tx: {} as Record<string, unknown> }))
+
+vi.mock('@aivoya/database', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@aivoya/database')>(),
+  withTenantTransaction: async (_context: unknown, callback: (tx: unknown) => unknown) => callback(state.tx),
+}))
+
+const tenantId = '11111111-1111-4111-8111-111111111111'
+const actorId = '22222222-2222-4222-8222-222222222222'
+const productId = '33333333-3333-4333-8333-333333333333'
+const imageFileId = '44444444-4444-4444-8444-444444444444'
+const pdfFileId = '55555555-5555-4555-8555-555555555555'
+const imageUploadId = '66666666-6666-4666-8666-666666666666'
+const pdfUploadId = '77777777-7777-4777-8777-777777777777'
+const jobId = '88888888-8888-4888-8888-888888888888'
+const knowledgeVersionId = '99999999-9999-4999-8999-999999999999'
+const evidenceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const inputFingerprint = 'b'.repeat(64)
+
+function config(): NodeConfig {
+  return {
+    reliability: {
+      outboxBatchSize: 10,
+      outboxLeaseMs: 30_000,
+      outboxMaxAttempts: 3,
+      outboxMaxAgeHours: 24,
+      outboxMaxDelayMs: 60_000,
+    },
+    storage: {
+      bucket: 'test',
+      endpoint: 'http://127.0.0.1:9000',
+      region: 'us-east-1',
+      accessKeyId: 'test',
+      secretAccessKey: 'test',
+      forcePathStyle: true,
+    },
+  } as NodeConfig
+}
+
+const productFileRows = [
+  { id: pdfFileId, uploadId: pdfUploadId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
+  { id: imageFileId, uploadId: imageUploadId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
+]
+
+/** Backing store mutated by test-specific overrides; a fresh object per test via `tx()`. */
+function tx(overrides: Readonly<{ evidence?: readonly unknown[] }> = {}) {
+  return {
+    product: { findFirst: vi.fn(async () => ({ id: productId })) },
+    productFile: { findMany: vi.fn(async ({ where }: { where: { id: { in: readonly string[] } } }) =>
+      productFileRows.filter((file) => where.id.in.includes(file.id))) },
+    knowledgeEvidence: { findMany: vi.fn(async () => overrides.evidence ?? [{
+      id: evidenceId,
+      knowledgeVersion: {
+        id: knowledgeVersionId,
+        versionNumber: 2,
+        entry: { productId, status: 'ACTIVE', deletedAt: null, currentVersionNumber: 2 },
+      },
+    }]) },
+    generationRecord: {
+      findUnique: vi.fn(async () => null),
+      create: vi.fn(async () => ({})),
+    },
+    generationInput: { createMany: vi.fn(async () => ({ count: 1 })) },
+    backgroundJob: {
+      findUnique: vi.fn(async () => null),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+        id: data.id,
+        tenantId: data.tenantId,
+        type: data.type,
+        businessKey: data.businessKey,
+        status: data.status,
+        progress: 0,
+        errorCode: null,
+        result: null,
+        createdAt: new Date('2026-08-28T00:00:00.000Z'),
+        updatedAt: new Date('2026-08-28T00:00:00.000Z'),
+      })),
+    },
+    $executeRaw: vi.fn(async () => undefined),
+  }
+}
+
+type Tx = ReturnType<typeof tx>
+
+function subject() {
+  const workflow = new ProductionContentAssetWorkflow(config())
+  const createOrReplay = vi.fn(async () => ({ replayed: false, jobId, inputFingerprint }))
+  const getView = vi.fn(async () => ({
+    jobId,
+    tenantId,
+    status: 'ACCEPTED',
+    generation: 0,
+    attempts: 0,
+    progress: 0,
+    workflowVersion: 'content-asset-workflow/1',
+    inputFingerprint,
+    errorCode: null,
+    result: null,
+    checkpoints: CONTENT_ASSET_WORKFLOW_CHECKPOINT_STEPS.map((step, index) => ({
+      checkpointId: `${String(index + 1).padStart(8, '0')}-0000-4000-8000-000000000000`,
+      jobId,
+      step,
+      status: 'PENDING',
+      jobGeneration: 0,
+      attemptNumber: 0,
+      resourceVersion: 0,
+      inputFingerprint: null,
+      outputFingerprint: null,
+      provider: null,
+      providerOperationId: null,
+      failureCode: null,
+      startedAt: null,
+      finishedAt: null,
+      updatedAt: '2026-08-28T00:00:00.000Z',
+    })),
+    artifacts: [],
+    createdAt: '2026-08-28T00:00:00.000Z',
+    updatedAt: '2026-08-28T00:00:00.000Z',
+  }))
+  const reserve = vi.fn(async () => ({}))
+  const enqueue = vi.fn(async () => undefined)
+  const append = vi.fn(async () => undefined)
+  Object.assign(workflow as object, {
+    store: { createOrReplay, getView },
+    quota: { reserve },
+    outbox: { enqueue },
+    events: { append },
+  })
+  return { workflow, createOrReplay, reserve, enqueue, append }
+}
+
+describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER) is unaffected', () => {
+  beforeEach(() => { state.tx = tx() })
+
+  it('freezes selected ProductFiles and current grounded knowledge before enqueue', async () => {
+    const { workflow, createOrReplay } = subject()
+    const request = {
+      productId,
+      sourceFileIds: [pdfFileId, imageFileId],
+      generationType: 'PRODUCT_MANUAL' as const,
+      parameters: { locale: 'zh-CN', targetMarket: '中国' },
+    }
+
+    await workflow.createJob({ tenantId, actorId, requestId: jobId }, request, {
+      idempotencyKey: 'fixed-generation',
+      signal: new AbortController().signal,
+    })
+
+    expect(createOrReplay).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      sourceUploadIds: [imageUploadId],
+      generationRequest: request,
+    }))
+    expect((state.tx as Tx).generationRecord.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        backgroundJobId: jobId,
+        requestHash: inputFingerprint,
+        requestSnapshot: expect.objectContaining({
+          sourceFiles: [
+            { id: pdfFileId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
+            { id: imageFileId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
+          ],
+          knowledgeVersionIds: [knowledgeVersionId],
+          evidenceIds: [evidenceId],
+        }),
+      }),
+    })
+    expect((state.tx as Tx).generationInput.createMany).toHaveBeenCalledWith({
+      data: [{ tenantId, generationRecordId: expect.any(String), knowledgeVersionId, ordinal: 0 }],
+    })
+  })
+})
+
+describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR / DIGITAL_HUMAN)', () => {
+  beforeEach(() => { state.tx = tx() })
+
+  it('does not route an unsupported fixed type through the manual pipeline', async () => {
+    const { workflow, createOrReplay } = subject()
+
+    const result = await workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      sourceFileIds: [pdfFileId, imageFileId],
+      generationType: 'FACTORY_TOUR',
+    }, {
+      idempotencyKey: 'factory-tour-fixed-generation',
+      signal: new AbortController().signal,
+    })
+
+    expect(result.replayed).toBe(false)
+    expect(typeof result.body.jobId).toBe('string')
+    expect(createOrReplay).not.toHaveBeenCalled()
+  })
+
+  it('FACTORY_TOUR freezes selected ProductFiles and current grounded knowledge, and never calls createOrReplay', async () => {
+    const { workflow, createOrReplay, enqueue, append, reserve } = subject()
+    const currentTx = state.tx as Tx
+    const request = {
+      productId,
+      sourceFileIds: [pdfFileId, imageFileId],
+      generationType: 'FACTORY_TOUR' as const,
+    }
+
+    const result = await workflow.createJob({ tenantId, actorId, requestId: jobId }, request, {
+      idempotencyKey: 'factory-tour-freeze',
+      signal: new AbortController().signal,
+    })
+
+    // createJob() mints its own BackgroundJob id internally (independent of context.requestId), so
+    // pull the id it actually generated out of the backgroundJob.create call rather than assuming it
+    // matches the fixed `jobId` test constant (which is only ever used as requestId/correlationId here).
+    expect(createOrReplay).not.toHaveBeenCalled()
+    expect(currentTx.backgroundJob.create).toHaveBeenCalledTimes(1)
+    const createCall = (currentTx.backgroundJob.create as ReturnType<typeof vi.fn>).mock.calls[0]![0] as {
+      data: Record<string, unknown>
+    }
+    const createdJobId = createCall.data.id as string
+    expect(typeof createdJobId).toBe('string')
+    expect(result.body.jobId).toBe(createdJobId)
+    expect(createCall.data).toMatchObject({
+      id: createdJobId,
+      tenantId,
+      type: 'content.asset.fixed-generation.v1',
+      status: 'ACCEPTED',
+      requestedById: actorId,
+    })
+    expect(currentTx.generationRecord.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        backgroundJobId: createdJobId,
+        requestSnapshot: expect.objectContaining({
+          sourceFiles: [
+            { id: pdfFileId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
+            { id: imageFileId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
+          ],
+          knowledgeVersionIds: [knowledgeVersionId],
+          evidenceIds: [evidenceId],
+          truthLabel: 'OFFLINE_FIXTURE',
+        }),
+      }),
+    })
+    expect(currentTx.generationInput.createMany).toHaveBeenCalledWith({
+      data: [{ tenantId, generationRecordId: expect.any(String), knowledgeVersionId, ordinal: 0 }],
+    })
+    expect(enqueue).toHaveBeenCalledWith(currentTx, expect.objectContaining({
+      tenantId,
+      backgroundJobId: createdJobId,
+      eventType: 'content.asset.fixed-generation.v1',
+    }))
+    expect(append).toHaveBeenCalledWith(currentTx, expect.objectContaining({
+      name: 'job.accepted',
+      aggregateId: createdJobId,
+    }))
+    expect(reserve).toHaveBeenCalled()
+    expect(result.replayed).toBe(false)
+  })
+
+  it('DIGITAL_HUMAN does not require a reference image and freezes truthLabel OFFLINE_FIXTURE (never LIVE)', async () => {
+    const { workflow, createOrReplay } = subject()
+    const currentTx = state.tx as Tx
+    const request = {
+      productId,
+      sourceFileIds: [pdfFileId], // PDF only, no image — PRODUCT_MANUAL/POSTER would reject this
+      generationType: 'DIGITAL_HUMAN' as const,
+    }
+
+    const result = await workflow.createJob({ tenantId, actorId, requestId: jobId }, request, {
+      idempotencyKey: 'digital-human-no-image',
+      signal: new AbortController().signal,
+    })
+
+    expect(createOrReplay).not.toHaveBeenCalled()
+    expect(result.replayed).toBe(false)
+    const call = (currentTx.generationRecord.create as ReturnType<typeof vi.fn>).mock.calls[0]![0] as {
+      data: { requestSnapshot: { truthLabel: string } }
+    }
+    expect(call.data.requestSnapshot.truthLabel).toBe('OFFLINE_FIXTURE')
+    expect(call.data.requestSnapshot.truthLabel).not.toBe('LIVE')
+  })
+
+  it('still requires at least one grounded KnowledgeVersion for FACTORY_TOUR', async () => {
+    state.tx = tx({ evidence: [] })
+    const { workflow } = subject()
+
+    const error = await workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      sourceFileIds: [pdfFileId, imageFileId],
+      generationType: 'FACTORY_TOUR',
+    }, {
+      idempotencyKey: 'factory-tour-no-knowledge',
+      signal: new AbortController().signal,
+    }).catch((thrown: unknown) => thrown)
+
+    expect(error).toBeInstanceOf(ContentAssetWorkflowError)
+    expect(error).toMatchObject({ code: 'CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED' })
+  })
+
+  it('replays the same Idempotency-Key without creating a duplicate BackgroundJob', async () => {
+    const request = {
+      productId,
+      sourceFileIds: [pdfFileId, imageFileId],
+      generationType: 'FACTORY_TOUR' as const,
+    }
+    const sourceFiles = [
+      { id: pdfFileId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
+      { id: imageFileId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
+    ]
+    const expectedFingerprint = canonicalValueHash({
+      schemaVersion: 'fixed-content-asset-input/1',
+      request,
+      sourceFiles,
+      knowledgeVersionIds: [knowledgeVersionId],
+    })
+    const currentTx = tx()
+    currentTx.backgroundJob.findUnique = vi.fn(async () => ({
+      id: jobId,
+      status: 'ACCEPTED',
+      progress: 0,
+      errorCode: null,
+      result: null,
+      createdAt: new Date('2026-08-28T00:00:00.000Z'),
+      updatedAt: new Date('2026-08-28T00:00:00.000Z'),
+      generationRecord: { requestHash: expectedFingerprint },
+    }))
+    state.tx = currentTx
+    const { workflow, createOrReplay } = subject()
+
+    const result = await workflow.createJob({ tenantId, actorId, requestId: jobId }, request, {
+      idempotencyKey: 'factory-tour-replay',
+      signal: new AbortController().signal,
+    })
+
+    expect(result.replayed).toBe(true)
+    expect(result.body.jobId).toBe(jobId)
+    expect(currentTx.backgroundJob.create).not.toHaveBeenCalled()
+    expect(createOrReplay).not.toHaveBeenCalled()
+  })
+
+  it('rejects replay of an Idempotency-Key whose fingerprint no longer matches (409 conflict)', async () => {
+    const request = {
+      productId,
+      sourceFileIds: [pdfFileId, imageFileId],
+      generationType: 'FACTORY_TOUR' as const,
+    }
+    const currentTx = tx()
+    currentTx.backgroundJob.findUnique = vi.fn(async () => ({
+      id: jobId,
+      status: 'ACCEPTED',
+      progress: 0,
+      errorCode: null,
+      result: null,
+      createdAt: new Date('2026-08-28T00:00:00.000Z'),
+      updatedAt: new Date('2026-08-28T00:00:00.000Z'),
+      generationRecord: { requestHash: 'f'.repeat(64) }, // stale/mismatched fingerprint
+    }))
+    state.tx = currentTx
+    const { workflow } = subject()
+
+    const error = await workflow.createJob({ tenantId, actorId, requestId: jobId }, request, {
+      idempotencyKey: 'factory-tour-conflict',
+      signal: new AbortController().signal,
+    }).catch((thrown: unknown) => thrown)
+
+    expect(error).toBeInstanceOf(ContentAssetWorkflowError)
+    expect(error).toMatchObject({ code: 'CONTENT_ASSET_IDEMPOTENCY_CONFLICT', status: 409 })
+  })
+})

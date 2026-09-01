@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import path from "path"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import type { Plugin } from "vite"
@@ -142,6 +143,11 @@ export default defineConfig(({ mode }) => {
         "@": path.resolve(__dirname, "./src"),
       },
     },
+    test: {
+      // See vitest.setup.ts: works around Node's broken (without --localstorage-file)
+      // globalThis.localStorage in jsdom-environment test files.
+      setupFiles: [path.resolve(__dirname, "./vitest.setup.ts")],
+    },
   }
 });
 
@@ -165,6 +171,7 @@ export function createAuthProxyConfig(
     // permissions) lives on the API (3355). The web embedded server owns no /members
     // route, so proxy it through to the canonical RBAC tables.
     "/api/v1/members": { target },
+    "/api/v1/products": { target },
   }
 }
 
