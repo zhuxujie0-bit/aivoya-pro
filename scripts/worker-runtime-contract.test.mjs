@@ -11,6 +11,23 @@ import { evaluateWorkerRuntimeDiagnosis, REQUIRED_RUNTIME_CHECKS } from './worke
 const launcher = fileURLToPath(new URL('./aivoya-worker-launcher.sh', import.meta.url))
 const dropIn = fileURLToPath(new URL('./systemd/aivoya-worker.service.d/10-runtime-contract.conf', import.meta.url))
 
+function launcherTestEnvironment(shared, release) {
+  return {
+    PATH: process.env.PATH ?? '/usr/bin:/bin',
+    AIVOYA_WORKER_TEST_MODE: '1',
+    AIVOYA_WORKER_SHARED_ENV_FILE: shared,
+    AIVOYA_WORKER_CURRENT_RELEASE: release,
+  }
+}
+
+function productionLauncherBranch(source) {
+  const lines = source.split('\n')
+  const elseIndex = lines.findIndex((line) => line === 'else')
+  const fiIndex = lines.findIndex((line, index) => index > elseIndex && line === 'fi')
+  assert.ok(elseIndex > 0 && fiIndex > elseIndex, 'launcher must have a test-mode if/else block')
+  return lines.slice(elseIndex + 1, fiIndex).join('\n')
+}
+
 function readyDiagnosis() {
   return {
     serviceActive: true,
@@ -75,12 +92,7 @@ test('launcher derives a worker-role DATABASE_URL without putting credentials in
 
   const result = spawnSync('bash', [launcher], {
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      AIVOYA_WORKER_TEST_MODE: '1',
-      AIVOYA_WORKER_SHARED_ENV_FILE: shared,
-      AIVOYA_WORKER_CURRENT_RELEASE: release,
-    },
+    env: launcherTestEnvironment(shared, release),
   })
   assert.equal(result.status, 0, result.stderr)
   const output = JSON.parse(result.stdout)
@@ -101,8 +113,19 @@ test('worker drop-in pins identity, restart policy, and bounded restart delay', 
 
 test('production launcher does not source the root-owned shared dotenv file', () => {
   const source = readFileSync(launcher, 'utf8')
-  const productionBranch = source.split('else', 1)[1] ?? ''
+  const productionBranch = productionLauncherBranch(source)
   assert.doesNotMatch(productionBranch, /source "\$SHARED_ENV_FILE"/u)
+})
+
+test('production launcher branch extraction catches an injected source in a fixture', () => {
+  const source = readFileSync(launcher, 'utf8')
+  const fixture = source.replace('\nelse\n', '\nelse\nsource "$SHARED_ENV_FILE"\n')
+  const oldStyleBranch = fixture.split('else', 1)[1] ?? ''
+  assert.doesNotMatch(oldStyleBranch, /source "\$SHARED_ENV_FILE"/u)
+  assert.throws(
+    () => assert.doesNotMatch(productionLauncherBranch(fixture), /source "\$SHARED_ENV_FILE"/u),
+    assert.AssertionError,
+  )
 })
 
 test('launcher rejects a WORKER_DATABASE_URL that does not identify the worker role', () => {
@@ -118,12 +141,7 @@ test('launcher rejects a WORKER_DATABASE_URL that does not identify the worker r
   writeFileSync(join(release, 'apps', 'worker', 'dist', 'main.js'), '')
   const result = spawnSync('bash', [launcher], {
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      AIVOYA_WORKER_TEST_MODE: '1',
-      AIVOYA_WORKER_SHARED_ENV_FILE: shared,
-      AIVOYA_WORKER_CURRENT_RELEASE: release,
-    },
+    env: launcherTestEnvironment(shared, release),
   })
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /WORKER_DATABASE_URL is invalid/u)
@@ -144,12 +162,7 @@ test('launcher prefers an explicit worker database URL over the shared app URL',
   writeFileSync(join(release, 'apps', 'worker', 'dist', 'main.js'), 'process.stdout.write(process.env.DATABASE_URL)\n')
   const result = spawnSync('bash', [launcher], {
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      AIVOYA_WORKER_TEST_MODE: '1',
-      AIVOYA_WORKER_SHARED_ENV_FILE: shared,
-      AIVOYA_WORKER_CURRENT_RELEASE: release,
-    },
+    env: launcherTestEnvironment(shared, release),
   })
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, 'postgresql://aivoya_worker:worker-secret@db.example.invalid/aivoya')
@@ -164,12 +177,7 @@ test('launcher fails closed when the shared worker database configuration is mis
   writeFileSync(join(release, 'apps', 'worker', 'dist', 'main.js'), '')
   const result = spawnSync('bash', [launcher], {
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      AIVOYA_WORKER_TEST_MODE: '1',
-      AIVOYA_WORKER_SHARED_ENV_FILE: shared,
-      AIVOYA_WORKER_CURRENT_RELEASE: release,
-    },
+    env: launcherTestEnvironment(shared, release),
   })
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /DATABASE_URL is required/u)
