@@ -4,6 +4,27 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      provision_integration_content_quota:
+        description: Provision the integration content quota on the exact integration branch
+        required: true
+        type: boolean
+        default: false
+      content_quota_tenant_id:
+        description: Tenant UUID for integration content quota provisioning
+        required: false
+        type: string
+        default: ''
+      content_quota_tenant_slug:
+        description: Tenant slug for integration content quota provisioning
+        required: false
+        type: string
+        default: ''
+      content_quota_request_id:
+        description: Request UUID for integration content quota provisioning
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -86,6 +107,10 @@ jobs:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          PROVISION_INTEGRATION_CONTENT_QUOTA: ${{ inputs.provision_integration_content_quota }}
+          CONTENT_QUOTA_TENANT_ID: ${{ inputs.content_quota_tenant_id }}
+          CONTENT_QUOTA_TENANT_SLUG: ${{ inputs.content_quota_tenant_slug }}
+          CONTENT_QUOTA_REQUEST_ID: ${{ inputs.content_quota_request_id }}
         run: |
           set -euo pipefail
 
@@ -95,6 +120,33 @@ jobs:
           [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
           [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid GITHUB_SHA" >&2; exit 1; }
+
+          PROVISION_REQUESTED="${PROVISION_INTEGRATION_CONTENT_QUOTA:-false}"
+          TENANT_ID="${CONTENT_QUOTA_TENANT_ID:-}"
+          TENANT_SLUG="${CONTENT_QUOTA_TENANT_SLUG:-}"
+          REQUEST_ID="${CONTENT_QUOTA_REQUEST_ID:-}"
+          UUID_RE='^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
+          SLUG_RE='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$PROVISION_REQUESTED" == true ]]; then
+              [[ "$GITHUB_REF" == refs/heads/integration/content-pipeline-test-20260901 ]] || { echo "quota provisioning requires the integration branch" >&2; exit 1; }
+              [[ "$TENANT_ID" =~ $UUID_RE ]] || { echo "quota provisioning requires a tenant UUID" >&2; exit 1; }
+              [[ "$TENANT_SLUG" =~ $SLUG_RE ]] || { echo "quota provisioning requires a valid tenant slug" >&2; exit 1; }
+              [[ "$REQUEST_ID" =~ $UUID_RE ]] || { echo "quota provisioning requires a request UUID" >&2; exit 1; }
+            elif [[ "$PROVISION_REQUESTED" == false ]]; then
+              [[ -z "$TENANT_ID" && -z "$TENANT_SLUG" && -z "$REQUEST_ID" ]] || { echo "quota inputs require provisioning to be enabled" >&2; exit 1; }
+            else
+              echo "invalid quota provisioning flag" >&2
+              exit 1
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$PROVISION_REQUESTED" == false ]] || { echo "quota provisioning is disabled for push" >&2; exit 1; }
+            [[ -z "$TENANT_ID" && -z "$TENANT_SLUG" && -z "$REQUEST_ID" ]] || { echo "quota inputs are disabled for push" >&2; exit 1; }
+          else
+            echo "unsupported deployment event" >&2
+            exit 1
+          fi
 
           TEMP_DIR="$(mktemp -d)"
           trap 'rm -f "$TEMP_DIR/deploy-key" "$TEMP_DIR/${GITHUB_SHA}-prebuilt.tar.gz"; rmdir "$TEMP_DIR" 2>/dev/null || true' EXIT
@@ -122,3 +174,10 @@ jobs:
           scp "${SSH_OPTIONS[@]}" scripts/deploy-prebuilt.sh "$TARGET:$REMOTE_DIR/deploy-prebuilt.sh"
           ssh "${SSH_OPTIONS[@]}" "$TARGET" \
             "bash '$REMOTE_DIR/deploy-prebuilt.sh' '$GITHUB_SHA' '$REMOTE_DIR/${GITHUB_SHA}-prebuilt.tar.gz'"
+
+          if [[ "$PROVISION_REQUESTED" == true ]]; then
+            NOW_UTC="$(date -u +'%Y-%m-%dT%H:%M:%S.000Z')"
+            PAYLOAD="$(printf '{"tenantId":"%s","tenantSlug":"%s","requestId":"%s","productParseLimit":1000,"contentAssetLimit":1000,"now":"%s"}' "$TENANT_ID" "$TENANT_SLUG" "$REQUEST_ID" "$NOW_UTC")"
+            printf '%s' "$PAYLOAD" | ssh "${SSH_OPTIONS[@]}" "$TARGET" \
+              "bash -c 'set -euo pipefail; source /opt/aivoya/shared/.env; : \"\${DATABASE_DIRECT_URL:?DATABASE_DIRECT_URL is required}\"; export DATABASE_DIRECT_URL; cd /opt/aivoya/current; exec sudo -n -u aivoya --preserve-env=DATABASE_DIRECT_URL -- npm run db:provision-integration-content-quota'"
+          fi
