@@ -59,4 +59,7 @@ GET /api/state
 
 ## 当前状态
 
-这是暂停点交接快照：核心 server、数据合同、HTML、JS、CSS 和 Node 内置测试已存在。实际 LinkedIn 登录、采集、验证算法和云端同步均未开始。详细边界见 [`CODEX_HANDOFF.md`](./CODEX_HANDOFF.md)。
+这是暂停点交接快照：核心 server、数据合同、HTML、JS、CSS 和 Node 内置测试已存在。实际 LinkedIn 登录、采集、验证算法和云端同步均未开始。
+
+- 完整边界：[`CODEX_HANDOFF.md`](./CODEX_HANDOFF.md)
+- 可直接粘贴给 Codex 主控的提示词：[`CODEX_PROMPT.md`](./CODEX_PROMPT.md)
