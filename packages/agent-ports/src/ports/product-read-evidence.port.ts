@@ -2,23 +2,26 @@ import { createHash } from 'node:crypto'
 
 import { z } from 'zod'
 
+import { archiveEntryPathSchema } from '@aivoya/contracts'
+
 import { PortError, definePort } from '../port-contract.js'
 
 /**
  * Locator variants, verbatim from the knowledge store's `EvidenceLocatorType` enum.
  *
  * The store keeps every coordinate on one wide row — `page_number`, `slide_number`, `sheet_name`,
- * `cell_range`, `start_offset`, `end_offset`, `start_ms`, `end_ms` — with only `locator_type`
- * saying which of them mean anything. This port narrows that row to a real discriminated union and
- * drops everything the declared variant does not own, so downstream cannot read a millisecond
- * offset off a page citation.
+ * `cell_range`, `start_offset`, `end_offset`, `start_ms`, `end_ms` — with `locator_type` saying
+ * which coordinates mean anything. A nullable `archive_entry_path` wraps that direct locator
+ * without changing its scalar representation. This port narrows the row to a real discriminated
+ * union and drops everything the declared variant does not own, so downstream cannot read a
+ * millisecond offset off a page citation.
  *
  * Today the table also refuses to store such a row: `knowledge_evidence_locator_shape` requires
  * every column outside the declared variant to be NULL. That check is a property of one schema at
  * one moment, though, and this contract is meant to outlive it — a type this wide should not be
  * trusted at a boundary because a CHECK constraint elsewhere currently happens to be strict.
  */
-const locatorSchema = z.discriminatedUnion('type', [
+const directLocatorSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('PAGE'), pageNumber: z.number().int().min(1) }).strict(),
   z.object({ type: z.literal('SLIDE'), slideNumber: z.number().int().min(1) }).strict(),
   z.object({
@@ -37,6 +40,15 @@ const locatorSchema = z.discriminatedUnion('type', [
     cellRange: z.string().min(1).max(64),
   }).strict(),
   z.object({ type: z.literal('WHOLE_FILE') }).strict(),
+])
+
+const locatorSchema = z.union([
+  directLocatorSchema,
+  z.object({
+    type: z.literal('ARCHIVE_ENTRY'),
+    path: archiveEntryPathSchema,
+    locator: directLocatorSchema,
+  }).strict(),
 ])
 
 export type ProductEvidenceLocator = z.infer<typeof locatorSchema>
@@ -80,7 +92,7 @@ function str(value: unknown): string {
   return value
 }
 
-function readLocator(row: Record<string, unknown>): ProductEvidenceLocator {
+function readDirectLocator(row: Record<string, unknown>): z.infer<typeof directLocatorSchema> {
   switch (row.locatorType) {
     case 'PAGE': return { type: 'PAGE', pageNumber: int(row.pageNumber) }
     case 'SLIDE': return { type: 'SLIDE', slideNumber: int(row.slideNumber) }
@@ -90,6 +102,12 @@ function readLocator(row: Record<string, unknown>): ProductEvidenceLocator {
     case 'WHOLE_FILE': return { type: 'WHOLE_FILE' }
     default: return fail()
   }
+}
+
+function readLocator(row: Record<string, unknown>): ProductEvidenceLocator {
+  const locator = readDirectLocator(row)
+  if (row.archiveEntryPath === null || row.archiveEntryPath === undefined) return locator
+  return { type: 'ARCHIVE_ENTRY', path: str(row.archiveEntryPath), locator }
 }
 
 /**
@@ -106,7 +124,7 @@ function ratioFromStoreInteger(value: unknown): number {
 export const productReadEvidencePort = definePort({
   portId: 'product.read-evidence',
   requestVersion: 'product.read-evidence/request/1',
-  responseVersion: 'product.read-evidence/response/1',
+  responseVersion: 'product.read-evidence/response/2',
   requestSchema,
   responseSchema,
   parseResponse: (raw, request) => {

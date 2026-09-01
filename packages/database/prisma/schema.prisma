@@ -1427,6 +1427,7 @@ model KnowledgeEvidence {
   knowledgeVersionId String              @map("knowledge_version_id") @db.Uuid
   productFileId      String              @map("product_file_id") @db.Uuid
   locatorType        EvidenceLocatorType @map("locator_type")
+  archiveEntryPath   String?             @map("archive_entry_path") @db.VarChar(512)
   pageNumber         Int?                @map("page_number")
   slideNumber        Int?                @map("slide_number")
   sheetName          String?             @map("sheet_name") @db.VarChar(160)

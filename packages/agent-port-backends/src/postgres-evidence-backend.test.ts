@@ -60,6 +60,7 @@ function excerptRow(excerpt: string, overrides: Record<string, unknown> = {}): R
     id: 'evidence-1',
     productFileId: 'file-1',
     locatorType: 'PAGE',
+    archiveEntryPath: null,
     pageNumber: 12,
     slideNumber: null,
     sheetName: null,
@@ -159,6 +160,33 @@ describe('createPostgresEvidenceBackend', () => {
         capturedAt: '2026-08-01T02:15:00.000Z',
       },
     ])
+  })
+
+  it('projects an archive member path so the port can reconstruct the nested locator', async () => {
+    const excerpt = 'Archived sheet evidence.'
+    const { executor, issued } = fakeExecutor(respondWith([excerptRow(excerpt, {
+      locatorType: 'SHEET_CELL',
+      archiveEntryPath: 'catalog/specs.xlsx',
+      pageNumber: null,
+      sheetName: 'Specs',
+      cellRange: 'C7',
+    })]))
+    const backend = createPostgresEvidenceBackend({ tenantId: TENANT, executor })
+
+    const envelope = await invokePort(
+      productReadEvidencePort,
+      context(),
+      { productId: PRODUCT, knowledgeVersionId: VERSION },
+      backend,
+    )
+
+    expect(envelope.response.segments[0]?.locator).toEqual({
+      type: 'ARCHIVE_ENTRY',
+      path: 'catalog/specs.xlsx',
+      locator: { type: 'SHEET_CELL', sheetName: 'Specs', cellRange: 'C7' },
+    })
+    expect(issued.find((entry) => entry.sql.includes('knowledge_evidence'))?.sql)
+      .toContain('archive_entry_path')
   })
 
   it('drops coordinates the declared locator variant does not own', async () => {

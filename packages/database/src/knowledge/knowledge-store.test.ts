@@ -32,6 +32,7 @@ describe('KnowledgeStore.readExtractionEvidence', () => {
             tenantId: 'tenant-1',
             productFileId: 'file-1',
             locatorType: 'PAGE',
+            archiveEntryPath: null,
             pageNumber: 2,
             slideNumber: null,
             sheetName: null,
@@ -86,5 +87,94 @@ describe('KnowledgeStore.readExtractionEvidence', () => {
     expect(JSON.stringify(result)).not.toContain('objectKey')
     expect(queryRaw).toHaveBeenCalledTimes(1)
     expect(String(queryRaw.mock.calls[0]?.[0])).toContain('FOR UPDATE OF pj, pf')
+  })
+
+  it('reconstructs an archive member locator without losing its inner page coordinates', async () => {
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([{
+        id: 'parse-1', tenantId: 'tenant-1', productId: 'product-1', productFileId: 'file-1',
+        fileProductId: 'product-1', fileStatus: 'PARSED', fileDeletedAt: null,
+        sourceFileSha256: 'b'.repeat(64),
+      }]),
+      knowledgeVersion: { findMany: vi.fn().mockResolvedValue([{
+        id: 'version-1', entryId: 'entry-1', title: 'Archived fact', body: 'Body', confidence: 90,
+        origin: 'AI_EXTRACTED', createdAt: new Date('2026-08-13T00:00:00.000Z'),
+        entry: { productId: 'product-1', dimension: 'FACTS' },
+        evidence: [{
+          id: 'evidence-1', productFileId: 'file-1', locatorType: 'PAGE',
+          archiveEntryPath: 'nested/source.pdf', pageNumber: 9, slideNumber: null,
+          sheetName: null, cellRange: null, startOffset: null, endOffset: null, startMs: null, endMs: null,
+          excerpt: 'Archived excerpt', excerptSha256: 'a'.repeat(64), confidence: 88,
+          createdAt: new Date('2026-08-13T00:00:01.000Z'),
+        }],
+      }]) },
+    }
+
+    const result = await new KnowledgeStore().readExtractionEvidence(tx as never, {
+      parseJobId: 'parse-1', productId: 'product-1', productFileId: 'file-1',
+    })
+
+    expect(result.versions[0]?.evidence[0]?.locator).toEqual({
+      type: 'ARCHIVE_ENTRY',
+      path: 'nested/source.pdf',
+      locator: { type: 'PAGE', pageNumber: 9 },
+    })
+  })
+})
+
+describe('KnowledgeStore.commitExtraction archive provenance', () => {
+  const context = { tenantId: 'tenant-1', actorId: 'actor-1', requestId: 'request-1' }
+  const source = {
+    id: 'parse-1', productId: 'product-1', productFileId: 'file-1',
+    fileProductId: 'product-1', fileStatus: 'PROCESSING',
+  }
+
+  function input(path: string) {
+    return {
+      parseJobId: 'parse-1', productId: 'product-1', productFileId: 'file-1',
+      entries: [{
+        dimension: 'FACTS' as const, title: 'Archived fact', body: 'Body', confidence: 90,
+        evidence: [{
+          locator: {
+            type: 'ARCHIVE_ENTRY' as const,
+            path,
+            locator: { type: 'PAGE' as const, pageNumber: 4 },
+          },
+          excerpt: 'Archived evidence', confidence: 91,
+        }],
+      }],
+    }
+  }
+
+  it('persists the archive path separately from the existing inner locator columns', async () => {
+    const createMany = vi.fn().mockResolvedValue({ count: 1 })
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([source]),
+      knowledgeVersion: {
+        findMany: vi.fn().mockResolvedValue([]),
+        create: vi.fn().mockResolvedValue({ id: 'version-1', createdAt: new Date('2026-09-01T00:00:00Z') }),
+      },
+      knowledgeEntry: { create: vi.fn().mockResolvedValue({}) },
+      knowledgeEvidence: { createMany },
+      productFile: { update: vi.fn().mockResolvedValue({}) },
+    }
+    const store = new KnowledgeStore(
+      { append: vi.fn().mockResolvedValue(undefined) } as never,
+      { append: vi.fn().mockResolvedValue(undefined) } as never,
+    )
+
+    await store.commitExtraction(tx as never, context as never, input('nested/source.pdf'))
+
+    expect(createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({
+      locatorType: 'PAGE', archiveEntryPath: 'nested/source.pdf', pageNumber: 4,
+    })] })
+  })
+
+  it.each([
+    '', '../escape.pdf', 'nested/../escape.pdf', '/absolute.pdf', 'C:/windows.pdf',
+    'nested\\windows.pdf', 'nested//source.pdf', 'nested/\u0000source.pdf', 'x'.repeat(513),
+  ])('rejects unsafe archive member path %j before opening a transaction', async (path) => {
+    await expect(new KnowledgeStore().commitExtraction({} as never, context as never, input(path)))
+      .rejects.toMatchObject({ code: 'KNOWLEDGE_EXTRACTION_INVALID' })
   })
 })

@@ -18,9 +18,9 @@
     {
       "portId": "product.read-evidence",
       "requestVersion": "product.read-evidence/request/1",
-      "responseVersion": "product.read-evidence/response/1",
+      "responseVersion": "product.read-evidence/response/2",
       "fieldTruthSource": "owner-existing",
-      "contractFingerprint": "48968dbeab841c891f8b2c1cbddc5364bff4acb9de38690cefdcdc9d2724a484"
+      "contractFingerprint": "d5e9c0eb6282f61ed8109de011f0447c37fab302b249e55b085217b04e31bc3c"
     }
   ]
 }
