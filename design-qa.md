@@ -2,16 +2,15 @@
 
 ## 对照目标
 
-- 主采集页来源：`.superpowers/sdd/2026-09-01-linkedin-ai-collection-ui/reference-collector-shell.png`
-- 下级结果页来源：`.superpowers/sdd/2026-09-01-linkedin-ai-collection-ui/reference-results-page.png`
-- 主采集页实现：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/linkedin-ui-collector-d68-1280.png`
-- 下级结果页实现：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/linkedin-ui-results-d68-1280.png`
-- 两状态同屏对照：`.superpowers/sdd/2026-09-01-linkedin-ai-collection-ui/comparison-final-two-states.png`
-- Electron 系统截图尝试：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/codex-shot-2026-09-01_21-26-19.png`（只得到黑屏，不能作为视觉证据）
-- Electron 本地壳真实捕获：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/electron-board.png`
-- Electron LinkedIn view 真实捕获：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/electron-linkedin.png`
-- Electron collector 实际槽位合成：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/electron-composited-collector.png`
-- Electron results 实际捕获：`/var/folders/l9/jdntl4ds3z38l12llx8fxscr0000gn/T/electron-results.png`
+- 主采集页来源：`.project-knowledge/framework/source/handoffs/linkedin-local-client-2026-09-01/ui-qa-2026-09-01/reference-collector-shell.png`
+- 下级结果页来源：`.project-knowledge/framework/source/handoffs/linkedin-local-client-2026-09-01/ui-qa-2026-09-01/reference-results-page.png`
+- 主采集页实现：`.project-knowledge/framework/source/handoffs/linkedin-local-client-2026-09-01/ui-qa-2026-09-01/renderer-collector-1280.png`
+- 下级结果页实现：`.project-knowledge/framework/source/handoffs/linkedin-local-client-2026-09-01/ui-qa-2026-09-01/renderer-results-1280.png`
+- 两状态同屏对照：`.project-knowledge/framework/source/handoffs/linkedin-local-client-2026-09-01/ui-qa-2026-09-01/comparison-final-two-states.png`
+- Electron 本地壳真实捕获：`.project-knowledge/framework/source/handoffs/linkedin-local-client-2026-09-01/ui-qa-2026-09-01/electron-board.png`
+- Electron LinkedIn view 真实捕获：`.project-knowledge/framework/source/handoffs/linkedin-local-client-2026-09-01/ui-qa-2026-09-01/electron-linkedin.png`
+- Electron collector 实际槽位合成：`.project-knowledge/framework/source/handoffs/linkedin-local-client-2026-09-01/ui-qa-2026-09-01/electron-composited-collector.png`
+- Electron results 实际捕获：`.project-knowledge/framework/source/handoffs/linkedin-local-client-2026-09-01/ui-qa-2026-09-01/electron-results.png`
 
 ## 归一化
 
