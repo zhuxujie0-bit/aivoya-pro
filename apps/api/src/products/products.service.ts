@@ -114,6 +114,26 @@ export class ProductsService {
     })
   }
 
+  async removeFile(auth: AuthContext, requestId: string, key: string | undefined, productId: string, productFileId: string) {
+    return this.command(auth, requestId, key,
+      `DELETE /api/v1/products/${productId}/files/${productFileId}`,
+      'DELETE', '/api/v1/products/:id/files/:fileId', null,
+      async (tx, context) => {
+        const removed = await this.products.removeFile(tx, { productId, productFileId })
+        if (removed.changed) {
+          await this.audit.append(tx, context, {
+            action: 'PRODUCT_FILE_REMOVED', resourceType: 'product_file', resourceId: productFileId, outcome: 'SUCCESS',
+            before: {
+              productId, originalName: removed.file.originalName, mimeType: removed.file.mimeType,
+              status: removed.previousStatus,
+            },
+            after: { productId, status: 'DELETED', bytesDeleted: false },
+          })
+        }
+        return { statusCode: 200, body: this.fileView(removed.file) }
+      })
+  }
+
   async listFiles(auth: AuthContext, requestId: string, productId: string, query: { limit: number; cursor?: string | undefined }) {
     try {
       const page = await withTenantTransaction(this.context(auth, requestId), (tx) => this.products.listFiles(tx, productId, query))

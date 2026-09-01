@@ -144,12 +144,13 @@ describe('createPhaseOneClient', () => {
       createdAt: NOW,
       updatedAt: NOW,
     }
-    const responses = [file, { items: [file], nextCursor: null }, { jobId: THIRD_ID, status: 'ACCEPTED' }, { items: [job], nextCursor: null }, job]
+    const responses = [file, { items: [file], nextCursor: null }, { ...file, status: 'DELETED' }, { jobId: THIRD_ID, status: 'ACCEPTED' }, { items: [job], nextCursor: null }, job]
     const fetchImpl = vi.fn(async () => Response.json(responses.shift()))
     const client = createPhaseOneClient(createApiClient({ baseUrl: 'https://api.test/api/v1', fetchImpl }))
 
     await client.products.attachFile(ID, { uploadId: OTHER_ID }, { idempotencyKey: 'attach-file' })
     await client.products.listFiles(ID, { limit: 10 })
+    await client.products.removeFile(ID, OTHER_ID, { idempotencyKey: 'remove-file' })
     await client.products.parseFile(ID, OTHER_ID, { idempotencyKey: 'parse-file' })
     await client.products.listParseJobs(ID, { cursor: 'next', limit: undefined })
     await client.jobs.get(THIRD_ID)
@@ -157,6 +158,7 @@ describe('createPhaseOneClient', () => {
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
       `https://api.test/api/v1/products/${ID}/files`,
       `https://api.test/api/v1/products/${ID}/files?limit=10`,
+      `https://api.test/api/v1/products/${ID}/files/${OTHER_ID}`,
       `https://api.test/api/v1/products/${ID}/files/${OTHER_ID}/parse`,
       `https://api.test/api/v1/products/${ID}/parse-jobs?cursor=next`,
       `https://api.test/api/v1/jobs/${THIRD_ID}`,

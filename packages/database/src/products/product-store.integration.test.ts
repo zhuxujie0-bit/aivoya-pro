@@ -111,6 +111,38 @@ describe('ProductStore', () => {
     await expect(attachment).rejects.toMatchObject({ code: 'PRODUCT_ARCHIVED' })
   })
 
+  it('soft-removes only the selected product-file association and replays its deleted view', async () => {
+    const context = () => ({ tenantId, actorId, requestId: randomUUID() })
+    const product = await withTenantTransaction(context(), (tx) => store.create(tx, {
+      tenantId, actorId, name: 'Remove source',
+    }))
+    const uploadId = await seedCompletedUpload()
+    const attached = await withTenantTransaction(context(), (tx) => store.attachFile(tx, {
+      productId: product.id, uploadId, actorId,
+    }))
+    const uploadBefore = await admin.fileUpload.findUniqueOrThrow({ where: { id: uploadId } })
+
+    const removed = await withTenantTransaction(context(), (tx) => store.removeFile(tx, {
+      productId: product.id, productFileId: attached.id,
+    }))
+    expect(removed).toMatchObject({ changed: true, file: { id: attached.id, productId: product.id, status: 'DELETED' } })
+    expect(removed.file.deletedAt).toBeInstanceOf(Date)
+    await expect(withTenantTransaction(context(), (tx) => store.listFiles(tx, product.id, { limit: 10 })))
+      .resolves.toMatchObject({ items: [] })
+    await expect(admin.fileUpload.findUniqueOrThrow({ where: { id: uploadId } }))
+      .resolves.toMatchObject({
+        id: uploadId,
+        objectKey: uploadBefore.objectKey,
+        status: 'COMPLETED',
+        consumedAt: uploadBefore.consumedAt,
+      })
+
+    const replay = await withTenantTransaction(context(), (tx) => store.removeFile(tx, {
+      productId: product.id, productFileId: attached.id,
+    }))
+    expect(replay).toMatchObject({ changed: false, file: { id: attached.id, status: 'DELETED', deletedAt: removed.file.deletedAt } })
+  })
+
   async function seedCompletedUpload(): Promise<string> {
     const upload = await admin.fileUpload.create({ data: {
       tenantId, providerKey: 's3', providerUploadId: randomUUID(),
