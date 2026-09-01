@@ -17,6 +17,12 @@ test('production workflow deploys main through the protected VPS environment', (
       type: 'boolean',
       default: false,
     },
+    diagnose_worker_runtime: {
+      description: 'Run redacted worker runtime diagnostics on the exact integration branch',
+      required: true,
+      type: 'boolean',
+      default: false,
+    },
     content_quota_tenant_id: {
       description: 'Tenant UUID for integration content quota provisioning',
       required: false,
@@ -186,4 +192,50 @@ test('the desktop client never reaches the production server', () => {
   )
   assert.equal(desktop.scripts.build, undefined)
   assert.equal(typeof desktop.scripts['build:app'], 'string')
+})
+
+test('worker diagnostics are a workflow-dispatch-only exact-integration job', () => {
+  assert.equal(deploy.if, "github.event_name == 'push' || inputs.diagnose_worker_runtime != true")
+  const diagnose = workflow.jobs.diagnose_worker_runtime
+  assert.equal(diagnose.if, "github.event_name == 'workflow_dispatch' && inputs.diagnose_worker_runtime == true")
+  assert.equal(diagnose.environment, 'VPS_HOST')
+  assert.deepEqual(diagnose.permissions, { contents: 'read' })
+  const checkout = diagnose.steps.find((step) => step.uses === 'actions/checkout@v4')
+  assert.equal(checkout.with.ref, '${{ github.ref }}')
+  assert.equal(checkout.with['persist-credentials'], false)
+  const guards = diagnose.steps.find((step) => step.name === 'Validate diagnostic request')
+  assert.ok(guards)
+  assert.match(guards.run, /workflow_dispatch/u)
+  assert.match(guards.run, /DIAGNOSE_WORKER_RUNTIME/u)
+  assert.match(guards.run, /refs\/heads\/integration\/content-pipeline-test-20260901/u)
+  assert.match(guards.run, /PROVISION_INTEGRATION_CONTENT_QUOTA.*false/u)
+  assert.match(guards.run, /CONTENT_QUOTA_TENANT_ID.*empty|empty.*CONTENT_QUOTA_TENANT_ID/su)
+  assert.match(guards.run, /CONTENT_QUOTA_TENANT_SLUG.*empty|empty.*CONTENT_QUOTA_TENANT_SLUG/su)
+  assert.match(guards.run, /CONTENT_QUOTA_REQUEST_ID.*empty|empty.*CONTENT_QUOTA_REQUEST_ID/su)
+  assert.match(guards.run, /GITHUB_RUN_ID/u)
+  assert.match(guards.run, /VPS_SSH_KEY/u)
+})
+
+test('worker diagnostics use only the redacted script and never dangerous worker operations', () => {
+  const diagnose = workflow.jobs.diagnose_worker_runtime
+  const run = diagnose.steps.filter((step) => step.run).map((step) => step.run).join('\n')
+  assert.match(run, /diagnose-worker-runtime/u)
+  assert.match(run, /\/opt\/aivoya\/shared\/\.env/u)
+  assert.match(run, /DATABASE_URL/u)
+  assert.match(run, /WORKER_ROLES/u)
+  assert.match(run, /BULLMQ_PREFIX/u)
+  assert.match(run, /AIVOYA_WORKER_PASSWORD/u)
+  assert.match(run, /rm -f/u)
+  assert.doesNotMatch(run, /systemctl\s+(restart|stop|start)/u)
+  assert.doesNotMatch(run, /journalctl|psql|prisma|npm\s+run\s+db/u)
+  assert.doesNotMatch(run, /set -x|printenv|env\s*$/mu)
+  for (const step of diagnose.steps) {
+    if (!step.run) continue
+    assert.equal((JSON.stringify(step.run).match(/\$\{\{\s*inputs\.[^}]+\}\}/gu) ?? []).length, 0)
+  }
+  const envJson = JSON.stringify(diagnose.steps)
+  assert.match(envJson, /secrets\.VPS_HOST/u)
+  assert.match(envJson, /secrets\.VPS_USER/u)
+  assert.match(envJson, /secrets\.VPS_SSH_KEY/u)
+  assert.doesNotMatch(run, /secrets\.VPS_/u)
 })

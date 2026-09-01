@@ -5,6 +5,11 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      diagnose_worker_runtime:
+        description: Run redacted worker runtime diagnostics on the exact integration branch
+        required: true
+        type: boolean
+        default: false
       provision_integration_content_quota:
         description: Provision the integration content quota on the exact integration branch
         required: true
@@ -35,6 +40,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.event_name == 'push' || inputs.diagnose_worker_runtime != true
     environment: VPS_HOST
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -181,3 +187,94 @@ jobs:
             printf '%s' "$PAYLOAD" | ssh "${SSH_OPTIONS[@]}" "$TARGET" \
               "bash -c 'set -euo pipefail; source /opt/aivoya/shared/.env; : \"\${DATABASE_DIRECT_URL:?DATABASE_DIRECT_URL is required}\"; export DATABASE_DIRECT_URL; cd /opt/aivoya/current; exec sudo -n -u aivoya --preserve-env=DATABASE_DIRECT_URL -- npm run db:provision-integration-content-quota'"
           fi
+
+  diagnose_worker_runtime:
+    if: github.event_name == 'workflow_dispatch' && inputs.diagnose_worker_runtime == true
+    environment: VPS_HOST
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out triggering commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Validate diagnostic request
+        env:
+          DIAGNOSE_WORKER_RUNTIME: ${{ inputs.diagnose_worker_runtime }}
+          PROVISION_INTEGRATION_CONTENT_QUOTA: ${{ inputs.provision_integration_content_quota }}
+          CONTENT_QUOTA_TENANT_ID: ${{ inputs.content_quota_tenant_id }}
+          CONTENT_QUOTA_TENANT_SLUG: ${{ inputs.content_quota_tenant_slug }}
+          CONTENT_QUOTA_REQUEST_ID: ${{ inputs.content_quota_request_id }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || { echo "diagnostics require workflow_dispatch" >&2; exit 1; }
+          [[ "$DIAGNOSE_WORKER_RUNTIME" == true ]] || { echo "diagnostics flag is required" >&2; exit 1; }
+          [[ "$GITHUB_REF" == refs/heads/integration/content-pipeline-test-20260901 ]] || { echo "diagnostics require the integration branch" >&2; exit 1; }
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]] || { echo "invalid workflow run id" >&2; exit 1; }
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
+          [[ -n "$VPS_SSH_KEY" && "$VPS_SSH_KEY" == *"PRIVATE KEY"* ]] || { echo "invalid VPS_SSH_KEY" >&2; exit 1; }
+          [[ "$PROVISION_INTEGRATION_CONTENT_QUOTA" == false ]] || { echo "diagnostics cannot provision quota" >&2; exit 1; }
+          [[ -z "$CONTENT_QUOTA_TENANT_ID" ]] || { echo "quota tenant id must be empty for diagnostics" >&2; exit 1; }
+          [[ -z "$CONTENT_QUOTA_TENANT_SLUG" ]] || { echo "quota tenant slug must be empty for diagnostics" >&2; exit 1; }
+          [[ -z "$CONTENT_QUOTA_REQUEST_ID" ]] || { echo "quota request id must be empty for diagnostics" >&2; exit 1; }
+
+      - name: Upload redacted diagnostic script
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]] || { echo "invalid workflow run id" >&2; exit 1; }
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
+          [[ -n "$VPS_SSH_KEY" && "$VPS_SSH_KEY" == *"PRIVATE KEY"* ]] || { echo "invalid VPS_SSH_KEY" >&2; exit 1; }
+          TEMP_DIR="$(mktemp -d)"
+          trap 'rm -f "$TEMP_DIR/deploy-key" "$TEMP_DIR/known-hosts"; rmdir "$TEMP_DIR" 2>/dev/null || true' EXIT
+          KEY_FILE="$TEMP_DIR/deploy-key"
+          KNOWN_HOSTS="$TEMP_DIR/known-hosts"
+          REMOTE_PATH="/tmp/aivoya-worker-runtime-diagnose-${GITHUB_RUN_ID}.mjs"
+          printf '%s\n' "$VPS_SSH_KEY" >"$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          ssh-keyscan -H "$VPS_HOST" >"$KNOWN_HOSTS" 2>/dev/null
+          chmod 600 "$KNOWN_HOSTS"
+          SSH_OPTIONS=(-q -i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS")
+          scp "${SSH_OPTIONS[@]}" scripts/diagnose-worker-runtime.mjs "$VPS_USER@$VPS_HOST:$REMOTE_PATH"
+
+      - name: Run redacted diagnostic script
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]] || { echo "invalid workflow run id" >&2; exit 1; }
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
+          [[ -n "$VPS_SSH_KEY" && "$VPS_SSH_KEY" == *"PRIVATE KEY"* ]] || { echo "invalid VPS_SSH_KEY" >&2; exit 1; }
+          TEMP_DIR="$(mktemp -d)"
+          trap 'rm -f "$TEMP_DIR/deploy-key" "$TEMP_DIR/known-hosts"; rmdir "$TEMP_DIR" 2>/dev/null || true' EXIT
+          KEY_FILE="$TEMP_DIR/deploy-key"
+          KNOWN_HOSTS="$TEMP_DIR/known-hosts"
+          REMOTE_PATH="/tmp/aivoya-worker-runtime-diagnose-${GITHUB_RUN_ID}.mjs"
+          printf '%s\n' "$VPS_SSH_KEY" >"$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          ssh-keyscan -H "$VPS_HOST" >"$KNOWN_HOSTS" 2>/dev/null
+          chmod 600 "$KNOWN_HOSTS"
+          SSH_OPTIONS=(-q -i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS")
+          TARGET="$VPS_USER@$VPS_HOST"
+          ssh "${SSH_OPTIONS[@]}" "$TARGET" \
+            "set -euo pipefail; trap \"rm -f '$REMOTE_PATH'\" EXIT; source /opt/aivoya/shared/.env; export DATABASE_URL=\"\${DATABASE_URL-}\" WORKER_ROLES=\"\${WORKER_ROLES-}\" BULLMQ_PREFIX=\"\${BULLMQ_PREFIX-}\" AIVOYA_WORKER_PASSWORD=\"\${AIVOYA_WORKER_PASSWORD-}\"; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DATABASE_URL=\"\${DATABASE_URL-}\" WORKER_ROLES=\"\${WORKER_ROLES-}\" BULLMQ_PREFIX=\"\${BULLMQ_PREFIX-}\" AIVOYA_WORKER_PASSWORD=\"\${AIVOYA_WORKER_PASSWORD-}\" node '$REMOTE_PATH'"
