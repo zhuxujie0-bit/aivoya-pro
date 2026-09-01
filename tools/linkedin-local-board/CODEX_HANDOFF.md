@@ -1,5 +1,7 @@
 # Codex 主控交接｜Aivoya 2026-09-01
 
+> 后续状态：本文件的初始合成看板和“Electron 为主路径”说明均已被铭哥后续现场决策取代。当前事实源以本目录 README、实施计划/设计和 Local Forge PR #12 最新状态为准：合成数据已删除；localhost + Microsoft Edge + Kimi WebBridge 是最快主路径；Electron 双视图和个人签名版保留为已验证可选回退；当前优先完成 LinkedIn 客户资料界面探索地图，生产采集和全部写操作仍未启用。
+
 ## 交接结论
 
 从本文件开始，以下任务由**独立 Codex 会话作为主控**继续；不通过 Claude Code 调用 Codex。Claude 已暂停实施，只负责把现状、证据与边界封存到本分支。
@@ -51,7 +53,7 @@ Project Knowledge 活动决策：
 AIVOYA-DECISION-20260901-LINKEDIN-LOCAL-CLIENT-003
 ```
 
-决定：不再做 MCP；正式载体未来是 Aivoya Electron 客户端；用户在可见页面登录自己的账号；密码与 Cookie 只留 Electron Session；不使用账号池、代理轮换或验证码绕过。
+历史决定是不再做 MCP、以 Aivoya Electron 客户端承载可见会话。该方向已经完成双视图、动态账号和个人签名版验证，但最新优先级进一步收缩：**最快主路径改为 localhost 看板 + 用户日常 Microsoft Edge + Kimi WebBridge；Electron 不删除，只作为可选回退。** 密码与 Cookie 只留在用户选择的浏览器 Session；不使用账号池、代理轮换或验证码绕过。
 
 完整事实源入口：
 
@@ -68,7 +70,7 @@ AIVOYA-DECISION-20260901-LINKEDIN-LOCAL-CLIENT-003
 - 分支引用 3 个未提交文件，Renderer 不能作为绿色基线直接开发；
 - 目标验证合同应是“姓名 + 目标公司 + 可选 LinkedIn URL → Profile/Experience 证据 + 可解释 verdict”，不能只替换 stub 内部实现。
 
-铭哥最新要求：**先做功能原型，不考虑与 Electron/Web 耦合；localhost 看板要尽快可用。**
+铭哥最新要求：**先用 localhost 主路径完成客户资料界面探索与地图，再讨论只读采集实现；当前不启用生产采集或任何写操作。**
 
 ### 4. HSCOD 历史确认
 
@@ -87,44 +89,43 @@ AIVOYA-DECISION-20260901-LINKEDIN-LOCAL-CLIENT-003
 tools/linkedin-local-board/
 ```
 
-目标：零 npm 依赖、Node 原生 HTTP、vanilla HTML/CSS/JS；绑定 `127.0.0.1:3377`；页面每秒读取本地 JSON；与 Electron/Web 完全解耦。
+目标：零 npm 依赖、Node 原生 HTTP、vanilla HTML/CSS/JS；绑定 `127.0.0.1:3377`；页面每秒读取个人数据目录中的 JSON；默认由 Microsoft Edge 打开；与 Electron/Web 正式应用完全解耦。
 
 已有：
 
+- `localhost.mjs`：复用 `~/Library/Application Support/Aivoya LinkedIn 采集/看板数据`，安全初始化缺失空快照，只监听 loopback，默认用 Edge 打开，支持 `--no-open`；
 - `server.mjs`：GET/HEAD only、静态文件 allowlist、CSP/no-store、防路径穿越；
-- `data/project-state.json`；
-- `data/runtime-snapshot.json`（醒目标记 `SYNTHETIC_REPLAY` / `LIVE_DISABLED`）；
-- `public/index.html`、`poll-state.js`、`view-model.js`；
-- `public/app.js`、`styles.css`（Claude 在 Workflow 回传断流后补齐，交接前需复测）；
-- 5 个 Node 内置测试文件。
-
-Workflow 原实现代理在回传时发生 `Stream error: error decoding response body`，但落盘文件保留。断流前 `node --test` 为 21 条通过；随后补了 app.js/styles.css，因此 Codex 接手第一步必须重跑完整测试与启动 smoke。
+- `data/runtime-snapshot.json`：仓库只保留无人物、无任务、无证据的空模板；
+- `public/index.html`、`poll-state.js`、`view-model.js`、`app.js`、`styles.css`：全中文只读监控台；
+- WebBridge 只读底座：默认 live disabled、单 session/单标签/单并发、严格 envelope/snapshot/证据合同；
+- Electron 双视图、动态 `runtime.account` 和个人签名版：实测可用，但仅为可选回退；
+- 当前 Node 内置测试基线为 80/80，含 localhost 路径、初始化、loopback、`--no-open` 与失败测试。
 
 ## Codex 接手顺序
 
 1. 从本 PR 分支 checkout，不要在其他脏工作树继续；
-2. 先读 `README.md`、本文件及 Project Knowledge 的 `START_HERE.md`；
-3. 运行：
+2. 先读 `README.md`、本文件、实施计划/设计及 Project Knowledge 的 `START_HERE.md`；
+3. 在项目根运行：
    ```bash
-   cd tools/linkedin-local-board
-   node --test
-   node --check server.mjs
-   node --check public/app.js
-   node server.mjs
+   scripts/use-node24 node --test tools/linkedin-local-board/test/*.test.mjs
+   scripts/use-node24 node --check tools/linkedin-local-board/localhost.mjs
+   scripts/use-node24 npm run dev:linkedin-board:web
    ```
-4. 浏览器打开 `http://127.0.0.1:3377`，先让铭哥看页面；
-5. 只修“页面能用、信息能看懂、状态诚实”的问题，不接 Electron/Web；
-6. 和铭哥对着页面讨论单个/批量输入、任务阶段、证据展示、错误与人工接管；
-7. 未经确认，不启用真实 LinkedIn 自动化。
+4. 在 Edge 中确认 `http://127.0.0.1:3377` 使用个人数据目录且状态诚实；服务守护场景可追加 `-- --no-open`；
+5. 优先完成客户资料界面探索地图，逐项区分现场实测、官方资料、待验证、留痕证据和禁止动作；
+6. 当前登录者继续复用 `runtime.account`，地图面向未来目标联系人，不重复采集登录者；
+7. 主控完成最终现场验证前，不把地图 Task 7 标为完成；未经铭哥确认，不启用生产采集。
 
 ## 硬边界
 
 - 不上传密码、Cookie、CSRF Token、验证码、完整浏览器存储或不必要的完整 Profile；
 - 不绕过 CAPTCHA/checkpoint，不使用代理、指纹伪造或账号池；
 - 不发消息、加好友、点赞、评论、发帖；
+- 不在当前阶段使用 click/fill/cdp 写动作，也不把界面探索等同于生产采集授权；
 - `UNKNOWN` 不得变成 `FALSE`；
 - `Present` 只能表述为“资料声明当前任职”；
 - 合成快照不得称为真实抓取结果；
+- 研究地图必须把现场实测、官方资料、待验证、留痕证据和禁止动作分栏，推断不得冒充事实；
 - 不干预“数字人产品讲解”线程，其范围是数字人、产品资料自动绑定、图片/ZIP 上传和 Localhost/线上版本一致性。
 
 ## Git/协作边界

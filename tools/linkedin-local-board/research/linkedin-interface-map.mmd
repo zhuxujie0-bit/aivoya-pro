@@ -1,0 +1,86 @@
+flowchart LR
+  subgraph legendArea ["证据图例"]
+    direction TB
+    observedKey["现场已验证"]
+    officialKey["官方资料补充"]
+    traceKey["只读但留痕"]
+    dangerKey["禁止写操作"]
+    observedKey ~~~ officialKey ~~~ traceKey ~~~ dangerKey
+  end
+
+  subgraph customerArea ["主图｜客户发现到资料证据"]
+    direction LR
+    discoveryHub(["客户发现"])
+    peopleSearch["人员搜索卡"]
+    companyPeople["公司 People"]
+    feedRecommend["Feed 与推荐"]
+    postsSearch["Posts 动态搜索"]
+    servicesSearch["Services 搜索"]
+    avatarClick["点击头像"]
+    scopeGate{"范围门｜URL·标题·姓名一致"}
+    profileTop["用户资料顶部"]
+    identityTrust["身份与信任"]
+    careerHistory["履历与技能"]
+    contentSignals["内容与兴趣"]
+    jobIntent["求职意向"]
+    serviceSupply["服务供给"]
+
+    discoveryHub --> peopleSearch & companyPeople & feedRecommend & postsSearch & servicesSearch
+    peopleSearch & companyPeople & feedRecommend & postsSearch & servicesSearch --> avatarClick
+    avatarClick --> scopeGate --> profileTop
+    profileTop --> identityTrust & careerHistory & contentSignals & jobIntent
+    postsSearch -.-> contentSignals
+    servicesSearch --> serviceSupply
+    profileTop -.-> serviceSupply
+  end
+
+  subgraph officialArea ["官方补充｜本轮样本未现场出现"]
+    direction TB
+    officialModules["资料扩展模块"]
+    officialFields["证书｜推荐｜课程｜项目｜语言｜志愿｜荣誉"]
+    officialModules --> officialFields
+  end
+
+  subgraph riskArea ["风险子图"]
+    direction TB
+    traceRisk["只读但留痕｜搜索历史·资料访问·消息已读·课程进度"]
+    writeRisk["禁止写操作｜连接·关注·消息·互动·发帖·申请·请求服务"]
+    moreRisk["More 分级｜About 可读·PDF 审批·其余禁止"]
+  end
+
+  subgraph globalArea ["次图｜顶栏与全局入口"]
+    direction TB
+    topbar["首页｜搜索｜人脉｜职位｜消息｜通知｜我｜企业服务"]
+    searchTypes["搜索 10 类｜Jobs·Posts·People·Groups·Companies·Schools·Courses·Events·Products·Services"]
+    extraEntries["补充入口｜Groups·Events·Newsletters"]
+    topbar --> searchTypes & extraEntries
+  end
+
+  methodLimit["方法限制｜真实 Edge 与 WebBridge；Computer Use 未启动"]
+
+  topbar -.-> discoveryHub
+  methodLimit -.-> discoveryHub
+  profileTop -.-> officialModules
+  discoveryHub -.-> traceRisk
+  profileTop -.-> traceRisk
+  profileTop -.-> writeRisk
+  profileTop -.-> moreRisk
+  dangerKey ~~~ methodLimit
+
+  classDef observed fill:#EAF7F0,stroke:#057642
+  classDef official fill:#EEF5FB,stroke:#0A66C2
+  classDef trace fill:#FFF4DF,stroke:#915907
+  classDef danger fill:#FDF0ED,stroke:#B24020
+  classDef method fill:#F4F2EE,stroke:#666666
+
+  class observedKey,discoveryHub,peopleSearch,companyPeople,feedRecommend,postsSearch,servicesSearch,avatarClick,profileTop,identityTrust,careerHistory,contentSignals,jobIntent,serviceSupply,topbar,searchTypes,extraEntries observed
+  class officialKey,officialModules,officialFields official
+  class traceKey,traceRisk trace
+  class dangerKey,writeRisk,moreRisk danger
+  class methodLimit,scopeGate method
+
+  style legendArea fill:#FFFFFF,stroke:#D9D9D9
+  style customerArea fill:#FFFFFF,stroke:#D9D9D9
+  style officialArea fill:#F7FAFD,stroke:#BFD6EB
+  style riskArea fill:#FFFAF2,stroke:#E3C78D
+  style globalArea fill:#F7F8FA,stroke:#D9D9D9
