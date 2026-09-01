@@ -16,7 +16,7 @@ const OUTPUT_ERROR_CODES = new Set([
   'TARGET_NOT_ALLOWED', 'TASK_INPUT_UNAVAILABLE', 'TASK_MISMATCH', 'INVALID_TASK', 'NOT_LOGGED_IN', 'CAPTCHA_REQUIRED',
   'RATE_LIMITED', 'NO_PROGRESS', 'IDENTITY_MISMATCH', 'STORAGE_BLOCKED',
 ]);
-const PAGE_STATE_KEYS = ['pageType', 'anchorKey', 'currentUrl', 'allowedTargets'];
+const PAGE_STATE_KEYS = ['pageType', 'anchorKey', 'currentUrl', 'allowedTargets', 'searchForm'];
 const SNAPSHOT_KEYS = ['pageType', 'anchorKey', 'currentUrl', 'targetUrl'];
 
 const LABELS = {
@@ -317,6 +317,7 @@ const inputSchemas = {
 };
 
 const identifierResultArray = arraySpec(stringSpec({ max: 128, pattern: IDENTIFIER_PATTERN }));
+const searchFormSpec = objectSpec({ keyword: stringSpec({ max: 200 }), title: stringSpec({ max: 120 }), location: stringSpec({ max: 120 }), scope: arraySpec(stringSpec({ max: 40 }), { max: 8 }), peopleSelected: booleanSpec() });
 const commonResultProperties = {
   status: stringSpec({ enum: ['OK', 'BLOCKED', 'NO_PROGRESS', 'NEEDS_USER', 'UNCHANGED'] }),
   blockedReason: stringSpec({ max: 500 }),
@@ -369,10 +370,11 @@ function outputSchemaFor(id, anchor, allowedPageTypes) {
     anchorKey: stringSpec({ enum: [anchor] }),
     currentUrl: stringSpec({ format: 'linkedinPage' }),
     targetUrl: nullableSpec(stringSpec({ format: navigationTarget ? 'linkedinPage' : 'authorizedTarget' })),
+    searchForm: nullableSpec(searchFormSpec),
   }, SNAPSHOT_KEYS);
   const topSpec = objectSpec({
     result: id === 'page.snapshot@1'
-      ? objectSpec({ pageType: stringSpec({ enum: [...allowedPageTypes] }), currentUrl: stringSpec({ format: 'linkedinPage' }), ...commonResultProperties }, ['pageType', 'currentUrl'])
+      ? objectSpec({ pageType: stringSpec({ enum: [...allowedPageTypes] }), currentUrl: stringSpec({ format: 'linkedinPage' }), searchForm: nullableSpec(searchFormSpec), ...commonResultProperties }, ['pageType', 'currentUrl'])
       : resultSpecs[id] ?? minimalResultSpec,
     errorCode: nullableSpec(stringSpec({ enum: [...OUTPUT_ERROR_CODES], max: 100 })),
     evidenceRefs: identifierResultArray,
@@ -444,11 +446,13 @@ export function assertReadOnlyOperator(id) {
 
 function validateAllowedTargets(pageState) {
   assertPlainObject(pageState, 'pageState');
-  assertExactKeys(pageState, PAGE_STATE_KEYS, 'pageState');
+  assertKeysSubset(pageState, PAGE_STATE_KEYS, 'pageState');
+  for (const key of ['pageType', 'anchorKey', 'currentUrl', 'allowedTargets']) if (!Object.hasOwn(pageState, key)) fail('INVALID_PAGE_STATE', `pageState 缺少 ${key}`);
   if (!PAGE_TYPES.has(pageState.pageType)) fail('INVALID_PAGE_STATE', 'pageState.pageType 无效');
   if (!OPERATOR_KEY_PATTERN.test(pageState.anchorKey)) fail('INVALID_PAGE_STATE', 'pageState.anchorKey 无效');
   validateLinkedInPageUrl(pageState.currentUrl, 'pageState.currentUrl');
   if (!Array.isArray(pageState.allowedTargets)) fail('INVALID_PAGE_STATE', 'pageState.allowedTargets 必须是数组');
+  if (pageState.searchForm !== undefined && pageState.searchForm !== null) validateSearchForm(pageState.searchForm);
   for (const target of pageState.allowedTargets) {
     if (typeof target !== 'string' || target.length === 0) fail('INVALID_PAGE_STATE', 'allowedTargets 无效');
     let pathname;
@@ -457,6 +461,14 @@ function validateAllowedTargets(pageState) {
     validateLinkedInTarget(target, kind);
   }
   return pageState.allowedTargets;
+}
+
+function validateSearchForm(value) {
+  assertPlainObject(value, 'searchForm');
+  assertExactKeys(value, new Set(['keyword', 'title', 'location', 'scope', 'peopleSelected']), 'searchForm');
+  validateSearch({ keyword: value.keyword, title: value.title, location: value.location });
+  validateScope(value.scope);
+  if (typeof value.peopleSelected !== 'boolean') fail('INVALID_PAGE_STATE', 'searchForm.peopleSelected 无效');
 }
 
 function validateTargetBinding(input, allowedTargets) {

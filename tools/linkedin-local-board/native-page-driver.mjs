@@ -2,7 +2,7 @@ import { isAllowedLinkedInUrl } from './desktop-layout.mjs';
 import { getOperatorDefinition, validateOperatorInvocation } from './operator-registry.mjs';
 import { applySearch } from './operators/search-operators.mjs';
 import { sessionAssert } from './operators/session-operators.mjs';
-import { snapshotPage, waitForStablePage, scrollNextViewport, restoreSearchResults, readPageData } from './operators/page-operators.mjs';
+import { snapshotPage, waitForStablePage, scrollNextViewport, restoreSearchResults, readPageData, recordOperatorEvent } from './operators/page-operators.mjs';
 import { readResults, nextResultsPage, selectNextResult } from './operators/results-operators.mjs';
 
 const INVOCATION_KEYS = new Set(['operatorId', 'taskId', 'epoch', 'planHash', 'pageType', 'anchorKey', 'input']);
@@ -64,7 +64,7 @@ function taskTargets(task) {
   return [...new Set(values)];
 }
 
-function pageStateFor(url, task, definition) {
+function pageStateFor(url, task, definition, searchForm) {
   let pageType = 'UNKNOWN';
   let pathname = '';
   try { pathname = new URL(url).pathname; } catch { return { pageType, anchorKey: definition?.anchor ?? 'SEARCH_FORM', currentUrl: url, allowedTargets: taskTargets(task) }; }
@@ -74,7 +74,7 @@ function pageStateFor(url, task, definition) {
   else if (/^\/(?:feed|jobs|mynetwork|messaging|notifications)\/?$/u.test(pathname)) pageType = 'AUTHENTICATED';
   else if (/^\/(?:login|signup|authwall)|\/checkpoint\/|\/challenge\//u.test(pathname)) pageType = 'AUTHENTICATED';
   const normalized = (() => { try { const parsed = new URL(url); return `https://www.linkedin.com${parsed.pathname || '/'}`.replace(/\/?$/u, '/'); } catch { return url; } })();
-  return { pageType, anchorKey: definition?.anchor ?? 'SEARCH_FORM', currentUrl: normalized, allowedTargets: taskTargets(task) };
+  return { pageType, anchorKey: definition?.anchor ?? 'SEARCH_FORM', currentUrl: normalized, allowedTargets: taskTargets(task), ...(searchForm ? { searchForm } : {}) };
 }
 
 export function createNativePageDriver({ webContents, viewId, sessionPartition, expectedSession, taskStore, registry, eventStore, clock = () => new Date().toISOString() }) {
@@ -99,7 +99,7 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
       await assertSession();
       const data = await readPageData({ webContents });
       if (data.pageType === 'UNKNOWN') return Object.freeze({ status: 'BLOCKED', blockedReason: 'UNKNOWN_PAGE', page: { pageType: data.pageType, anchorKey: 'PAGE_DOCUMENT', currentUrl: data.url }, evidenceRefs: [] });
-      return Object.freeze({ pageType: data.pageType, anchorKey: anchorForPage(data), currentUrl: data.url, resultKeys: data.resultKeys ?? [], allowedTargets: [] });
+      return Object.freeze({ pageType: data.pageType, anchorKey: anchorForPage(data), currentUrl: data.url, resultKeys: data.resultKeys ?? [], ...(data.searchForm ? { searchForm: data.searchForm } : {}), allowedTargets: [] });
     },
     async execute(invocation, options = {}) {
       if (options && typeof options === 'object' && ((options.sessionPartition !== undefined && options.sessionPartition !== sessionPartition)
@@ -111,24 +111,22 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
       const task = await taskStore.readTask(invocation.taskId);
       if (!registry[invocation.operatorId]) throw failure('OPERATOR_NOT_IMPLEMENTED', `未注册本地算子：${invocation.operatorId}`);
       const beforeData = await readPageData({ webContents });
-      const pageState = pageStateFor(beforeData.url, task, validated.definition);
+      const pageState = pageStateFor(beforeData.url, task, validated.definition, beforeData.searchForm);
       if (pageState.pageType === 'UNKNOWN') throw failure('INVALID_PAGE_STATE', '当前页面路径未在白名单中');
       try { validateOperatorInvocation(invocation, pageState, task); } catch (cause) { throw cause; }
       const controller = new AbortController();
       let stopped = false;
       const stop = () => { if (!stopped) { stopped = true; webContents.stop?.(); } };
-      let abortEventWritten = false;
       let abortEventPromise = null;
+      const eventState = { finished: false };
       let rejectAbort;
       const abortPromise = new Promise((_, reject) => { rejectAbort = reject; });
-      const onAbort = () => {
+      const onAbort = ({ reject = true } = {}) => {
         stop(); controller.abort();
-        if (!abortEventWritten && eventStore?.append) {
-          abortEventWritten = true;
-          abortEventPromise = eventStore.append(invocation.taskId, { type: 'OPERATOR_FINISHED', payload: { operatorId: invocation.operatorId, status: 'BLOCKED', evidenceRefs: [] }, occurredAt: clock() }).catch(() => undefined);
-        }
+        if (!eventState.finished && eventStore?.append) abortEventPromise = recordOperatorEvent({ task: { taskId: invocation.taskId }, eventStore, eventState, clock }, invocation.operatorId, 'BLOCKED');
+        if (!reject) return;
         const error = failure('ABORT_ERR', '调用已取消');
-        if (abortEventPromise) void abortEventPromise.finally(() => rejectAbort(error)); else rejectAbort(error);
+        rejectAbort(error);
       };
       active = { controller, onAbort };
       signal?.addEventListener?.('abort', onAbort, { once: true });
@@ -138,15 +136,16 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
         const dispatch = Promise.resolve().then(async () => {
           if (controller.signal.aborted) throw failure('ABORT_ERR', '调用已取消');
           if (!NATIVE_EXECUTORS[validated.definition.action]) throw failure('OPERATOR_NOT_IMPLEMENTED', `未实现本地算子：${invocation.operatorId}`);
-          return NATIVE_EXECUTORS[validated.definition.action](invocation, { webContents, taskStore, eventStore, task, signal: controller.signal, clock });
+          return NATIVE_EXECUTORS[validated.definition.action](invocation, { webContents, taskStore, eventStore, task, signal: controller.signal, clock, eventState });
         });
-        const deadline = new Promise((resolve) => { activeTimer = setTimeout(() => { stop(); controller.abort(); resolve({ status: 'BLOCKED', page: pageState, observations: ['OPERATOR_TIMEOUT'], evidenceRefs: [], blockedReason: 'TIMEOUT' }); }, validated.definition.timeoutMs); });
+        const deadline = new Promise((resolve) => { activeTimer = setTimeout(() => { onAbort({ reject: false }); resolve({ status: 'BLOCKED', page: pageState, observations: ['OPERATOR_TIMEOUT'], evidenceRefs: [], blockedReason: 'TIMEOUT' }); }, validated.definition.timeoutMs); });
         const result = await Promise.race([dispatch, abortPromise, deadline]);
         clearTimeout(activeTimer);
         const afterData = result?.blockedReason === 'TIMEOUT' ? beforeData : await readPageData({ webContents }).catch(() => beforeData);
         return formatDriverOutput(validated.definition, invocation, result, task, pageState, beforeData, afterData);
       } finally {
         if (activeTimer) clearTimeout(activeTimer);
+        if (abortEventPromise) await abortEventPromise;
         signal?.removeEventListener?.('abort', onAbort);
         if (active?.controller === controller) active = null;
       }
@@ -165,7 +164,7 @@ function formatDriverOutput(definition, invocation, raw, task, pageState, before
   const base = { status: raw?.status ?? 'BLOCKED' };
   if (raw?.blockedReason) base.blockedReason = raw.blockedReason;
   let result = base;
-  if (invocation.operatorId === 'page.snapshot@1') result = { pageType: raw?.page?.pageType ?? pageState.pageType, currentUrl: afterCurrent, ...base };
+  if (invocation.operatorId === 'page.snapshot@1') result = { pageType: raw?.page?.pageType ?? pageState.pageType, currentUrl: afterCurrent, ...(afterData?.searchForm ? { searchForm: afterData.searchForm } : {}), ...base };
   else if (invocation.operatorId === 'results.read@1') result = { discoveredCandidates: projectDiscoveredCandidates(raw?.candidates), ...base };
   else if (invocation.operatorId === 'results.next-page@1') result = { page: raw?.pageNumber ?? invocation.input.page, candidates: projectCandidates(raw?.candidates), ...base };
   else if (invocation.operatorId === 'results.select-next@1') result = { selected: raw?.selected ?? invocation.input.profileUrl, ...base };

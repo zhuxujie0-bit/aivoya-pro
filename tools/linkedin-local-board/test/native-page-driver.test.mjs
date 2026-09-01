@@ -146,7 +146,7 @@ test('native restore verifies finite history and exposes truthful before/after U
   webContents.canGoBack = () => true;
   let backs = 0; webContents.goBack = async () => { backs += 1; webContents.url = 'https://www.linkedin.com/search/results/people/?keywords=automation'; };
   const { taskStore, task } = await taskFixture(t);
-  webContents.executeJavaScript = async () => ({ url: webContents.url, title: 'People search', text: 'automation', pageType: webContents.url.includes('/search/') ? 'SEARCH_RESULTS' : 'PROFILE', searchForm: { keyword: 'automation', title: '', location: '', scope: ['PERSON_BASIC'], peopleEnabled: true }, resultKeys: [], cards: [], nextPage: { count: 0, enabled: 0 }, noResults: true });
+  webContents.executeJavaScript = async () => ({ url: webContents.url, title: 'People search', text: 'automation', pageType: webContents.url.includes('/search/') ? 'SEARCH_RESULTS' : 'PROFILE', searchForm: { keyword: 'automation', title: '', location: '', scope: ['PERSON_BASIC'], peopleSelected: true }, resultKeys: [], cards: [], nextPage: { count: 0, enabled: 0 }, noResults: true });
   await taskStore.writeCheckpoint({ ...task, currentContact: { profileUrl: 'https://www.linkedin.com/in/native-person/' } });
   const driver = createNativePageDriver({ webContents, viewId: 'linkedin-view', sessionPartition: 'persist:aivoya-linkedin-local-board', expectedSession: webContents.session, taskStore, registry: OPERATOR_REGISTRY });
   const output = await driver.execute({ operatorId: 'navigation.restore-results@1', taskId: task.taskId, epoch: task.epoch, planHash: task.planHash, pageType: 'PROFILE', anchorKey: 'SAVED_RESULTS_CONTEXT', input: { page: 1 } });
@@ -160,7 +160,7 @@ test('native abort stops the page exactly once and emits no success finish', asy
   webContents.session = { partition: 'persist:aivoya-linkedin-local-board' };
   let stops = 0; webContents.stop = () => { stops += 1; };
   let reads = 0;
-  webContents.executeJavaScript = async () => reads++ === 0 ? ({ url: webContents.url, title: 'Feed', text: 'Feed', pageType: 'AUTHENTICATED', resultKeys: [], cards: [] }) : new Promise(() => {});
+  webContents.executeJavaScript = async () => reads++ === 0 ? ({ url: webContents.url, title: 'Feed', text: 'Feed', pageType: 'AUTHENTICATED', resultKeys: [], cards: [] }) : new Promise((resolve) => setTimeout(() => resolve({ url: webContents.url, title: 'Feed', text: 'Feed', pageType: 'AUTHENTICATED', resultKeys: [], cards: [] }), 100));
   const { taskStore, eventStore, task } = await taskFixture(t);
   const driver = createNativePageDriver({ webContents, viewId: 'linkedin-view', sessionPartition: 'persist:aivoya-linkedin-local-board', expectedSession: webContents.session, taskStore, eventStore, registry: OPERATOR_REGISTRY });
   const controller = new AbortController();

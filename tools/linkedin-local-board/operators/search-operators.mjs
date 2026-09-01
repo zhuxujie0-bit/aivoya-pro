@@ -8,7 +8,7 @@ async function applySearchImpl(ctx = {}) {
   const document = ctx.document;
   const before = await readPageData(ctx);
   if (!document && ctx.webContents?.executeJavaScript) {
-    const submitted = await ctx.webContents.executeJavaScript(`${PAGE_SUBMIT_SEARCH_SCRIPT}(${JSON.stringify({ search, scope: input.scope })})`);
+    const submitted = await ctx.webContents.executeJavaScript(`(${PAGE_SUBMIT_SEARCH_SCRIPT})(${JSON.stringify({ search, scope: input.scope })})`);
     if (!submitted?.ok) throw Object.assign(new Error('搜索提交失败'), { code: submitted?.reason ?? 'SEARCH_SUBMIT_FAILED' });
     const page = await readPageData(ctx);
     if (before.url === page.url && before.contentHash === page.contentHash && !page.searchForm?.applied) throw Object.assign(new Error('搜索提交后置条件未满足'), { code: 'SEARCH_SUBMIT_FAILED' });

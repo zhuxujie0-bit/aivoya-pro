@@ -40,7 +40,8 @@ export function canonicalizeLinkedInProfileUrl(value) {
   if (url.protocol !== 'https:' || !isLinkedInHostname(url.hostname)) {
     throw new TypeError('必须提供 HTTPS LinkedIn 个人主页 URL');
   }
-  const match = url.pathname.match(/^\/in\/([^/]+)/u);
+  if (/\/{2,}/u.test(url.pathname) || /%2f|%5c/iu.test(url.pathname)) throw new TypeError('LinkedIn 个人主页 URL 路径无效');
+  const match = url.pathname.match(/^\/in\/([^/]+)\/?$/u);
   if (!match) throw new TypeError('必须提供 LinkedIn 个人主页 URL');
   return `https://www.linkedin.com/in/${match[1]}/`;
 }
