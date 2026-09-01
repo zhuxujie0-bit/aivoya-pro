@@ -17,16 +17,20 @@
     "@aivoya/config": "0.0.0",
     "@aivoya/contracts": "0.0.0",
     "@aivoya/database": "0.0.0",
-    "@aivoya/memory": "0.0.0",
     "@aivoya/media-engine": "0.0.0",
+    "@aivoya/memory": "0.0.0",
     "@aivoya/observability": "0.0.0",
     "@aivoya/provider-sdk": "0.0.0",
     "@aws-sdk/client-s3": "^3.1092.0",
+    "@mdgate/containers": "^0.6.25",
+    "@mdgate/doc": "^0.6.25",
     "bullmq": "^5.66.0",
-    "ffmpeg-static": "^5.2.0",
     "fflate": "^0.8.3",
+    "ffmpeg-static": "^5.2.0",
     "ioredis": "^5.8.2",
-    "pdfjs-dist": "^6.1.200"
+    "pdfjs-dist": "^6.3.289",
+    "sharp": "^0.35.4",
+    "xls-reader": "^0.7.0"
   },
   "devDependencies": {
     "@aivoya/agent-portable-runtime": "0.0.0",

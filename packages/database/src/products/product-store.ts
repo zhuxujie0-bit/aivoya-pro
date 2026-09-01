@@ -136,7 +136,7 @@ export class ProductStore {
       mimeType: upload.detectedMimeType,
       size: upload.verifiedSize,
       sha256: upload.sha256,
-      kind: fileKind(upload.detectedMimeType),
+      kind: productFileKindForMimeType(upload.detectedMimeType),
       createdById: input.actorId,
     } })
   }
@@ -206,11 +206,12 @@ export class ProductStore {
   }
 }
 
-function fileKind(mimeType: string): 'DOCUMENT' | 'IMAGE' | 'VIDEO' | 'ARCHIVE' | 'OTHER' {
+export function productFileKindForMimeType(mimeType: string): 'DOCUMENT' | 'IMAGE' | 'VIDEO' | 'ARCHIVE' | 'OTHER' {
   if (mimeType.startsWith('image/')) return 'IMAGE'
   if (mimeType.startsWith('video/')) return 'VIDEO'
   if (mimeType === 'application/zip') return 'ARCHIVE'
   if (mimeType.startsWith('text/') || mimeType === 'application/pdf'
+    || mimeType === 'application/msword' || mimeType === 'application/vnd.ms-excel'
     || mimeType.startsWith('application/vnd.openxmlformats-officedocument')) return 'DOCUMENT'
   return 'OTHER'
 }

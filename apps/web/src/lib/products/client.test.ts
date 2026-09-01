@@ -1,7 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ProductFileView, ProductView } from '@aivoya/contracts/products'
 
-import { createProductWithFile, listProductFiles, listProducts, removeProductFile, startProductFileParse } from './client'
+import {
+  createProductWithFile,
+  createProductWithFileAndParse,
+  getJob,
+  listProductFiles,
+  listProducts,
+  removeProductFile,
+  startProductFileParse,
+} from './client'
 
 const productId = '11111111-1111-4111-8111-111111111111'
 const fileId = '22222222-2222-4222-8222-222222222222'
@@ -21,7 +29,7 @@ const json = (value: unknown, status = 200, headers?: Record<string, string>) =>
   new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json', ...headers } })
 
 describe('canonical product client', () => {
-  it('uploads and attaches without starting the P2 legacy parse path automatically', async () => {
+  it('uploads and attaches without starting a parse job automatically', async () => {
     const calls: Array<{ url: string; method: string; body?: unknown }> = []
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = String(input); const method = init.method ?? 'GET'
@@ -34,9 +42,104 @@ describe('canonical product client', () => {
       if (url === `${base}/products/${productId}/files`) return json(productFile, 201)
       return json({ code: 'NOT_FOUND' }, 404)
     })
-    await createProductWithFile({ name: product.name, file: new File(['data'], 'manual.pdf', { type: 'application/pdf' }) }, { apiBaseUrl: base, fetchImpl })
-    expect(calls.at(-1)).toMatchObject({ url: `${base}/products/${productId}/files`, method: 'POST', body: { uploadId } })
+
+    await createProductWithFile(
+      { name: product.name, file: new File(['data'], 'manual.pdf', { type: 'application/pdf' }) },
+      { apiBaseUrl: base, fetchImpl },
+    )
+
+    expect(calls.at(-1)).toMatchObject({
+      url: `${base}/products/${productId}/files`, method: 'POST', body: { uploadId },
+    })
     expect(calls.some(({ url }) => url.endsWith('/parse'))).toBe(false)
+  })
+
+  it('uses multipart upload, attaches the canonical ProductFile, and starts its real parse job', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = []
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input); const method = init.method ?? 'GET'
+      calls.push({ url, method, body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined })
+      if (url === `${base}/products`) return json(product, 201)
+      if (url === `${base}/uploads`) return json({ id: uploadId, partSize: 4, partCount: 1 }, 201)
+      if (url.endsWith('/parts')) return json({ parts: [{ partNumber: 1, url: 'https://storage.test/part-1' }] })
+      if (url === 'https://storage.test/part-1') return new Response(null, { status: 200, headers: { etag: 'etag-1' } })
+      if (url.endsWith('/complete')) return json({ id: uploadId })
+      if (url === `${base}/products/${productId}/files`) return json(productFile, 201)
+      if (url === `${base}/products/${productId}/files/${fileId}/parse`) {
+        return json({ jobId: '55555555-5555-4555-8555-555555555555', status: 'ACCEPTED' }, 202)
+      }
+      return json({ code: 'NOT_FOUND' }, 404)
+    })
+    const result = await createProductWithFileAndParse(
+      { name: product.name, file: new File(['data'], 'manual.doc', { type: 'application/x-tika-msoffice' }) },
+      { apiBaseUrl: base, fetchImpl },
+    )
+    expect(result).toMatchObject({ product, file: productFile, parseJob: { status: 'ACCEPTED' } })
+    expect(calls.slice(-2)).toEqual([
+      expect.objectContaining({ url: `${base}/products/${productId}/files`, method: 'POST', body: { uploadId } }),
+      expect.objectContaining({ url: `${base}/products/${productId}/files/${fileId}/parse`, method: 'POST' }),
+    ])
+    expect(calls.some(({ url }) => url.includes('/product-analysis/jobs'))).toBe(false)
+    expect(calls.find(({ url }) => url === `${base}/uploads`)?.body).toMatchObject({
+      originalName: 'manual.doc', declaredMimeType: 'application/msword',
+    })
+    expect(calls.findIndex(({ url }) => url === `${base}/uploads`))
+      .toBeLessThan(calls.findIndex(({ url }) => url === `${base}/products`))
+  })
+
+  it('polls the canonical job resource and validates PARSED completion payloads', async () => {
+    const jobId = '55555555-5555-4555-8555-555555555555'
+    const fetchImpl = vi.fn(async () => json({
+      id: jobId, type: 'product.parse.v1', status: 'SUCCEEDED', generation: 0,
+      attempts: 1, progress: 100, errorCode: null, createdAt: now, updatedAt: now,
+      result: { productId, productFileId: fileId, knowledgeVersionCount: 3 },
+    }))
+
+    await expect(getJob(jobId, { apiBaseUrl: base, fetchImpl })).resolves.toMatchObject({
+      status: 'SUCCEEDED', result: { productFileId: fileId, knowledgeVersionCount: 3 },
+    })
+    expect(fetchImpl).toHaveBeenCalledWith(`${base}/jobs/${jobId}`, expect.objectContaining({ credentials: 'include' }))
+  })
+
+  it('recovers a lost complete response without signing or uploading parts again or duplicating Product', async () => {
+    const calls: Array<{ url: string; method: string; headers?: HeadersInit; body?: unknown }> = []
+    let completeCalls = 0
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input); const method = init.method ?? 'GET'
+      calls.push({ url, method, headers: init.headers, body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined })
+      if (url === `${base}/uploads` && method === 'POST') return json({ id: uploadId, partSize: 4, partCount: 1 }, 201)
+      if (url === `${base}/uploads/${uploadId}/parts`) return json({ parts: [{ partNumber: 1, url: 'https://storage.test/recovery-part' }] })
+      if (url === 'https://storage.test/recovery-part') return new Response(null, { status: 200, headers: { etag: 'etag-recovery' } })
+      if (url === `${base}/uploads/${uploadId}/complete`) {
+        completeCalls += 1
+        if (completeCalls === 1) throw new TypeError('response lost after server commit')
+        return json({ code: 'UPLOAD_STATE_CONFLICT' }, 409)
+      }
+      if (url === `${base}/uploads/${uploadId}` && method === 'GET') return json({
+        id: uploadId, originalName: 'manual.pdf', declaredMimeType: 'application/pdf', detectedMimeType: 'application/pdf',
+        declaredSize: '4', verifiedSize: '4', sha256: 'a'.repeat(64), status: 'COMPLETED',
+        partSize: '4', partCount: 1, expiresAt: now, completedAt: now, createdAt: now,
+      })
+      if (url === `${base}/products`) return json(product, 201)
+      if (url === `${base}/products/${productId}/files`) return json(productFile, 201)
+      if (url === `${base}/products/${productId}/files/${fileId}/parse`) {
+        return json({ jobId: '55555555-5555-4555-8555-555555555555', status: 'ACCEPTED' }, 202)
+      }
+      return json({ code: 'NOT_FOUND' }, 404)
+    })
+
+    await expect(createProductWithFileAndParse(
+      { name: product.name, file: new File(['data'], 'manual.pdf', { type: 'application/pdf' }) },
+      { apiBaseUrl: base, fetchImpl },
+    )).resolves.toMatchObject({ product, file: productFile })
+
+    expect(calls.filter(({ url }) => url.endsWith('/parts'))).toHaveLength(1)
+    expect(calls.filter(({ url }) => url === 'https://storage.test/recovery-part')).toHaveLength(1)
+    const completes = calls.filter(({ url }) => url.endsWith('/complete'))
+    expect(completes).toHaveLength(2)
+    expect(completes[0]?.headers).toEqual(completes[1]?.headers)
+    expect(completes[0]?.body).toEqual(completes[1]?.body)
+    expect(calls.filter(({ url }) => url === `${base}/products`)).toHaveLength(1)
   })
 
   it('follows product cursors to null with limit 100 and configured API base', async () => {

@@ -40,6 +40,7 @@ The commands below assume the verified wrapper prefix `scripts/use-node24`, for 
 - **Login trial readiness ledger** — [docs/login-trial-readiness.md](docs/login-trial-readiness.md): 本地正式登录入口、已强制执行项与 tracked 延期/Owner-only 生产硬化清单；涉及登录任务时先读此文。
 - `packages/agent-contracts/` — versioned `AGENT.md` and `SKILL.md` contracts for the buyer-acquisition workflow; these contracts extend existing domain services and must not embed vendor-specific provider payloads
 - `packages/agent-portable-runtime/` — shared strict case reader, explicit module registry, runner, atomic output/replay store, and file/PostgreSQL semantic parity harness; it never dispatches handoffs or registers production workers
+- `test/fixtures/product-materials/` — small real DOC/DOCX/XLS/XLSX/PDF/raster parser fixtures stored as reviewable Base64 text; tests decode them in memory and never require LibreOffice at runtime
 - `packages/agent-orchestration/` — data-defined, injected-module Skill-chain runner with resumable file records, approval gates, and machine-readable expectation diffs; it never imports production Agent implementations or makes business decisions
 
 ## Environment / providers
@@ -49,6 +50,7 @@ Without provider env vars the app serves **demo data** — this is by design, do
 - `DATABASE_URL` — required for account persistence and Unibox sync
 - `WEB_DATABASE_URL` — legacy Web SQLite/libSQL store; never point this at the canonical PostgreSQL database
 - `AIVO_MEDIA_STORAGE_DIR` — persistent directory for generated media files; keep it outside immutable release directories
+- `PRODUCT_VISION_BASE_URL` / `PRODUCT_VISION_API_KEY` / `PRODUCT_VISION_MODEL` — dedicated server-side Luna adapter for raster product evidence; transport bytes/dimension/JPEG quality come from the matching `PRODUCT_VISION_*` budget vars and never from browser keys
 - `LINKEDIN_PROVIDER=live` enables real LinkedIn (otherwise demo); `LINKEDIN_SIDECAR_URL=http://127.0.0.1:8100`, `LINKEDIN_SYNC_INTERVAL_SECONDS=300`
 - `WHATSAPP_ATTACHMENT_ROOT` — where inbound WhatsApp media is stored on disk (default `<WHATSAPP_SESSION_ROOT>/attachments`); bytes are served via `GET /api/v1/attachments/:id/content`
 - `LINKEDIN_ATTACHMENT_ROOT` — where inbound LinkedIn message media (files/photos) downloaded at sync time is stored (default `.linkedin-attachments/`); same content route. LinkedIn CDN URLs expire — only bytes are persisted, never URLs

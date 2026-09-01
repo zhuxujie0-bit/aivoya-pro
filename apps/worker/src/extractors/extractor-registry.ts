@@ -5,6 +5,7 @@ import {
   resolvedExtractionLimits,
   type ExtractedDocument,
   type ExtractedSegment,
+  type ExtractedVisual,
   type ExtractionLimitOverrides,
   type ExtractionLimits,
   type ExtractionOutputBudget,
@@ -12,19 +13,25 @@ import {
   type UnnumberedSegment,
 } from './extractor.types.js'
 import { extractMetadata } from './metadata.extractor.js'
+import { extractLegacyOffice } from './legacy-office.extractor.js'
 import { extractOffice } from './office.extractor.js'
 import { extractPdf } from './pdf.extractor.js'
+import { validateRasterImage } from './raster-image.validator.js'
 import { extractCsv, extractText } from './text.extractor.js'
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const DOC = 'application/msword'
 const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+const XLS = 'application/vnd.ms-excel'
 
 const supportedMimeTypes = new Set([
   'application/pdf',
+  DOC,
   DOCX,
   PPTX,
   XLSX,
+  XLS,
   'text/plain',
   'text/csv',
   'image/png',
@@ -49,13 +56,26 @@ export class DocumentExtractorRegistry {
     const bytes = await readBounded(input.stream, this.limits.maxInputBytes, signal)
     if (bytes.byteLength === 0) throw new DocumentExtractionError('INVALID_DOCUMENT')
     const detectedMimeType = detectContentMime(bytes)
-    if (!mimeMatches(verifiedMimeType, detectedMimeType)) throw new DocumentExtractionError('MIME_MISMATCH')
+    if (!mimeMatches(verifiedMimeType, detectedMimeType, bytes)) throw new DocumentExtractionError('MIME_MISMATCH')
+    if (verifiedMimeType === 'image/png' || verifiedMimeType === 'image/jpeg' || verifiedMimeType === 'image/webp') {
+      validateRasterImage(verifiedMimeType, bytes)
+    }
     const outputBudget: ExtractionOutputBudget = { remainingCharacters: this.limits.maxTotalCharacters }
     const rawSegments = verifiedMimeType === 'application/zip'
       ? await extractArchive(bytes, this.limits, signal, (mimeType, entryBytes, entrySignal, archiveBudget, entryOutputBudget) =>
         this.extractDetectedBytes(mimeType, entryBytes, entrySignal, entryOutputBudget, archiveBudget), outputBudget)
       : await this.extractDetectedBytes(verifiedMimeType, bytes, signal, outputBudget)
-    return { mimeType: verifiedMimeType, segments: numberSegments(rawSegments) }
+    const visualMimeType = verifiedMimeType === 'image/png' || verifiedMimeType === 'image/jpeg' || verifiedMimeType === 'image/webp'
+      ? verifiedMimeType
+      : undefined
+    const visuals: readonly ExtractedVisual[] | undefined = visualMimeType === undefined
+      ? undefined
+      : [{ id: 'visual-000001', mimeType: visualMimeType, bytes: bytes.slice(), locator: { type: 'VISUAL', visualNumber: 1 } }]
+    return {
+      mimeType: verifiedMimeType,
+      segments: numberSegments(rawSegments),
+      ...(visuals === undefined ? {} : { visuals }),
+    }
   }
 
   private async extractDetectedBytes(
@@ -69,6 +89,9 @@ export class DocumentExtractorRegistry {
     if (mimeType === 'text/plain') return extractText(bytes, this.limits, outputBudget, signal)
     if (mimeType === 'text/csv') return extractCsv(bytes, this.limits, outputBudget, signal)
     if (mimeType === 'application/pdf') return extractPdf(bytes, this.limits, outputBudget, signal)
+    if (mimeType === DOC || mimeType === XLS) {
+      return extractLegacyOffice(mimeType, bytes, this.limits, outputBudget, signal)
+    }
     if (mimeType === DOCX || mimeType === PPTX || mimeType === XLSX) {
       return extractOffice(mimeType, bytes, this.limits, outputBudget, signal, archiveBudget)
     }
@@ -83,7 +106,10 @@ export class DocumentExtractorRegistry {
   }
 }
 
-function mimeMatches(verifiedMimeType: string, detectedMimeType: string | undefined): boolean {
+function mimeMatches(verifiedMimeType: string, detectedMimeType: string | undefined, bytes: Uint8Array): boolean {
+  if (verifiedMimeType === DOC || verifiedMimeType === XLS) {
+    return bytes.byteLength >= 8 && bytes[0] === 0xd0 && bytes[1] === 0xcf
+  }
   if (verifiedMimeType === 'text/plain' || verifiedMimeType === 'text/csv') return detectedMimeType === 'text/plain'
   return verifiedMimeType === detectedMimeType
 }

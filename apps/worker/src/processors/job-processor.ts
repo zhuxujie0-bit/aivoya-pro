@@ -36,6 +36,17 @@ export type ProductParseJobProcessorResult = Readonly<{
     productId: string
     productFileId: string
     knowledgeVersionCount: number
+    providerProvenance?: Readonly<{
+      providerKey: string
+      model: string
+      adapterVersion: string
+    }>
+    visionProvenance?: Readonly<{
+      providerKey: string
+      model: string
+      profileVersion: string
+      adapterVersion: string
+    }>
   }>
   decisionTrace?: readonly Readonly<{
     kind: 'TOLERANCE_EVIDENCE_CONFIRMATION'

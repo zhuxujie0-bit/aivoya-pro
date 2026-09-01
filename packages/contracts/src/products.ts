@@ -6,6 +6,8 @@ const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/)
 const positiveIntegerStringSchema = z.string().regex(/^[1-9]\d*$/)
 const optimisticVersionSchema = z.number().int().positive()
 
+export const PRODUCT_MATERIAL_MAX_INPUT_BYTES = 64 * 1024 * 1024
+
 export const productStatusSchema = z.enum(['ACTIVE', 'ARCHIVED'])
 export const productFileKindSchema = z.enum(['DOCUMENT', 'IMAGE', 'VIDEO', 'ARCHIVE', 'OTHER'])
 export const productFileStatusSchema = z.enum(['READY', 'PROCESSING', 'PARSED', 'FAILED', 'DELETED'])
@@ -58,6 +60,8 @@ export const productFileViewSchema = z.object({
 export const productFilePageSchema = cursorPageSchema(productFileViewSchema)
 
 const pageLocatorSchema = z.object({ type: z.literal('PAGE'), pageNumber: z.number().int().positive() }).strict()
+const paragraphLocatorSchema = z.object({ type: z.literal('PARAGRAPH'), paragraphNumber: z.number().int().positive() }).strict()
+const tableLocatorSchema = z.object({ type: z.literal('TABLE'), tableNumber: z.number().int().positive() }).strict()
 const textRangeLocatorSchema = z.object({
   type: z.literal('TEXT_RANGE'),
   startOffset: z.number().int().nonnegative(),
@@ -78,6 +82,8 @@ const wholeFileLocatorSchema = z.object({ type: z.literal('WHOLE_FILE') }).stric
 
 export const knowledgeEvidenceLocatorSchema = z.union([
   pageLocatorSchema,
+  paragraphLocatorSchema,
+  tableLocatorSchema,
   textRangeLocatorSchema,
   timeRangeLocatorSchema,
   sheetCellLocatorSchema,
@@ -140,6 +146,38 @@ export const optimisticCommandRequestSchema = z.object({ version: optimisticVers
 export const rollbackKnowledgeRequestSchema = z.object({
   version: optimisticVersionSchema,
   targetVersionId: z.string().uuid(),
+}).strict()
+
+export const productParseJobViewSchema = z.object({
+  id: z.string().uuid(),
+  type: z.literal('product.parse.v1'),
+  status: z.enum(['ACCEPTED', 'QUEUED', 'RUNNING', 'SUCCEEDED', 'DEAD', 'CANCELLED', 'BLOCKED']),
+  generation: z.number().int().nonnegative(),
+  attempts: z.number().int().nonnegative(),
+  progress: z.number().int().min(0).max(100),
+  errorCode: z.string().nullable(),
+  createdAt: dateTimeSchema,
+  updatedAt: dateTimeSchema,
+  result: z.object({
+    productId: z.string().uuid(),
+    productFileId: z.string().uuid(),
+    knowledgeVersionCount: z.number().int().nonnegative(),
+    providerProvenance: z.object({
+      providerKey: z.string().min(1).max(128),
+      model: z.string().min(1).max(240),
+      adapterVersion: z.string().min(1).max(240),
+    }).strict().optional(),
+    visionProvenance: z.object({
+      providerKey: z.string().min(1).max(128),
+      model: z.string().min(1).max(240),
+      profileVersion: z.string().min(1).max(160),
+      adapterVersion: z.string().min(1).max(240),
+    }).strict().optional(),
+    xiweiSnapshotFingerprint: sha256Schema.optional(),
+    xiweiSnapshotSha256: sha256Schema.optional(),
+    brochurePages: z.unknown().optional(),
+    reconciled: z.literal(true).optional(),
+  }).strict().nullable(),
 }).strict()
 
 export type ProductView = z.infer<typeof productViewSchema>

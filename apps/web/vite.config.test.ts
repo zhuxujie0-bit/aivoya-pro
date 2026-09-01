@@ -78,6 +78,7 @@ describe("production Web Runtime startup", () => {
       "/api/v1/agent-runs": { target: "http://127.0.0.1:3355" },
       "/api/v1/members": { target: "http://127.0.0.1:3355" },
       "/api/v1/products": { target: "http://127.0.0.1:3355" },
+      "/api/v1/jobs": { target: "http://127.0.0.1:3355" },
     }
 
     expect(config.server?.proxy).toEqual(expectedProxy)
@@ -92,6 +93,7 @@ describe("production Web Runtime startup", () => {
       "/api/v1/agent-runs",
       "/api/v1/members",
       "/api/v1/products",
+      "/api/v1/jobs",
     ])
     expect(Object.keys(config.preview?.proxy ?? {})).toEqual([
       "/api/v1/auth",
@@ -103,6 +105,7 @@ describe("production Web Runtime startup", () => {
       "/api/v1/agent-runs",
       "/api/v1/members",
       "/api/v1/products",
+      "/api/v1/jobs",
     ])
   })
 
@@ -132,6 +135,7 @@ describe("production Web Runtime startup", () => {
       "/api/v1/agent-runs": { target: "http://127.0.0.1:43355" },
       "/api/v1/members": { target: "http://127.0.0.1:43355" },
       "/api/v1/products": { target: "http://127.0.0.1:43355" },
+      "/api/v1/jobs": { target: "http://127.0.0.1:43355" },
     })
     expect(config.preview?.proxy).toEqual(config.server?.proxy)
   })

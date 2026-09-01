@@ -1,3 +1,5 @@
+import { PRODUCT_MATERIAL_MAX_INPUT_BYTES } from '@aivoya/contracts/products'
+
 export type TextLocator = Readonly<{ type: 'TEXT'; lineStart: number; lineEnd: number }>
 export type PageLocator = Readonly<{ type: 'PAGE'; pageNumber: number }>
 export type ParagraphLocator = Readonly<{ type: 'PARAGRAPH'; paragraphNumber: number }>
@@ -6,6 +8,7 @@ export type SlideLocator = Readonly<{ type: 'SLIDE'; slideNumber: number }>
 export type CellLocator = Readonly<{ type: 'CELL'; sheetName: string; cell: string }>
 export type RowLocator = Readonly<{ type: 'ROW'; rowNumber: number }>
 export type MetadataLocator = Readonly<{ type: 'METADATA'; mediaType: 'IMAGE' | 'VIDEO' }>
+export type VisualLocator = Readonly<{ type: 'VISUAL'; visualNumber: number }>
 
 export type DirectSourceLocator =
   | TextLocator
@@ -16,6 +19,7 @@ export type DirectSourceLocator =
   | CellLocator
   | RowLocator
   | MetadataLocator
+  | VisualLocator
 
 export type ArchiveEntryLocator = Readonly<{
   type: 'ARCHIVE_ENTRY'
@@ -31,9 +35,17 @@ export interface ExtractedSegment {
   readonly locator: SourceLocator
 }
 
+export interface ExtractedVisual {
+  readonly id: string
+  readonly mimeType: 'image/png' | 'image/jpeg' | 'image/webp'
+  readonly bytes: Uint8Array
+  readonly locator: SourceLocator
+}
+
 export interface ExtractedDocument {
   readonly mimeType: string
   readonly segments: readonly ExtractedSegment[]
+  readonly visuals?: readonly ExtractedVisual[]
 }
 
 export interface ExtractorInput {
@@ -47,6 +59,11 @@ export interface ExtractionLimits {
   readonly maxSegmentCharacters: number
   readonly maxTotalCharacters: number
   readonly maxPdfPages: number
+  readonly maxSpreadsheetSheets: number
+  readonly maxSpreadsheetRows: number
+  readonly maxSpreadsheetCells: number
+  readonly maxSpreadsheetDenseCellsPerSheet: number
+  readonly maxSpreadsheetDenseCellsTotal: number
   readonly maxArchiveEntries: number
   readonly maxArchiveUncompressedBytes: number
   readonly maxCompressionRatio: number
@@ -61,6 +78,7 @@ export type DocumentExtractionErrorCode =
   | 'INPUT_TOO_LARGE'
   | 'INVALID_DOCUMENT'
   | 'DOCUMENT_LIMIT_EXCEEDED'
+  | 'DOCUMENT_ENCRYPTED'
   | 'ARCHIVE_INVALID'
   | 'ARCHIVE_ENCRYPTED'
   | 'ARCHIVE_ENTRY_LIMIT'
@@ -87,10 +105,15 @@ export interface ExtractionOutputBudget {
 }
 
 export const DEFAULT_EXTRACTION_LIMITS: ExtractionLimits = Object.freeze({
-  maxInputBytes: 64 * 1024 * 1024,
+  maxInputBytes: PRODUCT_MATERIAL_MAX_INPUT_BYTES,
   maxSegmentCharacters: 10_000,
   maxTotalCharacters: 100_000,
   maxPdfPages: 500,
+  maxSpreadsheetSheets: 256,
+  maxSpreadsheetRows: 50_000,
+  maxSpreadsheetCells: 100_000,
+  maxSpreadsheetDenseCellsPerSheet: 1_000_000,
+  maxSpreadsheetDenseCellsTotal: 2_000_000,
   maxArchiveEntries: 100,
   maxArchiveUncompressedBytes: 64 * 1024 * 1024,
   maxCompressionRatio: 100,

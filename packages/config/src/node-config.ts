@@ -89,6 +89,18 @@ export interface NodeConfig {
     maxInputCharacters: number
     maxOutputTokens: number
   }>
+  readonly productVision: Readonly<{
+    enabled: boolean
+    baseUrl: string | undefined
+    apiKey: string | undefined
+    model: string | undefined
+    profileVersion: string
+    maxTransportBytes: number
+    maxDimension: number
+    jpegQuality: number
+    timeoutMs: number
+    maxOutputTokens: number
+  }>
   readonly memory: Readonly<{
     enabled: boolean
     hindsightBaseUrl: string | undefined
@@ -212,6 +224,13 @@ const EnvironmentInputSchema = z.object({
   LLM_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(60_000),
   LLM_MAX_INPUT_CHARACTERS: z.coerce.number().int().positive().max(1_000_000).default(200_000),
   LLM_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().max(32_768).default(4_096),
+  PRODUCT_VISION_BASE_URL: z.string().url().optional(),
+  PRODUCT_VISION_API_KEY: z.string().min(1).optional(),
+  PRODUCT_VISION_MODEL: z.string().min(1).regex(/luna/iu).optional(),
+  PRODUCT_VISION_PROFILE_VERSION: z.string().min(1).max(160).default('product-image-evidence/1'),
+  PRODUCT_VISION_MAX_TRANSPORT_BYTES: z.coerce.number().int().min(4_096).max(4_194_304).default(1_048_576),
+  PRODUCT_VISION_MAX_DIMENSION: z.coerce.number().int().min(256).max(4_096).default(1_600),
+  PRODUCT_VISION_JPEG_QUALITY: z.coerce.number().int().min(40).max(90).default(82),
   MEMORY_ENABLED: z.stringbool().default(false),
   HINDSIGHT_BASE_URL: z.string().url().optional(),
   HINDSIGHT_API_TOKEN: z.string().min(1).optional(),
@@ -371,6 +390,16 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
     && missingLlmSettings.length > 0) {
     throw new Error(`${missingLlmSettings.join(', ')} required for LLM configuration`)
   }
+  const requiredVisionSettings = [
+    ['PRODUCT_VISION_BASE_URL', parsed.PRODUCT_VISION_BASE_URL],
+    ['PRODUCT_VISION_API_KEY', parsed.PRODUCT_VISION_API_KEY],
+    ['PRODUCT_VISION_MODEL', parsed.PRODUCT_VISION_MODEL],
+  ] as const
+  const hasAnyVisionSetting = requiredVisionSettings.some(([, value]) => Boolean(value))
+  const missingVisionSettings = requiredVisionSettings.filter(([, value]) => !value).map(([name]) => name)
+  if (hasAnyVisionSetting && missingVisionSettings.length > 0) {
+    throw new Error(`${missingVisionSettings.join(', ')} required for PRODUCT_VISION configuration`)
+  }
   if (Math.ceil(parsed.UPLOAD_MAX_BYTES / parsed.UPLOAD_PART_SIZE_BYTES) > 10_000) {
     throw new Error('UPLOAD_MAX_BYTES requires more than 10,000 multipart parts')
   }
@@ -483,6 +512,18 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       model: parsed.LLM_MODEL,
       timeoutMs: parsed.LLM_TIMEOUT_MS,
       maxInputCharacters: parsed.LLM_MAX_INPUT_CHARACTERS,
+      maxOutputTokens: parsed.LLM_MAX_OUTPUT_TOKENS,
+    },
+    productVision: {
+      enabled: hasAnyVisionSetting && missingVisionSettings.length === 0,
+      baseUrl: parsed.PRODUCT_VISION_BASE_URL,
+      apiKey: parsed.PRODUCT_VISION_API_KEY,
+      model: parsed.PRODUCT_VISION_MODEL,
+      profileVersion: parsed.PRODUCT_VISION_PROFILE_VERSION,
+      maxTransportBytes: parsed.PRODUCT_VISION_MAX_TRANSPORT_BYTES,
+      maxDimension: parsed.PRODUCT_VISION_MAX_DIMENSION,
+      jpegQuality: parsed.PRODUCT_VISION_JPEG_QUALITY,
+      timeoutMs: parsed.LLM_TIMEOUT_MS,
       maxOutputTokens: parsed.LLM_MAX_OUTPUT_TOKENS,
     },
     memory: {

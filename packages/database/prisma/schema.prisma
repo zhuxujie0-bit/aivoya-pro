@@ -140,6 +140,8 @@ enum KnowledgeOrigin {
 
 enum EvidenceLocatorType {
   PAGE
+  PARAGRAPH
+  TABLE
   TEXT_RANGE
   TIME_RANGE
   SHEET_CELL
@@ -1428,6 +1430,8 @@ model KnowledgeEvidence {
   productFileId      String              @map("product_file_id") @db.Uuid
   locatorType        EvidenceLocatorType @map("locator_type")
   pageNumber         Int?                @map("page_number")
+  paragraphNumber    Int?                @map("paragraph_number")
+  tableNumber        Int?                @map("table_number")
   slideNumber        Int?                @map("slide_number")
   sheetName          String?             @map("sheet_name") @db.VarChar(160)
   cellRange          String?             @map("cell_range") @db.VarChar(64)
