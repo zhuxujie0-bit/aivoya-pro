@@ -25,7 +25,7 @@ function executable(path, content) {
   chmodSync(path, 0o755)
 }
 
-function createFixture({ healthExit = 0, symlinkDropIn = false, symlinkArchivePath = '', rollbackRestartExit = 0 } = {}) {
+function createFixture({ healthExit = 0, symlinkDropIn = false, symlinkArchivePath = '', rollbackRestartExit = 0, resetFailedExit = 0 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'aivoya-prebuilt-'))
   const backendRoot = join(directory, 'opt', 'aivoya')
   const websiteRoot = join(directory, 'opt', 'aivoya-website')
@@ -121,6 +121,7 @@ exec "${process.execPath}" "$@"
   executable(join(bin, 'systemctl'), [
     "printf 'systemctl %s\\\\n' \"$*\" >>\"$AIVOYA_CALL_LOG\"",
     `if [[ "\${1:-}" == is-active ]]; then exit ${healthExit === 1 ? '1' : '0'}; fi`,
+    `if [[ "\${1:-}" == reset-failed && ${resetFailedExit} == 1 ]]; then exit 1; fi`,
     `if [[ "\${1:-}" == restart && ${rollbackRestartExit} == 1 ]]; then exit 1; fi`,
   ].join('\n'))
   executable(join(bin, 'nginx'), `printf 'nginx %s\\\\n' "$*" >>"$AIVOYA_CALL_LOG"
@@ -144,6 +145,7 @@ if [[ "\${AIVOYA_HEALTH_EXIT:-0}" == 1 ]]; then exit 1; fi
     AIVOYA_HEALTH_INTERVAL: '0',
     AIVOYA_HEALTH_EXIT: String(healthExit),
     AIVOYA_ROLLBACK_RESTART_EXIT: String(rollbackRestartExit),
+    AIVOYA_RESET_FAILED_EXIT: String(resetFailedExit),
   }
 
   const oldDropInContents = readFileSync(oldDropInTarget, 'utf8')
@@ -216,6 +218,26 @@ test('release worker entrypoints reject archive symlinks before release switchin
 
 test('rollback failure emits only a stable operator-action marker', () => {
   const fixture = createFixture({ healthExit: 1, rollbackRestartExit: 1 })
+  const result = fixture.run()
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /rollback failed; operator action required/u)
+  assert.doesNotMatch(result.stderr, /DATABASE_|password|secret|\/opt\/aivoya\/releases/u)
+})
+
+test('rollback resets worker failed state after reload and before restarting old services', () => {
+  const fixture = createFixture({ healthExit: 1 })
+  const result = fixture.run()
+  assert.notEqual(result.status, 0)
+  const calls = fixture.calls()
+  const reload = calls.lastIndexOf('systemctl daemon-reload')
+  const reset = calls.lastIndexOf('systemctl reset-failed aivoya-worker.service')
+  const restart = calls.lastIndexOf('systemctl restart aivoya-web-runtime.service aivoya-api.service aivoya-worker.service')
+  assert.ok(reload < reset)
+  assert.ok(reset < restart)
+})
+
+test('rollback reset-failed failure emits the stable operator-action marker', () => {
+  const fixture = createFixture({ healthExit: 1, resetFailedExit: 1 })
   const result = fixture.run()
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /rollback failed; operator action required/u)

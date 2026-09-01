@@ -62,6 +62,7 @@ rollback() {
     rm -f -- "$WORKER_DROPIN" >/dev/null 2>&1 || rollback_failed=1
   fi
   systemctl daemon-reload >/dev/null 2>&1 || rollback_failed=1
+  systemctl reset-failed aivoya-worker.service >/dev/null 2>&1 || rollback_failed=1
   systemctl restart "${SERVICES[@]}" >/dev/null 2>&1 || rollback_failed=1
   if (( rollback_failed )); then
     printf '%s\n' 'rollback failed; operator action required' >&2
