@@ -10,6 +10,9 @@ import {
   buildWorkerRuntimeDiagnosis,
   buildSharedProviderConfigDiagnosis,
   collectWorkerRuntimeDiagnosis,
+  parseCanonicalWorkerCommand,
+  parseSharedWorkerEnvironment,
+  parseWorkerTargetUrl,
   parseWorkerProcessEnvironment,
   parseDatabaseRole,
   parseWorkerRoles,
@@ -126,6 +129,12 @@ test('active worker diagnosis reads only the active process environment, not sha
       return '4242\n'
     },
     readFileSyncImpl(path) {
+      if (path === '/opt/aivoya/shared/.env') {
+        return Buffer.from([
+          'DATABASE_URL=postgresql://aivoya_app:shared@db.invalid/aivoya',
+          'BULLMQ_PREFIX=shared-prefix',
+        ].join('\n'))
+      }
       assert.equal(path, '/proc/4242/environ')
       return Buffer.from([
         'DATABASE_URL=postgresql://aivoya_worker:active@db.invalid/aivoya',
@@ -151,6 +160,12 @@ test('active worker diagnosis reads only the active process environment, not sha
     openAiKeyConfigured: true,
     productVisionKeyConfigured: true,
     productVisionModelConfigured: true,
+    databaseTargetMatchesShared: false,
+    redisTargetMatchesShared: false,
+    bullmqPrefixMatchesShared: false,
+    processCwdMatchesCurrentRelease: false,
+    processReleaseMatchesCurrentRelease: false,
+    commandTargetsCanonicalWorker: false,
   })
   assert.deepEqual(calls, [
     ['systemctl', ['is-active', '--quiet', 'aivoya-worker.service']],
@@ -163,6 +178,7 @@ test('active worker diagnosis reads only the active process environment, not sha
 test('process environment parsing is null-separated and allowlisted', () => {
   const parsed = parseWorkerProcessEnvironment(Buffer.from([
     'DATABASE_URL=postgresql://aivoya_worker@db.invalid/aivoya',
+    'REDIS_URL=redis://:password@redis.invalid:6379/0',
     'WORKER_ROLES=processors',
     'BULLMQ_PREFIX=prefix',
     'AIVOYA_WORKER_PASSWORD=password',
@@ -175,6 +191,7 @@ test('process environment parsing is null-separated and allowlisted', () => {
   ].join('\0') + '\0'))
   assert.deepEqual(parsed, {
     DATABASE_URL: 'last-value',
+    REDIS_URL: 'redis://:password@redis.invalid:6379/0',
     WORKER_ROLES: 'processors',
     BULLMQ_PREFIX: 'prefix',
     AIVOYA_WORKER_PASSWORD: 'password',
@@ -184,6 +201,161 @@ test('process environment parsing is null-separated and allowlisted', () => {
     PRODUCT_VISION_MODEL: 'luna-model',
   })
   assert.doesNotMatch(JSON.stringify(parsed), /\/root/u)
+})
+
+test('target URL comparison ignores credentials and fragments but includes effective port, pathname, and query', () => {
+  assert.equal(
+    parseWorkerTargetUrl(
+      'postgresql://worker:active@db.invalid/aivoya?sslmode=require#ignored',
+      'postgresql://app:shared@DB.INVALID:5432/aivoya?sslmode=require',
+    ),
+    true,
+  )
+  assert.equal(
+    parseWorkerTargetUrl('redis://:active@redis.invalid/0', 'redis://:shared@redis.invalid:6379/0'),
+    true,
+  )
+  for (const [active, shared] of [
+    ['postgresql://worker@db-a.invalid/aivoya', 'postgresql://worker@db-b.invalid/aivoya'],
+    ['postgresql://worker@db.invalid/aivoya?sslmode=require', 'postgresql://worker@db.invalid/aivoya?sslmode=disable'],
+    ['redis://redis.invalid/0', 'redis://redis.invalid/1'],
+    ['redis://redis.invalid:6380/0', 'redis://redis.invalid/0'],
+    ['not a URL', 'postgresql://db.invalid/aivoya'],
+  ]) {
+    assert.equal(parseWorkerTargetUrl(active, shared), false, `${active} vs ${shared}`)
+  }
+  assert.equal(parseWorkerTargetUrl('', 'redis://redis.invalid/0'), false)
+  assert.equal(parseWorkerTargetUrl('redis://redis.invalid/0', ''), false)
+})
+
+test('shared target dotenv parsing treats command text as data and never executes it', () => {
+  const marker = join(mkdtempSync(join(tmpdir(), 'aivoya-worker-dotenv-')), 'must-not-exist')
+  const parsed = parseSharedWorkerEnvironment([
+    `DATABASE_URL='postgresql://app:$(touch ${marker})@db.invalid/aivoya'`,
+    'REDIS_URL="redis://:secret@redis.invalid:6379/0"',
+    'BULLMQ_PREFIX=prefix',
+  ].join('\n'))
+
+  assert.equal(parsed.DATABASE_URL, `postgresql://app:$(touch ${marker})@db.invalid/aivoya`)
+  assert.equal(parsed.REDIS_URL, 'redis://:secret@redis.invalid:6379/0')
+  assert.equal(existsSync(marker), false)
+})
+
+test('canonical worker command matching accepts only node dist/main.js or npm start workspace worker', () => {
+  assert.equal(parseCanonicalWorkerCommand('/usr/bin/node\0dist/main.js\0'), true)
+  assert.equal(parseCanonicalWorkerCommand('node\0/opt/aivoya/current/apps/worker/dist/main.js\0'), true)
+  assert.equal(parseCanonicalWorkerCommand('/usr/bin/npm\0start\0--workspace\0@aivoya/worker\0'), true)
+  assert.equal(parseCanonicalWorkerCommand('npm\0start\0--workspace=@aivoya/worker\0'), true)
+  assert.equal(parseCanonicalWorkerCommand('node\0src/main.ts\0'), false)
+  assert.equal(parseCanonicalWorkerCommand('npm\0run\0dev\0--workspace\0@aivoya/worker\0'), false)
+  assert.equal(parseCanonicalWorkerCommand('npm\0start\0--workspace\0@aivoya/api\0'), false)
+  assert.equal(parseCanonicalWorkerCommand(''), false)
+})
+
+test('active diagnosis compares process targets and release markers without exposing source values', () => {
+  const files = new Map([
+    ['/proc/4242/environ', Buffer.from([
+      'DATABASE_URL=postgresql://aivoya_worker:active@DB.INVALID:5432/aivoya?sslmode=require',
+      'REDIS_URL=redis://:active@REDIS.INVALID/0',
+      'WORKER_ROLES=processors,outbox,reconciler',
+      'BULLMQ_PREFIX=aivoya:production',
+    ].join('\0'))],
+    ['/opt/aivoya/shared/.env', [
+      'DATABASE_URL=postgresql://aivoya_app:shared@db.invalid/aivoya?sslmode=require#ignored',
+      'REDIS_URL=redis://:shared@redis.invalid:6379/0',
+      'BULLMQ_PREFIX=aivoya:production',
+    ].join('\n')],
+    ['/proc/4242/cmdline', '/usr/bin/node\0dist/main.js\0'],
+    ['/opt/aivoya/releases/release/.release-commit', '0123456789abcdef0123456789abcdef01234567\n'],
+  ])
+  const calls = []
+  const diagnosis = collectWorkerRuntimeDiagnosis({
+    execFileSyncImpl(command, args) {
+      calls.push([command, args])
+      if (args[0] === 'is-active') return Buffer.alloc(0)
+      return '4242\n'
+    },
+    readFileSyncImpl(path) {
+      assert.ok(files.has(path), `unexpected read: ${path}`)
+      return files.get(path)
+    },
+    realpathSyncImpl(path) {
+      if (path === '/proc/4242/cwd') return '/opt/aivoya/releases/release'
+      if (path === '/opt/aivoya/current') return '/opt/aivoya/releases/release'
+      throw new Error(`unexpected realpath: ${path}`)
+    },
+  })
+
+  assert.equal(diagnosis.databaseTargetMatchesShared, true)
+  assert.equal(diagnosis.redisTargetMatchesShared, true)
+  assert.equal(diagnosis.bullmqPrefixMatchesShared, true)
+  assert.equal(diagnosis.processCwdMatchesCurrentRelease, true)
+  assert.equal(diagnosis.processReleaseMatchesCurrentRelease, true)
+  assert.equal(diagnosis.commandTargetsCanonicalWorker, true)
+  assert.doesNotMatch(JSON.stringify(diagnosis), /db\.invalid|redis\.invalid|production|012345|node|dist|release/u)
+  assert.deepEqual(calls, [
+    ['systemctl', ['is-active', '--quiet', 'aivoya-worker.service']],
+    ['systemctl', ['show', '--property', 'MainPID', '--value', 'aivoya-worker.service']],
+  ])
+})
+
+test('active diagnosis fails all runtime drift probes closed when an active process races away', () => {
+  const diagnosis = collectWorkerRuntimeDiagnosis({
+    execFileSyncImpl(_command, args) {
+      if (args[0] === 'is-active') return Buffer.alloc(0)
+      return '4242\n'
+    },
+    readFileSyncImpl(path) {
+      if (path === '/proc/4242/environ') throw new Error('process exited')
+      throw new Error('not reached')
+    },
+    realpathSyncImpl() {
+      throw new Error('not reached')
+    },
+  })
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(diagnosis).filter(([key]) => key.endsWith('MatchesShared')
+      || key.endsWith('MatchesCurrentRelease') || key === 'commandTargetsCanonicalWorker')),
+    {
+      databaseTargetMatchesShared: false,
+      redisTargetMatchesShared: false,
+      bullmqPrefixMatchesShared: false,
+      processCwdMatchesCurrentRelease: false,
+      processReleaseMatchesCurrentRelease: false,
+      commandTargetsCanonicalWorker: false,
+    },
+  )
+})
+
+test('active diagnosis marks cwd, release, and command drift independently', () => {
+  const files = new Map([
+    ['/proc/4242/environ', 'DATABASE_URL=postgresql://worker@db.invalid/aivoya\0REDIS_URL=redis://redis.invalid/0\0BULLMQ_PREFIX=prefix\0'],
+    ['/opt/aivoya/shared/.env', 'DATABASE_URL=postgresql://app@db.invalid/aivoya\nREDIS_URL=redis://redis.invalid:6379/0\nBULLMQ_PREFIX=prefix\n'],
+    ['/opt/aivoya/releases/old/.release-commit', '0123456789abcdef0123456789abcdef01234567\n'],
+    ['/opt/aivoya/releases/current/.release-commit', '89abcdef0123456789abcdef0123456789abcdef\n'],
+    ['/proc/4242/cmdline', '/usr/bin/node\0src/main.js\0'],
+  ])
+  const diagnosis = collectWorkerRuntimeDiagnosis({
+    execFileSyncImpl(_command, args) {
+      return args[0] === 'is-active' ? Buffer.alloc(0) : '4242\n'
+    },
+    readFileSyncImpl(path) {
+      if (!files.has(path)) throw new Error(`unexpected read: ${path}`)
+      return files.get(path)
+    },
+    realpathSyncImpl(path) {
+      if (path === '/proc/4242/cwd') return '/opt/aivoya/releases/old'
+      if (path === '/opt/aivoya/current') return '/opt/aivoya/releases/current'
+      throw new Error(`unexpected realpath: ${path}`)
+    },
+  })
+
+  assert.equal(diagnosis.databaseTargetMatchesShared, true)
+  assert.equal(diagnosis.redisTargetMatchesShared, true)
+  assert.equal(diagnosis.bullmqPrefixMatchesShared, true)
+  assert.equal(diagnosis.processCwdMatchesCurrentRelease, false)
+  assert.equal(diagnosis.processReleaseMatchesCurrentRelease, false)
+  assert.equal(diagnosis.commandTargetsCanonicalWorker, false)
 })
 
 test('invalid PID and process environment failures preserve only the real service boolean', () => {
@@ -212,6 +384,12 @@ test('invalid PID and process environment failures preserve only the real servic
     openAiKeyConfigured: false,
     productVisionKeyConfigured: false,
     productVisionModelConfigured: false,
+      databaseTargetMatchesShared: false,
+      redisTargetMatchesShared: false,
+      bullmqPrefixMatchesShared: false,
+      processCwdMatchesCurrentRelease: false,
+      processReleaseMatchesCurrentRelease: false,
+      commandTargetsCanonicalWorker: false,
   })
   }
 })
@@ -248,6 +426,12 @@ test('CLI uses systemctl quietly and redacts every source value from stdout', ()
     openAiKeyConfigured: false,
     productVisionKeyConfigured: false,
     productVisionModelConfigured: false,
+    databaseTargetMatchesShared: false,
+    redisTargetMatchesShared: false,
+    bullmqPrefixMatchesShared: false,
+    processCwdMatchesCurrentRelease: false,
+    processReleaseMatchesCurrentRelease: false,
+    commandTargetsCanonicalWorker: false,
   })
   assert.doesNotMatch(result.stdout, /db\.private\.invalid|opaque|sensitive|aivoya_worker/u)
   assert.equal(result.stderr, '')
@@ -351,6 +535,12 @@ test('service failure keeps probes false while absent worker roles use the effec
     openAiKeyConfigured: false,
     productVisionKeyConfigured: false,
     productVisionModelConfigured: false,
+    databaseTargetMatchesShared: false,
+    redisTargetMatchesShared: false,
+    bullmqPrefixMatchesShared: false,
+    processCwdMatchesCurrentRelease: false,
+    processReleaseMatchesCurrentRelease: false,
+    commandTargetsCanonicalWorker: false,
   })
   assert.equal(result.stderr, '')
 })
