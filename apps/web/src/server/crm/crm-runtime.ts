@@ -39,17 +39,27 @@ export function createCrmRuntime(options: CrmRuntimeOptions = {}) {
 
   return {
     async handle(request: Request) {
-      let tenantId = options.tenantId ?? "default"
-      let actorRole: "admin" | "sales" | "viewer" | undefined
+      let tenantId: string
+      let actorRole: "admin" | "sales" | "viewer"
       try {
         const actor = await actorResolver.resolve(request)
         tenantId = actor.tenantId
         actorRole = actor.role
       } catch {
-        // No authenticated actor — fall back to the legacy fixed tenant with no role
-        // gate. GET reads still work; owner reassignment stays open only in this path.
+        // Authentication is a precondition, not a best-effort enrichment. This used to
+        // swallow the failure and continue against a fixed "default" tenant with no
+        // role, which made `context.actorRole && ...` short-circuit — an unauthenticated
+        // request reached the workspace-member roster and lead-ownership reassignment.
+        return unauthorized()
       }
       return handleCrmApiRequest(request, { tenantId, actorMemberId, actorRole, repository })
     },
   }
+}
+
+function unauthorized(): Response {
+  return new Response(
+    JSON.stringify({ ok: false, error: { code: "unauthorized", message: "请先登录。" } }),
+    { status: 401, headers: { "Content-Type": "application/json; charset=utf-8" } },
+  )
 }

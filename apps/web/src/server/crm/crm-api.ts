@@ -178,8 +178,12 @@ export interface CrmActionRepository {
 export interface CrmApiContext {
   tenantId: string
   actorMemberId: string | null
-  /** Resolved actor role. When present and not "admin", owner reassignment is rejected. */
-  actorRole?: "admin" | "sales" | "viewer"
+  /**
+   * Resolved actor role. Required — an optional role let callers omit it and slip
+   * past the admin gates below, which is exactly how unauthenticated requests used
+   * to reach this handler. The caller must authenticate first and pass a real role.
+   */
+  actorRole: "admin" | "sales" | "viewer"
   repository: CrmActionRepository
 }
 
@@ -216,7 +220,7 @@ export async function handleCrmApiRequest(
     if (pathname === "/api/v1/workspace-members") {
       // Admin-only: the member roster backs 系统设置·团队 and the lead-assign
       // dialog, both admin surfaces. Sales accounts never need the full list.
-      if (context.actorRole && context.actorRole !== "admin") {
+      if (context.actorRole !== "admin") {
         return apiError(403, "forbidden", "仅管理员可管理团队成员。")
       }
       if (request.method === "GET") {
@@ -263,7 +267,7 @@ export async function handleCrmApiRequest(
     }
     if (route.action === "owner" && request.method === "PUT") {
       // Only admins may reassign lead ownership. Sales accounts work their own scoped pool.
-      if (context.actorRole && context.actorRole !== "admin") {
+      if (context.actorRole !== "admin") {
         return apiError(403, "forbidden", "仅管理员可分配线索归属。")
       }
       const key = idempotencyKey(request)

@@ -240,6 +240,7 @@ function context(overrides: Partial<CrmActionRepository> = {}) {
   return {
     tenantId,
     actorMemberId: "actor-1",
+    actorRole: "admin" as const,
     repository: repositoryStub(overrides),
   }
 }
