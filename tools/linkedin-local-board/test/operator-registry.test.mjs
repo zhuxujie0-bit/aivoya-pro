@@ -82,12 +82,25 @@ function taskFixture(overrides = {}) {
   };
 }
 
+const TASK = taskFixture();
+
+function pageState(definition, overrides = {}) {
+  return {
+    pageType: definition.allowedPageTypes[0],
+    anchorKey: definition.anchor,
+    currentUrl: 'https://www.linkedin.com/feed/',
+    allowedTargets: [PROFILE_URL, COMPANY_URL],
+    ...overrides,
+  };
+}
+
 function invocation(id, input = {}, overrides = {}) {
   const definition = OPERATOR_REGISTRY[id];
   return {
     operatorId: id,
     taskId: 'registry-task-001',
     epoch: 4,
+    planHash: TASK.planHash,
     pageType: definition.allowedPageTypes[0],
     anchorKey: definition.anchor,
     input,
@@ -141,34 +154,35 @@ test('unknown ids and forbidden write names fail with stable error codes', () =>
     assert.throws(() => assertReadOnlyOperator(name), (error) => error.code === 'WRITE_ACTION_FORBIDDEN');
     assert.throws(() => validateOperatorInvocation({
       operatorId: name, taskId: 'registry-task-001', epoch: 4,
+      planHash: TASK.planHash,
       pageType: 'PROFILE', anchorKey: 'PROFILE.TOP_CARD', input: {},
-    }, { allowedTargets: [] }), (error) => error.code === 'WRITE_ACTION_FORBIDDEN');
+    }, { pageType: 'PROFILE', anchorKey: 'PROFILE.TOP_CARD', currentUrl: 'https://www.linkedin.com/feed/', allowedTargets: [] }, TASK), (error) => error.code === 'WRITE_ACTION_FORBIDDEN');
   }
 });
 
 test('invocation rejects wrong page type, wrong anchor, unknown keys, and arbitrary browser instructions', () => {
   const id = 'profile.enter-standard@1';
-  const pageState = { allowedTargets: [PROFILE_URL] };
-  assert.throws(() => validateOperatorInvocation(invocation(id, { profileUrl: PROFILE_URL }, { pageType: 'COMPANY' }), pageState), /page type|页面/u);
-  assert.throws(() => validateOperatorInvocation(invocation(id, { profileUrl: PROFILE_URL }, { anchorKey: 'ARBITRARY.SELECTOR' }), pageState), /anchor|锚点/u);
-  assert.throws(() => validateOperatorInvocation({ ...invocation(id, { profileUrl: PROFILE_URL }), extra: true }, pageState), /unknown|未知|键/u);
+  const state = pageState(OPERATOR_REGISTRY[id], { allowedTargets: [PROFILE_URL] });
+  assert.throws(() => validateOperatorInvocation(invocation(id, { profileUrl: PROFILE_URL }, { pageType: 'COMPANY' }), state, TASK), /page type|页面/u);
+  assert.throws(() => validateOperatorInvocation(invocation(id, { profileUrl: PROFILE_URL }, { anchorKey: 'ARBITRARY.SELECTOR' }), state, TASK), /anchor|锚点/u);
+  assert.throws(() => validateOperatorInvocation({ ...invocation(id, { profileUrl: PROFILE_URL }), extra: true }, state, TASK), /unknown|未知|键/u);
   for (const badInput of [
     { profileUrl: PROFILE_URL, selector: '#login' },
     { profileUrl: PROFILE_URL, url: PROFILE_URL },
     { profileUrl: PROFILE_URL, script: 'document.body.click()' },
     { profileUrl: PROFILE_URL, coordinate: { x: 1, y: 2 } },
   ]) {
-    assert.throws(() => validateOperatorInvocation(invocation(id, badInput), pageState), /unknown|未知|selector|URL|script|coordinate|键/iu);
+    assert.throws(() => validateOperatorInvocation(invocation(id, badInput), state, TASK), /unknown|未知|selector|URL|script|coordinate|键/iu);
   }
 });
 
 test('URL-bearing operators require exact task-derived targets in pageState.allowedTargets', () => {
   const id = 'profile.enter-standard@1';
-  assert.doesNotThrow(() => validateOperatorInvocation(invocation(id, { profileUrl: PROFILE_URL }), { allowedTargets: [PROFILE_URL] }));
-  assert.throws(() => validateOperatorInvocation(invocation(id, { profileUrl: PROFILE_URL }), { allowedTargets: ['https://www.linkedin.com/in/other-person/'] }), /target|目标|allowedTargets/iu);
-  assert.throws(() => validateOperatorInvocation(invocation(id, { profileUrl: 'https://evil.example/person' }), { allowedTargets: ['https://evil.example/person'] }), /LinkedIn|URL|target|目标/iu);
-  assert.doesNotThrow(() => validateOperatorInvocation(invocation('company.enter@1', { companyUrl: COMPANY_URL }), { allowedTargets: [COMPANY_URL] }));
-  assert.throws(() => validateOperatorInvocation(invocation('company.enter@1', { companyUrl: COMPANY_URL }), { allowedTargets: [] }), /target|目标|allowedTargets/iu);
+  assert.doesNotThrow(() => validateOperatorInvocation(invocation(id, { profileUrl: PROFILE_URL }), pageState(OPERATOR_REGISTRY[id], { allowedTargets: [PROFILE_URL] }), TASK));
+  assert.throws(() => validateOperatorInvocation(invocation(id, { profileUrl: PROFILE_URL }), pageState(OPERATOR_REGISTRY[id], { allowedTargets: ['https://www.linkedin.com/in/other-person/'] }), TASK), /target|目标|allowedTargets/iu);
+  assert.throws(() => validateOperatorInvocation(invocation(id, { profileUrl: 'https://evil.example/person' }), pageState(OPERATOR_REGISTRY[id], { allowedTargets: ['https://evil.example/person'] }), TASK), /LinkedIn|URL|target|目标/iu);
+  assert.doesNotThrow(() => validateOperatorInvocation(invocation('company.enter@1', { companyUrl: COMPANY_URL }), pageState(OPERATOR_REGISTRY['company.enter@1'], { allowedTargets: [COMPANY_URL] }), TASK));
+  assert.throws(() => validateOperatorInvocation(invocation('company.enter@1', { companyUrl: COMPANY_URL }), pageState(OPERATOR_REGISTRY['company.enter@1'], { allowedTargets: [] }), TASK), /target|目标|allowedTargets/iu);
 });
 
 test('operatorInputFromTask is the only task-to-input URL projection and emits controlled exact-key inputs', () => {
@@ -192,7 +206,7 @@ test('operatorInputFromTask is the only task-to-input URL projection and emits c
 
 test('schemas validate real values, reject unknown keys, and invocation returns structured frozen input', () => {
   const valid = invocation('profile.open-section@1', { section: 'about' });
-  const result = validateOperatorInvocation(valid, { allowedTargets: [] });
+  const result = validateOperatorInvocation(valid, pageState(OPERATOR_REGISTRY['profile.open-section@1'], { allowedTargets: [] }), TASK);
   assert.deepEqual(result, valid);
   assert.equal(Object.isFrozen(result), true);
   assert.equal(Object.isFrozen(result.input), true);
@@ -201,7 +215,9 @@ test('schemas validate real values, reject unknown keys, and invocation returns 
   assert.throws(() => OPERATOR_REGISTRY['page.scroll-next@1'].inputSchema.validate({ amount: 4 }), /unknown|未知|键/u);
   assert.throws(() => OPERATOR_REGISTRY['results.read@1'].outputSchema.validate({ result: {}, javascript: 'alert(1)' }), /unknown|未知|键/u);
   assert.doesNotThrow(() => OPERATOR_REGISTRY['results.read@1'].outputSchema.validate({
-    result: { candidates: [] }, errorCode: null, evidenceRefs: [], before: { pageType: 'SEARCH_RESULTS' }, after: { pageType: 'SEARCH_RESULTS' },
+    result: { candidates: [] }, errorCode: null, evidenceRefs: [],
+    before: { pageType: 'SEARCH_RESULTS', anchorKey: 'RESULTS_LIST', currentUrl: 'https://www.linkedin.com/search/results/people/', targetUrl: null },
+    after: { pageType: 'SEARCH_RESULTS', anchorKey: 'RESULTS_LIST', currentUrl: 'https://www.linkedin.com/search/results/people/', targetUrl: null },
   }));
 });
 
@@ -212,7 +228,81 @@ test('LOCAL_STATE evidence and contact advancement remain readonly, while no def
     assert.equal(definition.securityClass, 'READ');
     assert.doesNotThrow(() => assertReadOnlyOperator(id));
     const input = id === 'contact.advance@1' ? { candidateCursor: 0 } : {};
-    assert.doesNotThrow(() => validateOperatorInvocation(invocation(id, input), { allowedTargets: [] }));
+    assert.doesNotThrow(() => validateOperatorInvocation(invocation(id, input), pageState(definition, { allowedTargets: [] }), TASK));
   }
   assert.equal(Object.values(OPERATOR_REGISTRY).some(({ securityClass }) => !READONLY_SECURITY.has(securityClass)), false);
+});
+
+test('invocation is bound to the authoritative task and exact page state', () => {
+  const id = 'page.snapshot@1';
+  const state = pageState(OPERATOR_REGISTRY[id], { allowedTargets: [] });
+  assert.doesNotThrow(() => validateOperatorInvocation(invocation(id), state, TASK));
+  for (const mismatch of [
+    { taskId: 'different-task' },
+    { epoch: TASK.epoch + 1 },
+    { planHash: '0'.repeat(64) },
+  ]) {
+    assert.throws(() => validateOperatorInvocation(invocation(id, {}, mismatch), state, TASK), /task|epoch|planHash|任务/u);
+  }
+  for (const badState of [
+    { ...state, renderer: 'x' },
+    { ...state, selector: '#profile' },
+    { ...state, allowedTargets: [PROFILE_URL, 'https://www.linkedin.com/in/not-from-task/'] },
+  ]) {
+    assert.throws(() => validateOperatorInvocation(invocation(id), badState, TASK), /pageState|页面|unknown|未知|target|目标|allowedTargets/iu);
+  }
+});
+
+test('search input reuses TaskV3 canonical boundaries instead of accepting loosely equivalent values', () => {
+  const definition = OPERATOR_REGISTRY['search.apply@1'];
+  const valid = operatorInputFromTask(TASK, 'search.apply@1');
+  assert.doesNotThrow(() => definition.inputSchema.validate(valid));
+  for (const bad of [
+    { ...valid, search: { ...valid.search, keyword: ' keyword ' } },
+    { ...valid, search: { ...valid.search, keyword: 'x'.repeat(201) } },
+    { ...valid, search: { ...valid.search, title: ' title ' } },
+    { ...valid, scope: [] },
+    { ...valid, scope: ['ABOUT', 'ABOUT'] },
+    { ...valid, scope: ['EXPERIENCE', 'ABOUT'] },
+    { ...valid, extra: true },
+  ]) {
+    assert.throws(() => definition.inputSchema.validate(bad), /search|scope|keyword|title|未知|键|规范/u);
+  }
+});
+
+test('output and page snapshots reject browser instructions, unknown fields, untrusted URLs, and non-exact conditions', () => {
+  const definition = OPERATOR_REGISTRY['page.snapshot@1'];
+  const state = pageState(definition, { allowedTargets: [PROFILE_URL], currentUrl: 'https://www.linkedin.com/feed/' });
+  const context = { task: TASK, pageState: state };
+  const valid = {
+    result: { pageType: 'AUTHENTICATED', currentUrl: state.currentUrl },
+    errorCode: null,
+    evidenceRefs: [],
+    before: { pageType: 'AUTHENTICATED', anchorKey: definition.anchor, currentUrl: state.currentUrl, targetUrl: null },
+    after: { pageType: 'AUTHENTICATED', anchorKey: definition.anchor, currentUrl: state.currentUrl, targetUrl: null },
+  };
+  assert.doesNotThrow(() => definition.outputSchema.validate(valid, context));
+  for (const probe of [
+    { ...valid, result: { renderer: 'x' } },
+    { ...valid, result: { url: 'https://evil.example/' } },
+    { ...valid, before: { ...valid.before, targetUrl: 'https://evil.example/' } },
+    { ...valid, before: { ...valid.before, targetUrl: PROFILE_URL, extra: true } },
+    { ...valid, after: { ...valid.after, currentUrl: 'https://evil.example/' } },
+    { ...valid, after: { pageType: 'AUTHENTICATED', anchorKey: definition.anchor, currentUrl: state.currentUrl } },
+  ]) {
+    assert.throws(() => definition.outputSchema.validate(probe, context), /output|结果|renderer|URL|target|目标|键|条件/iu);
+  }
+});
+
+test('all twenty operators accept task-derived inputs through the updated invocation contract', () => {
+  for (const id of IDS) {
+    const definition = OPERATOR_REGISTRY[id];
+    const input = operatorInputFromTask(TASK, id);
+    const targets = [PROFILE_URL, COMPANY_URL].filter((target) => Object.values(input).includes(target));
+    assert.doesNotThrow(() => validateOperatorInvocation(
+      invocation(id, input),
+      pageState(definition, { allowedTargets: targets }),
+      TASK,
+    ), id);
+  }
 });

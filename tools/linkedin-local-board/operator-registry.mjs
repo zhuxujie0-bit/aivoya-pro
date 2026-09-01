@@ -13,8 +13,15 @@ const COMPANY_PATH_PATTERN = /^\/company\/[^/]+\/$/u;
 const WRITE_ACTION_NAMES = new Set(['connect', 'follow', 'message', 'like', 'comment', 'repost', 'post', 'apply']);
 const OUTPUT_ERROR_CODES = new Set([
   'WRITE_ACTION_FORBIDDEN', 'UNKNOWN_OPERATOR', 'INVALID_INPUT', 'INVALID_PAGE_STATE',
-  'TARGET_NOT_ALLOWED', 'TASK_INPUT_UNAVAILABLE', 'NOT_LOGGED_IN', 'CAPTCHA_REQUIRED',
+  'TARGET_NOT_ALLOWED', 'TASK_INPUT_UNAVAILABLE', 'TASK_MISMATCH', 'INVALID_TASK', 'NOT_LOGGED_IN', 'CAPTCHA_REQUIRED',
   'RATE_LIMITED', 'NO_PROGRESS', 'IDENTITY_MISMATCH', 'STORAGE_BLOCKED',
+]);
+const PAGE_STATE_KEYS = ['pageType', 'anchorKey', 'currentUrl', 'allowedTargets'];
+const SNAPSHOT_KEYS = ['pageType', 'anchorKey', 'currentUrl', 'targetUrl'];
+const RESULT_KEYS = new Set([
+  'activities', 'advanced', 'candidates', 'changed', 'committed', 'company', 'companyUrl',
+  'contacts', 'count', 'currentUrl', 'evidenceRefs', 'identity', 'pageType', 'profileUrl',
+  'records', 'result', 'section', 'selected', 'snapshot', 'stable', 'status', 'targetUrl',
 ]);
 
 const LABELS = {
@@ -88,7 +95,7 @@ function assertArray(value, label, max = 200) {
   return value;
 }
 
-function assertJsonSafe(value, label = '结果', depth = 0) {
+function assertJsonSafe(value, label = '结果', depth = 0, context = {}, root = true) {
   if (depth > 6) fail('INVALID_OUTPUT', `${label} 层级过深`);
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
   if (typeof value === 'number') {
@@ -97,13 +104,15 @@ function assertJsonSafe(value, label = '结果', depth = 0) {
   }
   if (Array.isArray(value)) {
     if (value.length > 200) fail('INVALID_OUTPUT', `${label} 数组过长`);
-    value.forEach((item) => assertJsonSafe(item, label, depth + 1));
+    value.forEach((item) => assertJsonSafe(item, label, depth + 1, context, false));
     return;
   }
   if (!isPlainObject(value)) fail('INVALID_OUTPUT', `${label} 不是结构化值`);
   for (const [key, item] of Object.entries(value)) {
-    if (/selector|script|javascript|coordinate|xpath|css/iu.test(key)) fail('INVALID_OUTPUT', `${label} 包含浏览器指令键`);
-    assertJsonSafe(item, label, depth + 1);
+    if (root && !RESULT_KEYS.has(key)) fail('INVALID_OUTPUT', `${label} 存在未知键：${key}`);
+    if (/renderer|selector|script|javascript|coordinate|xpath|css|^url$/iu.test(key)) fail('INVALID_OUTPUT', `${label} 包含浏览器指令键`);
+    if (['profileUrl', 'companyUrl', 'targetUrl', 'currentUrl'].includes(key)) validateOutputUrl(key, item, context);
+    assertJsonSafe(item, label, depth + 1, context, false);
   }
 }
 
@@ -123,12 +132,12 @@ function deepFreeze(value, seen = new WeakSet()) {
 function createSchema(name, validator) {
   return deepFreeze({
     name,
-    validate(value) {
-      validator(value);
+    validate(value, context = {}) {
+      validator(value, context);
       return value;
     },
-    parse(value) {
-      validator(value);
+    parse(value, context = {}) {
+      validator(value, context);
       return value;
     },
   });
@@ -152,15 +161,20 @@ function pageInput(name, keys, validator) {
 function validateSearch(value) {
   assertPlainObject(value, 'search');
   assertExactKeys(value, ['keyword', 'title', 'location'], 'search');
-  assertString(value.keyword, 'keyword');
+  assertString(value.keyword, 'keyword', { max: 200 });
   assertString(value.title, 'title', { min: 0, max: 120 });
   assertString(value.location, 'location', { min: 0, max: 120 });
+  if (value.keyword !== value.keyword.trim() || value.title !== value.title.trim() || value.location !== value.location.trim()) {
+    fail('INVALID_INPUT', 'search 字段必须是 TaskV3 规范化值');
+  }
 }
 
 function validateScope(value) {
   assertArray(value, 'scope', 8);
+  if (value.length === 0) fail('INVALID_INPUT', 'scope 不能为空');
   const allowed = new Set(['PERSON_BASIC', 'ABOUT', 'EXPERIENCE', 'EDUCATION', 'SKILLS', 'CONTACTS', 'ACTIVITIES', 'COMPANY_OVERVIEW']);
   if (value.some((item) => typeof item !== 'string' || !allowed.has(item))) fail('INVALID_INPUT', 'scope 无效');
+  if (new Set(value).size !== value.length || JSON.stringify([...value].sort()) !== JSON.stringify(value)) fail('INVALID_INPUT', 'scope 必须唯一且按 TaskV3 canonical order');
 }
 
 function validatePageNumber(value) { assertInteger(value, 'page', 1, 10); }
@@ -172,6 +186,45 @@ function validateLinkedInTarget(value, kind) {
   if (url.protocol !== 'https:' || url.hostname !== 'www.linkedin.com' || url.search || url.hash) fail('INVALID_INPUT', `${kind} 必须是规范 LinkedIn URL`);
   const matches = kind === 'profileUrl' ? PROFILE_PATH_PATTERN.test(url.pathname) : COMPANY_PATH_PATTERN.test(url.pathname);
   if (!matches || value !== `https://www.linkedin.com${url.pathname}`) fail('INVALID_INPUT', `${kind} 必须是规范 LinkedIn URL`);
+}
+
+function validateLinkedInPageUrl(value, label) {
+  assertString(value, label, { max: 500 });
+  let url;
+  try { url = new URL(value); } catch { fail('INVALID_OUTPUT', `${label} URL 无效`); }
+  if (url.protocol !== 'https:' || url.hostname !== 'www.linkedin.com' || url.search || url.hash) fail('INVALID_OUTPUT', `${label} 必须是规范 LinkedIn URL`);
+  const pathname = url.pathname || '/';
+  if (value !== `https://www.linkedin.com${pathname}`) fail('INVALID_OUTPUT', `${label} 必须是规范 LinkedIn URL`);
+  return { value, pathname };
+}
+
+function taskTargetSet(task) {
+  const targets = new Set();
+  const addTarget = (value, kind) => {
+    if (typeof value !== 'string') return;
+    try { validateLinkedInTarget(value, kind); } catch { return; }
+    targets.add(value);
+  };
+  if (task?.currentContact?.profileUrl) addTarget(task.currentContact.profileUrl, 'profileUrl');
+  if (task?.currentContact?.companyUrl) addTarget(task.currentContact.companyUrl, 'companyUrl');
+  for (const candidate of task?.candidateQueue ?? []) if (candidate?.profileUrl) addTarget(candidate.profileUrl, 'profileUrl');
+  return targets;
+}
+
+function validateOutputUrl(key, value, context = {}) {
+  const { pathname } = validateLinkedInPageUrl(value, key);
+  const taskTargets = taskTargetSet(context.task);
+  const pageTargets = new Set(context.pageState?.allowedTargets ?? []);
+  const authorizedTargets = new Set([...taskTargets, ...pageTargets]);
+  const isTargetPath = PROFILE_PATH_PATTERN.test(pathname) || COMPANY_PATH_PATTERN.test(pathname);
+  if (key === 'profileUrl') validateLinkedInTarget(value, 'profileUrl');
+  if (key === 'companyUrl') validateLinkedInTarget(value, 'companyUrl');
+  if (key === 'targetUrl' || key === 'profileUrl' || key === 'companyUrl' || (key === 'currentUrl' && isTargetPath)) {
+    if (!authorizedTargets.has(value)) fail('TARGET_NOT_ALLOWED', `${key} 不在权威 task/pageState 目标中`);
+  }
+  if (key === 'currentUrl' && context.pageState?.currentUrl && value !== context.pageState.currentUrl && !authorizedTargets.has(value)) {
+    fail('TARGET_NOT_ALLOWED', 'currentUrl 未绑定当前 pageState');
+  }
 }
 
 const inputSchemas = {
@@ -197,10 +250,10 @@ const inputSchemas = {
   contactAdvance: pageInput('contact.advance@1', ['candidateCursor'], (value) => assertInteger(value.candidateCursor, 'candidateCursor')),
 };
 
-const outputSchema = createSchema('operator-output', (value) => {
+const outputSchema = createSchema('operator-output', (value, context) => {
   assertPlainObject(value, 'operator output');
   assertExactKeys(value, ['result', 'errorCode', 'evidenceRefs', 'before', 'after'], 'operator output');
-  assertJsonSafe(value.result);
+  assertJsonSafe(value.result, '结果', 0, context);
   if (value.errorCode !== null) {
     assertString(value.errorCode, 'errorCode', { max: 100 });
     if (!OUTPUT_ERROR_CODES.has(value.errorCode)) fail('INVALID_OUTPUT', 'errorCode 不稳定');
@@ -209,10 +262,11 @@ const outputSchema = createSchema('operator-output', (value) => {
   if (value.evidenceRefs.some((item) => typeof item !== 'string' || !IDENTIFIER_PATTERN.test(item))) fail('INVALID_OUTPUT', 'evidenceRefs 无效');
   for (const condition of [value.before, value.after]) {
     assertPlainObject(condition, '前后条件');
-    assertKeysSubset(condition, ['pageType', 'anchorKey', 'targetUrl'], '前后条件');
-    if (Object.hasOwn(condition, 'pageType') && !PAGE_TYPES.has(condition.pageType)) fail('INVALID_OUTPUT', '前后条件 pageType 无效');
-    if (Object.hasOwn(condition, 'anchorKey') && !OPERATOR_KEY_PATTERN.test(condition.anchorKey)) fail('INVALID_OUTPUT', '前后条件 anchorKey 无效');
-    if (Object.hasOwn(condition, 'targetUrl')) assertString(condition.targetUrl, '前后条件 targetUrl', { max: 500 });
+    assertExactKeys(condition, SNAPSHOT_KEYS, '前后条件');
+    if (!PAGE_TYPES.has(condition.pageType)) fail('INVALID_OUTPUT', '前后条件 pageType 无效');
+    if (!OPERATOR_KEY_PATTERN.test(condition.anchorKey)) fail('INVALID_OUTPUT', '前后条件 anchorKey 无效');
+    validateOutputUrl('currentUrl', condition.currentUrl, context);
+    if (condition.targetUrl !== null) validateOutputUrl('targetUrl', condition.targetUrl, context);
   }
 });
 
@@ -274,9 +328,18 @@ export function assertReadOnlyOperator(id) {
 
 function validateAllowedTargets(pageState) {
   assertPlainObject(pageState, 'pageState');
-  if (!Object.hasOwn(pageState, 'allowedTargets')) return [];
+  assertExactKeys(pageState, PAGE_STATE_KEYS, 'pageState');
+  if (!PAGE_TYPES.has(pageState.pageType)) fail('INVALID_PAGE_STATE', 'pageState.pageType 无效');
+  if (!OPERATOR_KEY_PATTERN.test(pageState.anchorKey)) fail('INVALID_PAGE_STATE', 'pageState.anchorKey 无效');
+  validateLinkedInPageUrl(pageState.currentUrl, 'pageState.currentUrl');
   if (!Array.isArray(pageState.allowedTargets)) fail('INVALID_PAGE_STATE', 'pageState.allowedTargets 必须是数组');
-  if (pageState.allowedTargets.some((target) => typeof target !== 'string' || target.length === 0)) fail('INVALID_PAGE_STATE', 'allowedTargets 无效');
+  for (const target of pageState.allowedTargets) {
+    if (typeof target !== 'string' || target.length === 0) fail('INVALID_PAGE_STATE', 'allowedTargets 无效');
+    let pathname;
+    try { pathname = new URL(target).pathname; } catch { fail('INVALID_PAGE_STATE', 'allowedTargets URL 无效'); }
+    const kind = PROFILE_PATH_PATTERN.test(pathname) ? 'profileUrl' : 'companyUrl';
+    validateLinkedInTarget(target, kind);
+  }
   return pageState.allowedTargets;
 }
 
@@ -289,19 +352,25 @@ function validateTargetBinding(input, allowedTargets) {
   }
 }
 
-export function validateOperatorInvocation(invocation, pageState) {
+export function validateOperatorInvocation(invocation, pageState, task) {
   assertPlainObject(invocation, '算子调用');
-  assertExactKeys(invocation, ['operatorId', 'taskId', 'epoch', 'pageType', 'anchorKey', 'input'], '算子调用');
+  assertExactKeys(invocation, ['operatorId', 'taskId', 'epoch', 'planHash', 'pageType', 'anchorKey', 'input'], '算子调用');
   const definition = assertReadOnlyOperator(invocation.operatorId);
+  try { validateTask(task); } catch (error) { fail('INVALID_TASK', `权威 task 无效：${error.message}`); }
   assertString(invocation.taskId, 'taskId', { max: 128 });
   if (!IDENTIFIER_PATTERN.test(invocation.taskId)) fail('INVALID_INPUT', 'taskId 无效');
   assertInteger(invocation.epoch, 'epoch');
+  assertString(invocation.planHash, 'planHash', { max: 128 });
+  if (invocation.taskId !== task.taskId || invocation.epoch !== task.epoch || invocation.planHash !== task.planHash) fail('TASK_MISMATCH', '算子调用与权威 task 不匹配');
   if (!PAGE_TYPES.has(invocation.pageType)) fail('INVALID_PAGE_STATE', 'pageType 无效');
   if (!definition.allowedPageTypes.includes(invocation.pageType)) fail('INVALID_PAGE_STATE', '算子不允许当前 page type');
   if (invocation.anchorKey !== definition.anchor || !OPERATOR_KEY_PATTERN.test(invocation.anchorKey)) fail('INVALID_PAGE_STATE', 'anchorKey 与算子不匹配');
+  validateAllowedTargets(pageState);
+  if (pageState.pageType !== invocation.pageType || pageState.anchorKey !== invocation.anchorKey) fail('INVALID_PAGE_STATE', 'pageState 与算子调用不匹配');
+  const taskTargets = taskTargetSet(task);
+  for (const target of pageState.allowedTargets) if (!taskTargets.has(target)) fail('TARGET_NOT_ALLOWED', 'pageState.allowedTargets 不能扩展 task 目标');
   definition.inputSchema.validate(invocation.input);
-  const allowedTargets = validateAllowedTargets(pageState);
-  validateTargetBinding(invocation.input, allowedTargets);
+  validateTargetBinding(invocation.input, pageState.allowedTargets);
   const result = deepClone(invocation);
   return deepFreeze(result);
 }
