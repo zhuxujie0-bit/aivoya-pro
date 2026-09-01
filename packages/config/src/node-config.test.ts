@@ -287,6 +287,50 @@ describe('loadNodeConfig', () => {
     })
   })
 
+  it('keeps Aivo FACTORY_TOUR unconfigured by default so the live module fails closed', () => {
+    expect(loadNodeConfig(base, 'worker').aivoMedia).toEqual({
+      baseUrl: undefined,
+      serviceToken: undefined,
+      publicInputHosts: [],
+      publicOutputHosts: [],
+      pollIntervalMs: 3_000,
+      maxPollAttempts: 600,
+      maxDownloadBytes: 262_144_000,
+    })
+  })
+
+  it('loads bounded server-only Aivo video configuration and normalizes the input allowlist', () => {
+    expect(loadNodeConfig({
+      ...base,
+      AIVO_API_BASE_URL: 'https://aivo.example.com/',
+      AIVO_SERVICE_TOKEN: 'aivo-secret',
+      AIVO_PUBLIC_MEDIA_INPUT_HOSTS: ' media.example.com, CDN.EXAMPLE.COM,media.example.com ',
+      AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: ' fal.media ',
+      AIVO_MEDIA_POLL_INTERVAL_MS: '2500',
+      AIVO_MEDIA_MAX_POLL_ATTEMPTS: '500',
+      AIVO_MEDIA_MAX_DOWNLOAD_BYTES: '104857600',
+    }, 'worker').aivoMedia).toEqual({
+      baseUrl: 'https://aivo.example.com/',
+      serviceToken: 'aivo-secret',
+      publicInputHosts: ['media.example.com', 'cdn.example.com'],
+      publicOutputHosts: ['fal.media'],
+      pollIntervalMs: 2_500,
+      maxPollAttempts: 500,
+      maxDownloadBytes: 104_857_600,
+    })
+  })
+
+  it.each([
+    ['AIVO_PUBLIC_MEDIA_INPUT_HOSTS', 'https://media.example.com'],
+    ['AIVO_PUBLIC_MEDIA_INPUT_HOSTS', 'media.example.com/path'],
+    ['AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS', '*.fal.media'],
+    ['AIVO_MEDIA_POLL_INTERVAL_MS', '-1'],
+    ['AIVO_MEDIA_MAX_POLL_ATTEMPTS', '0'],
+    ['AIVO_MEDIA_MAX_DOWNLOAD_BYTES', '23'],
+  ])('rejects unsafe Aivo media configuration %s=%s', (name, value) => {
+    expect(() => loadNodeConfig({ ...base, [name]: value }, 'worker')).toThrow()
+  })
+
   it('keeps agent memory disabled without any Hindsight dependency by default', () => {
     expect(loadNodeConfig(base, 'worker').memory).toEqual({
       enabled: false,

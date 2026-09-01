@@ -2263,6 +2263,10 @@ model GenerationRecord {
   status                GenerationStatus     @default(PENDING)
   providerKey           String?              @map("provider_key") @db.VarChar(64)
   model                 String?              @db.VarChar(160)
+  providerOperationId   String?              @map("provider_operation_id") @db.VarChar(512)
+  providerRequestKeyHash String?              @map("provider_request_key_hash") @db.Char(64)
+  providerRequestFingerprint String?          @map("provider_request_fingerprint") @db.Char(64)
+  providerProfileVersion String?              @map("provider_profile_version") @db.VarChar(128)
   promptTemplateKey     String               @map("prompt_template_key") @db.VarChar(120)
   promptTemplateVersion String               @map("prompt_template_version") @db.VarChar(64)
   requestHash           String               @map("request_hash") @db.Char(64)
@@ -2285,6 +2289,7 @@ model GenerationRecord {
 
   @@unique([tenantId, id])
   @@unique([tenantId, backgroundJobId])
+  @@unique([tenantId, providerKey, providerOperationId], map: "generation_records_provider_operation_key")
   @@index([tenantId, status, createdAt(sort: Desc)])
   @@map("generation_records")
 }

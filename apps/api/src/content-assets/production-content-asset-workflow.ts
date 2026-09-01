@@ -3,6 +3,7 @@ import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { NodeConfig } from '@aivoya/config'
 import {
   CONTENT_ASSET_WORKFLOW_VERSION,
+  FACTORY_TOUR_AIVO_PROFILE_VERSION,
   FIXED_CONTENT_ASSET_JOB_TYPE,
   contentAssetGenerationRequestSchema,
   fixedContentAssetJobResultSchema,
@@ -241,9 +242,10 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
   /**
    * FACTORY_TOUR / DIGITAL_HUMAN go through the dedicated content.asset.fixed-generation.v1 job
    * type instead of the brochure pipeline: same Product/ProductFile/grounded-KnowledgeVersion
-   * validation and requestSnapshot freezing as PRODUCT_MANUAL/POSTER, but no reference image is
-   * required and no ContentAssetWorkflowStore.createOrReplay call (that store is brochure-specific
-   * and would require a ContentAssetWorkflowRun + input-image artifacts we don't have here). The
+   * validation and requestSnapshot freezing as PRODUCT_MANUAL/POSTER. FACTORY_TOUR resolves exactly
+   * two supported images for Aivo while DIGITAL_HUMAN keeps its image-optional offline path. Neither
+   * uses ContentAssetWorkflowStore.createOrReplay (that store is brochure-specific and requires a
+   * ContentAssetWorkflowRun plus brochure checkpoints). The
    * BackgroundJob + outbox/event rows are written directly, mirroring exactly what
    * ContentAssetWorkflowStore.createOrReplay does for CONTENT_ASSET_WORKFLOW_JOB_TYPE (same outbox
    * dedupeKey/internalPayload shape, same job.accepted event), since JobStore's job-type union is
@@ -308,10 +310,17 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     if (files.length === 0 || (!automatic && files.length !== requestedSourceFileIds.length)) {
       throw new ContentAssetWorkflowError('CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE', 400)
     }
-    const sourceFileIds = automatic ? files.map(({ id }) => id) : requestedSourceFileIds
+    const automaticallyEligibleFiles = automatic && input.generationType === 'FACTORY_TOUR'
+      ? files.filter(({ mimeType }) => isAivoInputImage(mimeType))
+      : files
+    const sourceFileIds = automatic ? automaticallyEligibleFiles.map(({ id }) => id) : requestedSourceFileIds
     const fileById = new Map(files.map((file) => [file.id, file]))
     const orderedFiles = sourceFileIds.map((fileId) => fileById.get(fileId)!)
     const resolvedInput = { ...input, sourceFileIds }
+    if (input.generationType === 'FACTORY_TOUR'
+      && (orderedFiles.length !== 2 || orderedFiles.some(({ mimeType }) => !isAivoInputImage(mimeType)))) {
+      throw new ContentAssetWorkflowError('CONTENT_ASSET_FACTORY_TOUR_IMAGES_REQUIRED', 400)
+    }
     const evidenceRows = await tx.knowledgeEvidence.findMany({
       where: { tenantId: context.tenantId, productFileId: { in: sourceFileIds } },
       select: {
@@ -343,19 +352,23 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
       throw new ContentAssetWorkflowError('CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED', 400)
     }
 
-    // Both fixed types replay committed, human-reviewed footage today (see the worker's
-    // content-assets/modules/): FACTORY_TOUR its offline fixture, DIGITAL_HUMAN the accepted
-    // build-v2 cut. Neither is a live per-request render, so both freeze OFFLINE_FIXTURE — and the
-    // worker's materialization step rejects any payload whose truthLabel disagrees with this frozen
-    // value, so changing one side without the other fails loudly.
-    const truthLabel = 'OFFLINE_FIXTURE'
+    const truthLabel = input.generationType === 'FACTORY_TOUR' ? 'PROVIDER_GENERATED' : 'OFFLINE_FIXTURE'
     const sourceFiles = orderedFiles.map(({ id, sha256, mimeType }) => ({ id, sha256, mimeType }))
-    const inputFingerprint = canonicalValueHash({
-      schemaVersion: 'fixed-content-asset-input/1',
-      request: resolvedInput,
-      sourceFiles,
-      knowledgeVersionIds,
-    })
+    const inputFingerprint = input.generationType === 'FACTORY_TOUR'
+      ? canonicalValueHash({
+          schemaVersion: 'fixed-content-asset-input/2',
+          request: resolvedInput,
+          sourceFiles,
+          knowledgeVersionIds,
+          truthLabel,
+          executionProfile: FACTORY_TOUR_AIVO_PROFILE_VERSION,
+        })
+      : canonicalValueHash({
+          schemaVersion: 'fixed-content-asset-input/1',
+          request: resolvedInput,
+          sourceFiles,
+          knowledgeVersionIds,
+        })
     if (existing) {
       if (!existing.generationRecord || existing.generationRecord.requestHash !== inputFingerprint) {
         throw new ContentAssetWorkflowError('CONTENT_ASSET_IDEMPOTENCY_CONFLICT', 409)
@@ -384,7 +397,9 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
       purpose: 'PRODUCT_INTRODUCTION',
       status: 'PENDING',
       promptTemplateKey: `content-asset/${input.generationType.toLowerCase()}`,
-      promptTemplateVersion: 'fixed-generation/1',
+      promptTemplateVersion: input.generationType === 'FACTORY_TOUR'
+        ? FACTORY_TOUR_AIVO_PROFILE_VERSION
+        : 'fixed-generation/1',
       requestHash: inputFingerprint,
       requestSnapshot: {
         schemaVersion: 'content-asset-generation-request/1',
@@ -638,6 +653,10 @@ function toFixedGenerationBackendJob(job: Readonly<{
     createdAt: job.createdAt.toISOString(),
     updatedAt: job.updatedAt.toISOString(),
   }
+}
+
+function isAivoInputImage(mimeType: string): boolean {
+  return mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp'
 }
 
 const NOT_FOUND_CODES = new Set(['CONTENT_ASSET_WORKFLOW_NOT_FOUND', 'CONTENT_ASSET_ARTIFACT_NOT_FOUND'])

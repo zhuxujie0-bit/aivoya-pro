@@ -1,7 +1,8 @@
 export type FixedGenerationRequestSnapshot = Readonly<{
   productId: string
+  sourceFileIds: readonly string[]
   generationType: 'FACTORY_TOUR' | 'DIGITAL_HUMAN'
-  truthLabel: 'OFFLINE_FIXTURE' | 'MOCK'
+  truthLabel: 'PROVIDER_GENERATED' | 'OFFLINE_FIXTURE' | 'MOCK'
 }>
 
 export class FixedGenerationSnapshotError extends Error {
@@ -25,12 +26,26 @@ export function parseFixedGenerationRequestSnapshot(value: unknown): FixedGenera
   const request = snapshot.request
   if (typeof request !== 'object' || request === null || Array.isArray(request)) throw new FixedGenerationSnapshotError()
   const fields = request as Record<string, unknown>
+  const sourceFileIds = fields.sourceFileIds
   if (typeof fields.productId !== 'string'
+    || !Array.isArray(sourceFileIds) || sourceFileIds.length < 1 || sourceFileIds.length > 2
+    || sourceFileIds.some((id) => typeof id !== 'string')
+    || new Set(sourceFileIds).size !== sourceFileIds.length
     || (fields.generationType !== 'FACTORY_TOUR' && fields.generationType !== 'DIGITAL_HUMAN')) {
     throw new FixedGenerationSnapshotError()
   }
-  if (snapshot.truthLabel !== 'OFFLINE_FIXTURE' && snapshot.truthLabel !== 'MOCK') {
+  if (snapshot.truthLabel !== 'PROVIDER_GENERATED'
+    && snapshot.truthLabel !== 'OFFLINE_FIXTURE'
+    && snapshot.truthLabel !== 'MOCK') {
     throw new FixedGenerationSnapshotError()
   }
-  return { productId: fields.productId, generationType: fields.generationType, truthLabel: snapshot.truthLabel }
+  if (fields.generationType === 'DIGITAL_HUMAN' && snapshot.truthLabel === 'PROVIDER_GENERATED') {
+    throw new FixedGenerationSnapshotError()
+  }
+  return {
+    productId: fields.productId,
+    sourceFileIds: sourceFileIds as string[],
+    generationType: fields.generationType,
+    truthLabel: snapshot.truthLabel,
+  }
 }

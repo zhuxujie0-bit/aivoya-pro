@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   CONTENT_ASSET_GENERATION_RESPONSE_SCHEMA_VERSION,
+  FACTORY_TOUR_AIVO_PROFILE_VERSION,
   FIXED_CONTENT_ASSET_JOB_TYPE,
   contentAssetGenerationTruthLabelFromProviderIds,
   jobEnvelopeSchema,
@@ -42,12 +43,9 @@ const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
 const PRODUCT_PARSE_RECONCILIATION_REASON = 'KNOWLEDGE_COMMITTED_BEFORE_SNAPSHOT_OR_BOOKKEEPING'
 
 /**
- * Honest provider/model identity for the two content-asset job types' *outer* GenerationRecord (the
+ * Honest provider/model identity for the brochure content-asset job type's *outer* GenerationRecord (the
  * `generation_records` row the DB trigger in 20260723090000_generation_record_lifecycle governs).
- * Neither value claims a paid provider actually produced this record's output:
- *  - FACTORY_TOUR/DIGITAL_HUMAN (FixedContentAssetProcessor) never call a paid provider at all —
- *    resolveFixedGenerationOutput always returns a deterministic committed fixture.
- *  - The brochure pipeline (ContentAssetToPdfProcessor) is a multi-stage, multi-provider pipeline
+ * The brochure pipeline (ContentAssetToPdfProcessor) is a multi-stage, multi-provider pipeline
  *    (vision/image-generation/regional-copy) whose per-stage provenance is already tracked with real
  *    granularity on ContentAssetWorkflowArtifact/ContentAssetWorkflowCheckpoint (providerId/modelId
  *    per artifact). This outer record aggregates the whole job, so it is labelled as the pipeline
@@ -58,14 +56,20 @@ const CONTENT_ASSET_GENERATION_PROVIDER_IDENTITY = {
     providerKey: 'content-asset-pipeline',
     model: 'brochure-workflow-orchestrator/1',
   },
-  [FIXED_CONTENT_ASSET_JOB_TYPE]: {
-    providerKey: 'local-offline-fixture',
-    model: 'content-asset-fixed-generation-fixture/1',
-  },
-} as const satisfies Record<'content.asset.workflow.v1' | typeof FIXED_CONTENT_ASSET_JOB_TYPE, {
+} as const satisfies Record<'content.asset.workflow.v1', {
   providerKey: string
   model: string
 }>
+
+export function fixedContentAssetGenerationProviderIdentity(snapshot: unknown): Readonly<{
+  providerKey: string
+  model: string
+}> {
+  const request = parseFixedGenerationRequestSnapshot(snapshot)
+  return request.generationType === 'FACTORY_TOUR'
+    ? { providerKey: 'aivo-public-api', model: FACTORY_TOUR_AIVO_PROFILE_VERSION }
+    : { providerKey: 'local-offline-fixture', model: 'content-asset-fixed-generation-fixture/1' }
+}
 
 /**
  * Default `generations` dependency for tests that construct JobRunner directly and never exercise a
@@ -242,19 +246,27 @@ export class JobRunner {
       if (job.type === 'content.asset.workflow.v1' || job.type === FIXED_CONTENT_ASSET_JOB_TYPE) {
         const generation = await tx.generationRecord.findUnique({
           where: { tenantId_backgroundJobId: { tenantId: envelope.tenantId, backgroundJobId: job.id } },
-          select: { id: true },
+          select: { id: true, requestSnapshot: true, startedAt: true },
         })
         // Legacy content.asset.workflow.v1 jobs predate canonical GenerationRecord materialization
         // (see materializeContentAsset's own `if (!generation) return` tolerance) and have none to
         // transition.
         if (generation) {
-          const identity = CONTENT_ASSET_GENERATION_PROVIDER_IDENTITY[job.type]
+          const identity = job.type === FIXED_CONTENT_ASSET_JOB_TYPE
+            ? fixedContentAssetGenerationProviderIdentity(generation.requestSnapshot)
+            : CONTENT_ASSET_GENERATION_PROVIDER_IDENTITY[job.type]
           await this.generations.beginProcessing(tx, {
             generationRecordId: generation.id,
             generation: envelope.generation,
             providerKey: identity.providerKey,
             model: identity.model,
-            startedAt,
+            // Aivo's request body contains signed source URLs. Keep the first fixed-generation
+            // attempt's signing instant stable across retries so the same Idempotency-Key also
+            // replays an identical body after a crash between paid submit and operation-id save.
+            startedAt: job.type === FIXED_CONTENT_ASSET_JOB_TYPE
+              && fixedContentAssetGenerationProviderIdentity(generation.requestSnapshot).providerKey === 'aivo-public-api'
+              ? generation.startedAt ?? startedAt
+              : startedAt,
           })
         }
       }
@@ -607,6 +619,8 @@ export class JobRunner {
     const byteSize = BigInt(payload.byteSize)
     if (request.generationType !== payload.generationType
       || request.truthLabel !== payload.truthLabel
+      || (request.generationType === 'FACTORY_TOUR') !== (payload.provenance !== undefined)
+      || (request.generationType === 'FACTORY_TOUR') !== (payload.media !== undefined)
       || byteSize <= 0n) {
       throw new JobExecutionError('CONTENT_ASSET_OUTPUT_INVALID', 'CONTENT_ASSET_OUTPUT_INVALID', false)
     }
@@ -639,6 +653,11 @@ export class JobRunner {
       mimeType: payload.mimeType,
       size: byteSize,
       sha256: payload.sha256,
+      ...(payload.media ? {
+        durationMs: payload.media.durationMs,
+        width: payload.media.width,
+        height: payload.media.height,
+      } : {}),
       generationRecordId: generation.id,
       changeNote: module.changeNote,
       createdById: generation.createdById,
@@ -647,6 +666,8 @@ export class JobRunner {
       schemaVersion: CONTENT_ASSET_GENERATION_RESPONSE_SCHEMA_VERSION,
       truthLabel: payload.truthLabel,
       generationType: request.generationType,
+      ...(payload.provenance ? { provenance: payload.provenance } : {}),
+      ...(payload.media ? { media: payload.media } : {}),
       contentAssetId: assetId,
       contentAssetVersionId: assetVersionId,
     }, payload, assetId, assetVersionId)

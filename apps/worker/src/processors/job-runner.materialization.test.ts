@@ -1,4 +1,4 @@
-import type { JobEnvelope } from '@aivoya/contracts'
+import type { FixedContentAssetJobResult, JobEnvelope } from '@aivoya/contracts'
 import type { NodeConfig } from '@aivoya/config'
 import type { Prisma } from '@aivoya/database'
 import { describe, expect, it, vi } from 'vitest'
@@ -45,7 +45,7 @@ function subject() {
     materializeFixedContentAsset(
       tx: Prisma.TransactionClient,
       envelope: JobEnvelope,
-      value: typeof fixedPayload,
+      value: FixedContentAssetJobResult,
     ): Promise<void>
   }
 }
@@ -349,15 +349,22 @@ describe('JobRunner fixed content asset materialization (FACTORY_TOUR/DIGITAL_HU
     }))
   })
 
-  it('materializes FACTORY_TOUR with kind VIDEO and truthLabel OFFLINE_FIXTURE', async () => {
+  it('materializes provider-generated FACTORY_TOUR with normalized Aivo provenance', async () => {
     const tx = fixedTransaction()
     tx.generationRecord.findUnique = vi.fn(async () => ({
       id: generationRecordId,
       status: 'RUNNING',
       requestSnapshot: {
         schemaVersion: 'content-asset-generation-request/1',
-        request: { productId, generationType: 'FACTORY_TOUR' },
-        truthLabel: 'OFFLINE_FIXTURE',
+        request: {
+          productId,
+          sourceFileIds: [
+            'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          ],
+          generationType: 'FACTORY_TOUR',
+        },
+        truthLabel: 'PROVIDER_GENERATED',
       },
       createdById: actorId,
       _count: { inputs: 1 },
@@ -365,10 +372,21 @@ describe('JobRunner fixed content asset materialization (FACTORY_TOUR/DIGITAL_HU
     const factoryTourPayload = {
       ...fixedPayload,
       generationType: 'FACTORY_TOUR' as const,
-      truthLabel: 'OFFLINE_FIXTURE' as const,
+      truthLabel: 'PROVIDER_GENERATED' as const,
       objectKey: `content-assets/${tenantId}/${jobId}/factory-tour.mp4`,
-      filename: 'factory-tour-offline-fixture.mp4',
-      byteSize: '7030',
+      filename: 'factory-tour-aivo.mp4',
+      byteSize: '24000',
+      provenance: {
+        providerId: 'aivo-public-api' as const,
+        operation: 'storyboard' as const,
+        operationId: 'aivo-operation-1',
+        modelId: 'fal-ai/kling-video/v2.1/master/image-to-video',
+        profileVersion: 'factory-tour-aivo-storyboard/1' as const,
+        requestFingerprint: 'f'.repeat(64),
+        requestKeyHash: '1'.repeat(64),
+        generationParameters: { aspectRatio: '16:9' as const, duration: 8 as const },
+      },
+      media: { durationMs: 8_040, width: 160, height: 90, codec: 'h264' },
     }
 
     await subject().materializeFixedContentAsset(tx as unknown as Prisma.TransactionClient, fixedEnvelope, factoryTourPayload)
@@ -376,8 +394,21 @@ describe('JobRunner fixed content asset materialization (FACTORY_TOUR/DIGITAL_HU
     expect(tx.contentAsset.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'VIDEO' }) })
     expect(tx.contentAssetVersion.create).toHaveBeenCalledWith({ data: expect.objectContaining({
       title: '工厂巡礼',
-      size: 7030n,
+      size: 24000n,
+      durationMs: 8_040,
+      width: 160,
+      height: 90,
+      changeNote: 'Provider-generated Aivo storyboard factory tour',
     }) })
+    expect(tx.generationRecord.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        responseSnapshot: expect.objectContaining({
+          truthLabel: 'PROVIDER_GENERATED',
+          generationType: 'FACTORY_TOUR',
+          provenance: factoryTourPayload.provenance,
+        }),
+      }),
+    }))
   })
 
   it('never materializes a ContentAsset when a second attempt finds a version already recorded (fail closed, no overwrite)', async () => {
@@ -397,8 +428,15 @@ describe('JobRunner fixed content asset materialization (FACTORY_TOUR/DIGITAL_HU
       status: 'RUNNING',
       requestSnapshot: {
         schemaVersion: 'content-asset-generation-request/1',
-        request: { productId, generationType: 'FACTORY_TOUR' },
-        truthLabel: 'OFFLINE_FIXTURE',
+        request: {
+          productId,
+          sourceFileIds: [
+            'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          ],
+          generationType: 'FACTORY_TOUR',
+        },
+        truthLabel: 'PROVIDER_GENERATED',
       },
       createdById: actorId,
       _count: { inputs: 1 },

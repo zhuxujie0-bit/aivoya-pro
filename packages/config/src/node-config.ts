@@ -80,6 +80,15 @@ export interface NodeConfig {
     maintenanceIntervalMs: number
     maintenanceBatchSize: number
   }>
+  readonly aivoMedia: Readonly<{
+    baseUrl: string | undefined
+    serviceToken: string | undefined
+    publicInputHosts: readonly string[]
+    publicOutputHosts: readonly string[]
+    pollIntervalMs: number
+    maxPollAttempts: number
+    maxDownloadBytes: number
+  }>
   readonly llm: Readonly<{
     enabled: boolean
     baseUrl: string | undefined
@@ -198,6 +207,13 @@ const EnvironmentInputSchema = z.object({
   UPLOAD_PART_SIZE_BYTES: z.coerce.number().int().min(5_242_880).max(5_368_709_120).default(8_388_608),
   UPLOAD_MAINTENANCE_INTERVAL_MS: z.coerce.number().int().min(1_000).max(86_400_000).default(60_000),
   UPLOAD_MAINTENANCE_BATCH_SIZE: z.coerce.number().int().positive().max(1_000).default(100),
+  AIVO_API_BASE_URL: z.string().url().optional(),
+  AIVO_SERVICE_TOKEN: z.string().trim().min(1).optional(),
+  AIVO_PUBLIC_MEDIA_INPUT_HOSTS: z.string().trim().max(4_096).optional(),
+  AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: z.string().trim().max(4_096).optional(),
+  AIVO_MEDIA_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(60_000).default(3_000),
+  AIVO_MEDIA_MAX_POLL_ATTEMPTS: z.coerce.number().int().min(1).max(1_200).default(600),
+  AIVO_MEDIA_MAX_DOWNLOAD_BYTES: z.coerce.number().int().min(24).max(1_073_741_824).default(262_144_000),
   LLM_BASE_URL: z.string().url().optional(),
   LLM_API_KEY: z.string().min(1).optional(),
   LLM_MODEL: z.string().min(1).optional(),
@@ -355,6 +371,26 @@ const EnvironmentInputSchema = z.object({
   AIVOYA_FAULT_POINT: z.string().min(1).optional(),
 }).passthrough()
 
+function parsePublicInputHosts(value: string | undefined): readonly string[] {
+  if (!value) return []
+  const hosts = value.split(',').map((host) => host.trim().toLowerCase()).filter(Boolean)
+  const unique = [...new Set(hosts)]
+  for (const host of unique) {
+    let parsed: URL
+    try {
+      parsed = new URL(`https://${host}`)
+    } catch {
+      throw new Error('AIVO_PUBLIC_MEDIA_INPUT_HOSTS contains an invalid hostname')
+    }
+    if (parsed.hostname !== host || parsed.port || parsed.pathname !== '/'
+      || host === 'localhost' || !host.includes('.') || /\s/u.test(host)
+      || host.split('.').some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))) {
+      throw new Error('AIVO_PUBLIC_MEDIA_INPUT_HOSTS contains an invalid hostname')
+    }
+  }
+  return unique
+}
+
 export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName): NodeConfig {
   const parsed = EnvironmentInputSchema.parse(env)
   const port = serviceName === 'api' ? (parsed.PORT ?? 3355) : undefined
@@ -504,6 +540,15 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       partSizeBytes: parsed.UPLOAD_PART_SIZE_BYTES,
       maintenanceIntervalMs: parsed.UPLOAD_MAINTENANCE_INTERVAL_MS,
       maintenanceBatchSize: parsed.UPLOAD_MAINTENANCE_BATCH_SIZE,
+    },
+    aivoMedia: {
+      baseUrl: parsed.AIVO_API_BASE_URL,
+      serviceToken: parsed.AIVO_SERVICE_TOKEN,
+      publicInputHosts: parsePublicInputHosts(parsed.AIVO_PUBLIC_MEDIA_INPUT_HOSTS),
+      publicOutputHosts: parsePublicInputHosts(parsed.AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS),
+      pollIntervalMs: parsed.AIVO_MEDIA_POLL_INTERVAL_MS,
+      maxPollAttempts: parsed.AIVO_MEDIA_MAX_POLL_ATTEMPTS,
+      maxDownloadBytes: parsed.AIVO_MEDIA_MAX_DOWNLOAD_BYTES,
     },
     llm: {
       enabled: missingLlmSettings.length === 0,
