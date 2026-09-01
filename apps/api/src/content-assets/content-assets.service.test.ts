@@ -38,6 +38,21 @@ const generationRequest = (sourceFileIds: string[]) => ({
 })
 
 describe('ContentAssetsService', () => {
+  it.each([
+    { productId, generationType: 'PRODUCT_MANUAL' as const },
+    { productId, sourceFileIds: [], generationType: 'PRODUCT_MANUAL' as const },
+  ])('accepts automatic source selection at the service boundary', async (request) => {
+    const service = new ContentAssetsService(new InMemoryContentAssetWorkflow())
+
+    await expect(service.createJob(
+      authA,
+      'request-auto',
+      `automatic-${'sourceFileIds' in request ? 'empty' : 'omitted'}`,
+      request,
+      new AbortController().signal,
+    )).resolves.toMatchObject({ body: { status: 'ACCEPTED' }, replayed: false })
+  })
+
   it('derives actor and tenant only from authenticated context and replays the same idempotent create', async () => {
     const observed: ContentAssetWorkflowContext[] = []
     const workflow = new InMemoryContentAssetWorkflow({

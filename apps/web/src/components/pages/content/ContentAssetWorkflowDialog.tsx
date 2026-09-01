@@ -50,7 +50,6 @@ export function ContentAssetWorkflowDialog({
   const [productId, setProductId] = useState('')
   const [productFiles, setProductFiles] = useState<readonly ProductFileView[]>([])
   const [filesLoading, setFilesLoading] = useState(false)
-  const [selectedFileIds, setSelectedFileIds] = useState<readonly string[]>([])
   const [generationType, setGenerationType] = useState<ContentAssetGenerationType>('PRODUCT_MANUAL')
   const [job, setJob] = useState<ContentAssetJob | null>(null)
   const [errorMessage, setErrorMessage] = useState('')
@@ -104,12 +103,11 @@ export function ContentAssetWorkflowDialog({
   useEffect(() => {
     if (!open || !productId) {
       setProductFiles([])
-      setSelectedFileIds([])
       return
     }
     let cancelled = false
     setFilesLoading(true)
-    setSelectedFileIds([])
+    setProductFiles([])
     listProductFiles(productId)
       .then((page) => {
         if (!cancelled && mountedRef.current) setProductFiles(page.items)
@@ -207,7 +205,7 @@ export function ContentAssetWorkflowDialog({
   }, [activeJobId, open, pollIntervalMs, port, presentation])
 
   const start = async () => {
-    if (!productId || selectedFileIds.length < 1) return
+    if (!productId || parsedFiles.length < 1) return
     setLoading(true)
     setErrorMessage('')
     setRestored(false)
@@ -216,7 +214,7 @@ export function ContentAssetWorkflowDialog({
       const idempotencyKey = window.localStorage.getItem(activeOperationStorageKey) ?? operationId()
       window.localStorage.setItem(activeOperationStorageKey, idempotencyKey)
       const created = await port.start(
-        { productId, sourceFileIds: selectedFileIds, generationType },
+        { productId, generationType },
         idempotencyKey,
       )
       window.localStorage.setItem(activeJobStorageKey, created.jobId)
@@ -229,19 +227,6 @@ export function ContentAssetWorkflowDialog({
     }
   }
 
-  const toggleFile = (fileId: string) => {
-    window.localStorage.removeItem(activeOperationStorageKey)
-    setErrorMessage('')
-    setSelectedFileIds((previous) => {
-      if (previous.includes(fileId)) return previous.filter((id) => id !== fileId)
-      if (previous.length >= 2) {
-        setErrorMessage('最多选择 2 个资料文件')
-        return previous
-      }
-      return [...previous, fileId]
-    })
-  }
-
   const reset = () => {
     window.localStorage.removeItem(activeJobStorageKey)
     window.localStorage.removeItem(activeOperationStorageKey)
@@ -249,7 +234,6 @@ export function ContentAssetWorkflowDialog({
     restoringRef.current = false
     setProductId('')
     setProductFiles([])
-    setSelectedFileIds([])
     setGenerationType('PRODUCT_MANUAL')
     setJob(null)
     setErrorMessage('')
@@ -279,7 +263,7 @@ export function ContentAssetWorkflowDialog({
         <DialogHeader>
           <DialogTitle>生成内容资产</DialogTitle>
           <DialogDescription>
-            选择产品与已解析的资料文件，系统将生成对应的内容资产。
+            选择产品与生成类型，系统将自动绑定该产品全部已解析资料。
           </DialogDescription>
         </DialogHeader>
 
@@ -313,36 +297,17 @@ export function ContentAssetWorkflowDialog({
             {productId && (
               <div className="rounded-lg border border-sand-200 bg-white p-3">
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="text-body-sm font-medium text-sand-900">
-                    资料文件（选 1–2 个，已选 {selectedFileIds.length}）
-                  </span>
+                  <span className="text-body-sm font-medium text-sand-900">产品资料</span>
                   {filesLoading && <Loader2 size={14} className="animate-spin text-sand-400" />}
                 </div>
                 {!filesLoading && parsedFiles.length === 0 && (
                   <p className="text-body-sm text-sand-500">该产品还没有解析完成的资料文件，请先在产品资料库上传并解析</p>
                 )}
-                <ul className="grid gap-2 sm:grid-cols-2">
-                  {parsedFiles.map((file) => (
-                    <li key={file.id}>
-                      <label className={cn(
-                        'flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-body-sm transition-colors',
-                        selectedFileIds.includes(file.id)
-                          ? 'border-pine-500 bg-pine-50 text-pine-900'
-                          : 'border-sand-200 bg-sand-50 text-sand-700 hover:border-pine-300',
-                      )}>
-                        <input
-                          type="checkbox"
-                          className="sr-only"
-                          checked={selectedFileIds.includes(file.id)}
-                          disabled={loading}
-                          onChange={() => toggleFile(file.id)}
-                        />
-                        <FileText size={14} className="shrink-0 text-sand-400" />
-                        <span className="truncate">{file.originalName}</span>
-                      </label>
-                    </li>
-                  ))}
-                </ul>
+                {!filesLoading && parsedFiles.length > 0 && (
+                  <p className="text-body-sm text-sand-600">
+                    将自动使用该产品已解析的 {parsedFiles.length} 份资料
+                  </p>
+                )}
               </div>
             )}
 
@@ -381,7 +346,7 @@ export function ContentAssetWorkflowDialog({
 
             <Button
               className="w-full bg-pine-800 text-white hover:bg-pine-700"
-              disabled={!productId || selectedFileIds.length < 1 || loading}
+              disabled={!productId || parsedFiles.length < 1 || filesLoading || loading}
               onClick={() => void start()}
             >
               {loading ? <Loader2 size={15} className="mr-2 animate-spin" /> : null}

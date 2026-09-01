@@ -61,11 +61,12 @@ export type ContentAssetGenerationType = 'PRODUCT_MANUAL' | 'POSTER' | 'FACTORY_
  * What POST /content-assets/generations wants: a generation is anchored on a product and its
  * already-PARSED files (see contentAssetGenerationRequestSchema in @aivoya/contracts), not on ad-hoc
  * uploads — uploading + parsing files belongs to the product-library flow, which the caller runs
- * first. sourceFileIds are ProductFile ids, 1–2 of them, deduplicated.
+ * first. sourceFileIds are optional ProductFile ids retained for compatible explicit callers;
+ * omitted or empty means the server binds every current eligible file for the product.
  */
 export interface ContentAssetGenerationSubmission {
   readonly productId: string
-  readonly sourceFileIds: readonly string[]
+  readonly sourceFileIds?: readonly string[]
   readonly generationType: ContentAssetGenerationType
 }
 
@@ -164,10 +165,13 @@ export function createBrowserContentAssetWorkflowPort(
         }
         return submitJob(baseUrl, fetchImpl, pending, requestOptions.signal)
       }
+      const sourceFileIds = submission.sourceFileIds?.length
+        ? [...submission.sourceFileIds]
+        : undefined
       const next: PendingSubmission = {
         operationKey,
         productId: submission.productId,
-        sourceFileIds: [...submission.sourceFileIds],
+        ...(sourceFileIds ? { sourceFileIds } : {}),
         generationType: submission.generationType,
       }
       writePendingSubmission(storage, next)
@@ -209,7 +213,7 @@ export function createBrowserContentAssetWorkflowPort(
 interface PendingSubmission {
   readonly operationKey: string
   readonly productId: string
-  readonly sourceFileIds: readonly string[]
+  readonly sourceFileIds?: readonly string[]
   readonly generationType: ContentAssetGenerationType
 }
 
@@ -225,7 +229,7 @@ async function submitJob(
     headers: jsonHeaders(submission.operationKey),
     body: JSON.stringify({
       productId: submission.productId,
-      sourceFileIds: submission.sourceFileIds,
+      ...(submission.sourceFileIds ? { sourceFileIds: submission.sourceFileIds } : {}),
       generationType: submission.generationType,
     }),
     signal,
@@ -241,7 +245,7 @@ function writePendingSubmission(
     version: 2,
     operationKey: submission.operationKey,
     productId: submission.productId,
-    sourceFileIds: submission.sourceFileIds,
+    ...(submission.sourceFileIds ? { sourceFileIds: submission.sourceFileIds } : {}),
     generationType: submission.generationType,
   }))
 }
@@ -257,16 +261,18 @@ function readPendingSubmission(storage: BrowserPortOptions['storage']): PendingS
       || value.operationKey.trim().length < 1 || value.operationKey.length > 255
       || typeof value.productId !== 'string' || !uuidPattern.test(value.productId)
       || !isGenerationType(value.generationType)
-      || !Array.isArray(value.sourceFileIds)
-      || value.sourceFileIds.length < 1 || value.sourceFileIds.length > 2
-      || value.sourceFileIds.some((id) => typeof id !== 'string' || !uuidPattern.test(id))
-      || new Set(value.sourceFileIds).size !== value.sourceFileIds.length) {
+      || (value.sourceFileIds !== undefined && !Array.isArray(value.sourceFileIds))
+      || (Array.isArray(value.sourceFileIds) && (value.sourceFileIds.length > 2
+        || value.sourceFileIds.some((id) => typeof id !== 'string' || !uuidPattern.test(id))
+        || new Set(value.sourceFileIds).size !== value.sourceFileIds.length))) {
       throw new Error('invalid pending submission')
     }
     return {
       operationKey: value.operationKey,
       productId: value.productId,
-      sourceFileIds: value.sourceFileIds as string[],
+      ...(Array.isArray(value.sourceFileIds) && value.sourceFileIds.length > 0
+        ? { sourceFileIds: value.sourceFileIds as string[] }
+        : {}),
       generationType: value.generationType,
     }
   } catch {
@@ -318,8 +324,8 @@ function validateSubmission(submission: ContentAssetGenerationSubmission): void 
   if (!isGenerationType(submission.generationType)) {
     throw new ContentAssetClientError('CONTENT_ASSET_GENERATION_TYPE_INVALID')
   }
-  const ids = submission.sourceFileIds
-  if (ids.length < 1 || ids.length > 2
+  const ids = submission.sourceFileIds ?? []
+  if (ids.length > 2
     || ids.some((id) => !uuidPattern.test(id))
     || new Set(ids).size !== ids.length) {
     throw new ContentAssetClientError('CONTENT_ASSET_SOURCE_FILES_INVALID')

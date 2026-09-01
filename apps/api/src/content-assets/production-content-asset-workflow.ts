@@ -4,6 +4,7 @@ import type { NodeConfig } from '@aivoya/config'
 import {
   CONTENT_ASSET_WORKFLOW_VERSION,
   FIXED_CONTENT_ASSET_JOB_TYPE,
+  contentAssetGenerationRequestSchema,
   fixedContentAssetJobResultSchema,
 } from '@aivoya/contracts'
 import {
@@ -35,6 +36,7 @@ const MAX_ATTEMPTS = 3
 // QUOTA_RESERVATION_NOT_FOUND and the SUCCEEDED transition rolls back (job loops in RUNNING).
 const CONTENT_ASSET_ENTITLEMENT_KEY = 'phase0.test.jobs'
 const CONTENT_ASSET_PERIOD_KEY = 'development'
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 
 /**
  * Production ContentAssetWorkflowPort: createJob persists the run + enqueues the workflow job
@@ -97,26 +99,43 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
         if (input.generationType !== 'PRODUCT_MANUAL' && input.generationType !== 'POSTER') {
           throw new ContentAssetWorkflowError('CONTENT_ASSET_GENERATION_TYPE_NOT_CONNECTED', 503)
         }
+        if (isAutomaticSourceSelection(input)) {
+          const replayJobId = await findAutomaticWorkflowReplay(
+            tx,
+            context.tenantId,
+            options.idempotencyKey,
+            input,
+          )
+          if (replayJobId) {
+            await this.reserveQuota(tx, context, replayJobId)
+            return { jobId: replayJobId, replayed: true }
+          }
+        }
         const product = await tx.product.findFirst({
           where: { tenantId: context.tenantId, id: input.productId, status: 'ACTIVE' },
           select: { id: true },
         })
         if (!product) throw new ContentAssetWorkflowError('CONTENT_ASSET_PRODUCT_NOT_AVAILABLE', 400)
+        const requestedSourceFileIds = input.sourceFileIds ?? []
+        const automatic = requestedSourceFileIds.length === 0
         const files = await tx.productFile.findMany({
           where: {
             tenantId: context.tenantId,
             productId: input.productId,
-            id: { in: [...input.sourceFileIds] },
+            ...(automatic ? {} : { id: { in: [...requestedSourceFileIds] } }),
             status: 'PARSED',
             deletedAt: null,
           },
+          ...(automatic ? { orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }] } : {}),
           select: { id: true, uploadId: true, sha256: true, mimeType: true },
         })
-        if (files.length !== input.sourceFileIds.length) {
+        if (files.length === 0 || (!automatic && files.length !== requestedSourceFileIds.length)) {
           throw new ContentAssetWorkflowError('CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE', 400)
         }
+        const sourceFileIds = automatic ? files.map(({ id }) => id) : requestedSourceFileIds
         const fileById = new Map(files.map((file) => [file.id, file]))
-        const orderedFiles = input.sourceFileIds.map((fileId) => fileById.get(fileId)!)
+        const orderedFiles = sourceFileIds.map((fileId) => fileById.get(fileId)!)
+        const resolvedInput = { ...input, sourceFileIds }
         const sourceUploadIds = orderedFiles
           .filter(({ mimeType }) => mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp')
           .map(({ uploadId }) => uploadId)
@@ -124,7 +143,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
           throw new ContentAssetWorkflowError('CONTENT_ASSET_REFERENCE_IMAGE_REQUIRED', 400)
         }
         const evidenceRows = await tx.knowledgeEvidence.findMany({
-          where: { tenantId: context.tenantId, productFileId: { in: [...input.sourceFileIds] } },
+          where: { tenantId: context.tenantId, productFileId: { in: sourceFileIds } },
           select: {
             id: true,
             knowledgeVersion: {
@@ -161,7 +180,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
           correlationId: context.requestId,
           idempotencyKey: options.idempotencyKey,
           sourceUploadIds,
-          generationRequest: input,
+          generationRequest: resolvedInput,
           workflowVersion: CONTENT_ASSET_WORKFLOW_VERSION,
           maxAttempts: MAX_ATTEMPTS,
         })
@@ -189,7 +208,9 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
             requestHash: result.inputFingerprint,
             requestSnapshot: {
               schemaVersion: 'content-asset-generation-request/1',
-              request: input,
+              sourceSelection: automatic ? 'AUTO_ALL_PARSED' : 'EXPLICIT',
+              resolvedSourceCount: sourceFileIds.length,
+              request: resolvedInput,
               sourceFiles: orderedFiles.map(({ id, sha256, mimeType }) => ({ id, sha256, mimeType })),
               knowledgeVersionIds,
               evidenceIds,
@@ -205,12 +226,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
           })) })
         }
         // Reserve quota (idempotent by operationKey) so the worker can commit it on success.
-        await this.quota.reserve(tx, this.txContext(context), {
-          entitlementKey: CONTENT_ASSET_ENTITLEMENT_KEY,
-          periodKey: CONTENT_ASSET_PERIOD_KEY,
-          amount: 1n,
-          operationKey: jobQuotaOperationKeys(result.jobId, 0).reserve,
-        })
+        await this.reserveQuota(tx, context, result.jobId)
         return result
       })
       const view = await withTenantTransaction(this.txContext(context), (tx) =>
@@ -240,28 +256,64 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     input: ContentAssetGenerationRequest,
     options: Readonly<{ idempotencyKey: string; signal: AbortSignal }>,
   ): Promise<Readonly<{ body: ContentAssetWorkflowBackendJob; replayed: boolean }>> {
+    const idempotencyKeyHash = createHash('sha256').update(options.idempotencyKey, 'utf8').digest('hex')
+    const businessKey = `fixed-content-asset:${idempotencyKeyHash}`
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${
+      `${context.tenantId}:${FIXED_CONTENT_ASSET_JOB_TYPE}:${idempotencyKeyHash}`
+    }, ${0n}))`
+
+    const existing = await tx.backgroundJob.findUnique({
+      where: { tenantId_type_businessKey: {
+        tenantId: context.tenantId,
+        type: FIXED_CONTENT_ASSET_JOB_TYPE,
+        businessKey,
+      } },
+      select: {
+        id: true,
+        status: true,
+        progress: true,
+        errorCode: true,
+        result: true,
+        createdAt: true,
+        updatedAt: true,
+        generationRecord: { select: { requestHash: true, requestSnapshot: true } },
+      },
+    })
+    if (existing && isAutomaticSourceSelection(input)) {
+      if (!automaticRequestMatchesSnapshot(input, existing.generationRecord?.requestSnapshot)) {
+        throw new ContentAssetWorkflowError('CONTENT_ASSET_IDEMPOTENCY_CONFLICT', 409)
+      }
+      await this.reserveQuota(tx, context, existing.id)
+      return { body: toFixedGenerationBackendJob(existing), replayed: true }
+    }
+
     const product = await tx.product.findFirst({
       where: { tenantId: context.tenantId, id: input.productId, status: 'ACTIVE' },
       select: { id: true },
     })
     if (!product) throw new ContentAssetWorkflowError('CONTENT_ASSET_PRODUCT_NOT_AVAILABLE', 400)
+    const requestedSourceFileIds = input.sourceFileIds ?? []
+    const automatic = requestedSourceFileIds.length === 0
     const files = await tx.productFile.findMany({
       where: {
         tenantId: context.tenantId,
         productId: input.productId,
-        id: { in: [...input.sourceFileIds] },
+        ...(automatic ? {} : { id: { in: [...requestedSourceFileIds] } }),
         status: 'PARSED',
         deletedAt: null,
       },
+      ...(automatic ? { orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }] } : {}),
       select: { id: true, sha256: true, mimeType: true },
     })
-    if (files.length !== input.sourceFileIds.length) {
+    if (files.length === 0 || (!automatic && files.length !== requestedSourceFileIds.length)) {
       throw new ContentAssetWorkflowError('CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE', 400)
     }
+    const sourceFileIds = automatic ? files.map(({ id }) => id) : requestedSourceFileIds
     const fileById = new Map(files.map((file) => [file.id, file]))
-    const orderedFiles = input.sourceFileIds.map((fileId) => fileById.get(fileId)!)
+    const orderedFiles = sourceFileIds.map((fileId) => fileById.get(fileId)!)
+    const resolvedInput = { ...input, sourceFileIds }
     const evidenceRows = await tx.knowledgeEvidence.findMany({
-      where: { tenantId: context.tenantId, productFileId: { in: [...input.sourceFileIds] } },
+      where: { tenantId: context.tenantId, productFileId: { in: sourceFileIds } },
       select: {
         id: true,
         knowledgeVersion: {
@@ -300,44 +352,15 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     const sourceFiles = orderedFiles.map(({ id, sha256, mimeType }) => ({ id, sha256, mimeType }))
     const inputFingerprint = canonicalValueHash({
       schemaVersion: 'fixed-content-asset-input/1',
-      request: input,
+      request: resolvedInput,
       sourceFiles,
       knowledgeVersionIds,
     })
-    const idempotencyKeyHash = createHash('sha256').update(options.idempotencyKey, 'utf8').digest('hex')
-    const businessKey = `fixed-content-asset:${idempotencyKeyHash}`
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${
-      `${context.tenantId}:${FIXED_CONTENT_ASSET_JOB_TYPE}:${idempotencyKeyHash}`
-    }, ${0n}))`
-
-    const existing = await tx.backgroundJob.findUnique({
-      where: { tenantId_type_businessKey: {
-        tenantId: context.tenantId,
-        type: FIXED_CONTENT_ASSET_JOB_TYPE,
-        businessKey,
-      } },
-      select: {
-        id: true,
-        status: true,
-        progress: true,
-        errorCode: true,
-        result: true,
-        createdAt: true,
-        updatedAt: true,
-        generationRecord: { select: { requestHash: true } },
-      },
-    })
-
     if (existing) {
       if (!existing.generationRecord || existing.generationRecord.requestHash !== inputFingerprint) {
         throw new ContentAssetWorkflowError('CONTENT_ASSET_IDEMPOTENCY_CONFLICT', 409)
       }
-      await this.quota.reserve(tx, this.txContext(context), {
-        entitlementKey: CONTENT_ASSET_ENTITLEMENT_KEY,
-        periodKey: CONTENT_ASSET_PERIOD_KEY,
-        amount: 1n,
-        operationKey: jobQuotaOperationKeys(existing.id, 0).reserve,
-      })
+      await this.reserveQuota(tx, context, existing.id)
       return { body: toFixedGenerationBackendJob(existing), replayed: true }
     }
 
@@ -365,7 +388,9 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
       requestHash: inputFingerprint,
       requestSnapshot: {
         schemaVersion: 'content-asset-generation-request/1',
-        request: input,
+        sourceSelection: automatic ? 'AUTO_ALL_PARSED' : 'EXPLICIT',
+        resolvedSourceCount: sourceFileIds.length,
+        request: resolvedInput,
         sourceFiles,
         knowledgeVersionIds,
         evidenceIds,
@@ -410,13 +435,21 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
       actorId: context.actorId,
       occurredAt: job.createdAt,
     })
-    await this.quota.reserve(tx, this.txContext(context), {
+    await this.reserveQuota(tx, context, job.id)
+    return { body: toFixedGenerationBackendJob(job), replayed: false }
+  }
+
+  private reserveQuota(
+    tx: Prisma.TransactionClient,
+    context: ContentAssetWorkflowContext,
+    backgroundJobId: string,
+  ) {
+    return this.quota.reserve(tx, this.txContext(context), {
       entitlementKey: CONTENT_ASSET_ENTITLEMENT_KEY,
       periodKey: CONTENT_ASSET_PERIOD_KEY,
       amount: 1n,
-      operationKey: jobQuotaOperationKeys(job.id, 0).reserve,
+      operationKey: jobQuotaOperationKeys(backgroundJobId, 0).reserve,
     })
-    return { body: toFixedGenerationBackendJob(job), replayed: false }
   }
 
   async getJob(
@@ -488,6 +521,71 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
   } {
     return { tenantId: context.tenantId, actorId: context.actorId, requestId: context.requestId }
   }
+}
+
+function isAutomaticSourceSelection(input: ContentAssetGenerationRequest): boolean {
+  return (input.sourceFileIds?.length ?? 0) === 0
+}
+
+async function findAutomaticWorkflowReplay(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  idempotencyKey: string,
+  input: ContentAssetGenerationRequest,
+): Promise<string | null> {
+  const idempotencyKeyHash = createHash('sha256').update(idempotencyKey, 'utf8').digest('hex')
+  const existing = await tx.contentAssetWorkflowRun.findUnique({
+    where: { tenantId_idempotencyKeyHash: { tenantId, idempotencyKeyHash } },
+    select: { backgroundJobId: true, inputFingerprint: true },
+  })
+  if (!existing) return null
+  const generation = await tx.generationRecord.findUnique({
+    where: { tenantId_backgroundJobId: { tenantId, backgroundJobId: existing.backgroundJobId } },
+    select: { requestHash: true, requestSnapshot: true },
+  })
+  if (!generation
+    || generation.requestHash !== existing.inputFingerprint
+    || !automaticRequestMatchesSnapshot(input, generation.requestSnapshot)) {
+    throw new ContentAssetWorkflowError('CONTENT_ASSET_IDEMPOTENCY_CONFLICT', 409)
+  }
+  return existing.backgroundJobId
+}
+
+function automaticRequestMatchesSnapshot(
+  input: ContentAssetGenerationRequest,
+  value: unknown,
+): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const snapshot = value as Record<string, unknown>
+  if (snapshot.sourceSelection !== 'AUTO_ALL_PARSED'
+    || !Number.isInteger(snapshot.resolvedSourceCount)
+    || !Array.isArray(snapshot.sourceFiles)
+    || !snapshot.request || typeof snapshot.request !== 'object' || Array.isArray(snapshot.request)) {
+    return false
+  }
+  const request = snapshot.request as Record<string, unknown>
+  const sourceFileIds = request.sourceFileIds
+  if (!Array.isArray(sourceFileIds)
+    || sourceFileIds.length === 0
+    || sourceFileIds.length !== snapshot.resolvedSourceCount
+    || sourceFileIds.length !== snapshot.sourceFiles.length
+    || sourceFileIds.some((id) => typeof id !== 'string' || !uuidPattern.test(id))
+    || snapshot.sourceFiles.some((source, index) => {
+      if (!source || typeof source !== 'object' || Array.isArray(source)) return true
+      return (source as Record<string, unknown>).id !== sourceFileIds[index]
+    })) {
+    return false
+  }
+  const storedIntent = { ...request }
+  delete storedIntent.sourceFileIds
+  const parsedStoredIntent = contentAssetGenerationRequestSchema.safeParse(storedIntent)
+  if (!parsedStoredIntent.success) return false
+  const currentIntent = {
+    productId: input.productId,
+    generationType: input.generationType,
+    ...(input.parameters ? { parameters: input.parameters } : {}),
+  }
+  return canonicalValueHash(parsedStoredIntent.data) === canonicalValueHash(currentIntent)
 }
 
 function toBackendJob(view: ContentAssetWorkflowInternalJobView): ContentAssetWorkflowBackendJob {

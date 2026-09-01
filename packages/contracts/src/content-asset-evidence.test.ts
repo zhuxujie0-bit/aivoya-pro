@@ -77,6 +77,19 @@ function visionSchema() {
 }
 
 describe('content asset stage-one contracts', () => {
+  test('accepts a review that closes over more than eight image sources', () => {
+    const review = validReview()
+    const sources = Array.from({ length: 9 }, (_, index) => ({
+      ...review.evidenceBundle.sources[0]!,
+      sourceId: `source-${index + 1}`,
+      sha256: (index + 1).toString(16).repeat(64),
+    }))
+    review.evidenceBundle.sources = sources
+    review.evidenceBundle.productGroup.sourceIds = sources.map(({ sourceId }) => sourceId)
+
+    expect(stageOneSchema().safeParse(review).success).toBe(true)
+  })
+
   test('keeps unknown identity distinct from a negative claim', () => {
     const parsed = stageOneSchema().parse(validReview())
 

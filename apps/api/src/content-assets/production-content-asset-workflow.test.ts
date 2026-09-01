@@ -1,5 +1,8 @@
 import type { NodeConfig } from '@aivoya/config'
-import { CONTENT_ASSET_WORKFLOW_CHECKPOINT_STEPS } from '@aivoya/contracts'
+import {
+  CONTENT_ASSET_WORKFLOW_CHECKPOINT_STEPS,
+  contentAssetWorkflowRequestSchema,
+} from '@aivoya/contracts'
 import { canonicalValueHash } from '@aivoya/database'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -50,12 +53,33 @@ const productFileRows = [
   { id: imageFileId, uploadId: imageUploadId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
 ]
 
+const manyProductFileRows = Array.from({ length: 10 }, (_, index) => ({
+  id: `10000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+  uploadId: `20000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+  sha256: String(index).repeat(64),
+  mimeType: 'image/png',
+}))
+
+const manyEvidenceRows = manyProductFileRows.map((file, index) => ({
+  id: `30000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+  productFileId: file.id,
+  knowledgeVersion: {
+    id: `40000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    versionNumber: 1,
+    entry: { productId, status: 'ACTIVE', deletedAt: null, currentVersionNumber: 1 },
+  },
+}))
+
 /** Backing store mutated by test-specific overrides; a fresh object per test via `tx()`. */
-function tx(overrides: Readonly<{ evidence?: readonly unknown[] }> = {}) {
+function tx(overrides: Readonly<{
+  evidence?: readonly unknown[]
+  files?: typeof productFileRows
+}> = {}) {
+  const files = overrides.files ?? productFileRows
   return {
     product: { findFirst: vi.fn(async () => ({ id: productId })) },
-    productFile: { findMany: vi.fn(async ({ where }: { where: { id: { in: readonly string[] } } }) =>
-      productFileRows.filter((file) => where.id.in.includes(file.id))) },
+    productFile: { findMany: vi.fn(async ({ where }: { where: { id?: { in: readonly string[] } } }) =>
+      where.id ? files.filter((file) => where.id!.in.includes(file.id)) : files) },
     knowledgeEvidence: { findMany: vi.fn(async () => overrides.evidence ?? [{
       id: evidenceId,
       knowledgeVersion: {
@@ -84,6 +108,7 @@ function tx(overrides: Readonly<{ evidence?: readonly unknown[] }> = {}) {
         updatedAt: new Date('2026-08-28T00:00:00.000Z'),
       })),
     },
+    contentAssetWorkflowRun: { findUnique: vi.fn(async () => null) },
     $executeRaw: vi.fn(async () => undefined),
   }
 }
@@ -92,7 +117,10 @@ type Tx = ReturnType<typeof tx>
 
 function subject() {
   const workflow = new ProductionContentAssetWorkflow(config())
-  const createOrReplay = vi.fn(async () => ({ replayed: false, jobId, inputFingerprint }))
+  const createOrReplay = vi.fn(async (_tx: unknown, input: { sourceUploadIds: readonly string[] }) => {
+    contentAssetWorkflowRequestSchema.parse({ sourceUploadIds: input.sourceUploadIds })
+    return { replayed: false, jobId, inputFingerprint }
+  })
   const getView = vi.fn(async () => ({
     jobId,
     tenantId,
@@ -140,6 +168,138 @@ function subject() {
 describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER) is unaffected', () => {
   beforeEach(() => { state.tx = tx() })
 
+  it('resolves every current PARSED non-deleted product file in stable order and freezes more than eight sources', async () => {
+    state.tx = tx({ files: manyProductFileRows, evidence: manyEvidenceRows })
+    const { workflow, createOrReplay } = subject()
+    const request = { productId, generationType: 'PRODUCT_MANUAL' as const }
+
+    await workflow.createJob({ tenantId, actorId, requestId: jobId }, request, {
+      idempotencyKey: 'automatic-all-files',
+      signal: new AbortController().signal,
+    })
+
+    const currentTx = state.tx as Tx
+    expect(currentTx.productFile.findMany).toHaveBeenCalledWith({
+      where: { tenantId, productId, status: 'PARSED', deletedAt: null },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, uploadId: true, sha256: true, mimeType: true },
+    })
+    const resolvedSourceFileIds = manyProductFileRows.map(({ id }) => id)
+    expect(createOrReplay).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      sourceUploadIds: manyProductFileRows.map(({ uploadId }) => uploadId),
+      generationRequest: { ...request, sourceFileIds: resolvedSourceFileIds },
+    }))
+    expect(currentTx.generationRecord.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        requestSnapshot: expect.objectContaining({
+          sourceSelection: 'AUTO_ALL_PARSED',
+          resolvedSourceCount: 10,
+          request: { ...request, sourceFileIds: resolvedSourceFileIds },
+          sourceFiles: manyProductFileRows.map(({ id, sha256, mimeType }) => ({ id, sha256, mimeType })),
+        }),
+      }),
+    })
+    expect(currentTx.generationInput.createMany).toHaveBeenCalledWith({
+      data: manyEvidenceRows.map(({ knowledgeVersion }, ordinal) => ({
+        tenantId,
+        generationRecordId: expect.any(String),
+        knowledgeVersionId: knowledgeVersion.id,
+        ordinal,
+      })),
+    })
+  })
+
+  it('fails clearly when automatic selection finds zero eligible files', async () => {
+    state.tx = tx({ files: [] })
+    const { workflow } = subject()
+
+    await expect(workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      generationType: 'POSTER',
+    }, {
+      idempotencyKey: 'automatic-no-files',
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({
+      code: 'CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE',
+      status: 400,
+    })
+  })
+
+  it('replays an automatic request from its frozen snapshot without rebinding later product-file changes', async () => {
+    const currentTx = tx({ files: manyProductFileRows })
+    currentTx.contentAssetWorkflowRun.findUnique = vi.fn(async () => ({
+      backgroundJobId: jobId,
+      inputFingerprint,
+    }))
+    currentTx.generationRecord.findUnique = vi.fn(async () => ({
+      id: '50000000-0000-4000-8000-000000000001',
+      requestHash: inputFingerprint,
+      requestSnapshot: {
+        schemaVersion: 'content-asset-generation-request/1',
+        sourceSelection: 'AUTO_ALL_PARSED',
+        resolvedSourceCount: 2,
+        request: {
+          productId,
+          sourceFileIds: [pdfFileId, imageFileId],
+          generationType: 'PRODUCT_MANUAL',
+        },
+        sourceFiles: productFileRows.map(({ id, sha256, mimeType }) => ({ id, sha256, mimeType })),
+        knowledgeVersionIds: [knowledgeVersionId],
+        evidenceIds: [evidenceId],
+        truthLabel: 'UNVERIFIED',
+      },
+    }))
+    currentTx.productFile.findMany = vi.fn(async () => {
+      throw new Error('automatic replay must not query the changed current file set')
+    })
+    state.tx = currentTx
+    const { workflow, createOrReplay } = subject()
+
+    const result = await workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      generationType: 'PRODUCT_MANUAL',
+    }, {
+      idempotencyKey: 'automatic-existing-request',
+      signal: new AbortController().signal,
+    })
+
+    expect(result).toMatchObject({ replayed: true, body: { jobId } })
+    expect(currentTx.productFile.findMany).not.toHaveBeenCalled()
+    expect(currentTx.generationInput.createMany).not.toHaveBeenCalled()
+    expect(createOrReplay).not.toHaveBeenCalled()
+  })
+
+  it('rejects an automatic replay whose immutable generation hash no longer matches its workflow run', async () => {
+    const currentTx = tx()
+    currentTx.contentAssetWorkflowRun.findUnique = vi.fn(async () => ({
+      backgroundJobId: jobId,
+      inputFingerprint,
+    }))
+    currentTx.generationRecord.findUnique = vi.fn(async () => ({
+      requestHash: 'f'.repeat(64),
+      requestSnapshot: {
+        sourceSelection: 'AUTO_ALL_PARSED',
+        resolvedSourceCount: 2,
+        request: {
+          productId,
+          sourceFileIds: [pdfFileId, imageFileId],
+          generationType: 'PRODUCT_MANUAL',
+        },
+        sourceFiles: productFileRows.map(({ id, sha256, mimeType }) => ({ id, sha256, mimeType })),
+      },
+    }))
+    state.tx = currentTx
+    const { workflow } = subject()
+
+    await expect(workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      generationType: 'PRODUCT_MANUAL',
+    }, {
+      idempotencyKey: 'automatic-tampered-history',
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: 'CONTENT_ASSET_IDEMPOTENCY_CONFLICT', status: 409 })
+  })
+
   it('freezes selected ProductFiles and current grounded knowledge before enqueue', async () => {
     const { workflow, createOrReplay } = subject()
     const request = {
@@ -181,12 +341,11 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
 describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR / DIGITAL_HUMAN)', () => {
   beforeEach(() => { state.tx = tx() })
 
-  it('does not route an unsupported fixed type through the manual pipeline', async () => {
+  it('keeps an automatically sourced fixed type on the dedicated fixed-generation path', async () => {
     const { workflow, createOrReplay } = subject()
 
     const result = await workflow.createJob({ tenantId, actorId, requestId: jobId }, {
       productId,
-      sourceFileIds: [pdfFileId, imageFileId],
       generationType: 'FACTORY_TOUR',
     }, {
       idempotencyKey: 'factory-tour-fixed-generation',
@@ -196,6 +355,11 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
     expect(result.replayed).toBe(false)
     expect(typeof result.body.jobId).toBe('string')
     expect(createOrReplay).not.toHaveBeenCalled()
+    expect((state.tx as Tx).productFile.findMany).toHaveBeenCalledWith({
+      where: { tenantId, productId, status: 'PARSED', deletedAt: null },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true, sha256: true, mimeType: true },
+    })
   })
 
   it('FACTORY_TOUR freezes selected ProductFiles and current grounded knowledge, and never calls createOrReplay', async () => {

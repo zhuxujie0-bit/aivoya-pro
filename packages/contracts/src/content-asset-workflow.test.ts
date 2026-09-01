@@ -9,6 +9,7 @@ import {
   contentAssetWorkflowJobInputSchema,
   contentAssetWorkflowJobResultSchema,
   contentAssetWorkflowManifestSchema,
+  contentAssetWorkflowRequestSchema,
   contentAssetGenerationRequestSchema,
   isContentAssetWorkflowTerminalStatus,
   validateContentAssetWorkflowManifestClosure,
@@ -45,13 +46,21 @@ describe('content asset workflow request', () => {
     },
   )
 
-  it('requires exactly one or two unique source file references', () => {
+  it('defaults omitted or empty sources to automatic selection while keeping explicit sources bounded and unique', () => {
+    expect(contentAssetGenerationRequestSchema.safeParse({
+      productId,
+      generationType: generationRequest.generationType,
+      parameters: generationRequest.parameters,
+    }).success).toBe(true)
+    expect(contentAssetGenerationRequestSchema.safeParse({
+      ...generationRequest,
+      sourceFileIds: [],
+    }).success).toBe(true)
     expect(contentAssetGenerationRequestSchema.safeParse({
       ...generationRequest,
       sourceFileIds: [sourceFileA],
     }).success).toBe(true)
     for (const sourceFileIds of [
-      [],
       [sourceFileA, sourceFileA],
       [sourceFileA, sourceFileB, sourceFileC],
     ]) {
@@ -64,6 +73,15 @@ describe('content asset workflow request', () => {
       sourceUploadIds: [sourceFileA],
       generationType: 'POSTER',
     }).success).toBe(false)
+  })
+
+  it('accepts every resolved image upload without an eight-source ceiling', () => {
+    const sourceUploadIds = Array.from(
+      { length: 9 },
+      (_, index) => `60000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    )
+
+    expect(contentAssetWorkflowRequestSchema.parse({ sourceUploadIds })).toEqual({ sourceUploadIds })
   })
 
   it('bounds every optional public parameter and rejects arbitrary parameters', () => {
@@ -355,11 +373,11 @@ describe('content asset workflow artifacts and manifest', () => {
     })).toThrow(/MANIFEST_ARTIFACT_FINGERPRINT_MISMATCH/u)
   })
 
-  it.each([1, 5, 8])('accepts worker-shaped canonical topology for %i input images', (inputCount) => {
+  it.each([1, 5, 8, 9])('accepts worker-shaped canonical topology for %i input images', (inputCount) => {
     const fixture = topologyFixture(inputCount)
     expect(validateContentAssetWorkflowTopology(fixture)).toEqual({
       admittedInputArtifactIds: fixture.admittedInputArtifactIds,
-      selectedInputArtifactIds: fixture.admittedInputArtifactIds.slice(0, 5),
+      selectedInputArtifactIds: fixture.admittedInputArtifactIds,
     })
   })
 
@@ -455,7 +473,7 @@ describe('content asset workflow artifacts and manifest', () => {
     const admitted = (admittedIndexes ?? inputs.map((_, index) => index))
       .map((index) => inputs[index]!)
       .sort((left, right) => left.artifactId.localeCompare(right.artifactId))
-    const selected = admitted.slice(0, 5)
+    const selected = admitted
     const modelProvenance = {
       providerId: 'provider', modelId: 'model', modelVersion: '2026-08-24',
       profileVersion: 'profile/1', promptFingerprint: sha('f'),

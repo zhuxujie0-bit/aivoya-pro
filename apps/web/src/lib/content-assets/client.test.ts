@@ -21,6 +21,26 @@ const submission: ContentAssetGenerationSubmission = {
 }
 
 describe('browser content asset workflow port', () => {
+  it.each([
+    { productId, generationType: 'PRODUCT_MANUAL' as const },
+    { productId, sourceFileIds: [], generationType: 'PRODUCT_MANUAL' as const },
+  ])('omits source ids for automatic selection and preserves a byte-identical pending replay', async (automaticSubmission) => {
+    const storage = new MemoryStorage()
+    const bodies: string[] = []
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init: RequestInit = {}) => {
+      bodies.push(String(init.body))
+      if (bodies.length === 1) throw new TypeError('response lost')
+      return json(job('ACCEPTED'), 202)
+    })
+    const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+
+    await expect(port.start(automaticSubmission, 'automatic-operation')).rejects.toThrow('response lost')
+    await expect(port.resumePending()).resolves.toMatchObject({ jobId, status: 'ACCEPTED' })
+
+    const expected = JSON.stringify({ productId, generationType: 'PRODUCT_MANUAL' })
+    expect(bodies).toEqual([expected, expected])
+  })
+
   it('creates one idempotent generation for a product and its parsed files, leaking no tenant/provider details', async () => {
     const requests: Array<{ url: string; init: RequestInit }> = []
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -54,9 +74,6 @@ describe('browser content asset workflow port', () => {
 
     await expect(port.start({ ...submission, productId: 'not-a-uuid' }, 'bad-product')).rejects.toEqual(
       expect.objectContaining({ code: 'CONTENT_ASSET_PRODUCT_REQUIRED' }),
-    )
-    await expect(port.start({ ...submission, sourceFileIds: [] }, 'no-files')).rejects.toEqual(
-      expect.objectContaining({ code: 'CONTENT_ASSET_SOURCE_FILES_INVALID' }),
     )
     await expect(port.start(
       { ...submission, sourceFileIds: [fileId, fileId] },

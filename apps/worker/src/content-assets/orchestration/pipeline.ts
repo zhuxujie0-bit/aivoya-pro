@@ -336,7 +336,7 @@ async function runImageStage(
   if (input.imageGeneration.providerProfileVersion !== dependencies.imageGeneration.identity.profileVersion) {
     return { status: 'FAILED' as const, errorCode: 'CONTENT_ASSET_IMAGE_PROFILE_MISMATCH', retryable: false }
   }
-  const selected = uploads.slice(0, 5)
+  const selected = uploads
   const references = await Promise.all(selected.map(async ({ source, artifact }) => ({
     artifactId: artifact.artifactId,
     mimeType: source.mimeType,
@@ -1112,7 +1112,7 @@ function deterministicUuid(value: string): string {
 function validateInput(input: ContentAssetPipelineInput): void {
   if (input.schemaVersion !== 'content-asset-workflow-runtime-input/1'
     || input.workflowRunId !== input.jobId
-    || input.uploads.length < 1 || input.uploads.length > 8
+    || input.uploads.length < 1
     || !hashPattern.test(input.inputFingerprint)
     || !input.imageGeneration.prompt.trim()
     || input.uploads.some(({ inputArtifact }) =>

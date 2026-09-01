@@ -36,7 +36,7 @@ afterEach(() => {
 })
 
 describe('ContentAssetWorkflowDialog', () => {
-  it('selects a product and its parsed files, shows canonical job progress, then previews and downloads generated outputs', async () => {
+  it('automatically counts all parsed product files without a selector, then previews and downloads generated outputs', async () => {
     vi.mocked(listProducts).mockResolvedValue({ items: [product()], nextCursor: null })
     vi.mocked(listProductFiles).mockResolvedValue({
       items: [
@@ -57,23 +57,16 @@ describe('ContentAssetWorkflowDialog', () => {
     const productSelect = await screen.findByLabelText('产品')
     await screen.findByRole('option', { name: '智能传感器' })
     await user.selectOptions(productSelect, productId)
-    expect(await screen.findByText('front.pdf')).toBeTruthy()
-    expect(screen.getByText('side.pdf')).toBeTruthy()
-    // Only PARSED files are offered — the still-processing file is not selectable here.
+    expect(await screen.findByText('将自动使用该产品已解析的 3 份资料')).toBeTruthy()
+    expect(screen.queryByText('front.pdf')).toBeNull()
+    expect(screen.queryByText('side.pdf')).toBeNull()
     expect(screen.queryByText('unparsed.pdf')).toBeNull()
-
-    await user.click(screen.getByText('front.pdf'))
-    await user.click(screen.getByText('side.pdf'))
-    expect(screen.getByText('资料文件（选 1–2 个，已选 2）')).toBeTruthy()
-    await user.click(screen.getByLabelText('third.pdf'))
-    expect(screen.getByText('资料文件（选 1–2 个，已选 2）')).toBeTruthy()
 
     await user.click(screen.getByRole('button', { name: '开始生成' }))
 
     await waitFor(() => expect(port.startCalls).toBe(1))
     expect(port.lastSubmission).toEqual({
       productId,
-      sourceFileIds: ['front-file', 'side-file'],
       generationType: 'PRODUCT_MANUAL',
     })
     expect(localStorage.getItem('aivoya.content-asset.active-job')).toBe(jobId)
@@ -88,6 +81,23 @@ describe('ContentAssetWorkflowDialog', () => {
     )
     expect(screen.getByRole('link', { name: '下载中文 PDF' }).getAttribute('download')).toBe('brochure-zh-CN.pdf')
     expect(screen.getByRole('link', { name: '下载英文 PDF' }).getAttribute('download')).toBe('brochure-en-US.pdf')
+  })
+
+  it('shows a clear zero-file state and prevents generation when no parsed file is eligible', async () => {
+    vi.mocked(listProducts).mockResolvedValue({ items: [product()], nextCursor: null })
+    vi.mocked(listProductFiles).mockResolvedValue({
+      items: [productFile('processing-file', 'processing.pdf', 'PROCESSING')],
+      nextCursor: null,
+    })
+    const port = new WorkflowFake([])
+    const user = userEvent.setup()
+
+    render(<ContentAssetWorkflowDialog open onOpenChange={() => {}} port={port} />)
+    await user.selectOptions(await screen.findByLabelText('产品'), productId)
+
+    expect(await screen.findByText('该产品还没有解析完成的资料文件，请先在产品资料库上传并解析')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '开始生成' })).toHaveProperty('disabled', true)
+    expect(port.startCalls).toBe(0)
   })
 
   it('applies the caller-provided generation type to the preselected radio on open', async () => {
@@ -121,7 +131,7 @@ describe('ContentAssetWorkflowDialog', () => {
     />)
 
     await waitFor(() => expect((screen.getByLabelText('产品') as HTMLSelectElement).value).toBe(productId))
-    expect(await screen.findByText('parsed.pdf')).toBeTruthy()
+    expect(await screen.findByText('将自动使用该产品已解析的 1 份资料')).toBeTruthy()
   })
 
   it('clears the old idempotency key when reopening with another generation type', async () => {
@@ -142,7 +152,7 @@ describe('ContentAssetWorkflowDialog', () => {
     )
 
     await user.selectOptions(await screen.findByLabelText('产品'), productId)
-    await user.click(await screen.findByText('retry.pdf'))
+    await screen.findByText('将自动使用该产品已解析的 1 份资料')
     await user.click(screen.getByRole('button', { name: '开始生成' }))
     await waitFor(() => expect(port.startKeys).toHaveLength(1))
     const firstKey = port.startKeys[0]
@@ -169,7 +179,7 @@ describe('ContentAssetWorkflowDialog', () => {
     await waitFor(() => expect(localStorage.getItem('aivoya.content-asset.active-operation')).toBeNull())
     const factoryTourRadio = await screen.findByRole('radio', { name: /工厂巡礼/ })
     expect((factoryTourRadio as HTMLInputElement).checked).toBe(true)
-    await user.click(await screen.findByText('retry.pdf'))
+    await screen.findByText('将自动使用该产品已解析的 1 份资料')
     await user.click(screen.getByRole('button', { name: '开始生成' }))
 
     await waitFor(() => expect(port.startKeys).toHaveLength(2))

@@ -44,11 +44,11 @@ export const contentAssetGenerationParametersSchema = z.object({
 
 export const contentAssetGenerationRequestSchema = z.object({
   productId: z.string().uuid(),
-  sourceFileIds: z.array(z.string().uuid()).min(1).max(2),
+  sourceFileIds: z.array(z.string().uuid()).max(2).optional(),
   generationType: contentAssetGenerationTypeSchema,
   parameters: contentAssetGenerationParametersSchema.optional(),
 }).strict().superRefine(({ sourceFileIds }, context) => {
-  if (new Set(sourceFileIds).size !== sourceFileIds.length) {
+  if (sourceFileIds && new Set(sourceFileIds).size !== sourceFileIds.length) {
     context.addIssue({
       code: 'custom',
       path: ['sourceFileIds'],
@@ -59,7 +59,7 @@ export const contentAssetGenerationRequestSchema = z.object({
 
 /** Internal request retained by the existing image-to-brochure workflow. */
 export const contentAssetWorkflowRequestSchema = z.object({
-  sourceUploadIds: z.array(z.string().uuid()).min(1).max(8),
+  sourceUploadIds: z.array(z.string().uuid()).min(1),
 }).strict().superRefine(({ sourceUploadIds }, context) => {
   if (new Set(sourceUploadIds).size !== sourceUploadIds.length) {
     context.addIssue({ code: 'custom', path: ['sourceUploadIds'], message: 'duplicate source upload id' })
@@ -282,7 +282,7 @@ export const contentAssetWorkflowArtifactSchema = z.object({
   objectKey: contentAssetWorkflowObjectKeySchema,
   uploadId: z.string().uuid().nullable(),
   provenance: contentAssetWorkflowArtifactProvenanceSchema,
-  sources: z.array(contentAssetWorkflowArtifactSourceSchema).max(64),
+  sources: z.array(contentAssetWorkflowArtifactSourceSchema),
   createdAt: dateTimeSchema,
 }).strict().superRefine((artifact, context) => {
   const localeRequired = new Set<ContentAssetWorkflowArtifactKind>([
@@ -494,7 +494,7 @@ export function validateContentAssetWorkflowTopology(input: {
   if (artifacts.some(({ jobId: artifactJobId }) => artifactJobId !== manifest.jobId)) topologyFail()
 
   const inputs = artifacts.filter(({ kind }) => kind === 'INPUT_IMAGE')
-  if (inputs.length < 1 || inputs.length > 8) topologyFail()
+  if (inputs.length < 1) topologyFail()
   const byId = new Map(artifacts.map((artifact) => [artifact.artifactId, artifact]))
   if (byId.size !== artifacts.length) topologyFail()
   const evidence = topologyArtifact(artifacts, 'EVIDENCE_BUNDLE', null)
@@ -505,7 +505,7 @@ export function validateContentAssetWorkflowTopology(input: {
     && artifact.contentFingerprint === manifest.manifestFingerprint)
   if (manifestArtifact.length !== 1) topologyFail()
 
-  if (evidence.sources.length < 1 || evidence.sources.length > 8) topologyFail()
+  if (evidence.sources.length < 1) topologyFail()
   const admitted = evidence.sources.map((link) => {
     const artifact = byId.get(link.sourceArtifactId)
     if (!artifact || artifact.kind !== 'INPUT_IMAGE' || link.role !== 'INPUT'
@@ -515,7 +515,7 @@ export function validateContentAssetWorkflowTopology(input: {
   topologyExactSources(evidence, admitted.map((artifact) => topologySource(artifact, 'INPUT')))
   topologyExactSources(profile, [topologySource(evidence, 'EVIDENCE')])
 
-  const selected = admitted.slice(0, 5)
+  const selected = admitted
   topologyExactSources(image, [
     ...selected.map((artifact) => topologySource(artifact, 'INPUT')),
     topologySource(profile, 'EVIDENCE'),
