@@ -108,6 +108,8 @@ describe('LinkedIn collector App', () => {
     render(<App initialState={stateWithResult} />)
     await user.click(screen.getByRole('button', { name: '采集结果' }))
 
+    const placeholders = Array.from(document.querySelectorAll<HTMLInputElement>('.li-input')).map((input) => input.placeholder).join(' ')
+    expect(placeholders).not.toMatch(/CEO|manager|Germany|DE/u)
     expect(screen.getByText('真实联系人')).toBeTruthy()
     expect(screen.getByText('采购经理')).toBeTruthy()
     expect(screen.getByText('真实公司')).toBeTruthy()

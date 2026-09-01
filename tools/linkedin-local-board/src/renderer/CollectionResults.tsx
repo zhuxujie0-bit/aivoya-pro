@@ -26,7 +26,7 @@ export function CollectionResults({
     </header>
     <div className="li-body">
       <section className="li-form-card" aria-label="搜索条件">
-        <label className="li-field">关键词<input className="li-input" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="采购经理、CEO、采购负责人…" /></label>
+        <label className="li-field">关键词<input className="li-input" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="采购负责人、企业负责人、采购代理…" /></label>
         <div className="li-field-row">
           <label className="li-field">职位筛选（可选）<input className="li-input" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="例如：采购经理" /></label>
           <label className="li-field">国家 / 地区（可选）<input className="li-input" value={location} onChange={(event) => setLocation(event.target.value)} placeholder="例如：中国或华东" /></label>
