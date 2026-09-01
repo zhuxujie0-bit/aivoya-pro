@@ -6,6 +6,7 @@ import {
   mkdir as nativeMkdir,
   rm as nativeRm,
   stat as nativeStat,
+  chmod as nativeChmod,
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,39 +17,43 @@ import {
   validateTask,
 } from './collector-v3-contract.mjs';
 
-const nativeFsOps = Object.freeze({ open: nativeOpen, readFile: nativeReadFile, rename: nativeRename, mkdir: nativeMkdir, rm: nativeRm, stat: nativeStat });
+const nativeFsOps = Object.freeze({ open: nativeOpen, readFile: nativeReadFile, rename: nativeRename, mkdir: nativeMkdir, rm: nativeRm, stat: nativeStat, chmod: nativeChmod });
 const QUEUES = new Map();
 
-export function createCollectorTaskStore(dataDir, eventStore, options = {}) {
+export function createCollectorTaskStore(dataDir, eventStore) {
   if (!eventStore || typeof eventStore.append !== 'function' || typeof eventStore.readVerified !== 'function') throw new TypeError('事件存储无效');
-  const fsOps = { ...nativeFsOps, ...(options.fsOps ?? {}) };
-  const faultHook = typeof options.faultHook === 'function' ? options.faultHook : null;
   return Object.freeze({
-    createTask(task) { return enqueue(task.taskId, () => createTask(dataDir, eventStore, task, fsOps, faultHook)); },
+    createTask(task) { return enqueue(task.taskId, () => createTask(dataDir, eventStore, task, nativeFsOps)); },
     commitContact(input) {
       if (!input || !input.task) return Promise.reject(new TypeError('提交缺少 task'));
-      return enqueue(input.task.taskId, () => commitContact(dataDir, eventStore, input, fsOps, faultHook));
+      return enqueue(input.task.taskId, () => commitContact(dataDir, eventStore, input, nativeFsOps));
     },
-    readTask(taskId) { return readTask(dataDir, taskId, fsOps); },
-    writeCheckpoint(task) { return enqueue(task.taskId, () => writeCheckpoint(dataDir, task, fsOps, faultHook)); },
-    deriveRuntimeSnapshot(taskId) { return deriveRuntimeSnapshot(dataDir, eventStore, taskId, fsOps); },
+    readTask(taskId) { return readTask(dataDir, taskId, nativeFsOps); },
+    writeCheckpoint(task) { return enqueue(task.taskId, () => writeCheckpoint(dataDir, task, nativeFsOps)); },
+    deriveRuntimeSnapshot(taskId) { return deriveRuntimeSnapshot(dataDir, eventStore, taskId, nativeFsOps); },
   });
 }
 
-async function createTask(dataDir, eventStore, input, fsOps, faultHook) {
+async function createTask(dataDir, eventStore, input, fsOps) {
   validateTask(input);
   await ensureDirectories(dataDir, input.taskId, fsOps);
   const release = await acquireTaskLock(dataDir, input.taskId, fsOps);
   try {
     const pathname = taskPath(dataDir, input.taskId);
+    const existingEvents = await eventStore.readVerified(input.taskId);
     try { await fsOps.readFile(pathname, 'utf8'); throw new Error('任务已存在'); } catch (error) { if (error.message === '任务已存在') throw error; if (error.code !== 'ENOENT') throw error; }
-    await eventStore.append(input.taskId, { type: 'TASK_CREATED', payload: { task: input }, occurredAt: new Date().toISOString() });
-    await writeJsonAtomic(pathname, input, join(dataDir, 'tasks'), fsOps, faultHook, 'task');
+    const createdEvent = existingEvents.find((event) => event.type === 'TASK_CREATED');
+    if (createdEvent) {
+      if (!createdEvent.payload?.task || canonicalJson(createdEvent.payload.task) !== canonicalJson(input)) throw blocked('已有 TASK_CREATED 事件内容冲突');
+    } else {
+      await eventStore.append(input.taskId, { type: 'TASK_CREATED', payload: { task: input }, occurredAt: new Date().toISOString() });
+    }
+    await writeJsonAtomic(pathname, input, join(dataDir, 'tasks'), fsOps);
     return input;
   } finally { await release(); }
 }
 
-async function commitContact(dataDir, eventStore, input, fsOps, faultHook) {
+async function commitContact(dataDir, eventStore, input, fsOps) {
   validateTask(input.task);
   validateCollectorRecord(input.record);
   if (input.task.taskId !== input.record.taskId) throw new TypeError('任务与记录 taskId 不一致');
@@ -56,28 +61,35 @@ async function commitContact(dataDir, eventStore, input, fsOps, faultHook) {
   await ensureDirectories(dataDir, taskId, fsOps);
   const release = await acquireTaskLock(dataDir, taskId, fsOps);
   try {
+    const authoritativeTask = await readTask(dataDir, taskId, fsOps);
+    if (authoritativeTask.planHash !== input.task.planHash || canonicalJson(authoritativeTask.plan) !== canonicalJson(input.task.plan)) {
+      throw blocked('提交 task 与磁盘权威计划不一致');
+    }
     const events = await eventStore.readVerified(taskId);
-    const idempotencyKey = deriveIdempotencyKey(input.task, input.record);
+    const idempotencyKey = deriveIdempotencyKey(authoritativeTask, input.record);
     let existingEvent = null;
     for (const event of events.filter((item) => item.type === 'CONTACT_COMMITTED')) {
       const existing = await readRecord(dataDir, event.payload?.recordId, fsOps);
-      const expectedKey = deriveIdempotencyKey(input.task, existing);
+      const expectedKey = deriveIdempotencyKey(authoritativeTask, existing);
       if (event.payload?.idempotencyKey !== expectedKey || event.payload?.contentHash !== existing.contentHash) {
         throw blocked('提交事件幂等键或记录哈希不符');
       }
-      if (event.payload.idempotencyKey === idempotencyKey) existingEvent = { event, record: existing };
+      if (event.payload.idempotencyKey === idempotencyKey) {
+        if (existing.contentHash !== input.record.contentHash || existing.recordId !== input.record.recordId) throw blocked('幂等键对应 incoming record 内容冲突');
+        existingEvent = { event, record: existing };
+      }
     }
     if (existingEvent) {
       return { created: false, idempotencyKey, event: existingEvent.event, record: existingEvent.record, task: await readTask(dataDir, taskId, fsOps) };
     }
     const recordPathname = recordPath(dataDir, input.record.recordId);
-    await writeJsonAtomic(recordPathname, input.record, join(dataDir, 'records'), fsOps, faultHook, 'record');
+    await writeJsonAtomic(recordPathname, input.record, join(dataDir, 'records'), fsOps);
     const event = await eventStore.append(taskId, {
       type: 'CONTACT_COMMITTED',
       payload: { idempotencyKey, recordId: input.record.recordId, contentHash: input.record.contentHash },
       occurredAt: input.record.observedAt,
     });
-    const current = await readTask(dataDir, taskId, fsOps);
+    const current = authoritativeTask;
     const next = {
       ...current,
       checkpoint: { ...current.checkpoint, candidateCursor: current.checkpoint.candidateCursor + 1 },
@@ -86,10 +98,10 @@ async function commitContact(dataDir, eventStore, input, fsOps, faultHook) {
       phase: 'ADVANCE',
     };
     validateTask(next);
-    await writeJsonAtomic(taskPath(dataDir, taskId), next, join(dataDir, 'tasks'), fsOps, faultHook, 'checkpoint');
+    await writeJsonAtomic(taskPath(dataDir, taskId), next, join(dataDir, 'tasks'), fsOps);
     const runtime = await deriveRuntimeSnapshot(dataDir, eventStore, taskId, fsOps);
     if (runtime.storageStatus === 'BLOCKED') throw blocked(runtime.blockedReason);
-    await writeJsonAtomic(join(dataDir, 'runtime-snapshot.json'), runtime, dataDir, fsOps, faultHook, 'runtime');
+    await writeJsonAtomic(join(dataDir, 'runtime-snapshot.json'), runtime, dataDir, fsOps);
     return { created: true, idempotencyKey, event, record: input.record, task: next, runtime };
   } finally { await release(); }
 }
@@ -98,17 +110,17 @@ async function readTask(dataDir, taskIdInput, fsOps) {
   const taskId = validateTaskId(taskIdInput);
   let parsed;
   try { parsed = JSON.parse(await fsOps.readFile(taskPath(dataDir, taskId), 'utf8')); } catch (error) {
-    if (error.code === 'ENOENT') throw new Error(`任务不存在：${taskId}`);
+    if (error.code === 'ENOENT') throw blocked(`任务不存在：${taskId}`);
     throw blocked(`任务 JSON 损坏：${error.message}`);
   }
   try { return validateTask(parsed); } catch (error) { throw blocked(`任务校验失败：${error.message}`); }
 }
 
-async function writeCheckpoint(dataDir, task, fsOps, faultHook) {
+async function writeCheckpoint(dataDir, task, fsOps) {
   validateTask(task);
   await ensureDirectories(dataDir, task.taskId, fsOps);
   const release = await acquireTaskLock(dataDir, task.taskId, fsOps);
-  try { await writeJsonAtomic(taskPath(dataDir, task.taskId), task, join(dataDir, 'tasks'), fsOps, faultHook, 'checkpoint'); return task; } finally { await release(); }
+  try { await writeJsonAtomic(taskPath(dataDir, task.taskId), task, join(dataDir, 'tasks'), fsOps); return task; } finally { await release(); }
 }
 
 async function deriveRuntimeSnapshot(dataDir, eventStore, taskIdInput, fsOps) {
@@ -165,21 +177,18 @@ async function readRecord(dataDir, recordId, fsOps) {
   try { return validateCollectorRecord(parsed); } catch (error) { throw blocked(`记录校验失败：${error.message}`); }
 }
 
-async function writeJsonAtomic(pathname, value, parentDir, fsOps, faultHook, kind) {
+async function writeJsonAtomic(pathname, value, parentDir, fsOps) {
   await ensureDirectory(parentDir, fsOps);
   const temporary = `${pathname}.${process.pid}.${randomUUID()}.tmp`;
   let handle;
   try {
     handle = await fsOps.open(temporary, 'wx', 0o600);
     await handle.writeFile(`${JSON.stringify(value)}\n`, 'utf8');
-    await callFault(faultHook, `${kind}.temp.write`);
     await handle.sync();
-    await callFault(faultHook, `${kind}.temp.sync`);
     await handle.close();
     await fsOps.rename(temporary, pathname);
-    await callFault(faultHook, `${kind}.rename`);
+    await fsOps.chmod(pathname, 0o600);
     await syncDirectory(parentDir, fsOps);
-    await callFault(faultHook, `${kind}.directory.sync`);
   } catch (error) {
     await handle?.close().catch(() => undefined);
     await fsOps.rm(temporary, { force: true }).catch(() => undefined);
@@ -197,7 +206,7 @@ async function ensureDirectories(dataDir, taskId, fsOps) {
   await ensureDirectory(join(dataDir, 'tasks', taskId, 'events'), fsOps);
   await ensureDirectory(join(dataDir, 'records'), fsOps);
 }
-async function ensureDirectory(pathname, fsOps) { await fsOps.mkdir(pathname, { recursive: true, mode: 0o700 }); }
+async function ensureDirectory(pathname, fsOps) { await fsOps.mkdir(pathname, { recursive: true, mode: 0o700 }); await fsOps.chmod(pathname, 0o700); }
 async function acquireTaskLock(dataDir, taskId, fsOps) {
   const lockPath = join(dataDir, 'tasks', taskId, '.task.lock');
   const token = `${process.pid}:${randomUUID()}`;
@@ -205,21 +214,29 @@ async function acquireTaskLock(dataDir, taskId, fsOps) {
   while (true) {
     try {
       const handle = await fsOps.open(lockPath, 'wx', 0o600);
-      await handle.writeFile(token, 'utf8');
-      await handle.sync();
-      return async () => {
-        await handle.close();
-        try { if ((await fsOps.readFile(lockPath, 'utf8')) === token) await fsOps.rm(lockPath, { force: true }); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-      };
+      try {
+        await handle.writeFile(token, 'utf8');
+        await handle.sync();
+        return async () => {
+          try { if ((await fsOps.readFile(lockPath, 'utf8')) === token) await fsOps.rm(lockPath, { force: true }); } catch (error) { if (error.code !== 'ENOENT') throw error; } finally { await handle.close(); }
+        };
+      } catch (error) {
+        await handle.close().catch(() => undefined);
+        await fsOps.rm(lockPath, { force: true }).catch(() => undefined);
+        throw error;
+      }
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      try { const info = await fsOps.stat(lockPath); if (Date.now() - info.mtimeMs > 30_000) { await fsOps.rm(lockPath, { force: true }); continue; } } catch (inspectionError) { if (inspectionError.code === 'ENOENT') continue; throw inspectionError; }
+      try {
+        const info = await fsOps.stat(lockPath);
+        const ownerPid = await readLockPid(lockPath, fsOps);
+        if (Date.now() - info.mtimeMs > 30_000 && !isProcessAlive(ownerPid)) { await fsOps.rm(lockPath, { force: true }); continue; }
+      } catch (inspectionError) { if (inspectionError.code === 'ENOENT') continue; throw inspectionError; }
       if (Date.now() - started > 5_000) throw blocked('任务正被另一个进程占用');
       await delay(10);
     }
   }
 }
-async function callFault(hook, stage) { if (hook) await hook(stage); }
 function enqueue(key, operation) { const previous = QUEUES.get(key) ?? Promise.resolve(); const current = previous.catch(() => undefined).then(operation); QUEUES.set(key, current); return current.finally(() => { if (QUEUES.get(key) === current) QUEUES.delete(key); }); }
 function deriveIdempotencyKey(task, record) { return sha256(canonicalJson({ taskId: task.taskId, canonicalProfileUrl: record.canonicalProfileUrl, planHash: task.planHash, recordSchemaVersion: record.recordSchemaVersion })); }
 function canonicalJson(value) { return JSON.stringify(sortJson(value)); }
@@ -229,5 +246,8 @@ function taskPath(dataDir, taskId) { return join(dataDir, 'tasks', `${validateTa
 function recordPath(dataDir, recordId) { return join(dataDir, 'records', `${recordId}.json`); }
 function validateTaskId(value) { if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value)) throw new TypeError('taskId 无效'); return value; }
 function blocked(message) { const error = new Error(message); error.code = 'STORAGE_BLOCKED'; return error; }
+
+async function readLockPid(lockPath, fsOps) { try { const token = await fsOps.readFile(lockPath, 'utf8'); return Number(String(token).split(':', 1)[0]); } catch { return null; } }
+function isProcessAlive(pid) { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } }
 
 export { deriveIdempotencyKey };

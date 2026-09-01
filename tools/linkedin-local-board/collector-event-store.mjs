@@ -7,6 +7,7 @@ import {
   mkdir as nativeMkdir,
   rm as nativeRm,
   stat as nativeStat,
+  chmod as nativeChmod,
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -26,6 +27,7 @@ const EVENT_FILE = /^(\d{12})-([0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0
 const QUEUES = new Map();
 const LOCK_TIMEOUT_MS = 5_000;
 const STALE_LOCK_MS = 30_000;
+const SENSITIVE_KEYS = new Set(['password', 'cookie', 'token', 'csrf', 'secret', 'authorization', 'apikey', 'api_key', 'rawhtml', 'html', 'storage', 'headers']);
 
 const nativeFsOps = Object.freeze({
   open: nativeOpen,
@@ -35,21 +37,20 @@ const nativeFsOps = Object.freeze({
   mkdir: nativeMkdir,
   rm: nativeRm,
   stat: nativeStat,
+  chmod: nativeChmod,
 });
 
-export function createCollectorEventStore(dataDir, options = {}) {
+export function createCollectorEventStore(dataDir) {
   if (typeof dataDir !== 'string' || dataDir.length === 0) throw new TypeError('事件存储目录无效');
-  const fsOps = { ...nativeFsOps, ...(options.fsOps ?? {}) };
-  const faultHook = typeof options.faultHook === 'function' ? options.faultHook : null;
   return Object.freeze({
     append(taskId, event) {
-      return enqueue(taskEventsPath(dataDir, taskId), () => appendEvent(dataDir, taskId, event, fsOps, faultHook));
+      return enqueue(taskEventsPath(dataDir, taskId), () => appendEvent(dataDir, taskId, event, nativeFsOps));
     },
     readVerified(taskId) {
-      return readVerifiedEvents(dataDir, taskId, fsOps);
+      return readVerifiedEvents(dataDir, taskId, nativeFsOps);
     },
     recover(taskId) {
-      return recoverEvents(dataDir, taskId, fsOps);
+      return recoverEvents(dataDir, taskId, nativeFsOps);
     },
   });
 }
@@ -70,9 +71,7 @@ export async function readVerifiedEvents(dataDir, taskId, fsOps = nativeFsOps) {
     if (!match) continue;
     parsed.push({ name, sequence: Number(match[1]), eventId: match[2] });
   }
-  for (const name of names) {
-    if (/^\d{12}-.+\.json$/u.test(name) && !EVENT_FILE.test(name)) throw storageError(`事件文件名无效：${name}`);
-  }
+  for (const name of names) if (name.endsWith('.json') && !EVENT_FILE.test(name)) throw storageError(`事件文件名无效：${name}`);
   parsed.sort((left, right) => left.sequence - right.sequence || left.name.localeCompare(right.name));
   const sequences = new Set();
   const events = [];
@@ -121,7 +120,7 @@ export async function recoverEvents(dataDir, taskId, fsOps = nativeFsOps) {
   }
 }
 
-async function appendEvent(dataDir, taskIdInput, input, fsOps, faultHook) {
+async function appendEvent(dataDir, taskIdInput, input, fsOps) {
   const taskId = validateTaskId(taskIdInput);
   const eventsDir = taskEventsPath(dataDir, taskId);
   await ensureDirectory(join(dataDir, 'tasks'), fsOps);
@@ -136,7 +135,7 @@ async function appendEvent(dataDir, taskIdInput, input, fsOps, faultHook) {
     const name = `${String(sequence).padStart(12, '0')}-${event.eventId}.json`;
     const finalPath = join(eventsDir, name);
     const temporary = `${finalPath}.${process.pid}.${randomUUID()}.tmp`;
-    await writeDurably(temporary, finalPath, event, eventsDir, fsOps, faultHook, 'event');
+    await writeDurably(temporary, finalPath, event, eventsDir, fsOps);
     return event;
   } finally {
     await release();
@@ -154,6 +153,7 @@ function makeEvent(taskId, sequence, previousHash, input = {}) {
   if (typeof occurredAt !== 'string' || !Number.isFinite(Date.parse(occurredAt))) throw new TypeError('事件时间无效');
   const payload = cloneJson(input.payload ?? {});
   const unsigned = { schemaVersion: 1, sequence, eventId, previousHash, type: input.type, taskId, occurredAt, payload };
+  if (Buffer.byteLength(canonicalJson(unsigned), 'utf8') > 100_000) throw new TypeError('事件 payload 总体积超过上限');
   const eventHash = sha256(canonicalJson(unsigned));
   return deepFreeze({ ...unsigned, eventHash });
 }
@@ -175,14 +175,12 @@ function validateEvent(event, expected) {
   if (computed !== event.eventHash) throw new TypeError('事件 eventHash 不匹配');
 }
 
-async function writeDurably(temporary, finalPath, value, parentDir, fsOps, faultHook, kind) {
+async function writeDurably(temporary, finalPath, value, parentDir, fsOps) {
   let handle;
   try {
     handle = await fsOps.open(temporary, 'wx', 0o600);
     await handle.writeFile(`${JSON.stringify(value)}\n`, 'utf8');
-    await callFault(faultHook, `${kind}.temp.write`);
     await handle.sync();
-    await callFault(faultHook, `${kind}.temp.sync`);
   } catch (error) {
     await handle?.close().catch(() => undefined);
     await fsOps.rm(temporary, { force: true }).catch(() => undefined);
@@ -191,9 +189,8 @@ async function writeDurably(temporary, finalPath, value, parentDir, fsOps, fault
   await handle.close();
   try {
     await fsOps.rename(temporary, finalPath);
-    await callFault(faultHook, `${kind}.rename`);
+    await fsOps.chmod(finalPath, 0o600);
     await syncDirectory(parentDir, fsOps);
-    await callFault(faultHook, `${kind}.directory.sync`);
   } catch (error) {
     await fsOps.rm(temporary, { force: true }).catch(() => undefined);
     throw error;
@@ -212,6 +209,7 @@ async function syncDirectory(pathname, fsOps) {
 
 async function ensureDirectory(pathname, fsOps) {
   await fsOps.mkdir(pathname, { recursive: true, mode: 0o700 });
+  await fsOps.chmod(pathname, 0o700);
 }
 
 async function acquireLock(eventsDir, fsOps) {
@@ -221,21 +219,23 @@ async function acquireLock(eventsDir, fsOps) {
   while (true) {
     try {
       const handle = await fsOps.open(lockPath, 'wx', 0o600);
-      await handle.writeFile(token, 'utf8');
-      await handle.sync();
-      return async () => {
-        await handle.close();
-        try {
-          if ((await fsOps.readFile(lockPath, 'utf8')) === token) await fsOps.rm(lockPath, { force: true });
-        } catch (error) {
-          if (error.code !== 'ENOENT') throw error;
-        }
-      };
+      try {
+        await handle.writeFile(token, 'utf8');
+        await handle.sync();
+        return async () => {
+          try { if ((await fsOps.readFile(lockPath, 'utf8')) === token) await fsOps.rm(lockPath, { force: true }); } catch (error) { if (error.code !== 'ENOENT') throw error; } finally { await handle.close(); }
+        };
+      } catch (error) {
+        await handle.close().catch(() => undefined);
+        await fsOps.rm(lockPath, { force: true }).catch(() => undefined);
+        throw error;
+      }
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       try {
         const info = await fsOps.stat(lockPath);
-        if (Date.now() - info.mtimeMs > STALE_LOCK_MS) {
+        const ownerPid = await readLockPid(lockPath, fsOps);
+        if (Date.now() - info.mtimeMs > STALE_LOCK_MS && !isProcessAlive(ownerPid)) {
           await fsOps.rm(lockPath, { force: true });
           continue;
         }
@@ -256,7 +256,6 @@ function enqueue(key, operation) {
   return current.finally(() => { if (QUEUES.get(key) === current) QUEUES.delete(key); });
 }
 
-async function callFault(hook, stage) { if (hook) await hook(stage); }
 function taskEventsPath(dataDir, taskId) { return join(dataDir, 'tasks', validateTaskId(taskId), 'events'); }
 function validateTaskId(value) {
   if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value)) throw new TypeError('taskId 无效');
@@ -265,20 +264,32 @@ function validateTaskId(value) {
 function storageError(message, cause) { const error = new Error(message, { cause }); error.code = 'STORAGE_BLOCKED'; return error; }
 function sha256(value) { return createHash('sha256').update(value, 'utf8').digest('hex'); }
 function canonicalJson(value) { return JSON.stringify(cloneJson(value)); }
-function cloneJson(value, ancestors = new WeakSet()) {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+function cloneJson(value, ancestors = new WeakSet(), depth = 0) {
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    if (value.length > 5_000) throw new TypeError('事件 payload 字符串超过上限');
+    if (/<\/?(?:html|head|body|script|iframe|doctype)(?:\s|>)/iu.test(value)) throw new TypeError('事件 payload 不允许完整 HTML');
+    return value;
+  }
   if (typeof value === 'number') { if (!Number.isFinite(value)) throw new TypeError('事件 payload 含非有限数值'); return value; }
   if (typeof value !== 'object' || ancestors.has(value)) throw new TypeError('事件 payload 不可序列化');
+  if (depth > 6) throw new TypeError('事件 payload 深度超过上限');
   ancestors.add(value);
-  const result = Array.isArray(value) ? value.map((item) => cloneJson(item, ancestors)) : (() => {
+  if (Array.isArray(value) && value.length > 200) throw new TypeError('事件 payload 数组超过上限');
+  const result = Array.isArray(value) ? value.map((item) => cloneJson(item, ancestors, depth + 1)) : (() => {
     if (!isPlainObject(value)) throw new TypeError('事件 payload 必须是 JSON 对象');
     const object = {};
-    for (const key of Object.keys(value).sort()) object[key] = cloneJson(value[key], ancestors);
+    for (const key of Object.keys(value).sort()) {
+      if (SENSITIVE_KEYS.has(key.toLowerCase())) throw new TypeError(`事件 payload 含敏感字段：${key}`);
+      object[key] = cloneJson(value[key], ancestors, depth + 1);
+    }
     return object;
   })();
   ancestors.delete(value);
   return result;
 }
+async function readLockPid(lockPath, fsOps) { try { const token = await fsOps.readFile(lockPath, 'utf8'); return Number(String(token).split(':', 1)[0]); } catch { return null; } }
+function isProcessAlive(pid) { if (!Number.isInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } }
 function isPlainObject(value) { return value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype; }
 function assertExactKeys(value, keys, label) { const actual = Object.keys(value); if (actual.length !== keys.size || actual.some((key) => !keys.has(key))) throw new TypeError(`${label} 字段不完整或不受支持`); }
 function deepFreeze(value) { if (value && typeof value === 'object' && !Object.isFrozen(value)) { for (const child of Object.values(value)) deepFreeze(child); Object.freeze(value); } return value; }

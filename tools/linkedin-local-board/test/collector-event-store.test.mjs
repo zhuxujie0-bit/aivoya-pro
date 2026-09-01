@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
 import { createCollectorEventStore } from '../collector-event-store.mjs';
@@ -23,9 +25,9 @@ test('事件目录及文件使用受限权限，序号连续且哈希链可验�
   const eventFiles = (await readdir(eventsDir)).filter((name) => name.endsWith('.json')).sort();
   assert.match(eventFiles[0], /^000000000001-[0-9a-f-]{36}\.json$/u);
   assert.match(eventFiles[1], /^000000000002-[0-9a-f-]{36}\.json$/u);
-  assert.equal((await (await import('node:fs/promises')).stat(join(dataDir, 'tasks'))).mode & 0o777, 0o700);
-  assert.equal((await (await import('node:fs/promises')).stat(eventsDir)).mode & 0o777, 0o700);
-  assert.equal((await (await import('node:fs/promises')).stat(join(eventsDir, eventFiles[0]))).mode & 0o777, 0o600);
+  assert.equal((await stat(join(dataDir, 'tasks'))).mode & 0o777, 0o700);
+  assert.equal((await stat(eventsDir)).mode & 0o777, 0o700);
+  assert.equal((await stat(join(eventsDir, eventFiles[0]))).mode & 0o777, 0o600);
 
   const events = await store.readVerified(TASK_ID);
   assert.equal(events.length, 2);
@@ -76,15 +78,69 @@ test('缺序号、重复序号、前哈希和当前哈希错误均 fail closed',
   await assert.rejects(() => store.readVerified(TASK_ID), /哈希|eventHash/iu);
 });
 
-test('写入父目录权限不足时 append 失败，不创建半个正式事件', async (t) => {
+test('事件目录权限较宽时 append 会先收紧并保持事件链完整', async (t) => {
   const { dataDir, store } = await makeStore(t);
   await store.append(TASK_ID, { type: 'TASK_CREATED', payload: {}, occurredAt: '2026-09-02T01:00:00.000Z' });
   const eventsDir = join(dataDir, 'tasks', TASK_ID, 'events');
   await chmod(eventsDir, 0o500);
-  try {
-    await assert.rejects(() => store.append(TASK_ID, { type: 'TASK_STARTED', payload: {}, occurredAt: '2026-09-02T01:00:01.000Z' }));
-  } finally {
-    await chmod(eventsDir, 0o700);
+  await store.append(TASK_ID, { type: 'TASK_STARTED', payload: {}, occurredAt: '2026-09-02T01:00:01.000Z' });
+  assert.equal((await stat(eventsDir)).mode & 0o777, 0o700);
+  assert.equal((await store.readVerified(TASK_ID)).length, 2);
+});
+
+test('既有宽权限目录会在后续写入前收紧，畸形正式 JSON 文件名 fail closed', async (t) => {
+  const { dataDir, store } = await makeStore(t);
+  await store.append(TASK_ID, { type: 'TASK_CREATED', payload: {}, occurredAt: '2026-09-02T01:00:00.000Z' });
+  const tasksDir = join(dataDir, 'tasks');
+  const eventsDir = join(dataDir, 'tasks', TASK_ID, 'events');
+  await chmod(tasksDir, 0o755);
+  await chmod(eventsDir, 0o755);
+  await store.append(TASK_ID, { type: 'TASK_STARTED', payload: {}, occurredAt: '2026-09-02T01:00:01.000Z' });
+  assert.equal((await stat(tasksDir)).mode & 0o777, 0o700);
+  assert.equal((await stat(eventsDir)).mode & 0o777, 0o700);
+  await writeFile(join(eventsDir, '000000000003-bad.json'), '{}', { mode: 0o600 });
+  for (const name of ['000000000003-bad.json', '0000000000033-00000000-0000-4000-8000-000000000000.json']) {
+    if (name !== '000000000003-bad.json') await writeFile(join(eventsDir, name), '{}', { mode: 0o600 });
+    await assert.rejects(() => store.readVerified(TASK_ID), /文件名|正式|序号/iu);
+    await rm(join(eventsDir, name), { force: true });
   }
-  assert.equal((await store.readVerified(TASK_ID)).length, 1);
+});
+
+test('活跃 PID 的过期 lock 不按 mtime 回收，释放后才允许 append', async (t) => {
+  const { dataDir, store } = await makeStore(t);
+  await store.append(TASK_ID, { type: 'TASK_CREATED', payload: {}, occurredAt: '2026-09-02T01:00:00.000Z' });
+  const eventsDir = join(dataDir, 'tasks', TASK_ID, 'events');
+  const lockPath = join(eventsDir, '.lock');
+  await writeFile(lockPath, `${process.pid}:active`, { mode: 0o600 });
+  const old = new Date(Date.now() - 60_000);
+  await utimes(lockPath, old, old);
+  const pending = store.append(TASK_ID, { type: 'TASK_STARTED', payload: {}, occurredAt: '2026-09-02T01:00:01.000Z' });
+  await delay(100);
+  await access(lockPath);
+  await rm(lockPath);
+  await pending;
+  assert.equal((await store.readVerified(TASK_ID)).length, 2);
+});
+
+test('同一序号的两个正式 UUID 文件 fail closed', async (t) => {
+  const { dataDir, store } = await makeStore(t);
+  await store.append(TASK_ID, { type: 'TASK_CREATED', payload: {}, occurredAt: '2026-09-02T01:00:00.000Z' });
+  const eventsDir = join(dataDir, 'tasks', TASK_ID, 'events');
+  const original = (await readdir(eventsDir)).find((name) => name.endsWith('.json'));
+  await writeFile(join(eventsDir, `000000000001-${randomUUID()}.json`), await readFile(join(eventsDir, original)));
+  await assert.rejects(() => store.readVerified(TASK_ID), /重复|序号/iu);
+});
+
+test('事件 payload 递归拒绝敏感字段、完整 HTML、超深、超长和超大数组', async (t) => {
+  const { store } = await makeStore(t);
+  for (const payload of [
+    { nested: { token: 'secret' } },
+    { nested: { password: 'secret' } },
+    { html: '<html><body>secret</body></html>' },
+    { nested: { a: { b: { c: { d: { e: { f: { g: 1 } } } } } } } },
+    { long: 'x'.repeat(5001) },
+    { list: Array.from({ length: 201 }, () => 1) },
+  ]) {
+    await assert.rejects(() => store.append(TASK_ID, { type: 'TASK_CREATED', payload }), /payload|敏感|HTML|深度|长度|数组/iu);
+  }
 });

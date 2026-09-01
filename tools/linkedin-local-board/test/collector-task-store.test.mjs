@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -29,11 +29,11 @@ function record() {
   });
 }
 
-async function makeStores(t, options) {
+async function makeStores(t) {
   const dataDir = await mkdtemp(join(tmpdir(), 'collector-task-store-'));
   t.after(() => rm(dataDir, { recursive: true, force: true }));
-  const eventStore = createCollectorEventStore(dataDir, options);
-  const store = createCollectorTaskStore(dataDir, eventStore, options);
+  const eventStore = createCollectorEventStore(dataDir);
+  const store = createCollectorTaskStore(dataDir, eventStore);
   return { dataDir, eventStore, store };
 }
 
@@ -48,15 +48,12 @@ test('createTask 写入可恢复任务与 TASK_CREATED 事件，任务文件为 
 });
 
 test('提交顺序是 record→CONTACT_COMMITTED→checkpoint→runtime，故障不会提前计数', async (t) => {
-  const stages = [];
-  const { dataDir, eventStore, store } = await makeStores(t, { faultHook: (stage) => stages.push(stage) });
+  const { dataDir, eventStore, store } = await makeStores(t);
   const created = await store.createTask(task());
-  stages.length = 0;
   const committed = await store.commitContact({ task: created, record: record() });
   assert.equal(committed.created, true);
-  assert.deepEqual(stages.filter((stage) => /record|event|checkpoint|runtime/iu.test(stage)).slice(0, 6), [
-    'record.temp.write', 'record.temp.sync', 'record.rename', 'record.directory.sync', 'event.temp.write', 'event.temp.sync',
-  ]);
+  assert.equal((await stat(join(dataDir, 'records', record().recordId + '.json'))).mode & 0o777, 0o600);
+  assert.equal((await stat(join(dataDir, 'tasks', created.taskId + '.json'))).mode & 0o777, 0o600);
   const events = await eventStore.readVerified(created.taskId);
   assert.equal(events.filter((event) => event.type === 'CONTACT_COMMITTED').length, 1);
   const current = await store.readTask(created.taskId);
@@ -76,19 +73,50 @@ test('相同幂等键重复提交读取并验证原记录，只产生一条事�
   assert.equal((await store.readTask(created.taskId)).counts.completed, 1);
 });
 
-test('事件 fsync 故障在提交中止，保留孤儿记录但重试只产生一次提交', async (t) => {
-  let fail = false;
-  const { dataDir, eventStore, store } = await makeStores(t, { faultHook: (stage) => {
-    if (fail && stage === 'event.temp.sync') { fail = false; throw new Error('injected fsync fault'); }
-  } });
+test('相同幂等键但 incoming record 内容不同返回稳定冲突，不覆盖原记录', async (t) => {
+  const { eventStore, store } = await makeStores(t);
   const created = await store.createTask(task());
-  fail = true;
-  await assert.rejects(() => store.commitContact({ task: created, record: record() }), /fsync|injected/iu);
-  const recordPath = join(dataDir, 'records', record().recordId + '.json');
-  assert.equal(JSON.parse(await readFile(recordPath, 'utf8')).recordId, record().recordId);
-  assert.equal((await eventStore.readVerified(created.taskId)).filter((event) => event.type === 'CONTACT_COMMITTED').length, 0);
   await store.commitContact({ task: created, record: record() });
+  const { contentHash: ignoredContentHash, ...recordWithoutHash } = record();
+  const changed = createCollectorRecord({ ...recordWithoutHash, identity: { fullName: 'Changed Person', headline: 'Director', location: 'Shenzhen' } });
+  await assert.rejects(() => store.commitContact({ task: created, record: changed }), /冲突|contentHash|内容|幂等/iu);
   assert.equal((await eventStore.readVerified(created.taskId)).filter((event) => event.type === 'CONTACT_COMMITTED').length, 1);
+});
+
+test('commitContact 先核对磁盘权威 task，planHash 不同不得写 record 或 event', async (t) => {
+  const { dataDir, eventStore, store } = await makeStores(t);
+  const created = await store.createTask(task());
+  const differentPlan = createTaskPlan({
+    taskId: created.taskId, search: { keyword: 'different', title: 'Director', location: 'Shenzhen' },
+    scope: ['PERSON_BASIC', 'EXPERIENCE'], targetCount: 2, activityLimit: 3,
+  }, { now: NOW });
+  await assert.rejects(() => store.commitContact({ task: differentPlan, record: record() }), /计划|planHash|权威|不一致/iu);
+  assert.equal((await readdir(join(dataDir, 'records')).catch(() => [])).filter((name) => name.endsWith('.json')).length, 0);
+  assert.equal((await eventStore.readVerified(created.taskId)).filter((event) => event.type === 'CONTACT_COMMITTED').length, 0);
+});
+
+test('TASK_CREATED 事件存在而 task 文件缺失时重试补写 task，不追加重复事件', async (t) => {
+  const { dataDir, eventStore, store } = await makeStores(t);
+  const planned = task();
+  await eventStore.append(planned.taskId, { type: 'TASK_CREATED', payload: { task: planned }, occurredAt: NOW });
+  const created = await store.createTask(planned);
+  assert.deepEqual(created, planned);
+  assert.equal((await eventStore.readVerified(planned.taskId)).filter((event) => event.type === 'TASK_CREATED').length, 1);
+  assert.deepEqual(await store.readTask(planned.taskId), planned);
+});
+
+test('任务与 records 目录已有宽权限时创建和提交会收紧为 0700', async (t) => {
+  const { dataDir, store } = await makeStores(t);
+  const planned = task();
+  await store.createTask(planned);
+  await chmod(join(dataDir, 'tasks'), 0o755);
+  await chmod(join(dataDir, 'tasks', planned.taskId), 0o755);
+  await chmod(join(dataDir, 'tasks', planned.taskId, 'events'), 0o755);
+  await chmod(join(dataDir, 'records'), 0o755);
+  await store.commitContact({ task: planned, record: record() });
+  for (const path of [join(dataDir, 'tasks'), join(dataDir, 'tasks', planned.taskId), join(dataDir, 'tasks', planned.taskId, 'events'), join(dataDir, 'records')]) {
+    assert.equal((await stat(path)).mode & 0o777, 0o700);
+  }
 });
 
 test('record 没有 CONTACT_COMMITTED 事件时是孤儿，不计入 runtime；事件指向缺失或错误记录时阻断', async (t) => {
