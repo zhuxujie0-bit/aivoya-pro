@@ -207,3 +207,43 @@ test('pause/cancel reject a RUNNING task that no longer belongs to AUTOMATION', 
   driver.release();
   await new Promise((resolve) => setTimeout(resolve, 100));
 });
+
+test('EPOCH_STALE after an external PAUSED/HUMAN transition settles takeover waiter and clears active', async (t) => {
+  const driver = driverWithGate();
+  const { controller, taskStore } = await fixture(t, driver);
+  const started = await controller.startTask(plan('collection-controller-external-paused'));
+  await waitForCall(driver, 'search.apply@1');
+  const takeover = controller.pauseAndTakeOver({ taskId: started.taskId, expectedEpoch: 0 });
+  const current = structuredClone(await taskStore.readTask(started.taskId));
+  const paused = { ...current, status: 'PAUSED', controlOwner: 'HUMAN', epoch: 1, currentOperator: null, safeNextStep: 'RERUN_CURRENT' };
+  await taskStore.commitTaskTransition({ taskId: paused.taskId, expectedEpoch: 0, transitionId: `external-pause.${paused.taskId}.0.1`, eventType: 'CONTROL_CHANGED', nextTask: paused, occurredAt: NOW });
+  driver.release();
+  const result = await Promise.race([takeover, new Promise((resolve) => setTimeout(() => resolve('timeout'), 500))]);
+  assert.notEqual(result, 'timeout');
+  assert.equal(result.status, 'PAUSED');
+  assert.equal(result.epoch, 1);
+  assert.equal((await controller.getState(started.taskId)).status, 'PAUSED');
+  assert.equal(driver.calls.filter((item) => item.endsWith('@1')).length, 1);
+});
+
+test('EPOCH_STALE after an external CANCELLED transition rejects shutdown waiter and clears active', async (t) => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const driver = driverWithGate();
+  driver.abort = () => driver.calls.push('abort');
+  driver.execute = async (invocation) => { driver.calls.push(invocation.operatorId); await gate; return { result: { status: 'OK' } }; };
+  const { controller, taskStore } = await fixture(t, driver);
+  const started = await controller.startTask(plan('collection-controller-external-cancel'));
+  await waitForCall(driver, 'search.apply@1');
+  const shutdown = controller.pauseForShutdown();
+  const current = structuredClone(await taskStore.readTask(started.taskId));
+  const cancelled = { ...current, status: 'CANCELLED', controlOwner: 'HUMAN', epoch: 1, currentOperator: null, safeNextStep: 'START' };
+  await taskStore.commitTaskTransition({ taskId: cancelled.taskId, expectedEpoch: 0, transitionId: `external-cancel.${cancelled.taskId}.0.1`, eventType: 'TASK_CANCELLED', nextTask: cancelled, occurredAt: NOW });
+  release();
+  const result = await Promise.race([shutdown.then(() => 'resolved', (error) => error), new Promise((resolve) => setTimeout(() => resolve('timeout'), 500))]);
+  assert.notEqual(result, 'timeout');
+  assert.notEqual(result, 'resolved');
+  assert.equal(result.code, 'CANCELLED');
+  assert.equal((await controller.getState(started.taskId)).status, 'CANCELLED');
+  assert.equal(driver.calls.filter((item) => item.endsWith('@1')).length, 1);
+});

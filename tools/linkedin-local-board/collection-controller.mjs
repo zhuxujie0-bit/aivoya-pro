@@ -199,7 +199,17 @@ export function createCollectionController({ taskStore, registry, driver, clock 
   }
 
   async function handleRunError(run, error) {
-    if (run.cancelRequested || error?.code === 'EPOCH_STALE') return;
+    if (run.cancelRequested) return;
+    if (error?.code === 'EPOCH_STALE') {
+      try {
+        const current = await taskStore.readTask(run.taskId);
+        if (current.status === 'PAUSED' && current.controlOwner === 'HUMAN') settleRun(run, null, current);
+        else settleRun(run, controlError(current.status === 'CANCELLED' ? 'CANCELLED' : current.status === 'BLOCKED' ? 'BLOCKED' : 'EPOCH_STALE', '任务控制状态已改变'));
+      } catch (staleError) {
+        settleRun(run, staleError);
+      }
+      return;
+    }
     if (run.pauseRequested || error?.code === 'ABORT_ERR') {
       try {
         const current = await taskStore.readTask(run.taskId);
