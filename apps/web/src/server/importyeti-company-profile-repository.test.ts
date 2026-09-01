@@ -55,6 +55,51 @@ describe("ImportYeti company profile repository", () => {
     expect((await repository.getBySlug(slug))?.profileData).toEqual({ suppliers_table: [{ supplier_name: "A" }] })
   })
 
+  it.each([
+    ["API key variants", { nested: { x_api_key: "secret" } }],
+    ["authorization", { authorization: "Bearer secret" }],
+    ["cookie variants", { response: { "set-cookie": "session=secret" } }],
+    ["token variants", { credentials: { accessToken: "secret", refresh_token: "secret" } }],
+    ["secret and password", { authentication: { client_secret: "secret", password: "secret" } }],
+    ["request headers", { request_headers: { accept: "application/json" } }],
+    ["credit and account balance metadata", { metadata: { creditsRemaining: 12, account_balance: 5 } }],
+    ["provider error bodies", { provider_error: { error_body: { message: "raw upstream failure" } } }],
+  ])("rejects recursively nested %s before either repository persists it", async (_label, profileData) => {
+    const memoryRepository = createInMemoryImportYetiCompanyProfileRepositoryFactory().forTenant("tenant-a")
+    const prismaCalls: unknown[] = []
+    const prisma = {
+      importYetiCompanyProfile: {
+        findUnique: async () => null,
+        upsert: async (args: unknown) => {
+          prismaCalls.push(args)
+          return row(snapshot("tenant-a"))
+        },
+      },
+    } as unknown as PrismaClient
+    const prismaRepository = createPrismaImportYetiCompanyProfileRepositoryFactory(prisma).forTenant("tenant-a")
+    const input = snapshotWithProfile(profileData)
+
+    await expect(memoryRepository.upsertSuccessfulSnapshot(input)).rejects.toThrow("Unsafe ImportYeti profile field")
+    expect(await memoryRepository.getBySlug(slug)).toBeNull()
+    await expect(prismaRepository.upsertSuccessfulSnapshot(input)).rejects.toThrow("Unsafe ImportYeti profile field")
+    expect(prismaCalls).toEqual([])
+  })
+
+  it("keeps ordinary contact fields and unknown provider fields intact", async () => {
+    const repository = createInMemoryImportYetiCompanyProfileRepositoryFactory().forTenant("tenant-a")
+    await repository.upsertSuccessfulSnapshot(snapshotWithProfile({
+      phone_number: "+1 555 0100",
+      contact_info: { email: "buyer@example.test", website: "https://buyer.example.test" },
+      provider_extension: { unrecognized_flag: false, supplier_rank: 0 },
+    }))
+
+    expect((await repository.getBySlug(slug))?.profileData).toEqual({
+      phone_number: "+1 555 0100",
+      contact_info: { email: "buyer@example.test", website: "https://buyer.example.test" },
+      provider_extension: { unrecognized_flag: false, supplier_rank: 0 },
+    })
+  })
+
   it("uses the compound tenant and slug selector and binds writes to its tenant", async () => {
     const calls: { findUnique: unknown[]; upsert: Array<{ where: unknown; create: Record<string, unknown>; update: Record<string, unknown> }> } = {
       findUnique: [],
@@ -101,6 +146,12 @@ function snapshot(tenantId: string): Omit<ImportYetiCompanyProfileSnapshot, "cre
     lastRefreshIdempotencyKey: "refresh-1",
     fetchedAt: "2026-09-01T09:40:00.000Z",
   }
+}
+
+function snapshotWithProfile(
+  profileData: ImportYetiCompanyProfileSnapshot["profileData"],
+): Omit<ImportYetiCompanyProfileSnapshot, "createdAt" | "updatedAt"> {
+  return { ...snapshot("tenant-a"), profileData }
 }
 
 function row(input: Omit<ImportYetiCompanyProfileSnapshot, "createdAt" | "updatedAt">) {

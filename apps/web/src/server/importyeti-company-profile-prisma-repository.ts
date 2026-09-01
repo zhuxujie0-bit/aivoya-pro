@@ -2,6 +2,7 @@ import { Prisma, type PrismaClient } from "@prisma/client"
 
 import { createPrismaClient, databaseUrlFromEnvironment } from "./db"
 import {
+  assertSafeImportYetiProfileData,
   cloneProfileData,
   type ImportYetiCompanyProfileRepository,
   type ImportYetiCompanyProfileRepositoryFactory,
@@ -40,6 +41,7 @@ function createTenantRepository(prisma: PrismaClient, tenantId: string): ImportY
 
     async upsertSuccessfulSnapshot(input) {
       if (input.tenantId !== tenantId) throw new Error("ImportYeti profile tenant mismatch")
+      assertSafeImportYetiProfileData(input.profileData)
 
       const row = await prisma.importYetiCompanyProfile.upsert({
         where: { tenantId_slug: { tenantId, slug: input.slug } },

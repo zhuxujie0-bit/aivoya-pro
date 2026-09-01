@@ -23,6 +23,20 @@ export interface ImportYetiCompanyProfileRepositoryFactory {
   forTenant(tenantId: string): ImportYetiCompanyProfileRepository
 }
 
+const FORBIDDEN_PROVIDER_KEY_PATTERNS = [
+  /apikey/u,
+  /authorization/u,
+  /cookie/u,
+  /token/u,
+  /secret/u,
+  /password/u,
+  /header/u,
+  /accountbalance/u,
+  /^(creditsremaining|remainingcredits|balance)$/u,
+  /^error/u,
+  /providererror/u,
+]
+
 export function createInMemoryImportYetiCompanyProfileRepositoryFactory(): ImportYetiCompanyProfileRepositoryFactory {
   const snapshots = new Map<string, ImportYetiCompanyProfileSnapshot>()
   const repositories = new Map<string, ImportYetiCompanyProfileRepository>()
@@ -51,6 +65,7 @@ function createTenantRepository(
 
     async upsertSuccessfulSnapshot(input) {
       if (input.tenantId !== tenantId) throw new Error("ImportYeti profile tenant mismatch")
+      assertSafeImportYetiProfileData(input.profileData)
 
       const key = snapshotKey(tenantId, input.slug)
       const existing = snapshots.get(key)
@@ -72,6 +87,28 @@ function snapshotKey(tenantId: string, slug: string): string {
 
 function cloneInput(input: Omit<ImportYetiCompanyProfileSnapshot, "createdAt" | "updatedAt">): Omit<ImportYetiCompanyProfileSnapshot, "createdAt" | "updatedAt"> {
   return { ...input, profileData: cloneProfileData(input.profileData) }
+}
+
+export function assertSafeImportYetiProfileData(profileData: Record<string, SafeProviderValue>): void {
+  assertSafeProviderValue(profileData)
+}
+
+function assertSafeProviderValue(value: SafeProviderValue): void {
+  if (Array.isArray(value)) {
+    for (const item of value) assertSafeProviderValue(item)
+    return
+  }
+  if (value === null || typeof value !== "object") return
+
+  for (const [key, nestedValue] of Object.entries(value)) {
+    if (isForbiddenProviderKey(key)) throw new Error("Unsafe ImportYeti profile field")
+    assertSafeProviderValue(nestedValue)
+  }
+}
+
+function isForbiddenProviderKey(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/gu, "")
+  return FORBIDDEN_PROVIDER_KEY_PATTERNS.some((pattern) => pattern.test(normalized))
 }
 
 export function cloneProfileData(profileData: Record<string, SafeProviderValue>): Record<string, SafeProviderValue> {
