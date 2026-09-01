@@ -18,8 +18,9 @@ export function parseDatabaseRole(value) {
 }
 
 export function parseWorkerRoles(value) {
+  const configuredRoles = value === undefined ? WORKER_ROLE_NAMES.join(',') : value
   const selected = new Set(
-    (typeof value === 'string' ? value : '')
+    (typeof configuredRoles === 'string' ? configuredRoles : '')
       .split(',')
       .map((role) => role.trim())
       .filter(Boolean),
