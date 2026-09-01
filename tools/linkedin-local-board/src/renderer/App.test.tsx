@@ -57,6 +57,17 @@ describe('LinkedIn collector App', () => {
     expect(window.location.hash).toBe('#collector')
   })
 
+  it('空 hash 和未知 hash 挂载时都归一为 collector', () => {
+    window.history.replaceState({}, '', '')
+    render(<App initialState={emptyBoardState} />)
+    expect(window.location.hash).toBe('#collector')
+    cleanup()
+
+    window.history.replaceState({}, '', '#unsupported')
+    render(<App initialState={emptyBoardState} />)
+    expect(window.location.hash).toBe('#collector')
+  })
+
   it('未知 hash 一律回到 collector，并响应 hashchange', () => {
     window.history.replaceState({}, '', '#unknown')
     render(<App initialState={emptyBoardState} />)

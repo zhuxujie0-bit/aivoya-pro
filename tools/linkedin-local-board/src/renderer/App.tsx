@@ -13,7 +13,7 @@ export interface AppProps {
 }
 
 export function App({ initialState }: AppProps) {
-  const [view, setView] = useState<LinkedInView>(() => viewFromHash(window.location.hash))
+  const [view, setView] = useState<LinkedInView>(initialViewFromHash)
 
   useEffect(() => {
     const onHashChange = () => setView(viewFromHash(window.location.hash))
@@ -46,4 +46,12 @@ export function App({ initialState }: AppProps) {
 
 function viewFromHash(hash: string): LinkedInView {
   return hash === '#results' ? 'results' : 'collector'
+}
+
+function initialViewFromHash(): LinkedInView {
+  const view = viewFromHash(window.location.hash)
+  if (window.location.hash !== '#collector' && window.location.hash !== '#results') {
+    window.history.replaceState({}, '', '#collector')
+  }
+  return view
 }

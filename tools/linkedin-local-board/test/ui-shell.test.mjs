@@ -25,6 +25,15 @@ test('React production renderer 提供中文 root', async (t) => {
   assert.equal(response.status, 200);
   assert.equal(dom.window.document.documentElement.lang, 'zh-CN');
   assert.ok(dom.window.document.querySelector('#root'));
+  const rootPackage = JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8'));
+  const workspacePackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(rootPackage.scripts['dev:linkedin-board:web'], 'npm run build:renderer --workspace @aivoya/linkedin-collector && node tools/linkedin-local-board/localhost.mjs');
+  assert.equal(rootPackage.scripts['dev:linkedin-board'], 'npm run build:renderer --workspace @aivoya/linkedin-collector && npm exec --workspace @aivoya/desktop -- electron ../../tools/linkedin-local-board/desktop.mjs');
+  assert.deepEqual(workspacePackage.scripts.test.split(' && '), [
+    'npm run build:renderer',
+    'npm run test:renderer',
+    'node --test test/*.test.mjs',
+  ]);
 });
 
 test('React production renderer 不内联可执行内容', async (t) => {

@@ -8,6 +8,7 @@
   "scripts": {
     "build:renderer": "vite build",
     "test:renderer": "vitest run",
+    "test": "npm run build:renderer && npm run test:renderer && node --test test/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
