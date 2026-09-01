@@ -5,6 +5,9 @@ import type { ProviderErrorCategory } from "../lib/buyer-intelligence/contracts"
 import { compileMarketSearchStrategy, MarketSearchStrategyCompileError } from "./market-search-strategy-compiler"
 import type { MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
 import type { RequestActor } from "./request-actor"
+import { createEverifyProvider, VerificationProviderError } from "./everify-provider"
+import { createPverifyProvider } from "./pverify-provider"
+import { createImportYetiVerificationProvider } from "./importyeti-verification-provider"
 
 export interface SearchLeadsServerEnv {
   TRADE_DATA_PROVIDER?: string
@@ -25,6 +28,10 @@ export interface SearchLeadsServerEnv {
   EMAIL_VERIFICATION_PROVIDER?: string
   EMAIL_VERIFIER_API_KEY?: string
   ZEROBOUNCE_API_KEY?: string
+  EMAIL_VERIFY_MCP_URL?: string
+  EMAIL_VERIFY_MCP_TOKEN?: string
+  PHONE_VERIFY_MCP_URL?: string
+  PHONE_VERIFY_MCP_TOKEN?: string
   LEAD_INTELLIGENCE_PROVIDER?: string
   OPENAI_API_KEY?: string
   OPENAI_MODEL?: string
@@ -273,6 +280,12 @@ export interface ProviderUsageEntry {
   recordedAt: string
 }
 
+export interface LeadVerificationChannels {
+  email: VerificationStatus
+  phone: VerificationStatus
+  reverseEvidence: VerificationStatus
+}
+
 export interface VerificationResult {
   id: string
   leadId: string
@@ -376,6 +389,23 @@ export interface LeadPoolSummary {
   highPriorityCount: number
 }
 
+function latestLeadVerification(
+  leadId: string,
+  verifications: ReadonlyArray<VerificationResult>,
+): LeadVerificationChannels {
+  const latest = new Map<VerificationResult["channel"], VerificationResult>()
+  for (const item of verifications) {
+    if (item.leadId !== leadId) continue
+    const prior = latest.get(item.channel)
+    if (!prior || Date.parse(item.capturedAt) >= Date.parse(prior.capturedAt)) latest.set(item.channel, item)
+  }
+  return {
+    email: latest.get("email")?.status ?? "unknown",
+    phone: latest.get("phone")?.status ?? "unknown",
+    reverseEvidence: latest.get("reverse_evidence")?.status ?? "unknown",
+  }
+}
+
 /** Pure aggregate used by both the in-memory and Prisma repositories. */
 export function summarizeLeadPool(
   leads: Array<Pick<LeadRecord, "id" | "stage" | "scores" | "verificationStatus">>,
@@ -448,6 +478,7 @@ export interface LeadPageResult {
     company: CompanyRecord
     contact?: ContactRecord
     evidence: LeadEvidence[]
+    verification?: LeadVerificationChannels
     sourceCategory: "搜索" | "手动添加" | "桌面端导入" | "海外线索"
   }>
   page: LeadPageMetadata
@@ -481,8 +512,9 @@ export interface SearchLeadsRepository {
   upsertCompany(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt">): Promise<{ company: CompanyRecord; duplicate: boolean }>
   upsertContact(input: Omit<ContactRecord, "id" | "createdAt" | "updatedAt">): Promise<{ contact: ContactRecord; duplicate: boolean }>
   upsertLead(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">): Promise<{ lead: LeadRecord; duplicate: boolean }>
-  getLead(id: string): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }) | null>
-  listLeads(scope?: LeadOwnershipScope | null): Promise<Array<LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }>>
+  getLead(id: string): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[]; verification?: LeadVerificationChannels }) | null>
+  getLeadsForVerification(ids: readonly string[], scope?: LeadOwnershipScope | null): Promise<Array<LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[]; verification?: LeadVerificationChannels }>>
+  listLeads(scope?: LeadOwnershipScope | null): Promise<Array<LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[]; verification?: LeadVerificationChannels }>>
   listLeadPage(input: LeadPageQuery, scope?: LeadOwnershipScope | null): Promise<LeadPageResult>
   getLeadPoolSummary(scope?: LeadOwnershipScope | null): Promise<LeadPoolSummary>
   appendEvidence(evidence: LeadEvidence): Promise<void>
@@ -629,21 +661,32 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
     },
     async getLead(id) {
       const lead = leads.get(id)
-      return lead ? expandLead(lead, companies, contacts, evidence) : null
+      return lead ? { ...expandLead(lead, companies, contacts, evidence), verification: latestLeadVerification(id, verifications) } : null
+    },
+    async getLeadsForVerification(ids, scope) {
+      return ids.flatMap((id) => {
+        const lead = leads.get(id)
+        if (!lead || !inMemoryLeadInScope(lead, scope)) return []
+        return [{ ...expandLead(lead, companies, contacts, evidence), verification: latestLeadVerification(id, verifications) }]
+      })
     },
     async listLeads(scope) {
       return Array.from(leads.values())
         .filter((lead) => inMemoryLeadInScope(lead, scope))
-        .map((lead) => expandLead(lead, companies, contacts, evidence))
+        .map((lead) => ({ ...expandLead(lead, companies, contacts, evidence), verification: latestLeadVerification(lead.id, verifications) }))
     },
     async listLeadPage(input, scope) {
       let items = Array.from(leads.values())
         .filter((lead) => inMemoryLeadInScope(lead, scope))
         .map((lead) => {
           const expanded = expandLead(lead, companies, contacts, evidence)
-          return { ...expanded, sourceCategory: leadSourceCategory(lead.sourceIds) }
+          return { ...expanded, verification: latestLeadVerification(lead.id, verifications), sourceCategory: leadSourceCategory(lead.sourceIds) }
         })
-      items = filterInMemoryLeadPage(items, input, verifications)
+      const filteredItems = filterInMemoryLeadPage(items, input, verifications)
+      items = filteredItems.map((item) => ({
+        ...item,
+        verification: item.verification ?? latestLeadVerification(item.id, verifications),
+      }))
       items.sort((left, right) => compareLeadPageRows(left, right, input))
       const total = items.length
       const totalPages = Math.max(1, Math.ceil(total / input.pageSize))
@@ -677,7 +720,18 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       return [...usage]
     },
     async appendVerification(result) {
-      verifications.push(result)
+      const index = verifications.findIndex((item) => item.id === result.id)
+      if (index >= 0) verifications[index] = result
+      else verifications.push(result)
+      const lead = leads.get(result.leadId)
+      if (!lead) return
+      if (result.channel === "email") {
+        leads.set(lead.id, { ...lead, verificationStatus: result.status, updatedAt: result.capturedAt })
+        if (lead.contactId) {
+          const contact = contacts.get(lead.contactId)
+          if (contact) contacts.set(contact.id, { ...contact, verificationStatus: result.status, updatedAt: result.capturedAt })
+        }
+      }
     },
     async appendStageHistory(entry) {
       stageHistory.push(entry)
@@ -1629,38 +1683,87 @@ async function persistImportedRow(
   return { lead: leadResult.lead, duplicate: leadResult.duplicate }
 }
 
-async function handleVerifyLead(leadId: string, context: SearchLeadsServerContext): Promise<Response> {
-  const lead = await context.repository.getLead(leadId)
-  if (!lead) return jsonResponse({ ok: false, error: providerError("task3", "record_not_found", `Lead ${leadId} was not found.`, false) }, 404)
-  if (!lead.contact?.email) return jsonResponse({ ok: false, error: providerError("email-verifier", "validation_failed", "Lead does not have an email address to verify.", false) }, 400)
-
-  const verifier = createEmailVerifier(context)
-  try {
-    const result = await verifier.verify(lead.id, lead.contact.email)
-    await context.repository.appendSource(result.source)
-    await context.repository.appendVerification(result.verification)
-    await context.repository.appendUsage(result.usage)
-    return jsonResponse({ ok: true, verification: result.verification })
-  } catch (error) {
-    if (error instanceof SearchLeadProviderError) {
-      return jsonResponse({
-        ok: false,
-        error: providerError(error.providerId, error.category, error.message, error.retryable, error.statusCode, error.requestId),
-      }, statusCodeForCategory(error.category, error.statusCode))
-    }
-    return jsonResponse({ ok: false, error: providerError("email-verifier", "unknown_provider_error", "Email verification failed.", true) }, 502)
+async function verifyLeadsThreeLevel(leadIds: string[], context: SearchLeadsServerContext) {
+  const scope = leadScopeForActor(context.actor)
+  const visible = new Map((await context.repository.getLeadsForVerification(leadIds, scope)).map((lead) => [lead.id, lead]))
+  const leads = leadIds.flatMap((id) => visible.get(id) ? [visible.get(id)!] : [])
+  const errorsByLead = new Map<string, Array<{ channel: VerificationResult["channel"]; message: string }>>()
+  const pushError = (leadId: string, channel: VerificationResult["channel"], message: string) => {
+    errorsByLead.set(leadId, [...(errorsByLead.get(leadId) ?? []), { channel, message }])
   }
+  const now = context.now()
+  const write = async (leadId: string, channel: VerificationResult["channel"], status: VerificationStatus, providerId: string, sourceId: string) => {
+    await context.repository.appendVerification({ id: `verification-${channel}-${leadId}`, leadId, channel, status, providerId, sourceId, capturedAt: now })
+  }
+
+  const emailInputs = leads.flatMap((lead) => lead.contact?.email ? [{ leadId: lead.id, email: lead.contact.email }] : [])
+  const phoneInputs = leads.flatMap((lead) => {
+    const phone = lead.company.phone || lead.contact?.phone
+    return phone ? [{ leadId: lead.id, phone }] : []
+  })
+  const [emailSettled, phoneSettled] = await Promise.allSettled([
+    createEverifyProvider({ env: context.env, fetch: context.fetch }).verifyBatch(emailInputs),
+    createPverifyProvider({ env: context.env, fetch: context.fetch }).verifyBatch(phoneInputs),
+  ])
+  if (emailSettled.status === "fulfilled") {
+    for (const outcome of emailSettled.value.outcomes) await write(outcome.leadId, "email", outcome.status, "everify", `source-everify-${stableHash(now)}`)
+    if (emailSettled.value.errors.length) for (const input of emailInputs) pushError(input.leadId, "email", emailSettled.value.errors[0]?.message ?? "Email verification failed.")
+  } else for (const input of emailInputs) pushError(input.leadId, "email", safeVerificationError(emailSettled.reason))
+  if (phoneSettled.status === "fulfilled") {
+    for (const outcome of phoneSettled.value.outcomes) await write(outcome.leadId, "phone", outcome.status, "pverify", `source-pverify-${stableHash(now)}`)
+    if (phoneSettled.value.errors.length) for (const input of phoneInputs) pushError(input.leadId, "phone", phoneSettled.value.errors[0]?.message ?? "Phone verification failed.")
+  } else for (const input of phoneInputs) pushError(input.leadId, "phone", safeVerificationError(phoneSettled.reason))
+
+  const importYeti = createImportYetiVerificationProvider({ env: context.env, fetch: context.fetch })
+  const customsSettled = await Promise.all(leads.map(async (lead) => {
+    try {
+      const outcome = await importYeti.verify({ lead, company: lead.company, now })
+      if (outcome.source) await context.repository.appendSource(outcome.source)
+      if (outcome.evidence) await context.repository.appendEvidence(outcome.evidence)
+      if (outcome.usage) await context.repository.appendUsage(outcome.usage)
+      await write(lead.id, "reverse_evidence", outcome.status, "importyeti", outcome.source?.id ?? "")
+    } catch (error) { pushError(lead.id, "reverse_evidence", safeVerificationError(error)) }
+  }))
+  await Promise.all(customsSettled)
+
+  const refreshed = new Map((await context.repository.listLeads(scope)).map((lead) => [lead.id, lead]))
+  const results = leadIds.flatMap((leadId) => {
+    const lead = refreshed.get(leadId)
+    if (!lead) return []
+    const verification = lead.verification ?? { email: "unknown", phone: "unknown", reverseEvidence: "unknown" }
+    const errors = errorsByLead.get(leadId) ?? []
+    return [{ leadId, verification, ...(errors.length ? { errors } : {}) }]
+  })
+  let completed = 0, partial = 0, failed = 0
+  for (const result of results) {
+    const count = [result.verification.email, result.verification.phone, result.verification.reverseEvidence].filter((status) => status !== "unknown").length
+    if (count === 3 && !result.errors) completed += 1
+    else if (count > 0) partial += 1
+    else failed += 1
+  }
+  return { results, summary: { requested: leadIds.length, completed, partial, failed } }
+}
+
+function safeVerificationError(error: unknown): string {
+  if (error instanceof VerificationProviderError) return error.message
+  return "Verification provider failed; previous result was preserved."
+}
+
+async function handleVerifyLead(leadId: string, context: SearchLeadsServerContext): Promise<Response> {
+  const result = await verifyLeadsThreeLevel([leadId], context)
+  const leadResult = result.results[0]
+  if (!leadResult) return jsonResponse({ ok: false, error: providerError("task3", "record_not_found", `Lead ${leadId} was not found.`, false) }, 404)
+  return jsonResponse({ ok: true, ...leadResult, summary: result.summary })
 }
 
 async function handleBatchVerifyLeads(request: Request, context: SearchLeadsServerContext): Promise<Response> {
-  const body = await readJsonBody(request)
-  const ids = arrayOfStrings(recordValue(body).leadIds).slice(0, 100)
-  const results: unknown[] = []
-  for (const id of ids) {
-    const response = await handleVerifyLead(id, context)
-    results.push(await response.json())
-  }
-  return jsonResponse({ ok: true, results })
+  const body = recordValue(await readJsonBody(request))
+  if (!Array.isArray(body.leadIds)) return jsonResponse({ ok: false, error: providerError("task3", "validation_failed", "leadIds must be an array.", false) }, 400)
+  const ids = uniqueStrings(body.leadIds.filter((value): value is string => typeof value === "string" && Boolean(value.trim())).map((value) => value.trim()))
+  if (ids.length === 0) return jsonResponse({ ok: false, error: providerError("task3", "validation_failed", "At least one leadId is required.", false) }, 400)
+  if (ids.length > 100) return jsonResponse({ ok: false, error: providerError("task3", "validation_failed", "At most 100 leads can be verified per request.", false) }, 422)
+  const result = await verifyLeadsThreeLevel(ids, context)
+  return jsonResponse({ ok: true, ...result })
 }
 
 async function handleUpdateLeadStage(leadId: string, request: Request, context: SearchLeadsServerContext): Promise<Response> {

@@ -186,6 +186,13 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return row ? expandLead(client, tenantId, row) : null
     },
 
+    async getLeadsForVerification(ids, scope) {
+      if (ids.length === 0) return []
+      const scopeWhere = await ownershipPrismaWhere(client, tenantId, scope)
+      const rows = await client.lead.findMany({ where: { tenantId, id: { in: [...ids] }, ...scopeWhere } })
+      return expandLeadsBatch(client, tenantId, rows)
+    },
+
     async listLeads(scope) {
       // Keep the payload bounded, but do NOT let one large import hide every pre-existing lead. Read
       // only identity/provenance for the full pool, then return a balanced window: half overseas,
@@ -368,6 +375,26 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       const existing = await client.verificationResult.findFirst({ where: { tenantId, id } })
       if (existing) await client.verificationResult.updateMany({ where: { tenantId, id }, data })
       else await client.verificationResult.create({ data })
+
+      const lead = await client.lead.findFirst({ where: { tenantId, id: result.leadId } })
+      if (!lead) return
+      if (result.channel === "email") {
+        await client.lead.updateMany({ where: { tenantId, id: lead.id }, data: { verificationStatus: result.status } })
+        if (lead.contactId) await client.contact.updateMany({
+          where: { tenantId, id: lead.contactId },
+          data: {
+            verificationStatus: result.status,
+            verificationSource: result.providerId,
+            verificationCheckedAt: new Date(result.capturedAt),
+            ...(result.status === "verified" ? { emailVerifiedAt: new Date(result.capturedAt) } : {}),
+          },
+        })
+      } else if (result.channel === "phone") {
+        await client.company.updateMany({
+          where: { tenantId, id: lead.companyId },
+          data: { verificationStatus: result.status, verificationSource: result.providerId, verificationCheckedAt: new Date(result.capturedAt) },
+        })
+      }
     },
 
     async appendStageHistory(entry) {
@@ -626,17 +653,19 @@ async function saveJobKey(client: PrismaClient, tenantId: string, kind: "idempot
 }
 
 async function expandLead(client: PrismaClient, tenantId: string, row: NonNullable<LeadRow>) {
-  const [company, contact, evidenceRows] = await Promise.all([
+  const [company, contact, evidenceRows, verificationRows] = await Promise.all([
     client.company.findFirst({ where: { tenantId, id: row.companyId } }),
     row.contactId ? client.contact.findFirst({ where: { tenantId, id: row.contactId } }) : Promise.resolve(null),
     client.leadEvidence.findMany({
       where: { tenantId, id: { in: stringArray(row.evidenceIds).flatMap((id) => compatibleStorageIds(tenantId, id)) } },
     }),
+    client.verificationResult.findMany({ where: { tenantId, leadId: row.id }, orderBy: { capturedAt: "asc" } }),
   ])
   return {
     ...toLeadRecord(row),
     company: company ? toCompanyRecord(company) : emptyCompany(row.companyId),
     ...(contact ? { contact: toContactRecord(contact) } : {}),
+    verification: latestVerificationChannels(verificationRows),
     evidence: stringArray(row.evidenceIds).flatMap((id) => {
       const evidence = oneCompatibleStorageRow(evidenceRows.filter((item) => externalId(tenantId, item.id) === id))
       return evidence ? [toLeadEvidence(evidence, tenantId)] : []
@@ -652,13 +681,14 @@ async function expandLeadsBatch(client: PrismaClient, tenantId: string, rows: No
   const contactIds = [...new Set(rows.map((r) => r.contactId).filter((id): id is string => Boolean(id)))]
   const ownerMemberIds = [...new Set(rows.map((r) => r.ownerMemberId).filter((id): id is string => Boolean(id)))]
   const evidenceStorageIds = [...new Set(rows.flatMap((r) => stringArray(r.evidenceIds).flatMap((id) => compatibleStorageIds(tenantId, id))))]
-  const [companies, contacts, owners, evidenceRows] = await Promise.all([
+  const [companies, contacts, owners, evidenceRows, verificationRows] = await Promise.all([
     companyIds.length ? client.company.findMany({ where: { tenantId, id: { in: companyIds } } }) : Promise.resolve([]),
     contactIds.length ? client.contact.findMany({ where: { tenantId, id: { in: contactIds } } }) : Promise.resolve([]),
     ownerMemberIds.length
       ? client.workspaceMember.findMany({ where: { tenantId, id: { in: ownerMemberIds } }, select: { id: true, displayName: true, email: true } })
       : Promise.resolve([]),
     evidenceStorageIds.length ? client.leadEvidence.findMany({ where: { tenantId, id: { in: evidenceStorageIds } } }) : Promise.resolve([]),
+    client.verificationResult.findMany({ where: { tenantId, leadId: { in: rows.map((row) => row.id) } }, orderBy: { capturedAt: "asc" } }),
   ])
   const companyById = new Map(companies.map((c) => [c.id, c]))
   const contactById = new Map(contacts.map((c) => [c.id, c]))
@@ -673,6 +703,7 @@ async function expandLeadsBatch(client: PrismaClient, tenantId: string, rows: No
       ...(ownerName ? { ownerName } : {}),
       company: company ? toCompanyRecord(company) : emptyCompany(row.companyId),
       ...(contact ? { contact: toContactRecord(contact) } : {}),
+      verification: latestVerificationChannels(verificationRows.filter((item) => item.leadId === row.id)),
       evidence: stringArray(row.evidenceIds).flatMap((id) => {
         const evidence = evidenceByExternalId.get(id)
         return evidence ? [toLeadEvidence(evidence, tenantId)] : []
@@ -1108,6 +1139,15 @@ function parseSearchResults(value: unknown): SearchLeadResult[] {
 function parseLeadStage(value: string): LeadStage {
   if (["new", "verified", "qualified", "in_campaign", "disqualified"].includes(value)) return value as LeadStage
   throw new Error(`Invalid lead stage: ${value}`)
+}
+
+function latestVerificationChannels(rows: Array<{ channel: string; status: string }>) {
+  const latest = new Map(rows.map((row) => [row.channel, parseVerificationStatus(row.status)]))
+  return {
+    email: latest.get("email") ?? "unknown" as const,
+    phone: latest.get("phone") ?? "unknown" as const,
+    reverseEvidence: latest.get("reverse_evidence") ?? "unknown" as const,
+  }
 }
 
 function parseVerificationStatus(value: string): VerificationStatus {
