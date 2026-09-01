@@ -248,7 +248,7 @@ git commit -m "feat(database): provision integration content quota"
 **Files:**
 - Modify: `.github/workflows/deploy-production.yml`
 - Modify: `scripts/deploy-workflow.test.mjs`
-- Modify: `scripts/deploy-production.test.mjs`
+- Regression only, do not modify: `scripts/deploy-production.test.mjs`
 
 **Interfaces:**
 - Adds `workflow_dispatch` inputs:
@@ -275,7 +275,7 @@ Assert that:
 Run:
 
 ```bash
-node --test scripts/deploy-workflow.test.mjs scripts/deploy-production.test.mjs
+scripts/use-node24 node --test scripts/deploy-workflow.test.mjs scripts/deploy-production.test.mjs
 ```
 
 Expected: FAIL because the workflow has no provisioning inputs or guarded command.
@@ -296,7 +296,7 @@ Inside the existing `Deploy exact commit` shell step:
 Run:
 
 ```bash
-node --test scripts/deploy-workflow.test.mjs scripts/deploy-production.test.mjs
+scripts/use-node24 node --test scripts/deploy-workflow.test.mjs scripts/deploy-production.test.mjs
 git diff --check
 ```
 
@@ -305,7 +305,7 @@ Expected: all tests pass and the main-push fixture remains unchanged.
 - [ ] **Step 5: Commit the workflow slice**
 
 ```bash
-git add .github/workflows/deploy-production.yml scripts/deploy-workflow.test.mjs scripts/deploy-production.test.mjs
+git add .github/workflows/deploy-production.yml scripts/deploy-workflow.test.mjs
 git commit -m "ci: provision integration content quota explicitly"
 ```
 
