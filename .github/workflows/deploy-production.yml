@@ -10,6 +10,16 @@ on:
         required: true
         type: boolean
         default: false
+      diagnose_tenant_id:
+        description: Tenant UUID for exact production job diagnostics
+        required: false
+        type: string
+        default: ''
+      diagnose_job_id:
+        description: Background job UUID for exact production job diagnostics
+        required: false
+        type: string
+        default: ''
       provision_integration_content_quota:
         description: Provision the integration content quota on the exact integration branch
         required: true
@@ -117,6 +127,8 @@ jobs:
           CONTENT_QUOTA_TENANT_ID: ${{ inputs.content_quota_tenant_id }}
           CONTENT_QUOTA_TENANT_SLUG: ${{ inputs.content_quota_tenant_slug }}
           CONTENT_QUOTA_REQUEST_ID: ${{ inputs.content_quota_request_id }}
+          DIAGNOSE_TENANT_ID: ${{ inputs.diagnose_tenant_id }}
+          DIAGNOSE_JOB_ID: ${{ inputs.diagnose_job_id }}
         run: |
           set -euo pipefail
 
@@ -131,8 +143,12 @@ jobs:
           TENANT_ID="${CONTENT_QUOTA_TENANT_ID:-}"
           TENANT_SLUG="${CONTENT_QUOTA_TENANT_SLUG:-}"
           REQUEST_ID="${CONTENT_QUOTA_REQUEST_ID:-}"
+          DIAGNOSE_TENANT_ID="${DIAGNOSE_TENANT_ID:-}"
+          DIAGNOSE_JOB_ID="${DIAGNOSE_JOB_ID:-}"
           UUID_RE='^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
           SLUG_RE='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+
+          [[ -z "$DIAGNOSE_TENANT_ID" && -z "$DIAGNOSE_JOB_ID" ]] || { echo "diagnostic IDs require the diagnostic job" >&2; exit 1; }
 
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             if [[ "$PROVISION_REQUESTED" == true ]]; then
@@ -209,6 +225,8 @@ jobs:
           CONTENT_QUOTA_TENANT_ID: ${{ inputs.content_quota_tenant_id }}
           CONTENT_QUOTA_TENANT_SLUG: ${{ inputs.content_quota_tenant_slug }}
           CONTENT_QUOTA_REQUEST_ID: ${{ inputs.content_quota_request_id }}
+          DIAGNOSE_TENANT_ID: ${{ inputs.diagnose_tenant_id }}
+          DIAGNOSE_JOB_ID: ${{ inputs.diagnose_job_id }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_REF: ${{ github.ref }}
           GITHUB_RUN_ID: ${{ github.run_id }}
@@ -228,6 +246,12 @@ jobs:
           [[ -z "$CONTENT_QUOTA_TENANT_ID" ]] || { echo "quota tenant id must be empty for diagnostics" >&2; exit 1; }
           [[ -z "$CONTENT_QUOTA_TENANT_SLUG" ]] || { echo "quota tenant slug must be empty for diagnostics" >&2; exit 1; }
           [[ -z "$CONTENT_QUOTA_REQUEST_ID" ]] || { echo "quota request id must be empty for diagnostics" >&2; exit 1; }
+          UUID_RE='^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
+          if [[ -z "$DIAGNOSE_TENANT_ID" && -z "$DIAGNOSE_JOB_ID" ]]; then
+            :
+          else
+            [[ "$DIAGNOSE_TENANT_ID" =~ $UUID_RE && "$DIAGNOSE_JOB_ID" =~ $UUID_RE ]] || { echo "diagnostics require both UUIDs or neither" >&2; exit 1; }
+          fi
 
       - name: Upload and run redacted diagnostic script
         env:
@@ -235,6 +259,8 @@ jobs:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          DIAGNOSE_TENANT_ID: ${{ inputs.diagnose_tenant_id }}
+          DIAGNOSE_JOB_ID: ${{ inputs.diagnose_job_id }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]] || { echo "invalid workflow run id" >&2; exit 1; }
@@ -244,11 +270,12 @@ jobs:
           TEMP_DIR="$(mktemp -d)"
           KEY_FILE="$TEMP_DIR/deploy-key"
           KNOWN_HOSTS="$TEMP_DIR/known-hosts"
-          REMOTE_PATH="/tmp/aivoya-worker-runtime-diagnose-${GITHUB_RUN_ID}.mjs"
+          REMOTE_RUNTIME_PATH="/tmp/aivoya-worker-runtime-diagnose-${GITHUB_RUN_ID}.mjs"
+          REMOTE_JOB_PATH="/tmp/aivoya-production-job-diagnose-${GITHUB_RUN_ID}.mjs"
           TARGET="$VPS_USER@$VPS_HOST"
           SSH_OPTIONS=(-q -i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS")
           cleanup() {
-            ssh "${SSH_OPTIONS[@]}" "$TARGET" "rm -f '$REMOTE_PATH'" >/dev/null 2>&1 || true
+            ssh "${SSH_OPTIONS[@]}" "$TARGET" "rm -f '$REMOTE_RUNTIME_PATH' '$REMOTE_JOB_PATH'" >/dev/null 2>&1 || true
             rm -f "$KEY_FILE" "$KNOWN_HOSTS"
             rmdir "$TEMP_DIR" 2>/dev/null || true
           }
@@ -257,8 +284,15 @@ jobs:
           chmod 600 "$KEY_FILE"
           ssh-keyscan -H "$VPS_HOST" >"$KNOWN_HOSTS" 2>/dev/null
           chmod 600 "$KNOWN_HOSTS"
-          scp "${SSH_OPTIONS[@]}" scripts/diagnose-worker-runtime.mjs "$VPS_USER@$VPS_HOST:$REMOTE_PATH"
+          scp "${SSH_OPTIONS[@]}" scripts/diagnose-worker-runtime.mjs "$VPS_USER@$VPS_HOST:$REMOTE_RUNTIME_PATH"
+          scp "${SSH_OPTIONS[@]}" scripts/diagnose-production-job.mjs "$VPS_USER@$VPS_HOST:$REMOTE_JOB_PATH"
           # The remote trap covers normal completion and SSH-side failures; this
           # local trap is a best-effort fallback when the SSH session disappears.
-          ssh "${SSH_OPTIONS[@]}" "$TARGET" \
-            "set -euo pipefail; trap \"rm -f '$REMOTE_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_PATH'"
+          if [[ -n "$DIAGNOSE_TENANT_ID" ]]; then
+            printf '{"tenantId":"%s","jobId":"%s"}\n' "$DIAGNOSE_TENANT_ID" "$DIAGNOSE_JOB_ID" | \
+              ssh "${SSH_OPTIONS[@]}" "$TARGET" \
+                "set -euo pipefail; trap \"rm -f '$REMOTE_RUNTIME_PATH' '$REMOTE_JOB_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_RUNTIME_PATH'; source /opt/aivoya/shared/.env; : \"\${DATABASE_URL:?DATABASE_URL is required}\"; export DATABASE_URL; cd /opt/aivoya/current; sudo -n -u aivoya --preserve-env=DATABASE_URL -- node '$REMOTE_JOB_PATH'"
+          else
+            ssh "${SSH_OPTIONS[@]}" "$TARGET" \
+              "set -euo pipefail; trap \"rm -f '$REMOTE_RUNTIME_PATH' '$REMOTE_JOB_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_RUNTIME_PATH'"
+          fi

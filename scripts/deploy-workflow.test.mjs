@@ -23,6 +23,18 @@ test('production workflow deploys main through the protected VPS environment', (
       type: 'boolean',
       default: false,
     },
+    diagnose_tenant_id: {
+      description: 'Tenant UUID for exact production job diagnostics',
+      required: false,
+      type: 'string',
+      default: '',
+    },
+    diagnose_job_id: {
+      description: 'Background job UUID for exact production job diagnostics',
+      required: false,
+      type: 'string',
+      default: '',
+    },
     content_quota_tenant_id: {
       description: 'Tenant UUID for integration content quota provisioning',
       required: false,
@@ -98,6 +110,8 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     CONTENT_QUOTA_TENANT_ID: '${{ inputs.content_quota_tenant_id }}',
     CONTENT_QUOTA_TENANT_SLUG: '${{ inputs.content_quota_tenant_slug }}',
     CONTENT_QUOTA_REQUEST_ID: '${{ inputs.content_quota_request_id }}',
+    DIAGNOSE_TENANT_ID: '${{ inputs.diagnose_tenant_id }}',
+    DIAGNOSE_JOB_ID: '${{ inputs.diagnose_job_id }}',
   })
   assert.doesNotMatch(deployment.run, /git archive|deploy-production\.sh/u)
   assert.doesNotMatch(commands, /set -x/u)
@@ -212,6 +226,9 @@ test('worker diagnostics are a workflow-dispatch-only exact-integration job', ()
   assert.match(guards.run, /CONTENT_QUOTA_TENANT_ID.*empty|empty.*CONTENT_QUOTA_TENANT_ID/su)
   assert.match(guards.run, /CONTENT_QUOTA_TENANT_SLUG.*empty|empty.*CONTENT_QUOTA_TENANT_SLUG/su)
   assert.match(guards.run, /CONTENT_QUOTA_REQUEST_ID.*empty|empty.*CONTENT_QUOTA_REQUEST_ID/su)
+  assert.match(guards.run, /DIAGNOSE_TENANT_ID/u)
+  assert.match(guards.run, /DIAGNOSE_JOB_ID/u)
+  assert.match(guards.run, /both UUIDs or neither/u)
   assert.match(guards.run, /GITHUB_RUN_ID/u)
   assert.match(guards.run, /VPS_SSH_KEY/u)
 })
@@ -221,8 +238,13 @@ test('worker diagnostics use one cleanup-safe remote step and never dangerous wo
   const run = diagnose.steps.filter((step) => step.run).map((step) => step.run).join('\n')
   assert.match(run, /diagnose-worker-runtime/u)
   assert.equal(diagnose.steps.filter((step) => step.name === 'Upload and run redacted diagnostic script').length, 1)
-  assert.doesNotMatch(run, /source\s+\/opt\/aivoya\/shared\/\.env/u)
-  assert.doesNotMatch(run, /export\s+(DATABASE_URL|WORKER_ROLES|BULLMQ_PREFIX|AIVOYA_WORKER_PASSWORD)/u)
+  assert.match(run, /source\s+\/opt\/aivoya\/shared\/\.env/u)
+  assert.match(run, /export\s+DATABASE_URL/u)
+  assert.doesNotMatch(run, /export\s+(WORKER_ROLES|BULLMQ_PREFIX|AIVOYA_WORKER_PASSWORD)/u)
+  assert.match(run, /DIAGNOSE_TENANT_ID/u)
+  assert.match(run, /DIAGNOSE_JOB_ID/u)
+  assert.match(run, /diagnose-production-job/u)
+  assert.match(run, /preserve-env=DATABASE_URL/u)
   assert.match(run, /env -i PATH=.*node/u)
   assert.match(run, /rm -f/u)
   assert.doesNotMatch(run, /systemctl\s+(restart|stop|start)/u)
