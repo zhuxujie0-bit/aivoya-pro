@@ -48,6 +48,7 @@ describe('UploadPanel canonical material ingestion', () => {
     const accept = input?.getAttribute('accept') ?? ''
     expect(accept).toContain('.doc')
     expect(accept).toContain('.xls')
+    expect(accept).toContain('.zip')
     expect(accept).not.toContain('.rar')
     expect(accept).not.toMatch(/\.ppt(?:,|$)/u)
   })
