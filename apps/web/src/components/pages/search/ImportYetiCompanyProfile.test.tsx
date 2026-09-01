@@ -25,12 +25,21 @@ describe("ImportYetiCompanyProfile", () => {
       />,
     )
 
+    expect(screen.getByRole("heading", { name: "销售速览" })).toBeTruthy()
+    expect(screen.getByText("这是一个高体量、持续进口的轮胎采购方。")).toBeTruthy()
+    expect(screen.getByText("采购信号")).toBeTruthy()
+    expect(screen.getByText("累计 69,664 票")).toBeTruthy()
+    expect(screen.getByText("推荐切入方式")).toBeTruthy()
+    expect(screen.getByText("以替代供应、交期稳定和样品验证切入。")).toBeTruthy()
+    expect(screen.queryByText("Yokohama OHT")).toBeNull()
+    expect(screen.getByText(/缓存读取不消耗 credits/)).toBeTruthy()
+
+    await user.click(screen.getByRole("button", { name: /展开原始海关数据/ }))
     expect(screen.getByText("69,664")).toBeTruthy()
     expect(screen.getByText("3,544 TEU")).toBeTruthy()
     expect(screen.getByText("Yokohama OHT")).toBeTruthy()
     expect(screen.getByText("yokohama-oht.example")).toBeTruthy()
     expect(screen.getByText("Carrier A")).toBeTruthy()
-    expect(screen.getByText(/缓存读取不消耗 credits/)).toBeTruthy()
 
     await user.click(screen.getByRole("button", { name: /展开\s*HS 编码/ }))
     await user.click(screen.getByRole("button", { name: /展开\s*HS 40/ }))
@@ -72,6 +81,20 @@ const detail: CompanyTradeDetailDto = {
     additionalFields: { supplier_rank: index, verified: false },
   })),
   newSupplierSignal: true,
+  salesBrief: {
+    buyerSummary: "这是一个高体量、持续进口的轮胎采购方。",
+    purchaseSignals: ["累计 69,664 票", "近 12 个月月均 3,366 TEU"],
+    productFocus: ["HS 4011 新充气轮胎"],
+    supplierInsights: ["印度供应商占比较高", "出现中国新增供应商"],
+    targetRoles: ["Procurement Director", "Strategic Sourcing Manager"],
+    outreachAngle: "以替代供应、交期稳定和样品验证切入。",
+    nextSteps: ["确认目标轮胎规格", "联系采购负责人"],
+    cautions: ["中国采购占比仅 1%，需先验证切换意愿"],
+    source: "openai",
+    model: "gpt-test",
+    generatedAt: "2026-09-01T12:00:00.000Z",
+    schemaVersion: "importyeti-sales-brief-v1",
+  },
   profile: {
     identity: {
       title: "Yokohama Off Highway Tires America",

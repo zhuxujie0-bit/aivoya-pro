@@ -1,4 +1,5 @@
 import type { SafeProviderValue } from "./importyeti-company-profile-repository"
+import type { ImportYetiSalesBrief } from "./importyeti-sales-brief"
 
 export const IMPORTYETI_PROFILE_SCHEMA_VERSION = "importyeti-company-profile-v1"
 
@@ -75,6 +76,7 @@ export interface CompanyTradeDetail {
   chinaShipmentSharePct?: number
   suppliers?: TradeSupplier[]
   newSupplierSignal?: boolean
+  salesBrief?: ImportYetiSalesBrief
   profile: CompleteImportYetiCompanyProfile
 }
 

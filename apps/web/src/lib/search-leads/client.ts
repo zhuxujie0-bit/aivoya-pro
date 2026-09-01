@@ -309,6 +309,21 @@ export interface CompleteImportYetiCompanyProfileDto {
   additionalFields: Record<string, SafeProviderValueDto>
 }
 
+export interface ImportYetiSalesBriefDto {
+  buyerSummary: string
+  purchaseSignals: string[]
+  productFocus: string[]
+  supplierInsights: string[]
+  targetRoles: string[]
+  outreachAngle: string
+  nextSteps: string[]
+  cautions: string[]
+  source: "openai" | "deterministic"
+  model: string
+  generatedAt: string
+  schemaVersion: string
+}
+
 export interface CompanyTradeDetailDto {
   slug: string
   lastShipmentDate?: string
@@ -322,6 +337,7 @@ export interface CompanyTradeDetailDto {
   chinaShipmentSharePct?: number
   suppliers?: TradeSupplierDto[]
   newSupplierSignal?: boolean
+  salesBrief?: ImportYetiSalesBriefDto
   profile: CompleteImportYetiCompanyProfileDto
 }
 

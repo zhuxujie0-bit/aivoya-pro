@@ -1,3 +1,5 @@
+import type { ImportYetiSalesBrief } from "./importyeti-sales-brief"
+
 export type SafeProviderValue = null | string | number | boolean | SafeProviderValue[] | { [key: string]: SafeProviderValue }
 
 export interface ImportYetiCompanyProfileSnapshot {
@@ -9,6 +11,7 @@ export interface ImportYetiCompanyProfileSnapshot {
   requestCost?: number
   executionTime?: string
   lastRefreshIdempotencyKey?: string
+  salesBrief?: ImportYetiSalesBrief
   fetchedAt: string
   createdAt: string
   updatedAt: string
@@ -17,6 +20,11 @@ export interface ImportYetiCompanyProfileSnapshot {
 export interface ImportYetiCompanyProfileRepository {
   getBySlug(slug: string): Promise<ImportYetiCompanyProfileSnapshot | null>
   upsertSuccessfulSnapshot(input: Omit<ImportYetiCompanyProfileSnapshot, "createdAt" | "updatedAt">): Promise<ImportYetiCompanyProfileSnapshot>
+  saveSalesBrief(input: {
+    slug: string
+    expectedProfileFetchedAt: string
+    salesBrief: ImportYetiSalesBrief
+  }): Promise<ImportYetiCompanyProfileSnapshot>
 }
 
 export interface ImportYetiCompanyProfileRepositoryFactory {
@@ -77,6 +85,20 @@ function createTenantRepository(
       snapshots.set(key, snapshot)
       return cloneSnapshot(snapshot)
     },
+
+    async saveSalesBrief(input) {
+      const key = snapshotKey(tenantId, input.slug)
+      const existing = snapshots.get(key)
+      if (!existing) throw new Error("ImportYeti profile not found")
+      if (existing.fetchedAt !== input.expectedProfileFetchedAt) throw new Error("ImportYeti profile changed before sales brief persistence")
+      const snapshot: ImportYetiCompanyProfileSnapshot = {
+        ...existing,
+        salesBrief: cloneSalesBrief(input.salesBrief),
+        updatedAt: new Date().toISOString(),
+      }
+      snapshots.set(key, snapshot)
+      return cloneSnapshot(snapshot)
+    },
   }
 }
 
@@ -85,7 +107,11 @@ function snapshotKey(tenantId: string, slug: string): string {
 }
 
 function cloneInput(input: Omit<ImportYetiCompanyProfileSnapshot, "createdAt" | "updatedAt">): Omit<ImportYetiCompanyProfileSnapshot, "createdAt" | "updatedAt"> {
-  return { ...input, profileData: cloneProfileData(input.profileData) }
+  return {
+    ...input,
+    profileData: cloneProfileData(input.profileData),
+    ...(input.salesBrief ? { salesBrief: cloneSalesBrief(input.salesBrief) } : {}),
+  }
 }
 
 export function assertSafeImportYetiProfileData(profileData: Record<string, SafeProviderValue>): void {
@@ -115,5 +141,13 @@ export function cloneProfileData(profileData: Record<string, SafeProviderValue>)
 }
 
 export function cloneSnapshot(snapshot: ImportYetiCompanyProfileSnapshot): ImportYetiCompanyProfileSnapshot {
-  return { ...snapshot, profileData: cloneProfileData(snapshot.profileData) }
+  return {
+    ...snapshot,
+    profileData: cloneProfileData(snapshot.profileData),
+    ...(snapshot.salesBrief ? { salesBrief: cloneSalesBrief(snapshot.salesBrief) } : {}),
+  }
+}
+
+function cloneSalesBrief(salesBrief: ImportYetiSalesBrief): ImportYetiSalesBrief {
+  return JSON.parse(JSON.stringify(salesBrief)) as ImportYetiSalesBrief
 }

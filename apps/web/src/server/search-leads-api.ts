@@ -12,6 +12,7 @@ import {
   type ImportYetiCompanyProfileRepository,
   type ImportYetiCompanyProfileSnapshot,
 } from "./importyeti-company-profile-repository"
+import { generateImportYetiSalesBrief } from "./importyeti-sales-brief"
 import { compileMarketSearchStrategy, MarketSearchStrategyCompileError } from "./market-search-strategy-compiler"
 import type { MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
 import type { RequestActor } from "./request-actor"
@@ -1314,7 +1315,8 @@ async function handleCompanyTradeDetail(slug: string, context: SearchLeadsServer
     return jsonResponse({ ok: false, error: result.error }, statusCodeForCategory(result.error.category, result.error.statusCode))
   }
   if (result.cacheState === "durable_hit") await appendCachedTradeDetailUsage(context)
-  return jsonResponse(tradeDetailResponse(result.snapshot, result.cacheState, context))
+  const snapshot = await ensureSalesBrief(result.snapshot, context)
+  return jsonResponse(tradeDetailResponse(snapshot, result.cacheState, context))
 }
 
 async function handleCompanyTradeDetailRefresh(
@@ -1335,14 +1337,14 @@ async function handleCompanyTradeDetailRefresh(
   const cached = clean ? await context.importYetiProfileRepository.getBySlug(clean) : null
   if (cached?.lastRefreshIdempotencyKey === idempotencyKey) {
     await appendCachedTradeDetailUsage(context)
-    return jsonResponse(tradeDetailResponse(cached, "idempotency_hit", context))
+    return jsonResponse(tradeDetailResponse(await ensureSalesBrief(cached, context), "idempotency_hit", context))
   }
 
   const result = await fetchSanitizePersistAndNormalize(slug, context, idempotencyKey)
   if ("error" in result) {
     return jsonResponse({ ok: false, error: result.error }, statusCodeForCategory(result.error.category, result.error.statusCode))
   }
-  return jsonResponse(tradeDetailResponse(result.snapshot, "miss", context))
+  return jsonResponse(tradeDetailResponse(await ensureSalesBrief(result.snapshot, context), "miss", context))
 }
 
 /**
@@ -2583,15 +2585,55 @@ function tradeDetailResponse(
   cacheState: TradeDetailCacheState,
   context: SearchLeadsServerContext,
 ): CompanyTradeDetailResponse {
+  const detail = normalizeCompleteImportYetiProfile({ slug: snapshot.slug, profileData: snapshot.profileData, now: context.now() })
+  if (snapshot.salesBrief) detail.salesBrief = snapshot.salesBrief
   const response: CompanyTradeDetailResponse = {
     ok: true,
-    detail: normalizeCompleteImportYetiProfile({ slug: snapshot.slug, profileData: snapshot.profileData, now: context.now() }),
+    detail,
     cacheState,
     fetchedAt: snapshot.fetchedAt,
     schemaVersion: snapshot.schemaVersion,
   }
   if (snapshot.requestCost !== undefined) response.requestCost = snapshot.requestCost
   return response
+}
+
+const salesBriefFlights = new Map<string, Promise<ImportYetiCompanyProfileSnapshot>>()
+
+async function ensureSalesBrief(
+  snapshot: ImportYetiCompanyProfileSnapshot,
+  context: SearchLeadsServerContext,
+): Promise<ImportYetiCompanyProfileSnapshot> {
+  if (snapshot.salesBrief) return snapshot
+  const key = `${context.actor.tenantId}:${snapshot.slug}:${snapshot.fetchedAt}`
+  const existing = salesBriefFlights.get(key)
+  if (existing) return existing
+
+  const flight = (async () => {
+    const detail = normalizeCompleteImportYetiProfile({
+      slug: snapshot.slug,
+      profileData: snapshot.profileData,
+      now: context.now(),
+    })
+    const salesBrief = await generateImportYetiSalesBrief({
+      detail,
+      env: context.env,
+      fetch: context.fetch,
+      now: context.now(),
+    })
+    if (salesBrief.source !== "openai") return { ...snapshot, salesBrief }
+    try {
+      return await context.importYetiProfileRepository.saveSalesBrief({
+        slug: snapshot.slug,
+        expectedProfileFetchedAt: snapshot.fetchedAt,
+        salesBrief,
+      })
+    } catch {
+      return { ...snapshot, salesBrief }
+    }
+  })().finally(() => salesBriefFlights.delete(key))
+  salesBriefFlights.set(key, flight)
+  return flight
 }
 
 async function appendCachedTradeDetailUsage(

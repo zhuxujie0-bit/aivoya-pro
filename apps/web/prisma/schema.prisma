@@ -970,6 +970,9 @@ model ImportYetiCompanyProfile {
   requestCost               Float?
   executionTime             String?
   lastRefreshIdempotencyKey String?
+  salesBriefJson            Json?
+  salesBriefModel           String?
+  salesBriefGeneratedAt     DateTime?
   fetchedAt                 DateTime
   createdAt                 DateTime @default(now())
   updatedAt                 DateTime @updatedAt

@@ -8,6 +8,7 @@ import {
   type ImportYetiCompanyProfileRepositoryFactory,
   type ImportYetiCompanyProfileSnapshot,
 } from "./importyeti-company-profile-repository"
+import type { ImportYetiSalesBrief } from "./importyeti-sales-brief"
 
 export type { ImportYetiCompanyProfileRepositoryFactory } from "./importyeti-company-profile-repository"
 
@@ -50,6 +51,27 @@ function createTenantRepository(prisma: PrismaClient, tenantId: string): ImportY
       })
       return snapshotFromRow(row)
     },
+
+    async saveSalesBrief(input) {
+      const updated = await prisma.importYetiCompanyProfile.updateMany({
+        where: {
+          tenantId,
+          slug: input.slug,
+          fetchedAt: new Date(input.expectedProfileFetchedAt),
+        },
+        data: {
+          salesBriefJson: input.salesBrief as unknown as Prisma.InputJsonValue,
+          salesBriefModel: input.salesBrief.model,
+          salesBriefGeneratedAt: new Date(input.salesBrief.generatedAt),
+        },
+      })
+      if (updated.count !== 1) throw new Error("ImportYeti profile changed before sales brief persistence")
+      const row = await prisma.importYetiCompanyProfile.findUnique({
+        where: { tenantId_slug: { tenantId, slug: input.slug } },
+      })
+      if (!row) throw new Error("ImportYeti profile not found")
+      return snapshotFromRow(row)
+    },
   }
 }
 
@@ -66,6 +88,9 @@ function rowInput(
     requestCost: input.requestCost ?? null,
     executionTime: input.executionTime ?? null,
     lastRefreshIdempotencyKey: input.lastRefreshIdempotencyKey ?? null,
+    salesBriefJson: input.salesBrief ? input.salesBrief as unknown as Prisma.InputJsonValue : Prisma.DbNull,
+    salesBriefModel: input.salesBrief?.model ?? null,
+    salesBriefGeneratedAt: input.salesBrief ? new Date(input.salesBrief.generatedAt) : null,
     fetchedAt: new Date(input.fetchedAt),
   }
 }
@@ -80,6 +105,7 @@ function snapshotFromRow(row: ProfileRow): ImportYetiCompanyProfileSnapshot {
     ...(row.requestCost === null ? {} : { requestCost: row.requestCost }),
     ...(row.executionTime === null ? {} : { executionTime: row.executionTime }),
     ...(row.lastRefreshIdempotencyKey === null ? {} : { lastRefreshIdempotencyKey: row.lastRefreshIdempotencyKey }),
+    ...(row.salesBriefJson === null ? {} : { salesBrief: row.salesBriefJson as unknown as ImportYetiSalesBrief }),
     fetchedAt: row.fetchedAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),

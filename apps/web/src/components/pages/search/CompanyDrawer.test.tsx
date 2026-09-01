@@ -38,6 +38,7 @@ describe("CompanyDrawer", () => {
   })
 
   it("cache-loads and renders the complete ImportYeti profile when opened", async () => {
+    const user = userEvent.setup()
     const loadTradeDetail = vi.fn(async () => tradeDetail)
 
     render(
@@ -55,6 +56,7 @@ describe("CompanyDrawer", () => {
     await waitFor(() => expect(loadTradeDetail).toHaveBeenCalledTimes(1))
     expect(loadTradeDetail).toHaveBeenCalledWith("acme-hvac-supply")
     expect(await screen.findByRole("article", { name: "ImportYeti 企业档案" })).toBeTruthy()
+    await user.click(screen.getByRole("button", { name: /展开原始海关数据/ }))
     expect(screen.getByText("Acme overseas purchasing address")).toBeTruthy()
   })
 

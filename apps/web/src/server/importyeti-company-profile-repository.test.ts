@@ -41,6 +41,29 @@ describe("ImportYeti company profile repository", () => {
     expect(await factory.forTenant("tenant-b").getBySlug(slug)).toBeNull()
   })
 
+  it("stores one sales brief for the current profile snapshot and clears it on profile refresh", async () => {
+    const repository = createInMemoryImportYetiCompanyProfileRepositoryFactory().forTenant("tenant-a")
+    await repository.upsertSuccessfulSnapshot(snapshot("tenant-a"))
+
+    await repository.saveSalesBrief({
+      slug,
+      expectedProfileFetchedAt: "2026-09-01T09:40:00.000Z",
+      salesBrief: salesBrief(),
+    })
+
+    expect((await repository.getBySlug(slug))?.salesBrief).toMatchObject({
+      source: "openai",
+      buyerSummary: "持续进口的轮胎采购方。",
+    })
+
+    await repository.upsertSuccessfulSnapshot({
+      ...snapshot("tenant-a"),
+      profileData: { company_name: "Yokohama", total_shipments: 70_000 },
+      fetchedAt: "2026-09-02T09:40:00.000Z",
+    })
+    expect((await repository.getBySlug(slug))?.salesBrief).toBeUndefined()
+  })
+
   it("clones profile data at the in-memory repository boundary", async () => {
     const factory = createInMemoryImportYetiCompanyProfileRepositoryFactory()
     const repository = factory.forTenant("tenant-a")
@@ -139,6 +162,34 @@ describe("ImportYeti company profile repository", () => {
     await expect(repository.upsertSuccessfulSnapshot(snapshot("tenant-b"))).rejects.toThrow("ImportYeti profile tenant mismatch")
     expect(calls.upsert).toHaveLength(1)
   })
+
+  it("persists a sales brief only when the Prisma snapshot timestamp still matches", async () => {
+    const calls: Array<{ where: unknown; data: Record<string, unknown> }> = []
+    const stored = { ...snapshot("tenant-a"), salesBrief: salesBrief() }
+    const prisma = {
+      importYetiCompanyProfile: {
+        updateMany: async (args: { where: unknown; data: Record<string, unknown> }) => {
+          calls.push(args)
+          return { count: 1 }
+        },
+        findUnique: async () => row(stored),
+      },
+    } as unknown as PrismaClient
+    const repository = createPrismaImportYetiCompanyProfileRepositoryFactory(prisma).forTenant("tenant-a")
+
+    const result = await repository.saveSalesBrief({
+      slug,
+      expectedProfileFetchedAt: stored.fetchedAt,
+      salesBrief: salesBrief(),
+    })
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({
+      where: { tenantId: "tenant-a", slug, fetchedAt: new Date(stored.fetchedAt) },
+      data: { salesBriefModel: "gpt-test", salesBriefGeneratedAt: new Date("2026-09-01T09:41:00.000Z") },
+    })
+    expect(result.salesBrief).toEqual(salesBrief())
+  })
 })
 
 function snapshot(tenantId: string): Omit<ImportYetiCompanyProfileSnapshot, "createdAt" | "updatedAt"> {
@@ -170,8 +221,28 @@ function row(input: Omit<ImportYetiCompanyProfileSnapshot, "createdAt" | "update
     requestCost: input.requestCost ?? null,
     executionTime: input.executionTime ?? null,
     lastRefreshIdempotencyKey: input.lastRefreshIdempotencyKey ?? null,
+    salesBriefJson: input.salesBrief ?? null,
+    salesBriefModel: input.salesBrief?.model ?? null,
+    salesBriefGeneratedAt: input.salesBrief ? new Date(input.salesBrief.generatedAt) : null,
     fetchedAt: new Date(input.fetchedAt),
     createdAt: new Date("2026-09-01T09:40:00.000Z"),
     updatedAt: new Date("2026-09-01T09:40:00.000Z"),
+  }
+}
+
+function salesBrief(): NonNullable<ImportYetiCompanyProfileSnapshot["salesBrief"]> {
+  return {
+    buyerSummary: "持续进口的轮胎采购方。",
+    purchaseSignals: ["累计 69,664 票"],
+    productFocus: ["HS 4011"],
+    supplierInsights: ["存在新增供应商"],
+    targetRoles: ["Procurement Director"],
+    outreachAngle: "以稳定供货切入。",
+    nextSteps: ["联系采购负责人"],
+    cautions: ["先验证切换意愿"],
+    source: "openai",
+    model: "gpt-test",
+    generatedAt: "2026-09-01T09:41:00.000Z",
+    schemaVersion: "importyeti-sales-brief-v1",
   }
 }

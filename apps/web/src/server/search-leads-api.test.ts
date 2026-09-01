@@ -1385,6 +1385,83 @@ describe("Task 3 search and leads API", () => {
     ]))
   })
 
+  it("generates one OpenAI sales brief for a profile snapshot and reuses it after restart", async () => {
+    const actor = { tenantId: "tenant-sales-brief", userId: "sales-brief", role: "sales" as const }
+    const profileFactory = createInMemoryImportYetiCompanyProfileRepositoryFactory()
+    const repository = createInMemorySearchLeadsRepository()
+    const liveFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("/v1.0/company/sales-brief-supply")) {
+        return new Response(JSON.stringify({
+          data: {
+            title: "Sales Brief Supply",
+            total_shipments: 88,
+            suppliers_table: [{ supplier_name: "Supplier A", shipments_12m: 12 }],
+          },
+          requestCost: 1,
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      if (url.includes("/v1/responses")) {
+        return new Response(JSON.stringify({
+          output_text: JSON.stringify({
+            buyerSummary: "这是一个持续进口的目标买家。",
+            purchaseSignals: ["累计 88 票"],
+            productFocus: ["工业零部件"],
+            supplierInsights: ["供应商集中"],
+            targetRoles: ["Procurement Director"],
+            outreachAngle: "用样品与稳定交期切入。",
+            nextSteps: ["补全采购负责人"],
+            cautions: ["先验证规格"],
+          }),
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const firstContext = createSearchLeadsServerContext({
+      actor,
+      repository,
+      importYetiProfileRepository: profileFactory.forTenant(actor.tenantId),
+      env: {
+        IMPORTYETI_API_KEY: "iy-test",
+        OPENAI_API_KEY: "openai-test",
+        OPENAI_MODEL: "gpt-sales-test",
+      },
+      fetch: liveFetch,
+      now: () => "2026-09-01T10:00:00.000Z",
+    })
+
+    const first = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/sales-brief-supply/trade-detail"),
+      firstContext,
+    )
+    const firstBody = await readJson(first)
+    const noFetch = vi.fn(async () => { throw new Error("cached sales brief must not call any provider") })
+    const secondContext = createSearchLeadsServerContext({
+      actor,
+      repository,
+      importYetiProfileRepository: profileFactory.forTenant(actor.tenantId),
+      env: { IMPORTYETI_API_KEY: "iy-test", OPENAI_API_KEY: "openai-test" },
+      fetch: noFetch,
+      now: () => "2026-09-01T10:01:00.000Z",
+    })
+    const second = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/sales-brief-supply/trade-detail"),
+      secondContext,
+    )
+    const secondBody = await readJson(second)
+
+    expect(first.status).toBe(200)
+    expect(liveFetch).toHaveBeenCalledTimes(2)
+    expect((firstBody.detail as { salesBrief: { source: string; buyerSummary: string } }).salesBrief).toMatchObject({
+      source: "openai",
+      buyerSummary: "这是一个持续进口的目标买家。",
+    })
+    expect(second.status).toBe(200)
+    expect(secondBody.cacheState).toBe("durable_hit")
+    expect((secondBody.detail as { salesBrief: { model: string } }).salesBrief.model).toBe("gpt-sales-test")
+    expect(noFetch).not.toHaveBeenCalled()
+  })
+
   it("single-flights misses and requires confirmation plus an idempotency key for replacement refreshes", async () => {
     const actor = { tenantId: "tenant-refresh", userId: "sales-refresh", role: "sales" as const }
     const profileRepository = createInMemoryImportYetiCompanyProfileRepositoryFactory().forTenant(actor.tenantId)

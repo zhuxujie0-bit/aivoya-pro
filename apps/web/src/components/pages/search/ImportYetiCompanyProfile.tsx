@@ -28,6 +28,10 @@ export function ImportYetiCompanyProfile({
 
   return (
     <article className="space-y-4" aria-label="ImportYeti 企业档案">
+      {detail.salesBrief && <SalesBrief brief={detail.salesBrief} />}
+
+      <CollapsibleSection label="原始海关数据">
+        <div className="space-y-4 rounded-lg border border-sand-200 bg-sand-50/40 p-3">
       <section>
         <h2 className="text-sm font-semibold text-pine-900">企业概览</h2>
         <KeyValueList entries={[
@@ -120,6 +124,8 @@ export function ImportYetiCompanyProfile({
       <CollapsibleSection label="附加字段">
         <SafeRecord value={profile.additionalFields} />
       </CollapsibleSection>
+        </div>
+      </CollapsibleSection>
 
       <section aria-label="缓存与请求来源" className="text-xs text-sand-600">
         <h2 className="text-sm font-semibold text-pine-900">缓存与请求来源</h2>
@@ -132,6 +138,47 @@ export function ImportYetiCompanyProfile({
         {fetchedAt && <p>数据获取时间：{fetchedAt}</p>}
       </section>
     </article>
+  )
+}
+
+function SalesBrief({ brief }: { brief: NonNullable<CompanyTradeDetailDto["salesBrief"]> }) {
+  return (
+    <section className="space-y-4 rounded-xl border border-pine-200 bg-pine-50/60 p-4" aria-label="销售速览">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-base font-semibold text-pine-900">销售速览</h2>
+        <span className="rounded-full bg-white px-2 py-1 text-xs text-pine-700">
+          {brief.source === "openai" ? "AI 整理" : "规则整理"}
+        </span>
+      </div>
+      <p className="text-sm leading-6 text-sand-800">{brief.buyerSummary}</p>
+      <div className="grid gap-4 md:grid-cols-2">
+        <BriefList title="采购信号" items={brief.purchaseSignals} />
+        <BriefList title="重点产品" items={brief.productFocus} />
+        <BriefList title="供应商洞察" items={brief.supplierInsights} />
+        <BriefList title="建议联系人" items={brief.targetRoles} />
+      </div>
+      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+        <h3 className="text-sm font-semibold text-amber-900">推荐切入方式</h3>
+        <p className="mt-1 text-sm leading-6 text-amber-950">{brief.outreachAngle}</p>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        <BriefList title="下一步" items={brief.nextSteps} ordered />
+        <BriefList title="注意事项" items={brief.cautions} />
+      </div>
+    </section>
+  )
+}
+
+function BriefList({ title, items, ordered = false }: { title: string; items: string[]; ordered?: boolean }) {
+  if (items.length === 0) return null
+  const List = ordered ? "ol" : "ul"
+  return (
+    <section>
+      <h3 className="text-sm font-semibold text-pine-900">{title}</h3>
+      <List className={`mt-1 space-y-1 pl-5 text-sm leading-5 text-sand-700 ${ordered ? "list-decimal" : "list-disc"}`}>
+        {items.map((item, index) => <li key={`${title}-${index}`}>{item}</li>)}
+      </List>
+    </section>
   )
 }
 
