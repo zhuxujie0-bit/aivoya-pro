@@ -12,36 +12,37 @@ async function listen(server) {
   return `http://127.0.0.1:${address.port}`;
 }
 
-test('served page exposes every required operational region and a polling status live region', async (t) => {
+test('页面只保留实时采集监控所需区域', async (t) => {
   const server = createBoardServer();
   t.after(() => server.close());
-  const baseUrl = await listen(server);
+  const html = await (await fetch(`${await listen(server)}/`)).text();
 
-  const response = await fetch(`${baseUrl}/`);
-  assert.equal(response.status, 200);
-  const html = await response.text();
-  for (const id of [
-    'truth-banner',
-    'milestone-list',
-    'connection-list',
-    'task-stats',
-    'task-list',
-    'task-detail',
-    'event-list',
-  ]) {
+  for (const id of ['collection-overview', 'browser-status', 'field-list', 'recent-results', 'poll-status']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
-  assert.match(html, /id="poll-status"[^>]*role="status"/);
+  for (const oldId of ['truth-banner', 'milestone-list', 'connection-list', 'task-stats', 'task-list', 'task-detail', 'event-list']) {
+    assert.doesNotMatch(html, new RegExp(`id="${oldId}"`));
+  }
 });
 
-test('served page keeps executable code and styles external for the strict CSP', async (t) => {
+test('页面可见文案使用中文且不包含模拟与工程装饰文案', async (t) => {
   const server = createBoardServer();
   t.after(() => server.close());
-  const baseUrl = await listen(server);
+  const html = await (await fetch(`${await listen(server)}/`)).text();
+  const visibleText = html.replace(/<script[\s\S]*?<\/script>/giu, '').replace(/<style[\s\S]*?<\/style>/giu, '').replace(/<[^>]+>/gu, ' ');
 
-  const html = await (await fetch(`${baseUrl}/`)).text();
-  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
-  assert.doesNotMatch(html, /<style\b/i);
+  assert.match(visibleText, /LinkedIn 实时采集/);
+  assert.match(visibleText, /等待采集任务/);
+  assert.doesNotMatch(visibleText, /synthetic|fixture|mock|local read|board|truth boundary|模拟|演示/iu);
+});
+
+test('页面在严格内容策略下继续使用外部脚本和样式', async (t) => {
+  const server = createBoardServer();
+  t.after(() => server.close());
+  const html = await (await fetch(`${await listen(server)}/`)).text();
+  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/iu);
+  assert.doesNotMatch(html, /<style\b/iu);
   assert.match(html, /<script type="module" src="\/app\.js"><\/script>/);
   assert.match(html, /<link rel="stylesheet" href="\/styles\.css">/);
 });
+

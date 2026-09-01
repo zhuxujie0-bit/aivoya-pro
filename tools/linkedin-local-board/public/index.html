@@ -4,111 +4,86 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="独立 localhost LinkedIn 只读任务看板">
-  <title>LinkedIn Local Board · Read-only Ops</title>
+  <meta name="description" content="LinkedIn 实时采集监控台">
+  <title>LinkedIn 实时采集</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳到主要内容</a>
 
-  <header class="masthead">
-    <div class="masthead__identity">
-      <span class="eyebrow">LOCAL READ-ONLY OPERATIONS</span>
-      <h1>LINKEDIN <span>/ BOARD</span></h1>
-      <p>独立快照观察面板 <b>·</b> 无发送 <b>·</b> 无抓取</p>
+  <header class="topbar">
+    <div>
+      <p class="context">AI 浏览器采集监控</p>
+      <h1>LinkedIn 实时采集</h1>
     </div>
-    <div class="masthead__telemetry" aria-label="看板同步状态">
-      <span class="index-mark" aria-hidden="true">IDX—3377</span>
-      <div id="poll-status" class="poll-status" role="status" aria-live="polite">
-        <span class="poll-status__dot" aria-hidden="true"></span>
-        <span class="poll-status__text">正在读取本地快照</span>
-      </div>
-      <time id="snapshot-time">快照时间 —</time>
+    <div id="poll-status" class="sync-state" role="status" aria-live="polite">
+      <span class="sync-dot" aria-hidden="true"></span>
+      <span class="poll-status__text">正在连接本地状态</span>
     </div>
   </header>
 
-  <section id="truth-banner" class="truth-banner" aria-labelledby="truth-title">
-    <div class="truth-banner__flag" aria-hidden="true">!</div>
-    <div>
-      <p class="truth-banner__kicker">TRUTH BOUNDARY</p>
-      <h2 id="truth-title">正在确认真实性边界</h2>
-      <p>页面尚未取得本地状态；任何空白都不能解释为 FALSE。</p>
-    </div>
-  </section>
-
-  <main id="main-content" class="board-grid">
-    <section class="panel panel--milestones" style="--order: 1" aria-labelledby="milestones-title">
-      <header class="panel__header">
+  <main id="main-content">
+    <section id="collection-overview" class="overview" aria-labelledby="overview-title">
+      <div class="section-heading">
         <div>
-          <span class="panel__index">01</span>
-          <h2 id="milestones-title">建设里程碑</h2>
+          <p class="section-label">当前任务</p>
+          <h2 id="overview-title">等待采集任务</h2>
         </div>
-        <span id="project-updated" class="panel__meta">等待状态</span>
-      </header>
-      <div id="milestone-list" class="milestone-list" aria-live="polite"></div>
+        <span id="job-status" class="status-pill">等待任务</span>
+      </div>
+      <p id="current-action" class="current-action">等待开始</p>
+      <progress id="job-progress" max="100" value="0" aria-label="采集进度"></progress>
+      <div class="progress-meta">
+        <span id="progress-count">0 / 0</span>
+        <span id="progress-percent">0%</span>
+      </div>
+      <div class="summary-grid" aria-label="采集统计">
+        <div><strong id="completed-count">0</strong><span>成功</span></div>
+        <div><strong id="failed-count">0</strong><span>失败</span></div>
+        <div><strong id="human-count">0</strong><span>需人工处理</span></div>
+      </div>
     </section>
 
-    <section class="panel panel--connections" style="--order: 2" aria-labelledby="connections-title">
-      <header class="panel__header">
-        <div>
-          <span class="panel__index">02</span>
-          <h2 id="connections-title">连接状态</h2>
-        </div>
-        <span class="panel__meta">LOCAL ONLY</span>
-      </header>
-      <div id="connection-list" class="connection-list" aria-live="polite"></div>
+    <section id="browser-status" class="browser-card" aria-labelledby="browser-title">
+      <div class="browser-icon" aria-hidden="true">●</div>
+      <div>
+        <p class="section-label">浏览器状态</p>
+        <h2 id="browser-title">等待登录</h2>
+        <p id="ai-status">等待任务</p>
+      </div>
+      <span id="human-alert" class="human-alert" hidden>请人工处理</span>
     </section>
 
-    <section class="panel panel--stats" style="--order: 3" aria-labelledby="stats-title">
-      <header class="panel__header panel__header--compact">
+    <section class="field-section" aria-labelledby="field-title">
+      <div class="section-heading compact">
         <div>
-          <span class="panel__index">03</span>
-          <h2 id="stats-title">任务统计</h2>
+          <p class="section-label">当前联系人</p>
+          <h2 id="field-title">可入库字段</h2>
         </div>
-        <span class="panel__meta">由任务列表即时推导</span>
-      </header>
-      <div id="task-stats" class="stat-row" aria-live="polite"></div>
+        <span class="field-note">只显示已接通字段</span>
+      </div>
+      <div id="field-list" class="field-list" aria-live="polite"></div>
     </section>
 
-    <section class="panel panel--tasks" style="--order: 4" aria-labelledby="tasks-title">
-      <header class="panel__header">
+    <section class="recent-section" aria-labelledby="recent-title">
+      <div class="section-heading compact">
         <div>
-          <span class="panel__index">04</span>
-          <h2 id="tasks-title">实时任务列表</h2>
+          <p class="section-label">本次任务</p>
+          <h2 id="recent-title">最近结果</h2>
         </div>
-        <span class="panel__meta">每秒读取快照</span>
-      </header>
-      <div id="task-list" class="task-table-wrap" aria-live="polite"></div>
-    </section>
-
-    <section class="panel panel--detail" style="--order: 5" aria-labelledby="detail-title">
-      <header class="panel__header">
-        <div>
-          <span class="panel__index">05</span>
-          <h2 id="detail-title">结果 / 证据</h2>
-        </div>
-        <span class="panel__meta">只读</span>
-      </header>
-      <div id="task-detail" class="task-detail" aria-live="polite"></div>
-    </section>
-
-    <section class="panel panel--events" style="--order: 6" aria-labelledby="events-title">
-      <header class="panel__header">
-        <div>
-          <span class="panel__index">06</span>
-          <h2 id="events-title">最近事件</h2>
-        </div>
-        <span class="panel__meta">快照内固定序列</span>
-      </header>
-      <ol id="event-list" class="event-list" aria-live="polite"></ol>
+      </div>
+      <div id="recent-results" class="recent-results" aria-live="polite">
+        <p class="empty-state">完成采集后，结果会显示在这里。</p>
+      </div>
     </section>
   </main>
 
-  <footer class="footer-note">
-    <span>READ-ONLY SURFACE</span>
-    <p>UNKNOWN ≠ FALSE。PRESENT 仅表达「资料声明当前任职」，不构成独立事实确认。</p>
+  <footer>
+    <p>证据不足不代表否定。密码、Cookie 和验证码不会进入看板数据。</p>
+    <time id="updated-time">尚未同步</time>
   </footer>
 
   <script type="module" src="/app.js"></script>
 </body>
 </html>
+

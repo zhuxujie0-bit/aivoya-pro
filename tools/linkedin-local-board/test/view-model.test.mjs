@@ -1,73 +1,46 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  buildTaskDetails,
-  deriveTaskStats,
-  milestoneSummary,
-} from '../public/view-model.js';
+import { buildFieldRows, buildProgress } from '../public/view-model.js';
 
-const tasks = [
-  { id: '1', status: 'COMPLETED', evidenceIds: ['E-1'] },
-  { id: '2', status: 'RUNNING', evidenceIds: [] },
-  { id: '3', status: 'QUEUED', evidenceIds: [] },
-  { id: '4', status: 'BLOCKED', evidenceIds: [] },
-  { id: '5', status: 'FAILED', evidenceIds: [] },
-  { id: '6', status: 'COMPLETED', evidenceIds: [] },
-];
-
-const evidence = [
-  {
-    id: 'E-1',
-    taskId: '1',
-    kind: 'SYNTHETIC_FIXTURE',
-    reference: 'fixture://e-1',
-    summary: 'Synthetic evidence.',
-  },
-  {
-    id: 'E-2',
-    taskId: 'other',
-    kind: 'SYNTHETIC_FIXTURE',
-    reference: 'fixture://e-2',
-    summary: 'Other evidence.',
-  },
-];
-
-test('task statistics are derived from the task list rather than trusted from a snapshot total', () => {
-  assert.deepEqual(deriveTaskStats(tasks), {
-    total: 6,
-    completed: 2,
-    running: 1,
-    queued: 1,
-    blocked: 1,
+test('采集进度由真实任务计数推导并限制在零到一百', () => {
+  assert.deepEqual(buildProgress({
+    total: 10,
+    completed: 4,
     failed: 1,
+    needsHuman: 1,
+  }), {
+    processed: 6,
+    pending: 4,
+    percent: 60,
   });
+  assert.equal(buildProgress({ total: 0, completed: 0, failed: 0, needsHuman: 0 }).percent, 0);
+  assert.equal(buildProgress({ total: 2, completed: 4, failed: 0, needsHuman: 0 }).percent, 100);
 });
 
-test('task details contain only evidence referenced by the selected task', () => {
-  const detail = buildTaskDetails('1', tasks, evidence);
-  assert.equal(detail.task.id, '1');
-  assert.deepEqual(detail.evidence.map((item) => item.id), ['E-1']);
+test('没有当前联系人时展示六个可入库字段的诚实等待状态', () => {
+  const rows = buildFieldRows(null);
+  assert.deepEqual(rows.map(({ name }) => name), [
+    '联系人姓名',
+    '当前职位',
+    '所属公司',
+    'LinkedIn 主页',
+    '采集来源',
+    '采集时间',
+  ]);
+  assert.ok(rows.every(({ status, value, evidence }) => status === '等待获取' && value === null && evidence === null));
 });
 
-test('missing task selection falls back deterministically to the first task', () => {
-  const detail = buildTaskDetails('does-not-exist', tasks, evidence);
-  assert.equal(detail.task.id, '1');
-});
-
-test('milestone summary uses explicit project progress and status counts', () => {
-  const project = {
-    overallProgress: 75,
-    milestones: [
-      { status: 'COMPLETE' },
-      { status: 'COMPLETE' },
-      { status: 'IN_PROGRESS' },
-      { status: 'NOT_STARTED' },
+test('当前联系人只更新快照已经提供的字段', () => {
+  const rows = buildFieldRows({
+    recordId: 'record-1',
+    fields: [
+      { name: '联系人姓名', status: '已获取', value: '张三', evidence: '个人资料页' },
+      { name: '所属公司', status: '正在获取', value: null, evidence: null },
     ],
-  };
-  assert.deepEqual(milestoneSummary(project), {
-    progress: 75,
-    complete: 2,
-    total: 4,
   });
+  assert.deepEqual(rows[0], { name: '联系人姓名', status: '已获取', value: '张三', evidence: '个人资料页' });
+  assert.deepEqual(rows[1], { name: '当前职位', status: '等待获取', value: null, evidence: null });
+  assert.deepEqual(rows[2], { name: '所属公司', status: '正在获取', value: null, evidence: null });
 });
+

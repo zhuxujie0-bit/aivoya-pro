@@ -1,243 +1,133 @@
 import { createStatePoller } from './poll-state.js';
-import { buildTaskDetails, deriveTaskStats, milestoneSummary } from './view-model.js';
+import { buildFieldRows, buildProgress } from './view-model.js';
 
 const elements = {
   pollStatus: document.querySelector('#poll-status'),
-  snapshotTime: document.querySelector('#snapshot-time'),
-  truthBanner: document.querySelector('#truth-banner'),
-  truthTitle: document.querySelector('#truth-title'),
-  projectUpdated: document.querySelector('#project-updated'),
-  milestones: document.querySelector('#milestone-list'),
-  connections: document.querySelector('#connection-list'),
-  stats: document.querySelector('#task-stats'),
-  tasks: document.querySelector('#task-list'),
-  detail: document.querySelector('#task-detail'),
-  events: document.querySelector('#event-list'),
+  overviewTitle: document.querySelector('#overview-title'),
+  jobStatus: document.querySelector('#job-status'),
+  currentAction: document.querySelector('#current-action'),
+  progress: document.querySelector('#job-progress'),
+  progressCount: document.querySelector('#progress-count'),
+  progressPercent: document.querySelector('#progress-percent'),
+  completedCount: document.querySelector('#completed-count'),
+  failedCount: document.querySelector('#failed-count'),
+  humanCount: document.querySelector('#human-count'),
+  browserTitle: document.querySelector('#browser-title'),
+  aiStatus: document.querySelector('#ai-status'),
+  humanAlert: document.querySelector('#human-alert'),
+  fieldList: document.querySelector('#field-list'),
+  recentResults: document.querySelector('#recent-results'),
+  updatedTime: document.querySelector('#updated-time'),
 };
 
-let selectedTaskId = null;
-let latestState = null;
-
-const statusLabels = {
-  COMPLETE: '已完成',
-  IN_PROGRESS: '进行中',
-  NOT_STARTED: '未开始',
-  READY: '就绪',
-  LIVE_DISABLED: '真实采集未启用',
-  NONE: '无外部连接',
-  COMPLETED: '已完成',
-  RUNNING: '运行中',
-  QUEUED: '排队中',
-  BLOCKED: '已阻断',
-  FAILED: '失败',
-};
-
-const statCards = [
-  ['total', '总任务'],
-  ['completed', '已完成'],
-  ['running', '运行中'],
-  ['queued', '排队中'],
-  ['blocked', '已阻断'],
-  ['failed', '失败'],
-];
-
-function node(tag, className, text) {
-  const value = document.createElement(tag);
-  if (className) value.className = className;
-  if (text !== undefined) value.textContent = text;
-  return value;
+function createNode(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
 }
 
 function replace(container, ...children) {
   container.replaceChildren(...children.filter(Boolean));
 }
 
-function badge(status) {
-  return node('span', `status status--${String(status).toLowerCase().replaceAll('_', '-')}`, statusLabels[status] ?? status);
-}
-
 function formatTime(value) {
   const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
+  if (Number.isNaN(parsed.getTime())) return '时间未知';
   return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
   }).format(parsed);
 }
 
-function renderTruth(state) {
-  const { runtime, truth } = state;
-  elements.truthBanner.classList.toggle('truth-banner--safe', runtime.liveAccess === 'LIVE_DISABLED');
-  elements.truthTitle.textContent = `${runtime.sourceMode} · ${runtime.liveAccess}`;
-  const message = node('p', '', `${truth.networkBoundary} ${truth.unknownMeaning}；${truth.presentMeaning}。`);
-  elements.truthTitle.nextElementSibling?.replaceWith(message);
-  elements.snapshotTime.textContent = `快照 ${formatTime(runtime.generatedAt)}`;
-}
-
-function renderMilestones(project) {
-  const summary = milestoneSummary(project);
-  elements.projectUpdated.textContent = `${summary.complete}/${summary.total} 项完成 · 更新 ${formatTime(project.updatedAt)}`;
-  const fragment = document.createDocumentFragment();
-  project.milestones.forEach((milestone, index) => {
-    const card = node('article', 'milestone');
-    const top = node('div', 'milestone__top');
-    const number = node('span', 'milestone__number', String(index + 1).padStart(2, '0'));
-    const title = node('h3', '', milestone.title);
-    top.append(number, title, badge(milestone.status));
-    const track = node('div', 'progress-track');
-    const bar = node('span', 'progress-bar');
-    bar.style.width = `${milestone.progress}%`;
-    track.append(bar);
-    card.append(top, node('p', 'milestone__note', milestone.note), track);
-    fragment.append(card);
-  });
-  replace(elements.milestones, fragment);
-}
-
-function renderConnections(connections) {
-  replace(elements.connections, ...connections.map((connection) => {
-    const row = node('article', 'connection');
-    const heading = node('div', 'connection__heading');
-    heading.append(node('strong', '', connection.label), badge(connection.status));
-    row.append(heading, node('p', '', connection.detail));
+function renderFields(currentRecord) {
+  replace(elements.fieldList, ...buildFieldRows(currentRecord).map((field) => {
+    const row = createNode('article', 'field-row');
+    const content = createNode('div', 'field-content');
+    content.append(
+      createNode('span', 'field-name', field.name),
+      createNode('strong', field.value ? '' : 'muted', field.value ?? '尚未获取'),
+    );
+    const meta = createNode('div', 'field-meta');
+    meta.append(
+      createNode('span', `field-status field-status--${statusClass(field.status)}`, field.status),
+      field.evidence ? createNode('small', '', field.evidence) : null,
+    );
+    row.append(content, meta);
     return row;
   }));
 }
 
-function renderStats(tasks) {
-  const stats = deriveTaskStats(tasks);
-  replace(elements.stats, ...statCards.map(([key, label]) => {
-    const card = node('div', `stat stat--${key}`);
-    card.append(node('strong', '', String(stats[key])), node('span', '', label));
-    return card;
+function renderRecent(results) {
+  if (results.length === 0) {
+    replace(elements.recentResults, createNode('p', 'empty-state', '完成采集后，结果会显示在这里。'));
+    return;
+  }
+  replace(elements.recentResults, ...results.slice(0, 8).map((result) => {
+    const row = createNode('article', 'result-row');
+    const content = createNode('div');
+    content.append(
+      createNode('strong', '', result.name ?? '未命名联系人'),
+      createNode('span', '', result.company ?? '公司尚未获取'),
+    );
+    row.append(content, createNode('span', 'result-status', result.status ?? '状态未知'));
+    return row;
   }));
 }
 
-function renderTasks(tasks) {
-  if (!tasks.length) {
-    replace(elements.tasks, node('p', 'empty-state', '当前快照没有任务。空列表不代表验证失败。'));
-    return;
-  }
-  if (!tasks.some((task) => task.id === selectedTaskId)) selectedTaskId = tasks[0].id;
-
-  const table = node('table', 'task-table');
-  const head = node('thead');
-  const headerRow = node('tr');
-  ['编号', '任务', '目标', '阶段', '状态', '任职声明'].forEach((label) => headerRow.append(node('th', '', label)));
-  head.append(headerRow);
-  const body = node('tbody');
-  tasks.forEach((task) => {
-    const row = node('tr', task.id === selectedTaskId ? 'selected' : '');
-    row.tabIndex = 0;
-    row.setAttribute('role', 'button');
-    row.setAttribute('aria-label', `查看 ${task.title} 的证据`);
-    const select = () => {
-      selectedTaskId = task.id;
-      renderTasks(tasks);
-      renderDetails(latestState.runtime.tasks, latestState.runtime.evidence);
-    };
-    row.addEventListener('click', select);
-    row.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        select();
-      }
-    });
-    [
-      node('code', '', task.id),
-      node('strong', '', task.title),
-      node('span', '', task.target),
-      node('span', '', task.stage),
-      badge(task.status),
-      node('span', task.employmentClaim?.state === 'UNKNOWN' ? 'claim claim--unknown' : 'claim', task.employmentClaim?.display ?? '—'),
-    ].forEach((content) => {
-      const cell = node('td');
-      cell.append(content);
-      row.append(cell);
-    });
-    body.append(row);
-  });
-  table.append(head, body);
-  replace(elements.tasks, table);
-}
-
-function renderDetails(tasks, evidence) {
-  const details = buildTaskDetails(selectedTaskId, tasks, evidence);
-  if (!details.task) {
-    replace(elements.detail, node('p', 'empty-state', '选择任务后显示证据。'));
-    return;
-  }
-  const task = details.task;
-  const header = node('div', 'detail-head');
-  const titleBlock = node('div');
-  titleBlock.append(node('span', 'eyebrow', task.id), node('h3', '', task.title));
-  header.append(titleBlock, badge(task.status));
-
-  const summary = node('div', 'detail-summary');
-  summary.append(
-    labelledValue('目标', task.target),
-    labelledValue('当前阶段', task.stage),
-    labelledValue('证据结论', task.result.confidence),
-    labelledValue('任职语义', task.employmentClaim?.display ?? '未提供'),
-  );
-
-  const explanation = node('p', 'detail-explanation', task.result.summary);
-  const evidenceTitle = node('h4', '', `证据引用（${details.evidence.length}）`);
-  const evidenceList = node('div', 'evidence-list');
-  if (!details.evidence.length) {
-    evidenceList.append(node('p', 'empty-state', '该任务没有证据引用。'));
-  } else {
-    details.evidence.forEach((item) => {
-      const card = node('article', 'evidence-card');
-      const top = node('div', 'evidence-card__top');
-      top.append(node('span', 'evidence-kind', item.kind), node('code', '', item.id));
-      card.append(top, node('p', '', item.summary), node('small', '', item.reference));
-      evidenceList.append(card);
-    });
-  }
-  replace(elements.detail, header, summary, explanation, evidenceTitle, evidenceList);
-}
-
-function labelledValue(label, value) {
-  const block = node('div', 'labelled-value');
-  block.append(node('span', '', label), node('strong', '', value));
-  return block;
-}
-
-function renderEvents(events) {
-  replace(elements.events, ...events.map((event) => {
-    const item = node('li', `event event--${event.level.toLowerCase()}`);
-    item.append(node('time', '', formatTime(event.at)), node('span', 'event__level', event.level), node('p', '', event.message));
-    return item;
-  }));
+function statusClass(status) {
+  return {
+    '已获取': 'done',
+    '正在获取': 'active',
+    '未获取': 'missing',
+    '需要人工处理': 'human',
+  }[status] ?? 'waiting';
 }
 
 function render(state) {
-  latestState = state;
-  renderTruth(state);
-  renderMilestones(state.project);
-  renderConnections(state.runtime.connections);
-  renderStats(state.runtime.tasks);
-  renderTasks(state.runtime.tasks);
-  renderDetails(state.runtime.tasks, state.runtime.evidence);
-  renderEvents(state.runtime.events);
-  setPollStatus('ok', '本地快照已同步');
+  const { runtime } = state;
+  const progress = buildProgress(runtime.job);
+  elements.overviewTitle.textContent = runtime.job.currentName ?? '等待采集任务';
+  elements.jobStatus.textContent = runtime.job.status;
+  elements.currentAction.textContent = runtime.job.currentAction;
+  elements.progress.value = progress.percent;
+  elements.progressCount.textContent = `${progress.processed} / ${runtime.job.total}`;
+  elements.progressPercent.textContent = `${progress.percent}%`;
+  elements.completedCount.textContent = String(runtime.job.completed);
+  elements.failedCount.textContent = String(runtime.job.failed);
+  elements.humanCount.textContent = String(runtime.job.needsHuman);
+  elements.browserTitle.textContent = runtime.browser.status;
+  elements.aiStatus.textContent = runtime.browser.aiStatus;
+  elements.humanAlert.hidden = !runtime.browser.needsHuman;
+  elements.updatedTime.textContent = `更新于 ${formatTime(runtime.updatedAt)}`;
+  renderFields(runtime.currentRecord);
+  renderRecent(runtime.recentResults);
+  setPollStatus('ok', '状态已同步');
 }
 
 function setPollStatus(kind, text) {
-  elements.pollStatus.className = `poll-status poll-status--${kind}`;
+  elements.pollStatus.className = `sync-state sync-state--${kind}`;
   const label = elements.pollStatus.querySelector('.poll-status__text');
   if (label) label.textContent = text;
 }
 
 const poller = createStatePoller({
   fetchState: async () => {
-    const response = await fetch('/api/state', { cache: 'no-store', headers: { Accept: 'application/json' } });
-    if (!response.ok) throw new Error(`STATE_HTTP_${response.status}`);
+    const response = await fetch('/api/state', {
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    if (!response.ok) throw new Error(`状态读取失败：${response.status}`);
     return response.json();
   },
   onState: render,
-  onError: () => setPollStatus('error', '快照读取失败，仍会继续重试'),
+  onError: () => setPollStatus('error', '状态读取失败，正在重试'),
 });
 
 window.addEventListener('beforeunload', () => poller.stop(), { once: true });
 void poller.start();
+
