@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +8,7 @@ import test from 'node:test'
 
 import {
   buildWorkerRuntimeDiagnosis,
+  buildSharedProviderConfigDiagnosis,
   collectWorkerRuntimeDiagnosis,
   parseWorkerProcessEnvironment,
   parseDatabaseRole,
@@ -252,12 +253,63 @@ test('CLI uses systemctl quietly and redacts every source value from stdout', ()
   assert.equal(result.stderr, '')
 })
 
-test('shared-provider-config CLI reports fixed booleans without systemctl, proc, or source values', () => {
+test('shared-provider-config loads the fixed dotenv path through an injectable non-shell loader', () => {
+  const env = {}
+  const fixtureDirectory = mkdtempSync(join(tmpdir(), 'aivoya-provider-dotenv-'))
+  const marker = join(fixtureDirectory, 'command-substitution-marker')
+  const fixturePath = join(fixtureDirectory, '.env')
+  writeFileSync(fixturePath, [
+    'CONTENT_ASSET_REQUIRE_PROVIDER="YES"',
+    `OPENAI_API_KEY='$(touch ${marker})'`,
+    'PRODUCT_VISION_API_KEY="quoted-vision-key"',
+    "PRODUCT_VISION_MODEL='quoted-vision-model'",
+  ].join('\n'))
+  const providerEnvNames = [
+    'CONTENT_ASSET_REQUIRE_PROVIDER',
+    'OPENAI_API_KEY',
+    'PRODUCT_VISION_API_KEY',
+    'PRODUCT_VISION_MODEL',
+  ]
+  const originalProcessEnv = Object.fromEntries(
+    providerEnvNames.map((name) => [name, process.env[name]]),
+  )
+  for (const name of providerEnvNames) delete process.env[name]
+  let loadedPath
+  let diagnosis
+  try {
+    diagnosis = buildSharedProviderConfigDiagnosis({
+      env,
+      loadEnvFile(path, targetEnv) {
+        loadedPath = path
+        process.loadEnvFile(fixturePath)
+        for (const name of providerEnvNames) targetEnv[name] = process.env[name]
+      },
+    })
+  } finally {
+    for (const name of providerEnvNames) {
+      if (originalProcessEnv[name] === undefined) delete process.env[name]
+      else process.env[name] = originalProcessEnv[name]
+    }
+  }
+
+  assert.equal(loadedPath, '/opt/aivoya/shared/.env')
+  assert.deepEqual(diagnosis, {
+    source: 'shared-provider-config',
+    contentAssetRequireProvider: true,
+    openAiKeyConfigured: true,
+    productVisionKeyConfigured: true,
+    productVisionModelConfigured: true,
+  })
+  assert.equal(env.OPENAI_API_KEY, `$(touch ${marker})`)
+  assert.equal(env.PRODUCT_VISION_API_KEY, 'quoted-vision-key')
+  assert.equal(existsSync(marker), false)
+})
+
+test('shared-provider-config CLI fails closed on a missing fixed dotenv file without exposing errors or values', () => {
   const result = spawnSync(process.execPath, [script, '--shared-provider-config'], {
     encoding: 'utf8',
     env: {
       ...process.env,
-      CONTENT_ASSET_REQUIRE_PROVIDER: 'YES',
       OPENAI_API_KEY: 'secret-openai-key',
       PRODUCT_VISION_API_KEY: 'secret-vision-key',
       PRODUCT_VISION_MODEL: 'secret-vision-model',
@@ -265,16 +317,10 @@ test('shared-provider-config CLI reports fixed booleans without systemctl, proc,
     },
   })
 
-  assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(JSON.parse(result.stdout), {
-    source: 'shared-provider-config',
-    contentAssetRequireProvider: true,
-    openAiKeyConfigured: true,
-    productVisionKeyConfigured: true,
-    productVisionModelConfigured: true,
-  })
-  assert.doesNotMatch(result.stdout, /secret-openai-key|secret-vision-key|secret-vision-model|secret-provider\.example/u)
-  assert.equal(result.stderr, '')
+  assert.equal(result.status, 1)
+  assert.equal(result.stdout, '')
+  assert.equal(result.stderr, 'shared-provider-config unavailable\n')
+  assert.doesNotMatch(result.stderr, /secret-openai-key|secret-vision-key|secret-vision-model|secret-provider\.example/u)
 })
 
 test('service failure keeps probes false while absent worker roles use the effective default', () => {

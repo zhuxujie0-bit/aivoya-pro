@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 
 const WORKER_ROLE_NAMES = ['processors', 'outbox', 'reconciler']
+export const SHARED_PROVIDER_CONFIG_PATH = '/opt/aivoya/shared/.env'
 const WORKER_ENV_NAMES = [
   'DATABASE_URL',
   'WORKER_ROLES',
@@ -22,6 +23,11 @@ function parseStringBoolTruthy(value) {
 
 function isConfigured(value) {
   return typeof value === 'string' && value.trim().length > 0
+}
+
+function defaultLoadEnvFile(path) {
+  if (typeof process.loadEnvFile !== 'function') throw new Error('dotenv loader unavailable')
+  process.loadEnvFile(path)
 }
 
 export function parseDatabaseRole(value) {
@@ -61,7 +67,8 @@ export function buildWorkerRuntimeDiagnosis({ serviceActive, env = process.env }
   }
 }
 
-export function buildSharedProviderConfigDiagnosis(env = process.env) {
+export function buildSharedProviderConfigDiagnosis({ env = process.env, loadEnvFile = defaultLoadEnvFile } = {}) {
+  loadEnvFile(SHARED_PROVIDER_CONFIG_PATH, env)
   const diagnosis = buildWorkerRuntimeDiagnosis({ serviceActive: false, env })
   return {
     source: 'shared-provider-config',
@@ -130,9 +137,18 @@ export function collectWorkerRuntimeDiagnosis({
 }
 
 export function main() {
-  const diagnosis = process.argv[2] === '--shared-provider-config'
-    ? buildSharedProviderConfigDiagnosis()
-    : collectWorkerRuntimeDiagnosis()
+  let diagnosis
+  if (process.argv[2] === '--shared-provider-config') {
+    try {
+      diagnosis = buildSharedProviderConfigDiagnosis()
+    } catch {
+      process.stderr.write('shared-provider-config unavailable\n')
+      process.exitCode = 1
+      return
+    }
+  } else {
+    diagnosis = collectWorkerRuntimeDiagnosis()
+  }
   process.stdout.write(`${JSON.stringify(diagnosis)}\n`)
 }
 
