@@ -215,6 +215,14 @@ test('target URL comparison ignores credentials and fragments but includes effec
     parseWorkerTargetUrl('redis://:active@redis.invalid/0', 'redis://:shared@redis.invalid:6379/0'),
     true,
   )
+  assert.equal(
+    parseWorkerTargetUrl('redis://redis.invalid/0?a=b%26c=d', 'redis://redis.invalid/0?a=b&c=d'),
+    false,
+  )
+  assert.equal(
+    parseWorkerTargetUrl('redis://redis.invalid/0?tag=a&tag=b', 'redis://redis.invalid/0?tag=b&tag=a'),
+    true,
+  )
   for (const [active, shared] of [
     ['postgresql://worker@db-a.invalid/aivoya', 'postgresql://worker@db-b.invalid/aivoya'],
     ['postgresql://worker@db.invalid/aivoya?sslmode=require', 'postgresql://worker@db.invalid/aivoya?sslmode=disable'],
@@ -246,9 +254,15 @@ test('canonical worker command matching accepts only node dist/main.js or npm st
   assert.equal(parseCanonicalWorkerCommand('node\0/opt/aivoya/current/apps/worker/dist/main.js\0'), true)
   assert.equal(parseCanonicalWorkerCommand('/usr/bin/npm\0start\0--workspace\0@aivoya/worker\0'), true)
   assert.equal(parseCanonicalWorkerCommand('npm\0start\0--workspace=@aivoya/worker\0'), true)
+  assert.equal(parseCanonicalWorkerCommand('npm\0run\0start\0--workspace\0@aivoya/worker\0'), true)
+  assert.equal(parseCanonicalWorkerCommand('npm\0run\0start\0--workspace=@aivoya/worker\0'), true)
+  assert.equal(parseCanonicalWorkerCommand('node\0/usr/local/lib/node_modules/npm/bin/npm-cli.js\0start\0--workspace\0@aivoya/worker\0'), true)
+  assert.equal(parseCanonicalWorkerCommand('node\0/usr/local/lib/node_modules/npm/bin/npm-cli.js\0run\0start\0--workspace=@aivoya/worker\0'), true)
   assert.equal(parseCanonicalWorkerCommand('node\0src/main.ts\0'), false)
   assert.equal(parseCanonicalWorkerCommand('npm\0run\0dev\0--workspace\0@aivoya/worker\0'), false)
   assert.equal(parseCanonicalWorkerCommand('npm\0start\0--workspace\0@aivoya/api\0'), false)
+  assert.equal(parseCanonicalWorkerCommand('node\0/usr/local/lib/node_modules/npm/bin/npm-cli.js\0run\0dev\0--workspace\0@aivoya/worker\0'), false)
+  assert.equal(parseCanonicalWorkerCommand('npm\0run\0start\0--workspace\0@aivoya/worker\0extra\0'), false)
   assert.equal(parseCanonicalWorkerCommand(''), false)
 })
 

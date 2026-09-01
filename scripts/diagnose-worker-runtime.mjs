@@ -81,9 +81,13 @@ function canonicalTargetUrl(value) {
       .sort(([leftKey, leftValue], [rightKey, rightValue]) => (
         leftKey.localeCompare(rightKey) || leftValue.localeCompare(rightValue)
       ))
-      .map(([key, entryValue]) => `${key}=${entryValue}`)
-      .join('&')
-    return [url.protocol, url.hostname.toLowerCase(), effectivePort, url.pathname, query].join('\u0001')
+    return JSON.stringify([
+      url.protocol,
+      url.hostname.toLowerCase(),
+      effectivePort,
+      url.pathname,
+      query,
+    ])
   } catch {
     return null
   }
@@ -95,6 +99,12 @@ export function parseWorkerTargetUrl(activeValue, sharedValue) {
   return active !== null && shared !== null && active === shared
 }
 
+function hasWorkerWorkspaceArgs(args, index) {
+  return (args.length === index + 2 && args[index] === '--workspace'
+    && args[index + 1] === '@aivoya/worker')
+    || (args.length === index + 1 && args[index] === '--workspace=@aivoya/worker')
+}
+
 export function parseCanonicalWorkerCommand(value) {
   const source = Buffer.isBuffer(value) ? value.toString('utf8') : String(value ?? '')
   const args = source.endsWith('\0') ? source.slice(0, -1).split('\0') : source.split('\0')
@@ -103,14 +113,15 @@ export function parseCanonicalWorkerCommand(value) {
 
   const executable = basename(args[0])
   if (executable === 'node') {
-    return args.length === 2
-      && (args[1] === 'dist/main.js' || args[1].endsWith('/apps/worker/dist/main.js'))
+    if (args.length === 2
+      && (args[1] === 'dist/main.js' || args[1].endsWith('/apps/worker/dist/main.js'))) return true
+    if (args[1] !== 'npm-cli.js' && !args[1].endsWith('/npm-cli.js')) return false
+    return (args[2] === 'start' && hasWorkerWorkspaceArgs(args, 3))
+      || (args[2] === 'run' && args[3] === 'start' && hasWorkerWorkspaceArgs(args, 4))
   }
   if (executable !== 'npm') return false
-  return (args.length === 4 && args[1] === 'start'
-    && args[2] === '--workspace' && args[3] === '@aivoya/worker')
-    || (args.length === 3 && args[1] === 'start'
-      && args[2] === '--workspace=@aivoya/worker')
+  return (args[1] === 'start' && hasWorkerWorkspaceArgs(args, 2))
+    || (args[1] === 'run' && args[2] === 'start' && hasWorkerWorkspaceArgs(args, 3))
 }
 
 export function buildWorkerRuntimeDiagnosis({ serviceActive, env = process.env }) {
