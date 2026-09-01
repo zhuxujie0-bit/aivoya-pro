@@ -66,6 +66,8 @@ export async function checkStableWorkerRuntime({
   const failedChecks = [...new Set([...firstResult.failedChecks, ...secondResult.failedChecks])]
   if (!Number.isSafeInteger(first?.systemd?.nRestarts)
     || first.systemd.nRestarts < 0
+    || first.systemd.nRestarts !== 0
+    || second?.systemd?.nRestarts !== 0
     || first.systemd.nRestarts !== second?.systemd?.nRestarts) {
     failedChecks.push('systemdRestartCountStable')
   }

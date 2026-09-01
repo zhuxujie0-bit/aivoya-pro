@@ -99,6 +99,12 @@ test('runtime health rejects restart-count growth, start-limit, nonzero exit, an
       failed: 'systemdRestartCountStable',
     },
     {
+      name: 'nonzero stable restart count',
+      first: { systemd: { ...readyDiagnosis().systemd, nRestarts: 1 } },
+      second: { systemd: { ...readyDiagnosis().systemd, nRestarts: 1 } },
+      failed: 'systemdRestartCountStable',
+    },
+    {
       name: 'start-limit result',
       first: { systemd: { ...readyDiagnosis().systemd, result: 'start-limit-hit' } },
       failed: 'systemdResult',
@@ -176,6 +182,10 @@ test('worker drop-in pins identity, restart policy, and bounded restart delay', 
   assert.match(source, /^Restart=on-failure$/mu)
   assert.match(source, /^RestartSec=5s$/mu)
   assert.match(source, /^Environment="PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin"$/mu)
+})
+
+test('launcher uses an absolute bash interpreter before fixed PATH setup', () => {
+  assert.match(readFileSync(launcher, 'utf8'), /^#!\/bin\/bash$/mu)
 })
 
 test('production launcher does not source the root-owned shared dotenv file', () => {

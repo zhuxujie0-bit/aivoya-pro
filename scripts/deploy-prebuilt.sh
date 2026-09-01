@@ -195,6 +195,7 @@ atomic_link "$WEBSITE_RELEASE" "$WEBSITE_CURRENT"
 install -d -m 755 "$(dirname "$WORKER_DROPIN")"
 install -m 644 "$BACKEND_CURRENT/scripts/systemd/$WORKER_DROPIN_RELATIVE" "$WORKER_DROPIN"
 systemctl daemon-reload
+systemctl reset-failed aivoya-worker.service
 systemctl restart aivoya-web-runtime.service aivoya-api.service
 systemctl start aivoya-worker.service
 

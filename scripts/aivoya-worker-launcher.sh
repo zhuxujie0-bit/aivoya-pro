@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -Eeuo pipefail
 
 # systemd keeps these paths fixed in production. Test-only overrides make the
