@@ -1,10 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
-  ArrowDownRight, ArrowUpRight, Building2, CalendarClock, Clipboard, Database, ExternalLink, Facebook, FileSearch,
-  Globe, Instagram, Lightbulb, Linkedin, Mail, MailCheck, Minus, Music2, Search, Send, ShieldCheck, Ship,
-  Truck, Twitter, Users, Youtube, type LucideIcon,
+  Building2, Clipboard, Database, ExternalLink, Facebook, FileSearch, Globe, Instagram, Lightbulb, Linkedin,
+  Mail, MailCheck, Music2, Search, Send, ShieldCheck, Twitter, Users, Youtube, type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Customer } from '@/data/mock'
@@ -14,8 +13,13 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { cn } from '@/lib/utils'
 import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
-import type { CompanyTradeDetailDto, CompanySocialLinksDto } from '@/lib/search-leads/client'
+import type { CompanyTradeDetailDto, CompanyTradeDetailEnvelopeDto, CompanySocialLinksDto } from '@/lib/search-leads/client'
 import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
+import { ImportYetiCompanyProfile } from './ImportYetiCompanyProfile'
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import {
   approveLinkedInOutreach, createLinkedInOutreach, enrichLinkedInContact, listLinkedInOutreach,
   rejectLinkedInOutreach, saveLinkedInPerson, searchLinkedInPeople, type LinkedInOutreachItemDto,
@@ -31,25 +35,10 @@ const SOCIAL_CHANNELS: ReadonlyArray<{ key: string; label: string; Icon: LucideI
   { key: 'tiktok', label: 'TikTok', Icon: Music2 },
 ]
 
-/** 进口趋势的中文标签与图标 */
-const TREND_META: Record<'increasing' | 'declining' | 'steady', { label: string; Icon: LucideIcon; className: string }> = {
-  increasing: { label: '进口上升', Icon: ArrowUpRight, className: 'bg-success-bg text-success' },
-  declining: { label: '进口下降', Icon: ArrowDownRight, className: 'bg-amber-100 text-amber-700' },
-  steady: { label: '进口平稳', Icon: Minus, className: 'bg-sand-100 text-sand-600' },
-}
-
-function formatShipmentDate(iso: string | undefined): string {
-  if (!iso) return '待确认'
-  const [y, m, d] = iso.split('-')
-  return y && m && d ? `${y}年${Number(m)}月${Number(d)}日` : iso
-}
-
-function formatRecency(months: number | undefined): string {
-  if (months === undefined) return ''
-  if (months <= 1) return '近 1 个月内'
-  if (months < 12) return `${months} 个月前`
-  const years = Math.floor(months / 12)
-  return `约 ${years} 年前`
+function toTradeDetailEnvelope(
+  value: CompanyTradeDetailEnvelopeDto | CompanyTradeDetailDto,
+): CompanyTradeDetailEnvelopeDto {
+  return "profile" in value ? { detail: value } : value
 }
 
 const sectionVariants = {
@@ -69,7 +58,8 @@ interface CompanyDrawerProps {
   dossiers?: Record<string, BuyerDossierViewModel>
   onAddLead?: (id: string) => void | Promise<void>
   onCreateCampaignDraft?: (id: string) => void | Promise<void>
-  loadTradeDetail?: (slug: string) => Promise<CompanyTradeDetailDto | null>
+  loadTradeDetail?: (slug: string) => Promise<CompanyTradeDetailEnvelopeDto | CompanyTradeDetailDto | null>
+  refreshTradeDetail?: (slug: string, idempotencyKey: string) => Promise<CompanyTradeDetailEnvelopeDto | null>
   onEnrichSocials?: (input: { domain: string; name?: string }) => Promise<CompanySocialLinksDto | null>
   /** Optional footer override (receives the customer id); used by the Lead Pool. */
   footer?: (id: string) => ReactNode
@@ -85,6 +75,7 @@ export function CompanyDrawer({
   onAddLead,
   onCreateCampaignDraft,
   loadTradeDetail,
+  refreshTradeDetail,
   footer,
 }: CompanyDrawerProps) {
   const navigate = useNavigate()
@@ -97,8 +88,11 @@ export function CompanyDrawer({
   const [submittedApprovals, setSubmittedApprovals] = useState<Record<string, boolean>>({})
   const [pendingOutreach, setPendingOutreach] = useState<LinkedInOutreachItemDto[]>([])
   const [outreachActionId, setOutreachActionId] = useState<string | null>(null)
-  const [tradeDetail, setTradeDetail] = useState<CompanyTradeDetailDto | null>(null)
+  const [tradeDetail, setTradeDetail] = useState<CompanyTradeDetailEnvelopeDto | null>(null)
   const [tradeDetailState, setTradeDetailState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
+  const [refreshConfirmationOpen, setRefreshConfirmationOpen] = useState(false)
+  const [refreshingTradeDetail, setRefreshingTradeDetail] = useState(false)
+  const refreshIdempotencyKeyRef = useRef<string | null>(null)
   const [enrichedSocials, setEnrichedSocials] = useState<CompanySocialLinksDto | null>(null)
   const [dbSocials, setDbSocials] = useState<CompanySocialLinksDto | null>(null)
   const profile = customer ? profiles[customer.id] : null
@@ -142,7 +136,7 @@ export function CompanyDrawer({
     loadTradeDetail(tradeSlug)
       .then((detail) => {
         if (cancelled) return
-        setTradeDetail(detail)
+        setTradeDetail(detail ? toTradeDetailEnvelope(detail) : null)
         setTradeDetailState(detail ? 'done' : 'error')
       })
       .catch(() => {
@@ -152,6 +146,27 @@ export function CompanyDrawer({
       cancelled = true
     }
   }, [open, tradeSlug, loadTradeDetail])
+
+  const handleRefreshTradeDetail = async () => {
+    if (!tradeSlug || !refreshTradeDetail || refreshIdempotencyKeyRef.current) return
+    const idempotencyKey = `importyeti-refresh-${crypto.randomUUID()}`
+    refreshIdempotencyKeyRef.current = idempotencyKey
+    setRefreshingTradeDetail(true)
+    setRefreshConfirmationOpen(false)
+    try {
+      const detail = await refreshTradeDetail(tradeSlug, idempotencyKey)
+      setTradeDetail(detail)
+      setTradeDetailState(detail ? 'done' : 'error')
+      if (detail) toast.success('ImportYeti 数据已刷新')
+      else toast.error('ImportYeti 数据刷新失败，请稍后重试')
+    } catch {
+      setTradeDetailState('error')
+      toast.error('ImportYeti 数据刷新失败，请稍后重试')
+    } finally {
+      refreshIdempotencyKeyRef.current = null
+      setRefreshingTradeDetail(false)
+    }
+  }
 
   useEffect(() => {
     if (!linkedinContactUrl) {
@@ -283,7 +298,8 @@ export function CompanyDrawer({
   }
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <>
+      <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="flex w-full flex-col gap-0 overflow-hidden bg-sand-50 p-0 sm:max-w-[720px]">
         {customer && profile && (
           <div className="flex-1 overflow-y-auto p-5" data-lenis-prevent>
@@ -409,6 +425,7 @@ export function CompanyDrawer({
                         href={websiteUrl}
                         target="_blank"
                         rel="noreferrer"
+                        aria-label={`访问 ${customer.company} 官网`}
                         className="inline-flex items-center gap-1 rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
                       >
                         {profile.website}
@@ -468,84 +485,39 @@ export function CompanyDrawer({
               </SectionCard>
             </motion.div>
 
-            {/* 2b. 供应链与采购时效（ImportYeti 深度贸易情报，按需拉取） */}
+            {/* 2b. ImportYeti 完整企业档案：打开仅读取缓存；付费刷新必须显式确认。 */}
             {tradeSlug && tradeDetailState !== 'idle' && (
               <motion.div custom={2} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
-                <SectionCard title="供应链与采购时效" description="ImportYeti 海关深度数据 · 打开时按需拉取" contentClassName="p-4">
+                <SectionCard
+                  title="供应链与采购时效"
+                  description="ImportYeti 海关深度数据 · 打开时仅读取缓存"
+                  actions={refreshTradeDetail ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={refreshingTradeDetail}
+                      onClick={() => setRefreshConfirmationOpen(true)}
+                      className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
+                    >
+                      {refreshingTradeDetail ? '刷新中...' : '刷新 ImportYeti 数据'}
+                    </Button>
+                  ) : undefined}
+                  contentClassName="p-4"
+                >
                   {tradeDetailState === 'loading' && (
-                    <p className="text-caption text-sand-500">正在拉取该买家的海关进口明细…</p>
+                    <p className="text-caption text-sand-500">正在读取该买家的缓存海关进口明细…</p>
                   )}
                   {tradeDetailState === 'error' && (
                     <p className="text-caption text-sand-500">暂无更细粒度的海关进口明细。</p>
                   )}
-                  {tradeDetailState === 'done' && tradeDetail && (
-                    <>
-                      <div className="grid gap-3 sm:grid-cols-3">
-                        <div className="rounded-lg border border-sand-200 bg-white p-3">
-                          <div className="flex items-center gap-1.5 text-caption text-sand-500">
-                            <CalendarClock size={13} className="text-pine-600" /> 最近一次进口
-                          </div>
-                          <p className="mt-1 font-display text-[18px] font-bold leading-none text-sand-900">
-                            {formatShipmentDate(tradeDetail.lastShipmentDate)}
-                          </p>
-                          {tradeDetail.monthsSinceLastShipment !== undefined && (
-                            <p className="mt-1 text-[11px] text-sand-500">{formatRecency(tradeDetail.monthsSinceLastShipment)}</p>
-                          )}
-                        </div>
-                        <div className="rounded-lg border border-sand-200 bg-white p-3">
-                          <div className="flex items-center gap-1.5 text-caption text-sand-500">
-                            <Ship size={13} className="text-pine-600" /> 进口趋势
-                          </div>
-                          {tradeDetail.trend ? (
-                            <span className={cn('mt-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption', TREND_META[tradeDetail.trend].className)}>
-                              {(() => { const I = TREND_META[tradeDetail.trend].Icon; return <I size={12} /> })()}
-                              {TREND_META[tradeDetail.trend].label}
-                            </span>
-                          ) : (
-                            <p className="mt-1 text-body-sm text-sand-400">数据不足</p>
-                          )}
-                          {tradeDetail.monthlyTeuRecent !== undefined && (
-                            <p className="mt-1 text-[11px] text-sand-500">近 12 月月均 {tradeDetail.monthlyTeuRecent} TEU</p>
-                          )}
-                        </div>
-                        <div className="rounded-lg border border-sand-200 bg-white p-3">
-                          <div className="flex items-center gap-1.5 text-caption text-sand-500">
-                            <Building2 size={13} className="text-pine-600" /> 进口活跃
-                          </div>
-                          <p className="mt-1 font-display text-[18px] font-bold leading-none text-sand-900">
-                            {tradeDetail.activeYears !== undefined ? `${tradeDetail.activeYears} 年` : '待确认'}
-                          </p>
-                          {tradeDetail.chinaShipmentSharePct !== undefined && (
-                            <p className="mt-1 text-[11px] text-sand-500">中国采购占比 {tradeDetail.chinaShipmentSharePct}%</p>
-                          )}
-                        </div>
-                      </div>
-
-                      {tradeDetail.suppliers && tradeDetail.suppliers.length > 0 && (
-                        <div className="mt-3 rounded-lg border border-sand-200 bg-sand-50 p-3">
-                          <div className="mb-2 flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
-                            <Truck size={14} className="text-pine-700" /> 现有供应商（你的竞争对手）
-                            {tradeDetail.newSupplierSignal && (
-                              <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-700">近期新增供应商</span>
-                            )}
-                          </div>
-                          <ul className="space-y-1.5">
-                            {tradeDetail.suppliers.map((s) => (
-                              <li key={s.name} className="flex items-center justify-between gap-2 text-caption">
-                                <div className="min-w-0">
-                                  <span className="font-medium text-sand-800">{s.name}</span>
-                                  {s.country && <span className="ml-1.5 text-sand-500">· {s.country}</span>}
-                                  {s.isNew && <span className="ml-1.5 rounded bg-amber-100 px-1 text-[10px] text-amber-700">新</span>}
-                                </div>
-                                <span className="shrink-0 text-[11px] text-sand-500">
-                                  {s.shipments12m ? `近12月 ${s.shipments12m} 票` : ''}{s.businessLength ? ` · ${s.businessLength}` : ''}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </>
+                  {tradeDetailState === 'done' && tradeDetail?.detail && (
+                    <ImportYetiCompanyProfile
+                      detail={tradeDetail.detail}
+                      cacheState={tradeDetail.cacheState}
+                      fetchedAt={tradeDetail.fetchedAt}
+                      requestCost={tradeDetail.requestCost}
+                    />
                   )}
                 </SectionCard>
               </motion.div>
@@ -897,6 +869,28 @@ export function CompanyDrawer({
           </div>
         )}
       </SheetContent>
-    </Sheet>
+      </Sheet>
+
+      <AlertDialog open={refreshConfirmationOpen} onOpenChange={setRefreshConfirmationOpen}>
+        <AlertDialogContent className="rounded-xl sm:max-w-[460px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>刷新 ImportYeti 数据？</AlertDialogTitle>
+            <AlertDialogDescription>
+              此操作会消耗 1 个公司档案 credit 并请求最新数据；重新打开已缓存的档案不会消耗 credit。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={refreshingTradeDetail}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={refreshingTradeDetail}
+              onClick={() => void handleRefreshTradeDetail()}
+              className="bg-pine-800 text-white hover:bg-pine-700"
+            >
+              确认消耗 1 credit 并刷新
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   )
 }

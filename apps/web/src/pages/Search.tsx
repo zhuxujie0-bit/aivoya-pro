@@ -14,7 +14,10 @@ import { CompanyDrawer } from '@/components/pages/search/CompanyDrawer'
 import {
   resolveConnectedBuyerApiBaseUrl,
 } from '@/components/pages/search/buyer-connected-workflow'
-import { createSearchLeadJob, createTask3Lead, fetchTask3CompanyTradeDetail, enrichTask3CompanySocials, type CompanyTradeDetailDto, type CompanySocialLinksDto } from '@/lib/search-leads/client'
+import {
+  createSearchLeadJob, createTask3Lead, enrichTask3CompanySocials, fetchTask3CompanyTradeDetail,
+  refreshTask3CompanyTradeDetail, type CompanySocialLinksDto, type CompanyTradeDetailEnvelopeDto,
+} from '@/lib/search-leads/client'
 import { redactProviderNames } from '@/lib/user-facing-provider-labels'
 import {
   task3DisplayResultsToCustomers,
@@ -29,6 +32,7 @@ import {
 type Phase = 'idle' | 'strategy' | 'searching' | 'done'
 
 /** Result rows with a persisted `lead` were auto-materialized by the search API. */
+// eslint-disable-next-line react-refresh/only-export-components -- exported for focused search-result tests.
 export function autoSavedSearchResultIds(rawResults: readonly unknown[], rows: readonly Task3DisplayResult[]): Set<string> {
   return new Set(rows.filter((_, index) => {
     const raw = rawResults[index]
@@ -58,11 +62,24 @@ export default function Search() {
   }), [])
   const task3Primary = task3Search.status === 'done' && task3Search.results.length > 0
 
-  const loadTradeDetail = useCallback(async (slug: string): Promise<CompanyTradeDetailDto | null> => {
+  const loadTradeDetail = useCallback(async (slug: string): Promise<CompanyTradeDetailEnvelopeDto | null> => {
     if (!slug) return null
     try {
       const result = await fetchTask3CompanyTradeDetail(slug, task3ApiConfig)
-      return result.ok && result.detail ? result.detail : null
+      return result.ok && result.detail ? result : null
+    } catch {
+      return null
+    }
+  }, [task3ApiConfig])
+
+  const refreshTradeDetail = useCallback(async (
+    slug: string,
+    idempotencyKey: string,
+  ): Promise<CompanyTradeDetailEnvelopeDto | null> => {
+    if (!slug || !idempotencyKey) return null
+    try {
+      const result = await refreshTask3CompanyTradeDetail(slug, idempotencyKey, task3ApiConfig)
+      return result.ok && result.detail ? result : null
     } catch {
       return null
     }
@@ -366,6 +383,7 @@ export default function Search() {
         onAddLead={addResultToLeadPool}
         onCreateCampaignDraft={createResultCampaignDraft}
         loadTradeDetail={loadTradeDetail}
+        refreshTradeDetail={refreshTradeDetail}
         onEnrichSocials={enrichSocials}
         open={drawerId !== null}
         onOpenChange={(open) => !open && setDrawerId(null)}

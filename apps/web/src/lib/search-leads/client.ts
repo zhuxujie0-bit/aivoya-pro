@@ -21,6 +21,33 @@ export interface Task3SearchLeadJobInput {
   idempotencyKey?: string
 }
 
+export interface V2ShadowDiagnostics {
+  [key: string]: unknown
+  dataMode: "replay" | "live"
+  phase: string
+  providerCounts: Array<{ providerId: string; raw: number; unique: number; rejected: number; enriched: number; failed: number }>
+  tierCounts: Record<string, number>
+  warnings: string[]
+  summary: { legacyResultCount: number; v2ResultCount: number }
+  results?: Array<Record<string, unknown>>
+}
+
+export interface SearchJobProgress {
+  phase: 'analyzing' | 'planning' | 'discovering' | 'verifying' | 'deduplicating' | 'scoring' | 'completed' | 'failed'
+  discovered: number
+  unique: number
+  processed: number
+  target: number
+  estimatedRemainingSeconds: number
+  updatedAt: string
+  providers: Array<{
+    providerId: string
+    status: 'running' | 'completed' | 'failed'
+    raw: number
+    unique: number
+  }>
+}
+
 export interface Task3LeadInput {
   company: string
   website?: string
@@ -69,15 +96,24 @@ export function normalizeTask3ApiBaseUrl(value: string | undefined): string {
   return value?.trim().replace(/\/+$/, "") ?? ""
 }
 
-export async function createSearchLeadJob(
-  input: Task3SearchLeadJobInput,
-  config: Task3ClientConfig = {},
-): Promise<Task3ApiResponse<{ job: unknown; results: unknown[] }>> {
+/** Keeps the browser progress poll keyed to the same idempotent job as the POST. */
+export function createSearchLeadJobRequestIdentity(input: Task3SearchLeadJobInput): { idempotencyKey: string; jobId: string } {
   const idempotencySeed = `${input.query}:${input.location ?? ""}:${input.limit ?? 20}`
   const idempotencyKey = normalizeHeaderIdempotencyKey(
     input.idempotencyKey ?? `task3-search-${stableHash(idempotencySeed)}`,
     "task3-search",
   )
+  return {
+    idempotencyKey,
+    jobId: `search-job-${stableHash(`${input.query}:${idempotencyKey}`)}`,
+  }
+}
+
+export async function createSearchLeadJob(
+  input: Task3SearchLeadJobInput,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ job: unknown; results: unknown[] }>> {
+  const { idempotencyKey } = createSearchLeadJobRequestIdentity(input)
   const { idempotencyKey: _idempotencyKey, ...body } = input
   void _idempotencyKey
   return requestTask3Api("/api/v1/search-jobs", {
@@ -91,6 +127,49 @@ export async function createSearchLeadJob(
       limit: input.limit ?? 20,
     }),
   }, config)
+}
+
+export async function getSearchJobProgress(
+  jobId: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ progress: SearchJobProgress }>> {
+  const response = await requestTask3Api<{ progress?: unknown }>(
+    `/api/v1/search-jobs/${encodeURIComponent(jobId)}/progress`,
+    { method: "GET" },
+    config,
+  )
+  if (!response.ok) return response as Task3ApiResponse<{ progress: SearchJobProgress }>
+  if (!isSearchJobProgress(response.progress)) return malformedTask3Response() as unknown as Task3ApiResponse<{ progress: SearchJobProgress }>
+  return { ok: true, progress: response.progress }
+}
+
+/** Adds persisted search results by their server-owned IDs, preserving exact company identity. */
+export async function addSearchResultsToLeadPool(
+  jobId: string,
+  resultIds: readonly string[],
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ leadIds: string[]; createdCount: number; duplicateCount: number }>> {
+  return requestTask3Api(`/api/v1/search-jobs/${encodeURIComponent(jobId)}/lead-pool`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ resultIds }),
+  }, config)
+}
+
+export async function getV2ShadowDiagnostics(
+  jobId: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<V2ShadowDiagnostics>> {
+  const response = await requestTask3Api<{ data?: unknown }>(`/api/v1/search-jobs/${encodeURIComponent(jobId)}/v2-shadow`, { method: "GET" }, config)
+  if (!response.ok) return response as Task3ApiResponse<V2ShadowDiagnostics>
+  if (!isV2ShadowDiagnostics(response.data)) {
+    return task3ClientError({
+      category: "malformed_provider_response",
+      message: "V2 diagnostics response is malformed.",
+      retryable: false,
+    }) as unknown as Task3ApiResponse<V2ShadowDiagnostics>
+  }
+  return { ok: true, ...response.data }
 }
 
 export async function createTask3Lead(
@@ -262,6 +341,19 @@ export async function fetchTask3CompanyTradeDetail(
   return requestTask3Api(`/api/v1/companies/${encodeURIComponent(slug)}/trade-detail`, { method: "GET" }, config)
 }
 
+/** Explicitly refresh one cached ImportYeti company profile after paid confirmation. */
+export async function refreshTask3CompanyTradeDetail(
+  slug: string,
+  idempotencyKey: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<CompanyTradeDetailEnvelopeDto>> {
+  return requestTask3Api(`/api/v1/companies/${encodeURIComponent(slug)}/trade-detail/refresh`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey },
+    body: JSON.stringify({ confirmPaidRefresh: true }),
+  }, config)
+}
+
 export interface ProviderBalanceDto {
   kind: 'balance'
   unit: 'credits' | 'usd'
@@ -373,6 +465,29 @@ function isManualCustomerSuccess(value: Record<string, unknown>): value is Recor
 
 function isRecordValue(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function isV2ShadowDiagnostics(value: unknown): value is V2ShadowDiagnostics {
+  return isRecordValue(value)
+    && (value.dataMode === "live" || value.dataMode === "replay")
+    && typeof value.phase === "string"
+    && Array.isArray(value.providerCounts)
+    && isRecordValue(value.tierCounts)
+    && Array.isArray(value.warnings)
+    && isRecordValue(value.summary)
+    && typeof value.summary.legacyResultCount === "number"
+    && typeof value.summary.v2ResultCount === "number"
+}
+
+function isSearchJobProgress(value: unknown): value is SearchJobProgress {
+  if (!isRecordValue(value) || !Array.isArray(value.providers)) return false
+  return typeof value.phase === "string"
+    && typeof value.discovered === "number"
+    && typeof value.unique === "number"
+    && typeof value.processed === "number"
+    && typeof value.target === "number"
+    && typeof value.estimatedRemainingSeconds === "number"
+    && typeof value.updatedAt === "string"
 }
 
 function malformedTask3Response(): Task3ApiResponse<{ lead: unknown; duplicate: boolean }> {

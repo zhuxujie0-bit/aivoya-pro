@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, render, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
+import userEvent from "@testing-library/user-event"
 
 import type { Customer } from "@/data/mock"
+import type { CompanyTradeDetailEnvelopeDto } from "@/lib/search-leads/client"
 import type { ResultProfile } from "./data"
 import { CompanyDrawer } from "./CompanyDrawer"
 
@@ -34,6 +36,60 @@ describe("CompanyDrawer", () => {
     expect(link.getAttribute("href")).toBe("https://acmehvacsupply.example")
     expect(link.getAttribute("target")).toBe("_blank")
   })
+
+  it("cache-loads and renders the complete ImportYeti profile when opened", async () => {
+    const loadTradeDetail = vi.fn(async () => tradeDetail)
+
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{ [customer.id]: profile }}
+          loadTradeDetail={loadTradeDetail}
+        />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(loadTradeDetail).toHaveBeenCalledTimes(1))
+    expect(loadTradeDetail).toHaveBeenCalledWith("acme-hvac-supply")
+    expect(await screen.findByRole("article", { name: "ImportYeti 企业档案" })).toBeTruthy()
+    expect(screen.getByText("Acme overseas purchasing address")).toBeTruthy()
+  })
+
+  it("only refreshes after paid-refresh confirmation with one idempotency key", async () => {
+    const user = userEvent.setup()
+    const loadTradeDetail = vi.fn(async () => tradeDetail)
+    const refreshTradeDetail = vi.fn(async () => tradeDetail)
+
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{ [customer.id]: profile }}
+          loadTradeDetail={loadTradeDetail}
+          refreshTradeDetail={refreshTradeDetail}
+        />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(loadTradeDetail).toHaveBeenCalledTimes(1))
+    expect(refreshTradeDetail).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole("button", { name: "刷新 ImportYeti 数据" }))
+    await user.click(screen.getByRole("button", { name: "取消" }))
+    expect(refreshTradeDetail).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole("button", { name: "刷新 ImportYeti 数据" }))
+    await user.click(screen.getByRole("button", { name: "确认消耗 1 credit 并刷新" }))
+
+    await waitFor(() => expect(refreshTradeDetail).toHaveBeenCalledTimes(1))
+    expect(refreshTradeDetail.mock.calls[0]?.[0]).toBe("acme-hvac-supply")
+    expect(refreshTradeDetail.mock.calls[0]?.[1]).toMatch(/^importyeti-refresh-/)
+  })
 })
 
 const customer: Customer = {
@@ -62,4 +118,27 @@ const profile: ResultProfile = {
   signals: [{ date: "证据", text: "Official website discovered." }],
   valuePoint: "产品目录",
   channelAdvice: "先补全联系人再触达",
+  importYetiSlug: "acme-hvac-supply",
+}
+
+const tradeDetail: CompanyTradeDetailEnvelopeDto = {
+  detail: {
+    slug: "acme-hvac-supply",
+    profile: {
+      contacts: {
+        address: "Acme overseas purchasing address",
+        otherWebsites: [],
+        otherAddresses: [],
+      },
+      shipmentSummary: {},
+      hsCodes: [],
+      suppliers: [],
+      tradingPartners: [],
+      logistics: {},
+      additionalFields: {},
+    },
+  },
+  cacheState: "durable_hit",
+  fetchedAt: "2026-09-01T12:00:00.000Z",
+  requestCost: 0,
 }
