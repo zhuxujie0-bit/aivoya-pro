@@ -113,6 +113,7 @@ git commit -m "fix(products): report missing parse entitlement"
 
 ```ts
 type IntegrationContentQuotaInput = Readonly<{
+  tenantId: string
   tenantSlug: string
   requestId: string
   productParseLimit: 1000
@@ -126,8 +127,8 @@ type IntegrationContentQuotaInput = Readonly<{
 ```ts
 type IntegrationContentQuotaResult = Readonly<{
   status: 'PROVISIONED' | 'NOOP'
-  planKey: 'integration-content-test'
-  planVersion: 1
+  planKey: string
+  planVersion: number
   productParsePeriod: string
   productParseLimit: '1000'
   contentAssetPeriod: 'development'
@@ -139,6 +140,7 @@ type IntegrationContentQuotaResult = Readonly<{
 
 Test that parsing accepts only:
 
+- a UUID tenant ID;
 - a lowercase tenant slug matching `^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`;
 - a UUID request ID;
 - exact numeric limits `1000`;
@@ -172,15 +174,18 @@ type OwnerQueryPort = Readonly<{
 
 Tests must prove, in order:
 
-1. the tenant is resolved by exact slug and must be `ACTIVE`;
+1. tenant context is set from the validated UUID before any FORCE-RLS table access; the tenant is then locked by exact ID + slug and must be `ACTIVE`;
 2. entitlement definitions are created or validated as `QUOTA` with units `file` and `job`;
-3. plan `integration-content-test` version `1` is created unpublished, receives exactly the two `1000` entitlements, then is published;
-4. an existing published plan is accepted only when both entitlements and limits match exactly;
-5. no active subscription creates one for this plan; the same active subscription replays; another active plan fails `ACTIVE_SUBSCRIPTION_CONFLICT`;
-6. missing buckets are created for `product.parse/<UTC YYYY-MM>` and `phase0.test.jobs/development`;
-7. exact existing buckets replay; different subscription, limit, used/reserved overflow, or duplicate ambiguity fails closed;
-8. a second identical invocation returns `NOOP` and creates no new rows;
-9. the result and thrown errors contain no database URL or raw query detail.
+3. exactly one existing ACTIVE subscription is required and its current plan key/version is returned without creating, replacing, publishing, or mutating a plan or subscription;
+4. missing integration-only quota buckets are created under that subscription for `product.parse/<UTC YYYY-MM>` and `phase0.test.jobs/development`;
+5. exact existing buckets replay; different subscription, limit, used/reserved overflow, or duplicate ambiguity fails closed;
+6. a second identical invocation returns `NOOP` and creates no new rows;
+7. the result and thrown errors contain no database URL or raw query detail.
+
+Production evidence showed that the canonical demo tenant already has an active plan with lead entitlements and `phase0.test.jobs`. This
+operator command must augment only its quota-bucket enforcement state; it must not replace that plan, create a competing ACTIVE subscription,
+or attempt to mutate published plan entitlements. `product.parse` therefore need not appear in `/api/v1/me`; functional verification is the
+real parse reservation and job, plus the redacted provision result.
 
 - [ ] **Step 5: Run operation tests RED**
 
@@ -193,9 +198,10 @@ Expected: FAIL on the first missing production behavior.
 Follow `preset-account-provisioning.ts`:
 
 - connect with `pg.Client` using only the supplied `DATABASE_DIRECT_URL`;
-- `BEGIN`, `SET LOCAL ROLE aivoya_owner`, and set tenant/request context after resolving the tenant;
-- make all plan/subscription/bucket writes in the same transaction;
-- write one audit row with action `INTEGRATION_CONTENT_QUOTA_PROVISIONED`, system actor ID, tenant resource, plan key/version, periods and limits;
+- `BEGIN`, `SET LOCAL ROLE aivoya_owner`, set tenant/request context from the validated tenant UUID, then lock and validate the exact tenant ID + slug;
+- require exactly one existing ACTIVE subscription and keep its plan/subscription unchanged;
+- make definition/bucket/audit writes in the same transaction;
+- write one audit row with action `INTEGRATION_CONTENT_QUOTA_PROVISIONED`, system actor ID, tenant resource, active plan key/version, periods and limits;
 - `COMMIT` only after complete validation;
 - on any error `ROLLBACK`; translate known states to stable codes and return no raw SQL/connection detail;
 - always close the client.
@@ -253,6 +259,7 @@ git commit -m "feat(database): provision integration content quota"
 **Interfaces:**
 - Adds `workflow_dispatch` inputs:
   - `provision_integration_content_quota` boolean, default `false`;
+  - `content_quota_tenant_id` string, default empty;
   - `content_quota_tenant_slug` string, default empty;
   - `content_quota_request_id` string, default empty.
 - Existing `push main` deployment remains byte-for-byte behaviorally unchanged because provisioning defaults off.
@@ -262,7 +269,7 @@ git commit -m "feat(database): provision integration content quota"
 Assert that:
 
 - provisioning is reachable only for `workflow_dispatch` with the boolean true;
-- true requires the exact integration branch name, a valid tenant slug, and UUID request ID;
+- true requires the exact integration branch name, a UUID tenant ID, a valid tenant slug, and UUID request ID;
 - false rejects non-empty provisioning fields;
 - main push cannot enter provisioning;
 - the remote command consumes compact JSON via stdin and preserves only `DATABASE_DIRECT_URL`;
@@ -284,7 +291,7 @@ Expected: FAIL because the workflow has no provisioning inputs or guarded comman
 
 Inside the existing `Deploy exact commit` shell step:
 
-1. validate dispatch flag, exact branch, slug and UUID before creating SSH material;
+1. validate dispatch flag, exact branch, tenant UUID, slug and request UUID before creating SSH material;
 2. deploy with the existing `deploy-prebuilt.sh` unchanged;
 3. when explicitly enabled, build the fixed-limit JSON payload without credentials;
 4. send payload on stdin to a remote command that sources `/opt/aivoya/shared/.env`, enters `/opt/aivoya/current`, and runs
@@ -369,7 +376,7 @@ the integration successor, and keep #104 Draft.
 
 - [ ] **Step 1: Dispatch exact-SHA production deployment with explicit provisioning enabled**
 
-Use the current production tenant slug and a fresh UUID request ID obtained without printing credentials or session data. Dispatch
+Use the current production tenant UUID + slug and a fresh UUID request ID obtained without printing credentials or session data. Dispatch
 `deploy-production.yml` from the integration ref with provisioning true, then monitor to a terminal conclusion.
 
 - [ ] **Step 2: Verify deployment and quota state**
@@ -380,7 +387,8 @@ Verify independently:
 - GitHub Deployment state is success;
 - `/.release-commit` equals that SHA;
 - `/health/live` and `/health/ready` are 200;
-- authenticated `/api/v1/me` exposes the two expected quota entitlements and exact limits.
+- the redacted provision result reports both exact bucket limits and the existing active plan identity; authenticated `/api/v1/me` keeps its
+  pre-existing entitlement set intact.
 
 - [ ] **Step 3: Start the Kimi network capture and upload the source catalogue**
 

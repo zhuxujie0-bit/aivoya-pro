@@ -19,8 +19,9 @@
 
 PR #95–#103 的目标提交已经是 integration HEAD 的 ancestors，并且 exact integration SHA 已通过
 GitHub `workflow_dispatch` 部署。当前生产故障不是漏 merge：产品资料上传、Product 创建和 ProductFile 关联均成功，
-真正失败点是 `POST /api/v1/products/:productId/files/:fileId/parse`。当前测试租户没有 active subscription 或
-entitlements，`product.parse` quota reserve 抛出 `QUOTA_BUCKET_NOT_FOUND`，并被错误呈现为通用 HTTP 500。
+真正失败点是 `POST /api/v1/products/:productId/files/:fileId/parse`。production 证据确认测试租户已有 active
+subscription，保留 `lead.*` 与 `phase0.test.jobs` 额度，但缺少 `product.parse` 当前月 bucket；quota reserve 抛出
+`QUOTA_BUCKET_NOT_FOUND`，并被错误呈现为通用 HTTP 500。
 
 ## 2. 结果目标
 
@@ -92,18 +93,22 @@ production 只部署候选线的精确 SHA。失败时回退到上一条已验�
 - UI 瞬间出现后消失不算成功，必须核对最终 DOM、网络响应、数据库持久化和刷新后的状态；
 - “上传成功”不等于“解析成功”，“Job accepted”不等于“资产生成成功”。
 
-产品信息闪现后消失的问题优先检查 legacy/demo 状态与 canonical 状态的替换时序、分类映射、`productId` 绑定和空响应
-覆盖；在拿到 production 网络证据前不猜修复点。
+production 网络与浏览器证据已确认“31 条知识闪现后变 0”的来源：同一 canonical UUID 在 localStorage 中保留旧分析，
+页面在 canonical 请求完成前先渲染该旧视图；服务端随后如实返回 0 条持久化 Knowledge 与 READY 文件并覆盖它。修复必须
+阻止旧本地分析抢占 canonical 首屏，且不得把 localStorage 内容冒充已持久化 Knowledge。
 
 ## 6. 第一检查点：quota 与解析入队
 
-当前测试租户采用显式、可审计、幂等的 integration-test entitlement provisioning：
+当前测试租户采用显式、可审计、幂等的 integration-test quota-bucket provisioning：
 
 - `product.parse`：当前 UTC 月 `1000` 次；
 - 当前内容资产工作流实际使用的 `phase0.test.jobs` / `development`：`1000` 次；
-- 创建或验证专用 immutable plan、active subscription 和对应 quota buckets；
+- 从已登录 `/api/v1/me` 获取非敏感 tenant UUID + slug，在 FORCE-RLS owner transaction 中先设置 tenant context，再锁定
+  精确租户；
+- 要求且复用唯一现有 active subscription，保留其 plan、lead entitlements 与 subscription identity；
+- 创建或验证两项 definition/quota buckets，不创建竞争 subscription，不修改 published plan；
 - 不在普通请求路径自动创建额度，不绕过 quota，不把缺配置当成功；
-- tenant 不存在、存在冲突 active subscription、published plan 契约不同或 bucket 状态不一致时 fail closed；
+- tenant 不匹配、active subscription 缺失/歧义或 bucket 状态不一致时 fail closed；
 - `QUOTA_BUCKET_NOT_FOUND` 对外映射为稳定的未开通业务错误，不再泄漏为通用 500；
 - provisioning 与 API 错误表达分别承载为可独立审查、回滚的 commit/PR。
 
