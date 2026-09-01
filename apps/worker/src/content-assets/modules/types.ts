@@ -116,17 +116,60 @@ export interface ContentAssetPipelineModule extends ContentAssetModuleDescriptor
 }
 
 // ---------------------------------------------------------------------------------------------
-// FACTORY_TOUR / DIGITAL_HUMAN (fixture-backed modules)
+// FACTORY_TOUR / DIGITAL_HUMAN (fixed-job modules; live and fixture implementations)
 // ---------------------------------------------------------------------------------------------
 
-/** Raw generated material for a fixture-backed module — mirrors FactoryTourFixtureOutput's
- *  existing shape (apps/worker/src/content-assets/fixed/*.ts) so swapping a module's `generate()`
- *  body for real per-request generation later does not require changing this type. */
+/** Raw generated material for either fixed-job implementation. Provider provenance is present only
+ *  for the live FACTORY_TOUR module; DIGITAL_HUMAN remains an explicit fixture replay. */
 export type ContentAssetFixedGenerationMaterial = Readonly<{
   bytes: Uint8Array
   mimeType: string
   filename: string
-  truthLabel: 'OFFLINE_FIXTURE' | 'MOCK'
+  truthLabel: 'PROVIDER_GENERATED' | 'OFFLINE_FIXTURE' | 'MOCK'
+  provenance?: Readonly<{
+    providerId: 'aivo-public-api'
+    operation: 'storyboard'
+    operationId: string
+    modelId: string
+    profileVersion: 'factory-tour-aivo-storyboard/1'
+    requestFingerprint: string
+    requestKeyHash: string
+    generationParameters: Readonly<{ aspectRatio: '16:9' | '9:16'; duration: 4 | 6 | 8 }>
+  }>
+  media?: Readonly<{
+    durationMs: number
+    width: number
+    height: number
+    codec: string
+  }>
+}>
+
+export type FixedGenerationSourceFile = Readonly<{
+  id: string
+  objectKey: string
+  mimeType: string
+  sha256: string
+}>
+
+export type FixedGenerationProviderOperationCheckpoint = Readonly<{
+  operationId: string
+  requestFingerprint: string
+  requestKeyHash: string
+  profileVersion: string
+}>
+
+export type ContentAssetFixedGenerationInput = Readonly<{
+  tenantId: string
+  productId: string
+  jobId: string
+  generationRecordId: string
+  sourceSigningDate: Date
+  sourceFiles: readonly FixedGenerationSourceFile[]
+  operationCheckpoint: FixedGenerationProviderOperationCheckpoint | null
+  persistProviderOperation(
+    checkpoint: FixedGenerationProviderOperationCheckpoint,
+  ): Promise<FixedGenerationProviderOperationCheckpoint>
+  signal: AbortSignal
 }>
 
 export interface ContentAssetFixedModule extends ContentAssetModuleDescriptor {
@@ -150,7 +193,7 @@ export interface ContentAssetFixedModule extends ContentAssetModuleDescriptor {
    * implementation costs nothing and doesn't have to wrap itself in an async shell.
    */
   generate(
-    input: Readonly<{ tenantId: string; productId: string; signal: AbortSignal }>,
+    input: ContentAssetFixedGenerationInput,
   ): ContentAssetFixedGenerationMaterial | Promise<ContentAssetFixedGenerationMaterial>
 }
 

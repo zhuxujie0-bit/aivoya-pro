@@ -8,7 +8,15 @@ import {
   parseFixedGenerationRequestSnapshot,
   type FixedContentAssetObjectStorePort,
 } from '../content-assets/fixed/index.js'
-import { getFixedContentAssetModule } from '../content-assets/modules/index.js'
+import {
+  AivoFactoryTourModuleError,
+} from '../content-assets/modules/factory-tour/index.js'
+import { AivoStoryboardVideoProviderError } from '../content-assets/modules/factory-tour/aivo-video-provider.js'
+import {
+  getFixedContentAssetModule,
+  type ContentAssetFixedModule,
+  type FixedGenerationProviderOperationCheckpoint,
+} from '../content-assets/modules/index.js'
 import { JobExecutionError } from './job-errors.js'
 import type { FixedContentAssetJobProcessorResult, JobProcessor, ProcessorContext } from './job-processor.js'
 
@@ -18,24 +26,26 @@ type TransactionRunner = typeof withTenantTransaction
 
 export type FixedContentAssetProcessorDependencies = Readonly<{
   objects: FixedContentAssetObjectStorePort
+  moduleFor?: (generationType: 'FACTORY_TOUR' | 'DIGITAL_HUMAN') => ContentAssetFixedModule
   /** Injectable for unit tests (mirrors TextGenerationProcessorDependencies.runTransaction); defaults to the real withTenantTransaction. */
   runTransaction?: TransactionRunner
 }>
 
 /**
- * Processor for content.asset.fixed-generation.v1 (FACTORY_TOUR / DIGITAL_HUMAN). Never calls a
- * paid provider: each module replays deterministic committed bytes labelled OFFLINE_FIXTURE —
- * FACTORY_TOUR its placeholder fixture, DIGITAL_HUMAN the accepted build-v2 cut (see
- * apps/worker/src/content-assets/modules/). After writing the bytes to object storage, this reads
+ * Processor for content.asset.fixed-generation.v1 (FACTORY_TOUR / DIGITAL_HUMAN). Module dispatch
+ * is explicit: production FACTORY_TOUR uses the injected live Aivo module, while DIGITAL_HUMAN
+ * keeps replaying the accepted build-v2 cut. After writing the bytes to object storage, this reads
  * them back and verifies sha256 +
  * byte length before returning, so a corrupted/partial write fails the job instead of producing a
  * result JobRunner would go on to materialize as a ContentAsset.
  */
 export class FixedContentAssetProcessor implements JobProcessor {
   private readonly runTransaction: TransactionRunner
+  private readonly moduleFor: NonNullable<FixedContentAssetProcessorDependencies['moduleFor']>
 
   constructor(private readonly deps: FixedContentAssetProcessorDependencies) {
     this.runTransaction = deps.runTransaction ?? withTenantTransaction
+    this.moduleFor = deps.moduleFor ?? getFixedContentAssetModule
   }
 
   async execute(input: unknown, context: ProcessorContext): Promise<FixedContentAssetJobProcessorResult> {
@@ -49,13 +59,22 @@ export class FixedContentAssetProcessor implements JobProcessor {
           id: parsedInput.generationRecordId,
           backgroundJobId: context.jobId,
         },
-        select: { id: true, requestSnapshot: true },
+        select: {
+          id: true,
+          requestSnapshot: true,
+          startedAt: true,
+          providerKey: true,
+          model: true,
+          providerOperationId: true,
+          providerRequestFingerprint: true,
+          providerRequestKeyHash: true,
+          providerProfileVersion: true,
+        },
       }),
     )
     if (!generation) {
       throw new JobExecutionError('CONTENT_ASSET_GENERATION_NOT_FOUND', 'CONTENT_ASSET_GENERATION_NOT_FOUND', false)
     }
-
     let request
     try {
       request = parseFixedGenerationRequestSnapshot(generation.requestSnapshot)
@@ -66,15 +85,81 @@ export class FixedContentAssetProcessor implements JobProcessor {
       throw error
     }
 
-    // Registry dispatch instead of an if/generationType-branch: the module itself declares its own
-    // artifactKey and generation behavior (still a static fixture today — see the FACTORY_TOUR/
-    // DIGITAL_HUMAN modules under content-assets/modules/), so this processor never has to guess.
-    const module = getFixedContentAssetModule(request.generationType)
-    const output = await module.generate({
-      tenantId: context.tenantId,
-      productId: request.productId,
-      signal: context.signal,
-    })
+    let orderedFiles: readonly Readonly<{ id: string; objectKey: string; mimeType: string; sha256: string }>[] = []
+    let operationCheckpoint: FixedGenerationProviderOperationCheckpoint | null = null
+    if (request.generationType === 'FACTORY_TOUR') {
+      if (!(generation.startedAt instanceof Date) || Number.isNaN(generation.startedAt.getTime())) {
+        throw new JobExecutionError(
+          'CONTENT_ASSET_GENERATION_STATE_INVALID',
+          'CONTENT_ASSET_GENERATION_STATE_INVALID',
+          false,
+        )
+      }
+      const files = await this.runTransaction(
+        { tenantId: context.tenantId, actorId: SYSTEM_ACTOR_ID, requestId: randomUUID() },
+        (tx) => tx.productFile.findMany({
+          where: {
+            tenantId: context.tenantId,
+            productId: request.productId,
+            id: { in: [...request.sourceFileIds] },
+            status: 'PARSED',
+            deletedAt: null,
+          },
+          select: { id: true, objectKey: true, mimeType: true, sha256: true },
+        }),
+      )
+      if (files.length !== request.sourceFileIds.length) {
+        throw new JobExecutionError(
+          'CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE',
+          'CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE',
+          false,
+        )
+      }
+      const fileById = new Map(files.map((file) => [file.id, file]))
+      orderedFiles = request.sourceFileIds.map((fileId) => fileById.get(fileId)!)
+      operationCheckpoint = parseOperationCheckpoint(generation)
+      if (request.truthLabel !== 'PROVIDER_GENERATED'
+        || generation.providerKey !== 'aivo-public-api'
+        || generation.model !== 'factory-tour-aivo-storyboard/1') {
+        throw new JobExecutionError(
+          'CONTENT_ASSET_PROVIDER_OPERATION_INVALID',
+          'CONTENT_ASSET_PROVIDER_OPERATION_INVALID',
+          false,
+        )
+      }
+    }
+
+    const module = this.moduleFor(request.generationType)
+    let output
+    try {
+      output = await module.generate({
+        tenantId: context.tenantId,
+        productId: request.productId,
+        jobId: context.jobId,
+        generationRecordId: generation.id,
+        sourceSigningDate: generation.startedAt ?? new Date(0),
+        sourceFiles: orderedFiles,
+        operationCheckpoint,
+        persistProviderOperation: (checkpoint) => request.generationType === 'FACTORY_TOUR'
+          ? this.persistProviderOperation(context.tenantId, generation.id, checkpoint)
+          : Promise.reject(new JobExecutionError(
+            'CONTENT_ASSET_PROVIDER_OPERATION_INVALID',
+            'CONTENT_ASSET_PROVIDER_OPERATION_INVALID',
+            false,
+          )),
+        signal: context.signal,
+      })
+    } catch (error) {
+      if (error instanceof AivoStoryboardVideoProviderError || error instanceof AivoFactoryTourModuleError) {
+        throw new JobExecutionError(error.code, error.code, error.retryable)
+      }
+      throw error
+    }
+    if (output.truthLabel !== request.truthLabel
+      || (request.generationType === 'FACTORY_TOUR') !== (output.provenance !== undefined)
+      || (request.generationType === 'FACTORY_TOUR') !== (output.media !== undefined)) {
+      throw new JobExecutionError('CONTENT_ASSET_OUTPUT_INVALID', 'CONTENT_ASSET_OUTPUT_INVALID', false)
+    }
     const artifactKey = module.artifactKey
 
     const written = await this.deps.objects.put({
@@ -110,7 +195,92 @@ export class FixedContentAssetProcessor implements JobProcessor {
         sha256: expectedSha256,
         byteSize: String(output.bytes.byteLength),
         filename: output.filename,
+        ...(output.provenance ? { provenance: output.provenance } : {}),
+        ...(output.media ? { media: output.media } : {}),
       },
     }
   }
+
+  private async persistProviderOperation(
+    tenantId: string,
+    generationRecordId: string,
+    checkpoint: FixedGenerationProviderOperationCheckpoint,
+  ): Promise<FixedGenerationProviderOperationCheckpoint> {
+    return this.runTransaction(
+      { tenantId, actorId: SYSTEM_ACTOR_ID, requestId: randomUUID() },
+      async (tx) => {
+        const updated = await tx.generationRecord.updateMany({
+          where: {
+            tenantId,
+            id: generationRecordId,
+            status: 'RUNNING',
+            providerOperationId: null,
+          },
+          data: {
+            providerOperationId: checkpoint.operationId,
+            providerRequestFingerprint: checkpoint.requestFingerprint,
+            providerRequestKeyHash: checkpoint.requestKeyHash,
+            providerProfileVersion: checkpoint.profileVersion,
+          },
+        })
+        if (updated.count === 1) return checkpoint
+        const existing = await tx.generationRecord.findFirst({
+          where: { tenantId, id: generationRecordId, status: 'RUNNING' },
+          select: {
+            providerOperationId: true,
+            providerRequestFingerprint: true,
+            providerRequestKeyHash: true,
+            providerProfileVersion: true,
+          },
+        })
+        const recovered = existing ? parseOperationCheckpoint(existing) : null
+        if (recovered && sameOperationCheckpoint(recovered, checkpoint)) return recovered
+        throw new JobExecutionError(
+          'CONTENT_ASSET_PROVIDER_OPERATION_CONFLICT',
+          'CONTENT_ASSET_PROVIDER_OPERATION_CONFLICT',
+          false,
+        )
+      },
+    )
+  }
+}
+
+function parseOperationCheckpoint(value: Readonly<{
+  providerOperationId: string | null
+  providerRequestFingerprint: string | null
+  providerRequestKeyHash: string | null
+  providerProfileVersion: string | null
+}>): FixedGenerationProviderOperationCheckpoint | null {
+  const fields = [
+    value.providerOperationId,
+    value.providerRequestFingerprint,
+    value.providerRequestKeyHash,
+    value.providerProfileVersion,
+  ]
+  if (fields.every((field) => field === null)) return null
+  if (fields.some((field) => field === null)
+    || !/^[a-f0-9]{64}$/u.test(value.providerRequestFingerprint!)
+    || !/^[a-f0-9]{64}$/u.test(value.providerRequestKeyHash!)) {
+    throw new JobExecutionError(
+      'CONTENT_ASSET_PROVIDER_OPERATION_INVALID',
+      'CONTENT_ASSET_PROVIDER_OPERATION_INVALID',
+      false,
+    )
+  }
+  return {
+    operationId: value.providerOperationId!,
+    requestFingerprint: value.providerRequestFingerprint!,
+    requestKeyHash: value.providerRequestKeyHash!,
+    profileVersion: value.providerProfileVersion!,
+  }
+}
+
+function sameOperationCheckpoint(
+  left: FixedGenerationProviderOperationCheckpoint,
+  right: FixedGenerationProviderOperationCheckpoint,
+): boolean {
+  return left.operationId === right.operationId
+    && left.requestFingerprint === right.requestFingerprint
+    && left.requestKeyHash === right.requestKeyHash
+    && left.profileVersion === right.profileVersion
 }

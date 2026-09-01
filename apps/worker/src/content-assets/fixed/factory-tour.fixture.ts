@@ -13,9 +13,10 @@ export type FactoryTourFixtureOutput = Readonly<{
 }>
 
 /**
- * FACTORY_TOUR never calls a paid provider. It always returns this single committed, silent, ~2s
- * MP4 (a generic illustrated factory-floor placeholder with an "OFFLINE_FIXTURE" caption baked in
- * as a static frame — not footage of any real factory). Generated once with local tools
+ * Explicit test/historical fixture only. Canonical production FACTORY_TOUR never imports this
+ * loader and instead fails closed through the live Aivo module. This returns a committed, silent,
+ * ~2s MP4 (a generic illustrated factory-floor placeholder with an "OFFLINE_FIXTURE" caption baked
+ * in as a static frame — not footage of any real factory). Generated once with local tools
  * (Pillow for the caption/artwork, ffmpeg -loop to encode a static PNG into h264 — no drawtext
  * filter available/used, no network, no paid API) and committed as a binary fixture; nothing is
  * synthesized at worker runtime.

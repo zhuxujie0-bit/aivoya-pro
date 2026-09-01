@@ -13,6 +13,7 @@ import {
 } from './find-customers-job.js'
 
 export const FIXED_CONTENT_ASSET_JOB_TYPE = 'content.asset.fixed-generation.v1' as const
+export const FACTORY_TOUR_AIVO_PROFILE_VERSION = 'factory-tour-aivo-storyboard/1' as const
 
 export const jobTypeSchema = z.enum([
   'system.test.echo.v1',
@@ -114,10 +115,31 @@ export const xiweiAgentJobResultSchema = z.object({
 }).strict()
 export type XiweiAgentJobResult = z.infer<typeof xiweiAgentJobResultSchema>
 
+const fixedContentAssetProviderProvenanceSchema = z.object({
+  providerId: z.literal('aivo-public-api'),
+  operation: z.literal('storyboard'),
+  operationId: z.string().trim().min(1).max(512),
+  modelId: z.string().trim().min(1).max(160),
+  profileVersion: z.literal(FACTORY_TOUR_AIVO_PROFILE_VERSION),
+  requestFingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
+  requestKeyHash: z.string().regex(/^[a-f0-9]{64}$/u),
+  generationParameters: z.object({
+    aspectRatio: z.enum(['16:9', '9:16']),
+    duration: z.union([z.literal(4), z.literal(6), z.literal(8)]),
+  }).strict(),
+}).strict()
+
+const fixedContentAssetMediaSchema = z.object({
+  durationMs: z.number().int().positive(),
+  width: z.number().int().positive(),
+  height: z.number().int().positive(),
+  codec: z.string().trim().min(1).max(64),
+}).strict()
+
 export const fixedContentAssetJobResultSchema = z.object({
   generationRecordId: z.string().uuid(),
   generationType: z.enum(['FACTORY_TOUR', 'DIGITAL_HUMAN']),
-  truthLabel: z.enum(['OFFLINE_FIXTURE', 'MOCK']),
+  truthLabel: z.enum(['PROVIDER_GENERATED', 'OFFLINE_FIXTURE', 'MOCK']),
   // Descriptor of the object the processor wrote to storage; job-runner re-reads and verifies this
   // (sha256 + byte length) before materializing the ContentAsset, and fails closed on mismatch.
   objectKey: z.string().min(1).max(2_048),
@@ -125,11 +147,27 @@ export const fixedContentAssetJobResultSchema = z.object({
   sha256: z.string().regex(/^[a-f0-9]{64}$/u),
   byteSize: z.string().regex(/^[1-9]\d*$/u),
   filename: z.string().trim().min(1).max(255),
+  provenance: fixedContentAssetProviderProvenanceSchema.optional(),
+  media: fixedContentAssetMediaSchema.optional(),
   contentAssetId: z.string().uuid().optional(),
   contentAssetVersionId: z.string().uuid().optional(),
-}).strict().superRefine(({ contentAssetId, contentAssetVersionId }, context) => {
+}).strict().superRefine(({ generationType, truthLabel, provenance, media, contentAssetId, contentAssetVersionId }, context) => {
   if ((contentAssetId === undefined) !== (contentAssetVersionId === undefined)) {
     context.addIssue({ code: 'custom', message: 'materialized asset identity must be complete' })
+  }
+  const providerGeneratedFactoryTour = generationType === 'FACTORY_TOUR' && truthLabel === 'PROVIDER_GENERATED'
+  if (providerGeneratedFactoryTour !== (provenance !== undefined)) {
+    context.addIssue({ code: 'custom', message: 'provider provenance must match provider-generated FACTORY_TOUR' })
+  }
+  if (providerGeneratedFactoryTour !== (media !== undefined)) {
+    context.addIssue({ code: 'custom', message: 'measured media must match provider-generated FACTORY_TOUR' })
+  }
+  if (media && (Math.abs(media.durationMs - 8_000) > 1_000
+    || Math.abs((media.width / media.height) - (16 / 9)) > 0.02)) {
+    context.addIssue({ code: 'custom', message: 'measured media violates FACTORY_TOUR profile' })
+  }
+  if (generationType === 'DIGITAL_HUMAN' && truthLabel === 'PROVIDER_GENERATED') {
+    context.addIssue({ code: 'custom', message: 'DIGITAL_HUMAN remains fixture-backed' })
   }
 })
 export type FixedContentAssetJobResult = z.infer<typeof fixedContentAssetJobResultSchema>

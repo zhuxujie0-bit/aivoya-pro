@@ -17,6 +17,7 @@ const tenantId = '11111111-1111-4111-8111-111111111111'
 const actorId = '22222222-2222-4222-8222-222222222222'
 const productId = '33333333-3333-4333-8333-333333333333'
 const imageFileId = '44444444-4444-4444-8444-444444444444'
+const secondImageFileId = '12121212-1212-4212-8212-121212121212'
 const pdfFileId = '55555555-5555-4555-8555-555555555555'
 const imageUploadId = '66666666-6666-4666-8666-666666666666'
 const pdfUploadId = '77777777-7777-4777-8777-777777777777'
@@ -48,6 +49,7 @@ function config(): NodeConfig {
 const productFileRows = [
   { id: pdfFileId, uploadId: pdfUploadId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
   { id: imageFileId, uploadId: imageUploadId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
+  { id: secondImageFileId, uploadId: '13131313-1313-4313-8313-131313131313', sha256: 'e'.repeat(64), mimeType: 'image/jpeg' },
 ]
 
 /** Backing store mutated by test-specific overrides; a fresh object per test via `tx()`. */
@@ -186,7 +188,7 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
 
     const result = await workflow.createJob({ tenantId, actorId, requestId: jobId }, {
       productId,
-      sourceFileIds: [pdfFileId, imageFileId],
+      sourceFileIds: [imageFileId, secondImageFileId],
       generationType: 'FACTORY_TOUR',
     }, {
       idempotencyKey: 'factory-tour-fixed-generation',
@@ -203,7 +205,7 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
     const currentTx = state.tx as Tx
     const request = {
       productId,
-      sourceFileIds: [pdfFileId, imageFileId],
+      sourceFileIds: [imageFileId, secondImageFileId],
       generationType: 'FACTORY_TOUR' as const,
     }
 
@@ -235,12 +237,12 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
         backgroundJobId: createdJobId,
         requestSnapshot: expect.objectContaining({
           sourceFiles: [
-            { id: pdfFileId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
             { id: imageFileId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
+            { id: secondImageFileId, sha256: 'e'.repeat(64), mimeType: 'image/jpeg' },
           ],
           knowledgeVersionIds: [knowledgeVersionId],
           evidenceIds: [evidenceId],
-          truthLabel: 'OFFLINE_FIXTURE',
+          truthLabel: 'PROVIDER_GENERATED',
         }),
       }),
     })
@@ -283,13 +285,27 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
     expect(call.data.requestSnapshot.truthLabel).not.toBe('LIVE')
   })
 
+  it('rejects FACTORY_TOUR before enqueue when the selected files are not two supported images', async () => {
+    const { workflow, enqueue } = subject()
+
+    await expect(workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      sourceFileIds: [pdfFileId, imageFileId],
+      generationType: 'FACTORY_TOUR',
+    }, {
+      idempotencyKey: 'factory-tour-insufficient-images',
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: 'CONTENT_ASSET_FACTORY_TOUR_IMAGES_REQUIRED', status: 400 })
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
   it('still requires at least one grounded KnowledgeVersion for FACTORY_TOUR', async () => {
     state.tx = tx({ evidence: [] })
     const { workflow } = subject()
 
     const error = await workflow.createJob({ tenantId, actorId, requestId: jobId }, {
       productId,
-      sourceFileIds: [pdfFileId, imageFileId],
+      sourceFileIds: [imageFileId, secondImageFileId],
       generationType: 'FACTORY_TOUR',
     }, {
       idempotencyKey: 'factory-tour-no-knowledge',
@@ -303,18 +319,20 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
   it('replays the same Idempotency-Key without creating a duplicate BackgroundJob', async () => {
     const request = {
       productId,
-      sourceFileIds: [pdfFileId, imageFileId],
+      sourceFileIds: [imageFileId, secondImageFileId],
       generationType: 'FACTORY_TOUR' as const,
     }
     const sourceFiles = [
-      { id: pdfFileId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
       { id: imageFileId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
+      { id: secondImageFileId, sha256: 'e'.repeat(64), mimeType: 'image/jpeg' },
     ]
     const expectedFingerprint = canonicalValueHash({
-      schemaVersion: 'fixed-content-asset-input/1',
+      schemaVersion: 'fixed-content-asset-input/2',
       request,
       sourceFiles,
       knowledgeVersionIds: [knowledgeVersionId],
+      truthLabel: 'PROVIDER_GENERATED',
+      executionProfile: 'factory-tour-aivo-storyboard/1',
     })
     const currentTx = tx()
     currentTx.backgroundJob.findUnique = vi.fn(async () => ({
@@ -344,7 +362,7 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
   it('rejects replay of an Idempotency-Key whose fingerprint no longer matches (409 conflict)', async () => {
     const request = {
       productId,
-      sourceFileIds: [pdfFileId, imageFileId],
+      sourceFileIds: [imageFileId, secondImageFileId],
       generationType: 'FACTORY_TOUR' as const,
     }
     const currentTx = tx()

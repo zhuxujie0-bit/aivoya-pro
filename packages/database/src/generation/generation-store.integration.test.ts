@@ -166,6 +166,68 @@ describe('generation store', () => {
     }))).rejects.toEqual(expect.objectContaining<Partial<GenerationStoreError>>({ code: 'GENERATION_FENCE_LOST' }))
   })
 
+  it('grants the worker the complete Aivo operation tuple and fences it to one RUNNING transition', async () => {
+    const columns = [
+      'provider_operation_id',
+      'provider_request_key_hash',
+      'provider_request_fingerprint',
+      'provider_profile_version',
+    ]
+    const privileges = await admin.$queryRaw<Array<{ columnName: string; workerUpdate: boolean; appUpdate: boolean }>>`
+      SELECT
+        column_name AS "columnName",
+        has_column_privilege('aivoya_worker', 'generation_records', column_name, 'UPDATE') AS "workerUpdate",
+        has_column_privilege('aivoya_app', 'generation_records', column_name, 'UPDATE') AS "appUpdate"
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'generation_records'
+        AND column_name IN (
+          'provider_operation_id',
+          'provider_request_key_hash',
+          'provider_request_fingerprint',
+          'provider_profile_version'
+        )
+      ORDER BY column_name
+    `
+    expect(privileges.map(({ columnName }) => columnName)).toEqual(columns.toSorted())
+    expect(privileges.every(({ workerUpdate, appUpdate }) => workerUpdate && !appUpdate)).toBe(true)
+
+    const generation = await withTenantTransaction(context, (tx) => store.createPending(
+      tx, pendingInput(randomUUID(), randomUUID()),
+    ))
+    await admin.backgroundJob.update({ where: { id: generation.job.id }, data: { status: 'RUNNING' } })
+    await runtimeTransaction(worker, context, (tx) => store.beginProcessing(tx, {
+      generationRecordId: generation.record.id,
+      generation: 0,
+      providerKey: 'aivo-public-api',
+      model: 'factory-tour-aivo-storyboard/1',
+      startedAt: new Date(),
+    }))
+    const tuple = {
+      providerOperationId: 'aivo-operation-1',
+      providerRequestKeyHash: 'a'.repeat(64),
+      providerRequestFingerprint: 'b'.repeat(64),
+      providerProfileVersion: 'factory-tour-aivo-storyboard/1',
+    }
+    await expect(runtimeTransaction(worker, context, (tx) => tx.generationRecord.update({
+      where: { id: generation.record.id },
+      data: tuple,
+    }))).resolves.toMatchObject(tuple)
+    await expect(runtimeTransaction(worker, context, (tx) => tx.generationRecord.update({
+      where: { id: generation.record.id },
+      data: { providerOperationId: 'aivo-operation-2' },
+    }))).rejects.toMatchObject({ meta: { driverAdapterError: { cause: { code: '55000' } } } })
+    await expect(runtimeTransaction(worker, context, (tx) => tx.generationRecord.update({
+      where: { id: generation.record.id },
+      data: {
+        providerOperationId: null,
+        providerRequestKeyHash: null,
+        providerRequestFingerprint: null,
+        providerProfileVersion: null,
+      },
+    }))).rejects.toMatchObject({ meta: { driverAdapterError: { cause: { code: '55000' } } } })
+  })
+
   function pendingInput(jobId: string, generationRecordId: string, productId = randomUUID()) {
     return {
       ...context,

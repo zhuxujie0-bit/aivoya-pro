@@ -118,10 +118,13 @@ See [linkedin-sidecar/README.md](linkedin-sidecar/README.md) for sidecar setup a
 
 ## AIVO 媒体集成
 
-内容资产页的媒体生成（海报/图片/视频）通过 AIVO 媒体服务代理，由 `/api/v1/media/*` 提供任务提交与轮询。
+Canonical worker 的 `FACTORY_TOUR` 通过 AIVO public media API 的 `storyboard` video job 生成；legacy Web 的海报/图片 adapter 仍由 `AIVO_MEDIA_PROVIDER` 控制，两者不是同一执行路径。
 
-- `AIVO_MEDIA_PROVIDER=mock`（默认）— mock 模式本地生成演示占位图，不访问外网；设为 `live` 走真实 AIVO 服务
-- `AIVO_API_BASE_URL=https://aivo.szyqai.com` — AIVO 服务地址（仅 live 模式使用）
+- `AIVO_MEDIA_PROVIDER=mock`（默认）— 仅控制 legacy Web 海报/图片 adapter
+- `AIVO_API_BASE_URL=https://aivo.szyqai.com` — AIVO 服务地址
 - `AIVO_SERVICE_TOKEN=` — AIVO 服务令牌，仅服务端持有，绝不暴露给浏览器
+- `S3_PUBLIC_ENDPOINT=https://media.example.com` — Aivo 可访问的对象存储 public HTTPS endpoint
+- `AIVO_PUBLIC_MEDIA_INPUT_HOSTS=media.example.com` — Aivoya 对签名源图 URL 的 host allowlist；Aivo 服务端必须配置相同 host
+- `AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS=fal.media` — Aivoya 下载结果时采用精确 host allowlist，并在 DNS 校验后固定连接地址
 
-注意：live 模式依赖 AIVO 侧上线 `/api/v1/media/jobs` 等路由。在该服务就绪前，live 模式下界面会如实显示「AIVO 媒体服务未就绪」，不会伪造生成结果。生成文件保存在服务端 `data/assets/`（已 gitignore）。
+`FACTORY_TOUR` 缺少 URL/token/public storage/allowlist、输入不是两张受支持图片、provider 失败或 MP4 校验失败时均 fail closed，不回退到 fixture。`DIGITAL_HUMAN` 仍只回放 accepted build-v2 fixture。

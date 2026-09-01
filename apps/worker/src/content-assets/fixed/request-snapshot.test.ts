@@ -9,13 +9,22 @@ describe('parseFixedGenerationRequestSnapshot', () => {
     const parsed = parseFixedGenerationRequestSnapshot({
       schemaVersion: 'content-asset-generation-request/1',
       request: { productId, sourceFileIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'], generationType: 'FACTORY_TOUR' },
-      sourceFiles: [],
+      sourceFiles: [{
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        sha256: 'a'.repeat(64),
+        mimeType: 'image/png',
+      }],
       knowledgeVersionIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
       evidenceIds: [],
-      truthLabel: 'OFFLINE_FIXTURE',
+      truthLabel: 'PROVIDER_GENERATED',
     })
 
-    expect(parsed).toEqual({ productId, generationType: 'FACTORY_TOUR', truthLabel: 'OFFLINE_FIXTURE' })
+    expect(parsed).toEqual({
+      productId,
+      sourceFileIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+      generationType: 'FACTORY_TOUR',
+      truthLabel: 'PROVIDER_GENERATED',
+    })
   })
 
   it('rejects a generationType outside FACTORY_TOUR/DIGITAL_HUMAN', () => {
@@ -25,7 +34,7 @@ describe('parseFixedGenerationRequestSnapshot', () => {
     })).toThrow(FixedGenerationSnapshotError)
   })
 
-  it('rejects a truthLabel that is not OFFLINE_FIXTURE/MOCK (never trusts a LIVE label)', () => {
+  it('rejects a truthLabel outside the canonical provenance vocabulary (never trusts a LIVE label)', () => {
     expect(() => parseFixedGenerationRequestSnapshot({
       request: { productId, generationType: 'DIGITAL_HUMAN' },
       truthLabel: 'LIVE',

@@ -80,6 +80,12 @@ import { JobRunner } from './processors/job-runner.js'
 import { createProcessorRegistry } from './processors/processor-registry.js'
 import { createContentAssetWorkflowProcessor } from './content-assets/runtime/index.js'
 import { createFixedContentAssetObjectStore } from './content-assets/fixed/index.js'
+import {
+  createAivoFactoryTourModule,
+  createAivoStoryboardVideoProvider,
+} from './content-assets/modules/factory-tour/index.js'
+import { createFactoryTourSourceSigner } from './content-assets/modules/factory-tour/source-signer.js'
+import { digitalHumanModule } from './content-assets/modules/digital-human/index.js'
 import { FixedContentAssetProcessor } from './processors/fixed-content-asset.processor.js'
 import { createFindCustomersRuntime } from './processors/find-customers-runtime.js'
 import { ProductParseProcessor } from './processors/product-parse.processor.js'
@@ -258,10 +264,27 @@ await runWorkerStartupBoundary(async () => {
   const contentAssetWorkflow = config.storage.enabled
     ? createContentAssetWorkflowProcessor(config)
     : undefined
-  // FACTORY_TOUR/DIGITAL_HUMAN never call a paid provider or need the LLM — only object storage,
-  // wired the same way contentAssetWorkflow is above.
   const fixedContentAsset = config.storage.enabled
-    ? new FixedContentAssetProcessor({ objects: createFixedContentAssetObjectStore(config) })
+    ? (() => {
+        const factoryTour = createAivoFactoryTourModule({
+          provider: createAivoStoryboardVideoProvider({
+            baseUrl: config.aivoMedia.baseUrl,
+            serviceToken: config.aivoMedia.serviceToken,
+            inputHosts: config.aivoMedia.publicInputHosts,
+            outputHosts: config.aivoMedia.publicOutputHosts,
+            pollIntervalMs: config.aivoMedia.pollIntervalMs,
+            maxPollAttempts: config.aivoMedia.maxPollAttempts,
+            maxDownloadBytes: config.aivoMedia.maxDownloadBytes,
+          }),
+          signSource: createFactoryTourSourceSigner(config.storage),
+        })
+        return new FixedContentAssetProcessor({
+          objects: createFixedContentAssetObjectStore(config),
+          moduleFor: (generationType) => generationType === 'FACTORY_TOUR'
+            ? factoryTour
+            : digitalHumanModule,
+        })
+      })()
     : undefined
   // Shared by JobRunner below for the content-asset job types' outer GenerationRecord RUNNING
   // transition; wired unconditionally because contentAssetWorkflow/fixedContentAsset only depend
