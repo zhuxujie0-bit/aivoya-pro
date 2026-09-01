@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+
+const script = fileURLToPath(new URL('./deploy-prebuilt.sh', import.meta.url))
+const workerDropInName = 'aivoya-worker.service.d/10-runtime-contract.conf'
+
+function executable(path, content) {
+  writeFileSync(path, `#!/usr/bin/env bash\nset -euo pipefail\n${content}`)
+  chmodSync(path, 0o755)
+}
+
+function createFixture({ healthExit = 0 } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), 'aivoya-prebuilt-'))
+  const backendRoot = join(directory, 'opt', 'aivoya')
+  const websiteRoot = join(directory, 'opt', 'aivoya-website')
+  const systemdDir = join(directory, 'systemd')
+  const bin = join(directory, 'bin')
+  const source = join(directory, 'source')
+  const callLog = join(directory, 'calls.log')
+  const sha = 'b'.repeat(40)
+  const oldBackend = join(backendRoot, 'releases', 'old-backend')
+  const oldWebsite = join(websiteRoot, 'releases', 'old-website')
+  const backendCurrent = join(backendRoot, 'current')
+  const websiteCurrent = join(websiteRoot, 'current')
+  const archive = join(backendRoot, 'incoming', `${sha}-prebuilt.tar.gz`)
+  const oldDropIn = join(systemdDir, workerDropInName)
+
+  for (const path of [
+    join(backendRoot, 'releases'),
+    join(backendRoot, 'shared'),
+    join(backendRoot, 'incoming'),
+    join(websiteRoot, 'releases'),
+    systemdDir,
+    join(systemdDir, 'aivoya-worker.service.d'),
+    bin,
+    join(source, 'apps', 'web', 'dist'),
+    join(source, 'apps', 'worker', 'dist'),
+    join(source, 'website', 'dist'),
+    join(source, 'scripts', 'systemd', 'aivoya-worker.service.d'),
+  ]) mkdirSync(path, { recursive: true })
+
+  mkdirSync(oldBackend)
+  mkdirSync(oldWebsite)
+  writeFileSync(join(oldBackend, 'version'), 'old backend')
+  writeFileSync(join(oldWebsite, 'index.html'), 'old website')
+  symlinkSync(oldBackend, backendCurrent)
+  symlinkSync(oldWebsite, websiteCurrent)
+  writeFileSync(join(systemdDir, 'aivoya-worker.service'), '[Unit]\nDescription=worker\n')
+  writeFileSync(oldDropIn, '[Service]\nEnvironment=OLD_DROPIN=1\n')
+  writeFileSync(join(backendRoot, 'shared', '.env'), [
+    'DATABASE_DIRECT_URL=postgresql://migrator:secret@localhost/aivoya',
+    'DATABASE_URL=postgresql://app:secret@localhost/aivoya',
+    'REDIS_URL=redis://:secret@localhost:6379/0',
+    'BULLMQ_PREFIX=aivoya:production',
+    'AIVOYA_WORKER_PASSWORD=worker-secret',
+    'OPENAI_API_KEY=openai-secret',
+    'LLM_BASE_URL=https://llm.example.invalid/v1',
+    'LLM_API_KEY=llm-secret',
+    'LLM_MODEL=gpt-5.6-luna',
+  ].join('\n') + '\n')
+
+  writeFileSync(join(source, '.release-commit'), `${sha}\n`)
+  mkdirSync(join(source, 'node_modules'))
+  writeFileSync(join(source, 'apps', 'web', 'dist', 'index.html'), '<!doctype html>\n')
+  writeFileSync(join(source, 'apps', 'worker', 'dist', 'main.js'), 'process.exit(0)\n')
+  writeFileSync(join(source, 'website', 'dist', 'index.html'), '<!doctype html>\n')
+  writeFileSync(join(source, 'scripts', 'aivoya-worker-launcher.sh'), '#!/usr/bin/env bash\n')
+  writeFileSync(join(source, 'scripts', 'systemd', 'aivoya-worker.service.d', '10-runtime-contract.conf'), [
+    '[Service]',
+    'WorkingDirectory=/opt/aivoya/current',
+    'EnvironmentFile=/opt/aivoya/shared/.env',
+    'ExecStart=',
+    'ExecStart=/opt/aivoya/current/scripts/aivoya-worker-launcher.sh',
+    '',
+  ].join('\n'))
+  execFileSync('tar', ['-czf', archive, '-C', source, '.'])
+
+  executable(join(bin, 'node'), `
+printf 'node %s\\n' "$*" >>"$AIVOYA_CALL_LOG"
+exec "${process.execPath}" "$@"
+`)
+  executable(join(bin, 'systemctl'), [
+    "printf 'systemctl %s\\\\n' \"$*\" >>\"$AIVOYA_CALL_LOG\"",
+    `if [[ "\${1:-}" == is-active ]]; then exit ${healthExit === 1 ? '1' : '0'}; fi`,
+  ].join('\n'))
+  executable(join(bin, 'nginx'), `printf 'nginx %s\\\\n' "$*" >>"$AIVOYA_CALL_LOG"
+${healthExit === 1 ? 'exit 1' : ''}
+`)
+  executable(join(bin, 'curl'), `printf 'curl %s\\\\n' "$*" >>"$AIVOYA_CALL_LOG"
+if [[ "\${AIVOYA_HEALTH_EXIT:-0}" == 1 ]]; then exit 1; fi
+`)
+  for (const command of ['npm', 'diff', 'sudo', 'pg_dump', 'pg_restore']) {
+    executable(join(bin, command), `printf '%s %s\\n' '${command}' "$*" >>"$AIVOYA_CALL_LOG"\n`)
+  }
+
+  const env = {
+    AIVOYA_CALL_LOG: callLog,
+    AIVOYA_DEPLOY_TEST_MODE: '1',
+    AIVOYA_DEPLOY_ROOT: backendRoot,
+    AIVOYA_WEBSITE_ROOT: websiteRoot,
+    AIVOYA_SYSTEMD_DIR: systemdDir,
+    AIVOYA_DEPLOY_TEST_BIN: bin,
+    AIVOYA_HEALTH_ATTEMPTS: '1',
+    AIVOYA_HEALTH_INTERVAL: '0',
+    AIVOYA_HEALTH_EXIT: String(healthExit),
+  }
+
+  const oldDropInContents = readFileSync(oldDropIn, 'utf8')
+  return {
+    backendCurrent,
+    oldBackend,
+    oldDropIn,
+    oldDropInContents,
+    run: () => spawnSync('bash', [script, sha, archive], {
+      encoding: 'utf8',
+      env: { ...process.env, ...env },
+    }),
+    systemdDropIn: join(systemdDir, workerDropInName),
+    calls: () => existsSync(callLog) ? readFileSync(callLog, 'utf8') : '',
+    websiteCurrent,
+    oldWebsite,
+  }
+}
+
+test('successful deployment installs the versioned worker systemd drop-in', () => {
+  const fixture = createFixture()
+  const result = fixture.run()
+
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(readlinkSync(fixture.backendCurrent).includes('b'.repeat(40)), true)
+  assert.equal(readlinkSync(fixture.websiteCurrent).includes('b'.repeat(40)), true)
+  assert.equal(existsSync(fixture.systemdDropIn), true)
+  assert.match(readFileSync(fixture.systemdDropIn, 'utf8'), /EnvironmentFile=\/opt\/aivoya\/shared\/\.env/u)
+  assert.match(readFileSync(fixture.systemdDropIn, 'utf8'), /ExecStart=\/opt\/aivoya\/current\/scripts\/aivoya-worker-launcher\.sh/u)
+})
+
+test('health failure restores the old worker systemd drop-in with both release links', () => {
+  const fixture = createFixture({ healthExit: 1 })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0, `${result.stdout}${result.stderr} calls=${fixture.calls()}`)
+  assert.equal(realpathSync(fixture.backendCurrent), realpathSync(fixture.oldBackend))
+  assert.equal(realpathSync(fixture.websiteCurrent), realpathSync(fixture.oldWebsite))
+  assert.equal(readFileSync(fixture.systemdDropIn, 'utf8'), fixture.oldDropInContents)
+  assert.match(fixture.calls(), /systemctl restart aivoya-web-runtime\.service aivoya-api\.service aivoya-worker\.service/u)
+})

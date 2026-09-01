@@ -454,6 +454,33 @@ test('active diagnosis marks cwd, release, and command drift independently', () 
   assert.equal(diagnosis.commandTargetsCanonicalWorker, false)
 })
 
+test('active diagnosis rejects a canonical worker script rooted outside the current release', () => {
+  const files = new Map([
+    ['/proc/4242/environ', 'DATABASE_URL=postgresql://worker@db.invalid/aivoya\0REDIS_URL=redis://redis.invalid/0\0BULLMQ_PREFIX=prefix\0'],
+    ['/opt/aivoya/shared/.env', 'DATABASE_URL=postgresql://app@db.invalid/aivoya\nREDIS_URL=redis://redis.invalid:6379/0\nBULLMQ_PREFIX=prefix\n'],
+    ['/proc/4242/cmdline', '/usr/bin/node\0/opt/aivoya/releases/other/apps/worker/dist/main.js\0'],
+    ['/opt/aivoya/releases/current/.release-commit', '0123456789abcdef0123456789abcdef01234567\n'],
+  ])
+  const diagnosis = collectWorkerRuntimeDiagnosis({
+    execFileSyncImpl(_command, args) {
+      return args[0] === 'is-active' ? Buffer.alloc(0) : '4242\n'
+    },
+    readFileSyncImpl(path) {
+      if (!files.has(path)) throw new Error(`unexpected read: ${path}`)
+      return files.get(path)
+    },
+    realpathSyncImpl(path) {
+      if (path === '/proc/4242/cwd') return '/opt/aivoya/releases/current'
+      if (path === '/opt/aivoya/current') return '/opt/aivoya/releases/current'
+      throw new Error(`unexpected realpath: ${path}`)
+    },
+  })
+
+  assert.equal(diagnosis.processCwdMatchesCurrentRelease, true)
+  assert.equal(diagnosis.processReleaseMatchesCurrentRelease, true)
+  assert.equal(diagnosis.commandTargetsCanonicalWorker, false)
+})
+
 test('invalid PID and process environment failures preserve only the real service boolean', () => {
   for (const { pid, readError } of [
     { pid: '0\n', readError: false },

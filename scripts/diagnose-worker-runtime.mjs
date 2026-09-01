@@ -159,6 +159,21 @@ function hasWorkerWorkspaceArgs(args, index) {
     || (args.length === index + 1 && args[index] === '--workspace=@aivoya/worker')
 }
 
+function commandTargetsRelease(value, releasePath) {
+  const source = Buffer.isBuffer(value) ? value.toString('utf8') : String(value ?? '')
+  const args = source.endsWith('\0') ? source.slice(0, -1).split('\0') : source.split('\0')
+  if (!parseCanonicalWorkerCommand(source)) return false
+  if (args[0] && basename(args[0]) === 'node') {
+    const script = args[1]
+    if (script === 'dist/main.js') return true
+    if (typeof script === 'string' && script.endsWith('/apps/worker/dist/main.js')) {
+      return script === `${CURRENT_RELEASE_PATH}/apps/worker/dist/main.js`
+        || script === `${releasePath}/apps/worker/dist/main.js`
+    }
+  }
+  return true
+}
+
 export function parseCanonicalWorkerCommand(value) {
   const source = Buffer.isBuffer(value) ? value.toString('utf8') : String(value ?? '')
   const args = source.endsWith('\0') ? source.slice(0, -1).split('\0') : source.split('\0')
@@ -356,8 +371,9 @@ function collectRuntimeProbes({ pid, processEnv, sharedEnv, readFileSyncImpl, re
     processCwdMatchesCurrentRelease: processCwd === currentRelease,
     processReleaseMatchesCurrentRelease: processReleaseCommit !== null
       && processReleaseCommit === currentReleaseCommit,
-    commandTargetsCanonicalWorker: parseCanonicalWorkerCommand(
+    commandTargetsCanonicalWorker: commandTargetsRelease(
       readFileSyncImpl(`/proc/${pid}/cmdline`),
+      currentRelease,
     ),
   }
 }
