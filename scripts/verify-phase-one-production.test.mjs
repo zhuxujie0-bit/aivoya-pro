@@ -18,7 +18,7 @@ const scriptPath = fileURLToPath(new URL('./verify-phase-one-production.mjs', im
 const tempRoots = new Set()
 const SHARED_CONFIG_KEYS = [
   'S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_BUCKET',
-  'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL', 'CONTENT_ASSET_REQUIRE_PROVIDER', 'OPENAI_API_KEY',
+  'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL', 'OPENAI_API_KEY',
 ]
 const DIGITAL_HUMAN_CONFIG_KEYS = [
   'DIGITAL_HUMAN_LLM_PROFILE_VERSION', 'HEYGEN_API_KEY', 'HEYGEN_VOICE_ID',
@@ -63,7 +63,7 @@ async function makeCompiledTree({
   await put(root, 'packages/config/dist/index.js', configSource ?? `
     const requiredStorage = ['S3_ENDPOINT','S3_REGION','S3_ACCESS_KEY_ID','S3_SECRET_ACCESS_KEY','S3_BUCKET']
     const requiredLlm = ['LLM_BASE_URL','LLM_API_KEY','LLM_MODEL']
-    const requiredContentProvider = ['CONTENT_ASSET_REQUIRE_PROVIDER','OPENAI_API_KEY']
+    const requiredContentProvider = ['OPENAI_API_KEY']
     const requiredDigitalHuman = ['DIGITAL_HUMAN_LLM_PROFILE_VERSION','HEYGEN_API_KEY','HEYGEN_VOICE_ID','HEYGEN_AVATAR_IMAGE_URL','HEYGEN_CDN_HOST_ALLOWLIST']
     const requiredFactoryTour = ['AIVO_API_BASE_URL','AIVO_SERVICE_TOKEN','S3_PUBLIC_ENDPOINT','AIVO_PUBLIC_MEDIA_INPUT_HOSTS','AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS']
     export function loadNodeConfig(env, serviceName) {
@@ -79,7 +79,7 @@ async function makeCompiledTree({
         port: serviceName === 'api' ? Number(env.PORT ?? 3355) : undefined,
         storage: { enabled: env.PHASE_ONE_ENABLED === 'true' },
         llm: { enabled: Boolean(env.LLM_BASE_URL && env.LLM_API_KEY && env.LLM_MODEL) },
-        contentAssets: { requireProvider: env.CONTENT_ASSET_REQUIRE_PROVIDER === 'true' },
+        contentAssets: { requireProvider: true },
         digitalHuman: { enabled: serviceName === 'worker' },
         aivoMedia: serviceName === 'worker' ? {
           baseUrl: env.AIVO_API_BASE_URL,
@@ -275,8 +275,8 @@ test('production Worker rejects every missing FACTORY_TOUR provider key', async 
 
 // This synthetic loader verifies the verifier's static required-key checklist only. Runtime gate
 // behavior is exercised against the real loadNodeConfig in packages/config/src/node-config.test.ts.
-test('production verifier rejects missing content provider gate or OpenAI key', async (t) => {
-  for (const key of ['CONTENT_ASSET_REQUIRE_PROVIDER', 'OPENAI_API_KEY']) {
+test('production verifier requires an OpenAI key but not the content provider gate', async (t) => {
+  for (const key of ['OPENAI_API_KEY']) {
     await t.test(key, () => {
       assert.throws(
         () => assertProductionConfig((env, service) => {
@@ -315,7 +315,7 @@ test('complete API and Worker config reports production providers enabled', () =
       port: serviceName === 'api' ? 3355 : undefined,
       storage: { enabled: true },
       llm: { enabled: true },
-      contentAssets: { requireProvider: env.CONTENT_ASSET_REQUIRE_PROVIDER === 'true' },
+      contentAssets: { requireProvider: true },
       digitalHuman: { enabled: serviceName === 'worker' },
       aivoMedia: serviceName === 'worker' ? {
         baseUrl: env.AIVO_API_BASE_URL, serviceToken: env.AIVO_SERVICE_TOKEN,

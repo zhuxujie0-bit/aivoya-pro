@@ -487,7 +487,7 @@ describe('loadNodeConfig', () => {
     }, 'worker')).toThrow(/LLM_BASE_URL.*LLM_API_KEY.*LLM_MODEL/)
   })
 
-  it('requires an explicit content provider gate and OpenAI key for production Phase 1 processor workers', () => {
+  it('forces real content providers for production Phase 1 processor workers regardless of the flag', () => {
     const productionProcessor = {
       ...base,
       NODE_ENV: 'production',
@@ -511,13 +511,35 @@ describe('loadNodeConfig', () => {
       OPENAI_API_KEY: 'openai-provider-key',
     }
 
-    expect(() => loadNodeConfig({ ...productionProcessor }, 'worker'))
-      .toThrow(/CONTENT_ASSET_REQUIRE_PROVIDER/)
-    expect(() => loadNodeConfig({ ...productionProcessor, CONTENT_ASSET_REQUIRE_PROVIDER: 'true', OPENAI_API_KEY: undefined }, 'worker'))
-      .toThrow(/OPENAI_API_KEY/)
+    expect(loadNodeConfig({ ...productionProcessor }, 'worker').contentAssets.requireProvider).toBe(true)
+    expect(loadNodeConfig({ ...productionProcessor, CONTENT_ASSET_REQUIRE_PROVIDER: 'false' }, 'worker').contentAssets.requireProvider).toBe(true)
+    expect(loadNodeConfig({ ...productionProcessor, CONTENT_ASSET_REQUIRE_PROVIDER: 'true' }, 'worker').contentAssets.requireProvider).toBe(true)
+  })
 
-    const config = loadNodeConfig({ ...productionProcessor, CONTENT_ASSET_REQUIRE_PROVIDER: 'true' }, 'worker')
-    expect(config.contentAssets.requireProvider).toBe(true)
+  it('still requires an OpenAI key for production Phase 1 processor workers', () => {
+    const productionProcessor = {
+      ...base,
+      NODE_ENV: 'production',
+      APP_ENV: 'production',
+      AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'https://storage.example',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya-prod',
+      LLM_BASE_URL: 'https://llm.example/v1',
+      LLM_API_KEY: 'llm-secret',
+      LLM_MODEL: 'structured-model',
+      ...digitalHumanEnv,
+      AIVO_API_BASE_URL: 'https://aivo.example',
+      AIVO_SERVICE_TOKEN: 'aivo-token',
+      S3_PUBLIC_ENDPOINT: 'https://media.example',
+      AIVO_PUBLIC_MEDIA_INPUT_HOSTS: 'media.example',
+      AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: 'videos.example',
+    }
+
+    expect(() => loadNodeConfig({ ...productionProcessor }, 'worker')).toThrow(/OPENAI_API_KEY/)
   })
 
   it('does not apply the content provider production gate to API, outbox-only, development, or test runtimes', () => {
@@ -529,22 +551,26 @@ describe('loadNodeConfig', () => {
       S3_SECRET_ACCESS_KEY: 'secret-key',
       S3_BUCKET: 'aivoya-prod',
     }
-    expect(() => loadNodeConfig({
+    const api = loadNodeConfig({
       ...base,
       ...storage,
       NODE_ENV: 'production', APP_ENV: 'production', AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
       LLM_BASE_URL: 'https://llm.example/v1', LLM_API_KEY: 'llm-secret', LLM_MODEL: 'structured-model',
-    }, 'api')).not.toThrow()
-    expect(() => loadNodeConfig({
+      CONTENT_ASSET_REQUIRE_PROVIDER: 'true',
+    }, 'api')
+    expect(api.contentAssets.requireProvider).toBe(true)
+    const outbox = loadNodeConfig({
       ...base,
       ...storage,
       NODE_ENV: 'production', APP_ENV: 'production', AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
       WORKER_ROLES: 'outbox',
       LLM_BASE_URL: 'https://llm.example/v1', LLM_API_KEY: 'llm-secret', LLM_MODEL: 'structured-model',
-    }, 'worker')).not.toThrow()
-    expect(() => loadNodeConfig({ ...base, ...storage, NODE_ENV: 'development', APP_ENV: 'development' }, 'worker'))
-      .not.toThrow()
-    expect(() => loadNodeConfig({ ...base, ...storage, NODE_ENV: 'test', APP_ENV: 'test' }, 'worker'))
-      .not.toThrow()
+      CONTENT_ASSET_REQUIRE_PROVIDER: 'true',
+    }, 'worker')
+    expect(outbox.contentAssets.requireProvider).toBe(true)
+    const development = loadNodeConfig({ ...base, ...storage, NODE_ENV: 'development', APP_ENV: 'development' }, 'worker')
+    expect(development.contentAssets.requireProvider).toBe(false)
+    const test = loadNodeConfig({ ...base, ...storage, NODE_ENV: 'test', APP_ENV: 'test' }, 'worker')
+    expect(test.contentAssets.requireProvider).toBe(false)
   })
 })

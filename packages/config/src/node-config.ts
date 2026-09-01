@@ -149,9 +149,8 @@ export interface NodeConfig {
     /**
      * When true, the content-asset vision/image/copy ports must refuse to run instead of
      * falling back to the local placeholder output whenever no real provider key is configured.
-     * Defaults to false so unpaid/offline flows and existing tests keep working unchanged;
-     * flip this on only for a real, paid end-to-end run where a silent placeholder would be
-     * mistaken for genuine model output.
+     * Production Phase 1 processor workers always force this on; other runtimes respect the
+     * CONTENT_ASSET_REQUIRE_PROVIDER setting, which defaults to false for unpaid/offline flows.
      */
     requireProvider: boolean
   }>
@@ -301,8 +300,8 @@ const EnvironmentInputSchema = z.object({
   MEMORY_GLOBAL_BANK_SEED: z.string().min(8).max(160).default('aivoya-platform-global-v1'),
   MAILPIT_HEALTH_URL: z.string().url().optional(),
   // Fails content-asset generation closed instead of silently producing local-placeholder output
-  // when no real provider key is configured. Default false: unpaid/offline flows and tests must
-  // keep working unchanged; turn on only for a real paid end-to-end run.
+  // when no real provider key is configured. Production Phase 1 processor workers force this on;
+  // other runtimes default to false so unpaid/offline flows and tests keep working unchanged.
   CONTENT_ASSET_REQUIRE_PROVIDER: z.stringbool().default(false),
   ...SmtpInputShape,
   BULLMQ_PREFIX: z.string().min(1).optional(),
@@ -495,11 +494,12 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
   if (parsed.NODE_ENV === 'production' && parsed.APP_ENV === 'production' && !parsed.AUTH_LOGIN_HMAC_SECRET) {
     throw new Error('AUTH_LOGIN_HMAC_SECRET required in production')
   }
-  const digitalHuman = loadDigitalHumanConfig(parsed, serviceName)
-  if (serviceName === 'worker'
+  const productionProcessorRequiresProvider = serviceName === 'worker'
     && parsed.APP_ENV === 'production'
     && parsed.PHASE_ONE_ENABLED
-    && workerRoles.includes('processors')) {
+    && workerRoles.includes('processors')
+  const digitalHuman = loadDigitalHumanConfig(parsed, serviceName)
+  if (productionProcessorRequiresProvider) {
     const requiredAivoSettings = [
       ['AIVO_API_BASE_URL', parsed.AIVO_API_BASE_URL],
       ['AIVO_SERVICE_TOKEN', parsed.AIVO_SERVICE_TOKEN],
@@ -510,9 +510,6 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
     const missingAivoSettings = requiredAivoSettings.filter(([, value]) => !value).map(([name]) => name)
     if (missingAivoSettings.length > 0) {
       throw new Error(`${missingAivoSettings.join(', ')} required for FACTORY_TOUR live generation`)
-    }
-    if (!parsed.CONTENT_ASSET_REQUIRE_PROVIDER) {
-      throw new Error('CONTENT_ASSET_REQUIRE_PROVIDER=true required for production content-asset providers')
     }
     if (!parsed.OPENAI_API_KEY) {
       throw new Error('OPENAI_API_KEY required for production content-asset providers')
@@ -648,7 +645,7 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       globalBankSeed: parsed.MEMORY_GLOBAL_BANK_SEED,
     },
     contentAssets: {
-      requireProvider: parsed.CONTENT_ASSET_REQUIRE_PROVIDER,
+      requireProvider: productionProcessorRequiresProvider || parsed.CONTENT_ASSET_REQUIRE_PROVIDER,
     },
     digitalHuman,
     sentry: {
