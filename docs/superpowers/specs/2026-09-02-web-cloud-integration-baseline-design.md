@@ -64,6 +64,10 @@ API 契约和功能行为上保持一致。云端是最终产品窗口；localho
 `2025-product-catalog-compressed.pdf` 是压缩后的源画册/输入模板，不是生成产品手册。所有测试新生成的资产都保留，
 本阶段不清理、不覆盖。
 
+当前 PRODUCT_MANUAL workflow 是 visual-first：PDF/DOC/XLS 解析出的 canonical Knowledge 尚未直接进入 brochure provider 的
+evidence graph。第一条黄金链因此同时使用压缩 PDF 和从同一画册提取的真实 `p06-right-detail.png` companion；两者都必须
+解析并被自动选择。不得据此宣称 PDF-only 产品手册已经支持；文档页图/文本直连属于检查点后的独立能力。
+
 ## 4. 三角色权威模型
 
 ### 4.1 只读对照组：remote main
@@ -117,7 +121,10 @@ production 网络与浏览器证据已确认“31 条知识闪现后变 0”的�
 ## 7. Provider 与真实性边界
 
 - production 的产品手册生成必须使用已接入的云端 API；
+- production processor worker 必须在启动时要求 `CONTENT_ASSET_REQUIRE_PROVIDER=true` 与真实 `OPENAI_API_KEY`，缺任一项即
+  fail closed，不能创建或复用 `LOCAL_PLACEHOLDER` 成功；
 - 生图使用 OpenAI API 与 `gpt-image-2`，不能调用本地 Codex；
+- `OPENAI_IMAGE_MODEL` 的 transport、provider identity 与 artifact provenance 必须同源且固定为 `gpt-image-2`；
 - 视觉理解和文案使用当前批准的云端模型配置；
 - 缺少 key、scope、quota 或 Provider readiness 时 fail closed；
 - 不允许 fixture、mock、local placeholder 或历史精选成品替代本次成功；

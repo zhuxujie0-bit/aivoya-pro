@@ -367,7 +367,8 @@ the integration successor, and keep #104 Draft.
 
 **Files:**
 - No repository edits unless production evidence reveals a new bounded defect.
-- Input file: `data/开发测试资产/products/ningbo-catalog-2025/source/2025-product-catalog-compressed.pdf`.
+- Canonical document input: `data/开发测试资产/products/ningbo-catalog-2025/source/2025-product-catalog-compressed.pdf`.
+- Required visual companion for the current visual-first brochure pipeline: the genuine `p06-right-detail.png` extracted from that catalogue.
 
 **Interfaces:**
 - Deployment target is the exact integration successor SHA.
@@ -390,10 +391,11 @@ Verify independently:
 - the redacted provision result reports both exact bucket limits and the existing active plan identity; authenticated `/api/v1/me` keeps its
   pre-existing entitlement set intact.
 
-- [ ] **Step 3: Start the Kimi network capture and upload the source catalogue**
+- [ ] **Step 3: Start the Kimi network capture and prepare both genuine sources**
 
-Use `input[type=file]` with Kimi's upload action. Capture the canonical upload, parts, complete, Product, ProductFile and parse requests. Do not
-print cookies or response credentials.
+Use the existing canonical `p06-right-detail.png` association when still present and upload the compressed PDF with Kimi's upload action.
+Capture the canonical upload, parts, complete, Product, ProductFile and parse requests. Both files must reach `PARSED`; do not print cookies or
+response credentials.
 
 - [ ] **Step 4: Observe parse and Knowledge to completion**
 
@@ -412,6 +414,10 @@ integration SHA. Do not retry the same paid action until the root cause is fixed
 
 Open the canonical generation dialog for the parsed mosquito-lamp product, confirm automatic source binding, select `PRODUCT_MANUAL`, and
 submit once. Capture GenerationJob stages and provider truth. Require no placeholder/fixture output.
+
+Require `truthLabel=PROVIDER_GENERATED`, image transport/model provenance `gpt-image-2`, and no `local-placeholder-*` provider IDs. Report
+explicitly that the current provider consumes the visual companion while the PDF contributes persisted canonical Knowledge; do not claim
+PDF-only brochure support.
 
 - [ ] **Step 6: Verify materialization and persistence**
 
