@@ -21,32 +21,43 @@ request.json shape:
 }
 """
 import json
+import os
 import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-# STHeiti Medium renders both Simplified Chinese and Latin script correctly on macOS — using one
-# font for both locales avoids a locale-keyed font table and the risk of picking a CJK-blind font
-# for zh-CN (which would render every glyph as a tofu box).
+# One CJK-capable font for both locales avoids a locale-keyed font table and the risk of picking a
+# CJK-blind font for zh-CN (which would render every glyph as a tofu box). macOS paths cover dev
+# machines; the Noto/WenQuanYi paths cover Debian/Ubuntu production hosts (fonts-noto-cjk package).
 FONT_CANDIDATES = [
     "/System/Library/Fonts/STHeiti Medium.ttc",
     "/System/Library/Fonts/PingFang.ttc",
     "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
 ]
+
+
+def resolve_font_path() -> str:
+    # Operator escape hatch first: hosts with fonts in nonstandard locations set
+    # COMPOSE_POSTER_FONT instead of patching this list.
+    override = os.environ.get("COMPOSE_POSTER_FONT", "").strip()
+    if override:
+        if Path(override).exists():
+            return override
+        raise RuntimeError(f"COMPOSE_POSTER_FONT_NOT_FOUND: COMPOSE_POSTER_FONT={override} does not exist")
+    for candidate in FONT_CANDIDATES:
+        if Path(candidate).exists():
+            return candidate
+    raise RuntimeError(f"COMPOSE_POSTER_FONT_NOT_FOUND: tried {FONT_CANDIDATES}")
 
 BAND_BG = (18, 20, 26)
 ACCENT = (216, 170, 83)
 TITLE_FG = (255, 255, 255)
 SUMMARY_FG = (199, 203, 209)
 BULLET_FG = (230, 232, 236)
-
-
-def resolve_font_path() -> str:
-    for candidate in FONT_CANDIDATES:
-        if Path(candidate).exists():
-            return candidate
-    raise RuntimeError(f"COMPOSE_POSTER_FONT_NOT_FOUND: tried {FONT_CANDIDATES}")
 
 
 def load_font(path: str, size: int) -> ImageFont.FreeTypeFont:
