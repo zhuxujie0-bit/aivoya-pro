@@ -154,5 +154,12 @@ describe('LinkedIn collector App', () => {
     expect(avatar.getAttribute('src')).not.toMatch(/https?:|licdn/u)
     const time = screen.getByText('观察于 09/01 13:45')
     expect(time.getAttribute('datetime')).toBe(observedAt)
+
+    cleanup()
+    const stateWithoutObservation = {
+      runtime: { ...accountState.runtime, account: { ...accountState.runtime.account, observedAt: null, avatarAvailable: true } },
+    } as unknown as BoardState
+    render(<App initialState={stateWithoutObservation} />)
+    expect(screen.queryByRole('img', { name: '当前登录账号头像' })).toBeNull()
   })
 })

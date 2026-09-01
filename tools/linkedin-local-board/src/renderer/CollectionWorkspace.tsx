@@ -55,8 +55,8 @@ export function CollectionWorkspace({
         </section>
 
         <section className="collection-card account-card" aria-labelledby="account-title">
-          {account.avatarAvailable
-            ? <img className="account-avatar" src={`/api/account/avatar?v=${encodeURIComponent(account.observedAt ?? runtime.updatedAt)}`} alt="当前登录账号头像" />
+          {account.avatarAvailable && account.observedAt
+            ? <img className="account-avatar" src={`/api/account/avatar?v=${encodeURIComponent(account.observedAt)}`} alt="当前登录账号头像" />
             : <div className="account-avatar-fallback"><UserRound size={20} /></div>}
           <div className="account-copy">
             <div className="collection-card-heading"><UserRound size={15} /><span>当前登录账号</span></div>
