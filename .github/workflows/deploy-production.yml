@@ -291,8 +291,8 @@ jobs:
           if [[ -n "$DIAGNOSE_TENANT_ID" ]]; then
             printf '{"tenantId":"%s","jobId":"%s"}\n' "$DIAGNOSE_TENANT_ID" "$DIAGNOSE_JOB_ID" | \
               ssh "${SSH_OPTIONS[@]}" "$TARGET" \
-                "set -euo pipefail; trap \"rm -f '$REMOTE_RUNTIME_PATH' '$REMOTE_JOB_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_RUNTIME_PATH'; source /opt/aivoya/shared/.env; : \"\${DATABASE_URL:?DATABASE_URL is required}\"; export DATABASE_URL; cd /opt/aivoya/current; sudo -n -u aivoya --preserve-env=DATABASE_URL -- node '$REMOTE_JOB_PATH'"
+                "set -euo pipefail; trap \"rm -f '$REMOTE_RUNTIME_PATH' '$REMOTE_JOB_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_RUNTIME_PATH'; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin node '$REMOTE_RUNTIME_PATH' --shared-provider-config; source /opt/aivoya/shared/.env; : \"\${DATABASE_URL:?DATABASE_URL is required}\"; export DATABASE_URL; cd /opt/aivoya/current; sudo -n -u aivoya --preserve-env=DATABASE_URL -- node '$REMOTE_JOB_PATH'"
           else
             ssh "${SSH_OPTIONS[@]}" "$TARGET" \
-              "set -euo pipefail; trap \"rm -f '$REMOTE_RUNTIME_PATH' '$REMOTE_JOB_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_RUNTIME_PATH'"
+              "set -euo pipefail; trap \"rm -f '$REMOTE_RUNTIME_PATH' '$REMOTE_JOB_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_RUNTIME_PATH'; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin node '$REMOTE_RUNTIME_PATH' --shared-provider-config"
           fi
