@@ -1326,6 +1326,22 @@ describe("Task 3 search and leads API", () => {
     expect(JSON.stringify(body)).not.toContain("importyeti_secret")
   })
 
+  it("does not turn an empty successful ImportYeti data object into a trade detail", async () => {
+    const context = createSearchLeadsServerContext({
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "importyeti_secret" },
+      fetch: vi.fn(async () => new Response(JSON.stringify({ data: {} }), { status: 200 })),
+      now: () => "2026-09-15T00:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/empty-importyeti-data/trade-detail"),
+      context,
+    )
+
+    expect(response.status).toBe(404)
+    expect((await readJson(response)).error).toEqual(expect.objectContaining({ category: "record_not_found" }))
+  })
+
   it("reports the ImportYeti credit balance, refreshing from a minimal poll on demand", async () => {
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).includes("powerquery/us-import/companies")) {

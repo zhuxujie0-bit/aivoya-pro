@@ -2,9 +2,22 @@ import { randomUUID } from "node:crypto"
 
 import { buyerSearchStrategySchema } from "@aivoya/contracts"
 import type { ProviderErrorCategory } from "../lib/buyer-intelligence/contracts"
+import {
+  normalizeCompleteImportYetiProfile,
+  sanitizeImportYetiProfileData,
+} from "./importyeti-company-profile"
+import type { CompanyTradeDetail } from "./importyeti-company-profile"
 import { compileMarketSearchStrategy, MarketSearchStrategyCompileError } from "./market-search-strategy-compiler"
 import type { MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
 import type { RequestActor } from "./request-actor"
+
+export type {
+  CompanyTradeDetail,
+  CompleteImportYetiCompanyProfile,
+  ImportYetiHsCodeNode,
+  ImportYetiProfileRow,
+  TradeSupplier,
+} from "./importyeti-company-profile"
 
 export interface SearchLeadsServerEnv {
   TRADE_DATA_PROVIDER?: string
@@ -104,33 +117,6 @@ export interface CompanyTradeStats {
   hsCodes?: string[]
   originPorts?: string[]
   entryPorts?: string[]
-}
-
-export interface TradeSupplier {
-  name: string
-  country?: string
-  shipments12m?: number
-  businessLength?: string
-  isNew?: boolean
-}
-
-/**
- * Deep buyer intelligence from ImportYeti's per-company detail endpoint
- * (1 credit/company). Fetched lazily when a buyer card is opened.
- */
-export interface CompanyTradeDetail {
-  slug: string
-  lastShipmentDate?: string
-  firstShipmentDate?: string
-  activeYears?: number
-  monthsSinceLastShipment?: number
-  trend?: "increasing" | "declining" | "steady"
-  monthlyTeuRecent?: number
-  monthlyTeuPrior?: number
-  totalShipments?: number
-  chinaShipmentSharePct?: number
-  suppliers?: TradeSupplier[]
-  newSupplierSignal?: boolean
 }
 
 export interface CompanyRecord {
@@ -2479,8 +2465,12 @@ async function fetchImportYetiCompanyDetail(
   if (!response.ok) {
     return { error: providerError("importyeti", categoryForStatus(response.status), `ImportYeti company detail returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId) }
   }
-  captureImportYetiCredits(payload, context.now())
-  const detail = normalizeImportYetiCompanyDetail(clean, payload, context.now())
+  const observedAt = context.now()
+  captureImportYetiCredits(payload, observedAt)
+  const profileData = sanitizeImportYetiProfileData(recordValue(payload).data)
+  const detail = profileData && Object.keys(profileData).length > 0
+    ? normalizeCompleteImportYetiProfile({ slug: clean, profileData, now: observedAt })
+    : undefined
   if (detail) tradeDetailCache.set(clean, detail)
   const usage = usageEntry({
     providerId: "importyeti",
@@ -2491,85 +2481,9 @@ async function fetchImportYetiCompanyDetail(
     cachedCallCount: 0,
     credits: 1,
     requestId,
-    now: context.now(),
+    now: observedAt,
   })
   return { detail, usage }
-}
-
-/** ImportYeti dates are DD/MM/YYYY; return ISO YYYY-MM-DD. */
-function parseImportYetiDate(value: unknown): string | undefined {
-  const match = cleanString(value).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
-  if (!match) return undefined
-  const [, day, month, year] = match
-  const d = Number(day), m = Number(month)
-  if (m < 1 || m > 12 || d < 1 || d > 31) return undefined
-  return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`
-}
-
-function monthsBetween(fromIso: string | undefined, nowIso: string): number | undefined {
-  if (!fromIso) return undefined
-  const from = new Date(`${fromIso}T00:00:00Z`)
-  const now = new Date(nowIso)
-  if (Number.isNaN(from.getTime()) || Number.isNaN(now.getTime())) return undefined
-  const months = (now.getUTCFullYear() - from.getUTCFullYear()) * 12 + (now.getUTCMonth() - from.getUTCMonth())
-  return Math.max(0, months)
-}
-
-function normalizeImportYetiCompanyDetail(slug: string, payload: unknown, nowIso: string): CompanyTradeDetail | undefined {
-  const data = recordValue(recordValue(payload).data)
-  if (Object.keys(data).length === 0) return undefined
-  const dateRange = recordValue(data.date_range)
-  const firstShipmentDate = parseImportYetiDate(dateRange.start_date)
-  const lastShipmentDate = parseImportYetiDate(dateRange.end_date)
-  const activeYears = firstShipmentDate && lastShipmentDate
-    ? Math.max(0, new Date(lastShipmentDate).getUTCFullYear() - new Date(firstShipmentDate).getUTCFullYear())
-    : undefined
-
-  const teu = recordValue(data.avg_teu_per_month)
-  const monthlyTeuRecent = numberValue(teu["12m"])
-  const monthlyTeuPrior = numberValue(teu["12_24m"])
-  let trend: CompanyTradeDetail["trend"] | undefined
-  if (monthlyTeuRecent !== undefined && monthlyTeuPrior !== undefined && monthlyTeuPrior > 0) {
-    if (monthlyTeuRecent > monthlyTeuPrior * 1.15) trend = "increasing"
-    else if (monthlyTeuRecent < monthlyTeuPrior * 0.85) trend = "declining"
-    else trend = "steady"
-  }
-
-  const supplierRows = arrayValue(data.suppliers_table).map(recordValue)
-  const suppliers: TradeSupplier[] = supplierRows
-    .map((row) => ({
-      name: cleanString(row.supplier_name),
-      country: cleanString(row.supplier_address_country) || undefined,
-      shipments12m: numberValue(row.shipments_12m),
-      businessLength: cleanString(row.business_length) || undefined,
-      isNew: row.is_new_supplier === true,
-    }))
-    .filter((s) => s.name)
-  // Chinese suppliers are the seller's direct competition — surface them first.
-  const isChina = (c?: string) => /china|hong kong/i.test(c ?? "")
-  const rankedSuppliers = [...suppliers.filter((s) => isChina(s.country)), ...suppliers.filter((s) => !isChina(s.country))].slice(0, 6)
-
-  const totalSupplierShipments = suppliers.reduce((sum, s) => sum + (s.shipments12m ?? 0), 0)
-  const chinaSupplierShipments = suppliers.filter((s) => isChina(s.country)).reduce((sum, s) => sum + (s.shipments12m ?? 0), 0)
-  const chinaShipmentSharePct = totalSupplierShipments > 0
-    ? Math.round((chinaSupplierShipments / totalSupplierShipments) * 100)
-    : undefined
-  const newSupplierSignal = rankedSuppliers.some((s) => s.isNew)
-
-  return {
-    slug,
-    lastShipmentDate,
-    firstShipmentDate,
-    activeYears,
-    monthsSinceLastShipment: monthsBetween(lastShipmentDate, nowIso),
-    trend,
-    monthlyTeuRecent: monthlyTeuRecent !== undefined ? Math.round(monthlyTeuRecent) : undefined,
-    monthlyTeuPrior: monthlyTeuPrior !== undefined ? Math.round(monthlyTeuPrior) : undefined,
-    totalShipments: numberValue(data.total_shipments),
-    chinaShipmentSharePct,
-    suppliers: rankedSuppliers.length ? rankedSuppliers : undefined,
-    newSupplierSignal,
-  }
 }
 
 type EnrichmentContact = Omit<ContactRecord, "id" | "createdAt" | "updatedAt" | "sourceIds" | "companyId">
