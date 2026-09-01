@@ -1,65 +1,106 @@
-# LinkedIn Local Board
+# LinkedIn 实时采集监控台
 
-一个与 Aivoya Electron/Web **完全解耦**的本机只读任务看板，用于快速展示：
+一个独立、本地运行的基础版本：
 
-- LinkedIn 本地验证平台的建设进度；
-- 任务队列、运行阶段、错误与阻断状态；
-- 规范化结果与证据摘要。
+- 左侧显示 AI 浏览器采集进度和可入库字段；
+- 右侧显示完整 LinkedIn 页面，可登录、跳转和人工操作；
+- 看板每秒读取本地 JSON，不保存密码、Cookie 或验证码；
+- 当前不包含自动发消息、加好友、点赞、评论或发帖。
 
-当前数据是 `SYNTHETIC_REPLAY`，真实 LinkedIn 访问为 `LIVE_DISABLED`。它不会访问 LinkedIn、不会读取 `.env`、不会调用外部服务。
+## 启动桌面窗口
 
-## 启动
+在项目根执行：
 
-需要 Node.js 24，无 npm 依赖：
+```bash
+scripts/use-node24 npm ci
+scripts/use-node24 npm run dev:linkedin-board
+```
+
+安装为个人长期使用的 macOS 应用：
+
+```bash
+scripts/use-node24 npm run install:linkedin-board:mac
+```
+
+安装脚本使用固定 bundle ID 和本机 Apple Development 身份，自动准备个人开发 Profile，安装到 `~/Applications/Aivoya LinkedIn 采集.app`。个人开发 Profile 有效期由 Apple 控制；重新执行安装命令会自动续签。应用代码升级不会删除登录会话或采集数据。
+
+桌面窗口使用项目已经锁定的 Electron 43，不新增第三方内嵌插件。LinkedIn 登录状态保存在独立的本机会话中。
+需要删除本机登录状态时，使用应用菜单“会话 → 清除 LinkedIn 登录会话”；操作前会再次确认，且不会删除采集记录。
+应用菜单“编辑”保留 macOS 标准复制、粘贴、剪切、全选和撤销动作；可从系统“密码”应用复制后粘贴到登录框，但 Electron 不直接读取钥匙串。
+
+如只需要查看左侧监控台：
 
 ```bash
 cd tools/linkedin-local-board
-node server.mjs
+../../scripts/use-node24 node server.mjs
 ```
 
-打开：
+然后打开 `http://127.0.0.1:3377`。
+
+## JSON 存储与接口
+
+仓库中的 `data/runtime-snapshot.json` 只是空模板，不含模拟人物、真实账号或演示结果。运行状态与采集记录保存在个人目录：
 
 ```text
-http://127.0.0.1:3377
+~/Library/Application Support/Aivoya LinkedIn 采集/看板数据/
 ```
 
-服务只绑定 `127.0.0.1`，只接受 `GET` / `HEAD`。
+登录成功后，应用通过同一个 LinkedIn Session 动态读取当前用户自己的资料页，并保存最小账号投影：
 
-## 测试
+- `publicId`、`fullName`、`profileUrl`；
+- `headline`、资料声明的 `title` 与 `companyName`；
+- `location`、`sourceUrl`、`observedAt`；
+- 本地头像字节是否可用及媒体类型。
 
-```bash
-cd tools/linkedin-local-board
-node --test
-node --check server.mjs
-node --check public/app.js
-```
+头像下载成本机 `0600` 文件，JSON 不保存 LinkedIn CDN 地址。切换账号后会原子替换账号资料；清除会话时清空账号与头像，但保留采集结果。
 
-## 数据合同
+底层使用当前 LinkedIn 服务与数据库证据模型的最小监控投影：
 
-页面每秒读取：
+- `fullName`：联系人姓名，对应现有联系人接口；
+- `title`：当前职位，对应现有联系人接口；
+- `companyName`：所属公司，用于映射公司名称；
+- `linkedinUrl`：LinkedIn 主页，对应现有联系人接口；
+- `sourceUrl`、`collectedAt`：对应来源与证据时间；
+- `evidence`：沿用字段、值、来源页面、采集时间、方法和摘要的证据形状。
+
+这些字段是 MVP 监控 DTO，不声称等同于 canonical PostgreSQL 的单张联系人表；未来接入正式库时由适配层分别写入联系人、公司、来源和证据模型。
+
+读取全部运行状态：
 
 ```text
 GET /api/state
 ```
 
-服务端每次请求重新读取：
+查询已采集记录：
 
-- `data/project-state.json`：平台建设里程碑；
-- `data/runtime-snapshot.json`：任务、连接、结果、证据与事件。
+```text
+GET /api/records?name=张
+GET /api/records?company=示例公司
+GET /api/records?status=需要人工处理
+```
 
-未来真实采集器只需要**原子替换** `runtime-snapshot.json`（先写临时文件，再 rename），无需依赖本看板代码。看板永远只读。
+测试或未来采集器应先写同目录临时文件，再通过重命名原子替换运行时 `runtime-snapshot.json`。页面只负责读取，不向 JSON 写入任何凭据。
 
-## 真实性边界
+浏览器状态、登录账号和采集缓存统一通过带跨进程锁的原子更新入口写入，避免多个写者各自读取旧快照后互相覆盖。`collectionCache` 最多保留 50 条最小采集记录，用于按 LinkedIn 主页和观察时间判断新鲜度；它不保存完整 HTML、浏览器存储或头像 CDN URL。
 
-- `UNKNOWN ≠ FALSE`；
-- `PRESENT` 只能显示为“资料声明当前任职”；
-- 合成数据必须保留 `SYNTHETIC_REPLAY`；
-- 未经铭哥确认，不得把 `liveAccess` 改为启用；
-- 禁止向快照写入密码、Cookie、CSRF Token、验证码、完整浏览器存储或不必要的完整 Profile。
+## Kimi WebBridge 只读采集底座
 
-## 当前状态
+本目录包含一个尚未接入生产任务的只读底座：
 
-这是暂停点交接快照：核心 server、数据合同、HTML、JS、CSS 和 Node 内置测试已存在。实际 LinkedIn 登录、采集、验证算法和云端同步均未开始。
+- daemon 地址固定为 `http://127.0.0.1:10086`；默认关闭，调用方必须同时对 runner 和 client 明确传入 live flag 才可能触达 daemon；
+- 输入只接受已知的 LinkedIn `/in/.../` 主页列表；一项任务固定一个 session、一个标签页、一个并发；
+- client 只暴露 `navigate`、`find_tab` 和 `snapshot` 对应能力，不暴露 `click`、`fill`、`cdp`、消息发送、加好友、关注、点赞、评论或发帖；本轮也不使用 `evaluate` 或 `screenshot`；
+- 页面理解器通过依赖注入提供，不绑定任何模型、付费 provider、API Key 或商业账户；它只接收截断后的 accessibility snapshot、页面标题和目标主页 URL；
+- 固定规则把解释结果收敛为 `fullName`、`headline`、资料声明 `title`、资料声明 `companyName`、`location`、`profileUrl`、`observedAt` 和逐字段 evidence；缺少可见证据时保存 `null` 并标记 `UNKNOWN`，不会猜测；
+- 任务预算、缓存新鲜度和 snapshot 长度都有保守上限；遇登录、checkpoint、CAPTCHA 或限流立即返回 `NEEDS_USER` / `BLOCKED`，不自动重试或绕过。
 
-- 完整边界：[`CODEX_HANDOFF.md`](./CODEX_HANDOFF.md)
-- 可直接粘贴给 Codex 主控的提示词：[`CODEX_PROMPT.md`](./CODEX_PROMPT.md)
+当前没有内置页面理解模型，也没有启用 live 的 CLI/桌面入口。本轮测试全部使用 fake client 与 fake interpreter，不会操作 LinkedIn 账号。
+
+## 测试
+
+```bash
+scripts/use-node24 node --test tools/linkedin-local-board/test/*.test.mjs
+scripts/use-node24 node --check tools/linkedin-local-board/server.mjs
+scripts/use-node24 node --check tools/linkedin-local-board/public/app.js
+scripts/use-node24 node --check tools/linkedin-local-board/desktop.mjs
+```

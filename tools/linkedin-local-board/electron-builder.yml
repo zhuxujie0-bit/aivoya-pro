@@ -1,0 +1,44 @@
+appId: com.aivoya.linkedincollector.personal
+productName: Aivoya LinkedIn 采集
+electronVersion: 43.2.0
+asar: false
+npmRebuild: false
+forceCodeSigning: true
+afterPack: tools/linkedin-local-board/after-pack.mjs
+directories:
+  output: release
+files:
+  - desktop.mjs
+  - desktop-layout.mjs
+  - desktop-menu.mjs
+  - single-instance.mjs
+  - runtime-store.mjs
+  - account-profile.mjs
+  - account-sync-policy.mjs
+  - collection-contract.mjs
+  - collection-runner.mjs
+  - collection-store.mjs
+  - webbridge-client.mjs
+  - profile-page-parser.mjs
+  - server.mjs
+  - public/**/*
+  - data/runtime-snapshot.json
+  - package.json
+mac:
+  target:
+    - target: dir
+      arch:
+        - arm64
+  category: public.app-category.business
+  hardenedRuntime: true
+  type: development
+  signIgnore:
+    - ".*\\.pak$"
+  gatekeeperAssess: false
+  entitlements: tools/linkedin-local-board/entitlements.mac.plist
+  entitlementsInherit: tools/linkedin-local-board/entitlements.mac.inherit.plist
+  provisioningProfile: tools/linkedin-local-board/release/AivoyaLinkedInDev.provisionprofile
+  extendInfo:
+    NSBluetoothAlwaysUsageDescription: 用于通过 Google 通行密钥完成登录。
+    NSBluetoothPeripheralUsageDescription: 用于通过 Google 通行密钥完成登录。
+publish: null

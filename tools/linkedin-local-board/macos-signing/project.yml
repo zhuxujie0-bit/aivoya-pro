@@ -1,0 +1,25 @@
+name: AivoyaLinkedInSigningHost
+options:
+  deploymentTarget:
+    macOS: "13.0"
+settings:
+  base:
+    DEVELOPMENT_TEAM: KSVAY65C4W
+    CODE_SIGN_STYLE: Automatic
+targets:
+  AivoyaLinkedInSigningHost:
+    type: application
+    platform: macOS
+    sources:
+      - SigningHost
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aivoya.linkedincollector.personal
+        PRODUCT_NAME: Aivoya LinkedIn 采集
+        GENERATE_INFOPLIST_FILE: true
+        CODE_SIGN_ENTITLEMENTS: SigningHost.entitlements
+    entitlements:
+      path: SigningHost.entitlements
+      properties:
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)com.aivoya.linkedincollector.personal.webauthn"

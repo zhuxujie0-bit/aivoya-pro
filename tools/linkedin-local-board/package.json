@@ -1,0 +1,8 @@
+{
+  "name": "aivoya-linkedin-collector-personal",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "desktop.mjs",
+  "description": "Aivoya LinkedIn 个人本地采集监控台"
+}
