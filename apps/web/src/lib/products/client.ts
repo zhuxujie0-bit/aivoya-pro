@@ -1,7 +1,15 @@
 // Import from the product subpath (not the barrel) so the browser bundle does not
 // drag in server-only contracts modules (agent-runtime → node:crypto).
 import { acceptedJobSchema } from '@aivoya/contracts/assets'
-import { createProductRequestSchema, productFilePageSchema, productPageSchema, productViewSchema } from "@aivoya/contracts/products"
+import { uploadViewSchema } from '@aivoya/contracts/uploads'
+import {
+  createProductRequestSchema,
+  productFilePageSchema,
+  productFileViewSchema,
+  productParseJobViewSchema,
+  productPageSchema,
+  productViewSchema,
+} from "@aivoya/contracts/products"
 import type { ProductFileView, ProductView } from "@aivoya/contracts/products"
 import type { z } from "zod"
 
@@ -48,23 +56,33 @@ export async function listProductFiles(
   return listAllPages(`/products/${encodeURIComponent(productId)}/files`, productFilePageSchema.parse, options)
 }
 
-export async function startProductFileParse(productId: string, fileId: string, options: ProductsClientOptions = {}) {
+export async function startProductFileParse(
+  productId: string,
+  fileId: string,
+  options: ProductsClientOptions = {},
+  idempotencyKey = crypto.randomUUID(),
+) {
   return request(`/products/${encodeURIComponent(productId)}/files/${encodeURIComponent(fileId)}/parse`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
   }, acceptedJobSchema.parse, options)
+}
+
+export async function getJob(jobId: string, options: ProductsClientOptions = {}) {
+  return request(`/jobs/${encodeURIComponent(jobId)}`, { method: 'GET' }, productParseJobViewSchema.parse, options)
 }
 
 /** Create a real product record. Requires the `product.manage` permission. */
 export async function createProduct(
   input: { name: string; description?: string },
   options: ProductsClientOptions = {},
+  idempotencyKey = crypto.randomUUID(),
 ): Promise<ProductView> {
   const body = createProductRequestSchema.parse(input)
   return request<ProductView>("/products", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "Idempotency-Key": crypto.randomUUID(),
+      "Idempotency-Key": idempotencyKey,
     },
     body: JSON.stringify(body),
   }, productViewSchema.parse, options)
@@ -74,10 +92,10 @@ export async function createProductWithFile(
   input: { name: string; description?: string; file: File },
   options: ProductsClientOptions = {},
 ): Promise<ProductView> {
-  const product = await createProduct({ name: input.name, description: input.description }, options)
   const fetchImpl = options.fetchImpl ?? fetch
   const baseUrl = apiBaseUrl(options)
   const uploadId = await uploadGenericFile(input.file, fetchImpl, baseUrl)
+  const product = await createProduct({ name: input.name, description: input.description }, options)
   const response = await fetchImpl(`${baseUrl}/products/${encodeURIComponent(product.id)}/files`, {
     method: 'POST', credentials: 'include',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
@@ -87,15 +105,54 @@ export async function createProductWithFile(
   return product
 }
 
-async function uploadGenericFile(file: File, fetchImpl: typeof fetch, baseUrl: string): Promise<string> {
+export async function createProductWithFileAndParse(
+  input: { name: string; description?: string; file: File },
+  options: ProductsClientOptions = {},
+) {
+  const operationKey = crypto.randomUUID()
+  const uploadId = await uploadProductMaterial(input.file, options, `${operationKey}:upload`)
+  const product = await createProduct({ name: input.name, description: input.description }, options, `${operationKey}:product`)
+  const file = await attachProductFile(product.id, uploadId, options, `${operationKey}:attach`)
+  const parseJob = await startProductFileParse(product.id, file.id, options, `${operationKey}:parse`)
+  return { product, file, parseJob }
+}
+
+export async function uploadProductMaterial(
+  file: File,
+  options: ProductsClientOptions = {},
+  idempotencyKey = crypto.randomUUID(),
+): Promise<string> {
+  return uploadGenericFile(file, options.fetchImpl ?? fetch, apiBaseUrl(options), idempotencyKey)
+}
+
+export async function attachProductFile(
+  productId: string,
+  uploadId: string,
+  options: ProductsClientOptions = {},
+  idempotencyKey = crypto.randomUUID(),
+): Promise<ProductFileView> {
+  return request(`/products/${encodeURIComponent(productId)}/files`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify({ uploadId }),
+  }, productFileViewSchema.parse, options)
+}
+
+async function uploadGenericFile(
+  file: File,
+  fetchImpl: typeof fetch,
+  baseUrl: string,
+  idempotencyKey = crypto.randomUUID(),
+): Promise<string> {
+  const mimeType = declaredMimeType(file)
   const json = async (url: string, init: RequestInit) => {
     const response = await fetchImpl(url, { ...init, credentials: 'include' })
     if (!response.ok) throw new ProductsApiError(response.status, await response.json().catch(() => undefined))
     return response.json() as Promise<Record<string, unknown>>
   }
   const created = await json(`${baseUrl}/uploads`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
-    body: JSON.stringify({ originalName: file.name, declaredMimeType: file.type || 'application/octet-stream', size: String(file.size) }),
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify({ originalName: file.name, declaredMimeType: mimeType, size: String(file.size) }),
   })
   const id = String(created.id ?? created.uploadId ?? '')
   const partSize = Number(created.partSize)
@@ -109,16 +166,40 @@ async function uploadGenericFile(file: File, fetchImpl: typeof fetch, baseUrl: s
   const parts: Array<{ partNumber: number; etag: string }> = []
   for (const part of rawParts) {
     const number = Number(part.partNumber); const url = String(part.url ?? '')
-    const response = await fetchImpl(url, { method: 'PUT', credentials: 'omit', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file.slice((number - 1) * partSize, Math.min(number * partSize, file.size)) })
+    const response = await fetchImpl(url, { method: 'PUT', credentials: 'omit', headers: { 'Content-Type': mimeType }, body: file.slice((number - 1) * partSize, Math.min(number * partSize, file.size)) })
     const etag = response.headers.get('etag')
     if (!response.ok || !etag) throw new Error('文件分片上传失败')
     parts.push({ partNumber: number, etag })
   }
-  await json(`${baseUrl}/uploads/${encodeURIComponent(id)}/complete`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+  const completeUrl = `${baseUrl}/uploads/${encodeURIComponent(id)}/complete`
+  const completeRequest: RequestInit = {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `${idempotencyKey}:complete` },
     body: JSON.stringify({ parts: parts.sort((a, b) => a.partNumber - b.partNumber) }),
-  })
+  }
+  try {
+    await json(completeUrl, completeRequest)
+  } catch {
+    try {
+      await json(completeUrl, completeRequest)
+    } catch (replayError) {
+      const state = uploadViewSchema.parse(await json(`${baseUrl}/uploads/${encodeURIComponent(id)}`, { method: 'GET' }))
+      if (state.status !== 'COMPLETED') throw replayError
+    }
+  }
   return id
+}
+
+function declaredMimeType(file: File): string {
+  const extension = file.name.split('.').pop()?.toLowerCase()
+  const canonical = ({
+    doc: 'application/msword',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xls: 'application/vnd.ms-excel',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+  } as Record<string, string>)[extension ?? '']
+  if (canonical) return canonical
+  return file.type.trim().toLowerCase() || 'application/octet-stream'
 }
 
 async function request<T>(

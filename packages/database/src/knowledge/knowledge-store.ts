@@ -16,6 +16,8 @@ export type KnowledgeDimension =
 
 export type KnowledgeEvidenceLocator =
   | { type: 'PAGE'; pageNumber: number }
+  | { type: 'PARAGRAPH'; paragraphNumber: number }
+  | { type: 'TABLE'; tableNumber: number }
   | { type: 'TEXT_RANGE'; startOffset: number; endOffset: number }
   | { type: 'TIME_RANGE'; startMs: number; endMs: number }
   | { type: 'SHEET_CELL'; sheetName: string; cellRange: string }
@@ -245,6 +247,8 @@ export class KnowledgeStore {
             productFileId: true,
             locatorType: true,
             pageNumber: true,
+            paragraphNumber: true,
+            tableNumber: true,
             slideNumber: true,
             sheetName: true,
             cellRange: true,
@@ -881,8 +885,10 @@ function evidenceData(tenantId: string, productFileId: string, input: Extraction
 
 function copyEvidence(tenantId: string, evidence: {
   productFileId: string
-  locatorType: 'PAGE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
+  locatorType: 'PAGE' | 'PARAGRAPH' | 'TABLE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
   pageNumber: number | null
+  paragraphNumber: number | null
+  tableNumber: number | null
   slideNumber: number | null
   sheetName: string | null
   cellRange: string | null
@@ -900,6 +906,8 @@ function copyEvidence(tenantId: string, evidence: {
     productFileId: evidence.productFileId,
     locatorType: evidence.locatorType,
     pageNumber: evidence.pageNumber,
+    paragraphNumber: evidence.paragraphNumber,
+    tableNumber: evidence.tableNumber,
     slideNumber: evidence.slideNumber,
     sheetName: evidence.sheetName,
     cellRange: evidence.cellRange,
@@ -916,6 +924,8 @@ function copyEvidence(tenantId: string, evidence: {
 function locatorColumns(locator: KnowledgeEvidenceLocator) {
   switch (locator.type) {
     case 'PAGE': return { pageNumber: locator.pageNumber }
+    case 'PARAGRAPH': return { paragraphNumber: locator.paragraphNumber }
+    case 'TABLE': return { tableNumber: locator.tableNumber }
     case 'TEXT_RANGE': return { startOffset: locator.startOffset, endOffset: locator.endOffset }
     case 'TIME_RANGE': return { startMs: locator.startMs, endMs: locator.endMs }
     case 'SHEET_CELL': return { sheetName: locator.sheetName, cellRange: locator.cellRange }
@@ -928,8 +938,10 @@ function mapVersion<T extends {
   evidence: Array<{
     id: string
     productFileId: string
-    locatorType: 'PAGE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
+    locatorType: 'PAGE' | 'PARAGRAPH' | 'TABLE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
     pageNumber: number | null
+    paragraphNumber: number | null
+    tableNumber: number | null
     slideNumber: number | null
     sheetName: string | null
     cellRange: string | null
@@ -956,8 +968,10 @@ function mapVersion<T extends {
 }
 
 function evidenceLocator(evidence: {
-  locatorType: 'PAGE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
+  locatorType: 'PAGE' | 'PARAGRAPH' | 'TABLE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
   pageNumber: number | null
+  paragraphNumber: number | null
+  tableNumber: number | null
   slideNumber: number | null
   sheetName: string | null
   cellRange: string | null
@@ -968,6 +982,8 @@ function evidenceLocator(evidence: {
 }): KnowledgeEvidenceLocator {
   switch (evidence.locatorType) {
     case 'PAGE': return { type: 'PAGE', pageNumber: evidence.pageNumber! }
+    case 'PARAGRAPH': return { type: 'PARAGRAPH', paragraphNumber: evidence.paragraphNumber! }
+    case 'TABLE': return { type: 'TABLE', tableNumber: evidence.tableNumber! }
     case 'TEXT_RANGE': return { type: 'TEXT_RANGE', startOffset: evidence.startOffset!, endOffset: evidence.endOffset! }
     case 'TIME_RANGE': return { type: 'TIME_RANGE', startMs: evidence.startMs!, endMs: evidence.endMs! }
     case 'SHEET_CELL': return { type: 'SHEET_CELL', sheetName: evidence.sheetName!, cellRange: evidence.cellRange! }
@@ -1007,6 +1023,12 @@ function validateLocator(locator: KnowledgeEvidenceLocator) {
   switch (locator.type) {
     case 'PAGE':
       if (!positiveInteger(locator.pageNumber)) invalidExtraction()
+      break
+    case 'PARAGRAPH':
+      if (!positiveInteger(locator.paragraphNumber)) invalidExtraction()
+      break
+    case 'TABLE':
+      if (!positiveInteger(locator.tableNumber)) invalidExtraction()
       break
     case 'SLIDE':
       if (!positiveInteger(locator.slideNumber)) invalidExtraction()

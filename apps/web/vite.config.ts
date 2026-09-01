@@ -174,6 +174,7 @@ export function createAuthProxyConfig(
     // route, so proxy it through to the canonical RBAC tables.
     "/api/v1/members": { target },
     "/api/v1/products": { target },
+    "/api/v1/jobs": { target },
   }
 }
 

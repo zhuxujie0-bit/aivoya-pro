@@ -28,11 +28,19 @@ import {
   type ErrorReporter,
   type ProcessErrorBoundary,
 } from '@aivoya/observability'
-import { OpenAiCompatibleLlmProvider, S3ObjectStorageProvider } from '@aivoya/provider-sdk'
+import {
+  OPENAI_COMPATIBLE_ADAPTER_VERSION,
+  OpenAiCompatibleLlmProvider,
+  S3ObjectStorageProvider,
+} from '@aivoya/provider-sdk'
 import { randomUUID } from 'node:crypto'
 import { Redis } from 'ioredis'
 import { createWorkerBootstrapRuntime } from './bootstrap.js'
 import { DocumentExtractorRegistry } from './extractors/extractor-registry.js'
+import {
+  visionAdapterMaxInputCharacters,
+  type ImageEvidenceProvider,
+} from './processors/image-evidence.js'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
 import { AgentMemoryRuntime } from './agents/agent-memory-runtime.js'
 import { AgentMemoryEventProjector } from './agents/agent-memory-event-projector.js'
@@ -368,17 +376,50 @@ function createProductParseRuntime(
       secretAccessKey: storage.secretAccessKey,
     },
   })
+  const visionProvider = createProductVisionProvider(config)
   return {
     processor: new ProductParseProcessor({
       storage: new S3ObjectStorageProvider({ client, bucket: storage.bucket }),
       extractors: new DocumentExtractorRegistry(),
       llm,
+      ...(visionProvider ? { visionProvider } : {}),
+      providerProvenance: {
+        providerKey: 'openai-compatible',
+        model: config.llm.model!,
+        adapterVersion: OPENAI_COMPATIBLE_ADAPTER_VERSION,
+      },
       knowledgeStore: new KnowledgeStore(),
       runPipeline,
       ...(memoryRuntime ? { memoryRuntime } : {}),
     }),
     start: async () => undefined,
     stop: async () => { client.destroy() },
+  }
+}
+
+function createProductVisionProvider(config: NodeConfig): ImageEvidenceProvider | undefined {
+  const vision = config.productVision
+  if (!vision.enabled || !vision.baseUrl || !vision.apiKey || !vision.model) return undefined
+  return {
+    llm: new OpenAiCompatibleLlmProvider({
+      baseUrl: vision.baseUrl,
+      apiKey: vision.apiKey,
+      model: vision.model,
+      timeoutMs: vision.timeoutMs,
+      maxInputCharacters: visionAdapterMaxInputCharacters(vision.maxTransportBytes),
+      maxOutputTokens: vision.maxOutputTokens,
+    }),
+    identity: {
+      providerKey: 'openai-compatible-vision',
+      model: vision.model,
+      profileVersion: vision.profileVersion,
+      adapterVersion: OPENAI_COMPATIBLE_ADAPTER_VERSION,
+    },
+    budget: {
+      maxTransportBytes: vision.maxTransportBytes,
+      maxDimension: vision.maxDimension,
+      jpegQuality: vision.jpegQuality,
+    },
   }
 }
 

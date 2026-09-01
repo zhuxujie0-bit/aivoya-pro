@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+
+import { CompoundFile } from '@mdgate/containers'
 import { describe, expect, it } from 'vitest'
 import { zipSync } from 'fflate'
 
@@ -5,6 +8,50 @@ import { DocumentExtractionError, type ExtractorInput } from './extractor.types.
 import { DocumentExtractorRegistry } from './extractor-registry.js'
 
 const encoder = new TextEncoder()
+
+function materialFixture(name: string): Uint8Array {
+  const encoded = readFileSync(new URL(`../../../../test/fixtures/product-materials/${name}.b64`, import.meta.url), 'utf8')
+  return Buffer.from(encoded.trim(), 'base64')
+}
+
+function encryptedLegacyDocFixture(): Uint8Array {
+  const bytes = Uint8Array.from(materialFixture('legacy-word.doc'))
+  const stream = CompoundFile.open(bytes).readStream('WordDocument')
+  const prefix = stream.subarray(0, 64)
+  const streamOffset = findBytes(bytes, prefix)
+  const flags = bytes[streamOffset + 0x0a]! | (bytes[streamOffset + 0x0b]! << 8)
+  bytes[streamOffset + 0x0a] = flags | 0x0100
+  bytes[streamOffset + 0x0b] = (flags | 0x0100) >>> 8
+  return bytes
+}
+
+function sparseCoordinateXlsFixture(row: number, column: number): Uint8Array {
+  const bytes = Uint8Array.from(materialFixture('legacy-excel.xls'))
+  const stream = CompoundFile.open(bytes).readStream('Workbook')
+  const streamOffset = findBytes(bytes, stream.subarray(0, 64))
+  const view = new DataView(stream.buffer, stream.byteOffset, stream.byteLength)
+  let offset = 0
+  while (offset + 8 <= stream.byteLength) {
+    const type = view.getUint16(offset, true)
+    const length = view.getUint16(offset + 2, true)
+    if ([0x00fd, 0x0204, 0x00d6, 0x0203, 0x027e, 0x0201, 0x0205, 0x0006].includes(type)) {
+      bytes[streamOffset + offset + 4] = row & 0xff
+      bytes[streamOffset + offset + 5] = row >>> 8
+      bytes[streamOffset + offset + 6] = column & 0xff
+      bytes[streamOffset + offset + 7] = column >>> 8
+      return bytes
+    }
+    offset += 4 + length
+  }
+  throw new Error('fixture cell record not found')
+}
+
+function findBytes(haystack: Uint8Array, needle: Uint8Array): number {
+  for (let offset = 0; offset <= haystack.byteLength - needle.byteLength; offset += 1) {
+    if (needle.every((byte, index) => haystack[offset + index] === byte)) return offset
+  }
+  throw new Error('fixture stream not found')
+}
 
 function streamOf(bytes: Uint8Array, chunkSize = 11): ReadableStream<Uint8Array> {
   let offset = 0
@@ -180,42 +227,6 @@ function makeXlsx(): Uint8Array {
   ])
 }
 
-function makePng(width: number, height: number): Uint8Array {
-  return concat(
-    Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10),
-    uint32(0x0d000000), encoder.encode('IHDR'),
-    Uint8Array.of(
-      (width >>> 24) & 0xff, (width >>> 16) & 0xff, (width >>> 8) & 0xff, width & 0xff,
-      (height >>> 24) & 0xff, (height >>> 16) & 0xff, (height >>> 8) & 0xff, height & 0xff,
-      8, 2, 0, 0, 0,
-    ),
-    uint32(0),
-  )
-}
-
-function makeJpeg(width: number, height: number): Uint8Array {
-  return Uint8Array.of(
-    0xff, 0xd8,
-    0xff, 0xc0, 0, 17, 8,
-    (height >>> 8) & 0xff, height & 0xff,
-    (width >>> 8) & 0xff, width & 0xff,
-    3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0,
-    0xff, 0xd9,
-  )
-}
-
-function makeWebp(width: number, height: number): Uint8Array {
-  const bytes = new Uint8Array(30)
-  bytes.set(encoder.encode('RIFF'), 0)
-  bytes.set(encoder.encode('WEBPVP8X'), 8)
-  bytes.set(uint32(10), 16)
-  const widthMinusOne = width - 1
-  const heightMinusOne = height - 1
-  bytes.set(Uint8Array.of(widthMinusOne & 0xff, (widthMinusOne >>> 8) & 0xff, (widthMinusOne >>> 16) & 0xff), 24)
-  bytes.set(Uint8Array.of(heightMinusOne & 0xff, (heightMinusOne >>> 8) & 0xff, (heightMinusOne >>> 16) & 0xff), 27)
-  return bytes
-}
-
 function makeMp4(durationMs: number, brand = 'isom'): Uint8Array {
   const ftyp = concat(uint32(24).reverse(), encoder.encode(`ftyp${brand}`), uint32(0), encoder.encode(`${brand}iso2`))
   const mvhdBody = new Uint8Array(24)
@@ -278,6 +289,28 @@ describe('DocumentExtractorRegistry', () => {
     ])
   })
 
+  it('extracts a real legacy DOC as paragraphs and tables without UTF-8 coercion', async () => {
+    const result = await new DocumentExtractorRegistry().extract(
+      input('application/msword', materialFixture('legacy-word.doc')),
+      new AbortController().signal,
+    )
+
+    expect(result.segments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ text: expect.stringContaining('Plain paragraph'), locator: expect.objectContaining({ type: 'PARAGRAPH' }) }),
+      expect.objectContaining({ text: expect.stringContaining('Wide head'), locator: expect.objectContaining({ type: 'TABLE' }) }),
+    ]))
+  })
+
+  it('fails closed for encrypted, corrupt, or legacy-Office MIME-spoofed inputs', async () => {
+    const registry = new DocumentExtractorRegistry()
+    await expect(registry.extract(input('application/msword', encryptedLegacyDocFixture()), new AbortController().signal))
+      .rejects.toMatchObject({ code: 'DOCUMENT_ENCRYPTED' })
+    await expect(registry.extract(input('application/vnd.ms-excel', materialFixture('legacy-word.doc')), new AbortController().signal))
+      .rejects.toMatchObject({ code: 'MIME_MISMATCH' })
+    await expect(registry.extract(input('application/vnd.ms-excel', materialFixture('legacy-excel.xls').subarray(0, 600)), new AbortController().signal))
+      .rejects.toMatchObject({ code: expect.stringMatching(/^(?:MIME_MISMATCH|INVALID_DOCUMENT)$/u) })
+  })
+
   it('sorts PPTX slides numerically and emits slide locators', async () => {
     const registry = new DocumentExtractorRegistry()
     const result = await registry.extract(input('application/vnd.openxmlformats-officedocument.presentationml.presentation', makePptx()), new AbortController().signal)
@@ -299,32 +332,96 @@ describe('DocumentExtractorRegistry', () => {
     ])
   })
 
-  it('returns signature-derived image and video metadata only', async () => {
+  it('extracts a real legacy BIFF8 XLS with sheet and cell locators', async () => {
+    const result = await new DocumentExtractorRegistry().extract(
+      input('application/vnd.ms-excel', materialFixture('legacy-excel.xls')),
+      new AbortController().signal,
+    )
+
+    expect(result.segments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ text: 'BANCO X S/A', locator: { type: 'CELL', sheetName: 'Types', cell: 'A2' } }),
+      expect.objectContaining({ text: '267.85', locator: { type: 'CELL', sheetName: 'Renda Fixa', cell: 'B2' } }),
+    ]))
+  })
+
+  it('rejects a tiny BIFF8 file whose row 49,999 and column 255 imply an excessive dense grid', async () => {
+    await expect(new DocumentExtractorRegistry().extract(
+      input('application/vnd.ms-excel', sparseCoordinateXlsFixture(49_999, 255)),
+      new AbortController().signal,
+    )).rejects.toMatchObject({ code: 'DOCUMENT_LIMIT_EXCEEDED' })
+  })
+
+  it('accepts a normal sparse BIFF8 sheet whose bounded dense area stays conservative', async () => {
+    const result = await new DocumentExtractorRegistry().extract(
+      input('application/vnd.ms-excel', sparseCoordinateXlsFixture(999, 3)),
+      new AbortController().signal,
+    )
+    expect(result.segments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ text: 'Emitente', locator: { type: 'CELL', sheetName: 'Types', cell: 'D1000' } }),
+    ]))
+  })
+
+  it.each([
+    ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'modern-word.docx', 'Plain paragraph', { type: 'PARAGRAPH' }],
+    ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'modern-excel.xlsx', 'BANCO X S/A', { type: 'CELL', sheetName: 'Types', cell: 'A2' }],
+    ['application/pdf', 'manual.pdf', 'Plain paragraph', { type: 'PAGE', pageNumber: 1 }],
+  ] as const)('extracts the real %s fixture with stable evidence', async (mimeType, name, text, locator) => {
+    const result = await new DocumentExtractorRegistry().extract(
+      input(mimeType, materialFixture(name)),
+      new AbortController().signal,
+    )
+    expect(result.segments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ text: expect.stringContaining(text), locator: expect.objectContaining(locator) }),
+    ]))
+  })
+
+  it('preserves real raster bytes for visual interpretation while videos remain metadata-only', async () => {
     const registry = new DocumentExtractorRegistry()
-    const png = await registry.extract(input('image/png', makePng(640, 480)), new AbortController().signal)
+    const pngBytes = materialFixture('product.png')
+    const png = await registry.extract(input('image/png', pngBytes), new AbortController().signal)
     const mp4 = await registry.extract(input('video/mp4', makeMp4(2_500)), new AbortController().signal)
 
-    expect(png.segments).toEqual([{
-      id: 'segment-000001',
-      text: 'Image metadata: format PNG; width 640 px; height 480 px',
-      locator: { type: 'METADATA', mediaType: 'IMAGE' },
-    }])
+    expect(png.visuals).toEqual([expect.objectContaining({
+      id: 'visual-000001', mimeType: 'image/png',
+      locator: { type: 'VISUAL', visualNumber: 1 },
+    })])
+    expect(png.visuals?.[0]?.bytes).toEqual(Uint8Array.from(pngBytes))
     expect(mp4.segments).toEqual([{
       id: 'segment-000001',
       text: 'Video metadata: format MP4; duration 2500 ms',
       locator: { type: 'METADATA', mediaType: 'VIDEO' },
     }])
+    expect(mp4.visuals).toBeUndefined()
   })
 
   it('supports the remaining allowlisted JPEG, WebP, and MOV metadata signatures', async () => {
     const registry = new DocumentExtractorRegistry()
-    const jpeg = await registry.extract(input('image/jpeg', makeJpeg(320, 200)), new AbortController().signal)
-    const webp = await registry.extract(input('image/webp', makeWebp(128, 96)), new AbortController().signal)
+    const jpegBytes = materialFixture('product.jpg')
+    const webpBytes = materialFixture('product.webp')
+    const jpeg = await registry.extract(input('image/jpeg', jpegBytes), new AbortController().signal)
+    const webp = await registry.extract(input('image/webp', webpBytes), new AbortController().signal)
     const mov = await registry.extract(input('video/quicktime', makeMp4(1_250, 'qt  ')), new AbortController().signal)
 
-    expect(jpeg.segments[0]?.text).toBe('Image metadata: format JPEG; width 320 px; height 200 px')
-    expect(webp.segments[0]?.text).toBe('Image metadata: format WebP; width 128 px; height 96 px')
+    expect(jpeg.segments[0]?.text).toBe('Image metadata: format JPEG; width 96 px; height 96 px')
+    expect(webp.segments[0]?.text).toBe('Image metadata: format WebP; width 96 px; height 96 px')
+    expect(jpeg.visuals?.[0]).toMatchObject({ mimeType: 'image/jpeg', locator: { type: 'VISUAL', visualNumber: 1 } })
+    expect(webp.visuals?.[0]).toMatchObject({ mimeType: 'image/webp', locator: { type: 'VISUAL', visualNumber: 1 } })
     expect(mov.segments[0]?.text).toBe('Video metadata: format MOV; duration 1250 ms')
+  })
+
+  it.each([
+    ['PNG without IDAT/IEND', 'image/png', () => materialFixture('product.png').subarray(0, 33)],
+    ['PNG with a bad IHDR CRC', 'image/png', () => {
+      const bytes = Uint8Array.from(materialFixture('product.png'))
+      bytes[32] = bytes[32]! ^ 0xff
+      return bytes
+    }],
+    ['JPEG without EOI', 'image/jpeg', () => materialFixture('product.jpg').subarray(0, -2)],
+    ['WebP shorter than its RIFF declaration', 'image/webp', () => materialFixture('product.webp').subarray(0, -1)],
+  ] as const)('rejects corrupt raster structure: %s', async (_case, mimeType, fixture) => {
+    await expect(new DocumentExtractorRegistry().extract(
+      input(mimeType, fixture()), new AbortController().signal,
+    )).rejects.toMatchObject({ code: 'INVALID_DOCUMENT' })
   })
 
   it('recursively extracts supported ZIP entries by detected content, not entry extension', async () => {

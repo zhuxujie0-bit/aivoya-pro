@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import { extname } from 'node:path'
 
+import { detectOleDoc } from '@mdgate/containers'
+import { PRODUCT_MATERIAL_MAX_INPUT_BYTES } from '@aivoya/contracts/products'
 import { fileTypeFromBuffer } from 'file-type'
 
 export type FileInspectionErrorCode =
@@ -34,7 +36,9 @@ export interface InspectedObject {
 
 const supportedExtensions = new Map<string, readonly string[]>([
   ['application/pdf', ['.pdf']],
+  ['application/msword', ['.doc']],
   ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', ['.docx']],
+  ['application/vnd.ms-excel', ['.xls']],
   ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ['.xlsx']],
   ['application/vnd.openxmlformats-officedocument.presentationml.presentation', ['.pptx']],
   ['image/png', ['.png']],
@@ -47,6 +51,11 @@ const supportedExtensions = new Map<string, readonly string[]>([
   ['application/zip', ['.zip']],
 ])
 
+export function isSupportedUploadDeclaration(originalName: string, declaredMimeType: string): boolean {
+  const extensions = supportedExtensions.get(declaredMimeType.toLowerCase())
+  return extensions?.includes(extname(originalName).toLowerCase()) ?? false
+}
+
 export async function inspectObject(
   stream: ReadableStream<Uint8Array>,
   limits: FileInspectionLimits,
@@ -57,7 +66,13 @@ export async function inspectObject(
 
   const reader = stream.getReader()
   const hash = createHash('sha256')
-  const sampleLimit = Math.min(limits.sampleBytes ?? 65_536, limits.maxBytes)
+  const declaredMimeType = limits.declaredMimeType.toLowerCase()
+  const legacyOffice = declaredMimeType === 'application/msword' || declaredMimeType === 'application/vnd.ms-excel'
+  const sampleLimit = Math.min(
+    limits.sampleBytes ?? (legacyOffice ? PRODUCT_MATERIAL_MAX_INPUT_BYTES : 65_536),
+    limits.maxBytes,
+    legacyOffice ? PRODUCT_MATERIAL_MAX_INPUT_BYTES : limits.maxBytes,
+  )
   const samples: Uint8Array[] = []
   const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
   let sampled = 0
@@ -105,13 +120,21 @@ export async function inspectObject(
   }
 
   if (size === 0n) throw new FileInspectionError('FILE_EMPTY')
+  if (legacyOffice && size > BigInt(PRODUCT_MATERIAL_MAX_INPUT_BYTES)) {
+    throw new FileInspectionError('FILE_TOO_LARGE')
+  }
   if (limits.expectedSize !== undefined && size !== limits.expectedSize) {
     throw new FileInspectionError('FILE_SIZE_MISMATCH')
   }
 
   const sample = concatenate(samples, sampled)
-  const detectedMimeType = (await fileTypeFromBuffer(sample))?.mime
-  const declaredMimeType = limits.declaredMimeType.toLowerCase()
+  const signatureMimeType = (await fileTypeFromBuffer(sample))?.mime
+  const oleKind = signatureMimeType === 'application/x-cfb' ? detectOleDoc(sample) : undefined
+  const detectedMimeType = oleKind === 'doc'
+    ? 'application/msword'
+    : oleKind === 'xls'
+      ? 'application/vnd.ms-excel'
+      : signatureMimeType
   const mimeType = detectedMimeType
     ?? (utf8Valid && !forbiddenTextControl && (declaredMimeType === 'text/plain' || declaredMimeType === 'text/csv')
       ? declaredMimeType
@@ -122,8 +145,7 @@ export async function inspectObject(
     throw new FileInspectionError('FILE_TYPE_UNSUPPORTED')
   }
 
-  const extension = extname(limits.originalName).toLowerCase()
-  if (!extensions.includes(extension) || declaredMimeType !== mimeType) {
+  if (!isSupportedUploadDeclaration(limits.originalName, declaredMimeType) || declaredMimeType !== mimeType) {
     throw new FileInspectionError('FILE_TYPE_MISMATCH')
   }
 

@@ -172,6 +172,27 @@ describe('loadNodeConfig', () => {
     }, 'api')).toThrow(/S3_/)
   })
 
+  it('loads a dedicated bounded Luna product-vision provider without reusing the text model', () => {
+    const config = loadNodeConfig({
+      ...base,
+      PRODUCT_VISION_BASE_URL: 'https://api.openai.com/v1',
+      PRODUCT_VISION_API_KEY: 'vision-secret',
+      PRODUCT_VISION_MODEL: 'gpt-5.6-luna',
+      PRODUCT_VISION_PROFILE_VERSION: 'product-image-evidence/2',
+      PRODUCT_VISION_MAX_TRANSPORT_BYTES: '4096',
+      PRODUCT_VISION_MAX_DIMENSION: '512',
+      PRODUCT_VISION_JPEG_QUALITY: '75',
+    }, 'worker').productVision
+
+    expect(config).toEqual({
+      enabled: true, baseUrl: 'https://api.openai.com/v1', apiKey: 'vision-secret', model: 'gpt-5.6-luna',
+      profileVersion: 'product-image-evidence/2', maxTransportBytes: 4096,
+      maxDimension: 512, jpegQuality: 75, timeoutMs: 60_000, maxOutputTokens: 4_096,
+    })
+    expect(() => loadNodeConfig({ ...base, PRODUCT_VISION_MODEL: 'arbitrary-text-model' }, 'worker'))
+      .toThrow(/PRODUCT_VISION/)
+  })
+
   it('loads bounded phase-one storage settings without exposing them in health URLs', () => {
     const config = loadNodeConfig({
       ...base,

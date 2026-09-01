@@ -1,12 +1,10 @@
+import { readFileSync } from 'node:fs'
+
 import { describe, expect, it } from 'vitest'
 
-import { inspectObject } from './file-inspection.js'
+import { inspectObject, isSupportedUploadDeclaration } from './file-inspection.js'
 
 const encoder = new TextEncoder()
-const docxBytes = Buffer.from(
-  'UEsDBBQAAAAIACSZ9lysbhJangAAANwAAAATABwAW0NvbnRlbnRfVHlwZXNdLnhtbFVUCQAD06RgatOkYGp1eAsAAQT1AQAABBQAAABdj7EOwjAQQ3+lyoraqxgYUNuFHRj4gVNybSOaS5QcBf6eBKQOjJbtZ7m7vQOl6uUWTr2aRcIRIOmZHKbGB+LsjD46lCzjBAH1HSeCfdseQHsWYqmlMNTQXVaK0RqqrhjljI56BU8fDRivHy4nm0xT1elXK8u9whAWq1GsZ1jZ/G3Wfhytpq1faCF6TSlZntzSbI5Dy7uCh6GD76nhA1BLAwQKAAAAAAAkmfZcAAAAAAAAAAAAAAAABQAcAHdvcmQvVVQJAAPTpGBq06RganV4CwABBPUBAAAEFAAAAFBLAwQUAAAACAAkmfZckxjdLw8AAAAVAAAAEQAcAHdvcmQvZG9jdW1lbnQueG1sVVQJAAPTpGBq06RganV4CwABBPUBAAAEFAAAALNJyU8uzU3NK7Gz0YczAVBLAQIeAxQAAAAIACSZ9lysbhJangAAANwAAAATABgAAAAAAAEAAACkgQAAAABbQ29udGVudF9UeXBlc10ueG1sVVQFAAPTpGBqdXgLAAEE9QEAAAQUAAAAUEsBAh4DCgAAAAAAJJn2XAAAAAAAAAAAAAAAAAUAGAAAAAAAAAAQAO1B6wAAAHdvcmQvVVQFAAPTpGBqdXgLAAEE9QEAAAQUAAAAUEsBAh4DFAAAAAgAJJn2XJMY3S8PAAAAFQAAABEAGAAAAAAAAQAAAKSBKgEAAHdvcmQvZG9jdW1lbnQueG1sVVQFAAPTpGBqdXgLAAEE9QEAAAQUAAAAUEsFBgAAAAADAAMA+wAAAIQBAAAAAA==',
-  'base64',
-)
 const zipBytes = Buffer.from(
   'UEsDBAoAAAAAAI6a9lzRg9W5EQAAABEAAAAKABwAcmVhZG1lLnR4dFVUCQADfKdganynYGp1eAsAAQT1AQAABBQAAABzYWZlIGFyY2hpdmUgdGV4dFBLAQIeAwoAAAAAAI6a9lzRg9W5EQAAABEAAAAKABgAAAAAAAEAAACkgQAAAAByZWFkbWUudHh0VVQFAAN8p2BqdXgLAAEE9QEAAAQUAAAAUEsFBgAAAAABAAEAUAAAAFUAAAAAAA==',
   'base64',
@@ -15,6 +13,11 @@ const encryptedZipBytes = Buffer.from(
   'UEsDBAoACQAAAJCa9lxZkeVAHwAAABMAAAAKABwAc2VjcmV0LnR4dFVUCQADgKdgaoCnYGp1eAsAAQT1AQAABBQAAADKzMVpR/RG+YprrxaaXvX+r5F7LTwhz2y70F49PzvxUEsHCFmR5UAfAAAAEwAAAFBLAQIeAwoACQAAAJCa9lxZkeVAHwAAABMAAAAKABgAAAAAAAEAAACkgQAAAABzZWNyZXQudHh0VVQFAAOAp2BqdXgLAAEE9QEAAAQUAAAAUEsFBgAAAAABAAEAUAAAAHMAAAAAAA==',
   'base64',
 )
+
+function materialFixture(name: string): Uint8Array {
+  const encoded = readFileSync(new URL(`../../../../test/fixtures/product-materials/${name}.b64`, import.meta.url), 'utf8')
+  return Buffer.from(encoded.trim(), 'base64')
+}
 
 function streamOf(bytes: Uint8Array, chunkSize = 7): ReadableStream<Uint8Array> {
   let offset = 0
@@ -27,13 +30,83 @@ function streamOf(bytes: Uint8Array, chunkSize = 7): ReadableStream<Uint8Array> 
   })
 }
 
+function lateDirectoryLegacyOffice(kind: 'doc' | 'xls'): Uint8Array {
+  const sectorSize = 512
+  const directorySector = 130
+  const wordSector = 131
+  const free = 0xffffffff
+  const end = 0xfffffffe
+  const fatSector = 0xfffffffd
+  const noStream = 0xffffffff
+  const bytes = new Uint8Array((wordSector + 2) * sectorSize)
+  const view = new DataView(bytes.buffer)
+  bytes.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
+  view.setUint16(0x18, 0x003e, true)
+  view.setUint16(0x1a, 0x0003, true)
+  view.setUint16(0x1c, 0xfffe, true)
+  view.setUint16(0x1e, 9, true)
+  view.setUint16(0x20, 6, true)
+  view.setUint32(0x2c, 2, true)
+  view.setUint32(0x30, directorySector, true)
+  view.setUint32(0x38, 1, true)
+  view.setUint32(0x3c, end, true)
+  view.setUint32(0x44, end, true)
+  view.setUint32(0x4c, 0, true)
+  view.setUint32(0x50, 1, true)
+  for (let index = 2; index < 109; index += 1) view.setUint32(0x4c + index * 4, free, true)
+  const fat = new Uint32Array(256).fill(free)
+  fat[0] = fatSector
+  fat[1] = fatSector
+  fat[directorySector] = end
+  fat[wordSector] = end
+  for (let index = 0; index < 128; index += 1) view.setUint32(sectorSize + index * 4, fat[index]!, true)
+  for (let index = 128; index < 256; index += 1) view.setUint32(2 * sectorSize + (index - 128) * 4, fat[index]!, true)
+  const directoryOffset = (directorySector + 1) * sectorSize
+  writeCfbDirectoryEntry(bytes, directoryOffset, 'Root Entry', 5, noStream, noStream, 1, end, 0)
+  writeCfbDirectoryEntry(bytes, directoryOffset + 128, kind === 'doc' ? 'WordDocument' : 'Workbook', 2, noStream, noStream, noStream, wordSector, sectorSize)
+  const wordOffset = (wordSector + 1) * sectorSize
+  if (kind === 'doc') {
+    view.setUint16(wordOffset, 0xa5dc, true)
+    view.setUint16(wordOffset + 2, 0x65, true)
+    view.setUint32(wordOffset + 0x18, 0x80, true)
+    view.setUint32(wordOffset + 0x1c, 0x8a, true)
+    bytes.set(encoder.encode('Late DOC\r'), wordOffset + 0x80)
+  } else {
+    view.setUint16(wordOffset, 0x0809, true)
+    view.setUint16(wordOffset + 2, 16, true)
+    view.setUint16(wordOffset + 4, 0x0600, true)
+    view.setUint16(wordOffset + 6, 0x0005, true)
+    view.setUint16(wordOffset + 20, 0x000a, true)
+  }
+  return bytes
+}
+
+function writeCfbDirectoryEntry(
+  bytes: Uint8Array, offset: number, name: string, type: number,
+  left: number, right: number, child: number, start: number, size: number,
+): void {
+  const view = new DataView(bytes.buffer, offset, 128)
+  for (let index = 0; index < name.length; index += 1) view.setUint16(index * 2, name.charCodeAt(index), true)
+  view.setUint16(64, name.length * 2 + 2, true)
+  bytes[offset + 66] = type
+  bytes[offset + 67] = 1
+  view.setUint32(68, left, true)
+  view.setUint32(72, right, true)
+  view.setUint32(76, child, true)
+  view.setUint32(116, start, true)
+  view.setUint32(120, size, true)
+}
+
 const fixtures = [
-  { name: 'manual.pdf', mimeType: 'application/pdf', bytes: encoder.encode('%PDF-1.7\n1 0 obj\n') },
-  { name: 'photo.png', mimeType: 'image/png', bytes: Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]) },
-  { name: 'photo.jpg', mimeType: 'image/jpeg', bytes: Uint8Array.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1]) },
-  { name: 'image.webp', mimeType: 'image/webp', bytes: encoder.encode('RIFF\u0010\u0000\u0000\u0000WEBPVP8 ') },
+  { name: 'manual.pdf', mimeType: 'application/pdf', bytes: materialFixture('manual.pdf') },
+  { name: 'photo.png', mimeType: 'image/png', bytes: materialFixture('product.png') },
+  { name: 'photo.jpg', mimeType: 'image/jpeg', bytes: materialFixture('product.jpg') },
+  { name: 'image.webp', mimeType: 'image/webp', bytes: materialFixture('product.webp') },
   { name: 'clip.mp4', mimeType: 'video/mp4', bytes: Uint8Array.from([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 0, 0, 105, 115, 111, 109]) },
-  { name: 'proposal.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytes: docxBytes },
+  { name: 'proposal.doc', mimeType: 'application/msword', bytes: materialFixture('legacy-word.doc') },
+  { name: 'proposal.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytes: materialFixture('modern-word.docx') },
+  { name: 'pricing.xls', mimeType: 'application/vnd.ms-excel', bytes: materialFixture('legacy-excel.xls') },
+  { name: 'pricing.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', bytes: materialFixture('modern-excel.xlsx') },
   { name: 'notes.txt', mimeType: 'text/plain', bytes: encoder.encode('A safe UTF-8 text document.\n第二行。') },
   { name: 'contacts.csv', mimeType: 'text/csv', bytes: encoder.encode('name,email\nAda,ada@example.com\n') },
   { name: 'archive.zip', mimeType: 'application/zip', bytes: zipBytes },
@@ -41,9 +114,28 @@ const fixtures = [
 ] as const
 
 describe('inspectObject', () => {
+  it.each([
+    ['proposal.doc', 'application/msword'],
+    ['proposal.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+    ['pricing.xls', 'application/vnd.ms-excel'],
+    ['pricing.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+    ['photo.png', 'image/png'],
+    ['photo.jpeg', 'image/jpeg'],
+    ['photo.webp', 'image/webp'],
+  ])('accepts the supported declaration %s as %s', (name, mimeType) => {
+    expect(isSupportedUploadDeclaration(name, mimeType)).toBe(true)
+  })
+
+  it.each([
+    ['archive.rar', 'application/vnd.rar'],
+    ['slides.ppt', 'application/vnd.ms-powerpoint'],
+  ])('friendly-rejects unsupported declaration %s', (name, mimeType) => {
+    expect(isSupportedUploadDeclaration(name, mimeType)).toBe(false)
+  })
+
   it.each(fixtures)('detects and hashes $mimeType without trusting the extension', async (fixture) => {
     await expect(inspectObject(streamOf(fixture.bytes), {
-      maxBytes: 1_024,
+      maxBytes: fixture.bytes.byteLength + 1,
       originalName: fixture.name,
       declaredMimeType: fixture.mimeType,
     })).resolves.toMatchObject({
@@ -51,6 +143,19 @@ describe('inspectObject', () => {
       size: BigInt(fixture.bytes.length),
       sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
     })
+  })
+
+  it.each([
+    ['doc', 'late-directory.doc', 'application/msword'],
+    ['xls', 'late-directory.xls', 'application/vnd.ms-excel'],
+  ] as const)('inspects legacy %s whose CFB directory is beyond the old 64KiB sample', async (kind, name, mimeType) => {
+    const bytes = lateDirectoryLegacyOffice(kind)
+    expect(bytes.byteLength).toBeGreaterThan(65_536)
+    await expect(inspectObject(streamOf(bytes, 8_192), {
+      maxBytes: 64 * 1024 * 1024,
+      originalName: name,
+      declaredMimeType: mimeType,
+    })).resolves.toMatchObject({ mimeType, size: BigInt(bytes.byteLength) })
   })
 
   it('rejects executables and extension or declared-type mismatches', async () => {
@@ -62,7 +167,7 @@ describe('inspectObject', () => {
     })).rejects.toMatchObject({ code: 'FILE_TYPE_UNSUPPORTED' })
 
     await expect(inspectObject(streamOf(fixtures[0].bytes), {
-      maxBytes: 1_024,
+      maxBytes: fixtures[0].bytes.byteLength + 1,
       originalName: 'fake.png',
       declaredMimeType: 'image/png',
     })).rejects.toMatchObject({ code: 'FILE_TYPE_MISMATCH' })

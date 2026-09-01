@@ -12,6 +12,7 @@ describe('KnowledgeStore.readExtractionEvidence', () => {
       fileProductId: 'product-1',
       fileStatus: 'PARSED',
       fileDeletedAt: null,
+      sourceFileSha256: 'd'.repeat(64),
     }])
     const tx = {
       $queryRaw: queryRaw,
@@ -33,6 +34,8 @@ describe('KnowledgeStore.readExtractionEvidence', () => {
             productFileId: 'file-1',
             locatorType: 'PAGE',
             pageNumber: 2,
+            paragraphNumber: null,
+            tableNumber: null,
             slideNumber: null,
             sheetName: null,
             cellRange: null,
@@ -45,6 +48,20 @@ describe('KnowledgeStore.readExtractionEvidence', () => {
             confidence: 88,
             createdAt: new Date('2026-08-13T00:00:01.000Z'),
             providerResponse: { secret: true },
+          }, {
+            id: 'evidence-2', tenantId: 'tenant-1', productFileId: 'file-1',
+            locatorType: 'PARAGRAPH', paragraphNumber: 3, tableNumber: null,
+            pageNumber: null, slideNumber: null, sheetName: null, cellRange: null,
+            startOffset: null, endOffset: null, startMs: null, endMs: null,
+            excerpt: 'Paragraph excerpt', excerptSha256: 'b'.repeat(64), confidence: 89,
+            createdAt: new Date('2026-08-13T00:00:02.000Z'),
+          }, {
+            id: 'evidence-3', tenantId: 'tenant-1', productFileId: 'file-1',
+            locatorType: 'TABLE', paragraphNumber: null, tableNumber: 2,
+            pageNumber: null, slideNumber: null, sheetName: null, cellRange: null,
+            startOffset: null, endOffset: null, startMs: null, endMs: null,
+            excerpt: 'Table excerpt', excerptSha256: 'c'.repeat(64), confidence: 90,
+            createdAt: new Date('2026-08-13T00:00:03.000Z'),
           }],
           providerResponse: { secret: true },
         }]),
@@ -62,6 +79,7 @@ describe('KnowledgeStore.readExtractionEvidence', () => {
       productId: 'product-1',
       productFileId: 'file-1',
       parseJobId: 'parse-1',
+      sourceFileSha256: 'd'.repeat(64),
       versions: [{
         id: 'version-1',
         entryId: 'entry-1',
@@ -79,6 +97,16 @@ describe('KnowledgeStore.readExtractionEvidence', () => {
           excerptSha256: 'a'.repeat(64),
           confidence: 88,
           createdAt: new Date('2026-08-13T00:00:01.000Z'),
+        }, {
+          id: 'evidence-2', productFileId: 'file-1',
+          locator: { type: 'PARAGRAPH', paragraphNumber: 3 },
+          excerpt: 'Paragraph excerpt', excerptSha256: 'b'.repeat(64), confidence: 89,
+          createdAt: new Date('2026-08-13T00:00:02.000Z'),
+        }, {
+          id: 'evidence-3', productFileId: 'file-1',
+          locator: { type: 'TABLE', tableNumber: 2 },
+          excerpt: 'Table excerpt', excerptSha256: 'c'.repeat(64), confidence: 90,
+          createdAt: new Date('2026-08-13T00:00:03.000Z'),
         }],
       }],
     })

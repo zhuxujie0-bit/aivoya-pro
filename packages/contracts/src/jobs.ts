@@ -81,6 +81,17 @@ export const productParseJobResultSchema = z.object({
   productId: z.string().uuid(),
   productFileId: z.string().uuid(),
   knowledgeVersionCount: z.number().int().nonnegative(),
+  providerProvenance: z.object({
+    providerKey: z.string().min(1).max(128),
+    model: z.string().min(1).max(240),
+    adapterVersion: z.string().min(1).max(240),
+  }).strict().optional(),
+  visionProvenance: z.object({
+    providerKey: z.string().min(1).max(128),
+    model: z.string().min(1).max(240),
+    profileVersion: z.string().min(1).max(160),
+    adapterVersion: z.string().min(1).max(240),
+  }).strict().optional(),
   // Absent, not nullable-and-required: JobRunner.fail() has a legitimate second success path.
   // When product.parse.v1's business-critical work (the knowledge-extraction transaction) commits
   // durably but the run is then aborted before it reaches the snapshot-writing step (e.g. it loses

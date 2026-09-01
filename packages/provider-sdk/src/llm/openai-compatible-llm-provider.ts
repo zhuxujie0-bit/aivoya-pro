@@ -14,6 +14,8 @@ import {
 
 const IMAGE_TRANSPORT_TO_TEXT_BUDGET_RATIO = 32
 
+export const OPENAI_COMPATIBLE_ADAPTER_VERSION = 'openai-compatible/chat-completions-v1'
+
 /** A field this adapter owns, which a caller may not set. See `vendorRequestFields`. */
 const RESERVED_REQUEST_FIELDS = new Set([
   'model',
