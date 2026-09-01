@@ -111,7 +111,6 @@ export function createAivoInternalImageGenerationPort(options: Readonly<{
     identity: Object.freeze({ ...options.identity }),
     async submit(input) {
       if (input.request.references.length < 1
-        || input.request.references.length > 5
         || input.request.promptProfileVersion !== options.identity.profileVersion) {
         throw new AivoInternalTerminalError('AIVO_INTERNAL_R9_REQUEST_INVALID')
       }

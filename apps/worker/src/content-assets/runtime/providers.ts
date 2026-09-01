@@ -24,6 +24,9 @@ import type {
 } from '../orchestration/types.js'
 
 const MODEL_VERSION = '2026-08-24'
+// vision/2 sends every admitted image. vision/1 fingerprinted every source but silently sent only
+// the first four, so retaining that profile could reuse an output produced from a different request.
+const VISION_PROFILE_VERSION = 'vision/2'
 const IMAGE_PROMPT = 'Studio product photograph on a clean neutral background, faithful to the '
   + 'provided product reference images; realistic materials and proportions, soft even lighting, '
   + 'no added text, no logos, no people.'
@@ -107,7 +110,7 @@ async function requestOpenAiChatJson(
   images: readonly Readonly<{ mimeType: string; bytes: Uint8Array }>[] = [],
 ): Promise<Record<string, unknown>> {
   const content: unknown[] = [{ type: 'text', text: userText }]
-  for (const image of images.slice(0, 4)) {
+  for (const image of images) {
     content.push({
       type: 'image_url',
       image_url: { url: `data:${image.mimeType};base64,${Buffer.from(image.bytes).toString('base64')}` },
@@ -338,7 +341,7 @@ export function createContentAssetVisionProvider(
         providerId: 'openai-vision',
         modelId: textConfig.model,
         modelVersion: MODEL_VERSION,
-        profileVersion: 'vision/1',
+        profileVersion: VISION_PROFILE_VERSION,
         templateVersion: null,
         promptFingerprint: sha256hex('content-asset-vision/1'),
       }
@@ -346,7 +349,7 @@ export function createContentAssetVisionProvider(
         providerId: 'local-placeholder-vision',
         modelId: OFFLINE_MODEL_ID,
         modelVersion: OFFLINE_MODEL_VERSION,
-        profileVersion: 'vision/1',
+        profileVersion: VISION_PROFILE_VERSION,
         templateVersion: null,
         promptFingerprint: sha256hex('content-asset-vision-offline/1'),
       }
@@ -546,7 +549,6 @@ function createOfflineImageGenerationPort(requireProvider = false): ContentAsset
       // this port unconditionally regardless of whether a key is configured — never crashes.
       if (requireProvider) throw new Error(PROVIDER_REQUIRED_ERROR_CODE.image)
       if (input.request.references.length < 1
-        || input.request.references.length > 5
         || input.request.promptProfileVersion !== identity.profileVersion) {
         throw new Error('CONTENT_ASSET_IMAGE_OFFLINE_REQUEST_INVALID')
       }

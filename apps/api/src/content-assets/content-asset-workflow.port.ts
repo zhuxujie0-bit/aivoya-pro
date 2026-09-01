@@ -178,7 +178,7 @@ export class InMemoryContentAssetWorkflow implements ContentAssetWorkflowPort {
       tenantId: context.tenantId,
       request: {
         ...input,
-        sourceFileIds: [...input.sourceFileIds],
+        ...(input.sourceFileIds ? { sourceFileIds: [...input.sourceFileIds] } : {}),
         ...(input.parameters ? { parameters: { ...input.parameters } } : {}),
       },
       view,

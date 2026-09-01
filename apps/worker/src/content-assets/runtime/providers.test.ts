@@ -53,37 +53,37 @@ function chatResponse(body: Record<string, unknown>): Response {
   })
 }
 
-function visionRequest(): ContentAssetVisionRequest {
+function visionRequest(sourceCount = 1): ContentAssetVisionRequest {
   return {
-    sources: [{
-      sourceId: 'src-1',
+    sources: Array.from({ length: sourceCount }, (_, index) => ({
+      sourceId: `src-${index + 1}`,
       mimeType: 'image/png',
-      sha256: 'a'.repeat(64),
+      sha256: (index + 1).toString(16).repeat(64),
       sizeBytes: 1024,
       width: 800,
       height: 600,
       privacyFlags: [],
-    }],
-    imageBytes: [{
-      artifactId: 'artifact-1',
+    })),
+    imageBytes: Array.from({ length: sourceCount }, (_, index) => ({
+      artifactId: `artifact-${index + 1}`,
       mimeType: 'image/png',
-      sha256: 'a'.repeat(64),
-      bytes: Uint8Array.of(1, 2, 3),
-    }],
+      sha256: (index + 1).toString(16).repeat(64),
+      bytes: Uint8Array.of(index + 1),
+    })),
   }
 }
 
-function imageRequest(referenceBytes: Uint8Array): ContentAssetImageGenerationRequest {
+function imageRequest(referenceBytes: Uint8Array, referenceCount = 1): ContentAssetImageGenerationRequest {
   return {
     sourceProfileFingerprint: 'b'.repeat(64),
     prompt: 'a studio product photo',
     promptProfileVersion: 'r10/1',
-    references: [{
-      artifactId: 'artifact-ref-1',
+    references: Array.from({ length: referenceCount }, (_, index) => ({
+      artifactId: `artifact-ref-${index + 1}`,
       mimeType: 'image/png',
-      sha256: 'c'.repeat(64),
+      sha256: (index + 1).toString(16).repeat(64),
       bytes: referenceBytes,
-    }],
+    })),
   }
 }
 
@@ -184,6 +184,24 @@ describe('createContentAssetVisionProvider', () => {
     expect(result.status).toBe('SUCCEEDED')
   })
 
+  it('live mode sends every image when more than eight sources are supplied', async () => {
+    process.env.OPENAI_API_KEY = 'test-key'
+    const fetchMock = vi.fn(async () =>
+      chatResponse({ productName: 'Widget Z', category: 'Gadgets', features: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const provider = createContentAssetVisionProvider()
+    expect(provider.identity.profileVersion).toBe('vision/2')
+    await provider.submit({
+      request: visionRequest(9), requestKeyHash: 'k'.repeat(10), idempotencyKey: 'k'.repeat(10), signal: abortSignal(),
+    })
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as {
+      messages: Array<{ content: Array<{ type: string }> }>
+    }
+    expect(body.messages[1]!.content.filter(({ type }) => type === 'image_url')).toHaveLength(9)
+  })
+
   it('live mode (key configured) fails the job when the call fails, without substituting filler', async () => {
     process.env.OPENAI_API_KEY = 'test-key'
     const fetchMock = vi.fn(async () => new Response('server error', { status: 500 }))
@@ -217,6 +235,17 @@ describe('createContentAssetVisionProvider', () => {
 })
 
 describe('createContentAssetImageGenerationPort', () => {
+  it('offline mode accepts more than eight references without truncation', async () => {
+    const port = createContentAssetImageGenerationPort()
+
+    await expect(port.submit({
+      request: imageRequest(fakePng(0xaa), 9),
+      requestKeyHash: 'k'.repeat(10),
+      idempotencyKey: 'k'.repeat(10),
+      signal: abortSignal(),
+    })).resolves.toMatchObject({ status: 'SUCCEEDED' })
+  })
+
   it('offline (no key): honest local-placeholder identity, deterministic placeholder bytes, never the reference image', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)

@@ -341,7 +341,7 @@ describe('canonical content asset pipeline', () => {
     expect(fixture.calls.copy).toBe(calls.copy)
   })
 
-  test.each([1, 3, 5, 8])('accepts %i uploaded images and gives Aivo the canonical first five at most', async (uploadCount) => {
+  test.each([1, 3, 5, 8, 9])('accepts %i uploaded images and gives every canonical reference to Aivo', async (uploadCount) => {
     const fixture = setup({ uploadCount })
 
     const result = await createContentAssetPipeline(fixture.dependencies).run(fixture.input)
@@ -350,9 +350,8 @@ describe('canonical content asset pipeline', () => {
     const expected = fixture.input.uploads
       .map(({ inputArtifact }) => inputArtifact.artifactId)
       .sort()
-      .slice(0, 5)
     expect(fixture.imageReferenceOrder).toEqual(expected)
-    expect(fixture.imageReferenceOrder).toHaveLength(Math.min(uploadCount, 5))
+    expect(fixture.imageReferenceOrder).toHaveLength(uploadCount)
   })
 
   test('writes every canonical artifact and a seven-slot manifest without location fields', async () => {
@@ -430,7 +429,6 @@ describe('canonical content asset pipeline', () => {
     const expected = fixture.input.uploads
       .map(({ inputArtifact }) => inputArtifact.artifactId)
       .sort()
-      .slice(0, 5)
     expect(fixture.imageReferenceOrder).toEqual(expected)
     for (const locale of ['zh-CN', 'en-US']) {
       const html = fixture.persistence.artifacts.find(({ artifactKey }) => artifactKey === `brochure-html:${locale}`)!
@@ -484,7 +482,7 @@ function paidProvider<Request, Persisted>(
 }
 
 function pipelineInput(uploadCount = 5): ContentAssetPipelineInput {
-  const letters = ['8', '3', '6', '1', '7', '2', '5', '4'].slice(0, uploadCount)
+  const letters = ['8', '3', '6', '1', '7', '2', '5', '4', '9'].slice(0, uploadCount)
   const ordered = letters.map((letter) => {
     const uploadId = `00000000-0000-4000-8000-${letter.repeat(12)}`
     const artifact = inputArtifact(uploadId, letter)
