@@ -40,7 +40,7 @@ const INDUSTRIES: Industry[] = [
     image: '/industry-electronics.jpg',
     scenes: [
       'SKU 多、参数密，技术参数自动转采购价值',
-      '渠道商与终端品牌双线触达',
+      '经销商与终端品牌双线触达',
     ],
     modules: ['B 知识引擎', 'C 价值图谱'],
   },

@@ -289,7 +289,7 @@ export const AUDIENCE_COUNTRIES = [
 
 export const AUDIENCE_ROLES = [
   { label: '采购负责人', pct: 62 },
-  { label: '工程主管', pct: 24 },
+  { label: '工程师', pct: 24 },
   { label: '企业高管', pct: 14 },
 ] as const
 

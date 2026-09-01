@@ -16,19 +16,19 @@ const ROLES = [
   },
   {
     key: 'procurement',
-    label: '采购',
+    label: '采购负责人',
     keyword: '产能 · 成本 · 断供风险',
     text: '月产能 80 万件 + 双产线冗余，断供风险近乎为零；综合成本较欧系低 22%。',
   },
   {
     key: 'executive',
-    label: '高管',
+    label: '企业高管',
     keyword: '供应链入场券',
     text: '进入全球 Top10 安全带系统供应链的现成入场券，3 个月完成验厂到量产。',
   },
   {
     key: 'distributor',
-    label: '渠道商',
+    label: '经销商',
     keyword: '库存 · 周转 · 区域独家',
     text: '常备库存 + 48h 样品响应，售后市场高周转 SKU，区域独家可谈。',
   },

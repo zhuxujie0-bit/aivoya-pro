@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { CHANNEL_MAP, PRODUCTS } from '@/data/mock'
 import { ChannelIcon } from '@/components/shared'
 import { createMediaJob, getMediaJob, type MediaAssetDto, type MediaJobType } from '@/lib/media/client'
+import { roleLabelsFor, CONTENT_GEN_ROLE_KEYS } from '@/lib/audience/buyer-roles'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { MARKET_LANGUAGE } from './mapMediaAsset'
 import { ContactInfoInput, rememberContactInfo } from './ContactInfoInput'
@@ -24,7 +25,8 @@ const TYPE_TO_API: Partial<Record<GenerateType, MediaJobType>> = {
 }
 
 const MARKETS = ['德国', '美国', '墨西哥', '波兰', '阿联酋', '越南', '巴西'] as const
-const ROLES = ['采购负责人', '工程主管', '企业高管'] as const
+/* 受众标签统一取自 @/lib/audience/buyer-roles；内容生成不含渠道商，理由见该文件注释。 */
+const ROLES = roleLabelsFor(CONTENT_GEN_ROLE_KEYS)
 
 // 市场 → 输出语言（只读展示，与后端 aivo-media-api.ts 的 MARKET_LANGUAGE 保持一致）。
 // 仅用于让用户所见即所得；真正的语言强绑定在服务端根据 market 推导，前端不传语言。

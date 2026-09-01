@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { roleLabelsFor, CAMPAIGN_ROLE_KEYS } from '@/lib/audience/buyer-roles'
 import { ChannelIcon, EvidenceChip } from '@/components/shared'
 import { CHANNEL_MAP, PRODUCTS, fmtNum, type ChannelKey } from '@/data/mock'
 import { createCampaign, materializeCampaign } from '@/lib/campaigns/client'
@@ -53,6 +54,9 @@ const DEFAULT_RHYTHM: RhythmStep[] = [
   { day: 'D3', waitDays: 3, channel: 'linkedin', label: 'LinkedIn 连接', done: false },
   { day: 'D7', waitDays: 4, channel: 'whatsapp', label: 'WhatsApp 跟进', done: false },
 ]
+
+/* 冷触达的实际收件人是采购与决策层，技术细节等对方回信后再展开；理由见 buyer-roles.ts。 */
+const CAMPAIGN_ROLE_LABELS = roleLabelsFor(CAMPAIGN_ROLE_KEYS)
 
 interface CreateCampaignWizardProps {
   open: boolean
@@ -691,7 +695,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                       <Select value={role} onValueChange={setRole}>
                         <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {['采购负责人', '企业高管'].map((r) => (
+                          {CAMPAIGN_ROLE_LABELS.map((r) => (
                             <SelectItem key={r} value={r}>{r}</SelectItem>
                           ))}
                         </SelectContent>

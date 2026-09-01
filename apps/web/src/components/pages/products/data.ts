@@ -3,6 +3,10 @@
  * 产品主数据口径来自 @/data/mock（design.md §10），此处仅补充七维明细与知识条目。
  */
 import type { EvidenceItem } from '@/components/shared'
+import {
+  rolesFor, VALUE_PROP_ROLE_KEYS,
+  type BuyerRole, type BuyerRoleKey,
+} from '@/lib/audience/buyer-roles'
 
 /* ============================== 七维定义 ============================== */
 
@@ -300,19 +304,11 @@ export const PRODUCT_KNOWLEDGE: Record<string, Record<DimensionKey, readonly Kno
 
 /* ============================== 价值主张生成器（products.md B3 原文） ============================== */
 
-export type RoleKey = 'buyer' | 'engineer' | 'executive' | 'dealer'
+/* 角色词表已收敛到 @/lib/audience/buyer-roles，此处只做转发以免改动现有 import 面。 */
+export type RoleKey = BuyerRoleKey
+export type RoleOption = BuyerRole
 
-export interface RoleOption {
-  key: RoleKey
-  label: string
-}
-
-export const ROLE_OPTIONS: readonly RoleOption[] = [
-  { key: 'buyer', label: '采购负责人' },
-  { key: 'engineer', label: '工程师' },
-  { key: 'executive', label: '企业高管' },
-  { key: 'dealer', label: '经销商' },
-] as const
+export const ROLE_OPTIONS: readonly RoleOption[] = rolesFor(VALUE_PROP_ROLE_KEYS)
 
 export const MARKET_OPTIONS = ['德国', '美国', '墨西哥', '波兰', '阿联酋', '越南', '巴西'] as const
 
