@@ -486,4 +486,65 @@ describe('loadNodeConfig', () => {
       S3_BUCKET: 'aivoya-prod',
     }, 'worker')).toThrow(/LLM_BASE_URL.*LLM_API_KEY.*LLM_MODEL/)
   })
+
+  it('requires an explicit content provider gate and OpenAI key for production Phase 1 processor workers', () => {
+    const productionProcessor = {
+      ...base,
+      NODE_ENV: 'production',
+      APP_ENV: 'production',
+      AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'https://storage.example',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya-prod',
+      LLM_BASE_URL: 'https://llm.example/v1',
+      LLM_API_KEY: 'llm-secret',
+      LLM_MODEL: 'structured-model',
+      ...digitalHumanEnv,
+      AIVO_API_BASE_URL: 'https://aivo.example',
+      AIVO_SERVICE_TOKEN: 'aivo-token',
+      S3_PUBLIC_ENDPOINT: 'https://media.example',
+      AIVO_PUBLIC_MEDIA_INPUT_HOSTS: 'media.example',
+      AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: 'videos.example',
+      OPENAI_API_KEY: 'openai-provider-key',
+    }
+
+    expect(() => loadNodeConfig({ ...productionProcessor }, 'worker'))
+      .toThrow(/CONTENT_ASSET_REQUIRE_PROVIDER/)
+    expect(() => loadNodeConfig({ ...productionProcessor, CONTENT_ASSET_REQUIRE_PROVIDER: 'true', OPENAI_API_KEY: undefined }, 'worker'))
+      .toThrow(/OPENAI_API_KEY/)
+
+    const config = loadNodeConfig({ ...productionProcessor, CONTENT_ASSET_REQUIRE_PROVIDER: 'true' }, 'worker')
+    expect(config.contentAssets.requireProvider).toBe(true)
+  })
+
+  it('does not apply the content provider production gate to API, outbox-only, development, or test runtimes', () => {
+    const storage = {
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'https://storage.example',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya-prod',
+    }
+    expect(() => loadNodeConfig({
+      ...base,
+      ...storage,
+      NODE_ENV: 'production', APP_ENV: 'production', AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      LLM_BASE_URL: 'https://llm.example/v1', LLM_API_KEY: 'llm-secret', LLM_MODEL: 'structured-model',
+    }, 'api')).not.toThrow()
+    expect(() => loadNodeConfig({
+      ...base,
+      ...storage,
+      NODE_ENV: 'production', APP_ENV: 'production', AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      WORKER_ROLES: 'outbox',
+      LLM_BASE_URL: 'https://llm.example/v1', LLM_API_KEY: 'llm-secret', LLM_MODEL: 'structured-model',
+    }, 'worker')).not.toThrow()
+    expect(() => loadNodeConfig({ ...base, ...storage, NODE_ENV: 'development', APP_ENV: 'development' }, 'worker'))
+      .not.toThrow()
+    expect(() => loadNodeConfig({ ...base, ...storage, NODE_ENV: 'test', APP_ENV: 'test' }, 'worker'))
+      .not.toThrow()
+  })
 })

@@ -244,6 +244,10 @@ const EnvironmentInputSchema = z.object({
   LLM_BASE_URL: z.string().url().optional(),
   LLM_API_KEY: z.string().min(1).optional(),
   LLM_MODEL: z.string().min(1).optional(),
+  // Content-asset providers resolve this server-only key directly at worker runtime. Keep it out
+  // of NodeConfig's returned shape; parsing it here only lets the production startup gate verify
+  // that a real provider credential is present without ever exposing its value to API consumers.
+  OPENAI_API_KEY: z.string().trim().min(1).optional(),
   // Shared by every OpenAiCompatibleLlmProvider caller (apps/api's lead-search-plans module and
   // apps/worker's single worker-wide provider — see createLlmProvider in apps/worker/src/main.ts
   // — which covers every worker LLM call: understandBrochurePages's per-page vision calls,
@@ -506,6 +510,12 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
     const missingAivoSettings = requiredAivoSettings.filter(([, value]) => !value).map(([name]) => name)
     if (missingAivoSettings.length > 0) {
       throw new Error(`${missingAivoSettings.join(', ')} required for FACTORY_TOUR live generation`)
+    }
+    if (!parsed.CONTENT_ASSET_REQUIRE_PROVIDER) {
+      throw new Error('CONTENT_ASSET_REQUIRE_PROVIDER=true required for production content-asset providers')
+    }
+    if (!parsed.OPENAI_API_KEY) {
+      throw new Error('OPENAI_API_KEY required for production content-asset providers')
     }
   }
 
