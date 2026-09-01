@@ -66,27 +66,27 @@ describe('parseFixedGenerationRequestSnapshot', () => {
       .toThrow(FixedGenerationSnapshotError)
   })
 
-  it('accepts every frozen AUTO DIGITAL_HUMAN source up to the internal 128-file bound', () => {
-    const sourceFiles = Array.from({ length: 3 }, (_, index) => ({
-      id: `${index + 1}0000000-0000-4000-8000-000000000001`,
-      uploadId: `${index + 4}0000000-0000-4000-8000-000000000001`,
-      objectKey: `products/source-${index + 1}.pdf`,
-      originalName: `source-${index + 1}.pdf`,
-      mimeType: 'application/pdf',
-      size: '1024',
-      sha256: String(index + 1).repeat(64),
-      kind: 'DOCUMENT',
-    }))
-    const sourceFileIds = sourceFiles.map(({ id }) => id)
-
-    expect(parseFixedGenerationRequestSnapshot({
+  it('accepts the bounded all-parsed source snapshot resolved by automatic selection', () => {
+    const sourceFileIds = [
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    ]
+    const parsed = parseFixedGenerationRequestSnapshot({
       schemaVersion: 'content-asset-generation-request/1',
       request: { productId, sourceFileIds, generationType: 'DIGITAL_HUMAN' },
-      sourceFiles,
-      knowledgeVersionIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
-      evidenceIds: ['dddddddd-dddd-4ddd-8ddd-dddddddddddd'],
+      sourceFiles: sourceFileIds.map((id, index) => ({
+        id,
+        uploadId: `${index + 1}ddddddd-dddd-4ddd-8ddd-dddddddddddd`.slice(0, 36),
+        objectKey: `products/source-${index}.pdf`, originalName: `source-${index}.pdf`,
+        mimeType: 'application/pdf', size: '1024', sha256: String(index + 1).repeat(64), kind: 'DOCUMENT',
+      })),
+      knowledgeVersionIds: ['eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'],
+      evidenceIds: ['ffffffff-ffff-4fff-8fff-ffffffffffff'],
       truthLabel: 'UNVERIFIED',
-    }).sourceFileIds).toEqual(sourceFileIds)
+    })
+
+    expect(parsed.sourceFileIds).toEqual(sourceFileIds)
   })
 
   it('rejects a malformed snapshot shape', () => {

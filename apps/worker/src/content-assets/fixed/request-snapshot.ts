@@ -26,6 +26,8 @@ export class FixedGenerationSnapshotError extends Error {
   }
 }
 
+const MAX_FROZEN_SOURCE_FILES = 128
+
 /**
  * Parses the requestSnapshot frozen by
  * ProductionContentAssetWorkflow.createFixedGenerationJob (apps/api/src/content-assets/production-
@@ -49,7 +51,9 @@ export function parseFixedGenerationRequestSnapshot(value: unknown): FixedGenera
     ? snapshot.truthLabel === 'UNVERIFIED'
     : snapshot.truthLabel === 'PROVIDER_GENERATED'
   if (!expectedTruth
-    || !isUniqueStringArray(fields.sourceFileIds, 1, 128, isUuid)
+    // Public explicit selection stays capped separately. The API may resolve an omitted selection
+    // to every parsed product file, so the immutable internal snapshot needs a larger bounded cap.
+    || !isUniqueStringArray(fields.sourceFileIds, 1, MAX_FROZEN_SOURCE_FILES, isUuid)
     || !isUniqueStringArray(snapshot.knowledgeVersionIds, 1, 128, isUuid)
     || !isUniqueStringArray(snapshot.evidenceIds, 1, 1_024, isUuid)
     || !Array.isArray(snapshot.sourceFiles)
