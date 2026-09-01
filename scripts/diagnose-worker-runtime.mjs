@@ -7,6 +7,49 @@ import { basename, join, resolve } from 'node:path'
 const WORKER_ROLE_NAMES = ['processors', 'outbox', 'reconciler']
 export const SHARED_PROVIDER_CONFIG_PATH = '/opt/aivoya/shared/.env'
 export const CURRENT_RELEASE_PATH = '/opt/aivoya/current'
+const WORKER_SYSTEMD_UNIT = 'aivoya-worker.service'
+const SYSTEMD_DIAGNOSIS_PROPERTIES = [
+  'Restart',
+  'NRestarts',
+  'Result',
+  'ExecMainCode',
+  'ExecMainStatus',
+]
+const SYSTEMD_RESULT_VALUES = new Set([
+  'success',
+  'protocol',
+  'timeout',
+  'watchdog',
+  'exit-code',
+  'signal',
+  'core-dump',
+  'start-limit-hit',
+  'resources',
+  'oom-kill',
+])
+const SYSTEMD_RESTART_VALUES = new Set([
+  'always',
+  'on-success',
+  'on-failure',
+  'on-abnormal',
+  'on-watchdog',
+  'on-abort',
+  'debug',
+])
+const LIFECYCLE_CODES = new Set([
+  'PROCESS_UNCAUGHT_EXCEPTION',
+  'PROCESS_UNHANDLED_REJECTION',
+  'WORKER_STARTUP_FAILURE',
+  'WORKER_SHUTDOWN_FAILURE',
+  'WORKER_TERMINAL_FAILURE',
+  'UPLOAD_MAINTENANCE_FAILURE',
+  'WORKER_DEPENDENCIES_UNAVAILABLE',
+  'WORKER_DEPENDENCY_TIMEOUT',
+  'WORKER_REDIS_UNAVAILABLE',
+])
+const COMMAND_TIMEOUT_MS = 5000
+const COMMAND_MAX_BUFFER_BYTES = 64 * 1024
+const MAX_LIFECYCLE_COUNT = 100
 const WORKER_ENV_NAMES = [
   'DATABASE_URL',
   'REDIS_URL',
@@ -15,6 +58,9 @@ const WORKER_ENV_NAMES = [
   'AIVOYA_WORKER_PASSWORD',
   'CONTENT_ASSET_REQUIRE_PROVIDER',
   'OPENAI_API_KEY',
+  'LLM_BASE_URL',
+  'LLM_API_KEY',
+  'LLM_MODEL',
   'PRODUCT_VISION_API_KEY',
   'PRODUCT_VISION_MODEL',
 ]
@@ -31,6 +77,14 @@ const EMPTY_RUNTIME_PROBES = {
   processCwdMatchesCurrentRelease: false,
   processReleaseMatchesCurrentRelease: false,
   commandTargetsCanonicalWorker: false,
+}
+
+const EMPTY_SYSTEMD_DIAGNOSIS = {
+  restartPolicyEnabled: false,
+  nRestarts: null,
+  result: 'UNKNOWN',
+  execMainCode: null,
+  execMainStatus: null,
 }
 
 function parseStringBoolTruthy(value) {
@@ -134,6 +188,9 @@ export function buildWorkerRuntimeDiagnosis({ serviceActive, env = process.env }
     bullmqPrefixConfigured: isConfigured(env.BULLMQ_PREFIX),
     contentAssetRequireProvider: parseStringBoolTruthy(env.CONTENT_ASSET_REQUIRE_PROVIDER),
     openAiKeyConfigured: isConfigured(env.OPENAI_API_KEY),
+    llmBaseUrlConfigured: isConfigured(env.LLM_BASE_URL),
+    llmKeyConfigured: isConfigured(env.LLM_API_KEY),
+    llmModelIsLuna: isConfigured(env.LLM_MODEL) && /luna/iu.test(env.LLM_MODEL),
     productVisionKeyConfigured: isConfigured(env.PRODUCT_VISION_API_KEY),
     productVisionModelConfigured: isConfigured(env.PRODUCT_VISION_MODEL),
   }
@@ -146,6 +203,9 @@ export function buildSharedProviderConfigDiagnosis({ env = process.env, loadEnvF
     source: 'shared-provider-config',
     contentAssetRequireProvider: diagnosis.contentAssetRequireProvider,
     openAiKeyConfigured: diagnosis.openAiKeyConfigured,
+    llmBaseUrlConfigured: diagnosis.llmBaseUrlConfigured,
+    llmKeyConfigured: diagnosis.llmKeyConfigured,
+    llmModelIsLuna: diagnosis.llmModelIsLuna,
     productVisionKeyConfigured: diagnosis.productVisionKeyConfigured,
     productVisionModelConfigured: diagnosis.productVisionModelConfigured,
   }
@@ -169,8 +229,111 @@ export function parseWorkerProcessEnvironment(value) {
   return parsed
 }
 
-function emptyWorkerRuntimeDiagnosis(serviceActive) {
-  return withRuntimeProbes(buildWorkerRuntimeDiagnosis({ serviceActive, env: {} }))
+function emptySystemdDiagnosis() {
+  return { ...EMPTY_SYSTEMD_DIAGNOSIS }
+}
+
+function parseSafeInteger(value, { nonNegative = false } = {}) {
+  const source = typeof value === 'number' ? String(value) : String(value ?? '').trim()
+  const pattern = nonNegative ? /^\+?[0-9]+$/u : /^[+-]?[0-9]+$/u
+  if (!pattern.test(source)) return null
+  const parsed = Number(source)
+  if (!Number.isSafeInteger(parsed) || (nonNegative && parsed < 0)) return null
+  return parsed
+}
+
+export function parseSystemdServiceProperties(value) {
+  const source = Buffer.isBuffer(value) ? value.toString('utf8') : String(value ?? '')
+  const properties = {}
+  for (const line of source.split('\n')) {
+    const normalizedLine = line.endsWith('\r') ? line.slice(0, -1) : line
+    const separator = normalizedLine.indexOf('=')
+    if (separator <= 0) continue
+    const name = normalizedLine.slice(0, separator)
+    if (!SYSTEMD_DIAGNOSIS_PROPERTIES.includes(name)) continue
+    properties[name] = normalizedLine.slice(separator + 1).trim()
+  }
+  return {
+    restartPolicyEnabled: SYSTEMD_RESTART_VALUES.has(properties.Restart),
+    nRestarts: parseSafeInteger(properties.NRestarts, { nonNegative: true }),
+    result: SYSTEMD_RESULT_VALUES.has(properties.Result) ? properties.Result : 'UNKNOWN',
+    execMainCode: parseSafeInteger(properties.ExecMainCode),
+    execMainStatus: parseSafeInteger(properties.ExecMainStatus),
+  }
+}
+
+export function parseLifecycleCodes(value) {
+  const source = Buffer.isBuffer(value) ? value.toString('utf8') : String(value ?? '')
+  const counts = new Map()
+  for (const sourceLine of source.split('\n')) {
+    const line = sourceLine.endsWith('\r') ? sourceLine.slice(0, -1) : sourceLine
+    const codes = new Set()
+    if (line === 'WORKER_STARTUP_FAILURE') {
+      codes.add(line)
+    } else {
+      try {
+        const record = JSON.parse(line)
+        if (record !== null && typeof record === 'object' && !Array.isArray(record)) {
+          for (const property of ['code', 'safeCode']) {
+            const code = record[property]
+            if (typeof code === 'string' && LIFECYCLE_CODES.has(code)) codes.add(code)
+          }
+        }
+      } catch {
+        // Journal lines are untrusted input; malformed records are ignored.
+      }
+    }
+    for (const code of codes) {
+      const current = counts.get(code) ?? 0
+      if (current < MAX_LIFECYCLE_COUNT) counts.set(code, current + 1)
+    }
+  }
+  return [...counts.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([code, count]) => ({ code, count }))
+}
+
+function commandOptions() {
+  return {
+    encoding: 'utf8',
+    maxBuffer: COMMAND_MAX_BUFFER_BYTES,
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: COMMAND_TIMEOUT_MS,
+  }
+}
+
+function readSystemdServiceDiagnosis(execFileSyncImpl) {
+  try {
+    const output = execFileSyncImpl(
+      'systemctl',
+      ['show', '--property', SYSTEMD_DIAGNOSIS_PROPERTIES.join(','), WORKER_SYSTEMD_UNIT],
+      commandOptions(),
+    )
+    return parseSystemdServiceProperties(output)
+  } catch {
+    return emptySystemdDiagnosis()
+  }
+}
+
+function readWorkerLifecycleCodes(execFileSyncImpl) {
+  try {
+    const output = execFileSyncImpl(
+      'journalctl',
+      ['-u', WORKER_SYSTEMD_UNIT, '-n', '100', '--no-pager', '-o', 'cat'],
+      commandOptions(),
+    )
+    return parseLifecycleCodes(output)
+  } catch {
+    return []
+  }
+}
+
+function emptyWorkerRuntimeDiagnosis(serviceActive, evidence = {}) {
+  return {
+    ...withRuntimeProbes(buildWorkerRuntimeDiagnosis({ serviceActive, env: {} })),
+    systemd: evidence.systemd ?? emptySystemdDiagnosis(),
+    lifecycleCodes: evidence.lifecycleCodes ?? [],
+  }
 }
 
 function readStrictReleaseCommit(readFileSyncImpl, releasePath) {
@@ -201,7 +364,7 @@ function collectRuntimeProbes({ pid, processEnv, sharedEnv, readFileSyncImpl, re
 
 export function readWorkerServiceActive(execFileSyncImpl = execFileSync) {
   try {
-    execFileSyncImpl('systemctl', ['is-active', '--quiet', 'aivoya-worker.service'], {
+    execFileSyncImpl('systemctl', ['is-active', '--quiet', WORKER_SYSTEMD_UNIT], {
       stdio: 'ignore',
     })
     return true
@@ -216,27 +379,31 @@ export function collectWorkerRuntimeDiagnosis({
   realpathSyncImpl = realpathSync,
 } = {}) {
   const serviceActive = readWorkerServiceActive(execFileSyncImpl)
-  if (!serviceActive) return emptyWorkerRuntimeDiagnosis(false)
+  const evidence = {
+    systemd: readSystemdServiceDiagnosis(execFileSyncImpl),
+    lifecycleCodes: readWorkerLifecycleCodes(execFileSyncImpl),
+  }
+  if (!serviceActive) return emptyWorkerRuntimeDiagnosis(false, evidence)
 
   let pid
   try {
     const output = execFileSyncImpl(
       'systemctl',
-      ['show', '--property', 'MainPID', '--value', 'aivoya-worker.service'],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+      ['show', '--property', 'MainPID', '--value', WORKER_SYSTEMD_UNIT],
+      commandOptions(),
     )
     const candidate = String(output).trim()
-    if (!/^[1-9][0-9]*$/.test(candidate)) return emptyWorkerRuntimeDiagnosis(true)
+    if (!/^[1-9][0-9]*$/.test(candidate)) return emptyWorkerRuntimeDiagnosis(true, evidence)
     pid = candidate
   } catch {
-    return emptyWorkerRuntimeDiagnosis(true)
+    return emptyWorkerRuntimeDiagnosis(true, evidence)
   }
 
   let processEnv
   try {
     processEnv = parseWorkerProcessEnvironment(readFileSyncImpl(`/proc/${pid}/environ`))
   } catch {
-    return emptyWorkerRuntimeDiagnosis(true)
+    return emptyWorkerRuntimeDiagnosis(true, evidence)
   }
 
   const diagnosis = buildWorkerRuntimeDiagnosis({ serviceActive: true, env: processEnv })
@@ -251,9 +418,17 @@ export function collectWorkerRuntimeDiagnosis({
       readFileSyncImpl,
       realpathSyncImpl,
     })
-    return withRuntimeProbes(diagnosis, probes)
+    return {
+      ...withRuntimeProbes(diagnosis, probes),
+      systemd: evidence.systemd,
+      lifecycleCodes: evidence.lifecycleCodes,
+    }
   } catch {
-    return withRuntimeProbes(diagnosis)
+    return {
+      ...withRuntimeProbes(diagnosis),
+      systemd: evidence.systemd,
+      lifecycleCodes: evidence.lifecycleCodes,
+    }
   }
 }
 
