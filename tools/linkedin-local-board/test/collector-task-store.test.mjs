@@ -140,6 +140,28 @@ test('真实 FS 事件目录阻断发生在 record 原子写入后，恢复后�
   assert.equal((await store.readTask(planned.taskId)).counts.completed, 1);
 });
 
+test('正式 task 与 record 文件带 group/other 权限时读取进入 storage block 且不自动 chmod', async (t) => {
+  const { dataDir, store } = await makeStores(t);
+  const planned = task();
+  await store.createTask(planned);
+  const taskPath = join(dataDir, 'tasks', `${planned.taskId}.json`);
+  const recordValue = record();
+  await store.commitContact({ task: planned, record: recordValue });
+  const recordPath = join(dataDir, 'records', `${recordValue.recordId}.json`);
+  try {
+    await chmod(taskPath, 0o644);
+    await assert.rejects(() => store.readTask(planned.taskId), /权限|0600|storage|文件/iu);
+    assert.equal((await stat(taskPath)).mode & 0o777, 0o644);
+    await chmod(taskPath, 0o600);
+    await chmod(recordPath, 0o644);
+    assert.equal((await store.deriveRuntimeSnapshot(planned.taskId)).storageStatus, 'BLOCKED');
+    assert.equal((await stat(recordPath)).mode & 0o777, 0o644);
+  } finally {
+    await chmod(taskPath, 0o600);
+    await chmod(recordPath, 0o600);
+  }
+});
+
 test('record 没有 CONTACT_COMMITTED 事件时是孤儿，不计入 runtime；事件指向缺失或错误记录时阻断', async (t) => {
   const { dataDir, eventStore, store } = await makeStores(t);
   const created = await store.createTask(task());

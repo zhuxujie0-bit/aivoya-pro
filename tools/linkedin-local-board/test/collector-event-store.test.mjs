@@ -127,7 +127,7 @@ test('同一序号的两个正式 UUID 文件 fail closed', async (t) => {
   await store.append(TASK_ID, { type: 'TASK_CREATED', payload: {}, occurredAt: '2026-09-02T01:00:00.000Z' });
   const eventsDir = join(dataDir, 'tasks', TASK_ID, 'events');
   const original = (await readdir(eventsDir)).find((name) => name.endsWith('.json'));
-  await writeFile(join(eventsDir, `000000000001-${randomUUID()}.json`), await readFile(join(eventsDir, original)));
+  await writeFile(join(eventsDir, `000000000001-${randomUUID()}.json`), await readFile(join(eventsDir, original)), { mode: 0o600 });
   await assert.rejects(() => store.readVerified(TASK_ID), /重复|序号|eventId/iu);
 });
 
@@ -171,4 +171,31 @@ test('正式事件即使手工重算 hash，payload 总 canonical bytes 超限�
   const recovered = await store.recover(TASK_ID);
   assert.equal(recovered.storageStatus, 'BLOCKED');
   assert.match(recovered.reason, /payload|体积|上限/iu);
+});
+
+test('多个各自未超长的 payload 字段合计 canonical bytes 超限仍被读取阻断', async (t) => {
+  const { dataDir, store } = await makeStore(t);
+  const eventId = '44444444-4444-4444-8444-444444444444';
+  await store.append(TASK_ID, { eventId, type: 'TASK_CREATED', payload: {}, occurredAt: '2026-09-02T01:00:00.000Z' });
+  const path = join(dataDir, 'tasks', TASK_ID, 'events', `000000000001-${eventId}.json`);
+  const saved = JSON.parse(await readFile(path, 'utf8'));
+  const payload = Object.fromEntries(Array.from({ length: 22 }, (_, index) => [String.fromCharCode(97 + index), 'x'.repeat(5_000)]));
+  const unsigned = { ...saved, payload };
+  delete unsigned.eventHash;
+  const canonical = JSON.stringify(Object.fromEntries(Object.keys(unsigned).sort().map((key) => [key, unsigned[key]])));
+  await writeFile(path, JSON.stringify({ ...unsigned, eventHash: createHash('sha256').update(canonical).digest('hex') }), { mode: 0o600 });
+  await assert.rejects(() => store.readVerified(TASK_ID), /payload|体积|上限/iu);
+  assert.equal((await store.recover(TASK_ID)).storageStatus, 'BLOCKED');
+});
+
+test('正式 event 文件非 regular 或带 group/other 权限时读取阻断且不自动 chmod', async (t) => {
+  const { dataDir, store } = await makeStore(t);
+  await store.append(TASK_ID, { type: 'TASK_CREATED', payload: {}, occurredAt: '2026-09-02T01:00:00.000Z' });
+  const eventsDir = join(dataDir, 'tasks', TASK_ID, 'events');
+  const eventFile = join(eventsDir, (await readdir(eventsDir)).find((name) => name.endsWith('.json')));
+  try {
+    await chmod(eventFile, 0o644);
+    await assert.rejects(() => store.readVerified(TASK_ID), /权限|0600|storage|文件/iu);
+    assert.equal((await stat(eventFile)).mode & 0o777, 0o644);
+  } finally { await chmod(eventFile, 0o600); }
 });

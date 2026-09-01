@@ -6,6 +6,7 @@ import {
   mkdir as nativeMkdir,
   rm as nativeRm,
   stat as nativeStat,
+  lstat as nativeLstat,
   chmod as nativeChmod,
 } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -17,7 +18,7 @@ import {
   validateTask,
 } from './collector-v3-contract.mjs';
 
-const nativeFsOps = Object.freeze({ open: nativeOpen, readFile: nativeReadFile, rename: nativeRename, mkdir: nativeMkdir, rm: nativeRm, stat: nativeStat, chmod: nativeChmod });
+const nativeFsOps = Object.freeze({ open: nativeOpen, readFile: nativeReadFile, rename: nativeRename, mkdir: nativeMkdir, rm: nativeRm, stat: nativeStat, lstat: nativeLstat, chmod: nativeChmod });
 const QUEUES = new Map();
 
 export function createCollectorTaskStore(dataDir, eventStore) {
@@ -122,6 +123,9 @@ async function commitContact(dataDir, eventStore, input, fsOps) {
 
 async function readTask(dataDir, taskIdInput, fsOps) {
   const taskId = validateTaskId(taskIdInput);
+  let info;
+  try { info = await fsOps.lstat(taskPath(dataDir, taskId)); } catch (error) { if (error.code === 'ENOENT') throw blocked(`任务不存在：${taskId}`); throw blocked(`任务文件无法读取：${error.message}`); }
+  if (!info.isFile() || (info.mode & 0o077) !== 0) throw blocked(`正式 task 文件权限或类型无效：${taskId}`);
   let parsed;
   try { parsed = JSON.parse(await fsOps.readFile(taskPath(dataDir, taskId), 'utf8')); } catch (error) {
     if (error.code === 'ENOENT') throw blocked(`任务不存在：${taskId}`);
@@ -184,6 +188,9 @@ async function deriveRuntimeSnapshot(dataDir, eventStore, taskIdInput, fsOps) {
 
 async function readRecord(dataDir, recordId, fsOps) {
   if (typeof recordId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(recordId)) throw blocked('记录 recordId 无效');
+  let info;
+  try { info = await fsOps.lstat(recordPath(dataDir, recordId)); } catch (error) { throw blocked(error.code === 'ENOENT' ? `记录缺失：${recordId}` : `记录文件无法读取：${error.message}`); }
+  if (!info.isFile() || (info.mode & 0o077) !== 0) throw blocked(`正式 record 文件权限或类型无效：${recordId}`);
   let parsed;
   try { parsed = JSON.parse(await fsOps.readFile(recordPath(dataDir, recordId), 'utf8')); } catch (error) {
     throw blocked(error.code === 'ENOENT' ? `记录缺失：${recordId}` : `记录 JSON 损坏：${error.message}`);

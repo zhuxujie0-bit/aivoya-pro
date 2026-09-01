@@ -7,6 +7,7 @@ import {
   mkdir as nativeMkdir,
   rm as nativeRm,
   stat as nativeStat,
+  lstat as nativeLstat,
   chmod as nativeChmod,
 } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -37,6 +38,7 @@ const nativeFsOps = Object.freeze({
   mkdir: nativeMkdir,
   rm: nativeRm,
   stat: nativeStat,
+  lstat: nativeLstat,
   chmod: nativeChmod,
 });
 
@@ -82,11 +84,10 @@ export async function readVerifiedEvents(dataDir, taskId, fsOps = nativeFsOps) {
     sequences.add(item.sequence);
     if (item.sequence !== expectedSequence) throw storageError(`事件序号缺口：期望 ${expectedSequence}，实际 ${item.sequence}`);
     let event;
-    try {
-      event = JSON.parse(await fsOps.readFile(join(eventsDir, item.name), 'utf8'));
-    } catch (error) {
-      throw storageError(`事件 JSON 损坏：${item.name}`, error);
-    }
+    let info;
+    try { info = await fsOps.lstat(join(eventsDir, item.name)); } catch (error) { throw storageError(`正式事件文件无法读取：${item.name}`, error); }
+    if (!info.isFile() || (info.mode & 0o077) !== 0) throw storageError(`正式事件文件权限或类型无效：${item.name}`);
+    try { event = JSON.parse(await fsOps.readFile(join(eventsDir, item.name), 'utf8')); } catch (error) { throw storageError(`事件 JSON 损坏：${item.name}`, error); }
     try {
       validateEvent(event, { taskId: task, sequence: item.sequence, eventId: item.eventId, previousHash });
     } catch (error) {
@@ -153,7 +154,7 @@ function makeEvent(taskId, sequence, previousHash, input = {}) {
   if (typeof occurredAt !== 'string' || !Number.isFinite(Date.parse(occurredAt))) throw new TypeError('事件时间无效');
   const payload = cloneJson(input.payload ?? {});
   const unsigned = { schemaVersion: 1, sequence, eventId, previousHash, type: input.type, taskId, occurredAt, payload };
-  if (Buffer.byteLength(canonicalJson(unsigned), 'utf8') > 100_000) throw new TypeError('事件 payload 总体积超过上限');
+  assertEventSize(unsigned);
   const eventHash = sha256(canonicalJson(unsigned));
   return deepFreeze({ ...unsigned, eventHash });
 }
@@ -171,6 +172,7 @@ function validateEvent(event, expected) {
   cloneJson(event.payload);
   if (!HASH.test(event.eventHash)) throw new TypeError('事件 eventHash 无效');
   const { eventHash: ignored, ...unsigned } = event;
+  assertEventSize(unsigned);
   const computed = sha256(canonicalJson(unsigned));
   if (computed !== event.eventHash) throw new TypeError('事件 eventHash 不匹配');
 }
@@ -264,6 +266,7 @@ function validateTaskId(value) {
 function storageError(message, cause) { const error = new Error(message, { cause }); error.code = 'STORAGE_BLOCKED'; return error; }
 function sha256(value) { return createHash('sha256').update(value, 'utf8').digest('hex'); }
 function canonicalJson(value) { return JSON.stringify(cloneJson(value)); }
+function assertEventSize(event) { if (Buffer.byteLength(canonicalJson(event), 'utf8') > 100_000) throw new TypeError('事件 payload 总体积超过上限'); }
 function cloneJson(value, ancestors = new WeakSet(), depth = 0) {
   if (value === null || typeof value === 'boolean') return value;
   if (typeof value === 'string') {
