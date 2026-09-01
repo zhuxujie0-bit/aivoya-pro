@@ -68,6 +68,7 @@ test('driver refuses cross-session identity and cancellation is fail-closed', as
   const webContents = fakeContents();
   webContents.session = { partition: 'persist:aivoya-linkedin-local-board' };
   const { taskStore, task } = await taskFixture(t);
+  await taskStore.writeCheckpoint({ ...task, currentContact: { profileUrl: 'https://www.linkedin.com/in/native-person/' } });
   const driver = createNativePageDriver({ webContents, viewId: 'linkedin-view', sessionPartition: 'persist:aivoya-linkedin-local-board', expectedSession: webContents.session, taskStore, registry: OPERATOR_REGISTRY });
   const invocation = { operatorId: 'search.apply@1', taskId: task.taskId, epoch: 0, planHash: task.planHash, pageType: 'AUTHENTICATED', anchorKey: 'SEARCH_FORM', input: { search: { keyword: 'a', title: '', location: '' }, scope: ['PERSON_BASIC'] } };
   const controller = new AbortController();
@@ -137,4 +138,36 @@ test('native results output retains discovered source evidence and writes a bala
   const events = await eventStore.readVerified(task.taskId);
   const finished = events.filter((event) => event.type === 'OPERATOR_FINISHED');
   assert.ok(finished.some((event) => event.payload?.status === 'OK' && event.payload?.discoveredCandidates?.[0]?.sourceUrl === 'https://www.linkedin.com/search/results/people/'));
+});
+
+test('native restore verifies finite history and exposes truthful before/after URLs', async (t) => {
+  const webContents = fakeContents('https://www.linkedin.com/in/native-person/?trk=x');
+  webContents.session = { partition: 'persist:aivoya-linkedin-local-board' };
+  webContents.canGoBack = () => true;
+  let backs = 0; webContents.goBack = async () => { backs += 1; webContents.url = 'https://www.linkedin.com/search/results/people/?keywords=automation'; };
+  const { taskStore, task } = await taskFixture(t);
+  webContents.executeJavaScript = async () => ({ url: webContents.url, title: 'People search', text: 'automation', pageType: webContents.url.includes('/search/') ? 'SEARCH_RESULTS' : 'PROFILE', searchForm: { keyword: 'automation', title: '', location: '', scope: ['PERSON_BASIC'], peopleEnabled: true }, resultKeys: [], cards: [], nextPage: { count: 0, enabled: 0 }, noResults: true });
+  await taskStore.writeCheckpoint({ ...task, currentContact: { profileUrl: 'https://www.linkedin.com/in/native-person/' } });
+  const driver = createNativePageDriver({ webContents, viewId: 'linkedin-view', sessionPartition: 'persist:aivoya-linkedin-local-board', expectedSession: webContents.session, taskStore, registry: OPERATOR_REGISTRY });
+  const output = await driver.execute({ operatorId: 'navigation.restore-results@1', taskId: task.taskId, epoch: task.epoch, planHash: task.planHash, pageType: 'PROFILE', anchorKey: 'SAVED_RESULTS_CONTEXT', input: { page: 1 } });
+  assert.equal(backs, 1); assert.equal(output.result.page, 1);
+  assert.equal(output.before.currentUrl, 'https://www.linkedin.com/in/native-person/');
+  assert.equal(output.after.currentUrl, 'https://www.linkedin.com/search/results/people/');
+});
+
+test('native abort stops the page exactly once and emits no success finish', async (t) => {
+  const webContents = fakeContents('https://www.linkedin.com/feed/');
+  webContents.session = { partition: 'persist:aivoya-linkedin-local-board' };
+  let stops = 0; webContents.stop = () => { stops += 1; };
+  let reads = 0;
+  webContents.executeJavaScript = async () => reads++ === 0 ? ({ url: webContents.url, title: 'Feed', text: 'Feed', pageType: 'AUTHENTICATED', resultKeys: [], cards: [] }) : new Promise(() => {});
+  const { taskStore, eventStore, task } = await taskFixture(t);
+  const driver = createNativePageDriver({ webContents, viewId: 'linkedin-view', sessionPartition: 'persist:aivoya-linkedin-local-board', expectedSession: webContents.session, taskStore, eventStore, registry: OPERATOR_REGISTRY });
+  const controller = new AbortController();
+  const pending = driver.execute({ operatorId: 'page.snapshot@1', taskId: task.taskId, epoch: task.epoch, planHash: task.planHash, pageType: 'AUTHENTICATED', anchorKey: 'PAGE_DOCUMENT', input: {} }, { signal: controller.signal });
+  setTimeout(() => controller.abort(), 5);
+  await assert.rejects(pending, { code: 'ABORT_ERR' });
+  assert.equal(stops, 1);
+  const events = await eventStore.readVerified(task.taskId);
+  assert.equal(events.filter((event) => event.type === 'OPERATOR_FINISHED' && event.payload?.status === 'OK').length, 0);
 });

@@ -90,3 +90,10 @@ test('nextResultsPage needs one enabled next button and refuses page eleven', as
   const limited = await nextResultsPage({ ...ctx, input: { page: 11 } });
   assert.equal(limited.status, 'BLOCKED');
 });
+
+test('primary results excludes sponsored/recommended/overlay cards inside the list', async (t) => {
+  const ctx = await setup(t);
+  ctx.document.querySelector('[data-result-list]').insertAdjacentHTML('beforeend', '<article data-result-card data-sponsored><a href="https://www.linkedin.com/in/ad/"><h3>Ad</h3></a></article><article data-result-card data-overlay><a href="https://www.linkedin.com/in/overlay/"><h3>Overlay</h3></a></article>');
+  const result = await readResults(ctx);
+  assert.deepEqual(result.candidates.map((candidate) => candidate.profileUrl), ['https://www.linkedin.com/in/synthetic-one/', 'https://www.linkedin.com/in/synthetic-two/']);
+});

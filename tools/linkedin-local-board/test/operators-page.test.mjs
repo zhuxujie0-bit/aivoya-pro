@@ -51,3 +51,20 @@ test('scrollNextViewport blocks after bounded no-progress attempts', async (t) =
   assert.equal(result.status, 'BLOCKED');
   assert.equal(result.blockedReason, 'NO_PROGRESS');
 });
+
+test('snapshot rejects an extra search subpath while query and hash remain irrelevant', async (t) => {
+  const ctx = await fixtureContext(t);
+  const result = await snapshotPage({ ...ctx, url: 'https://www.linkedin.com/search/results/people/extra/?q=x#y' });
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'UNKNOWN_PAGE');
+});
+
+test('scroll compares canonical result keys rather than tracking or slash variants', async (t) => {
+  const ctx = await fixtureContext(t);
+  let read = 0;
+  ctx.readPage = async () => ({ url: ctx.url, title: 'People search', text: 'results', resultKeys: read++ === 0 ? ['https://www.linkedin.com/in/synthetic-one/?trk=x'] : ['https://www.linkedin.com/in/synthetic-one/', 'https://www.linkedin.com/in/synthetic-three/?trk=y'], cards: [] });
+  ctx.scrollNextViewport = async () => {};
+  const result = await scrollNextViewport({ ...ctx, maxScrolls: 1 });
+  assert.equal(result.status, 'OK');
+  assert.equal(result.observations.at(-1), 'NEW_CONTENT_VISIBLE');
+});

@@ -1,14 +1,20 @@
 import { createHash } from 'node:crypto';
+import { canonicalizeLinkedInProfileUrl } from '../collection-contract.mjs';
 
 const MAX_TEXT = 12_000;
 const MAX_OBSERVATION = 500;
 export const PAGE_SCRIPT_VERSION = 'linkedin-local-board.page@1';
-export const PAGE_READ_SCRIPT = `(() => { const main = document.querySelector('main'); const text = (main?.innerText || main?.textContent || '').slice(0, 12000); const path = location.pathname; const cards = [...(main?.querySelectorAll('[data-result-card]') || [])].map((card) => ({ profileUrl: card.querySelector('a[href*="/in/"]')?.href || null, fullName: (card.querySelector('[data-field="name"],h3,h2')?.textContent || '').trim().slice(0,200), headline: (card.querySelector('[data-field="headline"],[data-field="title"]')?.textContent || '').trim().slice(0,500), location: (card.querySelector('[data-field="location"]')?.textContent || '').trim().slice(0,300), excluded: Boolean(card.matches('[data-sponsored],[data-promoted],[data-recommended],[data-overlay]')) })); const form = document.querySelector('[data-search-form],form[role="search"]'); return { url: location.href, title: document.title, text, resultKeys: cards.map((card) => card.profileUrl || ''), cards, searchForm: form ? { keyword: form.querySelector('[name="keywords"],[name="keyword"]')?.value || '', title: form.querySelector('[name="title"]')?.value || '', location: form.querySelector('[name="location"]')?.value || '' } : null, nextPage: { count: document.querySelectorAll('[data-next-page],nav[aria-label*="pagination" i] button').length, enabled: [...document.querySelectorAll('[data-next-page],nav[aria-label*="pagination" i] button')].filter((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true').length }, noResults: Boolean(document.querySelector('[data-no-results],[aria-label*="no results" i]')) }; })()`;
+export const PAGE_READ_SCRIPT = `(() => { const main = document.querySelector('main'); const text = (main?.innerText || main?.textContent || '').slice(0, 12000); const cards = [...(main?.querySelectorAll('[data-result-card]') || [])].map((card) => ({ profileUrl: card.querySelector('a[href*="/in/"]')?.href || null, fullName: (card.querySelector('[data-field="name"],h3,h2')?.textContent || '').trim().slice(0,200), headline: (card.querySelector('[data-field="headline"],[data-field="title"]')?.textContent || '').trim().slice(0,500), location: (card.querySelector('[data-field="location"]')?.textContent || '').trim().slice(0,300), excluded: Boolean(card.matches('[data-sponsored],[data-promoted],[data-recommended],[data-overlay]') || card.closest('aside,[role="dialog"],[data-overlay]')) })); const form = document.querySelector('[data-search-form],form[role="search"]'); return { url: location.href, title: document.title, text, resultKeys: cards.map((card) => card.profileUrl || ''), cards, searchForm: form ? { keyword: form.querySelector('[name="keywords"],[name="keyword"]')?.value || '', title: form.querySelector('[name="title"]')?.value || '', location: form.querySelector('[name="location"]')?.value || '', scope: (form.getAttribute('data-scope') || '').split(',').map((value) => value.trim()).filter(Boolean), peopleEnabled: form.querySelector('[data-people-filter],[aria-label="People" i]')?.getAttribute('aria-pressed') === 'true' } : null, nextPage: { count: document.querySelectorAll('[data-next-page],nav[aria-label*="pagination" i] button').length, enabled: [...document.querySelectorAll('[data-next-page],nav[aria-label*="pagination" i] button')].filter((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true').length }, noResults: Boolean(document.querySelector('[data-no-results],[aria-label*="no results" i]')) }; })()`;
 export const PAGE_SCROLL_SCRIPT = `(() => { const main = document.querySelector('main'); const before = [...(main?.querySelectorAll('[data-result-card]') || [])].length; (main || document.scrollingElement || document.documentElement).scrollBy?.(0, window.innerHeight || 1); return { before }; })()`;
 export const PAGE_SUBMIT_SEARCH_SCRIPT = `(input) => { const forms = [...document.querySelectorAll('[data-search-form],form[role="search"]')]; if (forms.length !== 1) return { ok: false, reason: 'SEARCH_FORM_NOT_UNIQUE' }; const form = forms[0]; const set = (selector, value) => { const nodes = [...form.querySelectorAll(selector)]; if (nodes.length !== 1) return false; nodes[0].value = value; nodes[0].dispatchEvent(new Event('input', { bubbles: true })); nodes[0].dispatchEvent(new Event('change', { bubbles: true })); return true; }; if (!set('[name="keywords"],[name="keyword"]', input.search.keyword) || !set('[name="title"]', input.search.title) || !set('[name="location"]', input.search.location)) return { ok: false, reason: 'SEARCH_FIELD_NOT_UNIQUE' }; const people = [...form.querySelectorAll('[data-people-filter],[aria-label="People" i]')]; if (people.length !== 1) return { ok: false, reason: 'PEOPLE_FILTER_NOT_UNIQUE' }; const submit = [...form.querySelectorAll('[data-search-submit],button[type="submit"],[aria-label="Search" i]')]; if (submit.length !== 1) return { ok: false, reason: 'SEARCH_SUBMIT_NOT_UNIQUE' }; people[0].setAttribute('aria-pressed', 'true'); if (typeof form.requestSubmit === 'function') form.requestSubmit(submit[0]); else submit[0].click(); return { ok: true, url: location.href }; }`;
 export const PAGE_NEXT_SCRIPT = `(() => { const nodes = [...document.querySelectorAll('[data-next-page],nav[aria-label*="pagination" i] button')]; const enabled = nodes.filter((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true'); if (nodes.length !== 1 || enabled.length !== 1) return { ok: false, reason: 'PAGINATION_NOT_UNIQUE' }; enabled[0].click(); return { ok: true }; })()`;
 
 export async function readPageData(ctx = {}) {
+  if (typeof ctx.readPage === 'function') {
+    const raw = await ctx.readPage();
+    if (raw?.page?.currentUrl) return normalizePageData({ ...raw, url: raw.page.currentUrl }, ctx);
+    return normalizePageData(raw, ctx);
+  }
   if (!ctx.document && ctx.webContents?.executeJavaScript) {
     const value = await ctx.webContents.executeJavaScript(PAGE_READ_SCRIPT);
     return normalizePageData(value, ctx);
@@ -31,14 +37,18 @@ export function normalizePageData(raw, ctx = {}) {
   const pageType = raw.pageType ?? identifyPageType(url, document, text);
   const contentHash = raw.contentHash ?? sha256(`${url}\n${title}\n${text}`);
   const domCards = document ? [...document.querySelectorAll('[data-result-card]')].map((card) => ({ profileUrl: card.querySelector('a[href*="/in/"]')?.href ?? null, fullName: boundedText(card.querySelector('[data-field="name"],h3,h2')?.textContent ?? '', 200), headline: boundedText(card.querySelector('[data-field="headline"],[data-field="title"]')?.textContent ?? '', 500), location: boundedText(card.querySelector('[data-field="location"]')?.textContent ?? '', 300), excluded: card.matches('[data-sponsored],[data-promoted],[data-recommended],[data-overlay]') || Boolean(card.closest('aside,[role="dialog"],[data-overlay]')) })) : [];
-  const resultKeys = raw.resultKeys ?? domCards.map((card) => card.profileUrl ?? '');
-  return { url, title, text, document, pageType, contentHash, resultKeys, cards: raw.cards ?? domCards, searchForm: raw.searchForm ?? null, nextPage: raw.nextPage ?? null, noResults: raw.noResults === true };
+  const resultKeys = [...new Set((raw.resultKeys ?? domCards.map((card) => card.profileUrl ?? '')).map(canonicalProfileKey).filter(Boolean))];
+  const cards = (raw.cards ?? domCards).map((card) => ({ ...card, ...(canonicalProfileKey(card.profileUrl) ? { profileUrl: canonicalProfileKey(card.profileUrl) } : {}) }));
+  const form = document?.querySelector?.('[data-search-form],form[role="search"]');
+  const searchForm = raw.searchForm ?? (form ? { keyword: form.querySelector('[name="keywords"],[name="keyword"]')?.value ?? '', title: form.querySelector('[name="title"]')?.value ?? '', location: form.querySelector('[name="location"]')?.value ?? '', scope: (form.getAttribute('data-scope') ?? '').split(',').map((value) => value.trim()).filter(Boolean), peopleEnabled: form.querySelector('[data-people-filter],[aria-label="People" i]')?.getAttribute('aria-pressed') === 'true' } : null);
+  return { url, title, text, document, pageType, contentHash, resultKeys, cards, searchForm, nextPage: raw.nextPage ?? null, noResults: raw.noResults === true };
 }
 
 export function identifyPageType(url, document, text = '') {
   const path = new URL(url).pathname.toLocaleLowerCase('en-US');
   const visible = text.toLocaleLowerCase('en-US');
-  if (path.startsWith('/search/results/people') || document?.querySelector?.('[data-result-list], [aria-label*="search results" i]')) return 'SEARCH_RESULTS';
+  if (/^\/search\/results\/people\/?$/u.test(path)) return 'SEARCH_RESULTS';
+  if (path.startsWith('/search/results/')) return 'UNKNOWN';
   if (/^\/in\/[^/]+\/?$/u.test(path)) return 'PROFILE';
   if (/^\/company\/[^/]+\/?$/u.test(path)) return 'COMPANY';
   if (/^\/(?:feed|jobs|mynetwork|messaging|notifications)\/?$/u.test(path)) return 'AUTHENTICATED';
@@ -50,6 +60,7 @@ export async function snapshotPage(ctx = {}) { return withOperatorEvents(ctx, 'p
 async function snapshotPageImpl(ctx = {}) {
   const data = await readPageData(ctx);
   const page = pageFor(data);
+  if (data.pageType === 'UNKNOWN') return operatorResult({ status: 'BLOCKED', page, observations: ['UNKNOWN_PAGE'], evidenceRefs: [`page-${data.contentHash.slice(0, 16)}`], blockedReason: 'UNKNOWN_PAGE' });
   return operatorResult({
     status: 'OK', page,
     observations: boundedObservations([`PAGE_${data.pageType}`, data.title, data.text.slice(0, MAX_OBSERVATION)]),
@@ -152,13 +163,18 @@ function searchMatches(ctx, page) {
   if (!ctx.task?.search) return true;
   const form = ctx.document?.querySelector?.('[data-search-form], form[role="search"]');
   const values = form ? [...form.querySelectorAll('input')].map((input) => input.value ?? '').join(' ') : '';
-  const text = `${form?.textContent ?? ''} ${values} ${page.currentUrl}`.toLocaleLowerCase('en-US');
-  return [ctx.task.search.keyword, ctx.task.search.title, ctx.task.search.location].filter(Boolean).every((part) => text.includes(String(part).toLocaleLowerCase('en-US')) || page.currentUrl.includes(encodeURIComponent(part)));
+  const nativeForm = page.searchForm ?? {};
+  const scope = Array.isArray(nativeForm.scope) ? nativeForm.scope : [];
+  const text = `${form?.textContent ?? ''} ${values} ${nativeForm.keyword ?? ''} ${nativeForm.title ?? ''} ${nativeForm.location ?? ''} ${page.currentUrl}`.toLocaleLowerCase('en-US');
+  return [ctx.task.search.keyword, ctx.task.search.title, ctx.task.search.location].filter(Boolean).every((part) => text.includes(String(part).toLocaleLowerCase('en-US')) || page.currentUrl.includes(encodeURIComponent(part)))
+    && (nativeForm.peopleEnabled === undefined || nativeForm.peopleEnabled === true)
+    && (scope.length === 0 || JSON.stringify(scope) === JSON.stringify(ctx.task.scope));
 }
 
 function hasNewResultAfter(document, beforeHash, afterHash) {
   return Boolean(document?.querySelector?.('[data-result-list]')) && beforeHash !== afterHash;
 }
+function canonicalProfileKey(value) { try { return canonicalizeLinkedInProfileUrl(value); } catch { return null; } }
 function boundedObservations(items) { return items.map((item) => boundedText(item, MAX_OBSERVATION)).filter(Boolean).slice(0, 20); }
 function sha256(value) { return createHash('sha256').update(value, 'utf8').digest('hex'); }
 

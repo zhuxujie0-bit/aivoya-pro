@@ -285,10 +285,10 @@ function validateOutputUrl(key, value, context = {}) {
   const isTargetPath = PROFILE_PATH_PATTERN.test(pathname) || COMPANY_PATH_PATTERN.test(pathname);
   if (key === 'profileUrl') validateLinkedInTarget(value, 'profileUrl');
   if (key === 'companyUrl') validateLinkedInTarget(value, 'companyUrl');
-  if (key === 'targetUrl' || key === 'profileUrl' || key === 'companyUrl' || (key === 'currentUrl' && isTargetPath)) {
+  if ((key === 'targetUrl' && context.allowNavigation !== true) || key === 'profileUrl' || key === 'companyUrl' || (key === 'currentUrl' && isTargetPath)) {
     if (!authorizedTargets.has(value)) fail('TARGET_NOT_ALLOWED', `${key} 不在权威 task/pageState 目标中`);
   }
-  if (key === 'currentUrl' && context.pageState?.currentUrl && value !== context.pageState.currentUrl && !authorizedTargets.has(value)) {
+  if (key === 'currentUrl' && context.pageState?.currentUrl && value !== context.pageState.currentUrl && !authorizedTargets.has(value) && context.allowNavigation !== true) {
     fail('TARGET_NOT_ALLOWED', 'currentUrl 未绑定当前 pageState');
   }
 }
@@ -363,11 +363,12 @@ const resultSpecs = {
 };
 
 function outputSchemaFor(id, anchor, allowedPageTypes) {
+  const navigationTarget = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(id);
   const snapshotSpec = objectSpec({
     pageType: stringSpec({ enum: [...allowedPageTypes] }),
     anchorKey: stringSpec({ enum: [anchor] }),
     currentUrl: stringSpec({ format: 'linkedinPage' }),
-    targetUrl: nullableSpec(stringSpec({ format: 'authorizedTarget' })),
+    targetUrl: nullableSpec(stringSpec({ format: navigationTarget ? 'linkedinPage' : 'authorizedTarget' })),
   }, SNAPSHOT_KEYS);
   const topSpec = objectSpec({
     result: id === 'page.snapshot@1'

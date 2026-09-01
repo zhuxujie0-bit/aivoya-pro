@@ -115,9 +115,21 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
       if (pageState.pageType === 'UNKNOWN') throw failure('INVALID_PAGE_STATE', '当前页面路径未在白名单中');
       try { validateOperatorInvocation(invocation, pageState, task); } catch (cause) { throw cause; }
       const controller = new AbortController();
+      let stopped = false;
+      const stop = () => { if (!stopped) { stopped = true; webContents.stop?.(); } };
+      let abortEventWritten = false;
+      let abortEventPromise = null;
       let rejectAbort;
       const abortPromise = new Promise((_, reject) => { rejectAbort = reject; });
-      const onAbort = () => { controller.abort(); rejectAbort(failure('ABORT_ERR', '调用已取消')); };
+      const onAbort = () => {
+        stop(); controller.abort();
+        if (!abortEventWritten && eventStore?.append) {
+          abortEventWritten = true;
+          abortEventPromise = eventStore.append(invocation.taskId, { type: 'OPERATOR_FINISHED', payload: { operatorId: invocation.operatorId, status: 'BLOCKED', evidenceRefs: [] }, occurredAt: clock() }).catch(() => undefined);
+        }
+        const error = failure('ABORT_ERR', '调用已取消');
+        if (abortEventPromise) void abortEventPromise.finally(() => rejectAbort(error)); else rejectAbort(error);
+      };
       active = { controller, onAbort };
       signal?.addEventListener?.('abort', onAbort, { once: true });
       if (signal?.aborted) onAbort();
@@ -128,10 +140,10 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
           if (!NATIVE_EXECUTORS[validated.definition.action]) throw failure('OPERATOR_NOT_IMPLEMENTED', `未实现本地算子：${invocation.operatorId}`);
           return NATIVE_EXECUTORS[validated.definition.action](invocation, { webContents, taskStore, eventStore, task, signal: controller.signal, clock });
         });
-        const deadline = new Promise((resolve) => { activeTimer = setTimeout(() => { controller.abort(); webContents.stop?.(); resolve({ status: 'BLOCKED', page: pageState, observations: ['OPERATOR_TIMEOUT'], evidenceRefs: [], blockedReason: 'TIMEOUT' }); }, validated.definition.timeoutMs); });
+        const deadline = new Promise((resolve) => { activeTimer = setTimeout(() => { stop(); controller.abort(); resolve({ status: 'BLOCKED', page: pageState, observations: ['OPERATOR_TIMEOUT'], evidenceRefs: [], blockedReason: 'TIMEOUT' }); }, validated.definition.timeoutMs); });
         const result = await Promise.race([dispatch, abortPromise, deadline]);
         clearTimeout(activeTimer);
-        const afterData = await readPageData({ webContents }).catch(() => beforeData);
+        const afterData = result?.blockedReason === 'TIMEOUT' ? beforeData : await readPageData({ webContents }).catch(() => beforeData);
         return formatDriverOutput(validated.definition, invocation, result, task, pageState, beforeData, afterData);
       } finally {
         if (activeTimer) clearTimeout(activeTimer);
@@ -159,10 +171,12 @@ function formatDriverOutput(definition, invocation, raw, task, pageState, before
   else if (invocation.operatorId === 'results.select-next@1') result = { selected: raw?.selected ?? invocation.input.profileUrl, ...base };
   else if (invocation.operatorId === 'navigation.restore-results@1') result = { page: invocation.input.page, ...base };
   const before = { pageType: pageState.pageType, anchorKey: definition.anchor, currentUrl: beforeCurrent, targetUrl: null };
-  const after = { pageType: afterData?.pageType ?? pageState.pageType, anchorKey: definition.anchor, currentUrl: afterCurrent, targetUrl: null };
+  const isNavigation = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(invocation.operatorId);
+  const after = { pageType: afterData?.pageType ?? pageState.pageType, anchorKey: definition.anchor, currentUrl: afterCurrent, targetUrl: isNavigation && raw?.status === 'OK' ? afterCurrent : null };
   const errorCode = raw?.blockedReason ? normalizeErrorCode(raw.blockedReason) : null;
   const output = { result, errorCode, evidenceRefs: Array.isArray(raw?.evidenceRefs) ? raw.evidenceRefs.slice(0, 20) : [], before, after };
-  try { definition.outputSchema.validate(output, { task, pageState }); } catch (error) { throw failure(error.code ?? 'INVALID_OUTPUT', `算子输出未通过 registry schema：${error.message}`); }
+  const allowNavigation = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(invocation.operatorId);
+  try { definition.outputSchema.validate(output, { task, pageState, allowNavigation }); } catch (error) { throw failure(error.code ?? 'INVALID_OUTPUT', `算子输出未通过 registry schema：${error.message}`); }
   return Object.freeze(output);
 }
 

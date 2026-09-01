@@ -38,6 +38,7 @@ export async function nextResultsPage(ctx = {}) {
 }
 async function nextResultsPageImpl(ctx = {}) {
   const current = ctx.task?.checkpoint?.page ?? 1;
+  if (ctx.input?.page !== undefined && (!Number.isSafeInteger(ctx.input.page) || ctx.input.page < 1 || ctx.input.page > 10)) return operatorResult({ status: 'BLOCKED', page: null, observations: ['PAGE_LIMIT_REACHED'], evidenceRefs: [], blockedReason: 'NO_PROGRESS', pageNumber: current, candidates: [] });
   if (ctx.input?.page !== undefined && ctx.input.page !== current) return operatorResult({ status: 'BLOCKED', page: null, observations: ['PAGE_CHECKPOINT_MISMATCH'], evidenceRefs: [], blockedReason: 'TASK_MISMATCH', pageNumber: current, candidates: [] });
   const requested = current + 1;
   if (requested > 10 || requested > (ctx.task?.plan?.maxPages ?? 10)) return operatorResult({ status: 'BLOCKED', page: null, observations: ['PAGE_LIMIT_REACHED'], evidenceRefs: [], blockedReason: 'NO_PROGRESS', pageNumber: current, candidates: [] });
@@ -46,7 +47,7 @@ async function nextResultsPageImpl(ctx = {}) {
   const root = ctx.document;
   const nextNodes = root ? [...(root.querySelectorAll?.('[data-next-page], [aria-label*="next page" i], nav[aria-label*="pagination" i] button') ?? [])] : Array.from({ length: before.nextPage?.count ?? 0 }, (_item, index) => ({ disabled: index >= (before.nextPage?.enabled ?? 0), getAttribute: () => index >= (before.nextPage?.enabled ?? 0) ? 'true' : 'false', click: () => undefined }));
   const enabled = nextNodes.filter((node) => !node.disabled && node.getAttribute('aria-disabled') !== 'true');
-  if (nextNodes.length === 0 && (root?.querySelector?.('[data-no-more], [aria-label*="no more" i], [data-no-results]'))) return operatorResult({ status: 'OK', page: pageFor(before), observations: ['NO_MORE_RESULTS'], evidenceRefs: [], blockedReason: null, pageNumber: requested - 1, candidates: [] });
+  if (nextNodes.length === 0 && (before.noResults === true || before.nextPage?.noMore === true || root?.querySelector?.('[data-no-more], [aria-label*="no more" i], [data-no-results]'))) return operatorResult({ status: 'OK', page: pageFor(before), observations: ['NO_MORE_RESULTS'], evidenceRefs: [], blockedReason: null, pageNumber: requested - 1, candidates: [] });
   if (enabled.length !== 1 || nextNodes.length !== 1) return operatorResult({ status: 'BLOCKED', page: pageFor(before), observations: ['NEXT_PAGE_NOT_UNIQUE'], evidenceRefs: [], blockedReason: 'PAGINATION_NOT_UNIQUE', pageNumber: requested - 1, candidates: [] });
   if (root) enabled[0].click?.(); else if (ctx.webContents?.executeJavaScript) await ctx.webContents.executeJavaScript(PAGE_NEXT_SCRIPT);
   const after = await readPageData(ctx);
