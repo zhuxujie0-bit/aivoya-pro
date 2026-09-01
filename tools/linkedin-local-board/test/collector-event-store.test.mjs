@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { access, chmod, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -128,7 +128,20 @@ test('同一序号的两个正式 UUID 文件 fail closed', async (t) => {
   const eventsDir = join(dataDir, 'tasks', TASK_ID, 'events');
   const original = (await readdir(eventsDir)).find((name) => name.endsWith('.json'));
   await writeFile(join(eventsDir, `000000000001-${randomUUID()}.json`), await readFile(join(eventsDir, original)));
-  await assert.rejects(() => store.readVerified(TASK_ID), /重复|序号/iu);
+  await assert.rejects(() => store.readVerified(TASK_ID), /重复|序号|eventId/iu);
+});
+
+test('重复 sequence 先由文件名元数据稳定检测，不依赖事件内容校验顺序', async (t) => {
+  const { dataDir, store } = await makeStore(t);
+  const firstId = '11111111-1111-4111-8111-111111111111';
+  const secondId = '22222222-2222-4222-8222-222222222222';
+  await store.append(TASK_ID, { eventId: firstId, type: 'TASK_CREATED', payload: {}, occurredAt: '2026-09-02T01:00:00.000Z' });
+  await store.append(TASK_ID, { eventId: secondId, type: 'TASK_STARTED', payload: {}, occurredAt: '2026-09-02T01:00:01.000Z' });
+  const eventsDir = join(dataDir, 'tasks', TASK_ID, 'events');
+  const secondPath = join(eventsDir, `000000000002-${secondId}.json`);
+  const duplicatePath = join(eventsDir, `000000000001-${secondId}.json`);
+  await writeFile(duplicatePath, await readFile(secondPath), { mode: 0o600 });
+  await assert.rejects(() => store.readVerified(TASK_ID), /重复.*序号|序号.*重复/iu);
 });
 
 test('事件 payload 递归拒绝敏感字段、完整 HTML、超深、超长和超大数组', async (t) => {
@@ -143,4 +156,19 @@ test('事件 payload 递归拒绝敏感字段、完整 HTML、超深、超长和
   ]) {
     await assert.rejects(() => store.append(TASK_ID, { type: 'TASK_CREATED', payload }), /payload|敏感|HTML|深度|长度|数组/iu);
   }
+});
+
+test('正式事件即使手工重算 hash，payload 总 canonical bytes 超限仍进入 storage block', async (t) => {
+  const { dataDir, store } = await makeStore(t);
+  await store.append(TASK_ID, { eventId: '33333333-3333-4333-8333-333333333333', type: 'TASK_CREATED', payload: {}, occurredAt: '2026-09-02T01:00:00.000Z' });
+  const eventsDir = join(dataDir, 'tasks', TASK_ID, 'events');
+  const path = join(eventsDir, '000000000001-33333333-3333-4333-8333-333333333333.json');
+  const saved = JSON.parse(await readFile(path, 'utf8'));
+  const unsigned = { ...saved, payload: { blob: 'x'.repeat(100_001) } };
+  delete unsigned.eventHash;
+  const canonical = JSON.stringify(Object.fromEntries(Object.keys(unsigned).sort().map((key) => [key, unsigned[key]])));
+  await writeFile(path, JSON.stringify({ ...unsigned, eventHash: createHash('sha256').update(canonical).digest('hex') }), { mode: 0o600 });
+  const recovered = await store.recover(TASK_ID);
+  assert.equal(recovered.storageStatus, 'BLOCKED');
+  assert.match(recovered.reason, /payload|体积|上限/iu);
 });

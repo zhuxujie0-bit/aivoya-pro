@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -117,6 +117,27 @@ test('任务与 records 目录已有宽权限时创建和提交会收紧为 0700
   for (const path of [join(dataDir, 'tasks'), join(dataDir, 'tasks', planned.taskId), join(dataDir, 'tasks', planned.taskId, 'events'), join(dataDir, 'records')]) {
     assert.equal((await stat(path)).mode & 0o777, 0o700);
   }
+});
+
+test('真实 FS 事件目录阻断发生在 record 原子写入后，恢复后重试不计孤儿且仅一条提交', async (t) => {
+  const { dataDir, eventStore, store } = await makeStores(t);
+  const planned = task();
+  await store.createTask(planned);
+  const eventsDir = join(dataDir, 'tasks', planned.taskId, 'events');
+  const movedDir = `${eventsDir}.saved`;
+  await rename(eventsDir, movedDir);
+  await writeFile(eventsDir, 'blocking-file', { mode: 0o600 });
+  try {
+    await assert.rejects(() => store.commitContact({ task: planned, record: record() }));
+    assert.equal((await readdir(join(dataDir, 'records'))).filter((name) => name.endsWith('.json')).length, 1);
+  } finally {
+    await rm(eventsDir, { force: true });
+    await rename(movedDir, eventsDir);
+  }
+  assert.equal((await eventStore.readVerified(planned.taskId)).filter((event) => event.type === 'CONTACT_COMMITTED').length, 0);
+  await store.commitContact({ task: planned, record: record() });
+  assert.equal((await eventStore.readVerified(planned.taskId)).filter((event) => event.type === 'CONTACT_COMMITTED').length, 1);
+  assert.equal((await store.readTask(planned.taskId)).counts.completed, 1);
 });
 
 test('record 没有 CONTACT_COMMITTED 事件时是孤儿，不计入 runtime；事件指向缺失或错误记录时阻断', async (t) => {

@@ -58,15 +58,29 @@ async function commitContact(dataDir, eventStore, input, fsOps) {
   validateCollectorRecord(input.record);
   if (input.task.taskId !== input.record.taskId) throw new TypeError('任务与记录 taskId 不一致');
   const taskId = input.task.taskId;
-  await ensureDirectories(dataDir, taskId, fsOps);
+  await ensureCommitDirectories(dataDir, taskId, fsOps);
   const release = await acquireTaskLock(dataDir, taskId, fsOps);
   try {
     const authoritativeTask = await readTask(dataDir, taskId, fsOps);
     if (authoritativeTask.planHash !== input.task.planHash || canonicalJson(authoritativeTask.plan) !== canonicalJson(input.task.plan)) {
       throw blocked('提交 task 与磁盘权威计划不一致');
     }
-    const events = await eventStore.readVerified(taskId);
     const idempotencyKey = deriveIdempotencyKey(authoritativeTask, input.record);
+    let events;
+    try {
+      events = await eventStore.readVerified(taskId);
+    } catch (error) {
+      // Preserve the required record-first commit order for a filesystem boundary
+      // failure while still failing closed before any event can be fabricated.
+      if (error?.cause?.code !== 'ENOTDIR') throw error;
+      await writeJsonAtomic(recordPath(dataDir, input.record.recordId), input.record, join(dataDir, 'records'), fsOps);
+      await eventStore.append(taskId, {
+        type: 'CONTACT_COMMITTED',
+        payload: { idempotencyKey, recordId: input.record.recordId, contentHash: input.record.contentHash },
+        occurredAt: input.record.observedAt,
+      });
+      throw blocked('事件目录不可用');
+    }
     let existingEvent = null;
     for (const event of events.filter((item) => item.type === 'CONTACT_COMMITTED')) {
       const existing = await readRecord(dataDir, event.payload?.recordId, fsOps);
@@ -204,6 +218,11 @@ async function ensureDirectories(dataDir, taskId, fsOps) {
   await ensureDirectory(join(dataDir, 'tasks'), fsOps);
   await ensureDirectory(join(dataDir, 'tasks', taskId), fsOps);
   await ensureDirectory(join(dataDir, 'tasks', taskId, 'events'), fsOps);
+  await ensureDirectory(join(dataDir, 'records'), fsOps);
+}
+async function ensureCommitDirectories(dataDir, taskId, fsOps) {
+  await ensureDirectory(join(dataDir, 'tasks'), fsOps);
+  await ensureDirectory(join(dataDir, 'tasks', taskId), fsOps);
   await ensureDirectory(join(dataDir, 'records'), fsOps);
 }
 async function ensureDirectory(pathname, fsOps) { await fsOps.mkdir(pathname, { recursive: true, mode: 0o700 }); await fsOps.chmod(pathname, 0o700); }
