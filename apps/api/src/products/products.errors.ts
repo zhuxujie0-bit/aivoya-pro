@@ -20,6 +20,9 @@ export function rethrowProductError(error: unknown): never {
   if (error instanceof QuotaError && error.code === 'QUOTA_EXCEEDED') {
     throw new ProductHttpError(error.code, 409)
   }
+  if (error instanceof QuotaError && error.code === 'QUOTA_BUCKET_NOT_FOUND') {
+    throw new ProductHttpError('PRODUCT_PARSE_NOT_ENTITLED', 409)
+  }
   if (error instanceof RangeError && error.message === 'INVALID_CURSOR') {
     throw new ProductHttpError('INVALID_CURSOR', 400)
   }
