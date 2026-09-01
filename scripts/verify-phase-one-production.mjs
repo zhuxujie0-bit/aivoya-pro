@@ -11,6 +11,7 @@ const STORAGE_KEYS = [
   'S3_BUCKET',
 ]
 const LLM_KEYS = ['LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL']
+const CONTENT_PROVIDER_KEYS = ['CONTENT_ASSET_REQUIRE_PROVIDER', 'OPENAI_API_KEY']
 const DIGITAL_HUMAN_KEYS = [
   'DIGITAL_HUMAN_LLM_PROFILE_VERSION',
   'HEYGEN_API_KEY',
@@ -56,6 +57,8 @@ export function createProductionEnv(overrides = {}) {
     LLM_BASE_URL: 'https://llm.example.invalid',
     LLM_API_KEY: 'fixture-llm-key-not-a-credential',
     LLM_MODEL: 'gpt-5.6-luna',
+    CONTENT_ASSET_REQUIRE_PROVIDER: 'true',
+    OPENAI_API_KEY: 'fixture-openai-key-not-a-credential',
     DIGITAL_HUMAN_LLM_PROFILE_VERSION: 'digital-human-script/en-grounded/2',
     HEYGEN_API_KEY: 'fixture-heygen-key-not-a-credential',
     HEYGEN_VOICE_ID: 'fixture-voice-01',
@@ -97,6 +100,7 @@ function assertConfigShape(config, serviceName) {
     invariant(config.port === 3355, 'PRODUCTION_API_PORT_INVALID')
   } else {
     invariant(config.port === undefined, 'PRODUCTION_WORKER_PORT_INVALID')
+    invariant(config?.contentAssets?.requireProvider === true, 'PRODUCTION_CONTENT_PROVIDER_GATE_DISABLED')
     invariant(config?.digitalHuman?.enabled === true, 'PRODUCTION_DIGITAL_HUMAN_DISABLED')
     invariant(config?.aivoMedia?.baseUrl, 'PRODUCTION_FACTORY_TOUR_DISABLED')
     invariant(config?.aivoMedia?.serviceToken, 'PRODUCTION_FACTORY_TOUR_DISABLED')
@@ -114,6 +118,9 @@ export function assertProductionConfig(loadNodeConfig) {
     assertMissingKeyRejected(loadNodeConfig, key, 'worker')
   }
   for (const key of FACTORY_TOUR_KEYS) {
+    assertMissingKeyRejected(loadNodeConfig, key, 'worker')
+  }
+  for (const key of CONTENT_PROVIDER_KEYS) {
     assertMissingKeyRejected(loadNodeConfig, key, 'worker')
   }
   const env = createProductionEnv()
