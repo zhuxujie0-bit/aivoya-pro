@@ -1,11 +1,16 @@
 # LinkedIn 实时采集监控台
 
-一个独立、本地运行的 UI 验证版本。当前交付顺序固定为：**先完成 UI → 再接入 Kimi WebBridge 控制器 → 真实采集功能继续等待讨论与批准**。
+一个独立、本地运行的 Electron LinkedIn 采集器。2026-09-02 已确认的新方向是：**用户人工发起一次任务，随后 Electron 原生白名单算子在右侧真实可见 LinkedIn 会话中持续、串行执行；Kimi WebBridge 和 Playwright 均不作为产品运行时。**
 
 - 当前 UI 验证主路径是 Electron 独立应用：同一窗口铺满 Aivoya renderer，并在 collector 状态下把完整 LinkedIn 页面放入右侧原生槽位；
 - localhost + Microsoft Edge 仍保留为 renderer 预览路径，用于检查本地状态接口和纯页面效果，不代表 Electron 双窗最终组合；
 - 看板每秒读取本地 JSON，不保存密码、Cookie 或验证码；
 - 当前不包含自动发消息、加好友、点赞、评论或发帖。
+
+新 Goal 与设计：
+
+- `.project-knowledge/framework/source/handoffs/linkedin-local-client-2026-09-01/USER_TRIGGERED_OPERATOR_COLLECTION_GOAL_2026-09-02.md`
+- `docs/superpowers/specs/2026-09-02-linkedin-user-triggered-operator-collector-design.md`
 
 ## Renderer 预览：localhost 网页
 
@@ -92,9 +97,9 @@ GET /api/records?status=需要人工处理
 
 浏览器状态、登录账号和采集缓存统一通过带跨进程锁的原子更新入口写入，避免多个写者各自读取旧快照后互相覆盖。`collectionCache` 最多保留 50 条最小采集记录，用于按 LinkedIn 主页和观察时间判断新鲜度；它不保存完整 HTML、浏览器存储或头像 CDN URL。
 
-## 下一阶段：Kimi WebBridge 只读控制器底座
+## 历史底座：Kimi WebBridge 只读采集器
 
-本目录包含一个尚未接入 UI、也未启用生产任务的只读底座。它属于 UI 完成后的下一阶段控制器准备，不代表真实采集功能已经完成：
+本目录仍包含一个未接入 UI、未启用生产任务的 Kimi WebBridge 只读底座。它是历史测试资产，不再是产品下一阶段控制器；Electron 原生算子链通过测试后将替换该底座：
 
 - daemon 地址固定为 `http://127.0.0.1:10086`；默认关闭，调用方必须同时对 runner 和 client 明确传入 live flag 才可能触达 daemon；
 - 输入只接受已知的 LinkedIn `/in/.../` 主页列表；一项任务固定一个 session、一个标签页、一个并发；
@@ -103,7 +108,7 @@ GET /api/records?status=需要人工处理
 - 固定规则把解释结果收敛为 `fullName`、`headline`、资料声明 `title`、资料声明 `companyName`、`location`、`profileUrl`、`observedAt` 和逐字段 evidence；缺少可见证据时保存 `null` 并标记 `UNKNOWN`，不会猜测；
 - 任务预算、缓存新鲜度和 snapshot 长度都有保守上限；遇登录、checkpoint、CAPTCHA 或限流立即返回 `NEEDS_USER` / `BLOCKED`，不自动重试或绕过。
 
-当前没有内置页面理解模型，也没有启用 live 的 CLI/桌面入口。本轮测试全部使用 fake client 与 fake interpreter，不会操作 LinkedIn 账号。
+当前没有内置页面理解模型，也没有启用 live 的 CLI/桌面入口。现有测试全部使用 fake client 与 fake interpreter，不会操作 LinkedIn 账号。不得为推进新架构而把该底座直接接入当前 Electron 会话。
 
 ## 测试
 

@@ -1,0 +1,46 @@
+{
+  "record_id": "spp-linkedin-operator-08219d09",
+  "kind": "decision",
+  "title": "LinkedIn 客户端采用人工触发的 Electron 连续算子架构",
+  "summary": "2026-09-02，铭哥确认 LinkedIn 采集产品主路径改为独立 Electron 原生算子运行时：用户人工发起一次任务后，白名单算子在右侧同一个真实可见 LinkedIn 会话中串行持续运行；左侧展示任务、账号、当前算子、字段、证据和阻断，支持暂停接管与当前联系人标准入口重跑。该决策取代 localhost + Edge + Kimi WebBridge 主路径。",
+  "claims": [
+    "客户端只允许用户人工发起任务，不做定时自启；任务发起后持续执行到目标完成、无更多结果、用户取消或明确阻断，不逐联系人等待人工确认。",
+    "产品运行时使用 Electron 右侧同一个持久 LinkedIn WebContentsView/session，Kimi WebBridge 和 Playwright 不作为产品控制器。",
+    "搜索、结果读取、分页、人员资料、联系方式、动态、公司页、证据提交和推进均通过版本化白名单算子组合；AI 与 renderer 不能自由点击或直接调用任意算子。",
+    "AI 只在白名单内生成确定性计划、识别有限可见页面和规范化字段；置信度不足时保存 UNKNOWN 或阻断，不创建新动作、脚本、选择器或坐标。",
+    "人工暂停在算子边界生效；接管先使旧 epoch 和旧队列失效，交还后从当前联系人规范主页重新执行，已完成联系人和历史证据保留。",
+    "本地 v3 JSON 任务、记录、事件和字段证据是 MVP 事实源；既有领英结果页读取其投影，现有 /api/v1/linkedin/search/save 不作为正式入库接口。",
+    "canonical PostgreSQL 当前没有完整人员、任职、教育、技能和动态领域表；正式入库必须通过未来专用、证据完整、tenant/actor 明确且先预览冲突的适配器。",
+    "不得接 linkedin-sidecar、非官方 LinkedIn API 或隐藏网络接口，不做 headless、stealth、代理、账号池、指纹伪造、验证码绕过或随机鼠标轨迹。",
+    "不发送消息、加好友、关注、点赞、评论、分享、发帖、编辑资料或执行其他 LinkedIn 写操作；UNKNOWN 不得转成 FALSE，当前任职必须有明确当前/至今/Present 证据。",
+    "继续在 handoff/linkedin-local-board-codex-20260901 和 Local Forge PR #12 小步提交、测试和复审，不推公开 GitHub、不自动合并。"
+  ],
+  "status": "active",
+  "tags": [
+    "aivoya",
+    "linkedin",
+    "electron",
+    "operator-runtime",
+    "user-triggered",
+    "local-collector",
+    "local-forge"
+  ],
+  "source_refs": [
+    {
+      "source_id": "4483b2e00ba91262c65d871cf9839c0094c49740192da89f4669a1bcabcca1fa",
+      "sha": "fb6a7f02a01701fd6ff5d010cf1e583b3ae9744bf7ccc9708c4872a09e8f47e6",
+      "locator": "full-file"
+    }
+  ],
+  "confidence": 1.0,
+  "known_unknowns": [
+    "不同 LinkedIn 页面版本的稳定锚点仍需通过本地夹具和用户发起的极小可见任务验证。",
+    "canonical 人员、任职、教育、技能和动态领域模型尚不存在，正式客户库提交在专用适配器完成前保持禁用。",
+    "可见 Electron 和白名单算子不会消除 LinkedIn 服务条款或账号限制风险，不得宣称可以规避检测。",
+    "当前已安装的深色个人应用仍是旧包，最新源码必须重新构建、签名、安装并验证。"
+  ],
+  "created_at": "2026-09-01T16:44:28Z",
+  "created_by": "codex-linkedin-controller",
+  "sensitivity": "confidential",
+  "supersedes_record_id": "AIVOYA-DECISION-20260901-LINKEDIN-LOCALHOST-EDGE-007"
+}
