@@ -14,8 +14,9 @@ UI 阶段已经完成。下一阶段只实现控制器与 AI / 人工控制权�
    - https://www.kimi.com/code/docs/en/kimi-code-cli/customization/plugins
 4. Electron 官方只支持 Chrome Extension API 的一个子集，不承诺兼容任意商店扩展；只能加载 unpacked extension，且需要每次启动重新加载：
    - https://www.electronjs.org/docs/latest/api/extensions/
-5. Kimi WebBridge 依赖扩展侧的 CDP / debugger 能力；Electron 官方稳定支持列表没有 `chrome.debugger`。因此“把 Kimi 扩展直接装进 Electron”目前只能视为实验假设，不能当作可靠产品路径。
-6. 本机 daemon 的 `list_tabs` 只读预检成功；新 session 返回 0 个标签。这证明 daemon 命令往返可用，但没有证明它能看到或控制 Electron view。
+5. 本机 Kimi WebBridge `1.11.6` manifest 已只读核实：MV3 `background.service_worker`，权限包含 `debugger`、`tabGroups`、`windows`、`alarms`、`tabs`、`activeTab`、`storage`，并申请 `<all_urls>`。
+6. Kimi WebBridge 依赖扩展侧的 CDP / `chrome.debugger`；Electron 43 官方稳定支持列表没有 `chrome.debugger`、`tabGroups`、`windows`、`alarms`，且只明确列出 MV2 `background`，没有承诺 MV3 service worker。因此“把完整 Kimi 扩展装进 Electron”不能作为可靠产品路径。
+7. 本机 daemon 的 `list_tabs` 只读预检成功；新 session 返回 0 个标签。这证明 daemon 命令往返可用，但没有证明它能看到或控制 Electron view。
 
 ## 关键冲突
 
@@ -44,12 +45,12 @@ Kimi WebBridge 能控制的页面 = Chrome / Edge 扩展标签页
 
 代价：失去当前单窗口；若 Electron 仍保留右侧页面，它将与 AI 实际操作的 Edge 页面不同步，必须删除或改成状态镜像。
 
-### C. 把 Kimi 扩展加载进 Electron（实验，不推荐）
+### C. 把 Kimi 扩展加载进 Electron（主线 No-Go）
 
 - 获取 unpacked Kimi extension，尝试加载到持久 Electron session。
 - 实测 manifest、service worker、`chrome.debugger`、tabs、权限、daemon 握手和签名打包。
 
-代价：官方未支持，成功率未知；即使 POC 能跑，也会引入扩展升级、兼容、授权和打包维护，不适合作为当前 MVP 默认路径。
+结论：完整 drop-in 主线 No-Go。若以后单独研究，只能用全新空白 partition 做隔离兼容性探针，依次验证 MV3 worker、`tabs.query`、`chrome.debugger`、`tabGroups`、`windows` 和 daemon 握手；不得加载真实 Cookie 或登录状态。即使 POC 局部可跑，也不能替代官方支持与长期兼容承诺。
 
 ## 无论选择哪一项都保持的控制器合同
 
@@ -62,4 +63,4 @@ Kimi WebBridge 能控制的页面 = Chrome / Edge 扩展标签页
 
 ## 需要铭哥确认
 
-是否接受 A：用 Electron 原生能力实现控制器，保留当前单窗口；还是坚持 B：Kimi WebBridge 控制外部 Edge，并接受双窗口？C 只建议作为独立技术实验，不建议成为主线。
+是否接受 A：用 Electron 原生能力实现控制器，保留当前单窗口；还是坚持 B：Kimi WebBridge 控制外部 Edge，并接受双窗口？C 已从主线排除，只保留未来独立研究可能。
