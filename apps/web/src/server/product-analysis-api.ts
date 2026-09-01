@@ -11,7 +11,6 @@
 
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 const DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 
 export type ProductAnalysisStage =
   | "text_extraction"
@@ -129,9 +128,6 @@ async function handleJobCreate(request: Request, context: ProductAnalysisContext
   }
   if (buffer.byteLength === 0) {
     return json({ ok: false, error: { message: "上传内容为空。" } }, 400)
-  }
-  if (buffer.byteLength > MAX_UPLOAD_BYTES) {
-    return json({ ok: false, error: { message: "文件过大，请上传 15MB 以内的资料。" } }, 413)
   }
 
   const apiKey = stringValue(context.env.OPENAI_API_KEY)

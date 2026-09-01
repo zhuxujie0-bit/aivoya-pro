@@ -55,7 +55,6 @@ interface QueueItem {
 }
 
 const ACCEPT_EXT = ['png', 'jpg', 'jpeg', 'webp', 'mp4', 'mov', 'pdf', 'zip', 'rar', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx']
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 
 /** 四个 UI 步骤对应的作业阶段顺序 */
 const STEP_DEFS: readonly { key: JobStage; label: string; icon: LucideIcon }[] = [
@@ -127,11 +126,9 @@ function UploadZone({ onFiles, openPickerRef }: UploadZoneProps) {
     if (!files || files.length === 0) return
     const ok: File[] = []
     let rejected = 0
-    let tooLarge = 0
     Array.from(files).forEach((f) => {
       const ext = f.name.split('.').pop()?.toLowerCase() ?? ''
       if (!ACCEPT_EXT.includes(ext)) rejected += 1
-      else if (f.size > MAX_UPLOAD_BYTES) tooLarge += 1
       else ok.push(f)
     })
     if (ok.length > 0) onFiles(ok)
@@ -139,9 +136,6 @@ function UploadZone({ onFiles, openPickerRef }: UploadZoneProps) {
       toast.warning('部分文件格式不支持', {
         description: `已忽略 ${rejected} 个文件，支持 图片 / 视频 / PDF / Office / ZIP 资料包`,
       })
-    }
-    if (tooLarge > 0) {
-      toast.warning('部分文件过大', { description: `已忽略 ${tooLarge} 个文件，单个文件请控制在 15MB 以内` })
     }
   }
 
@@ -481,7 +475,7 @@ export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
         }
         if (!res.ok || !body.jobId) {
           const message = body.error?.message
-            ?? (res.status === 413 ? '文件过大，请上传 15MB 以内的资料。' : `上传失败（HTTP ${res.status}），请稍后重试。`)
+            ?? (res.status === 413 ? '文件过大，服务器拒绝了本次上传。' : `上传失败（HTTP ${res.status}），请稍后重试。`)
           patchItem(localId, { status: 'failed', progress: 0, error: message })
           toast.error('上传失败', { description: message })
           continue
