@@ -208,6 +208,12 @@ test('the desktop client never reaches the production server', () => {
   assert.equal(typeof desktop.scripts['build:app'], 'string')
 })
 
+test('the release archive excludes local environment files', () => {
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  assert.match(deployment.run, /--exclude='\.\/\.env'/u)
+  assert.match(deployment.run, /--exclude='\.\/\.env\.\*'/u)
+})
+
 test('worker diagnostics are a workflow-dispatch-only exact-integration job', () => {
   assert.equal(deploy.if, "github.event_name == 'push' || inputs.diagnose_worker_runtime != true")
   const diagnose = workflow.jobs.diagnose_worker_runtime
