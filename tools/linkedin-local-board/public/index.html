@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light">
   <meta name="description" content="LinkedIn 实时采集监控台">
   <title>LinkedIn 实时采集</title>
   <link rel="stylesheet" href="/styles.css">
@@ -12,9 +12,20 @@
   <a class="skip-link" href="#main-content">跳到主要内容</a>
 
   <header class="topbar">
-    <div>
-      <p class="context">AI 浏览器采集监控</p>
-      <h1>LinkedIn 实时采集</h1>
+    <div class="title-group">
+      <span class="app-mark" aria-hidden="true">
+        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+          <path d="M8 4H5a1 1 0 0 0-1 1v3"></path>
+          <path d="M16 4h3a1 1 0 0 1 1 1v3"></path>
+          <path d="M20 16v3a1 1 0 0 1-1 1h-3"></path>
+          <path d="M8 20H5a1 1 0 0 1-1-1v-3"></path>
+          <circle cx="12" cy="12" r="3.5"></circle>
+        </svg>
+      </span>
+      <div>
+        <p class="context">AI 浏览器采集监控</p>
+        <h1>LinkedIn 实时采集</h1>
+      </div>
     </div>
     <div id="poll-status" class="sync-state" role="status" aria-live="polite">
       <span class="sync-dot" aria-hidden="true"></span>
@@ -26,7 +37,14 @@
     <section id="collection-overview" class="overview" aria-labelledby="overview-title">
       <div class="section-heading">
         <div>
-          <p class="section-label">当前任务</p>
+          <p class="section-label">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <rect x="5" y="4" width="14" height="16" rx="2"></rect>
+              <path d="M9 4.5V3h6v1.5"></path>
+              <path d="M9 10h6M9 14h4"></path>
+            </svg>
+            当前任务
+          </p>
           <h2 id="overview-title">等待采集任务</h2>
         </div>
         <span id="job-status" class="status-pill">等待任务</span>
@@ -45,19 +63,45 @@
     </section>
 
     <section id="browser-status" class="browser-card" aria-labelledby="browser-title">
-      <div class="browser-icon" aria-hidden="true">●</div>
-      <div>
-        <p class="section-label">浏览器状态</p>
-        <h2 id="browser-title">等待登录</h2>
-        <p id="ai-status">等待任务</p>
+      <div class="account-avatar-wrap">
+        <img id="account-avatar" class="account-avatar" alt="当前登录账号头像" hidden>
+        <span id="account-avatar-fallback" class="account-avatar-fallback" aria-hidden="true">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <circle cx="12" cy="8" r="3.5"></circle>
+            <path d="M5.5 20a6.5 6.5 0 0 1 13 0"></path>
+          </svg>
+        </span>
       </div>
+      <div class="account-copy">
+        <p class="section-label">
+          <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <circle cx="12" cy="8" r="3.5"></circle>
+            <path d="M5.5 20a6.5 6.5 0 0 1 13 0"></path>
+          </svg>
+          当前登录账号
+        </p>
+        <h2 id="account-name">尚未登录</h2>
+        <p id="account-role">请在右侧登录 LinkedIn</p>
+        <p id="account-company" class="account-line" hidden></p>
+        <p id="account-location" class="account-line" hidden></p>
+        <time id="account-observed" class="account-observed" hidden></time>
+      </div>
+      <span id="browser-title" class="browser-state">等待登录</span>
+      <span id="ai-status" class="visually-hidden">等待任务</span>
       <span id="human-alert" class="human-alert" hidden>请人工处理</span>
     </section>
 
     <section class="field-section" aria-labelledby="field-title">
       <div class="section-heading compact">
         <div>
-          <p class="section-label">当前联系人</p>
+          <p class="section-label">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <rect x="3.5" y="5" width="17" height="14" rx="2"></rect>
+              <circle cx="9" cy="11" r="2"></circle>
+              <path d="M6.5 16a3 3 0 0 1 5 0M14.5 10h3M14.5 14h3"></path>
+            </svg>
+            当前联系人
+          </p>
           <h2 id="field-title">可入库字段</h2>
         </div>
         <span class="field-note">只显示已接通字段</span>
@@ -68,7 +112,13 @@
     <section class="recent-section" aria-labelledby="recent-title">
       <div class="section-heading compact">
         <div>
-          <p class="section-label">本次任务</p>
+          <p class="section-label">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6"></path>
+              <path d="M4 4v4.6h4.6M12 8v4l2.7 1.7"></path>
+            </svg>
+            本次任务
+          </p>
           <h2 id="recent-title">最近结果</h2>
         </div>
       </div>
@@ -79,11 +129,16 @@
   </main>
 
   <footer>
-    <p>证据不足不代表否定。密码、Cookie 和验证码不会进入看板数据。</p>
+    <p>
+      <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+        <path d="M12 3.5 19 6v5c0 4.4-2.7 7.7-7 9.5-4.3-1.8-7-5.1-7-9.5V6l7-2.5Z"></path>
+        <path d="m9.2 12 1.8 1.8 3.8-4"></path>
+      </svg>
+      <span>证据不足不代表否定。密码、Cookie 和验证码不会进入看板数据。</span>
+    </p>
     <time id="updated-time">尚未同步</time>
   </footer>
 
   <script type="module" src="/app.js"></script>
 </body>
 </html>
-
