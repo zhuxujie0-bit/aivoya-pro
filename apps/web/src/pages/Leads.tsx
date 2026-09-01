@@ -30,6 +30,7 @@ import {
   fetchTask3CompanyTradeDetail,
   listTask3Leads,
   normalizeTask3ApiBaseUrl,
+  verifyTask3Leads,
   type CompanySocialLinksDto,
   type CompanyTradeDetailDto,
   type LeadPoolSummaryDto,
@@ -330,23 +331,45 @@ export default function Leads() {
     })
   }
 
-  /* ---------- 三级验证批量流 ---------- */
-  const runVerification = (ids: ReadonlySet<string>) => {
+  /* ---------- 真实三级验证：everify 邮箱 + pverify 电话 + ImportYeti 海关 ---------- */
+  const runVerification = async (ids: ReadonlySet<string>) => {
     if (ids.size === 0) {
       toast.info('请先选择要验证的线索', { description: '勾选表格左侧复选框，或点击「批量验证」全选当前列表' })
       return
     }
+    if (verifying.size > 0) return
+    if (ids.size > 100) {
+      toast.warning('单次最多验证 100 条线索', { description: '请缩小当前页或分批选择后重试。' })
+      return
+    }
+
     setVerifying(new Set(ids))
-    window.setTimeout(() => {
-      setLeads((prev) => prev.map((l) =>
-        ids.has(l.id)
-          ? { ...l, verification: l.verification.map((s) => (s === 'pending' ? 'pass' : s)) as Lead['verification'] }
-          : l,
-      ))
-      setVerifying(new Set())
+    try {
+      const response = await verifyTask3Leads([...ids], {
+        apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
+        idempotencyKey: `lead-verify-${Date.now()}`,
+      })
+      if (!response.ok) throw new Error(response.error?.message || '三级验证服务暂时不可用')
+
+      const summary = response.summary
+      if (summary.failed > 0 || summary.partial > 0) {
+        toast.warning('三级验证部分完成', {
+          description: `${summary.completed} 条完成 · ${summary.partial} 条部分完成 · ${summary.failed} 条失败；未拿到真实结果的项目保持待验证。`,
+        })
+      } else {
+        toast.success('三级验证完成', {
+          description: `${summary.completed} 条线索已通过真实服务核验，页面将显示各渠道实际结果。`,
+        })
+      }
       setSelected(new Set())
-      void refreshLeadPage()
-    }, 2400)
+      refreshLeadPage()
+    } catch (error) {
+      toast.error('三级验证失败', {
+        description: error instanceof Error ? error.message : '请稍后重试，既有验证结果未被覆盖。',
+      })
+    } finally {
+      setVerifying(new Set())
+    }
   }
 
   /* ---------- 行/抽屉/批量操作 ---------- */

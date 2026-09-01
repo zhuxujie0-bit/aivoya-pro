@@ -11,6 +11,7 @@ import {
   listTask3Leads,
   normalizeTask3ApiBaseUrl,
   verifyTask3Lead,
+  verifyTask3Leads,
 } from "./client"
 
 describe("Task 3 search leads client", () => {
@@ -179,6 +180,28 @@ describe("Task 3 search leads client", () => {
       "GET https://api.aivoya.test/api/v1/leads",
       "POST https://api.aivoya.test/api/v1/leads/lead-1/verify",
     ])
+  })
+
+  it("batch-verifies deduped lead IDs through the real three-channel endpoint", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe("https://api.aivoya.test/api/v1/leads/batch-verify")
+      expect(init?.method).toBe("POST")
+      expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json")
+      expect(new Headers(init?.headers).get("Idempotency-Key")).toBe("batch-1")
+      expect(JSON.parse(String(init?.body))).toEqual({ leadIds: ["lead-1", "lead-2"] })
+      return jsonResponse({
+        ok: true,
+        results: [{ leadId: "lead-1", verification: { email: "verified", phone: "verified", reverseEvidence: "verified" } }],
+        summary: { requested: 2, completed: 1, partial: 1, failed: 0 },
+      }, 200)
+    })
+
+    const result = await verifyTask3Leads(["lead-1", "lead-2", "lead-1"], {
+      apiBaseUrl: "https://api.aivoya.test",
+      fetch: fetchSpy,
+      idempotencyKey: "batch-1",
+    })
+    expect(result.summary).toEqual({ requested: 2, completed: 1, partial: 1, failed: 0 })
   })
 
   it("creates a manual customer with only the approved nested request fields", async () => {

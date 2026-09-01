@@ -9,6 +9,7 @@ describe("Task 3 leads adapter", () => {
       id: "lead-1",
       stage: "new",
       verificationStatus: "verified",
+      verification: { phone: "verified", email: "verified", reverseEvidence: "unknown" },
       scores: { credibility: 90, maturity: 78, priority: 84 },
       company: {
         name: "Little Rock HVAC Supply",
@@ -110,6 +111,23 @@ describe("Task 3 leads adapter", () => {
     })
     expect(lead.timeline[0].text).toBe("桌面端导入")
     expect(ALL_SOURCES).toContain("桌面端导入")
+  })
+
+  it("uses only persisted per-channel results, never the mere presence of a phone or email", () => {
+    const pending = task3LeadToLead({
+      id: "lead-unverified",
+      stage: "new",
+      verificationStatus: "verified", // compatibility field must not override channel truth
+      verification: { phone: "unknown", email: "risky", reverseEvidence: "verified" },
+      scores: {},
+      company: { name: "Evidence Driven Co", phone: "+1 501 555 0123", country: "United States", tradeStats: { shipments: 12 } },
+      contact: { email: "buyer@example.com" },
+      evidence: [{ providerId: "importyeti", claim: "12 recorded shipments", capturedAt: "2026-09-01T00:00:00Z" }],
+    })
+    expect(pending.verification).toEqual(["pending", "pending", "pass"])
+    expect(pending.phone?.status).toBe("待验证")
+    expect(pending.email).toMatchObject({ mx: false, smtp: false, risk: "中" })
+    expect(pending.customs).toMatchObject({ ok: true, shipments: 12 })
   })
 
   it("makes hand-added leads available through the existing source filter", () => {
