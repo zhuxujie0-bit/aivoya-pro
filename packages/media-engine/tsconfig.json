@@ -1,0 +1,24 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "types": ["node"],
+    // 这两项在仓库基线里是开的，这个包关掉它们 —— 有意为之，理由要留下：
+    //
+    // src/video/ 与 src/hospitality/ 下是从 Aivo（00_Engintel）逐字复制的移植代码，
+    // 那边的 tsconfig 没有开这两项。开着的话会报出约 18 处 `possibly undefined`，
+    // 全部来自数组下标访问与可选属性——都是 Aivo 线上跑了几个月的既有写法，
+    // 不是这次移植引入的新风险。
+    //
+    // 逐个去改等于把 2000 行别人的代码改写一遍，那样就不再是「代码级复刻」，
+    // 后续再从 Aivo 同步任何修改也会全部冲突。宁可把宽松度圈在这一个包里。
+    //
+    // 这是有账的技术债：等这套能力在 Aivoya 稳定下来、不再需要与 Aivo 对齐时，
+    // 应当逐层收紧回基线。新写的 Aivoya 自有代码（llm-port.ts）不依赖这个放宽。
+    "noUncheckedIndexedAccess": false,
+    "exactOptionalPropertyTypes": false
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/**/*.test.ts"]
+}

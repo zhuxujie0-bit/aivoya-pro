@@ -13,6 +13,7 @@
     "packages/config",
     "packages/observability",
     "packages/provider-sdk",
+    "packages/media-engine",
     "packages/agent-portable-runtime",
     "packages/outreach-execution-core",
     "packages/buyer-qualification",

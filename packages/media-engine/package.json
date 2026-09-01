@@ -1,0 +1,35 @@
+{
+  "name": "@aivoya/media-engine",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./prompt-spec": {
+      "types": "./dist/prompt-spec.d.ts",
+      "default": "./dist/prompt-spec.js"
+    },
+    "./media-provider": {
+      "types": "./dist/media-provider.d.ts",
+      "default": "./dist/media-provider.js"
+    },
+    "./factory-tour": {
+      "types": "./dist/factory-tour.d.ts",
+      "default": "./dist/factory-tour.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --exclude '**/*.integration.test.ts'",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@aivoya/provider-sdk": "*",
+    "@fal-ai/client": "^1.10.1",
+    "ffmpeg-static": "^5.2.0"
+  }
+}
