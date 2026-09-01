@@ -1,12 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
+import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 
 const WORKER_ROLE_NAMES = ['processors', 'outbox', 'reconciler']
 export const SHARED_PROVIDER_CONFIG_PATH = '/opt/aivoya/shared/.env'
+export const CURRENT_RELEASE_PATH = '/opt/aivoya/current'
 const WORKER_ENV_NAMES = [
   'DATABASE_URL',
+  'REDIS_URL',
   'WORKER_ROLES',
   'BULLMQ_PREFIX',
   'AIVOYA_WORKER_PASSWORD',
@@ -16,6 +19,19 @@ const WORKER_ENV_NAMES = [
   'PRODUCT_VISION_MODEL',
 ]
 const STRINGBOOL_TRUTHY_VALUES = new Set(['true', '1', 'yes', 'on', 'y', 'enabled'])
+const DEFAULT_TARGET_PORTS = new Map([
+  ['postgresql:', '5432'],
+  ['redis:', '6379'],
+  ['rediss:', '6379'],
+])
+const EMPTY_RUNTIME_PROBES = {
+  databaseTargetMatchesShared: false,
+  redisTargetMatchesShared: false,
+  bullmqPrefixMatchesShared: false,
+  processCwdMatchesCurrentRelease: false,
+  processReleaseMatchesCurrentRelease: false,
+  commandTargetsCanonicalWorker: false,
+}
 
 function parseStringBoolTruthy(value) {
   return typeof value === 'string' && STRINGBOOL_TRUTHY_VALUES.has(value.toLowerCase())
@@ -28,6 +44,10 @@ function isConfigured(value) {
 function defaultLoadEnvFile(path) {
   if (typeof process.loadEnvFile !== 'function') throw new Error('dotenv loader unavailable')
   process.loadEnvFile(path)
+}
+
+function withRuntimeProbes(diagnosis, probes = EMPTY_RUNTIME_PROBES) {
+  return { ...diagnosis, ...probes }
 }
 
 export function parseDatabaseRole(value) {
@@ -50,6 +70,58 @@ export function parseWorkerRoles(value) {
       .filter(Boolean),
   )
   return Object.fromEntries(WORKER_ROLE_NAMES.map((role) => [role, selected.has(role)]))
+}
+
+function canonicalTargetUrl(value) {
+  if (!isConfigured(value)) return null
+  try {
+    const url = new URL(value)
+    const effectivePort = url.port || DEFAULT_TARGET_PORTS.get(url.protocol) || ''
+    const query = [...url.searchParams.entries()]
+      .sort(([leftKey, leftValue], [rightKey, rightValue]) => (
+        leftKey.localeCompare(rightKey) || leftValue.localeCompare(rightValue)
+      ))
+    return JSON.stringify([
+      url.protocol,
+      url.hostname.toLowerCase(),
+      effectivePort,
+      url.pathname,
+      query,
+    ])
+  } catch {
+    return null
+  }
+}
+
+export function parseWorkerTargetUrl(activeValue, sharedValue) {
+  const active = canonicalTargetUrl(activeValue)
+  const shared = canonicalTargetUrl(sharedValue)
+  return active !== null && shared !== null && active === shared
+}
+
+function hasWorkerWorkspaceArgs(args, index) {
+  return (args.length === index + 2 && args[index] === '--workspace'
+    && args[index + 1] === '@aivoya/worker')
+    || (args.length === index + 1 && args[index] === '--workspace=@aivoya/worker')
+}
+
+export function parseCanonicalWorkerCommand(value) {
+  const source = Buffer.isBuffer(value) ? value.toString('utf8') : String(value ?? '')
+  const args = source.endsWith('\0') ? source.slice(0, -1).split('\0') : source.split('\0')
+  if (args.length < 2) return false
+  if (args.some((arg) => arg.length === 0)) return false
+
+  const executable = basename(args[0])
+  if (executable === 'node') {
+    if (args.length === 2
+      && (args[1] === 'dist/main.js' || args[1].endsWith('/apps/worker/dist/main.js'))) return true
+    if (args[1] !== 'npm-cli.js' && !args[1].endsWith('/npm-cli.js')) return false
+    return (args[2] === 'start' && hasWorkerWorkspaceArgs(args, 3))
+      || (args[2] === 'run' && args[3] === 'start' && hasWorkerWorkspaceArgs(args, 4))
+  }
+  if (executable !== 'npm') return false
+  return (args[1] === 'start' && hasWorkerWorkspaceArgs(args, 2))
+    || (args[1] === 'run' && args[2] === 'start' && hasWorkerWorkspaceArgs(args, 3))
 }
 
 export function buildWorkerRuntimeDiagnosis({ serviceActive, env = process.env }) {
@@ -79,6 +151,11 @@ export function buildSharedProviderConfigDiagnosis({ env = process.env, loadEnvF
   }
 }
 
+export function parseSharedWorkerEnvironment(value) {
+  const source = Buffer.isBuffer(value) ? value.toString('utf8') : String(value ?? '')
+  return parseEnv(source)
+}
+
 export function parseWorkerProcessEnvironment(value) {
   const source = Buffer.isBuffer(value) ? value.toString('utf8') : String(value ?? '')
   const parsed = {}
@@ -93,7 +170,33 @@ export function parseWorkerProcessEnvironment(value) {
 }
 
 function emptyWorkerRuntimeDiagnosis(serviceActive) {
-  return buildWorkerRuntimeDiagnosis({ serviceActive, env: {} })
+  return withRuntimeProbes(buildWorkerRuntimeDiagnosis({ serviceActive, env: {} }))
+}
+
+function readStrictReleaseCommit(readFileSyncImpl, releasePath) {
+  const marker = String(readFileSyncImpl(join(releasePath, '.release-commit'), 'utf8')).trim()
+  return /^[0-9a-f]{40}$/u.test(marker) ? marker : null
+}
+
+function collectRuntimeProbes({ pid, processEnv, sharedEnv, readFileSyncImpl, realpathSyncImpl }) {
+  const processCwd = realpathSyncImpl(`/proc/${pid}/cwd`)
+  const currentRelease = realpathSyncImpl(CURRENT_RELEASE_PATH)
+  const processReleaseCommit = readStrictReleaseCommit(readFileSyncImpl, processCwd)
+  const currentReleaseCommit = readStrictReleaseCommit(readFileSyncImpl, currentRelease)
+
+  return {
+    databaseTargetMatchesShared: parseWorkerTargetUrl(processEnv.DATABASE_URL, sharedEnv.DATABASE_URL),
+    redisTargetMatchesShared: parseWorkerTargetUrl(processEnv.REDIS_URL, sharedEnv.REDIS_URL),
+    bullmqPrefixMatchesShared: isConfigured(processEnv.BULLMQ_PREFIX)
+      && isConfigured(sharedEnv.BULLMQ_PREFIX)
+      && processEnv.BULLMQ_PREFIX === sharedEnv.BULLMQ_PREFIX,
+    processCwdMatchesCurrentRelease: processCwd === currentRelease,
+    processReleaseMatchesCurrentRelease: processReleaseCommit !== null
+      && processReleaseCommit === currentReleaseCommit,
+    commandTargetsCanonicalWorker: parseCanonicalWorkerCommand(
+      readFileSyncImpl(`/proc/${pid}/cmdline`),
+    ),
+  }
 }
 
 export function readWorkerServiceActive(execFileSyncImpl = execFileSync) {
@@ -110,6 +213,7 @@ export function readWorkerServiceActive(execFileSyncImpl = execFileSync) {
 export function collectWorkerRuntimeDiagnosis({
   execFileSyncImpl = execFileSync,
   readFileSyncImpl = readFileSync,
+  realpathSyncImpl = realpathSync,
 } = {}) {
   const serviceActive = readWorkerServiceActive(execFileSyncImpl)
   if (!serviceActive) return emptyWorkerRuntimeDiagnosis(false)
@@ -128,11 +232,28 @@ export function collectWorkerRuntimeDiagnosis({
     return emptyWorkerRuntimeDiagnosis(true)
   }
 
+  let processEnv
   try {
-    const processEnv = parseWorkerProcessEnvironment(readFileSyncImpl(`/proc/${pid}/environ`))
-    return buildWorkerRuntimeDiagnosis({ serviceActive: true, env: processEnv })
+    processEnv = parseWorkerProcessEnvironment(readFileSyncImpl(`/proc/${pid}/environ`))
   } catch {
     return emptyWorkerRuntimeDiagnosis(true)
+  }
+
+  const diagnosis = buildWorkerRuntimeDiagnosis({ serviceActive: true, env: processEnv })
+  try {
+    const sharedEnv = parseSharedWorkerEnvironment(
+      readFileSyncImpl(SHARED_PROVIDER_CONFIG_PATH, 'utf8'),
+    )
+    const probes = collectRuntimeProbes({
+      pid,
+      processEnv,
+      sharedEnv,
+      readFileSyncImpl,
+      realpathSyncImpl,
+    })
+    return withRuntimeProbes(diagnosis, probes)
+  } catch {
+    return withRuntimeProbes(diagnosis)
   }
 }
 
