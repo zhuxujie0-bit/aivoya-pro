@@ -6,6 +6,8 @@ set -Eeuo pipefail
 if [[ $# == 0 ]]; then
   SHARED_ENV_FILE=/opt/aivoya/shared/.env
   CURRENT_RELEASE=/opt/aivoya/current
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  export PATH
 elif [[ $# == 3 && "$1" == --test ]]; then
   SHARED_ENV_FILE="$2"
   CURRENT_RELEASE="$3"

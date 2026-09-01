@@ -23,10 +23,10 @@ function launcherTestEnvironment() {
 
 function productionLauncherBranch(source) {
   const lines = source.split('\n')
-  const elseIndex = lines.findIndex((line) => line === 'else')
-  const fiIndex = lines.findIndex((line, index) => index > elseIndex && line === 'fi')
-  assert.ok(elseIndex > 0 && fiIndex > elseIndex, 'launcher must have a test-mode if/else block')
-  return lines.slice(elseIndex + 1, fiIndex).join('\n')
+  const thenIndex = lines.findIndex((line) => line === 'if [[ $# == 0 ]]; then')
+  const elifIndex = lines.findIndex((line, index) => index > thenIndex && line === 'elif [[ $# == 3 && "$1" == --test ]]; then')
+  assert.ok(thenIndex > 0 && elifIndex > thenIndex, 'launcher must have a production/test branch')
+  return lines.slice(thenIndex + 1, elifIndex).join('\n')
 }
 
 function readyDiagnosis() {
@@ -50,7 +50,7 @@ function readyDiagnosis() {
       restartPolicyEnabled: true,
       nRestarts: 0,
       result: 'success',
-      execMainCode: 1,
+      execMainCode: 0,
       execMainStatus: 0,
     },
   }
@@ -106,6 +106,11 @@ test('runtime health rejects restart-count growth, start-limit, nonzero exit, an
     {
       name: 'nonzero exit',
       first: { systemd: { ...readyDiagnosis().systemd, execMainStatus: 7 } },
+      failed: 'systemdExecMainStatus',
+    },
+    {
+      name: 'nonzero exit code',
+      first: { systemd: { ...readyDiagnosis().systemd, execMainCode: 1 } },
       failed: 'systemdExecMainStatus',
     },
     {
@@ -206,9 +211,10 @@ test('production launcher ignores environment test-mode flags and arguments are 
 
 test('production launcher branch extraction catches an injected source in a fixture', () => {
   const source = readFileSync(launcher, 'utf8')
-  const fixture = source.replace('\nelse\n', '\nelse\nsource "$SHARED_ENV_FILE"\n')
-  const oldStyleBranch = fixture.split('else', 1)[1] ?? ''
-  assert.doesNotMatch(oldStyleBranch, /source "\$SHARED_ENV_FILE"/u)
+  const fixture = source.replace(
+    '  SHARED_ENV_FILE=/opt/aivoya/shared/.env\n',
+    '  SHARED_ENV_FILE=/opt/aivoya/shared/.env\n  source "$SHARED_ENV_FILE"\n',
+  )
   assert.throws(
     () => assert.doesNotMatch(productionLauncherBranch(fixture), /source "\$SHARED_ENV_FILE"/u),
     assert.AssertionError,

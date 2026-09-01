@@ -88,8 +88,10 @@ for command in tar realpath node diff systemctl nginx curl sudo pg_dump pg_resto
   command -v "$command" >/dev/null || fail "required command unavailable: $command"
 done
 if [[ "$TEST_MODE" != 1 ]]; then
-  PATH="$WORKER_STANDARD_PATH" command -v node >/dev/null \
+  WORKER_NODE_VERSION="$(PATH="$WORKER_STANDARD_PATH" node --version 2>/dev/null)" \
     || fail 'worker Node runtime unavailable on standard PATH'
+  [[ "$WORKER_NODE_VERSION" =~ ^v24\.[0-9]+\.[0-9]+$ ]] \
+    || fail 'worker Node runtime version is unsupported'
 fi
 
 [[ "$HEALTH_ATTEMPTS" =~ ^[1-9][0-9]*$ ]] || fail 'invalid health attempt count'

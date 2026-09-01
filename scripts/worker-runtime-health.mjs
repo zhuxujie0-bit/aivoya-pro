@@ -22,7 +22,7 @@ function evaluateSystemdDiagnosis(systemd = {}) {
   const failedChecks = []
   if (systemd.restartPolicyEnabled !== true) failedChecks.push('systemdRestartPolicyEnabled')
   if (systemd.result !== 'success') failedChecks.push('systemdResult')
-  if (systemd.execMainCode !== 1 || systemd.execMainStatus !== 0) {
+  if (systemd.execMainCode !== 0 || systemd.execMainStatus !== 0) {
     failedChecks.push('systemdExecMainStatus')
   }
   return failedChecks
