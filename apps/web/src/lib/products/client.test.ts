@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ProductFileView, ProductView } from '@aivoya/contracts/products'
 
-import { createProductWithFile, listProductFiles, listProducts, startProductFileParse } from './client'
+import { createProductWithFile, listProductFiles, listProducts, removeProductFile, startProductFileParse } from './client'
 
 const productId = '11111111-1111-4111-8111-111111111111'
 const fileId = '22222222-2222-4222-8222-222222222222'
@@ -67,5 +67,21 @@ describe('canonical product client', () => {
       `${base}/products/${productId}/files?limit=100&cursor=next`,
       `${base}/products/${productId}/files/${fileId}/parse`,
     ])
+  })
+
+  it('removes a product-file association through the configured API base with an idempotency key', async () => {
+    const fetchImpl = vi.fn(async () => json({ ...productFile, status: 'DELETED' }))
+
+    await expect(removeProductFile(productId, fileId, { apiBaseUrl: base, fetchImpl }))
+      .resolves.toMatchObject({ id: fileId, status: 'DELETED' })
+
+    expect(fetchImpl).toHaveBeenCalledWith(
+      `${base}/products/${productId}/files/${fileId}`,
+      expect.objectContaining({
+        method: 'DELETE',
+        credentials: 'include',
+        headers: expect.objectContaining({ 'Idempotency-Key': expect.any(String) }),
+      }),
+    )
   })
 })

@@ -40,6 +40,7 @@ export interface ProductsClient {
   archive(id: string, options: CommandOptions): Promise<ProductView>
   listFiles(id: string, query?: PageQuery, options?: RequestControlOptions): Promise<ProductFilePage>
   attachFile(id: string, body: AttachProductFileRequest, options: CommandOptions): Promise<ProductFileView>
+  removeFile(id: string, fileId: string, options: CommandOptions): Promise<ProductFileView>
   parseFile(id: string, fileId: string, options: CommandOptions): Promise<AcceptedJob>
   listParseJobs(id: string, query?: PageQuery, options?: RequestControlOptions): Promise<JobPage>
 }
@@ -64,6 +65,11 @@ export function createProductsClient(client: ApiClient): ProductsClient {
       `/products/${segment(id)}/files`,
       productFileViewSchema,
       requestWithBody(body, options),
+    ),
+    removeFile: (id, fileId, options) => client.delete(
+      `/products/${segment(id)}/files/${segment(fileId)}`,
+      productFileViewSchema,
+      options,
     ),
     parseFile: (id, fileId, options) => client.post(
       `/products/${segment(id)}/files/${segment(fileId)}/parse`,

@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Boxes, Download, RefreshCw, Sparkles } from 'lucide-react'
+import { ArrowLeft, Boxes, Download, LoaderCircle, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import type { ProductFileView, ProductView } from '@aivoya/contracts/products'
 import { AgentAvatar, EmptyState, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { EVIDENCE_SOURCES, PRODUCTS } from '@/data/mock'
 import {
   PRODUCT_SOURCE_COUNT, PRODUCT_TAGS, PRODUCT_UPDATED_AT, type DimensionKey,
@@ -19,7 +23,7 @@ import type { AnalyzedProduct } from '@/lib/products/analyzed-store'
 import { ANALYZED_FALLBACK_COVER, relativeTime } from '@/components/pages/products/analyzed-card'
 import { GrowthRunPanel } from '@/components/pages/products/GrowthRunPanel'
 import { useGrowthRunRef } from '@/lib/products/useGrowthRun'
-import { getProduct, listProductFiles, startProductFileParse } from '@/lib/products/client'
+import { getProduct, listProductFiles, removeProductFile, startProductFileParse } from '@/lib/products/client'
 import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
 
 /** 知识档案详情（products.md 视图 B：档案头 + 七维价值结构 + 价值主张生成器） */
@@ -315,6 +319,8 @@ function CanonicalProductDetail({
 }) {
   const [generationOpen, setGenerationOpen] = useState(false)
   const [fileError, setFileError] = useState(error)
+  const [removeTarget, setRemoveTarget] = useState<ProductFileView | null>(null)
+  const [removing, setRemoving] = useState(false)
   const parsedCount = files.filter(({ status }) => status === 'PARSED').length
   const refreshFiles = useCallback(async () => {
     try {
@@ -339,6 +345,22 @@ function CanonicalProductDetail({
       setFileError('')
     } catch (parseError) {
       setFileError(parseError instanceof Error ? parseError.message : '解析任务启动失败')
+    }
+  }
+  const removeFile = async () => {
+    if (!removeTarget) return
+    setRemoving(true)
+    try {
+      await removeProductFile(product.id, removeTarget.id)
+      onFilesChange(files.filter(({ id }) => id !== removeTarget.id))
+      setRemoveTarget(null)
+      setFileError('')
+      toast.success('资料已从该产品移除', { description: '原始文件字节未被删除。' })
+    } catch (removeError) {
+      setFileError(removeError instanceof Error ? removeError.message : '资料移除失败')
+      setRemoveTarget(null)
+    } finally {
+      setRemoving(false)
     }
   }
   return (
@@ -371,12 +393,18 @@ function CanonicalProductDetail({
         <ul className="mt-3 space-y-2">
           {files.map((file) => (
             <li key={file.id} className="flex items-center justify-between rounded-md border border-sand-200 px-3 py-2">
-              <span className="truncate text-body-sm text-sand-800">{file.originalName}</span>
+              <span className="min-w-0">
+                <span className="block truncate text-body-sm text-sand-800">{file.originalName}</span>
+                <span className="block text-caption text-sand-500">归属产品：{product.name}</span>
+              </span>
               <span className="flex items-center gap-2">
                 <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{productFileStatusLabel(file.status)}</span>
                 {file.status === 'READY' && (
                   <Button size="sm" variant="outline" onClick={() => void startParse(file)}>开始解析</Button>
                 )}
+                <Button size="sm" variant="outline" className="text-danger hover:text-danger" onClick={() => setRemoveTarget(file)}>
+                  <Trash2 size={13} /> 从该产品移除
+                </Button>
               </span>
             </li>
           ))}
@@ -388,6 +416,25 @@ function CanonicalProductDetail({
         onOpenChange={setGenerationOpen}
         initialProductId={product.id}
       />
+      <AlertDialog open={removeTarget !== null} onOpenChange={(open) => !open && !removing && setRemoveTarget(null)}>
+        <AlertDialogContent className="rounded-xl sm:max-w-[440px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>从该产品移除资料？</AlertDialogTitle>
+            <AlertDialogDescription>
+              这只会移除该资料与产品的关联，绝不会删除原始文件字节。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={removing}>取消</AlertDialogCancel>
+            <AlertDialogAction className="bg-danger text-white hover:bg-danger/90" disabled={removing} onClick={(event) => {
+              event.preventDefault()
+              void removeFile()
+            }}>
+              {removing && <LoaderCircle className="animate-spin" />} {removing ? '正在移除…' : '确认移除'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </motion.div>
   )
 }

@@ -51,6 +51,12 @@ export class ProductsController {
     const result = await this.service.attach(req.auth, req.requestId, key, parseUuid(id), parse(attachProductFileRequestSchema, body))
     headers(res, result); return result.body
   }
+  @Delete(':id/files/:fileId') @requirePermission('product.manage')
+  async removeFile(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,
+    @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Param('fileId') fileId: string) {
+    const result = await this.service.removeFile(req.auth, req.requestId, key, parseUuid(id), parseUuid(fileId))
+    headers(res, result); return result.body
+  }
   @Post(':id/files/:fileId/parse') @requirePermission('product.manage')
   @HttpCode(202)
   async parseFile(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,

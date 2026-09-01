@@ -10,6 +10,7 @@ export type ProductStoreErrorCode =
   | 'UPLOAD_NOT_FOUND'
   | 'UPLOAD_STATE_CONFLICT'
   | 'PRODUCT_FILE_ALREADY_CONSUMED'
+  | 'PRODUCT_FILE_NOT_FOUND'
 
 export class ProductStoreError extends Error {
   constructor(readonly code: ProductStoreErrorCode) {
@@ -165,6 +166,36 @@ export class ProductStore {
     const items = hasMore ? rows.slice(0, input.limit) : rows
     const last = items.at(-1)
     return { items, nextCursor: hasMore && last ? encodeCursor(last.createdAt, last.id) : null }
+  }
+
+  async removeFile(tx: Prisma.TransactionClient, input: { productId: string; productFileId: string }) {
+    const [product] = await tx.$queryRaw<Array<{ id: string; status: 'ACTIVE' | 'ARCHIVED' }>>`
+      SELECT id, status::text AS status
+      FROM products
+      WHERE id = ${input.productId}::uuid
+      FOR UPDATE
+    `
+    // Source association lookups deliberately do not disclose whether the product exists.
+    if (!product) throw new ProductStoreError('PRODUCT_FILE_NOT_FOUND')
+    if (product.status !== 'ACTIVE') throw new ProductStoreError('PRODUCT_ARCHIVED')
+
+    const [file] = await tx.$queryRaw<Array<{ id: string; status: 'READY' | 'PROCESSING' | 'PARSED' | 'FAILED' | 'DELETED' }>>`
+      SELECT id, status::text AS status
+      FROM product_files
+      WHERE id = ${input.productFileId}::uuid
+        AND product_id = ${input.productId}::uuid
+      FOR UPDATE
+    `
+    if (!file) throw new ProductStoreError('PRODUCT_FILE_NOT_FOUND')
+
+    if (file.status === 'DELETED') {
+      return { file: await tx.productFile.findUniqueOrThrow({ where: { id: file.id } }), changed: false as const, previousStatus: 'DELETED' as const }
+    }
+    const removed = await tx.productFile.update({
+      where: { id: file.id },
+      data: { status: 'DELETED', deletedAt: new Date() },
+    })
+    return { file: removed, changed: true as const, previousStatus: file.status }
   }
 
   private async throwProductConflict(tx: Prisma.TransactionClient, id: string): Promise<never> {

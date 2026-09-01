@@ -1,7 +1,7 @@
 // Import from the product subpath (not the barrel) so the browser bundle does not
 // drag in server-only contracts modules (agent-runtime → node:crypto).
 import { acceptedJobSchema } from '@aivoya/contracts/assets'
-import { createProductRequestSchema, productFilePageSchema, productPageSchema, productViewSchema } from "@aivoya/contracts/products"
+import { createProductRequestSchema, productFilePageSchema, productFileViewSchema, productPageSchema, productViewSchema } from "@aivoya/contracts/products"
 import type { ProductFileView, ProductView } from "@aivoya/contracts/products"
 import type { z } from "zod"
 
@@ -52,6 +52,17 @@ export async function startProductFileParse(productId: string, fileId: string, o
   return request(`/products/${encodeURIComponent(productId)}/files/${encodeURIComponent(fileId)}/parse`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
   }, acceptedJobSchema.parse, options)
+}
+
+/** Remove only this product's association; the original upload bytes remain intact. */
+export async function removeProductFile(
+  productId: string,
+  fileId: string,
+  options: ProductsClientOptions = {},
+): Promise<ProductFileView> {
+  return request(`/products/${encodeURIComponent(productId)}/files/${encodeURIComponent(fileId)}`, {
+    method: 'DELETE', headers: { 'Idempotency-Key': crypto.randomUUID() },
+  }, productFileViewSchema.parse, options)
 }
 
 /** Create a real product record. Requires the `product.manage` permission. */

@@ -124,4 +124,50 @@ describe('canonical product library and generation entry', () => {
     expect(screen.queryByRole('button', { name: '重新解析' })).toBeNull()
     expect(fetchImpl.mock.calls.some(([input]) => String(input).endsWith(`/files/${failed.id}/parse`))).toBe(false)
   })
+
+  it('confirms and removes only the selected canonical product association, updating generation eligibility', async () => {
+    const parsed = files[0]!
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === `/api/v1/products/${productId}`) return json(product)
+      if (url === `/api/v1/products/${productId}/files?limit=100`) return json({ items: [parsed], nextCursor: null })
+      if (url === `/api/v1/products/${productId}/files/${parsed.id}` && init?.method === 'DELETE') {
+        return json({ ...parsed, status: 'DELETED' })
+      }
+      return json({ items: [], nextCursor: null })
+    }))
+    render(<MemoryRouter initialEntries={[`/products/${productId}`]}><Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes></MemoryRouter>)
+
+    expect(await screen.findByText('归属产品：canonical 齿轮')).toBeTruthy()
+    expect((screen.getByRole('button', { name: '生成内容资产' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: '从该产品移除' }))
+    expect(await screen.findByRole('heading', { name: '从该产品移除资料？' })).toBeTruthy()
+    expect(screen.getByText('这只会移除该资料与产品的关联，绝不会删除原始文件字节。')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '确认移除' }))
+
+    await waitFor(() => expect(screen.queryByText(parsed.originalName)).toBeNull())
+    expect((screen.getByRole('button', { name: '生成内容资产' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('0 份 canonical 资料 · 12 条知识点')).toBeTruthy()
+  })
+
+  it('keeps the product file visible when removal fails', async () => {
+    const parsed = files[0]!
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === `/api/v1/products/${productId}`) return json(product)
+      if (url === `/api/v1/products/${productId}/files?limit=100`) return json({ items: [parsed], nextCursor: null })
+      if (url === `/api/v1/products/${productId}/files/${parsed.id}` && init?.method === 'DELETE') {
+        return new Response(JSON.stringify({ code: 'PRODUCT_FILE_NOT_FOUND' }), { status: 404, headers: { 'Content-Type': 'application/json' } })
+      }
+      return json({ items: [], nextCursor: null })
+    }))
+    render(<MemoryRouter initialEntries={[`/products/${productId}`]}><Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes></MemoryRouter>)
+
+    expect(await screen.findByText(parsed.originalName)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '从该产品移除' }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认移除' }))
+
+    expect(await screen.findByText(parsed.originalName)).toBeTruthy()
+    expect(await screen.findByRole('alert')).toBeTruthy()
+  })
 })

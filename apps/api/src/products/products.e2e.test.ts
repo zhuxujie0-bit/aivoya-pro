@@ -91,6 +91,70 @@ describe('products API', () => {
       .expect(({ body }) => expect(body).toMatchObject({ code: 'PRODUCT_FILE_ALREADY_CONSUMED' }))
   })
 
+  it('soft-removes a product file once without deleting the upload and hides product or tenant mismatches', async () => {
+    const owner = await seedIdentity(['product.read', 'product.manage'])
+    const other = await seedIdentity(['product.read', 'product.manage'])
+    const product = await request(app.getHttpServer()).post('/api/v1/products')
+      .set('Cookie', owner.cookie).set('Idempotency-Key', `product-${randomUUID()}`)
+      .send({ name: 'Remove source product' }).expect(201)
+    const uploadId = await seedCompletedUpload(owner)
+    const attached = await request(app.getHttpServer()).post(`/api/v1/products/${product.body.id}/files`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', `attach-${randomUUID()}`)
+      .send({ uploadId }).expect(201)
+
+    await request(app.getHttpServer()).delete(`/api/v1/products/${product.body.id}/files/${attached.body.id}`)
+      .set('Cookie', owner.cookie).expect(400)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'IDEMPOTENCY_KEY_REQUIRED' }))
+    const removed = await request(app.getHttpServer()).delete(`/api/v1/products/${product.body.id}/files/${attached.body.id}`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'remove-product-file').expect(200)
+    expect(removed.body).toMatchObject({ id: attached.body.id, productId: product.body.id, status: 'DELETED' })
+    await request(app.getHttpServer()).delete(`/api/v1/products/${product.body.id}/files/${attached.body.id}`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'remove-product-file')
+      .expect('Idempotency-Replayed', 'true').expect(200).expect(removed.body)
+    await request(app.getHttpServer()).delete(`/api/v1/products/${product.body.id}/files/${attached.body.id}`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'remove-product-file-new-key')
+      .expect(200).expect(removed.body)
+    await request(app.getHttpServer()).get(`/api/v1/products/${product.body.id}/files`)
+      .set('Cookie', owner.cookie).expect(200)
+      .expect(({ body }) => expect(body.items).toEqual([]))
+    await expect(admin.productFile.findUniqueOrThrow({ where: { id: attached.body.id } }))
+      .resolves.toMatchObject({ status: 'DELETED', deletedAt: expect.any(Date) })
+    await expect(admin.fileUpload.findUniqueOrThrow({ where: { id: uploadId } }))
+      .resolves.toMatchObject({ status: 'COMPLETED', consumedAt: expect.any(Date) })
+    const audit = await admin.auditEvent.findMany({ where: {
+      tenantId: owner.tenantId, action: 'PRODUCT_FILE_REMOVED', resourceId: attached.body.id,
+    } })
+    expect(audit).toHaveLength(1)
+    expect(audit[0]).toMatchObject({
+      resourceType: 'product_file',
+      before: expect.objectContaining({ productId: product.body.id, originalName: 'manual.pdf' }),
+      after: { productId: product.body.id, status: 'DELETED', bytesDeleted: false },
+    })
+
+    const mismatchProduct = await request(app.getHttpServer()).post('/api/v1/products')
+      .set('Cookie', owner.cookie).set('Idempotency-Key', `product-${randomUUID()}`)
+      .send({ name: 'Different product' }).expect(201)
+    await request(app.getHttpServer()).delete(`/api/v1/products/${mismatchProduct.body.id}/files/${attached.body.id}`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'remove-product-file-mismatch').expect(404)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'PRODUCT_FILE_NOT_FOUND' }))
+    await request(app.getHttpServer()).delete(`/api/v1/products/${product.body.id}/files/${attached.body.id}`)
+      .set('Cookie', other.cookie).set('Idempotency-Key', 'remove-product-file-cross-tenant').expect(404)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'PRODUCT_FILE_NOT_FOUND' }))
+
+    const archivedProduct = await request(app.getHttpServer()).post('/api/v1/products')
+      .set('Cookie', owner.cookie).set('Idempotency-Key', `product-${randomUUID()}`)
+      .send({ name: 'Archived product' }).expect(201)
+    const archivedUploadId = await seedCompletedUpload(owner)
+    const archivedFile = await request(app.getHttpServer()).post(`/api/v1/products/${archivedProduct.body.id}/files`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', `attach-${randomUUID()}`)
+      .send({ uploadId: archivedUploadId }).expect(201)
+    await request(app.getHttpServer()).delete(`/api/v1/products/${archivedProduct.body.id}`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', `archive-${randomUUID()}`).expect(200)
+    await request(app.getHttpServer()).delete(`/api/v1/products/${archivedProduct.body.id}/files/${archivedFile.body.id}`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'remove-product-file-archived').expect(409)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'PRODUCT_ARCHIVED' }))
+  })
+
   async function seedIdentity(permissions: Array<'product.read' | 'product.manage'>) {
     const suffix = randomUUID()
     const user = await admin.user.create({ data: { emailNormalized: `product-${suffix}@aivoya.local`, displayName: 'Product User' } })
