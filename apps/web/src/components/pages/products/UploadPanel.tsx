@@ -17,7 +17,7 @@ import {
   uploadProductMaterial,
 } from '@/lib/products/client'
 
-const ACCEPTED_EXTENSIONS = ['doc', 'docx', 'xls', 'xlsx', 'pdf', 'png', 'jpg', 'jpeg', 'webp'] as const
+const ACCEPTED_EXTENSIONS = ['doc', 'docx', 'xls', 'xlsx', 'pdf', 'png', 'jpg', 'jpeg', 'webp', 'zip'] as const
 const FILE_ACCEPT = ACCEPTED_EXTENSIONS.map((extension) => `.${extension}`).join(',')
 const POLL_INTERVAL_MS = 1_500
 
@@ -148,7 +148,7 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
       if (!extension || !ACCEPTED_EXTENSIONS.includes(extension as typeof ACCEPTED_EXTENSIONS[number]) || file.size === 0) rejected += 1
       else accepted.push(file)
     }
-    if (rejected > 0) toast.warning('部分文件未上传', { description: '仅支持 DOC / DOCX / XLS / XLSX / PDF / PNG / JPEG / WebP，且文件不能为空。' })
+    if (rejected > 0) toast.warning('部分文件未上传', { description: '仅支持 DOC / DOCX / XLS / XLSX / PDF / PNG / JPEG / WebP / ZIP，且文件不能为空。' })
     if (accepted.length > 0) void onFiles(accepted)
   }
 
@@ -181,7 +181,7 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
           <input ref={inputRef} type="file" multiple accept={FILE_ACCEPT} className="hidden" disabled={busy} onChange={onPick} />
           {busy ? <Loader2 size={30} className="animate-spin text-pine-600" /> : <CloudUpload size={30} className="text-sand-400" />}
           <p className="mt-3 text-body-sm font-semibold text-sand-800">拖拽或选择产品资料</p>
-          <p className="mt-1 text-caption text-sand-500">DOC / DOCX / XLS / XLSX / PDF / PNG / JPEG / WebP</p>
+          <p className="mt-1 text-caption text-sand-500">DOC / DOCX / XLS / XLSX / PDF / PNG / JPEG / WebP / ZIP</p>
           <p className="mt-2 text-caption text-pine-700">文件会直接进入 canonical 上传与解析链路，不经过浏览器 Base64 中转</p>
         </motion.div>
 
@@ -243,7 +243,7 @@ function friendlyError(value: unknown): string {
     : undefined
   const code = responseCode ?? (typeof value === 'string' ? value : value instanceof Error ? value.message : '产品资料处理失败')
   const messages: Record<string, string> = {
-    FILE_TYPE_UNSUPPORTED: '该文件格式不受支持，请上传 DOC / DOCX / XLS / XLSX / PDF 或常见图片。',
+    FILE_TYPE_UNSUPPORTED: '该文件格式不受支持，请上传 DOC / DOCX / XLS / XLSX / PDF / ZIP 或常见图片。',
     FILE_TYPE_MISMATCH: '文件扩展名、MIME 与实际签名不一致。',
     PARSE_DOCUMENT_ENCRYPTED: '文件已加密或受密码保护，无法安全解析。',
     PARSE_INVALID_DOCUMENT: '文件为空、损坏或不是有效的 Office/PDF/图片资料。',

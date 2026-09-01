@@ -103,6 +103,7 @@ type ZipEntry = Readonly<{
   body: string | Uint8Array
   listed?: boolean
   flags?: number
+  compressionMethod?: number
   reportedCompressedSize?: number
   reportedUncompressedSize?: number
   externalAttributes?: number
@@ -118,17 +119,18 @@ function makeZip(entries: readonly ZipEntry[]): Uint8Array {
     const body = typeof entry.body === 'string' ? encoder.encode(entry.body) : entry.body
     const checksum = crc32(body)
     const flags = entry.flags ?? 0
+    const compressionMethod = entry.compressionMethod ?? 0
     const compressedSize = entry.reportedCompressedSize ?? body.byteLength
     const uncompressedSize = entry.reportedUncompressedSize ?? body.byteLength
     const local = concat(
-      uint32(0x04034b50), uint16(20), uint16(flags), uint16(0), uint16(0), uint16(0),
+      uint32(0x04034b50), uint16(20), uint16(flags), uint16(compressionMethod), uint16(0), uint16(0),
       uint32(checksum), uint32(compressedSize), uint32(uncompressedSize), uint16(name.byteLength), uint16(0),
       name, body,
     )
     localParts.push(local)
     if (entry.listed !== false) {
       centralParts.push(concat(
-        uint32(0x02014b50), uint16(0x0314), uint16(20), uint16(flags), uint16(0), uint16(0), uint16(0),
+        uint32(0x02014b50), uint16(0x0314), uint16(20), uint16(flags), uint16(compressionMethod), uint16(0), uint16(0),
         uint32(checksum), uint32(compressedSize), uint32(uncompressedSize), uint16(name.byteLength), uint16(0),
         uint16(0), uint16(0), uint16(0), uint32(entry.externalAttributes ?? 0), uint32(localOffset), name,
       ))
@@ -424,21 +426,79 @@ describe('DocumentExtractorRegistry', () => {
     )).rejects.toMatchObject({ code: 'INVALID_DOCUMENT' })
   })
 
-  it('recursively extracts supported ZIP entries by detected content, not entry extension', async () => {
+  it('dispatches supported ZIP members by detected content and preserves member paths around direct locators', async () => {
     const registry = new DocumentExtractorRegistry()
-    const nested = makeZip([{ name: 'misleading.bin', body: 'Nested content' }])
+    const image = materialFixture('product.png')
     const archive = makeZip([
       { name: 'z-last.pdf', body: makePdf(['Archived PDF']) },
-      { name: 'a-first.bin', body: 'Archive text' },
-      { name: 'nested.zip', body: nested },
+      { name: 'c-sheet.bin', body: makeXlsx() },
+      { name: 'b-image.bin', body: image },
+      { name: 'a-document.bin', body: makeDocx() },
+      { name: 'ignored.txt', body: 'Text is not a processable ZIP product member' },
     ])
     const result = await registry.extract(input('application/zip', archive), new AbortController().signal)
 
     expect(result.segments.map(({ text, locator }) => ({ text, locator }))).toEqual([
-      { text: 'Archive text', locator: { type: 'ARCHIVE_ENTRY', path: 'a-first.bin', locator: { type: 'TEXT', lineStart: 1, lineEnd: 1 } } },
-      { text: 'Nested content', locator: { type: 'ARCHIVE_ENTRY', path: 'nested.zip/misleading.bin', locator: { type: 'TEXT', lineStart: 1, lineEnd: 1 } } },
+      { text: 'First paragraph', locator: { type: 'ARCHIVE_ENTRY', path: 'a-document.bin', locator: { type: 'PARAGRAPH', paragraphNumber: 1 } } },
+      { text: 'Part | 42', locator: { type: 'ARCHIVE_ENTRY', path: 'a-document.bin', locator: { type: 'TABLE', tableNumber: 1 } } },
+      { text: 'Second paragraph', locator: { type: 'ARCHIVE_ENTRY', path: 'a-document.bin', locator: { type: 'PARAGRAPH', paragraphNumber: 2 } } },
+      { text: 'Image metadata: format PNG; width 96 px; height 96 px', locator: { type: 'ARCHIVE_ENTRY', path: 'b-image.bin', locator: { type: 'METADATA', mediaType: 'IMAGE' } } },
+      { text: 'Name', locator: { type: 'ARCHIVE_ENTRY', path: 'c-sheet.bin', locator: { type: 'CELL', sheetName: 'Products', cell: 'A1' } } },
+      { text: '42', locator: { type: 'ARCHIVE_ENTRY', path: 'c-sheet.bin', locator: { type: 'CELL', sheetName: 'Products', cell: 'B1' } } },
+      { text: 'Gear', locator: { type: 'ARCHIVE_ENTRY', path: 'c-sheet.bin', locator: { type: 'CELL', sheetName: 'Products', cell: 'A2' } } },
       { text: 'Archived PDF', locator: { type: 'ARCHIVE_ENTRY', path: 'z-last.pdf', locator: { type: 'PAGE', pageNumber: 1 } } },
     ])
+    expect(result.visuals).toEqual([{
+      id: 'visual-000001',
+      mimeType: 'image/png',
+      bytes: Uint8Array.from(image),
+      locator: { type: 'ARCHIVE_ENTRY', path: 'b-image.bin', locator: { type: 'VISUAL', visualNumber: 1 } },
+    }])
+  })
+
+  it('content-detects legacy DOC and XLS members before reusing their direct parsers', async () => {
+    const archive = makeZip([
+      { name: 'legacy-document.bin', body: materialFixture('legacy-word.doc') },
+      { name: 'legacy-sheet.bin', body: materialFixture('legacy-excel.xls') },
+    ])
+
+    const result = await new DocumentExtractorRegistry()
+      .extract(input('application/zip', archive), new AbortController().signal)
+
+    expect(result.segments).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        text: expect.stringContaining('Plain paragraph'),
+        locator: expect.objectContaining({
+          type: 'ARCHIVE_ENTRY', path: 'legacy-document.bin',
+          locator: expect.objectContaining({ type: 'PARAGRAPH' }),
+        }),
+      }),
+      expect.objectContaining({
+        text: 'BANCO X S/A',
+        locator: {
+          type: 'ARCHIVE_ENTRY', path: 'legacy-sheet.bin',
+          locator: { type: 'CELL', sheetName: 'Types', cell: 'A2' },
+        },
+      }),
+    ]))
+  })
+
+  it('rejects an ordinary nested ZIP instead of recursively dispatching it', async () => {
+    const archive = makeZip([{ name: 'nested.zip', body: makeZip([{ name: 'manual.pdf', body: makePdf(['hidden']) }]) }])
+
+    await expect(new DocumentExtractorRegistry().extract(input('application/zip', archive), new AbortController().signal))
+      .rejects.toEqual(expect.objectContaining({ code: 'ARCHIVE_NESTING_LIMIT' }))
+  })
+
+  it('throws an explicit error when an archive contains no processable product members', async () => {
+    const archive = makeZip([
+      { name: 'directory/', body: '' },
+      { name: 'notes.txt', body: 'unsupported text member' },
+      { name: 'slides.pptx', body: makePptx() },
+    ])
+
+    await expect(new DocumentExtractorRegistry().extract(input('application/zip', archive), new AbortController().signal))
+      .rejects.toEqual(expect.objectContaining({ code: 'ARCHIVE_NO_PROCESSABLE_ENTRIES' }))
   })
 
   it.each([
@@ -451,6 +511,48 @@ describe('DocumentExtractorRegistry', () => {
 
     await expect(registry.extract(input('application/zip', archive), new AbortController().signal))
       .rejects.toEqual(expect.objectContaining({ code }))
+  })
+
+  it.each([
+    '',
+    '/absolute.pdf',
+    './dot.pdf',
+    'folder/./dot.pdf',
+    'folder/../escape.pdf',
+    'folder//repeated.pdf',
+    'C:/windows.pdf',
+    'C:\\windows.pdf',
+    'control\u0001.pdf',
+  ])('rejects the non-canonical ZIP member path %j', async (name) => {
+    const archive = makeZip([{ name, body: makePdf(['unsafe']) }])
+
+    await expect(new DocumentExtractorRegistry().extract(input('application/zip', archive), new AbortController().signal))
+      .rejects.toEqual(expect.objectContaining({ code: 'ARCHIVE_PATH_TRAVERSAL' }))
+  })
+
+  it('rejects duplicate member names and methods other than store or deflate', async () => {
+    const duplicate = makeZip([
+      { name: 'same.pdf', body: makePdf(['first']) },
+      { name: 'same.pdf', body: makePdf(['second']) },
+    ])
+    const unsupportedMethod = makeZip([{ name: 'manual.pdf', body: makePdf(['value']), compressionMethod: 12 }])
+
+    await expect(new DocumentExtractorRegistry().extract(input('application/zip', duplicate), new AbortController().signal))
+      .rejects.toEqual(expect.objectContaining({ code: 'ARCHIVE_INVALID' }))
+    await expect(new DocumentExtractorRegistry().extract(input('application/zip', unsupportedMethod), new AbortController().signal))
+      .rejects.toEqual(expect.objectContaining({ code: 'ARCHIVE_INVALID' }))
+  })
+
+  it('rejects local/central header mismatches and CRC mismatches', async () => {
+    const headerMismatch = makeZip([{ name: 'manual.pdf', body: makePdf(['value']) }])
+    headerMismatch[30] = 'x'.charCodeAt(0)
+    const crcMismatch = makeZip([{ name: 'manual.pdf', body: makePdf(['value']) }])
+    crcMismatch[30 + encoder.encode('manual.pdf').byteLength] ^= 1
+
+    await expect(new DocumentExtractorRegistry().extract(input('application/zip', headerMismatch), new AbortController().signal))
+      .rejects.toEqual(expect.objectContaining({ code: 'ARCHIVE_INVALID' }))
+    await expect(new DocumentExtractorRegistry().extract(input('application/zip', crcMismatch), new AbortController().signal))
+      .rejects.toEqual(expect.objectContaining({ code: 'ARCHIVE_INVALID' }))
   })
 
   it('rejects local ZIP entries omitted from the central directory', async () => {
@@ -478,7 +580,7 @@ describe('DocumentExtractorRegistry', () => {
 
   it('stops parsing archive entries when the total output budget is full', async () => {
     const archive = makeZip([
-      { name: 'a.txt', body: '12345' },
+      { name: 'a.pdf', body: makePdf(['12345']) },
       { name: 'z.pdf', body: '%PDF-not-a-valid-document' },
     ])
 

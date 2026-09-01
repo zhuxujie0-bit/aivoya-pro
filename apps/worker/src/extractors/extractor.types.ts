@@ -42,6 +42,12 @@ export interface ExtractedVisual {
   readonly locator: SourceLocator
 }
 
+export interface UnnumberedVisual {
+  readonly mimeType: 'image/png' | 'image/jpeg' | 'image/webp'
+  readonly bytes: Uint8Array
+  readonly locator: SourceLocator
+}
+
 export interface ExtractedDocument {
   readonly mimeType: string
   readonly segments: readonly ExtractedSegment[]
@@ -87,6 +93,7 @@ export type DocumentExtractionErrorCode =
   | 'ARCHIVE_PATH_TRAVERSAL'
   | 'ARCHIVE_NESTING_LIMIT'
   | 'ARCHIVE_SYMLINK'
+  | 'ARCHIVE_NO_PROCESSABLE_ENTRIES'
 
 export class DocumentExtractionError extends Error {
   constructor(readonly code: DocumentExtractionErrorCode) {
