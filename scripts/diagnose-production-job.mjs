@@ -89,6 +89,7 @@ export async function diagnoseProductionJobWithPort(port, input, { requestId = r
 export async function diagnoseProductionJobWithClient(client, input, options = {}) {
   let transactionStarted = false
   try {
+    await client.connect()
     await client.query('BEGIN READ ONLY')
     transactionStarted = true
     return await diagnoseProductionJobWithPort(client, input, options)

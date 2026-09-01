@@ -165,40 +165,88 @@ test('not-found is closed and does not query child records', async () => {
 
 test('client wrapper begins READ ONLY, rolls back, and closes on success', async () => {
   const calls = []
+  let connected = false
   const client = {
     async query(sql, values) {
+      if (!connected) throw new Error('NOT_CONNECTED')
       calls.push({ sql, values })
       if (sql === 'BEGIN READ ONLY') return { rows: [] }
       if (sql === 'ROLLBACK') return { rows: [] }
       if (sql.includes('FROM public.background_jobs')) return { rows: [{ status: 'SUCCEEDED', generation: 0, attempt_count: 1, progress: 100, error_code: 'OK' }] }
       return { rows: [] }
     },
+    async connect() { calls.push({ sql: 'CONNECT' }); connected = true },
     async end() { calls.push({ sql: 'END' }) },
   }
   const report = await diagnoseProductionJobWithClient(client, validInput(), { requestId: REQUEST_ID })
   assert.equal(report.status, 'SUCCEEDED')
-  assert.equal(calls[0].sql, 'BEGIN READ ONLY')
+  assert.equal(calls[0].sql, 'CONNECT')
+  assert.equal(calls[1].sql, 'BEGIN READ ONLY')
   assert.equal(calls.at(-1).sql, 'END')
   assert.equal(calls.at(-2).sql, 'ROLLBACK')
 })
 
 test('client wrapper fails closed, rolls back, closes, and does not expose a database error', async () => {
   const calls = []
+  let connected = false
   const secret = 'password=do-not-echo'
   const client = {
     async query(sql) {
+      if (!connected) throw new Error('NOT_CONNECTED')
       calls.push(sql)
       if (sql === 'BEGIN READ ONLY') return { rows: [] }
       if (sql === 'ROLLBACK') return { rows: [] }
       throw new Error(secret)
     },
+    async connect() { calls.push('CONNECT'); connected = true },
     async end() { calls.push('END') },
   }
   await assert.rejects(
     () => diagnoseProductionJobWithClient(client, validInput(), { requestId: REQUEST_ID }),
     (error) => error instanceof Error && error.message === 'JOB_DIAGNOSTIC_FAILED' && !String(error).includes(secret),
   )
-  assert.equal(calls[0], 'BEGIN READ ONLY')
+  assert.equal(calls[0], 'CONNECT')
+  assert.equal(calls[1], 'BEGIN READ ONLY')
   assert.equal(calls.at(-2), 'ROLLBACK')
   assert.equal(calls.at(-1), 'END')
+})
+
+test('client wrapper closes after connect failure without attempting rollback or exposing the connection error', async () => {
+  const calls = []
+  const secret = 'postgres://user:password@private.example/unreachable'
+  const client = {
+    async connect() {
+      calls.push('CONNECT')
+      throw new Error(secret)
+    },
+    async query(sql) {
+      calls.push(sql)
+      throw new Error('query must not run')
+    },
+    async end() { calls.push('END') },
+  }
+  await assert.rejects(
+    () => diagnoseProductionJobWithClient(client, validInput(), { requestId: REQUEST_ID }),
+    (error) => error instanceof Error && error.message === 'JOB_DIAGNOSTIC_FAILED'
+      && !String(error).includes(secret),
+  )
+  assert.deepEqual(calls, ['CONNECT', 'END'])
+})
+
+test('client wrapper does not rollback when BEGIN READ ONLY fails, but always closes', async () => {
+  const calls = []
+  const client = {
+    async connect() { calls.push('CONNECT') },
+    async query(sql) {
+      calls.push(sql)
+      if (sql === 'BEGIN READ ONLY') throw new Error('BEGIN failed')
+      throw new Error('unexpected query')
+    },
+    async end() { calls.push('END') },
+  }
+  await assert.rejects(
+    () => diagnoseProductionJobWithClient(client, validInput(), { requestId: REQUEST_ID }),
+    (error) => error instanceof Error && error.message === 'JOB_DIAGNOSTIC_FAILED',
+  )
+  assert.deepEqual(calls, ['CONNECT', 'BEGIN READ ONLY', 'END'])
 })
