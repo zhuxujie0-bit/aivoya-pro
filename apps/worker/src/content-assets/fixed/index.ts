@@ -13,11 +13,8 @@ export type FixedGenerationRequest = Readonly<{ productId: string }>
  * call site never calls this; FACTORY_TOUR is injected with createAivoFactoryTourModule and missing
  * live configuration fails closed.
  *
- * DIGITAL_HUMAN is intentionally not resolvable here: it is not a placeholder fixture but a replay
- * of the reviewed build-v2 cut, whose bytes must be verified against ACCEPTED_DIGITAL_HUMAN_VIDEO
- * on every call. That verification lives in the module (see ../modules/digital-human/index.ts), so
- * routing DIGITAL_HUMAN through this unverified helper would be a way to serve it without the
- * check. Callers that need it go through the registry.
+ * DIGITAL_HUMAN is intentionally not resolvable here. Its production module is provider-backed and
+ * the only route to it is the injected live runtime; this fixture helper remains FACTORY_TOUR-only.
  */
 export function resolveFixedGenerationOutput(
   generationType: Extract<FixedGenerationType, 'FACTORY_TOUR'>,
@@ -29,7 +26,6 @@ export function resolveFixedGenerationOutput(
 }
 
 export { loadFactoryTourFixture }
-export { loadAcceptedDigitalHumanVideo } from './accepted-digital-human.js'
 export {
   parseFixedGenerationRequestSnapshot,
   FixedGenerationSnapshotError,

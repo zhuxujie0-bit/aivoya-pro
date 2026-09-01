@@ -9,6 +9,18 @@ const base = {
   WEB_ORIGIN: 'http://127.0.0.1:3344',
 }
 
+const digitalHumanEnv = {
+  LLM_BASE_URL: 'https://luna.example/v1',
+  LLM_API_KEY: 'luna-worker-secret',
+  LLM_MODEL: 'gpt-5.6-luna',
+  DIGITAL_HUMAN_LLM_PROFILE_VERSION: 'digital-human-script/en-grounded/2',
+  HEYGEN_BASE_URL: 'https://api.heygen.test',
+  HEYGEN_API_KEY: 'heygen-worker-secret',
+  HEYGEN_VOICE_ID: 'voice-01',
+  HEYGEN_AVATAR_IMAGE_URL: 'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-01.png',
+  HEYGEN_CDN_HOST_ALLOWLIST: 'files.heygen.test,cdn.heygen.test',
+} as const
+
 describe('loadNodeConfig', () => {
   it('selects fixed service ports', () => {
     expect(loadNodeConfig(base, 'api').port).toBe(3355)
@@ -329,6 +341,86 @@ describe('loadNodeConfig', () => {
     ['AIVO_MEDIA_MAX_DOWNLOAD_BYTES', '23'],
   ])('rejects unsafe Aivo media configuration %s=%s', (name, value) => {
     expect(() => loadNodeConfig({ ...base, [name]: value }, 'worker')).toThrow()
+  })
+
+  it('keeps digital-human live generation disabled without complete worker-only configuration', () => {
+    expect(loadNodeConfig(base, 'worker').digitalHuman).toEqual({ enabled: false })
+  })
+
+  it('loads the exact Luna + HeyGen profile and bounded worker budgets', () => {
+    const config = loadNodeConfig({
+      ...base,
+      ...digitalHumanEnv,
+      DIGITAL_HUMAN_LLM_TIMEOUT_MS: '45000',
+      HEYGEN_REQUEST_TIMEOUT_MS: '12000',
+      DIGITAL_HUMAN_DOWNLOAD_TIMEOUT_MS: '25000',
+      DIGITAL_HUMAN_DOWNLOAD_MAX_BYTES: '104857600',
+      DIGITAL_HUMAN_DOWNLOAD_MAX_REDIRECTS: '2',
+      DIGITAL_HUMAN_MAX_POLL_ATTEMPTS: '40',
+      DIGITAL_HUMAN_POLL_INTERVAL_MS: '12000',
+    }, 'worker')
+
+    expect(config.digitalHuman).toEqual({
+      enabled: true,
+      llm: {
+        baseUrl: 'https://luna.example/v1', apiKey: 'luna-worker-secret',
+        model: 'gpt-5.6-luna', profileVersion: 'digital-human-script/en-grounded/2',
+      },
+      heyGen: {
+        baseUrl: 'https://api.heygen.test', apiKey: 'heygen-worker-secret', voiceId: 'voice-01',
+        avatarImageUrl: 'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-01.png',
+        cdnAllowedHosts: ['files.heygen.test', 'cdn.heygen.test'],
+      },
+      budgets: {
+        llmTimeoutMs: 45_000, requestTimeoutMs: 12_000, downloadTimeoutMs: 25_000,
+        downloadMaxBytes: 104_857_600, downloadMaxRedirects: 2,
+        maxPollAttempts: 40, pollIntervalMs: 12_000,
+      },
+    })
+  })
+
+  it('never exposes digital-human provider keys through the API NodeConfig', () => {
+    const api = loadNodeConfig({ ...base, ...digitalHumanEnv }, 'api')
+    expect(api.digitalHuman).toEqual({ enabled: false })
+    expect(JSON.stringify(api)).not.toContain('heygen-worker-secret')
+  })
+
+  it('rejects partial or unauthorized digital-human worker configuration', () => {
+    expect(() => loadNodeConfig({ ...base, HEYGEN_API_KEY: 'partial' }, 'worker'))
+      .toThrow(/DIGITAL_HUMAN_LLM_PROFILE_VERSION|HEYGEN_/)
+    expect(() => loadNodeConfig({ ...base, ...digitalHumanEnv, LLM_MODEL: 'gpt-4o' }, 'worker'))
+      .toThrow(/gpt-5\.6-luna/)
+    expect(() => loadNodeConfig({
+      ...base, ...digitalHumanEnv, HEYGEN_CDN_HOST_ALLOWLIST: '*.heygen.test',
+    }, 'worker')).toThrow(/HEYGEN_CDN_HOST_ALLOWLIST/)
+    expect(() => loadNodeConfig({
+      ...base, ...digitalHumanEnv, HEYGEN_VOICE_ID: 'voice-01\nheader',
+    }, 'worker')).toThrow(/HEYGEN_VOICE_ID/)
+  })
+
+  it('fails production Phase 1 worker startup closed without HeyGen authorization', () => {
+    expect(() => loadNodeConfig({
+      ...base,
+      NODE_ENV: 'production', APP_ENV: 'production', AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      PHASE_ONE_ENABLED: 'true', S3_ENDPOINT: 'https://storage.example', S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key', S3_SECRET_ACCESS_KEY: 'secret-key', S3_BUCKET: 'aivoya-prod',
+      LLM_BASE_URL: digitalHumanEnv.LLM_BASE_URL, LLM_API_KEY: digitalHumanEnv.LLM_API_KEY,
+      LLM_MODEL: digitalHumanEnv.LLM_MODEL,
+    }, 'worker')).toThrow(/DIGITAL_HUMAN_LLM_PROFILE_VERSION|HEYGEN_/)
+  })
+
+  it('does not require or expose provider keys on an outbox-only worker', () => {
+    const config = loadNodeConfig({
+      ...base,
+      NODE_ENV: 'production', APP_ENV: 'production', AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      WORKER_ROLES: 'outbox', PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'https://storage.example', S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key', S3_SECRET_ACCESS_KEY: 'secret-key', S3_BUCKET: 'aivoya-prod',
+      LLM_BASE_URL: 'https://llm.example/v1', LLM_API_KEY: 'generic-server-secret',
+      LLM_MODEL: 'generic-model',
+    }, 'worker')
+
+    expect(config.digitalHuman).toEqual({ enabled: false })
   })
 
   it('keeps agent memory disabled without any Hindsight dependency by default', () => {

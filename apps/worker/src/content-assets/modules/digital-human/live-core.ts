@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto'
 
+import {
+  DIGITAL_HUMAN_LIVE_PROVENANCE_SCHEMA_VERSION,
+  DIGITAL_HUMAN_RECOVERY_SCHEMA_VERSION,
+  digitalHumanRecoveryStateSchema,
+  type DigitalHumanExecutionBinding,
+  type DigitalHumanLiveProvenance,
+  type DigitalHumanRecoveryState,
+} from '@aivoya/contracts'
 import type {
   DigitalHumanKnowledgePoint,
   GroundedDigitalHumanScript,
@@ -10,57 +18,11 @@ import {
   type DigitalHumanVideoProvider,
 } from './provider-port.js'
 
-export const DIGITAL_HUMAN_LIVE_PROVENANCE_SCHEMA_VERSION =
-  'digital-human-live-provenance/1' as const
-export const DIGITAL_HUMAN_RECOVERY_SCHEMA_VERSION = 'digital-human-recovery/1' as const
-
-export type DigitalHumanExecutionBinding = Readonly<{
-  jobId: string
-  generation: number
-}>
-
-export type DigitalHumanLiveProvenance = Readonly<{
-  schemaVersion: typeof DIGITAL_HUMAN_LIVE_PROVENANCE_SCHEMA_VERSION
-  knowledge: readonly Readonly<{
-    entryId: string
-    versionId: string
-    versionNumber: number
-    confidence: number
-    origin: string
-    evidenceIds: readonly string[]
-    contentSha256: string
-  }>[]
-  script: GroundedDigitalHumanScript
-  speech: Readonly<{
-    providerId: string
-    apiVersion: string
-    modelId: string | null
-    profileVersion: string
-    voiceId: string
-    audioUrlSha256: string
-    durationMs?: number
-  }>
-  render: Readonly<{
-    providerId: string
-    apiVersion: string
-    modelId: string | null
-    profileVersion: string
-    videoId: string
-    avatarImageUrl: string
-    aspectRatio: '16:9'
-    resolution: '720p'
-  }>
-}>
-
-export type DigitalHumanRecoveryState = Readonly<{
-  schemaVersion: typeof DIGITAL_HUMAN_RECOVERY_SCHEMA_VERSION
-  tenantId: string
-  productId: string
-  requestId: string
-  executionBinding: DigitalHumanExecutionBinding
-  videoId: string
-  provenance: DigitalHumanLiveProvenance
-}>
+export {
+  DIGITAL_HUMAN_LIVE_PROVENANCE_SCHEMA_VERSION,
+  DIGITAL_HUMAN_RECOVERY_SCHEMA_VERSION,
+}
+export type { DigitalHumanExecutionBinding, DigitalHumanLiveProvenance, DigitalHumanRecoveryState }
 
 export type DigitalHumanLiveGenerationErrorCode =
   | 'DIGITAL_HUMAN_ABORTED'
@@ -102,6 +64,8 @@ export type DigitalHumanLiveCoreDependencies = Readonly<{
       tenantId: string
       productId: string
       requestId: string
+      knowledgeVersionIds: readonly string[]
+      evidenceIds: readonly string[]
     }>): Promise<readonly DigitalHumanKnowledgePoint[]>
   }>
   scriptGenerator: Readonly<{
@@ -132,6 +96,9 @@ export type GenerateDigitalHumanLiveVideoInput = Readonly<{
   voiceId: string
   avatarImageUrl: string
   executionBinding: DigitalHumanExecutionBinding
+  attemptNumber: number
+  knowledgeVersionIds: readonly string[]
+  evidenceIds: readonly string[]
   resume?: DigitalHumanRecoveryState
 }>
 
@@ -143,13 +110,14 @@ export async function generateDigitalHumanLiveVideo(
   const pollIntervalMs = nonNegativeInteger(dependencies.pollIntervalMs ?? 15_000, 'pollIntervalMs')
   const sleep = dependencies.sleep ?? abortableSleep
   validateExecutionBinding(input.executionBinding)
+  validateGenerationInputFence(input)
 
   if (input.resume) {
-    validateRecovery(input.resume, dependencies.videoProvider, input)
+    const recovery = validateRecovery(input.resume, dependencies.videoProvider, input)
     return finishSubmittedRender({
       input,
       dependencies,
-      recovery: withRecoveryVersion(input.resume),
+      recovery,
       maxPollAttempts,
       pollIntervalMs,
       sleep,
@@ -161,6 +129,8 @@ export async function generateDigitalHumanLiveVideo(
     tenantId: input.tenantId,
     productId: input.productId,
     requestId: input.requestId,
+    knowledgeVersionIds: input.knowledgeVersionIds,
+    evidenceIds: input.evidenceIds,
   })
   const script = await dependencies.scriptGenerator.generate({
     tenantId: input.tenantId,
@@ -193,7 +163,7 @@ export async function generateDigitalHumanLiveVideo(
       evidenceIds: [...point.evidenceIds],
       contentSha256: point.contentSha256,
     })),
-    script,
+    script: toContractScript(script),
     speech: {
       providerId: identity.providerId,
       apiVersion: identity.apiVersion,
@@ -220,6 +190,7 @@ export async function generateDigitalHumanLiveVideo(
     productId: input.productId,
     requestId: input.requestId,
     executionBinding: input.executionBinding,
+    submittedAttemptNumber: input.attemptNumber,
     videoId: submission.videoId,
     provenance,
   }
@@ -228,7 +199,7 @@ export async function generateDigitalHumanLiveVideo(
   } catch {
     throw new DigitalHumanLiveGenerationError(
       'DIGITAL_HUMAN_RECOVERY_RECORD_FAILED',
-      true,
+      false,
       recovery,
     )
   }
@@ -295,38 +266,51 @@ function validateRecovery(
   recovery: DigitalHumanRecoveryState,
   provider: DigitalHumanVideoProvider,
   input: Pick<GenerateDigitalHumanLiveVideoInput,
-    'tenantId' | 'productId' | 'requestId' | 'executionBinding'>,
-): void {
-  const render = recovery.provenance.render
-  const script = recovery.provenance.script
-  const knowledgeIds = new Set(recovery.provenance.knowledge.map(({ versionId }) => versionId))
-  const valid = recovery.schemaVersion === DIGITAL_HUMAN_RECOVERY_SCHEMA_VERSION
-    && recovery.tenantId === input.tenantId
+    'tenantId' | 'productId' | 'requestId' | 'executionBinding' | 'knowledgeVersionIds' | 'evidenceIds'>,
+): DigitalHumanRecoveryState {
+  const parsed = digitalHumanRecoveryStateSchema.safeParse(recovery)
+  if (!parsed.success) invalidRecovery(recovery)
+  const validated = parsed.data
+  const render = validated.provenance.render
+  const script = validated.provenance.script
+  const knowledgeIds = new Set(validated.provenance.knowledge.map(({ versionId }) => versionId))
+  const frozenKnowledgeIds = new Set(input.knowledgeVersionIds)
+  const frozenEvidenceIds = new Set(input.evidenceIds)
+  const valid = validated.tenantId === input.tenantId
     && recovery.productId === input.productId
     && recovery.requestId === input.requestId
-    && sameExecutionBinding(recovery.executionBinding, input.executionBinding)
-    && recovery.videoId.length > 0
-    && recovery.videoId === render.videoId
-    && recovery.provenance.schemaVersion === DIGITAL_HUMAN_LIVE_PROVENANCE_SCHEMA_VERSION
+    && sameExecutionBinding(validated.executionBinding, input.executionBinding)
+    && validated.videoId === render.videoId
     && render.providerId === provider.identity.providerId
     && render.apiVersion === provider.identity.apiVersion
     && render.profileVersion === provider.identity.renderProfileVersion
     && createHash('sha256').update(script.text).digest('hex') === script.scriptSha256
     && script.knowledgeVersionIds.length > 0
     && script.knowledgeVersionIds.every((id) => knowledgeIds.has(id))
+    && validated.provenance.knowledge.every(({ versionId, evidenceIds }) =>
+      frozenKnowledgeIds.has(versionId) && evidenceIds.every((id) => frozenEvidenceIds.has(id)))
   if (!valid) {
-    throw new DigitalHumanLiveGenerationError(
-      'DIGITAL_HUMAN_RECOVERY_INVALID',
-      false,
-      withRecoveryVersion(recovery),
-    )
+    invalidRecovery(validated)
   }
+  return validated
 }
 
 function validateExecutionBinding(binding: DigitalHumanExecutionBinding): void {
   if (!binding.jobId.trim()
+    || !binding.generationRecordId.trim()
     || !Number.isSafeInteger(binding.generation) || binding.generation < 0) {
     throw new TypeError('executionBinding is invalid')
+  }
+}
+
+function validateGenerationInputFence(input: Pick<GenerateDigitalHumanLiveVideoInput,
+  'attemptNumber' | 'knowledgeVersionIds' | 'evidenceIds'>): void {
+  if (!Number.isSafeInteger(input.attemptNumber) || input.attemptNumber <= 0
+    || input.knowledgeVersionIds.length === 0 || input.knowledgeVersionIds.length > 128
+    || new Set(input.knowledgeVersionIds).size !== input.knowledgeVersionIds.length
+    || input.evidenceIds.length === 0 || input.evidenceIds.length > 1_024
+    || new Set(input.evidenceIds).size !== input.evidenceIds.length) {
+    throw new TypeError('generation input fence is invalid')
   }
 }
 
@@ -334,11 +318,17 @@ function sameExecutionBinding(
   left: DigitalHumanExecutionBinding,
   right: DigitalHumanExecutionBinding,
 ): boolean {
-  return left.jobId === right.jobId && left.generation === right.generation
+  return left.jobId === right.jobId
+    && left.generationRecordId === right.generationRecordId
+    && left.generation === right.generation
 }
 
-function withRecoveryVersion(recovery: DigitalHumanRecoveryState): DigitalHumanRecoveryState {
-  return recovery
+function invalidRecovery(recovery: DigitalHumanRecoveryState): never {
+  throw new DigitalHumanLiveGenerationError(
+    'DIGITAL_HUMAN_RECOVERY_INVALID',
+    false,
+    recovery,
+  )
 }
 
 function selectUsedKnowledge(
@@ -351,6 +341,17 @@ function selectUsedKnowledge(
     if (!point) throw new TypeError('script cited unavailable Knowledge')
     return point
   })
+}
+
+function toContractScript(script: GroundedDigitalHumanScript): DigitalHumanLiveProvenance['script'] {
+  return {
+    ...script,
+    knowledgeVersionIds: [...script.knowledgeVersionIds],
+    sentences: script.sentences.map((sentence) => ({
+      ...sentence,
+      knowledgeVersionIds: [...sentence.knowledgeVersionIds],
+    })),
+  }
 }
 
 function fail(

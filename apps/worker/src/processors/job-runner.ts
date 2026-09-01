@@ -43,9 +43,11 @@ const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
 const PRODUCT_PARSE_RECONCILIATION_REASON = 'KNOWLEDGE_COMMITTED_BEFORE_SNAPSHOT_OR_BOOKKEEPING'
 
 /**
- * Honest provider/model identity for the brochure content-asset job type's *outer* GenerationRecord (the
+ * Honest provider/model identity for content-asset jobs' outer GenerationRecord (the
  * `generation_records` row the DB trigger in 20260723090000_generation_record_lifecycle governs).
- * The brochure pipeline (ContentAssetToPdfProcessor) is a multi-stage, multi-provider pipeline
+ * Fixed-generation identity is refined from its immutable request snapshot at claim time:
+ * FACTORY_TOUR records Aivo and DIGITAL_HUMAN records HeyGen v3. The brochure pipeline is a
+ * multi-stage, multi-provider pipeline
  *    (vision/image-generation/regional-copy) whose per-stage provenance is already tracked with real
  *    granularity on ContentAssetWorkflowArtifact/ContentAssetWorkflowCheckpoint (providerId/modelId
  *    per artifact). This outer record aggregates the whole job, so it is labelled as the pipeline
@@ -68,7 +70,7 @@ export function fixedContentAssetGenerationProviderIdentity(snapshot: unknown): 
   const request = parseFixedGenerationRequestSnapshot(snapshot)
   return request.generationType === 'FACTORY_TOUR'
     ? { providerKey: 'aivo-public-api', model: FACTORY_TOUR_AIVO_PROFILE_VERSION }
-    : { providerKey: 'local-offline-fixture', model: 'content-asset-fixed-generation-fixture/1' }
+    : { providerKey: 'heygen', model: 'heygen-v3' }
 }
 
 /**
@@ -97,7 +99,7 @@ export type JobRunnerHook = Readonly<{
 type FailSettlement =
   | 'UNCHANGED'
   | 'BUSINESS_SUCCEEDED'
-  | Readonly<{ outcome: 'DEAD' | 'RETRY'; error: JobErrorClassification }>
+  | Readonly<{ outcome: 'DEAD' | 'RETRY' | 'BLOCKED'; error: JobErrorClassification }>
 
 class JobInfrastructureError extends Error {
   constructor(readonly cause: unknown) {
@@ -251,10 +253,10 @@ export class JobRunner {
         // Legacy content.asset.workflow.v1 jobs predate canonical GenerationRecord materialization
         // (see materializeContentAsset's own `if (!generation) return` tolerance) and have none to
         // transition.
-        if (generation) {
-          const identity = job.type === FIXED_CONTENT_ASSET_JOB_TYPE
-            ? fixedContentAssetGenerationProviderIdentity(generation.requestSnapshot)
-            : CONTENT_ASSET_GENERATION_PROVIDER_IDENTITY[job.type]
+          if (generation) {
+            const identity = job.type === FIXED_CONTENT_ASSET_JOB_TYPE
+              ? fixedContentAssetGenerationProviderIdentity(generation.requestSnapshot)
+              : CONTENT_ASSET_GENERATION_PROVIDER_IDENTITY[job.type]
           await this.generations.beginProcessing(tx, {
             generationRecordId: generation.id,
             generation: envelope.generation,
@@ -438,18 +440,19 @@ export class JobRunner {
     resultPayload: Record<string, unknown>,
     assetId: string,
     assetVersionId: string,
+    usage: Readonly<{ inputTokens: number; outputTokens: number }> = {
+      inputTokens: 0,
+      outputTokens: 0,
+    },
   ): Promise<void> {
     const completedAt = new Date()
     const transitioned = await tx.generationRecord.updateMany({
       where: { id: generationId, tenantId: envelope.tenantId, status: 'RUNNING' },
       data: {
         status: 'SUCCEEDED', responseHash, responseSnapshot, completedAt,
-        // The generation_records_lifecycle trigger requires input/output tokens and settled_units to
-        // be non-null on every SUCCEEDED row. Neither content-asset job type runs a metered LLM call
-        // through this record (see CONTENT_ASSET_GENERATION_PROVIDER_IDENTITY above), so zero is the
-        // honest usage figure here, not a placeholder standing in for real counts we chose not to
-        // track.
-        inputTokens: 0, outputTokens: 0, settledUnits: 0n,
+        // The trigger requires non-null token usage. DIGITAL_HUMAN passes the recorded Luna usage;
+        // deterministic/pipeline-only outer records use the honest zero default.
+        inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, settledUnits: 0n,
       },
     })
     if (transitioned.count !== 1) {
@@ -617,11 +620,28 @@ export class JobRunner {
       throw error
     }
     const byteSize = BigInt(payload.byteSize)
-    if (request.generationType !== payload.generationType
-      || request.truthLabel !== payload.truthLabel
-      || (request.generationType === 'FACTORY_TOUR') !== (payload.provenance !== undefined)
-      || (request.generationType === 'FACTORY_TOUR') !== (payload.media !== undefined)
-      || byteSize <= 0n) {
+    const liveDigitalHuman = request.generationType === 'DIGITAL_HUMAN'
+      && request.truthLabel === 'UNVERIFIED'
+      && payload.generationType === 'DIGITAL_HUMAN'
+      && payload.truthLabel === 'PROVIDER_GENERATED'
+      && payload.storageProvider === 's3-compatible'
+      && payload.mimeType === 'video/mp4'
+      && payload.videoId === payload.provenance.render.videoId
+      && payload.provenance.render.providerId === 'heygen'
+      && payload.executionBinding.jobId === envelope.jobId
+      && payload.executionBinding.generationRecordId === generation.id
+      && payload.executionBinding.generation === envelope.generation
+      && payload.provenance.knowledge.every(({ versionId, evidenceIds }) =>
+        request.knowledgeVersionIds.includes(versionId)
+        && evidenceIds.every((id) => request.evidenceIds.includes(id)))
+    const liveFactoryTour = request.generationType === 'FACTORY_TOUR'
+      && request.truthLabel === 'PROVIDER_GENERATED'
+      && payload.generationType === 'FACTORY_TOUR'
+      && payload.truthLabel === 'PROVIDER_GENERATED'
+      && payload.provenance.providerId === 'aivo-public-api'
+      && payload.provenance.profileVersion === FACTORY_TOUR_AIVO_PROFILE_VERSION
+      && payload.media.durationMs > 0
+    if ((!liveDigitalHuman && !liveFactoryTour) || byteSize <= 0n) {
       throw new JobExecutionError('CONTENT_ASSET_OUTPUT_INVALID', 'CONTENT_ASSET_OUTPUT_INVALID', false)
     }
 
@@ -653,7 +673,7 @@ export class JobRunner {
       mimeType: payload.mimeType,
       size: byteSize,
       sha256: payload.sha256,
-      ...(payload.media ? {
+      ...('media' in payload ? {
         durationMs: payload.media.durationMs,
         width: payload.media.width,
         height: payload.media.height,
@@ -662,15 +682,44 @@ export class JobRunner {
       changeNote: module.changeNote,
       createdById: generation.createdById,
     } })
-    await this.finalizeGenerationSuccess(tx, envelope, generation.id, payload.sha256, {
+    const responseSnapshot: Prisma.InputJsonObject = liveDigitalHuman ? {
+      schemaVersion: CONTENT_ASSET_GENERATION_RESPONSE_SCHEMA_VERSION,
+      truthLabel: 'PROVIDER_GENERATED',
+      generationType: 'DIGITAL_HUMAN',
+      videoId: payload.videoId,
+      executionBinding: payload.executionBinding,
+      provenance: payload.provenance,
+      objectStorage: {
+        providerId: payload.storageProvider,
+        objectKey: payload.objectKey,
+        mimeType: payload.mimeType,
+        sha256: payload.sha256,
+        byteSize: payload.byteSize,
+      },
+      contentAssetId: assetId,
+      contentAssetVersionId: assetVersionId,
+    } : {
       schemaVersion: CONTENT_ASSET_GENERATION_RESPONSE_SCHEMA_VERSION,
       truthLabel: payload.truthLabel,
       generationType: request.generationType,
       ...(payload.provenance ? { provenance: payload.provenance } : {}),
-      ...(payload.media ? { media: payload.media } : {}),
+      ...('media' in payload ? { media: payload.media } : {}),
       contentAssetId: assetId,
       contentAssetVersionId: assetVersionId,
-    }, payload, assetId, assetVersionId)
+    }
+    await this.finalizeGenerationSuccess(
+      tx,
+      envelope,
+      generation.id,
+      payload.sha256,
+      responseSnapshot,
+      payload,
+      assetId,
+      assetVersionId,
+      liveDigitalHuman
+        ? payload.provenance.script.tokenUsage
+        : { inputTokens: 0, outputTokens: 0 },
+    )
   }
 
   private async fail(
@@ -681,7 +730,8 @@ export class JobRunner {
     caught: unknown,
   ): Promise<void> {
     const classified = classifyJobError(caught)
-    const terminal = !classified.retryable || token.attemptNumber >= maxAttempts
+    const blocked = classified.blocked === true
+    const terminal = blocked || !classified.retryable || token.attemptNumber >= maxAttempts
     const context = executionContext(envelope.tenantId)
     let settlement: FailSettlement
     try {
@@ -689,7 +739,7 @@ export class JobRunner {
       const transitioned = await tx.backgroundJob.updateMany({
         where: this.runningFence(envelope, token),
         data: {
-          status: terminal ? 'DEAD' : 'QUEUED',
+          status: blocked ? 'BLOCKED' : terminal ? 'DEAD' : 'QUEUED',
           errorCode: classified.code,
           errorMessage: classified.safeMessage,
           finishedAt: terminal ? new Date() : null,
@@ -834,6 +884,7 @@ export class JobRunner {
       const integrityFailure = generation?.status === 'SUCCEEDED'
         && (!generation.assetVersion || generation._count.inputs === 0)
       const effectiveTerminal = terminal || integrityFailure
+      const effectiveBlocked = blocked && !integrityFailure
       const effectiveError = integrityFailure
         ? { retryable: false, code: 'GENERATION_INTEGRITY_ERROR', safeMessage: 'GENERATION_INTEGRITY_ERROR' }
         : classified
@@ -861,7 +912,14 @@ export class JobRunner {
         })
       }
 
-      await this.appendAttempt(tx, envelope, token, effectiveTerminal ? 'DEAD' : 'RETRY', effectiveError, caught)
+      await this.appendAttempt(
+        tx,
+        envelope,
+        token,
+        effectiveBlocked ? 'BLOCKED' : effectiveTerminal ? 'DEAD' : 'RETRY',
+        effectiveError,
+        caught,
+      )
       if (effectiveTerminal) {
         if (productParse) {
           await tx.productFile.updateMany({
@@ -871,25 +929,27 @@ export class JobRunner {
         }
         const keys = jobQuotaOperationKeys(envelope.jobId, envelope.generation)
         await this.quota.release(tx, context, { operationKey: keys.release, reserveOperationKey: keys.reserve })
-        await tx.deadLetterEntry.create({
-          data: {
-            tenantId: envelope.tenantId,
-            backgroundJobId: envelope.jobId,
-            generation: envelope.generation,
-            reasonCode: effectiveError.code,
-            errorClass: caught instanceof Error ? caught.name : 'UnknownError',
-            safeError: { code: effectiveError.code, message: effectiveError.safeMessage },
-          },
-        })
+        if (!effectiveBlocked) {
+          await tx.deadLetterEntry.create({
+            data: {
+              tenantId: envelope.tenantId,
+              backgroundJobId: envelope.jobId,
+              generation: envelope.generation,
+              reasonCode: effectiveError.code,
+              errorClass: caught instanceof Error ? caught.name : 'UnknownError',
+              safeError: { code: effectiveError.code, message: effectiveError.safeMessage },
+            },
+          })
+        }
         const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: envelope.jobId } })
-        await this.events.append(tx, this.eventInput(job, 'job.failed', {
+        await this.events.append(tx, this.eventInput(job, effectiveBlocked ? 'job.blocked' : 'job.failed', {
           jobId: job.id,
           status: job.status,
           errorCode: effectiveError.code,
         }))
       }
       return {
-        outcome: effectiveTerminal ? 'DEAD' as const : 'RETRY' as const,
+        outcome: effectiveBlocked ? 'BLOCKED' as const : effectiveTerminal ? 'DEAD' as const : 'RETRY' as const,
         error: effectiveError,
       }
       })
@@ -916,7 +976,7 @@ export class JobRunner {
     }
 
     if (settlement === 'UNCHANGED' || settlement === 'BUSINESS_SUCCEEDED') return
-    if (settlement.outcome === 'DEAD') {
+    if (settlement.outcome === 'DEAD' || settlement.outcome === 'BLOCKED') {
       throw new UnrecoverableError(`${settlement.error.code}: ${settlement.error.safeMessage}`)
     }
     throw new Error(`${settlement.error.code}: ${settlement.error.safeMessage}`)
@@ -1011,9 +1071,8 @@ export class JobRunner {
     if (type === 'product.parse.v1') return this.reliability.productParseJobTimeoutMs
     if (type === 'content.asset.workflow.v1') return this.reliability.contentAssetWorkflowJobTimeoutMs
     // Fixed-generation gets its own budget rather than falling to jobTimeoutMs's 30s default.
-    // Today's two modules return a committed fixture in milliseconds, so 30s was never hit — but
-    // both are being replaced with real remote video renders (submit, poll, download), and a real
-    // factory-tour run was measured end-to-end at 22min46s, so a 30s ceiling (or the brochure
+    // DIGITAL_HUMAN is a real remote render (submit, poll, download), and the sibling factory-tour
+    // live implementation was measured end-to-end at 22min46s, so a 30s ceiling (or the brochure
     // pipeline's 8min one) would kill a healthy render and report it as a timeout. See
     // CONTENT_ASSET_FIXED_GENERATION_JOB_TIMEOUT_MS in packages/config for the measurement and for
     // why this is not folded into the brochure pipeline's budget.
@@ -1063,7 +1122,7 @@ export class JobRunner {
 
   private eventInput(
     job: { tenantId: string; id: string; resourceVersion: number; requestId: string; correlationId: string | null },
-    name: 'job.queued' | 'job.running' | 'job.progress' | 'job.succeeded' | 'job.failed',
+    name: 'job.queued' | 'job.running' | 'job.progress' | 'job.succeeded' | 'job.failed' | 'job.blocked',
     publicPayload: Record<string, unknown>,
   ) {
     return {

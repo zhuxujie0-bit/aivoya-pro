@@ -38,7 +38,7 @@ export type DigitalHumanLiveConfig = Readonly<{
     baseUrl: string
     apiKey: string
     voiceId: string
-    avatarImageUrl: typeof HEYGEN_PRESET_AVATAR_IMAGE_URLS[number]
+    avatarImageUrl: string
     cdnAllowedHosts: readonly string[]
   }>
 }>
@@ -94,7 +94,7 @@ export function readDigitalHumanLiveConfig(
       baseUrl: heyGenBaseUrl.replace(/\/+$/u, ''),
       apiKey: heyGenApiKey,
       voiceId,
-      avatarImageUrl: avatarImageUrl as typeof HEYGEN_PRESET_AVATAR_IMAGE_URLS[number],
+      avatarImageUrl,
       cdnAllowedHosts,
     },
   }

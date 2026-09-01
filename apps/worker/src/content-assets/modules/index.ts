@@ -13,7 +13,7 @@ import type {
  * The one place callers (JobRunner materialization, ProductionContentAssetWorkflow job creation)
  * look up a content type's module instead of branching on `generationType` themselves. Every module
  * this registry can return implements ContentAssetModuleDescriptor (types.ts), so a caller never
- * needs to know which of the two shapes (pipeline-backed vs fixture-backed) it got back just to read
+ * needs to know which of the two job shapes (pipeline-backed vs modular-video) it got back to read
  * assetKind/jobType/isFixedFixture/titleFor/changeNote.
  */
 const CONTENT_ASSET_MODULES: Readonly<Record<ContentAssetModuleType, ContentAssetModule>> = {
@@ -33,7 +33,7 @@ export function isFixedContentAssetModuleType(
   return CONTENT_ASSET_MODULES[contentType].jobType === 'content.asset.fixed-generation.v1'
 }
 
-/** Typed narrowing for callers that already know they hold a fixture-backed content type (e.g.
+/** Typed narrowing for callers that already know they hold a modular-video content type (e.g.
  *  FixedContentAssetProcessor, whose input is already validated to FACTORY_TOUR/DIGITAL_HUMAN by
  *  parseFixedGenerationRequestSnapshot) — avoids re-widening back to the full ContentAssetModule
  *  union just to call `.generate()`. */

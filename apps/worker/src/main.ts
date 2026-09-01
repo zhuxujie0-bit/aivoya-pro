@@ -93,8 +93,10 @@ import {
   createAivoStoryboardVideoProvider,
 } from './content-assets/modules/factory-tour/index.js'
 import { createFactoryTourSourceSigner } from './content-assets/modules/factory-tour/source-signer.js'
-import { digitalHumanModule } from './content-assets/modules/digital-human/index.js'
 import { FixedContentAssetProcessor } from './processors/fixed-content-asset.processor.js'
+import { createDigitalHumanModule } from './content-assets/modules/digital-human/index.js'
+import { createDigitalHumanLiveRuntime } from './content-assets/modules/digital-human/live-runtime.js'
+import { createDigitalHumanRecoveryPersistence } from './content-assets/modules/digital-human/recovery.js'
 import { createFindCustomersRuntime } from './processors/find-customers-runtime.js'
 import { ProductParseProcessor } from './processors/product-parse.processor.js'
 import { TextGenerationProcessor } from './processors/text-generation.processor.js'
@@ -272,7 +274,24 @@ await runWorkerStartupBoundary(async () => {
   const contentAssetWorkflow = config.storage.enabled
     ? createContentAssetWorkflowProcessor(config)
     : undefined
-  const fixedContentAsset = config.storage.enabled
+  const digitalHumanRecovery = createDigitalHumanRecoveryPersistence()
+  const digitalHumanRuntime = config.digitalHuman.enabled
+    ? createDigitalHumanLiveRuntime({
+      config: {
+        llm: config.digitalHuman.llm,
+        heyGen: config.digitalHuman.heyGen,
+      },
+      recordSubmitted: digitalHumanRecovery.recordSubmitted,
+      llmTimeoutMs: config.digitalHuman.budgets.llmTimeoutMs,
+      requestTimeoutMs: config.digitalHuman.budgets.requestTimeoutMs,
+      downloadTimeoutMs: config.digitalHuman.budgets.downloadTimeoutMs,
+      downloadMaxBytes: config.digitalHuman.budgets.downloadMaxBytes,
+      downloadMaxRedirects: config.digitalHuman.budgets.downloadMaxRedirects,
+      maxPollAttempts: config.digitalHuman.budgets.maxPollAttempts,
+      pollIntervalMs: config.digitalHuman.budgets.pollIntervalMs,
+    })
+    : undefined
+  const fixedContentAsset = config.storage.enabled && config.reliability.workerRoles.includes('processors')
     ? (() => {
         const factoryTour = createAivoFactoryTourModule({
           provider: createAivoStoryboardVideoProvider({
@@ -288,9 +307,13 @@ await runWorkerStartupBoundary(async () => {
         })
         return new FixedContentAssetProcessor({
           objects: createFixedContentAssetObjectStore(config),
-          moduleFor: (generationType) => generationType === 'FACTORY_TOUR'
-            ? factoryTour
-            : digitalHumanModule,
+          moduleFor: () => factoryTour,
+          ...(digitalHumanRuntime ? {
+            digitalHuman: {
+              module: createDigitalHumanModule(digitalHumanRuntime),
+              recovery: digitalHumanRecovery,
+            },
+          } : {}),
         })
       })()
     : undefined

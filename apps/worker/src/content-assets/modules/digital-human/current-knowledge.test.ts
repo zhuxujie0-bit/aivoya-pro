@@ -4,55 +4,45 @@ import type { withTenantTransaction } from '@aivoya/database'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ContentAssetModuleOutputError } from '../types.js'
-import { loadCurrentDigitalHumanKnowledge } from './current-knowledge.js'
+import { loadFrozenDigitalHumanKnowledge } from './current-knowledge.js'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const productId = '22222222-2222-4222-8222-222222222222'
 
-describe('loadCurrentDigitalHumanKnowledge', () => {
-  it('loads only the current active versions and fixes exact Knowledge provenance', async () => {
+describe('loadFrozenDigitalHumanKnowledge', () => {
+  it('loads the exact accepted Knowledge versions even after a newer current version exists', async () => {
     const tx = {
-      knowledgeEntry: {
-        findMany: vi.fn(async () => [
-          { id: 'entry-b', currentVersionNumber: 2 },
-          { id: 'entry-a', currentVersionNumber: 4 },
-        ]),
-      },
       knowledgeVersion: {
         findMany: vi.fn(async () => [{
-          id: 'version-a4',
+          id: 'version-a3',
           entryId: 'entry-a',
-          versionNumber: 4,
+          versionNumber: 3,
           title: 'Rated input',
           body: 'The documented input is 12 kW.',
           confidence: 93,
           origin: 'AI_EXTRACTED',
           evidence: [{ id: 'evidence-b' }, { id: 'evidence-a' }],
+          entry: { productId, currentVersionNumber: 4 },
         }]),
       },
     }
     const runTransaction: typeof withTenantTransaction = async (_context, callback) =>
       callback(tx as never)
 
-    const result = await loadCurrentDigitalHumanKnowledge({
+    const result = await loadFrozenDigitalHumanKnowledge({
       tenantId,
       productId,
       requestId: 'request-one',
+      knowledgeVersionIds: ['version-a3'],
+      evidenceIds: ['evidence-b', 'evidence-a'],
       runTransaction,
     })
 
-    expect(tx.knowledgeEntry.findMany).toHaveBeenCalledWith({
-      where: { tenantId, productId, status: 'ACTIVE', deletedAt: null },
-      select: { id: true, currentVersionNumber: true },
-      orderBy: { id: 'asc' },
-    })
     expect(tx.knowledgeVersion.findMany).toHaveBeenCalledWith({
       where: {
         tenantId,
-        OR: [
-          { entryId: 'entry-b', versionNumber: 2 },
-          { entryId: 'entry-a', versionNumber: 4 },
-        ],
+        id: { in: ['version-a3'] },
+        entry: { productId },
       },
       select: {
         id: true,
@@ -62,15 +52,18 @@ describe('loadCurrentDigitalHumanKnowledge', () => {
         body: true,
         confidence: true,
         origin: true,
-        evidence: { select: { id: true }, orderBy: { id: 'asc' } },
+        evidence: {
+          where: { id: { in: ['evidence-b', 'evidence-a'] } },
+          select: { id: true },
+          orderBy: { id: 'asc' },
+        },
+        entry: { select: { productId: true } },
       },
-      orderBy: [{ confidence: 'desc' }, { id: 'asc' }],
-      take: 12,
     })
     expect(result).toEqual([{
       entryId: 'entry-a',
-      versionId: 'version-a4',
-      versionNumber: 4,
+      versionId: 'version-a3',
+      versionNumber: 3,
       title: 'Rated input',
       body: 'The documented input is 12 kW.',
       confidence: 93,
@@ -82,18 +75,19 @@ describe('loadCurrentDigitalHumanKnowledge', () => {
     }])
   })
 
-  it('fails closed without current Knowledge and does not issue an empty OR query', async () => {
+  it('fails closed without frozen Knowledge ids and never queries current entries', async () => {
     const tx = {
-      knowledgeEntry: { findMany: vi.fn(async () => []) },
       knowledgeVersion: { findMany: vi.fn() },
     }
     const runTransaction: typeof withTenantTransaction = async (_context, callback) =>
       callback(tx as never)
 
-    await expect(loadCurrentDigitalHumanKnowledge({
+    await expect(loadFrozenDigitalHumanKnowledge({
       tenantId,
       productId,
       requestId: 'request-one',
+      knowledgeVersionIds: [],
+      evidenceIds: [],
       runTransaction,
     })).rejects.toThrowError(expect.objectContaining<Partial<ContentAssetModuleOutputError>>({
       code: 'CONTENT_ASSET_OUTPUT_INCOMPLETE',
@@ -101,21 +95,23 @@ describe('loadCurrentDigitalHumanKnowledge', () => {
     expect(tx.knowledgeVersion.findMany).not.toHaveBeenCalled()
   })
 
-  it('rejects a repository result that is not the entry current version', async () => {
+  it('rejects a missing or cross-product frozen version', async () => {
     const tx = {
-      knowledgeEntry: { findMany: vi.fn(async () => [{ id: 'entry-a', currentVersionNumber: 4 }]) },
       knowledgeVersion: { findMany: vi.fn(async () => [{
         id: 'version-a3', entryId: 'entry-a', versionNumber: 3, title: 'Old', body: 'Old body',
-        confidence: 90, origin: 'MANUAL', evidence: [],
+        confidence: 90, origin: 'HUMAN_REVISED', evidence: [{ id: 'evidence-a' }],
+        entry: { productId: 'different-product' },
       }]) },
     }
     const runTransaction: typeof withTenantTransaction = async (_context, callback) =>
       callback(tx as never)
 
-    await expect(loadCurrentDigitalHumanKnowledge({
+    await expect(loadFrozenDigitalHumanKnowledge({
       tenantId,
       productId,
       requestId: 'request-one',
+      knowledgeVersionIds: ['version-a3'],
+      evidenceIds: ['evidence-a'],
       runTransaction,
     })).rejects.toMatchObject({ code: 'CONTENT_ASSET_OUTPUT_INVALID' })
   })

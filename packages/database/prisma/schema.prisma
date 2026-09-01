@@ -493,6 +493,7 @@ model Tenant {
   contentAssetWorkflowArtifacts ContentAssetWorkflowArtifact[]
   contentAssetWorkflowCheckpoints ContentAssetWorkflowCheckpoint[]
   contentAssetWorkflowArtifactSources ContentAssetWorkflowArtifactSource[]
+  digitalHumanRecoveries DigitalHumanRecovery[]
   leads             Lead[]
   leadImportBatches LeadImportBatch[]
 
@@ -1138,6 +1139,7 @@ model BackgroundJob {
   outboxEvents     OutboxEvent[]
   agentWorkflowExecution AgentWorkflowExecution?
   contentAssetWorkflowRun ContentAssetWorkflowRun?
+  digitalHumanRecoveries DigitalHumanRecovery[]
 
   @@unique([tenantId, type, businessKey])
   @@unique([tenantId, id])
@@ -2286,12 +2288,39 @@ model GenerationRecord {
   backgroundJob         BackgroundJob        @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict)
   inputs                GenerationInput[]
   assetVersion          ContentAssetVersion?
+  digitalHumanRecoveries DigitalHumanRecovery[]
 
   @@unique([tenantId, id])
+  @@unique([tenantId, id, backgroundJobId])
   @@unique([tenantId, backgroundJobId])
   @@unique([tenantId, providerKey, providerOperationId], map: "generation_records_provider_operation_key")
   @@index([tenantId, status, createdAt(sort: Desc)])
   @@map("generation_records")
+}
+
+model DigitalHumanRecovery {
+  id                     String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId               String           @map("tenant_id") @db.Uuid
+  generationRecordId     String           @map("generation_record_id") @db.Uuid
+  backgroundJobId        String           @map("background_job_id") @db.Uuid
+  jobGeneration          Int              @map("job_generation")
+  submittedAttemptNumber Int              @map("submitted_attempt_number")
+  providerId             String           @map("provider_id") @db.VarChar(64)
+  providerOperationId    String           @map("provider_operation_id") @db.VarChar(256)
+  schemaVersion          String           @map("schema_version") @db.VarChar(64)
+  recoveryState          Json             @map("recovery_state")
+  recoveryStateHash      String           @map("recovery_state_hash") @db.Char(64)
+  createdAt              DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant                 Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "digital_human_recoveries_tenant_fkey")
+  generationRecord       GenerationRecord @relation(fields: [tenantId, generationRecordId, backgroundJobId], references: [tenantId, id, backgroundJobId], onDelete: Restrict, map: "digital_human_recoveries_generation_fkey")
+  backgroundJob          BackgroundJob    @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict, map: "digital_human_recoveries_job_fkey")
+
+  @@unique([tenantId, id], map: "digital_human_recoveries_tenant_id_id_key")
+  @@unique([tenantId, generationRecordId, jobGeneration], map: "digital_human_recoveries_generation_key")
+  @@unique([tenantId, backgroundJobId, jobGeneration], map: "digital_human_recoveries_job_key")
+  @@unique([tenantId, providerId, providerOperationId], map: "digital_human_recoveries_provider_operation_key")
+  @@index([tenantId, backgroundJobId, jobGeneration, submittedAttemptNumber], map: "digital_human_recoveries_attempt_idx")
+  @@map("digital_human_recoveries")
 }
 
 model GenerationInput {

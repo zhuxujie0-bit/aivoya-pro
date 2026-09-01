@@ -1,3 +1,9 @@
+import type {
+  DigitalHumanExecutionBinding,
+  DigitalHumanLiveProvenance,
+  DigitalHumanRecoveryState,
+} from '@aivoya/contracts'
+
 /**
  * The four content types a tenant can request today. This is the single vocabulary every module
  * boundary in this directory is keyed on — callers (JobRunner materialization,
@@ -116,17 +122,22 @@ export interface ContentAssetPipelineModule extends ContentAssetModuleDescriptor
 }
 
 // ---------------------------------------------------------------------------------------------
-// FACTORY_TOUR / DIGITAL_HUMAN (fixed-job modules; live and fixture implementations)
+// FACTORY_TOUR / DIGITAL_HUMAN (live modular video generation)
 // ---------------------------------------------------------------------------------------------
 
-/** Raw generated material for either fixed-job implementation. Provider provenance is present only
- *  for the live FACTORY_TOUR module; DIGITAL_HUMAN remains an explicit fixture replay. */
-export type ContentAssetFixedGenerationMaterial = Readonly<{
+export type FixedGenerationFixtureMaterial = Readonly<{
   bytes: Uint8Array
   mimeType: string
   filename: string
-  truthLabel: 'PROVIDER_GENERATED' | 'OFFLINE_FIXTURE' | 'MOCK'
-  provenance?: Readonly<{
+  truthLabel: 'OFFLINE_FIXTURE' | 'MOCK'
+}>
+
+export type FactoryTourLiveGenerationMaterial = Readonly<{
+  bytes: Uint8Array
+  mimeType: string
+  filename: string
+  truthLabel: 'PROVIDER_GENERATED'
+  provenance: Readonly<{
     providerId: 'aivo-public-api'
     operation: 'storyboard'
     operationId: string
@@ -136,13 +147,27 @@ export type ContentAssetFixedGenerationMaterial = Readonly<{
     requestKeyHash: string
     generationParameters: Readonly<{ aspectRatio: '16:9' | '9:16'; duration: 4 | 6 | 8 }>
   }>
-  media?: Readonly<{
+  media: Readonly<{
     durationMs: number
     width: number
     height: number
     codec: string
   }>
 }>
+
+export type DigitalHumanLiveGenerationMaterial = Readonly<{
+  bytes: Uint8Array
+  mimeType: 'video/mp4'
+  filename: string
+  truthLabel: 'PROVIDER_GENERATED'
+  videoId: string
+  provenance: DigitalHumanLiveProvenance
+}>
+
+export type ContentAssetFixedGenerationMaterial =
+  | FixedGenerationFixtureMaterial
+  | FactoryTourLiveGenerationMaterial
+  | DigitalHumanLiveGenerationMaterial
 
 export type FixedGenerationSourceFile = Readonly<{
   id: string
@@ -158,7 +183,7 @@ export type FixedGenerationProviderOperationCheckpoint = Readonly<{
   profileVersion: string
 }>
 
-export type ContentAssetFixedGenerationInput = Readonly<{
+export type FactoryTourFixedGenerationInput = Readonly<{
   tenantId: string
   productId: string
   jobId: string
@@ -172,29 +197,43 @@ export type ContentAssetFixedGenerationInput = Readonly<{
   signal: AbortSignal
 }>
 
-export interface ContentAssetFixedModule extends ContentAssetModuleDescriptor {
+export type DigitalHumanFixedGenerationInput = Readonly<{
+  tenantId: string
+  productId: string
+  requestId: string
+  signal: AbortSignal
+  executionBinding: DigitalHumanExecutionBinding
+  attemptNumber: number
+  knowledgeVersionIds: readonly string[]
+  evidenceIds: readonly string[]
+  resume?: DigitalHumanRecoveryState
+}>
+
+export type ContentAssetFixedGenerationInput =
+  | FactoryTourFixedGenerationInput
+  | DigitalHumanFixedGenerationInput
+
+export interface ContentAssetFixedModule<
+  Input extends ContentAssetFixedGenerationInput = ContentAssetFixedGenerationInput,
+  Output extends ContentAssetFixedGenerationMaterial = ContentAssetFixedGenerationMaterial,
+> extends ContentAssetModuleDescriptor {
   readonly contentType: 'FACTORY_TOUR' | 'DIGITAL_HUMAN'
   readonly jobType: 'content.asset.fixed-generation.v1'
-  /** Object-storage artifact key this module's bytes are written under (see FixedContentAssetProcessor). */
+  /** Object-storage artifact-key namespace this module's bytes are written under. */
   readonly artifactKey: string
   /**
-   * Produces this module's material. `productId` is accepted for interface parity with a future
-   * real, per-product generation implementation but is intentionally unused today — see
-   * `isFixedFixture` above and the module implementations, which return the same committed fixture
-   * regardless of input.
+   * Produces provider-grounded video material. Each module receives only its own frozen input shape.
    *
    * The awaitable shape is what the boundary has to be: a real implementation of either module is a
    * long remote render (submit a job, poll for minutes, download the result). `signal` is how the
    * caller cancels that poll — it is aborted when the job times out (see JobRunner.timeoutMsFor,
    * which gives this job type the content-asset budget rather than the 30s default) or the worker
    * shuts down; an implementation that polls must honor it rather than leaking a request past its
-   * own job's death. The synchronous arm of the union exists for replay-style modules that only
-   * hand back committed bytes (see createDigitalHumanModule) — the caller always awaits, so a sync
-   * implementation costs nothing and doesn't have to wrap itself in an async shell.
+   * own job's death.
    */
   generate(
-    input: ContentAssetFixedGenerationInput,
-  ): ContentAssetFixedGenerationMaterial | Promise<ContentAssetFixedGenerationMaterial>
+    input: Input,
+  ): Output | Promise<Output>
 }
 
 export type ContentAssetModule = ContentAssetPipelineModule | ContentAssetFixedModule

@@ -128,7 +128,10 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
             deletedAt: null,
           },
           ...(automatic ? { orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }] } : {}),
-          select: { id: true, uploadId: true, sha256: true, mimeType: true },
+          select: {
+            id: true, uploadId: true, objectKey: true, originalName: true,
+            mimeType: true, size: true, sha256: true, kind: true,
+          },
         })
         if (files.length === 0 || (!automatic && files.length !== requestedSourceFileIds.length)) {
           throw new ContentAssetWorkflowError('CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE', 400)
@@ -137,6 +140,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
         const fileById = new Map(files.map((file) => [file.id, file]))
         const orderedFiles = sourceFileIds.map((fileId) => fileById.get(fileId)!)
         const resolvedInput = { ...input, sourceFileIds }
+        const sourceFiles = orderedFiles.map(toFrozenProductFile)
         const sourceUploadIds = orderedFiles
           .filter(({ mimeType }) => mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp')
           .map(({ uploadId }) => uploadId)
@@ -212,7 +216,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
               sourceSelection: automatic ? 'AUTO_ALL_PARSED' : 'EXPLICIT',
               resolvedSourceCount: sourceFileIds.length,
               request: resolvedInput,
-              sourceFiles: orderedFiles.map(({ id, sha256, mimeType }) => ({ id, sha256, mimeType })),
+              sourceFiles,
               knowledgeVersionIds,
               evidenceIds,
               truthLabel: 'UNVERIFIED',
@@ -243,7 +247,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
    * FACTORY_TOUR / DIGITAL_HUMAN go through the dedicated content.asset.fixed-generation.v1 job
    * type instead of the brochure pipeline: same Product/ProductFile/grounded-KnowledgeVersion
    * validation and requestSnapshot freezing as PRODUCT_MANUAL/POSTER. FACTORY_TOUR resolves exactly
-   * two supported images for Aivo while DIGITAL_HUMAN keeps its image-optional offline path. Neither
+   * two supported images for Aivo while DIGITAL_HUMAN keeps its image-optional HeyGen path. Neither
    * uses ContentAssetWorkflowStore.createOrReplay (that store is brochure-specific and requires a
    * ContentAssetWorkflowRun plus brochure checkpoints). The
    * BackgroundJob + outbox/event rows are written directly, mirroring exactly what
@@ -305,13 +309,19 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
         deletedAt: null,
       },
       ...(automatic ? { orderBy: [{ createdAt: 'asc' as const }, { id: 'asc' as const }] } : {}),
-      select: { id: true, sha256: true, mimeType: true },
+      select: {
+        id: true, uploadId: true, objectKey: true, originalName: true,
+        mimeType: true, size: true, sha256: true, kind: true,
+      },
     })
     if (files.length === 0 || (!automatic && files.length !== requestedSourceFileIds.length)) {
       throw new ContentAssetWorkflowError('CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE', 400)
     }
+    if (automatic && input.generationType === 'DIGITAL_HUMAN' && files.length > 128) {
+      throw new ContentAssetWorkflowError('CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE', 400)
+    }
     const automaticallyEligibleFiles = automatic && input.generationType === 'FACTORY_TOUR'
-      ? files.filter(({ mimeType }) => isAivoInputImage(mimeType))
+      ? files.filter(({ mimeType }) => isAivoInputImage(mimeType)).slice(0, 2)
       : files
     const sourceFileIds = automatic ? automaticallyEligibleFiles.map(({ id }) => id) : requestedSourceFileIds
     const fileById = new Map(files.map((file) => [file.id, file]))
@@ -352,8 +362,8 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
       throw new ContentAssetWorkflowError('CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED', 400)
     }
 
-    const truthLabel = input.generationType === 'FACTORY_TOUR' ? 'PROVIDER_GENERATED' : 'OFFLINE_FIXTURE'
-    const sourceFiles = orderedFiles.map(({ id, sha256, mimeType }) => ({ id, sha256, mimeType }))
+    const truthLabel = input.generationType === 'FACTORY_TOUR' ? 'PROVIDER_GENERATED' : 'UNVERIFIED'
+    const sourceFiles = orderedFiles.map(toFrozenProductFile)
     const inputFingerprint = input.generationType === 'FACTORY_TOUR'
       ? canonicalValueHash({
           schemaVersion: 'fixed-content-asset-input/2',
@@ -368,6 +378,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
           request: resolvedInput,
           sourceFiles,
           knowledgeVersionIds,
+          truthLabel,
         })
     if (existing) {
       if (!existing.generationRecord || existing.generationRecord.requestHash !== inputFingerprint) {
@@ -399,7 +410,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
       promptTemplateKey: `content-asset/${input.generationType.toLowerCase()}`,
       promptTemplateVersion: input.generationType === 'FACTORY_TOUR'
         ? FACTORY_TOUR_AIVO_PROFILE_VERSION
-        : 'fixed-generation/1',
+        : 'live-generation/1',
       requestHash: inputFingerprint,
       requestSnapshot: {
         schemaVersion: 'content-asset-generation-request/1',
@@ -601,6 +612,37 @@ function automaticRequestMatchesSnapshot(
     ...(input.parameters ? { parameters: input.parameters } : {}),
   }
   return canonicalValueHash(parsedStoredIntent.data) === canonicalValueHash(currentIntent)
+}
+
+function toFrozenProductFile(file: Readonly<{
+  id: string
+  uploadId: string
+  objectKey: string
+  originalName: string
+  mimeType: string
+  size: bigint
+  sha256: string
+  kind: string
+}>): Readonly<{
+  id: string
+  uploadId: string
+  objectKey: string
+  originalName: string
+  mimeType: string
+  size: string
+  sha256: string
+  kind: string
+}> {
+  return {
+    id: file.id,
+    uploadId: file.uploadId,
+    objectKey: file.objectKey,
+    originalName: file.originalName,
+    mimeType: file.mimeType,
+    size: String(file.size),
+    sha256: file.sha256,
+    kind: file.kind,
+  }
 }
 
 function toBackendJob(view: ContentAssetWorkflowInternalJobView): ContentAssetWorkflowBackendJob {

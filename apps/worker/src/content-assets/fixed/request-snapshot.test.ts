@@ -11,19 +11,20 @@ describe('parseFixedGenerationRequestSnapshot', () => {
       request: { productId, sourceFileIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'], generationType: 'FACTORY_TOUR' },
       sourceFiles: [{
         id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-        sha256: 'a'.repeat(64),
-        mimeType: 'image/png',
+        uploadId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        objectKey: 'products/image.png', originalName: 'image.png',
+        mimeType: 'image/png', size: '1024', sha256: 'a'.repeat(64), kind: 'IMAGE',
       }],
       knowledgeVersionIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
-      evidenceIds: [],
+      evidenceIds: ['dddddddd-dddd-4ddd-8ddd-dddddddddddd'],
       truthLabel: 'PROVIDER_GENERATED',
     })
 
-    expect(parsed).toEqual({
-      productId,
+    expect(parsed).toMatchObject({
+      productId, generationType: 'FACTORY_TOUR', truthLabel: 'PROVIDER_GENERATED',
       sourceFileIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
-      generationType: 'FACTORY_TOUR',
-      truthLabel: 'PROVIDER_GENERATED',
+      knowledgeVersionIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
+      evidenceIds: ['dddddddd-dddd-4ddd-8ddd-dddddddddddd'],
     })
   })
 
@@ -39,6 +40,53 @@ describe('parseFixedGenerationRequestSnapshot', () => {
       request: { productId, generationType: 'DIGITAL_HUMAN' },
       truthLabel: 'LIVE',
     })).toThrow(FixedGenerationSnapshotError)
+  })
+
+  it('accepts only UNVERIFIED for DIGITAL_HUMAN and rejects the retired fixture path', () => {
+    const base = {
+      schemaVersion: 'content-asset-generation-request/1',
+      request: {
+        productId,
+        sourceFileIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
+        generationType: 'DIGITAL_HUMAN',
+      },
+      sourceFiles: [{
+        id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        uploadId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        objectKey: 'products/manual.pdf', originalName: 'manual.pdf',
+        mimeType: 'application/pdf', size: '1024', sha256: 'a'.repeat(64), kind: 'DOCUMENT',
+      }],
+      knowledgeVersionIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
+      evidenceIds: ['dddddddd-dddd-4ddd-8ddd-dddddddddddd'],
+    }
+
+    expect(parseFixedGenerationRequestSnapshot({ ...base, truthLabel: 'UNVERIFIED' }))
+      .toMatchObject({ generationType: 'DIGITAL_HUMAN', truthLabel: 'UNVERIFIED' })
+    expect(() => parseFixedGenerationRequestSnapshot({ ...base, truthLabel: 'OFFLINE_FIXTURE' }))
+      .toThrow(FixedGenerationSnapshotError)
+  })
+
+  it('accepts every frozen AUTO DIGITAL_HUMAN source up to the internal 128-file bound', () => {
+    const sourceFiles = Array.from({ length: 3 }, (_, index) => ({
+      id: `${index + 1}0000000-0000-4000-8000-000000000001`,
+      uploadId: `${index + 4}0000000-0000-4000-8000-000000000001`,
+      objectKey: `products/source-${index + 1}.pdf`,
+      originalName: `source-${index + 1}.pdf`,
+      mimeType: 'application/pdf',
+      size: '1024',
+      sha256: String(index + 1).repeat(64),
+      kind: 'DOCUMENT',
+    }))
+    const sourceFileIds = sourceFiles.map(({ id }) => id)
+
+    expect(parseFixedGenerationRequestSnapshot({
+      schemaVersion: 'content-asset-generation-request/1',
+      request: { productId, sourceFileIds, generationType: 'DIGITAL_HUMAN' },
+      sourceFiles,
+      knowledgeVersionIds: ['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
+      evidenceIds: ['dddddddd-dddd-4ddd-8ddd-dddddddddddd'],
+      truthLabel: 'UNVERIFIED',
+    }).sourceFileIds).toEqual(sourceFileIds)
   })
 
   it('rejects a malformed snapshot shape', () => {

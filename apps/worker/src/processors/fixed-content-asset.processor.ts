@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 
-import { FIXED_CONTENT_ASSET_JOB_TYPE, fixedContentAssetJobInputSchema } from '@aivoya/contracts'
+import {
+  FIXED_CONTENT_ASSET_JOB_TYPE,
+  fixedContentAssetJobInputSchema,
+  fixedContentAssetJobResultSchema,
+} from '@aivoya/contracts'
+import type { DigitalHumanRecoveryState } from '@aivoya/contracts'
 import { withTenantTransaction } from '@aivoya/database'
 
 import {
@@ -15,9 +20,17 @@ import { AivoStoryboardVideoProviderError } from '../content-assets/modules/fact
 import {
   getFixedContentAssetModule,
   type ContentAssetFixedModule,
+  type DigitalHumanFixedGenerationInput,
+  type DigitalHumanLiveGenerationMaterial,
+  type FactoryTourFixedGenerationInput,
+  type FactoryTourLiveGenerationMaterial,
   type FixedGenerationProviderOperationCheckpoint,
 } from '../content-assets/modules/index.js'
-import { JobExecutionError } from './job-errors.js'
+import { DigitalHumanModuleConfigurationError } from '../content-assets/modules/digital-human/index.js'
+import { HeyGenV3ProviderError } from '../content-assets/modules/digital-human/heygen-v3.js'
+import { DigitalHumanLiveGenerationError } from '../content-assets/modules/digital-human/live-core.js'
+import { DigitalHumanRecoveryPersistenceError } from '../content-assets/modules/digital-human/recovery.js'
+import { JobBlockedError, JobExecutionError } from './job-errors.js'
 import type { FixedContentAssetJobProcessorResult, JobProcessor, ProcessorContext } from './job-processor.js'
 
 const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
@@ -26,18 +39,30 @@ type TransactionRunner = typeof withTenantTransaction
 
 export type FixedContentAssetProcessorDependencies = Readonly<{
   objects: FixedContentAssetObjectStorePort
-  moduleFor?: (generationType: 'FACTORY_TOUR' | 'DIGITAL_HUMAN') => ContentAssetFixedModule
+  moduleFor?: (generationType: 'FACTORY_TOUR') => ContentAssetFixedModule<
+    FactoryTourFixedGenerationInput,
+    FactoryTourLiveGenerationMaterial
+  >
+  digitalHuman?: Readonly<{
+    module: ContentAssetFixedModule<DigitalHumanFixedGenerationInput, DigitalHumanLiveGenerationMaterial>
+    recovery: Readonly<{
+      load(input: Readonly<{
+        tenantId: string
+        generationRecordId: string
+        backgroundJobId: string
+        jobGeneration: number
+      }>): Promise<DigitalHumanRecoveryState | null>
+    }>
+  }>
   /** Injectable for unit tests (mirrors TextGenerationProcessorDependencies.runTransaction); defaults to the real withTenantTransaction. */
   runTransaction?: TransactionRunner
 }>
 
 /**
- * Processor for content.asset.fixed-generation.v1 (FACTORY_TOUR / DIGITAL_HUMAN). Module dispatch
- * is explicit: production FACTORY_TOUR uses the injected live Aivo module, while DIGITAL_HUMAN
- * keeps replaying the accepted build-v2 cut. After writing the bytes to object storage, this reads
- * them back and verifies sha256 +
- * byte length before returning, so a corrupted/partial write fails the job instead of producing a
- * result JobRunner would go on to materialize as a ContentAsset.
+ * Modular processor for FACTORY_TOUR and DIGITAL_HUMAN. FACTORY_TOUR uses the injected Aivo module;
+ * DIGITAL_HUMAN uses the injected HeyGen runtime. Neither live route has a local output fallback.
+ * Both paths write to object storage, read back, and verify sha256 + byte length before returning a
+ * result JobRunner can materialize as a canonical ContentAsset.
  */
 export class FixedContentAssetProcessor implements JobProcessor {
   private readonly runTransaction: TransactionRunner
@@ -45,7 +70,10 @@ export class FixedContentAssetProcessor implements JobProcessor {
 
   constructor(private readonly deps: FixedContentAssetProcessorDependencies) {
     this.runTransaction = deps.runTransaction ?? withTenantTransaction
-    this.moduleFor = deps.moduleFor ?? getFixedContentAssetModule
+    this.moduleFor = deps.moduleFor ?? (() => getFixedContentAssetModule('FACTORY_TOUR') as ContentAssetFixedModule<
+      FactoryTourFixedGenerationInput,
+      FactoryTourLiveGenerationMaterial
+    >)
   }
 
   async execute(input: unknown, context: ProcessorContext): Promise<FixedContentAssetJobProcessorResult> {
@@ -69,6 +97,11 @@ export class FixedContentAssetProcessor implements JobProcessor {
           providerRequestFingerprint: true,
           providerRequestKeyHash: true,
           providerProfileVersion: true,
+          backgroundJob: { select: { requestId: true } },
+          inputs: {
+            select: { knowledgeVersionId: true, ordinal: true },
+            orderBy: { ordinal: 'asc' },
+          },
         },
       }),
     )
@@ -84,14 +117,87 @@ export class FixedContentAssetProcessor implements JobProcessor {
       }
       throw error
     }
+    if (generation.inputs.length !== request.knowledgeVersionIds.length
+      || generation.inputs.some((input, ordinal) =>
+        input.ordinal !== ordinal
+        || input.knowledgeVersionId !== request.knowledgeVersionIds[ordinal])) {
+      throw new JobExecutionError(
+        'CONTENT_ASSET_GENERATION_STATE_INVALID',
+        'CONTENT_ASSET_GENERATION_STATE_INVALID',
+        false,
+      )
+    }
 
-    let orderedFiles: readonly Readonly<{ id: string; objectKey: string; mimeType: string; sha256: string }>[] = []
-    let operationCheckpoint: FixedGenerationProviderOperationCheckpoint | null = null
-    if (request.generationType === 'FACTORY_TOUR') {
-      if (!(generation.startedAt instanceof Date) || Number.isNaN(generation.startedAt.getTime())) {
+    const executionBinding = {
+      jobId: context.jobId,
+      generationRecordId: generation.id,
+      generation: context.generation,
+    }
+    const commonGenerationInput = {
+      tenantId: context.tenantId,
+      productId: request.productId,
+      requestId: generation.backgroundJob.requestId,
+      signal: context.signal,
+      executionBinding,
+      attemptNumber: context.attemptNumber,
+      knowledgeVersionIds: request.knowledgeVersionIds,
+      evidenceIds: request.evidenceIds,
+    }
+
+    let output: FactoryTourLiveGenerationMaterial | DigitalHumanLiveGenerationMaterial
+    let digitalOutput: DigitalHumanLiveGenerationMaterial | undefined
+    let factoryOutput: FactoryTourLiveGenerationMaterial | undefined
+    let artifactKey: string
+    if (request.generationType === 'DIGITAL_HUMAN') {
+      if (!this.deps.digitalHuman) {
+        throw new JobExecutionError('DIGITAL_HUMAN_CONFIG_MISSING', 'DIGITAL_HUMAN_CONFIG_MISSING', false)
+      }
+      const module = this.deps.digitalHuman.module
+      if (module.contentType !== 'DIGITAL_HUMAN' || module.isFixedFixture) {
+        throw new JobExecutionError('CONTENT_ASSET_OUTPUT_INVALID', 'CONTENT_ASSET_OUTPUT_INVALID', false)
+      }
+      let resume: DigitalHumanRecoveryState | null
+      try {
+        resume = await this.deps.digitalHuman.recovery.load({
+          tenantId: context.tenantId,
+          generationRecordId: generation.id,
+          backgroundJobId: context.jobId,
+          jobGeneration: context.generation,
+        })
+      } catch (error) {
+        if (error instanceof DigitalHumanRecoveryPersistenceError) {
+          throw new JobExecutionError(error.code, error.code, false)
+        }
         throw new JobExecutionError(
-          'CONTENT_ASSET_GENERATION_STATE_INVALID',
-          'CONTENT_ASSET_GENERATION_STATE_INVALID',
+          'DIGITAL_HUMAN_RECOVERY_LOAD_FAILED',
+          'DIGITAL_HUMAN_RECOVERY_LOAD_FAILED',
+          true,
+        )
+      }
+      try {
+        digitalOutput = await module.generate({
+          ...commonGenerationInput,
+          ...(resume === null ? {} : { resume }),
+        })
+      } catch (error) {
+        throw mapDigitalHumanGenerationError(error, context.jobId)
+      }
+      if (digitalOutput.truthLabel !== 'PROVIDER_GENERATED') {
+        throw new JobExecutionError('CONTENT_ASSET_OUTPUT_INVALID', 'CONTENT_ASSET_OUTPUT_INVALID', false)
+      }
+      if (!/^[A-Za-z0-9_-]{1,256}$/u.test(digitalOutput.videoId)) {
+        throw new JobExecutionError('CONTENT_ASSET_OUTPUT_INVALID', 'CONTENT_ASSET_OUTPUT_INVALID', false)
+      }
+      output = digitalOutput
+      artifactKey = `${module.artifactKey}/${generation.id}/generation-${context.generation}/${digitalOutput.videoId}.mp4`
+    } else {
+      if (!(generation.startedAt instanceof Date) || Number.isNaN(generation.startedAt.getTime())
+        || request.truthLabel !== 'PROVIDER_GENERATED'
+        || generation.providerKey !== 'aivo-public-api'
+        || generation.model !== 'factory-tour-aivo-storyboard/1') {
+        throw new JobExecutionError(
+          'CONTENT_ASSET_PROVIDER_OPERATION_INVALID',
+          'CONTENT_ASSET_PROVIDER_OPERATION_INVALID',
           false,
         )
       }
@@ -116,51 +222,48 @@ export class FixedContentAssetProcessor implements JobProcessor {
         )
       }
       const fileById = new Map(files.map((file) => [file.id, file]))
-      orderedFiles = request.sourceFileIds.map((fileId) => fileById.get(fileId)!)
-      operationCheckpoint = parseOperationCheckpoint(generation)
-      if (request.truthLabel !== 'PROVIDER_GENERATED'
-        || generation.providerKey !== 'aivo-public-api'
-        || generation.model !== 'factory-tour-aivo-storyboard/1') {
+      const orderedFiles = request.sourceFileIds.map((fileId) => fileById.get(fileId)!)
+      if (orderedFiles.some((file, index) => {
+        const frozen = request.sourceFiles[index]!
+        return file.objectKey !== frozen.objectKey
+          || file.mimeType !== frozen.mimeType
+          || file.sha256 !== frozen.sha256
+      })) {
         throw new JobExecutionError(
-          'CONTENT_ASSET_PROVIDER_OPERATION_INVALID',
-          'CONTENT_ASSET_PROVIDER_OPERATION_INVALID',
+          'CONTENT_ASSET_GENERATION_STATE_INVALID',
+          'CONTENT_ASSET_GENERATION_STATE_INVALID',
           false,
         )
       }
-    }
-
-    const module = this.moduleFor(request.generationType)
-    let output
-    try {
-      output = await module.generate({
-        tenantId: context.tenantId,
-        productId: request.productId,
-        jobId: context.jobId,
-        generationRecordId: generation.id,
-        sourceSigningDate: generation.startedAt ?? new Date(0),
-        sourceFiles: orderedFiles,
-        operationCheckpoint,
-        persistProviderOperation: (checkpoint) => request.generationType === 'FACTORY_TOUR'
-          ? this.persistProviderOperation(context.tenantId, generation.id, checkpoint)
-          : Promise.reject(new JobExecutionError(
-            'CONTENT_ASSET_PROVIDER_OPERATION_INVALID',
-            'CONTENT_ASSET_PROVIDER_OPERATION_INVALID',
-            false,
-          )),
-        signal: context.signal,
-      })
-    } catch (error) {
-      if (error instanceof AivoStoryboardVideoProviderError || error instanceof AivoFactoryTourModuleError) {
-        throw new JobExecutionError(error.code, error.code, error.retryable)
+      const module = this.moduleFor('FACTORY_TOUR')
+      if (module.contentType !== 'FACTORY_TOUR' || module.isFixedFixture) {
+        throw new JobExecutionError('CONTENT_ASSET_OUTPUT_INVALID', 'CONTENT_ASSET_OUTPUT_INVALID', false)
       }
-      throw error
+      try {
+        factoryOutput = await module.generate({
+          tenantId: context.tenantId,
+          productId: request.productId,
+          jobId: context.jobId,
+          generationRecordId: generation.id,
+          sourceSigningDate: generation.startedAt,
+          sourceFiles: orderedFiles,
+          operationCheckpoint: parseOperationCheckpoint(generation),
+          persistProviderOperation: (checkpoint) =>
+            this.persistProviderOperation(context.tenantId, generation.id, checkpoint),
+          signal: context.signal,
+        })
+      } catch (error) {
+        if (error instanceof AivoStoryboardVideoProviderError || error instanceof AivoFactoryTourModuleError) {
+          throw new JobExecutionError(error.code, error.code, error.retryable)
+        }
+        throw error
+      }
+      if (factoryOutput.truthLabel !== 'PROVIDER_GENERATED') {
+        throw new JobExecutionError('CONTENT_ASSET_OUTPUT_INVALID', 'CONTENT_ASSET_OUTPUT_INVALID', false)
+      }
+      output = factoryOutput
+      artifactKey = module.artifactKey
     }
-    if (output.truthLabel !== request.truthLabel
-      || (request.generationType === 'FACTORY_TOUR') !== (output.provenance !== undefined)
-      || (request.generationType === 'FACTORY_TOUR') !== (output.media !== undefined)) {
-      throw new JobExecutionError('CONTENT_ASSET_OUTPUT_INVALID', 'CONTENT_ASSET_OUTPUT_INVALID', false)
-    }
-    const artifactKey = module.artifactKey
 
     const written = await this.deps.objects.put({
       tenantId: context.tenantId,
@@ -184,21 +287,34 @@ export class FixedContentAssetProcessor implements JobProcessor {
       )
     }
 
-    return {
-      type: FIXED_CONTENT_ASSET_JOB_TYPE,
-      payload: {
+    const payload = fixedContentAssetJobResultSchema.parse(
+      digitalOutput ? {
         generationRecordId: parsedInput.generationRecordId,
-        generationType: request.generationType,
-        truthLabel: output.truthLabel,
+        generationType: 'DIGITAL_HUMAN',
+        truthLabel: digitalOutput.truthLabel,
         objectKey: written.objectKey,
-        mimeType: output.mimeType,
+        storageProvider: written.storageProvider,
+        mimeType: digitalOutput.mimeType,
         sha256: expectedSha256,
         byteSize: String(output.bytes.byteLength),
-        filename: output.filename,
-        ...(output.provenance ? { provenance: output.provenance } : {}),
-        ...(output.media ? { media: output.media } : {}),
+        filename: digitalOutput.filename,
+        videoId: digitalOutput.videoId,
+        executionBinding,
+        provenance: digitalOutput.provenance,
+      } : {
+        generationRecordId: parsedInput.generationRecordId,
+        generationType: request.generationType,
+        truthLabel: factoryOutput!.truthLabel,
+        objectKey: written.objectKey,
+        mimeType: factoryOutput!.mimeType,
+        sha256: expectedSha256,
+        byteSize: String(output.bytes.byteLength),
+        filename: factoryOutput!.filename,
+        provenance: factoryOutput!.provenance,
+        media: factoryOutput!.media,
       },
-    }
+    )
+    return { type: FIXED_CONTENT_ASSET_JOB_TYPE, payload }
   }
 
   private async persistProviderOperation(
@@ -283,4 +399,35 @@ function sameOperationCheckpoint(
     && left.requestFingerprint === right.requestFingerprint
     && left.requestKeyHash === right.requestKeyHash
     && left.profileVersion === right.profileVersion
+}
+
+function mapDigitalHumanGenerationError(error: unknown, jobId: string): Error {
+  if (error instanceof HeyGenV3ProviderError && error.code === 'HEYGEN_SUBMISSION_UNKNOWN') {
+    return new JobBlockedError(error.code, safeDigitalHumanIdentity(error.code, jobId, error.videoId))
+  }
+  if (error instanceof DigitalHumanLiveGenerationError) {
+    if (error.code === 'DIGITAL_HUMAN_RECOVERY_RECORD_FAILED') {
+      return new JobBlockedError(error.code, safeDigitalHumanIdentity(error.code, jobId, error.videoId))
+    }
+    return new JobExecutionError(
+      error.code,
+      safeDigitalHumanIdentity(error.code, jobId, error.videoId),
+      error.retryable,
+    )
+  }
+  if (error instanceof DigitalHumanModuleConfigurationError) {
+    return new JobExecutionError(error.code, error.code, false)
+  }
+  if (error instanceof HeyGenV3ProviderError) {
+    return new JobExecutionError(
+      error.code,
+      safeDigitalHumanIdentity(error.code, jobId, error.videoId),
+      error.retryable,
+    )
+  }
+  return error instanceof Error ? error : new Error('DIGITAL_HUMAN_GENERATION_FAILED')
+}
+
+function safeDigitalHumanIdentity(code: string, jobId: string, videoId?: string): string {
+  return `${code} job_id=${jobId}${videoId ? ` video_id=${videoId}` : ''}`
 }

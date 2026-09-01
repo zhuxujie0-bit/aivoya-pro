@@ -18,6 +18,8 @@ const tenantId = '11111111-1111-4111-8111-111111111111'
 const productId = '22222222-2222-4222-8222-222222222222'
 const avatarImageUrl = 'https://assets.example/avatar.png'
 const videoId = 'video-123'
+const jobId = '33333333-3333-4333-8333-333333333333'
+const generationRecordId = '44444444-4444-4444-8444-444444444444'
 
 const knowledge: readonly DigitalHumanKnowledgePoint[] = [{
   entryId: 'entry-one', versionId: 'version-one', versionNumber: 3,
@@ -37,6 +39,7 @@ const script: GroundedDigitalHumanScript = {
   sentences: [{
     text: 'Grounded script text.', knowledgeVersionIds: ['version-one'],
     supportingSpan: 'Grounded script text.',
+    supportingSpanSha256: createHash('sha256').update('Grounded script text.').digest('hex'),
   }],
 }
 
@@ -104,18 +107,35 @@ const generationInput = {
   tenantId,
   productId,
   requestId: 'request-one',
-  executionBinding: { jobId: 'job-one', generation: 3 },
+  executionBinding: { jobId, generationRecordId, generation: 3 },
+  attemptNumber: 1,
+  knowledgeVersionIds: ['version-one'],
+  evidenceIds: ['evidence-one'],
   signal: new AbortController().signal,
   voiceId: 'voice-01',
   avatarImageUrl,
 } as const
 
 describe('generateDigitalHumanLiveVideo', () => {
+  it('refuses an invalid attempt or empty frozen input fence before any provider call', async () => {
+    const harness = dependencies(['completed'])
+
+    await expect(generateDigitalHumanLiveVideo({
+      ...generationInput, attemptNumber: 0, knowledgeVersionIds: [], evidenceIds: [],
+    }, harness.deps)).rejects.toThrow('generation input fence is invalid')
+    expect(harness.loadKnowledge).not.toHaveBeenCalled()
+    expect(harness.submitVideo).not.toHaveBeenCalled()
+  })
+
   it('submits one v3 render and returns exact provider/model/profile/Knowledge/script provenance', async () => {
     const harness = dependencies(['in_progress', 'completed'])
 
     const output = await generateDigitalHumanLiveVideo(generationInput, harness.deps)
 
+    expect(harness.loadKnowledge).toHaveBeenCalledWith({
+      tenantId, productId, requestId: 'request-one',
+      knowledgeVersionIds: ['version-one'], evidenceIds: ['evidence-one'],
+    })
     expect(harness.synthesizeSpeech).toHaveBeenCalledOnce()
     expect(harness.synthesizeSpeech).toHaveBeenCalledWith({
       text: script.text, voiceId: 'voice-01', signal: generationInput.signal,
@@ -130,6 +150,7 @@ describe('generateDigitalHumanLiveVideo', () => {
     expect(harness.recordSubmitted).toHaveBeenCalledOnce()
     expect(harness.recordSubmitted).toHaveBeenCalledWith(expect.objectContaining({
       executionBinding: generationInput.executionBinding,
+      submittedAttemptNumber: 1,
     }))
     expect(harness.recordSubmitted.mock.calls[0]?.[0]?.executionBinding)
       .toBe(generationInput.executionBinding)
@@ -169,6 +190,7 @@ describe('generateDigitalHumanLiveVideo', () => {
 
     const output = await generateDigitalHumanLiveVideo({
       ...generationInput,
+      attemptNumber: 2,
       resume: recovery,
     }, resumed.deps)
 
@@ -206,14 +228,14 @@ describe('generateDigitalHumanLiveVideo', () => {
   it('refuses recovery bound to a different stable job generation', async () => {
     const first = dependencies(['completed'])
     await generateDigitalHumanLiveVideo({
-      ...generationInput, executionBinding: { jobId: 'job-one', generation: 3 },
+      ...generationInput, executionBinding: { jobId, generationRecordId, generation: 3 },
     }, first.deps)
     const recovery = first.recordSubmitted.mock.calls[0]?.[0]
     const resumed = dependencies(['completed'])
 
     await expect(generateDigitalHumanLiveVideo({
       ...generationInput,
-      executionBinding: { jobId: 'job-one', generation: 4 },
+      executionBinding: { jobId, generationRecordId, generation: 4 },
       resume: recovery,
     }, resumed.deps)).rejects.toMatchObject({ code: 'DIGITAL_HUMAN_RECOVERY_INVALID', videoId })
     expect(resumed.getVideoStatus).not.toHaveBeenCalled()
@@ -289,7 +311,7 @@ describe('generateDigitalHumanLiveVideo', () => {
       thrown = error
     }
     expect(thrown).toMatchObject({
-      code: 'DIGITAL_HUMAN_RECOVERY_RECORD_FAILED', videoId, retryable: true,
+      code: 'DIGITAL_HUMAN_RECOVERY_RECORD_FAILED', videoId, retryable: false,
       recovery: {
         schemaVersion: 'digital-human-recovery/1', tenantId, productId,
         requestId: 'request-one', videoId,

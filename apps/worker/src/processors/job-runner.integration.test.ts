@@ -4,7 +4,7 @@ import { LlmProviderError, type LlmProvider, type ObjectStorageProvider } from '
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DocumentExtractorRegistry } from '../extractors/extractor-registry.js'
 import type { ProcessorContext } from './job-processor.js'
-import { JobExecutionError } from './job-errors.js'
+import { JobBlockedError, JobExecutionError } from './job-errors.js'
 import { JobRunner } from './job-runner.js'
 import { ProductParseProcessor } from './product-parse.processor.js'
 import { createWorkerIntegrationFixture, type WorkerIntegrationFixture } from '../testing/worker-integration-fixture.js'
@@ -678,6 +678,32 @@ describe('JobRunner', () => {
     await expect(fixture.runner.run(fixture.bullJob(job, 0) as never)).rejects.toThrow(/PROVIDER_TRANSIENT/)
     await expect(fixture.readJob(job)).resolves.toMatchObject({ status: 'QUEUED', attemptCount: 1 })
     await expect(fixture.readTestJobQuota()).resolves.toEqual({ used: 0n, reserved: 1n })
+  })
+
+  it('settles uncertain paid submission as BLOCKED with no automatic retry or dead letter', async () => {
+    fixture = await createWorkerIntegrationFixture({
+      processor: {
+        execute: async () => {
+          throw new JobBlockedError(
+            'HEYGEN_SUBMISSION_UNKNOWN',
+            'HEYGEN_SUBMISSION_UNKNOWN job_id=11111111-1111-4111-8111-111111111111',
+          )
+        },
+      },
+    })
+    const job = await fixture.seedQueuedEchoJob({ maxAttempts: 5 })
+
+    await expect(fixture.runner.run(fixture.bullJob(job, 0) as never))
+      .rejects.toThrow('HEYGEN_SUBMISSION_UNKNOWN')
+    await expect(fixture.readJob(job)).resolves.toMatchObject({
+      status: 'BLOCKED', attemptCount: 1, errorCode: 'HEYGEN_SUBMISSION_UNKNOWN',
+    })
+    await expect(fixture.readAttempts(job)).resolves.toEqual([
+      expect.objectContaining({ attemptNumber: 1, outcome: 'BLOCKED' }),
+    ])
+    expect(await fixture.countDeadLetters(job)).toBe(0)
+    await expect(fixture.readTestJobQuota()).resolves.toEqual({ used: 0n, reserved: 0n })
+    await expect(fixture.readEventNames(job)).resolves.toContain('job.blocked')
   })
 
   it('marks validation failures DEAD without a retry', async () => {

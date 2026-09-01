@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto'
 import { FACTORY_TOUR_AIVO_PROFILE_VERSION } from '@aivoya/contracts'
 
 import type {
-  ContentAssetFixedGenerationMaterial,
   ContentAssetFixedModule,
+  FactoryTourFixedGenerationInput,
+  FactoryTourLiveGenerationMaterial,
   FixedGenerationProviderOperationCheckpoint,
 } from '../types.js'
 import {
@@ -52,7 +53,7 @@ export class AivoFactoryTourModuleError extends Error {
 
 export function createAivoFactoryTourModule(
   dependencies: AivoFactoryTourModuleDependencies,
-): ContentAssetFixedModule {
+): ContentAssetFixedModule<FactoryTourFixedGenerationInput, FactoryTourLiveGenerationMaterial> {
   const inspectOutput = dependencies.inspectOutput ?? inspectAivoFactoryTourMp4
   return {
     contentType: 'FACTORY_TOUR',
@@ -64,7 +65,7 @@ export function createAivoFactoryTourModule(
     titleFor() {
       return '工厂巡礼'
     },
-    async generate(input): Promise<ContentAssetFixedGenerationMaterial> {
+    async generate(input): Promise<FactoryTourLiveGenerationMaterial> {
       const sourceFiles = input.sourceFiles.filter(({ mimeType }) => isSupportedImageMimeType(mimeType))
       if (sourceFiles.length < 2 || sourceFiles.length > 8) {
         throw new AivoFactoryTourModuleError('AIVO_FACTORY_TOUR_SOURCE_IMAGES_REQUIRED')
@@ -147,7 +148,10 @@ export function createAivoFactoryTourModule(
 }
 
 /** Descriptor only; the production processor injects createAivoFactoryTourModule. */
-export const factoryTourModule: ContentAssetFixedModule = {
+export const factoryTourModule: ContentAssetFixedModule<
+  FactoryTourFixedGenerationInput,
+  FactoryTourLiveGenerationMaterial
+> = {
   contentType: 'FACTORY_TOUR',
   assetKind: 'VIDEO',
   jobType: 'content.asset.fixed-generation.v1',

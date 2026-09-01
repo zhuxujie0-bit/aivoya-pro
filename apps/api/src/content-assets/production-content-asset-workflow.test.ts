@@ -50,16 +50,32 @@ function config(): NodeConfig {
 }
 
 const productFileRows = [
-  { id: pdfFileId, uploadId: pdfUploadId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
-  { id: imageFileId, uploadId: imageUploadId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
-  { id: secondImageFileId, uploadId: '13131313-1313-4313-8313-131313131313', sha256: 'e'.repeat(64), mimeType: 'image/jpeg' },
+  {
+    id: pdfFileId, uploadId: pdfUploadId, objectKey: 'products/manual.pdf',
+    originalName: 'manual.pdf', sha256: 'c'.repeat(64), mimeType: 'application/pdf',
+    size: 1_024n, kind: 'DOCUMENT',
+  },
+  {
+    id: imageFileId, uploadId: imageUploadId, objectKey: 'products/hero.png',
+    originalName: 'hero.png', sha256: 'd'.repeat(64), mimeType: 'image/png',
+    size: 2_048n, kind: 'IMAGE',
+  },
+  {
+    id: secondImageFileId, uploadId: '13131313-1313-4313-8313-131313131313',
+    objectKey: 'products/detail.jpg', originalName: 'detail.jpg',
+    sha256: 'e'.repeat(64), mimeType: 'image/jpeg', size: 3_072n, kind: 'IMAGE',
+  },
 ]
 
 const manyProductFileRows = Array.from({ length: 10 }, (_, index) => ({
   id: `10000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
   uploadId: `20000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+  objectKey: `products/source-${index + 1}.png`,
+  originalName: `source-${index + 1}.png`,
   sha256: String(index).repeat(64),
   mimeType: 'image/png',
+  size: BigInt(index + 1),
+  kind: 'IMAGE',
 }))
 
 const manyEvidenceRows = manyProductFileRows.map((file, index) => ({
@@ -184,7 +200,10 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
     expect(currentTx.productFile.findMany).toHaveBeenCalledWith({
       where: { tenantId, productId, status: 'PARSED', deletedAt: null },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      select: { id: true, uploadId: true, sha256: true, mimeType: true },
+      select: {
+        id: true, uploadId: true, objectKey: true, originalName: true,
+        mimeType: true, size: true, sha256: true, kind: true,
+      },
     })
     const resolvedSourceFileIds = manyProductFileRows.map(({ id }) => id)
     expect(createOrReplay).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
@@ -197,7 +216,7 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
           sourceSelection: 'AUTO_ALL_PARSED',
           resolvedSourceCount: 10,
           request: { ...request, sourceFileIds: resolvedSourceFileIds },
-          sourceFiles: manyProductFileRows.map(({ id, sha256, mimeType }) => ({ id, sha256, mimeType })),
+          sourceFiles: manyProductFileRows.map((file) => ({ ...file, size: String(file.size) })),
         }),
       }),
     })
@@ -328,8 +347,16 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
         requestHash: inputFingerprint,
         requestSnapshot: expect.objectContaining({
           sourceFiles: [
-            { id: pdfFileId, sha256: 'c'.repeat(64), mimeType: 'application/pdf' },
-            { id: imageFileId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
+            {
+              id: pdfFileId, uploadId: pdfUploadId, objectKey: 'products/manual.pdf',
+              originalName: 'manual.pdf', sha256: 'c'.repeat(64), mimeType: 'application/pdf',
+              size: '1024', kind: 'DOCUMENT',
+            },
+            {
+              id: imageFileId, uploadId: imageUploadId, objectKey: 'products/hero.png',
+              originalName: 'hero.png', sha256: 'd'.repeat(64), mimeType: 'image/png',
+              size: '2048', kind: 'IMAGE',
+            },
           ],
           knowledgeVersionIds: [knowledgeVersionId],
           evidenceIds: [evidenceId],
@@ -346,6 +373,12 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
   beforeEach(() => { state.tx = tx() })
 
   it('keeps an automatically sourced fixed type on the dedicated fixed-generation path', async () => {
+    state.tx = tx({ files: [...productFileRows, {
+      id: '14141414-1414-4414-8414-141414141414',
+      uploadId: '15151515-1515-4515-8515-151515151515',
+      objectKey: 'products/extra.webp', originalName: 'extra.webp',
+      sha256: 'f'.repeat(64), mimeType: 'image/webp', size: 4_096n, kind: 'IMAGE',
+    }] })
     const { workflow, createOrReplay } = subject()
 
     const result = await workflow.createJob({ tenantId, actorId, requestId: jobId }, {
@@ -362,7 +395,10 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
     expect((state.tx as Tx).productFile.findMany).toHaveBeenCalledWith({
       where: { tenantId, productId, status: 'PARSED', deletedAt: null },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      select: { id: true, sha256: true, mimeType: true },
+      select: {
+        id: true, uploadId: true, objectKey: true, originalName: true,
+        mimeType: true, size: true, sha256: true, kind: true,
+      },
     })
     expect((state.tx as Tx).generationRecord.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -370,8 +406,16 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
           sourceSelection: 'AUTO_ALL_PARSED',
           request: { productId, sourceFileIds: [imageFileId, secondImageFileId], generationType: 'FACTORY_TOUR' },
           sourceFiles: [
-            { id: imageFileId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
-            { id: secondImageFileId, sha256: 'e'.repeat(64), mimeType: 'image/jpeg' },
+            {
+              id: imageFileId, uploadId: imageUploadId, objectKey: 'products/hero.png',
+              originalName: 'hero.png', sha256: 'd'.repeat(64), mimeType: 'image/png',
+              size: '2048', kind: 'IMAGE',
+            },
+            {
+              id: secondImageFileId, uploadId: '13131313-1313-4313-8313-131313131313',
+              objectKey: 'products/detail.jpg', originalName: 'detail.jpg',
+              sha256: 'e'.repeat(64), mimeType: 'image/jpeg', size: '3072', kind: 'IMAGE',
+            },
           ],
           truthLabel: 'PROVIDER_GENERATED',
         }),
@@ -416,8 +460,16 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
         backgroundJobId: createdJobId,
         requestSnapshot: expect.objectContaining({
           sourceFiles: [
-            { id: imageFileId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
-            { id: secondImageFileId, sha256: 'e'.repeat(64), mimeType: 'image/jpeg' },
+            {
+              id: imageFileId, uploadId: imageUploadId, objectKey: 'products/hero.png',
+              originalName: 'hero.png', sha256: 'd'.repeat(64), mimeType: 'image/png',
+              size: '2048', kind: 'IMAGE',
+            },
+            {
+              id: secondImageFileId, uploadId: '13131313-1313-4313-8313-131313131313',
+              objectKey: 'products/detail.jpg', originalName: 'detail.jpg',
+              sha256: 'e'.repeat(64), mimeType: 'image/jpeg', size: '3072', kind: 'IMAGE',
+            },
           ],
           knowledgeVersionIds: [knowledgeVersionId],
           evidenceIds: [evidenceId],
@@ -441,7 +493,7 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
     expect(result.replayed).toBe(false)
   })
 
-  it('DIGITAL_HUMAN does not require a reference image and freezes truthLabel OFFLINE_FIXTURE (never LIVE)', async () => {
+  it('DIGITAL_HUMAN does not require a reference image and freezes live inputs as UNVERIFIED', async () => {
     const { workflow, createOrReplay } = subject()
     const currentTx = state.tx as Tx
     const request = {
@@ -460,8 +512,44 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
     const call = (currentTx.generationRecord.create as ReturnType<typeof vi.fn>).mock.calls[0]![0] as {
       data: { requestSnapshot: { truthLabel: string } }
     }
-    expect(call.data.requestSnapshot.truthLabel).toBe('OFFLINE_FIXTURE')
-    expect(call.data.requestSnapshot.truthLabel).not.toBe('LIVE')
+    expect(call.data.requestSnapshot.truthLabel).toBe('UNVERIFIED')
+    expect(call.data.requestSnapshot).toMatchObject({
+      sourceFiles: [{
+        id: pdfFileId, uploadId: pdfUploadId, objectKey: 'products/manual.pdf',
+        originalName: 'manual.pdf', mimeType: 'application/pdf', size: '1024',
+        sha256: 'c'.repeat(64), kind: 'DOCUMENT',
+      }],
+      knowledgeVersionIds: [knowledgeVersionId],
+      evidenceIds: [evidenceId],
+    })
+  })
+
+  it('AUTO DIGITAL_HUMAN freezes every parsed source instead of applying the public max-two limit', async () => {
+    const { workflow } = subject()
+
+    await workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      generationType: 'DIGITAL_HUMAN',
+    }, {
+      idempotencyKey: 'digital-human-auto-all',
+      signal: new AbortController().signal,
+    })
+
+    expect((state.tx as Tx).generationRecord.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        requestSnapshot: expect.objectContaining({
+          sourceSelection: 'AUTO_ALL_PARSED',
+          resolvedSourceCount: productFileRows.length,
+          request: {
+            productId,
+            sourceFileIds: productFileRows.map(({ id }) => id),
+            generationType: 'DIGITAL_HUMAN',
+          },
+          sourceFiles: productFileRows.map((file) => ({ ...file, size: String(file.size) })),
+          truthLabel: 'UNVERIFIED',
+        }),
+      }),
+    })
   })
 
   it('rejects FACTORY_TOUR before enqueue when the selected files are not two supported images', async () => {
@@ -502,8 +590,16 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
       generationType: 'FACTORY_TOUR' as const,
     }
     const sourceFiles = [
-      { id: imageFileId, sha256: 'd'.repeat(64), mimeType: 'image/png' },
-      { id: secondImageFileId, sha256: 'e'.repeat(64), mimeType: 'image/jpeg' },
+      {
+        id: imageFileId, uploadId: imageUploadId, objectKey: 'products/hero.png',
+        originalName: 'hero.png', sha256: 'd'.repeat(64), mimeType: 'image/png',
+        size: '2048', kind: 'IMAGE',
+      },
+      {
+        id: secondImageFileId, uploadId: '13131313-1313-4313-8313-131313131313',
+        objectKey: 'products/detail.jpg', originalName: 'detail.jpg',
+        sha256: 'e'.repeat(64), mimeType: 'image/jpeg', size: '3072', kind: 'IMAGE',
+      },
     ]
     const expectedFingerprint = canonicalValueHash({
       schemaVersion: 'fixed-content-asset-input/2',
