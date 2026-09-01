@@ -205,6 +205,51 @@ describe('loadNodeConfig', () => {
       .toThrow(/PRODUCT_VISION/)
   })
 
+  it('reuses a complete Luna LLM configuration for product vision when no dedicated settings exist', () => {
+    const config = loadNodeConfig({
+      ...base,
+      LLM_BASE_URL: 'https://luna.example/v1',
+      LLM_API_KEY: 'luna-secret',
+      LLM_MODEL: 'gpt-5.6-LUNA',
+      PRODUCT_VISION_PROFILE_VERSION: 'product-image-evidence/3',
+      PRODUCT_VISION_MAX_TRANSPORT_BYTES: '8192',
+      PRODUCT_VISION_MAX_DIMENSION: '768',
+      PRODUCT_VISION_JPEG_QUALITY: '78',
+    }, 'worker').productVision
+
+    expect(config).toEqual({
+      enabled: true, baseUrl: 'https://luna.example/v1', apiKey: 'luna-secret', model: 'gpt-5.6-LUNA',
+      profileVersion: 'product-image-evidence/3', maxTransportBytes: 8192,
+      maxDimension: 768, jpegQuality: 78, timeoutMs: 60_000, maxOutputTokens: 4_096,
+    })
+  })
+
+  it('keeps dedicated product vision settings preferred over the Luna LLM fallback', () => {
+    const config = loadNodeConfig({
+      ...base,
+      LLM_BASE_URL: 'https://luna.example/v1',
+      LLM_API_KEY: 'llm-secret',
+      LLM_MODEL: 'gpt-5.6-luna',
+      PRODUCT_VISION_BASE_URL: 'https://vision.example/v1',
+      PRODUCT_VISION_API_KEY: 'vision-secret',
+      PRODUCT_VISION_MODEL: 'vision-luna',
+    }, 'worker').productVision
+
+    expect(config).toMatchObject({
+      enabled: true, baseUrl: 'https://vision.example/v1', apiKey: 'vision-secret', model: 'vision-luna',
+    })
+  })
+
+  it('rejects partial dedicated product vision settings instead of mixing them with Luna LLM settings', () => {
+    expect(() => loadNodeConfig({
+      ...base,
+      LLM_BASE_URL: 'https://luna.example/v1',
+      LLM_API_KEY: 'llm-secret',
+      LLM_MODEL: 'gpt-5.6-luna',
+      PRODUCT_VISION_API_KEY: 'partial-vision-secret',
+    }, 'worker')).toThrow(/PRODUCT_VISION_BASE_URL, PRODUCT_VISION_MODEL required for PRODUCT_VISION configuration/)
+  })
+
   it('loads bounded phase-one storage settings without exposing them in health URLs', () => {
     const config = loadNodeConfig({
       ...base,
@@ -540,6 +585,34 @@ describe('loadNodeConfig', () => {
     }
 
     expect(() => loadNodeConfig({ ...productionProcessor }, 'worker')).toThrow(/OPENAI_API_KEY/)
+  })
+
+  it('fails closed for production processor workers without dedicated vision or a Luna LLM fallback', () => {
+    const productionProcessor = {
+      ...base,
+      NODE_ENV: 'production',
+      APP_ENV: 'production',
+      AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'https://storage.example',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya-prod',
+      ...digitalHumanEnv,
+      LLM_BASE_URL: 'https://llm.example/v1',
+      LLM_API_KEY: 'llm-secret',
+      LLM_MODEL: 'structured-model',
+      AIVO_API_BASE_URL: 'https://aivo.example',
+      AIVO_SERVICE_TOKEN: 'aivo-token',
+      S3_PUBLIC_ENDPOINT: 'https://media.example',
+      AIVO_PUBLIC_MEDIA_INPUT_HOSTS: 'media.example',
+      AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: 'videos.example',
+      OPENAI_API_KEY: 'openai-provider-key',
+    }
+
+    expect(() => loadNodeConfig(productionProcessor, 'worker'))
+      .toThrow('PRODUCT_VISION configuration requires a complete dedicated provider or a Luna LLM fallback')
   })
 
   it('does not apply the content provider production gate to API, outbox-only, development, or test runtimes', () => {
