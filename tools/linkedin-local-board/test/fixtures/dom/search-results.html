@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+  <head><title>People search</title></head>
+  <body>
+    <header aria-label="Site navigation">Synthetic navigation</header>
+    <main data-page="search-results">
+      <form role="search" aria-label="People search form" data-search-form>
+        <input name="keywords" aria-label="Keywords" value="industrial automation">
+        <input name="title" aria-label="Title" value="Director">
+        <input name="location" aria-label="Location" value="Shenzhen">
+        <button type="button" data-people-filter aria-label="People">People</button>
+        <button type="submit" data-search-submit>Search</button>
+      </form>
+      <section aria-label="Search results" data-result-list>
+        <article data-result-card>
+          <a href="https://www.linkedin.com/in/synthetic-one/?trk=ignored"><h3>Synthetic One</h3></a>
+          <p data-field="headline">Director, Automation</p>
+          <p data-field="location">Shenzhen</p>
+        </article>
+        <article data-result-card>
+          <a href="https://www.linkedin.com/in/synthetic-two/"><h3>Synthetic Two</h3></a>
+          <p data-field="headline">Export Operations Director</p>
+          <p data-field="location">Guangzhou</p>
+        </article>
+      </section>
+      <nav aria-label="Pagination" data-pagination>
+        <button type="button" data-next-page aria-label="Next page">Next</button>
+      </nav>
+    </main>
+    <aside aria-label="Recommended people"><article data-result-card><a href="https://www.linkedin.com/in/recommended/"><h3>Recommended</h3></a></article></aside>
+  </body>
+</html>

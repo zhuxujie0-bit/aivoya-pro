@@ -1,9 +1,23 @@
 import { isAllowedLinkedInUrl } from './desktop-layout.mjs';
 import { getOperatorDefinition, validateOperatorInvocation } from './operator-registry.mjs';
+import { applySearch } from './operators/search-operators.mjs';
+import { sessionAssert } from './operators/session-operators.mjs';
+import { snapshotPage, waitForStablePage, scrollNextViewport, restoreSearchResults } from './operators/page-operators.mjs';
+import { readResults, nextResultsPage, selectNextResult } from './operators/results-operators.mjs';
 
 const INVOCATION_KEYS = new Set(['operatorId', 'taskId', 'epoch', 'planHash', 'pageType', 'anchorKey', 'input']);
 const TARGET = /^https:\/\/www\.linkedin\.com\/(?:in\/[^/]+|company\/[^/]+)\/$/u;
-const NATIVE_EXECUTORS = Object.freeze({});
+const NATIVE_EXECUTORS = Object.freeze({
+  ASSERT_SESSION: (_invocation, ctx) => sessionAssert(ctx),
+  READ_SNAPSHOT: (_invocation, ctx) => snapshotPage(ctx),
+  WAIT_STABLE: (_invocation, ctx) => waitForStablePage(ctx),
+  SCROLL_VIEWPORT: (invocation, ctx) => scrollNextViewport({ ...ctx, ...invocation.input }),
+  APPLY_SEARCH: (invocation, ctx) => applySearch({ ...ctx, input: invocation.input }),
+  READ_RESULT_CARDS: (_invocation, ctx) => readResults(ctx),
+  OPEN_NEXT_PAGE: (invocation, ctx) => nextResultsPage({ ...ctx, input: invocation.input }),
+  SELECT_CANDIDATE: (invocation, ctx) => selectNextResult({ ...ctx, input: invocation.input }),
+  RESTORE_RESULTS: (invocation, ctx) => restoreSearchResults({ ...ctx, input: invocation.input }),
+});
 
 function failure(code, message) { const error = new TypeError(message); error.code = code; return error; }
 function plain(value) { return value !== null && typeof value === 'object' && !Array.isArray(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value)); }
@@ -50,13 +64,16 @@ function taskTargets(task) {
   return [...new Set(values)];
 }
 
-function pageStateFor(url, task) {
-  if (/^https:\/\/www\.linkedin\.com\/in\/[^/]+\/$/u.test(url)) return { pageType: 'PROFILE', anchorKey: 'PROFILE_LINK', currentUrl: url, allowedTargets: taskTargets(task) };
-  if (/^https:\/\/www\.linkedin\.com\/company\/[^/]+\/$/u.test(url)) return { pageType: 'COMPANY', anchorKey: 'COMPANY_LINK', currentUrl: url, allowedTargets: taskTargets(task) };
-  return { pageType: 'AUTHENTICATED', anchorKey: 'SEARCH_FORM', currentUrl: url, allowedTargets: taskTargets(task) };
+function pageStateFor(url, task, definition) {
+  let pageType = 'AUTHENTICATED';
+  if (/^https:\/\/www\.linkedin\.com\/in\/[^/]+\/$/u.test(url)) pageType = 'PROFILE';
+  else if (/^https:\/\/www\.linkedin\.com\/company\/[^/]+\/$/u.test(url)) pageType = 'COMPANY';
+  else if (/\/search\/results\/people\//u.test(url)) pageType = 'SEARCH_RESULTS';
+  const normalized = (() => { try { const parsed = new URL(url); return `https://www.linkedin.com${parsed.pathname || '/'}`; } catch { return url; } })();
+  return { pageType, anchorKey: definition?.anchor ?? 'SEARCH_FORM', currentUrl: normalized, allowedTargets: taskTargets(task) };
 }
 
-export function createNativePageDriver({ webContents, viewId, sessionPartition, expectedSession, taskStore, registry, clock = () => new Date().toISOString() }) {
+export function createNativePageDriver({ webContents, viewId, sessionPartition, expectedSession, taskStore, registry, clock = () => new Date().toISOString(), pageContext, pageAdapter }) {
   if (!webContents || typeof webContents.getURL !== 'function') throw new TypeError('webContents 无效');
   if (typeof viewId !== 'string' || !viewId) throw new TypeError('viewId 无效');
   if (typeof sessionPartition !== 'string' || !sessionPartition) throw new TypeError('sessionPartition 无效');
@@ -88,7 +105,7 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
       const validated = validateInvocation(invocation);
       const task = await taskStore.readTask(invocation.taskId);
       if (!registry[invocation.operatorId]) throw failure('OPERATOR_NOT_IMPLEMENTED', `未注册本地算子：${invocation.operatorId}`);
-      const pageState = pageStateFor(currentUrl(webContents), task);
+      const pageState = pageStateFor(currentUrl(webContents), task, validated.definition);
       try { validateOperatorInvocation(invocation, pageState, task); } catch (cause) { throw cause; }
       const controller = new AbortController();
       let rejectAbort;
@@ -98,12 +115,19 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
       signal?.addEventListener?.('abort', onAbort, { once: true });
       if (signal?.aborted) onAbort();
       try {
-        const dispatch = Promise.resolve().then(() => {
+        const dispatch = Promise.resolve().then(async () => {
           if (controller.signal.aborted) throw failure('ABORT_ERR', '调用已取消');
           if (!NATIVE_EXECUTORS[validated.definition.action]) throw failure('OPERATOR_NOT_IMPLEMENTED', `未实现本地算子：${invocation.operatorId}`);
-          return NATIVE_EXECUTORS[validated.definition.action](invocation, { signal: controller.signal, clock });
+          const adapter = typeof pageContext === 'function' ? await pageContext({ invocation, task }) : (pageContext ?? {});
+          const runtime = {
+            ...(adapter && typeof adapter === 'object' ? adapter : {}),
+            ...(pageAdapter && typeof pageAdapter === 'object' ? pageAdapter : {}),
+            webContents, taskStore, task, signal: controller.signal, clock,
+          };
+          return NATIVE_EXECUTORS[validated.definition.action](invocation, runtime);
         });
-        return await Promise.race([dispatch, abortPromise]);
+        const result = await Promise.race([dispatch, abortPromise]);
+        return formatDriverOutput(validated.definition, invocation, result, task, pageState);
       } finally {
         signal?.removeEventListener?.('abort', onAbort);
         if (active?.controller === controller) active = null;
@@ -116,3 +140,34 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
 }
 
 export { NATIVE_EXECUTORS };
+
+function formatDriverOutput(definition, invocation, raw, task, pageState) {
+  const current = canonicalOutputUrl(raw?.page?.currentUrl ?? pageState.currentUrl);
+  const base = { status: raw?.status ?? 'BLOCKED' };
+  if (raw?.blockedReason) base.blockedReason = raw.blockedReason;
+  let result = base;
+  if (invocation.operatorId === 'page.snapshot@1') result = { pageType: raw?.page?.pageType ?? pageState.pageType, currentUrl: current, ...base };
+  else if (invocation.operatorId === 'results.read@1') result = { candidates: projectCandidates(raw?.candidates), ...base };
+  else if (invocation.operatorId === 'results.next-page@1') result = { page: raw?.pageNumber ?? invocation.input.page, candidates: projectCandidates(raw?.candidates), ...base };
+  else if (invocation.operatorId === 'results.select-next@1') result = { selected: raw?.selected ?? invocation.input.profileUrl, ...base };
+  const before = { pageType: pageState.pageType, anchorKey: definition.anchor, currentUrl: current, targetUrl: null };
+  const after = { ...before };
+  const errorCode = raw?.blockedReason ? normalizeErrorCode(raw.blockedReason) : null;
+  const output = { result, errorCode, evidenceRefs: Array.isArray(raw?.evidenceRefs) ? raw.evidenceRefs.slice(0, 20) : [], before, after };
+  try { definition.outputSchema.validate(output, { task, pageState }); } catch (error) { throw failure(error.code ?? 'INVALID_OUTPUT', `算子输出未通过 registry schema：${error.message}`); }
+  return Object.freeze(output);
+}
+
+function projectCandidates(candidates) {
+  return (Array.isArray(candidates) ? candidates : []).map((candidate) => ({ profileUrl: candidate.profileUrl, fullName: candidate.fullName, rank: candidate.rank, page: candidate.page }));
+}
+function canonicalOutputUrl(value) {
+  let parsed;
+  try { parsed = new URL(value); } catch { throw failure('PAGE_URL_NOT_ALLOWED', '算子输出页面 URL 无效'); }
+  if (parsed.protocol !== 'https:' || parsed.hostname !== 'www.linkedin.com') throw failure('PAGE_URL_NOT_ALLOWED', '算子输出页面 URL 不受信任');
+  return `https://www.linkedin.com${parsed.pathname || '/'}`;
+}
+function normalizeErrorCode(reason) {
+  const known = new Set(['WRITE_ACTION_FORBIDDEN', 'UNKNOWN_OPERATOR', 'INVALID_INPUT', 'INVALID_PAGE_STATE', 'TARGET_NOT_ALLOWED', 'TASK_INPUT_UNAVAILABLE', 'TASK_MISMATCH', 'INVALID_TASK', 'NOT_LOGGED_IN', 'CAPTCHA_REQUIRED', 'RATE_LIMITED', 'NO_PROGRESS', 'IDENTITY_MISMATCH', 'STORAGE_BLOCKED']);
+  return known.has(reason) ? reason : reason === 'LOGIN_REQUIRED' ? 'NOT_LOGGED_IN' : reason === 'PAGINATION_NOT_UNIQUE' ? 'INVALID_PAGE_STATE' : 'INVALID_PAGE_STATE';
+}
