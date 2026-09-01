@@ -59,6 +59,29 @@ describe('parseFixedGenerationRequestSnapshot', () => {
       .toThrow(FixedGenerationSnapshotError)
   })
 
+  it('accepts the bounded all-parsed source snapshot resolved by automatic selection', () => {
+    const sourceFileIds = [
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    ]
+    const parsed = parseFixedGenerationRequestSnapshot({
+      schemaVersion: 'content-asset-generation-request/1',
+      request: { productId, sourceFileIds, generationType: 'DIGITAL_HUMAN' },
+      sourceFiles: sourceFileIds.map((id, index) => ({
+        id,
+        uploadId: `${index + 1}ddddddd-dddd-4ddd-8ddd-dddddddddddd`.slice(0, 36),
+        objectKey: `products/source-${index}.pdf`, originalName: `source-${index}.pdf`,
+        mimeType: 'application/pdf', size: '1024', sha256: String(index + 1).repeat(64), kind: 'DOCUMENT',
+      })),
+      knowledgeVersionIds: ['eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'],
+      evidenceIds: ['ffffffff-ffff-4fff-8fff-ffffffffffff'],
+      truthLabel: 'UNVERIFIED',
+    })
+
+    expect(parsed.sourceFileIds).toEqual(sourceFileIds)
+  })
+
   it('rejects a malformed snapshot shape', () => {
     expect(() => parseFixedGenerationRequestSnapshot(null)).toThrow(FixedGenerationSnapshotError)
     expect(() => parseFixedGenerationRequestSnapshot({})).toThrow(FixedGenerationSnapshotError)
