@@ -471,10 +471,19 @@ export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ fileName: file.name, mimeType: file.type || '', dataBase64 }),
         })
-        const body = (await res.json()) as { ok?: boolean; jobId?: string; error?: { message?: string } }
+        // 代理层（nginx 413 等）可能返回 HTML 错误页而非 JSON——不能让 res.json() 的
+        // "Unexpected token '<'" 直接糊到用户脸上。
+        let body: { ok?: boolean; jobId?: string; error?: { message?: string } } = {}
+        try {
+          body = (await res.json()) as typeof body
+        } catch {
+          /* 非 JSON 响应，走下方按状态码的友好提示 */
+        }
         if (!res.ok || !body.jobId) {
-          patchItem(localId, { status: 'failed', progress: 0, error: body.error?.message ?? '上传失败' })
-          toast.error('上传失败', { description: body.error?.message ?? `${file.name} 无法上传` })
+          const message = body.error?.message
+            ?? (res.status === 413 ? '文件过大，请上传 15MB 以内的资料。' : `上传失败（HTTP ${res.status}），请稍后重试。`)
+          patchItem(localId, { status: 'failed', progress: 0, error: message })
+          toast.error('上传失败', { description: message })
           continue
         }
         patchItem(localId, { jobId: body.jobId })
