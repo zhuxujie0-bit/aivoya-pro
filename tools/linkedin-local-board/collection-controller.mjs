@@ -1,0 +1,239 @@
+import { createEpochController } from './collector-epoch-controller.mjs';
+import { validateTask } from './collector-v3-contract.mjs';
+import {
+  operatorInputFromTask,
+  validateOperatorInvocation,
+} from './operator-registry.mjs';
+
+export function createCollectionController({ taskStore, registry, driver, clock = () => new Date().toISOString() }) {
+  if (!taskStore || typeof taskStore.createTask !== 'function' || typeof taskStore.readTask !== 'function' || typeof taskStore.commitTaskTransition !== 'function') throw new TypeError('taskStore 无效');
+  if (!registry || typeof registry !== 'object') throw new TypeError('算子 registry 无效');
+  assertDriver(driver);
+  let active = null;
+
+  async function startTask(input) {
+    validateTask(input);
+    if (input.status !== 'IDLE' || input.controlOwner !== 'AUTOMATION' || input.epoch !== 0) throw controlError('TASK_ALREADY_ACTIVE', '任务必须从 IDLE/AUTOMATION/epoch0 开始');
+    if (active) throw controlError('TASK_ALREADY_ACTIVE', '已有任务正在运行');
+    const persisted = await taskStore.readTask(input.taskId).catch((error) => {
+      if (error?.code === 'STORAGE_BLOCKED' && /不存在/u.test(error.message)) return null;
+      throw error;
+    });
+    if (persisted && persisted.status !== 'IDLE') throw controlError('TASK_ALREADY_ACTIVE', '任务已经被启动或结束');
+    const created = await taskStore.createTask(input);
+    const next = cloneTask(created, { status: 'RUNNING', controlOwner: 'AUTOMATION', safeNextStep: 'CONTINUE' });
+    const started = await transition(created, next, 'TASK_STARTED', `start.${created.taskId}.0.0`);
+    beginRun(started, { rerun: false });
+    return started;
+  }
+
+  async function pauseAndTakeOver({ taskId, expectedEpoch }) {
+    const task = await authoritative(taskId, expectedEpoch);
+    if (task.status !== 'RUNNING') throw controlError('INVALID_CONTROL_STATE', '只有运行中的任务可以暂停接管');
+    if (!active || active.taskId !== taskId) return persistPause(task);
+    active.pauseRequested = true;
+    active.pausePromise ??= new Promise((resolve, reject) => { active.pauseResolve = resolve; active.pauseReject = reject; });
+    return active.pausePromise;
+  }
+
+  async function rerunCurrent({ taskId, expectedEpoch }) {
+    const task = await authoritative(taskId, expectedEpoch);
+    if (task.status !== 'PAUSED' || task.controlOwner !== 'HUMAN') throw controlError('INVALID_CONTROL_STATE', '只有人工暂停任务可以重跑');
+    if (!task.currentContact?.profileUrl) throw controlError('TASK_INPUT_UNAVAILABLE', '任务缺少当前联系人');
+    if (active) throw controlError('TASK_ALREADY_ACTIVE', '已有任务正在运行');
+    const next = cloneTask(task, {
+      status: 'RUNNING', controlOwner: 'AUTOMATION', epoch: task.epoch + 1,
+      phase: 'PROFILE_ENTRY', currentOperator: null, safeNextStep: 'CONTINUE',
+    });
+    const recovered = await transition(task, next, 'TASK_RECOVERED', `rerun.${taskId}.${task.epoch}.${next.epoch}`);
+    beginRun(recovered, { rerun: true });
+    return recovered;
+  }
+
+  async function cancelTask({ taskId, expectedEpoch }) {
+    const task = await authoritative(taskId, expectedEpoch);
+    if (task.status !== 'RUNNING') throw controlError('INVALID_CONTROL_STATE', '只有运行中的任务可以结束');
+    if (active?.taskId === taskId) {
+      active.cancelRequested = true;
+      active.epochController.abortStaleQueue();
+      try { driver.abort(); } catch { /* cancellation remains persisted below */ }
+    }
+    return persistCancel(task);
+  }
+
+  async function pauseForShutdown() {
+    if (!active) return { taskId: null, epoch: null, status: 'IDLE' };
+    const task = await taskStore.readTask(active.taskId);
+    if (task.status !== 'RUNNING') return { taskId: task.taskId, epoch: task.epoch, status: task.status === 'PAUSED' ? 'PAUSED' : 'IDLE' };
+    active.pauseRequested = true;
+    active.shutdownRequested = true;
+    active.epochController.abortStaleQueue();
+    try { driver.abort(); } catch { /* shutdown still commits PAUSED below */ }
+    active.pausePromise ??= new Promise((resolve, reject) => { active.pauseResolve = resolve; active.pauseReject = reject; });
+    const paused = await active.pausePromise;
+    return { taskId: paused.taskId, epoch: paused.epoch, status: 'PAUSED' };
+  }
+
+  async function getState(taskId) { return taskStore.readTask(taskId); }
+
+  function beginRun(task, options) {
+    const run = {
+      taskId: task.taskId,
+      epochController: createEpochController(task),
+      pauseRequested: false, shutdownRequested: false, cancelRequested: false,
+      pausePromise: null, pauseResolve: null, pauseReject: null,
+    };
+    active = run;
+    run.promise = runTask(task, run, options).catch((error) => handleRunError(run, error));
+    run.promise.finally(() => {
+      if (active === run && !run.pausePromise) active = null;
+    }).catch(() => undefined);
+    return run;
+  }
+
+  async function runTask(initial, run, { rerun }) {
+    let task = initial;
+    let firstPageState;
+    await guarded(run, task, () => driver.assertSession());
+    firstPageState = await guarded(run, task, () => driver.snapshot());
+    const ids = rerun ? ['profile.enter-standard@1'] : ['search.apply@1'];
+    for (const operatorId of ids) {
+      if (run.pauseRequested || run.cancelRequested) break;
+      task = await taskStore.readTask(run.taskId);
+      run.epochController.assert(task.epoch);
+      const definition = registry[operatorId];
+      if (!definition) throw stableBlock('UNKNOWN_OPERATOR');
+      task = await persistRuntime(task, { currentOperator: operatorId, safeNextStep: 'CONTINUE' }, run);
+      const pageState = firstPageState && operatorId === ids[0] ? normalizePageState(firstPageState) : normalizePageState(await guarded(run, task, () => driver.snapshot()));
+      const invocation = {
+        operatorId, taskId: task.taskId, epoch: task.epoch, planHash: task.planHash,
+        pageType: pageState.pageType, anchorKey: pageState.anchorKey,
+        input: operatorInputFromTask(task, operatorId),
+      };
+      validateOperatorInvocation(invocation, pageState, task);
+      await guarded(run, task, () => driver.execute(invocation, { signal: run.epochController.signal }));
+      task = await taskStore.readTask(run.taskId);
+      run.epochController.assert(task.epoch);
+      task = await persistRuntime(task, { currentOperator: null }, run);
+    }
+    if (run.cancelRequested) return;
+    if (run.pauseRequested) {
+      const paused = await persistPause(await taskStore.readTask(run.taskId));
+      run.pauseResolve?.(paused);
+      return;
+    }
+    if (!rerun) {
+      const completed = await transition(await taskStore.readTask(run.taskId), cloneTask(await taskStore.readTask(run.taskId), {
+        status: 'COMPLETED', currentOperator: null, safeNextStep: 'DONE',
+      }), 'TASK_RECOVERED', `complete.${run.taskId}.${task.epoch}.${task.epoch}`);
+      if (active === run) active = null;
+      return completed;
+    }
+  }
+
+  async function guarded(run, task, operation) {
+    const authoritativeTask = await taskStore.readTask(task.taskId);
+    run.epochController.assert(authoritativeTask.epoch);
+    if (run.pauseRequested || run.cancelRequested) {
+      const error = new Error('控制请求使队列失效');
+      error.code = 'ABORT_ERR';
+      throw error;
+    }
+    const result = await operation();
+    const after = await taskStore.readTask(task.taskId);
+    run.epochController.assert(after.epoch);
+    if (after.status !== 'RUNNING' || after.controlOwner !== 'AUTOMATION') throw controlError('EPOCH_STALE', '任务控制权已改变');
+    return result;
+  }
+
+  async function persistRuntime(task, patch, run) {
+    const next = cloneTask(task, patch);
+    return transition(task, next, 'TASK_RECOVERED', `runtime.${task.taskId}.${task.epoch}.${task.currentOperator ?? 'none'}.${patch.currentOperator ?? 'none'}`);
+  }
+
+  async function persistPause(task) {
+    if (task.status === 'PAUSED' && task.controlOwner === 'HUMAN') return task;
+    const next = cloneTask(task, {
+      status: 'PAUSED', controlOwner: 'HUMAN', epoch: task.epoch + 1,
+      currentOperator: null, safeNextStep: 'RERUN_CURRENT',
+    });
+    const paused = await transition(task, next, 'CONTROL_CHANGED', `pause.${task.taskId}.${task.epoch}.${next.epoch}`);
+    if (active?.taskId === task.taskId) {
+      active.epochController.takeOwnership('HUMAN');
+      active = null;
+    }
+    return paused;
+  }
+
+  async function persistCancel(task) {
+    const next = cloneTask(task, {
+      status: 'CANCELLED', controlOwner: 'HUMAN', epoch: task.epoch + 1,
+      currentOperator: null, safeNextStep: 'START',
+    });
+    const cancelled = await transition(task, next, 'TASK_CANCELLED', `cancel.${task.taskId}.${task.epoch}.${next.epoch}`);
+    if (active?.taskId === task.taskId) active = null;
+    return cancelled;
+  }
+
+  async function authoritative(taskId, expectedEpoch) {
+    const task = await taskStore.readTask(taskId);
+    if (task.epoch !== expectedEpoch) throw controlError('EPOCH_STALE', '任务 epoch 已过期');
+    return task;
+  }
+
+  async function transition(current, next, eventType, transitionId) {
+    validateTask(next);
+    return taskStore.commitTaskTransition({
+      taskId: current.taskId, expectedEpoch: current.epoch, transitionId, eventType, nextTask: next, occurredAt: now(clock),
+    });
+  }
+
+  async function handleRunError(run, error) {
+    if (run.cancelRequested || error?.code === 'EPOCH_STALE') return;
+    if (run.pauseRequested || error?.code === 'ABORT_ERR') {
+      try {
+        const current = await taskStore.readTask(run.taskId);
+        if (current.status === 'RUNNING') {
+          const paused = await persistPause(current);
+          run.pauseResolve?.(paused);
+        } else {
+          run.pauseResolve?.(current);
+        }
+      } catch (pauseError) {
+        run.pauseReject?.(pauseError);
+      }
+      return;
+    }
+    try {
+      const task = await taskStore.readTask(run.taskId);
+      if (task.status !== 'RUNNING') return;
+      const blocked = cloneTask(task, {
+        status: 'BLOCKED', currentOperator: null, blockedReason: stableReason(error), safeNextStep: 'USER_REVIEW',
+      });
+      await transition(task, blocked, 'TASK_BLOCKED', `blocked.${task.taskId}.${task.epoch}.${task.epoch}`);
+    } catch (transitionError) {
+      run.pauseReject?.(transitionError);
+    } finally {
+      if (active === run) active = null;
+    }
+  }
+
+  return Object.freeze({ startTask, pauseAndTakeOver, rerunCurrent, cancelTask, pauseForShutdown, getState });
+}
+
+function assertDriver(driver) {
+  if (!driver || typeof driver.assertSession !== 'function' || typeof driver.snapshot !== 'function' || typeof driver.execute !== 'function' || typeof driver.abort !== 'function') throw new TypeError('PageDriver 无效');
+  if (typeof driver.viewId !== 'string' || typeof driver.sessionPartition !== 'string') throw new TypeError('PageDriver 会话标识无效');
+}
+
+function normalizePageState(snapshot) {
+  const state = snapshot?.pageState ?? snapshot;
+  if (!state || typeof state !== 'object') throw stableBlock('INVALID_PAGE_STATE');
+  return state;
+}
+
+function cloneTask(task, patch) { return structuredClone({ ...task, ...patch }); }
+function now(clock) { const value = typeof clock === 'function' ? clock() : clock?.now?.(); return typeof value === 'string' ? value : new Date(value ?? Date.now()).toISOString(); }
+function stableReason(error) { return error?.code && typeof error.code === 'string' ? error.code : 'OPERATOR_BLOCKED'; }
+function stableBlock(code) { const error = new Error(code); error.code = code; return error; }
+function controlError(code, message) { const error = new Error(message); error.code = code; return error; }

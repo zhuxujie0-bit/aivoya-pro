@@ -246,3 +246,81 @@ test('记录哈希不符进入 storage block，恢复不自动修补正式文件
   assert.equal(projection.storageStatus, 'BLOCKED');
   assert.equal(JSON.parse(await readFile(recordPath, 'utf8')).contentHash, 'f'.repeat(64));
 });
+
+test('commitTaskTransition 事件先行并以稳定 payload 原子推进 task', async (t) => {
+  const { eventStore, store } = await makeStores(t);
+  const planned = await store.createTask(task());
+  const next = structuredClone(planned);
+  next.status = 'RUNNING';
+  next.phase = 'SEARCH';
+  next.safeNextStep = 'CONTINUE';
+  const committed = await store.commitTaskTransition({
+    taskId: planned.taskId,
+    expectedEpoch: 0,
+    transitionId: 'start.task-commit-001.0.0',
+    eventType: 'TASK_STARTED',
+    nextTask: next,
+    occurredAt: NOW,
+  });
+  assert.deepEqual(committed, next);
+  const event = (await eventStore.readVerified(planned.taskId)).find((item) => item.type === 'TASK_STARTED');
+  assert.deepEqual(event?.payload, {
+    transitionId: 'start.task-commit-001.0.0',
+    from: { status: 'IDLE', controlOwner: 'AUTOMATION', epoch: 0 },
+    to: { status: 'RUNNING', controlOwner: 'AUTOMATION', epoch: 0 },
+    nextTaskHash: '7e719d083f83f4b65ccfcee750bcf2e2a220996089e4980e69fceb1207fac006',
+  });
+});
+
+test('commitTaskTransition 在 task 写入失败后以相同 transitionId 补写且不重复事件', async (t) => {
+  const { dataDir, eventStore: realEventStore } = await makeStores(t);
+  const taskPath = join(dataDir, 'tasks', `${task().taskId}.json`);
+  let faultInjected = true;
+  const eventStore = {
+    readVerified: (...args) => realEventStore.readVerified(...args),
+    append: async (...args) => {
+      const event = await realEventStore.append(...args);
+      if (!faultInjected) {
+        faultInjected = true;
+        await rename(taskPath, `${taskPath}.saved`);
+        await mkdir(taskPath, { mode: 0o700 });
+      }
+      return event;
+    },
+  };
+  const store = createCollectorTaskStore(dataDir, eventStore);
+  const planned = await store.createTask(task());
+  faultInjected = false;
+  const next = structuredClone(planned);
+  next.status = 'RUNNING';
+  const input = {
+    taskId: planned.taskId, expectedEpoch: 0,
+    transitionId: 'start.task-commit-001.0.0', eventType: 'TASK_STARTED', nextTask: next, occurredAt: NOW,
+  };
+  await assert.rejects(() => store.commitTaskTransition(input));
+  assert.equal((await eventStore.readVerified(planned.taskId)).filter((item) => item.type === 'TASK_STARTED').length, 1);
+  await rm(taskPath, { recursive: true, force: true });
+  await rename(`${taskPath}.saved`, taskPath);
+  const retried = await store.commitTaskTransition(input);
+  assert.deepEqual(retried, next);
+  assert.equal((await eventStore.readVerified(planned.taskId)).filter((item) => item.type === 'TASK_STARTED').length, 1);
+});
+
+test('commitTaskTransition 对 transitionId 或计划冲突 fail closed', async (t) => {
+  const { eventStore, store } = await makeStores(t);
+  const planned = await store.createTask(task());
+  const next = structuredClone(planned);
+  next.status = 'RUNNING';
+  const input = {
+    taskId: planned.taskId, expectedEpoch: 0,
+    transitionId: 'start.task-commit-001.0.0', eventType: 'TASK_STARTED', nextTask: next, occurredAt: NOW,
+  };
+  await store.commitTaskTransition(input);
+  const conflicting = structuredClone(next);
+  conflicting.safeNextStep = 'DIFFERENT';
+  await assert.rejects(() => store.commitTaskTransition({ ...input, nextTask: conflicting }), /冲突|transition|一致/iu);
+  const differentPlan = structuredClone(next);
+  differentPlan.plan.search.keyword = 'tampered';
+  await assert.rejects(() => store.commitTaskTransition({ ...input, nextTask: differentPlan }), /计划|planHash|冲突/iu);
+  assert.equal((await eventStore.readVerified(planned.taskId)).filter((item) => item.type === 'TASK_STARTED').length, 1);
+});

@@ -19,6 +19,7 @@ import {
 } from './collector-v3-contract.mjs';
 
 const nativeFsOps = Object.freeze({ open: nativeOpen, readFile: nativeReadFile, rename: nativeRename, mkdir: nativeMkdir, rm: nativeRm, stat: nativeStat, lstat: nativeLstat, chmod: nativeChmod });
+const TRANSITION_EVENTS = new Set(['TASK_STARTED', 'CONTROL_CHANGED', 'TASK_BLOCKED', 'TASK_CANCELLED', 'TASK_RECOVERED']);
 const QUEUES = new Map();
 
 export function createCollectorTaskStore(dataDir, eventStore) {
@@ -29,11 +30,73 @@ export function createCollectorTaskStore(dataDir, eventStore) {
       if (!input || !input.task) return Promise.reject(new TypeError('提交缺少 task'));
       return enqueue(input.task.taskId, () => commitContact(dataDir, eventStore, input, nativeFsOps));
     },
+    commitTaskTransition(input) {
+      if (!input || typeof input !== 'object') return Promise.reject(new TypeError('状态转换输入无效'));
+      return enqueue(input.taskId, () => commitTaskTransition(dataDir, eventStore, input, nativeFsOps));
+    },
     readTask(taskId) { return readTask(dataDir, taskId, nativeFsOps); },
     writeCheckpoint(task) { return enqueue(task.taskId, () => writeCheckpoint(dataDir, task, nativeFsOps)); },
     deriveRuntimeSnapshot(taskId) { return deriveRuntimeSnapshot(dataDir, eventStore, taskId, nativeFsOps); },
   });
 }
+
+async function commitTaskTransition(dataDir, eventStore, input, fsOps) {
+  if (!input || typeof input !== 'object') throw new TypeError('状态转换输入无效');
+  const { taskId, expectedEpoch, transitionId, eventType, nextTask, occurredAt } = input;
+  validateTaskId(taskId);
+  if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 0) throw new TypeError('expectedEpoch 无效');
+  if (typeof transitionId !== 'string' || transitionId.length < 1 || transitionId.length > 200) throw new TypeError('transitionId 无效');
+  if (!TRANSITION_EVENTS.has(eventType)) throw new TypeError(`不受支持的状态事件：${String(eventType)}`);
+  validateTask(nextTask);
+  if (nextTask.taskId !== taskId) throw blocked('nextTask taskId 不一致');
+  if (typeof occurredAt !== 'string' || !Number.isFinite(Date.parse(occurredAt))) throw new TypeError('状态转换时间无效');
+  await ensureDirectories(dataDir, taskId, fsOps);
+  const release = await acquireTaskLock(dataDir, taskId, fsOps);
+  try {
+    const current = await readOfficialTask(dataDir, taskId, fsOps);
+    if (current.epoch !== expectedEpoch) throw blocked(`任务 epoch 不匹配：期望 ${expectedEpoch}，实际 ${current.epoch}`);
+    assertPlanUnchanged(current, nextTask);
+    if (nextTask.epoch < current.epoch || nextTask.epoch > current.epoch + 1) throw blocked('状态转换 epoch 必须保持或递增一次');
+    const from = transitionState(current);
+    const to = transitionState(nextTask);
+    const nextTaskHash = sha256(canonicalJson(nextTask));
+    const payload = { transitionId, from, to, nextTaskHash };
+    const events = await eventStore.readVerified(taskId);
+    const existing = events.find((event) => event.payload?.transitionId === transitionId);
+    if (existing) {
+      if (existing.type !== eventType || !sameKeys(existing.payload, payload) || existing.payload?.transitionId !== transitionId
+        || canonicalJson(existing.payload?.to) !== canonicalJson(to)
+        || existing.payload?.nextTaskHash !== nextTaskHash) throw blocked('transitionId 已存在但状态转换内容冲突');
+      if (canonicalJson(current) === canonicalJson(nextTask)) return current;
+      if (canonicalJson(existing.payload?.from) !== canonicalJson(from)) throw blocked('已有状态事件与权威 task 不一致');
+      await writeJsonAtomic(taskPath(dataDir, taskId), nextTask, join(dataDir, 'tasks'), fsOps);
+      return nextTask;
+    }
+    if (canonicalJson(current) === canonicalJson(nextTask)) throw blocked('task 已是目标状态但缺少对应 transition event');
+    await eventStore.append(taskId, { type: eventType, payload, occurredAt });
+    await writeJsonAtomic(taskPath(dataDir, taskId), nextTask, join(dataDir, 'tasks'), fsOps);
+    return nextTask;
+  } finally { await release(); }
+}
+
+function assertPlanUnchanged(current, next) {
+  if (current.planHash !== next.planHash || canonicalJson(current.plan) !== canonicalJson(next.plan)
+    || canonicalJson(current.search) !== canonicalJson(next.search) || canonicalJson(current.scope) !== canonicalJson(next.scope)) {
+    throw blocked('状态转换不得修改不可变计划');
+  }
+}
+
+function transitionState(task) {
+  return { status: task.status, controlOwner: task.controlOwner, epoch: task.epoch };
+}
+
+function sameKeys(left, right) {
+  if (!left || typeof left !== 'object' || Array.isArray(left)) return false;
+  const a = Object.keys(left).sort();
+  const b = Object.keys(right).sort();
+  return a.length === b.length && a.every((key, index) => key === b[index]);
+}
+
 
 async function createTask(dataDir, eventStore, input, fsOps) {
   validateTask(input);
