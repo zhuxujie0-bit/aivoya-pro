@@ -72,6 +72,7 @@ const PROVIDER_REQUIRED_ERROR_CODE = {
 
 type OpenAiTextConfig = Readonly<{ apiKey: string; baseUrl: string; model: string }>
 type OpenAiImageConfig = Readonly<{ apiKey: string; baseUrl: string; model: string }>
+const PRODUCT_MANUAL_IMAGE_MODEL = 'gpt-image-2' as const
 
 function resolveOpenAiTextConfig(): OpenAiTextConfig | null {
   const apiKey = process.env.OPENAI_API_KEY
@@ -90,7 +91,7 @@ function resolveOpenAiImageConfig(): OpenAiImageConfig | null {
     apiKey,
     baseUrl: (process.env.OPENAI_IMAGE_BASE_URL || process.env.OPENAI_BASE_URL || 'https://api.openai.com')
       .replace(/\/+$/u, ''),
-    model: process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1',
+    model: process.env.OPENAI_IMAGE_MODEL || PRODUCT_MANUAL_IMAGE_MODEL,
   }
 }
 
@@ -470,6 +471,10 @@ async function buildStageOneReview(
 export function createContentAssetImageGenerationPort(
   options?: ContentAssetProviderPortOptions,
 ): ContentAssetImageGenerationPort {
+  const configuredImageModel = process.env.OPENAI_IMAGE_MODEL
+  if (configuredImageModel && configuredImageModel !== PRODUCT_MANUAL_IMAGE_MODEL) {
+    throw new Error('OPENAI_IMAGE_MODEL_UNSUPPORTED')
+  }
   const imageConfig = resolveOpenAiImageConfig()
   if (!imageConfig) return createOfflineImageGenerationPort(options?.requireProvider ?? false)
 
@@ -502,7 +507,7 @@ export function createContentAssetImageGenerationPort(
     client,
     identity: {
       providerId: 'aivo-internal',
-      modelId: 'gpt-image-2',
+      modelId: imageConfig.model,
       modelVersion: MODEL_VERSION,
       // r9/1 -> r10/1: the live request shape changed from a text-only /v1/images/generations call
       // to a /v1/images/edits call that actually attaches the caller's reference images. Output

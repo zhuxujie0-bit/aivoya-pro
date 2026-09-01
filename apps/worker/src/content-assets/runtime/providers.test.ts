@@ -331,6 +331,34 @@ describe('createContentAssetImageGenerationPort', () => {
     expect(persisted.bytes).toEqual(generated)
     expect(persisted.bytes).not.toEqual(reference)
   })
+
+  it('live default model binds the OpenAI FormData model to the recorded provider identity', async () => {
+    process.env.OPENAI_API_KEY = 'test-key'
+    delete process.env.OPENAI_IMAGE_MODEL
+    const generated = fakePng(0x55)
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      data: [{ b64_json: toBase64(generated) }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const port = createContentAssetImageGenerationPort()
+    const submitted = await port.submit({
+      request: imageRequest(fakePng(0x66)), requestKeyHash: 'k'.repeat(10), idempotencyKey: 'k'.repeat(10), signal: abortSignal(),
+    })
+    expect(submitted.status).toBe('SUCCEEDED')
+
+    const form = fetchMock.mock.calls[0]?.[1]?.body
+    expect(form).toBeInstanceOf(FormData)
+    expect((form as FormData).get('model')).toBe('gpt-image-2')
+    expect(port.identity.modelId).toBe('gpt-image-2')
+    expect((form as FormData).get('model')).toBe(port.identity.modelId)
+  })
+
+  it('rejects an explicitly configured image model other than gpt-image-2 before creating a port', () => {
+    process.env.OPENAI_IMAGE_MODEL = 'gpt-image-1'
+
+    expect(() => createContentAssetImageGenerationPort()).toThrow('OPENAI_IMAGE_MODEL_UNSUPPORTED')
+  })
 })
 
 describe('createContentAssetRegionalCopyPort', () => {
