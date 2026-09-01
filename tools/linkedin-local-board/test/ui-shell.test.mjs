@@ -46,7 +46,7 @@ test('React production renderer 仅引用同源外部资源', async (t) => {
   const resources = [...dom.window.document.querySelectorAll('script[src], link[href]')]
     .map((element) => element.getAttribute('src') ?? element.getAttribute('href'));
 
-  assert.deepEqual(resources, ['./assets/renderer.js']);
+  assert.deepEqual(resources.sort(), ['./assets/renderer.js', './assets/styles.css']);
 
   for (const resource of resources) {
     const url = new URL(resource, `${baseUrl}/`);

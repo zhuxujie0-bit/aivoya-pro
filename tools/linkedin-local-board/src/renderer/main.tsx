@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client'
 
 import { useBoardState } from './board-state'
+import './styles.css'
 
 function BoardRenderer() {
   const { connection } = useBoardState()
