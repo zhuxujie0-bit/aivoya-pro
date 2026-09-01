@@ -30,6 +30,7 @@ export const AGENT_SKILL_IDS = Object.freeze([
   'zhiyin/form-value-hypothesis',
   'zhibi/draft-outreach-message',
   'zhibi/draft-inbox-reply',
+  'zhibi/manufacturing-export-sales-messaging',
   'zhibi/revise-content',
   'shouheng/validate-claims',
   'shouheng/preflight-action',

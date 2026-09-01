@@ -14,6 +14,7 @@ output_schema: output.schema.json
 handoffs:
   - fupan/attribute-outcomes
   - zhibi/draft-inbox-reply
+  - zhibi/manufacturing-export-sales-messaging
 ---
 
 # Classify Outcome

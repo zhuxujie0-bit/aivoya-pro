@@ -127,7 +127,7 @@ describe('agent runtime contract API surface', () => {
     expect(Object.isFrozen(AGENT_IDS)).toBe(true)
     expect(Object.isFrozen(AGENT_SKILL_IDS)).toBe(true)
     expect(AGENT_IDS).toHaveLength(8)
-    expect(AGENT_SKILL_IDS).toHaveLength(24)
+    expect(AGENT_SKILL_IDS).toHaveLength(25)
   })
 
   it.each([
@@ -166,7 +166,7 @@ describe('agent id contract', () => {
 })
 
 describe('agent skill id contract', () => {
-  it('freezes exactly the 24 declared agent/skill ids', () => {
+  it('freezes exactly the 25 declared agent/skill ids', () => {
     expect([...AGENT_SKILL_IDS].sort()).toEqual([
       'feishu/execute-channel-send',
       'feishu/monitor-channel-risk',
@@ -188,6 +188,7 @@ describe('agent skill id contract', () => {
       'xiwei/refresh-product-profile',
       'zhibi/draft-inbox-reply',
       'zhibi/draft-outreach-message',
+      'zhibi/manufacturing-export-sales-messaging',
       'zhibi/revise-content',
       'zhiyin/form-value-hypothesis',
       'zhiyin/qualify-buyer',
@@ -202,7 +203,7 @@ describe('agent skill id contract', () => {
     expect(() => agentSkillIdSchema.parse('lieying/teleport')).toThrow()
   })
 
-  it('rejects an id combination that is not one of the 24 declared agent/skill pairs', () => {
+  it('rejects an id combination that is not one of the 25 declared agent/skill pairs', () => {
     expect(() => agentSkillIdSchema.parse('zhiyin/discover-buyers')).toThrow()
   })
 })
@@ -713,7 +714,7 @@ describe('agent skill result envelope contract', () => {
     expect(agentSkillResultSchema.parse(result)).toEqual(result)
   })
 
-  it('accepts any non-duplicating subset of the 24 known skills as next handoffs', () => {
+  it('accepts any non-duplicating subset of the 25 known skills as next handoffs', () => {
     const result = { ...completedResult(), nextHandoffs: ['zhiyin/score-buyer-opportunity', 'zhiyin/qualify-buyer'] }
     expect(agentSkillResultSchema.parse(result)).toEqual(result)
   })

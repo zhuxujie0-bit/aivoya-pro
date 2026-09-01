@@ -119,10 +119,10 @@ test("adapter API surface exists", () => {
   assert.ok(Array.isArray(AGENT_SKILL_IDS))
 })
 
-test("runtime registry matches the 8 agent and 24 skill manifests on disk", async () => {
+test("runtime registry matches the 8 agent and 25 skill manifests on disk", async () => {
   const registry = await manifestRegistry()
   assert.equal(registry.agentIds.length, 8)
-  assert.equal(registry.skillIds.length, 24)
+  assert.equal(registry.skillIds.length, 25)
   assert.deepEqual([...AGENT_IDS].sort(), registry.agentIds)
   assert.deepEqual([...AGENT_SKILL_IDS].sort(), registry.skillIds)
 })

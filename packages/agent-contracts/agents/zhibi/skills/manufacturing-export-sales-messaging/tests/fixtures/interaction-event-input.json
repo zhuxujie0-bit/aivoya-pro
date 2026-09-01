@@ -1,0 +1,80 @@
+{
+  "context": {
+    "tenant_id": "11111111-1111-4111-8111-111111111111",
+    "actor_id": "22222222-2222-4222-8222-222222222222",
+    "agent_id": "zhibi",
+    "workflow_run_id": "33333333-3333-4333-8333-333333333333",
+    "skill_run_id": "55555555-5555-4555-8555-555555555555",
+    "product_profile_version": "profile/1",
+    "product_profile_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotency_key": "export-reply-0001",
+    "as_of": "2026-09-01T18:00:00+08:00"
+  },
+  "data": {
+    "schema_version": "manufacturing-export-sales-message-input/v1",
+    "trigger_type": "interaction_event",
+    "trigger_ref": "inbound-message-1",
+    "trigger_binding": {
+      "kind": "interaction_event",
+      "interaction_event_ref": "inbound-message-1",
+      "conversation_ref": "conversation-1",
+      "message_version": "1.0.0"
+    },
+    "intent": "reply",
+    "conversation_state": "ENGAGED",
+    "channel_format": "email",
+    "language": "en",
+    "objective": "Answer the catalog request and obtain quote specifications.",
+    "seller_context": {
+      "sector": "export_distribution",
+      "product_profile_ref": "product-profile-1",
+      "approved_claim_refs": ["ev-catalog"],
+      "protected_tokens": [],
+      "approved_commercial_term_refs": []
+    },
+    "target_context": {
+      "company_id": "company-2",
+      "contact_id": "contact-2",
+      "verified_role": "distributor",
+      "adaptation_evidence": [
+        {
+          "dimension": "language",
+          "value": "English",
+          "evidence_layer": "conversation",
+          "evidence_ref": "ev-reply",
+          "confidence": 0.9
+        }
+      ]
+    },
+    "conversation_context": {
+      "buyer_message": "Send catalog and best price. We already buy from another supplier.",
+      "buyer_question_ids": ["q-catalog", "q-price"],
+      "previous_message_refs": ["message-first-touch-1"],
+      "previous_message_bodies": ["A previous evidence-bound first-touch message."],
+      "followup_value_delta": null,
+      "followup_value_delta_ref": null,
+      "contact_state": "ACTIVE"
+    },
+    "commercial_context": { "terms": [] }
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-reply",
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "source_type": "interaction_event",
+      "source_id": "inbound-message-1",
+      "claim": "The buyer requested a catalog and best price and reported an incumbent supplier.",
+      "captured_at": "2026-09-01T10:00:00Z",
+      "confidence": 1
+    },
+    {
+      "id": "ev-catalog",
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "source_type": "tenant_document",
+      "source_id": "catalog-en-v1",
+      "claim": "An approved English product catalog is available.",
+      "captured_at": "2026-09-01T10:00:00Z",
+      "confidence": 1
+    }
+  ]
+}

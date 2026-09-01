@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Zhibi manufacturing/export intermediate draft",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "subject", "body", "signature", "cta", "information_units", "claim_refs",
+    "answered_question_ids", "protected_tokens_used", "adaptations", "concessions",
+    "assertions", "commercial_term_refs_used", "followup_delta_ref", "followup_delta_span",
+    "outbound_asks", "answers", "language_review", "unresolved_unknowns"
+  ],
+  "properties": {
+    "subject": { "type": ["string", "null"], "maxLength": 300 },
+    "body": { "type": "string", "minLength": 1, "maxLength": 20000 },
+    "signature": { "type": "string", "maxLength": 2000 },
+    "cta": { "type": "string", "minLength": 1, "maxLength": 1000 },
+    "information_units": {
+      "type": "array", "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+    },
+    "claim_refs": {
+      "type": "array", "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+    },
+    "answered_question_ids": {
+      "type": "array", "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+    },
+    "protected_tokens_used": {
+      "type": "array", "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+    },
+    "adaptations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["dimension", "value", "evidence_layer", "evidence_ref"],
+        "properties": {
+          "dimension": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "value": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "evidence_layer": { "enum": ["person_preference", "person_signal", "conversation", "company", "country_prior"] },
+          "evidence_ref": { "type": "string", "minLength": 1, "maxLength": 256 }
+        }
+      }
+    },
+    "concessions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["term_ref", "reciprocal_condition_ref"],
+        "properties": {
+          "term_ref": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "reciprocal_condition_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 }
+        }
+      }
+    },
+    "assertions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["text_span", "kind", "evidence_ref", "commercial_term_ref", "unresolved_unknown_id"],
+        "properties": {
+          "text_span": { "type": "string", "minLength": 1, "maxLength": 2000 },
+          "kind": { "enum": ["product_claim", "buyer_fact", "commercial_term", "commercial_unknown", "hypothesis", "courtesy"] },
+          "evidence_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 },
+          "commercial_term_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 },
+          "unresolved_unknown_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 }
+        }
+      }
+    },
+    "commercial_term_refs_used": {
+      "type": "array", "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+    },
+    "followup_delta_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 },
+    "followup_delta_span": { "type": ["string", "null"], "minLength": 1, "maxLength": 2000 },
+    "outbound_asks": {
+      "type": "array", "minItems": 1, "maxItems": 1,
+      "contains": { "type": "object", "properties": { "kind": { "const": "primary_cta" } }, "required": ["kind"] },
+      "minContains": 1, "maxContains": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["text_span", "kind", "related_buyer_question_id"],
+        "properties": {
+          "text_span": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "kind": { "enum": ["primary_cta", "clarification"] },
+          "related_buyer_question_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 }
+        }
+      }
+    },
+    "answers": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["buyer_question_id", "answer_span"],
+        "properties": {
+          "buyer_question_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "answer_span": { "type": "string", "minLength": 1, "maxLength": 2000 }
+        }
+      }
+    },
+    "language_review": {
+      "type": "object", "additionalProperties": false,
+      "required": ["mode", "reviewer_ref"],
+      "properties": {
+        "mode": { "enum": ["deterministic_en_rules", "qualified_human_review"] },
+        "reviewer_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "unresolved_unknowns": {
+      "type": "array", "uniqueItems": true,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "kind", "description", "review_required"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+          "kind": { "enum": ["commercial", "technical", "buyer", "language", "other"] },
+          "description": { "type": "string", "minLength": 1, "maxLength": 2000 },
+          "review_required": { "const": true }
+        }
+      }
+    }
+  }
+}

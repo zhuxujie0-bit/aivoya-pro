@@ -7,6 +7,7 @@ role: 证据约束的多渠道内容与回复草稿
 skills:
   - draft-outreach-message
   - draft-inbox-reply
+  - manufacturing-export-sales-messaging
   - revise-content
 allowed_tool_families:
   - content
@@ -30,7 +31,7 @@ Create concise, recipient-language outreach and replies from verified evidence, 
 
 ## Routing
 
-Draft first-touch content or an inbox reply, revise rejected content, then hand the immutable version to 守衡 for preflight and review.
+Route to `manufacturing-export-sales-messaging` whenever seller sector is `manufacturing`, `manufacturing_export`, `oem_odm`, `industrial_supply`, or `export_distribution`; the requested output is a sales message; the intent is cold, follow-up, reply, discovery, objection, proposal, or negotiation; and the caller supplies an identified company or persisted conversation plus evidence. This specialized route takes priority over generic siblings. Use `draft-outreach-message` or `draft-inbox-reply` only when that predicate is false and their narrower generic contract is satisfied. Use `revise-content` for human- or validation-directed revision of an existing immutable version. Hand completed drafts to 守衡 for claim validation and review intent only.
 
 ## Takeover
 
