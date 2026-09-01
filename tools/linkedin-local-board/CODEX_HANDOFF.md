@@ -99,7 +99,7 @@ tools/linkedin-local-board/
 - `public/index.html`、`poll-state.js`、`view-model.js`、`app.js`、`styles.css`：全中文只读监控台；
 - WebBridge 只读底座：默认 live disabled、单 session/单标签/单并发、严格 envelope/snapshot/证据合同；
 - Electron 双视图、动态 `runtime.account` 和个人签名版：当前 UI 验证主路径；localhost 仅作为 renderer 预览；
-- 当前 Node 内置测试基线为 84/84，含 localhost 路径、初始化、loopback、`--no-open`、失败测试和 Electron 当前 UI 验证布局。
+- 当前 Node 内置测试基线为 85/85，含 localhost 路径、初始化、loopback、`--no-open`、失败测试和 Electron 当前 UI 验证布局。
 
 ## Codex 接手顺序
 
