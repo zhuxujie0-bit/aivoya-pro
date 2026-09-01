@@ -263,7 +263,7 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/collector-ipc-con
 
 - [ ] **Step 3: 实现受控桥接和 driver**
 
-preload 使用 `contextBridge` 固定暴露四个方法，先本地 exact-schema 校验再 `ipcRenderer.invoke`；`desktop.mjs` 用 `fileURLToPath(new URL('./collector-preload.cjs', import.meta.url))` 把它绑定到 sandbox/context-isolated boardView；主进程包装器校验 sender、`mainFrame`、origin 和 epoch 后调用 controller。删除探测/复用固定 3377 服务的逻辑，正式 Electron 只使用本进程 `listen(0)` 返回的 origin，并把该 origin 同步传入 board URL allowlist。driver 仅使用主进程已绑定的可见 `webContents`，按 registry ID 选择仓库内固定、版本化的页面读取/只读导航脚本，并用规范 JSON 传递受控参数；renderer、AI 和调用方不能提供脚本文本。绝不调用 WebBridge、Playwright、sidecar 或隐藏网络接口。
+preload 使用 `contextBridge` 固定暴露四个方法，先本地 exact-schema 校验再 `ipcRenderer.invoke`；`desktop.mjs` 用 `fileURLToPath(new URL('./collector-preload.cjs', import.meta.url))` 把它绑定到 sandbox/context-isolated boardView；主进程包装器校验 sender、`mainFrame`、origin 和 epoch 后调用 controller。删除探测/复用固定 3377 服务的逻辑，正式 Electron 只使用本进程 `listen(0)` 返回的 origin，并把该 origin 同步传入 board URL allowlist。driver 在本任务只建立按 registry action 选择冻结本地 executor 的安全分派骨架、会话/URL校验、abort 与未知 action fail-closed；Tasks 6–8 随页面算子逐批加入仓库内固定、版本化 executor。renderer、AI 和调用方不能提供脚本文本、executor、selector 或坐标。绝不调用 WebBridge、Playwright、sidecar 或隐藏网络接口。
 
 - [ ] **Step 4: 运行 GREEN 与 Electron 静态回归**
 
@@ -290,6 +290,7 @@ git commit -m "feat(linkedin-board): add trusted native driver and ipc"
 - Create: `tools/linkedin-local-board/operators/session-operators.mjs`
 - Create: `tools/linkedin-local-board/operators/search-operators.mjs`
 - Create: `tools/linkedin-local-board/operators/results-operators.mjs`
+- Modify: `tools/linkedin-local-board/native-page-driver.mjs`
 - Create: `tools/linkedin-local-board/test/operators-page.test.mjs`
 - Create: `tools/linkedin-local-board/test/operators-session.test.mjs`
 - Create: `tools/linkedin-local-board/test/operators-search-results.test.mjs`
@@ -298,7 +299,7 @@ git commit -m "feat(linkedin-board): add trusted native driver and ipc"
 
 **Interfaces:**
 - Consumes: Task 3 registry、Task 5 `PageDriver`、Task 1 task plan。
-- Produces: `snapshotPage(ctx)`, `waitForStablePage(ctx)`, `scrollNextViewport(ctx)`, `restoreSearchResults(ctx)`, `sessionAssert(ctx)`, `applySearch(ctx)`, `readResults(ctx)`, `nextResultsPage(ctx)`, `selectNextResult(ctx)`；所有函数返回 `{ status, page, observations, evidenceRefs, blockedReason }`，候选输出为 canonical profile URL、规范姓名、结果序号和来源证据。
+- Produces: `snapshotPage(ctx)`, `waitForStablePage(ctx)`, `scrollNextViewport(ctx)`, `restoreSearchResults(ctx)`, `sessionAssert(ctx)`, `applySearch(ctx)`, `readResults(ctx)`, `nextResultsPage(ctx)`, `selectNextResult(ctx)`；并把对应固定 action executor 绑定到 `native-page-driver.mjs` 的冻结分派表。所有函数返回 `{ status, page, observations, evidenceRefs, blockedReason }`，候选输出为 canonical profile URL、规范姓名、结果序号和来源证据。
 
 - [ ] **Step 1: 写本地页面夹具失败测试**
 
@@ -331,7 +332,7 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operators-page.te
 - [ ] **Step 5: 提交检查点**
 
 ```bash
-git add tools/linkedin-local-board/operators tools/linkedin-local-board/test/operators-page.test.mjs tools/linkedin-local-board/test/operators-session.test.mjs tools/linkedin-local-board/test/operators-search-results.test.mjs tools/linkedin-local-board/test/fixtures/dom
+git add tools/linkedin-local-board/operators tools/linkedin-local-board/native-page-driver.mjs tools/linkedin-local-board/test/operators-page.test.mjs tools/linkedin-local-board/test/operators-session.test.mjs tools/linkedin-local-board/test/operators-search-results.test.mjs tools/linkedin-local-board/test/fixtures/dom
 git commit -m "feat(linkedin-board): add readonly search operators"
 ```
 
@@ -340,6 +341,7 @@ git commit -m "feat(linkedin-board): add readonly search operators"
 **Files:**
 - Create: `tools/linkedin-local-board/operators/profile-operators.mjs`
 - Create: `tools/linkedin-local-board/profile-page-parser-v3.mjs`
+- Modify: `tools/linkedin-local-board/native-page-driver.mjs`
 - Create: `tools/linkedin-local-board/test/operators-profile.test.mjs`
 - Create: `tools/linkedin-local-board/test/fixtures/dom/profile-sections.html`
 - Create: `tools/linkedin-local-board/test/fixtures/dom/profile-contact-info.html`
@@ -347,7 +349,7 @@ git commit -m "feat(linkedin-board): add readonly search operators"
 
 **Interfaces:**
 - Consumes: Task 6 当前联系人、Task 5 driver、Task 1 `createEvidence`。
-- Produces: `enterStandardProfile(ctx)`, `openProfileSection(ctx, section)`, `readProfileSection(ctx, section)`, `openContactInfo(ctx)`, `readContactInfo(ctx)`, `openActivity(ctx)`, `readActivity(ctx)`；`section` 只允许 `about | experience | education | skills`；活动只返回任务限额内观察。
+- Produces: `enterStandardProfile(ctx)`, `openProfileSection(ctx, section)`, `readProfileSection(ctx, section)`, `openContactInfo(ctx)`, `readContactInfo(ctx)`, `openActivity(ctx)`, `readActivity(ctx)`，并扩展 native driver 的冻结分派表；`section` 只允许 `about | experience | education | skills`；活动只返回任务限额内观察。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -380,7 +382,7 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operators-profile
 - [ ] **Step 5: 提交检查点**
 
 ```bash
-git add tools/linkedin-local-board/operators/profile-operators.mjs tools/linkedin-local-board/profile-page-parser-v3.mjs tools/linkedin-local-board/test/operators-profile.test.mjs tools/linkedin-local-board/test/fixtures/dom/profile-sections.html tools/linkedin-local-board/test/fixtures/dom/profile-contact-info.html tools/linkedin-local-board/test/fixtures/dom/profile-activity.html
+git add tools/linkedin-local-board/operators/profile-operators.mjs tools/linkedin-local-board/profile-page-parser-v3.mjs tools/linkedin-local-board/native-page-driver.mjs tools/linkedin-local-board/test/operators-profile.test.mjs tools/linkedin-local-board/test/fixtures/dom/profile-sections.html tools/linkedin-local-board/test/fixtures/dom/profile-contact-info.html tools/linkedin-local-board/test/fixtures/dom/profile-activity.html
 git commit -m "feat(linkedin-board): add evidence backed profile operators"
 ```
 
@@ -388,12 +390,13 @@ git commit -m "feat(linkedin-board): add evidence backed profile operators"
 
 **Files:**
 - Create: `tools/linkedin-local-board/operators/company-operators.mjs`
+- Modify: `tools/linkedin-local-board/native-page-driver.mjs`
 - Create: `tools/linkedin-local-board/test/operators-company.test.mjs`
 - Create: `tools/linkedin-local-board/test/fixtures/dom/company-overview.html`
 
 **Interfaces:**
 - Consumes: Task 7 明确当前任职证据、Task 5 driver、Task 1 company/evidence schema。
-- Produces: `enterCompany(ctx)`、`readCompanyOverview(ctx)`；公司观察包含名称、LinkedIn URL、行业、规模、总部、官网、简介、关注者数量和字段证据；公司入口只接受明确当前任职关联的公司 URL。
+- Produces: `enterCompany(ctx)`、`readCompanyOverview(ctx)` 并扩展 native driver 的冻结分派表；公司观察包含名称、LinkedIn URL、行业、规模、总部、官网、简介、关注者数量和字段证据；公司入口只接受明确当前任职关联的公司 URL。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -426,7 +429,7 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operators-company
 - [ ] **Step 5: 提交检查点**
 
 ```bash
-git add tools/linkedin-local-board/operators/company-operators.mjs tools/linkedin-local-board/test/operators-company.test.mjs tools/linkedin-local-board/test/fixtures/dom/company-overview.html
+git add tools/linkedin-local-board/operators/company-operators.mjs tools/linkedin-local-board/native-page-driver.mjs tools/linkedin-local-board/test/operators-company.test.mjs tools/linkedin-local-board/test/fixtures/dom/company-overview.html
 git commit -m "feat(linkedin-board): add readonly company operator"
 ```
 
