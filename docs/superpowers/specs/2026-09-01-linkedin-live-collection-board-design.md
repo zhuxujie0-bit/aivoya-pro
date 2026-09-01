@@ -6,7 +6,7 @@
 
 ## 页面
 
-localhost 启动器只监听 `127.0.0.1:3377`，读取个人数据目录，并默认用 Microsoft Edge 打开中文看板。真实 LinkedIn 页面与登录会话保留在用户日常 Edge 中；Kimi WebBridge 只观察可见页面和 accessibility snapshot，不接管凭据。用户自行登录并处理验证码或检查点；看板和研究留痕不得读取或保存密码、Cookie、验证码和浏览器存储。
+localhost 启动器只监听 `127.0.0.1:3377`，读取个人数据目录，并默认用 Microsoft Edge 打开中文 renderer 预览。该预览路径的真实 LinkedIn 页面与登录会话保留在用户日常 Edge 中；Electron UI 验证主路径则使用独立的 `persist:aivoya-linkedin-local-board` 持久 session。Kimi WebBridge 只观察可见页面和 accessibility snapshot，不接管凭据。用户自行登录并处理验证码或检查点；看板和研究留痕不得读取或保存密码、Cookie、验证码和浏览器存储。
 
 Electron 双 `WebContentsView` 窗口和个人签名安装版是当前 UI 验证主路径：本地 renderer 铺满 content size，collector 状态下真实 LinkedIn 只覆盖右侧 native slot；localhost 仍可用于预览 renderer，但不代表双窗最终效果。当前不扩展控制器或真实功能。
 
@@ -14,7 +14,7 @@ Electron 双 `WebContentsView` 窗口和个人签名安装版是当前 UI 验证
 
 ## 数据合同
 
-看板继续每秒只读个人数据目录 `~/Library/Application Support/Aivoya LinkedIn 采集/看板数据/runtime-snapshot.json`。仓库文件仅是空模板；localhost 启动器在目录或快照缺失时安全初始化，并且绝不覆盖已有个人快照。快照描述浏览器状态、动态登录账号、一个当前任务、当前字段状态和最近结果；应用通过受锁的原子替换更新。第一阶段不启用生产采集器，只提供真实可见会话、动态账号身份和诚实等待状态。
+看板继续每秒只读个人数据目录 `~/Library/Application Support/Aivoya LinkedIn 采集/看板数据/runtime-snapshot.json`。仓库文件仅是空模板；localhost 启动器在目录或快照缺失时安全初始化，并且绝不覆盖已有个人快照。快照描述浏览器状态、动态登录账号、一个当前任务、当前字段状态和最近结果；应用通过受锁的原子替换更新。第一阶段不启用生产采集器，只提供 Electron 独立持久会话中的可见 UI、localhost 预览、动态账号身份和诚实等待状态。
 
 JSON 使用当前 LinkedIn 服务、legacy Contact/Company 与 canonical 来源/证据模型的最小监控投影：`fullName`、`title`、`companyName`、`linkedinUrl`、`sourceUrl`、`collectedAt`，证据使用 `field`、`value`、`sourceUrl`、`pageTitle`、`collectedAt`、`method`、`excerpt`。这不是 canonical PostgreSQL 某一张联系人表的原样结构；正式接入时由适配层分别写入公司、联系点、来源和证据，或先保存 Raw Discovery Evidence。中文只在展示层映射。提供只读 `/api/records`，可按姓名、公司和状态查询 JSON 中的最近记录。个人简介、所在地、标题摘要和完整工作经历暂不进入第一版。
 
@@ -47,6 +47,6 @@ Task 7 在主控完成最终现场验证前保持“进行中”。地图不是�
 - Electron 双视图、Google 登录弹窗、标准编辑快捷键和个人签名安装版用于当前 UI 验证；localhost 预览与 Electron 双窗不是同一最终组合。
 - 没有任何合成人物、任务、证据或演示事件。
 - 未运行采集器时，页面明确显示“等待采集任务”。
-- Node 内置测试覆盖空状态、字段合同、中文可见文案、localhost 初始化/loopback/`--no-open`/失败路径和 Electron 回退布局；当前基线为 80/80。
+- Node 内置测试覆盖空状态、字段合同、中文可见文案、localhost 初始化/loopback/`--no-open`/失败路径和 Electron 当前 UI 验证布局；当前基线为 84/84。
 - 客户资料界面地图明确区分现场实测、官方资料、待验证、留痕证据和禁止动作；只有主控最终验证后 Task 7 才可完成。
 - 生产采集和所有 LinkedIn 写操作保持关闭。

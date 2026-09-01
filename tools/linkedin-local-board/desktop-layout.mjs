@@ -35,6 +35,35 @@ export function isLinkedInViewVisible(view) {
   return normalizeView(view) === 'collector';
 }
 
+export function createDesktopLayoutController({ window, boardView, linkedinView, getBoardUrl }) {
+  const readBoardUrl = getBoardUrl ?? (() => boardView.webContents.getURL());
+  const sync = (url = readBoardUrl()) => {
+    const view = viewFromBoardUrl(url);
+    const [width, height] = window.getContentSize();
+    const layout = calculateDesktopLayout({ width, height, view });
+    boardView.setBounds(layout.board);
+    linkedinView.setBounds(layout.linkedin);
+    linkedinView.setVisible(isLinkedInViewVisible(view));
+  };
+  const onResize = () => sync();
+  const onNavigateInPage = (_event, url) => sync(url);
+  const onFinishLoad = () => sync();
+
+  window.on('resize', onResize);
+  boardView.webContents.on('did-navigate-in-page', onNavigateInPage);
+  boardView.webContents.on('did-finish-load', onFinishLoad);
+  sync();
+
+  return {
+    sync,
+    dispose() {
+      window.removeListener('resize', onResize);
+      boardView.webContents.removeListener('did-navigate-in-page', onNavigateInPage);
+      boardView.webContents.removeListener('did-finish-load', onFinishLoad);
+    },
+  };
+}
+
 export function isAllowedLinkedInUrl(value) {
   try {
     const url = new URL(value);

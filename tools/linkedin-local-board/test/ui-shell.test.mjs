@@ -79,10 +79,7 @@ test('Electron 壳层使用全窗口 renderer、固定 native slot 和视图同�
 
   assert.match(source, /minWidth:\s*1100/u);
   assert.match(source, /minHeight:\s*700/u);
-  assert.match(source, /boardView\.setBounds\(layout\.board\)/u);
-  assert.match(source, /linkedinView\.setBounds\(layout\.linkedin\)/u);
-  assert.match(source, /linkedinView\.setVisible\(isLinkedInViewVisible\(view\)\)/u);
-  assert.match(source, /boardView\.webContents\.on\('did-navigate-in-page'/u);
-  assert.match(source, /boardView\.webContents\.on\('did-finish-load'/u);
-  assert.match(source, /window\.on\('resize'/u);
+  assert.match(source, /createDesktopLayoutController/u);
+  assert.match(source, /const layoutController = createDesktopLayoutController\(\{ window, boardView, linkedinView \}\)/u);
+  assert.match(source, /layoutController\.dispose\(\)/u);
 });

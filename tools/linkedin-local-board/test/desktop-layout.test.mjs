@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 
 import {
@@ -9,6 +10,7 @@ import {
   isLinkedInViewVisible,
   viewFromBoardUrl,
   viewFromHash,
+  createDesktopLayoutController,
 } from '../desktop-layout.mjs';
 
 test('collector 让本地看板铺满窗口并把 LinkedIn 放入右侧原生槽位', () => {
@@ -61,6 +63,60 @@ test('原生视图可见性由 board hash 决定且未知 hash 回 collector', (
   assert.equal(isLinkedInViewVisible('collector'), true);
   assert.equal(isLinkedInViewVisible('unexpected'), true);
 });
+
+test('layout controller 通过真实事件更新 bounds 并复用同一 LinkedIn view', () => {
+  const window = new EventEmitter();
+  window.getContentSize = () => [1280, 768];
+  const boardView = new FakeView('http://127.0.0.1:3377/#collector');
+  const linkedinView = new FakeView('https://www.linkedin.com/');
+  const controller = createDesktopLayoutController({ window, boardView, linkedinView });
+
+  assert.deepEqual(boardView.bounds, { x: 0, y: 0, width: 1280, height: 768 });
+  assert.deepEqual(linkedinView.bounds, { x: 476, y: 124, width: 804, height: 582 });
+  assert.equal(linkedinView.visible, true);
+
+  boardView.url = 'http://127.0.0.1:3377/#results';
+  boardView.webContents.emit('did-navigate-in-page', {}, boardView.url);
+  assert.deepEqual(linkedinView.bounds, { x: 476, y: 124, width: 0, height: 0 });
+  assert.equal(linkedinView.visible, false);
+
+  boardView.url = 'http://127.0.0.1:3377/#collector';
+  boardView.webContents.emit('did-navigate-in-page', {}, boardView.url);
+  assert.equal(linkedinView.visible, true);
+  assert.deepEqual(linkedinView.bounds, { x: 476, y: 124, width: 804, height: 582 });
+
+  boardView.url = 'http://127.0.0.1:3377/#results';
+  boardView.webContents.emit('did-finish-load');
+  assert.equal(linkedinView.visible, false);
+  window.getContentSize = () => [1100.6, 700.4];
+  window.emit('resize');
+  assert.deepEqual(boardView.bounds, { x: 0, y: 0, width: 1101, height: 700 });
+  assert.deepEqual(linkedinView.bounds, { x: 476, y: 124, width: 0, height: 0 });
+  assert.ok(Object.values(linkedinView.bounds).every((value) => Number.isInteger(value) && value >= 0));
+
+  controller.dispose();
+  boardView.url = 'http://127.0.0.1:3377/#collector';
+  boardView.webContents.emit('did-navigate-in-page', {}, boardView.url);
+  assert.equal(linkedinView.visible, false);
+});
+
+class FakeView {
+  constructor(url) {
+    this.url = url;
+    this.webContents = new EventEmitter();
+    this.webContents.getURL = () => this.url;
+    this.bounds = null;
+    this.visible = null;
+  }
+
+  setBounds(bounds) {
+    this.bounds = { ...bounds };
+  }
+
+  setVisible(visible) {
+    this.visible = visible;
+  }
+}
 
 test('内嵌视图只允许安全的 LinkedIn 页面地址', () => {
   assert.equal(isAllowedLinkedInUrl('https://www.linkedin.com/'), true);

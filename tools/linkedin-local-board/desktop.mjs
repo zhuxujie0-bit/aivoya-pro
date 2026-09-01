@@ -21,12 +21,10 @@ import {
   updateAccountSnapshot,
 } from './account-profile.mjs';
 import {
-  calculateDesktopLayout,
+  createDesktopLayoutController,
   isAllowedBoardUrl,
   isAllowedLoginPopupUrl,
   isAllowedLinkedInUrl,
-  isLinkedInViewVisible,
-  viewFromBoardUrl,
 } from './desktop-layout.mjs';
 import { HOST, PORT, startBoardServer } from './server.mjs';
 import { updateBrowserSnapshot } from './runtime-store.mjs';
@@ -79,14 +77,6 @@ async function resolveDataDir() {
     await copyFile(template, destination);
   }
   return dataDir;
-}
-
-function applyLayout(window, boardView, linkedinView, view = 'collector') {
-  const [width, height] = window.getContentSize();
-  const layout = calculateDesktopLayout({ width, height, view });
-  boardView.setBounds(layout.board);
-  linkedinView.setBounds(layout.linkedin);
-  linkedinView.setVisible(isLinkedInViewVisible(view));
 }
 
 async function createWindow() {
@@ -192,13 +182,7 @@ async function createWindow() {
 
   window.contentView.addChildView(boardView);
   window.contentView.addChildView(linkedinView);
-  let currentView = 'collector';
-  const syncLayout = (url = boardView.webContents.getURL()) => {
-    currentView = viewFromBoardUrl(url);
-    applyLayout(window, boardView, linkedinView, currentView);
-  };
-  syncLayout();
-  window.on('resize', () => syncLayout());
+  const layoutController = createDesktopLayoutController({ window, boardView, linkedinView });
 
   boardView.webContents.on('will-navigate', (event, url) => {
     if (!isAllowedBoardUrl(url)) event.preventDefault();
@@ -207,8 +191,6 @@ async function createWindow() {
     if (!isAllowedBoardUrl(url)) event.preventDefault();
   });
   boardView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  boardView.webContents.on('did-navigate-in-page', (_event, url) => syncLayout(url));
-  boardView.webContents.on('did-finish-load', () => syncLayout());
 
   linkedinView.webContents.on('will-navigate', (event, url) => {
     if (!isAllowedLinkedInUrl(url)) event.preventDefault();
@@ -279,6 +261,7 @@ async function createWindow() {
   linkedinView.webContents.on('did-finish-load', observeBrowser);
 
   window.on('closed', () => {
+    layoutController.dispose();
     boardView.webContents.close();
     linkedinView.webContents.close();
     mainWindow = null;
