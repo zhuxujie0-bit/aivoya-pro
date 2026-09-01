@@ -162,6 +162,8 @@ export function createAuthProxyConfig(
     // with a relative /api/v1 base (see content-assets client), so proxy them here; leads/
     // campaigns keep an empty base and stay on the web embedded server.
     "/api/v1/content-assets": { target },
+    "/api/v1/assets": { target },
+    "/api/v1/asset-folders": { target },
     "/api/v1/uploads": { target },
     // Canonical find-customers agent-run enqueue/poll lives on the API (3355). The SPA /
     // growth-run worker bridge call it with a relative or 3355-absolute base; proxy the

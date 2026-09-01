@@ -2197,6 +2197,9 @@ model ContentAsset {
   kind                 AssetKind
   status               AssetStatus           @default(DRAFT)
   currentVersionNumber Int                   @default(0) @map("current_version_number")
+  archivedAt           DateTime?             @map("archived_at") @db.Timestamptz(6)
+  archivedById         String?               @map("archived_by_id") @db.Uuid
+  archivedFromStatus   AssetStatus?          @map("archived_from_status")
   createdById          String                @map("created_by_id") @db.Uuid
   updatedById          String                @map("updated_by_id") @db.Uuid
   createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)

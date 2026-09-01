@@ -105,9 +105,23 @@ export const assetViewSchema = z.object({
   status: assetStatusSchema,
   version: optimisticVersionSchema,
   currentVersion: assetVersionViewSchema,
+  archivedAt: dateTimeSchema.nullable().optional(),
+  archivedById: z.string().uuid().nullable().optional(),
+  archivedFromStatus: assetStatusSchema.nullable().optional(),
   createdAt: dateTimeSchema,
   updatedAt: dateTimeSchema,
-}).strict()
+}).strict().superRefine(({ status, archivedAt, archivedById, archivedFromStatus }, context) => {
+  const archived = status === 'ARCHIVED'
+  if (archived && (archivedAt == null || archivedById == null)) {
+    context.addIssue({ code: 'custom', message: 'archive timestamp and actor must be present when status is ARCHIVED' })
+  }
+  if (!archived && (archivedAt != null || archivedById != null || archivedFromStatus != null)) {
+    context.addIssue({ code: 'custom', message: 'archive metadata must be absent when status is not ARCHIVED' })
+  }
+  if (archivedFromStatus === 'ARCHIVED') {
+    context.addIssue({ code: 'custom', path: ['archivedFromStatus'], message: 'archivedFromStatus cannot be ARCHIVED' })
+  }
+})
 
 export const assetPageSchema = cursorPageSchema(assetViewSchema)
 
@@ -128,6 +142,10 @@ export const assetListQuerySchema = z.object({
 }).strict()
 
 export const approveAssetRequestSchema = z.object({
+  version: optimisticVersionSchema,
+}).strict()
+
+export const restoreAssetRequestSchema = z.object({
   version: optimisticVersionSchema,
 }).strict()
 

@@ -1,0 +1,127 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter, Route, Routes } from 'react-router'
+import type { ProductFileView, ProductView } from '@aivoya/contracts/products'
+
+import Products from './Products'
+import ProductDetail from './ProductDetail'
+
+vi.mock('framer-motion', async () => {
+  const React = await import('react')
+  const Motion = new Proxy({}, { get: (_target, tag) => ({ children, ...props }: Record<string, unknown>) => {
+    for (const key of ['initial', 'animate', 'exit', 'transition', 'variants']) delete props[key]
+    return React.createElement(String(tag), props, children as React.ReactNode)
+  } })
+  return { motion: Motion, AnimatePresence: ({ children }: { children: React.ReactNode }) => children }
+})
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() }, Toaster: () => null }))
+vi.mock('@/components/pages/products/UploadPanel', () => ({ UploadPanel: () => <div>上传区</div> }))
+vi.mock('@/components/pages/products/ProductCard', () => ({ ProductCard: () => <div>演示产品</div> }))
+
+const productId = '11111111-1111-4111-8111-111111111111'
+const fileId = '22222222-2222-4222-8222-222222222222'
+const now = '2026-09-01T08:00:00.000Z'
+const product: ProductView = {
+  id: productId, name: 'canonical 齿轮', description: '真实 PostgreSQL 产品',
+  status: 'ACTIVE', knowledgePointCount: 12, sourceFileCount: 2, version: 1, createdAt: now, updatedAt: now,
+}
+const files: ProductFileView[] = [
+  { id: fileId, productId, originalName: 'parsed-manual.pdf', mimeType: 'application/pdf', size: '10', sha256: 'a'.repeat(64), kind: 'DOCUMENT', status: 'PARSED', createdAt: now },
+  { id: '33333333-3333-4333-8333-333333333333', productId, originalName: 'processing.pdf', mimeType: 'application/pdf', size: '10', sha256: 'b'.repeat(64), kind: 'DOCUMENT', status: 'PROCESSING', createdAt: now },
+]
+
+function json(value: unknown): Response {
+  return new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
+}
+
+function apiFetch(input: RequestInfo | URL): Promise<Response> {
+  const url = String(input)
+  if (url === '/api/v1/products?limit=100') return Promise.resolve(json({ items: [product], nextCursor: null }))
+  if (url === `/api/v1/products/${productId}`) return Promise.resolve(json(product))
+  if (url === `/api/v1/products/${productId}/files?limit=100`) return Promise.resolve(json({ items: files, nextCursor: null }))
+  return Promise.resolve(json({ items: [], nextCursor: null }))
+}
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  localStorage.clear()
+  vi.clearAllMocks()
+})
+
+describe('canonical product library and generation entry', () => {
+  it('shows uploaded canonical products in the products listing', async () => {
+    vi.stubGlobal('fetch', vi.fn(apiFetch))
+    render(<MemoryRouter><Products /></MemoryRouter>)
+
+    expect(await screen.findByText('canonical 齿轮')).toBeTruthy()
+    expect(screen.getByText((_text, element) => element?.textContent === '2份产品资料')).toBeTruthy()
+    expect(screen.getByText((_text, element) => element?.textContent === '12条知识点')).toBeTruthy()
+  })
+
+  it('settles to an honest empty state after an empty canonical response', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ items: [], nextCursor: null })))
+    render(<MemoryRouter><Products /></MemoryRouter>)
+    expect(await screen.findByText('暂无 canonical 产品档案，上传资料后可在此查看')).toBeTruthy()
+    expect(screen.getByText('本次分析与演示产品')).toBeTruthy()
+  })
+
+  it('shows real file parse states and opens the existing generation workflow preselected to this product', async () => {
+    vi.stubGlobal('fetch', vi.fn(apiFetch))
+    render(
+      <MemoryRouter initialEntries={[`/products/${productId}`]}>
+        <Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('heading', { name: 'canonical 齿轮' })).toBeTruthy()
+    expect(screen.getByText('parsed-manual.pdf')).toBeTruthy()
+    expect(screen.getByText('已解析')).toBeTruthy()
+    expect(screen.getByText('processing.pdf')).toBeTruthy()
+    expect(screen.getByText('解析中')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '生成内容资产' }))
+    expect(await screen.findByRole('heading', { name: '生成内容资产' })).toBeTruthy()
+    await waitFor(() => expect((screen.getByLabelText('产品') as HTMLSelectElement).value).toBe(productId))
+    expect((await screen.findAllByText('parsed-manual.pdf')).length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryAllByText('processing.pdf').length).toBe(1)
+  })
+
+  it('polls PROCESSING to PARSED and then enables generation', async () => {
+    let fileReads = 0
+    const processing = { ...files[0]!, status: 'PROCESSING' as const }
+    const parsed = { ...processing, status: 'PARSED' as const }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === `/api/v1/products/${productId}`) return json(product)
+      if (url === `/api/v1/products/${productId}/files?limit=100`) {
+        fileReads += 1
+        return json({ items: [fileReads === 1 ? processing : parsed], nextCursor: null })
+      }
+      if (url === '/api/v1/products?limit=100') return json({ items: [product], nextCursor: null })
+      return json({ items: [], nextCursor: null })
+    }))
+    render(<MemoryRouter initialEntries={[`/products/${productId}`]}><Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes></MemoryRouter>)
+    const button = await screen.findByRole('button', { name: '生成内容资产' })
+    expect((button as HTMLButtonElement).disabled).toBe(true)
+    await waitFor(() => expect(screen.getByText('已解析')).toBeTruthy(), { timeout: 3_000 })
+    expect((screen.getByRole('button', { name: '生成内容资产' }) as HTMLButtonElement).disabled).toBe(false)
+    expect(fileReads).toBeGreaterThanOrEqual(2)
+  })
+
+  it('shows FAILED as terminal without a false retry action', async () => {
+    const failed = { ...files[0]!, status: 'FAILED' as const }
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === `/api/v1/products/${productId}`) return json(product)
+      if (url === `/api/v1/products/${productId}/files?limit=100`) return json({ items: [failed], nextCursor: null })
+      return json({ items: [], nextCursor: null })
+    })
+    vi.stubGlobal('fetch', fetchImpl)
+    render(<MemoryRouter initialEntries={[`/products/${productId}`]}><Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes></MemoryRouter>)
+    expect(await screen.findByText('解析失败')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '重新解析' })).toBeNull()
+    expect(fetchImpl.mock.calls.some(([input]) => String(input).endsWith(`/files/${failed.id}/parse`))).toBe(false)
+  })
+})

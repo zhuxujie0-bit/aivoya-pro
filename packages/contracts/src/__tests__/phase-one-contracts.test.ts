@@ -17,6 +17,7 @@ import {
   productFileViewSchema,
   productViewSchema,
   reviseKnowledgeRequestSchema,
+  restoreAssetRequestSchema,
   signUploadPartsRequestSchema,
   updateProductRequestSchema,
   uploadViewSchema,
@@ -227,6 +228,9 @@ describe('phase one public contracts', () => {
       kind: 'COPY',
       status: 'DRAFT',
       version: 1,
+      archivedAt: null,
+      archivedById: null,
+      archivedFromStatus: null,
       currentVersion: {
         id: ASSET_VERSION_ID,
         versionNumber: 1,
@@ -249,10 +253,54 @@ describe('phase one public contracts', () => {
       createdAt: NOW,
       updatedAt: NOW,
     }).currentVersion.versionNumber).toBe(1)
+
+    const archived = {
+      id: ASSET_ID,
+      folderId: FOLDER_ID,
+      productId: PRODUCT_ID,
+      kind: 'COPY',
+      status: 'ARCHIVED',
+      version: 2,
+      archivedAt: NOW,
+      archivedById: ENTRY_ID,
+      archivedFromStatus: 'DRAFT',
+      currentVersion: {
+        id: ASSET_VERSION_ID,
+        versionNumber: 1,
+        title: 'German buyer email',
+        body: 'Guten Tag',
+        language: 'de',
+        channel: 'EMAIL',
+        market: 'DE',
+        targetRole: 'Procurement',
+        mimeType: null,
+        size: null,
+        sha256: null,
+        durationMs: null,
+        width: null,
+        height: null,
+        generationRecordId: null,
+        generationTruth: null,
+        createdAt: NOW,
+      },
+      createdAt: NOW,
+      updatedAt: NOW,
+    } as const
+    expect(assetViewSchema.parse(archived).archivedFromStatus).toBe('DRAFT')
+    expect(assetViewSchema.parse({ ...archived, archivedFromStatus: null }).archivedFromStatus).toBeNull()
+    expect(() => assetViewSchema.parse({ ...archived, archivedAt: null })).toThrow()
+    expect(() => assetViewSchema.parse({ ...archived, archivedFromStatus: 'ARCHIVED' })).toThrow()
+    expect(() => assetViewSchema.parse({
+      ...archived,
+      status: 'APPROVED',
+      archivedFromStatus: 'DRAFT',
+    })).toThrow()
   })
 
   it('defines public asset pagination, approval, filters, and signed download boundaries', () => {
     expect(approveAssetRequestSchema.parse({ version: 3 })).toEqual({ version: 3 })
+    expect(restoreAssetRequestSchema.parse({ version: 4 })).toEqual({ version: 4 })
+    expect(() => restoreAssetRequestSchema.parse({ version: 0 })).toThrow()
     expect(assetListQuerySchema.parse({
       limit: '20', folderId: FOLDER_ID, productId: PRODUCT_ID, kind: 'COPY',
       status: 'DRAFT', channel: 'EMAIL', market: 'DE',

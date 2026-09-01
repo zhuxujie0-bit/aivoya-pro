@@ -1,0 +1,56 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter } from 'react-router'
+import type { ContentAsset } from './data'
+import { AssetPreviewDrawer } from './AssetPreviewDrawer'
+
+vi.mock('framer-motion', async () => {
+  const React = await import('react')
+  return { motion: new Proxy({}, { get: (_t, tag) => ({ children, ...props }: Record<string, unknown>) => React.createElement(String(tag), props, children as React.ReactNode) }) }
+})
+vi.mock('recharts', () => ({ Bar: () => null, BarChart: ({ children }: { children: React.ReactNode }) => children, ResponsiveContainer: ({ children }: { children: React.ReactNode }) => children }))
+
+const base: ContentAsset = {
+  id: '11111111-1111-4111-8111-111111111111', type: 'poster', title: '海报',
+  channel: 'general', market: '德国', language: 'de', productId: '22222222-2222-4222-8222-222222222222',
+  usage: 0, perf: '海报', adoption: 0, updated: '2026-09-01', evidence: [], created: '2026-09-01',
+  assetKind: 'POSTER', assetStatus: 'APPROVED', assetVersion: 1, mimeType: 'image/png', archiveRestoreKnown: true,
+}
+afterEach(cleanup)
+
+describe('AssetPreviewDrawer canonical preview', () => {
+  it('requests and renders a signed image plus download link', async () => {
+    const getAssetDownload = vi.fn().mockResolvedValue({ url: 'https://signed.test/image', expiresAt: '2026-09-01T09:00:00Z' })
+    render(<MemoryRouter><AssetPreviewDrawer asset={base} onClose={() => {}} onToast={() => {}} assetClient={{ getAssetDownload }} productNames={{ [base.productId!]: '齿轮产品' }} /></MemoryRouter>)
+    expect((await screen.findByRole('img', { name: '海报' })).getAttribute('src')).toBe('https://signed.test/image')
+    expect(screen.getByRole('link', { name: '下载文件' }).getAttribute('href')).toBe('https://signed.test/image')
+    expect(screen.getByText('通用')).toBeTruthy()
+    expect(screen.getByText('齿轮产品')).toBeTruthy()
+    expect(screen.queryByText('执笔')).toBeNull()
+  })
+
+  it('shows a useful signed-url error', async () => {
+    const getAssetDownload = vi.fn().mockRejectedValue(new Error('签名服务不可用'))
+    render(<MemoryRouter><AssetPreviewDrawer asset={base} onClose={() => {}} onToast={() => {}} assetClient={{ getAssetDownload }} /></MemoryRouter>)
+    expect((await screen.findByRole('alert')).textContent).toContain('签名服务不可用')
+  })
+
+  it.each([
+    ['video', 'VIDEO', 'video/mp4'],
+    ['pdf', 'DOCUMENT', 'application/pdf'],
+  ] as const)('renders a signed %s preview', async (kind, assetKind, mimeType) => {
+    const getAssetDownload = vi.fn().mockResolvedValue({ url: `https://signed.test/${kind}`, expiresAt: '2026-09-01T09:00:00Z' })
+    render(<MemoryRouter><AssetPreviewDrawer asset={{ ...base, type: assetKind === 'DOCUMENT' ? 'document' : 'video', assetKind, mimeType }} onClose={() => {}} onToast={() => {}} assetClient={{ getAssetDownload }} /></MemoryRouter>)
+    if (kind === 'video') expect((await screen.findByLabelText('海报') as HTMLVideoElement).getAttribute('src')).toBe('https://signed.test/video')
+    else expect((await screen.findByTitle('海报') as HTMLIFrameElement).getAttribute('src')).toBe('https://signed.test/pdf')
+  })
+
+  it('never requests download for archived assets and disables unknown restore', async () => {
+    const getAssetDownload = vi.fn()
+    render(<MemoryRouter><AssetPreviewDrawer asset={{ ...base, assetStatus: 'ARCHIVED', archiveRestoreKnown: false }} onClose={() => {}} onToast={() => {}} onRestore={() => {}} assetClient={{ getAssetDownload }} /></MemoryRouter>)
+    await waitFor(() => expect(getAssetDownload).not.toHaveBeenCalled())
+    expect((screen.getByRole('button', { name: '无法恢复' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('link', { name: '下载文件' })).toBeNull()
+  })
+})
