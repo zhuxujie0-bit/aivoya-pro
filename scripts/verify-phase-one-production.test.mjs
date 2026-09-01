@@ -273,6 +273,8 @@ test('production Worker rejects every missing FACTORY_TOUR provider key', async 
   }
 })
 
+// This synthetic loader verifies the verifier's static required-key checklist only. Runtime gate
+// behavior is exercised against the real loadNodeConfig in packages/config/src/node-config.test.ts.
 test('production verifier rejects missing content provider gate or OpenAI key', async (t) => {
   for (const key of ['CONTENT_ASSET_REQUIRE_PROVIDER', 'OPENAI_API_KEY']) {
     await t.test(key, () => {
