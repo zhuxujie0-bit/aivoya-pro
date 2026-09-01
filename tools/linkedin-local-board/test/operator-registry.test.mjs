@@ -306,3 +306,56 @@ test('all twenty operators accept task-derived inputs through the updated invoca
     ), id);
   }
 });
+
+test('output schemas recursively reject unknown nested fields and untrusted sourceUrl/href while allowing the declared result shape', () => {
+  const definition = OPERATOR_REGISTRY['results.read@1'];
+  const state = pageState(definition, { allowedTargets: [PROFILE_URL] });
+  const context = { task: TASK, pageState: state };
+  const valid = {
+    result: { candidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1 }] },
+    errorCode: null,
+    evidenceRefs: [],
+    before: { pageType: 'SEARCH_RESULTS', anchorKey: definition.anchor, currentUrl: state.currentUrl, targetUrl: null },
+    after: { pageType: 'SEARCH_RESULTS', anchorKey: definition.anchor, currentUrl: state.currentUrl, targetUrl: null },
+  };
+  assert.doesNotThrow(() => definition.outputSchema.validate(valid, context));
+  for (const result of [
+    { candidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, sourceUrl: 'https://evil.example/' }] },
+    { candidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, href: 'https://evil.example/' }] },
+    { candidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, nested: { renderer: 'x' } }] },
+    { candidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, nested: { script: 'alert(1)' } }] },
+    { candidates: [{ profileUrl: PROFILE_URL, fullName: 'Registry Person', rank: 1, page: 1, nested: { selector: '#x' } }] },
+  ]) {
+    assert.throws(() => definition.outputSchema.validate({ ...valid, result }, context), /unknown|未知|URL|renderer|script|selector|键/iu);
+  }
+});
+
+test('input and output array schemas reject holes, non-contiguous indices, and extra properties', () => {
+  const searchDefinition = OPERATOR_REGISTRY['search.apply@1'];
+  const valid = operatorInputFromTask(TASK, 'search.apply@1');
+  for (const scope of (() => {
+    const sparse = [];
+    sparse[0] = 'ABOUT';
+    sparse.length = 2;
+    const gap = [];
+    gap[1] = 'ABOUT';
+    const extra = ['ABOUT'];
+    extra.note = 'unexpected';
+    return [sparse, gap, extra];
+  })()) {
+    assert.throws(() => searchDefinition.inputSchema.validate({ ...valid, scope }), /array|数组|hole|连续|属性|scope/iu);
+  }
+  const outputDefinition = OPERATOR_REGISTRY['results.read@1'];
+  const output = {
+    result: { candidates: [] }, errorCode: null, evidenceRefs: [],
+    before: { pageType: 'SEARCH_RESULTS', anchorKey: outputDefinition.anchor, currentUrl: 'https://www.linkedin.com/search/results/people/', targetUrl: null },
+    after: { pageType: 'SEARCH_RESULTS', anchorKey: outputDefinition.anchor, currentUrl: 'https://www.linkedin.com/search/results/people/', targetUrl: null },
+  };
+  const sparseCandidates = [];
+  sparseCandidates.length = 1;
+  const extraCandidates = [];
+  extraCandidates.note = 'unexpected';
+  for (const candidates of [sparseCandidates, extraCandidates]) {
+    assert.throws(() => outputDefinition.outputSchema.validate({ ...output, result: { candidates } }), /array|数组|hole|连续|属性|结果/iu);
+  }
+});

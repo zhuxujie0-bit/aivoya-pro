@@ -18,11 +18,6 @@ const OUTPUT_ERROR_CODES = new Set([
 ]);
 const PAGE_STATE_KEYS = ['pageType', 'anchorKey', 'currentUrl', 'allowedTargets'];
 const SNAPSHOT_KEYS = ['pageType', 'anchorKey', 'currentUrl', 'targetUrl'];
-const RESULT_KEYS = new Set([
-  'activities', 'advanced', 'candidates', 'changed', 'committed', 'company', 'companyUrl',
-  'contacts', 'count', 'currentUrl', 'evidenceRefs', 'identity', 'pageType', 'profileUrl',
-  'records', 'result', 'section', 'selected', 'snapshot', 'stable', 'status', 'targetUrl',
-]);
 
 const LABELS = {
   'session.assert@1': '确认登录状态',
@@ -92,27 +87,14 @@ function assertInteger(value, label, min = 0, max = Number.MAX_SAFE_INTEGER) {
 
 function assertArray(value, label, max = 200) {
   if (!Array.isArray(value) || value.length > max) fail('INVALID_INPUT', `${label} 无效`);
+  assertDenseArray(value, label, 'INVALID_INPUT');
   return value;
 }
 
-function assertJsonSafe(value, label = '结果', depth = 0, context = {}, root = true) {
-  if (depth > 6) fail('INVALID_OUTPUT', `${label} 层级过深`);
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) fail('INVALID_OUTPUT', `${label} 数值无效`);
-    return;
-  }
-  if (Array.isArray(value)) {
-    if (value.length > 200) fail('INVALID_OUTPUT', `${label} 数组过长`);
-    value.forEach((item) => assertJsonSafe(item, label, depth + 1, context, false));
-    return;
-  }
-  if (!isPlainObject(value)) fail('INVALID_OUTPUT', `${label} 不是结构化值`);
-  for (const [key, item] of Object.entries(value)) {
-    if (root && !RESULT_KEYS.has(key)) fail('INVALID_OUTPUT', `${label} 存在未知键：${key}`);
-    if (/renderer|selector|script|javascript|coordinate|xpath|css|^url$/iu.test(key)) fail('INVALID_OUTPUT', `${label} 包含浏览器指令键`);
-    if (['profileUrl', 'companyUrl', 'targetUrl', 'currentUrl'].includes(key)) validateOutputUrl(key, item, context);
-    assertJsonSafe(item, label, depth + 1, context, false);
+function assertDenseArray(value, label, code) {
+  const ownKeys = Reflect.ownKeys(value).filter((key) => key !== 'length');
+  if (ownKeys.length !== value.length || ownKeys.some((key, index) => typeof key !== 'string' || key !== String(index)) || ownKeys.some((key) => !Object.hasOwn(value, key))) {
+    fail(code, `${label} 必须是连续数组且不能带额外属性`);
   }
 }
 
@@ -138,6 +120,83 @@ function createSchema(name, validator) {
     },
     parse(value, context = {}) {
       validator(value, context);
+      return value;
+    },
+  });
+}
+
+function schemaSpec(kind, options = {}) { return { kind, ...options }; }
+const stringSpec = (options = {}) => schemaSpec('string', options);
+const numberSpec = (options = {}) => schemaSpec('number', options);
+const booleanSpec = () => schemaSpec('boolean');
+const nullSpec = () => schemaSpec('null');
+const arraySpec = (items, options = {}) => schemaSpec('array', { items, ...options });
+const objectSpec = (properties, required = Object.keys(properties)) => schemaSpec('object', {
+  properties, required, additionalProperties: false,
+});
+const nullableSpec = (spec) => schemaSpec('nullable', { value: spec });
+
+function validateOutputArray(value, path, items, context) {
+  if (!Array.isArray(value)) fail('INVALID_OUTPUT', `${path} 必须是数组`);
+  assertDenseArray(value, path, 'INVALID_OUTPUT');
+  if (value.length > 200) fail('INVALID_OUTPUT', `${path} 数组过长`);
+  value.forEach((item, index) => validateOutputNode(items, item, `${path}[${index}]`, context));
+}
+
+function validateOutputNode(spec, value, path, context) {
+  if (spec.kind === 'nullable') {
+    if (value === null) return;
+    validateOutputNode(spec.value, value, path, context);
+    return;
+  }
+  if (spec.kind === 'null') {
+    if (value !== null) fail('INVALID_OUTPUT', `${path} 必须为 null`);
+    return;
+  }
+  if (spec.kind === 'string') {
+    if (typeof value !== 'string' || value.length < (spec.min ?? 1) || value.length > (spec.max ?? 500)) fail('INVALID_OUTPUT', `${path} 字符串无效`);
+    if (spec.enum && !spec.enum.includes(value)) fail('INVALID_OUTPUT', `${path} 枚举值无效`);
+    if (spec.format === 'linkedinTarget') validateOutputUrl('profileUrl', value, context);
+    if (spec.format === 'companyTarget') validateOutputUrl('companyUrl', value, context);
+    if (spec.format === 'linkedinPage') validateOutputUrl('currentUrl', value, context);
+    if (spec.format === 'authorizedTarget') validateOutputUrl('targetUrl', value, context);
+    return;
+  }
+  if (spec.kind === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value) || (spec.integer && !Number.isSafeInteger(value)) || value < (spec.min ?? -Infinity) || value > (spec.max ?? Infinity)) fail('INVALID_OUTPUT', `${path} 数值无效`);
+    return;
+  }
+  if (spec.kind === 'boolean') {
+    if (typeof value !== 'boolean') fail('INVALID_OUTPUT', `${path} 布尔值无效`);
+    return;
+  }
+  if (spec.kind === 'array') {
+    validateOutputArray(value, path, spec.items, context);
+    return;
+  }
+  if (spec.kind === 'object') {
+    assertPlainObject(value, path);
+    const keys = Object.keys(value);
+    if (spec.additionalProperties !== false || keys.some((key) => !Object.hasOwn(spec.properties, key)) || spec.required.some((key) => !Object.hasOwn(value, key))) fail('INVALID_OUTPUT', `${path} 存在未知键或缺少必填键`);
+    for (const key of keys) validateOutputNode(spec.properties[key], value[key], `${path}.${key}`, context);
+    return;
+  }
+  fail('INVALID_OUTPUT', `${path} schema kind 无效`);
+}
+
+function executableOutputSchema(name, spec) {
+  return deepFreeze({
+    name,
+    kind: spec.kind,
+    properties: spec.properties,
+    required: spec.required,
+    additionalProperties: spec.additionalProperties,
+    validate(value, context = {}) {
+      validateOutputNode(spec, value, name, context);
+      return value;
+    },
+    parse(value, context = {}) {
+      validateOutputNode(spec, value, name, context);
       return value;
     },
   });
@@ -250,25 +309,58 @@ const inputSchemas = {
   contactAdvance: pageInput('contact.advance@1', ['candidateCursor'], (value) => assertInteger(value.candidateCursor, 'candidateCursor')),
 };
 
-const outputSchema = createSchema('operator-output', (value, context) => {
-  assertPlainObject(value, 'operator output');
-  assertExactKeys(value, ['result', 'errorCode', 'evidenceRefs', 'before', 'after'], 'operator output');
-  assertJsonSafe(value.result, '结果', 0, context);
-  if (value.errorCode !== null) {
-    assertString(value.errorCode, 'errorCode', { max: 100 });
-    if (!OUTPUT_ERROR_CODES.has(value.errorCode)) fail('INVALID_OUTPUT', 'errorCode 不稳定');
-  }
-  assertArray(value.evidenceRefs, 'evidenceRefs');
-  if (value.evidenceRefs.some((item) => typeof item !== 'string' || !IDENTIFIER_PATTERN.test(item))) fail('INVALID_OUTPUT', 'evidenceRefs 无效');
-  for (const condition of [value.before, value.after]) {
-    assertPlainObject(condition, '前后条件');
-    assertExactKeys(condition, SNAPSHOT_KEYS, '前后条件');
-    if (!PAGE_TYPES.has(condition.pageType)) fail('INVALID_OUTPUT', '前后条件 pageType 无效');
-    if (!OPERATOR_KEY_PATTERN.test(condition.anchorKey)) fail('INVALID_OUTPUT', '前后条件 anchorKey 无效');
-    validateOutputUrl('currentUrl', condition.currentUrl, context);
-    if (condition.targetUrl !== null) validateOutputUrl('targetUrl', condition.targetUrl, context);
-  }
-});
+const identifierResultArray = arraySpec(stringSpec({ max: 128 }));
+const commonResultProperties = {
+  status: stringSpec({ enum: ['OK', 'BLOCKED', 'NO_PROGRESS', 'NEEDS_USER', 'UNCHANGED'] }),
+  blockedReason: stringSpec({ max: 500 }),
+  evidenceRefs: identifierResultArray,
+};
+const minimalResultSpec = objectSpec(commonResultProperties, ['status']);
+const candidateResultSpec = objectSpec({
+  profileUrl: stringSpec({ format: 'linkedinTarget' }),
+  fullName: stringSpec({ max: 200 }),
+  rank: numberSpec({ integer: true, min: 1, max: 200 }),
+  page: numberSpec({ integer: true, min: 1, max: 10 }),
+}, ['profileUrl']);
+const resultSpecs = {
+  'page.snapshot@1': objectSpec({
+    pageType: stringSpec({ enum: [...PAGE_TYPES] }),
+    currentUrl: stringSpec({ format: 'linkedinPage' }),
+    ...commonResultProperties,
+  }, ['pageType', 'currentUrl']),
+  'results.read@1': objectSpec({ candidates: arraySpec(candidateResultSpec), ...commonResultProperties }, ['candidates']),
+  'results.next-page@1': objectSpec({ page: numberSpec({ integer: true, min: 1, max: 10 }), candidates: arraySpec(candidateResultSpec), ...commonResultProperties }, ['page']),
+  'results.select-next@1': objectSpec({ selected: stringSpec({ format: 'linkedinTarget' }), ...commonResultProperties }, ['selected']),
+  'profile.enter-standard@1': objectSpec({ profileUrl: stringSpec({ format: 'linkedinTarget' }), fullName: stringSpec({ max: 200 }), ...commonResultProperties }, ['profileUrl']),
+  'profile.open-section@1': objectSpec({ section: stringSpec({ enum: [...SECTION_VALUES] }), ...commonResultProperties }, ['section']),
+  'profile.read-section@1': objectSpec({ section: stringSpec({ enum: [...SECTION_VALUES] }), fields: objectSpec({}, []), ...commonResultProperties }, ['section']),
+  'profile.open-contact-info@1': minimalResultSpec,
+  'profile.read-contact-info@1': objectSpec({ contacts: arraySpec(objectSpec({ type: stringSpec({ max: 32 }), value: stringSpec({ max: 500 }) }, ['type', 'value'])), ...commonResultProperties }, ['contacts']),
+  'profile.open-activity@1': minimalResultSpec,
+  'profile.read-activity@1': objectSpec({ activities: arraySpec(objectSpec({ title: stringSpec({ max: 300 }), publishedAt: stringSpec({ max: 100 }) }, ['title'])), ...commonResultProperties }, ['activities']),
+  'company.enter@1': objectSpec({ companyUrl: stringSpec({ format: 'companyTarget' }), ...commonResultProperties }, ['companyUrl']),
+  'company.read-overview@1': objectSpec({ companyName: stringSpec({ max: 300 }), companyUrl: stringSpec({ format: 'companyTarget' }), ...commonResultProperties }, []),
+  'navigation.restore-results@1': objectSpec({ page: numberSpec({ integer: true, min: 1, max: 10 }), ...commonResultProperties }, ['page']),
+};
+
+function outputSchemaFor(id, anchor, allowedPageTypes) {
+  const snapshotSpec = objectSpec({
+    pageType: stringSpec({ enum: [...allowedPageTypes] }),
+    anchorKey: stringSpec({ enum: [anchor] }),
+    currentUrl: stringSpec({ format: 'linkedinPage' }),
+    targetUrl: nullableSpec(stringSpec({ format: 'authorizedTarget' })),
+  }, SNAPSHOT_KEYS);
+  const topSpec = objectSpec({
+    result: id === 'page.snapshot@1'
+      ? objectSpec({ pageType: stringSpec({ enum: [...allowedPageTypes] }), currentUrl: stringSpec({ format: 'linkedinPage' }), ...commonResultProperties }, ['pageType', 'currentUrl'])
+      : resultSpecs[id] ?? minimalResultSpec,
+    errorCode: nullableSpec(stringSpec({ enum: [...OUTPUT_ERROR_CODES], max: 100 })),
+    evidenceRefs: arraySpec(stringSpec({ max: 128 })),
+    before: snapshotSpec,
+    after: snapshotSpec,
+  });
+  return executableOutputSchema(`operator-output:${id}`, topSpec);
+}
 
 const definitions = [
   ['session.assert@1', ['AUTHENTICATED'], 'SESSION_GATE', 'ASSERT_SESSION', 'SESSION_CONFIRMED', inputSchemas.sessionAssert],
@@ -307,7 +399,7 @@ for (const [id, allowedPageTypes, anchor, action, postcondition, inputSchema] of
     noProgressRule: { maxAttempts: id === 'page.scroll-next@1' ? 3 : 1, requiresChange: true },
     securityClass: id === 'profile.enter-standard@1' || id === 'company.enter@1' || id === 'navigation.restore-results@1' ? 'NAVIGATE_READONLY' : 'READ',
     inputSchema,
-    outputSchema,
+    outputSchema: outputSchemaFor(id, anchor, allowedPageTypes),
   };
 }
 
