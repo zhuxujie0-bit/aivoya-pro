@@ -186,15 +186,18 @@ git commit -m "feat(linkedin-board): freeze readonly operator registry"
 - Create: `tools/linkedin-local-board/collection-controller.mjs`
 - Create: `tools/linkedin-local-board/test/collector-epoch-controller.test.mjs`
 - Create: `tools/linkedin-local-board/test/collection-controller.test.mjs`
+- Modify: `tools/linkedin-local-board/collector-task-store.mjs`
+- Modify: `tools/linkedin-local-board/test/collector-task-store.test.mjs`
 
 **Interfaces:**
-- Consumes: Task 1 的 task contract、Task 2 的 task store、Task 3 的 registry，以及抽象 `PageDriver`：`assertSession()`, `snapshot()`, `execute(invocation, { signal })`, `abort()`, `viewId`, `sessionPartition`。
+- Consumes: Task 1 的 task contract、Task 2 的 task/event store、Task 3 的 registry，以及抽象 `PageDriver`：`assertSession()`, `snapshot()`, `execute(invocation, { signal })`, `abort()`, `viewId`, `sessionPartition`。
+- Extends: Task 2 store 新增 `commitTaskTransition({ taskId, expectedEpoch, transitionId, eventType, nextTask, occurredAt })`。它在 task lock 内读取权威 task、校验 plan 不变和 epoch、先追加受控事件（`TASK_STARTED | CONTROL_CHANGED | TASK_BLOCKED | TASK_CANCELLED | TASK_RECOVERED`），再原子写 nextTask；event payload 保存 transitionId、from/to 状态/owner/epoch 和 nextTask hash。相同 transitionId 重试验证事件与 nextTask 后补写缺失 task，不重复追加；冲突 fail closed。
 - Produces: `createCollectionController({ taskStore, registry, driver, clock })`；`startTask(plan)`、`pauseAndTakeOver({ taskId, expectedEpoch })`、`rerunCurrent({ taskId, expectedEpoch })`、`cancelTask({ taskId, expectedEpoch })`、`pauseForShutdown()`、`getState(taskId)`。单任务运行时的 `pauseForShutdown()` 返回 `Promise<{ taskId: string | null, epoch: number | null, status: 'IDLE' | 'PAUSED' }>`，若存在 `RUNNING` 任务则中止等待、递增 epoch、持久化 `PAUSED/HUMAN` 并等待 task/event fsync 后才 resolve；无运行任务时幂等返回 `IDLE`。
 - `createEpochController(task)` 提供 `current()`, `takeOwnership(owner)`, `assert(expectedEpoch)`, `abortStaleQueue()`；接管/重跑/取消每次先递增并持久化 epoch，旧队列在发下一条命令前失效。
 
 - [ ] **Step 1: 写失败测试**
 
-用 fake driver 证明：未点击 `startTask` 不执行；开始后串行执行；当前算子完成后才 pause；pause 后 `PAUSED/HUMAN`、旧队列不再发命令；rerun 递增 epoch，先 session/page 检查，再从 `profile.enter-standard@1` 进入；cancel 递增 epoch、可中止等待；重复开始 `RUNNING/PAUSED/BLOCKED` 被拒绝；`pauseForShutdown()` 在无任务时幂等、在运行时中止等待并且只有 `PAUSED/HUMAN` 事件与检查点 fsync 后才 resolve；重启不自动执行。
+用 real task/event store + fake driver 证明：未点击 `startTask` 不执行；开始后串行执行；当前算子完成后才 pause；pause 后 `PAUSED/HUMAN`、旧队列不再发命令；rerun 递增 epoch，先 session/page 检查，再从 `profile.enter-standard@1` 进入；cancel 递增 epoch、可中止等待；重复开始 `RUNNING/PAUSED/BLOCKED` 被拒绝；`pauseForShutdown()` 在无任务时幂等、在运行时中止等待并且只有 `PAUSED/HUMAN` event + task fsync 后才 resolve；重启不自动执行。另用真实文件系统故障边界验证 control event 已写/task 未写时相同 transitionId 重试只补写 task，事件不重复；不同 nextTask/transitionId 冲突阻断。
 
 - [ ] **Step 2: 运行 RED 验证**
 
@@ -208,14 +211,14 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/collector-epoch-c
 
 - [ ] **Step 3: 实现最小控制器**
 
-将每次算子执行包在 `AbortController` 中，读取 task 后只按 registry ID 调度；状态变更先写 task/event，再暴露给 UI；epoch assertion 放在每条命令发送前和结果提交前；错误只转换为 spec 中稳定阻断码，不自动重试阻断条件。
+先在 task store 实现幂等 `commitTaskTransition`，让控制权事件成为状态恢复事实；将每次算子执行包在 `AbortController` 中，读取 task 后只按 registry ID 调度；所有状态/owner/epoch 变更只经 transition store 提交，再暴露给 UI；epoch assertion 放在每条命令发送前和结果提交前；错误只转换为 spec 中稳定阻断码，不自动重试阻断条件。
 
 - [ ] **Step 4: 运行 GREEN 验证**
 
 运行：
 
 ```bash
-scripts/use-node24 node --test tools/linkedin-local-board/test/collector-epoch-controller.test.mjs tools/linkedin-local-board/test/collection-controller.test.mjs tools/linkedin-local-board/test/collector-event-store.test.mjs
+scripts/use-node24 node --test tools/linkedin-local-board/test/collector-epoch-controller.test.mjs tools/linkedin-local-board/test/collection-controller.test.mjs tools/linkedin-local-board/test/collector-event-store.test.mjs tools/linkedin-local-board/test/collector-task-store.test.mjs
 ```
 
 预期：所有 controller/epoch 测试 PASS；断言日志中没有旧 epoch 命令，且 takeover 保留已提交联系人。
@@ -223,7 +226,7 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/collector-epoch-c
 - [ ] **Step 5: 提交检查点**
 
 ```bash
-git add tools/linkedin-local-board/collector-epoch-controller.mjs tools/linkedin-local-board/collection-controller.mjs tools/linkedin-local-board/test/collector-epoch-controller.test.mjs tools/linkedin-local-board/test/collection-controller.test.mjs
+git add tools/linkedin-local-board/collector-epoch-controller.mjs tools/linkedin-local-board/collection-controller.mjs tools/linkedin-local-board/test/collector-epoch-controller.test.mjs tools/linkedin-local-board/test/collection-controller.test.mjs tools/linkedin-local-board/collector-task-store.mjs tools/linkedin-local-board/test/collector-task-store.test.mjs
 git commit -m "feat(linkedin-board): add epoch aware collection controller"
 ```
 
