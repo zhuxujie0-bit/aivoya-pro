@@ -127,4 +127,32 @@ describe('LinkedIn collector App', () => {
     expect(screen.getByRole('button', { name: '开始搜索' })).toHaveProperty('disabled', true)
     expect(screen.getByRole('button', { name: '汇入线索池' })).toHaveProperty('disabled', true)
   })
+
+  it('真实账号头像只从本地头像接口加载，并显示观察时间', () => {
+    const observedAt = '2026-09-01T13:45:00+08:00'
+    const accountState = {
+      runtime: {
+        ...emptyBoardState.runtime,
+        account: {
+          publicId: 'public-1', fullName: '真实登录者', headline: '采购负责人', title: '采购负责人',
+          companyName: '真实公司', location: '宁波', profileUrl: 'https://www.linkedin.com/in/real',
+          sourceUrl: 'https://www.linkedin.com/in/real', observedAt, avatarAvailable: false,
+          avatarContentType: null,
+        },
+      },
+    } as unknown as BoardState
+    render(<App initialState={accountState} />)
+    expect(screen.queryByRole('img', { name: '当前登录账号头像' })).toBeNull()
+
+    cleanup()
+    const stateWithAvatar = {
+      runtime: { ...accountState.runtime, account: { ...accountState.runtime.account, avatarAvailable: true, avatarContentType: 'image/jpeg' } },
+    } as unknown as BoardState
+    render(<App initialState={stateWithAvatar} />)
+    const avatar = screen.getByRole('img', { name: '当前登录账号头像' })
+    expect(avatar.getAttribute('src')).toBe(`/api/account/avatar?v=${encodeURIComponent(observedAt)}`)
+    expect(avatar.getAttribute('src')).not.toMatch(/https?:|licdn/u)
+    const time = screen.getByText('观察于 09/01 13:45')
+    expect(time.getAttribute('datetime')).toBe(observedAt)
+  })
 })

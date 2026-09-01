@@ -55,13 +55,16 @@ export function CollectionWorkspace({
         </section>
 
         <section className="collection-card account-card" aria-labelledby="account-title">
-          <div className="account-avatar-fallback"><UserRound size={20} /></div>
+          {account.avatarAvailable
+            ? <img className="account-avatar" src={`/api/account/avatar?v=${encodeURIComponent(account.observedAt ?? runtime.updatedAt)}`} alt="当前登录账号头像" />
+            : <div className="account-avatar-fallback"><UserRound size={20} /></div>}
           <div className="account-copy">
             <div className="collection-card-heading"><UserRound size={15} /><span>当前登录账号</span></div>
             <h2 id="account-title">{account.name}</h2>
             <p>{account.role}</p>
             {account.company && <p>{account.company}</p>}
             {account.location && <p>{account.location}</p>}
+            {account.observedAt && <time className="account-observed" dateTime={account.observedAt}>观察于 {formatObservedAt(account.observedAt)}</time>}
           </div>
           <span className="browser-state">{stringValue(browser.status) ?? '等待登录'}</span>
           {needsHuman && <span className="human-alert"><ShieldAlert size={13} />请人工处理</span>}
@@ -121,4 +124,11 @@ function stringValue(value: unknown): string | null {
 
 function numberValue(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
+}
+
+function formatObservedAt(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '时间未知'
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }

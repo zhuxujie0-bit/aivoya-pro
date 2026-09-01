@@ -85,9 +85,11 @@ progress::-webkit-progress-value { border-radius: 99px; background: var(--pine-6
 .summary-grid span { color: var(--sand-600); font-size: 10px; }
 .account-card { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 11px; align-items: start; padding: 14px 15px; }
 .account-avatar-fallback { display: grid; place-items: center; width: 42px; height: 42px; border: 1px solid var(--pine-100); border-radius: 13px; color: var(--pine-600); background: var(--pine-50); }
+.account-avatar { display: block; width: 42px; height: 42px; border: 1px solid var(--sand-200); border-radius: 13px; object-fit: cover; background: var(--sand-100); }
 .account-copy { min-width: 0; padding-right: 50px; }
 .account-copy h2 { margin-top: 5px; font-size: 14px; }
 .account-copy p { margin-top: 3px; overflow: hidden; color: var(--sand-600); font-size: 11px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
+.account-observed { display: block; margin-top: 5px; color: #8f8778; font-size: 10px; }
 .browser-state { position: absolute; top: 13px; right: 13px; padding: 3px 8px; border: 1px solid var(--sand-200); border-radius: 999px; color: var(--sand-600); background: var(--sand-100); font-size: 10px; white-space: nowrap; }
 .human-alert { position: absolute; right: 13px; bottom: 11px; display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border: 1px solid #ecd3a8; border-radius: 999px; color: var(--amber-700); background: var(--amber-100); font-size: 10px; }
 .fields-card { overflow: hidden; }
