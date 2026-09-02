@@ -1,5 +1,7 @@
 # LinkedIn 人工触发连续算子采集器实施计划
 
+> 2026-09-02 执行粒度已调整：本文件保留为详细技术拆解与历史依据；剩余实现的执行事实源改为 `docs/superpowers/plans/2026-09-02-linkedin-operator-functional-nodes.md`，Goal 不变。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在同一个可见 Electron LinkedIn 会话中交付一次人工发起、连续只读白名单算子执行、可暂停接管、可恢复且先本地暂存的 LinkedIn 采集器，并把结果投影到既有“领英获客”列表。

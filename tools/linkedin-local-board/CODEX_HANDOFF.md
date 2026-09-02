@@ -1,6 +1,6 @@
 # Codex 主控交接｜Aivoya 2026-09-01
 
-> 2026-09-02 最新状态：本文件的初始合成看板与 `localhost + Edge + Kimi WebBridge` 主路径均已被铭哥后续决策取代。当前事实源是 `USER_TRIGGERED_OPERATOR_COLLECTION_GOAL_2026-09-02.md`、`docs/superpowers/specs/2026-09-02-linkedin-user-triggered-operator-collector-design.md`、README 和 Local Forge PR #12：用户人工发起一次任务，随后 Electron 原生白名单算子在右侧真实 LinkedIn 会话中持续串行运行；AI 只在白名单内识别和选择，不自由点击；全部 LinkedIn 写操作继续禁止。
+> 2026-09-02 最新状态：本文件的初始合成看板与 `localhost + Edge + Kimi WebBridge` 主路径均已被铭哥后续决策取代。当前事实源是 `USER_TRIGGERED_OPERATOR_COLLECTION_GOAL_2026-09-02.md`、`docs/superpowers/specs/2026-09-02-linkedin-user-triggered-operator-collector-design.md`、`docs/superpowers/plans/2026-09-02-linkedin-operator-functional-nodes.md`、README 和 Local Forge PR #12：用户人工发起一次任务，随后 Electron 原生白名单算子在右侧真实 LinkedIn 会话中持续串行运行；AI 只在白名单内识别和选择，不自由点击；全部 LinkedIn 写操作继续禁止。
 
 ## 交接结论
 

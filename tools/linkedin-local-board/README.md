@@ -11,6 +11,7 @@
 
 - `.project-knowledge/framework/source/handoffs/linkedin-local-client-2026-09-01/USER_TRIGGERED_OPERATOR_COLLECTION_GOAL_2026-09-02.md`
 - `docs/superpowers/specs/2026-09-02-linkedin-user-triggered-operator-collector-design.md`
+- `docs/superpowers/plans/2026-09-02-linkedin-operator-functional-nodes.md`
 
 ## Renderer 预览：localhost 网页
 
