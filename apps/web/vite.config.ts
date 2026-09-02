@@ -172,6 +172,9 @@ export function createAuthProxyConfig(
     // route, so proxy it through to the canonical RBAC tables.
     "/api/v1/members": { target },
     "/api/v1/products": { target },
+    // Canonical product/content job status lives on the API (3355). The SPA uses a
+    // relative /api/v1 base by default, so proxy job polling through to the API.
+    "/api/v1/jobs": { target },
   }
 }
 

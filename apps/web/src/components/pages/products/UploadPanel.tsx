@@ -30,7 +30,8 @@ interface QueueItem {
   evidence?: ProductEvidenceViewModel
 }
 
-const ACCEPT_EXT = ['png', 'jpg', 'jpeg', 'webp', 'mp4', 'mov', 'pdf', 'zip', 'rar', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx']
+const ACCEPT_EXT: readonly string[] = ['pdf', 'docx', 'xlsx', 'pptx', 'png', 'jpg', 'jpeg', 'webp', 'mp4', 'mov', 'txt', 'csv', 'zip']
+const ACCEPT_ATTRIBUTE = ACCEPT_EXT.map((extension) => `.${extension}`).join(',')
 
 /* ============================== 文件 → base64 ============================== */
 
@@ -108,7 +109,7 @@ function UploadZone({ onFiles, openPickerRef }: UploadZoneProps) {
         dragActive ? 'border-amber-500 bg-amber-50' : 'border-sand-300 hover:border-pine-600 hover:bg-pine-50',
       )}
     >
-      <input ref={inputRef} type="file" multiple className="hidden" onChange={onPick} />
+      <input ref={inputRef} type="file" accept={ACCEPT_ATTRIBUTE} multiple className="hidden" onChange={onPick} />
       <CloudUpload size={32} className={cn('transition-colors duration-fast', dragActive ? 'text-amber-500' : 'text-sand-400')} />
       <p className="mt-3 text-body-sm font-semibold text-sand-800">
         拖拽图片 / 视频 / PDF / 产品手册 / ZIP 资料包到此处
@@ -250,6 +251,9 @@ export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
           idempotencyKey: `product-evidence:${product.id}:${attached.file.id}`,
         })
         patchItem(localId, { jobId: accepted.jobId, status: accepted.status })
+        window.dispatchEvent(new CustomEvent('aivoya:product-created', {
+          detail: { productId: product.id },
+        }))
         pollJob(localId, accepted.jobId, file.name)
       } catch (error) {
         patchItem(localId, { status: 'DEAD', progress: 0, error: error instanceof Error ? error.message : '上传失败' })

@@ -54,7 +54,8 @@ describe("production Web Runtime startup", () => {
     })).toBe("/opt/aivoya/shared/data/assets")
   })
 
-  it("routes canonical auth and content endpoints to the local auth API in dev and preview", () => {
+  it("routes canonical auth, content, and job endpoints to the local auth API in dev and preview", () => {
+    vi.stubEnv("VITE_API_BASE_URL", "")
     const buildConfig = createViteConfig as unknown as (environment: {
       command: "serve"
       mode: string
@@ -76,6 +77,7 @@ describe("production Web Runtime startup", () => {
       "/api/v1/agent-runs": { target: "http://127.0.0.1:3355" },
       "/api/v1/members": { target: "http://127.0.0.1:3355" },
       "/api/v1/products": { target: "http://127.0.0.1:3355" },
+      "/api/v1/jobs": { target: "http://127.0.0.1:3355" },
     }
 
     expect(config.server?.proxy).toEqual(expectedProxy)
@@ -88,6 +90,7 @@ describe("production Web Runtime startup", () => {
       "/api/v1/agent-runs",
       "/api/v1/members",
       "/api/v1/products",
+      "/api/v1/jobs",
     ])
     expect(Object.keys(config.preview?.proxy ?? {})).toEqual([
       "/api/v1/auth",
@@ -97,6 +100,7 @@ describe("production Web Runtime startup", () => {
       "/api/v1/agent-runs",
       "/api/v1/members",
       "/api/v1/products",
+      "/api/v1/jobs",
     ])
   })
 
@@ -124,6 +128,7 @@ describe("production Web Runtime startup", () => {
       "/api/v1/agent-runs": { target: "http://127.0.0.1:43355" },
       "/api/v1/members": { target: "http://127.0.0.1:43355" },
       "/api/v1/products": { target: "http://127.0.0.1:43355" },
+      "/api/v1/jobs": { target: "http://127.0.0.1:43355" },
     })
     expect(config.preview?.proxy).toEqual(config.server?.proxy)
   })

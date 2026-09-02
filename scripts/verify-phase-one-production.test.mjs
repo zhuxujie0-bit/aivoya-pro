@@ -64,6 +64,7 @@ async function makeCompiledTree({
       const result = new Map()
       if (appEnv !== 'production') result.set('system.test.echo.v1', {})
       result.set('product.parse.v1', processors.productParse)
+      result.set('product.prepare-evidence.v2', processors.productEvidence)
       result.set('content.generate-text.v1', processors.textGeneration)
       return result
     }
@@ -204,11 +205,13 @@ test('canonical environment is fresh and contains no ambient secrets or optional
 
 test('production registry rejects Echo, missing real processors, and extra job types', async (t) => {
   const productParse = {}
+  const productEvidence = {}
   const textGeneration = {}
   await t.test('Echo', () => {
     assert.throws(
       () => assertProductionRegistry((_env, processors) => new Map([
         ['product.parse.v1', processors.productParse],
+        ['product.prepare-evidence.v2', processors.productEvidence],
         ['content.generate-text.v1', processors.textGeneration],
         ['system.test.echo.v1', {}],
       ])),
@@ -218,14 +221,29 @@ test('production registry rejects Echo, missing real processors, and extra job t
   await t.test('missing product parse', () => {
     assert.throws(
       () => assertProductionRegistry((_env, processors) =>
-        new Map([['content.generate-text.v1', processors.textGeneration]])),
+        new Map([
+          ['product.prepare-evidence.v2', processors.productEvidence],
+          ['content.generate-text.v1', processors.textGeneration],
+        ])),
       /PRODUCTION_REGISTRY_INVALID/u,
     )
   })
   await t.test('missing text generation', () => {
     assert.throws(
       () => assertProductionRegistry((_env, processors) =>
-        new Map([['product.parse.v1', processors.productParse]])),
+        new Map([
+          ['product.parse.v1', processors.productParse],
+          ['product.prepare-evidence.v2', processors.productEvidence],
+        ])),
+      /PRODUCTION_REGISTRY_INVALID/u,
+    )
+  })
+  await t.test('missing product evidence', () => {
+    assert.throws(
+      () => assertProductionRegistry((_env, processors) => new Map([
+        ['product.parse.v1', processors.productParse],
+        ['content.generate-text.v1', processors.textGeneration],
+      ])),
       /PRODUCTION_REGISTRY_INVALID/u,
     )
   })
@@ -233,9 +251,20 @@ test('production registry rejects Echo, missing real processors, and extra job t
     assert.throws(
       () => assertProductionRegistry((_env) => new Map([
         ['product.parse.v1', productParse],
+        ['product.prepare-evidence.v2', productEvidence],
         ['content.generate-text.v1', textGeneration],
         ['another.job.v1', {}],
-      ]), { productParse, textGeneration }),
+      ]), { productParse, productEvidence, textGeneration }),
+      /PRODUCTION_REGISTRY_INVALID/u,
+    )
+  })
+  await t.test('identity mismatch', () => {
+    assert.throws(
+      () => assertProductionRegistry((_env) => new Map([
+        ['product.parse.v1', productParse],
+        ['product.prepare-evidence.v2', {}],
+        ['content.generate-text.v1', textGeneration],
+      ]), { productParse, productEvidence, textGeneration }),
       /PRODUCTION_REGISTRY_INVALID/u,
     )
   })

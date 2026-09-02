@@ -34,10 +34,22 @@ afterEach(() => {
 })
 
 describe('UploadPanel canonical product evidence flow', () => {
+  it('advertises only formats accepted by the canonical upload API', async () => {
+    const user = userEvent.setup()
+    const { container } = render(<UploadPanel />)
+    const input = container.querySelector('input[type="file"]')!
+
+    expect(input.getAttribute('accept')).toBe('.pdf,.docx,.xlsx,.pptx,.png,.jpg,.jpeg,.webp,.mp4,.mov,.txt,.csv,.zip')
+    await user.upload(input, new File(['legacy'], 'legacy.doc', { type: 'application/msword' }))
+    expect(createProductWithFile).not.toHaveBeenCalled()
+  })
+
   it('uploads, attaches, then submits the default V2 baseline parse in order', async () => {
     const user = userEvent.setup()
     const { container } = render(<UploadPanel />)
     const file = new File(['manual'], 'manual.pdf', { type: 'application/pdf' })
+    const created = vi.fn()
+    window.addEventListener('aivoya:product-created', created, { once: true })
 
     await user.upload(container.querySelector('input[type="file"]')!, file)
 
@@ -49,6 +61,7 @@ describe('UploadPanel canonical product evidence flow', () => {
     ))
     expect(createProductWithFile).toHaveBeenCalledWith({ name: 'manual', file })
     expect(createProductWithFile.mock.invocationCallOrder[0]).toBeLessThan(parseProductFile.mock.invocationCallOrder[0]!)
+    expect(created).toHaveBeenCalledOnce()
     expect(screen.getByText('任务已接收')).toBeTruthy()
   })
 
