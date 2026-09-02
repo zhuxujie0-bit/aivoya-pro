@@ -42,10 +42,24 @@ export function createImportYetiVerificationProvider(options: ImportYetiProvider
         const search = await request(searchUrl, apiKey, fetcher)
         requestId = search.requestId ?? requestId
         const candidates = extractRecords(search.payload)
-        const matches = candidates.filter((candidate) => exactMatch(candidate, input.company))
-        if (matches.length > 1) return { status: "risky", matchedSlug: undefined }
-        if (matches.length === 0) return { status: "unknown" }
-        slug = candidateSlug(matches[0])
+        const exactMatches = candidates.filter((candidate) => exactMatch(candidate, input.company))
+        if (exactMatches.length > 1) return { status: "risky", matchedSlug: undefined }
+        if (exactMatches.length === 1) {
+          slug = candidateSlug(exactMatches[0])
+        } else {
+          // ImportYeti often stores a legal/brand root ("James Avery") while the lead pool carries a
+          // retail suffix ("James Avery Artisan Jewelry"). Do not accept that loose name match alone:
+          // fetch only the bounded candidates and confirm identity from detail aliases/domain/title.
+          const candidateDetails = await Promise.all(candidates.slice(0, 5).map(async (candidate) => {
+            const candidateId = candidateSlug(candidate)
+            if (!candidateId || !namesRelated(candidateName(candidate), input.company.name)) return undefined
+            const result = await request(new URL(`${baseUrl}/v1.0/company/${encodeURIComponent(candidateId)}`), apiKey, fetcher)
+            return detailMatchesCompany(result.payload, input.company) ? candidateId : undefined
+          }))
+          const confirmed = [...new Set(candidateDetails.filter((value): value is string => Boolean(value)))]
+          if (confirmed.length > 1) return { status: "risky", matchedSlug: undefined }
+          slug = confirmed[0]
+        }
         if (!slug) return { status: "unknown" }
       }
       const detailUrl = new URL(`${baseUrl}/v1.0/company/${encodeURIComponent(slug)}`)
@@ -102,6 +116,37 @@ async function request(url: URL, apiKey: string, fetcher: McpFetch): Promise<{ p
     throw new VerificationProviderError({ providerId: "importyeti", category, message: "ImportYeti verification provider failed.", retryable: response.status === 408 || response.status === 429 || response.status >= 500, statusCode: response.status, requestId })
   }
   return { payload, requestId }
+}
+
+function candidateName(candidate: Record<string, unknown>): string {
+  return first(candidate, ["title", "company_name", "consignee_name", "buyer_name", "name"])
+}
+
+function namesRelated(left: string, right: string): boolean {
+  const a = normalize(left), b = normalize(right)
+  if (!a || !b) return false
+  const short = a.length <= b.length ? a : b
+  const long = a.length <= b.length ? b : a
+  // Require a meaningful full-token prefix, never arbitrary substring/fuzzy matching.
+  return short.length >= 5 && (long === short || long.startsWith(`${short} `))
+}
+
+function detailMatchesCompany(payload: unknown, company: Pick<CompanyRecord, "name" | "domain" | "website">): boolean {
+  const rows = extractRecords(payload)
+  const detail = rows[0] ?? {}
+  const detailDomain = domain(first(detail, ["website", "company_website", "domain", "company_domain"]))
+  const companyDomain = domain(company.domain || company.website || "")
+  if (detailDomain && companyDomain) return detailDomain === companyDomain
+
+  const names = [
+    candidateName(detail),
+    ...arrayValue(detail.also_known_names).flatMap((value) => {
+      if (typeof value === "string") return [value]
+      if (value && typeof value === "object") return [first(value as Record<string, unknown>, ["key", "name", "title"])]
+      return []
+    }),
+  ].filter(Boolean)
+  return names.some((name) => namesRelated(name, company.name))
 }
 
 function exactMatch(candidate: Record<string, unknown>, company: Pick<CompanyRecord, "name" | "domain" | "website">): boolean {
