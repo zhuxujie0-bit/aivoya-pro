@@ -62,6 +62,12 @@ test('production workflow deploys main through the protected VPS environment', (
       type: 'string',
       default: '',
     },
+    bypass_integration_worker_health: {
+      description: 'Bypass only the worker runtime health check on the exact integration branch',
+      required: true,
+      type: 'boolean',
+      default: false,
+    },
   })
   assert.deepEqual(workflow.permissions, { contents: 'read' })
   assert.equal(workflow.concurrency.group, 'aivoya-production')
@@ -122,6 +128,7 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     CONTENT_QUOTA_REQUEST_ID: '${{ inputs.content_quota_request_id }}',
     DIAGNOSE_TENANT_ID: '${{ inputs.diagnose_tenant_id }}',
     DIAGNOSE_JOB_ID: '${{ inputs.diagnose_job_id }}',
+    AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS: '${{ inputs.bypass_integration_worker_health }}',
   })
   assert.doesNotMatch(deployment.run, /git archive|deploy-production\.sh/u)
   assert.doesNotMatch(commands, /set -x/u)
@@ -142,6 +149,20 @@ test('quota provisioning has an explicit event, ref, and input guard before SSH 
   assert.match(run, /CONTENT_QUOTA_TENANT_SLUG.*[a-z0-9]/su)
   assert.match(run, /CONTENT_QUOTA_REQUEST_ID.*UUID|UUID.*CONTENT_QUOTA_REQUEST_ID/su)
   assert.match(run, /push/su)
+})
+
+test('worker health bypass has an explicit dispatch and exact integration ref guard', () => {
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  const run = deployment.run
+  const matrix = run.indexOf('GITHUB_EVENT_NAME')
+  const tempMaterial = run.indexOf('TEMP_DIR=')
+  assert.ok(matrix >= 0)
+  assert.ok(tempMaterial > matrix)
+  assert.match(run, /AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS/u)
+  assert.equal(workflow.on.workflow_dispatch.inputs.bypass_integration_worker_health.type, 'boolean')
+  assert.match(run, /worker health bypass requires the integration branch/u)
+  assert.match(run, /refs\/heads\/integration\/content-pipeline-test-20260901/u)
+  assert.match(run, /worker health bypass is disabled for push/u)
 })
 
 test('quota UUID guard matches the database CLI UUID contract', () => {
@@ -206,7 +227,8 @@ test('quota failure is not masked or rolled back after a successful exact-SHA de
 
 test('remote deployment uses a clean fixed-path environment and cannot activate test mode', () => {
   const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
-  assert.match(deployment.run, /env -i PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin bash .*deploy-prebuilt\.sh/su)
+  assert.match(deployment.run, /env -i PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS=/u)
+  assert.equal((deployment.run.match(/AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS=/gu) ?? []).length, 1)
   assert.doesNotMatch(deployment.run, /AIVOYA_DEPLOY_TEST_MODE/u)
 })
 

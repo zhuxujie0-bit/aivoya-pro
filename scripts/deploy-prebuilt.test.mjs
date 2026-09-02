@@ -25,7 +25,7 @@ function executable(path, content) {
   chmodSync(path, 0o755)
 }
 
-function createFixture({ healthExit = 0, symlinkDropIn = false, symlinkArchivePath = '', rollbackRestartExit = 0, resetFailedExit = 0 } = {}) {
+function createFixture({ healthExit = 0, workerRuntimeHealthExit = 0, bypass = 'false', symlinkDropIn = false, symlinkArchivePath = '', rollbackRestartExit = 0, resetFailedExit = 0 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'aivoya-prebuilt-'))
   const backendRoot = join(directory, 'opt', 'aivoya')
   const websiteRoot = join(directory, 'opt', 'aivoya-website')
@@ -82,6 +82,9 @@ function createFixture({ healthExit = 0, symlinkDropIn = false, symlinkArchivePa
   mkdirSync(join(source, 'node_modules'))
   writeFileSync(join(source, 'apps', 'web', 'dist', 'index.html'), '<!doctype html>\n')
   writeFileSync(join(source, 'apps', 'worker', 'dist', 'main.js'), 'process.exit(0)\n')
+  writeFileSync(join(source, 'scripts', 'worker-runtime-health.mjs'), workerRuntimeHealthExit === 0
+    ? "process.stdout.write('{\"ready\":true,\"failedChecks\":[]}')\n"
+    : "process.stdout.write('{\"ready\":false,\"failedChecks\":[\"integration\"]}')\n")
   writeFileSync(join(source, 'website', 'dist', 'index.html'), '<!doctype html>\n')
   writeFileSync(join(source, 'scripts', 'aivoya-worker-launcher.sh'), '#!/usr/bin/env bash\n')
   writeFileSync(join(source, 'scripts', 'systemd', 'aivoya-worker.service.d', '10-runtime-contract.conf'), [
@@ -146,6 +149,7 @@ if [[ "\${AIVOYA_HEALTH_EXIT:-0}" == 1 ]]; then exit 1; fi
     AIVOYA_HEALTH_EXIT: String(healthExit),
     AIVOYA_ROLLBACK_RESTART_EXIT: String(rollbackRestartExit),
     AIVOYA_RESET_FAILED_EXIT: String(resetFailedExit),
+    AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS: bypass,
   }
 
   const oldDropInContents = readFileSync(oldDropInTarget, 'utf8')
@@ -176,6 +180,51 @@ test('successful deployment installs the versioned worker systemd drop-in', () =
   assert.equal(existsSync(fixture.systemdDropIn), true)
   assert.match(readFileSync(fixture.systemdDropIn, 'utf8'), /EnvironmentFile=\/opt\/aivoya\/shared\/\.env/u)
   assert.match(readFileSync(fixture.systemdDropIn, 'utf8'), /ExecStart=\/opt\/aivoya\/current\/scripts\/aivoya-worker-launcher\.sh/u)
+})
+
+test('integration worker health bypass skips only worker runtime health and logs a fixed marker', () => {
+  const fixture = createFixture({ workerRuntimeHealthExit: 1, bypass: 'true' })
+  const result = fixture.run()
+
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /^integration worker health bypass active$/mu)
+  assert.doesNotMatch(result.stdout, /worker healthy/u)
+  const calls = fixture.calls()
+  assert.match(calls, /nginx -t/u)
+  assert.match(calls, /systemctl is-active --quiet aivoya-web-runtime\.service aivoya-api\.service aivoya-worker\.service/u)
+  assert.match(calls, /curl --fail --silent --show-error http:\/\/127\.0\.0\.1:3355\/health\/live/u)
+  assert.match(calls, /curl --fail --silent --show-error http:\/\/127\.0\.0\.1:3355\/health\/ready/u)
+  assert.match(calls, /curl --fail --silent --show-error https:\/\/aivoya\.szyqai\.com\/system\//u)
+  assert.match(calls, /curl --fail --silent --show-error https:\/\/aivoya\.szyqai\.com\//u)
+  assert.doesNotMatch(calls, /worker-runtime-health\.mjs/u)
+})
+
+test('integration worker health bypass does not skip external health failure or rollback', () => {
+  const fixture = createFixture({ healthExit: 1, workerRuntimeHealthExit: 1, bypass: 'true' })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0)
+  assert.equal(realpathSync(fixture.backendCurrent), realpathSync(fixture.oldBackend))
+  assert.equal(realpathSync(fixture.websiteCurrent), realpathSync(fixture.oldWebsite))
+  assert.match(fixture.calls(), /nginx -t/u)
+  assert.match(fixture.calls(), /systemctl restart aivoya-web-runtime\.service aivoya-api\.service aivoya-worker\.service/u)
+})
+
+test('false worker health bypass preserves the normal test-mode health path without a bypass marker', () => {
+  const fixture = createFixture({ workerRuntimeHealthExit: 1, bypass: 'false' })
+  const result = fixture.run()
+
+  assert.equal(result.status, 0, result.stderr)
+  assert.doesNotMatch(result.stdout, /integration worker health bypass active/u)
+})
+
+test('worker health bypass rejects values other than true or false before switching', () => {
+  const fixture = createFixture({ bypass: 'yes' })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /invalid integration worker health bypass flag/u)
+  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
 })
 
 test('health failure restores the old worker systemd drop-in with both release links', () => {
