@@ -690,6 +690,12 @@ function createLlmProvider(config: NodeConfig) {
     model: llm.model,
     timeoutMs: llm.timeoutMs,
     maxInputCharacters: llm.maxInputCharacters,
+    // DashScope 兼容模式不认 max_completion_tokens，会静默回落到默认输出上限，
+    // 大文档的结构化输出因此被截成非法 JSON——显式补 max_tokens。
+    ...(llm.baseUrl.includes('dashscope') ? {
+      // qwen 推理模型的思考会吃光输出预算（finish_reason=length、正文为空），提炼任务不需要 CoT。
+      vendorRequestFields: { max_tokens: llm.maxOutputTokens, enable_thinking: false },
+    } : {}),
     maxOutputTokens: llm.maxOutputTokens,
   })
 }

@@ -23,7 +23,7 @@ const EXTRACTABLE_CATEGORIES = new Set<ProductEvidenceBlock['category']>([
   'OCR_TRANSCRIPT',
   'MACHINE_VISUAL_OBSERVATION',
 ])
-const MAX_EVIDENCE_BLOCKS = 400
+const MAX_EVIDENCE_BLOCKS = 120
 
 type KnowledgeCommitter = Pick<KnowledgeStore, 'commitExtraction'>
 type EvidenceKnowledgeTransactionRunner = <T>(
@@ -115,9 +115,23 @@ export async function extractKnowledgeFromEvidence(
 ): Promise<EvidenceKnowledgeExtractionResult> {
   if (!deps.llm) return { status: 'SKIPPED', reason: 'LLM_UNAVAILABLE' }
 
-  const blocks = input.blocks
+  const eligible = input.blocks
     .filter((block) => EXTRACTABLE_CATEGORIES.has(block.category) && block.text.trim().length > 0)
+  // 大文档稳健化：单块截断 + 总输入预算（优先保结构化文本，其次机器观察），
+  // 避免整段原文冲爆模型上下文导致 LLM_INVALID_RESPONSE。
+  // 按信息密度选块：长文本优先（碎渣表格单元格几十字符的排后），类别只作次级排序。
+  const categoryRank = (c: string) => (c === 'EXTRACTED_TEXT' || c === 'EXTRACTED_TABLE' ? 0 : 1)
+  const prioritized = [...eligible]
+    .sort((a, b) => categoryRank(a.category) - categoryRank(b.category) || b.text.length - a.text.length)
     .slice(0, MAX_EVIDENCE_BLOCKS)
+  const blocks: typeof prioritized = []
+  let budget = 60_000
+  for (const block of prioritized) {
+    if (budget <= 0) break
+    const text = block.text.length > 800 ? block.text.slice(0, 800) : block.text
+    blocks.push({ ...block, text })
+    budget -= text.length
+  }
   if (blocks.length === 0) return { status: 'SKIPPED', reason: 'NO_ELIGIBLE_BLOCKS' }
 
   try {
@@ -135,6 +149,7 @@ export async function extractKnowledgeFromEvidence(
           role: 'system',
           content: [
             'Extract only product knowledge grounded in currentEvidenceSegments.',
+            'Produce at most 12 entries — merge related facts, keep only the highest-value knowledge, keep each body under 400 Chinese characters.',
             'dimension MUST be exactly one of: FACTS, ADVANTAGES, BENEFITS, ROLES, SCENARIOS, LIMITS, CREDIBILITY (uppercase English enum, never any other value).',
             'title and body are written in Chinese for the end user.',
             'Cite every entry with one or more current segment IDs as evidence.',
