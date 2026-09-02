@@ -10,6 +10,8 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-02-linkedin-user-triggered-operator-collector-design.md`
 
+> **2026-09-02 Session 纠偏：** 本计划的已完成节点和历史保留；公司资料节点收尾后，剩余顺序由 `docs/superpowers/plans/2026-09-02-linkedin-visible-delivery-correction.md` 接管。原 Node 5+6 合并为优先交付的“可见采集工作台＋连续任务”，剩余收敛为四个大功能块；不再为每轮小修新建 Agent。
+
 ## Global Constraints
 
 - 只实现 `schemaVersion: 3` 新任务；任务计划不可变，`planHash` 为规范 JSON 的 SHA-256。
