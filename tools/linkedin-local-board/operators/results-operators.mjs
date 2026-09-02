@@ -8,6 +8,8 @@ export async function readResultsRaw(ctx = {}) {
   let page;
   try { page = await readPageData(ctx); } catch (error) { return operatorResult({ status: 'BLOCKED', page: null, observations: [], evidenceRefs: [], blockedReason: error.code ?? 'PAGE_UNAVAILABLE' }); }
   const list = primaryResultsList(ctx.document);
+  if (page.cardsOverflow || page.resultKeysOverflow) return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: ['PAGE_DATA_OVERFLOW'], evidenceRefs: [], blockedReason: 'PAGE_DATA_OVERFLOW', candidates: [] });
+  if (page.pageType !== 'SEARCH_RESULTS') return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: ['SEARCH_RESULTS_PAGE_REQUIRED'], evidenceRefs: [], blockedReason: 'INVALID_PAGE_STATE', candidates: [] });
   if (page.resultsListCount !== 1 || (ctx.document && !list)) return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: ['RESULTS_LIST_NOT_UNIQUE'], evidenceRefs: [], blockedReason: 'RESULTS_LIST_NOT_UNIQUE', candidates: [] });
   const cards = ctx.document
     ? [...list.querySelectorAll('[data-result-card], article')].filter((card) => !isExcludedResultCard(card))
@@ -21,12 +23,14 @@ export async function readResultsRaw(ctx = {}) {
   }
   for (let index = 0; index < cards.length; index += 1) {
     const card = cards[index];
-    const links = card.profileUrl ? [card] : [...(card.querySelectorAll?.('a[href]') ?? [])].filter((link) => /\/in\//iu.test(link.getAttribute('href') ?? ''));
+    const links = Array.isArray(card.profileLinks)
+      ? card.profileLinks
+      : (card.profileUrl ? [card] : [...(card.querySelectorAll?.('a[href]') ?? [])].filter((link) => /\/in\//iu.test(link.getAttribute('href') ?? '')));
     if (links.length === 0) return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: [`RESULT_${index + 1}_PROFILE_URL_MISSING`], evidenceRefs: [], blockedReason: 'PROFILE_URL_MISSING' });
     if (links.length !== 1) return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: [`RESULT_${index + 1}_IDENTITY_AMBIGUOUS`], evidenceRefs: [], blockedReason: 'IDENTITY_MISMATCH' });
     let profileUrl;
-    try { profileUrl = canonicalizeLinkedInProfileUrl(new URL(card.profileUrl ?? links[0].getAttribute('href'), page.url).toString()); } catch { return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: [`RESULT_${index + 1}_PROFILE_URL_INVALID`], evidenceRefs: [], blockedReason: 'PROFILE_URL_MISSING' }); }
-    const fullName = boundedText(card.fullName ?? card.querySelector?.('[data-field="name"], h3, h2')?.textContent ?? links[0].textContent, 200);
+    try { profileUrl = canonicalizeLinkedInProfileUrl(new URL(card.profileUrl ?? (typeof links[0] === 'string' ? links[0] : links[0].getAttribute('href')), page.url).toString()); } catch { return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: [`RESULT_${index + 1}_PROFILE_URL_INVALID`], evidenceRefs: [], blockedReason: 'PROFILE_URL_MISSING' }); }
+    const fullName = boundedText(card.fullName ?? card.querySelector?.('[data-field="name"], h3, h2')?.textContent ?? (typeof links[0] === 'string' ? '' : links[0].textContent), 200);
     if (!fullName) return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: [`RESULT_${index + 1}_IDENTITY_AMBIGUOUS`], evidenceRefs: [], blockedReason: 'IDENTITY_MISMATCH' });
     const headline = boundedText(card.headline ?? card.querySelector?.('[data-field="headline"], [data-field="title"]')?.textContent, 500);
     const location = boundedText(card.location ?? card.querySelector?.('[data-field="location"]')?.textContent, 300);
@@ -46,6 +50,7 @@ async function nextResultsPageImpl(ctx = {}) {
   if (requested > 10 || requested > (ctx.task?.plan?.maxPages ?? 10)) return operatorResult({ status: 'BLOCKED', page: null, observations: ['PAGE_LIMIT_REACHED'], evidenceRefs: [], blockedReason: 'NO_PROGRESS', pageNumber: current, candidates: [] });
   const beforeSnapshot = await readPageRaw(ctx);
   const before = beforeSnapshot.page;
+  if (beforeSnapshot.status !== 'OK') return beforeSnapshot;
   const beforeRawUrl = ctx.url ?? ctx.webContents?.getURL?.() ?? before.currentUrl;
   const root = ctx.document;
   const nextNodes = root ? [...(root.querySelectorAll?.('[data-next-page], [aria-label*="next page" i], nav[aria-label*="pagination" i] button') ?? [])] : Array.from({ length: before.nextPage?.count ?? 0 }, (_item, index) => ({ disabled: index >= (before.nextPage?.enabled ?? 0), getAttribute: () => index >= (before.nextPage?.enabled ?? 0) ? 'true' : 'false', click: () => undefined }));
@@ -72,11 +77,11 @@ async function nextResultsPageImpl(ctx = {}) {
   const after = afterSnapshot.page;
   const afterRawUrl = ctx.url ?? ctx.webContents?.getURL?.() ?? after.currentUrl;
   if (before.currentUrl === after.currentUrl && before.contentHash === after.contentHash && beforeRawUrl === afterRawUrl) return operatorResult({ status: 'BLOCKED', page: after, observations: ['NO_PROGRESS'], evidenceRefs: [], blockedReason: 'NO_PROGRESS', pageNumber: requested - 1, candidates: [] });
-  let nextTask = ctx.task;
-  if (ctx.taskStore?.writeCheckpoint && ctx.task?.checkpoint) {
-    nextTask = { ...ctx.task, checkpoint: { ...ctx.task.checkpoint, page: requested } };
-    await ctx.taskStore.writeCheckpoint(nextTask);
-  }
+  // Advancing the browser page is a read-only operator boundary. The
+  // authoritative checkpoint and candidate queue are persisted by Node 5.
+  const nextTask = ctx.task?.checkpoint
+    ? { ...ctx.task, checkpoint: { ...ctx.task.checkpoint, page: requested } }
+    : ctx.task;
   const read = await readResultsRaw({ ...ctx, task: nextTask, url: after.currentUrl, pageNumber: requested });
   return operatorResult({ status: read.status, page: read.page, candidates: read.candidates ?? [], pageNumber: requested, observations: ['NEXT_RESULTS_PAGE', ...(read.observations ?? [])], evidenceRefs: read.evidenceRefs, blockedReason: read.blockedReason });
 }

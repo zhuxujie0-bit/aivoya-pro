@@ -43,7 +43,7 @@ function rawPage(url, overrides = {}) {
     text: url.includes('/search/') ? 'industrial automation Director Shenzhen' : 'Feed',
     pageType: url.includes('/search/') ? 'SEARCH_RESULTS' : 'AUTHENTICATED',
     resultsListCount: url.includes('/search/') ? 1 : 0,
-    resultKeys: [], cards: [], searchForm: null, nextPage: { count: 0, enabled: 0 }, noResults: false,
+    resultKeys: [], cards: [], searchForm: url.includes('/search/') ? { keyword: 'industrial automation', title: 'Director', location: 'Shenzhen', scope: ['PERSON_BASIC'], peopleSelected: true } : null, nextPage: { count: 0, enabled: 0 }, noResults: false,
     ...overrides,
   };
 }
@@ -55,9 +55,11 @@ async function setup(t, overrides = {}) {
   const task = createTaskPlan({ taskId: 'operators-task', search: { keyword: 'industrial automation', title: 'Director', location: 'Shenzhen' }, scope: ['PERSON_BASIC'], targetCount: 2, activityLimit: 0 }, { now: '2026-09-02T00:00:00.000Z' });
   await store.createTask(task);
   const dom = new JSDOM(await readFile(FIXTURE, 'utf8'), { url: SEARCH_URL });
-  dom.window.document.querySelector('[data-search-form]')?.addEventListener('submit', (event) => { event.preventDefault(); event.currentTarget.setAttribute('data-search-applied', 'true'); });
+  dom.window.document.querySelector('[data-search-form]')?.setAttribute('data-scope', 'PERSON_BASIC');
+  const context = { document: dom.window.document, window: dom.window, url: SEARCH_URL, task, taskStore: store, eventStore: events, ...overrides };
+  dom.window.document.querySelector('[data-search-form]')?.addEventListener('submit', (event) => { event.preventDefault(); event.currentTarget.setAttribute('data-search-applied', 'true'); context.url = `${SEARCH_URL}?keywords=industrial%20automation`; });
   t.after(() => dom.window.close());
-  return { document: dom.window.document, window: dom.window, url: SEARCH_URL, task, taskStore: store, eventStore: events, ...overrides };
+  return context;
 }
 
 test('applySearch fills only canonical task fields and activates People filter', async (t) => {
@@ -76,6 +78,27 @@ test('applySearch requires a real submit/navigation postcondition, not only aria
   const result = await applySearch(ctx);
   assert.equal(result.status, 'BLOCKED');
   assert.equal(result.blockedReason, 'SEARCH_SUBMIT_FAILED');
+});
+
+test('applySearch rejects a data-search-applied marker without a verified results page', async (t) => {
+  const ctx = await setup(t);
+  const form = ctx.document.querySelector('[data-search-form]');
+  form.requestSubmit = () => form.setAttribute('data-search-applied', 'true');
+  const result = await applySearch(ctx);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'SEARCH_SUBMIT_FAILED');
+});
+
+test('document-only applySearch waits for an asynchronous synthetic postcondition', async (t) => {
+  const ctx = await setup(t, { timeoutMs: 50 });
+  const form = ctx.document.querySelector('[data-search-form]');
+  form.requestSubmit = () => setTimeout(() => {
+    form.setAttribute('data-search-applied', 'true');
+    ctx.url = `${SEARCH_URL}?keywords=industrial%20automation`;
+  }, 5);
+  const result = await applySearch(ctx);
+  assert.equal(result.status, 'OK');
+  assert.equal(result.page.currentUrl, SEARCH_URL);
 });
 
 test('readResults excludes navigation/recommendations, canonicalizes URLs, and persists bounded queue', async (t) => {
@@ -181,6 +204,22 @@ test('readResults ignores raw cards outside the unique primary list and native c
   assert.deepEqual(nativeResult.candidates.map((candidate) => candidate.profileUrl), ['https://www.linkedin.com/in/visible/']);
 });
 
+test('readResults blocks native cards with zero or multiple profile links', async (t) => {
+  const ctx = await setup(t, { document: undefined });
+  const ambiguous = await readResults({
+    ...ctx,
+    readPage: async () => ({ url: SEARCH_URL, pageType: 'SEARCH_RESULTS', resultsListCount: 1, resultKeys: [], cards: [{ profileUrl: 'https://www.linkedin.com/in/one/', profileLinks: ['https://www.linkedin.com/in/one/', 'https://www.linkedin.com/in/two/'], fullName: 'Ambiguous' }] }),
+  });
+  assert.equal(ambiguous.status, 'BLOCKED');
+  assert.equal(ambiguous.blockedReason, 'IDENTITY_MISMATCH');
+  const missing = await readResults({
+    ...ctx,
+    readPage: async () => ({ url: SEARCH_URL, pageType: 'SEARCH_RESULTS', resultsListCount: 1, resultKeys: [], cards: [{ profileUrl: null, profileLinks: [], fullName: 'Missing' }] }),
+  });
+  assert.equal(missing.status, 'BLOCKED');
+  assert.equal(missing.blockedReason, 'PROFILE_URL_MISSING');
+});
+
 test('applySearch waits for asynchronous Electron navigation before reading postcondition', async (t) => {
   let pageUrl = 'https://www.linkedin.com/feed/';
   let reads = 0;
@@ -283,6 +322,18 @@ test('nextResultsPage accepts a bounded page snapshot postcondition when navigat
   assert.deepEqual(result.candidates.map((candidate) => candidate.profileUrl), ['https://www.linkedin.com/in/page-one/', 'https://www.linkedin.com/in/page-two/']);
   assert.equal(webContents.listenerCount('did-navigate'), 0);
   assert.equal(webContents.listenerCount('did-navigate-in-page'), 0);
+});
+
+test('nextResultsPage never writes the task checkpoint and blocks navigation to a profile', async (t) => {
+  const ctx = await setup(t);
+  const before = await ctx.taskStore.readTask(ctx.task.taskId);
+  ctx.document.querySelector('[data-next-page]').addEventListener('click', () => { ctx.url = 'https://www.linkedin.com/in/not-a-result/'; });
+  const result = await nextResultsPage(ctx);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.page.pageType, 'PROFILE');
+  const after = await ctx.taskStore.readTask(ctx.task.taskId);
+  assert.deepEqual(after.checkpoint, before.checkpoint);
+  assert.deepEqual(after.candidateQueue, before.candidateQueue);
 });
 
 test('nextResultsPage returns structured BLOCKED when click never emits navigation', async (t) => {

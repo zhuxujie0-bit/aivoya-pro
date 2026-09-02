@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
@@ -110,4 +111,54 @@ test('waitForNavigation times out a navigation action that never resolves withou
     () => waitForNavigation(webContents, undefined, 5, () => new Promise(() => {})),
     { code: 'NO_PROGRESS' },
   );
+});
+
+test('waitForNavigation does not resolve on an early navigation event before its postcondition', async () => {
+  const webContents = new EventEmitter();
+  let page = 'ERROR_PAGE';
+  let checks = 0;
+  const pending = waitForNavigation(webContents, undefined, 40, async () => {
+    setTimeout(() => webContents.emit('did-navigate'), 1);
+    setTimeout(() => { page = 'SEARCH_RESULTS'; }, 6);
+  }, { postcondition: () => { checks += 1; return page === 'SEARCH_RESULTS'; } });
+  await pending;
+  assert.equal(page, 'SEARCH_RESULTS');
+  assert.ok(checks >= 2);
+});
+
+test('waitForNavigation rejects an error-page event when its postcondition stays false', async () => {
+  const webContents = new EventEmitter();
+  await assert.rejects(
+    () => waitForNavigation(webContents, undefined, 10, async () => { setTimeout(() => webContents.emit('did-navigate'), 1); }, { postcondition: () => false }),
+    { code: 'NO_PROGRESS' },
+  );
+  assert.equal(webContents.listenerCount('did-navigate'), 0);
+  assert.equal(webContents.listenerCount('did-navigate-in-page'), 0);
+});
+
+test('fixed page reader reports every card profile link and bounds card snapshots', async (t) => {
+  const html = await readFile(FIXTURE, 'utf8');
+  const dom = new JSDOM(html, { url: URL, runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const list = dom.window.document.querySelector('[data-result-list]');
+  list.insertAdjacentHTML('beforeend', '<article data-result-card><a href="https://www.linkedin.com/in/one/"><h3>Ambiguous</h3></a><a href="https://www.linkedin.com/in/two/">Second</a></article>');
+  for (let index = 0; index < 50; index += 1) list.insertAdjacentHTML('beforeend', `<article data-result-card><a href="https://www.linkedin.com/in/bounded-${index}/"><h3>Bounded ${index}</h3></a></article>`);
+  const raw = dom.window.eval(PAGE_READ_SCRIPT);
+  const ambiguous = raw.cards.find((card) => card.fullName === 'Ambiguous');
+  assert.deepEqual(Array.from(ambiguous.profileLinks), ['https://www.linkedin.com/in/one/', 'https://www.linkedin.com/in/two/']);
+  assert.equal(ambiguous.profileUrl, null);
+  assert.equal(raw.cards.length, 51);
+  assert.equal(raw.cardsOverflow, true);
+});
+
+test('page reader blocks card and result-key overflow instead of silently truncating', async (t) => {
+  const ctx = await fixtureContext(t);
+  const cards = Array.from({ length: 51 }, (_item, index) => ({ profileUrl: `https://www.linkedin.com/in/overflow-${index}/`, fullName: `Overflow ${index}` }));
+  const cardOverflow = await snapshotPage({ ...ctx, readPage: async () => ({ url: URL, pageType: 'SEARCH_RESULTS', cards, resultKeys: cards.map((card) => card.profileUrl), resultsListCount: 1 }) });
+  assert.equal(cardOverflow.status, 'BLOCKED');
+  assert.equal(cardOverflow.blockedReason, 'PAGE_DATA_OVERFLOW');
+  const resultKeys = Array.from({ length: 101 }, (_item, index) => `https://www.linkedin.com/in/key-${index}/`);
+  const keyOverflow = await snapshotPage({ ...ctx, readPage: async () => ({ url: URL, pageType: 'SEARCH_RESULTS', cards: [], resultKeys, resultsListCount: 1 }) });
+  assert.equal(keyOverflow.status, 'BLOCKED');
+  assert.equal(keyOverflow.blockedReason, 'PAGE_DATA_OVERFLOW');
 });

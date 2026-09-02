@@ -275,3 +275,25 @@ test('restore no-op keeps targetUrl null and writes one balanced operator event 
     ['OPERATOR_FINISHED', 'navigation.restore-results@1', 'OK'],
   ]);
 });
+
+test('native next-page navigation to a profile returns structured BLOCKED output', async (t) => {
+  const webContents = fakeContents('https://www.linkedin.com/search/results/people/?page=1');
+  webContents.session = { partition: 'persist:aivoya-linkedin-local-board' };
+  let reads = 0;
+  webContents.executeJavaScript = async (script) => {
+    if (script.includes('PAGINATION_NOT_UNIQUE')) {
+      webContents.url = 'https://www.linkedin.com/in/unexpected-profile/';
+      return { ok: true };
+    }
+    reads += 1;
+    return webContents.url.includes('/in/')
+      ? { url: webContents.url, title: 'Unexpected profile', text: 'Unexpected profile', pageType: 'PROFILE', resultsListCount: 0, resultKeys: [], cards: [], nextPage: { count: 0, enabled: 0 }, noResults: false }
+      : { url: webContents.url, title: 'People search', text: 'Results', pageType: 'SEARCH_RESULTS', resultsListCount: 1, resultKeys: ['https://www.linkedin.com/in/result/'], cards: [{ profileUrl: 'https://www.linkedin.com/in/result/', fullName: 'Result' }], nextPage: { count: 1, enabled: 1 }, noResults: false };
+  };
+  const { taskStore, task } = await taskFixture(t);
+  const driver = createNativePageDriver({ webContents, viewId: 'linkedin-view', sessionPartition: 'persist:aivoya-linkedin-local-board', expectedSession: webContents.session, taskStore, registry: OPERATOR_REGISTRY });
+  const output = await driver.execute({ operatorId: 'results.next-page@1', taskId: task.taskId, epoch: task.epoch, planHash: task.planHash, pageType: 'SEARCH_RESULTS', anchorKey: 'RESULTS_PAGINATION', input: { page: 1 } });
+  assert.equal(reads >= 2, true);
+  assert.equal(output.result.status, 'BLOCKED');
+  assert.equal(output.after.currentUrl, 'https://www.linkedin.com/in/unexpected-profile/');
+});

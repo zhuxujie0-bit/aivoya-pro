@@ -98,6 +98,7 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
     async snapshot() {
       await assertSession();
       const data = await readPageData({ webContents });
+      if (data.cardsOverflow || data.resultKeysOverflow) return Object.freeze({ status: 'BLOCKED', blockedReason: 'PAGE_DATA_OVERFLOW', page: { pageType: data.pageType, anchorKey: 'PAGE_DOCUMENT', currentUrl: data.url }, evidenceRefs: [] });
       if (data.pageType === 'UNKNOWN') return Object.freeze({ status: 'BLOCKED', blockedReason: 'UNKNOWN_PAGE', page: { pageType: data.pageType, anchorKey: 'PAGE_DOCUMENT', currentUrl: data.url }, evidenceRefs: [] });
       return Object.freeze({ pageType: data.pageType, anchorKey: anchorForPage(data), currentUrl: data.url, resultKeys: data.resultKeys ?? [], ...(data.searchForm ? { searchForm: data.searchForm } : {}), allowedTargets: [] });
     },
@@ -202,11 +203,14 @@ function formatDriverOutput(definition, invocation, raw, task, pageState, before
   else if (invocation.operatorId === 'navigation.restore-results@1') result = { page: invocation.input.page, ...base };
   const before = { pageType: pageState.pageType, anchorKey: definition.anchor, currentUrl: beforeCurrent, targetUrl: null };
   const isNavigation = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(invocation.operatorId);
-  const after = { pageType: afterData?.pageType ?? pageState.pageType, anchorKey: definition.anchor, currentUrl: afterCurrent, targetUrl: isNavigation && raw?.status === 'OK' && beforeCurrent !== afterCurrent ? afterCurrent : null };
+  const observedAfterType = afterData?.pageType ?? pageState.pageType;
+  const afterPageType = raw?.status === 'OK' || definition.allowedPageTypes?.includes(observedAfterType) ? observedAfterType : pageState.pageType;
+  const after = { pageType: afterPageType, anchorKey: definition.anchor, currentUrl: afterCurrent, targetUrl: isNavigation && raw?.status === 'OK' && beforeCurrent !== afterCurrent ? afterCurrent : null };
   const errorCode = raw?.blockedReason ? normalizeErrorCode(raw.blockedReason) : null;
   const output = { result, errorCode, evidenceRefs: Array.isArray(raw?.evidenceRefs) ? raw.evidenceRefs.slice(0, 20) : [], before, after };
   const allowNavigation = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(invocation.operatorId);
-  try { definition.outputSchema.validate(output, { task, pageState, allowNavigation }); } catch (error) { throw failure(error.code ?? 'INVALID_OUTPUT', `算子输出未通过 registry schema：${error.message}`); }
+  const validationPageState = raw?.status === 'OK' ? pageState : { ...pageState, allowedTargets: [...new Set([...(pageState.allowedTargets ?? []), ...(isProfileOrCompanyUrl(afterCurrent) ? [afterCurrent] : [])]) ] };
+  try { definition.outputSchema.validate(output, { task, pageState: validationPageState, allowNavigation }); } catch (error) { throw failure(error.code ?? 'INVALID_OUTPUT', `算子输出未通过 registry schema：${error.message}`); }
   return Object.freeze(output);
 }
 
@@ -223,6 +227,7 @@ function canonicalOutputUrl(value) {
   if (parsed.protocol !== 'https:' || parsed.hostname !== 'www.linkedin.com') throw failure('PAGE_URL_NOT_ALLOWED', '算子输出页面 URL 不受信任');
   return `https://www.linkedin.com${parsed.pathname || '/'}`;
 }
+function isProfileOrCompanyUrl(value) { return /^https:\/\/www\.linkedin\.com\/(?:in|company)\/[^/]+\/$/u.test(value); }
 function dataFromOperatorResult(raw, beforeData, pageState) {
   const page = raw?.page;
   if (!page?.currentUrl) return beforeData ?? { url: pageState.currentUrl, pageType: pageState.pageType };
@@ -233,6 +238,8 @@ function dataFromOperatorResult(raw, beforeData, pageState) {
     contentHash: page.contentHash,
     resultKeys: page.resultKeys ?? [],
     cards: page.cards ?? [],
+    cardsOverflow: page.cardsOverflow === true,
+    resultKeysOverflow: page.resultKeysOverflow === true,
     searchForm: page.searchForm ?? null,
     nextPage: page.nextPage ?? null,
     noResults: page.noResults === true,
