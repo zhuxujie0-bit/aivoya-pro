@@ -169,6 +169,47 @@ describe('ProductEvidencePanel', () => {
     expect(screen.getByText(label)).toBeTruthy()
   })
 
+  it('orders mixed evidence by source page and summarizes visible evidence types', () => {
+    const model: ProductEvidenceViewModel = {
+      outcome: 'COMPLETE',
+      fileName: '混合资料.pdf',
+      unreadableItems: [],
+      blocks: [
+        {
+          id: 'text-page-3',
+          evidenceType: 'TEXT',
+          originalText: '第 3 页文本',
+          source: { fileName: '混合资料.pdf', pageNumber: 3 },
+          qualityFlags: [],
+        },
+        {
+          id: 'vision-page-1',
+          evidenceType: 'VISION',
+          machineObservation: { state: 'KNOWN', text: '第 1 页图片内容' },
+          source: { fileName: '混合资料.pdf', pageNumber: 1 },
+          qualityFlags: [],
+        },
+        {
+          id: 'ocr-page-2',
+          evidenceType: 'OCR',
+          machineObservation: { state: 'KNOWN', text: '第 2 页图片文字' },
+          source: { fileName: '混合资料.pdf', pageNumber: 2 },
+          qualityFlags: [],
+        },
+      ],
+    }
+
+    render(<ProductEvidencePanel evidence={model} />)
+
+    const items = [...document.querySelectorAll<HTMLLIElement>('[data-evidence-item]')]
+    expect(items.map((item) => item.textContent)).toEqual([
+      expect.stringContaining('第 1 页图片内容'),
+      expect.stringContaining('第 2 页图片文字'),
+      expect.stringContaining('第 3 页文本'),
+    ])
+    expect(screen.getByText('来源文件：混合资料.pdf · 共 3 条内容 · 文本 1 · 图片文字 1 · 图片内容 1')).toBeTruthy()
+  })
+
   it('never surfaces review prompts, internal codes, provider names or Office media paths', () => {
     const model: ProductEvidenceViewModel = {
       ...evidence('NEEDS_REVIEW'),

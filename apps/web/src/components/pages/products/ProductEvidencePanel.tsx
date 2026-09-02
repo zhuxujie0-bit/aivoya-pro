@@ -27,8 +27,6 @@ const evidenceIcons = {
   VISION: ScanSearch,
 } as const
 
-const evidenceOrder = ['TEXT', 'TABLE', 'OCR', 'VISION', 'METADATA'] as const
-
 /** 与列表的 gap-3 保持一致，测量时要把间距算进可用高度。 */
 const EVIDENCE_ITEM_GAP = 12
 const DEFAULT_CONTENT_HEIGHT = 420
@@ -52,7 +50,32 @@ function isDisplayable(block: ProductEvidenceBlock): boolean {
 }
 
 function orderedBlocks(blocks: readonly ProductEvidenceBlock[]): readonly ProductEvidenceBlock[] {
-  return evidenceOrder.flatMap((type) => blocks.filter((block) => block.evidenceType === type && isDisplayable(block)))
+  return blocks
+    .filter(isDisplayable)
+    .map((block, index) => ({ block, index }))
+    .sort((left, right) => {
+      const leftPage = left.block.source.pageNumber
+      const rightPage = right.block.source.pageNumber
+      if (leftPage === undefined && rightPage === undefined) return left.index - right.index
+      if (leftPage === undefined) return 1
+      if (rightPage === undefined) return -1
+      return leftPage - rightPage || left.index - right.index
+    })
+    .map(({ block }) => block)
+}
+
+function evidenceTypeSummary(blocks: readonly ProductEvidenceBlock[]): string {
+  const counts = blocks.reduce<Partial<Record<ProductEvidenceBlock['evidenceType'], number>>>((summary, block) => {
+    summary[block.evidenceType] = (summary[block.evidenceType] ?? 0) + 1
+    return summary
+  }, {})
+
+  return Object.entries(PRODUCT_EVIDENCE_TYPE_LABEL)
+    .flatMap(([type, label]) => {
+      const count = counts[type as ProductEvidenceBlock['evidenceType']] ?? 0
+      return count > 0 ? [`${label} ${count}`] : []
+    })
+    .join(' · ')
 }
 
 /**
@@ -149,6 +172,7 @@ function EvidenceAssetPreview({ src, alt }: { src: string; alt: string }) {
 export function ProductEvidencePanel({ evidence, className, maxContentHeight = DEFAULT_CONTENT_HEIGHT }: ProductEvidencePanelProps) {
   const outcome = PRODUCT_EVIDENCE_OUTCOME_COPY[evidence.outcome]
   const blocks = orderedBlocks(evidence.blocks)
+  const typeSummary = evidenceTypeSummary(blocks)
   const [expanded, setExpanded] = useState(false)
   const { containerRef, visibleCount } = useEvidenceClamp(blocks.length, expanded, maxContentHeight)
   const hiddenCount = Math.max(0, blocks.length - visibleCount)
@@ -163,7 +187,7 @@ export function ProductEvidencePanel({ evidence, className, maxContentHeight = D
           <h2 id="product-evidence-title" className="text-h3 text-sand-900">资料读取结果</h2>
           <p className="mt-1 text-caption text-sand-500">
             {evidence.fileName ? `来源文件：${evidence.fileName}` : '来源文件信息待补充'}
-            {blocks.length > 0 ? ` · 共 ${blocks.length} 条内容` : ''}
+            {blocks.length > 0 ? ` · 共 ${blocks.length} 条内容 · ${typeSummary}` : ''}
           </p>
         </div>
         <div className={cn('rounded-lg border px-3 py-2', outcome.className)}>
