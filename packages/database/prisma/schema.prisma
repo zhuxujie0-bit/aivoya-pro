@@ -1446,7 +1446,6 @@ model KnowledgeEvidence {
   slideNumber        Int?                @map("slide_number")
   sheetName          String?             @map("sheet_name") @db.VarChar(160)
   cellRange          String?             @map("cell_range") @db.VarChar(64)
-  sourceBlockId      String?             @map("source_block_id") @db.VarChar(256)
   startOffset        Int?                @map("start_offset")
   endOffset          Int?                @map("end_offset")
   startMs            Int?                @map("start_ms")

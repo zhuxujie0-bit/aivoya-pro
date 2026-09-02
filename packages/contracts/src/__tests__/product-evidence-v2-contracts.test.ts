@@ -7,6 +7,7 @@ import {
   productEvidenceProfileSchema,
   productPrepareEvidenceJobInputSchema,
   productPrepareEvidenceJobResultSchema,
+  productEvidenceRequestSnapshotSchema,
   productEvidenceResultSnapshotSchema,
   jobEnvelopeSchema,
   jobViewSchema,
@@ -126,6 +127,17 @@ describe('product evidence V2 job contracts', () => {
     expect(() => productEvidenceResultSnapshotSchema.parse({
       ...valid,
       semanticEvidence: [{ sourceBlockId: `source-block:${'b'.repeat(64)}`, claim: 'Unknown block.' }],
+    })).toThrow()
+    expect(() => productEvidenceRequestSnapshotSchema.parse({
+      tenantId: TENANT_ID,
+      productId: PRODUCT_ID,
+      productFileId: FILE_ID,
+      sourceFileSha256: HASH,
+      profiles: ['TEXT'],
+      parserVersion: 'x'.repeat(PRODUCT_EVIDENCE_SNAPSHOT_MAX_BYTES),
+      preprocessVersion: 'preprocess/1',
+      modelVersion: 'model/1',
+      promptVersion: 'prompt/1',
     })).toThrow()
   })
 })

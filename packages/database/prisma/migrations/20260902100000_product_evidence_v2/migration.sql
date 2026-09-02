@@ -11,9 +11,6 @@ ALTER TABLE "parse_jobs"
   ADD COLUMN "result_fingerprint" CHAR(64),
   ADD COLUMN "business_outcome" "ProductEvidenceBusinessOutcome";
 
-ALTER TABLE "knowledge_evidence"
-  ADD COLUMN "source_block_id" VARCHAR(256);
-
 ALTER TABLE "parse_jobs"
   DROP CONSTRAINT IF EXISTS "parse_jobs_request_fingerprint_shape",
   DROP CONSTRAINT IF EXISTS "parse_jobs_result_snapshot_shape";
@@ -37,6 +34,14 @@ ALTER TABLE "parse_jobs"
       AND "business_outcome" IS NOT NULL)
   );
 
+ALTER TABLE "parse_jobs"
+  ADD CONSTRAINT "parse_jobs_request_snapshot_size" CHECK (
+    "request_snapshot" IS NULL OR octet_length("request_snapshot"::text) <= 1048576
+  ),
+  ADD CONSTRAINT "parse_jobs_result_snapshot_size" CHECK (
+    "result_snapshot" IS NULL OR octet_length("result_snapshot"::text) <= 1048576
+  );
+
 DROP INDEX IF EXISTS "parse_jobs_tenant_id_product_file_id_pipeline_version_key";
 CREATE INDEX "parse_jobs_tenant_id_product_file_id_pipeline_version_idx"
   ON "parse_jobs" ("tenant_id", "product_file_id", "pipeline_version");
@@ -48,9 +53,6 @@ CREATE UNIQUE INDEX "parse_jobs_v1_identity_key"
 CREATE UNIQUE INDEX "parse_jobs_v2_request_key"
   ON "parse_jobs" ("tenant_id", "product_file_id", "request_fingerprint")
   WHERE "request_fingerprint" IS NOT NULL;
-
-CREATE INDEX "knowledge_evidence_tenant_id_product_file_id_source_block_id_idx"
-  ON "knowledge_evidence" ("tenant_id", "product_file_id", "source_block_id");
 
 CREATE OR REPLACE FUNCTION app_private.guard_parse_job_snapshots() RETURNS trigger
 LANGUAGE plpgsql

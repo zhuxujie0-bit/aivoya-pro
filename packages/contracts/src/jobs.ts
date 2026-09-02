@@ -28,6 +28,7 @@ export type ProductEvidenceBusinessOutcome = (typeof PRODUCT_EVIDENCE_BUSINESS_O
 export const productEvidenceBusinessOutcomeSchema = z.enum(PRODUCT_EVIDENCE_BUSINESS_OUTCOMES)
 
 const productEvidenceVersionSchema = z.string().trim().min(1).max(128)
+export const PRODUCT_EVIDENCE_SNAPSHOT_MAX_BYTES = 1_048_576
 export const productEvidenceProfilesSchema = z.array(productEvidenceProfileSchema).min(1).max(PRODUCT_EVIDENCE_PROFILES.length)
   .superRefine((profiles, context) => {
     if (new Set(profiles).size !== profiles.length) {
@@ -63,10 +64,16 @@ export const productEvidenceRequestSnapshotSchema = z.object({
   preprocessVersion: productEvidenceVersionSchema,
   modelVersion: productEvidenceVersionSchema,
   promptVersion: productEvidenceVersionSchema,
-}).strict()
+}).strict().superRefine((snapshot, context) => {
+  try {
+    if (new TextEncoder().encode(JSON.stringify(snapshot)).byteLength > PRODUCT_EVIDENCE_SNAPSHOT_MAX_BYTES) {
+      context.addIssue({ code: 'custom', path: [], message: 'request snapshot exceeds the 1 MiB limit' })
+    }
+  } catch {
+    context.addIssue({ code: 'custom', path: [], message: 'request snapshot must be JSON serializable' })
+  }
+})
 export type ProductEvidenceRequestSnapshot = z.infer<typeof productEvidenceRequestSnapshotSchema>
-
-export const PRODUCT_EVIDENCE_SNAPSHOT_MAX_BYTES = 1_048_576
 
 const productEvidenceBlockCategorySchema = z.enum([
   'EXTRACTED_TEXT', 'EXTRACTED_TABLE', 'OCR_TRANSCRIPT', 'MACHINE_VISUAL_OBSERVATION', 'ASSET_REFERENCE',

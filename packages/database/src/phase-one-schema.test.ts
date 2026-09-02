@@ -114,12 +114,15 @@ describe('phase one Prisma schema', () => {
     expect(parseJob).toMatch(/resultSnapshot\s+Json\?/);
     expect(parseJob).toMatch(/resultFingerprint\s+String\?/);
     expect(parseJob).toMatch(/businessOutcome\s+ProductEvidenceBusinessOutcome\?/);
-    expect(evidence).toMatch(/sourceBlockId\s+String\?/);
+    expect(evidence).not.toMatch(/sourceBlockId/);
     expect(productEvidenceV2Migration).toMatch(/CREATE TYPE "ProductEvidenceBusinessOutcome"/);
     expect(productEvidenceV2Migration).toMatch(/parse_jobs_v2_request_key/);
     expect(productEvidenceV2Migration).toMatch(/parse_jobs_v1_identity_key/);
     expect(productEvidenceV2Migration).toMatch(/parse job result snapshot is immutable/);
     expect(productEvidenceV2Migration).toMatch(/legacy V1 parse job cannot be upgraded/);
     expect(productEvidenceV2Migration).toMatch(/UPDATE OF pipeline_version/);
+    expect(productEvidenceV2Migration).toMatch(/octet_length\("request_snapshot"::text\) <= 1048576/);
+    expect(productEvidenceV2Migration).toMatch(/octet_length\("result_snapshot"::text\) <= 1048576/);
+    expect(productEvidenceV2Migration).not.toMatch(/source_block_id/);
   });
 });
