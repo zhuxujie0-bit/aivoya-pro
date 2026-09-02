@@ -11,8 +11,9 @@ import {
   productParseJobViewSchema,
   productPageSchema,
   productViewSchema,
+  knowledgeEntryPageSchema,
 } from "@aivoya/contracts/products"
-import type { ProductFileView, ProductView } from "@aivoya/contracts/products"
+import type { KnowledgeEntryView, ProductFileView, ProductView } from "@aivoya/contracts/products"
 import { z } from "zod"
 
 export type ProductPage = z.output<typeof productPageSchema>
@@ -101,6 +102,14 @@ export async function listProductFiles(
   options: ProductsClientOptions = {},
 ): Promise<ProductFilePage> {
   return listAllPages(`/products/${encodeURIComponent(productId)}/files`, productFilePageSchema.parse, options)
+}
+
+/** List the persisted, evidence-backed Knowledge entries for one canonical product. */
+export async function listProductKnowledge(
+  productId: string,
+  options: ProductsClientOptions = {},
+): Promise<{ items: KnowledgeEntryView[]; nextCursor: null }> {
+  return listAllPages(`/products/${encodeURIComponent(productId)}/knowledge`, knowledgeEntryPageSchema.parse, options, { cache: 'no-store' })
 }
 
 /** List this product's parse jobs with their source file relation for reload-safe progress. */

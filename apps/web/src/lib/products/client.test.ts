@@ -8,6 +8,7 @@ import {
   getProductJob,
   parseProductFile,
   listProductFiles,
+  listProductKnowledge,
   listProductParseJobs,
   listProducts,
   removeProductFile,
@@ -27,6 +28,34 @@ const product: ProductView = {
 const productFile: ProductFileView = {
   id: fileId, productId, originalName: 'manual.pdf', mimeType: 'application/pdf',
   size: '4', sha256: 'a'.repeat(64), kind: 'DOCUMENT', status: 'READY', createdAt: now,
+}
+const knowledgeEntry = {
+  id: '44444444-4444-4444-8444-444444444444',
+  productId,
+  dimension: 'FACTS' as const,
+  status: 'ACTIVE' as const,
+  version: 1,
+  currentVersion: {
+    id: '55555555-5555-4555-8555-555555555555',
+    versionNumber: 1,
+    title: '额定功率',
+    body: '风扇额定功率为 9W。',
+    confidence: 94,
+    origin: 'AI_EXTRACTED' as const,
+    actorId: '66666666-6666-4666-8666-666666666666',
+    evidenceCount: 1,
+    restoredFromVersionId: null,
+    createdAt: now,
+    evidence: [{
+      id: '77777777-7777-4777-8777-777777777777',
+      productFileId: fileId,
+      locator: { type: 'PAGE' as const, pageNumber: 2 },
+      excerpt: '风扇额定功率：9W',
+      confidence: 92,
+    }],
+  },
+  createdAt: now,
+  updatedAt: now,
 }
 const json = (value: unknown, status = 200, headers?: Record<string, string>) =>
   new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json', ...headers } })
@@ -190,6 +219,18 @@ describe('canonical product client', () => {
       `${base}/products/${productId}/parse-jobs?limit=100`,
       expect.objectContaining({ credentials: 'include', cache: 'no-store' }),
     )
+  })
+
+  it('loads persisted knowledge entries with their current evidence from the canonical endpoint', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe(`${base}/products/${productId}/knowledge?limit=100`)
+      return json({ items: [knowledgeEntry], nextCursor: null })
+    })
+
+    await expect(listProductKnowledge(productId, { apiBaseUrl: base, fetchImpl })).resolves.toEqual({
+      items: [knowledgeEntry],
+      nextCursor: null,
+    })
   })
 
   it('removes a product-file association through the configured API base with an idempotency key', async () => {

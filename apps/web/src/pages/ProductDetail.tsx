@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
 import { ArrowLeft, Boxes, Download, LoaderCircle, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
-import type { ProductFileView, ProductParseJobView, ProductView } from '@aivoya/contracts/products'
+import type { KnowledgeEntryView, ProductFileView, ProductParseJobView, ProductView } from '@aivoya/contracts/products'
 import { AgentAvatar, EmptyState, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import {
@@ -23,10 +23,11 @@ import type { AnalyzedProduct } from '@/lib/products/analyzed-store'
 import { ANALYZED_FALLBACK_COVER, relativeTime } from '@/components/pages/products/analyzed-card'
 import { GrowthRunPanel } from '@/components/pages/products/GrowthRunPanel'
 import { useGrowthRunRef } from '@/lib/products/useGrowthRun'
-import { getProduct, listProductFiles, listProductParseJobs, removeProductFile, startProductFileParse } from '@/lib/products/client'
+import { getProduct, listProductFiles, listProductKnowledge, listProductParseJobs, removeProductFile, startProductFileParse } from '@/lib/products/client'
 import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
 import { ProductEvidencePanel } from '@/components/pages/products/ProductEvidencePanel'
 import { productEvidenceFromJob } from '@/components/pages/products/product-evidence'
+import { CanonicalKnowledgePanel } from '@/components/pages/products/CanonicalKnowledgePanel'
 
 /** 知识档案详情（products.md 视图 B：档案头 + 七维价值结构 + 价值主张生成器） */
 export default function ProductDetail() {
@@ -36,6 +37,9 @@ export default function ProductDetail() {
   const analyzed = useAnalyzedProduct(id)
   const [canonicalProduct, setCanonicalProduct] = useState<ProductView | null>(null)
   const [canonicalFiles, setCanonicalFiles] = useState<readonly ProductFileView[]>([])
+  const [canonicalKnowledge, setCanonicalKnowledge] = useState<readonly KnowledgeEntryView[]>([])
+  const [canonicalKnowledgeLoading, setCanonicalKnowledgeLoading] = useState(false)
+  const [canonicalKnowledgeError, setCanonicalKnowledgeError] = useState('')
   const [canonicalParseJobs, setCanonicalParseJobs] = useState<readonly ProductParseJobView[]>([])
   const [canonicalParseJobsReady, setCanonicalParseJobsReady] = useState(false)
   const [canonicalLoading, setCanonicalLoading] = useState(Boolean(id && isCanonicalId(id)))
@@ -51,6 +55,9 @@ export default function ProductDetail() {
       if (!active) return
       setCanonicalProduct(null)
       setCanonicalFiles([])
+      setCanonicalKnowledge([])
+      setCanonicalKnowledgeLoading(Boolean(canonicalId))
+      setCanonicalKnowledgeError('')
       setCanonicalParseJobs([])
       setCanonicalParseJobsReady(false)
       setCanonicalError('')
@@ -64,6 +71,18 @@ export default function ProductDetail() {
       setCanonicalProduct(loadedProduct)
       setCanonicalFiles(files.items)
       setCanonicalError('')
+      try {
+        const knowledge = await listProductKnowledge(canonicalId!)
+        if (!active) return
+        setCanonicalKnowledge(knowledge.items)
+        setCanonicalKnowledgeError('')
+      } catch {
+        if (!active) return
+        setCanonicalKnowledge([])
+        setCanonicalKnowledgeError('已解析产品知识暂时无法读取，请稍后重试。')
+      } finally {
+        if (active) setCanonicalKnowledgeLoading(false)
+      }
       try {
         const parseJobs = await retryParseJobListing(canonicalId!)
         if (!active) return
@@ -96,12 +115,18 @@ export default function ProductDetail() {
     return <CanonicalProductDetail
       product={canonicalProduct}
       files={canonicalFiles}
+      knowledge={canonicalKnowledge}
+      knowledgeLoading={canonicalKnowledgeLoading}
+      knowledgeError={canonicalKnowledgeError}
       parseJobs={canonicalParseJobs}
       parseJobsReady={canonicalParseJobsReady}
       error={canonicalError}
       onFilesChange={setCanonicalFiles}
       onParseJobsChange={setCanonicalParseJobs}
       onParseJobsReady={setCanonicalParseJobsReady}
+      onKnowledgeChange={setCanonicalKnowledge}
+      onKnowledgeLoadingChange={setCanonicalKnowledgeLoading}
+      onKnowledgeErrorChange={setCanonicalKnowledgeError}
       onBack={() => navigate('/products')}
     />
   }
@@ -344,22 +369,34 @@ function AnalyzedDetail({ analyzed, onBack }: { analyzed: AnalyzedProduct; onBac
 function CanonicalProductDetail({
   product,
   files,
+  knowledge,
+  knowledgeLoading,
+  knowledgeError,
   parseJobs,
   parseJobsReady,
   error,
   onFilesChange,
   onParseJobsChange,
   onParseJobsReady,
+  onKnowledgeChange,
+  onKnowledgeLoadingChange,
+  onKnowledgeErrorChange,
   onBack,
 }: {
   product: ProductView
   files: readonly ProductFileView[]
+  knowledge: readonly KnowledgeEntryView[]
+  knowledgeLoading: boolean
+  knowledgeError: string
   parseJobs: readonly ProductParseJobView[]
   parseJobsReady: boolean
   error: string
   onFilesChange: (files: readonly ProductFileView[]) => void
   onParseJobsChange: (jobs: readonly ProductParseJobView[]) => void
   onParseJobsReady: (ready: boolean) => void
+  onKnowledgeChange: (entries: readonly KnowledgeEntryView[]) => void
+  onKnowledgeLoadingChange: (loading: boolean) => void
+  onKnowledgeErrorChange: (error: string) => void
   onBack: () => void
 }) {
   const [generationOpen, setGenerationOpen] = useState(false)
@@ -368,6 +405,18 @@ function CanonicalProductDetail({
   const [removing, setRemoving] = useState(false)
   const refreshSequence = useRef(0)
   const parsedCount = files.filter(({ status }) => status === 'PARSED').length
+  const refreshKnowledge = useCallback(async () => {
+    onKnowledgeLoadingChange(true)
+    try {
+      const page = await listProductKnowledge(product.id)
+      onKnowledgeChange(page.items)
+      onKnowledgeErrorChange('')
+    } catch {
+      onKnowledgeErrorChange('已解析产品知识暂时无法读取，请稍后重试。')
+    } finally {
+      onKnowledgeLoadingChange(false)
+    }
+  }, [onKnowledgeChange, onKnowledgeErrorChange, onKnowledgeLoadingChange, product.id])
   const refreshFiles = useCallback(async () => {
     const sequence = ++refreshSequence.current
     try {
@@ -377,6 +426,7 @@ function CanonicalProductDetail({
       ])
       if (sequence !== refreshSequence.current) return
       onFilesChange(filePage.items)
+      if (filePage.items.filter(({ status }) => status === 'PARSED').length > parsedCount) void refreshKnowledge()
       if (parseJobPage) {
         const listedJobIds = new Set(parseJobPage.items.map(({ id }) => id))
         const stillAccepted = parseJobs.filter(({ id, status }) => ['ACCEPTED', 'QUEUED', 'RUNNING'].includes(status)
@@ -392,7 +442,7 @@ function CanonicalProductDetail({
       if (sequence !== refreshSequence.current) return
       setFileError(loadError instanceof Error ? loadError.message : '资料状态刷新失败')
     }
-  }, [onFilesChange, onParseJobsChange, onParseJobsReady, parseJobs, product.id])
+  }, [onFilesChange, onParseJobsChange, onParseJobsReady, parseJobs, parsedCount, product.id, refreshKnowledge])
 
   useEffect(() => {
     const activeJob = parseJobs.some(({ status }) => ['ACCEPTED', 'QUEUED', 'RUNNING'].includes(status))
@@ -504,6 +554,15 @@ function CanonicalProductDetail({
         const evidence = productEvidenceFromJob(evidenceJob, sourceName, { productId: product.id, jobId: evidenceJob.id })
         return <div className="mt-4"><ProductEvidencePanel evidence={evidence} /></div>
       })()}
+      <div className="mt-4">
+        <CanonicalKnowledgePanel
+          entries={knowledge}
+          files={files}
+          loading={knowledgeLoading}
+          error={knowledgeError}
+          onRetry={() => void refreshKnowledge()}
+        />
+      </div>
       <ContentAssetWorkflowDialog
         open={generationOpen}
         onOpenChange={setGenerationOpen}
