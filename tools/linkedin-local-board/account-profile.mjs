@@ -71,6 +71,21 @@ export async function clearAccountSnapshot(
   }));
 }
 
+export async function downloadPublicAccountAvatar(value, fetchImpl = fetch) {
+  if (!value || typeof fetchImpl !== 'function') return null;
+  let url;
+  try { url = new URL(value); } catch { return null; }
+  if (!isAllowedAvatarUrl(url)) return null;
+  const response = await fetchImpl(url.href, { redirect: 'error', credentials: 'omit' }).catch(() => null);
+  if (!response?.ok) return null;
+  const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() ?? '';
+  if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(contentType)) return null;
+  const declaredSize = Number(response.headers.get('content-length') ?? 0);
+  if (declaredSize > 5 * 1024 * 1024) return null;
+  const bytes = Buffer.from(await response.arrayBuffer());
+  return bytes.byteLength > 5 * 1024 * 1024 ? null : { bytes, contentType };
+}
+
 function normalizeProfileUrl(value) {
   const url = new URL(requiredText(value, 'LinkedIn 主页'));
   if (url.protocol !== 'https:') throw new TypeError('LinkedIn 主页必须使用 HTTPS');
@@ -104,4 +119,8 @@ function normalizeImageContentType(value) {
   return ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(value)
     ? value
     : null;
+}
+
+function isAllowedAvatarUrl(url) {
+  return url.protocol === 'https:' && /^(?:[^.]+\.)*licdn\.(?:com|cn)$/u.test(url.hostname);
 }

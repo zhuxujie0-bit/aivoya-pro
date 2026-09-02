@@ -6,6 +6,7 @@ import test from 'node:test';
 
 import {
   clearAccountSnapshot,
+  downloadPublicAccountAvatar,
   normalizeAccountProfile,
   updateAccountSnapshot,
 } from '../account-profile.mjs';
@@ -105,4 +106,15 @@ test('切换到没有可用头像的账号会删除旧头像字节', async (t) =
   const stored = JSON.parse(await readFile(join(dataDir, 'runtime-snapshot.json'), 'utf8'));
   assert.equal(stored.account.avatarAvailable, false);
   await assert.rejects(() => readFile(join(dataDir, 'account-avatar.bin')), /ENOENT/);
+});
+
+test('系统浏览器账号头像只下载受限的 LinkedIn CDN 图片', async () => {
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    return new Response(Buffer.from([1, 2, 3]), { status: 200, headers: { 'content-type': 'image/jpeg', 'content-length': '3' } });
+  };
+  assert.deepEqual(await downloadPublicAccountAvatar('https://media.licdn.com/dms/image/avatar.jpg', fetchImpl), { bytes: Buffer.from([1, 2, 3]), contentType: 'image/jpeg' });
+  assert.equal(await downloadPublicAccountAvatar('https://evil.example/avatar.jpg', fetchImpl), null);
+  assert.equal(calls, 1);
 });

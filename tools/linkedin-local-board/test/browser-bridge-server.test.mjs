@@ -77,6 +77,20 @@ test('status channel accepts monotonic sanitized auth observations and rejects r
   assert.equal((await jsonRequest(statusUrl, { token: session.sessionToken, body: { protocolVersion: 1, sequence: 2, status: 'AUTHENTICATED', profileUrl: 'https://www.linkedin.com/in/bridge-user/', observedAt, password: 'secret' } })).status, 400);
 });
 
+test('status channel accepts only bounded public signed-in account fields', async (t) => {
+  const { bridge, statuses } = await fixture(t);
+  const pairing = bridge.createPairing();
+  const parsed = new URL(pairing.url);
+  const paired = await jsonRequest(`${bridge.origin}/v1/pair`, { body: { protocolVersion: 1, pairId: pairing.pairId, code: parsed.hash.slice(1) } });
+  const { sessionToken } = await paired.json();
+  const profileUrl = 'https://www.linkedin.com/in/ming-sir-892b56432/';
+  const account = { profileUrl, fullName: 'Ming Sir', headline: 'Product Manager at NB Engintel Artifical Intelligence', title: null, companyName: null, location: 'HONG KONG SAR, China', avatarUrl: 'https://media.licdn.com/dms/image/avatar.jpg' };
+  const base = { protocolVersion: 1, status: 'AUTHENTICATED', profileUrl, observedAt: '2026-09-02T09:15:00.000Z' };
+  assert.equal((await jsonRequest(`${bridge.origin}/v1/status`, { token: sessionToken, body: { ...base, sequence: 1, account } })).status, 204);
+  assert.deepEqual(statuses[0], { status: 'AUTHENTICATED', profileUrl, observedAt: base.observedAt, account });
+  assert.equal((await jsonRequest(`${bridge.origin}/v1/status`, { token: sessionToken, body: { ...base, sequence: 2, account: { ...account, password: 'secret' } } })).status, 400);
+});
+
 test('security-check status carries no page contents and invalid authenticated profile URLs fail closed', async (t) => {
   const { bridge, statuses } = await fixture(t);
   const pairing = bridge.createPairing();

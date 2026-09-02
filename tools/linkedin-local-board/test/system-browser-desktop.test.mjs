@@ -9,6 +9,9 @@ test('production desktop entry uses the external Edge bridge and does not create
   assert.match(source, /startBrowserBridgeServer/u);
   assert.match(source, /registerBrowserBridgeIpc/u);
   assert.match(source, /createEdgeLauncher/u);
+  assert.match(source, /downloadPublicAccountAvatar/u);
+  assert.match(source, /updateAccountSnapshot/u);
+  assert.match(source, /observation\.account/u);
   assert.equal([...source.matchAll(/new WebContentsView/gu)].length, 1, '只允许本地看板 WebContentsView');
   assert.doesNotMatch(source, /session\.fromPartition|createNativePageDriver|configureWebAuthn/iu);
   assert.doesNotMatch(source, /password|cookie|captcha|mfa/iu);

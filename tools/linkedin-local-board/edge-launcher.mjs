@@ -4,9 +4,9 @@ const PAIR_PATH = /^\/pair\/[0-9a-f-]{36}$/u;
 
 export function createEdgeLauncher({ spawn = nativeSpawn } = {}) {
   const launchOne = (appName, args) => new Promise((resolve, reject) => {
-    const child = spawn('/usr/bin/open', ['-a', appName, ...args], { shell: false, stdio: 'ignore', detached: true });
+    const child = spawn('/usr/bin/open', ['-a', appName, ...args], { shell: false, stdio: 'ignore' });
     child.once('error', reject);
-    child.once('spawn', () => { child.unref(); resolve(); });
+    child.once('exit', (code) => code === 0 ? resolve() : reject(new Error(`退出码 ${code ?? '未知'}`)));
   });
   const launch = async (args) => {
     const failures = [];

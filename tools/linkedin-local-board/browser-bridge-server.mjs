@@ -111,7 +111,8 @@ export async function startBrowserBridgeServer({
 }
 
 function normalizeStatus(body, session) {
-  if (!exactKeys(body, ['protocolVersion', 'sequence', 'status', 'profileUrl', 'observedAt'])) throw bridgeError('INVALID_STATUS');
+  const baseKeys = ['protocolVersion', 'sequence', 'status', 'profileUrl', 'observedAt'];
+  if (!exactKeys(body, baseKeys) && !exactKeys(body, [...baseKeys, 'account'])) throw bridgeError('INVALID_STATUS');
   if (body.protocolVersion !== BRIDGE_PROTOCOL_VERSION || !Number.isSafeInteger(body.sequence) || body.sequence < 1 || !STATUS_VALUES.has(body.status)) throw bridgeError('INVALID_STATUS');
   if (typeof body.observedAt !== 'string' || new Date(body.observedAt).toISOString() !== body.observedAt) throw bridgeError('INVALID_STATUS');
   let profileUrl = null;
@@ -119,8 +120,38 @@ function normalizeStatus(body, session) {
     try { profileUrl = canonicalizeLinkedInProfileUrl(body.profileUrl); } catch { throw bridgeError('INVALID_PROFILE'); }
     if (profileUrl !== body.profileUrl) throw bridgeError('INVALID_PROFILE');
   } else if (body.profileUrl !== null) throw bridgeError('INVALID_STATUS');
+  let account;
+  if (Object.hasOwn(body, 'account')) {
+    if (body.status !== 'AUTHENTICATED') throw bridgeError('INVALID_STATUS');
+    account = normalizeAccount(body.account, profileUrl);
+  }
   if (body.sequence <= session.sequence) throw bridgeError('SEQUENCE_INVALID');
-  return { status: body.status, profileUrl, observedAt: body.observedAt };
+  return { status: body.status, profileUrl, observedAt: body.observedAt, ...(account ? { account } : {}) };
+}
+
+function normalizeAccount(value, profileUrl) {
+  const keys = ['profileUrl', 'fullName', 'headline', 'title', 'companyName', 'location', 'avatarUrl'];
+  if (!exactKeys(value, keys) || value.profileUrl !== profileUrl) throw bridgeError('INVALID_ACCOUNT');
+  const fullName = boundedText(value.fullName, 200, false);
+  const account = { profileUrl, fullName };
+  for (const key of ['headline', 'title', 'companyName', 'location']) account[key] = boundedText(value[key], 500, true);
+  if (value.avatarUrl === null) account.avatarUrl = null;
+  else {
+    if (typeof value.avatarUrl !== 'string' || value.avatarUrl.length > 2_048) throw bridgeError('INVALID_ACCOUNT');
+    let url;
+    try { url = new URL(value.avatarUrl); } catch { throw bridgeError('INVALID_ACCOUNT'); }
+    if (url.protocol !== 'https:' || !/^(?:[^.]+\.)*licdn\.(?:com|cn)$/u.test(url.hostname)) throw bridgeError('INVALID_ACCOUNT');
+    account.avatarUrl = url.href;
+  }
+  return account;
+}
+
+function boundedText(value, max, nullable) {
+  if (value === null && nullable) return null;
+  if (typeof value !== 'string') throw bridgeError('INVALID_ACCOUNT');
+  const text = value.replaceAll(/\s+/gu, ' ').trim();
+  if (!text || text.length > max) throw bridgeError('INVALID_ACCOUNT');
+  return text;
 }
 
 function authorize(request, sessions) {

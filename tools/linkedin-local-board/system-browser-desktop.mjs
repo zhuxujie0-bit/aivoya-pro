@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { registerBrowserBridgeIpc } from './browser-bridge-ipc.mjs';
 import { startBrowserBridgeServer } from './browser-bridge-server.mjs';
+import { downloadPublicAccountAvatar, updateAccountSnapshot } from './account-profile.mjs';
 import { createEdgeLauncher } from './edge-launcher.mjs';
 import { projectRuntimeState } from './runtime-projection.mjs';
 import { updateRuntimeSnapshot } from './runtime-store.mjs';
@@ -82,6 +83,10 @@ async function projectBridgeStatus(dataDir, observation) {
     browserBridge: { status: observation.status === 'LOGIN_REQUIRED' ? 'WAITING_FOR_LOGIN' : observation.status, paired: true, profileUrl: observation.profileUrl, observedAt: observation.observedAt, pairingExpiresAt: null },
     updatedAt: observation.observedAt,
   }));
+  if (observation.account) {
+    const avatar = await downloadPublicAccountAvatar(observation.account.avatarUrl);
+    await updateAccountSnapshot(dataDir, observation.account, avatar, () => observation.observedAt);
+  }
 }
 
 async function writeBridgeProjection(dataDir, browserBridge) {
@@ -104,4 +109,3 @@ async function closeServers() {
 if (ownsSingleInstance) app.whenReady().then(createWindow).catch((error) => { process.stderr.write(`系统浏览器桥接启动失败：${error.message}\n`); app.quit(); });
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', () => { void closeServers(); });
-
