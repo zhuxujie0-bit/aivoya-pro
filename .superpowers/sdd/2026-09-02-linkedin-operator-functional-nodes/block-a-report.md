@@ -7,6 +7,7 @@
 - 边界修正提交：`075dc7f8d68744ccac446a95bb415ff926443c63`（native driver 自带事件不重复写入；公司概览字段保留；恢复投影遇存储损坏进入阻断）。
 - signed-out 修正：`runtime-store` 识别无 authenticated nav 的公开登录入口并清除残留账号，renderer 仅在浏览器明确“已登录”时显示账号；中文页眉/只读提示收口。
 - production bundle 校验：递归检查 `desktop.mjs/server.mjs` 的本地 import closure 均在 `electron-builder.yml`，并断言旧 runner/client 不在 production files；新增 `production-bundle.test.mjs`。
+- signed-out 代码与测试提交：`068384e18113903cf3e68163ea9ffc391374598a`、`ce5e1efc02e5a4f0fac96a63ca4d2b7a0a2af02e`。
   - 中文采集表单、目标数量/动态上限/范围选择、中文任务状态、字段与证据、账号投影和四个产品控制意图已可见。
   - 移除伪浏览器 tab/地址栏；native LinkedIn 槽位与 renderer 42px 状态栏及 62px 结果入口对齐，窄窗口不出现负尺寸。
   - localhost 预览无 preload 时所有控制禁用，并说明仅桌面应用可执行采集。
