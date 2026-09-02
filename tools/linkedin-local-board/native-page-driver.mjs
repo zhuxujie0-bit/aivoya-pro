@@ -244,9 +244,19 @@ function formatDriverOutput(definition, invocation, raw, task, pageState, before
   };
   const before = { pageType: pageState.pageType, anchorKey: definition.anchor, currentUrl: beforeCurrent, targetUrl: null };
   const isNavigation = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(invocation.operatorId);
-  const observedAfterType = afterData?.pageType ?? pageState.pageType;
+  // A migrated operator declares the page state a successful run lands in. When
+  // the driver could not observe the resulting page type it reports the declared
+  // one rather than falling back to the page it started from — the navigation
+  // postcondition already proved the browser moved. If the observation and the
+  // declaration disagree, nothing is overwritten and the registry schema fails
+  // the output closed.
+  const contractedAfterType = definition.ensures && raw?.status === 'OK' ? definition.ensures.pageType : pageState.pageType;
+  const observedAfterType = afterData?.pageType ?? contractedAfterType;
   const afterPageType = raw?.status === 'OK' || definition.allowedPageTypes?.includes(observedAfterType) ? observedAfterType : pageState.pageType;
-  const after = { pageType: afterPageType, anchorKey: definition.anchor, currentUrl: afterCurrent, targetUrl: isNavigation && raw?.status === 'OK' && beforeCurrent !== afterCurrent ? afterCurrent : null };
+  const afterAnchor = definition.ensures && raw?.status === 'OK' && afterPageType === definition.ensures.pageType
+    ? definition.ensures.anchors[0]
+    : definition.anchor;
+  const after = { pageType: afterPageType, anchorKey: afterAnchor, currentUrl: afterCurrent, targetUrl: isNavigation && raw?.status === 'OK' && beforeCurrent !== afterCurrent ? afterCurrent : null };
   const errorCode = raw?.blockedReason ? normalizeErrorCode(raw.blockedReason) : null;
   const output = { result, errorCode, evidenceRefs: Array.isArray(raw?.evidenceRefs) ? raw.evidenceRefs.slice(0, 20) : [], ...(Array.isArray(raw?.evidence) ? { evidence: raw.evidence } : {}), before, after };
   const allowNavigation = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(invocation.operatorId);

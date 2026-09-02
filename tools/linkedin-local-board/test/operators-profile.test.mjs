@@ -326,10 +326,14 @@ test('native fullName raw text is safely bounded before evidence construction', 
 
 test('profile registry accepts nullable avatar UNKNOWN and rejects cross-profile evidence provenance', () => {
   const definition = getOperatorDefinition('profile.enter-standard@1');
+  // `before` is the precondition anchor (the profile link inside the card);
+  // `after` is a post-navigation anchor from the operator's ensures set. They
+  // are deliberately different — the profile page has no PROFILE_LINK anchor.
   const snapshot = { pageType: 'PROFILE', anchorKey: 'PROFILE_LINK', currentUrl: PROFILE_URL, targetUrl: null };
+  const afterSnapshot = { pageType: 'PROFILE', anchorKey: 'PROFILE_SECTION', currentUrl: PROFILE_URL, targetUrl: null };
   const nameEvidence = createEvidence({ subjectType: 'PERSON', subjectKey: PROFILE_URL, fieldPath: 'identity.fullName', value: 'Alex Chen', sourceUrl: PROFILE_URL, pageType: 'PERSON_PROFILE', section: 'TOP_CARD', observedAt: NOW, operatorVersion: 'profile.enter-standard@1', excerpt: 'Alex Chen', contentHash: 'c'.repeat(64), confidence: 1, status: 'OBSERVED' });
   const unknownAvatar = createEvidence({ subjectType: 'PERSON', subjectKey: PROFILE_URL, fieldPath: 'identity.avatarAvailable', value: null, sourceUrl: PROFILE_URL, pageType: 'PERSON_PROFILE', section: 'TOP_CARD', observedAt: NOW, operatorVersion: 'profile.enter-standard@1', excerpt: null, contentHash: 'b'.repeat(64), confidence: 0, status: 'UNKNOWN' });
-  const output = { result: { profileUrl: PROFILE_URL, fullName: 'Alex Chen', avatarAvailable: null, status: 'OK', evidenceRefs: [] }, errorCode: null, evidenceRefs: [], evidence: [nameEvidence, unknownAvatar], before: snapshot, after: snapshot };
+  const output = { result: { profileUrl: PROFILE_URL, fullName: 'Alex Chen', avatarAvailable: null, status: 'OK', evidenceRefs: [] }, errorCode: null, evidenceRefs: [], evidence: [nameEvidence, unknownAvatar], before: snapshot, after: afterSnapshot };
   assert.doesNotThrow(() => definition.outputSchema.validate(output, { task: { currentContact: { profileUrl: PROFILE_URL } }, pageState: { currentUrl: PROFILE_URL, allowedTargets: [PROFILE_URL] } }));
   const foreign = createEvidence({ ...unknownAvatar, subjectKey: 'https://www.linkedin.com/in/other-person/', sourceUrl: 'https://www.linkedin.com/in/other-person/' });
   assert.throws(() => definition.outputSchema.validate({ ...output, evidence: [foreign] }, { task: { currentContact: { profileUrl: PROFILE_URL } }, pageState: { currentUrl: PROFILE_URL, allowedTargets: [PROFILE_URL] } }), /provenance|来源|目标|profile/iu);

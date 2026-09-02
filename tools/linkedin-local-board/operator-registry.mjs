@@ -554,16 +554,48 @@ const evidenceResultSpec = objectSpec({
   contentHash: stringSpec({ max: 64 }), confidence: numberSpec({ min: 0, max: 1 }), status: stringSpec({ enum: ['UNKNOWN', 'NOT_PUBLIC', 'NOT_LOADED', 'BLOCKED', 'OBSERVED'] }),
 }, ['subjectType', 'subjectKey', 'fieldPath', 'value', 'sourceUrl', 'pageType', 'section', 'observedAt', 'operatorVersion', 'excerpt', 'contentHash', 'confidence', 'status']);
 
-function outputSchemaFor(id, anchor, allowedPageTypes) {
+/**
+ * `ensures` says where a successful run lands. Without it the `after` snapshot
+ * can only be described by reusing the operator's own precondition, which is
+ * wrong for any operator that moves the page: `profile.enter-standard@1` starts
+ * at a PROFILE_LINK inside a search card and finishes on the profile page,
+ * where that anchor no longer exists.
+ *
+ * Operators that have not been migrated pass `ensures = null` and keep the
+ * previous behaviour byte-for-byte.
+ */
+function snapshotContractValidator(anchor, allowedPageTypes, ensures) {
+  return (value) => {
+    if (!allowedPageTypes.includes(value.before.pageType)) fail('INVALID_OUTPUT', 'before.pageType 不满足算子 requires');
+    if (value.before.anchorKey !== anchor) fail('INVALID_OUTPUT', 'before.anchorKey 不满足算子 requires');
+    const succeeded = value.errorCode === null && value.result?.status === 'OK';
+    if (succeeded) {
+      if (value.after.pageType !== ensures.pageType) fail('INVALID_OUTPUT', `after.pageType 必须是 ensures 声明的 ${ensures.pageType}`);
+      if (!ensures.anchors.includes(value.after.anchorKey)) fail('INVALID_OUTPUT', 'after.anchorKey 不在 ensures 声明的锚点集合内');
+      return;
+    }
+    // A blocked operator does not move the page, so it must still be inside its
+    // own precondition. Claiming the ensures state without success would let a
+    // failed step advertise a page the caller was never taken to.
+    if (!allowedPageTypes.includes(value.after.pageType)) fail('INVALID_OUTPUT', '未成功的算子不得离开 requires 页面类型');
+    if (value.after.anchorKey !== anchor) fail('INVALID_OUTPUT', '未成功的算子不得改变 requires 锚点');
+  };
+}
+
+function outputSchemaFor(id, anchor, allowedPageTypes, ensures = null) {
   const navigationTarget = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(id);
   const snapshotPageTypes = id === 'profile.open-contact-info@1' ? ['PROFILE', 'CONTACT_INFO'] : id === 'profile.open-activity@1' ? ['PROFILE', 'ACTIVITY'] : allowedPageTypes;
-  const snapshotSpec = objectSpec({
-    pageType: stringSpec({ enum: [...snapshotPageTypes] }),
-    anchorKey: stringSpec({ enum: [anchor] }),
+  const makeSnapshotSpec = (pageTypes, anchorKeys) => objectSpec({
+    pageType: stringSpec({ enum: [...pageTypes] }),
+    anchorKey: stringSpec({ enum: [...anchorKeys] }),
     currentUrl: stringSpec({ format: 'linkedinPage' }),
     targetUrl: nullableSpec(stringSpec({ format: navigationTarget ? 'linkedinPage' : 'authorizedTarget' })),
     searchForm: nullableSpec(searchFormSpec),
   }, SNAPSHOT_KEYS);
+  const beforeSpec = makeSnapshotSpec(snapshotPageTypes, [anchor]);
+  const afterSpec = ensures
+    ? makeSnapshotSpec([...new Set([...allowedPageTypes, ensures.pageType])], [...new Set([anchor, ...ensures.anchors])])
+    : beforeSpec;
   const topSpec = objectSpec({
     result: id === 'page.snapshot@1'
       ? objectSpec({ pageType: stringSpec({ enum: [...allowedPageTypes] }), currentUrl: stringSpec({ format: 'linkedinPage' }), searchForm: nullableSpec(searchFormSpec), ...commonResultProperties }, ['pageType', 'currentUrl'])
@@ -571,15 +603,33 @@ function outputSchemaFor(id, anchor, allowedPageTypes) {
     errorCode: nullableSpec(stringSpec({ enum: [...OUTPUT_ERROR_CODES], max: 100 })),
     evidenceRefs: identifierResultArray,
     evidence: arraySpec(evidenceResultSpec),
-    before: snapshotSpec,
-    after: snapshotSpec,
+    before: beforeSpec,
+    after: afterSpec,
   }, ['result', 'errorCode', 'evidenceRefs', 'before', 'after']);
-  const postValidate = id === 'results.read@1' ? (value) => {
+  const basePostValidate = id === 'results.read@1' ? (value) => {
     if (value.before.pageType !== 'SEARCH_RESULTS' || value.after.pageType !== 'SEARCH_RESULTS' || value.before.currentUrl !== value.after.currentUrl) fail('INVALID_OUTPUT', 'discoveredCandidates 必须来自同一 SEARCH_RESULTS 页面');
     for (const candidate of value.result.discoveredCandidates) if (candidate.sourceUrl !== value.before.currentUrl) fail('INVALID_OUTPUT', '候选来源 URL 与前置搜索页面不一致');
   } : id === 'profile.read-section@1' ? validateProfileSectionOutput : id === 'profile.enter-standard@1' ? validateProfileTopOutput : id === 'profile.read-contact-info@1' ? validateContactOutput : id === 'profile.read-activity@1' ? validateActivityOutput : id === 'company.read-overview@1' ? validateCompanyOutput : null;
+  const contractPostValidate = ensures ? snapshotContractValidator(anchor, allowedPageTypes, ensures) : null;
+  const postValidate = contractPostValidate
+    ? (value, context) => { contractPostValidate(value); return basePostValidate ? basePostValidate(value, context) : value; }
+    : basePostValidate;
   return executableOutputSchema(`operator-output:${id}`, topSpec, postValidate);
 }
+
+/**
+ * Post-execution page state, mirroring the `ensures` block of the operator's
+ * SKILL.md contract in packages/agent-contracts/operators/linkedin/. Only
+ * migrated operators appear here; the rest keep the legacy `after` shape until
+ * they are migrated too. `anchors[0]` is the canonical anchor of the resulting
+ * page, used when a caller must name one anchor without re-reading the DOM.
+ */
+const ENSURES = {
+  'profile.enter-standard@1': {
+    pageType: 'PROFILE',
+    anchors: ['PROFILE_SECTION', 'CONTACT_INFO_TRIGGER', 'ACTIVITY_LINK', 'COMPANY_LINK', 'PAGE_DOCUMENT', 'SCROLL_CONTAINER', 'SAVED_RESULTS_CONTEXT'],
+  },
+};
 
 const definitions = [
   ['session.assert@1', ['AUTHENTICATED'], 'SESSION_GATE', 'ASSERT_SESSION', 'SESSION_CONFIRMED', inputSchemas.sessionAssert],
@@ -606,6 +656,7 @@ const definitions = [
 
 const registry = {};
 for (const [id, allowedPageTypes, anchor, action, postcondition, inputSchema] of definitions) {
+  const ensures = ENSURES[id] ?? null;
   registry[id] = {
     name: id,
     labelZh: LABELS[id],
@@ -614,11 +665,15 @@ for (const [id, allowedPageTypes, anchor, action, postcondition, inputSchema] of
     anchor,
     action,
     postcondition,
+    // The declared precondition, kept next to `ensures` so both halves of the
+    // composability contract are read from one place.
+    requires: { pageTypes: [...allowedPageTypes], anchor },
+    ensures: ensures ? { pageType: ensures.pageType, anchors: [...ensures.anchors] } : null,
     timeoutMs: id.startsWith('page.') ? 10_000 : 15_000,
     noProgressRule: { maxAttempts: id === 'page.scroll-next@1' ? 3 : 1, requiresChange: true },
     securityClass: id === 'profile.enter-standard@1' || id === 'company.enter@1' || id === 'navigation.restore-results@1' ? 'NAVIGATE_READONLY' : 'READ',
     inputSchema,
-    outputSchema: outputSchemaFor(id, anchor, allowedPageTypes),
+    outputSchema: outputSchemaFor(id, anchor, allowedPageTypes, ensures),
   };
 }
 
@@ -629,6 +684,21 @@ export function getOperatorDefinition(id) {
   const definition = OPERATOR_REGISTRY[id];
   if (!definition) fail('UNKNOWN_OPERATOR', `未知算子：${String(id)}`);
   return definition;
+}
+
+/**
+ * Project a registry definition into the shared operator-contract shape used by
+ * packages/agent-contracts (snake_case, same keys as the SKILL.md frontmatter),
+ * so `canFollow` can be applied to live registry entries without duplicating
+ * the declaration. Returns null for operators not yet migrated to `ensures`.
+ */
+export function operatorContract(id) {
+  const definition = getOperatorDefinition(id);
+  if (!definition.ensures) return null;
+  return deepFreeze({
+    requires: { page_type: [...definition.requires.pageTypes], anchor: definition.requires.anchor },
+    ensures: { page_type: definition.ensures.pageType, anchors: [...definition.ensures.anchors] },
+  });
 }
 
 export function assertReadOnlyOperator(id) {
