@@ -49,12 +49,21 @@ export interface ProductEvidenceBlock {
   previewUrl?: string
 }
 
+/** 后端逐条给出的未能读取项；数量超过阈值时后端不再给明细，界面也不做汇总。 */
+export interface ProductEvidenceUnreadableItem {
+  name: string
+  reason?: string
+}
+
 export interface ProductEvidenceViewModel {
   outcome: ProductEvidenceOutcome
   fileName?: string
   blocks: readonly ProductEvidenceBlock[]
-  qualityFlags: readonly string[]
+  unreadableItems: readonly ProductEvidenceUnreadableItem[]
 }
+
+/** 未能读取项逐条展示的上限：超过这个数量就整体不展示，不改成汇总句。 */
+export const PRODUCT_EVIDENCE_UNREADABLE_DISPLAY_LIMIT = 5
 
 type ProductEvidenceJob = Readonly<{
   type: string
@@ -72,35 +81,39 @@ export interface ProductEvidenceOutcomeCopy {
   className: string
 }
 
+/**
+ * 用户可见文案：只说这份资料读到了什么，不暴露内部状态码，
+ * 也不要求用户复核——产品口径是解析全程不需要人参与。
+ */
 export const PRODUCT_EVIDENCE_OUTCOME_COPY: Readonly<Record<ProductEvidenceOutcome, ProductEvidenceOutcomeCopy>> = {
   COMPLETE: {
-    label: '资料证据完整',
-    description: '基础资料已形成可查看的硬证据链。',
+    label: '已读取完整',
+    description: '这份资料的内容已经全部读取。',
     className: 'border-success/30 bg-success-bg text-success',
   },
   PARTIAL: {
-    label: '资料证据部分完整',
-    description: '部分证据已提取，其余内容仍可能缺失。',
-    className: 'border-warning/30 bg-warning-bg text-warning',
+    label: '已读取主要内容',
+    description: '这份资料的主要内容已经读取。',
+    className: 'border-info/30 bg-info-bg text-info',
   },
   NEEDS_REVIEW: {
-    label: '需要人工复核',
-    description: '提取结果存在质量标记，使用前请人工核验。',
-    className: 'border-warning/30 bg-warning-bg text-warning',
+    label: '已读取主要内容',
+    description: '这份资料的主要内容已经读取。',
+    className: 'border-info/30 bg-info-bg text-info',
   },
   NEEDS_OCR: {
-    label: '需要 OCR 提取',
-    description: '当前资料含有需要 OCR 才能读取的内容。',
+    label: '正在读取图片中的文字',
+    description: '这份资料的内容主要在图片里，文字仍在读取。',
     className: 'border-info/30 bg-info-bg text-info',
   },
   NEEDS_VISION: {
-    label: '需要视觉提取',
-    description: '当前资料含有需要视觉模型进一步观察的内容。',
+    label: '正在读取图片内容',
+    description: '这份资料以图片为主，图片内容仍在读取。',
     className: 'border-info/30 bg-info-bg text-info',
   },
   UNUSABLE: {
-    label: '资料不可用',
-    description: '当前文件未形成可使用的证据，请更换或重新上传资料。',
+    label: '未读到内容',
+    description: '这份资料没有读到可用内容，换一份资料再试。',
     className: 'border-danger/30 bg-danger/5 text-danger',
   },
 }
@@ -108,9 +121,18 @@ export const PRODUCT_EVIDENCE_OUTCOME_COPY: Readonly<Record<ProductEvidenceOutco
 export const PRODUCT_EVIDENCE_TYPE_LABEL: Readonly<Record<ProductEvidenceType, string>> = {
   TEXT: '文本',
   TABLE: '表格',
-  METADATA: '元数据',
-  OCR: 'OCR',
-  VISION: '视觉',
+  METADATA: '图片',
+  OCR: '图片文字',
+  VISION: '图片内容',
+}
+
+/** 内部质量码 → 用户可见中文；未收录的码返回 undefined，由展示层隐藏，绝不回落成原始码。 */
+const PRODUCT_EVIDENCE_QUALITY_LABEL: Readonly<Record<string, string>> = {
+  PARTIAL_EXTRACTION: '内容可能不完整',
+}
+
+export function productEvidenceQualityLabel(flag: string): string | undefined {
+  return PRODUCT_EVIDENCE_QUALITY_LABEL[flag]
 }
 
 /** Convert the canonical V2 result into the existing evidence panel's display-only model. */
@@ -133,13 +155,30 @@ export function productEvidenceFromJob(
     previewUrls.add(block.previewUrl)
     return block
   })
-  const qualityFlags = blocks.flatMap(({ qualityFlags: flags }) => flags)
   return {
     outcome,
     ...(fileName === undefined ? {} : { fileName }),
     blocks,
-    qualityFlags: [...new Set(qualityFlags)],
+    unreadableItems: unreadableItemsFromResult(result?.unreadableItems),
   }
+}
+
+/**
+ * 只在后端逐条给出明细时展示。后端因数量过多而不给明细时返回空数组，
+ * 界面就完全不出现未读取痕迹——不如实的话不说，但不编汇总句。
+ */
+function unreadableItemsFromResult(value: unknown): readonly ProductEvidenceUnreadableItem[] {
+  if (!Array.isArray(value) || value.length === 0) return []
+  if (value.length > PRODUCT_EVIDENCE_UNREADABLE_DISPLAY_LIMIT) return []
+  const items = value.flatMap((entry) => {
+    const record = recordOrNull(entry)
+    if (!record || typeof record.name !== 'string' || !record.name.trim()) return []
+    return [{
+      name: record.name,
+      ...(typeof record.reason === 'string' && record.reason.trim() ? { reason: record.reason } : {}),
+    }]
+  })
+  return items.length === value.length ? items : []
 }
 
 function mapEvidenceBlock(
@@ -151,6 +190,7 @@ function mapEvidenceBlock(
   if (!block || typeof block.sourceBlockId !== 'string' || typeof block.text !== 'string') return []
   const evidenceType = blockCategoryToType(block.category)
   if (evidenceType === undefined) return []
+  if (isNonDisplayVisionField(block.method)) return []
   const source = sourceFromLocator(block.locator, fileName ?? '来源文件')
   const qualityFlags = block.quality === 'PARTIAL' ? ['PARTIAL_EXTRACTION'] : []
   const previewUrl = previewUrlForBlock(block.category, block.method, previewContext)
@@ -184,6 +224,18 @@ function previewUrlForBlock(
   const assetSha256 = /(?:^|;)assetSha256=([a-f0-9]{64})(?:;|$)/u.exec(method)?.[1]
   if (!assetSha256) return undefined
   return `/api/v1/products/${encodeURIComponent(context.productId)}/parse-jobs/${encodeURIComponent(context.jobId)}/evidence-assets/${assetSha256}/content`
+}
+
+/**
+ * 视觉模型除了观察正文，还会返回纯定位性的技术文本（版面关系、锚点）
+ * 与自陈的未知项。这些不是用户要看的资料内容，一律不进展示层。
+ */
+const NON_DISPLAY_VISION_FIELDS: ReadonlySet<string> = new Set(['layoutRelations', 'visualAnchors', 'unknowns'])
+
+function isNonDisplayVisionField(method: unknown): boolean {
+  if (typeof method !== 'string') return false
+  const field = /(?:^|;)field=([A-Za-z]+)(?:;|$)/u.exec(method)?.[1]
+  return field !== undefined && NON_DISPLAY_VISION_FIELDS.has(field)
 }
 
 function blockCategoryToType(category: unknown): ProductEvidenceType | undefined {
@@ -227,9 +279,16 @@ function isProductEvidenceOutcome(value: unknown): value is ProductEvidenceOutco
   return typeof value === 'string' && (PRODUCT_EVIDENCE_OUTCOMES as readonly string[]).includes(value)
 }
 
+/** Office 文档内部的媒体存放路径，对用户没有意义，只说明"这是文档里的一张图片"。 */
+const OFFICE_MEDIA_PATH = /^(?:word|xl|ppt)\/media\//u
+
+function formatArchiveEntry(archiveEntry: string): string {
+  return OFFICE_MEDIA_PATH.test(archiveEntry) ? '文档内图片' : `压缩包内 ${archiveEntry}`
+}
+
 export function formatProductEvidenceSource(source: ProductEvidenceSource): string {
   const details = [
-    source.archiveEntry ? `压缩包内 ${source.archiveEntry}` : undefined,
+    source.archiveEntry ? formatArchiveEntry(source.archiveEntry) : undefined,
     source.pageNumber === undefined ? undefined : `第 ${source.pageNumber} 页`,
     source.tableNumber === undefined ? undefined : `第 ${source.tableNumber} 个表格`,
     source.rowNumber === undefined ? undefined : `第 ${source.rowNumber} 行`,

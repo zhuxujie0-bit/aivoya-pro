@@ -268,8 +268,8 @@ function CanonicalProductDetail({
       )}
       {job && isActiveJob(job.status) && (
         <div className="mt-4 rounded-lg border border-info/30 bg-info-bg p-5">
-          <p className="text-body-sm font-medium text-info">析微证据任务{JOB_STATUS_LABELS[job.status]}</p>
-          <p className="mt-1 font-mono text-caption text-sand-600">{job.progress}% · 进度来自后台 job</p>
+          <p className="text-body-sm font-medium text-info">资料读取{JOB_STATUS_LABELS[job.status]}</p>
+          <p className="mt-1 font-mono text-caption text-sand-600">{job.progress}%</p>
         </div>
       )}
       {job && isTerminalEvidenceJob(job) && evidence && (
@@ -289,7 +289,7 @@ const JOB_STATUS_LABELS: Readonly<Record<ProductJob['status'], string>> = {
   SUCCEEDED: '已完成',
   DEAD: '失败',
   CANCELLED: '已取消',
-  BLOCKED: '已阻塞',
+  BLOCKED: '已暂停',
 }
 
 function isTerminalEvidenceJob(job: ProductJob): boolean {

@@ -62,7 +62,7 @@ describe('UploadPanel canonical product evidence flow', () => {
     expect(createProductWithFile).toHaveBeenCalledWith({ name: 'manual', file })
     expect(createProductWithFile.mock.invocationCallOrder[0]).toBeLessThan(parseProductFile.mock.invocationCallOrder[0]!)
     expect(created).toHaveBeenCalledOnce()
-    expect(screen.getByText('任务已接收')).toBeTruthy()
+    expect(screen.getByText('已接收')).toBeTruthy()
   })
 
   it('keeps a concrete upload failure visible in the queue', async () => {

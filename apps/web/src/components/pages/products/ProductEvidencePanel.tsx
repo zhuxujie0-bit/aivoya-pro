@@ -1,110 +1,125 @@
-import { useState } from 'react'
-import { AlertTriangle, Bot, CheckCircle2, FileText, MapPin, ScanSearch, Table2 } from 'lucide-react'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { AlertTriangle, CheckCircle2, FileText, Image as ImageIcon, MapPin, ScanSearch, Table2 } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
 import {
   formatProductEvidenceSource,
+  productEvidenceQualityLabel,
   PRODUCT_EVIDENCE_OUTCOME_COPY,
   PRODUCT_EVIDENCE_TYPE_LABEL,
   type ProductEvidenceBlock,
   type ProductEvidenceObservation,
-  type ProductEvidenceValueState,
   type ProductEvidenceViewModel,
 } from './product-evidence'
 
 export interface ProductEvidencePanelProps {
   evidence: ProductEvidenceViewModel
   className?: string
-}
-
-const observationStateCopy: Readonly<Record<ProductEvidenceValueState, string>> = {
-  KNOWN: '已提取',
-  UNKNOWN: '未知（未提取到可判断内容）',
-  FAILED: '提取失败',
+  /** 证据区默认可用高度（px）。装不下的证据整条不显示，由末尾的展开入口补齐。 */
+  maxContentHeight?: number
 }
 
 const evidenceIcons = {
   TEXT: FileText,
   TABLE: Table2,
-  METADATA: MapPin,
+  METADATA: ImageIcon,
   OCR: ScanSearch,
   VISION: ScanSearch,
 } as const
 
-const COLLAPSE_AT = 240
+const evidenceOrder = ['TEXT', 'TABLE', 'OCR', 'VISION', 'METADATA'] as const
 
-function Observation({ label, value }: { label: string; value: string | ProductEvidenceObservation }) {
+/** 与列表的 gap-3 保持一致，测量时要把间距算进可用高度。 */
+const EVIDENCE_ITEM_GAP = 12
+const DEFAULT_CONTENT_HEIGHT = 420
+
+function observationText(value: string | ProductEvidenceObservation | undefined): string | undefined {
+  if (value === undefined) return undefined
   const observation = typeof value === 'string' ? { state: 'KNOWN' as const, text: value } : value
-  const [expanded, setExpanded] = useState(false)
-  const collapsible = Boolean(observation.text && (observation.text.length > COLLAPSE_AT || observation.text.includes('\n')))
-  const visibleText = collapsible && !expanded
-    ? `${observation.text!.slice(0, COLLAPSE_AT).trimEnd()}…`
-    : observation.text
-  return (
-    <div className="rounded-md border border-sand-200 bg-sand-50/70 px-3 py-2">
-      <div className="flex items-center gap-2 text-caption font-medium text-sand-600">
-        <span>{label}</span>
-        {observation.state !== 'KNOWN' && (
-          <span className="rounded-full bg-sand-200 px-1.5 py-px text-[10px] text-sand-600">
-            {observationStateCopy[observation.state]}
-          </span>
-        )}
-      </div>
-      {visibleText && <p className="mt-1 whitespace-pre-wrap text-body-sm leading-6 text-sand-800">{visibleText}</p>}
-      {collapsible && (
-        <button
-          type="button"
-          className="mt-2 text-caption font-medium text-pine-700 hover:text-pine-600"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {expanded ? '收起全文' : '展开全文'}
-        </button>
-      )}
-      {observation.state === 'UNKNOWN' && !observation.text && (
-        <p className="mt-1 text-body-sm text-sand-500">{observationStateCopy.UNKNOWN}</p>
-      )}
-      {observation.state === 'FAILED' && !observation.text && (
-        <p className="mt-1 text-body-sm text-danger">{observationStateCopy.FAILED}</p>
-      )}
-    </div>
-  )
+  if (observation.state !== 'KNOWN') return undefined
+  return observation.text?.trim() ? observation.text : undefined
 }
 
-function EvidenceBlock({ block, index }: { block: ProductEvidenceBlock; index: number }) {
+function blockText(block: ProductEvidenceBlock): string | undefined {
+  // 图片引用的正文只是后端占位词，用户看图本身即可。
+  if (block.evidenceType === 'METADATA') return undefined
+  return observationText(block.originalText) ?? observationText(block.machineObservation)
+}
+
+/** 有正文或有图可看才算一条能展示的证据；读取失败与空内容不占位。 */
+function isDisplayable(block: ProductEvidenceBlock): boolean {
+  return blockText(block) !== undefined || Boolean(block.previewUrl)
+}
+
+function orderedBlocks(blocks: readonly ProductEvidenceBlock[]): readonly ProductEvidenceBlock[] {
+  return evidenceOrder.flatMap((type) => blocks.filter((block) => block.evidenceType === type && isDisplayable(block)))
+}
+
+/**
+ * 按容器可用高度裁剪证据列表：每条要么完整显示，要么整条不显示，
+ * 不做半截文字或省略号。显示与否用内联 display 直接控制，避免测量时读到 0 高度。
+ */
+function useEvidenceClamp(count: number, expanded: boolean, availableHeight: number) {
+  const containerRef = useRef<HTMLUListElement | null>(null)
+  const [visibleCount, setVisibleCount] = useState(count)
+
+  useLayoutEffect(() => {
+    const container = containerRef.current
+    if (!container) return
+    const measure = () => {
+      const items = [...container.querySelectorAll<HTMLLIElement>('[data-evidence-item]')]
+      for (const item of items) item.style.display = ''
+      if (expanded) {
+        setVisibleCount(count)
+        return
+      }
+      let used = 0
+      let visible = 0
+      for (const item of items) {
+        const next = visible === 0 ? item.offsetHeight : used + EVIDENCE_ITEM_GAP + item.offsetHeight
+        if (visible > 0 && next > availableHeight) break
+        used = next
+        visible += 1
+      }
+      const clamped = Math.max(1, visible)
+      for (const [index, item] of items.entries()) item.style.display = index < clamped ? '' : 'none'
+      setVisibleCount(clamped)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(container)
+    return () => observer.disconnect()
+  }, [count, expanded, availableHeight])
+
+  return { containerRef, visibleCount }
+}
+
+function EvidenceItem({ block }: { block: ProductEvidenceBlock }) {
   const Icon = evidenceIcons[block.evidenceType]
-  const machine = block.evidenceType === 'OCR' || block.evidenceType === 'VISION'
+  const text = blockText(block)
+  const qualityLabels = block.qualityFlags
+    .map((flag) => productEvidenceQualityLabel(flag))
+    .filter((label): label is string => label !== undefined)
 
   return (
-    <li className="rounded-lg border border-sand-200 bg-white p-4 shadow-card">
+    <li data-evidence-item className="rounded-lg border border-sand-200 bg-white p-4 shadow-card">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-mono text-caption font-semibold text-pine-700">#{index}</span>
         <span className="flex h-7 w-7 items-center justify-center rounded-md bg-pine-50 text-pine-700">
           <Icon size={15} />
         </span>
-        <span className="text-body-sm font-semibold text-sand-900">
-          {block.evidenceType} · {PRODUCT_EVIDENCE_TYPE_LABEL[block.evidenceType]}
-        </span>
-        <span className="rounded-full bg-sand-100 px-2 py-0.5 font-mono text-[10px] text-sand-500">硬证据</span>
-        {machine && (
-          <>
-            <span className="inline-flex items-center gap-1 rounded-full bg-info-bg px-2 py-0.5 text-[10px] font-medium text-info">
-              <Bot size={11} /> 机器提取
-            </span>
-            <span className="rounded-full bg-warning-bg px-2 py-0.5 text-[10px] font-medium text-warning">未经人工核验</span>
-          </>
-        )}
+        <span className="text-body-sm font-semibold text-sand-900">{PRODUCT_EVIDENCE_TYPE_LABEL[block.evidenceType]}</span>
+        {qualityLabels.map((label) => (
+          <span key={label} className="rounded-full bg-sand-100 px-2 py-0.5 text-[10px] text-sand-500">{label}</span>
+        ))}
       </div>
 
-      <div className="mt-3 grid gap-2 md:grid-cols-2">
-        {block.originalText !== undefined && <Observation label="原文" value={block.originalText} />}
-        {block.machineObservation !== undefined && <Observation label="机器观察" value={block.machineObservation} />}
-      </div>
+      {text && <p className="mt-2 whitespace-pre-wrap text-body-sm leading-6 text-sand-800">{text}</p>}
 
       {block.previewUrl && (
         <EvidenceAssetPreview
           src={block.previewUrl}
-          alt={`证据图片：${formatProductEvidenceSource(block.source)}`}
+          alt={`资料图片：${formatProductEvidenceSource(block.source)}`}
         />
       )}
 
@@ -112,16 +127,6 @@ function EvidenceBlock({ block, index }: { block: ProductEvidenceBlock; index: n
         <MapPin size={13} className="text-sand-400" />
         <span>{formatProductEvidenceSource(block.source)}</span>
       </div>
-      {block.qualityFlags.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-          <span className="text-[10px] font-medium uppercase tracking-[0.12em] text-sand-400">质量标记</span>
-          {block.qualityFlags.map((flag) => (
-            <span key={flag} className="rounded bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] text-amber-700">
-              {flag}
-            </span>
-          ))}
-        </div>
-      )}
     </li>
   )
 }
@@ -141,13 +146,12 @@ function EvidenceAssetPreview({ src, alt }: { src: string; alt: string }) {
   )
 }
 
-export function ProductEvidencePanel({ evidence, className }: ProductEvidencePanelProps) {
+export function ProductEvidencePanel({ evidence, className, maxContentHeight = DEFAULT_CONTENT_HEIGHT }: ProductEvidencePanelProps) {
   const outcome = PRODUCT_EVIDENCE_OUTCOME_COPY[evidence.outcome]
-  const hasQualityFlags = evidence.qualityFlags.length > 0
-  const groups = evidenceGroupOrder.flatMap((type) => {
-    const blocks = evidence.blocks.flatMap((block, index) => block.evidenceType === type ? [{ block, index: index + 1 }] : [])
-    return blocks.length > 0 ? [{ type, blocks }] : []
-  })
+  const blocks = orderedBlocks(evidence.blocks)
+  const [expanded, setExpanded] = useState(false)
+  const { containerRef, visibleCount } = useEvidenceClamp(blocks.length, expanded, maxContentHeight)
+  const hiddenCount = Math.max(0, blocks.length - visibleCount)
 
   return (
     <section
@@ -156,48 +160,58 @@ export function ProductEvidencePanel({ evidence, className }: ProductEvidencePan
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-micro-upper text-sand-400">Product Evidence V2</p>
-          <h2 id="product-evidence-title" className="mt-1 text-h3 text-sand-900">产品硬证据</h2>
+          <h2 id="product-evidence-title" className="text-h3 text-sand-900">资料读取结果</h2>
           <p className="mt-1 text-caption text-sand-500">
-            {evidence.fileName ? `来源文件：${evidence.fileName}` : '来源文件信息待补充'} · 仅展示已落盘的证据快照
+            {evidence.fileName ? `来源文件：${evidence.fileName}` : '来源文件信息待补充'}
+            {blocks.length > 0 ? ` · 共 ${blocks.length} 条内容` : ''}
           </p>
         </div>
         <div className={cn('rounded-lg border px-3 py-2', outcome.className)}>
           <div className="flex items-center gap-1.5 text-body-sm font-semibold">
-            {evidence.outcome === 'COMPLETE' ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+            {evidence.outcome === 'UNUSABLE' ? <AlertTriangle size={15} /> : <CheckCircle2 size={15} />}
             <span>{outcome.label}</span>
           </div>
           <p className="mt-0.5 text-caption opacity-90">{outcome.description}</p>
         </div>
       </div>
 
-      {(hasQualityFlags || evidence.outcome === 'NEEDS_REVIEW') && (
-        <div className="mt-4 rounded-md border border-warning/25 bg-warning-bg/60 px-3 py-2 text-caption text-warning">
-          <span className="font-medium">质量提示：</span>
-          {hasQualityFlags ? evidence.qualityFlags.join(' · ') : '请人工复核证据内容后再用于对外表达。'}
+      {evidence.unreadableItems.length > 0 && (
+        <div className="mt-4 rounded-md border border-sand-200 bg-white/70 px-3 py-2 text-caption text-sand-600">
+          <p className="font-medium text-sand-700">以下内容格式不支持，未能读取：</p>
+          <ul className="mt-1 space-y-0.5">
+            {evidence.unreadableItems.map((item) => (
+              <li key={item.name}>{item.reason ? `${item.name} · ${item.reason}` : item.name}</li>
+            ))}
+          </ul>
         </div>
       )}
 
-      {evidence.blocks.length > 0 ? (
-        <div className="mt-4 space-y-5" aria-label="硬证据块">
-          {groups.map((group) => (
-            <section key={group.type} aria-labelledby={`evidence-group-${group.type.toLowerCase()}`}>
-              <h3 id={`evidence-group-${group.type.toLowerCase()}`} className="mb-2 text-body-sm font-semibold text-sand-700">
-                {PRODUCT_EVIDENCE_TYPE_LABEL[group.type]}证据（{group.blocks.length}）
-              </h3>
-              <ul className="flex flex-col gap-3">
-                {group.blocks.map(({ block, index }) => <EvidenceBlock key={block.id} block={block} index={index} />)}
-              </ul>
-            </section>
-          ))}
+      {blocks.length > 0 ? (
+        <div className="mt-4">
+          <ul
+            ref={containerRef}
+            aria-label="资料内容"
+            className="flex flex-col gap-3 overflow-hidden"
+            style={expanded ? undefined : { maxHeight: maxContentHeight }}
+          >
+            {blocks.map((block) => <EvidenceItem key={block.id} block={block} />)}
+          </ul>
+          {(hiddenCount > 0 || expanded) && (
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+              className="mt-3 text-caption font-medium text-pine-700 hover:text-pine-600"
+            >
+              {expanded ? '收起' : `+${hiddenCount}`}
+            </button>
+          )}
         </div>
       ) : (
         <div className="mt-4 rounded-lg border border-dashed border-sand-300 px-4 py-8 text-center text-caption text-sand-500">
-          当前没有可展示的硬证据块。
+          这份资料暂时没有可展示的内容。
         </div>
       )}
     </section>
   )
 }
-
-const evidenceGroupOrder = ['TEXT', 'TABLE', 'OCR', 'VISION', 'METADATA'] as const

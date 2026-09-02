@@ -73,8 +73,8 @@ describe('ProductDetail canonical product evidence', () => {
     )
 
     expect(await screen.findByText('精密齿板')).toBeTruthy()
-    expect(screen.getByText('需要视觉提取')).toBeTruthy()
-    expect(screen.getByText('产品硬证据')).toBeTruthy()
+    expect(screen.getByText('正在读取图片内容')).toBeTruthy()
+    expect(screen.getByText('资料读取结果')).toBeTruthy()
     expect(screen.getByText(/manual\.pdf/)).toBeTruthy()
   })
 })

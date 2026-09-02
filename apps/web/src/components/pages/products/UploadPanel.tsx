@@ -173,7 +173,7 @@ function QueueRow({ item, index }: { item: QueueItem; index: number }) {
       </div>
 
       {failed ? (
-        <p className="mt-2 text-caption text-danger">{item.error ?? '解析失败，请重试'}</p>
+        <p className="mt-2 text-caption text-danger">{item.error ?? UPLOAD_FAILURE_MESSAGE}</p>
       ) : (
         <p className="mt-2.5 text-caption text-sand-500">{statusLabel}</p>
       )}
@@ -182,14 +182,17 @@ function QueueRow({ item, index }: { item: QueueItem; index: number }) {
 }
 
 const JOB_STATUS_LABELS: Readonly<Record<JobStatus, string>> = {
-  ACCEPTED: '任务已接收',
+  ACCEPTED: '已接收',
   QUEUED: '排队中',
-  RUNNING: '正在提取硬证据',
-  SUCCEEDED: '证据快照已落盘',
-  DEAD: '任务失败',
-  CANCELLED: '任务已取消',
-  BLOCKED: '任务已阻塞',
+  RUNNING: '正在读取内容',
+  SUCCEEDED: '已读取完成',
+  DEAD: '读取失败',
+  CANCELLED: '已取消',
+  BLOCKED: '已暂停',
 }
+
+/** 后端错误码只用于排查，不直接展示给用户。 */
+const UPLOAD_FAILURE_MESSAGE = '这份资料没有读取成功，换一份再试'
 
 interface UploadPanelProps {
   /** Lets the page's upload buttons open the native file picker. */
@@ -216,17 +219,17 @@ export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
       patchItem(localId, {
         status,
         progress: data.progress,
-        ...(data.errorCode ? { error: data.errorCode } : {}),
+        ...(data.errorCode ? { error: UPLOAD_FAILURE_MESSAGE } : {}),
       })
       if (status === 'SUCCEEDED' && data.type === 'product.prepare-evidence.v2' && data.result) {
         patchItem(localId, { evidence: productEvidenceFromJob(data, fileName, { productId, jobId }) })
-        toast.success('析微硬证据已落盘', {
-          description: JOB_STATUS_LABELS[status],
+        toast.success('资料已读取', {
+          description: fileName,
         })
         return
       }
       if (status === 'DEAD' || status === 'CANCELLED' || status === 'BLOCKED') {
-        toast.error('析微证据提取失败', { description: data.errorCode ?? `${fileName} 解析失败` })
+        toast.error('资料读取失败', { description: `${fileName} · ${UPLOAD_FAILURE_MESSAGE}` })
         return
       }
       window.setTimeout(tick, 1500)
@@ -297,7 +300,7 @@ export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
 
       {queue.some((item) => item.evidence) && (
         <div className="mt-5">
-          <p className="mb-2 text-caption font-medium text-sand-600">析微硬证据（本次上传）</p>
+          <p className="mb-2 text-caption font-medium text-sand-600">本次上传的读取结果</p>
           <div className="flex flex-col gap-3">
             {queue.map((item) => item.evidence && (
               <ProductEvidencePanel key={item.id} evidence={item.evidence} />
