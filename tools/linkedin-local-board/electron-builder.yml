@@ -18,6 +18,7 @@ files:
   - desktop-menu.mjs
   - single-instance.mjs
   - runtime-store.mjs
+  - runtime-projection.mjs
   - account-profile.mjs
   - account-sync-policy.mjs
   - collection-contract.mjs

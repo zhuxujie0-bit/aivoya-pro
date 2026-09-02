@@ -9,6 +9,9 @@ test('production desktop entry uses the external Edge bridge and does not create
   assert.match(source, /startBrowserBridgeServer/u);
   assert.match(source, /registerBrowserBridgeIpc/u);
   assert.match(source, /createEdgeLauncher/u);
+  assert.match(source, /profileDir: join\(app\.getPath\('userData'\), '浏览器数据'\)/u);
+  assert.match(source, /extensionDir: fileURLToPath\(new URL\('\.\/edge-extension\/', import\.meta\.url\)\)/u);
+  assert.match(source, /activeLauncher\.close\(\)/u);
   assert.match(source, /downloadPublicAccountAvatar/u);
   assert.match(source, /updateAccountSnapshot/u);
   assert.match(source, /observation\.account/u);

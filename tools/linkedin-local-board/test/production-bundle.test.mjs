@@ -11,7 +11,9 @@ test('Electron production files include the complete desktop local import closur
   assert.doesNotMatch(builder, /^\s*-\s+(?:collection-runner|webbridge-client)\.mjs\s*$/mu);
   const files = new Set([...builder.matchAll(/^\s*-\s+([^\s#]+)\s*$/gmu)].map((match) => match[1]));
   const visited = new Set();
-  const pending = ['desktop.mjs', 'server.mjs'];
+  const entry = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8')).main;
+  assert.ok(files.has(entry), `package.json main ${entry} 不在 production files`);
+  const pending = [entry, 'desktop.mjs', 'server.mjs'];
   while (pending.length) {
     const relative = pending.pop();
     if (!relative || visited.has(relative)) continue;
@@ -28,4 +30,7 @@ test('Electron production files include the complete desktop local import closur
   assert.ok(visited.has('collector-event-store.mjs'));
   assert.ok(visited.has('collector-task-store.mjs'));
   assert.ok(visited.has('native-page-driver.mjs'));
+  assert.ok(visited.has('runtime-projection.mjs'));
+  assert.ok(visited.has('edge-launcher.mjs'));
+  assert.ok(visited.has('browser-bridge-server.mjs'));
 });

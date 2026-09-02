@@ -4,50 +4,69 @@ import test from 'node:test';
 
 import { createEdgeLauncher } from '../edge-launcher.mjs';
 
-test('Edge launcher uses argument-safe macOS open calls and accepts only loopback pairing URLs', async () => {
+const PAIRING_URL = 'http://127.0.0.1:43210/pair/123e4567-e89b-12d3-a456-426614174000#abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG';
+
+function fixture({ exists = () => true, exitCode = 0 } = {}) {
   const calls = [];
   const launcher = createEdgeLauncher({
+    profileDir: '/tmp/aivoya-profile',
+    extensionDir: '/tmp/aivoya-extension',
+    exists,
     spawn(command, args, options) {
       calls.push({ command, args, options });
       const child = new EventEmitter();
-      queueMicrotask(() => child.emit('exit', 0));
+      child.pid = 4321;
+      child.kill = (signal) => { calls.push({ killed: signal }); };
+      child.unref = () => undefined;
+      queueMicrotask(() => { child.emit('spawn'); if (exitCode !== null) child.emit('exit', exitCode); });
       return child;
     },
   });
-  const pairingUrl = 'http://127.0.0.1:43210/pair/123e4567-e89b-12d3-a456-426614174000#abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG';
-  await launcher.openPairing(pairingUrl);
-  await launcher.focus();
-  assert.deepEqual(calls.map(({ command, args }) => ({ command, args })), [
-    { command: '/usr/bin/open', args: ['-a', 'Microsoft Edge', pairingUrl] },
-    { command: '/usr/bin/open', args: ['-a', 'Microsoft Edge'] },
-  ]);
-  assert.ok(calls.every(({ options }) => options.shell === false && options.stdio === 'ignore'));
-  await assert.rejects(() => launcher.openPairing('https://www.linkedin.com/'), /pairing|loopback|配对/iu);
+  return { launcher, calls };
+}
+
+test('专属实例使用独立用户目录并自动加载本地扩展', async () => {
+  const { launcher, calls } = fixture({ exitCode: null });
+  await launcher.openPairing(PAIRING_URL);
+  const [launch] = calls;
+  assert.equal(launch.command, '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge');
+  assert.ok(launch.args.includes('--user-data-dir=/tmp/aivoya-profile'));
+  assert.ok(launch.args.includes('--load-extension=/tmp/aivoya-extension'));
+  assert.ok(launch.args.includes('--no-first-run'));
+  assert.equal(launch.args.at(-1), PAIRING_URL);
+  assert.equal(launch.options.shell, false);
+  assert.ok(launch.args.every((value) => !/--remote-debugging|--headless|--disable-web-security/u.test(value)));
 });
 
-test('Edge launcher falls back once to Microsoft Edge Dev when stable Edge is unavailable', async () => {
-  const apps = [];
-  const launcher = createEdgeLauncher({ spawn(_command, args) {
-    apps.push(args[1]);
-    const child = new EventEmitter();
-    queueMicrotask(() => apps.length === 1 ? child.emit('error', new Error('missing stable Edge')) : child.emit('exit', 0));
-    return child;
-  } });
-  await launcher.focus();
-  assert.deepEqual(apps, ['Microsoft Edge', 'Microsoft Edge Dev']);
+test('本机没有正式版时回退到 Edge Dev 可执行文件', async () => {
+  const { launcher, calls } = fixture({ exists: (path) => path.includes('Edge Dev'), exitCode: null });
+  await launcher.openPairing(PAIRING_URL);
+  assert.equal(calls[0].command, '/Applications/Microsoft Edge Dev.app/Contents/MacOS/Microsoft Edge Dev');
 });
 
-test('Edge launcher falls back when macOS open starts but exits unsuccessfully', async () => {
-  const apps = [];
-  const launcher = createEdgeLauncher({ spawn(_command, args) {
-    apps.push(args[1]);
-    const child = new EventEmitter();
-    queueMicrotask(() => {
-      child.emit('spawn');
-      child.emit('exit', apps.length === 1 ? 1 : 0);
-    });
-    return child;
-  } });
+test('两个候选都不存在时给出可读的中文错误', async () => {
+  const { launcher } = fixture({ exists: () => false, exitCode: null });
+  await assert.rejects(() => launcher.openPairing(PAIRING_URL), /未找到.*Edge/u);
+});
+
+test('只接受本机 loopback 配对地址', async () => {
+  const { launcher } = fixture({ exitCode: null });
+  await assert.rejects(() => launcher.openPairing('https://www.linkedin.com/'), /配对|loopback/iu);
+});
+
+test('已经启动后再次请求只复用同一实例并聚焦当前页面', async () => {
+  const { launcher, calls } = fixture({ exitCode: null });
+  await launcher.openPairing(PAIRING_URL);
   await launcher.focus();
-  assert.deepEqual(apps, ['Microsoft Edge', 'Microsoft Edge Dev']);
+  assert.equal(calls.filter((item) => item.command).length, 2);
+  assert.equal(calls[1].args.at(-1), '--activate');
+});
+
+test('关闭会话时整体退出我们启动的实例', async () => {
+  const { launcher, calls } = fixture({ exitCode: null });
+  await launcher.openPairing(PAIRING_URL);
+  await launcher.close();
+  assert.deepEqual(calls.filter((item) => item.killed).map((item) => item.killed), ['SIGTERM']);
+  await launcher.openPairing(PAIRING_URL);
+  assert.equal(calls.filter((item) => item.command).length, 2);
 });

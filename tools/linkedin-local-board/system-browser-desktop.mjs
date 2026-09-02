@@ -15,6 +15,7 @@ import { claimSingleInstance } from './single-instance.mjs';
 let mainWindow = null;
 let boardServer = null;
 let bridgeServer = null;
+let activeLauncher = null;
 
 app.setName('Aivoya LinkedIn 采集');
 app.setPath('userData', join(app.getPath('appData'), 'Aivoya LinkedIn 采集'));
@@ -31,7 +32,11 @@ async function resolveDataDir() {
 
 async function createWindow() {
   const dataDir = await resolveDataDir();
-  const launcher = createEdgeLauncher();
+  const launcher = createEdgeLauncher({
+    profileDir: join(app.getPath('userData'), '浏览器数据'),
+    extensionDir: fileURLToPath(new URL('./edge-extension/', import.meta.url)),
+  });
+  activeLauncher = launcher;
   bridgeServer = await startBrowserBridgeServer({ onStatus: (status) => projectBridgeStatus(dataDir, status) });
   const localBoard = await startBoardServer({ dataDir, port: 0 });
   boardServer = localBoard.server;
@@ -99,6 +104,7 @@ async function writeBridgeProjection(dataDir, browserBridge) {
 
 async function closeServers() {
   const pending = [];
+  if (activeLauncher) { await activeLauncher.close().catch(() => undefined); activeLauncher = null; }
   if (bridgeServer) pending.push(bridgeServer.close().catch(() => undefined));
   if (boardServer?.listening) pending.push(new Promise((resolve) => boardServer.close(resolve)));
   await Promise.all(pending);
