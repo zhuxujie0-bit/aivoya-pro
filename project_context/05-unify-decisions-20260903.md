@@ -75,3 +75,17 @@
 | 6 | JPG 解析卡 25% + 重试 | API 热重启窗口的轮询失败，进度粒度粗非假进度 | 记录，暂不动 |
 
 **验收纪律修正（铭哥拍板）**：tsc/单测绿只是前置条件，一律以界面可见内容与 DB 真实数据为验收；worker 报告的绿同样要主控用真实调用复核。
+
+## 搜索 0 结果：已关闭（2026-09-03 02:29 铭哥界面验收）
+
+根因：生产配置 `COMPANY_DISCOVERY_PROVIDER=outscraper`（Google 地图商户库），localhost 未配置 → 默认走 Apollo B2B 库 → 本地商户类查询（避孕套厂商/袋鼠肉）命中 0。Apollo 每次都被真实调用（计数 21→26），只是查错了库。修复=会话注入该变量。验收：「澳大利亚袋鼠肉」命中 3 家真实澳洲商户。
+
+### localhost 必需环境覆盖（4 项，当前仅存于 tmux 会话，重启即丢——待铭哥决策是否固化进 .env）
+
+```
+PHASE_ONE_ENABLED=true
+DATABASE_URL=$DATABASE_DIRECT_URL          # api/worker（.env 本值指向已死的 55432）
+DATABASE_URL=…/aivoya_web                  # web 窗口（legacy 层）
+COMPANY_DISCOVERY_PROVIDER=outscraper      # web 窗口（对齐生产）
+unset HEYGEN_API_KEY                       # 缺 4 个数字人变量时避免 fail-fast
+```
