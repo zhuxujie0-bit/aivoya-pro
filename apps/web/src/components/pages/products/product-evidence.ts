@@ -129,6 +129,8 @@ export const PRODUCT_EVIDENCE_TYPE_LABEL: Readonly<Record<ProductEvidenceType, s
 /** 内部质量码 → 用户可见中文；未收录的码返回 undefined，由展示层隐藏，绝不回落成原始码。 */
 const PRODUCT_EVIDENCE_QUALITY_LABEL: Readonly<Record<string, string>> = {
   PARTIAL_EXTRACTION: '内容可能不完整',
+  TABLE_HEADER_INFERRED: '表头为自动推断',
+  NO_TEXT_FOUND: '未检测到文本',
 }
 
 export function productEvidenceQualityLabel(flag: string): string | undefined {
