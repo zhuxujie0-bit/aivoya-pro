@@ -133,6 +133,35 @@ test('READ_RESULT_CARDS 读出结果卡并排除推荐卡与侧栏', async () =>
   assert.equal(JSON.stringify(result).includes('dave-sidebar'), false);
 });
 
+test('READ_RESULT_CARDS 姓名锚点内嵌连接度时不污染 fullName', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html>${NAV}<main><ul>
+    <li><a class="name-line" href="https://www.linkedin.com/in/anna-becker/">Anna Becker<span class="degree">· 2nd</span></a><div><span>Quality Manager</span></div><div><span>Berlin, Germany</span></div></li>
+    <li><a class="name-line" href="https://www.linkedin.com/in/marco-ricci/">Marco Ricci<span class="degree">· 3rd+</span></a><div><span>Supplier Auditor</span></div><div><span>Milan, Italy</span></div></li>
+    <li><a class="name-line" href="https://www.linkedin.com/in/priya-nair/"><span>Priya Nair</span><span class="degree">· 2nd</span><span class="visually-hidden">View Priya Nair’s profile</span></a><div><span>Process Engineer</span></div><div><span>Pune, India</span></div></li>
+  </ul></main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/search/results/people/?keywords=quality' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+  assert.deepEqual(structuredClone(result.data.cards), [
+    { profileUrl: 'https://www.linkedin.com/in/anna-becker/', fullName: 'Anna Becker', headline: 'Quality Manager', location: 'Berlin, Germany', connectionDegree: '2nd' },
+    { profileUrl: 'https://www.linkedin.com/in/marco-ricci/', fullName: 'Marco Ricci', headline: 'Supplier Auditor', location: 'Milan, Italy', connectionDegree: '3rd+' },
+    { profileUrl: 'https://www.linkedin.com/in/priya-nair/', fullName: 'Priya Nair', headline: 'Process Engineer', location: 'Pune, India', connectionDegree: '2nd' }
+  ]);
+});
+
+test('姓名与连接度写在同一段纯文本里时也要拆开', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html>${NAV}<main><ul>
+    <li><a href="https://www.linkedin.com/in/lena-hoff/">Lena Hoff · 2nd degree connection</a><div><span>Reliability Lead</span></div><div><span>Munich, Germany</span></div></li>
+  </ul></main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/search/results/people/' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+  assert.equal(result.data.cards[0].fullName, 'Lena Hoff');
+  assert.equal(result.data.cards[0].connectionDegree, '2nd');
+});
+
 test('READ_RESULT_CARDS 在非搜索页返回 PAGE_TYPE_MISMATCH', async () => {
   const api = await loadCollectorApi();
   const dom = new JSDOM(PROFILE_HTML('Jan 2023 - Present'), { url: 'https://www.linkedin.com/in/ming-sir/' });

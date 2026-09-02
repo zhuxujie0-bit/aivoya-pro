@@ -18,6 +18,7 @@
   const DEGREE_RE = /(?:^|[^\p{L}\p{N}])(1st|2nd|3rd\+|3rd)(?![\p{L}\p{N}])/iu;
   const DEGREE_CJK_RE = /(?:^|[^0-9])([123])\s*度(?:人脉|人脈)?/u;
   const DEGREE_ONLY_RE = /^[·•\s]*(?:•\s*)?(?:1st|2nd|3rd\+?|[123]\s*度(?:人脉|人脈)?)[·•\s]*$/iu;
+  const DEGREE_SUFFIX_RE = /[\s·•,，]*(?:1st|2nd|3rd\+?|[123]\s*度(?:人脉|人脈)?)(?:\s*(?:degree|connections?|人脉|人脈))*[\s·•]*$/iu;
   const NOISE_LINE_RE = /^(?:view\s+.*profile|status is (?:offline|online|reachable)|connect|follow|following|message|invite|save|saved|apply|more|…see more|see more|关注|已关注|发消息|建立联系|保存|申请|更多)$/iu;
   const COUNT_LINE_RE = /^(?:\d[\d,.]*\+?\s*(?:mutual\s+)?(?:connections?|followers?|位共同|个共同)|.*\bmutual connections?\b.*|共\s*\d+.*|.*位共同(?:关注|好友).*)$/iu;
   const RATE_LIMIT_RE = /(commercial use limit|you'?ve reached the (?:monthly|weekly|daily) limit|too many requests|try again later|请稍后再试|访问过于频繁|操作过于频繁)/iu;
@@ -136,12 +137,31 @@
     return anchor.closest('li, [data-chameleon-result-urn], [data-view-name], article') ?? anchor.parentElement;
   }
 
+  function stripDegreeSuffix(value) {
+    if (!value) return null;
+    return clean(value.replace(DEGREE_SUFFIX_RE, ''));
+  }
+
+  /**
+   * 姓名锚点里常内嵌连接度与无障碍提示（<a>Anna Becker<span>· 2nd</span></a>），
+   * 直接取 textContent 会把它们拼进姓名，所以按结构逐层剥离。
+   */
   function nameFromAnchor(anchor) {
-    const inner = textLines(anchor).filter((line) => !NOISE_LINE_RE.test(line) && !DEGREE_ONLY_RE.test(line));
-    if (inner.length) return inner[0];
-    const raw = clean(anchor.textContent);
-    if (!raw) return null;
-    return NOISE_LINE_RE.test(raw) ? null : raw;
+    const usable = (line) => Boolean(line) && !NOISE_LINE_RE.test(line) && !DEGREE_ONLY_RE.test(line);
+
+    const direct = clean([...anchor.childNodes].filter((node) => node.nodeType === 3).map((node) => node.textContent).join(' '));
+    if (usable(direct)) return stripDegreeSuffix(direct);
+
+    const inner = textLines(anchor).filter(usable);
+    if (inner.length) return stripDegreeSuffix(inner[0]);
+
+    const clone = anchor.cloneNode(true);
+    for (const child of [...clone.querySelectorAll('*')]) {
+      const text = clean(child.textContent);
+      if (text && (DEGREE_ONLY_RE.test(text) || NOISE_LINE_RE.test(text))) child.remove();
+    }
+    const stripped = stripDegreeSuffix(clean(clone.textContent));
+    return usable(stripped) ? stripped : null;
   }
 
   function readResultCards(document) {
