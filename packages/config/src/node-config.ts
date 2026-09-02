@@ -510,17 +510,6 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
   }
   const digitalHuman = loadDigitalHumanConfig(parsed, serviceName)
   if (productionProcessorRequiresProvider) {
-    const requiredAivoSettings = [
-      ['AIVO_API_BASE_URL', parsed.AIVO_API_BASE_URL],
-      ['AIVO_SERVICE_TOKEN', parsed.AIVO_SERVICE_TOKEN],
-      ['S3_PUBLIC_ENDPOINT', parsed.S3_PUBLIC_ENDPOINT],
-      ['AIVO_PUBLIC_MEDIA_INPUT_HOSTS', parsed.AIVO_PUBLIC_MEDIA_INPUT_HOSTS],
-      ['AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS', parsed.AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS],
-    ] as const
-    const missingAivoSettings = requiredAivoSettings.filter(([, value]) => !value).map(([name]) => name)
-    if (missingAivoSettings.length > 0) {
-      throw new Error(`${missingAivoSettings.join(', ')} required for FACTORY_TOUR live generation`)
-    }
     if (!parsed.OPENAI_API_KEY) {
       throw new Error('OPENAI_API_KEY required for production content-asset providers')
     }
@@ -699,8 +688,7 @@ function loadDigitalHumanConfig(
     ['HEYGEN_CDN_HOST_ALLOWLIST', parsed.HEYGEN_CDN_HOST_ALLOWLIST],
   ] as const
   const explicitlyConfigured = settings.slice(3).some(([, value]) => Boolean(value))
-  const requiredInProduction = parsed.APP_ENV === 'production' && parsed.PHASE_ONE_ENABLED
-  if (!explicitlyConfigured && !requiredInProduction) return { enabled: false }
+  if (!explicitlyConfigured) return { enabled: false }
   const missing = settings.filter(([, value]) => !value).map(([name]) => name)
   if (missing.length > 0) throw new Error(`${missing.join(', ')} required for DIGITAL_HUMAN live generation`)
   if (parsed.LLM_MODEL !== 'gpt-5.6-luna') {
