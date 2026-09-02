@@ -80,14 +80,19 @@ export function createContinuousCollectionWorkflow({ taskStore, eventStore, driv
           task = await persistExecution({ ...task, currentContact: { ...task.currentContact, companyUrl: roles[0].companyUrl } }, 'COMPANY', 'company.enter@1');
           const company = outputValue(await invoke('company.enter@1', 'COMPANY', task, { companyUrl: roles[0].companyUrl }));
           const overview = outputValue(await invoke('company.read-overview@1', 'COMPANY', task, {}));
-          companies = overview.company ? [overview.company] : company.company ? [company.company] : [];
+          if (overview.company) companies = [overview.company];
+          else if (overview.name || overview.linkedinUrl) {
+            const companyFields = ['name', 'linkedinUrl', 'industry', 'size', 'headquarters', 'websiteUrl', 'description', 'followersCount', 'observedAt', 'sourceUrl'];
+            companies = [Object.fromEntries(companyFields.filter((key) => overview[key] !== undefined).map((key) => [key, overview[key]]))];
+          } else if (company.company) companies = [company.company];
         }
+        const companyWebsiteOrigin = companies[0]?.websiteUrl ? safeOrigin(companies[0].websiteUrl) : undefined;
         const record = createCollectorRecord({
           taskId: task.taskId, canonicalProfileUrl: candidate.profileUrl,
           identity: identityFrom(profile, candidate), currentRoles: roles,
           experiences: experienceFields.experiences ?? [], education: ((sections.education ?? {}).fields ?? sections.education ?? {}).education ?? [], skills: ((sections.skills ?? {}).fields ?? sections.skills ?? {}).skills ?? [],
           contacts, activities, companies, evidenceRefs: [...new Set([...(candidate.evidenceRefs ?? []), ...evidenceRefs(profile), ...Object.values(sections).flatMap(evidenceRefs)])], operatorEventRefs: [], observedAt: now(clock),
-        });
+        }, companyWebsiteOrigin ? { canonicalCompanyWebsiteOrigin: companyWebsiteOrigin } : {});
         const committed = await taskStore.commitContact({ task: await taskStore.readTask(task.taskId), record });
         task = committed.task;
         await publish(task);
@@ -135,4 +140,5 @@ function evidenceRefs(value) { return Array.isArray(value?.evidenceRefs) ? value
 function stableReason(error) { return typeof error?.code === 'string' ? error.code : 'OPERATOR_BLOCKED'; }
 function workflowError(code, message) { const error = new Error(message); error.code = code; return error; }
 function numberValue(value) { return Number.isSafeInteger(value) && value > 0 ? value : 0; }
+function safeOrigin(value) { try { const url = new URL(value); return url.origin; } catch { return undefined; } }
 function now(clock) { const value = typeof clock === 'function' ? clock() : clock?.now?.(); return typeof value === 'string' ? value : new Date(value ?? Date.now()).toISOString(); }
