@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Boxes, Download, LoaderCircle, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeft, Boxes, Download, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import type { KnowledgeEntryView, ProductFileView, ProductParseJobView, ProductView } from '@aivoya/contracts/products'
 import { AgentAvatar, EmptyState, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -23,7 +24,10 @@ import type { AnalyzedProduct } from '@/lib/products/analyzed-store'
 import { ANALYZED_FALLBACK_COVER, relativeTime } from '@/components/pages/products/analyzed-card'
 import { GrowthRunPanel } from '@/components/pages/products/GrowthRunPanel'
 import { useGrowthRunRef } from '@/lib/products/useGrowthRun'
-import { getProduct, listProductFiles, listProductKnowledge, listProductParseJobs, removeProductFile, startProductFileParse } from '@/lib/products/client'
+import {
+  archiveProduct, getProduct, listProductFiles, listProductKnowledge, listProductParseJobs,
+  removeProductFile, startProductFileParse, updateProductName,
+} from '@/lib/products/client'
 import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
 import { ProductEvidencePanel } from '@/components/pages/products/ProductEvidencePanel'
 import { productEvidenceFromJob } from '@/components/pages/products/product-evidence'
@@ -108,7 +112,7 @@ export default function ProductDetail() {
   const canonicalPending = Boolean(id && isCanonicalId(id) && (canonicalLoading || canonicalRequestId !== id))
 
   if (!product && canonicalPending) {
-    return <SectionCard noPadding><div className="p-8 text-body-sm text-sand-500">正在读取 canonical 产品档案…</div></SectionCard>
+    return <SectionCard noPadding><div className="p-8 text-body-sm text-sand-500">正在读取产品档案…</div></SectionCard>
   }
 
   if (!product && canonicalProduct && canonicalRequestId === id && canonicalProduct.id === id) {
@@ -400,6 +404,12 @@ function CanonicalProductDetail({
   onBack: () => void
 }) {
   const [generationOpen, setGenerationOpen] = useState(false)
+  const [displayName, setDisplayName] = useState(product.name)
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [renameName, setRenameName] = useState(product.name)
+  const [renaming, setRenaming] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [fileError, setFileError] = useState(error)
   const [removeTarget, setRemoveTarget] = useState<ProductFileView | null>(null)
   const [removing, setRemoving] = useState(false)
@@ -494,6 +504,34 @@ function CanonicalProductDetail({
       setRemoving(false)
     }
   }
+  const renameProduct = async () => {
+    const nextName = renameName.trim()
+    if (!nextName) return
+    setRenaming(true)
+    try {
+      const updatedProduct = await updateProductName(product.id, nextName)
+      setDisplayName(updatedProduct.name)
+      setRenameOpen(false)
+      toast.success('已重命名')
+    } catch {
+      toast.error('重命名失败，请稍后重试。')
+    } finally {
+      setRenaming(false)
+    }
+  }
+  const deleteProduct = async () => {
+    setDeleting(true)
+    try {
+      await archiveProduct(product.id)
+      setDeleteOpen(false)
+      toast.success('产品已删除')
+      onBack()
+    } catch {
+      toast.error('删除产品失败，请稍后重试。')
+    } finally {
+      setDeleting(false)
+    }
+  }
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
       <Toaster position="top-right" richColors closeButton />
@@ -503,18 +541,42 @@ function CanonicalProductDetail({
       <section className="rounded-lg border border-sand-200 bg-white p-6 shadow-card">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h1 className="text-h1 text-sand-900">{product.name}</h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-h1 text-sand-900">{displayName}</h1>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="text-sand-600 hover:bg-sand-100 hover:text-pine-700"
+                onClick={() => {
+                  setRenameName(displayName)
+                  setRenameOpen(true)
+                }}
+              >
+                <Pencil size={14} /> 重命名
+              </Button>
+            </div>
             {product.description && <p className="mt-2 max-w-3xl text-body text-sand-600">{product.description}</p>}
             <p className="mt-2 text-caption text-sand-500">{files.length} 份资料 · {product.knowledgePointCount} 条知识点</p>
           </div>
-          <Button
-            className="bg-pine-800 text-white hover:bg-pine-700"
-            disabled={parsedCount === 0}
-            title={parsedCount === 0 ? '至少需要一份已解析资料' : undefined}
-            onClick={() => setGenerationOpen(true)}
-          >
-            <Sparkles size={15} /> 生成内容资产
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              className="bg-pine-800 text-white hover:bg-pine-700"
+              disabled={parsedCount === 0}
+              title={parsedCount === 0 ? '至少需要一份已解析资料' : undefined}
+              onClick={() => setGenerationOpen(true)}
+            >
+              <Sparkles size={15} /> 生成内容资产
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+              onClick={() => setDeleteOpen(true)}
+            >
+              <Trash2 size={15} /> 删除产品
+            </Button>
+          </div>
         </div>
       </section>
       <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card">
@@ -526,7 +588,7 @@ function CanonicalProductDetail({
             <li key={file.id} className="flex items-center justify-between rounded-md border border-sand-200 px-3 py-2">
               <span className="min-w-0">
                 <span className="block truncate text-body-sm text-sand-800">{file.originalName}</span>
-                <span className="block text-caption text-sand-500">归属产品：{product.name}</span>
+                <span className="block text-caption text-sand-500">归属产品：{displayName}</span>
               </span>
               <span className="flex items-center gap-2">
                 <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{productFileStatusLabel(file, parseJobs)}</span>
@@ -583,6 +645,54 @@ function CanonicalProductDetail({
               void removeFile()
             }}>
               {removing && <LoaderCircle className="animate-spin" />} {removing ? '正在移除…' : '确认移除'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={renameOpen} onOpenChange={(open) => !open && !renaming && setRenameOpen(false)}>
+        <AlertDialogContent className="rounded-xl sm:max-w-[440px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>重命名产品</AlertDialogTitle>
+            <AlertDialogDescription>请输入新的产品名称。</AlertDialogDescription>
+          </AlertDialogHeader>
+          <Input
+            aria-label="产品名称"
+            value={renameName}
+            onChange={(event) => setRenameName(event.target.value)}
+            disabled={renaming}
+            autoFocus
+          />
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={renaming}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={renaming || renameName.trim().length === 0}
+              onClick={(event) => {
+                event.preventDefault()
+                void renameProduct()
+              }}
+            >
+              {renaming && <LoaderCircle className="animate-spin" />} {renaming ? '正在保存…' : '确认重命名'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={deleteOpen} onOpenChange={(open) => !open && !deleting && setDeleteOpen(false)}>
+        <AlertDialogContent className="rounded-xl sm:max-w-[440px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>删除产品？</AlertDialogTitle>
+            <AlertDialogDescription>删除后该产品及其资料将不再显示。</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-danger text-white hover:bg-danger/90"
+              disabled={deleting}
+              onClick={(event) => {
+                event.preventDefault()
+                void deleteProduct()
+              }}
+            >
+              {deleting && <LoaderCircle className="animate-spin" />} {deleting ? '正在删除…' : '确认删除'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

@@ -96,6 +96,44 @@ export async function getProduct(productId: string, options: ProductsClientOptio
   )
 }
 
+export async function updateProductName(
+  productId: string,
+  name: string,
+  options: ProductsClientOptions = {},
+): Promise<ProductView> {
+  return request<ProductView>(
+    `/products/${encodeURIComponent(productId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': crypto.randomUUID(),
+      },
+      body: JSON.stringify({ name }),
+    },
+    productViewSchema.parse,
+    options,
+  )
+}
+
+export async function archiveProduct(
+  productId: string,
+  options: ProductsClientOptions = {},
+): Promise<ProductView> {
+  return request<ProductView>(
+    `/products/${encodeURIComponent(productId)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': crypto.randomUUID(),
+      },
+    },
+    productViewSchema.parse,
+    options,
+  )
+}
+
 /** List one product's files (the content-asset generation request wants PARSED ones). */
 export async function listProductFiles(
   productId: string,

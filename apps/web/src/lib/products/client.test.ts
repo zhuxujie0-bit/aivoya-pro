@@ -4,6 +4,7 @@ import type { ProductFileView, ProductView } from '@aivoya/contracts/products'
 import {
   createProductWithFile,
   createProductWithFileAndParse,
+  archiveProduct,
   getJob,
   getProductJob,
   parseProductFile,
@@ -13,6 +14,7 @@ import {
   listProducts,
   removeProductFile,
   startProductFileParse,
+  updateProductName,
 } from './client'
 
 const productId = '11111111-1111-4111-8111-111111111111'
@@ -245,6 +247,45 @@ describe('canonical product client', () => {
         method: 'DELETE',
         credentials: 'include',
         headers: expect.objectContaining({ 'Idempotency-Key': expect.any(String) }),
+      }),
+    )
+  })
+
+  it('updates a product name with the canonical PATCH request shape', async () => {
+    const fetchImpl = vi.fn(async () => json(product))
+
+    await expect(updateProductName(productId, '新产品名', { apiBaseUrl: base, fetchImpl }))
+      .resolves.toEqual(product)
+
+    expect(fetchImpl).toHaveBeenCalledWith(
+      `${base}/products/${productId}`,
+      expect.objectContaining({
+        method: 'PATCH',
+        credentials: 'include',
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          'Idempotency-Key': expect.any(String),
+        }),
+        body: JSON.stringify({ name: '新产品名' }),
+      }),
+    )
+  })
+
+  it('archives a product with an idempotent DELETE request', async () => {
+    const fetchImpl = vi.fn(async () => json({ ...product, status: 'ARCHIVED' }))
+
+    await expect(archiveProduct(productId, { apiBaseUrl: base, fetchImpl }))
+      .resolves.toMatchObject({ id: productId, status: 'ARCHIVED' })
+
+    expect(fetchImpl).toHaveBeenCalledWith(
+      `${base}/products/${productId}`,
+      expect.objectContaining({
+        method: 'DELETE',
+        credentials: 'include',
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          'Idempotency-Key': expect.any(String),
+        }),
       }),
     )
   })
