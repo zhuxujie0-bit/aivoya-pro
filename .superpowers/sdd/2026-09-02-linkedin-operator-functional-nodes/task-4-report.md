@@ -54,4 +54,4 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operators-company
 
 本轮 GREEN：公司 focused 14/14；company + profile + contract focused 52/52；local-board Node 全量 285/285；renderer Vitest 15/15；renderer typecheck/build 通过；`git diff --check` 通过。
 
-本轮修复提交：待提交（未 push）。
+本轮修复提交：`075ae9e7` — `fix(linkedin-board): harden company operator boundaries`（已提交，未 push；基于 `d5af212f`）。
