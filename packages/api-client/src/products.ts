@@ -79,7 +79,7 @@ export function createProductsClient(client: ApiClient): ProductsClient {
     listParseJobs: (id, query = {}, options) => client.get(
       appendQuery(`/products/${segment(id)}/parse-jobs`, query),
       jobPageSchema,
-      options,
+      { ...options, cache: 'no-store' },
     ),
   }
 }

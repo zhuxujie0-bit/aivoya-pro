@@ -11,6 +11,6 @@ export interface JobsClient {
 
 export function createJobsClient(client: ApiClient): JobsClient {
   return {
-    get: (id, options) => client.get(`/jobs/${encodeURIComponent(id)}`, jobViewSchema, options),
+    get: (id, options) => client.get(`/jobs/${encodeURIComponent(id)}`, jobViewSchema, { ...options, cache: 'no-store' }),
   }
 }

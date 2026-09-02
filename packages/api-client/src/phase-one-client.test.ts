@@ -312,4 +312,17 @@ describe('createPhaseOneClient', () => {
 
     await expect(client.products.get(ID)).rejects.toThrow(/response schema mismatch/)
   })
+
+  it('marks parse-job reads as no-store so progress cannot come from an HTTP cache', async () => {
+    const job = {
+      id: THIRD_ID, type: 'product.parse.v1', productFileId: OTHER_ID, status: 'RUNNING',
+      generation: 0, attempts: 1, progress: 17, errorCode: null,
+      createdAt: NOW, updatedAt: NOW, result: null,
+    }
+    const fetchImpl = vi.fn(async () => Response.json({ items: [job], nextCursor: null }))
+    const client = createPhaseOneClient(createApiClient({ baseUrl: 'https://api.test/api/v1', fetchImpl }))
+
+    await client.products.listParseJobs(ID)
+    expect(fetchImpl.mock.calls[0]?.[1]).toMatchObject({ cache: 'no-store' })
+  })
 })
