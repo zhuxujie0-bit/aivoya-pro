@@ -220,6 +220,20 @@ test('readResults blocks native cards with zero or multiple profile links', asyn
   assert.equal(missing.blockedReason, 'PROFILE_URL_MISSING');
 });
 
+test('readResults canonicalizes and deduplicates DOM profile anchors before identity checks', async (t) => {
+  const ctx = await setup(t);
+  const card = ctx.document.querySelector('[data-result-card]');
+  card.insertAdjacentHTML('beforeend', '<a href="https://www.linkedin.com/in/synthetic-one/?trk=duplicate">Duplicate</a><a href="https://www.linkedin.com/in/synthetic-one/">Duplicate canonical</a><a href="https://example.com/in/foreign">Invalid</a>');
+  const deduplicated = await readResults(ctx);
+  assert.equal(deduplicated.status, 'OK');
+
+  const different = await setup(t);
+  different.document.querySelector('[data-result-card]').insertAdjacentHTML('beforeend', '<a href="https://www.linkedin.com/in/different-person/">Different</a>');
+  const ambiguous = await readResults(different);
+  assert.equal(ambiguous.status, 'BLOCKED');
+  assert.equal(ambiguous.blockedReason, 'IDENTITY_MISMATCH');
+});
+
 test('applySearch waits for asynchronous Electron navigation before reading postcondition', async (t) => {
   let pageUrl = 'https://www.linkedin.com/feed/';
   let reads = 0;
@@ -334,6 +348,16 @@ test('nextResultsPage never writes the task checkpoint and blocks navigation to 
   const after = await ctx.taskStore.readTask(ctx.task.taskId);
   assert.deepEqual(after.checkpoint, before.checkpoint);
   assert.deepEqual(after.candidateQueue, before.candidateQueue);
+});
+
+test('nextResultsPage blocks no-results pages without a unique primary results list', async (t) => {
+  const ctx = await setup(t);
+  ctx.document.querySelector('[data-result-list]').remove();
+  ctx.document.querySelector('[data-next-page]').remove();
+  ctx.document.querySelector('main').insertAdjacentHTML('beforeend', '<p data-no-results>No results</p>');
+  const result = await nextResultsPage(ctx);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'RESULTS_LIST_NOT_UNIQUE');
 });
 
 test('nextResultsPage returns structured BLOCKED when click never emits navigation', async (t) => {

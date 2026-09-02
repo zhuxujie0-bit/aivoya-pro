@@ -23,14 +23,12 @@ export async function readResultsRaw(ctx = {}) {
   }
   for (let index = 0; index < cards.length; index += 1) {
     const card = cards[index];
-    const links = Array.isArray(card.profileLinks)
-      ? card.profileLinks
-      : (card.profileUrl ? [card] : [...(card.querySelectorAll?.('a[href]') ?? [])].filter((link) => /\/in\//iu.test(link.getAttribute('href') ?? '')));
+    const links = canonicalProfileLinks(card, page.url);
     if (links.length === 0) return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: [`RESULT_${index + 1}_PROFILE_URL_MISSING`], evidenceRefs: [], blockedReason: 'PROFILE_URL_MISSING' });
     if (links.length !== 1) return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: [`RESULT_${index + 1}_IDENTITY_AMBIGUOUS`], evidenceRefs: [], blockedReason: 'IDENTITY_MISMATCH' });
     let profileUrl;
-    try { profileUrl = canonicalizeLinkedInProfileUrl(new URL(card.profileUrl ?? (typeof links[0] === 'string' ? links[0] : links[0].getAttribute('href')), page.url).toString()); } catch { return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: [`RESULT_${index + 1}_PROFILE_URL_INVALID`], evidenceRefs: [], blockedReason: 'PROFILE_URL_MISSING' }); }
-    const fullName = boundedText(card.fullName ?? card.querySelector?.('[data-field="name"], h3, h2')?.textContent ?? (typeof links[0] === 'string' ? '' : links[0].textContent), 200);
+    try { profileUrl = canonicalizeLinkedInProfileUrl(links[0]); } catch { return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: [`RESULT_${index + 1}_PROFILE_URL_INVALID`], evidenceRefs: [], blockedReason: 'PROFILE_URL_MISSING' }); }
+    const fullName = boundedText(card.fullName ?? card.querySelector?.('[data-field="name"], h3, h2')?.textContent ?? '', 200);
     if (!fullName) return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: [`RESULT_${index + 1}_IDENTITY_AMBIGUOUS`], evidenceRefs: [], blockedReason: 'IDENTITY_MISMATCH' });
     const headline = boundedText(card.headline ?? card.querySelector?.('[data-field="headline"], [data-field="title"]')?.textContent, 500);
     const location = boundedText(card.location ?? card.querySelector?.('[data-field="location"]')?.textContent, 300);
@@ -51,6 +49,8 @@ async function nextResultsPageImpl(ctx = {}) {
   const beforeSnapshot = await readPageRaw(ctx);
   const before = beforeSnapshot.page;
   if (beforeSnapshot.status !== 'OK') return beforeSnapshot;
+  const beforeGate = resultsPageGate(ctx, before);
+  if (beforeGate) return operatorResult({ status: 'BLOCKED', page: before, observations: [beforeGate], evidenceRefs: [], blockedReason: beforeGate, pageNumber: current, candidates: [] });
   const beforeRawUrl = ctx.url ?? ctx.webContents?.getURL?.() ?? before.currentUrl;
   const root = ctx.document;
   const nextNodes = root ? [...(root.querySelectorAll?.('[data-next-page], [aria-label*="next page" i], nav[aria-label*="pagination" i] button') ?? [])] : Array.from({ length: before.nextPage?.count ?? 0 }, (_item, index) => ({ disabled: index >= (before.nextPage?.enabled ?? 0), getAttribute: () => index >= (before.nextPage?.enabled ?? 0) ? 'true' : 'false', click: () => undefined }));
@@ -105,6 +105,23 @@ async function selectNextResultImpl(ctx = {}) {
 function primaryResultsList(document) {
   const lists = [...(document?.querySelectorAll?.('main [data-result-list], main [aria-label*="search results" i]') ?? [])];
   return lists.length === 1 ? lists[0] : null;
+}
+function canonicalProfileLinks(card, pageUrl) {
+  const values = Array.isArray(card?.profileLinks)
+    ? card.profileLinks
+    : card?.profileUrl
+      ? [card.profileUrl]
+      : [...(card?.querySelectorAll?.('a[href]') ?? [])]
+        .filter((link) => /\/in\//iu.test(link.getAttribute('href') ?? ''))
+        .map((link) => link.getAttribute('href'));
+  return [...new Set(values.map((value) => {
+    try { return canonicalizeLinkedInProfileUrl(new URL(value, pageUrl).toString()); } catch { return null; }
+  }).filter(Boolean))];
+}
+function resultsPageGate(ctx, page) {
+  if (page?.pageType !== 'SEARCH_RESULTS') return 'INVALID_PAGE_STATE';
+  if (page.resultsListCount !== 1 || (ctx.document && !primaryResultsList(ctx.document))) return 'RESULTS_LIST_NOT_UNIQUE';
+  return null;
 }
 function currentPage(ctx) {
   if (ctx.task?.checkpoint?.page !== undefined) return ctx.task.checkpoint.page;
