@@ -89,10 +89,10 @@ export function buildAccountView(
   }
 }
 
-export function buildFieldRows(currentRecord: Record<string, unknown> | null): FieldView[] {
+export function buildFieldRows(currentRecord: Record<string, unknown> | null, currentEvidence: readonly unknown[] = []): FieldView[] {
   const record = normalizeRecord(currentRecord)
   const states = isRecord(record?.fieldStates) ? record.fieldStates : null
-  const evidence = Array.isArray(currentRecord?.evidence) ? currentRecord.evidence : []
+  const evidence = currentEvidence.length > 0 ? currentEvidence : (Array.isArray(currentRecord?.evidence) ? currentRecord.evidence : [])
   return FIELD_DEFINITIONS.map(([key, name]) => {
     const value = stringValue(record?.[key])
     const matchingEvidence = evidence.find((item) => isRecord(item) && item.field === key)

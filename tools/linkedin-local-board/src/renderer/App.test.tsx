@@ -130,6 +130,17 @@ describe('LinkedIn collector App', () => {
     expect(screen.getByText(/仅桌面应用可执行采集/u)).toBeTruthy()
   })
 
+  it('登录验证可进入专注视图，并提供退出入口', async () => {
+    const user = userEvent.setup()
+    render(<App initialState={emptyBoardState} />)
+    await user.click(screen.getByRole('button', { name: '专注登录/验证' }))
+    expect(window.location.hash).toBe('#login')
+    expect(screen.getByRole('button', { name: '退出专注' })).toBeTruthy()
+    expect(screen.getByText('请在右侧完成登录或验证')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '退出专注' }))
+    expect(window.location.hash).toBe('#collector')
+  })
+
   it('结果页只映射真实记录，缺失字段显示破折号且操作始终禁用', async () => {
     const user = userEvent.setup()
     const stateWithResult = {

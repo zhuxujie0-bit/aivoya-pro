@@ -55,12 +55,14 @@ test('hash 只有 results 会收起原生 LinkedIn，其余都显示', () => {
 test('原生视图可见性由 board hash 决定且未知 hash 回 collector', () => {
   assert.equal(viewFromHash('#results'), 'results');
   assert.equal(viewFromHash('#collector'), 'collector');
+  assert.equal(viewFromHash('#login'), 'login');
   assert.equal(viewFromHash('#unexpected'), 'collector');
   assert.equal(viewFromBoardUrl('http://127.0.0.1:3377/#results'), 'results');
   assert.equal(viewFromBoardUrl('http://127.0.0.1:3377/#collector'), 'collector');
   assert.equal(viewFromBoardUrl('not-a-url'), 'collector');
   assert.equal(isLinkedInViewVisible('results'), false);
   assert.equal(isLinkedInViewVisible('collector'), true);
+  assert.equal(isLinkedInViewVisible('login'), true);
   assert.equal(isLinkedInViewVisible('unexpected'), true);
 });
 
@@ -140,5 +142,7 @@ test('登录弹窗只允许 LinkedIn 和 Google 身份页面', () => {
   assert.equal(isAllowedLoginPopupUrl('https://www.linkedin.com/checkpoint/lg/login-submit'), true);
   assert.equal(isAllowedLoginPopupUrl('https://mail.google.com/'), false);
   assert.equal(isAllowedLoginPopupUrl('https://accounts.google.com.evil.example/'), false);
+  assert.equal(isAllowedLoginPopupUrl('https://appleid.apple.com/auth/authorize'), true);
+  assert.equal(isAllowedLoginPopupUrl('https://id.apple.com/auth/authorize'), false);
   assert.equal(isAllowedLoginPopupUrl('javascript:alert(1)'), false);
 });

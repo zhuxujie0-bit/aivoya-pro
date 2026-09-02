@@ -20,6 +20,7 @@ export function calculateDesktopLayout(size) {
 }
 
 export function viewFromHash(hash) {
+  if (hash === '#login') return 'login';
   return hash === '#results' ? 'results' : 'collector';
 }
 
@@ -32,7 +33,7 @@ export function viewFromBoardUrl(value) {
 }
 
 export function isLinkedInViewVisible(view) {
-  return normalizeView(view) === 'collector';
+  return normalizeView(view) !== 'results';
 }
 
 export function createDesktopLayoutController({ window, boardView, linkedinView, getBoardUrl }) {
@@ -88,6 +89,7 @@ export function isAllowedLoginPopupUrl(value) {
     const url = new URL(value);
     if (url.protocol !== 'https:') return false;
     return url.hostname === 'accounts.google.com'
+      || url.hostname === 'appleid.apple.com'
       || url.hostname === 'linkedin.com'
       || url.hostname.endsWith('.linkedin.com');
   } catch {
@@ -100,5 +102,5 @@ function normalizeDimension(value) {
 }
 
 function normalizeView(value) {
-  return value === 'results' ? 'results' : 'collector';
+  return value === 'results' ? 'results' : value === 'login' ? 'login' : 'collector';
 }

@@ -47,6 +47,8 @@ const LINKEDIN_PARTITION = 'persist:aivoya-linkedin-local-board';
 
 let ownedServer = null;
 let mainWindow = null;
+let activeController = null;
+let shutdownInFlight = null;
 
 app.setName('Aivoya LinkedIn 采集');
 app.setPath('userData', join(app.getPath('appData'), 'Aivoya LinkedIn 采集'));
@@ -104,6 +106,7 @@ async function createWindow() {
   });
   const eventStore = createCollectorEventStore(runtimeDataDir);
   const taskStore = createCollectorTaskStore(runtimeDataDir, eventStore);
+  await taskStore.pauseIncompleteTasks();
   const projectTask = async (task) => {
     const projection = await taskStore.deriveRuntimeSnapshot(task.taskId);
     await updateRuntimeSnapshot(runtimeDataDir, (runtime) => ({
@@ -136,6 +139,7 @@ async function createWindow() {
     workflow,
     onProjection: projectTask,
   });
+  activeController = controller;
   const disposeCollectorIpc = registerCollectorIpc({
     ipcMain,
     controller,
@@ -228,27 +232,7 @@ async function createWindow() {
   linkedinView.webContents.on('will-redirect', (event, url) => {
     if (!isAllowedLinkedInUrl(url)) event.preventDefault();
   });
-  linkedinView.webContents.setWindowOpenHandler(({ url }) => {
-    if (!isAllowedLoginPopupUrl(url)) return { action: 'deny' };
-    return {
-      action: 'allow',
-      overrideBrowserWindowOptions: {
-        title: 'LinkedIn 登录',
-        width: 520,
-        height: 720,
-        minWidth: 420,
-        minHeight: 560,
-        backgroundColor: '#ffffff',
-        autoHideMenuBar: true,
-        webPreferences: {
-          session: linkedinSession,
-          sandbox: true,
-          contextIsolation: true,
-          nodeIntegration: false,
-        },
-      },
-    };
-  });
+  linkedinView.webContents.setWindowOpenHandler(({ url }) => loginPopupDecision(url, linkedinSession, 0));
   linkedinView.webContents.on('did-create-window', (loginWindow) => {
     const contents = loginWindow.webContents;
     contents.on('will-navigate', (event, url) => {
@@ -257,7 +241,13 @@ async function createWindow() {
     contents.on('will-redirect', (event, url) => {
       if (!isAllowedLoginPopupUrl(url)) event.preventDefault();
     });
-    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.setWindowOpenHandler(({ url }) => loginPopupDecision(url, linkedinSession, 1));
+    contents.on('did-create-window', (nestedWindow) => {
+      const nested = nestedWindow.webContents;
+      nested.on('will-navigate', (event, nestedUrl) => { if (!isAllowedLoginPopupUrl(nestedUrl)) event.preventDefault(); });
+      nested.on('will-redirect', (event, nestedUrl) => { if (!isAllowedLoginPopupUrl(nestedUrl)) event.preventDefault(); });
+      nested.setWindowOpenHandler(({ url: nestedUrl }) => loginPopupDecision(nestedUrl, linkedinSession, 2));
+    });
   });
 
   let observationQueue = Promise.resolve();
@@ -299,6 +289,7 @@ async function createWindow() {
     boardView.webContents.close();
     linkedinView.webContents.close();
     mainWindow = null;
+    activeController = null;
   });
 
   await Promise.all([
@@ -350,9 +341,25 @@ function isAllowedAvatarUrl(url) {
     || url.hostname.endsWith('.licdn.cn');
 }
 
+function configureWebAuthnForLogin() {
+  if (typeof app.configureWebAuthn === 'function') {
+    app.configureWebAuthn({ touchID: { keychainAccessGroup: 'KSVAY65C4W.com.aivoya.linkedincollector.personal.webauthn', promptReason: '登录 $1' } });
+  }
+  app.on('select-webauthn-account', (event, details, callback) => {
+    event.preventDefault();
+    const count = Array.isArray(details?.accounts) ? details.accounts.length : 0;
+    callback(count === 1 ? 0 : -1);
+  });
+}
+
+function loginPopupDecision(url, linkedinSession, depth) {
+  if (depth > 1 || !isAllowedLoginPopupUrl(url)) return { action: 'deny' };
+  return { action: 'allow', overrideBrowserWindowOptions: { title: 'LinkedIn 登录', width: 520, height: 720, minWidth: 420, minHeight: 560, backgroundColor: '#ffffff', autoHideMenuBar: true, webPreferences: { session: linkedinSession, sandbox: true, contextIsolation: true, nodeIntegration: false, additionalArguments: [`--aivoya-popup-depth=${depth}`] } } };
+}
+
 if (ownsSingleInstance) {
   app.whenReady()
-    .then(createWindow)
+    .then(() => { configureWebAuthnForLogin(); return createWindow(); })
     .catch((error) => {
       process.stderr.write(`桌面窗口启动失败：${error.message}\n`);
       app.quit();
@@ -360,6 +367,14 @@ if (ownsSingleInstance) {
 }
 
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (shutdownInFlight) return;
+  if (activeController) {
+    event.preventDefault();
+    shutdownInFlight = activeController.pauseForShutdown()
+      .then(() => { shutdownInFlight = null; app.quit(); })
+      .catch((error) => { shutdownInFlight = null; process.stderr.write(`关闭前暂停任务失败：${error.message}\n`); });
+    return;
+  }
   if (ownedServer?.listening) ownedServer.close();
 });

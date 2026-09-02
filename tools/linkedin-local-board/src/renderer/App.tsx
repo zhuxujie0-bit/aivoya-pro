@@ -6,7 +6,7 @@ import { CollectionResults } from './CollectionResults'
 import { CollectionWorkspace } from './CollectionWorkspace'
 import './index.css'
 
-type LinkedInView = 'collector' | 'results'
+type LinkedInView = 'collector' | 'results' | 'login'
 
 export interface AppProps {
   readonly initialState: BoardState
@@ -38,13 +38,14 @@ export function App({ initialState }: AppProps) {
       </nav>
       <button type="button" className="rail-button bottom" title="集成后开放" disabled><Settings2 /><span>设置</span></button>
     </aside>
-    {view === 'collector'
-      ? <section id="collector" className="collector-view"><CollectionWorkspace state={initialState} onOpenResults={() => navigate('results')} /></section>
+    {view !== 'results'
+      ? <section id="collector" className="collector-view"><CollectionWorkspace state={initialState} focusLogin={view === 'login'} onFocusLogin={() => navigate('login')} onExitFocus={() => navigate('collector')} onOpenResults={() => navigate('results')} /></section>
       : <CollectionResults state={initialState} onBack={() => navigate('collector')} />}
   </main>
 }
 
 function viewFromHash(hash: string): LinkedInView {
+  if (hash === '#login') return 'login'
   return hash === '#results' ? 'results' : 'collector'
 }
 
