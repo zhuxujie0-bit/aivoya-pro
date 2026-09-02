@@ -62,3 +62,16 @@
 - 三 workspace `tsc --noEmit`：0 错误（需先重建 provider-sdk/database 包 + `db:generate`，旧 dist 与旧 Prisma client 是干扰项）
 - products 域 vitest：51/51
 - `packages/database/prisma/schema.prisma` 含 evidence v2 新增字段 → **有新增 migration，部署时 DB 不自动回滚，需留意**
+
+## 手测问题清单（2026-09-03 01:20–01:55，铭哥实测 + DB 把关）
+
+| # | 现象 | 定性 | 状态 |
+|---|---|---|---|
+| 1 | 详情页反复「状态暂时无法读取」 | 合并引入：parse-jobs schema 拒绝 v2 | ✅ 已修（d87f2a7c），DB 真数据验证 |
+| 2 | PDF「没有图片内容」 | **UI 问题，不是内容问题**：98 块含 OCR/VISION 全在，类型排序把视觉沉底 | ✅ 已修（25a1161f），页序混排+类型计数 |
+| 3 | 「解析中」+100%+「开始解析」并存矛盾 | 后端断裂投影：v2 不回写 PARSED，文件永停 READY | Luna 修回写中；UI 显示矛盾另派单修 |
+| 4 | localhost 搜索 0 结果 | 环境/运行时差异（代码与云端一致） | Sol 诊断修复中 |
+| 5 | 上传全败「没有读取成功」 | 环境：.env PHASE_ONE_ENABLED=false | ✅ 已修（会话注入），上传链恢复 |
+| 6 | JPG 解析卡 25% + 重试 | API 热重启窗口的轮询失败，进度粒度粗非假进度 | 记录，暂不动 |
+
+**验收纪律修正（铭哥拍板）**：tsc/单测绿只是前置条件，一律以界面可见内容与 DB 真实数据为验收；worker 报告的绿同样要主控用真实调用复核。
