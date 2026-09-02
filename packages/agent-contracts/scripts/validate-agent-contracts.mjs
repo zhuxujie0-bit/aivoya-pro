@@ -10,6 +10,7 @@ import addFormats from "ajv-formats"
 import { parse as parseYaml } from "yaml"
 
 import { registerAivoyaKeywords } from "./ajv-keywords.mjs"
+import { loadOperatorContracts, satisfiesEnsures, satisfiesRequires } from "./operator-contract.mjs"
 
 import {
   canonicalizeQualificationV21Input,
@@ -2759,11 +2760,96 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
   return { agentCount: agents.size, skillCount: skills.size, fixtureCount, sharedSchemaCount: sharedSchemas.length }
 }
 
+/**
+ * Browser operators live under `operators/<family>/<operator>/` rather than
+ * `agents/<agent>/skills/<skill>/`. They use the same shape — SKILL.md
+ * frontmatter as the machine-readable contract, JSON Schema for input and
+ * output, deterministic fixtures — but they are not workflow stages: they have
+ * no `stage`, no fixed count per family, and no handoff graph to close.
+ * Keeping them in a sibling tree is what lets the agent checks above stay
+ * byte-for-byte unchanged.
+ */
+export async function validateOperatorContracts({ root = packageRoot } = {}) {
+  const operatorsRoot = path.join(root, "operators")
+  const contracts = await loadOperatorContracts(operatorsRoot)
+  if (contracts.size === 0) return { operatorCount: 0, operatorFixtureCount: 0 }
+
+  const ajv = new Ajv2020({ allErrors: true, strict: true })
+  addFormats(ajv)
+  let operatorFixtureCount = 0
+
+  for (const [operatorId, contract] of contracts) {
+    const inputSchema = await json(path.join(contract.directory, contract.metadata.input_schema))
+    const outputSchema = await json(path.join(contract.directory, contract.metadata.output_schema))
+    let validateInput
+    let validateOutput
+    try {
+      validateInput = ajv.compile(inputSchema)
+      validateOutput = ajv.compile(outputSchema)
+    } catch (error) {
+      fail("INVALID_OPERATOR_SCHEMA", `${operatorId}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+
+    const fixtureRoot = path.join(contract.directory, "fixtures")
+    const fixtureFiles = (await readdir(fixtureRoot)).filter((name) => name.endsWith(".json")).sort()
+    if (fixtureFiles.join(",") !== "blocked.json,success.json") fail("INVALID_OPERATOR_FIXTURE_SET", operatorId)
+
+    for (const fixtureFile of fixtureFiles) {
+      operatorFixtureCount += 1
+      const label = `${operatorId}/${fixtureFile}`
+      const fixture = await json(path.join(fixtureRoot, fixtureFile))
+      if (fixture.operator_id !== operatorId) fail("OPERATOR_FIXTURE_MISMATCH", label)
+      if (!validateInput(fixture.given?.input)) {
+        fail("OPERATOR_INPUT_FIXTURE_INVALID", `${label}: ${formatAjvErrors(validateInput.errors)}`)
+      }
+
+      if (fixtureFile === "success.json") {
+        if (fixture.outcome !== "success" || fixture.expect?.error_code !== null) fail("INVALID_OPERATOR_SUCCESS_FIXTURE", label)
+        if (!satisfiesRequires(contract, fixture.given?.page_state)) {
+          fail("OPERATOR_FIXTURE_PRECONDITION_UNMET", `${label}: success fixture must start from a page state that satisfies requires`)
+        }
+        if (!validateOutput(fixture.expect?.output)) {
+          fail("OPERATOR_OUTPUT_FIXTURE_INVALID", `${label}: ${formatAjvErrors(validateOutput.errors)}`)
+        }
+        if (!satisfiesEnsures(contract, fixture.expect.output.after)) {
+          fail("OPERATOR_FIXTURE_POSTCONDITION_UNMET", `${label}: after snapshot must land inside ensures`)
+        }
+        if (!satisfiesRequires(contract, fixture.expect.output.before)) {
+          fail("OPERATOR_FIXTURE_PRECONDITION_UNMET", `${label}: before snapshot must satisfy requires`)
+        }
+        continue
+      }
+
+      if (fixture.outcome !== "blocked") fail("INVALID_OPERATOR_BLOCKED_FIXTURE", label)
+      if (fixture.expect?.error_code !== "INVALID_PAGE_STATE") fail("INVALID_OPERATOR_BLOCKED_FIXTURE", `${label}: blocked fixture must expect INVALID_PAGE_STATE`)
+      if (fixture.expect?.output !== null) fail("INVALID_OPERATOR_BLOCKED_FIXTURE", `${label}: a blocked operator produces no output envelope`)
+      if (!Array.isArray(fixture.expect?.actions_performed) || fixture.expect.actions_performed.length !== 0) {
+        fail("INVALID_OPERATOR_BLOCKED_FIXTURE", `${label}: a blocked operator must perform no action`)
+      }
+      if (satisfiesRequires(contract, fixture.given?.page_state)) {
+        fail("OPERATOR_FIXTURE_PRECONDITION_UNMET", `${label}: blocked fixture must start from a page state that violates requires`)
+      }
+    }
+  }
+
+  return { operatorCount: contracts.size, operatorFixtureCount }
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  validateAgentContracts()
-    .then((result) => process.stdout.write(`Validated ${result.agentCount} agents, ${result.skillCount} skills, and ${result.fixtureCount} fixtures.\n`))
-    .catch((error) => {
-      process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
-      process.exitCode = 1
+  // Agents and operators are independent contract domains. Reporting them
+  // separately keeps a failure in one from hiding the state of the other.
+  Promise.allSettled([validateAgentContracts(), validateOperatorContracts()])
+    .then(([agents, operators]) => {
+      if (agents.status === "fulfilled") {
+        process.stdout.write(`Validated ${agents.value.agentCount} agents, ${agents.value.skillCount} skills, and ${agents.value.fixtureCount} fixtures.\n`)
+      } else {
+        process.stderr.write(`agents: ${agents.reason instanceof Error ? agents.reason.message : String(agents.reason)}\n`)
+      }
+      if (operators.status === "fulfilled") {
+        process.stdout.write(`Validated ${operators.value.operatorCount} operator contracts and ${operators.value.operatorFixtureCount} operator fixtures.\n`)
+      } else {
+        process.stderr.write(`operators: ${operators.reason instanceof Error ? operators.reason.message : String(operators.reason)}\n`)
+      }
+      if (agents.status === "rejected" || operators.status === "rejected") process.exitCode = 1
     })
 }
