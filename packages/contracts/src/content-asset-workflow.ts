@@ -59,10 +59,17 @@ export const contentAssetGenerationRequestSchema = z.object({
 
 /** Internal request retained by the existing image-to-brochure workflow. */
 export const contentAssetWorkflowRequestSchema = z.object({
-  sourceUploadIds: z.array(z.string().uuid()).min(1),
-}).strict().superRefine(({ sourceUploadIds }, context) => {
+  sourceUploadIds: z.array(z.string().uuid()),
+  evidenceAssetSha256s: z.array(sha256Schema).max(8).optional(),
+}).strict().superRefine(({ sourceUploadIds, evidenceAssetSha256s = [] }, context) => {
+  if (sourceUploadIds.length === 0 && evidenceAssetSha256s.length === 0) {
+    context.addIssue({ code: 'custom', message: 'at least one reference image is required' })
+  }
   if (new Set(sourceUploadIds).size !== sourceUploadIds.length) {
     context.addIssue({ code: 'custom', path: ['sourceUploadIds'], message: 'duplicate source upload id' })
+  }
+  if (new Set(evidenceAssetSha256s).size !== evidenceAssetSha256s.length) {
+    context.addIssue({ code: 'custom', path: ['evidenceAssetSha256s'], message: 'duplicate evidence asset sha256' })
   }
 })
 
@@ -307,11 +314,17 @@ export const contentAssetWorkflowArtifactSchema = z.object({
       message: `artifact checkpoint must be ${expectedStep ?? 'null'}`,
     })
   }
-  if ((artifact.kind === 'INPUT_IMAGE') !== (artifact.uploadId !== null)) {
+  // Mirrors the content_asset_workflow_artifacts_upload_check DB constraint: uploaded input
+  // images bind a completed upload, evidence-derived input images (input-evidence-image:*)
+  // read their bytes from the product-evidence object key and bind none.
+  const evidenceDerivedInput = artifact.kind === 'INPUT_IMAGE'
+    && artifact.artifactKey.startsWith('input-evidence-image:')
+  const uploadRequired = artifact.kind === 'INPUT_IMAGE' && !evidenceDerivedInput
+  if (uploadRequired !== (artifact.uploadId !== null)) {
     context.addIssue({
       code: 'custom',
       path: ['uploadId'],
-      message: 'only input image artifacts bind a completed upload',
+      message: 'only uploaded input image artifacts bind a completed upload',
     })
   }
   if (artifact.kind === 'EVIDENCE_BUNDLE'
@@ -527,14 +540,17 @@ export function validateContentAssetWorkflowTopology(input: {
     const html = topologyArtifact(artifacts, 'HTML', locale)
     const pdf = topologyArtifact(artifacts, 'PDF', locale)
     topologyExactSources(copy, [topologySource(profile, 'EVIDENCE')])
+    // The brochure pipeline cites the admitted input images its spec actually placed
+    // (additionalImages) alongside the mandatory copy+image pair, so those are allowed here —
+    // but only ones that were admitted through the EVIDENCE bundle, with matching fingerprints.
     topologyExactSources(spec, [
       topologySource(copy, 'DERIVED_FROM'),
       topologySource(image, 'DERIVED_FROM'),
-    ])
+    ], admitted.map((artifact) => topologySource(artifact, 'DERIVED_FROM')))
     topologyExactSources(html, [
       topologySource(spec, 'RENDERED_FROM'),
       topologySource(image, 'RENDERED_FROM'),
-    ])
+    ], admitted.map((artifact) => topologySource(artifact, 'RENDERED_FROM')))
     topologyExactSources(pdf, [topologySource(html, 'RENDERED_FROM')])
     topologyReachable(pdf, [...admitted, evidence, profile, image], byId)
   }
@@ -611,12 +627,33 @@ function topologySource(
 function topologyExactSources(
   artifact: ContentAssetWorkflowArtifact,
   expected: readonly ReturnType<typeof topologySource>[],
+  optional: readonly ReturnType<typeof topologySource>[] = [],
 ): void {
   const identity = (source: ReturnType<typeof topologySource>) =>
     `${source.sourceArtifactId}:${source.role}:${source.sourceFingerprint}`
   const actualIdentity = artifact.sources.map(identity).sort()
   const expectedIdentity = expected.map(identity).sort()
-  if (JSON.stringify(actualIdentity) !== JSON.stringify(expectedIdentity)) topologyFail()
+  if (optional.length === 0) {
+    if (JSON.stringify(actualIdentity) !== JSON.stringify(expectedIdentity)) topologyFail()
+    return
+  }
+  // Every expected source must appear exactly once; anything further must come from `optional`
+  // (each at most once). Unknown or duplicated sources still fail.
+  const remaining = new Map<string, number>()
+  for (const id of expectedIdentity) remaining.set(id, (remaining.get(id) ?? 0) + 1)
+  const allowedOptional = new Map<string, number>()
+  for (const id of optional.map(identity)) allowedOptional.set(id, 1)
+  for (const id of actualIdentity) {
+    const required = remaining.get(id) ?? 0
+    if (required > 0) {
+      remaining.set(id, required - 1)
+      continue
+    }
+    const allowance = allowedOptional.get(id) ?? 0
+    if (allowance < 1) topologyFail()
+    allowedOptional.set(id, allowance - 1)
+  }
+  if ([...remaining.values()].some((count) => count > 0)) topologyFail()
 }
 
 function topologyReachable(

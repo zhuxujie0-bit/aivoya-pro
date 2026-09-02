@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { NodeConfig } from '@aivoya/config'
 import {
   CONTENT_ASSET_WORKFLOW_VERSION,
@@ -20,6 +20,11 @@ import {
   type Prisma,
 } from '@aivoya/database'
 import {
+  isProductEvidenceAssetContentType,
+  normalizeProductEvidenceAssetContentType,
+  productEvidenceAssetObjectKey,
+} from '@aivoya/provider-sdk'
+import {
   ContentAssetWorkflowError,
   type ContentAssetArtifactFile,
   type ContentAssetWorkflowBackendJob,
@@ -38,6 +43,9 @@ const MAX_ATTEMPTS = 3
 const CONTENT_ASSET_ENTITLEMENT_KEY = 'phase0.test.jobs'
 const CONTENT_ASSET_PERIOD_KEY = 'development'
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
+const assetSha256Pattern = /^[a-f0-9]{64}$/u
+const MAX_REFERENCE_IMAGES = 8
+const MAX_REFERENCE_IMAGE_BYTES = 15 * 1024 * 1024
 
 /**
  * Production ContentAssetWorkflowPort: createJob persists the run + enqueues the workflow job
@@ -139,13 +147,21 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
         const sourceFileIds = automatic ? files.map(({ id }) => id) : requestedSourceFileIds
         const fileById = new Map(files.map((file) => [file.id, file]))
         const orderedFiles = sourceFileIds.map((fileId) => fileById.get(fileId)!)
-        const resolvedInput = { ...input, sourceFileIds }
         const sourceFiles = orderedFiles.map(toFrozenProductFile)
         const sourceUploadIds = orderedFiles
           .filter(({ mimeType }) => mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp')
           .map(({ uploadId }) => uploadId)
-        if (sourceUploadIds.length === 0) {
+        const evidenceAssets = sourceUploadIds.length === 0
+          ? await this.resolveEvidenceAssets(tx, context.tenantId, input.productId, sourceFileIds, options.signal)
+          : []
+        const evidenceAssetSha256s = evidenceAssets.map(({ assetSha256 }) => assetSha256)
+        if (sourceUploadIds.length === 0 && evidenceAssetSha256s.length === 0) {
           throw new ContentAssetWorkflowError('CONTENT_ASSET_REFERENCE_IMAGE_REQUIRED', 400)
+        }
+        const resolvedInput = {
+          ...input,
+          sourceFileIds,
+          ...(evidenceAssetSha256s.length === 0 ? {} : { evidenceAssetSha256s }),
         }
         const evidenceRows = await tx.knowledgeEvidence.findMany({
           where: { tenantId: context.tenantId, productFileId: { in: sourceFileIds } },
@@ -185,6 +201,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
           correlationId: context.requestId,
           idempotencyKey: options.idempotencyKey,
           sourceUploadIds,
+          evidenceAssets,
           generationRequest: resolvedInput,
           workflowVersion: CONTENT_ASSET_WORKFLOW_VERSION,
           maxAttempts: MAX_ATTEMPTS,
@@ -241,6 +258,67 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     } catch (error) {
       throw mapStoreError(error)
     }
+  }
+
+  private async resolveEvidenceAssets(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    productId: string,
+    sourceFileIds: readonly string[],
+    signal: AbortSignal,
+  ) {
+    const rows = await tx.parseJob.findMany({
+      where: {
+        tenantId,
+        productId,
+        productFileId: { in: [...sourceFileIds] },
+        backgroundJob: { status: 'SUCCEEDED' },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true, productFileId: true, resultSnapshot: true },
+    })
+    const latestByFile = new Map<string, typeof rows[number]>()
+    for (const row of rows) if (!latestByFile.has(row.productFileId)) latestByFile.set(row.productFileId, row)
+
+    const references: Array<{ parseJobId: string; assetSha256: string }> = []
+    const seen = new Set<string>()
+    for (const sourceFileId of sourceFileIds) {
+      const row = latestByFile.get(sourceFileId)
+      if (!row) continue
+      for (const assetSha256 of assetSha256sFromSnapshot(row.resultSnapshot)) {
+        if (seen.has(assetSha256)) continue
+        seen.add(assetSha256)
+        references.push({ parseJobId: row.id, assetSha256 })
+        if (references.length === MAX_REFERENCE_IMAGES) break
+      }
+      if (references.length === MAX_REFERENCE_IMAGES) break
+    }
+
+    const available = []
+    for (const reference of references) {
+      signal.throwIfAborted()
+      const objectKey = productEvidenceAssetObjectKey(tenantId, reference.parseJobId, reference.assetSha256)
+      try {
+        const head = await this.s3.send(
+          new HeadObjectCommand({ Bucket: this.bucket, Key: objectKey }),
+          { abortSignal: signal },
+        )
+        if (!isProductEvidenceAssetContentType(head.ContentType)
+          || head.ContentLength === undefined
+          || head.ContentLength < 1
+          || head.ContentLength > MAX_REFERENCE_IMAGE_BYTES) continue
+        available.push({
+          ...reference,
+          mimeType: normalizeProductEvidenceAssetContentType(head.ContentType),
+          byteSize: BigInt(head.ContentLength),
+          objectKey,
+        })
+      } catch (error) {
+        signal.throwIfAborted()
+        if (!isObjectNotFound(error)) throw error
+      }
+    }
+    return available
   }
 
   /**
@@ -604,6 +682,7 @@ function automaticRequestMatchesSnapshot(
   }
   const storedIntent = { ...request }
   delete storedIntent.sourceFileIds
+  delete storedIntent.evidenceAssetSha256s
   const parsedStoredIntent = contentAssetGenerationRequestSchema.safeParse(storedIntent)
   if (!parsedStoredIntent.success) return false
   const currentIntent = {
@@ -699,6 +778,29 @@ function toFixedGenerationBackendJob(job: Readonly<{
 
 function isAivoInputImage(mimeType: string): boolean {
   return mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp'
+}
+
+function assetSha256sFromSnapshot(value: unknown): string[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return []
+  const blocks = (value as { blocks?: unknown }).blocks
+  if (!Array.isArray(blocks)) return []
+  const hashes: string[] = []
+  for (const candidate of blocks) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue
+    const block = candidate as { category?: unknown; method?: unknown }
+    if (block.category !== 'ASSET_REFERENCE' || typeof block.method !== 'string') continue
+    const match = /(?:^|;)assetSha256=([a-f0-9]{64})(?:;|$)/u.exec(block.method)
+    if (match?.[1] && assetSha256Pattern.test(match[1])) hashes.push(match[1])
+  }
+  return hashes
+}
+
+function isObjectNotFound(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { name?: unknown; $metadata?: { httpStatusCode?: unknown } }
+  return candidate.name === 'NoSuchKey'
+    || candidate.name === 'NotFound'
+    || candidate.$metadata?.httpStatusCode === 404
 }
 
 const NOT_FOUND_CODES = new Set(['CONTENT_ASSET_WORKFLOW_NOT_FOUND', 'CONTENT_ASSET_ARTIFACT_NOT_FOUND'])

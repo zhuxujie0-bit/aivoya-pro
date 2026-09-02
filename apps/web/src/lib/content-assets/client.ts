@@ -108,7 +108,7 @@ export function userFacingError(error: unknown): string {
       CONTENT_ASSET_GENERATION_TYPE_INVALID: '请选择生成类型',
       CONTENT_ASSET_PRODUCT_NOT_AVAILABLE: '产品不可用，请刷新后重试',
       CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE: '所选资料文件不可用或尚未解析完成',
-      CONTENT_ASSET_REFERENCE_IMAGE_REQUIRED: '该生成类型需要至少一个图片资料文件',
+      CONTENT_ASSET_REFERENCE_IMAGE_REQUIRED: '该产品还没有可用的产品图片，请先上传含图片的资料',
       CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED: '该产品还没有可用的产品知识，请先完成资料解析',
       CONTENT_ASSET_GENERATION_TYPE_NOT_CONNECTED: '该生成类型暂未开通',
       CONTENT_ASSET_WORKFLOW_UNAVAILABLE: '内容资产生成服务暂不可用',

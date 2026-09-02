@@ -50,6 +50,14 @@ export function classifyJobError(caught: unknown): JobErrorClassification {
     : {}
   const retryable = value.status === 429 || (value.status !== undefined && value.status >= 500)
     || ['ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN'].includes(value.code ?? '')
+  // The stored message is sanitized to a fixed string, so emit the real failure to stdout
+  // telemetry — otherwise unexpected errors are undiagnosable from the job row alone.
+  process.stdout.write(`${JSON.stringify({
+    event: 'job_unexpected_error',
+    name: caught instanceof Error ? caught.name : typeof caught,
+    message: caught instanceof Error ? caught.message.slice(0, 2_000) : String(caught).slice(0, 500),
+    stack: caught instanceof Error ? caught.stack?.split('\n').slice(0, 6).join('\n') : undefined,
+  })}\n`)
   return {
     retryable,
     code: retryable ? 'PROVIDER_TRANSIENT' : 'UNEXPECTED_JOB_ERROR',
