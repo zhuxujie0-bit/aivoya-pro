@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aivoya.local/agent-contracts/operators/linkedin/profile.enter-standard/output.schema.json",
+  "title": "profile.enter-standard@1 output",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["result", "errorCode", "evidenceRefs", "before", "after"],
+  "properties": {
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profileUrl", "status"],
+      "properties": {
+        "profileUrl": { "$ref": "#/$defs/profile_url" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "headline": { "type": ["string", "null"], "maxLength": 500 },
+        "location": { "type": ["string", "null"], "maxLength": 300 },
+        "followersCount": { "type": ["integer", "null"], "minimum": 0 },
+        "connectionsCount": { "type": ["integer", "null"], "minimum": 0 },
+        "avatarAvailable": { "type": ["boolean", "null"] },
+        "status": { "enum": ["OK", "BLOCKED", "NO_PROGRESS", "NEEDS_USER", "UNCHANGED"] },
+        "blockedReason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "evidenceRefs": { "$ref": "#/$defs/evidence_refs" }
+      }
+    },
+    "errorCode": {
+      "type": ["string", "null"],
+      "enum": [null, "WRITE_ACTION_FORBIDDEN", "UNKNOWN_OPERATOR", "INVALID_INPUT", "INVALID_PAGE_STATE", "TARGET_NOT_ALLOWED", "TASK_INPUT_UNAVAILABLE", "TASK_MISMATCH", "INVALID_TASK", "NOT_LOGGED_IN", "CAPTCHA_REQUIRED", "RATE_LIMITED", "NO_PROGRESS", "IDENTITY_MISMATCH", "STORAGE_BLOCKED"]
+    },
+    "evidenceRefs": { "$ref": "#/$defs/evidence_refs" },
+    "evidence": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/evidence" } },
+    "before": { "$ref": "#/$defs/snapshot" },
+    "after": { "$ref": "#/$defs/snapshot" }
+  },
+  "$defs": {
+    "profile_url": { "type": "string", "pattern": "^https://www\\.linkedin\\.com/in/[^/]+/$", "maxLength": 500 },
+    "page_url": { "type": "string", "pattern": "^https://www\\.linkedin\\.com/", "maxLength": 500 },
+    "evidence_refs": { "type": "array", "maxItems": 200, "items": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" } },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pageType", "anchorKey", "currentUrl", "targetUrl"],
+      "properties": {
+        "pageType": { "enum": ["AUTHENTICATED", "SEARCH_RESULTS", "PROFILE", "CONTACT_INFO", "ACTIVITY", "COMPANY", "LOCAL_STATE"] },
+        "anchorKey": { "type": "string", "pattern": "^[A-Z][A-Z0-9_.-]+$", "maxLength": 100 },
+        "currentUrl": { "$ref": "#/$defs/page_url" },
+        "targetUrl": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/page_url" }] },
+        "searchForm": { "type": ["object", "null"] }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subjectType", "subjectKey", "fieldPath", "value", "sourceUrl", "pageType", "section", "observedAt", "operatorVersion", "excerpt", "contentHash", "confidence", "status"],
+      "properties": {
+        "subjectType": { "enum": ["PERSON", "COMPANY", "CONTACT", "ACTIVITY"] },
+        "subjectKey": { "$ref": "#/$defs/profile_url" },
+        "fieldPath": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "value": true,
+        "sourceUrl": { "$ref": "#/$defs/profile_url" },
+        "pageType": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "section": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "operatorVersion": { "const": "profile.enter-standard@1" },
+        "excerpt": { "type": ["string", "null"], "maxLength": 500 },
+        "contentHash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "status": { "enum": ["UNKNOWN", "NOT_PUBLIC", "NOT_LOADED", "BLOCKED", "OBSERVED"] }
+      }
+    }
+  }
+}

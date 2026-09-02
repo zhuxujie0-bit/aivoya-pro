@@ -1,0 +1,72 @@
+{
+  "operator_id": "profile.enter-standard@1",
+  "outcome": "success",
+  "given": {
+    "task_targets": ["https://www.linkedin.com/in/fixture-person/"],
+    "page_state": {
+      "pageType": "SEARCH_RESULTS",
+      "anchorKey": "PROFILE_LINK",
+      "currentUrl": "https://www.linkedin.com/search/results/people/",
+      "allowedTargets": ["https://www.linkedin.com/in/fixture-person/"]
+    },
+    "input": { "profileUrl": "https://www.linkedin.com/in/fixture-person/" }
+  },
+  "expect": {
+    "error_code": null,
+    "output": {
+      "result": {
+        "profileUrl": "https://www.linkedin.com/in/fixture-person/",
+        "fullName": "Fixture Person",
+        "avatarAvailable": null,
+        "status": "OK",
+        "evidenceRefs": []
+      },
+      "errorCode": null,
+      "evidenceRefs": [],
+      "evidence": [
+        {
+          "subjectType": "PERSON",
+          "subjectKey": "https://www.linkedin.com/in/fixture-person/",
+          "fieldPath": "identity.fullName",
+          "value": "Fixture Person",
+          "sourceUrl": "https://www.linkedin.com/in/fixture-person/",
+          "pageType": "PERSON_PROFILE",
+          "section": "TOP_CARD",
+          "observedAt": "2026-09-02T02:00:00.000Z",
+          "operatorVersion": "profile.enter-standard@1",
+          "excerpt": "Fixture Person",
+          "contentHash": "1111111111111111111111111111111111111111111111111111111111111111",
+          "confidence": 1,
+          "status": "OBSERVED"
+        },
+        {
+          "subjectType": "PERSON",
+          "subjectKey": "https://www.linkedin.com/in/fixture-person/",
+          "fieldPath": "identity.avatarAvailable",
+          "value": null,
+          "sourceUrl": "https://www.linkedin.com/in/fixture-person/",
+          "pageType": "PERSON_PROFILE",
+          "section": "TOP_CARD",
+          "observedAt": "2026-09-02T02:00:00.000Z",
+          "operatorVersion": "profile.enter-standard@1",
+          "excerpt": null,
+          "contentHash": "2222222222222222222222222222222222222222222222222222222222222222",
+          "confidence": 0,
+          "status": "UNKNOWN"
+        }
+      ],
+      "before": {
+        "pageType": "SEARCH_RESULTS",
+        "anchorKey": "PROFILE_LINK",
+        "currentUrl": "https://www.linkedin.com/search/results/people/",
+        "targetUrl": null
+      },
+      "after": {
+        "pageType": "PROFILE",
+        "anchorKey": "PROFILE_SECTION",
+        "currentUrl": "https://www.linkedin.com/in/fixture-person/",
+        "targetUrl": null
+      }
+    }
+  }
+}

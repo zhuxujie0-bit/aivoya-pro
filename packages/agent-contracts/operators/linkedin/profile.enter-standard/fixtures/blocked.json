@@ -1,0 +1,19 @@
+{
+  "operator_id": "profile.enter-standard@1",
+  "outcome": "blocked",
+  "given": {
+    "task_targets": ["https://www.linkedin.com/in/fixture-person/"],
+    "page_state": {
+      "pageType": "AUTHENTICATED",
+      "anchorKey": "SEARCH_FORM",
+      "currentUrl": "https://www.linkedin.com/feed/",
+      "allowedTargets": ["https://www.linkedin.com/in/fixture-person/"]
+    },
+    "input": { "profileUrl": "https://www.linkedin.com/in/fixture-person/" }
+  },
+  "expect": {
+    "error_code": "INVALID_PAGE_STATE",
+    "actions_performed": [],
+    "output": null
+  }
+}

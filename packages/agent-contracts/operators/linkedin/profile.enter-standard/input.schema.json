@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aivoya.local/agent-contracts/operators/linkedin/profile.enter-standard/input.schema.json",
+  "title": "profile.enter-standard@1 input",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["profileUrl"],
+  "properties": {
+    "profileUrl": {
+      "type": "string",
+      "description": "Canonical LinkedIn profile URL, already present in pageState.allowedTargets.",
+      "pattern": "^https://www\\.linkedin\\.com/in/[^/]+/$",
+      "maxLength": 500
+    }
+  }
+}
