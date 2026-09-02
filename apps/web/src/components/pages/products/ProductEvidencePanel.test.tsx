@@ -229,11 +229,10 @@ describe('ProductEvidencePanel', () => {
     const { container } = render(<ProductEvidencePanel evidence={model} />)
 
     expect(container.textContent).not.toMatch(/人工|复核|核验|PARTIAL_EXTRACTION|NEEDS_REVIEW|VISION_MACHINE_EXTRACTED|imgLayer|a14|wdp|locator|word\/media/u)
-    expect(screen.getAllByText('图片内容')).toHaveLength(2)
+    expect(screen.getAllByText('图片内容')).toHaveLength(3)
     expect(screen.getByText('内容可能不完整')).toBeTruthy()
 
-    await userEvent.click(screen.getByRole('button', { name: '查看全部 3 条' }))
-    expect(screen.getAllByText(/文档内图片/)).toHaveLength(3)
+    expect(screen.getByText('可见产品侧面。')).toBeTruthy()
   })
 
   it('shows unreadable items when the backend lists them, and nothing at all when it does not', () => {
@@ -248,24 +247,31 @@ describe('ProductEvidencePanel', () => {
     expect(container.textContent).not.toMatch(/未能读取|未解析|失败/u)
   })
 
-  it('shows at most two evidence items per type in the overview and all items after expanding', async () => {
+  it('fills the overview by bucket water level and shows all items after expanding', async () => {
     const model: ProductEvidenceViewModel = {
       outcome: 'COMPLETE',
       fileName: '长文档.docx',
       unreadableItems: [],
       blocks: [
-        ...Array.from({ length: 3 }, (_, index) => ({
+        ...Array.from({ length: 4 }, (_, index) => ({
           id: `text-${index}`,
           evidenceType: 'TEXT' as const,
           originalText: `文本第 ${index + 1} 条`,
           source: { fileName: '长文档.docx', pageNumber: index + 1 },
           qualityFlags: [],
         })),
-        ...Array.from({ length: 3 }, (_, index) => ({
+        ...Array.from({ length: 4 }, (_, index) => ({
+          id: `table-${index}`,
+          evidenceType: 'TABLE' as const,
+          originalText: `表格第 ${index + 1} 条`,
+          source: { fileName: '长文档.docx', pageNumber: index + 5 },
+          qualityFlags: [],
+        })),
+        ...Array.from({ length: 4 }, (_, index) => ({
           id: `vision-${index}`,
           evidenceType: 'VISION' as const,
           machineObservation: { state: 'KNOWN' as const, text: `图片第 ${index + 1} 条` },
-          source: { fileName: '长文档.docx', pageNumber: index + 4 },
+          source: { fileName: '长文档.docx', pageNumber: index + 9 },
           qualityFlags: [],
         })),
       ],
@@ -274,19 +280,26 @@ describe('ProductEvidencePanel', () => {
     render(<ProductEvidencePanel evidence={model} />)
 
     const overviewItems = [...document.querySelectorAll<HTMLLIElement>('[data-evidence-item]')]
-    expect(overviewItems).toHaveLength(4)
+    expect(overviewItems).toHaveLength(9)
     expect(screen.getByText('文本第 1 条')).toBeTruthy()
     expect(screen.getByText('文本第 2 条')).toBeTruthy()
-    expect(screen.queryByText('文本第 3 条')).toBeNull()
+    expect(screen.getByText('文本第 3 条')).toBeTruthy()
+    expect(screen.queryByText('文本第 4 条')).toBeNull()
+    expect(screen.getByText('表格第 1 条')).toBeTruthy()
+    expect(screen.getByText('表格第 2 条')).toBeTruthy()
+    expect(screen.getByText('表格第 3 条')).toBeTruthy()
+    expect(screen.queryByText('表格第 4 条')).toBeNull()
     expect(screen.getByText('图片第 1 条')).toBeTruthy()
     expect(screen.getByText('图片第 2 条')).toBeTruthy()
-    expect(screen.queryByText('图片第 3 条')).toBeNull()
-    expect(screen.getByRole('button', { name: '查看全部 6 条' })).toBeTruthy()
-
-    await userEvent.click(screen.getByRole('button', { name: '查看全部 6 条' }))
-    expect(document.querySelectorAll('[data-evidence-item]')).toHaveLength(6)
-    expect(screen.getByText('文本第 3 条')).toBeTruthy()
     expect(screen.getByText('图片第 3 条')).toBeTruthy()
+    expect(screen.queryByText('图片第 4 条')).toBeNull()
+    expect(screen.getByRole('button', { name: '查看全部 12 条' })).toBeTruthy()
+
+    await userEvent.click(screen.getByRole('button', { name: '查看全部 12 条' }))
+    expect(document.querySelectorAll('[data-evidence-item]')).toHaveLength(12)
+    expect(screen.getByText('文本第 4 条')).toBeTruthy()
+    expect(screen.getByText('表格第 4 条')).toBeTruthy()
+    expect(screen.getByText('图片第 4 条')).toBeTruthy()
     expect(screen.getByRole('button', { name: '收起' })).toBeTruthy()
   })
 

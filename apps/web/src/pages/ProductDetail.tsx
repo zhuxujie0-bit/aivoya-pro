@@ -427,6 +427,7 @@ function CanonicalProductDetail({
   const [fileError, setFileError] = useState(error)
   const [removeTarget, setRemoveTarget] = useState<ProductFileView | null>(null)
   const [removing, setRemoving] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const refreshSequence = useRef(0)
   const parsedCount = files.filter((file) => file.status === 'PARSED' || hasSucceededParseJob(file, parseJobs)).length
   const refreshKnowledge = useCallback(async () => {
@@ -595,7 +596,22 @@ function CanonicalProductDetail({
       </section>
       <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card">
         <h2 className="text-h3 text-sand-900">产品资料</h2>
-        <Button variant="outline" size="sm" className="mt-2" onClick={() => void refreshFiles()}><RefreshCw size={13} />刷新状态</Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className="mt-2"
+          disabled={refreshing}
+          onClick={async () => {
+            setRefreshing(true)
+            try {
+              await refreshFiles()
+            } finally {
+              setRefreshing(false)
+            }
+          }}
+        >
+          <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />刷新状态
+        </Button>
         {fileError && <p role="alert" className="mt-2 text-caption text-red-700">{fileError}</p>}
         <ul className="mt-3 space-y-2">
           {files.map((file) => (

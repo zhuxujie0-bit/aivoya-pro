@@ -126,6 +126,31 @@ describe('ProductDetail canonical product evidence', () => {
     expect(await screen.findByRole('heading', { name: '新产品名' })).toBeTruthy()
   })
 
+  it('disables refresh and spins while the file status request is pending', async () => {
+    const user = userEvent.setup()
+    let resolveRefresh: (() => void) | undefined
+
+    render(
+      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+        <Routes>
+          <Route path="/products/:id" element={<ProductDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const refreshButton = await screen.findByRole('button', { name: '刷新状态' })
+    vi.mocked(listProductFiles).mockImplementationOnce(() => new Promise((resolve) => {
+      resolveRefresh = () => resolve({ items: [], nextCursor: null })
+    }))
+    await user.click(refreshButton)
+    expect(refreshButton.disabled).toBe(true)
+    expect(refreshButton.querySelector('svg')?.classList.contains('animate-spin')).toBe(true)
+
+    resolveRefresh?.()
+    await waitFor(() => expect(refreshButton.disabled).toBe(false))
+    expect(refreshButton.querySelector('svg')?.classList.contains('animate-spin')).toBe(false)
+  })
+
   it('archives the canonical product and returns to the product list', async () => {
     const user = userEvent.setup()
     render(

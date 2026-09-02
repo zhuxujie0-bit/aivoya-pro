@@ -64,12 +64,14 @@ type OverviewEntry =
 
 /**
  * 概览条目：同一图片资产（assetKey 相同）的缩略图/图中文字/视觉观察合成一张组合卡，
- * 其余 TEXT/TABLE 保持每类型最多 2 条；组合卡最多 3 张。整体沿用页序。
+ * 再按图片、TEXT、TABLE 三个桶做 max-min 水位填充，最多展示 9 格。整体沿用页序。
  */
 function overviewEntries(blocks: readonly ProductEvidenceBlock[]): readonly OverviewEntry[] {
+  const TARGET = 9
   const groups = new Map<string, { order: number; blocks: ProductEvidenceBlock[] }>()
-  const singles: OverviewEntry[] = []
-  const counts: Partial<Record<ProductEvidenceBlock['evidenceType'], number>> = {}
+  const imageSingles: OverviewEntry[] = []
+  const textEntries: OverviewEntry[] = []
+  const tableEntries: OverviewEntry[] = []
   blocks.forEach((block, order) => {
     if (block.assetKey) {
       const group = groups.get(block.assetKey)
@@ -77,16 +79,31 @@ function overviewEntries(blocks: readonly ProductEvidenceBlock[]): readonly Over
       else groups.set(block.assetKey, { order, blocks: [block] })
       return
     }
-    const count = counts[block.evidenceType] ?? 0
-    if (count >= 2) return
-    counts[block.evidenceType] = count + 1
-    singles.push({ kind: 'block', order, block })
+    const entry = { kind: 'block' as const, order, block }
+    if (block.evidenceType === 'TEXT') textEntries.push(entry)
+    else if (block.evidenceType === 'TABLE') tableEntries.push(entry)
+    else imageSingles.push(entry)
   })
   const assetEntries: OverviewEntry[] = [...groups.entries()]
     .filter(([, group]) => group.blocks.some((block) => block.previewUrl || blockText(block)))
-    .slice(0, 3)
     .map(([key, group]) => ({ kind: 'assetGroup', order: group.order, key, blocks: group.blocks }))
-  return [...assetEntries, ...singles].sort((left, right) => left.order - right.order)
+  const buckets = [
+    [...assetEntries, ...imageSingles].sort((left, right) => left.order - right.order),
+    textEntries,
+    tableEntries,
+  ]
+  const totalEntries = buckets.reduce((total, bucket) => total + bucket.length, 0)
+  const selected: OverviewEntry[] = []
+
+  for (let cap = 1; selected.length < TARGET && selected.length < totalEntries; cap += 1) {
+    for (const bucket of buckets) {
+      if (selected.length >= TARGET) break
+      const entry = bucket[cap - 1]
+      if (entry) selected.push(entry)
+    }
+  }
+
+  return selected.sort((left, right) => left.order - right.order)
 }
 
 function evidenceTypeSummary(blocks: readonly ProductEvidenceBlock[]): string {
@@ -148,7 +165,7 @@ function EvidenceOverviewItem({ block, onZoom }: { block: ProductEvidenceBlock; 
     .filter((label): label is string => label !== undefined)
 
   return (
-    <li data-evidence-item className="flex h-48 min-h-0 flex-col overflow-hidden rounded-lg border border-sand-200 bg-white p-4 shadow-card">
+    <li data-evidence-item className="flex h-56 min-h-0 flex-col overflow-hidden rounded-lg border border-sand-200 bg-white p-4 shadow-card">
       <div className="flex shrink-0 items-center gap-2">
         <span className="flex h-7 w-7 items-center justify-center rounded-md bg-pine-50 text-pine-700">
           <Icon size={15} />
@@ -186,7 +203,7 @@ function EvidenceAssetGroupCard({ blocks, onZoom }: { blocks: readonly ProductEv
   const visionText = blocks.filter((b) => b.evidenceType === 'VISION').map(blockText).find((t) => t)
 
   return (
-    <li data-evidence-item className="flex h-48 min-h-0 flex-col overflow-hidden rounded-lg border border-sand-200 bg-white p-4 shadow-card">
+    <li data-evidence-item className="flex h-56 min-h-0 flex-col overflow-hidden rounded-lg border border-sand-200 bg-white p-4 shadow-card">
       <div className="flex shrink-0 items-center gap-2">
         <span className="flex h-7 w-7 items-center justify-center rounded-md bg-pine-50 text-pine-700">
           <ImageIcon size={15} />
@@ -197,7 +214,7 @@ function EvidenceAssetGroupCard({ blocks, onZoom }: { blocks: readonly ProductEv
         )}
       </div>
       {previewUrl && (
-        <div className="mt-2 h-20 shrink-0 overflow-hidden">
+        <div className="mt-2 min-h-0 flex-[3] overflow-hidden">
           <EvidenceAssetPreview
             src={previewUrl}
             alt={`资料图片：${formatProductEvidenceSource(source)}`}
