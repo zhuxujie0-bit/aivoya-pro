@@ -47,4 +47,4 @@ Fix Round1 进一步将可见性检查扩展到任意祖先的 `hidden`、`aria-
 
 ## Commit
 
-Fix Round1 待提交：`fix(linkedin-board): harden contact activity boundaries`（基于 `715a6a00`，未 push）。
+`11f5fd11` — `fix(linkedin-board): harden contact activity boundaries`（已提交，未 push；基于 `715a6a00`）。
