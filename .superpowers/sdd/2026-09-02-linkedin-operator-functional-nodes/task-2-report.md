@@ -50,3 +50,17 @@ git diff --check
 ## Commit
 
 `feat(linkedin-board): add evidence backed profile operators`
+
+## Fix Round 1
+
+基于 `9cc58eb4` 先补 native 真执行、raw URL 身份、section 后置校验、top 重复字段、缺日期三态、长摘录和 malformed registry fields 回归；首次运行 profile focused 为 9 pass / 7 fail，失败均对应上述未实现行为。
+
+修复内容：
+
+- 固定 `PROFILE_READ_SCRIPT` 返回有上限的 top 与 about/experience/education/skills 结构化快照，带 section/entry overflow，绝不返回 HTML 或 CDN URL；native snapshot 与 DOM 使用同一 snapshot/evidence builder。
+- expand 通过单一表达式 `(${PROFILE_EXPAND_SCRIPT})(${JSON.stringify(section)})` 执行，并验证唯一 section/button；不向 Electron 传函数参数。
+- native top/section 每次验证 raw URL canonical target；redirect、缺 URL、错误页面身份均 BLOCKED。
+- 日期只有明确 Present/至今/目前/当前才 `isCurrent:true`；明确结束日期才 `false`；缺日期/歧义省略字段并生成 UNKNOWN evidence。重复非关键 top 字段转 UNKNOWN，姓名歧义 BLOCKED。
+- evidence excerpt 统一 prefix 截断到 500 字；registry profile fields 按 section、entry key、字段类型、必填 provenance、dense array 与 evidence closure 校验。
+
+Fix Round 1 focused：profile 17/17，profile + Task1/registry/native 59/59；native fake webContents 在 JSDOM 执行固定 reader/expand expression。workspace renderer 15/15 + local-board Node 239/239；build、typecheck、node check、diff check 通过。

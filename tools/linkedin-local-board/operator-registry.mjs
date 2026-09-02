@@ -226,13 +226,47 @@ function validateProfileFieldPayload(value, path = 'fields', depth = 0) {
   }
 }
 
-function validateProfileSectionOutput(value) {
+function validateProfileSectionOutput(value, context = {}) {
   const section = value.result.section;
   const fields = value.result.fields;
   validateProfileFieldPayload(fields);
   const allowed = section === 'about' ? new Set(['about']) : section === 'experience' ? new Set(['currentRoles', 'experiences']) : section === 'education' ? new Set(['education']) : new Set(['skills']);
   if (!isPlainObject(fields) || Object.keys(fields).some((key) => !allowed.has(key))) fail('INVALID_OUTPUT', `${section} fields 键不受支持`);
-  for (const item of [...(value.evidence ?? []), ...(value.result.evidence ?? [])]) validateEvidence(item);
+  const roleKeys = new Set(['title', 'companyName', 'location', 'startDate', 'endDate', 'isCurrent', 'description', 'observedAt', 'sourceUrl']);
+  const educationKeys = new Set(['schoolName', 'degree', 'fieldOfStudy', 'startDate', 'endDate', 'description', 'observedAt', 'sourceUrl']);
+  const skillKeys = new Set(['name', 'endorsementsCount', 'observedAt', 'sourceUrl']);
+  const checkEntries = (key, keys, types = {}, required = []) => {
+    if (fields[key] === undefined) return;
+    if (!Array.isArray(fields[key])) fail('INVALID_OUTPUT', `${section}.${key} 必须是数组`);
+    assertDenseArray(fields[key], `${section}.${key}`, 'INVALID_OUTPUT');
+    fields[key].forEach((item, index) => {
+      if (!isPlainObject(item) || Object.keys(item).some((name) => !keys.has(name)) || required.some((name) => !Object.hasOwn(item, name))) fail('INVALID_OUTPUT', `${section}.${key}[${index}] 键或必填字段无效`);
+      for (const [name, type] of Object.entries(types)) if (item[name] !== undefined && item[name] !== null && typeof item[name] !== type) fail('INVALID_OUTPUT', `${section}.${key}[${index}].${name} 类型无效`);
+      if (key === 'skills' && item.endorsementsCount !== undefined && (!Number.isSafeInteger(item.endorsementsCount) || item.endorsementsCount < 0)) fail('INVALID_OUTPUT', `${section}.skills[${index}].endorsementsCount 数值无效`);
+      if (key === 'currentRoles' && item.isCurrent !== true) fail('INVALID_OUTPUT', 'currentRoles 必须是明确当前任职');
+    });
+  };
+  if (fields.about !== undefined && typeof fields.about !== 'string') fail('INVALID_OUTPUT', 'about 必须是字符串');
+  checkEntries('currentRoles', roleKeys, { title: 'string', companyName: 'string', location: 'string', startDate: 'string', endDate: 'string', isCurrent: 'boolean', description: 'string', observedAt: 'string', sourceUrl: 'string' }, ['observedAt', 'sourceUrl', 'isCurrent']);
+  checkEntries('experiences', roleKeys, { title: 'string', companyName: 'string', location: 'string', startDate: 'string', endDate: 'string', isCurrent: 'boolean', description: 'string', observedAt: 'string', sourceUrl: 'string' }, ['observedAt', 'sourceUrl']);
+  checkEntries('education', educationKeys, { schoolName: 'string', degree: 'string', fieldOfStudy: 'string', startDate: 'string', endDate: 'string', description: 'string', observedAt: 'string', sourceUrl: 'string' }, ['observedAt', 'sourceUrl']);
+  checkEntries('skills', skillKeys, { name: 'string', endorsementsCount: 'number', observedAt: 'string', sourceUrl: 'string' }, ['observedAt', 'sourceUrl']);
+  const evidence = [...(value.evidence ?? []), ...(value.result.evidence ?? [])];
+  for (const item of evidence) validateEvidence(item);
+  for (const key of ['currentRoles', 'experiences', 'education', 'skills']) for (const item of fields[key] ?? []) if (item.sourceUrl) validateOutputUrl('profileUrl', item.sourceUrl, context);
+  const observedPaths = [];
+  if (fields.about) observedPaths.push('about');
+  for (const key of ['currentRoles', 'experiences', 'education', 'skills']) for (const [index, item] of (fields[key] ?? []).entries()) for (const name of Object.keys(item)) if (name !== 'observedAt' && name !== 'sourceUrl' && item[name] !== null && item[name] !== undefined) observedPaths.push(`${key}[${index}].${name}`);
+  const evidencePaths = new Set(evidence.map((item) => item.fieldPath));
+  if (observedPaths.some((path) => !evidencePaths.has(path))) fail('INVALID_OUTPUT', 'observed 字段缺少对应 evidence');
+  return value;
+}
+
+function validateProfileTopOutput(value) {
+  for (const item of value.evidence ?? []) validateEvidence(item);
+  const present = ['fullName', 'headline', 'location', 'followersCount', 'connectionsCount', 'avatarAvailable'].filter((key) => value.result[key] !== undefined && value.result[key] !== null);
+  const paths = new Set((value.evidence ?? []).map((item) => item.fieldPath));
+  if (present.some((key) => !paths.has(`identity.${key}`))) fail('INVALID_OUTPUT', 'top observed 字段缺少对应 evidence');
   return value;
 }
 
@@ -420,7 +454,7 @@ function outputSchemaFor(id, anchor, allowedPageTypes) {
   const postValidate = id === 'results.read@1' ? (value) => {
     if (value.before.pageType !== 'SEARCH_RESULTS' || value.after.pageType !== 'SEARCH_RESULTS' || value.before.currentUrl !== value.after.currentUrl) fail('INVALID_OUTPUT', 'discoveredCandidates 必须来自同一 SEARCH_RESULTS 页面');
     for (const candidate of value.result.discoveredCandidates) if (candidate.sourceUrl !== value.before.currentUrl) fail('INVALID_OUTPUT', '候选来源 URL 与前置搜索页面不一致');
-  } : id === 'profile.read-section@1' ? validateProfileSectionOutput : null;
+  } : id === 'profile.read-section@1' ? validateProfileSectionOutput : id === 'profile.enter-standard@1' ? validateProfileTopOutput : null;
   return executableOutputSchema(`operator-output:${id}`, topSpec, postValidate);
 }
 

@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom';
 import { createTaskPlan } from '../collector-v3-contract.mjs';
 import { OPERATOR_REGISTRY } from '../operator-registry.mjs';
 import { createNativePageDriver } from '../native-page-driver.mjs';
+import { getOperatorDefinition } from '../operator-registry.mjs';
 
 import {
   parseProfileTop,
@@ -23,7 +24,7 @@ const FIXTURE = join(import.meta.dirname, 'fixtures/dom/profile-sections.html');
 
 async function fixtureContext(t, overrides = {}) {
   const html = await readFile(FIXTURE, 'utf8');
-  const dom = new JSDOM(html, { url: PROFILE_URL });
+  const dom = new JSDOM(html, { url: PROFILE_URL, runScripts: 'outside-only' });
   t.after(() => dom.window.close());
   return { document: dom.window.document, window: dom.window, url: PROFILE_URL, now: () => NOW, task: { taskId: 'profile-task' }, ...overrides };
 }
@@ -131,16 +132,116 @@ test('enterStandardProfile navigates only to the task canonical URL and blocks a
   assert.equal(result.profile.profileUrl, PROFILE_URL);
 });
 
-test('native driver dispatches profile enter through the fixed executor and returns top evidence', async () => {
+test('native driver dispatches profile enter through the fixed executor and returns top evidence', async (t) => {
+  const page = await fixtureContext(t);
   const plan = createTaskPlan({ taskId: 'native-profile-task', search: { keyword: 'automation', title: '', location: '' }, scope: ['PERSON_BASIC'], targetCount: 1 }, { now: NOW });
   const task = { ...plan, status: 'RUNNING', phase: 'PROFILE_ENTRY', currentContact: { profileUrl: PROFILE_URL }, counts: { target: 1, discovered: 0, completed: 0, failed: 0, blocked: 0 }, safeNextStep: 'PROFILE' };
   const session = {};
   const calls = [];
-  const webContents = { session, getURL: () => PROFILE_URL, async executeJavaScript(script) { calls.push(script); if (script.includes('mainCount')) return { url: PROFILE_URL, mainCount: 1, fullName: 'Alex Chen', headline: 'VP Sales', location: 'Shenzhen', followers: '1,204 followers', connections: '500+ connections', avatarAvailable: true }; return { url: PROFILE_URL, title: 'Alex Chen', text: 'Alex Chen', pageType: 'PROFILE', resultsListCount: 0, resultKeys: [], cards: [], searchForm: null, nextPage: { count: 0, enabled: 0 }, noResults: false }; } };
+  const webContents = { session, getURL: () => PROFILE_URL, async executeJavaScript(script) { calls.push(script); if (script.includes('mainCount')) return page.window.eval(script); return { url: PROFILE_URL, title: 'Alex Chen', text: 'Alex Chen', pageType: 'PROFILE', resultsListCount: 0, resultKeys: [], cards: [], searchForm: null, nextPage: { count: 0, enabled: 0 }, noResults: false }; } };
   const driver = createNativePageDriver({ webContents, viewId: 'profile-view', sessionPartition: 'persist:profile', expectedSession: session, registry: OPERATOR_REGISTRY, taskStore: { async readTask() { return task; } }, eventStore: { async append(_taskId, event) { return { eventId: `event-${event.type}` }; } } });
   const output = await driver.execute({ operatorId: 'profile.enter-standard@1', taskId: task.taskId, epoch: task.epoch, planHash: task.planHash, pageType: 'PROFILE', anchorKey: 'PROFILE_LINK', input: { profileUrl: PROFILE_URL } });
   assert.equal(output.result.profileUrl, PROFILE_URL);
   assert.equal(output.result.fullName, 'Alex Chen');
   assert.equal(output.after.currentUrl, PROFILE_URL);
   assert.equal(calls.some((script) => script.includes('document.documentElement.outerHTML')), false);
+});
+
+test('native section reader evaluates the fixed snapshot in JSDOM and preserves current roles plus field evidence', async (t) => {
+  const page = await fixtureContext(t);
+  const ctx = {
+    ...page,
+    document: undefined,
+    task: { taskId: 'profile-task', currentContact: { profileUrl: PROFILE_URL }, plan: { scope: ['EXPERIENCE'] } },
+    input: { section: 'experience' },
+    webContents: { getURL: () => PROFILE_URL, async executeJavaScript(script) { return page.window.eval(script); } },
+  };
+  const result = await readProfileSection(ctx);
+  assert.equal(result.status, 'OK');
+  assert.equal(result.fields.currentRoles.length, 2);
+  assert.ok(result.evidence.some((item) => item.fieldPath === 'currentRoles[1].isCurrent' && item.value === true));
+  assert.ok(result.evidence.every((item) => item.sourceUrl === PROFILE_URL));
+});
+
+test('fixed native profile reader returns bounded top and structured section entries when evaluated in JSDOM', async (t) => {
+  const ctx = await fixtureContext(t);
+  const { PROFILE_READ_SCRIPT } = await import('../profile-page-parser-v3.mjs');
+  const raw = ctx.window.eval(PROFILE_READ_SCRIPT);
+  assert.equal(raw.mainCount, 1);
+  assert.equal(raw.url, PROFILE_URL);
+  assert.equal(raw.sections.about.text, 'Helping manufacturers build reliable export sales teams.');
+  assert.equal(raw.sections.experience.entries.length, 3);
+  assert.equal(raw.sections.experience.entries[0].title, 'VP Sales');
+  assert.equal(raw.sections.education.entries[0].schoolName, 'Zhejiang University');
+  assert.equal(raw.sections.skills.entries[0].name, 'Export Sales');
+  assert.equal(Object.hasOwn(raw, 'html'), false);
+});
+
+test('native expand executes one fixed expression with a serialized section, never Electron function arguments', async (t) => {
+  const calls = [];
+  const ctx = await fixtureContext(t, {
+    webContents: { getURL: () => PROFILE_URL, async executeJavaScript(...args) { calls.push(args); return ctx.window.eval(args[0]); } },
+    task: { taskId: 'profile-task', currentContact: { profileUrl: PROFILE_URL }, plan: { scope: ['EXPERIENCE'] } },
+    input: { section: 'experience' },
+  });
+  const result = await openProfileSection({ ...ctx, document: undefined });
+  assert.equal(result.status, 'OK');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].length, 1);
+  assert.match(calls[0][0], /\("experience"\)\s*$/u);
+});
+
+test('native top and section readers block when structured raw URL is absent or redirected from the task target', async (t) => {
+  const ctx = await fixtureContext(t, {
+    readProfile: async () => ({ mainCount: 1, fullName: 'Alex Chen', url: 'https://www.linkedin.com/in/other-person/' }),
+    expectedProfileUrl: PROFILE_URL,
+    input: { profileUrl: PROFILE_URL },
+    task: { taskId: 'profile-task', currentContact: { profileUrl: PROFILE_URL }, plan: { scope: ['EXPERIENCE'] } },
+  });
+  const top = await enterStandardProfile({ ...ctx, document: undefined });
+  assert.equal(top.status, 'BLOCKED');
+  assert.equal(top.blockedReason, 'IDENTITY_MISMATCH');
+  const section = await readProfileSection({ ...ctx, document: undefined, input: { section: 'experience' } });
+  assert.equal(section.status, 'BLOCKED');
+  assert.equal(section.blockedReason, 'IDENTITY_MISMATCH');
+  const absent = await enterStandardProfile({ ...ctx, document: undefined, readProfile: async () => ({ mainCount: 1, fullName: 'Alex Chen' }) });
+  assert.equal(absent.status, 'BLOCKED');
+  assert.equal(absent.blockedReason, 'IDENTITY_MISMATCH');
+});
+
+test('missing experience dates stay tri-state and produce UNKNOWN evidence instead of isCurrent false', async (t) => {
+  const ctx = await fixtureContext(t);
+  const role = ctx.document.querySelectorAll('[data-role]')[1];
+  role.querySelector('[data-field="dates"]').remove();
+  const result = parseProfileSection(ctx.document, 'experience', PROFILE_URL, { observedAt: NOW });
+  const missing = result.fields.experiences[1];
+  assert.equal(Object.hasOwn(missing, 'isCurrent'), false);
+  assert.equal(result.evidence.find((item) => item.fieldPath === 'experiences[1].isCurrent').status, 'UNKNOWN');
+  assert.equal(result.fields.currentRoles.length, 2);
+});
+
+test('duplicate non-critical top fields become UNKNOWN evidence instead of silently selecting the first', async (t) => {
+  const ctx = await fixtureContext(t);
+  ctx.document.querySelector('[data-field="headline"]').insertAdjacentHTML('afterend', '<div data-field="headline">Duplicate</div>');
+  const result = parseProfileTop(ctx.document, PROFILE_URL, { expectedName: 'Alex Chen', observedAt: NOW });
+  assert.equal(result.status, 'OK');
+  assert.equal(result.profile.headline, null);
+  assert.equal(result.evidence.find((item) => item.fieldPath === 'identity.headline').status, 'UNKNOWN');
+});
+
+test('long descriptions preserve bounded field text and truncate evidence excerpts without throwing', async (t) => {
+  const ctx = await fixtureContext(t);
+  ctx.document.querySelector('[data-field="description"]').textContent = 'x'.repeat(5_000);
+  const result = parseProfileSection(ctx.document, 'experience', PROFILE_URL, { observedAt: NOW });
+  const item = result.evidence.find((entry) => entry.fieldPath === 'experiences[0].description');
+  assert.equal(result.status, 'OK');
+  assert.equal(item.status, 'OBSERVED');
+  assert.equal(item.excerpt.length, 500);
+});
+
+test('profile section output schema rejects malformed typed fields even when nested values look serializable', () => {
+  const definition = getOperatorDefinition('profile.read-section@1');
+  const snapshot = { pageType: 'PROFILE', anchorKey: 'PROFILE_SECTION', currentUrl: PROFILE_URL, targetUrl: null };
+  const output = { result: { section: 'experience', fields: { currentRoles: [], experiences: [true] }, evidence: [] }, errorCode: null, evidenceRefs: [], before: snapshot, after: snapshot };
+  assert.throws(() => definition.outputSchema.validate(output, { task: { currentContact: { profileUrl: PROFILE_URL } }, pageState: { currentUrl: PROFILE_URL, allowedTargets: [PROFILE_URL] } }), /类型|experience|字段|object|对象/iu);
 });

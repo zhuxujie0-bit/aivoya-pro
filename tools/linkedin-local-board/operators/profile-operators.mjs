@@ -1,6 +1,6 @@
 import { canonicalizeLinkedInProfileUrl } from '../collection-contract.mjs';
-import { readPageData, operatorResult, withOperatorEvents, waitForNavigation, canonicalPageUrl } from './page-operators.mjs';
-import { PROFILE_READ_SCRIPT, PROFILE_EXPAND_SCRIPT, SECTIONS, SECTION_SCOPE, parseProfileTop, parseProfileSection } from '../profile-page-parser-v3.mjs';
+import { operatorResult, withOperatorEvents, waitForNavigation, canonicalPageUrl } from './page-operators.mjs';
+import { PROFILE_READ_SCRIPT, PROFILE_EXPAND_SCRIPT, SECTIONS, SECTION_SCOPE, parseProfileTop, parseProfileSection, parseProfileTopSnapshot, parseProfileSectionSnapshot } from '../profile-page-parser-v3.mjs';
 
 const SECTION_BUTTONS = '[data-expand-section], button[aria-expanded="false"], [role="button"][aria-expanded="false"]';
 
@@ -27,10 +27,8 @@ async function readProfileRaw(ctx) {
 }
 function parseTopRaw(raw, target, ctx) {
   if (raw?.document) return parseProfileTop(raw.document, target, { expectedName: ctx.expectedName ?? ctx.task?.currentContact?.fullName, observedAt: observedAt(ctx) });
-  if (raw?.mainCount !== 1 || !raw?.fullName || (ctx.expectedName && raw.fullName !== ctx.expectedName)) return failResult('IDENTITY_MISMATCH');
-  return { status: 'OK', profile: { profileUrl: target, fullName: raw.fullName, headline: raw.headline ?? null, location: raw.location ?? null, followersCount: count(raw.followers), connectionsCount: count(raw.connections), avatarAvailable: raw.avatarAvailable === true }, fields: {}, evidence: [], observations: ['PROFILE_IDENTITY_CONFIRMED'], evidenceRefs: [], blockedReason: null };
+  return parseProfileTopSnapshot(raw, target, { expectedName: ctx.expectedName ?? ctx.task?.currentContact?.fullName, observedAt: observedAt(ctx) });
 }
-function count(value) { const match = String(value ?? '').replaceAll(',', '').match(/\d+/u); return match ? Number(match[0]) : null; }
 async function readTop(ctx, target) {
   const raw = await readProfileRaw(ctx);
   return parseTopRaw(raw, target, ctx);
@@ -72,7 +70,7 @@ export async function openProfileSection(ctx = {}, sectionArg) {
     const root = main?.[0] ?? null;
     if (!root) {
       if (!ctx.webContents?.executeJavaScript) return failResult('PAGE_UNAVAILABLE');
-      const raw = await ctx.webContents.executeJavaScript(PROFILE_EXPAND_SCRIPT, section);
+      const raw = await ctx.webContents.executeJavaScript(`(${PROFILE_EXPAND_SCRIPT})(${JSON.stringify(section)})`);
       if (!raw?.ok) return failResult(raw?.reason ?? 'SECTION_NOT_LOADED');
       return operatorResult({ status: 'OK', page: pageForProfile(target), observations: [raw.expanded ? 'SECTION_EXPANDED' : 'SECTION_ALREADY_LOADED'], evidenceRefs: [], blockedReason: null, section });
     }
@@ -94,7 +92,7 @@ export async function readProfileSection(ctx = {}, sectionArg) {
     const raw = await readProfileRaw(ctx);
     const parsed = raw?.document
       ? parseProfileSection(raw.document, section, target, { observedAt: observedAt(ctx) })
-      : { status: 'OK', fields: {}, evidence: [], observations: ['SECTION_READ'], evidenceRefs: [], blockedReason: null };
+      : parseProfileSectionSnapshot(raw, section, target, { observedAt: observedAt(ctx) });
     return operatorResult({ ...parsed, page: pageForProfile(target), section, blockedReason: parsed.blockedReason ?? null });
   });
 }

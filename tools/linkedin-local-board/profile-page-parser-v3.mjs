@@ -11,18 +11,56 @@ export const PROFILE_PAGE_SCRIPT_VERSION = 'linkedin-local-board.profile@3';
 // This is a fixed, bounded reader. It returns structured values only; no caller
 // supplied selector, script, URL or HTML is ever interpolated into it.
 export const PROFILE_READ_SCRIPT = `(() => {
+  const MAX_TEXT = 5000;
+  const MAX_ENTRIES = 200;
   const mains = [...document.querySelectorAll('main')];
   const main = mains.length === 1 ? mains[0] : null;
-  const clean = (value, max = 500) => String(value || '').replace(/\\s+/gu, ' ').trim().slice(0, max) || null;
+  const clean = (value, max = 500) => String(value ?? '').replace(/\\s+/gu, ' ').trim().slice(0, max) || null;
   const nodes = (selector, root = main) => root ? [...root.querySelectorAll(selector)].filter((node) => !node.closest('${EXCLUDED}')) : [];
-  const one = (selector, root = main) => { const found = nodes(selector, root); return found.length === 1 ? found[0] : null; };
-  const field = (name, root = main) => clean(one('[data-field="' + name + '"]', root)?.textContent, 500);
-  const sections = {};
-  for (const name of ${JSON.stringify(SECTIONS)}) {
+  const unique = (selector, root = main) => { const found = nodes(selector, root); return { node: found.length === 1 ? found[0] : null, ambiguous: found.length > 1 }; };
+  const value = (name, max = 500, root = main) => { const found = unique('[data-field="' + name + '"]', root); return { value: clean(found.node?.textContent, max), ambiguous: found.ambiguous }; };
+  const entryValue = (entry, name, max = 500) => value(name, max, entry);
+  const section = (name) => {
     const found = nodes('[data-section="' + name + '"],#' + name);
-    sections[name] = found.length === 1 ? { state: found[0].getAttribute('data-section-state'), text: clean(found[0].textContent, 12000) } : null;
-  }
-  return { url: location.href, mainCount: mains.length, fullName: clean(one('h1,[data-field="fullName"]')?.textContent, 200), headline: field('headline'), location: field('location'), followers: field('followers'), connections: field('connections'), avatarAvailable: Boolean(one('[data-avatar],img[alt]')), sections };
+    if (found.length !== 1) return { count: found.length, state: null, text: null, textOverflow: false, entries: [], entriesOverflow: false };
+    const node = found[0];
+    const state = node.getAttribute('data-section-state');
+    const content = unique('[data-section-content]', node);
+    const textValue = clean(content.node?.textContent, MAX_TEXT);
+    const rawContent = content.node?.textContent ?? '';
+    const roleNodes = name === 'experience' ? nodes('[data-role],li', node) : [];
+    const educationNodes = name === 'education' ? nodes('[data-education],li', node) : [];
+    const skillNodes = name === 'skills' ? nodes('[data-skill],li', node) : [];
+    const entries = name === 'experience' ? roleNodes.slice(0, MAX_ENTRIES).map((entry) => ({
+      title: entryValue(entry, 'title', 300).value,
+      companyName: entryValue(entry, 'companyName', 300).value,
+      location: entryValue(entry, 'location', 300).value,
+      dates: entryValue(entry, 'dates', 200).value,
+      description: entryValue(entry, 'description', MAX_TEXT).value,
+    })) : name === 'education' ? educationNodes.slice(0, MAX_ENTRIES).map((entry) => ({
+      schoolName: entryValue(entry, 'schoolName', 300).value,
+      degree: entryValue(entry, 'degree', 300).value,
+      fieldOfStudy: entryValue(entry, 'fieldOfStudy', 300).value,
+      dates: entryValue(entry, 'dates', 200).value,
+      description: entryValue(entry, 'description', MAX_TEXT).value,
+    })) : skillNodes.slice(0, MAX_ENTRIES).map((entry) => ({ name: entryValue(entry, 'name', 300).value, endorsementsCount: entryValue(entry, 'endorsementsCount', 100).value }));
+    return { count: 1, state, text: textValue, textOverflow: rawContent.length > MAX_TEXT, entries, entriesOverflow: roleNodes.length > MAX_ENTRIES || educationNodes.length > MAX_ENTRIES || skillNodes.length > MAX_ENTRIES };
+  };
+  const topRoots = nodes('[data-top-card],section[aria-label*="top card" i]');
+  const topRoot = topRoots.length === 1 ? topRoots[0] : main;
+  const name = unique('h1,[data-field="fullName"],[data-top-card] h2,section:first-of-type h2', topRoot);
+  const headline = value('headline', 500, topRoot);
+  const locationField = value('location', 300, topRoot);
+  const followers = value('followers', 100, topRoot);
+  const connections = value('connections', 100, topRoot);
+  const avatar = unique('[data-avatar],img[alt]', topRoot);
+  return {
+    url: globalThis.location?.href ?? null, mainCount: mains.length,
+    fullName: clean(name.node?.textContent, 200), headline: headline.value, location: locationField.value,
+    followers: followers.value, connections: connections.value, avatarAvailable: avatar.node ? true : null,
+    topAmbiguous: [name.ambiguous ? 'fullName' : null, headline.ambiguous ? 'headline' : null, locationField.ambiguous ? 'location' : null, followers.ambiguous ? 'followers' : null, connections.ambiguous ? 'connections' : null, avatar.ambiguous ? 'avatar' : null].filter(Boolean),
+    sections: { about: section('about'), experience: section('experience'), education: section('education'), skills: section('skills') },
+  };
 })()`;
 export const PROFILE_EXPAND_SCRIPT = `(section) => {
   const allowed = new Set(${JSON.stringify(SECTIONS)});
@@ -39,6 +77,7 @@ export const PROFILE_EXPAND_SCRIPT = `(section) => {
 
 function blocked(reason, observations = []) { return { status: 'BLOCKED', profile: null, fields: {}, evidence: [], observations: [...observations, reason], evidenceRefs: [], blockedReason: reason }; }
 function compact(value, max = 500) { return String(value ?? '').replaceAll(/\s+/gu, ' ').trim().slice(0, max); }
+function excerptText(value) { return compact(value, 500); }
 function canonicalUrl(value) { try { return canonicalizeLinkedInProfileUrl(value); } catch { return null; } }
 function pageMain(document) {
   const mains = [...(document?.querySelectorAll?.('main') ?? [])];
@@ -79,13 +118,19 @@ function parseCount(value) {
   const match = String(value).replaceAll(',', '').match(/\d+/u);
   return match ? Number(match[0]) : null;
 }
+function topRoot(main) {
+  const roots = [...main.querySelectorAll('[data-top-card],section[aria-label*="top card" i]')].filter((node) => !node.closest(EXCLUDED));
+  return roots.length === 1 ? roots[0] : main;
+}
 function topNode(main, selector) {
-  const nodes = [...main.querySelectorAll(selector)].filter((node) => !node.closest(EXCLUDED));
-  return nodes.length === 1 ? nodes[0] : nodes[0] ?? null;
+  const root = topRoot(main);
+  const nodes = [...root.querySelectorAll(selector)].filter((node) => !node.closest(EXCLUDED));
+  return nodes.length === 1 ? nodes[0] : null;
 }
 function topField(main, name, selectors = []) {
-  const explicit = topNode(main, `[data-field="${name}"]`);
-  if (explicit) return explicit;
+  const root = topRoot(main);
+  const explicitNodes = [...root.querySelectorAll(`[data-field="${name}"]`)].filter((node) => !node.closest(EXCLUDED));
+  if (explicitNodes.length > 0) return explicitNodes.length === 1 ? explicitNodes[0] : null;
   for (const selector of selectors) { const node = topNode(main, selector); if (node) return node; }
   return null;
 }
@@ -113,7 +158,7 @@ export function parseProfileTop(document, pageUrl, options = {}) {
     location: visibleText(topField(main, 'location', ['.text-body-small']), 300),
     followersCount: parseCount(visibleText(topField(main, 'followers'), 100)),
     connectionsCount: parseCount(visibleText(topField(main, 'connections'), 100)),
-    avatarAvailable: Boolean(topField(main, 'avatar', ['[data-avatar]', 'img[alt]'])),
+    avatarAvailable: (() => { const node = topField(main, 'avatar', ['[data-avatar]', 'img[alt]']); return node ? true : null; })(),
   };
   const paths = ['fullName', 'headline', 'location', 'followersCount', 'connectionsCount', 'avatarAvailable'];
   const evidenceItems = paths.map((path) => {
@@ -126,15 +171,48 @@ export function parseProfileTop(document, pageUrl, options = {}) {
   return { status: 'OK', profile: { profileUrl, ...fields }, fields, evidence: evidenceItems, observations: ['PROFILE_IDENTITY_CONFIRMED'], evidenceRefs: [], blockedReason: null };
 }
 
+function snapshotTarget(raw, target) {
+  const actual = canonicalUrl(raw?.url);
+  return actual && actual === target ? target : null;
+}
+function snapshotEvidence(profileUrl, fieldPath, value, section, observedAt, status = 'OBSERVED') {
+  const excerpt = value === null || value === undefined ? null : typeof value === 'string' ? excerptText(value) : String(value);
+  return status === 'OBSERVED' && value !== null && value !== undefined && excerpt
+    ? evidence({ profileUrl, fieldPath, value, excerpt, section, observedAt, operatorVersion: section === 'TOP_CARD' ? 'profile.enter-standard@1' : 'profile.read-section@1' })
+    : missingEvidence(profileUrl, fieldPath, section, observedAt, status);
+}
+export function parseProfileTopSnapshot(raw, pageUrl, options = {}) {
+  const profileUrl = canonicalUrl(pageUrl);
+  if (!profileUrl || !snapshotTarget(raw, profileUrl) || raw?.mainCount !== 1) return blocked('IDENTITY_MISMATCH');
+  const expectedName = compact(options.expectedName ?? options.fullName ?? '', 200);
+  if (!raw.fullName || (expectedName && raw.fullName !== expectedName) || raw.topAmbiguous?.includes?.('fullName')) return blocked('IDENTITY_MISMATCH');
+  const observedAt = safeObservedAt(options.observedAt);
+  const ambiguous = new Set(raw.topAmbiguous ?? []);
+  const fields = {
+    fullName: compact(raw.fullName, 200),
+    headline: ambiguous.has('headline') ? null : raw.headline ?? null,
+    location: ambiguous.has('location') ? null : raw.location ?? null,
+    followersCount: ambiguous.has('followers') ? null : parseCount(raw.followers),
+    connectionsCount: ambiguous.has('connections') ? null : parseCount(raw.connections),
+    avatarAvailable: ambiguous.has('avatar') ? null : raw.avatarAvailable === true ? true : null,
+  };
+  const evidenceItems = ['fullName', 'headline', 'location', 'followersCount', 'connectionsCount', 'avatarAvailable'].map((path) => {
+    const value = fields[path];
+    const isAmbiguous = ambiguous.has(path === 'followersCount' ? 'followers' : path === 'connectionsCount' ? 'connections' : path === 'avatarAvailable' ? 'avatar' : path);
+    return value === null || value === undefined ? snapshotEvidence(profileUrl, `identity.${path}`, null, 'TOP_CARD', observedAt, isAmbiguous ? 'UNKNOWN' : 'UNKNOWN') : snapshotEvidence(profileUrl, `identity.${path}`, value, 'TOP_CARD', observedAt);
+  });
+  return { status: 'OK', profile: { profileUrl, ...fields }, fields, evidence: evidenceItems, observations: ['PROFILE_IDENTITY_CONFIRMED'], evidenceRefs: [], blockedReason: null };
+}
+
 function sectionNodes(main, section) {
   return [...main.querySelectorAll(`[data-section="${section}"],#${section}`)].filter((node) => !node.closest(EXCLUDED));
 }
 function dateParts(value) {
   const text = compact(value, 200);
-  if (!text) return { startDate: null, endDate: null, isCurrent: false };
+  if (!text) return { startDate: null, endDate: null };
   const parts = text.split(/\s*(?:-|–|—|至今|Present|目前|当前)\s*/iu).map((part) => compact(part, 100)).filter(Boolean);
   const isCurrent = CURRENT_MARKER.test(text);
-  return { startDate: parts[0] ?? null, endDate: isCurrent ? null : parts[1] ?? null, isCurrent };
+  return { startDate: parts[0] ?? null, endDate: isCurrent ? null : parts[1] ?? null, ...(isCurrent ? { isCurrent: true } : parts[1] ? { isCurrent: false } : {}) };
 }
 function roleEntry(node, profileUrl, observedAt) {
   const title = fieldValue(node, 'title', 300);
@@ -143,8 +221,16 @@ function roleEntry(node, profileUrl, observedAt) {
   const date = dateParts(fieldValue(node, 'dates', 200));
   const location = fieldValue(node, 'location', 300);
   const description = fieldValue(node, 'description', 5000);
-  const value = { ...(title ? { title } : {}), ...(companyName ? { companyName } : {}), ...(location ? { location } : {}), startDate: date.startDate, endDate: date.endDate, isCurrent: date.isCurrent, ...(description ? { description } : {}), observedAt, sourceUrl: profileUrl };
+  const value = { ...(title ? { title } : {}), ...(companyName ? { companyName } : {}), ...(location ? { location } : {}), startDate: date.startDate, endDate: date.endDate, ...(date.isCurrent === undefined ? {} : { isCurrent: date.isCurrent }), ...(description ? { description } : {}), observedAt, sourceUrl: profileUrl };
   return value;
+}
+function roleSnapshotEntry(item, profileUrl, observedAt) {
+  const date = dateParts(item?.dates);
+  return { ...(item?.title ? { title: compact(item.title, 300) } : {}), ...(item?.companyName ? { companyName: compact(item.companyName, 300).split(/\s+·\s+/u)[0] } : {}), ...(item?.location ? { location: compact(item.location, 300) } : {}), startDate: date.startDate, endDate: date.endDate, ...(date.isCurrent === undefined ? {} : { isCurrent: date.isCurrent }), ...(item?.description ? { description: compact(item.description, 5000) } : {}), observedAt, sourceUrl: profileUrl };
+}
+function educationSnapshotEntry(item, profileUrl, observedAt) {
+  const date = dateParts(item?.dates);
+  return { ...(item?.schoolName ? { schoolName: compact(item.schoolName, 300) } : {}), ...(item?.degree ? { degree: compact(item.degree, 300) } : {}), ...(item?.fieldOfStudy ? { fieldOfStudy: compact(item.fieldOfStudy, 300) } : {}), ...(item?.description ? { description: compact(item.description, 5000) } : {}), startDate: date.startDate, endDate: date.endDate, observedAt, sourceUrl: profileUrl };
 }
 function educationEntry(node, profileUrl, observedAt) {
   const value = {};
@@ -154,7 +240,7 @@ function educationEntry(node, profileUrl, observedAt) {
   return value;
 }
 function sectionEvidence(profileUrl, section, fieldPath, value, excerpt, observedAt, status = 'OBSERVED') {
-  return status === 'OBSERVED' && value !== null && value !== undefined && excerpt ? evidence({ profileUrl, fieldPath, value, excerpt, section: section.toUpperCase(), observedAt }) : missingEvidence(profileUrl, fieldPath, section.toUpperCase(), observedAt, status);
+  return status === 'OBSERVED' && value !== null && value !== undefined && excerpt ? evidence({ profileUrl, fieldPath, value, excerpt: excerptText(excerpt), section: section.toUpperCase(), observedAt }) : missingEvidence(profileUrl, fieldPath, section.toUpperCase(), observedAt, status);
 }
 
 export function parseProfileSection(document, section, pageUrl, options = {}) {
@@ -192,7 +278,12 @@ export function parseProfileSection(document, section, pageUrl, options = {}) {
       }
       if (item.description) evidenceItems.push(sectionEvidence(profileUrl, section, `${prefix}.description`, item.description, item.description, observedAt));
     }
-    currentRoles.forEach((item, index) => evidenceItems.push(sectionEvidence(profileUrl, section, `currentRoles[${index}]`, item, [item.title, item.companyName, item.startDate, 'Present'].filter(Boolean).join(' · '), observedAt)));
+    currentRoles.forEach((item, index) => {
+      const prefix = `currentRoles[${index}]`;
+      const excerpt = [item.title, item.companyName, item.startDate, 'Present'].filter(Boolean).join(' · ');
+      for (const field of ['title', 'companyName', 'location', 'startDate', 'endDate', 'isCurrent']) evidenceItems.push(item[field] === undefined || item[field] === null ? missingEvidence(profileUrl, `${prefix}.${field}`, 'EXPERIENCE', observedAt) : sectionEvidence(profileUrl, section, `${prefix}.${field}`, item[field], excerpt, observedAt));
+      if (item.description) evidenceItems.push(sectionEvidence(profileUrl, section, `${prefix}.description`, item.description, item.description, observedAt));
+    });
     return { status: 'OK', fields: { currentRoles, experiences }, evidence: evidenceItems.length ? evidenceItems : [missingEvidence(profileUrl, 'experiences', 'EXPERIENCE', observedAt)], observations: entries.length ? ['SECTION_READ'] : ['SECTION_UNKNOWN'], evidenceRefs: [], blockedReason: null };
   }
   if (section === 'education') {
@@ -216,6 +307,52 @@ export function parseProfileSection(document, section, pageUrl, options = {}) {
     if (item.endorsementsCount !== undefined) evidenceItems.push(sectionEvidence(profileUrl, section, `skills[${index}].endorsementsCount`, item.endorsementsCount, item.name, observedAt));
   }
   return { status: 'OK', fields: { skills }, evidence: evidenceItems.length ? evidenceItems : [missingEvidence(profileUrl, 'skills', 'SKILLS', observedAt)], observations: skills.length ? ['SECTION_READ'] : ['SECTION_UNKNOWN'], evidenceRefs: [], blockedReason: null };
+}
+
+export function parseProfileSectionSnapshot(raw, section, pageUrl, options = {}) {
+  const profileUrl = canonicalUrl(pageUrl);
+  if (!profileUrl || !snapshotTarget(raw, profileUrl)) return blocked('IDENTITY_MISMATCH');
+  if (!SECTIONS.includes(section)) return blocked('INVALID_SECTION');
+  const source = raw?.sections?.[section];
+  if (!source || source.count !== 1) return source?.count > 1 ? blocked('SECTION_NOT_UNIQUE') : { status: 'OK', fields: {}, evidence: [missingEvidence(profileUrl, section, section.toUpperCase(), safeObservedAt(options.observedAt))], observations: ['SECTION_NOT_LOADED'], evidenceRefs: [], blockedReason: null };
+  const observed = safeObservedAt(options.observedAt);
+  const state = String(source.state ?? '').toLowerCase();
+  if (state === 'not-public' || state === 'not_public' || state === 'not-loaded' || state === 'not_loaded') {
+    const status = state.replace('-', '_').toUpperCase();
+    return { status: 'OK', fields: {}, evidence: [missingEvidence(profileUrl, section, section.toUpperCase(), observed, status)], observations: [status], evidenceRefs: [], blockedReason: null };
+  }
+  if (section === 'about') {
+    const value = source.text ?? null;
+    return { status: 'OK', fields: value ? { about: compact(value, 5000) } : {}, evidence: [snapshotEvidence(profileUrl, 'about', value, 'ABOUT', observed)], observations: value ? ['SECTION_READ'] : ['SECTION_UNKNOWN'], evidenceRefs: [], blockedReason: null };
+  }
+  if (section === 'experience') {
+    const experiences = (Array.isArray(source.entries) ? source.entries : []).map((item) => roleSnapshotEntry(item, profileUrl, observed));
+    const currentRoles = experiences.filter((item) => item.isCurrent === true);
+    const evidenceItems = [];
+    for (const [index, item] of experiences.entries()) {
+      for (const field of ['title', 'companyName', 'location', 'startDate', 'endDate', 'isCurrent']) evidenceItems.push(item[field] === undefined || item[field] === null ? missingEvidence(profileUrl, `experiences[${index}].${field}`, 'EXPERIENCE', observed) : snapshotEvidence(profileUrl, `experiences[${index}].${field}`, item[field], 'EXPERIENCE', observed));
+      if (item.description) evidenceItems.push(snapshotEvidence(profileUrl, `experiences[${index}].description`, item.description, 'EXPERIENCE', observed));
+    }
+    currentRoles.forEach((item, index) => {
+      const prefix = `currentRoles[${index}]`;
+      const excerpt = [item.title, item.companyName, item.startDate, 'Present'].filter(Boolean).join(' · ');
+      for (const field of ['title', 'companyName', 'location', 'startDate', 'endDate', 'isCurrent']) evidenceItems.push(item[field] === undefined || item[field] === null ? missingEvidence(profileUrl, `${prefix}.${field}`, 'EXPERIENCE', observed) : snapshotEvidence(profileUrl, `${prefix}.${field}`, item[field], 'EXPERIENCE', observed));
+      if (item.description) evidenceItems.push(snapshotEvidence(profileUrl, `${prefix}.description`, item.description, 'EXPERIENCE', observed));
+    });
+    return { status: 'OK', fields: { currentRoles, experiences }, evidence: evidenceItems.length ? evidenceItems : [missingEvidence(profileUrl, 'experiences', 'EXPERIENCE', observed)], observations: experiences.length ? ['SECTION_READ'] : ['SECTION_UNKNOWN'], evidenceRefs: [], blockedReason: null };
+  }
+  if (section === 'education') {
+    const education = (Array.isArray(source.entries) ? source.entries : []).map((item) => educationSnapshotEntry(item, profileUrl, observed));
+    const evidenceItems = [];
+    for (const [index, item] of education.entries()) {
+      const prefix = `education[${index}]`;
+      for (const field of ['schoolName', 'degree', 'fieldOfStudy', 'startDate', 'endDate', 'description']) evidenceItems.push(item[field] === undefined || item[field] === null ? missingEvidence(profileUrl, `${prefix}.${field}`, 'EDUCATION', observed) : snapshotEvidence(profileUrl, `${prefix}.${field}`, item[field], 'EDUCATION', observed));
+    }
+    return { status: 'OK', fields: { education }, evidence: evidenceItems.length ? evidenceItems : [missingEvidence(profileUrl, 'education', 'EDUCATION', observed)], observations: education.length ? ['SECTION_READ'] : ['SECTION_UNKNOWN'], evidenceRefs: [], blockedReason: null };
+  }
+  const skills = (Array.isArray(source.entries) ? source.entries : []).map((item) => ({ ...(item?.name ? { name: compact(item.name, 300) } : {}), ...(parseCount(item?.endorsementsCount) === null ? {} : { endorsementsCount: parseCount(item.endorsementsCount) }), observedAt: observed, sourceUrl: profileUrl })).filter((item) => item.name);
+  const evidenceItems = skills.flatMap((item, index) => [snapshotEvidence(profileUrl, `skills[${index}].name`, item.name, 'SKILLS', observed), ...(item.endorsementsCount === undefined ? [] : [snapshotEvidence(profileUrl, `skills[${index}].endorsementsCount`, item.endorsementsCount, 'SKILLS', observed)])]);
+  return { status: 'OK', fields: { skills }, evidence: evidenceItems.length ? evidenceItems : [missingEvidence(profileUrl, 'skills', 'SKILLS', observed)], observations: skills.length ? ['SECTION_READ'] : ['SECTION_UNKNOWN'], evidenceRefs: [], blockedReason: null };
 }
 
 export function parseProfilePage(document, pageUrl, options = {}) {
