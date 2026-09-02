@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   open as nativeOpen,
   readFile as nativeReadFile,
+  readdir as nativeReaddir,
   rename as nativeRename,
   mkdir as nativeMkdir,
   rm as nativeRm,
@@ -14,11 +15,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import {
   projectV3RecordToLegacy,
+  validateEvidence,
   validateCollectorRecord,
   validateTask,
 } from './collector-v3-contract.mjs';
 
-const nativeFsOps = Object.freeze({ open: nativeOpen, readFile: nativeReadFile, rename: nativeRename, mkdir: nativeMkdir, rm: nativeRm, stat: nativeStat, lstat: nativeLstat, chmod: nativeChmod });
+const nativeFsOps = Object.freeze({ open: nativeOpen, readFile: nativeReadFile, readdir: nativeReaddir, rename: nativeRename, mkdir: nativeMkdir, rm: nativeRm, stat: nativeStat, lstat: nativeLstat, chmod: nativeChmod });
 const TRANSITION_EVENTS = new Set(['TASK_STARTED', 'CONTROL_CHANGED', 'TASK_BLOCKED', 'TASK_CANCELLED', 'TASK_RECOVERED', 'TASK_COMPLETED']);
 const QUEUES = new Map();
 
@@ -36,6 +38,8 @@ export function createCollectorTaskStore(dataDir, eventStore) {
     },
     readTask(taskId) { return readTask(dataDir, taskId, nativeFsOps); },
     readRecord(recordId) { return readRecord(dataDir, recordId, nativeFsOps); },
+    readEvidence(evidenceRef) { return readEvidence(dataDir, evidenceRef, nativeFsOps); },
+    pauseIncompleteTasks() { return pauseIncompleteTasks(dataDir, eventStore, nativeFsOps); },
     writeCheckpoint(task) { return enqueue(task.taskId, () => writeCheckpoint(dataDir, task, nativeFsOps)); },
     persistCandidates(input) {
       if (!input || !input.task) return Promise.reject(new TypeError('候选持久化缺少 task'));
@@ -135,6 +139,8 @@ async function createTask(dataDir, eventStore, input, fsOps) {
 async function commitContact(dataDir, eventStore, input, fsOps) {
   validateTask(input.task);
   validateCollectorRecord(input.record);
+  const evidence = Array.isArray(input.evidence) ? input.evidence : [];
+  evidence.forEach((item) => validateEvidence(item));
   if (input.task.taskId !== input.record.taskId) throw new TypeError('任务与记录 taskId 不一致');
   const taskId = input.task.taskId;
   await ensureCommitDirectories(dataDir, taskId, fsOps);
@@ -153,9 +159,10 @@ async function commitContact(dataDir, eventStore, input, fsOps) {
       // failure while still failing closed before any event can be fabricated.
       if (error?.cause?.code !== 'ENOTDIR') throw error;
       await writeJsonAtomic(recordPath(dataDir, input.record.recordId), input.record, join(dataDir, 'records'), fsOps);
+      for (const item of evidence) await writeJsonAtomic(evidencePath(dataDir, evidenceRef(item)), item, join(dataDir, 'evidence'), fsOps);
       await eventStore.append(taskId, {
         type: 'CONTACT_COMMITTED',
-        payload: { idempotencyKey, recordId: input.record.recordId, contentHash: input.record.contentHash },
+        payload: { idempotencyKey, recordId: input.record.recordId, contentHash: input.record.contentHash, ...(evidence.length ? { evidenceRefs: evidence.map(evidenceRef) } : {}) },
         occurredAt: input.record.observedAt,
       });
       throw blocked('事件目录不可用');
@@ -177,9 +184,10 @@ async function commitContact(dataDir, eventStore, input, fsOps) {
     }
     const recordPathname = recordPath(dataDir, input.record.recordId);
     await writeJsonAtomic(recordPathname, input.record, join(dataDir, 'records'), fsOps);
+    for (const item of evidence) await writeJsonAtomic(evidencePath(dataDir, evidenceRef(item)), item, join(dataDir, 'evidence'), fsOps);
     const event = await eventStore.append(taskId, {
       type: 'CONTACT_COMMITTED',
-      payload: { idempotencyKey, recordId: input.record.recordId, contentHash: input.record.contentHash },
+      payload: { idempotencyKey, recordId: input.record.recordId, contentHash: input.record.contentHash, ...(evidence.length ? { evidenceRefs: evidence.map(evidenceRef) } : {}) },
       occurredAt: input.record.observedAt,
     });
     const current = authoritativeTask;
@@ -201,6 +209,19 @@ async function commitContact(dataDir, eventStore, input, fsOps) {
 
 async function readTask(dataDir, taskIdInput, fsOps) {
   return readOfficialTask(dataDir, taskIdInput, fsOps);
+}
+
+async function pauseIncompleteTasks(dataDir, eventStore, fsOps) {
+  const names = await fsOps.readdir(join(dataDir, 'tasks')).catch((error) => error.code === 'ENOENT' ? [] : Promise.reject(error));
+  const paused = [];
+  for (const name of names.filter((item) => item.endsWith('.json'))) {
+    const taskId = name.slice(0, -5);
+    const task = await readTask(dataDir, taskId, fsOps);
+    if (task.status !== 'RUNNING') continue;
+    const next = { ...task, status: 'PAUSED', controlOwner: 'HUMAN', epoch: task.epoch + 1, currentOperator: null, safeNextStep: 'RERUN_CURRENT' };
+    paused.push(await commitTaskTransition(dataDir, eventStore, { taskId, expectedEpoch: task.epoch, transitionId: `recovery-pause.${taskId}.${task.epoch}.${next.epoch}`, eventType: 'CONTROL_CHANGED', nextTask: next, occurredAt: new Date().toISOString() }, fsOps));
+  }
+  return paused;
 }
 
 async function readOfficialTask(dataDir, taskIdInput, fsOps, options = {}) {
@@ -265,7 +286,11 @@ async function deriveRuntimeSnapshot(dataDir, eventStore, taskIdInput, fsOps) {
       committed.push({ event, record });
     }
     const recentResults = committed.map(({ record }) => projectV3RecordToLegacy(record));
-    const latest = committed.at(-1)?.record ?? null;
+    const latestCandidate = committed.at(-1);
+    const latest = latestCandidate?.record?.canonicalProfileUrl === task.currentContact?.profileUrl ? latestCandidate.record : null;
+    const latestEvidenceRefs = latest ? (latestCandidate?.event?.payload?.evidenceRefs ?? []) : [];
+    const currentEvidence = [];
+    for (const ref of latestEvidenceRefs) currentEvidence.push(await readEvidence(dataDir, ref, fsOps));
     return {
       schemaVersion: 3,
       taskId,
@@ -283,6 +308,7 @@ async function deriveRuntimeSnapshot(dataDir, eventStore, taskIdInput, fsOps) {
       blockedReason: task.blockedReason,
       safeNextStep: task.safeNextStep,
       currentRecord: latest,
+      currentEvidence,
       recentResults,
       executionMode: 'ELECTRON_CONTROLLED',
       browser: { status: '已登录', currentUrl: null, needsHuman: false },
@@ -295,9 +321,10 @@ async function deriveRuntimeSnapshot(dataDir, eventStore, taskIdInput, fsOps) {
       schemaVersion: 3,
       taskId: taskIdInput,
       storageStatus: 'BLOCKED',
+      status: 'BLOCKED', controlOwner: 'HUMAN', epoch: 0, phase: 'SEARCH', currentOperator: null, currentOperatorLabel: '等待下一步', currentContact: null, safeNextStep: 'USER_REVIEW',
       blockedReason: error instanceof Error ? error.message : String(error),
       counts: { target: 0, discovered: 0, completed: 0, failed: 0, blocked: 0 },
-      recentResults: [], currentRecord: null, warnings: [],
+      recentResults: [], currentRecord: null, currentEvidence: [], browser: { status: '需要人工处理', currentUrl: null, needsHuman: true }, account: null, executionMode: 'ELECTRON_CONTROLLED', controlAvailability: { startTask: false, pauseAndTakeOver: false, rerunCurrent: false, endTask: false }, warnings: [],
     };
   }
 }
@@ -312,6 +339,13 @@ async function readRecord(dataDir, recordId, fsOps) {
     throw blocked(error.code === 'ENOENT' ? `记录缺失：${recordId}` : `记录 JSON 损坏：${error.message}`);
   }
   try { return validateCollectorRecord(parsed); } catch (error) { throw blocked(`记录校验失败：${error.message}`); }
+}
+
+async function readEvidence(dataDir, evidenceRefInput, fsOps) {
+  const evidenceRefValue = validateEvidenceRef(evidenceRefInput);
+  let parsed;
+  try { parsed = JSON.parse(await fsOps.readFile(evidencePath(dataDir, evidenceRefValue), 'utf8')); } catch (error) { throw blocked(error.code === 'ENOENT' ? `证据缺失：${evidenceRefValue}` : `证据 JSON 损坏：${error.message}`); }
+  try { return validateEvidence(parsed); } catch (error) { throw blocked(`证据校验失败：${error.message}`); }
 }
 
 async function writeJsonAtomic(pathname, value, parentDir, fsOps) {
@@ -347,6 +381,7 @@ async function ensureCommitDirectories(dataDir, taskId, fsOps) {
   await ensureDirectory(join(dataDir, 'tasks'), fsOps);
   await ensureDirectory(join(dataDir, 'tasks', taskId), fsOps);
   await ensureDirectory(join(dataDir, 'records'), fsOps);
+  await ensureDirectory(join(dataDir, 'evidence'), fsOps);
 }
 async function ensureDirectory(pathname, fsOps) { await fsOps.mkdir(pathname, { recursive: true, mode: 0o700 }); await fsOps.chmod(pathname, 0o700); }
 async function acquireTaskLock(dataDir, taskId, fsOps) {
@@ -387,6 +422,9 @@ function sortJson(value) { if (value === null || typeof value !== 'object') retu
 function sha256(value) { return createHash('sha256').update(value, 'utf8').digest('hex'); }
 function taskPath(dataDir, taskId) { return join(dataDir, 'tasks', `${validateTaskId(taskId)}.json`); }
 function recordPath(dataDir, recordId) { return join(dataDir, 'records', `${recordId}.json`); }
+function evidencePath(dataDir, evidenceRefValue) { return join(dataDir, 'evidence', `${validateEvidenceRef(evidenceRefValue)}.json`); }
+function evidenceRef(value) { return `evidence-${value.contentHash.slice(0, 32)}`; }
+function validateEvidenceRef(value) { if (typeof value !== 'string' || !/^evidence-[a-f0-9]{32}$/u.test(value)) throw new TypeError('证据引用无效'); return value; }
 function validateTaskId(value) { if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value)) throw new TypeError('taskId 无效'); return value; }
 function blocked(message) { const error = new Error(message); error.code = 'STORAGE_BLOCKED'; return error; }
 

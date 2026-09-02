@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { canonicalizeLinkedInProfileUrl } from './collection-contract.mjs';
 import { createEvidence } from './collector-v3-contract.mjs';
+import { canonicalCompanyUrl } from './company-page-parser-v3.mjs';
 
 const SECTIONS = Object.freeze(['about', 'experience', 'education', 'skills']);
 const SECTION_SCOPE = Object.freeze({ about: 'ABOUT', experience: 'EXPERIENCE', education: 'EDUCATION', skills: 'SKILLS' });
@@ -41,6 +42,7 @@ export const PROFILE_READ_SCRIPT = `(() => {
       location: entryValue(entry, 'location', 300).value,
       dates: entryValue(entry, 'dates', 200).value,
       description: entryValue(entry, 'description', MAX_TEXT).value,
+      companyUrl: (() => { try { return canonicalCompanyUrl(entry.querySelector('a[href*="/company/"]')?.href); } catch { return undefined; } })(),
     })) : name === 'education' ? educationNodes.slice(0, MAX_ENTRIES).map((entry) => ({
       rawText: clean(entry.textContent, MAX_TEXT),
       schoolName: entryValue(entry, 'schoolName', 300).value,
@@ -228,12 +230,14 @@ function roleEntry(node, profileUrl, observedAt) {
   const date = dateParts(fieldValue(node, 'dates', 200));
   const location = fieldValue(node, 'location', 300);
   const description = fieldValue(node, 'description', 5000);
-  const value = { ...(title ? { title } : {}), ...(companyName ? { companyName } : {}), ...(location ? { location } : {}), startDate: date.startDate, endDate: date.endDate, ...(date.isCurrent === undefined ? {} : { isCurrent: date.isCurrent }), ...(description ? { description } : {}), observedAt, sourceUrl: profileUrl };
+  const companyUrl = (() => { try { return canonicalCompanyUrl(node.querySelector('a[href*="/company/"]')?.href); } catch { return undefined; } })();
+  const value = { ...(title ? { title } : {}), ...(companyName ? { companyName } : {}), ...(companyUrl ? { companyUrl } : {}), ...(location ? { location } : {}), startDate: date.startDate, endDate: date.endDate, ...(date.isCurrent === undefined ? {} : { isCurrent: date.isCurrent }), ...(description ? { description } : {}), observedAt, sourceUrl: profileUrl };
   return value;
 }
 function roleSnapshotEntry(item, profileUrl, observedAt) {
   const date = dateParts(item?.dates);
-  return { ...(item?.title ? { title: compact(item.title, 300) } : {}), ...(item?.companyName ? { companyName: compact(item.companyName, 300).split(/\s+·\s+/u)[0] } : {}), ...(item?.location ? { location: compact(item.location, 300) } : {}), startDate: date.startDate, endDate: date.endDate, ...(date.isCurrent === undefined ? {} : { isCurrent: date.isCurrent }), ...(item?.description ? { description: compact(item.description, 5000) } : {}), observedAt, sourceUrl: profileUrl };
+  const companyUrl = (() => { try { return canonicalCompanyUrl(item?.companyUrl); } catch { return undefined; } })();
+  return { ...(item?.title ? { title: compact(item.title, 300) } : {}), ...(item?.companyName ? { companyName: compact(item.companyName, 300).split(/\s+·\s+/u)[0] } : {}), ...(companyUrl ? { companyUrl } : {}), ...(item?.location ? { location: compact(item.location, 300) } : {}), startDate: date.startDate, endDate: date.endDate, ...(date.isCurrent === undefined ? {} : { isCurrent: date.isCurrent }), ...(item?.description ? { description: compact(item.description, 5000) } : {}), observedAt, sourceUrl: profileUrl };
 }
 function educationSnapshotEntry(item, profileUrl, observedAt) {
   const date = dateParts(item?.dates);

@@ -60,6 +60,18 @@ test('相同 createTask 重试读取已有正式 task 且只保留一条 TASK_CR
   assert.equal((await eventStore.readVerified(planned.taskId)).filter((event) => event.type === 'TASK_CREATED').length, 1);
 });
 
+test('恢复时把 RUNNING 任务安全暂停为 HUMAN 且不自动执行', async (t) => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'collector-recovery-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const eventStore = createCollectorEventStore(dataDir); const taskStore = createCollectorTaskStore(dataDir, eventStore);
+  const created = await taskStore.createTask(task());
+  const running = { ...created, status: 'RUNNING', safeNextStep: 'CONTINUE' };
+  await taskStore.commitTaskTransition({ taskId: created.taskId, expectedEpoch: 0, transitionId: 'start-recovery', eventType: 'TASK_STARTED', nextTask: running, occurredAt: NOW });
+  const paused = await taskStore.pauseIncompleteTasks();
+  assert.equal(paused[0].status, 'PAUSED'); assert.equal(paused[0].controlOwner, 'HUMAN'); assert.equal(paused[0].epoch, 1);
+  assert.equal((await taskStore.readTask(created.taskId)).safeNextStep, 'RERUN_CURRENT');
+});
+
 test('createTask 重试遇到 0644 正式 task 时 fail closed 且不修改历史', async (t) => {
   const { dataDir, eventStore, store } = await makeStores(t);
   const planned = task();

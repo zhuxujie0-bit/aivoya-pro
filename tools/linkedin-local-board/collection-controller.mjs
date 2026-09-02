@@ -111,7 +111,7 @@ export function createCollectionController({ taskStore, registry, driver, workfl
   async function runTask(initial, run, { rerun }) {
     let task = initial;
     if (workflow) {
-      const result = await workflow.run({ task, epoch: task.epoch, rerun, isCancelled: () => run.pauseRequested || run.cancelRequested });
+      const result = await workflow.run({ task, epoch: task.epoch, rerun, isCancelled: () => run.pauseRequested || run.cancelRequested, signal: run.epochController.signal });
       settleRun(run, null, result);
       return result;
     }

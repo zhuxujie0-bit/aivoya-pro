@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { validateCollectionRecord } from './collection-contract.mjs';
-import { validateCollectorRecord } from './collector-v3-contract.mjs';
+import { validateCollectorRecord, validateEvidence } from './collector-v3-contract.mjs';
 
 export const HOST = '127.0.0.1';
 export const PORT = 3377;
@@ -208,8 +208,8 @@ export function validateRuntimeSnapshot(runtime) {
 }
 
 function validateV3RuntimeSnapshot(runtime) {
-  assertOnlyKeys(runtime, new Set(['schemaVersion', 'taskId', 'status', 'controlOwner', 'epoch', 'phase', 'checkpoint', 'currentOperator', 'currentOperatorLabel', 'counts', 'currentContact', 'currentRecord', 'recentResults', 'blockedReason', 'safeNextStep', 'browser', 'account', 'executionMode', 'controlAvailability', 'warnings', 'updatedAt']), '运行快照');
-  assertString(runtime.taskId, 'taskId');
+  assertOnlyKeys(runtime, new Set(['schemaVersion', 'taskId', 'storageStatus', 'status', 'controlOwner', 'epoch', 'phase', 'checkpoint', 'currentOperator', 'currentOperatorLabel', 'counts', 'currentContact', 'currentRecord', 'currentEvidence', 'recentResults', 'blockedReason', 'safeNextStep', 'browser', 'account', 'executionMode', 'controlAvailability', 'warnings', 'updatedAt']), '运行快照');
+  assertString(runtime.taskId, 'taskId'); if (runtime.storageStatus !== undefined) assertString(runtime.storageStatus, 'storageStatus');
   assertString(runtime.status, 'status'); assertString(runtime.controlOwner, 'controlOwner'); assertCount(runtime.epoch, 'epoch');
   assertString(runtime.phase, 'phase'); assertNullableString(runtime.currentOperator, 'currentOperator'); assertString(runtime.currentOperatorLabel, 'currentOperatorLabel');
   if (runtime.updatedAt !== undefined) assertString(runtime.updatedAt, 'updatedAt');
@@ -218,6 +218,7 @@ function validateV3RuntimeSnapshot(runtime) {
   assertObject(runtime.counts, 'counts'); for (const key of ['target', 'discovered', 'completed', 'failed', 'blocked']) assertCount(runtime.counts[key], `counts.${key}`);
   if (runtime.currentContact !== null) assertObject(runtime.currentContact, 'currentContact');
   if (runtime.currentRecord !== null) validateCollectorRecord(runtime.currentRecord);
+  if (runtime.currentEvidence !== undefined) { assertArray(runtime.currentEvidence, 'currentEvidence'); for (const evidence of runtime.currentEvidence) validateEvidence(evidence); }
   assertArray(runtime.recentResults, 'recentResults');
   assertObject(runtime.browser, 'browser'); assertString(runtime.browser.status, 'browser.status'); assertNullableString(runtime.browser.currentUrl, 'browser.currentUrl'); if (typeof runtime.browser.needsHuman !== 'boolean') throw new TypeError('browser.needsHuman must be a boolean');
   if (runtime.account !== null) assertObject(runtime.account, 'account');

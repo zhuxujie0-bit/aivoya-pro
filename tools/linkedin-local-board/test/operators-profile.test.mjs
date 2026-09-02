@@ -91,6 +91,15 @@ test('experience parser only marks explicit Present/至今/目前/当前 roles c
   assert.equal(result.fields.experiences.find((role) => role.title === 'Sales Director').endDate, '2023');
 });
 
+test('experience parser preserves canonical company URL only from the matching role link', async (t) => {
+  const ctx = await fixtureContext(t);
+  const role = ctx.document.querySelector('[data-role]');
+  role.insertAdjacentHTML('afterbegin', '<a href="https://www.linkedin.com/company/shenzhen-automation/">Shenzhen Automation Co.</a>');
+  const result = parseProfileSection(ctx.document, 'experience', PROFILE_URL, { observedAt: NOW });
+  assert.equal(result.fields.experiences[0].companyUrl, 'https://www.linkedin.com/company/shenzhen-automation/');
+  assert.equal(result.fields.experiences[1].companyUrl, undefined);
+});
+
 test('missing and not-loaded fields use deterministic evidence states instead of empty observed values', async (t) => {
   const ctx = await fixtureContext(t);
   ctx.document.querySelector('[data-field="headline"]').remove();
