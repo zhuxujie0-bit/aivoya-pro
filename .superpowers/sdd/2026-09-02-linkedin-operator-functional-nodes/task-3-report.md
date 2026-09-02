@@ -47,4 +47,4 @@ Fix Round1 进一步将可见性检查扩展到任意祖先的 `hidden`、`aria-
 
 ## Commit
 
-Round2 待提交：`fix(linkedin-board): close contact activity parity`（基于 `9bbe4b13`，未 push）。
+`d56c50e1` — `fix(linkedin-board): close contact activity parity`（已提交，未 push；基于 `9bbe4b13`）。
