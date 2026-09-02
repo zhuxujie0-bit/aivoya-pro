@@ -1,11 +1,13 @@
 // Import from the product subpath (not the barrel) so the browser bundle does not
 // drag in server-only contracts modules (agent-runtime → node:crypto).
 import { acceptedJobSchema } from '@aivoya/contracts/assets'
+import { cursorPageSchema } from '@aivoya/contracts/cursor'
 import { uploadViewSchema } from '@aivoya/contracts/uploads'
 import {
   createProductRequestSchema,
   productFilePageSchema,
   productFileViewSchema,
+  productParseJobListItemSchema,
   productParseJobViewSchema,
   productPageSchema,
   productViewSchema,
@@ -15,6 +17,9 @@ import type { z } from "zod"
 
 export type ProductPage = z.output<typeof productPageSchema>
 export type ProductFilePage = z.output<typeof productFilePageSchema>
+export type ProductParseJobView = z.output<typeof productParseJobListItemSchema>
+
+const productParseJobPageSchema = cursorPageSchema(productParseJobListItemSchema)
 export type { ProductFileView, ProductView }
 
 export interface ProductsClientOptions {
@@ -54,6 +59,14 @@ export async function listProductFiles(
   options: ProductsClientOptions = {},
 ): Promise<ProductFilePage> {
   return listAllPages(`/products/${encodeURIComponent(productId)}/files`, productFilePageSchema.parse, options)
+}
+
+/** List this product's parse jobs with their source file relation for reload-safe progress. */
+export async function listProductParseJobs(
+  productId: string,
+  options: ProductsClientOptions = {},
+): Promise<{ items: ProductParseJobView[]; nextCursor: null }> {
+  return listAllPages(`/products/${encodeURIComponent(productId)}/parse-jobs`, productParseJobPageSchema.parse, options)
 }
 
 export async function startProductFileParse(

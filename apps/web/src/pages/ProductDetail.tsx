@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
 import { ArrowLeft, Boxes, Download, LoaderCircle, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
-import type { ProductFileView, ProductView } from '@aivoya/contracts/products'
+import type { ProductFileView, ProductParseJobView, ProductView } from '@aivoya/contracts/products'
 import { AgentAvatar, EmptyState, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import {
@@ -23,7 +23,7 @@ import type { AnalyzedProduct } from '@/lib/products/analyzed-store'
 import { ANALYZED_FALLBACK_COVER, relativeTime } from '@/components/pages/products/analyzed-card'
 import { GrowthRunPanel } from '@/components/pages/products/GrowthRunPanel'
 import { useGrowthRunRef } from '@/lib/products/useGrowthRun'
-import { getProduct, listProductFiles, removeProductFile, startProductFileParse } from '@/lib/products/client'
+import { getProduct, listProductFiles, listProductParseJobs, removeProductFile, startProductFileParse } from '@/lib/products/client'
 import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
 
 /** 知识档案详情（products.md 视图 B：档案头 + 七维价值结构 + 价值主张生成器） */
@@ -34,6 +34,7 @@ export default function ProductDetail() {
   const analyzed = useAnalyzedProduct(id)
   const [canonicalProduct, setCanonicalProduct] = useState<ProductView | null>(null)
   const [canonicalFiles, setCanonicalFiles] = useState<readonly ProductFileView[]>([])
+  const [canonicalParseJobs, setCanonicalParseJobs] = useState<readonly ProductParseJobView[]>([])
   const [canonicalLoading, setCanonicalLoading] = useState(Boolean(id && isCanonicalId(id)))
   const [canonicalRequestId, setCanonicalRequestId] = useState<string | undefined>()
   const [canonicalError, setCanonicalError] = useState('')
@@ -47,16 +48,20 @@ export default function ProductDetail() {
       if (!active) return
       setCanonicalProduct(null)
       setCanonicalFiles([])
+      setCanonicalParseJobs([])
       setCanonicalError('')
       setCanonicalRequestId(undefined)
       setCanonicalLoading(Boolean(canonicalId))
       if (!canonicalId) return
       return Promise.all([getProduct(canonicalId), listProductFiles(canonicalId)])
-    }).then((result) => {
+    }).then(async (result) => {
       if (!active || !result) return
       const [loadedProduct, files] = result
+      const parseJobs = await listProductParseJobs(canonicalId!).catch(() => ({ items: [], nextCursor: null }))
+      if (!active) return
       setCanonicalProduct(loadedProduct)
       setCanonicalFiles(files.items)
+      setCanonicalParseJobs(parseJobs.items)
       setCanonicalError('')
     }).catch(() => {
       if (active) { setCanonicalProduct(null); setCanonicalError('产品详情加载失败') }
@@ -79,8 +84,10 @@ export default function ProductDetail() {
     return <CanonicalProductDetail
       product={canonicalProduct}
       files={canonicalFiles}
+      parseJobs={canonicalParseJobs}
       error={canonicalError}
       onFilesChange={setCanonicalFiles}
+      onParseJobsChange={setCanonicalParseJobs}
       onBack={() => navigate('/products')}
     />
   }
@@ -323,14 +330,18 @@ function AnalyzedDetail({ analyzed, onBack }: { analyzed: AnalyzedProduct; onBac
 function CanonicalProductDetail({
   product,
   files,
+  parseJobs,
   error,
   onFilesChange,
+  onParseJobsChange,
   onBack,
 }: {
   product: ProductView
   files: readonly ProductFileView[]
+  parseJobs: readonly ProductParseJobView[]
   error: string
   onFilesChange: (files: readonly ProductFileView[]) => void
+  onParseJobsChange: (jobs: readonly ProductParseJobView[]) => void
   onBack: () => void
 }) {
   const [generationOpen, setGenerationOpen] = useState(false)
@@ -340,25 +351,54 @@ function CanonicalProductDetail({
   const parsedCount = files.filter(({ status }) => status === 'PARSED').length
   const refreshFiles = useCallback(async () => {
     try {
-      const page = await listProductFiles(product.id)
-      onFilesChange(page.items)
-      setFileError('')
+      const [filePage, parseJobPage] = await Promise.all([
+        listProductFiles(product.id),
+        listProductParseJobs(product.id).catch(() => null),
+      ])
+      onFilesChange(filePage.items)
+      if (parseJobPage) {
+        const listedJobIds = new Set(parseJobPage.items.map(({ id }) => id))
+        const stillAccepted = parseJobs.filter(({ id, status }) => ['ACCEPTED', 'QUEUED', 'RUNNING'].includes(status)
+          && !listedJobIds.has(id))
+        onParseJobsChange([...parseJobPage.items, ...stillAccepted])
+        setFileError('')
+      } else {
+        setFileError('解析任务状态暂时无法读取，正在自动重试…')
+      }
     } catch (loadError) {
       setFileError(loadError instanceof Error ? loadError.message : '资料状态刷新失败')
     }
-  }, [onFilesChange, product.id])
+  }, [onFilesChange, onParseJobsChange, parseJobs, product.id])
 
   useEffect(() => {
-    if (!files.some(({ status }) => status === 'PROCESSING')) return
+    const activeJob = parseJobs.some(({ status }) => ['ACCEPTED', 'QUEUED', 'RUNNING'].includes(status))
+    const waitingForFileCommit = parseJobs.some(({ status, productFileId }) => status === 'SUCCEEDED'
+      && files.some((file) => file.id === productFileId && file.status !== 'PARSED'))
+    if (!activeJob && !waitingForFileCommit && !files.some(({ status }) => status === 'PROCESSING')) return
     const timer = window.setTimeout(() => void refreshFiles(), 1_500)
     return () => window.clearTimeout(timer)
-  }, [files, refreshFiles])
+  }, [files, parseJobs, refreshFiles])
 
   const startParse = async (file: ProductFileView) => {
     try {
-      await startProductFileParse(product.id, file.id)
-      onFilesChange(files.map((item) => item.id === file.id ? { ...item, status: 'PROCESSING' } : item))
+      const accepted = await startProductFileParse(product.id, file.id)
+      const now = new Date().toISOString()
+      const acceptedJob: ProductParseJobView = {
+        id: accepted.jobId,
+        type: 'product.parse.v1',
+        productFileId: file.id,
+        status: accepted.status,
+        generation: 0,
+        attempts: 0,
+        progress: 0,
+        errorCode: null,
+        createdAt: now,
+        updatedAt: now,
+        result: null,
+      }
+      onParseJobsChange([acceptedJob, ...parseJobs.filter((job) => job.productFileId !== file.id)])
       setFileError('')
+      void refreshFiles()
     } catch (parseError) {
       setFileError(parseError instanceof Error ? parseError.message : '解析任务启动失败')
     }
@@ -414,10 +454,14 @@ function CanonicalProductDetail({
                 <span className="block text-caption text-sand-500">归属产品：{product.name}</span>
               </span>
               <span className="flex items-center gap-2">
-                <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{productFileStatusLabel(file.status)}</span>
-                {file.status === 'READY' && (
+                <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{productFileStatusLabel(file, parseJobs)}</span>
+                {file.status === 'READY' && !isParseActive(file, parseJobs) && (
                   <Button size="sm" variant="outline" onClick={() => void startParse(file)}>开始解析</Button>
                 )}
+                {parseProgress(file, parseJobs) !== undefined && (
+                  <span className="font-mono text-caption text-sand-500">{parseProgress(file, parseJobs)}%</span>
+                )}
+                {parseError(file, parseJobs) && <span className="text-caption text-danger">{parseError(file, parseJobs)}</span>}
                 <Button size="sm" variant="outline" className="text-danger hover:text-danger" onClick={() => setRemoveTarget(file)}>
                   <Trash2 size={13} /> 从该产品移除
                 </Button>
@@ -455,14 +499,43 @@ function CanonicalProductDetail({
   )
 }
 
-function productFileStatusLabel(status: ProductFileView['status']): string {
-  return {
-    READY: '待解析',
-    PROCESSING: '解析中',
-    PARSED: '已解析',
-    FAILED: '解析失败',
-    DELETED: '已删除',
-  }[status]
+function productFileStatusLabel(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): string {
+  if (file.status === 'PARSED') return '已解析'
+  if (file.status === 'FAILED') return '解析失败'
+  const job = parseJobs.find(({ productFileId }) => productFileId === file.id)
+  if (job?.status === 'DEAD' || job?.status === 'CANCELLED' || job?.status === 'BLOCKED') return '解析失败'
+  if (job?.status === 'ACCEPTED') return '排队中'
+  if (job?.status === 'QUEUED') return '已入队'
+  if (job?.status === 'RUNNING' || job?.status === 'SUCCEEDED' || file.status === 'PROCESSING') return '解析中'
+  return '待解析'
+}
+
+function isParseActive(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): boolean {
+  const job = parseJobs.find(({ productFileId }) => productFileId === file.id)
+  return job !== undefined && ['ACCEPTED', 'QUEUED', 'RUNNING'].includes(job.status)
+}
+
+function parseProgress(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): number | undefined {
+  const job = parseJobs.find(({ productFileId }) => productFileId === file.id)
+  if (!job || job.status === 'DEAD' || job.status === 'CANCELLED' || job.status === 'BLOCKED') return undefined
+  if (file.status === 'PARSED') return undefined
+  return job.progress
+}
+
+function parseError(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): string | undefined {
+  if (file.status === 'FAILED') return '产品资料解析失败'
+  const job = parseJobs.find(({ productFileId }) => productFileId === file.id)
+  if (!job || !['DEAD', 'CANCELLED', 'BLOCKED'].includes(job.status)) return undefined
+  return friendlyParseError(job.errorCode)
+}
+
+function friendlyParseError(code: string | null): string {
+  const messages: Record<string, string> = {
+    PARSE_DOCUMENT_ENCRYPTED: '文件已加密或受密码保护，无法安全解析。',
+    PARSE_INVALID_DOCUMENT: '文件为空、损坏或不是有效的 Office/PDF/图片资料。',
+    PARSE_MIME_MISMATCH: '文件内容与声明格式不一致。',
+  }
+  return messages[code ?? ''] ?? code ?? '产品资料解析失败'
 }
 
 function isCanonicalId(value: string): boolean {

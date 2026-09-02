@@ -172,7 +172,7 @@ export const rollbackKnowledgeRequestSchema = z.object({
   targetVersionId: z.string().uuid(),
 }).strict()
 
-export const productParseJobViewSchema = z.object({
+const productParseJobViewShape = {
   id: z.string().uuid(),
   type: z.literal('product.parse.v1'),
   status: z.enum(['ACCEPTED', 'QUEUED', 'RUNNING', 'SUCCEEDED', 'DEAD', 'CANCELLED', 'BLOCKED']),
@@ -182,6 +182,7 @@ export const productParseJobViewSchema = z.object({
   errorCode: z.string().nullable(),
   createdAt: dateTimeSchema,
   updatedAt: dateTimeSchema,
+  productFileId: z.string().uuid().optional(),
   result: z.object({
     productId: z.string().uuid(),
     productFileId: z.string().uuid(),
@@ -202,7 +203,17 @@ export const productParseJobViewSchema = z.object({
     brochurePages: z.unknown().optional(),
     reconciled: z.literal(true).optional(),
   }).strict().nullable(),
+} as const
+
+/** The generic /jobs/:id response may not expose the ParseJob relation before completion. */
+export const productParseJobViewSchema = z.object(productParseJobViewShape).strict()
+
+/** Product-scoped parse-job listings always include the relation needed for in-flight mapping. */
+export const productParseJobListItemSchema = z.object({
+  ...productParseJobViewShape,
+  productFileId: z.string().uuid(),
 }).strict()
+export type ProductParseJobView = z.infer<typeof productParseJobListItemSchema>
 
 export type ProductView = z.infer<typeof productViewSchema>
 export type ProductFileView = z.infer<typeof productFileViewSchema>

@@ -6,6 +6,7 @@ import {
   createProductWithFileAndParse,
   getJob,
   listProductFiles,
+  listProductParseJobs,
   listProducts,
   removeProductFile,
   startProductFileParse,
@@ -170,6 +171,23 @@ describe('canonical product client', () => {
       `${base}/products/${productId}/files?limit=100&cursor=next`,
       `${base}/products/${productId}/files/${fileId}/parse`,
     ])
+  })
+
+  it('lists parse jobs with productFileId for in-flight mapping and preserves server progress', async () => {
+    const job = {
+      id: '55555555-5555-4555-8555-555555555555', type: 'product.parse.v1', productFileId: fileId,
+      status: 'RUNNING', generation: 0, attempts: 1, progress: 17, errorCode: null,
+      createdAt: now, updatedAt: now, result: null,
+    }
+    const fetchImpl = vi.fn(async () => json({ items: [job], nextCursor: null }))
+
+    await expect(listProductParseJobs(productId, { apiBaseUrl: base, fetchImpl })).resolves.toMatchObject({
+      items: [{ productFileId: fileId, status: 'RUNNING', progress: 17 }], nextCursor: null,
+    })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      `${base}/products/${productId}/parse-jobs?limit=100`,
+      expect.objectContaining({ credentials: 'include' }),
+    )
   })
 
   it('removes a product-file association through the configured API base with an idempotency key', async () => {

@@ -85,7 +85,7 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
         patchItem(itemId, { stage: 'failed', progress: 0, error: friendlyError(job.errorCode) })
         return
       }
-      patchItem(itemId, { stage: 'parsing', progress: Math.max(60, job.progress), error: undefined })
+      patchItem(itemId, { stage: 'parsing', progress: job.progress, error: undefined })
     } catch (error) {
       if (!mounted.current) return
       if (isDeterministicClientError(error)) {
@@ -125,7 +125,7 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
             () => startProductFileParse(product.id, productFile.id, clientOptions, `${operationKey}:parse`),
           )
           patchItem(id, {
-            stage: 'parsing', progress: 60,
+            stage: 'parsing', progress: 0,
             jobId: parseJob.jobId,
           })
           onCanonicalProductChanged?.()

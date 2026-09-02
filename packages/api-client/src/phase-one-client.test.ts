@@ -144,7 +144,7 @@ describe('createPhaseOneClient', () => {
       createdAt: NOW,
       updatedAt: NOW,
     }
-    const responses = [file, { items: [file], nextCursor: null }, { ...file, status: 'DELETED' }, { jobId: THIRD_ID, status: 'ACCEPTED' }, { items: [job], nextCursor: null }, job]
+    const responses = [file, { items: [file], nextCursor: null }, { ...file, status: 'DELETED' }, { jobId: THIRD_ID, status: 'ACCEPTED' }, { items: [{ ...job, productFileId: OTHER_ID }], nextCursor: null }, job]
     const fetchImpl = vi.fn(async () => Response.json(responses.shift()))
     const client = createPhaseOneClient(createApiClient({ baseUrl: 'https://api.test/api/v1', fetchImpl }))
 

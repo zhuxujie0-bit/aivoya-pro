@@ -36,7 +36,7 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.createProduct.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', name: 'manual', description: null })
     mocks.attachProductFile.mockResolvedValue({ id: '22222222-2222-4222-8222-222222222222', status: 'READY' })
     mocks.startProductFileParse.mockResolvedValue({ jobId: '33333333-3333-4333-8333-333333333333', status: 'ACCEPTED' })
-    mocks.getJob.mockResolvedValue({ status: 'RUNNING', progress: 60 })
+    mocks.getJob.mockResolvedValue({ status: 'RUNNING', progress: 17 })
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 'LEGACY_PATH_USED' }), {
       status: 500, headers: { 'Content-Type': 'application/json' },
     })))
@@ -115,5 +115,26 @@ describe('UploadPanel canonical material ingestion', () => {
 
     expect(await screen.findByText('1 条 Knowledge', {}, { timeout: 4_000 })).toBeTruthy()
     expect(mocks.getJob).toHaveBeenCalledTimes(2)
+  })
+
+  it('resets accepted parse progress to server zero instead of presenting a fixed percentage', async () => {
+    mocks.getJob.mockResolvedValue({ status: 'ACCEPTED', progress: 0 })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'queued.pdf', { type: 'application/pdf' })] } })
+
+    await waitFor(() => expect(mocks.startProductFileParse).toHaveBeenCalled())
+    expect(await screen.findByText('0%')).toBeTruthy()
+    expect(screen.queryByText('60%')).toBeNull()
+  })
+
+  it('renders a low running percentage exactly as reported by the parse job', async () => {
+    mocks.getJob.mockResolvedValue({ status: 'RUNNING', progress: 17 })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'low-progress.pdf', { type: 'application/pdf' })] } })
+
+    await waitFor(() => expect(mocks.startProductFileParse).toHaveBeenCalled())
+    expect(await screen.findByText('17%')).toBeTruthy()
   })
 })

@@ -1,11 +1,11 @@
 import { acceptedJobSchema } from '@aivoya/contracts/assets'
 import { cursorPageSchema } from '@aivoya/contracts/cursor'
-import { jobViewSchema } from '@aivoya/contracts/jobs'
 import {
   attachProductFileRequestSchema,
   createProductRequestSchema,
   productFilePageSchema,
   productFileViewSchema,
+  productParseJobListItemSchema,
   productPageSchema,
   productViewSchema,
   updateProductRequestSchema,
@@ -28,9 +28,9 @@ type ProductPage = z.output<typeof productPageSchema>
 type ProductFileView = z.output<typeof productFileViewSchema>
 type ProductFilePage = z.output<typeof productFilePageSchema>
 type AcceptedJob = z.output<typeof acceptedJobSchema>
-type JobPage = z.output<ReturnType<typeof cursorPageSchema<typeof jobViewSchema>>>
+type JobPage = z.output<ReturnType<typeof cursorPageSchema<typeof productParseJobListItemSchema>>>
 
-const jobPageSchema = cursorPageSchema(jobViewSchema)
+const jobPageSchema = cursorPageSchema(productParseJobListItemSchema)
 
 export interface ProductsClient {
   list(query?: PageQuery, options?: RequestControlOptions): Promise<ProductPage>

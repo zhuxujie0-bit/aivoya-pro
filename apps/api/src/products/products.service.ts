@@ -5,7 +5,7 @@ import type { NodeConfig } from '@aivoya/config'
 import {
   productFilePageSchema,
   productFileViewSchema,
-  jobViewSchema,
+  productParseJobListItemSchema,
   productPageSchema,
   productViewSchema,
   type ProductFileView,
@@ -198,9 +198,10 @@ export class ProductsService {
         ...query,
       }))
       return {
-        items: page.items.map(({ backgroundJob: job }) => jobViewSchema.parse({
+        items: page.items.map(({ productFileId, backgroundJob: job }) => productParseJobListItemSchema.parse({
           id: job.id,
           type: job.type,
+          productFileId,
           status: job.status,
           generation: job.generation,
           attempts: job.attemptCount,

@@ -218,6 +218,92 @@ describe('canonical product library and generation entry', () => {
     expect(fetchImpl.mock.calls.some(([input]) => String(input).endsWith(`/files/${failed.id}/parse`))).toBe(false)
   })
 
+  it('maps an in-flight parse job to its file after reload and renders its real percentage', async () => {
+    const processing = { ...files[0]!, status: 'PROCESSING' as const }
+    const runningJob = {
+      id: '44444444-4444-4444-8444-444444444444', type: 'product.parse.v1', productFileId: processing.id,
+      status: 'RUNNING', generation: 0, attempts: 1, progress: 37, errorCode: null,
+      createdAt: now, updatedAt: now, result: null,
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === `/api/v1/products/${productId}`) return json(product)
+      if (url === `/api/v1/products/${productId}/files?limit=100`) return json({ items: [processing], nextCursor: null })
+      if (url === `/api/v1/products/${productId}/parse-jobs?limit=100`) return json({ items: [runningJob], nextCursor: null })
+      return json({ items: [], nextCursor: null })
+    }))
+    render(<MemoryRouter initialEntries={[`/products/${productId}`]}><Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes></MemoryRouter>)
+
+    expect(await screen.findByText('37%')).toBeTruthy()
+    expect(screen.getByText('解析中')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '开始解析' })).toBeNull()
+  })
+
+  it.each([
+    ['ACCEPTED', '排队中'],
+    ['QUEUED', '已入队'],
+  ] as const)('renders %s as %s after a reload', async (status, label) => {
+    const processing = { ...files[0]!, status: 'PROCESSING' as const }
+    const queuedJob = {
+      id: '44444444-4444-4444-8444-444444444444', type: 'product.parse.v1', productFileId: processing.id,
+      status, generation: 0, attempts: 0, progress: 0, errorCode: null,
+      createdAt: now, updatedAt: now, result: null,
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === `/api/v1/products/${productId}`) return json(product)
+      if (url === `/api/v1/products/${productId}/files?limit=100`) return json({ items: [processing], nextCursor: null })
+      if (url === `/api/v1/products/${productId}/parse-jobs?limit=100`) return json({ items: [queuedJob], nextCursor: null })
+      return json({ items: [], nextCursor: null })
+    }))
+    render(<MemoryRouter initialEntries={[`/products/${productId}`]}><Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes></MemoryRouter>)
+
+    expect(await screen.findByText(label)).toBeTruthy()
+    expect(screen.getByText('0%')).toBeTruthy()
+  })
+
+  it('does not present SUCCEEDED as complete until ProductFile is PARSED', async () => {
+    const processing = { ...files[0]!, status: 'PROCESSING' as const }
+    const succeededJob = {
+      id: '44444444-4444-4444-8444-444444444444', type: 'product.parse.v1', productFileId: processing.id,
+      status: 'SUCCEEDED', generation: 0, attempts: 1, progress: 100, errorCode: null,
+      createdAt: now, updatedAt: now,
+      result: { productId, productFileId: processing.id, knowledgeVersionCount: 1 },
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === `/api/v1/products/${productId}`) return json(product)
+      if (url === `/api/v1/products/${productId}/files?limit=100`) return json({ items: [processing], nextCursor: null })
+      if (url === `/api/v1/products/${productId}/parse-jobs?limit=100`) return json({ items: [succeededJob], nextCursor: null })
+      return json({ items: [], nextCursor: null })
+    }))
+    render(<MemoryRouter initialEntries={[`/products/${productId}`]}><Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes></MemoryRouter>)
+
+    expect(await screen.findByText('解析中')).toBeTruthy()
+    expect(screen.queryByText('已解析')).toBeNull()
+    expect(screen.getByText('100%')).toBeTruthy()
+  })
+
+  it('shows an explicit terminal error from an in-flight parse job', async () => {
+    const processing = { ...files[0]!, status: 'PROCESSING' as const }
+    const failedJob = {
+      id: '44444444-4444-4444-8444-444444444444', type: 'product.parse.v1', productFileId: processing.id,
+      status: 'DEAD', generation: 0, attempts: 1, progress: 42, errorCode: 'PARSE_INVALID_DOCUMENT',
+      createdAt: now, updatedAt: now, result: null,
+    }
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === `/api/v1/products/${productId}`) return json(product)
+      if (url === `/api/v1/products/${productId}/files?limit=100`) return json({ items: [processing], nextCursor: null })
+      if (url === `/api/v1/products/${productId}/parse-jobs?limit=100`) return json({ items: [failedJob], nextCursor: null })
+      return json({ items: [], nextCursor: null })
+    }))
+    render(<MemoryRouter initialEntries={[`/products/${productId}`]}><Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes></MemoryRouter>)
+
+    expect(await screen.findByText('解析失败')).toBeTruthy()
+    expect(screen.getByText('文件为空、损坏或不是有效的 Office/PDF/图片资料。')).toBeTruthy()
+  })
+
   it('confirms and removes only the selected canonical product association, updating generation eligibility', async () => {
     const parsed = files[0]!
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
