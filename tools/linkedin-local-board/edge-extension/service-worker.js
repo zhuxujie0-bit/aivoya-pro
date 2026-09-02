@@ -1,12 +1,569 @@
 const PROTOCOL_VERSION = 1;
 
-chrome.runtime.onMessage.addListener((message, sender) => {
+/* ------------------------------------------------------------------ *
+ * 采集调度器
+ *
+ * MV3 的 service worker 约 30 秒无事件就会被休眠，内存里的一切都会丢。
+ * 因此任务游标（phase / queue / counts）每一步都写 chrome.storage.local，
+ * 不用 storage.session（扩展重载即清空），也不在这里做长时间 setTimeout 等待——
+ * 节奏停顿归页面执行层，调度器只负责一步接一步发指令。
+ * 被休眠后由面板的 1 秒轮询唤醒，唤醒时若任务仍是 RUNNING 会自动续跑。
+ * ------------------------------------------------------------------ */
+
+const TASK_KEY = 'aivoyaTask';
+const RECORDS_KEY = 'aivoyaRecords';
+const QUOTA_KEY = 'aivoyaDailyQuota';
+
+/* ---- 账号安全配额（改这三个常量即可，逻辑里不再出现裸数字） ---- */
+/** 单次任务上限。表单选更大也强制截断。 */
+const MAX_TASK_TARGET = 10;
+/** 当日累计上限，按本地日期分桶。业界对个人账号的保守共识是 50–100 /天。 */
+const DAILY_PROFILE_QUOTA = 50;
+/** 连续多少个软节流信号就立即暂停。软节流是静默的，这是唯一的早期警告。 */
+const SOFT_THROTTLE_STREAK = 2;
+
+const MAX_LOG = 30;
+const MAX_RECENT = 20;
+
+/* ---- 导航容错：真实文档导航会销毁 content script ---- */
+/** 等 OPEN_PROFILE / GO_BACK 响应的上限；超时不算失败，靠 DETECT_PAGE 判落点。 */
+const NAVIGATION_TIMEOUT_MS = 9_000;
+const SETTLE_ATTEMPTS = 4;
+const SETTLE_RETRY_MS = 700;
+/** 导航后重新注入的内容脚本清单，顺序与 manifest 一致。 */
+const COLLECTOR_FILES = ['content-auth.js', 'collector-content.js', 'linkedin-content.js', 'panel.bundle.js'];
+
+/** 软节流信号：页面变慢、锚点读不到，账号可能已被标记但还没被限制。 */
+const SOFT_THROTTLE_REASONS = new Set(['NAVIGATION_TIMEOUT', 'ANCHOR_NOT_FOUND']);
+const THROTTLE_NOTICE = '页面响应异常，可能已被限流。建议停止 48–72 小时后再用一半的量试。';
+const QUOTA_NOTICE = `今日配额已用完（${DAILY_PROFILE_QUOTA} 位），明天再来`;
+
+const STEP_LABELS = {
+  DETECT_PAGE: '正在识别当前页面',
+  READ_RESULT_CARDS: '正在读取候选列表',
+  OPEN_PROFILE: '正在打开下一位',
+  READ_PROFILE: '正在读取资料页',
+  NEXT_RESULTS_PAGE: '正在翻到下一页',
+  GO_BACK: '正在返回候选列表',
+};
+
+const BLOCKED_LABELS = {
+  LOGIN_REQUIRED: '需要你先登录 LinkedIn',
+  SECURITY_CHECK: '需要你完成安全验证',
+  ANCHOR_NOT_FOUND: '页面结构没找到锚点，需要你确认页面',
+  ANCHOR_NOT_UNIQUE: '页面锚点不唯一，需要你确认页面',
+  NAVIGATION_TIMEOUT: '页面跳转超时，需要你确认页面',
+  PAGE_TYPE_MISMATCH: '当前页面不是可采集的页面，请打开搜索结果页或某个人的资料页',
+  RATE_LIMITED: 'LinkedIn 提示访问过于频繁，请稍后再试',
+  RATE_LIMIT_SUSPECTED: THROTTLE_NOTICE,
+  DAILY_QUOTA_EXHAUSTED: QUOTA_NOTICE,
+};
+
+const TASK_MESSAGES = new Set([
+  'AIVOYA_TASK_START', 'AIVOYA_TASK_PAUSE', 'AIVOYA_TASK_RESUME',
+  'AIVOYA_TASK_STOP', 'AIVOYA_GET_STATE', 'AIVOYA_EXPORT_RECORDS',
+]);
+
+/** 只有一个循环在跑；同一时刻只有一个 step 在执行，不并发。 */
+let loopRunning = false;
+
+function emptyTask() {
+  return {
+    status: 'IDLE',
+    phase: 'DETECT',
+    mode: null,
+    queue: [],
+    seen: [],
+    tabId: null,
+    currentStep: null,
+    currentStepLabel: null,
+    currentProfileUrl: null,
+    counts: { target: 0, completed: 0, failed: 0, blocked: 0 },
+    blockedReason: null,
+    notice: null,
+    softStreak: 0,
+    log: [],
+    updatedAt: null,
+  };
+}
+
+/* ---- 当日配额：按本地日期分桶，跨天自动归零 ---- */
+function localDateKey(now = new Date()) {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+async function readQuota() {
+  const stored = await chrome.storage.local.get(QUOTA_KEY).catch(() => ({}));
+  const quota = stored?.[QUOTA_KEY];
+  const today = localDateKey();
+  return quota && quota.date === today ? { date: today, used: Number(quota.used) || 0 } : { date: today, used: 0 };
+}
+
+async function bumpQuota() {
+  const quota = await readQuota();
+  const next = { date: quota.date, used: quota.used + 1 };
+  await chrome.storage.local.set({ [QUOTA_KEY]: next }).catch(() => undefined);
+  return next;
+}
+
+async function readTask() {
+  const stored = await chrome.storage.local.get(TASK_KEY).catch(() => ({}));
+  const task = stored?.[TASK_KEY];
+  return task && typeof task === 'object' ? { ...emptyTask(), ...task } : emptyTask();
+}
+
+async function writeTask(task) {
+  const next = { ...task, updatedAt: new Date().toISOString() };
+  await chrome.storage.local.set({ [TASK_KEY]: next }).catch(() => undefined);
+  return next;
+}
+
+function withLog(task, step, status, note) {
+  const entry = { at: new Date().toISOString(), step: step ?? null, status: status ?? null, note: note ?? null };
+  return { ...task, log: [...(Array.isArray(task.log) ? task.log : []), entry].slice(-MAX_LOG) };
+}
+
+async function readRecords() {
+  const stored = await chrome.storage.local.get(RECORDS_KEY).catch(() => ({}));
+  return Array.isArray(stored?.[RECORDS_KEY]) ? stored[RECORDS_KEY] : [];
+}
+
+/** 只保留公开资料字段。凭据、Cookie、token 一律不进存储。 */
+function sanitizeRecord(data) {
+  const profileUrl = canonicalProfile(data?.profileUrl) ?? text(data?.profileUrl);
+  if (!profileUrl) return null;
+  const evidence = (Array.isArray(data?.evidence) ? data.evidence : [])
+    .slice(0, 6)
+    .map((item) => ({ field: text(item?.field), excerpt: text(item?.excerpt)?.slice(0, 200) ?? null }))
+    .filter((item) => item.field);
+  return {
+    profileUrl,
+    fullName: text(data?.fullName),
+    headline: text(data?.headline),
+    currentTitle: text(data?.currentTitle),
+    currentCompany: text(data?.currentCompany),
+    location: text(data?.location),
+    presentConfirmed: data?.presentConfirmed === true,
+    evidence,
+    collectedAt: new Date().toISOString(),
+  };
+}
+
+/** 每采到一位立即写库，不攒批；同一 profileUrl 更新而不是追加。 */
+async function saveRecord(data) {
+  const record = sanitizeRecord(data);
+  if (!record) return null;
+  const records = await readRecords();
+  const index = records.findIndex((item) => item?.profileUrl === record.profileUrl);
+  const next = index >= 0
+    ? records.map((item, position) => (position === index ? record : item))
+    : [...records, record];
+  await chrome.storage.local.set({ [RECORDS_KEY]: next }).catch(() => undefined);
+  // 只有新主页才计入当日配额；重复主页是更新，不是新增一次资料查看。
+  if (index < 0) await bumpQuota();
+  return record;
+}
+
+function normalizeResponse(response, step) {
+  if (!response || typeof response !== 'object') {
+    return { ok: false, step, status: 'NO_MORE', blockedReason: null, pageType: null, currentUrl: null, data: {}, note: '页面执行层无响应' };
+  }
+  const status = ['OK', 'BLOCKED', 'NO_MORE'].includes(response.status) ? response.status : 'NO_MORE';
+  return {
+    ok: response.ok === true && status === 'OK',
+    step,
+    status,
+    blockedReason: typeof response.blockedReason === 'string' ? response.blockedReason : null,
+    pageType: typeof response.pageType === 'string' ? response.pageType : null,
+    currentUrl: typeof response.currentUrl === 'string' ? response.currentUrl : null,
+    data: response.data && typeof response.data === 'object' ? response.data : {},
+    note: typeof response.note === 'string' ? response.note : null,
+  };
+}
+
+/**
+ * 调用页面执行层。页面层尚未实现某个 step（例如 NEXT_RESULTS_PAGE / GO_BACK）时，
+ * 会返回未知形状或直接抛错，这里统一降级成 NO_MORE，绝不让调度崩掉。
+ */
+async function execStep(tabId, step, input = {}) {
+  try {
+    const response = await chrome.tabs.sendMessage(tabId, { type: 'AIVOYA_EXEC_STEP', step, input });
+    return normalizeResponse(response, step);
+  } catch {
+    return { ok: false, step, status: 'NO_MORE', blockedReason: null, pageType: null, currentUrl: null, data: {}, note: '页面执行层不可用' };
+  }
+}
+
+/**
+ * 导航型 step（OPEN_PROFILE / GO_BACK）的专用路径。
+ *
+ * LinkedIn 走真实文档导航时 content script 会被销毁，sendResponse 永远不会到达。
+ * 所以这里不看它的返回值——无论收到响应、超时还是连接断开，都不判定失败，
+ * 统一由随后的 DETECT_PAGE 确认真实落点。这是唯一可靠的判断方式。
+ */
+async function navigateStep(tabId, step, input = {}) {
+  await Promise.race([
+    chrome.tabs.sendMessage(tabId, { type: 'AIVOYA_EXEC_STEP', step, input }).catch(() => undefined),
+    // 唯一允许的等待：导航结果的上限守卫，不是节奏停顿。
+    new Promise((resolve) => { setTimeout(resolve, NAVIGATION_TIMEOUT_MS); }),
+  ]);
+  return settle(tabId);
+}
+
+/** 导航后 content script 需要重新注入才能继续通信，注入后再问一次落点。 */
+async function settle(tabId) {
+  for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await chrome.tabs.sendMessage(tabId, { type: 'AIVOYA_EXEC_STEP', step: 'DETECT_PAGE', input: {} });
+      if (response) return normalizeResponse(response, 'DETECT_PAGE');
+    } catch { /* content script 尚未回来，下面重新注入再试 */ }
+    await chrome.scripting.executeScript({ target: { tabId }, files: COLLECTOR_FILES }).catch(() => undefined);
+    await new Promise((resolve) => { setTimeout(resolve, SETTLE_RETRY_MS); });
+  }
+  return { ok: false, step: 'DETECT_PAGE', status: 'NO_MORE', blockedReason: null, pageType: null, currentUrl: null, data: {}, note: '导航后页面执行层未恢复' };
+}
+
+/** 把落点页型翻译成阻断原因；不是阻断就返回 null。 */
+function landingBlock(landed) {
+  if (landed.status === 'BLOCKED') return landed.blockedReason;
+  const pageType = landed.data?.pageType ?? landed.pageType;
+  if (pageType === 'CHECKPOINT' || pageType === 'SECURITY_CHECK') return 'SECURITY_CHECK';
+  if (pageType === 'LOGIN' || landed.data?.loggedIn === false) return 'LOGIN_REQUIRED';
+  return null;
+}
+
+function landingPageType(landed) {
+  return landed.data?.pageType ?? landed.pageType ?? null;
+}
+
+/** 写入「正在做什么」，让看板立刻能看到当前动作。 */
+async function markStep(step, profileUrl = undefined) {
+  const task = await readTask();
+  return writeTask({
+    ...task,
+    currentStep: step,
+    currentStepLabel: STEP_LABELS[step] ?? step,
+    ...(profileUrl === undefined ? {} : { currentProfileUrl: profileUrl }),
+  });
+}
+
+/**
+ * step 执行完后重新读一次任务再合并结果：
+ * 用户在 step 执行期间按下的暂停/停止不会被覆盖（暂停在 step 边界生效）。
+ */
+async function commit(mutate) {
+  const fresh = await readTask();
+  const next = mutate(fresh);
+  const halted = fresh.status === 'PAUSED' || fresh.status === 'STOPPED';
+  return writeTask(halted ? { ...next, status: fresh.status } : next);
+}
+
+/**
+ * 阻断处置。一律立即停止，不自动重试、不自动绕过。
+ *
+ * 软节流信号（NAVIGATION_TIMEOUT / ANCHOR_NOT_FOUND）连续出现
+ * SOFT_THROTTLE_STREAK 次时，判定为疑似限流并暂停，不自动恢复——
+ * 是否继续由用户判断。
+ */
+async function blockTask(step, reason) {
+  const fresh = await readTask();
+  const soft = SOFT_THROTTLE_REASONS.has(reason);
+  const streak = soft ? (fresh.softStreak ?? 0) + 1 : 0;
+  const throttled = soft && streak >= SOFT_THROTTLE_STREAK;
+  const finalReason = throttled ? 'RATE_LIMIT_SUSPECTED' : (reason ?? 'UNKNOWN');
+  const label = BLOCKED_LABELS[finalReason] ?? '需要你人工处理后再继续';
+  await writeTask(withLog({
+    ...fresh,
+    status: throttled ? 'PAUSED' : 'BLOCKED',
+    softStreak: streak,
+    blockedReason: finalReason,
+    notice: throttled ? THROTTLE_NOTICE : fresh.notice,
+    currentStep: step,
+    currentStepLabel: label,
+    counts: { ...fresh.counts, blocked: (fresh.counts?.blocked ?? 0) + 1 },
+  }, step, throttled ? 'THROTTLE_SUSPECTED' : 'BLOCKED', label));
+}
+
+async function runLoop() {
+  if (loopRunning) return;
+  loopRunning = true;
+  try {
+    // 每轮循环都从 storage 重新读游标：被休眠后重新唤醒也能从断点续跑。
+    for (let guard = 0; guard < 400; guard += 1) {
+      const task = await readTask();
+      if (task.status !== 'RUNNING') return;
+      if (typeof task.tabId !== 'number') {
+        await writeTask(withLog({ ...task, status: 'STOPPED' }, null, 'STOPPED', '采集标签页已丢失'));
+        return;
+      }
+      const finished = await runPhase(task);
+      if (finished) return;
+    }
+  } finally {
+    loopRunning = false;
+  }
+}
+
+async function runPhase(task) {
+  const tabId = task.tabId;
+
+  if (task.phase === 'DETECT') {
+    await markStep('DETECT_PAGE', null);
+    const result = await execStep(tabId, 'DETECT_PAGE');
+    if (result.status === 'BLOCKED') { await blockTask('DETECT_PAGE', result.blockedReason); return true; }
+    const pageType = result.data?.pageType ?? result.pageType;
+    if (result.data?.loggedIn === false) { await blockTask('DETECT_PAGE', 'LOGIN_REQUIRED'); return true; }
+    if (pageType === 'SEARCH_RESULTS') {
+      await commit((fresh) => withLog({ ...fresh, phase: 'CARDS', mode: 'LIST', softStreak: 0 }, 'DETECT_PAGE', 'OK', '当前在搜索结果页'));
+      return false;
+    }
+    if (pageType === 'PROFILE') {
+      await commit((fresh) => withLog({ ...fresh, phase: 'READ_CURRENT', mode: 'SINGLE', currentProfileUrl: result.currentUrl, softStreak: 0 }, 'DETECT_PAGE', 'OK', '当前在资料页'));
+      return false;
+    }
+    await blockTask('DETECT_PAGE', 'PAGE_TYPE_MISMATCH');
+    return true;
+  }
+
+  if (task.phase === 'READ_CURRENT') {
+    await markStep('READ_PROFILE');
+    const result = await execStep(tabId, 'READ_PROFILE');
+    if (result.status === 'BLOCKED') { await blockTask('READ_PROFILE', result.blockedReason); return true; }
+    if (result.ok) {
+      const saved = await saveRecord({ profileUrl: result.data?.profileUrl ?? result.currentUrl, ...result.data });
+      await commit((fresh) => withLog({
+        ...fresh,
+        phase: 'DONE',
+        status: 'COMPLETED',
+        currentStep: null,
+        currentStepLabel: null,
+        softStreak: 0,
+        counts: { ...fresh.counts, completed: (fresh.counts?.completed ?? 0) + (saved ? 1 : 0), failed: (fresh.counts?.failed ?? 0) + (saved ? 0 : 1) },
+      }, 'READ_PROFILE', saved ? 'OK' : 'FAILED', saved ? `已保存：${saved.fullName ?? saved.profileUrl}` : '资料页缺少可用主页地址'));
+      return true;
+    }
+    await commit((fresh) => withLog({
+      ...fresh, phase: 'DONE', status: 'COMPLETED', currentStep: null, currentStepLabel: null,
+      counts: { ...fresh.counts, failed: (fresh.counts?.failed ?? 0) + 1 },
+    }, 'READ_PROFILE', 'FAILED', result.note ?? '资料页读取失败'));
+    return true;
+  }
+
+  if (task.phase === 'CARDS') {
+    await markStep('READ_RESULT_CARDS', null);
+    const result = await execStep(tabId, 'READ_RESULT_CARDS');
+    if (result.status === 'BLOCKED') { await blockTask('READ_RESULT_CARDS', result.blockedReason); return true; }
+    const cards = Array.isArray(result.data?.cards) ? result.data.cards : [];
+    const urls = cards.map((card) => canonicalProfile(card?.profileUrl) ?? text(card?.profileUrl)).filter(Boolean);
+    await commit((fresh) => {
+      const seen = new Set([...(fresh.seen ?? []), ...(fresh.queue ?? [])]);
+      const added = urls.filter((url) => !seen.has(url));
+      const nextQueue = [...(fresh.queue ?? []), ...added];
+      return withLog({
+        ...fresh,
+        phase: nextQueue.length > 0 ? 'ITEM' : 'NEXT_PAGE',
+        queue: nextQueue,
+        softStreak: 0,
+      }, 'READ_RESULT_CARDS', result.status, `读到 ${cards.length} 张卡片，新增 ${added.length} 位候选`);
+    });
+    return false;
+  }
+
+  if (task.phase === 'ITEM') {
+    const counts = task.counts ?? {};
+    if ((counts.completed ?? 0) >= (counts.target ?? 0)) { await finish('已达到目标数量'); return true; }
+    const quota = await readQuota();
+    if (quota.used >= DAILY_PROFILE_QUOTA) { await blockTask(null, 'DAILY_QUOTA_EXHAUSTED'); return true; }
+    const queue = Array.isArray(task.queue) ? task.queue : [];
+    if (queue.length === 0) {
+      await commit((fresh) => ({ ...fresh, phase: 'NEXT_PAGE' }));
+      return false;
+    }
+    const profileUrl = queue[0];
+
+    await markStep('OPEN_PROFILE', profileUrl);
+    const landed = await navigateStep(tabId, 'OPEN_PROFILE', { profileUrl });
+    const landedBlock = landingBlock(landed);
+    if (landedBlock) { await blockTask('OPEN_PROFILE', landedBlock); return true; }
+    if (landingPageType(landed) !== 'PROFILE') {
+      // 点击确实没生效（还停在列表页），记一次失败跳下一位；不重试同一张卡。
+      await commit((fresh) => withLog({
+        ...fresh,
+        queue: (fresh.queue ?? []).filter((item) => item !== profileUrl),
+        seen: [...(fresh.seen ?? []), profileUrl],
+        counts: { ...fresh.counts, failed: (fresh.counts?.failed ?? 0) + 1 },
+      }, 'OPEN_PROFILE', 'FAILED', '这一位没能打开，跳到下一位'));
+      return false;
+    }
+
+    await markStep('READ_PROFILE', profileUrl);
+    const read = await execStep(tabId, 'READ_PROFILE');
+    if (read.status === 'BLOCKED') { await blockTask('READ_PROFILE', read.blockedReason); return true; }
+    const saved = read.ok ? await saveRecord({ profileUrl, ...read.data }) : null;
+    await commit((fresh) => withLog({
+      ...fresh,
+      queue: (fresh.queue ?? []).filter((item) => item !== profileUrl),
+      seen: [...(fresh.seen ?? []), profileUrl],
+      softStreak: saved ? 0 : (fresh.softStreak ?? 0),
+      counts: {
+        ...fresh.counts,
+        completed: (fresh.counts?.completed ?? 0) + (saved ? 1 : 0),
+        failed: (fresh.counts?.failed ?? 0) + (saved ? 0 : 1),
+      },
+    }, 'READ_PROFILE', saved ? 'OK' : 'FAILED', saved ? `已保存：${saved.fullName ?? saved.profileUrl}` : (read.note ?? '资料页读取失败')));
+
+    // history.back() 同样可能销毁 content script，因此也走导航路径确认落点。
+    const remaining = (await readTask()).queue ?? [];
+    if (remaining.length === 0) return false;
+    await markStep('GO_BACK');
+    const back = await navigateStep(tabId, 'GO_BACK');
+    const backBlock = landingBlock(back);
+    if (backBlock) { await blockTask('GO_BACK', backBlock); return true; }
+    if (landingPageType(back) !== 'SEARCH_RESULTS') {
+      // OPEN_PROFILE 靠点击结果卡，离开列表页就没法继续；如实收尾，不乱跳 URL。
+      await finish('未能回到候选列表，已停止');
+      return true;
+    }
+    return false;
+  }
+
+  if (task.phase === 'NEXT_PAGE') {
+    await markStep('NEXT_RESULTS_PAGE', null);
+    const result = await execStep(tabId, 'NEXT_RESULTS_PAGE');
+    if (result.status === 'BLOCKED') { await blockTask('NEXT_RESULTS_PAGE', result.blockedReason); return true; }
+    if (result.ok && result.data?.hasNext === true) {
+      await commit((fresh) => withLog({ ...fresh, phase: 'CARDS', softStreak: 0 }, 'NEXT_RESULTS_PAGE', 'OK', '已翻到下一页'));
+      return false;
+    }
+    await finish('没有更多候选');
+    return true;
+  }
+
+  await finish('任务结束');
+  return true;
+}
+
+async function finish(note) {
+  const fresh = await readTask();
+  await writeTask(withLog({
+    ...fresh, phase: 'DONE', status: 'COMPLETED', currentStep: null, currentStepLabel: null, currentProfileUrl: null,
+  }, null, 'COMPLETED', note));
+}
+
+async function projectState() {
+  const task = await readTask();
+  const records = await readRecords();
+  return {
+    status: task.status,
+    currentStep: task.currentStep ?? null,
+    currentStepLabel: task.currentStepLabel ?? null,
+    currentProfileUrl: task.currentProfileUrl ?? null,
+    counts: {
+      target: task.counts?.target ?? 0,
+      completed: task.counts?.completed ?? 0,
+      failed: task.counts?.failed ?? 0,
+      blocked: task.counts?.blocked ?? 0,
+    },
+    blockedReason: task.blockedReason ?? null,
+    blockedLabel: task.blockedReason ? (BLOCKED_LABELS[task.blockedReason] ?? '需要你人工处理后再继续') : null,
+    notice: task.notice ?? null,
+    quota: { used: (await readQuota()).used, limit: DAILY_PROFILE_QUOTA },
+    records: [...records].reverse().slice(0, MAX_RECENT),
+    log: [...(Array.isArray(task.log) ? task.log : [])].slice(-MAX_LOG).reverse(),
+  };
+}
+
+async function resolveTabId(sender) {
+  if (typeof sender?.tab?.id === 'number') return sender.tab.id;
+  const tabs = await chrome.tabs.query({ url: 'https://www.linkedin.com/*', active: true }).catch(() => []);
+  const fallback = tabs?.[0] ?? (await chrome.tabs.query({ url: 'https://www.linkedin.com/*' }).catch(() => []))?.[0];
+  return typeof fallback?.id === 'number' ? fallback.id : null;
+}
+
+async function handleTaskMessage(message, sender) {
+  if (message.type === 'AIVOYA_GET_STATE') {
+    const task = await readTask();
+    // 面板 1 秒一次的轮询同时兼作保活：被休眠后重新唤醒时把未完成的任务接回去。
+    if (task.status === 'RUNNING' && !loopRunning) void runLoop();
+    return projectState();
+  }
+
+  if (message.type === 'AIVOYA_EXPORT_RECORDS') {
+    return { records: await readRecords() };
+  }
+
+  if (message.type === 'AIVOYA_TASK_START') {
+    // 当日配额优先于一切：用完就拒绝启动，不给「就再试一次」的口子。
+    const quota = await readQuota();
+    if (quota.used >= DAILY_PROFILE_QUOTA) {
+      const previous = await readTask();
+      await writeTask(withLog({
+        ...previous, status: 'BLOCKED', blockedReason: 'DAILY_QUOTA_EXHAUSTED', notice: QUOTA_NOTICE,
+        currentStep: null, currentStepLabel: QUOTA_NOTICE,
+      }, null, 'BLOCKED', QUOTA_NOTICE));
+      return projectState();
+    }
+
+    const tabId = await resolveTabId(sender);
+    const requested = Number(message?.input?.targetCount);
+    const asked = Math.max(1, Number.isFinite(requested) ? Math.floor(requested) : 5);
+    const remaining = DAILY_PROFILE_QUOTA - quota.used;
+    const target = Math.min(asked, MAX_TASK_TARGET, remaining);
+    const notice = asked > target
+      ? `目标数量已从 ${asked} 位截断到 ${target} 位（单次上限 ${MAX_TASK_TARGET} 位，今日剩余 ${remaining} 位）`
+      : null;
+    await writeTask(withLog(withLog({
+      ...emptyTask(),
+      status: tabId === null ? 'STOPPED' : 'RUNNING',
+      phase: 'DETECT',
+      tabId,
+      notice,
+      counts: { target, completed: 0, failed: 0, blocked: 0 },
+    }, null, tabId === null ? 'STOPPED' : 'RUNNING', tabId === null ? '找不到 LinkedIn 标签页' : `开始采集，目标 ${target} 位（今日已采 ${quota.used}/${DAILY_PROFILE_QUOTA}）`),
+    null, notice ? 'TRUNCATED' : null, notice));
+    if (tabId !== null) void runLoop();
+    return projectState();
+  }
+
+  if (message.type === 'AIVOYA_TASK_PAUSE') {
+    const task = await readTask();
+    if (task.status === 'RUNNING') await writeTask(withLog({ ...task, status: 'PAUSED' }, task.currentStep, 'PAUSED', '已暂停，当前动作执行完即停'));
+    return projectState();
+  }
+
+  if (message.type === 'AIVOYA_TASK_RESUME') {
+    const task = await readTask();
+    if (task.status === 'PAUSED') {
+      await writeTask(withLog({ ...task, status: 'RUNNING' }, task.currentStep, 'RUNNING', '继续采集'));
+      void runLoop();
+    }
+    return projectState();
+  }
+
+  if (message.type === 'AIVOYA_TASK_STOP') {
+    const task = await readTask();
+    await writeTask(withLog({ ...task, status: 'STOPPED', currentStep: null, currentStepLabel: null }, task.currentStep, 'STOPPED', '已停止'));
+    return projectState();
+  }
+
+  return projectState();
+}
+
+function text(value) { return typeof value === 'string' && value.trim() !== '' ? value.trim() : null; }
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === 'AIVOYA_PAIR_PAGE') {
     void pair(message, sender);
   } else if (message?.type === 'AIVOYA_LINKEDIN_PAGE_READY' && sender.tab?.id) {
     void observeTab(sender.tab.id);
+  } else if (TASK_MESSAGES.has(message?.type)) {
+    handleTaskMessage(message, sender).then(sendResponse, (error) => sendResponse({ ok: false, errorCode: error?.name ?? 'Error' }));
+    return true;
   }
+  return undefined;
 });
+
+globalThis.AivoyaScheduler = { runLoop, handleTaskMessage, projectState, readTask, writeTask, readRecords, saveRecord, emptyTask, readQuota, localDateKey, settle, MAX_TASK_TARGET, DAILY_PROFILE_QUOTA, SOFT_THROTTLE_STREAK };
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === 'complete' && isLinkedInUrl(tab.url)) void ensureContentBridge(tabId);

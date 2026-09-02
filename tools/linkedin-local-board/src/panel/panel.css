@@ -171,3 +171,11 @@ progress::-webkit-progress-value { border-radius: 99px; background: var(--pine-6
 .rail-toggle:hover { background: rgba(255, 255, 255, .06); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; } }
+
+/* 执行日志：让用户看得见采集正在一步步推进 */
+.execution-log { border-top: 1px solid var(--sand-200); max-height: 208px; overflow-y: auto; }
+.log-row { display: grid; grid-template-columns: 58px 1fr auto; align-items: baseline; gap: 8px; padding: 7px 15px; border-bottom: 1px solid var(--sand-100); }
+.log-row:last-child { border-bottom: 0; }
+.log-time { color: var(--sand-600); font-size: 10px; font-variant-numeric: tabular-nums; }
+.log-note { min-width: 0; overflow: hidden; font-size: 11px; line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
+.log-status { color: var(--sand-600); font-size: 10px; white-space: nowrap; }

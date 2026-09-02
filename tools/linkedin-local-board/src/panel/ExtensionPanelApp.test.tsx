@@ -2,12 +2,34 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { IDLE_COLLECTOR_STATE, type CollectorClient, type CollectorState } from './collector-client'
 import { ExtensionPanelApp } from './ExtensionPanelApp'
 import type { PageObservation } from './page-observation'
 
 afterEach(cleanup)
 
 const observed = (observation: PageObservation) => () => observation
+
+const AUTHENTICATED: PageObservation = {
+  status: 'AUTHENTICATED',
+  profileUrl: 'https://www.linkedin.com/in/real-user/',
+  account: { fullName: '真实登录者' },
+}
+
+/** 假的调度客户端：面板只通过这五个方法与 service worker 打交道。 */
+function fakeCollector(state: Partial<CollectorState> = {}): CollectorClient & { calls: string[] } {
+  const snapshot: CollectorState = { ...IDLE_COLLECTOR_STATE, ...state }
+  const calls: string[] = []
+  const record = (name: string) => { calls.push(name); return Promise.resolve(snapshot) }
+  return {
+    calls,
+    getState: () => Promise.resolve(snapshot),
+    start: (targetCount: number) => record(`start:${targetCount}`),
+    pause: () => record('pause'),
+    resume: () => record('resume'),
+    stop: () => record('stop'),
+  }
+}
 
 describe('扩展面板载体', () => {
   it('已登录时显示采集工作台，并标明控制器尚未接入', () => {
@@ -100,6 +122,84 @@ describe('扩展面板载体', () => {
     act(() => { fireEvent.error(avatar) })
     expect(screen.queryByRole('img', { name: '当前登录账号头像' })).toBeNull()
     expect(document.querySelector('.account-avatar-fallback')).not.toBeNull()
+  })
+
+  it('接入调度器后开始采集按钮真的可用，并按表单目标数量下发任务', async () => {
+    const user = userEvent.setup()
+    const collector = fakeCollector()
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={collector} />)
+
+    const start = screen.getByRole('button', { name: '开始采集' })
+    expect(start).toHaveProperty('disabled', false)
+    expect(screen.queryByText(/采集控制器尚未接入/u)).toBeNull()
+
+    await user.selectOptions(screen.getByLabelText('目标数量'), '10')
+    await user.click(start)
+    expect(collector.calls).toContain('start:10')
+  })
+
+  it('看板实时显示正在做什么、计数与执行日志', async () => {
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector({
+      status: 'RUNNING',
+      currentStep: 'READ_PROFILE',
+      currentStepLabel: '正在读取资料页',
+      currentProfileUrl: 'https://www.linkedin.com/in/one/',
+      counts: { target: 5, completed: 2, failed: 0, blocked: 0 },
+      records: [{ profileUrl: 'https://www.linkedin.com/in/one/', fullName: '一号', currentCompany: '某公司', collectedAt: '2026-09-03T01:00:00.000Z' }],
+      log: [
+        { at: '2026-09-03T01:00:02.000Z', step: 'READ_PROFILE', status: 'OK', note: '已保存：一号' },
+        { at: '2026-09-03T01:00:01.000Z', step: 'OPEN_PROFILE', status: 'OK', note: null },
+      ],
+    })} />)
+
+    expect(await screen.findByText(/正在读取资料页/u)).toBeTruthy()
+    expect(screen.getByText('正在采集')).toBeTruthy()
+    expect(screen.getByText('2 / 5 位')).toBeTruthy()
+    expect(screen.getByLabelText('执行日志列表')).toBeTruthy()
+    expect(screen.getByText('已保存：一号')).toBeTruthy()
+    expect(screen.getAllByText('一号').length).toBeGreaterThan(0)
+  })
+
+  it('运行中可暂停可停止，暂停后可继续', async () => {
+    const user = userEvent.setup()
+    const running = fakeCollector({ status: 'RUNNING', counts: { target: 5, completed: 0, failed: 0, blocked: 0 } })
+    const { unmount } = render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={running} />)
+
+    const pause = await screen.findByRole('button', { name: '暂停' })
+    expect(pause).toHaveProperty('disabled', false)
+    expect(screen.getByRole('button', { name: '继续' })).toHaveProperty('disabled', true)
+    await user.click(pause)
+    expect(running.calls).toContain('pause')
+    await user.click(screen.getByRole('button', { name: '停止' }))
+    expect(running.calls).toContain('stop')
+    unmount()
+
+    const paused = fakeCollector({ status: 'PAUSED', counts: { target: 5, completed: 1, failed: 0, blocked: 0 } })
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={paused} />)
+    const resume = await screen.findByRole('button', { name: '继续' })
+    expect(resume).toHaveProperty('disabled', false)
+    await user.click(resume)
+    expect(paused.calls).toContain('resume')
+  })
+
+  it('被阻断时明确显示原因，不给自动重试入口', async () => {
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector({
+      status: 'BLOCKED',
+      blockedReason: 'SECURITY_CHECK',
+      blockedLabel: '需要你完成安全验证',
+      counts: { target: 5, completed: 0, failed: 0, blocked: 1 },
+    })} />)
+
+    expect(await screen.findByText(/需要你完成安全验证/u)).toBeTruthy()
+    expect(screen.getByText('需要人工处理')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /重试|绕过|跳过/u })).toBeNull()
+  })
+
+  it('未接入调度器时保持只读，不出现暂停继续停止按钮', () => {
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={null} />)
+    expect(screen.getByRole('button', { name: '开始采集' })).toHaveProperty('disabled', true)
+    expect(screen.queryByRole('button', { name: '暂停' })).toBeNull()
+    expect(screen.queryByLabelText('执行日志列表')).toBeNull()
   })
 
   it('图标栏与桌面客户端一致，只有领英可用', () => {

@@ -1,8 +1,12 @@
 import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { buildWorkbenchView } from '../renderer/view-model'
 import { CollectorPanel, LoginAssistantPanel, type LoginAssistantCopy } from './CollectorPanel'
+import {
+  chromeTransport, collectorRuntimePatch, collectorStatusLabel, createCollectorClient, useCollectorState,
+  type CollectorClient,
+} from './collector-client'
 import { IconRail } from './IconRail'
 import { boardStateFromObservation, observeCurrentPage, type AuthStatus, type PageObservation } from './page-observation'
 
@@ -45,6 +49,9 @@ export interface ExtensionPanelAppProps {
   /** 注入观察实现，便于测试与后续接入后台控制器。 */
   readonly observe?: () => PageObservation
   readonly recheckIntervalMs?: number
+  /** 注入采集调度客户端；不传则从扩展运行时取，取不到时面板保持只读。 */
+  readonly collector?: CollectorClient | null
+  readonly pollIntervalMs?: number
 }
 
 /**
@@ -58,6 +65,8 @@ export function ExtensionPanelApp({
   onCollapseChange,
   observe = observeCurrentPage,
   recheckIntervalMs = RECHECK_INTERVAL_MS,
+  collector,
+  pollIntervalMs = 1_000,
 }: ExtensionPanelAppProps) {
   const [observation, setObservation] = useState<PageObservation>(() => observe())
   const [observedAt, setObservedAt] = useState(() => new Date().toISOString())
@@ -86,8 +95,33 @@ export function ExtensionPanelApp({
     return next
   })
 
-  const state = boardStateFromObservation(observation, observedAt)
-  const view = buildWorkbenchView(state.runtime as unknown as Record<string, unknown>, { hasController: false })
+  // 未显式注入时从扩展运行时取；不在扩展环境（单测、桌面壳）就是 null，面板保持只读。
+  const client = useMemo(() => {
+    if (collector !== undefined) return collector
+    const transport = chromeTransport()
+    return transport ? createCollectorClient(transport) : null
+  }, [collector])
+
+  const { state: collectorState, apply } = useCollectorState(client, pollIntervalMs)
+
+  const liveControls = useMemo(() => (client ? {
+    canStart: collectorState.status !== 'RUNNING' && collectorState.status !== 'PAUSED',
+    canPause: collectorState.status === 'RUNNING',
+    canResume: collectorState.status === 'PAUSED',
+    canStop: collectorState.status === 'RUNNING' || collectorState.status === 'PAUSED',
+    onStart: (targetCount: number) => client.start(targetCount).then(apply),
+    onPause: () => client.pause().then(apply),
+    onResume: () => client.resume().then(apply),
+    onStop: () => client.stop().then(apply),
+  } : null), [client, collectorState.status, apply])
+
+  const baseState = boardStateFromObservation(observation, observedAt)
+  const runtime = {
+    ...(baseState.runtime as unknown as Record<string, unknown>),
+    ...collectorRuntimePatch(collectorState),
+  }
+  const state = { ...baseState, runtime } as typeof baseState
+  const view = buildWorkbenchView(runtime, { hasController: false })
 
   const railFooter = <button
     type="button"
@@ -105,6 +139,9 @@ export function ExtensionPanelApp({
         state={state}
         view={view}
         controller={null}
+        liveControls={liveControls}
+        liveLog={collectorState.log}
+        statusLabelOverride={client ? collectorStatusLabel(collectorState.status) : null}
         eyebrow="领英 · 浏览器扩展"
         focusLogin={focusLogin}
         onFocusLogin={() => setFocusLogin(true)}

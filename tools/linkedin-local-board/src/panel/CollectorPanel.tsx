@@ -16,10 +16,38 @@ export interface CollectorController {
   endTask: (input: { taskId: string; expectedEpoch: number }) => Promise<unknown>
 }
 
+/**
+ * 浏览器扩展载体的实时控制入口。桌面客户端走 CollectorController，
+ * 两者互不覆盖：传入 liveControls 时，开始/暂停/继续/停止一律以它为准。
+ */
+export interface LiveCollectorControls {
+  readonly canStart: boolean
+  readonly canPause: boolean
+  readonly canResume: boolean
+  readonly canStop: boolean
+  readonly onStart: (targetCount: number) => void | Promise<unknown>
+  readonly onPause: () => void | Promise<unknown>
+  readonly onResume: () => void | Promise<unknown>
+  readonly onStop: () => void | Promise<unknown>
+}
+
+export interface LiveLogEntry {
+  readonly at: string
+  readonly step: string | null
+  readonly status: string | null
+  readonly note: string | null
+}
+
 export interface CollectorPanelProps {
   readonly state: BoardState
   /** 载体注入的采集控制器；为 null 时面板保持只读。 */
   readonly controller: CollectorController | null
+  /** 扩展载体的实时控制；传入后开始按钮真正可用。 */
+  readonly liveControls?: LiveCollectorControls | null
+  /** 调度器执行日志，最新在前。让用户看得见采集正在推进。 */
+  readonly liveLog?: readonly LiveLogEntry[]
+  /** 覆盖头部状态徽标，扩展载体用调度器状态。 */
+  readonly statusLabelOverride?: string | null
   readonly view?: WorkbenchView
   readonly focusLogin?: boolean
   readonly onFocusLogin?: () => void
@@ -47,6 +75,9 @@ function localAvatarSrc(account: AccountView): string | null {
 export function CollectorPanel({
   state,
   controller,
+  liveControls = null,
+  liveLog = [],
+  statusLabelOverride = null,
   view,
   focusLogin = false,
   onFocusLogin,
@@ -70,16 +101,24 @@ export function CollectorPanel({
   const [scope, setScope] = useState<string[]>(['PERSON_BASIC', 'EXPERIENCE'])
   const [pending, setPending] = useState(false)
 
-  const controls = useMemo(() => ({
-    start: controlled && availability.startTask !== false && status === 'IDLE' && keyword.trim().length > 0,
-    pause: controlled && availability.pauseAndTakeOver !== false && status === 'RUNNING' && taskId !== null,
-    rerun: controlled && availability.rerunCurrent !== false && status === 'PAUSED' && taskId !== null,
-    end: controlled && availability.endTask !== false && status === 'RUNNING' && taskId !== null,
-  }), [availability, controlled, taskId, keyword, status])
+  const controls = useMemo(() => (liveControls
+    ? { start: liveControls.canStart, pause: false, rerun: false, end: false }
+    : {
+      start: controlled && availability.startTask !== false && status === 'IDLE' && keyword.trim().length > 0,
+      pause: controlled && availability.pauseAndTakeOver !== false && status === 'RUNNING' && taskId !== null,
+      rerun: controlled && availability.rerunCurrent !== false && status === 'PAUSED' && taskId !== null,
+      end: controlled && availability.endTask !== false && status === 'RUNNING' && taskId !== null,
+    }), [availability, controlled, taskId, keyword, status, liveControls])
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (!controls.start || !controller) return
+    if (!controls.start) return
+    if (liveControls) {
+      setPending(true)
+      try { await liveControls.onStart(Number(targetCount)) } finally { setPending(false) }
+      return
+    }
+    if (!controller) return
     setPending(true)
     try {
       await controller.startTask({
@@ -107,7 +146,7 @@ export function CollectorPanel({
         {focusLogin
           ? <button type="button" className="focus-exit" onClick={onExitFocus}>退出专注</button>
           : <button type="button" className="focus-login" onClick={onFocusLogin}>专注登录/验证</button>}
-        <span className="collection-status">{statusLabel}</span>
+        <span className="collection-status">{statusLabelOverride ?? statusLabel}</span>
       </div>
     </header>
     <div className="collection-panel-body">
@@ -124,7 +163,7 @@ export function CollectorPanel({
         <label className="collection-field">动态读取上限<select aria-label="动态读取上限" value={activityLimit} onChange={(event) => setActivityLimit(event.target.value)}><option value="0">0 条</option><option value="3">3 条</option><option value="5">5 条</option></select></label>
         <fieldset className="scope-fieldset"><legend>采集内容</legend>{SCOPE_OPTIONS.map(([value, label]) => <label key={value}><input type="checkbox" checked={scope.includes(value)} onChange={(event) => setScope((current) => event.target.checked ? [...current, value] : current.filter((item) => item !== value))} />{label}</label>)}</fieldset>
         <button className="start-collection-button" type="submit" disabled={!controls.start || pending}>开始采集</button>
-        {!controlled && <p className="readonly-note">{readonlyNote}</p>}
+        {!controlled && !liveControls && <p className="readonly-note">{readonlyNote}</p>}
       </form>
 
       <section className="collection-card account-card" aria-labelledby="account-title">
@@ -169,12 +208,33 @@ export function CollectorPanel({
 
       <section className="collection-card controls-card" aria-label="任务控制">
         <div className="control-row">
-          <button type="button" onClick={() => void command('pauseAndTakeOver')} disabled={!controls.pause || pending}>暂停并接管</button>
-          <button type="button" onClick={() => void command('rerunCurrent')} disabled={!controls.rerun || pending}>从当前人物重新执行</button>
-          <button type="button" className="danger-control" onClick={() => void command('endTask')} disabled={!controls.end || pending}>结束任务</button>
+          {liveControls
+            ? <>
+              <button type="button" onClick={() => void liveControls.onPause()} disabled={!liveControls.canPause || pending}>暂停</button>
+              <button type="button" onClick={() => void liveControls.onResume()} disabled={!liveControls.canResume || pending}>继续</button>
+              <button type="button" className="danger-control" onClick={() => void liveControls.onStop()} disabled={!liveControls.canStop || pending}>停止</button>
+            </>
+            : <>
+              <button type="button" onClick={() => void command('pauseAndTakeOver')} disabled={!controls.pause || pending}>暂停并接管</button>
+              <button type="button" onClick={() => void command('rerunCurrent')} disabled={!controls.rerun || pending}>从当前人物重新执行</button>
+              <button type="button" className="danger-control" onClick={() => void command('endTask')} disabled={!controls.end || pending}>结束任务</button>
+            </>}
         </div>
-        {status === 'PAUSED' && <p className="control-hint">右侧页面已交给你；重新执行会从当前人物的规范主页开始。</p>}
+        {status === 'PAUSED' && !liveControls && <p className="control-hint">右侧页面已交给你；重新执行会从当前人物的规范主页开始。</p>}
+        {liveControls && status === 'PAUSED' && <p className="control-hint">已在当前动作边界暂停；点「继续」从断点接着采。</p>}
       </section>
+
+      {liveControls && <section className="collection-card log-card" aria-labelledby="log-title">
+        <div className="collection-card-heading"><Activity size={15} /><span>执行过程</span></div>
+        <h2 id="log-title">执行日志</h2>
+        <div className="execution-log" aria-live="polite" aria-label="执行日志列表">{liveLog.length === 0
+          ? <p className="empty-state">开始采集后，每一步都会显示在这里。</p>
+          : liveLog.slice(0, 12).map((entry, index) => <article className="log-row" key={`${entry.at}-${index}`}>
+            <span className="log-time">{formatClock(entry.at)}</span>
+            <span className="log-note">{entry.note ?? entry.step ?? '—'}</span>
+            <span className="log-status">{entry.status ?? ''}</span>
+          </article>)}</div>
+      </section>}
 
       <section className="collection-card recent-card" aria-labelledby="recent-title">
         <div className="collection-card-heading"><Activity size={15} /><span>本次任务</span></div>
@@ -264,6 +324,13 @@ export function desktopLoginCopy(status: string): LoginAssistantCopy {
     primaryLabel: status === 'UNPAIRED' ? '在 Edge 登录 LinkedIn' : '重新打开 Edge',
     secondaryLabel: '聚焦 Edge',
   }
+}
+
+function formatClock(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '--:--:--'
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
 
 function stringValue(value: unknown): string | null { return typeof value === 'string' && value.trim() !== '' ? value : null }
