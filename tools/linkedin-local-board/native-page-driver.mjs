@@ -6,6 +6,7 @@ import { snapshotPage, waitForStablePage, scrollNextViewport, restoreSearchResul
 import { readResults, nextResultsPage, selectNextResult } from './operators/results-operators.mjs';
 import { enterStandardProfile, openProfileSection, readProfileSection } from './operators/profile-operators.mjs';
 import { openContactInfo, readContactInfo, openActivity, readActivity } from './operators/contact-activity-operators.mjs';
+import { enterCompany, readCompanyOverview } from './operators/company-operators.mjs';
 
 const INVOCATION_KEYS = new Set(['operatorId', 'taskId', 'epoch', 'planHash', 'pageType', 'anchorKey', 'input']);
 const TARGET = /^https:\/\/www\.linkedin\.com\/(?:in\/[^/]+|company\/[^/]+)\/$/u;
@@ -26,6 +27,8 @@ const NATIVE_EXECUTORS = Object.freeze({
   READ_CONTACT_INFO: (invocation, ctx) => readContactInfo({ ...ctx, input: invocation.input }),
   OPEN_ACTIVITY: (invocation, ctx) => openActivity({ ...ctx, input: invocation.input }),
   READ_ACTIVITY: (invocation, ctx) => readActivity({ ...ctx, input: invocation.input }),
+  OPEN_COMPANY: (invocation, ctx) => enterCompany({ ...ctx, input: invocation.input }),
+  READ_COMPANY_OVERVIEW: (_invocation, ctx) => readCompanyOverview(ctx),
 });
 
 function failure(code, message) { const error = new TypeError(message); error.code = code; return error; }
@@ -181,7 +184,7 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
         const dispatch = Promise.resolve().then(async () => {
           if (controller.signal.aborted) throw failure('ABORT_ERR', '调用已取消');
           if (!NATIVE_EXECUTORS[validated.definition.action]) throw failure('OPERATOR_NOT_IMPLEMENTED', `未实现本地算子：${invocation.operatorId}`);
-          return NATIVE_EXECUTORS[validated.definition.action](invocation, { webContents, taskStore, eventStore, task, signal: controller.signal, clock, eventState, timeoutMs: validated.definition.timeoutMs, expectedProfileUrl: invocation.input?.profileUrl });
+          return NATIVE_EXECUTORS[validated.definition.action](invocation, { webContents, taskStore, eventStore, task, signal: controller.signal, clock, eventState, timeoutMs: validated.definition.timeoutMs, expectedProfileUrl: invocation.input?.profileUrl, expectedCompanyUrl: invocation.input?.companyUrl });
         });
         const dispatched = await Promise.race([dispatch.then((result) => ({ kind: 'value', value: result })), abortPromise, deadline]);
         const result = dispatched.kind === 'timeout' ? dispatched.result : dispatched.value;
@@ -233,6 +236,11 @@ function formatDriverOutput(definition, invocation, raw, task, pageState, before
   else if (invocation.operatorId === 'profile.read-section@1') result = { section: raw?.section ?? invocation.input.section, fields: raw?.fields ?? {}, ...(raw?.evidence ? { evidence: raw.evidence } : {}), ...base };
   else if (invocation.operatorId === 'profile.read-contact-info@1') result = { contacts: raw?.fields?.contacts ?? raw?.contacts ?? [], ...base };
   else if (invocation.operatorId === 'profile.read-activity@1') result = { activities: raw?.fields?.activities ?? raw?.activities ?? [], ...base };
+  else if (invocation.operatorId === 'company.enter@1') result = { companyUrl: invocation.input.companyUrl, ...base };
+  else if (invocation.operatorId === 'company.read-overview@1') result = {
+    ...(raw?.fields ?? raw?.company ?? {}),
+    ...base,
+  };
   const before = { pageType: pageState.pageType, anchorKey: definition.anchor, currentUrl: beforeCurrent, targetUrl: null };
   const isNavigation = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(invocation.operatorId);
   const observedAfterType = afterData?.pageType ?? pageState.pageType;

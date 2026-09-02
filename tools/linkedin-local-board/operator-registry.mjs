@@ -354,6 +354,32 @@ function validateActivityOutput(value, context = {}) {
   return value;
 }
 
+function companyTaskTarget(context = {}) {
+  const target = context.task?.currentContact?.companyUrl;
+  return typeof target === 'string' ? target : null;
+}
+function validateCompanyEvidence(item, target) {
+  validateEvidence(item);
+  if (target && (item.subjectKey !== target || item.sourceUrl !== target)) fail('INVALID_OUTPUT', 'company evidence provenance 与当前 task 不一致');
+  if (item.subjectType !== 'COMPANY' || item.pageType !== 'COMPANY' || item.section !== 'COMPANY_OVERVIEW' || item.operatorVersion !== 'company.read-overview@1') fail('INVALID_OUTPUT', 'company evidence provenance 不一致');
+  if (!['name', 'linkedinUrl', 'industry', 'size', 'headquarters', 'websiteUrl', 'description', 'followersCount', 'observedAt', 'sourceUrl'].includes(item.fieldPath)) fail('INVALID_OUTPUT', 'company evidence fieldPath 不允许');
+}
+function validateCompanyOutput(value, context = {}) {
+  const result = value.result;
+  if (result.status !== 'OK') return value;
+  const target = companyTaskTarget(context);
+  if (typeof result.name !== 'string' || typeof result.linkedinUrl !== 'string' || typeof result.observedAt !== 'string' || typeof result.sourceUrl !== 'string') fail('INVALID_OUTPUT', 'company 成功结果缺少身份与来源字段');
+  if (target && result.linkedinUrl !== target) fail('INVALID_OUTPUT', 'company identity 必须绑定当前 task company');
+  if (result.websiteUrl !== undefined && result.websiteUrl !== null && (!normalizeContactValue('website', result.websiteUrl) || normalizeContactValue('website', result.websiteUrl) !== result.websiteUrl)) fail('INVALID_OUTPUT', 'company websiteUrl 未规范化');
+  if (result.sourceUrl !== undefined && result.sourceUrl !== target) fail('INVALID_OUTPUT', 'company sourceUrl 必须绑定当前 task company');
+  const evidence = [...(value.evidence ?? []), ...(result.evidence ?? [])];
+  for (const item of evidence) validateCompanyEvidence(item, target);
+  const byPath = new Map(evidence.map((item) => [item.fieldPath, item]));
+  for (const field of ['name', 'linkedinUrl', 'observedAt', 'sourceUrl']) if (!byPath.has(field) || byPath.get(field).status !== 'OBSERVED') fail('INVALID_OUTPUT', `company identity 字段 ${field} 缺少 OBSERVED evidence`);
+  for (const field of ['industry', 'size', 'headquarters', 'websiteUrl', 'description', 'followersCount']) if (Object.hasOwn(result, field) && result[field] !== null && result[field] !== undefined && (!byPath.has(field) || byPath.get(field).status !== 'OBSERVED')) fail('INVALID_OUTPUT', `company 字段 ${field} 缺少 OBSERVED evidence`);
+  return value;
+}
+
 function emptyInput(name) {
   return createSchema(name, (value) => {
     assertPlainObject(value, `${name} input`);
@@ -504,7 +530,7 @@ const resultSpecs = {
   'profile.open-activity@1': minimalResultSpec,
   'profile.read-activity@1': objectSpec({ activities: arraySpec(objectSpec({ type: stringSpec({ max: 50 }), title: stringSpec({ max: 300 }), excerpt: stringSpec({ max: 500 }), publishedAt: stringSpec({ max: 100 }), likeCount: numberSpec({ integer: true, min: 0 }), commentCount: numberSpec({ integer: true, min: 0 }), observedAt: stringSpec({ max: 100 }), sourceUrl: stringSpec({ format: 'linkedinTarget' }) }, ['observedAt', 'sourceUrl'])), ...commonResultProperties }, ['activities']),
   'company.enter@1': objectSpec({ companyUrl: stringSpec({ format: 'companyTarget' }), ...commonResultProperties }, ['companyUrl']),
-  'company.read-overview@1': objectSpec({ companyName: stringSpec({ max: 300 }), companyUrl: stringSpec({ format: 'companyTarget' }), ...commonResultProperties }, []),
+  'company.read-overview@1': objectSpec({ name: nullableSpec(stringSpec({ max: 300 })), linkedinUrl: nullableSpec(stringSpec({ format: 'companyTarget' })), industry: nullableSpec(stringSpec({ max: 500 })), size: nullableSpec(stringSpec({ max: 500 })), headquarters: nullableSpec(stringSpec({ max: 500 })), websiteUrl: nullableSpec(stringSpec({ max: 500 })), description: nullableSpec(stringSpec({ max: 5_000 })), followersCount: nullableSpec(numberSpec({ integer: true, min: 0 })), observedAt: nullableSpec(stringSpec({ max: 100 })), sourceUrl: nullableSpec(stringSpec({ format: 'linkedinPage' })), ...commonResultProperties }, []),
   'navigation.restore-results@1': objectSpec({ page: numberSpec({ integer: true, min: 1, max: 10 }), ...commonResultProperties }, ['page']),
 };
 
@@ -539,7 +565,7 @@ function outputSchemaFor(id, anchor, allowedPageTypes) {
   const postValidate = id === 'results.read@1' ? (value) => {
     if (value.before.pageType !== 'SEARCH_RESULTS' || value.after.pageType !== 'SEARCH_RESULTS' || value.before.currentUrl !== value.after.currentUrl) fail('INVALID_OUTPUT', 'discoveredCandidates 必须来自同一 SEARCH_RESULTS 页面');
     for (const candidate of value.result.discoveredCandidates) if (candidate.sourceUrl !== value.before.currentUrl) fail('INVALID_OUTPUT', '候选来源 URL 与前置搜索页面不一致');
-  } : id === 'profile.read-section@1' ? validateProfileSectionOutput : id === 'profile.enter-standard@1' ? validateProfileTopOutput : id === 'profile.read-contact-info@1' ? validateContactOutput : id === 'profile.read-activity@1' ? validateActivityOutput : null;
+  } : id === 'profile.read-section@1' ? validateProfileSectionOutput : id === 'profile.enter-standard@1' ? validateProfileTopOutput : id === 'profile.read-contact-info@1' ? validateContactOutput : id === 'profile.read-activity@1' ? validateActivityOutput : id === 'company.read-overview@1' ? validateCompanyOutput : null;
   return executableOutputSchema(`operator-output:${id}`, topSpec, postValidate);
 }
 
