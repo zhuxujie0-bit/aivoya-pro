@@ -44,4 +44,4 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operators-contact
 
 ## Commit
 
-待提交：在 `ed8806e7` 后补齐 native snapshot/挑战页边界与回归测试；提交后回填 SHA（未 push）。
+`792e5a26` — `fix(linkedin-board): harden contact activity boundaries`（已提交，未 push；基于 `ed8806e7` 补齐 native snapshot/挑战页边界与回归测试）。
