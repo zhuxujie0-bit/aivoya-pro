@@ -117,3 +117,43 @@ unset HEYGEN_API_KEY                       # 缺 4 个数字人变量时避免 f
 - 上传同名产品检测（④）未实现（Luna 单空转被杀，未重派）
 - 图片生成走了代理=本机 7892，生产此值为生产侧代理（.env 语义已有）
 - 数字人 4 配置、工厂巡礼素材与 AIVO live 切换
+
+---
+
+## 2026-09-03 上午战役二：参考图闸门 + 租户批次 + Aivo 侦察（07:00–07:50）
+
+### 已合并 PR（整合分支，均经真实验证）
+
+| PR | 内容 | 验收证据 |
+|---|---|---|
+| #134 | 证据九宫格均衡（water-fill）+ 预览 h-56/flex-[3] + 刷新旋转 | 19 测试 + tsc 零输出 |
+| #135 | 纯文档产品用证据图作生成参考图（修「产品不可用」假报错） | CORSAIR 纯 DOCX → POSTER 11 步全 SUCCEEDED，真实 gpt-image-2×5，zh/en PDF 可下载，封面标题来自内容蒸馏 |
+| #136 | 10 个体验租户 trial-c01…c10（独立 tenant_admin，密码 Aivoya2026-c<nn>） | c01/02/05/10 登录 204，RLS 隔离实证（产品列表空）；清单在 `10-trial-tenant-accounts-20260903.md` |
+| #137 | gitignore 凭据文件补丁 | — |
+
+### #135 的深层修复链（Sol 初版绿灯≠可用，真实调用逼出 4 层）
+
+1. DB `upload_check` 约束拒绝 uploadId=null 的 INPUT_IMAGE → migration 仅对 `input-evidence-image:` 前缀放行
+2. contracts hydrate refinement 同样拒绝 → 与 DB 约束对齐
+3. **contracts topology 既有缺陷**：pipeline 的 additionalImages 特性会把 spec 实际排版用到的输入图 cite 进 sources，topology 的 exact 断言没建模——单图时代恰好不触发，多图必然 `CONTENT_ASSET_PROVENANCE_INVALID`（11 步全绿却收尾 DEAD）
+4. 未知任务异常被脱敏成 "Job execution failed" 无法定位 → job-errors 脱敏前打 stdout 遥测
+
+### 基础设施根因（永久修复进 dev 脚本）
+
+- **worker 必须用 `aivoya_worker` 角色**：`aivoya_app` 无 `app_private.list_active_tenant_ids()` EXECUTE 权限 → outbox dispatcher 第一步抛错被 loop 静默吞掉 → 所有任务永远 ACCEPTED。生产部署核查项：确认生产 worker 的 DSN 角色。
+- tsx watch 不监听 workspace 包 dist 之外的变化；contracts 改动要 `npm run build` 后 API/worker 才生效（worker 会自动重启，API 需手动）。
+
+### Aivo 资产侦察结论（Explore，完整报告见当次会话）
+
+- **Aivo 项目 = `00_Engintel`**（aivo.szyqai.com）。手册旧管线完整：`data/产品手册/`（21 份范例 PDF + 三套毫米级模板 + 7 层提示词包 + 16→5 页压缩方案）+ `.worktrees/upload-formats-20260901/scripts/brochure-*.mts` 7 脚本；升级清单 `04-升级清单.md` 是铭哥亲审四条不足
+- **数字人**：HEYGEN_API_KEY 有真值（.env:215 被注释）；`HEYGEN_VOICE_ID` 与 CDN 白名单**真值不存在**，需跑一次真实 HeyGen 调用抓取；8 张预置头像源文件在 Aivo `public/avatars/`；LLM_MODEL 白名单强制 gpt-5.6-luna
+- **Aivoya 专用 Provider**：在 Aivo 仓库 remote 分支 `codex/aivoya-media-service-api-pr`（服务间 API + AIVO_INTERNAL_SERVICE_TOKEN），需 Aivo 侧合并部署 + 双边同步 token
+- **人物授权文件**：全盘搜索**实体不存在**——只有 Aivo `avatar-library.ts` 的 "licensed portraits" 待办注释与 Aivoya 前端上传 UI 壳。需向铭哥确认原始出处
+- ⚠️ **安全**：`codex/digital-human-live-activation-20260901` 分支 `.env.shared` 明文提交了真实 HeyGen/fal/aivo_live key（文件头却写"全为占位值"）——搬运前先轮换
+
+### 待办移交
+
+- 手册质量对齐（大项）：按侦察结论把 7 脚本提主干 + `04-升级清单.md` 四条改法，另行规划
+- 产品名从内容蒸馏（挂到知识提炼层，蒸馏时同产建议名）
+- 生产开通体验租户：生产机跑 `provision-trial-tenants.mts`（步骤在清单文档）
+- `.env.shared` key 轮换（数字人分支明文泄露 + 此前已记录项）
