@@ -43,6 +43,100 @@ export interface RecentResultView {
 
 export type FieldKey = 'fullName' | 'title' | 'companyName' | 'linkedinUrl' | 'sourceUrl' | 'collectedAt'
 
+export interface WorkbenchView {
+  readonly bridge: Record<string, unknown>
+  readonly bridgeMode: boolean
+  readonly bridgeAuthenticated: boolean
+  readonly account: AccountView
+  readonly browser: Record<string, unknown>
+  readonly counts: Record<string, unknown>
+  readonly total: number
+  readonly progress: ProgressView
+  readonly fields: FieldView[]
+  readonly recent: RecentResultView[]
+  readonly status: string
+  readonly statusLabel: string
+  readonly phaseLabel: string
+  readonly operator: string
+  readonly controlled: boolean
+  readonly availability: Record<string, unknown>
+  readonly taskId: string | null
+  readonly epoch: number
+  readonly needsHuman: boolean
+  readonly contactName: string
+  readonly blockedReason: string | null
+  readonly nextStepLabel: string
+}
+
+const STATUS_LABELS: Record<string, string> = {
+  IDLE: '等待开始', RUNNING: '正在采集', PAUSED: '已暂停', BLOCKED: '需要人工处理', COMPLETED: '已完成', CANCELLED: '已取消',
+}
+const PHASE_LABELS: Record<string, string> = {
+  SEARCH: '搜索条件', RESULTS: '读取候选', PROFILE_ENTRY: '进入人物资料', PROFILE_SECTION: '读取人物资料', COMPANY: '读取公司资料', COMMIT: '保存联系人', ADVANCE: '准备下一位',
+}
+const NEXT_STEP_LABELS: Record<string, string> = {
+  START: '填写条件并开始', CONTINUE: '继续采集', PROFILE: '读取当前人物', RESULTS: '返回候选列表', RERUN_CURRENT: '从当前人物主页重新执行', USER_REVIEW: '请检查右侧页面后人工处理', RESULTS_CONTEXT: '查看采集结果',
+}
+
+/**
+ * 把 runtime 快照收敛成面板与工作区共用的派生视图。
+ * `hasController` 由载体传入：桌面客户端看 collector API 是否注入，浏览器扩展看后台控制器是否就绪。
+ */
+export function buildWorkbenchView(
+  runtime: Record<string, unknown>,
+  { hasController = false }: { readonly hasController?: boolean } = {},
+): WorkbenchView {
+  const task = isRecord(runtime.task) ? runtime.task : (isRecord(runtime.job) ? runtime.job : {})
+  const browser = isRecord(runtime.browser) ? runtime.browser : {}
+  const executionMode = stringValue(runtime.executionMode) ?? 'PREVIEW_READONLY'
+  const bridge = isRecord(runtime.browserBridge) ? runtime.browserBridge : {}
+  const counts = isRecord(runtime.counts) ? runtime.counts : task
+  const total = numberValue(counts.target ?? counts.total)
+  const progress = buildProgress({
+    total,
+    completed: numberValue(counts.completed),
+    failed: numberValue(counts.failed),
+    needsHuman: numberValue(counts.blocked ?? counts.needsHuman),
+  })
+  const status = stringValue(runtime.status ?? task.status) ?? 'IDLE'
+  const currentContact = isRecord(runtime.currentContact) ? runtime.currentContact : null
+  const taskId = stringValue(runtime.taskId ?? task.taskId)
+  return {
+    bridge,
+    bridgeMode: executionMode === 'BROWSER_BRIDGE',
+    bridgeAuthenticated: stringValue(bridge.status) === 'AUTHENTICATED',
+    account: buildAccountView(isRecord(runtime.account) ? runtime.account : null, browser),
+    browser,
+    counts,
+    total,
+    progress,
+    fields: buildFieldRows(
+      isRecord(runtime.currentRecord) ? runtime.currentRecord : null,
+      Array.isArray(runtime.currentEvidence) ? runtime.currentEvidence : [],
+    ),
+    recent: buildRecentRows(Array.isArray(runtime.recentResults) ? runtime.recentResults.filter(isRecord) : []),
+    status,
+    statusLabel: STATUS_LABELS[status] ?? status,
+    phaseLabel: PHASE_LABELS[stringValue(runtime.phase ?? task.phase) ?? ''] ?? '等待开始',
+    operator: stringValue(runtime.currentOperatorLabel) ?? '等待下一步',
+    controlled: executionMode === 'ELECTRON_CONTROLLED' && hasController,
+    availability: isRecord(runtime.controlAvailability) ? runtime.controlAvailability : {},
+    taskId,
+    epoch: numberValue(runtime.epoch ?? task.epoch),
+    needsHuman: status === 'BLOCKED' || browser.needsHuman === true || progress.needsHuman > 0,
+    contactName: taskId ? (currentContact && stringValue(currentContact.fullName)) ?? '当前联系人' : '等待开始',
+    blockedReason: stringValue(runtime.blockedReason ?? task.blockedReason),
+    nextStepLabel: NEXT_STEP_LABELS[stringValue(runtime.safeNextStep ?? task.safeNextStep) ?? ''] ?? '请人工确认',
+  }
+}
+
+export function bridgeStatusLabel(status: string): string {
+  return ({
+    UNPAIRED: '尚未连接', PAIRING: '正在配对', WAITING_FOR_LOGIN: '等待你登录',
+    SECURITY_CHECK: '等待你完成安全验证', UNKNOWN: '页面状态待确认',
+  } as Record<string, string>)[status] ?? '等待连接'
+}
+
 const FIELD_DEFINITIONS: ReadonlyArray<readonly [FieldKey, string]> = [
   ['fullName', '联系人姓名'],
   ['title', '当前职位'],
@@ -147,4 +241,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function nonNegative(value: number): number {
   return Number.isFinite(value) && value >= 0 ? value : 0
+}
+
+function numberValue(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
 }

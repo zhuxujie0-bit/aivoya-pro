@@ -1,6 +1,6 @@
-import { Building2, Facebook, History, Linkedin, MessageCircle, Search, Settings2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
+import { IconRail } from '../panel/IconRail'
 import type { BoardState } from './board-state'
 import { CollectionResults } from './CollectionResults'
 import { CollectionWorkspace } from './CollectionWorkspace'
@@ -26,18 +26,7 @@ export function App({ initialState }: AppProps) {
   }
 
   return <main className={`app-shell ${view === 'results' ? 'results-view' : ''}`}>
-    <aside className="icon-rail" aria-label="主导航">
-      <div className="brand-block"><div className="brand-mark">A</div><span className="brand-name">Aivoya</span></div>
-      <nav>
-        <button type="button" className="rail-button" title="集成后开放" disabled><Search /><span>找客户</span></button>
-        <button type="button" className="rail-button" title="集成后开放" disabled><Building2 /><span>线索池</span></button>
-        <button type="button" className="rail-button" title="集成后开放" disabled><History /><span>任务</span></button>
-        <button type="button" className="rail-button active" title="领英" aria-current="page"><Linkedin /><span>领英</span></button>
-        <button type="button" className="rail-button" title="集成后开放" disabled><Facebook /><span>Facebook</span></button>
-        <button type="button" className="rail-button" title="集成后开放" disabled><MessageCircle /><span>WhatsApp</span></button>
-      </nav>
-      <button type="button" className="rail-button bottom" title="集成后开放" disabled><Settings2 /><span>设置</span></button>
-    </aside>
+    <IconRail />
     {view !== 'results'
       ? <section id="collector" className="collector-view"><CollectionWorkspace state={initialState} focusLogin={view === 'login'} onFocusLogin={() => navigate('login')} onExitFocus={() => navigate('collector')} onOpenResults={() => navigate('results')} /></section>
       : <CollectionResults state={initialState} onBack={() => navigate('collector')} />}
