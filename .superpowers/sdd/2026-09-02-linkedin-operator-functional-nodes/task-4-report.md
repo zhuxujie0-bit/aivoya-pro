@@ -38,4 +38,4 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operators-company
 
 ## Commit
 
-`b7e5aca6` — `feat(linkedin-board): add evidence backed company operators`（已提交，未 push；基于 HEAD `8d03f1e9`）。
+实现提交：`7bd8f096` — `feat(linkedin-board): add evidence backed company operators`（已提交，未 push；基于 HEAD `8d03f1e9`）。
