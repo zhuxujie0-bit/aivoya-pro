@@ -1,4 +1,5 @@
 import { validateEvidence, validateTask } from './collector-v3-contract.mjs';
+import { normalizeContactValue } from './profile-page-parser-v3.mjs';
 
 const PAGE_TYPES = new Set([
   'AUTHENTICATED', 'SEARCH_RESULTS', 'PROFILE', 'CONTACT_INFO',
@@ -299,6 +300,8 @@ function validateContactOutput(value, context = {}) {
     const allowed = ['type', 'value', 'label', 'observedAt', 'sourceUrl'];
     if (!isPlainObject(item) || Object.keys(item).some((key) => !allowed.includes(key)) || !['type', 'value', 'observedAt', 'sourceUrl'].every((key) => Object.hasOwn(item, key))) fail('INVALID_OUTPUT', `contacts[${index}] 键或证据来源无效`);
     if (!['email', 'phone', 'website'].includes(item.type) || seen.has(item.type) || typeof item.value !== 'string' || !item.value.trim()) fail('INVALID_OUTPUT', `contacts[${index}] 类型或值无效`);
+    const normalized = normalizeContactValue(item.type, item.value);
+    if (!normalized || normalized !== item.value) fail('INVALID_OUTPUT', `contacts[${index}] 值格式或规范化无效`);
     seen.add(item.type);
     const parsed = new Date(item.observedAt);
     if (Number.isNaN(parsed.getTime()) || parsed.toISOString() !== item.observedAt) fail('INVALID_OUTPUT', `contacts[${index}].observedAt 无效`);
