@@ -68,6 +68,12 @@ test('production workflow deploys main through the protected VPS environment', (
       type: 'boolean',
       default: false,
     },
+    use_integration_source_deploy: {
+      description: 'Upload a small source archive and build on the VPS for the exact integration branch',
+      required: true,
+      type: 'boolean',
+      default: false,
+    },
   })
   assert.deepEqual(workflow.permissions, { contents: 'read' })
   assert.equal(workflow.concurrency.group, 'aivoya-production')
@@ -129,8 +135,9 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     DIAGNOSE_TENANT_ID: '${{ inputs.diagnose_tenant_id }}',
     DIAGNOSE_JOB_ID: '${{ inputs.diagnose_job_id }}',
     AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS: '${{ inputs.bypass_integration_worker_health }}',
+    AIVOYA_INTEGRATION_SOURCE_DEPLOY: '${{ inputs.use_integration_source_deploy }}',
   })
-  assert.doesNotMatch(deployment.run, /git archive|deploy-production\.sh/u)
+  assert.doesNotMatch(deployment.run, /git archive/u)
   assert.doesNotMatch(commands, /set -x/u)
 })
 
