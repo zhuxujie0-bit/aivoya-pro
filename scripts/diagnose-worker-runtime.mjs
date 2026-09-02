@@ -95,6 +95,10 @@ function isConfigured(value) {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+function allConfigured(env, names) {
+  return names.every((name) => isConfigured(env[name]))
+}
+
 function defaultLoadEnvFile(path) {
   if (typeof process.loadEnvFile !== 'function') throw new Error('dotenv loader unavailable')
   process.loadEnvFile(path)
@@ -216,6 +220,13 @@ export function buildSharedProviderConfigDiagnosis({ env = process.env, loadEnvF
   const diagnosis = buildWorkerRuntimeDiagnosis({ serviceActive: false, env })
   return {
     source: 'shared-provider-config',
+    appEnvProduction: env.APP_ENV === 'production',
+    phaseOneEnabled: parseStringBoolTruthy(env.PHASE_ONE_ENABLED),
+    coreRuntimeConfigured: allConfigured(env, ['DATABASE_URL', 'REDIS_URL', 'WEB_ORIGIN']),
+    storageConfigured: allConfigured(env, [
+      'S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_BUCKET',
+    ]),
+    storagePublicEndpointConfigured: isConfigured(env.S3_PUBLIC_ENDPOINT),
     contentAssetRequireProvider: diagnosis.contentAssetRequireProvider,
     openAiKeyConfigured: diagnosis.openAiKeyConfigured,
     llmBaseUrlConfigured: diagnosis.llmBaseUrlConfigured,
@@ -223,6 +234,17 @@ export function buildSharedProviderConfigDiagnosis({ env = process.env, loadEnvF
     llmModelIsLuna: diagnosis.llmModelIsLuna,
     productVisionKeyConfigured: diagnosis.productVisionKeyConfigured,
     productVisionModelConfigured: diagnosis.productVisionModelConfigured,
+    digitalHumanConfigured: diagnosis.llmBaseUrlConfigured
+      && diagnosis.llmKeyConfigured
+      && diagnosis.llmModelIsLuna
+      && allConfigured(env, [
+        'DIGITAL_HUMAN_LLM_PROFILE_VERSION', 'HEYGEN_API_KEY', 'HEYGEN_VOICE_ID',
+        'HEYGEN_AVATAR_IMAGE_URL', 'HEYGEN_CDN_HOST_ALLOWLIST',
+      ]),
+    aivoMediaConfigured: allConfigured(env, [
+      'AIVO_API_BASE_URL', 'AIVO_SERVICE_TOKEN', 'S3_PUBLIC_ENDPOINT',
+      'AIVO_PUBLIC_MEDIA_INPUT_HOSTS', 'AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS',
+    ]),
   }
 }
 
