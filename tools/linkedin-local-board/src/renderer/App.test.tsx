@@ -127,7 +127,7 @@ describe('LinkedIn collector App', () => {
     expect(screen.getByRole('button', { name: '结束任务' })).toBeTruthy()
     expect(screen.queryByRole('tablist', { name: '浏览器标签' })).toBeNull()
     expect(screen.queryByLabelText('地址栏')).toBeNull()
-    expect(screen.getByText(/仅 Electron 应用可执行采集/u)).toBeTruthy()
+    expect(screen.getByText(/仅桌面应用可执行采集/u)).toBeTruthy()
   })
 
   it('结果页只映射真实记录，缺失字段显示破折号且操作始终禁用', async () => {

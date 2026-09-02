@@ -19,7 +19,7 @@ import {
 } from './collector-v3-contract.mjs';
 
 const nativeFsOps = Object.freeze({ open: nativeOpen, readFile: nativeReadFile, rename: nativeRename, mkdir: nativeMkdir, rm: nativeRm, stat: nativeStat, lstat: nativeLstat, chmod: nativeChmod });
-const TRANSITION_EVENTS = new Set(['TASK_STARTED', 'CONTROL_CHANGED', 'TASK_BLOCKED', 'TASK_CANCELLED', 'TASK_RECOVERED']);
+const TRANSITION_EVENTS = new Set(['TASK_STARTED', 'CONTROL_CHANGED', 'TASK_BLOCKED', 'TASK_CANCELLED', 'TASK_RECOVERED', 'TASK_COMPLETED']);
 const QUEUES = new Map();
 
 export function createCollectorTaskStore(dataDir, eventStore) {
@@ -35,7 +35,12 @@ export function createCollectorTaskStore(dataDir, eventStore) {
       return enqueue(input.taskId, () => commitTaskTransition(dataDir, eventStore, input, nativeFsOps));
     },
     readTask(taskId) { return readTask(dataDir, taskId, nativeFsOps); },
+    readRecord(recordId) { return readRecord(dataDir, recordId, nativeFsOps); },
     writeCheckpoint(task) { return enqueue(task.taskId, () => writeCheckpoint(dataDir, task, nativeFsOps)); },
+    persistCandidates(input) {
+      if (!input || !input.task) return Promise.reject(new TypeError('候选持久化缺少 task'));
+      return enqueue(input.task.taskId, () => persistCandidates(dataDir, eventStore, input, nativeFsOps));
+    },
     deriveRuntimeSnapshot(taskId) { return deriveRuntimeSnapshot(dataDir, eventStore, taskId, nativeFsOps); },
   });
 }
@@ -222,6 +227,31 @@ async function writeCheckpoint(dataDir, task, fsOps) {
   try { await writeJsonAtomic(taskPath(dataDir, task.taskId), task, join(dataDir, 'tasks'), fsOps); return task; } finally { await release(); }
 }
 
+async function persistCandidates(dataDir, eventStore, input, fsOps) {
+  validateTask(input.task);
+  if (!Array.isArray(input.candidates)) throw new TypeError('候选列表无效');
+  input.candidates.forEach((candidate) => validateTask({ ...input.task, candidateQueue: [candidate] }));
+  const taskId = input.task.taskId;
+  await ensureDirectories(dataDir, taskId, fsOps);
+  const release = await acquireTaskLock(dataDir, taskId, fsOps);
+  try {
+    const current = await readTask(dataDir, taskId, fsOps);
+    if (current.epoch !== input.task.epoch || current.planHash !== input.task.planHash) throw blocked('候选持久化 epoch 或计划不一致');
+    const known = new Set(current.candidateQueue.map((candidate) => candidate.profileUrl));
+    const queue = [...current.candidateQueue];
+    for (const candidate of input.candidates) {
+      if (queue.length >= current.plan.candidateQueueLimit) break;
+      if (known.has(candidate.profileUrl)) continue;
+      queue.push(candidate); known.add(candidate.profileUrl);
+    }
+    const next = { ...current, candidateQueue: queue, phase: input.page ? 'RESULTS' : current.phase, counts: { ...current.counts, discovered: Math.max(current.counts.discovered, queue.length) }, checkpoint: input.page ? { ...current.checkpoint, page: input.page } : current.checkpoint };
+    validateTask(next);
+    await eventStore.append(taskId, { type: 'CHECKPOINT_UPDATED', payload: { checkpoint: next.checkpoint, candidateQueueLength: queue.length, discovered: next.counts.discovered }, occurredAt: input.occurredAt ?? new Date().toISOString() });
+    await writeJsonAtomic(taskPath(dataDir, taskId), next, join(dataDir, 'tasks'), fsOps);
+    return next;
+  } finally { await release(); }
+}
+
 async function deriveRuntimeSnapshot(dataDir, eventStore, taskIdInput, fsOps) {
   try {
     const taskId = validateTaskId(taskIdInput);
@@ -249,10 +279,15 @@ async function deriveRuntimeSnapshot(dataDir, eventStore, taskIdInput, fsOps) {
       counts: { ...task.counts, completed: committed.length },
       currentContact: task.currentContact,
       currentOperator: task.currentOperator,
+      currentOperatorLabel: operatorLabel(task.currentOperator),
       blockedReason: task.blockedReason,
       safeNextStep: task.safeNextStep,
       currentRecord: latest,
       recentResults,
+      executionMode: 'ELECTRON_CONTROLLED',
+      browser: { status: '已登录', currentUrl: null, needsHuman: false },
+      account: null,
+      controlAvailability: { startTask: false, pauseAndTakeOver: task.status === 'RUNNING' && task.controlOwner === 'AUTOMATION', rerunCurrent: task.status === 'PAUSED' && task.controlOwner === 'HUMAN' && Boolean(task.currentContact?.profileUrl), endTask: task.status === 'RUNNING' && task.controlOwner === 'AUTOMATION' },
       warnings: [],
     };
   } catch (error) {
@@ -346,6 +381,7 @@ async function acquireTaskLock(dataDir, taskId, fsOps) {
 }
 function enqueue(key, operation) { const previous = QUEUES.get(key) ?? Promise.resolve(); const current = previous.catch(() => undefined).then(operation); QUEUES.set(key, current); return current.finally(() => { if (QUEUES.get(key) === current) QUEUES.delete(key); }); }
 function deriveIdempotencyKey(task, record) { return sha256(canonicalJson({ taskId: task.taskId, canonicalProfileUrl: record.canonicalProfileUrl, planHash: task.planHash, recordSchemaVersion: record.recordSchemaVersion })); }
+function operatorLabel(value) { return ({ 'session.assert@1': '确认登录会话', 'search.apply@1': '应用搜索条件', 'results.read@1': '读取候选联系人', 'results.select-next@1': '选择下一位联系人', 'profile.enter-standard@1': '进入人物资料', 'profile.read-section@1': '读取资料区块', 'company.read-overview@1': '读取公司概览', 'evidence.commit@1': '保存联系人记录' })[value] ?? '等待下一步'; }
 function canonicalJson(value) { return JSON.stringify(sortJson(value)); }
 function sortJson(value) { if (value === null || typeof value !== 'object') return value; if (Array.isArray(value)) return value.map(sortJson); return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortJson(value[key])])); }
 function sha256(value) { return createHash('sha256').update(value, 'utf8').digest('hex'); }

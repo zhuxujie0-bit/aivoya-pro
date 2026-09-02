@@ -107,6 +107,7 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
   const driver = {
     viewId,
     sessionPartition,
+    handlesOperatorEvents: true,
     assertSession,
     async snapshot() {
       await assertSession();

@@ -16,10 +16,20 @@ files:
   - account-profile.mjs
   - account-sync-policy.mjs
   - collection-contract.mjs
-  - collection-runner.mjs
-  - collection-store.mjs
-  - webbridge-client.mjs
+  - continuous-collection-workflow.mjs
+  - collector-event-store.mjs
+  - collector-task-store.mjs
+  - collector-v3-contract.mjs
+  - collector-epoch-controller.mjs
+  - collector-ipc-contract.mjs
+  - collector-preload.cjs
+  - collection-controller.mjs
+  - native-page-driver.mjs
+  - operator-registry.mjs
+  - operators/**
   - profile-page-parser.mjs
+  - profile-page-parser-v3.mjs
+  - company-page-parser-v3.mjs
   - server.mjs
   - dist/renderer/**
   - data/runtime-snapshot.json

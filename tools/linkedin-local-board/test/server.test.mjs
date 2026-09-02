@@ -78,6 +78,23 @@ test('状态接口返回真实采集快照和中文语义', async (t) => {
   assert.equal(state.truth.storageBoundary, '密码、Cookie 和验证码不会进入看板数据');
 });
 
+test('状态接口接受 v3 runtime projection 并保留控制能力', async (t) => {
+  const fixture = await makeFixture();
+  const dataDir = fixture.dataDir;
+  t.after(() => rm(fixture.root, { recursive: true, force: true }));
+  await writeFile(join(dataDir, 'runtime-snapshot.json'), JSON.stringify({
+    schemaVersion: 3, taskId: 'server-v3', status: 'IDLE', controlOwner: 'HUMAN', epoch: 0, phase: 'SEARCH', currentOperator: null, currentOperatorLabel: '等待下一步',
+    counts: { target: 5, discovered: 0, completed: 0, failed: 0, blocked: 0 }, currentContact: null, currentRecord: null, recentResults: [], blockedReason: null, safeNextStep: 'START',
+    browser: { status: '等待登录', currentUrl: null, needsHuman: false }, account: null, executionMode: 'PREVIEW_READONLY', controlAvailability: { startTask: false, pauseAndTakeOver: false, rerunCurrent: false, endTask: false },
+  }));
+  const server = createBoardServer({ dataDir, publicDir: fixture.publicDir });
+  t.after(() => server.close());
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/state`);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).schemaVersion, 3);
+});
+
 test('状态接口每次请求重新读取原子替换的运行快照', async (t) => {
   const fixture = await makeFixture();
   t.after(() => rm(fixture.root, { recursive: true, force: true }));

@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { validateCollectionRecord } from './collection-contract.mjs';
+import { validateCollectorRecord } from './collector-v3-contract.mjs';
 
 export const HOST = '127.0.0.1';
 export const PORT = 3377;
@@ -153,6 +154,7 @@ function assertOnlyKeys(value, allowed, label) {
 
 export function validateRuntimeSnapshot(runtime) {
   assertObject(runtime, 'runtime snapshot');
+  if (runtime.schemaVersion === 3) return validateV3RuntimeSnapshot(runtime);
   assertOnlyKeys(runtime, RUNTIME_KEYS, '运行快照');
   if (runtime.schemaVersion !== 2) {
     throw new TypeError('runtime snapshot schemaVersion must be 2');
@@ -202,6 +204,25 @@ export function validateRuntimeSnapshot(runtime) {
     assertArray(runtime.collectionCache, 'collectionCache');
     for (const record of runtime.collectionCache) validateCollectionRecord(record);
   }
+  return runtime;
+}
+
+function validateV3RuntimeSnapshot(runtime) {
+  assertOnlyKeys(runtime, new Set(['schemaVersion', 'taskId', 'status', 'controlOwner', 'epoch', 'phase', 'checkpoint', 'currentOperator', 'currentOperatorLabel', 'counts', 'currentContact', 'currentRecord', 'recentResults', 'blockedReason', 'safeNextStep', 'browser', 'account', 'executionMode', 'controlAvailability', 'warnings', 'updatedAt']), '运行快照');
+  assertString(runtime.taskId, 'taskId');
+  assertString(runtime.status, 'status'); assertString(runtime.controlOwner, 'controlOwner'); assertCount(runtime.epoch, 'epoch');
+  assertString(runtime.phase, 'phase'); assertNullableString(runtime.currentOperator, 'currentOperator'); assertString(runtime.currentOperatorLabel, 'currentOperatorLabel');
+  if (runtime.updatedAt !== undefined) assertString(runtime.updatedAt, 'updatedAt');
+  if (runtime.checkpoint !== undefined) assertObject(runtime.checkpoint, 'checkpoint');
+  if (runtime.warnings !== undefined) assertArray(runtime.warnings, 'warnings');
+  assertObject(runtime.counts, 'counts'); for (const key of ['target', 'discovered', 'completed', 'failed', 'blocked']) assertCount(runtime.counts[key], `counts.${key}`);
+  if (runtime.currentContact !== null) assertObject(runtime.currentContact, 'currentContact');
+  if (runtime.currentRecord !== null) validateCollectorRecord(runtime.currentRecord);
+  assertArray(runtime.recentResults, 'recentResults');
+  assertObject(runtime.browser, 'browser'); assertString(runtime.browser.status, 'browser.status'); assertNullableString(runtime.browser.currentUrl, 'browser.currentUrl'); if (typeof runtime.browser.needsHuman !== 'boolean') throw new TypeError('browser.needsHuman must be a boolean');
+  if (runtime.account !== null) assertObject(runtime.account, 'account');
+  assertString(runtime.executionMode, 'executionMode'); assertObject(runtime.controlAvailability, 'controlAvailability');
+  for (const key of ['startTask', 'pauseAndTakeOver', 'rerunCurrent', 'endTask']) if (typeof runtime.controlAvailability[key] !== 'boolean') throw new TypeError(`controlAvailability.${key} must be boolean`);
   return runtime;
 }
 
@@ -255,7 +276,7 @@ export async function loadBoardState(dataDir = DEFAULT_DATA_DIR) {
   const runtime = await readJson(join(dataDir, 'runtime-snapshot.json'));
   validateRuntimeSnapshot(runtime);
   return {
-    schemaVersion: 2,
+    schemaVersion: runtime.schemaVersion,
     truth: {
       unknownMeaning: '证据不足不代表否定',
       storageBoundary: '密码、Cookie 和验证码不会进入看板数据',

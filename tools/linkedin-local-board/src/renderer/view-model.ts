@@ -90,10 +90,11 @@ export function buildAccountView(
 }
 
 export function buildFieldRows(currentRecord: Record<string, unknown> | null): FieldView[] {
-  const states = isRecord(currentRecord?.fieldStates) ? currentRecord.fieldStates : null
+  const record = normalizeRecord(currentRecord)
+  const states = isRecord(record?.fieldStates) ? record.fieldStates : null
   const evidence = Array.isArray(currentRecord?.evidence) ? currentRecord.evidence : []
   return FIELD_DEFINITIONS.map(([key, name]) => {
-    const value = stringValue(currentRecord?.[key])
+    const value = stringValue(record?.[key])
     const matchingEvidence = evidence.find((item) => isRecord(item) && item.field === key)
     return {
       key,
@@ -104,6 +105,23 @@ export function buildFieldRows(currentRecord: Record<string, unknown> | null): F
       evidence: isRecord(matchingEvidence) ? stringValue(matchingEvidence.excerpt) : null,
     }
   })
+}
+
+function normalizeRecord(record: Record<string, unknown> | null): Record<string, unknown> | null {
+  if (!record) return null
+  if (!isRecord(record.identity)) return record
+  const roles = Array.isArray(record.currentRoles) ? record.currentRoles.filter(isRecord) : []
+  const role = roles.length === 1 ? roles[0] : null
+  return {
+    fullName: record.identity.fullName ?? null,
+    title: role?.title ?? null,
+    companyName: role?.companyName ?? null,
+    linkedinUrl: record.canonicalProfileUrl ?? null,
+    sourceUrl: record.canonicalProfileUrl ?? null,
+    collectedAt: record.observedAt ?? null,
+    fieldStates: roles.length > 1 ? { title: '未知', companyName: '未知' } : record.fieldStates,
+    evidence: record.evidence,
+  }
 }
 
 export function buildRecentRows(results: readonly Record<string, unknown>[]): RecentResultView[] {

@@ -1,0 +1,138 @@
+import { createCollectorRecord, validateTask } from './collector-v3-contract.mjs';
+
+const SECTION_SCOPES = Object.freeze([['ABOUT', 'about'], ['EXPERIENCE', 'experience'], ['EDUCATION', 'education'], ['SKILLS', 'skills']]);
+
+export function createContinuousCollectionWorkflow({ taskStore, eventStore, driver, onProjection = null, clock = () => new Date().toISOString() }) {
+  if (!taskStore || typeof taskStore.readTask !== 'function' || typeof taskStore.commitContact !== 'function' || typeof taskStore.persistCandidates !== 'function') throw new TypeError('taskStore 无效');
+  if (!eventStore || typeof eventStore.append !== 'function') throw new TypeError('eventStore 无效');
+  if (!driver || typeof driver.execute !== 'function' || typeof driver.snapshot !== 'function' || typeof driver.assertSession !== 'function') throw new TypeError('driver 无效');
+
+  async function run({ task: initial, epoch = initial?.epoch, rerun = false, isCancelled = () => false }) {
+    validateTask(initial);
+    let task = await taskStore.readTask(initial.taskId);
+    if (task.epoch !== epoch) throw workflowError('EPOCH_STALE', '任务 epoch 已过期');
+    if (task.status === 'IDLE') task = await transition(task, { ...task, status: 'RUNNING', safeNextStep: 'CONTINUE' }, 'TASK_STARTED', `workflow-start.${task.taskId}`);
+    if (task.status !== 'RUNNING' || task.controlOwner !== 'AUTOMATION') throw workflowError('INVALID_CONTROL_STATE', '任务不属于自动运行');
+    try {
+      if (isCancelled()) throw workflowError('ABORT_ERR', '任务已暂停或结束');
+      await driver.assertSession();
+      let rerunProfile = null;
+      if (rerun && task.currentContact?.profileUrl) {
+        rerunProfile = outputValue(await invoke('profile.enter-standard@1', 'PROFILE_ENTRY', task, { profileUrl: task.currentContact.profileUrl }));
+      } else {
+        await invoke('search.apply@1', 'SEARCH', task, { search: structuredClone(task.plan.search), scope: [...task.plan.scope] });
+      }
+      task = await taskStore.readTask(task.taskId);
+      let searchComplete = false;
+      while (task.counts.completed < task.plan.targetCount && !searchComplete) {
+        if (isCancelled()) throw workflowError('ABORT_ERR', '任务已暂停或结束');
+        task = await taskStore.readTask(task.taskId);
+        if (task.checkpoint.candidateCursor >= task.candidateQueue.length) {
+          const page = task.checkpoint.page;
+          if (task.counts.completed > 0) {
+            await invoke('navigation.restore-results@1', 'ADVANCE', task, { page });
+            task = await taskStore.readTask(task.taskId);
+          }
+          const readOutput = await invoke('results.read@1', 'RESULTS', task, {});
+          const candidates = outputValue(readOutput).discoveredCandidates ?? outputValue(readOutput).candidates ?? [];
+          if (candidates.length) {
+            task = await taskStore.persistCandidates({ task, candidates, page, occurredAt: now(clock) });
+            await publish(task);
+          } else {
+            const nextOutput = await invoke('results.next-page@1', 'RESULTS', task, { page });
+            const next = outputValue(nextOutput).candidates ?? outputValue(nextOutput).discoveredCandidates ?? [];
+            if (!next.length) { searchComplete = true; break; }
+            task = await taskStore.persistCandidates({ task: await taskStore.readTask(task.taskId), candidates: next, page: numberValue(outputValue(nextOutput).page) || page + 1, occurredAt: now(clock) });
+            await publish(task);
+          }
+        }
+        task = await taskStore.readTask(task.taskId);
+        const candidate = task.candidateQueue[task.checkpoint.candidateCursor];
+        if (!candidate) { searchComplete = true; break; }
+        task = await persistExecution({ ...task, currentContact: { profileUrl: candidate.profileUrl, fullName: candidate.fullName } }, 'PROFILE_ENTRY', 'results.select-next@1');
+        await invoke('results.select-next@1', 'PROFILE_ENTRY', task, { candidateCursor: task.checkpoint.candidateCursor });
+        task = await taskStore.readTask(task.taskId);
+        const profile = rerunProfile && rerunProfile.profileUrl === candidate.profileUrl
+          ? rerunProfile
+          : outputValue(await invoke('profile.enter-standard@1', 'PROFILE_ENTRY', task, { profileUrl: candidate.profileUrl }));
+        rerunProfile = null;
+        const sections = {};
+        for (const [scope, section] of SECTION_SCOPES) {
+          if (!task.plan.scope.includes(scope)) continue;
+          await invoke('profile.open-section@1', 'PROFILE_SECTION', task, { section });
+          sections[section] = outputValue(await invoke('profile.read-section@1', 'PROFILE_SECTION', task, { section }));
+        }
+        let contacts = [];
+        if (task.plan.scope.includes('CONTACTS')) {
+          await invoke('profile.open-contact-info@1', 'PROFILE_SECTION', task, {});
+          contacts = outputValue(await invoke('profile.read-contact-info@1', 'PROFILE_SECTION', task, {})).contacts ?? [];
+        }
+        let activities = [];
+        if (task.plan.scope.includes('ACTIVITIES')) {
+          await invoke('profile.open-activity@1', 'PROFILE_SECTION', task, { limit: task.plan.activityLimit });
+          activities = outputValue(await invoke('profile.read-activity@1', 'PROFILE_SECTION', task, { limit: task.plan.activityLimit })).activities ?? [];
+        }
+        const experience = sections.experience ?? {};
+        const experienceFields = experience.fields ?? experience;
+        const roles = (experienceFields.currentRoles ?? profile.currentRoles ?? []).filter((role) => role?.isCurrent === true);
+        let companies = [];
+        if (task.plan.scope.includes('COMPANY_OVERVIEW') && roles.length === 1 && roles[0].companyUrl) {
+          task = await persistExecution({ ...task, currentContact: { ...task.currentContact, companyUrl: roles[0].companyUrl } }, 'COMPANY', 'company.enter@1');
+          const company = outputValue(await invoke('company.enter@1', 'COMPANY', task, { companyUrl: roles[0].companyUrl }));
+          const overview = outputValue(await invoke('company.read-overview@1', 'COMPANY', task, {}));
+          companies = overview.company ? [overview.company] : company.company ? [company.company] : [];
+        }
+        const record = createCollectorRecord({
+          taskId: task.taskId, canonicalProfileUrl: candidate.profileUrl,
+          identity: identityFrom(profile, candidate), currentRoles: roles,
+          experiences: experienceFields.experiences ?? [], education: ((sections.education ?? {}).fields ?? sections.education ?? {}).education ?? [], skills: ((sections.skills ?? {}).fields ?? sections.skills ?? {}).skills ?? [],
+          contacts, activities, companies, evidenceRefs: [...new Set([...(candidate.evidenceRefs ?? []), ...evidenceRefs(profile), ...Object.values(sections).flatMap(evidenceRefs)])], operatorEventRefs: [], observedAt: now(clock),
+        });
+        const committed = await taskStore.commitContact({ task: await taskStore.readTask(task.taskId), record });
+        task = committed.task;
+        await publish(task);
+        if (task.counts.completed >= task.plan.targetCount) break;
+      }
+      task = await taskStore.readTask(task.taskId);
+      if (task.status !== 'RUNNING') return task;
+      const completed = await transition(task, { ...task, status: 'COMPLETED', controlOwner: 'HUMAN', currentOperator: null, safeNextStep: 'RESULTS' }, 'TASK_COMPLETED', `workflow-complete.${task.taskId}.${task.epoch}`);
+      return completed;
+    } catch (error) {
+      const current = await taskStore.readTask(task.taskId).catch(() => task);
+      if (current.status === 'RUNNING') {
+        try { await transition(current, { ...current, status: 'BLOCKED', controlOwner: 'HUMAN', currentOperator: null, blockedReason: stableReason(error), safeNextStep: 'USER_REVIEW' }, 'TASK_BLOCKED', `workflow-blocked.${current.taskId}.${current.epoch}`); } catch { /* original failure remains the signal */ }
+      }
+      throw error;
+    }
+  }
+
+  async function invoke(operatorId, phase, task, input) {
+    const current = await persistExecution(await taskStore.readTask(task.taskId), phase, operatorId);
+    const page = await driver.snapshot();
+    const pageState = page?.pageState ?? page;
+    const invocation = { operatorId, taskId: current.taskId, epoch: current.epoch, planHash: current.planHash, pageType: pageState.pageType, anchorKey: pageState.anchorKey, input };
+    const started = driver.handlesOperatorEvents ? null : await eventStore.append(current.taskId, { type: 'OPERATOR_STARTED', payload: { operatorId, phase, epoch: current.epoch }, occurredAt: now(clock) });
+    let result;
+    try { result = await driver.execute(invocation, { signal: new AbortController().signal }); } catch (error) { if (!driver.handlesOperatorEvents) await eventStore.append(current.taskId, { type: 'OPERATOR_FINISHED', payload: { operatorId, status: 'BLOCKED', eventId: started.eventId, errorCode: stableReason(error) }, occurredAt: now(clock) }); throw error; }
+    if (!driver.handlesOperatorEvents) await eventStore.append(current.taskId, { type: 'OPERATOR_FINISHED', payload: { operatorId, status: outputValue(result).status ?? 'OK', eventId: started.eventId }, occurredAt: now(clock) });
+    if (outputValue(result).status === 'BLOCKED' || result?.result?.status === 'BLOCKED') throw workflowError(outputValue(result).blockedReason ?? result?.result?.blockedReason ?? 'OPERATOR_BLOCKED', '算子阻断');
+    return result;
+  }
+
+  async function persistExecution(task, phase, operatorId) {
+    const next = { ...task, phase, currentOperator: operatorId, safeNextStep: 'CONTINUE' };
+    validateTask(next);
+    const written = await taskStore.writeCheckpoint(next); await publish(written); return written;
+  }
+  async function transition(current, next, eventType, transitionId) { validateTask(next); const written = await taskStore.commitTaskTransition({ taskId: current.taskId, expectedEpoch: current.epoch, transitionId, eventType, nextTask: next, occurredAt: now(clock) }); await publish(written); return written; }
+  async function publish(task) { if (typeof onProjection === 'function') await onProjection(task); }
+  return Object.freeze({ run });
+}
+
+function outputValue(value) { return value?.result && typeof value.result === 'object' ? value.result : (value && typeof value === 'object' ? value : {}); }
+function identityFrom(profile, candidate) { const identity = { fullName: profile.fullName ?? candidate.fullName }; for (const key of ['headline', 'location', 'followersCount', 'connectionsCount', 'avatarAvailable']) if (profile[key] !== undefined) identity[key] = profile[key]; return identity; }
+function evidenceRefs(value) { return Array.isArray(value?.evidenceRefs) ? value.evidenceRefs.filter((item) => typeof item === 'string') : []; }
+function stableReason(error) { return typeof error?.code === 'string' ? error.code : 'OPERATOR_BLOCKED'; }
+function workflowError(code, message) { const error = new Error(message); error.code = code; return error; }
+function numberValue(value) { return Number.isSafeInteger(value) && value > 0 ? value : 0; }
+function now(clock) { const value = typeof clock === 'function' ? clock() : clock?.now?.(); return typeof value === 'string' ? value : new Date(value ?? Date.now()).toISOString(); }

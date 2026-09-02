@@ -28,7 +28,7 @@ import {
   isAllowedLinkedInUrl,
 } from './desktop-layout.mjs';
 import { startBoardServer } from './server.mjs';
-import { updateBrowserSnapshot } from './runtime-store.mjs';
+import { updateBrowserSnapshot, updateRuntimeSnapshot } from './runtime-store.mjs';
 import {
   extractAccountProfileFromDocument,
   extractOwnProfileUrlFromDocument,
@@ -37,6 +37,7 @@ import { claimSingleInstance } from './single-instance.mjs';
 import { createCollectorEventStore } from './collector-event-store.mjs';
 import { createCollectorTaskStore } from './collector-task-store.mjs';
 import { createCollectionController } from './collection-controller.mjs';
+import { createContinuousCollectionWorkflow } from './continuous-collection-workflow.mjs';
 import { OPERATOR_REGISTRY } from './operator-registry.mjs';
 import { createNativePageDriver } from './native-page-driver.mjs';
 import { registerCollectorIpc } from './collector-ipc-contract.mjs';
@@ -103,6 +104,15 @@ async function createWindow() {
   });
   const eventStore = createCollectorEventStore(runtimeDataDir);
   const taskStore = createCollectorTaskStore(runtimeDataDir, eventStore);
+  const projectTask = async (task) => {
+    const projection = await taskStore.deriveRuntimeSnapshot(task.taskId);
+    await updateRuntimeSnapshot(runtimeDataDir, (runtime) => ({
+      ...projection,
+      browser: runtime.browser,
+      account: runtime.account,
+      updatedAt: new Date().toISOString(),
+    }));
+  };
   const driver = createNativePageDriver({
     webContents: linkedinView.webContents,
     viewId: String(linkedinView.webContents.id ?? 'linkedin-view'),
@@ -112,10 +122,19 @@ async function createWindow() {
     eventStore,
     registry: OPERATOR_REGISTRY,
   });
+  const workflow = createContinuousCollectionWorkflow({
+    taskStore,
+    eventStore,
+    driver,
+    registry: OPERATOR_REGISTRY,
+    onProjection: projectTask,
+  });
   const controller = createCollectionController({
     taskStore,
     registry: OPERATOR_REGISTRY,
     driver,
+    workflow,
+    onProjection: projectTask,
   });
   const disposeCollectorIpc = registerCollectorIpc({
     ipcMain,

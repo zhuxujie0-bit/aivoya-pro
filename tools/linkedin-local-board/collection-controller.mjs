@@ -5,10 +5,11 @@ import {
   validateOperatorInvocation,
 } from './operator-registry.mjs';
 
-export function createCollectionController({ taskStore, registry, driver, clock = () => new Date().toISOString() }) {
+export function createCollectionController({ taskStore, registry, driver, workflow = null, onProjection = null, clock = () => new Date().toISOString() }) {
   if (!taskStore || typeof taskStore.createTask !== 'function' || typeof taskStore.readTask !== 'function' || typeof taskStore.commitTaskTransition !== 'function') throw new TypeError('taskStore 无效');
   if (!registry || typeof registry !== 'object') throw new TypeError('算子 registry 无效');
   assertDriver(driver);
+  if (workflow !== null && typeof workflow.run !== 'function') throw new TypeError('workflow 无效');
   let active = null;
   let reservation = null;
 
@@ -109,6 +110,11 @@ export function createCollectionController({ taskStore, registry, driver, clock 
 
   async function runTask(initial, run, { rerun }) {
     let task = initial;
+    if (workflow) {
+      const result = await workflow.run({ task, epoch: task.epoch, rerun, isCancelled: () => run.pauseRequested || run.cancelRequested });
+      settleRun(run, null, result);
+      return result;
+    }
     let firstPageState;
     await guarded(run, task, () => driver.assertSession());
     firstPageState = await guarded(run, task, () => driver.snapshot());
@@ -193,9 +199,11 @@ export function createCollectionController({ taskStore, registry, driver, clock 
 
   async function transition(current, next, eventType, transitionId) {
     validateTask(next);
-    return taskStore.commitTaskTransition({
+    const transitioned = await taskStore.commitTaskTransition({
       taskId: current.taskId, expectedEpoch: current.epoch, transitionId, eventType, nextTask: next, occurredAt: now(clock),
     });
+    if (typeof onProjection === 'function') await onProjection(transitioned);
+    return transitioned;
   }
 
   async function handleRunError(run, error) {

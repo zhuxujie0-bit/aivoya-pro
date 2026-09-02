@@ -1,0 +1,26 @@
+# 大功能块 A 报告：可见采集工作台＋连续任务
+
+## 当前交付
+
+- UI checkpoint：`29f48a55ffc538d34809c1fe3c05eaff9b9cf7bb`
+  - 中文采集表单、目标数量/动态上限/范围选择、中文任务状态、字段与证据、账号投影和四个产品控制意图已可见。
+  - 移除伪浏览器 tab/地址栏；native LinkedIn 槽位与 renderer 42px 状态栏及 62px 结果入口对齐，窄窗口不出现负尺寸。
+  - localhost 预览无 preload 时所有控制禁用，并说明仅桌面应用可执行采集。
+
+## 连续运行与 projection
+
+- `continuous-collection-workflow.mjs` 成为 Electron controller 的生产运行器：搜索、候选去重持久化、逐人资料/联系方式/动态/公司可选路径、record-first commit、恢复结果和终态事件均经过 task/event/record store。
+- `runtime-projection.mjs` 从 task/events/records 派生状态、中文算子标签、控制可用性和 Electron/localhost 执行模式；runtime snapshot 不是恢复事实源。
+- `server.mjs` 继续只读 GET/HEAD，并接受 v2 空模板与 v3 runtime projection；IPC 仍只有开始、暂停接管、当前人物重跑、结束四个意图。
+- builder 生产文件清单移除 `collection-runner.mjs`、`webbridge-client.mjs`，纳入新的 workflow、task/event、native driver、registry 和 operator 模块。历史测试文件保留，不改写 Git 历史。
+
+## 验证
+
+- renderer：16/16 pass；build、typecheck、node check、`git diff --check` pass。
+- local-board 全量：291/291 pass（synthetic/fake，network spy 0）；新增 workflow 3/3、runtime projection 2/2、v3 server 13/13。
+- 未启动真实 LinkedIn 批量任务，未做结果正式导入/打包或真实写操作。
+
+## 残余风险
+
+- 当前自动测试没有替代发布前真实 Electron 像素/登录会话检查；该项属于大功能块 D。
+- runtime projection 在启动阶段的 browser/account 通过 desktop observer 合并，若桌面进程异常退出，重启后仍不自动运行，需用户显式重跑。
