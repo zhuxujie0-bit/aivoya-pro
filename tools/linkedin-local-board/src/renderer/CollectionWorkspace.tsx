@@ -1,6 +1,6 @@
 import { ExternalLink, MonitorUp } from 'lucide-react'
 
-import { CollectorPanel, LoginAssistantPanel, type CollectorController } from '../panel/CollectorPanel'
+import { CollectorPanel, desktopLoginCopy, LoginAssistantPanel, type CollectorController } from '../panel/CollectorPanel'
 import type { BoardState } from './board-state'
 import { buildWorkbenchView } from './view-model'
 
@@ -44,6 +44,7 @@ function BrowserLoginWorkspace({ bridge }: { readonly bridge: Record<string, unk
   return <>
     <LoginAssistantPanel
       bridge={bridge}
+      copy={desktopLoginCopy(status)}
       disabled={!api}
       onBeginLogin={() => void api?.beginLogin()}
       onFocusBrowser={() => void api?.focusBrowser()}

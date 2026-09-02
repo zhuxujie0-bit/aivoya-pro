@@ -43,6 +43,9 @@ export interface RecentResultView {
 
 export type FieldKey = 'fullName' | 'title' | 'companyName' | 'linkedinUrl' | 'sourceUrl' | 'collectedAt'
 
+/** 页面观察结果为 UNKNOWN 时的浏览器状态文案，与「尚未登录」严格区分。 */
+export const INDETERMINATE_BROWSER_STATUS = '登录状态待确认'
+
 export interface WorkbenchView {
   readonly bridge: Record<string, unknown>
   readonly bridgeMode: boolean
@@ -161,10 +164,14 @@ export function buildAccountView(
   browser: Record<string, unknown>,
 ): AccountView {
   const loggedIn = browser.status === '已登录'
+  // UNKNOWN 是「无法判定」，不得压成「未登录」这种否定结论。
+  const indeterminate = browser.status === INDETERMINATE_BROWSER_STATUS
   if (!account || !loggedIn) {
     return {
-      name: loggedIn ? '正在读取账号资料' : '尚未登录',
-      role: loggedIn ? '等待资料页返回' : '请在右侧登录 LinkedIn',
+      name: loggedIn ? '正在读取账号资料' : (indeterminate ? '登录状态待确认' : '尚未登录'),
+      role: loggedIn
+        ? '等待资料页返回'
+        : (indeterminate ? '当前页面无法判定，请打开领英首页或个人主页' : '请在右侧登录 LinkedIn'),
       company: null,
       location: null,
       observedAt: null,

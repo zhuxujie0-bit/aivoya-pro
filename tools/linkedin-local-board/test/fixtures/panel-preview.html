@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Aivoya 面板布局预览（合成页面，非真实 LinkedIn 抓取结果）</title>
+<style>
+  /* 合成的 LinkedIn 骨架：只复现会影响面板布局判断的结构特征
+     —— sticky 顶栏、固定宽度的三栏内容区、右下角 fixed 浮层。 */
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f4f2ee; font: 14px -apple-system, 'Noto Sans SC', sans-serif; color: #000000e6; }
+  .global-nav { position: sticky; top: 0; z-index: 100; display: flex; align-items: center; gap: 16px; height: 52px; padding: 0 24px; background: #fff; box-shadow: 0 0 0 1px #0000001a; }
+  .global-nav .logo { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 4px; background: #0a66c2; color: #fff; font-weight: 700; }
+  .global-nav a { color: #00000099; font-size: 12px; text-decoration: none; }
+  .shell { display: grid; grid-template-columns: 225px minmax(0, 555px) 300px; gap: 24px; max-width: 1128px; margin: 24px auto; padding: 0 16px; }
+  .card { padding: 16px; border: 1px solid #00000014; border-radius: 8px; background: #fff; }
+  .card + .card { margin-top: 12px; }
+  .card h2 { margin: 0 0 8px; font-size: 16px; }
+  .card p { margin: 0; color: #00000099; font-size: 13px; line-height: 1.5; }
+  .post { height: 180px; display: grid; place-items: center; color: #0000005c; }
+  .msg-overlay { position: fixed; right: 24px; bottom: 0; width: 288px; padding: 12px 16px; border-radius: 8px 8px 0 0; background: #fff; box-shadow: 0 0 0 1px #0000001a, 0 4px 12px #00000026; font-weight: 600; font-size: 14px; }
+  .synthetic-mark { margin: 0 auto 12px; max-width: 1128px; padding: 8px 16px; background: #fff4df; border: 1px solid #ecd3a8; border-radius: 6px; color: #79500f; font-size: 12px; }
+</style>
+</head>
+<body>
+  <nav class="global-nav">
+    <span class="logo">in</span>
+    <a href="https://www.linkedin.com/feed/">首页</a>
+    <a href="https://www.linkedin.com/mynetwork/">人脉</a>
+    <a href="https://www.linkedin.com/messaging/">消息</a>
+    <a data-test-global-nav-link="me" href="https://www.linkedin.com/in/demo-user/">我</a>
+  </nav>
+
+  <p class="synthetic-mark">这是本地合成页面，用于检查面板布局与页面右移，不是真实 LinkedIn 抓取结果。</p>
+
+  <div class="shell">
+    <aside>
+      <div class="card"><h2>左栏</h2><p>合成占位内容。</p></div>
+    </aside>
+    <main>
+      <div class="card post">合成动态卡片 1</div>
+      <div class="card post">合成动态卡片 2</div>
+      <div class="card post">合成动态卡片 3</div>
+    </main>
+    <aside>
+      <div class="card"><h2>右栏</h2><p>合成占位内容。</p></div>
+    </aside>
+  </div>
+
+  <div class="msg-overlay">消息（合成浮层，验证贴右 fixed 元素不被推走）</div>
+
+  <script>
+    // 预览专用桩：真实运行时由 content-auth.js 提供，解析真实页面。
+    // 这里返回的账号字段是合成值，只为检查面板布局，不代表任何真实抓取结果。
+    const preset = new URLSearchParams(location.search).get('state') ?? 'authenticated';
+    const PRESETS = {
+      authenticated: {
+        status: 'AUTHENTICATED',
+        profileUrl: 'https://www.linkedin.com/in/demo-user/',
+        account: {
+          fullName: '示例账号（合成）',
+          headline: null,
+          title: '采购负责人（合成）',
+          companyName: '示例制造企业（合成）',
+          location: '浙江 宁波（合成）',
+          avatarUrl: null,
+        },
+      },
+      reading: { status: 'AUTHENTICATED', profileUrl: 'https://www.linkedin.com/in/demo-user/' },
+      login: { status: 'LOGIN_REQUIRED', profileUrl: null },
+      unknown: { status: 'UNKNOWN', profileUrl: null },
+      security: { status: 'SECURITY_CHECK', profileUrl: null },
+    };
+    globalThis.AivoyaAuthState = Object.freeze({ observe: () => PRESETS[preset] ?? PRESETS.unknown });
+  </script>
+  <script src="../../edge-extension/panel.bundle.js"></script>
+</body>
+</html>

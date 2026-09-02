@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
@@ -74,8 +74,36 @@ test('content scripts contain no automatic login clicks, form submissions, crede
 test('pairing injects the content bridge into an existing LinkedIn tab without refreshing the page', async () => {
   const source = await readFile(new URL('service-worker.js', ROOT), 'utf8');
   assert.match(source, /chrome\.scripting\.executeScript/u);
-  assert.match(source, /files:\s*\['content-auth\.js', 'linkedin-content\.js'\]/u);
+  // 面板 bundle 依赖 content-auth.js 暴露的 AivoyaAuthState，顺序不可调换。
+  assert.match(source, /files:\s*\['content-auth\.js', 'linkedin-content\.js', 'panel\.bundle\.js'\]/u);
   assert.doesNotMatch(source, /chrome\.tabs\.reload/u);
   assert.match(source, /aivoyaDiagnostics/u);
   assert.match(source, /chrome\.tabs\.onActivated\.addListener\(\(\{ tabId \}\) => \{ void ensureContentBridge\(tabId\); \}\)/u);
+});
+
+test('注入的面板源码不点击页面、不提交表单、不触碰凭据或 Cookie', async () => {
+  const panelDir = new URL('../src/panel/', import.meta.url);
+  const names = (await readdir(panelDir)).filter((name) => /\.tsx?$/u.test(name) && !name.endsWith('.test.ts') && !name.endsWith('.test.tsx'));
+  assert.ok(names.length > 0, '面板源码目录不应为空');
+  const source = (await Promise.all(names.map((name) => readFile(new URL(name, panelDir), 'utf8')))).join('\n');
+
+  // 面板只渲染界面和读取观察结果，任何对宿主页面的操作都属于越界。
+  assert.doesNotMatch(source, /document\.cookie|chrome\.cookies|localStorage|sessionStorage/iu);
+  assert.doesNotMatch(source, /type\s*=\s*["']password|password\s*\.\s*value/iu);
+  assert.doesNotMatch(source, /requestSubmit|document\.forms/iu);
+  // 允许面板自身按钮的 onClick 回调，禁止对宿主页面元素调用 .click()
+  assert.doesNotMatch(source, /document\.querySelector[^\n]*\.click\s*\(/u);
+});
+
+test('面板 bundle 与 manifest 内容脚本清单一致', async () => {
+  const manifest = JSON.parse(await readFile(new URL('manifest.json', ROOT), 'utf8'));
+  const linkedInScripts = manifest.content_scripts.find((entry) => entry.matches.includes('https://www.linkedin.com/*'));
+  assert.deepEqual(linkedInScripts.js, ['content-auth.js', 'linkedin-content.js', 'panel.bundle.js']);
+
+  // bundle 是 npm run build:panel 的产物，缺失会让扩展装上但没有面板。
+  const bundle = await readFile(new URL('panel.bundle.js', ROOT), 'utf8');
+  assert.ok(bundle.length > 0);
+  assert.match(bundle, /aivoya-linkedin-panel-host/u);
+  // 内容脚本不能是 ES module，MV3 会直接拒绝加载。
+  assert.doesNotMatch(bundle, /^\s*import\s|^\s*export\s/mu);
 });

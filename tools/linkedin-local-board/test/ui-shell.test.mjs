@@ -31,6 +31,7 @@ test('React production renderer 提供中文 root', async (t) => {
   assert.equal(rootPackage.scripts['dev:linkedin-board'], 'npm run build:renderer --workspace @aivoya/linkedin-collector && npm exec --workspace @aivoya/desktop -- electron ../../tools/linkedin-local-board/system-browser-desktop.mjs');
   assert.deepEqual(workspacePackage.scripts.test.split(' && '), [
     'npm run build:renderer',
+    'npm run build:panel',
     'npm run test:renderer',
     'node --test test/*.test.mjs',
   ]);

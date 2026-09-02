@@ -182,39 +182,63 @@ export function CollectorPanel({
   </aside>
 }
 
+export interface LoginAssistantCopy {
+  readonly heading: string
+  readonly description: string
+  readonly steps: readonly string[]
+  /** 不传则不渲染按钮：浏览器扩展载体里用户已经在页面上，没有可代打开的东西。 */
+  readonly primaryLabel?: string
+  readonly secondaryLabel?: string
+}
+
 export interface LoginAssistantPanelProps {
   readonly bridge: Record<string, unknown>
+  readonly copy: LoginAssistantCopy
   readonly onBeginLogin?: () => void
   readonly onFocusBrowser?: () => void
   readonly disabled?: boolean
   readonly unavailableNote?: string
   readonly eyebrow?: string
   readonly headerSlot?: ReactNode
+  /** 覆盖头部状态徽标，用于 UNKNOWN 这类不能表述为「未登录」的状态。 */
+  readonly statusLabel?: string
 }
 
 /**
- * 未登录时替换采集工作台的登录助手。外框尺寸与采集面板一致。
+ * 尚未进入采集工作台时占位的助手面板。外框尺寸与采集面板一致。
+ * 文案由载体注入：桌面客户端要引导到系统浏览器，浏览器扩展只需引导用户在当前页面操作。
  */
 export function LoginAssistantPanel({
-  bridge, onBeginLogin, onFocusBrowser, disabled = false,
-  unavailableNote, eyebrow = '领英 · 系统浏览器', headerSlot,
+  bridge, copy, onBeginLogin, onFocusBrowser, disabled = false,
+  unavailableNote, eyebrow = '领英 · 系统浏览器', headerSlot, statusLabel,
 }: LoginAssistantPanelProps) {
   const status = stringValue(bridge.status) ?? 'UNPAIRED'
   return <aside className="guided-panel" aria-label="采集任务面板">
     <header className="panel-header collection-header">
       <div><span className="eyebrow">{eyebrow}</span><h1>领英采集工作台</h1></div>
-      <div className="header-actions">{headerSlot}<span className="collection-status">{bridgeStatusLabel(status)}</span></div>
+      <div className="header-actions">{headerSlot}<span className="collection-status">{statusLabel ?? bridgeStatusLabel(status)}</span></div>
     </header>
     <div className="collection-panel-body login-assistant-body"><section className="collection-card task-card login-assistant-card" aria-labelledby="browser-login-title">
       <div className="collection-card-heading"><MonitorUp size={16} /><span>登录助手</span></div>
-      <h2 id="browser-login-title">连接系统浏览器</h2>
-      <p>在 Microsoft Edge 中使用现有 Google、Passkey 或 LinkedIn 登录。密码、Cookie 和验证码不会传给 Aivoya。</p>
-      <ol className="login-steps"><li>安装并启用 Aivoya Edge 扩展</li><li>在 Edge 中人工完成 LinkedIn 登录</li><li>登录成功后自动恢复采集面板</li></ol>
-      <button type="button" className="start-collection-button" onClick={onBeginLogin} disabled={disabled}>{status === 'UNPAIRED' ? '在 Edge 登录 LinkedIn' : '重新打开 Edge'}</button>
-      <button type="button" className="secondary-browser-button" onClick={onFocusBrowser} disabled={disabled}>聚焦 Edge</button>
+      <h2 id="browser-login-title">{copy.heading}</h2>
+      <p>{copy.description}</p>
+      <ol className="login-steps">{copy.steps.map((step) => <li key={step}>{step}</li>)}</ol>
+      {copy.primaryLabel && <button type="button" className="start-collection-button" onClick={onBeginLogin} disabled={disabled}>{copy.primaryLabel}</button>}
+      {copy.secondaryLabel && <button type="button" className="secondary-browser-button" onClick={onFocusBrowser} disabled={disabled}>{copy.secondaryLabel}</button>}
       {unavailableNote && <p className="readonly-note">{unavailableNote}</p>}
     </section></div>
   </aside>
+}
+
+/** 桌面客户端载体：登录会话留在系统浏览器，需要引导用户切过去。 */
+export function desktopLoginCopy(status: string): LoginAssistantCopy {
+  return {
+    heading: '连接系统浏览器',
+    description: '在 Microsoft Edge 中使用现有 Google、Passkey 或 LinkedIn 登录。密码、Cookie 和验证码不会传给 Aivoya。',
+    steps: ['安装并启用 Aivoya Edge 扩展', '在 Edge 中人工完成 LinkedIn 登录', '登录成功后自动恢复采集面板'],
+    primaryLabel: status === 'UNPAIRED' ? '在 Edge 登录 LinkedIn' : '重新打开 Edge',
+    secondaryLabel: '聚焦 Edge',
+  }
 }
 
 function stringValue(value: unknown): string | null { return typeof value === 'string' && value.trim() !== '' ? value : null }

@@ -49,7 +49,8 @@ async function ensureContentBridge(tabId) {
 
 async function injectContentBridge(tabId) {
   await trace('CONTENT_INJECTION_STARTED', { tabId });
-  await chrome.scripting.executeScript({ target: { tabId }, files: ['content-auth.js', 'linkedin-content.js'] });
+  // 面板 bundle 依赖 content-auth.js 暴露的 AivoyaAuthState，顺序不能调换。
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['content-auth.js', 'linkedin-content.js', 'panel.bundle.js'] });
   await trace('CONTENT_INJECTION_FINISHED', { tabId });
 }
 
