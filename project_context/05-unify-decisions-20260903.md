@@ -55,6 +55,8 @@
 3. localhost tmux `aivoya-local-6970` 三窗口（api/worker/web）已切到统一 worktree，`.env` 软链就绪，api ready 全绿。
 4. `CampaignDetail.tsx:152` 有一个 setState-in-effect lint 错误——**#132 从 main 带来的预存在问题**，非合并引入，不修，记录。
 
+5. **线索池/campaigns 在 localhost 打不开的真根因**：web 内嵌 legacy 层（`apps/web/prisma`，PascalCase 表）需要连 **`aivoya_web` 库**，该库一直存在于 5432 canonical PG 里，但 web 进程从 `.env` 读到的 `DATABASE_URL` 指向 55432（一个停了 6 天的 login-trial 容器，里面也没有 legacy 表）。与代码/合并无关，是环境从未接对。本地已在 web 窗口以 `DATABASE_URL=…/aivoya_web` 覆盖，campaigns/leads/conversations 全部 200。**生产不受影响**（生产 env 独立维护）。
+
 ## 门禁结果
 
 - 三 workspace `tsc --noEmit`：0 错误（需先重建 provider-sdk/database 包 + `db:generate`，旧 dist 与旧 Prisma client 是干扰项）
