@@ -43,7 +43,8 @@ async function readStable(ctx, target) {
   if (first.status !== 'OK') return first;
   const second = parseRaw(await boundedRead(ctx), target, ctx);
   if (second.status !== 'OK') return second;
-  if (JSON.stringify(first.fields) !== JSON.stringify(second.fields)) return fail('NO_PROGRESS', target);
+  const comparable = (fields) => JSON.stringify(Object.fromEntries(Object.entries(fields ?? {}).filter(([key]) => key !== 'observedAt')));
+  if (comparable(first.fields) !== comparable(second.fields)) return fail('NO_PROGRESS', target);
   return first;
 }
 function currentMatches(ctx, target) {
@@ -69,9 +70,10 @@ async function boundedRead(ctx) {
   try { return await Promise.race([pending, abort, deadline]); } finally { clearTimeout(timer); ctx.signal?.removeEventListener?.('abort', onAbort); }
 }
 function parseRaw(value, target, ctx) {
+  const observedAt = typeof ctx.now === 'function' ? ctx.now() : typeof ctx.clock === 'function' ? ctx.clock() : undefined;
   return value?.document
-    ? parseCompanyOverview(value.document, target, { observedAt: typeof ctx.now === 'function' ? ctx.now() : undefined })
-    : parseCompanyOverviewSnapshot(value, target, { observedAt: typeof ctx.now === 'function' ? ctx.now() : undefined });
+    ? parseCompanyOverview(value.document, target, { observedAt })
+    : parseCompanyOverviewSnapshot(value, target, { observedAt });
 }
 
 export async function enterCompany(ctx = {}) {

@@ -152,10 +152,12 @@ test('company registry requires exact company scope/evidence and driver dispatch
   const ctx = await context(t);
   const session = {};
   const calls = [];
+  let clockTick = 0;
   const webContents = { session, getURL: () => COMPANY_URL, async executeJavaScript(script) { calls.push(script); return ctx.window.eval(script); } };
-  const driver = createNativePageDriver({ webContents, viewId: 'company-view', sessionPartition: 'persist:company', expectedSession: session, registry: OPERATOR_REGISTRY, taskStore: { async readTask() { return { ...task, currentContact: { profileUrl: 'https://www.linkedin.com/in/alex-chen/', companyUrl: COMPANY_URL } }; } }, eventStore: { async append() { return { eventId: 'event' }; } } });
+  const driver = createNativePageDriver({ webContents, viewId: 'company-view', sessionPartition: 'persist:company', expectedSession: session, registry: OPERATOR_REGISTRY, clock: () => `2026-09-02T05:0${clockTick++}:00.000Z`, taskStore: { async readTask() { return { ...task, currentContact: { profileUrl: 'https://www.linkedin.com/in/alex-chen/', companyUrl: COMPANY_URL } }; } }, eventStore: { async append() { return { eventId: 'event' }; } } });
   const output = await driver.execute(invocation);
   assert.equal(output.result.name, 'Acme Industrial');
+  assert.equal(output.result.observedAt, '2026-09-02T05:00:00.000Z');
   assert.ok(calls.some((script) => script.includes('data-company-overview')));
 });
 
@@ -227,6 +229,13 @@ test('company enter validates a stable post-navigation snapshot and cleans timeo
   });
   assert.equal((await enterCompany(stableCtx)).blockedReason, 'NO_PROGRESS');
   assert.equal(reads, 2);
+  let clockTick = 0;
+  const clockPage = await context(t);
+  const clockRaw = clockPage.window.eval(COMPANY_READ_SCRIPT);
+  const clockContents = { getURL: () => COMPANY_URL, executeJavaScript: async () => clockRaw };
+  const clockResult = await enterCompany({ ...clockPage, document: undefined, webContents: clockContents, readCompany: undefined, now: undefined, clock: () => `2026-09-02T05:0${clockTick++}:00.000Z` });
+  assert.equal(clockResult.status, 'OK');
+  assert.equal(clockResult.company.observedAt, '2026-09-02T05:00:00.000Z');
 
   const timeoutEvents = new EventEmitter();
   const timeoutContents = { getURL: () => 'https://www.linkedin.com/in/alex-chen/', loadURL: () => undefined, once: timeoutEvents.once.bind(timeoutEvents), removeListener: timeoutEvents.removeListener.bind(timeoutEvents), listenerCount: timeoutEvents.listenerCount.bind(timeoutEvents) };

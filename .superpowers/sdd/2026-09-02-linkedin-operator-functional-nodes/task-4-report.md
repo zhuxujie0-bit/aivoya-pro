@@ -55,3 +55,11 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operators-company
 本轮 GREEN：公司 focused 14/14；company + profile + contract focused 52/52；local-board Node 全量 285/285；renderer Vitest 15/15；renderer typecheck/build 通过；`git diff --check` 通过。
 
 本轮修复提交：`075ae9e7` — `fix(linkedin-board): harden company operator boundaries`（已提交，未 push；基于 `d5af212f`）。
+
+## Fix Round 2/5
+
+基于 `2f5ee9aa` 先补 native driver `clock` 场景 RED：连续快照内容相同但 `observedAt` 不同时被误判为 `NO_PROGRESS`；内容字段变化仍应阻断。修复后稳定比较仅排除观察元数据 `observedAt`，同时优先使用 driver 传入的 `clock` 生成严格 ISO evidence 时间，内容字段变化仍返回 `NO_PROGRESS` 并清理导航监听器。
+
+本轮 GREEN：公司 focused 14/14；native driver clock 场景通过；此前聚焦/全量 Node、renderer、typecheck/build/diff-check 基线保持通过。
+
+本轮修复提交：待提交（未 push）。
