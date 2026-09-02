@@ -10,6 +10,7 @@ import type {
   CampaignStepRecord,
   CreateCampaignInput,
   PendingReviewRecord,
+  UpdateCampaignStepInput,
 } from "./campaign-prisma-repository"
 import { runCampaignTick } from "./campaign-scheduler"
 
@@ -201,6 +202,7 @@ export function isCampaignApiPath(pathname: string): boolean {
   if (/^\/api\/v1\/campaigns\/reviews\/[^/]+\/(approve|reject)$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/status$/.test(pathname)) return true
+  if (/^\/api\/v1\/campaigns\/[^/]+\/steps$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/reviews$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/materialize$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/advance$/.test(pathname)) return true
@@ -261,6 +263,12 @@ export async function handleCampaignApiRequest(
   if (statusMatch) {
     if (request.method !== "PATCH") return methodNotAllowed(["PATCH"])
     return handleUpdateStatus(decodeURIComponent(statusMatch[1]!), request, context)
+  }
+
+  const stepsMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)\/steps$/)
+  if (stepsMatch) {
+    if (request.method !== "PATCH") return methodNotAllowed(["PATCH"])
+    return handleUpdateSteps(decodeURIComponent(stepsMatch[1]!), request, context)
   }
 
   const reviewsMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)\/reviews$/)
@@ -361,6 +369,38 @@ async function handleUpdateStatus(
   if (!campaign) return notFound(`Campaign ${id} was not found.`)
   const counts = await repository.computeMetrics(actor.tenantId, id)
   return jsonResponse({ ok: true, campaign: toCampaignDto(campaign, counts) })
+}
+
+/**
+ * Edits the send content (subject/body) and timing (dayOffset) of a campaign's
+ * steps. Deliberately NOT status-gated: a running/paused campaign stays
+ * editable so content can be corrected mid-flight. Returns the refreshed
+ * campaign in the same shape as GET :id so the UI can swap state directly.
+ */
+async function handleUpdateSteps(
+  id: string,
+  request: Request,
+  context: CampaignServerContext,
+): Promise<Response> {
+  const { actor, repository } = context
+  const body = recordValue(await readJsonBody(request))
+  const steps = parseStepEdits(body.steps)
+  if (steps === null) {
+    return validationFailed("steps must each include a step id and a non-empty body.")
+  }
+  const result = await repository.updateCampaignSteps(actor.tenantId, id, steps, campaignScope(actor))
+  if (!result) return notFound(`Campaign ${id} was not found.`)
+  const counts = await repository.computeMetrics(actor.tenantId, id)
+  const trend = await repository.computeDailyTrend(actor.tenantId, id)
+  const audience = await repository.getCampaign(actor.tenantId, id, campaignScope(actor))
+  return jsonResponse({
+    ok: true,
+    campaign: toCampaignDto(result.campaign, counts),
+    steps: result.steps.map(toCampaignStepDto),
+    audience: (audience?.audience ?? []).map(toAudienceMemberDto),
+    metrics: toCampaignMetricsDto(counts),
+    trend,
+  })
 }
 
 async function handleAdvanceCampaign(
@@ -497,6 +537,30 @@ function parseSteps(value: unknown): CreateCampaignInput["steps"] | null {  if (
     if (position === undefined || !body.trim()) return null
     steps.push({
       position,
+      dayOffset: numberValue(row.dayOffset) ?? 0,
+      subject: typeof row.subject === "string" ? row.subject : "",
+      body,
+    })
+  }
+  return steps
+}
+
+/**
+ * Parses the PATCH :id/steps body: an array of { id, dayOffset, subject, body }.
+ * Returns null on any malformed entry (missing id or empty body) so the route
+ * can 400. An empty/absent array is a no-op edit ([]), not an error.
+ */
+function parseStepEdits(value: unknown): UpdateCampaignStepInput[] | null {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) return null
+  const steps: UpdateCampaignStepInput[] = []
+  for (const entry of value) {
+    const row = recordValue(entry)
+    const id = cleanString(row.id)
+    const body = typeof row.body === "string" ? row.body : ""
+    if (!id || !body.trim()) return null
+    steps.push({
+      id,
       dayOffset: numberValue(row.dayOffset) ?? 0,
       subject: typeof row.subject === "string" ? row.subject : "",
       body,

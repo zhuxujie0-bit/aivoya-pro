@@ -6,7 +6,7 @@ export function StageBadge({ stage, className }: { stage: LeadStageEx; className
   return (
     <span
       className={cn(
-        'inline-flex h-6 items-center rounded-full px-2 text-caption font-medium',
+        'inline-flex h-6 items-center whitespace-nowrap rounded-full px-2 text-caption font-medium',
         STAGE_META[stage].badge,
         className,
       )}

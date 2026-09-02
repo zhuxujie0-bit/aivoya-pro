@@ -113,7 +113,9 @@ export function ResultMap({ results, marketLabel }: ResultMapProps) {
           )}
 
           {positionedClusters.map((cluster, index) => {
-            const radius = Math.min(22, 10 + Math.sqrt(cluster.count) * 1.8)
+            // sqrt 缩放让气泡面积≈线索数，封顶 20 避免密集国家吞掉整张图；
+            // 起始半径压到 7，让相邻国家（如欧洲多国同时命中）不至于严重重叠。
+            const radius = Math.min(20, 7 + Math.sqrt(cluster.count) * 1.8)
             return (
             <motion.g
               key={cluster.countryIso}

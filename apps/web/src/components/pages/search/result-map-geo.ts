@@ -26,7 +26,62 @@ export interface MarketCluster {
   point: MapPoint
 }
 
-const MARKET_GRID_BY_ISO = new Map(MARKETS.map((market) => [market.iso, market.grid]))
+/**
+ * 额外国家的近似点阵坐标（97×38 网格，与 MARKETS.grid / worldDots 同源）。
+ * 由经纬度线性映射到网格：col ≈ 20 + (lon+98)*0.259，row ≈ 8 + (51-lat)*0.333，
+ * 再对照 worldDots 微调，使气泡落在陆地点上。MARKETS 已覆盖的国家不重复列出。
+ */
+const EXTRA_GRID_BY_ISO: ReadonlyArray<readonly [string, readonly [number, number]]> = [
+  // North America
+  ['CA', [21, 6]],
+  // Europe
+  ['GB', [45, 7]],
+  ['FR', [46, 9]],
+  ['IT', [49, 11]],
+  ['ES', [44, 12]],
+  ['NL', [47, 8]],
+  ['BE', [47, 8]],
+  ['CH', [47, 10]],
+  ['SE', [49, 4]],
+  ['AT', [49, 9]],
+  ['CZ', [49, 8]],
+  ['PT', [43, 12]],
+  ['GR', [51, 12]],
+  ['RU', [69, 5]],
+  ['TR', [54, 12]],
+  // Middle East / Africa
+  ['SA', [57, 17]],
+  ['EG', [53, 16]],
+  ['ZA', [52, 34]],
+  ['NG', [47, 22]],
+  // South / Southeast / East Asia
+  ['CN', [72, 12]],
+  ['IN', [66, 18]],
+  ['PK', [63, 15]],
+  ['BD', [69, 17]],
+  ['JP', [81, 13]],
+  ['KR', [78, 13]],
+  ['TW', [77, 17]],
+  ['HK', [75, 18]],
+  ['TH', [72, 20]],
+  ['ID', [75, 26]],
+  ['MY', [72, 24]],
+  ['SG', [72, 25]],
+  ['PH', [77, 21]],
+  // Oceania
+  ['AU', [80, 32]],
+  ['NZ', [91, 35]],
+  // South America
+  ['AR', [29, 36]],
+  ['CL', [27, 35]],
+  ['CO', [26, 24]],
+]
+
+// MARKETS.grid 优先（保留原有精确坐标），再叠加扩展国家坐标。
+const MARKET_GRID_BY_ISO = new Map<string, readonly [number, number]>([
+  ...EXTRA_GRID_BY_ISO,
+  ...MARKETS.map((market) => [market.iso, market.grid] as const),
+])
 const SEARCH_REGION_GRID: Array<{ pattern: RegExp; grid: readonly [number, number] }> = [
   { pattern: /\bchicago\b/i, grid: [22, 10] },
   { pattern: /\btoronto\b/i, grid: [21, 9] },

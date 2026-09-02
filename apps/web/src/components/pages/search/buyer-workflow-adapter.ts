@@ -162,6 +162,7 @@ export function buyerRunToResultProfiles(run: DemoBuyerSearchRun): Record<string
         entryPoint: enrichment?.outreachAngle ?? reasons[0],
         europeGrid: null,
         website: buyer.domain ?? '待公开网页核验',
+        importYetiSlug: resolveDemoImportYetiSlug(buyer),
         city: [buyer.location.state, buyer.location.city].filter(Boolean).join(' · '),
         revenue: '待企业资料/官网确认',
         intro: `${buyer.name} 是 ${formatLocation(buyer)} 的${buyerTypeLabel(buyer.buyerType)}。演示买家信号显示其近期采购与 ${buyer.productMatch.matchedKeywords[0] ?? '目标产品'} 相关。`,
@@ -319,6 +320,32 @@ function inferEmployees(shipmentCount: number): string {
 function shortDate(value: string | undefined): string {
   if (!value) return '未知'
   return value.slice(0, 10)
+}
+
+/**
+ * Derive an ImportYeti company slug for a demo buyer, mirroring the real path
+ * (search-leads-api.ts `resolveImportYetiSlug` / `normalizeImportYetiSlug`).
+ * The demo source has no real slug (its `externalIds.importyeti` is a placeholder),
+ * so we slugify the domain or company name into ImportYeti's `^[a-z0-9][a-z0-9-]*$`
+ * shape. Without this the CompanyDrawer can never load the supply-chain section.
+ */
+function resolveDemoImportYetiSlug(buyer: DemoBuyerSearchRun['results'][number]): string | undefined {
+  // The demo `externalIds.importyeti` is a synthetic placeholder (`demo-importyeti-…`)
+  // that resolves to nothing upstream, so ignore it and slugify the domain/name into
+  // ImportYeti's real slug shape (e.g. "exxpress-tire-delivery").
+  const external = buyer.externalIds?.importyeti
+  const realExternal = external && !external.startsWith('demo-') ? external : undefined
+  const fromDomain = buyer.domain ? buyer.domain.replace(/^https?:\/\//, '').replace(/^www\./, '').split(/[/.]/)[0] : ''
+  return toImportYetiSlug(realExternal) ?? toImportYetiSlug(fromDomain) ?? toImportYetiSlug(buyer.name)
+}
+
+function toImportYetiSlug(value: string | undefined): string | undefined {
+  const slug = (value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  return /^[a-z0-9][a-z0-9-]*$/.test(slug) && /[a-z]/.test(slug) ? slug : undefined
 }
 
 function toReasonTuple(reasons: readonly string[]): ResultProfile['reasons'] {

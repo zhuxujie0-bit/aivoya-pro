@@ -125,6 +125,18 @@ export interface CreateCampaignInput {
   createdByUserId?: string | null
 }
 
+/**
+ * One step edit: identifies the existing CampaignStep by id and carries the
+ * new send content + timing. `subject` may be empty; `body` must be non-empty
+ * (validated at the route). `dayOffset` is clamped to >= 0 on write.
+ */
+export interface UpdateCampaignStepInput {
+  id: string
+  dayOffset: number
+  subject: string
+  body: string
+}
+
 export interface PendingReviewRecord {
   messageId: string
   campaignId: string
@@ -198,6 +210,21 @@ export interface CampaignRepository {
     pauseReason?: string,
     scope?: CampaignScope | null,
   ): Promise<CampaignRow | null>
+  /**
+   * Updates the send content (subject/body) and timing (dayOffset) of a
+   * campaign's steps in place. NOT status-gated: a running/paused/draft
+   * campaign is all editable, so content can be corrected mid-flight. Only
+   * steps matching a supplied id (and this tenant + campaign) are touched;
+   * unknown ids are ignored. Returns the refreshed campaign + full step list
+   * (same shape as getCampaign) so the route can echo it back, or null when
+   * the campaign is not visible under `scope`.
+   */
+  updateCampaignSteps(
+    tenantId: string,
+    id: string,
+    steps: UpdateCampaignStepInput[],
+    scope?: CampaignScope | null,
+  ): Promise<{ campaign: CampaignRow; steps: CampaignStepRecord[] } | null>
   computeMetrics(tenantId: string, campaignId: string): Promise<CampaignMetricsCounts>
   computeDailyTrend(tenantId: string, campaignId: string, days?: number): Promise<CampaignTrendPoint[]>
   listPendingReviews(tenantId: string, campaignId: string): Promise<PendingReviewRecord[]>
@@ -414,6 +441,41 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         },
       })
       return toCampaignRow(updated)
+    },
+
+    async updateCampaignSteps(tenantId, id, steps, scope) {
+      const campaign = await client.campaign.findFirst({
+        where: { tenantId, id, ...scopeWhere(scope) },
+      })
+      if (!campaign) return null
+
+      // Update each supplied step by id, scoped to this tenant + campaign so a
+      // forged id can never reach another tenant's rows. updateMany matches
+      // nothing for unknown ids, which we silently ignore. Intentionally NOT
+      // status-gated — running campaigns are editable.
+      for (const step of steps) {
+        await client.campaignStep.updateMany({
+          where: { tenantId, campaignId: id, id: step.id },
+          data: {
+            dayOffset: Math.max(0, step.dayOffset),
+            subject: step.subject,
+            body: step.body,
+          },
+        })
+      }
+
+      const stepRows = await client.campaignStep.findMany({
+        where: { tenantId, campaignId: id },
+        orderBy: { position: "asc" },
+      })
+      const refreshed: CampaignStepRecord[] = stepRows.map((row) => ({
+        id: row.id,
+        position: row.position,
+        dayOffset: row.dayOffset,
+        subject: row.subject,
+        body: row.body,
+      }))
+      return { campaign: toCampaignRow(campaign), steps: refreshed }
     },
 
     async computeMetrics(tenantId, campaignId) {
