@@ -36,7 +36,7 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.createProduct.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', name: 'manual', description: null })
     mocks.attachProductFile.mockResolvedValue({ id: '22222222-2222-4222-8222-222222222222', status: 'READY' })
     mocks.startProductFileParse.mockResolvedValue({ jobId: '33333333-3333-4333-8333-333333333333', status: 'ACCEPTED' })
-    mocks.getJob.mockResolvedValue({ status: 'RUNNING', progress: 60 })
+    mocks.getJob.mockResolvedValue({ status: 'RUNNING', progress: 17 })
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 'LEGACY_PATH_USED' }), {
       status: 500, headers: { 'Content-Type': 'application/json' },
     })))
@@ -104,7 +104,7 @@ describe('UploadPanel canonical material ingestion', () => {
       .mockRejectedValueOnce(new TypeError('temporary network failure'))
       .mockResolvedValueOnce({
         id: '33333333-3333-4333-8333-333333333333', type: 'product.parse.v1', status: 'SUCCEEDED', progress: 100,
-        result: { productFileId: '22222222-2222-4222-8222-222222222222', knowledgeVersionCount: 1 },
+        result: { productId: '11111111-1111-4111-8111-111111111111', productFileId: '22222222-2222-4222-8222-222222222222', knowledgeVersionCount: 1 },
       })
     mocks.listProductFiles.mockResolvedValue({
       items: [{ id: '22222222-2222-4222-8222-222222222222', status: 'PARSED', originalName: 'manual.pdf' }], nextCursor: null,
@@ -115,5 +115,64 @@ describe('UploadPanel canonical material ingestion', () => {
 
     expect(await screen.findByText('1 条 Knowledge', {}, { timeout: 4_000 })).toBeTruthy()
     expect(mocks.getJob).toHaveBeenCalledTimes(2)
+  })
+
+  it('resets accepted parse progress to server zero instead of presenting a fixed percentage', async () => {
+    mocks.getJob.mockResolvedValue({ status: 'ACCEPTED', progress: 0 })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'queued.pdf', { type: 'application/pdf' })] } })
+
+    await waitFor(() => expect(mocks.startProductFileParse).toHaveBeenCalled())
+    expect(await screen.findByText('0%')).toBeTruthy()
+    expect(screen.getByText('排队中')).toBeTruthy()
+    expect(screen.queryByText('60%')).toBeNull()
+  })
+
+  it('renders a low running percentage exactly as reported by the parse job', async () => {
+    mocks.getJob.mockResolvedValue({ status: 'RUNNING', progress: 17 })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'low-progress.pdf', { type: 'application/pdf' })] } })
+
+    await waitFor(() => expect(mocks.startProductFileParse).toHaveBeenCalled())
+    expect(await screen.findByText('17%')).toBeTruthy()
+  })
+
+  it('renders queued and running task states from the server instead of collapsing them', async () => {
+    mocks.getJob.mockResolvedValue({ status: 'QUEUED', progress: 0 })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'queued-label.pdf', { type: 'application/pdf' })] } })
+    await waitFor(() => expect(mocks.startProductFileParse).toHaveBeenCalled())
+    expect(await screen.findByText('已入队')).toBeTruthy()
+
+    cleanup()
+    vi.clearAllMocks()
+    mocks.uploadProductMaterial.mockResolvedValue('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
+    mocks.createProduct.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', name: 'manual', description: null })
+    mocks.attachProductFile.mockResolvedValue({ id: '22222222-2222-4222-8222-222222222222', status: 'READY' })
+    mocks.startProductFileParse.mockResolvedValue({ jobId: '33333333-3333-4333-8333-333333333333', status: 'ACCEPTED' })
+    mocks.getJob.mockResolvedValue({ status: 'RUNNING', progress: 17 })
+    render(<UploadPanel />)
+    const runningInput = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(runningInput, { target: { files: [new File(['pdf'], 'running-label.pdf', { type: 'application/pdf' })] } })
+    await waitFor(() => expect(mocks.startProductFileParse).toHaveBeenCalled())
+    expect(await screen.findByText('解析中')).toBeTruthy()
+  })
+
+  it('rejects a successful job whose product id does not match the uploaded product', async () => {
+    mocks.getJob.mockResolvedValue({
+      id: '33333333-3333-4333-8333-333333333333', type: 'product.parse.v1', status: 'SUCCEEDED', progress: 100,
+      result: { productId: '99999999-9999-4999-8999-999999999999', productFileId: '22222222-2222-4222-8222-222222222222', knowledgeVersionCount: 1 },
+    })
+    mocks.listProductFiles.mockResolvedValue({
+      items: [{ id: '22222222-2222-4222-8222-222222222222', status: 'PARSED', originalName: 'manual.pdf' }], nextCursor: null,
+    })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'wrong-product.pdf', { type: 'application/pdf' })] } })
+
+    expect(await screen.findByText('解析任务返回了不匹配的产品资料')).toBeTruthy()
   })
 })

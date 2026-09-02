@@ -1,11 +1,13 @@
 // Import from the product subpath (not the barrel) so the browser bundle does not
 // drag in server-only contracts modules (agent-runtime → node:crypto).
 import { acceptedJobSchema } from '@aivoya/contracts/assets'
+import { cursorPageSchema } from '@aivoya/contracts/cursor'
 import { uploadViewSchema } from '@aivoya/contracts/uploads'
 import {
   createProductRequestSchema,
   productFilePageSchema,
   productFileViewSchema,
+  productParseJobListItemSchema,
   productParseJobViewSchema,
   productPageSchema,
   productViewSchema,
@@ -15,6 +17,9 @@ import type { z } from "zod"
 
 export type ProductPage = z.output<typeof productPageSchema>
 export type ProductFilePage = z.output<typeof productFilePageSchema>
+export type ProductParseJobView = z.output<typeof productParseJobListItemSchema>
+
+const productParseJobPageSchema = cursorPageSchema(productParseJobListItemSchema)
 export type { ProductFileView, ProductView }
 
 export interface ProductsClientOptions {
@@ -56,6 +61,14 @@ export async function listProductFiles(
   return listAllPages(`/products/${encodeURIComponent(productId)}/files`, productFilePageSchema.parse, options)
 }
 
+/** List this product's parse jobs with their source file relation for reload-safe progress. */
+export async function listProductParseJobs(
+  productId: string,
+  options: ProductsClientOptions = {},
+): Promise<{ items: ProductParseJobView[]; nextCursor: null }> {
+  return listAllPages(`/products/${encodeURIComponent(productId)}/parse-jobs`, productParseJobPageSchema.parse, options, { cache: 'no-store' })
+}
+
 export async function startProductFileParse(
   productId: string,
   fileId: string,
@@ -79,7 +92,7 @@ export async function removeProductFile(
 }
 
 export async function getJob(jobId: string, options: ProductsClientOptions = {}) {
-  return request(`/jobs/${encodeURIComponent(jobId)}`, { method: 'GET' }, productParseJobViewSchema.parse, options)
+  return request(`/jobs/${encodeURIComponent(jobId)}`, { method: 'GET', cache: 'no-store' }, productParseJobViewSchema.parse, options)
 }
 
 /** Create a real product record. Requires the `product.manage` permission. */
@@ -232,13 +245,14 @@ async function listAllPages<T>(
   path: string,
   parse: (value: unknown) => { items: T[]; nextCursor: string | null },
   options: ProductsClientOptions,
+  requestInit: RequestInit = {},
 ): Promise<{ items: T[]; nextCursor: null }> {
   const items: T[] = []
   const seen = new Set<string>()
   let cursor: string | undefined
   while (true) {
     const query = new URLSearchParams({ limit: '100', ...(cursor ? { cursor } : {}) })
-    const page = await request(`${path}?${query}`, { method: 'GET' }, parse, options)
+    const page = await request(`${path}?${query}`, { method: 'GET', ...requestInit }, parse, options)
     items.push(...page.items)
     if (!page.nextCursor) return { items, nextCursor: null }
     if (seen.has(page.nextCursor)) throw new ProductsApiError(502, { code: 'REPEATED_CURSOR' })

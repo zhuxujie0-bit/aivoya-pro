@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Headers, HttpCode, Inject, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common'
+import { BadRequestException, Body, Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common'
 import { attachProductFileRequestSchema, createProductRequestSchema, listQuerySchema, updateProductRequestSchema } from '@aivoya/contracts'
 import type { Request, Response } from 'express'
 import type { AuthContext } from '../auth/auth-context.js'
@@ -42,7 +42,8 @@ export class ProductsController {
   @Get(':id/files') listFiles(@Req() req: AuthRequest, @Param('id') id: string, @Query() query: unknown) {
     return this.service.listFiles(req.auth, req.requestId, parseUuid(id), parse(listQuerySchema, query))
   }
-  @Get(':id/parse-jobs') listParseJobs(@Req() req: AuthRequest, @Param('id') id: string, @Query() query: unknown) {
+  @Get(':id/parse-jobs') @Header('Cache-Control', 'no-store')
+  listParseJobs(@Req() req: AuthRequest, @Param('id') id: string, @Query() query: unknown) {
     return this.service.listParseJobs(req.auth, req.requestId, parseUuid(id), parse(listQuerySchema, query))
   }
   @Post(':id/files') @requirePermission('product.manage')

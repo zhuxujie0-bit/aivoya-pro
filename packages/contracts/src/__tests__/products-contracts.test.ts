@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { knowledgeEvidenceLocatorSchema } from '../products.js'
+import { knowledgeEvidenceLocatorSchema, productParseJobListItemSchema } from '../products.js'
+
+const JOB_ID = '11111111-1111-4111-8111-111111111111'
+const FILE_ID = '33333333-3333-4333-8333-333333333333'
+const NOW = '2026-09-02T00:00:00.000Z'
 
 describe('knowledge evidence archive locators', () => {
   it.each([
@@ -34,5 +38,18 @@ describe('knowledge evidence archive locators', () => {
       path,
       locator: { type: 'PAGE', pageNumber: 1 },
     }).success).toBe(false)
+  })
+})
+
+describe('product parse job list contract', () => {
+  it('requires productFileId so an in-flight job can be mapped without its terminal result', () => {
+    const base = {
+      id: JOB_ID, type: 'product.parse.v1' as const, status: 'RUNNING' as const,
+      generation: 0, attempts: 1, progress: 37, errorCode: null,
+      createdAt: NOW, updatedAt: NOW, result: null,
+    }
+    expect(productParseJobListItemSchema.parse({ ...base, productFileId: FILE_ID }))
+      .toMatchObject({ productFileId: FILE_ID, status: 'RUNNING', progress: 37 })
+    expect(productParseJobListItemSchema.safeParse(base).success).toBe(false)
   })
 })
