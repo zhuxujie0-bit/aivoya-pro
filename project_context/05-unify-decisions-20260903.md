@@ -37,6 +37,24 @@
 
 依据已锁定决策（v2 真实解析闭环是唯一方向）与本轮边界（不做额外修复），保留现状并如实记录。候选修复方向（未实施）：evidence v2 成功后回写 ProductFile 状态，或让内容资产生成改以「存在成功 evidence 快照」为门槛。**需要铭哥手测后拍板。**
 
+## M3–M5 决策
+
+- **M3** `8da9d2b9`（canonical parsed knowledge 可见性）：cherry-pick 成功。ProductDetail 同时渲染证据面板 + 知识面板（并集）；`import { z }` 保持运行时导入（8da9d2b9 想改成 type-only，但本地 `productJobSchema` 需要运行时 z）；其 `Products.test.tsx` 改动针对旧页面结构，丢弃。
+- **M4 盘点结论：6 个孤儿提交中 5 个已被现有链完全超越，跳过**——
+  - `ae7350b1`（图片格式）/`79148ea5`（ZIP）：当前链已有 `archive.extractor` / `raster-image.validator` / `legacy-office.extractor`（连 .doc/.xls 都支持了），file-inspection 全类型覆盖。cherry-pick 会把 86cb 旧线的 1GB 上限/mp4/svg 旧实现倒灌进 UploadPanel。
+  - `ccb35cbf`（自动绑定）：`production-content-asset-workflow.ts` 已实现"缺省自动选全部文件"且**无 8 份上限**（比旧实现更符合"默认全部"要求）。
+  - `036846dd`（数字人 live）：现有 digital-human 模块已是 18 文件的演化版（heygen-v3/live-runtime/recovery），旧单文件实现叠上去会两套并存。
+  - `ab24a0c3`（truthLabel LIVE）：truth 架构已演化为 `PROVIDER_GENERATED / LOCAL_PLACEHOLDER / OFFLINE_FIXTURE / MOCK` 四值 + NON_REAL 二分法，'LIVE' 概念已被 `PROVIDER_GENERATED` 吸收。
+- **M4 摘取** `0929d9ca`（60MB）：其主体（内容资产图片直传扩容）针对的通道已被移除（现走产品资料自动绑定）。摘取仍有效的两处：contracts `sizeBytes` 上限 15→60MB（产品资料本身可超 15MB，否则会卡 evidence bundle）；vite `MAX_PRODUCT_ANALYSIS_BODY_BYTES` 84MB。`product-analysis-api.ts` 保持 main 的"无上限、nginx 兜底"决定。
+- **M5**：质量映射补 `TABLE_HEADER_INFERRED`/`NO_TEXT_FOUND` 两个中性码；`SOURCE_TEXT_NORMALIZED`（用户无感）与机器提取类标记（与"无人工复核"口径冲突）有意不加。
+
+## 环境发现（localhost + 部署提醒）
+
+1. **根 `.env` 的 `DATABASE_URL` 指向不存在的 `127.0.0.1:55432`**，`DATABASE_DIRECT_URL`（5432/aivoya）才是可用的。本地以会话内 `export DATABASE_URL="$DATABASE_DIRECT_URL"` 覆盖，未改 `.env` 文件。旧 session 大概率也是这么覆盖的。**建议后续修正 .env 本体**（待铭哥确认 55432 是否还有用途）。
+2. **`HEYGEN_API_KEY` 存在即触发数字人 live 全量配置校验**（config 层 fail-fast），缺 `DIGITAL_HUMAN_LLM_PROFILE_VERSION`/`HEYGEN_VOICE_ID`/`HEYGEN_AVATAR_IMAGE_URL`/`HEYGEN_CDN_HOST_ALLOWLIST` 任一则 worker/api 拒绝启动。本地以 `unset HEYGEN_API_KEY` 绕过。**部署提醒：生产 `/opt/aivoya/shared/.env` 若同样只有 key 没有那 4 个变量，worker 启动会失败**（不过 #120–#127 已成功部署过整合分支，生产 env 大概率已适配——部署后看 worker health 即可确认）。
+3. localhost tmux `aivoya-local-6970` 三窗口（api/worker/web）已切到统一 worktree，`.env` 软链就绪，api ready 全绿。
+4. `CampaignDetail.tsx:152` 有一个 setState-in-effect lint 错误——**#132 从 main 带来的预存在问题**，非合并引入，不修，记录。
+
 ## 门禁结果
 
 - 三 workspace `tsc --noEmit`：0 错误（需先重建 provider-sdk/database 包 + `db:generate`，旧 dist 与旧 Prisma client 是干扰项）
