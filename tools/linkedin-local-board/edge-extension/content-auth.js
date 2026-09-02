@@ -53,7 +53,10 @@
       const account = current === profileUrl ? accountFromOwnProfile(document, profileUrl) : null;
       return account ? { status: 'AUTHENTICATED', profileUrl, account } : { status: 'AUTHENTICATED', profileUrl };
     }
-    return { status: 'UNKNOWN', profileUrl: null };
+    // 走到这里说明登录信号成立（上方 authenticated 已通过），只是找不到本人主页链接。
+    // 2026-09 新版搜索页导航不再包含本人 /in/ 链接（实机确认），此时应报告
+    // 「已登录、身份待读取」而不是整体 UNKNOWN——后者会让面板在登录状态下拒绝显示工作台。
+    return { status: 'AUTHENTICATED', profileUrl: null };
   }
   root.AivoyaAuthState = Object.freeze({ observe });
 })(globalThis);

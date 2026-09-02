@@ -133,8 +133,32 @@
     return headingTrail(container, document).some((heading) => PROMO_HEADING_RE.test(heading));
   }
 
+  function profileUrlsWithin(root) {
+    const urls = new Set();
+    for (const link of root.querySelectorAll('a[href*="/in/"]')) {
+      const url = canonicalProfile(link.href);
+      if (url) urls.add(url);
+    }
+    return urls;
+  }
+
   function cardContainer(anchor) {
-    return anchor.closest('li, [data-chameleon-result-urn], [data-view-name], article') ?? anchor.parentElement;
+    // 旧版结果卡是 li；只有当该 li 确实只属于一个人时才信它。
+    const quick = anchor.closest('li, [data-chameleon-result-urn], article');
+    if (quick && profileUrlsWithin(quick).size === 1) return quick;
+    // 2026-09 新版搜索页（实机确认）：结果卡是哈希类名的 div，无 li/urn 可依。
+    // 卡片边界 = 从锚点向上走到「只包含这一个人的 /in/ 链接」的最高祖先；
+    // 再往上一层就会混进别人，那一层就是结果列表本身。与标签和 class 无关。
+    let node = anchor;
+    let candidate = anchor.parentElement;
+    while (node.parentElement) {
+      const parent = node.parentElement;
+      if (!parent || parent.tagName === 'MAIN' || parent.tagName === 'BODY') break;
+      if (profileUrlsWithin(parent).size > 1) break;
+      candidate = parent;
+      node = parent;
+    }
+    return candidate;
   }
 
   function stripDegreeSuffix(value) {
@@ -177,8 +201,10 @@
       const parent = container.parentElement ?? main;
       if (!buckets.has(parent)) { buckets.set(parent, []); order.push(parent); }
       const bucket = buckets.get(parent);
-      if (bucket.some((entry) => entry.container === container)) continue;
-      bucket.push({ container, anchor, profileUrl });
+      // 同一张卡通常有头像和姓名两个锚点；全部收集，提取时选有可用姓名的那个。
+      const existing = bucket.find((entry) => entry.container === container);
+      if (existing) { existing.anchors.push(anchor); continue; }
+      bucket.push({ container, anchors: [anchor], profileUrl });
     }
     let best = null;
     for (const parent of order) {
@@ -191,9 +217,10 @@
     for (const entry of best) {
       if (seen.has(entry.profileUrl)) continue;
       seen.add(entry.profileUrl);
-      const fullName = nameFromAnchor(entry.anchor);
+      const nameAnchor = entry.anchors.find((item) => nameFromAnchor(item)) ?? entry.anchors[0];
+      const fullName = nameFromAnchor(nameAnchor);
       const rawLines = textLines(entry.container);
-      const lines = meaningfulLines(textLines(entry.container, entry.anchor), fullName);
+      const lines = meaningfulLines(textLines(entry.container, nameAnchor), fullName);
       cards.push({
         profileUrl: entry.profileUrl,
         fullName,
