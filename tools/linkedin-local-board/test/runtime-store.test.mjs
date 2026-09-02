@@ -22,6 +22,9 @@ test('根据 LinkedIn 页面与应用导航判断登录状态', () => {
     aiStatus: '请先登录 LinkedIn',
     needsHuman: false,
   });
+  assert.equal(deriveBrowserObservation({ url: 'https://www.linkedin.com/in/public-profile/', hasAuthenticatedNavigation: false }).status, '页面已打开');
+  assert.equal(deriveBrowserObservation({ url: 'https://www.linkedin.com/company/public-company/', hasAuthenticatedNavigation: false }).status, '页面已打开');
+  assert.equal(deriveBrowserObservation({ url: 'https://www.linkedin.com/search/results/people/', hasAuthenticatedNavigation: false }).status, '页面已打开');
   assert.deepEqual(deriveBrowserObservation({
     url: 'https://www.linkedin.com/jobs/',
     hasAuthenticatedNavigation: true,

@@ -20,9 +20,6 @@ const AUTHENTICATED_PATHS = [
   '/mynetwork',
   '/messaging',
   '/notifications',
-  '/in/',
-  '/company/',
-  '/search/',
 ];
 
 export function deriveBrowserObservation({ url, hasAuthenticatedNavigation, hasSignedOutSurface = false }) {

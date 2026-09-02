@@ -43,5 +43,6 @@ Fix Round 1 verification：Node 全量 300/300、renderer 18/18、focused workfl
 - `9a22c1070cd3481980eb2c4a8dcc98a0d710efbc`：连续任务在第二位前强制恢复搜索上下文并等待稳定；证据对象及 operator event refs 写入正式 0600 文件并可回读；epoch abort、重启暂停、当前联系人草稿隔离和 current-role companyUrl 已收口。
 - `b8836ee0968db95231cbaf1a98e147321832f7b2`：增加登录/验证专注视图、精确 Apple/Google/LinkedIn popup 域名与 nested depth/session 约束、应用级 Touch ID WebAuthn 配置；容器无自动点击/输入/MFA/凭据调用。
 - `068384e18113903cf3e68163ea9ffc391374598a`、`ce5e1efc02e5a4f0fac96a63ca4d2b7a0a2af02e`：signed-out stale-account 防线与安全 QA 测试。
+- `runtime-store` 进一步移除 `/in/`、`/company/`、`/search/` 的路径自判登录；无 authenticated nav 的公开页面保持“页面已打开”，由页面登录信号决定等待登录。
 
 Round 1 follow-up verification：Node 全量 `300/300`，renderer `18/18`，typecheck/build、desktop/server node check、`git diff --check` 全绿；期间无真实登录或采集动作。剩余官方平台限制：Electron 容器无法强制 Google/Apple/LinkedIn 页面提供 TOTP 或改变“Try another way”行为；用户必须使用页面实际提供的登录/验证方式。
