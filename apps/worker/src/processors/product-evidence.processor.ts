@@ -10,6 +10,7 @@ import {
 } from '@aivoya/contracts'
 import {
   withTenantTransaction,
+  KnowledgeStore,
   type Prisma,
   type TenantTransactionContext,
 } from '@aivoya/database'
@@ -40,6 +41,11 @@ import type {
   ProductEvidenceVisionReaderPort,
   ProductEvidenceVisionReadResult,
 } from './product-evidence-vision-provider.js'
+import {
+  extractKnowledgeFromEvidence,
+  type EvidenceKnowledgeExtractionDependencies,
+} from './evidence-knowledge-extraction.js'
+import type { LlmProvider } from '@aivoya/provider-sdk'
 
 const HARD_EVIDENCE_SCHEMA_VERSION = 'product-hard-evidence/1' as const
 const NATIVE_METHOD = 'native-extractor' as const
@@ -184,6 +190,7 @@ type EvidenceSource = Readonly<{
   backgroundJobId: string
   requestedById: string
   resultSnapshot: unknown | null
+  product?: Readonly<{ name: string; description: string | null }>
   productFile: Readonly<{
     id: string
     productId: string
@@ -204,6 +211,8 @@ export type ProductEvidenceProcessorDependencies = Readonly<{
   assetLimits?: ExtractionLimits
   visionReader?: Pick<ProductEvidenceVisionReaderPort, 'read'>
   runTransaction?: EvidenceTransactionRunner
+  llm?: LlmProvider
+  knowledgeStore?: Pick<KnowledgeStore, 'commitExtraction'>
 }>
 
 export type ProductEvidenceProcessorResult = Readonly<{
@@ -234,6 +243,8 @@ export class ProductEvidenceProcessor {
   private readonly assetLimits: ExtractionLimits
   private readonly visionReader: Pick<ProductEvidenceVisionReaderPort, 'read'> | undefined
   private readonly runTransaction: EvidenceTransactionRunner
+  private readonly llm: LlmProvider | undefined
+  private readonly knowledgeStore: Pick<KnowledgeStore, 'commitExtraction'>
 
   constructor(dependencies: ProductEvidenceProcessorDependencies) {
     this.storage = dependencies.storage
@@ -244,6 +255,8 @@ export class ProductEvidenceProcessor {
     this.assetLimits = dependencies.assetLimits ?? DEFAULT_EXTRACTION_LIMITS
     this.visionReader = dependencies.visionReader
     this.runTransaction = dependencies.runTransaction ?? withTenantTransaction
+    this.llm = dependencies.llm
+    this.knowledgeStore = dependencies.knowledgeStore ?? new KnowledgeStore()
   }
 
   async execute(rawInput: unknown, context: ProcessorContext): Promise<ProductEvidenceProcessorResult> {
@@ -255,7 +268,10 @@ export class ProductEvidenceProcessor {
       async (tx) => {
         const found = await tx.parseJob.findUnique({
           where: { id: input.parseJobId },
-          include: { productFile: true },
+          include: {
+            productFile: true,
+            product: { select: { name: true, description: true } },
+          },
         }) as EvidenceSource | null
         validateSource(found, context)
         return found
@@ -263,7 +279,10 @@ export class ProductEvidenceProcessor {
     )
 
     const replay = readPersistedEvidence(source.resultSnapshot, source, input)
-    if (replay !== undefined) return replay
+    if (replay !== undefined) {
+      await this.extractKnowledge(source, replay.evidence, context)
+      return replay
+    }
 
     context.signal.throwIfAborted()
     await context.reportProgress(5)
@@ -391,8 +410,44 @@ export class ProductEvidenceProcessor {
         })
       },
     )
+    await this.extractKnowledge(source, evidence, context)
     context.signal.throwIfAborted()
     return { type: PRODUCT_PREPARE_EVIDENCE_JOB_TYPE, payload, evidence }
+  }
+
+  private async extractKnowledge(
+    source: EvidenceSource,
+    evidence: HardProductEvidence,
+    context: ProcessorContext,
+  ): Promise<void> {
+    // 双保险：提炼模块内部自带失败隔离，这里再兜一层，确保任何路径（含依赖组装、
+    // 参数读取）的异常都不会波及已成功落盘的 evidence job。
+    try {
+      const dependencies: EvidenceKnowledgeExtractionDependencies = {
+        committer: this.knowledgeStore,
+        runTransaction: this.runTransaction,
+        ...(this.llm === undefined ? {} : { llm: this.llm }),
+      }
+      await extractKnowledgeFromEvidence(dependencies, {
+        tenantId: source.tenantId,
+        productId: source.productId,
+        productFileId: source.productFileId,
+        parseJobId: source.id,
+        actorId: source.requestedById,
+        requestId: context.jobId,
+        signal: context.signal,
+        productName: source.product?.name ?? '',
+        productDescription: source.product?.description ?? null,
+        blocks: evidence.blocks,
+      })
+    } catch (error) {
+      process.stdout.write(`${JSON.stringify({
+        event: 'evidence_knowledge_extraction_failed',
+        parseJobId: source.id,
+        stage: 'outer-guard',
+        error: error instanceof Error ? error.message.slice(0, 300) : 'UNKNOWN',
+      })}\n`)
+    }
   }
 }
 

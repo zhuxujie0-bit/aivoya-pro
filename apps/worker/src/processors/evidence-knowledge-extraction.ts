@@ -1,0 +1,305 @@
+import type {
+  KnowledgeStore,
+  DirectKnowledgeEvidenceLocator,
+  ExtractionKnowledgeInput,
+  KnowledgeDimension,
+  KnowledgeEvidenceLocator,
+  Prisma,
+  TenantTransactionContext,
+} from '@aivoya/database'
+import type { LlmProvider, ProviderExecutionContext } from '@aivoya/provider-sdk'
+
+import type { ProductEvidenceBlock } from './product-evidence.processor.js'
+
+const KNOWLEDGE_DIMENSIONS = Object.freeze([
+  'FACTS', 'ADVANTAGES', 'BENEFITS', 'ROLES', 'SCENARIOS', 'LIMITS', 'CREDIBILITY',
+] as const)
+const dimensions = new Set<KnowledgeDimension>(KNOWLEDGE_DIMENSIONS)
+const EXTRACTABLE_CATEGORIES = new Set<ProductEvidenceBlock['category']>([
+  'EXTRACTED_TEXT',
+  'EXTRACTED_TABLE',
+  'OCR_TRANSCRIPT',
+  'MACHINE_VISUAL_OBSERVATION',
+])
+const MAX_EVIDENCE_BLOCKS = 400
+
+type KnowledgeCommitter = Pick<KnowledgeStore, 'commitExtraction'>
+type EvidenceKnowledgeTransactionRunner = <T>(
+  context: TenantTransactionContext,
+  callback: (tx: Prisma.TransactionClient) => Promise<T>,
+) => Promise<T>
+
+type ModelEvidence = Readonly<{ segmentId: string; confidence: number }>
+type ModelEntry = Readonly<{
+  dimension: KnowledgeDimension
+  title: string
+  body: string
+  confidence: number
+  evidence: readonly ModelEvidence[]
+}>
+type ModelExtraction = Readonly<{ entries: readonly ModelEntry[] }>
+
+export type EvidenceKnowledgeExtractionDependencies = Readonly<{
+  /** 未配置 LLM 时保持 v2 原有的 deterministic-only 行为。 */
+  llm?: LlmProvider
+  committer: KnowledgeCommitter
+  runTransaction: EvidenceKnowledgeTransactionRunner
+}>
+
+export type EvidenceKnowledgeExtractionInput = Readonly<{
+  tenantId: string
+  productId: string
+  productFileId: string
+  parseJobId: string
+  actorId: string
+  requestId: string
+  signal: AbortSignal
+  productName?: string
+  productDescription?: string | null
+  blocks: readonly Pick<ProductEvidenceBlock, 'sourceBlockId' | 'category' | 'locator' | 'text'>[]
+}>
+
+export type EvidenceKnowledgeExtractionResult =
+  | Readonly<{ status: 'SKIPPED'; reason: 'LLM_UNAVAILABLE' | 'NO_ELIGIBLE_BLOCKS' }>
+  | Readonly<{ status: 'COMMITTED'; knowledgeVersionCount: number; replayed: boolean }>
+  | Readonly<{ status: 'FAILED'; errorCode: string }>
+
+const KNOWLEDGE_EXTRACTION_JSON_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['entries'],
+  properties: {
+    entries: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 1000,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['dimension', 'title', 'body', 'confidence', 'evidence'],
+        properties: {
+          dimension: { type: 'string', enum: [...KNOWLEDGE_DIMENSIONS] },
+          title: { type: 'string', minLength: 1, maxLength: 240 },
+          body: { type: 'string', minLength: 1, maxLength: 20_000 },
+          confidence: { type: 'integer', minimum: 0, maximum: 100 },
+          evidence: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 1000,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['segmentId', 'confidence'],
+              properties: {
+                // v2 的引用 ID 来自 deterministic evidence snapshot，而不是 v1 的 segment-xxxxxx。
+                segmentId: { type: 'string', minLength: 1, maxLength: 256 },
+                confidence: { type: 'integer', minimum: 0, maximum: 100 },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+})
+
+/**
+ * 在硬 evidence 已经落盘之后，异步边界内做知识提炼。知识写入失败只能影响知识结果，
+ * 不能回滚或改写已经成功的 evidence 快照，因此这里把 LLM 与 commit 都包在失败隔离里。
+ */
+export async function extractKnowledgeFromEvidence(
+  deps: EvidenceKnowledgeExtractionDependencies,
+  input: EvidenceKnowledgeExtractionInput,
+): Promise<EvidenceKnowledgeExtractionResult> {
+  if (!deps.llm) return { status: 'SKIPPED', reason: 'LLM_UNAVAILABLE' }
+
+  const blocks = input.blocks
+    .filter((block) => EXTRACTABLE_CATEGORIES.has(block.category) && block.text.trim().length > 0)
+    .slice(0, MAX_EVIDENCE_BLOCKS)
+  if (blocks.length === 0) return { status: 'SKIPPED', reason: 'NO_ELIGIBLE_BLOCKS' }
+
+  try {
+    input.signal.throwIfAborted()
+    const providerContext: ProviderExecutionContext = {
+      tenantId: input.tenantId,
+      requestId: input.requestId,
+      signal: input.signal,
+    }
+    const completion = await deps.llm.completeStructured<ModelExtraction>({
+      schemaName: 'product_knowledge_extraction_v2',
+      jsonSchema: KNOWLEDGE_EXTRACTION_JSON_SCHEMA,
+      messages: [
+        {
+          role: 'system',
+          content: [
+            'Extract only product knowledge grounded in currentEvidenceSegments.',
+            'Cite every entry with one or more current segment IDs.',
+            'Do not infer values that are not present in the supplied evidence.',
+          ].join(' '),
+        },
+        {
+          role: 'user',
+          content: JSON.stringify({
+            product: {
+              name: input.productName ?? '',
+              description: input.productDescription?.slice(0, 4000) ?? null,
+            },
+            currentEvidenceSegments: blocks.map(({ sourceBlockId, text }) => ({ id: sourceBlockId, text })),
+          }),
+        },
+      ],
+      parse: parseModelExtraction,
+    }, providerContext)
+
+    const extraction = parseModelExtraction(completion.value)
+    const byId = new Map(blocks.map((block) => [block.sourceBlockId, block]))
+    const entries = groundedEntries(extraction.entries, byId)
+    const transactionContext = {
+      tenantId: input.tenantId,
+      actorId: input.actorId,
+      requestId: input.requestId,
+    } satisfies TenantTransactionContext
+    const committed = await deps.runTransaction(transactionContext, (tx) => deps.committer.commitExtraction(
+      tx,
+      transactionContext,
+      {
+        parseJobId: input.parseJobId,
+        productId: input.productId,
+        productFileId: input.productFileId,
+        entries,
+      },
+    ))
+    return {
+      status: 'COMMITTED',
+      knowledgeVersionCount: committed.knowledgeVersionCount,
+      replayed: committed.replayed,
+    }
+  } catch (caught) {
+    const errorCode = extractionErrorCode(caught)
+    // 这是 evidence 成功后的 best-effort 阶段，日志必须可检索但不应泄露模型输出或原文。
+    process.stdout.write(`${JSON.stringify({
+      event: 'evidence_knowledge_extraction_failed',
+      parseJobId: input.parseJobId,
+      errorCode,
+    })}\n`)
+    return { status: 'FAILED', errorCode }
+  }
+}
+
+function parseModelExtraction(value: unknown): ModelExtraction {
+  if (!isRecord(value) || !hasExactKeys(value, ['entries']) || !Array.isArray(value.entries)
+    || value.entries.length < 1 || value.entries.length > 1000) {
+    throw new KnowledgeExtractionError('KNOWLEDGE_EXTRACTION_INVALID')
+  }
+  return {
+    entries: value.entries.map((candidate) => {
+      if (!isRecord(candidate)
+        || !hasExactKeys(candidate, ['dimension', 'title', 'body', 'confidence', 'evidence'])
+        || typeof candidate.dimension !== 'string'
+        || !dimensions.has(candidate.dimension as KnowledgeDimension)
+        || typeof candidate.title !== 'string'
+        || candidate.title.trim().length < 1
+        || candidate.title.trim().length > 240
+        || typeof candidate.body !== 'string'
+        || candidate.body.trim().length < 1
+        || candidate.body.trim().length > 20_000
+        || !validConfidence(candidate.confidence)
+        || !Array.isArray(candidate.evidence)
+        || candidate.evidence.length < 1
+        || candidate.evidence.length > 1000) {
+        throw new KnowledgeExtractionError('KNOWLEDGE_EXTRACTION_INVALID')
+      }
+      return {
+        dimension: candidate.dimension as KnowledgeDimension,
+        title: candidate.title,
+        body: candidate.body,
+        confidence: candidate.confidence,
+        evidence: candidate.evidence.map((item) => {
+          if (!isRecord(item) || !hasExactKeys(item, ['segmentId', 'confidence'])
+            || typeof item.segmentId !== 'string' || item.segmentId.trim().length < 1
+            || item.segmentId.length > 256 || !validConfidence(item.confidence)) {
+            throw new KnowledgeExtractionError('KNOWLEDGE_EXTRACTION_INVALID')
+          }
+          return { segmentId: item.segmentId, confidence: item.confidence }
+        }),
+      }
+    }),
+  }
+}
+
+function groundedEntries(
+  modelEntries: readonly ModelEntry[],
+  byId: ReadonlyMap<string, EvidenceKnowledgeExtractionInput['blocks'][number]>,
+): readonly ExtractionKnowledgeInput[] {
+  return modelEntries.map((entry) => ({
+    dimension: entry.dimension,
+    title: entry.title,
+    body: entry.body,
+    confidence: entry.confidence,
+    evidence: entry.evidence.map(({ segmentId, confidence }) => {
+      const block = byId.get(segmentId)
+      if (!block) throw new KnowledgeExtractionError('KNOWLEDGE_EXTRACTION_EVIDENCE_NOT_FOUND')
+      return {
+        locator: knowledgeLocator(block.locator),
+        excerpt: block.text.slice(0, 500),
+        confidence,
+      }
+    }),
+  }))
+}
+
+type EvidenceBlockLocator = ProductEvidenceBlock['locator']
+type ArchiveEntryEvidenceBlockLocator = Extract<EvidenceBlockLocator, { type: 'ARCHIVE_ENTRY' }>
+type DirectEvidenceBlockLocator = Exclude<EvidenceBlockLocator, ArchiveEntryEvidenceBlockLocator>
+
+function knowledgeLocator(locator: EvidenceBlockLocator): KnowledgeEvidenceLocator {
+  if (locator.type === 'ARCHIVE_ENTRY') {
+    return {
+      type: 'ARCHIVE_ENTRY',
+      path: locator.path,
+      locator: directKnowledgeLocator(locator.locator),
+    }
+  }
+  return directKnowledgeLocator(locator)
+}
+
+function directKnowledgeLocator(locator: DirectEvidenceBlockLocator): DirectKnowledgeEvidenceLocator {
+  switch (locator.type) {
+    case 'PAGE': return { type: 'PAGE', pageNumber: locator.pageNumber }
+    case 'PARAGRAPH': return { type: 'PARAGRAPH', paragraphNumber: locator.paragraphNumber }
+    case 'TABLE': return { type: 'TABLE', tableNumber: locator.tableNumber }
+    case 'SLIDE': return { type: 'SLIDE', slideNumber: locator.slideNumber }
+    case 'CELL': return { type: 'SHEET_CELL', sheetName: locator.sheetName, cellRange: locator.cell }
+    case 'WHOLE_FILE': return { type: 'WHOLE_FILE' }
+    // 文本、行、元数据和视觉观察没有更细的数据库范围字段，沿用 v1 的 whole-file 语义。
+    case 'TEXT':
+    case 'ROW':
+    case 'METADATA':
+    case 'VISUAL': return { type: 'WHOLE_FILE' }
+  }
+}
+
+function extractionErrorCode(caught: unknown): string {
+  if (isRecord(caught) && typeof caught.code === 'string' && caught.code.length > 0) return caught.code
+  return 'UNEXPECTED_KNOWLEDGE_EXTRACTION_ERROR'
+}
+
+function validConfidence(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100
+}
+
+function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const actual = Object.keys(value).sort()
+  return actual.length === keys.length && actual.every((key, index) => key === [...keys].sort()[index])
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+class KnowledgeExtractionError extends Error {
+  constructor(readonly code: string) {
+    super(code)
+    this.name = 'KnowledgeExtractionError'
+  }
+}

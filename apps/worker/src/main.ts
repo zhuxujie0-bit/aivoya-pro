@@ -235,7 +235,7 @@ await runWorkerStartupBoundary(async () => {
     )
     : undefined
   const productEvidenceRuntime = config.reliability.workerRoles.includes('processors')
-    ? createProductEvidenceRuntime(config)
+    ? createProductEvidenceRuntime(config, llm)
     : undefined
   // find-customers 工作流（观澜→猎影→知音）需要三个专属的 AgentRunPipeline，各自绑定
   // 自己 agent 的 persistence + reflection generator（与 additionalRunAgents 里的实例是
@@ -477,7 +477,7 @@ function createProductVisionProvider(config: NodeConfig): ImageEvidenceProvider 
   }
 }
 
-function createProductEvidenceRuntime(config: NodeConfig) {
+function createProductEvidenceRuntime(config: NodeConfig, llm: ReturnType<typeof createLlmProvider>) {
   if (!config.storage.enabled) return undefined
   const storage = config.storage
   if (!storage.endpoint || !storage.region || !storage.accessKeyId || !storage.secretAccessKey || !storage.bucket) {
@@ -507,6 +507,8 @@ function createProductEvidenceRuntime(config: NodeConfig) {
       assetLimits: extractors.limits,
       visionReader: createProductEvidenceVisionProvider(),
       evidenceStore: new ProductJobStore(new JobStore(outbox, new EventStore())),
+      ...(llm === undefined ? {} : { llm }),
+      knowledgeStore: new KnowledgeStore(),
     }),
     start: async () => undefined,
     stop: async () => { client.destroy() },
