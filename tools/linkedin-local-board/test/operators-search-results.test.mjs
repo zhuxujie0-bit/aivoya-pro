@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
@@ -13,6 +14,39 @@ import { nextResultsPage, readResults, selectNextResult } from '../operators/res
 
 const FIXTURE = join(import.meta.dirname, 'fixtures/dom/search-results.html');
 const SEARCH_URL = 'https://www.linkedin.com/search/results/people/';
+
+test.beforeEach((t) => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => { fetchCalls += 1; throw new Error('Task 6 tests forbid network access'); };
+  t.after(() => {
+    try { assert.equal(fetchCalls, 0, 'Task 6 search/results operators must not call fetch'); }
+    finally { globalThis.fetch = originalFetch; }
+  });
+});
+
+function navigationContents(url, executeJavaScript) {
+  const events = new EventEmitter();
+  return Object.assign(events, {
+    url,
+    getURL() { return this.url; },
+    executeJavaScript,
+    loadURL() { throw new Error('fixed operators must not call loadURL'); },
+    debugger: { sendCommand() { throw new Error('fixed operators must not call CDP'); } },
+  });
+}
+
+function rawPage(url, overrides = {}) {
+  return {
+    url,
+    title: url.includes('/search/') ? 'People search' : 'Feed',
+    text: url.includes('/search/') ? 'industrial automation Director Shenzhen' : 'Feed',
+    pageType: url.includes('/search/') ? 'SEARCH_RESULTS' : 'AUTHENTICATED',
+    resultsListCount: url.includes('/search/') ? 1 : 0,
+    resultKeys: [], cards: [], searchForm: null, nextPage: { count: 0, enabled: 0 }, noResults: false,
+    ...overrides,
+  };
+}
 async function setup(t, overrides = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'operators-task-'));
   t.after(async () => (await import('node:fs/promises')).rm(dir, { recursive: true, force: true }));
@@ -96,4 +130,173 @@ test('primary results excludes sponsored/recommended/overlay cards inside the li
   ctx.document.querySelector('[data-result-list]').insertAdjacentHTML('beforeend', '<article data-result-card data-sponsored><a href="https://www.linkedin.com/in/ad/"><h3>Ad</h3></a></article><article data-result-card data-overlay><a href="https://www.linkedin.com/in/overlay/"><h3>Overlay</h3></a></article>');
   const result = await readResults(ctx);
   assert.deepEqual(result.candidates.map((candidate) => candidate.profileUrl), ['https://www.linkedin.com/in/synthetic-one/', 'https://www.linkedin.com/in/synthetic-two/']);
+});
+
+test('readResults blocks when main contains two candidate result lists', async (t) => {
+  const ctx = await setup(t);
+  ctx.document.querySelector('main').insertAdjacentHTML('beforeend', '<section data-result-list><article data-result-card><a href="https://www.linkedin.com/in/second-list/"><h3>Second List</h3></a></article></section>');
+  const result = await readResults(ctx);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'RESULTS_LIST_NOT_UNIQUE');
+  assert.deepEqual(result.candidates ?? [], []);
+});
+
+test('primary results excludes cards whose ancestors are sponsored, recommended, or overlays', async (t) => {
+  const ctx = await setup(t);
+  ctx.document.querySelector('[data-result-list]').insertAdjacentHTML('beforeend', `
+    <div data-sponsored><article data-result-card><a href="https://www.linkedin.com/in/ancestor-sponsored/"><h3>Sponsored</h3></a></article></div>
+    <div aria-label="Recommended people"><article data-result-card><a href="https://www.linkedin.com/in/ancestor-recommended/"><h3>Recommended</h3></a></article></div>
+    <div role="dialog"><div data-overlay><article data-result-card><a href="https://www.linkedin.com/in/ancestor-overlay/"><h3>Overlay</h3></a></article></div></div>
+  `);
+  const result = await readResults(ctx);
+  assert.equal(result.status, 'OK');
+  assert.deepEqual(result.candidates.map((candidate) => candidate.profileUrl), ['https://www.linkedin.com/in/synthetic-one/', 'https://www.linkedin.com/in/synthetic-two/']);
+});
+
+test('readResults ignores raw cards outside the unique primary list and native cards marked excluded', async (t) => {
+  const ctx = await setup(t);
+  ctx.readPage = async () => ({
+    url: SEARCH_URL,
+    pageType: 'SEARCH_RESULTS',
+    resultsListCount: 1,
+    resultKeys: ['https://www.linkedin.com/in/raw-outside/'],
+    cards: [{ profileUrl: 'https://www.linkedin.com/in/raw-outside/', fullName: 'Raw Outside' }],
+  });
+  const documentResult = await readResults(ctx);
+  assert.deepEqual(documentResult.candidates.map((candidate) => candidate.profileUrl), ['https://www.linkedin.com/in/synthetic-one/', 'https://www.linkedin.com/in/synthetic-two/']);
+
+  const nativeResult = await readResults({
+    ...ctx,
+    document: undefined,
+    readPage: async () => ({
+      url: SEARCH_URL,
+      pageType: 'SEARCH_RESULTS',
+      resultsListCount: 1,
+      cards: [
+        { profileUrl: 'https://www.linkedin.com/in/visible/', fullName: 'Visible', excluded: false },
+        { profileUrl: 'https://www.linkedin.com/in/advert/', fullName: 'Advert', excluded: true },
+      ],
+    }),
+  });
+  assert.deepEqual(nativeResult.candidates.map((candidate) => candidate.profileUrl), ['https://www.linkedin.com/in/visible/']);
+});
+
+test('applySearch waits for asynchronous Electron navigation before reading postcondition', async (t) => {
+  let pageUrl = 'https://www.linkedin.com/feed/';
+  let reads = 0;
+  const webContents = navigationContents(pageUrl, async (script) => {
+    if (script.includes('SEARCH_FORM_NOT_UNIQUE')) {
+      setTimeout(() => {
+        pageUrl = SEARCH_URL;
+        webContents.url = pageUrl;
+        webContents.emit('did-navigate', {}, pageUrl);
+      }, 5);
+      return { ok: true };
+    }
+    reads += 1;
+    return rawPage(pageUrl, pageUrl === SEARCH_URL ? {
+      resultKeys: ['https://www.linkedin.com/in/async-search/'],
+      cards: [{ profileUrl: 'https://www.linkedin.com/in/async-search/', fullName: 'Async Search' }],
+    } : {});
+  });
+  const ctx = await setup(t, { document: undefined, window: undefined, url: undefined, webContents, timeoutMs: 50 });
+  const result = await applySearch(ctx);
+  assert.equal(result.status, 'OK');
+  assert.equal(result.page.currentUrl, SEARCH_URL);
+  assert.ok(reads >= 2);
+  assert.equal(webContents.listenerCount('did-navigate'), 0);
+  assert.equal(webContents.listenerCount('did-navigate-in-page'), 0);
+});
+
+test('applySearch accepts a bounded search snapshot postcondition when navigation emits no event', async (t) => {
+  let pageUrl = 'https://www.linkedin.com/feed/';
+  const webContents = navigationContents(pageUrl, async (script) => {
+    if (script.includes('SEARCH_FORM_NOT_UNIQUE')) {
+      pageUrl = SEARCH_URL;
+      webContents.url = pageUrl;
+      return { ok: true };
+    }
+    return rawPage(pageUrl, { searchForm: { keyword: 'industrial automation', title: 'Director', location: 'Shenzhen', scope: ['PERSON_BASIC'], peopleSelected: true } });
+  });
+  const ctx = await setup(t, { document: undefined, window: undefined, url: undefined, webContents, timeoutMs: 20 });
+  const result = await applySearch(ctx);
+  assert.equal(result.status, 'OK');
+  assert.equal(result.page.currentUrl, SEARCH_URL);
+  assert.equal(webContents.listenerCount('did-navigate'), 0);
+  assert.equal(webContents.listenerCount('did-navigate-in-page'), 0);
+});
+
+test('applySearch returns structured BLOCKED and cleans navigation listeners when no event arrives', async (t) => {
+  let registered = 0;
+  const webContents = navigationContents('https://www.linkedin.com/feed/', async (script) => script.includes('SEARCH_FORM_NOT_UNIQUE') ? { ok: true } : rawPage('https://www.linkedin.com/feed/'));
+  const originalOnce = webContents.once.bind(webContents);
+  webContents.once = (name, listener) => { registered += 1; return originalOnce(name, listener); };
+  const ctx = await setup(t, { document: undefined, window: undefined, url: undefined, webContents, timeoutMs: 5 });
+  const result = await applySearch(ctx);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'NO_PROGRESS');
+  assert.ok(registered >= 2);
+  assert.equal(webContents.listenerCount('did-navigate'), 0);
+  assert.equal(webContents.listenerCount('did-navigate-in-page'), 0);
+});
+
+test('nextResultsPage waits for asynchronous Electron navigation and then reads new cards', async (t) => {
+  let page = 1;
+  const webContents = navigationContents(`${SEARCH_URL}?page=1`, async (script) => {
+    if (script.includes('PAGINATION_NOT_UNIQUE')) {
+      setTimeout(() => {
+        page = 2;
+        webContents.url = `${SEARCH_URL}?page=2`;
+        webContents.emit('did-navigate-in-page', {}, webContents.url);
+      }, 5);
+      return { ok: true };
+    }
+    const cards = [{ profileUrl: 'https://www.linkedin.com/in/page-one/', fullName: 'Page One' }];
+    if (page === 2) cards.push({ profileUrl: 'https://www.linkedin.com/in/page-two/', fullName: 'Page Two' });
+    return rawPage(webContents.url, { resultKeys: cards.map((card) => card.profileUrl), cards, nextPage: { count: 1, enabled: 1 } });
+  });
+  const ctx = await setup(t, { document: undefined, window: undefined, url: undefined, webContents, timeoutMs: 50 });
+  const result = await nextResultsPage(ctx);
+  assert.equal(result.status, 'OK');
+  assert.equal(result.pageNumber, 2);
+  assert.deepEqual(result.candidates.map((candidate) => candidate.profileUrl), ['https://www.linkedin.com/in/page-one/', 'https://www.linkedin.com/in/page-two/']);
+  assert.equal(webContents.listenerCount('did-navigate'), 0);
+  assert.equal(webContents.listenerCount('did-navigate-in-page'), 0);
+});
+
+test('nextResultsPage accepts a bounded page snapshot postcondition when navigation emits no event', async (t) => {
+  let page = 1;
+  const webContents = navigationContents(`${SEARCH_URL}?page=1`, async (script) => {
+    if (script.includes('PAGINATION_NOT_UNIQUE')) {
+      page = 2;
+      webContents.url = `${SEARCH_URL}?page=2`;
+      return { ok: true };
+    }
+    const cards = [{ profileUrl: 'https://www.linkedin.com/in/page-one/', fullName: 'Page One' }];
+    if (page === 2) cards.push({ profileUrl: 'https://www.linkedin.com/in/page-two/', fullName: 'Page Two' });
+    return rawPage(webContents.url, { resultKeys: cards.map((card) => card.profileUrl), cards, nextPage: { count: 1, enabled: 1 } });
+  });
+  const ctx = await setup(t, { document: undefined, window: undefined, url: undefined, webContents, timeoutMs: 20 });
+  const result = await nextResultsPage(ctx);
+  assert.equal(result.status, 'OK');
+  assert.equal(result.pageNumber, 2);
+  assert.deepEqual(result.candidates.map((candidate) => candidate.profileUrl), ['https://www.linkedin.com/in/page-one/', 'https://www.linkedin.com/in/page-two/']);
+  assert.equal(webContents.listenerCount('did-navigate'), 0);
+  assert.equal(webContents.listenerCount('did-navigate-in-page'), 0);
+});
+
+test('nextResultsPage returns structured BLOCKED when click never emits navigation', async (t) => {
+  let registered = 0;
+  const webContents = navigationContents(`${SEARCH_URL}?page=1`, async (script) => script.includes('PAGINATION_NOT_UNIQUE') ? { ok: true } : rawPage(`${SEARCH_URL}?page=1`, {
+    resultKeys: ['https://www.linkedin.com/in/page-one/'], cards: [{ profileUrl: 'https://www.linkedin.com/in/page-one/', fullName: 'Page One' }], nextPage: { count: 1, enabled: 1 },
+  }));
+  const originalOnce = webContents.once.bind(webContents);
+  webContents.once = (name, listener) => { registered += 1; return originalOnce(name, listener); };
+  const ctx = await setup(t, { document: undefined, window: undefined, url: undefined, webContents, timeoutMs: 5 });
+  const result = await nextResultsPage(ctx);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'NO_PROGRESS');
+  assert.ok(registered >= 2);
+  assert.equal(webContents.listenerCount('did-navigate'), 0);
+  assert.equal(webContents.listenerCount('did-navigate-in-page'), 0);
 });

@@ -108,49 +108,80 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
       if (signal !== undefined && (!signal || typeof signal.addEventListener !== 'function')) throw failure('ABORT_ERR', '调用信号无效');
       currentUrl(webContents);
       const validated = validateInvocation(invocation);
-      const task = await taskStore.readTask(invocation.taskId);
       if (!registry[invocation.operatorId]) throw failure('OPERATOR_NOT_IMPLEMENTED', `未注册本地算子：${invocation.operatorId}`);
-      const beforeData = await readPageData({ webContents });
-      const pageState = pageStateFor(beforeData.url, task, validated.definition, beforeData.searchForm);
-      if (pageState.pageType === 'UNKNOWN') throw failure('INVALID_PAGE_STATE', '当前页面路径未在白名单中');
-      try { validateOperatorInvocation(invocation, pageState, task); } catch (cause) { throw cause; }
       const controller = new AbortController();
       let stopped = false;
       const stop = () => { if (!stopped) { stopped = true; webContents.stop?.(); } };
       let abortEventPromise = null;
-      const eventState = { finished: false };
+      const eventState = { started: false, finished: false };
       let rejectAbort;
       const abortPromise = new Promise((_, reject) => { rejectAbort = reject; });
-      const onAbort = ({ reject = true } = {}) => {
-        stop(); controller.abort();
-        if (!eventState.finished && eventStore?.append) abortEventPromise = recordOperatorEvent({ task: { taskId: invocation.taskId }, eventStore, eventState, clock }, invocation.operatorId, 'BLOCKED');
-        if (!reject) return;
-        const error = failure('ABORT_ERR', '调用已取消');
-        rejectAbort(error);
+      // The listener can fire while the STARTED event is still being persisted,
+      // before the initial-read race has attached its rejection handler. Keep
+      // that early cancellation rejection observed until the driver reaches it.
+      abortPromise.catch(() => undefined);
+      let resolveDeadline;
+      const deadline = new Promise((resolve) => { resolveDeadline = resolve; });
+      let releaseStart;
+      const startGate = new Promise((resolve) => { releaseStart = resolve; });
+      const eventCtx = { task: { taskId: invocation.taskId }, eventStore, eventState, clock };
+      const startEventPromise = startGate.then(() => recordOperatorEvent(eventCtx, invocation.operatorId, 'STARTED'));
+      let aborted = false;
+      const abortInvocation = (reason, reject = true) => {
+        if (aborted) return;
+        aborted = true;
+        stop();
+        controller.abort();
+        abortEventPromise = startEventPromise.then(() => recordOperatorEvent(eventCtx, invocation.operatorId, 'BLOCKED'));
+        if (reject) rejectAbort(failure('ABORT_ERR', '调用已取消'));
+        else resolveDeadline({ kind: 'timeout', result: { status: 'BLOCKED', page: null, observations: ['OPERATOR_TIMEOUT'], evidenceRefs: [], blockedReason: reason } });
       };
-      active = { controller, onAbort };
-      signal?.addEventListener?.('abort', onAbort, { once: true });
-      if (signal?.aborted) onAbort();
-      let activeTimer = null;
+      const onExternalAbort = () => abortInvocation('ABORT_ERR', true);
+      active = { controller, abort: onExternalAbort };
+      signal?.addEventListener?.('abort', onExternalAbort, { once: true });
+      const activeTimer = setTimeout(() => abortInvocation('TIMEOUT', false), validated.definition.timeoutMs);
+      releaseStart();
+      if (signal?.aborted) onExternalAbort();
+      const taskRead = taskStore.readTask(invocation.taskId);
+      let task = null;
+      let pageState = pageStateFor(currentUrl(webContents), task, validated.definition);
+      let beforeData = null;
       try {
+        task = await taskRead;
+        await startEventPromise;
+        const initial = await Promise.race([
+          readPageData({ webContents }).then((data) => ({ kind: 'value', value: data })),
+          abortPromise,
+          deadline,
+        ]);
+        if (initial.kind === 'timeout') return formatDriverOutput(validated.definition, invocation, initial.result, task, pageState, null, null);
+        beforeData = initial.value;
+        pageState = pageStateFor(beforeData.url, task, validated.definition, beforeData.searchForm);
+        if (pageState.pageType === 'UNKNOWN') throw failure('INVALID_PAGE_STATE', '当前页面路径未在白名单中');
+        validateOperatorInvocation(invocation, pageState, task);
         const dispatch = Promise.resolve().then(async () => {
           if (controller.signal.aborted) throw failure('ABORT_ERR', '调用已取消');
           if (!NATIVE_EXECUTORS[validated.definition.action]) throw failure('OPERATOR_NOT_IMPLEMENTED', `未实现本地算子：${invocation.operatorId}`);
-          return NATIVE_EXECUTORS[validated.definition.action](invocation, { webContents, taskStore, eventStore, task, signal: controller.signal, clock, eventState });
+          return NATIVE_EXECUTORS[validated.definition.action](invocation, { webContents, taskStore, eventStore, task, signal: controller.signal, clock, eventState, timeoutMs: validated.definition.timeoutMs });
         });
-        const deadline = new Promise((resolve) => { activeTimer = setTimeout(() => { onAbort({ reject: false }); resolve({ status: 'BLOCKED', page: pageState, observations: ['OPERATOR_TIMEOUT'], evidenceRefs: [], blockedReason: 'TIMEOUT' }); }, validated.definition.timeoutMs); });
-        const result = await Promise.race([dispatch, abortPromise, deadline]);
-        clearTimeout(activeTimer);
-        const afterData = result?.blockedReason === 'TIMEOUT' ? beforeData : await readPageData({ webContents }).catch(() => beforeData);
+        const dispatched = await Promise.race([dispatch.then((result) => ({ kind: 'value', value: result })), abortPromise, deadline]);
+        const result = dispatched.kind === 'timeout' ? dispatched.result : dispatched.value;
+        const afterData = dataFromOperatorResult(result, beforeData, pageState);
         return formatDriverOutput(validated.definition, invocation, result, task, pageState, beforeData, afterData);
+      } catch (error) {
+        if (!eventState.finished) {
+          abortEventPromise = recordOperatorEvent(eventCtx, invocation.operatorId, 'BLOCKED');
+          await abortEventPromise;
+        }
+        throw error;
       } finally {
-        if (activeTimer) clearTimeout(activeTimer);
+        clearTimeout(activeTimer);
         if (abortEventPromise) await abortEventPromise;
-        signal?.removeEventListener?.('abort', onAbort);
+        signal?.removeEventListener?.('abort', onExternalAbort);
         if (active?.controller === controller) active = null;
       }
     },
-    abort() { active?.onAbort(); },
+    abort() { active?.abort(); },
   };
   void clock;
   return Object.freeze(driver);
@@ -171,7 +202,7 @@ function formatDriverOutput(definition, invocation, raw, task, pageState, before
   else if (invocation.operatorId === 'navigation.restore-results@1') result = { page: invocation.input.page, ...base };
   const before = { pageType: pageState.pageType, anchorKey: definition.anchor, currentUrl: beforeCurrent, targetUrl: null };
   const isNavigation = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(invocation.operatorId);
-  const after = { pageType: afterData?.pageType ?? pageState.pageType, anchorKey: definition.anchor, currentUrl: afterCurrent, targetUrl: isNavigation && raw?.status === 'OK' ? afterCurrent : null };
+  const after = { pageType: afterData?.pageType ?? pageState.pageType, anchorKey: definition.anchor, currentUrl: afterCurrent, targetUrl: isNavigation && raw?.status === 'OK' && beforeCurrent !== afterCurrent ? afterCurrent : null };
   const errorCode = raw?.blockedReason ? normalizeErrorCode(raw.blockedReason) : null;
   const output = { result, errorCode, evidenceRefs: Array.isArray(raw?.evidenceRefs) ? raw.evidenceRefs.slice(0, 20) : [], before, after };
   const allowNavigation = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(invocation.operatorId);
@@ -191,6 +222,21 @@ function canonicalOutputUrl(value) {
   try { parsed = new URL(value); } catch { throw failure('PAGE_URL_NOT_ALLOWED', '算子输出页面 URL 无效'); }
   if (parsed.protocol !== 'https:' || parsed.hostname !== 'www.linkedin.com') throw failure('PAGE_URL_NOT_ALLOWED', '算子输出页面 URL 不受信任');
   return `https://www.linkedin.com${parsed.pathname || '/'}`;
+}
+function dataFromOperatorResult(raw, beforeData, pageState) {
+  const page = raw?.page;
+  if (!page?.currentUrl) return beforeData ?? { url: pageState.currentUrl, pageType: pageState.pageType };
+  return {
+    ...(beforeData ?? {}),
+    url: page.currentUrl,
+    pageType: page.pageType ?? pageState.pageType,
+    contentHash: page.contentHash,
+    resultKeys: page.resultKeys ?? [],
+    cards: page.cards ?? [],
+    searchForm: page.searchForm ?? null,
+    nextPage: page.nextPage ?? null,
+    noResults: page.noResults === true,
+  };
 }
 function normalizeErrorCode(reason) {
   const known = new Set(['WRITE_ACTION_FORBIDDEN', 'UNKNOWN_OPERATOR', 'INVALID_INPUT', 'INVALID_PAGE_STATE', 'TARGET_NOT_ALLOWED', 'TASK_INPUT_UNAVAILABLE', 'TASK_MISMATCH', 'INVALID_TASK', 'NOT_LOGGED_IN', 'CAPTCHA_REQUIRED', 'RATE_LIMITED', 'NO_PROGRESS', 'IDENTITY_MISMATCH', 'STORAGE_BLOCKED']);

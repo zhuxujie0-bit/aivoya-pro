@@ -1,15 +1,17 @@
 import { canonicalizeLinkedInProfileUrl } from '../collection-contract.mjs';
-import { boundedText, canonicalPageUrl, operatorResult, pageFor, readPageData, withOperatorEvents, PAGE_NEXT_SCRIPT } from './page-operators.mjs';
+import { boundedText, canonicalPageUrl, isExcludedResultCard, operatorResult, pageFor, readPageData, readPageRaw, waitForNavigation, withOperatorEvents, PAGE_NEXT_SCRIPT } from './page-operators.mjs';
 
 export async function readResults(ctx = {}) {
-  return withOperatorEvents(ctx, 'results.read@1', () => readResultsImpl(ctx));
+  return withOperatorEvents(ctx, 'results.read@1', () => readResultsRaw(ctx));
 }
-async function readResultsImpl(ctx = {}) {
+export async function readResultsRaw(ctx = {}) {
   let page;
   try { page = await readPageData(ctx); } catch (error) { return operatorResult({ status: 'BLOCKED', page: null, observations: [], evidenceRefs: [], blockedReason: error.code ?? 'PAGE_UNAVAILABLE' }); }
   const list = primaryResultsList(ctx.document);
-  if (!list && !page.cards?.length) return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: ['RESULTS_LIST_NOT_UNIQUE'], evidenceRefs: [], blockedReason: 'RESULTS_LIST_NOT_UNIQUE' });
-  const cards = page.cards?.length ? page.cards.filter((card) => !card.excluded) : [...list.querySelectorAll('[data-result-card], article')].filter((card) => !card.matches('[data-sponsored],[data-promoted],[data-recommended],[data-overlay]') && !card.closest('aside,[role="dialog"], [data-overlay]'));
+  if (page.resultsListCount !== 1 || (ctx.document && !list)) return operatorResult({ status: 'BLOCKED', page: pageFor(page), observations: ['RESULTS_LIST_NOT_UNIQUE'], evidenceRefs: [], blockedReason: 'RESULTS_LIST_NOT_UNIQUE', candidates: [] });
+  const cards = ctx.document
+    ? [...list.querySelectorAll('[data-result-card], article')].filter((card) => !isExcludedResultCard(card))
+    : (page.cards ?? []).filter((card) => !card.excluded && !isExcludedResultCard(card));
   const sourceUrl = canonicalPageUrl(page.url);
   const candidates = [];
   if (cards.length === 0) {
@@ -42,23 +44,40 @@ async function nextResultsPageImpl(ctx = {}) {
   if (ctx.input?.page !== undefined && ctx.input.page !== current) return operatorResult({ status: 'BLOCKED', page: null, observations: ['PAGE_CHECKPOINT_MISMATCH'], evidenceRefs: [], blockedReason: 'TASK_MISMATCH', pageNumber: current, candidates: [] });
   const requested = current + 1;
   if (requested > 10 || requested > (ctx.task?.plan?.maxPages ?? 10)) return operatorResult({ status: 'BLOCKED', page: null, observations: ['PAGE_LIMIT_REACHED'], evidenceRefs: [], blockedReason: 'NO_PROGRESS', pageNumber: current, candidates: [] });
-  const before = await readPageData(ctx);
-  const beforeRawUrl = ctx.url ?? ctx.webContents?.getURL?.() ?? before.url;
+  const beforeSnapshot = await readPageRaw(ctx);
+  const before = beforeSnapshot.page;
+  const beforeRawUrl = ctx.url ?? ctx.webContents?.getURL?.() ?? before.currentUrl;
   const root = ctx.document;
   const nextNodes = root ? [...(root.querySelectorAll?.('[data-next-page], [aria-label*="next page" i], nav[aria-label*="pagination" i] button') ?? [])] : Array.from({ length: before.nextPage?.count ?? 0 }, (_item, index) => ({ disabled: index >= (before.nextPage?.enabled ?? 0), getAttribute: () => index >= (before.nextPage?.enabled ?? 0) ? 'true' : 'false', click: () => undefined }));
   const enabled = nextNodes.filter((node) => !node.disabled && node.getAttribute('aria-disabled') !== 'true');
-  if (nextNodes.length === 0 && (before.noResults === true || before.nextPage?.noMore === true || root?.querySelector?.('[data-no-more], [aria-label*="no more" i], [data-no-results]'))) return operatorResult({ status: 'OK', page: pageFor(before), observations: ['NO_MORE_RESULTS'], evidenceRefs: [], blockedReason: null, pageNumber: requested - 1, candidates: [] });
-  if (enabled.length !== 1 || nextNodes.length !== 1) return operatorResult({ status: 'BLOCKED', page: pageFor(before), observations: ['NEXT_PAGE_NOT_UNIQUE'], evidenceRefs: [], blockedReason: 'PAGINATION_NOT_UNIQUE', pageNumber: requested - 1, candidates: [] });
-  if (root) enabled[0].click?.(); else if (ctx.webContents?.executeJavaScript) await ctx.webContents.executeJavaScript(PAGE_NEXT_SCRIPT);
-  const after = await readPageData(ctx);
-  const afterRawUrl = ctx.url ?? ctx.webContents?.getURL?.() ?? after.url;
-  if (before.url === after.url && before.contentHash === after.contentHash && beforeRawUrl === afterRawUrl) return operatorResult({ status: 'BLOCKED', page: pageFor(after), observations: ['NO_PROGRESS'], evidenceRefs: [], blockedReason: 'NO_PROGRESS', pageNumber: requested - 1, candidates: [] });
+  if (nextNodes.length === 0 && (before.noResults === true || before.nextPage?.noMore === true || root?.querySelector?.('[data-no-more], [aria-label*="no more" i], [data-no-results]'))) return operatorResult({ status: 'OK', page: before, observations: ['NO_MORE_RESULTS'], evidenceRefs: [], blockedReason: null, pageNumber: requested - 1, candidates: [] });
+  if (enabled.length !== 1 || nextNodes.length !== 1) return operatorResult({ status: 'BLOCKED', page: before, observations: ['NEXT_PAGE_NOT_UNIQUE'], evidenceRefs: [], blockedReason: 'PAGINATION_NOT_UNIQUE', pageNumber: requested - 1, candidates: [] });
+  await waitForNavigation(ctx.webContents, ctx.signal, ctx.timeoutMs ?? 1_000, async () => {
+    if (root) enabled[0].click?.();
+    else if (ctx.webContents?.executeJavaScript) {
+      const navigated = await ctx.webContents.executeJavaScript(PAGE_NEXT_SCRIPT);
+      if (!navigated?.ok) throw Object.assign(new Error('翻页触发失败'), { code: navigated?.reason ?? 'PAGINATION_NOT_UNIQUE' });
+    }
+  }, { postcondition: async () => {
+    try {
+      const after = (await readPageRaw(ctx)).page;
+      const afterRawUrl = ctx.url ?? ctx.webContents?.getURL?.() ?? after.currentUrl;
+      return before.currentUrl !== after.currentUrl
+        || before.contentHash !== after.contentHash
+        || beforeRawUrl !== afterRawUrl
+        || JSON.stringify(before.resultKeys ?? []) !== JSON.stringify(after.resultKeys ?? []);
+    } catch { return false; }
+  } });
+  const afterSnapshot = await readPageRaw(ctx);
+  const after = afterSnapshot.page;
+  const afterRawUrl = ctx.url ?? ctx.webContents?.getURL?.() ?? after.currentUrl;
+  if (before.currentUrl === after.currentUrl && before.contentHash === after.contentHash && beforeRawUrl === afterRawUrl) return operatorResult({ status: 'BLOCKED', page: after, observations: ['NO_PROGRESS'], evidenceRefs: [], blockedReason: 'NO_PROGRESS', pageNumber: requested - 1, candidates: [] });
   let nextTask = ctx.task;
   if (ctx.taskStore?.writeCheckpoint && ctx.task?.checkpoint) {
     nextTask = { ...ctx.task, checkpoint: { ...ctx.task.checkpoint, page: requested } };
     await ctx.taskStore.writeCheckpoint(nextTask);
   }
-  const read = await readResults({ ...ctx, task: nextTask, url: after.url, pageNumber: requested });
+  const read = await readResultsRaw({ ...ctx, task: nextTask, url: after.currentUrl, pageNumber: requested });
   return operatorResult({ status: read.status, page: read.page, candidates: read.candidates ?? [], pageNumber: requested, observations: ['NEXT_RESULTS_PAGE', ...(read.observations ?? [])], evidenceRefs: read.evidenceRefs, blockedReason: read.blockedReason });
 }
 

@@ -7,6 +7,16 @@ import { JSDOM } from 'jsdom';
 import { sessionAssert } from '../operators/session-operators.mjs';
 
 const ROOT = join(import.meta.dirname, 'fixtures/dom');
+
+test.beforeEach((t) => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async () => { fetchCalls += 1; throw new Error('Task 6 tests forbid network access'); };
+  t.after(() => {
+    try { assert.equal(fetchCalls, 0, 'Task 6 session operators must not call fetch'); }
+    finally { globalThis.fetch = originalFetch; }
+  });
+});
 async function contextFor(t, file, url) {
   const dom = new JSDOM(await readFile(join(ROOT, file), 'utf8'), { url });
   t.after(() => dom.window.close());

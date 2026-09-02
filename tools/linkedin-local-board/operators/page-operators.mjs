@@ -3,9 +3,27 @@ import { canonicalizeLinkedInProfileUrl } from '../collection-contract.mjs';
 
 const MAX_TEXT = 12_000;
 const MAX_OBSERVATION = 500;
+const RESULTS_LIST_SELECTOR = '[data-result-list], [aria-label*="search results" i]';
+const SCOPED_RESULTS_LIST_SELECTOR = 'main [data-result-list], main [aria-label*="search results" i]';
+const RESULT_CARD_SELECTOR = '[data-result-card], article';
+const EXCLUDED_RESULT_SELECTOR = 'aside, [role="dialog"], [data-overlay], [data-sponsored], [data-promoted], [data-recommended], [aria-label*="promoted" i], [aria-label*="recommended" i]';
 export const PAGE_SCRIPT_VERSION = 'linkedin-local-board.page@1';
-export const PAGE_READ_SCRIPT = `(() => { const main = document.querySelector('main'); const text = (main?.innerText || main?.textContent || '').slice(0, 12000); const cards = [...(main?.querySelectorAll('[data-result-card]') || [])].map((card) => ({ profileUrl: card.querySelector('a[href*="/in/"]')?.href || null, fullName: (card.querySelector('[data-field="name"],h3,h2')?.textContent || '').trim().slice(0,200), headline: (card.querySelector('[data-field="headline"],[data-field="title"]')?.textContent || '').trim().slice(0,500), location: (card.querySelector('[data-field="location"]')?.textContent || '').trim().slice(0,300), excluded: Boolean(card.matches('[data-sponsored],[data-promoted],[data-recommended],[data-overlay]') || card.closest('aside,[role="dialog"],[data-overlay]')) })); const form = document.querySelector('[data-search-form],form[role="search"]'); return { url: location.href, title: document.title, text, resultKeys: cards.map((card) => card.profileUrl || ''), cards, searchForm: form ? { keyword: form.querySelector('[name="keywords"],[name="keyword"]')?.value || '', title: form.querySelector('[name="title"]')?.value || '', location: form.querySelector('[name="location"]')?.value || '', scope: (form.getAttribute('data-scope') || '').split(',').map((value) => value.trim()).filter(Boolean), peopleSelected: form.querySelector('[data-people-filter],[aria-label="People" i]')?.getAttribute('aria-pressed') === 'true' } : null, nextPage: { count: document.querySelectorAll('[data-next-page],nav[aria-label*="pagination" i] button').length, enabled: [...document.querySelectorAll('[data-next-page],nav[aria-label*="pagination" i] button')].filter((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true').length }, noResults: Boolean(document.querySelector('[data-no-results],[aria-label*="no results" i]')) }; })()`;
-export const PAGE_SCROLL_SCRIPT = `(() => { const main = document.querySelector('main'); const before = [...(main?.querySelectorAll('[data-result-card]') || [])].length; (main || document.scrollingElement || document.documentElement).scrollBy?.(0, window.innerHeight || 1); return { before }; })()`;
+export const PAGE_READ_SCRIPT = `(() => {
+  const mains = [...document.querySelectorAll('main')];
+  const main = mains.length === 1 ? mains[0] : null;
+  const lists = main ? [...main.querySelectorAll('${RESULTS_LIST_SELECTOR}')] : [];
+  const resultsListCount = mains.length === 1 ? lists.length : document.querySelectorAll('${SCOPED_RESULTS_LIST_SELECTOR}').length;
+  const list = mains.length === 1 && lists.length === 1 ? lists[0] : null;
+  const text = (main?.innerText || main?.textContent || '').slice(0, 12000);
+  const cards = [...(list?.querySelectorAll('${RESULT_CARD_SELECTOR}') || [])].map((card) => {
+    const excluded = Boolean(card.closest('${EXCLUDED_RESULT_SELECTOR}'));
+    return { profileUrl: card.querySelector('a[href*="/in/"]')?.href || null, fullName: (card.querySelector('[data-field="name"],h3,h2')?.textContent || '').trim().slice(0,200), headline: (card.querySelector('[data-field="headline"],[data-field="title"]')?.textContent || '').trim().slice(0,500), location: (card.querySelector('[data-field="location"]')?.textContent || '').trim().slice(0,300), excluded };
+  });
+  const form = main?.querySelector('[data-search-form],form[role="search"]') || null;
+  const nextNodes = [...(main?.querySelectorAll('[data-next-page],nav[aria-label*="pagination" i] button') || [])];
+  return { url: location.href, title: document.title, text, resultsListCount, resultKeys: cards.filter((card) => !card.excluded).map((card) => card.profileUrl || ''), cards, searchForm: form ? { keyword: form.querySelector('[name="keywords"],[name="keyword"]')?.value || '', title: form.querySelector('[name="title"]')?.value || '', location: form.querySelector('[name="location"]')?.value || '', scope: (form.getAttribute('data-scope') || '').split(',').map((value) => value.trim()).filter(Boolean), peopleSelected: form.querySelector('[data-people-filter],[aria-label="People" i]')?.getAttribute('aria-pressed') === 'true' } : null, nextPage: { count: nextNodes.length, enabled: nextNodes.filter((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true').length }, noResults: Boolean(main?.querySelector('[data-no-results],[aria-label*="no results" i]')) };
+})()`;
+export const PAGE_SCROLL_SCRIPT = `(() => { const mains = [...document.querySelectorAll('main')]; const main = mains.length === 1 ? mains[0] : null; const lists = main ? [...main.querySelectorAll('${RESULTS_LIST_SELECTOR}')] : []; const list = lists.length === 1 ? lists[0] : null; const before = [...(list?.querySelectorAll('${RESULT_CARD_SELECTOR}') || [])].length; (main || document.scrollingElement || document.documentElement).scrollBy?.(0, window.innerHeight || 1); return { before }; })()`;
 export const PAGE_SUBMIT_SEARCH_SCRIPT = `(input) => { const forms = [...document.querySelectorAll('[data-search-form],form[role="search"]')]; if (forms.length !== 1) return { ok: false, reason: 'SEARCH_FORM_NOT_UNIQUE' }; const form = forms[0]; const set = (selector, value) => { const nodes = [...form.querySelectorAll(selector)]; if (nodes.length !== 1) return false; nodes[0].value = value; nodes[0].dispatchEvent(new Event('input', { bubbles: true })); nodes[0].dispatchEvent(new Event('change', { bubbles: true })); return true; }; if (!set('[name="keywords"],[name="keyword"]', input.search.keyword) || !set('[name="title"]', input.search.title) || !set('[name="location"]', input.search.location)) return { ok: false, reason: 'SEARCH_FIELD_NOT_UNIQUE' }; const people = [...form.querySelectorAll('[data-people-filter],[aria-label="People" i]')]; if (people.length !== 1) return { ok: false, reason: 'PEOPLE_FILTER_NOT_UNIQUE' }; const submit = [...form.querySelectorAll('[data-search-submit],button[type="submit"],[aria-label="Search" i]')]; if (submit.length !== 1) return { ok: false, reason: 'SEARCH_SUBMIT_NOT_UNIQUE' }; people[0].setAttribute('aria-pressed', 'true'); if (typeof form.requestSubmit === 'function') form.requestSubmit(submit[0]); else submit[0].click(); return { ok: true, url: location.href }; }`;
 export const PAGE_NEXT_SCRIPT = `(() => { const nodes = [...document.querySelectorAll('[data-next-page],nav[aria-label*="pagination" i] button')]; const enabled = nodes.filter((button) => !button.disabled && button.getAttribute('aria-disabled') !== 'true'); if (nodes.length !== 1 || enabled.length !== 1) return { ok: false, reason: 'PAGINATION_NOT_UNIQUE' }; enabled[0].click(); return { ok: true }; })()`;
 
@@ -36,12 +54,18 @@ export function normalizePageData(raw, ctx = {}) {
   const document = raw.document ?? ctx.document ?? null;
   const pageType = raw.pageType ?? identifyPageType(url, document, text);
   const contentHash = raw.contentHash ?? sha256(`${url}\n${title}\n${text}`);
-  const domCards = document ? [...document.querySelectorAll('[data-result-card]')].map((card) => ({ profileUrl: card.querySelector('a[href*="/in/"]')?.href ?? null, fullName: boundedText(card.querySelector('[data-field="name"],h3,h2')?.textContent ?? '', 200), headline: boundedText(card.querySelector('[data-field="headline"],[data-field="title"]')?.textContent ?? '', 500), location: boundedText(card.querySelector('[data-field="location"]')?.textContent ?? '', 300), excluded: card.matches('[data-sponsored],[data-promoted],[data-recommended],[data-overlay]') || Boolean(card.closest('aside,[role="dialog"],[data-overlay]')) })) : [];
+  const mains = [...(document?.querySelectorAll?.('main') ?? [])];
+  const main = mains.length === 1 ? mains[0] : null;
+  const lists = [...(main?.querySelectorAll?.(RESULTS_LIST_SELECTOR) ?? [])];
+  const domResultsListCount = mains.length === 1 ? lists.length : [...(document?.querySelectorAll?.(SCOPED_RESULTS_LIST_SELECTOR) ?? [])].length;
+  const resultsListCount = Number.isSafeInteger(raw.resultsListCount) ? raw.resultsListCount : document ? domResultsListCount : (raw.pageType === 'SEARCH_RESULTS' && (raw.cards !== undefined || raw.noResults !== undefined) ? 1 : 0);
+  const list = mains.length === 1 && lists.length === 1 ? lists[0] : null;
+  const domCards = list ? [...list.querySelectorAll(RESULT_CARD_SELECTOR)].map((card) => ({ profileUrl: card.querySelector('a[href*="/in/"]')?.href ?? null, fullName: boundedText(card.querySelector('[data-field="name"],h3,h2')?.textContent ?? '', 200), headline: boundedText(card.querySelector('[data-field="headline"],[data-field="title"]')?.textContent ?? '', 500), location: boundedText(card.querySelector('[data-field="location"]')?.textContent ?? '', 300), excluded: isExcludedResultCard(card) })) : [];
   const resultKeys = [...new Set((raw.resultKeys ?? domCards.map((card) => card.profileUrl ?? '')).map(canonicalProfileKey).filter(Boolean))];
   const cards = (raw.cards ?? domCards).map((card) => ({ ...card, ...(canonicalProfileKey(card.profileUrl) ? { profileUrl: canonicalProfileKey(card.profileUrl) } : {}) }));
   const form = document?.querySelector?.('[data-search-form],form[role="search"]');
   const searchForm = raw.searchForm ?? (form ? { keyword: form.querySelector('[name="keywords"],[name="keyword"]')?.value ?? '', title: form.querySelector('[name="title"]')?.value ?? '', location: form.querySelector('[name="location"]')?.value ?? '', scope: (form.getAttribute('data-scope') ?? '').split(',').map((value) => value.trim()).filter(Boolean), peopleSelected: form.querySelector('[data-people-filter],[aria-label="People" i]')?.getAttribute('aria-pressed') === 'true' } : null);
-  return { url, title, text, document, pageType, contentHash, resultKeys, cards, searchForm, nextPage: raw.nextPage ?? null, noResults: raw.noResults === true };
+  return { url, title, text, document, pageType, contentHash, resultsListCount, resultKeys, cards, searchForm, nextPage: raw.nextPage ?? null, noResults: raw.noResults === true };
 }
 
 export function identifyPageType(url, document, text = '') {
@@ -56,8 +80,8 @@ export function identifyPageType(url, document, text = '') {
   return 'UNKNOWN';
 }
 
-export async function snapshotPage(ctx = {}) { return withOperatorEvents(ctx, 'page.snapshot@1', () => snapshotPageImpl(ctx)); }
-async function snapshotPageImpl(ctx = {}) {
+export async function snapshotPage(ctx = {}) { return withOperatorEvents(ctx, 'page.snapshot@1', () => readPageRaw(ctx)); }
+export async function readPageRaw(ctx = {}) {
   const data = await readPageData(ctx);
   const page = pageFor(data);
   if (data.pageType === 'UNKNOWN') return operatorResult({ status: 'BLOCKED', page, observations: ['UNKNOWN_PAGE'], evidenceRefs: [`page-${data.contentHash.slice(0, 16)}`], blockedReason: 'UNKNOWN_PAGE' });
@@ -75,7 +99,7 @@ async function waitForStablePageImpl(ctx = {}) {
   let previous = null;
   let latest = null;
   for (let attempt = 0; attempt < maxChecks; attempt += 1) {
-    latest = await snapshotPage(ctx);
+    latest = await readPageRaw(ctx);
     if (previous && previous.page.contentHash === latest.page.contentHash) {
       return { ...latest, observations: [...latest.observations, 'PAGE_STABLE'] };
     }
@@ -92,12 +116,12 @@ async function waitForStablePageImpl(ctx = {}) {
 export async function scrollNextViewport(ctx = {}) { return withOperatorEvents(ctx, 'page.scroll-next@1', () => scrollNextViewportImpl(ctx)); }
 async function scrollNextViewportImpl(ctx = {}) {
   const maxScrolls = Number.isSafeInteger(ctx.maxScrolls) ? Math.max(1, Math.min(3, ctx.maxScrolls)) : 1;
-  let before = await snapshotPage(ctx);
+  let before = await readPageRaw(ctx);
   for (let attempt = 0; attempt < maxScrolls; attempt += 1) {
     if (typeof ctx.scrollNextViewport === 'function') await ctx.scrollNextViewport({ viewport: 1, attempt });
     else if (ctx.document?.defaultView?.scrollBy) ctx.document.defaultView.scrollBy(0, ctx.document.defaultView.innerHeight || 1);
     else if (ctx.webContents?.executeJavaScript) await ctx.webContents.executeJavaScript(PAGE_SCROLL_SCRIPT);
-    const after = await snapshotPage(ctx);
+    const after = await readPageRaw(ctx);
     const beforeKeys = new Set((before.page.resultKeys ?? []).filter(Boolean));
     const hasNewContent = (after.page.resultKeys ?? []).some((key) => key && !beforeKeys.has(key));
     if (hasNewContent) return { ...after, observations: [...after.observations, 'NEW_CONTENT_VISIBLE'] };
@@ -108,22 +132,29 @@ async function scrollNextViewportImpl(ctx = {}) {
 
 export async function restoreSearchResults(ctx = {}) { return withOperatorEvents(ctx, 'navigation.restore-results@1', () => restoreSearchResultsImpl(ctx)); }
 async function restoreSearchResultsImpl(ctx = {}) {
-  let current = await snapshotPage(ctx);
+  let current = await readPageRaw(ctx);
   if (current.page.pageType === 'SEARCH_RESULTS' && searchMatches(ctx, current.page)) return { ...current, observations: [...current.observations, 'SEARCH_CONTEXT_VERIFIED'] };
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (typeof ctx.webContents?.goBack !== 'function') {
       return operatorResult({ status: 'BLOCKED', page: current.page, observations: current.observations, evidenceRefs: current.evidenceRefs, blockedReason: 'RESULTS_CONTEXT_UNAVAILABLE' });
     }
     if (ctx.webContents.canGoBack && !ctx.webContents.canGoBack()) return operatorResult({ status: 'BLOCKED', page: current.page, observations: ['RESULTS_HISTORY_EXHAUSTED'], evidenceRefs: current.evidenceRefs, blockedReason: 'RESULTS_CONTEXT_UNAVAILABLE' });
-    await waitForNavigation(ctx.webContents, ctx.signal, ctx.timeoutMs ?? 1_000, () => ctx.webContents.goBack());
-    current = await snapshotPage(ctx);
+    await waitForNavigation(ctx.webContents, ctx.signal, ctx.timeoutMs ?? 1_000, () => ctx.webContents.goBack(), {
+      postcondition: async () => {
+        try {
+          const snapshot = await readPageRaw(ctx);
+          return snapshot.page.pageType === 'SEARCH_RESULTS' && searchMatches(ctx, snapshot.page);
+        } catch { return false; }
+      },
+    });
+    current = await readPageRaw(ctx);
     if (current.page.pageType === 'SEARCH_RESULTS' && searchMatches(ctx, current.page)) return { ...current, observations: [...current.observations, 'SEARCH_CONTEXT_RESTORED'] };
   }
   return operatorResult({ status: 'BLOCKED', page: current.page, observations: [...current.observations, 'SEARCH_CONTEXT_NOT_VERIFIED'], evidenceRefs: current.evidenceRefs, blockedReason: 'SEARCH_CONTEXT_MISMATCH' });
 }
 
 export function pageFor(data) {
-  return { pageType: data.pageType, anchorKey: data.anchorKey ?? 'PAGE_DOCUMENT', currentUrl: data.url, contentHash: data.contentHash, resultKeys: data.resultKeys ?? [], cards: data.cards ?? [], searchForm: data.searchForm ?? null, nextPage: data.nextPage ?? null, noResults: data.noResults === true };
+  return { pageType: data.pageType, anchorKey: data.anchorKey ?? 'PAGE_DOCUMENT', currentUrl: data.url, contentHash: data.contentHash, resultsListCount: data.resultsListCount ?? 0, resultKeys: data.resultKeys ?? [], cards: data.cards ?? [], searchForm: data.searchForm ?? null, nextPage: data.nextPage ?? null, noResults: data.noResults === true };
 }
 
 export function operatorResult({ status, page, observations = [], evidenceRefs = [], blockedReason = null, ...extra }) {
@@ -147,6 +178,8 @@ export function codeError(code, message) { const error = new TypeError(message);
 
 export async function recordOperatorEvent(ctx, operatorId, status, evidenceRefs = [], details = {}) {
   const store = ctx.eventStore;
+  if (status === 'STARTED' && ctx.eventState?.started === true) return [];
+  if (status === 'STARTED' && ctx.eventState) ctx.eventState.started = true;
   if (status !== 'STARTED' && ctx.eventState?.finished === true) return [];
   if (status !== 'STARTED' && ctx.eventState) ctx.eventState.finished = true;
   if (!store?.append || !ctx.task?.taskId) return [`operator-${operatorId.replaceAll(/[^A-Za-z0-9.-]/gu, '-')}`];
@@ -177,41 +210,126 @@ function searchMatches(ctx, page) {
 function hasNewResultAfter(document, beforeHash, afterHash) {
   return Boolean(document?.querySelector?.('[data-result-list]')) && beforeHash !== afterHash;
 }
-async function waitForNavigation(webContents, signal, timeoutMs, navigate) {
-  if (typeof webContents.once !== 'function') return navigate();
-  let timer;
-  let onAbort;
+export async function waitForNavigation(webContents, signal, timeoutMs, navigate, { postcondition } = {}) {
+  const limit = Math.max(1, Math.min(10_000, Number.isFinite(timeoutMs) ? timeoutMs : 1_000));
+  if (signal?.aborted) throw codeError('ABORT_ERR', '导航已取消');
+  if (typeof webContents?.once !== 'function') {
+    return waitForNavigationAction(signal, limit, navigate, postcondition);
+  }
+
+  let timer = null;
+  let onAbort = null;
+  let finish = null;
+  let rejectWait = null;
+  let settled = false;
+  const cleanup = () => {
+    if (timer) clearTimeout(timer);
+    webContents.removeListener?.('did-navigate', finish);
+    webContents.removeListener?.('did-navigate-in-page', finish);
+    signal?.removeEventListener?.('abort', onAbort);
+  };
   const event = new Promise((resolve, reject) => {
-    const finish = () => { clearTimeout(timer); webContents.removeListener?.('did-navigate', finish); webContents.removeListener?.('did-navigate-in-page', finish); signal?.removeEventListener?.('abort', onAbort); resolve(); };
+    rejectWait = (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+    finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    onAbort = () => rejectWait(codeError('ABORT_ERR', '导航已取消'));
     webContents.once('did-navigate', finish);
     webContents.once('did-navigate-in-page', finish);
-    onAbort = () => { webContents.stop?.(); clearTimeout(timer); webContents.removeListener?.('did-navigate', finish); webContents.removeListener?.('did-navigate-in-page', finish); signal?.removeEventListener?.('abort', onAbort); const error = codeError('ABORT_ERR', '导航已取消'); reject(error); };
     signal?.addEventListener?.('abort', onAbort, { once: true });
-    timer = setTimeout(finish, Math.max(1, Math.min(10_000, timeoutMs)));
+    timer = setTimeout(() => rejectWait(codeError('NO_PROGRESS', '导航未在时限内完成')), limit);
   });
-  await navigate();
-  await event;
+
+  // Start the action only after listeners and deadline are installed. The
+  // rejection is consumed even when an event wins before the action settles.
+  void Promise.resolve()
+    .then(navigate)
+    .then(async () => {
+      if (typeof postcondition !== 'function') return;
+      const deadline = Date.now() + limit;
+      while (!settled && Date.now() <= deadline) {
+        if (await postcondition()) {
+          finish();
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    })
+    .catch((error) => rejectWait(error));
+  return event;
+}
+
+async function waitForNavigationAction(signal, limit, navigate, postcondition) {
+  let timer = null;
+  let onAbort = null;
+  let settled = false;
+  const cleanup = () => {
+    if (timer) clearTimeout(timer);
+    signal?.removeEventListener?.('abort', onAbort);
+  };
+  const wait = new Promise((resolve, reject) => {
+    const complete = (error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error); else resolve();
+    };
+    onAbort = () => complete(codeError('ABORT_ERR', '导航已取消'));
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    timer = setTimeout(() => complete(codeError('NO_PROGRESS', '导航未在时限内完成')), limit);
+    void Promise.resolve()
+      .then(navigate)
+      .then(async () => {
+        if (typeof postcondition !== 'function') {
+          complete();
+          return;
+        }
+        const deadline = Date.now() + limit;
+        while (!settled && Date.now() <= deadline) {
+          if (await postcondition()) {
+            complete();
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+      })
+      .catch((error) => complete(error));
+  });
+  return wait;
 }
 function canonicalProfileKey(value) { try { return canonicalizeLinkedInProfileUrl(value); } catch { return null; } }
 function boundedObservations(items) { return items.map((item) => boundedText(item, MAX_OBSERVATION)).filter(Boolean).slice(0, 20); }
 function sha256(value) { return createHash('sha256').update(value, 'utf8').digest('hex'); }
 
 export async function withOperatorEvents(ctx, operatorId, operation) {
-  const eventState = ctx.eventState ?? { finished: false };
-  ctx.eventState = eventState;
-  const startRefs = await recordOperatorEvent(ctx, operatorId, 'STARTED');
+  const eventState = ctx.eventState ?? { started: false, finished: false };
+  const eventCtx = { ...ctx, eventState };
+  const startRefs = await recordOperatorEvent(eventCtx, operatorId, 'STARTED');
   try {
-    if (ctx.signal?.aborted) return operatorResult({ status: 'BLOCKED', page: null, observations: ['ABORT_ERR'], evidenceRefs: [], blockedReason: 'ABORT_ERR' });
+    if (ctx.signal?.aborted) {
+      await recordOperatorEvent(eventCtx, operatorId, 'BLOCKED', []);
+      return operatorResult({ status: 'BLOCKED', page: null, observations: ['ABORT_ERR'], evidenceRefs: startRefs, blockedReason: 'ABORT_ERR' });
+    }
     const result = await operation();
     if (ctx.signal?.aborted) {
-      await recordOperatorEvent(ctx, operatorId, 'BLOCKED', []);
+      await recordOperatorEvent(eventCtx, operatorId, 'BLOCKED', []);
       return operatorResult({ ...result, status: 'BLOCKED', observations: [...(result?.observations ?? []), 'ABORT_ERR'], blockedReason: 'ABORT_ERR', evidenceRefs: result?.evidenceRefs ?? [] });
     }
     const details = result?.candidates ? { discoveredCandidates: result.candidates } : {};
-    const finishRefs = await recordOperatorEvent(ctx, operatorId, result?.status ?? 'OK', result?.evidenceRefs ?? [], details);
+    const finishRefs = await recordOperatorEvent(eventCtx, operatorId, result?.status ?? 'OK', result?.evidenceRefs ?? [], details);
     return operatorResult({ ...result, evidenceRefs: [...(result?.evidenceRefs ?? []), ...startRefs, ...finishRefs] });
   } catch (error) {
-    await recordOperatorEvent(ctx, operatorId, 'BLOCKED', []);
+    await recordOperatorEvent(eventCtx, operatorId, 'BLOCKED', []);
     return operatorResult({ status: 'BLOCKED', page: null, observations: [error.code ?? 'OPERATOR_FAILED'], evidenceRefs: [], blockedReason: error.code ?? 'OPERATOR_FAILED' });
   }
 }
+
+export function isExcludedResultCard(card) { return Boolean(card?.closest?.(EXCLUDED_RESULT_SELECTOR)); }
