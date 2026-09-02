@@ -14,7 +14,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { cn } from '@/lib/utils'
 import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
-import { enrichTask3CompanySocials, type CompanyTradeDetailDto, type CompanySocialLinksDto } from '@/lib/search-leads/client'
+import type { CompanyTradeDetailDto, CompanySocialLinksDto } from '@/lib/search-leads/client'
 import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
 import {
   approveLinkedInOutreach, createLinkedInOutreach, enrichLinkedInContact, listLinkedInOutreach,
@@ -103,6 +103,7 @@ export function CompanyDrawer({
   onAddLead,
   onCreateCampaignDraft,
   loadTradeDetail,
+  onEnrichSocials,
   footer,
 }: CompanyDrawerProps) {
   const navigate = useNavigate()
@@ -148,18 +149,16 @@ export function CompanyDrawer({
         const stored = d?.socialLinks as CompanySocialLinksDto | undefined
         if (stored) setDbSocials(stored)
         // Only spend an Outscraper credit when neither the DB nor the profile already has links.
-        if (hasSocialLink(stored) || hasSocialLink(profile?.socials)) return
-        enrichTask3CompanySocials({ domain: socialDomain, name: customer?.company })
-          .then((res) => {
-            if (!cancelled && res.ok && hasSocialLink(res.socials)) {
-              setEnrichedSocials(res.socials!)
-            }
+        if (!onEnrichSocials || hasSocialLink(stored) || hasSocialLink(profile?.socials)) return
+        onEnrichSocials({ domain: socialDomain, name: customer?.company })
+          .then((socials) => {
+            if (!cancelled && hasSocialLink(socials)) setEnrichedSocials(socials)
           })
           .catch(() => undefined)
       })
       .catch(() => undefined)
     return () => { cancelled = true }
-  }, [open, socialDomain, customer?.id, customer?.company, profile?.socials])
+  }, [open, socialDomain, customer?.id, customer?.company, profile?.socials, onEnrichSocials])
 
   // Lazy: only spend an ImportYeti credit when a buyer card is actually opened.
   useEffect(() => {
