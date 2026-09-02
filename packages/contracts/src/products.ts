@@ -205,14 +205,31 @@ const productParseJobViewShape = {
   }).strict().nullable(),
 } as const
 
+/**
+ * Evidence v2 jobs share the v1 job envelope but carry the immutable hard-evidence
+ * snapshot as their result. The snapshot schema lives in jobs.ts and is intentionally
+ * open (passthrough); here we only pin the identity fields the web layer relies on.
+ */
+const productEvidenceJobViewShape = {
+  ...productParseJobViewShape,
+  type: z.literal('product.prepare-evidence.v2'),
+  result: z.object({
+    productId: z.string().uuid(),
+    productFileId: z.string().uuid(),
+  }).passthrough().nullable(),
+} as const
+
 /** The generic /jobs/:id response may not expose the ParseJob relation before completion. */
-export const productParseJobViewSchema = z.object(productParseJobViewShape).strict()
+export const productParseJobViewSchema = z.union([
+  z.object(productParseJobViewShape).strict(),
+  z.object(productEvidenceJobViewShape).strict(),
+])
 
 /** Product-scoped parse-job listings always include the relation needed for in-flight mapping. */
-export const productParseJobListItemSchema = z.object({
-  ...productParseJobViewShape,
-  productFileId: z.string().uuid(),
-}).strict()
+export const productParseJobListItemSchema = z.union([
+  z.object({ ...productParseJobViewShape, productFileId: z.string().uuid() }).strict(),
+  z.object({ ...productEvidenceJobViewShape, productFileId: z.string().uuid() }).strict(),
+])
 export type ProductParseJobView = z.infer<typeof productParseJobListItemSchema>
 
 export type ProductView = z.infer<typeof productViewSchema>
