@@ -28,6 +28,12 @@ describe('LinkedIn collector view model', () => {
     })
   })
 
+  it('浏览器未确认登录时不展示残留账号快照', () => {
+    expect(buildAccountView({ fullName: 'Ming Sir', title: '采购负责人' }, { status: '页面已打开' })).toMatchObject({
+      name: '尚未登录', role: '请在右侧登录 LinkedIn', company: null, location: null,
+    })
+  })
+
   it('字段空值保留 UNKNOWN 语义并显示尚未获取', () => {
     const rows = buildFieldRows({
       fullName: null,

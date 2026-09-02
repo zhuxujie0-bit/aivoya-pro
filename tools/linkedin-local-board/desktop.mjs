@@ -263,14 +263,17 @@ async function createWindow() {
   let observationQueue = Promise.resolve();
   const observeBrowser = () => {
     observationQueue = observationQueue.then(async () => {
-      const hasAuthenticatedNavigation = await linkedinView.webContents
-        .executeJavaScript(`Boolean(document.querySelector(
-          'nav.global-nav, header.global-nav, a[href*="/feed/"], a[href*="/mynetwork/"]'
-        ))`)
-        .catch(() => false);
+      const navigationState = await linkedinView.webContents
+        .executeJavaScript(`(() => {
+          const authenticated = Boolean(document.querySelector('nav.global-nav, header.global-nav, a[href*="/feed/"], a[href*="/mynetwork/"]'));
+          const signedOut = !authenticated && Boolean(document.querySelector('a[href*="/login"], a[href*="/signup"], button[data-test-id*="sign-in" i], [data-tracking-control-name*="sign_in" i]'));
+          return { authenticated, signedOut };
+        })()`)
+        .catch(() => ({ authenticated: false, signedOut: false }));
       const state = await updateBrowserSnapshot(runtimeDataDir, {
         url: linkedinView.webContents.getURL(),
-        hasAuthenticatedNavigation,
+        hasAuthenticatedNavigation: navigationState?.authenticated === true,
+        hasSignedOutSurface: navigationState?.signedOut === true,
       });
       if (state.browser.status === '已登录') {
         accountClearedForLogin = false;

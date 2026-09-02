@@ -66,8 +66,8 @@ export function buildAccountView(
   account: Record<string, unknown> | null,
   browser: Record<string, unknown>,
 ): AccountView {
-  if (!account) {
-    const loggedIn = browser.status === '已登录'
+  const loggedIn = browser.status === '已登录'
+  if (!account || !loggedIn) {
     return {
       name: loggedIn ? '正在读取账号资料' : '尚未登录',
       role: loggedIn ? '等待资料页返回' : '请在右侧登录 LinkedIn',

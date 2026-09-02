@@ -25,7 +25,7 @@ const AUTHENTICATED_PATHS = [
   '/search/',
 ];
 
-export function deriveBrowserObservation({ url, hasAuthenticatedNavigation }) {
+export function deriveBrowserObservation({ url, hasAuthenticatedNavigation, hasSignedOutSurface = false }) {
   const parsed = parseLinkedInUrl(url);
   const path = parsed?.pathname.toLocaleLowerCase('en-US') ?? '';
   if (path.includes('/checkpoint/') || path.includes('/challenge/')) {
@@ -41,6 +41,13 @@ export function deriveBrowserObservation({ url, hasAuthenticatedNavigation }) {
     || path.startsWith('/authwall')
     || path.includes('/uas/login')
   ) {
+    return {
+      status: '等待登录',
+      aiStatus: '请先登录 LinkedIn',
+      needsHuman: false,
+    };
+  }
+  if (hasSignedOutSurface === true && !hasAuthenticatedNavigation) {
     return {
       status: '等待登录',
       aiStatus: '请先登录 LinkedIn',

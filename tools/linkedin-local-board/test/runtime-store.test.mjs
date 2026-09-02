@@ -38,6 +38,15 @@ test('根据 LinkedIn 页面与应用导航判断登录状态', () => {
     aiStatus: '请在右侧完成 LinkedIn 验证',
     needsHuman: true,
   });
+  assert.deepEqual(deriveBrowserObservation({
+    url: 'https://www.linkedin.com/',
+    hasAuthenticatedNavigation: false,
+    hasSignedOutSurface: true,
+  }), {
+    status: '等待登录',
+    aiStatus: '请先登录 LinkedIn',
+    needsHuman: false,
+  });
 });
 
 test('浏览器状态通过原子替换写入并保留采集数据', async (t) => {
