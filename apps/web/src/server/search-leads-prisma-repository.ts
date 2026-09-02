@@ -200,11 +200,15 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       // 1,500-row response while source filters still expose the user's original records.
       const take = 1500
       const scopeWhere = await ownershipPrismaWhere(client, tenantId, scope)
-      const identities = await client.lead.findMany({
-        where: { tenantId, ...scopeWhere },
+      const emailContactIds = (await client.contact.findMany({
+        where: { tenantId, email: { not: null } },
+        select: { id: true, email: true },
+      })).filter((contact) => contact.email?.trim()).map((contact) => contact.id)
+      const identities = emailContactIds.length ? await client.lead.findMany({
+        where: { tenantId, contactId: { in: emailContactIds }, ...scopeWhere },
         orderBy: { updatedAt: "desc" },
         select: { id: true, sourceIds: true },
-      })
+      }) : []
       const overseas = identities.filter((row) => stringArray(row.sourceIds).some((id) => id.startsWith("overseas-")))
       const original = identities.filter((row) => !stringArray(row.sourceIds).some((id) => id.startsWith("overseas-")))
       // Reserve 1,000 slots for original/search leads so a 1,000-result customer search remains
@@ -300,9 +304,7 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       const ownershipAnd = ownership ? Prisma.sql`AND ${ownership}` : Prisma.empty
       // Company count must match the visible pool: a scoped user sees only companies behind
       // their own/assigned leads, not the whole tenant. Reuse the same ownership predicate.
-      const companyCount = ownership
-        ? Prisma.sql`(SELECT COUNT(DISTINCT l."companyId") FROM "Lead" l WHERE l."tenantId"=${tenantId} AND ${ownership})`
-        : Prisma.sql`(SELECT COUNT(*) FROM "Company" c WHERE c."tenantId"=${tenantId})`
+      const companyCount = Prisma.sql`COUNT(DISTINCT l."companyId")`
       const rows = await client.$queryRaw<Array<{
         leadCount: bigint | number
         companyCount: bigint | number
@@ -328,7 +330,9 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
           AVG(COALESCE(l."currentCredibilityScore", NULLIF(l.scores->>'credibility','')::double precision, 0)) AS "averageCredibility",
           AVG(COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0)) AS "averagePriority",
           COUNT(*) FILTER (WHERE COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0) >= 80) AS "highPriorityCount"
-        FROM "Lead" l WHERE l."tenantId"=${tenantId} ${ownershipAnd}`)
+        FROM "Lead" l
+        JOIN "Contact" ct ON ct.id=l."contactId" AND ct."tenantId"=l."tenantId"
+        WHERE l."tenantId"=${tenantId} AND COALESCE(BTRIM(ct.email),'')<>'' ${ownershipAnd}`)
       const row = rows[0]
       const leadCount = safeCount(row?.leadCount)
       const fullyVerifiedCount = safeCount(row?.fullyVerifiedCount)
@@ -1182,7 +1186,10 @@ function persistedLeadSourceCategory(sourceIds: readonly string[]): LeadPageResu
 }
 
 function leadPageWhere(tenantId: string, input: LeadPageQuery, ownership?: Prisma.Sql | null): Prisma.Sql {
-  const conditions: Prisma.Sql[] = [Prisma.sql`l."tenantId"=${tenantId}`]
+  const conditions: Prisma.Sql[] = [
+    Prisma.sql`l."tenantId"=${tenantId}`,
+    Prisma.sql`COALESCE(BTRIM(ct.email),'')<>''`,
+  ]
   if (ownership) conditions.push(ownership)
   if (input.tab === "pending") conditions.push(Prisma.sql`l."verificationStatus" <> 'verified'`)
   if (input.tab === "risk") conditions.push(Prisma.sql`(l."verificationStatus"='undeliverable' OR l.stage='disqualified')`)

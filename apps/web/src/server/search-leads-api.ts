@@ -673,11 +673,13 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
     async listLeads(scope) {
       return Array.from(leads.values())
         .filter((lead) => inMemoryLeadInScope(lead, scope))
+        .filter((lead) => Boolean(lead.contactId && contacts.get(lead.contactId)?.email?.trim()))
         .map((lead) => ({ ...expandLead(lead, companies, contacts, evidence), verification: latestLeadVerification(lead.id, verifications) }))
     },
     async listLeadPage(input, scope) {
       let items = Array.from(leads.values())
         .filter((lead) => inMemoryLeadInScope(lead, scope))
+        .filter((lead) => Boolean(lead.contactId && contacts.get(lead.contactId)?.email?.trim()))
         .map((lead) => {
           const expanded = expandLead(lead, companies, contacts, evidence)
           return { ...expanded, verification: latestLeadVerification(lead.id, verifications), sourceCategory: leadSourceCategory(lead.sourceIds) }
@@ -706,7 +708,9 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       }
     },
     async getLeadPoolSummary(scope) {
-      const scoped = Array.from(leads.values()).filter((lead) => inMemoryLeadInScope(lead, scope))
+      const scoped = Array.from(leads.values())
+        .filter((lead) => inMemoryLeadInScope(lead, scope))
+        .filter((lead) => Boolean(lead.contactId && contacts.get(lead.contactId)?.email?.trim()))
       const companyIds = new Set(scoped.map((lead) => lead.companyId))
       return summarizeLeadPool(scoped, scope ? companyIds.size : companies.size, verifications)
     },
