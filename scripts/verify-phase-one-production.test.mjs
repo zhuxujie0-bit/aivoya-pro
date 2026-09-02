@@ -30,8 +30,6 @@ const FACTORY_TOUR_CONFIG_KEYS = [
 ]
 const WORKER_CONFIG_KEYS = [
   ...SHARED_CONFIG_KEYS,
-  ...DIGITAL_HUMAN_CONFIG_KEYS,
-  ...FACTORY_TOUR_CONFIG_KEYS,
 ]
 
 test.afterEach(async () => {
@@ -68,7 +66,7 @@ async function makeCompiledTree({
     const requiredFactoryTour = ['AIVO_API_BASE_URL','AIVO_SERVICE_TOKEN','S3_PUBLIC_ENDPOINT','AIVO_PUBLIC_MEDIA_INPUT_HOSTS','AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS']
     export function loadNodeConfig(env, serviceName) {
       const required = serviceName === 'worker'
-        ? [...requiredStorage, ...requiredLlm, ...requiredDigitalHuman, ...requiredFactoryTour, ...requiredContentProvider]
+        ? [...requiredStorage, ...requiredLlm, ...requiredContentProvider]
         : [...requiredStorage, ...requiredLlm]
       for (const key of required) {
         if (!env[key]) throw new Error(key + ' missing')
@@ -80,13 +78,13 @@ async function makeCompiledTree({
         storage: { enabled: env.PHASE_ONE_ENABLED === 'true' },
         llm: { enabled: Boolean(env.LLM_BASE_URL && env.LLM_API_KEY && env.LLM_MODEL) },
         contentAssets: { requireProvider: true },
-        digitalHuman: { enabled: serviceName === 'worker' },
-        aivoMedia: serviceName === 'worker' ? {
+        digitalHuman: { enabled: serviceName === 'worker' && requiredDigitalHuman.every((key) => Boolean(env[key])) },
+        aivoMedia: serviceName === 'worker' && requiredFactoryTour.every((key) => Boolean(env[key])) ? {
           baseUrl: env.AIVO_API_BASE_URL,
           serviceToken: env.AIVO_SERVICE_TOKEN,
           publicInputHosts: [env.AIVO_PUBLIC_MEDIA_INPUT_HOSTS],
           publicOutputHosts: [env.AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS],
-        } : {},
+        } : { baseUrl: undefined, serviceToken: undefined, publicInputHosts: [], publicOutputHosts: [] },
       }
     }
   `)
@@ -217,62 +215,6 @@ test('production config must reject every missing LLM key', async (t) => {
   }
 })
 
-test('production Worker rejects every missing DIGITAL_HUMAN provider key', async (t) => {
-  for (const key of DIGITAL_HUMAN_CONFIG_KEYS) {
-    await t.test(key, () => {
-      assert.throws(
-        () => assertProductionConfig((env, service) => {
-          const required = service === 'worker'
-            ? WORKER_CONFIG_KEYS
-            : SHARED_CONFIG_KEYS
-          const missing = required.find((requiredKey) => env[requiredKey] === undefined)
-          if (missing !== key) throw new Error(`${missing} missing`)
-          return {
-            appEnv: 'production',
-            serviceName: service,
-            port: service === 'api' ? 3355 : undefined,
-            storage: { enabled: true },
-            llm: { enabled: true },
-            digitalHuman: { enabled: service === 'worker' },
-            aivoMedia: service === 'worker' ? {
-              baseUrl: env.AIVO_API_BASE_URL, serviceToken: env.AIVO_SERVICE_TOKEN,
-              publicInputHosts: [env.AIVO_PUBLIC_MEDIA_INPUT_HOSTS],
-              publicOutputHosts: [env.AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS],
-            } : {},
-          }
-        }),
-        new RegExp(`PRODUCTION_CONFIG_ACCEPTED_MISSING_${key}`, 'u'),
-      )
-    })
-  }
-})
-
-test('production Worker rejects every missing FACTORY_TOUR provider key', async (t) => {
-  for (const key of FACTORY_TOUR_CONFIG_KEYS) {
-    await t.test(key, () => {
-      assert.throws(
-        () => assertProductionConfig((env, service) => {
-          const required = service === 'worker' ? WORKER_CONFIG_KEYS : SHARED_CONFIG_KEYS
-          const missing = required.find((requiredKey) => env[requiredKey] === undefined)
-          if (missing !== key) throw new Error(`${missing} missing`)
-          return {
-            appEnv: 'production', serviceName: service,
-            port: service === 'api' ? 3355 : undefined,
-            storage: { enabled: true }, llm: { enabled: true },
-            digitalHuman: { enabled: service === 'worker' },
-            aivoMedia: service === 'worker' ? {
-              baseUrl: env.AIVO_API_BASE_URL, serviceToken: env.AIVO_SERVICE_TOKEN,
-              publicInputHosts: [env.AIVO_PUBLIC_MEDIA_INPUT_HOSTS],
-              publicOutputHosts: [env.AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS],
-            } : {},
-          }
-        }),
-        new RegExp(`PRODUCTION_CONFIG_ACCEPTED_MISSING_${key}`, 'u'),
-      )
-    })
-  }
-})
-
 // This synthetic loader verifies the verifier's static required-key checklist only. Runtime gate
 // behavior is exercised against the real loadNodeConfig in packages/config/src/node-config.test.ts.
 test('production verifier requires an OpenAI key but not the content provider gate', async (t) => {
@@ -316,18 +258,22 @@ test('complete API and Worker config reports production providers enabled', () =
       storage: { enabled: true },
       llm: { enabled: true },
       contentAssets: { requireProvider: true },
-      digitalHuman: { enabled: serviceName === 'worker' },
-      aivoMedia: serviceName === 'worker' ? {
+      digitalHuman: {
+        enabled: serviceName === 'worker' && DIGITAL_HUMAN_CONFIG_KEYS.every((key) => Boolean(env[key])),
+      },
+      aivoMedia: serviceName === 'worker' && FACTORY_TOUR_CONFIG_KEYS.every((key) => Boolean(env[key])) ? {
         baseUrl: env.AIVO_API_BASE_URL, serviceToken: env.AIVO_SERVICE_TOKEN,
         publicInputHosts: [env.AIVO_PUBLIC_MEDIA_INPUT_HOSTS],
         publicOutputHosts: [env.AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS],
-      } : {},
+      } : { baseUrl: undefined, serviceToken: undefined, publicInputHosts: [], publicOutputHosts: [] },
     }
   }
   const result = assertProductionConfig(load)
   assert.equal(result.api.storage.enabled, true)
   assert.equal(result.worker.llm.enabled, true)
   assert.equal(result.worker.digitalHuman.enabled, true)
+  assert.equal(result.coreWorker.digitalHuman.enabled, false)
+  assert.equal(result.coreWorker.aivoMedia.baseUrl, undefined)
 })
 
 test('canonical environment is fresh and contains no ambient secrets or optional egress switches', () => {

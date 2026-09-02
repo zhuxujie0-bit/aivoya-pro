@@ -108,15 +108,22 @@ function assertConfigShape(config, serviceName) {
   }
 }
 
+function assertOptionalProviderIsolation(config) {
+  invariant(config?.appEnv === 'production', 'PRODUCTION_CONFIG_ENV_INVALID')
+  invariant(config?.serviceName === 'worker', 'PRODUCTION_CONFIG_SERVICE_INVALID')
+  invariant(config?.storage?.enabled === true, 'PRODUCTION_STORAGE_DISABLED')
+  invariant(config?.llm?.enabled === true, 'PRODUCTION_LLM_DISABLED')
+  invariant(config?.contentAssets?.requireProvider === true, 'PRODUCTION_CONTENT_PROVIDER_GATE_DISABLED')
+  invariant(config?.digitalHuman?.enabled === false, 'PRODUCTION_DIGITAL_HUMAN_NOT_ISOLATED')
+  invariant(!config?.aivoMedia?.baseUrl, 'PRODUCTION_FACTORY_TOUR_NOT_ISOLATED')
+  invariant(!config?.aivoMedia?.serviceToken, 'PRODUCTION_FACTORY_TOUR_NOT_ISOLATED')
+  invariant(config?.aivoMedia?.publicInputHosts?.length === 0, 'PRODUCTION_FACTORY_TOUR_NOT_ISOLATED')
+  invariant(config?.aivoMedia?.publicOutputHosts?.length === 0, 'PRODUCTION_FACTORY_TOUR_NOT_ISOLATED')
+}
+
 export function assertProductionConfig(loadNodeConfig) {
   for (const key of [...STORAGE_KEYS, ...LLM_KEYS]) {
     assertMissingKeyRejected(loadNodeConfig, key, 'api')
-    assertMissingKeyRejected(loadNodeConfig, key, 'worker')
-  }
-  for (const key of DIGITAL_HUMAN_KEYS) {
-    assertMissingKeyRejected(loadNodeConfig, key, 'worker')
-  }
-  for (const key of FACTORY_TOUR_KEYS) {
     assertMissingKeyRejected(loadNodeConfig, key, 'worker')
   }
   for (const key of CONTENT_PROVIDER_KEYS) {
@@ -127,7 +134,11 @@ export function assertProductionConfig(loadNodeConfig) {
   const worker = loadNodeConfig(env, 'worker')
   assertConfigShape(api, 'api')
   assertConfigShape(worker, 'worker')
-  return { api, worker }
+  const coreWorkerEnv = createProductionEnv()
+  for (const key of [...DIGITAL_HUMAN_KEYS, ...FACTORY_TOUR_KEYS]) delete coreWorkerEnv[key]
+  const coreWorker = loadNodeConfig(coreWorkerEnv, 'worker')
+  assertOptionalProviderIsolation(coreWorker)
+  return { api, worker, coreWorker }
 }
 
 export function assertProductionRegistry(createProcessorRegistry, processors = {}) {

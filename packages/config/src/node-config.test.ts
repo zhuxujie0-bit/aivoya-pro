@@ -443,15 +443,26 @@ describe('loadNodeConfig', () => {
     }, 'worker')).toThrow(/HEYGEN_VOICE_ID/)
   })
 
-  it('fails production Phase 1 worker startup closed without HeyGen authorization', () => {
-    expect(() => loadNodeConfig({
+  it('keeps production parsing available when optional video providers are wholly unconfigured', () => {
+    const config = loadNodeConfig({
       ...base,
       NODE_ENV: 'production', APP_ENV: 'production', AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
       PHASE_ONE_ENABLED: 'true', S3_ENDPOINT: 'https://storage.example', S3_REGION: 'us-east-1',
       S3_ACCESS_KEY_ID: 'access-key', S3_SECRET_ACCESS_KEY: 'secret-key', S3_BUCKET: 'aivoya-prod',
       LLM_BASE_URL: digitalHumanEnv.LLM_BASE_URL, LLM_API_KEY: digitalHumanEnv.LLM_API_KEY,
       LLM_MODEL: digitalHumanEnv.LLM_MODEL,
-    }, 'worker')).toThrow(/DIGITAL_HUMAN_LLM_PROFILE_VERSION|HEYGEN_/)
+      OPENAI_API_KEY: 'openai-provider-key',
+    }, 'worker')
+
+    expect(config.digitalHuman).toEqual({ enabled: false })
+    expect(config.aivoMedia).toMatchObject({
+      baseUrl: undefined,
+      serviceToken: undefined,
+      publicInputHosts: [],
+      publicOutputHosts: [],
+    })
+    expect(config.contentAssets.requireProvider).toBe(true)
+    expect(config.productVision.enabled).toBe(true)
   })
 
   it('does not require or expose provider keys on an outbox-only worker', () => {
