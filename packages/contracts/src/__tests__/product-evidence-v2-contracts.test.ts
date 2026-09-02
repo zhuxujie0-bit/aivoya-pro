@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest'
 import {
   PRODUCT_PREPARE_EVIDENCE_JOB_TYPE,
   productEvidenceBusinessOutcomeSchema,
+  PRODUCT_EVIDENCE_SNAPSHOT_MAX_BYTES,
   productEvidenceProfileSchema,
   productPrepareEvidenceJobInputSchema,
   productPrepareEvidenceJobResultSchema,
+  productEvidenceResultSnapshotSchema,
   jobEnvelopeSchema,
   jobViewSchema,
 } from '../index.js'
@@ -81,5 +83,49 @@ describe('product evidence V2 job contracts', () => {
         businessOutcome: 'PARTIAL',
       },
     }).type).toBe(PRODUCT_PREPARE_EVIDENCE_JOB_TYPE)
+  })
+
+  it('requires stable hard-evidence blocks and rejects an oversized result snapshot', () => {
+    const valid = {
+      schemaVersion: 'product-hard-evidence/1',
+      tenantId: TENANT_ID,
+      productId: PRODUCT_ID,
+      productFileId: FILE_ID,
+      parseJobId: PARSE_JOB_ID,
+      sourceFileSha256: HASH,
+      profiles: ['TEXT'],
+      profileVersions: { TEXT: 'parser/1' },
+      blocks: [{
+        sourceBlockId: `source-block:${HASH}`,
+        category: 'EXTRACTED_TEXT',
+        sourceFileSha256: HASH,
+        profile: 'TEXT',
+        profileVersion: 'parser/1',
+        locator: { type: 'TEXT', lineStart: 1, lineEnd: 1 },
+        method: 'native-extractor',
+        quality: 'EXACT',
+        text: 'Observed product text.',
+      }],
+      businessOutcome: 'COMPLETE',
+      fingerprint: HASH,
+      blockCount: 1,
+      semanticEvidence: [{ sourceBlockId: `source-block:${HASH}`, claim: 'Observed product text.' }],
+    } as const
+
+    expect(productEvidenceResultSnapshotSchema.parse(valid).blocks[0]?.sourceBlockId)
+      .toBe(`source-block:${HASH}`)
+    expect(productPrepareEvidenceJobResultSchema.parse(valid).blocks).toHaveLength(1)
+    expect(() => productEvidenceResultSnapshotSchema.parse({
+      ...valid,
+      blocks: [{ ...valid.blocks[0], text: 'x'.repeat(PRODUCT_EVIDENCE_SNAPSHOT_MAX_BYTES) }],
+    })).toThrow()
+    expect(() => productEvidenceResultSnapshotSchema.parse({
+      ...valid,
+      blocks: [valid.blocks[0], { ...valid.blocks[0], sourceBlockId: `source-block:${'b'.repeat(64)}` }],
+    })).toThrow()
+    expect(() => productEvidenceResultSnapshotSchema.parse({
+      ...valid,
+      semanticEvidence: [{ sourceBlockId: `source-block:${'b'.repeat(64)}`, claim: 'Unknown block.' }],
+    })).toThrow()
   })
 })

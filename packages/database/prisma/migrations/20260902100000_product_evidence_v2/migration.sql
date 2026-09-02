@@ -57,6 +57,14 @@ LANGUAGE plpgsql
 SET search_path = pg_catalog
 AS $$
 BEGIN
+  IF OLD.request_fingerprint IS NULL AND NEW.request_fingerprint IS NOT NULL THEN
+    RAISE EXCEPTION 'legacy V1 parse job cannot be upgraded with V2 request provenance' USING ERRCODE = '55000';
+  END IF;
+
+  IF OLD.pipeline_version = 'v1' AND NEW.pipeline_version = 'v2' THEN
+    RAISE EXCEPTION 'legacy V1 parse job cannot become a V2 parse job' USING ERRCODE = '55000';
+  END IF;
+
   IF OLD.request_fingerprint IS NOT NULL
     AND (NEW.request_fingerprint IS DISTINCT FROM OLD.request_fingerprint
       OR NEW.request_snapshot IS DISTINCT FROM OLD.request_snapshot) THEN
@@ -74,7 +82,7 @@ END;
 $$;
 
 CREATE TRIGGER parse_jobs_snapshots_immutable
-BEFORE UPDATE OF request_fingerprint, request_snapshot, result_snapshot, result_fingerprint, business_outcome
+BEFORE UPDATE OF pipeline_version, request_fingerprint, request_snapshot, result_snapshot, result_fingerprint, business_outcome
 ON "parse_jobs"
 FOR EACH ROW EXECUTE FUNCTION app_private.guard_parse_job_snapshots();
 

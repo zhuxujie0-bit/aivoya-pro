@@ -1,10 +1,13 @@
 import {
   productEvidenceBusinessOutcomeSchema,
   productEvidenceRequestSnapshotSchema,
+  productEvidenceResultSnapshotSchema,
   productPrepareEvidenceJobInputSchema,
+  productPrepareEvidenceJobResultSchema,
   type ProductEvidenceBusinessOutcome,
   type ProductEvidenceProfile,
   type ProductEvidenceRequestSnapshot,
+  type ProductEvidenceResultSnapshot,
   type ProductPrepareEvidenceJobResult,
 } from '@aivoya/contracts'
 import type { Prisma } from '../generated/prisma/client.js'
@@ -230,24 +233,40 @@ export class ProductJobStore {
    * Records the processor's immutable business result. The result is deliberately not enriched or
    * assigned a confidence value here; that is the processor's evidence contract responsibility.
    */
-  async recordEvidenceResult(
+  async completeEvidenceJob(
     tx: Prisma.TransactionClient,
     input: {
       parseJobId: string
-      resultSnapshot: ProductPrepareEvidenceJobResult
+      resultSnapshot: unknown
       businessOutcome: ProductEvidenceBusinessOutcome
     },
   ) {
     const outcome = productEvidenceBusinessOutcomeSchema.parse(input.businessOutcome)
-    const resultSnapshot = input.resultSnapshot
+    // Parse the public result first, then the complete immutable hard-evidence snapshot. The
+    // former guards the job-facing result shape; the latter ensures every persisted source block
+    // remains available for replay and semantic citations.
+    const publicResult = productPrepareEvidenceJobResultSchema.parse(input.resultSnapshot)
+    const resultSnapshot = productEvidenceResultSnapshotSchema.parse(publicResult)
     if (resultSnapshot.businessOutcome !== outcome) {
       throw new ProductJobStoreError('PRODUCT_EVIDENCE_RESULT_CONFLICT')
     }
-    const resultFingerprint = canonicalValueHash(resultSnapshot)
     const existing = await tx.parseJob.findFirst({
       where: { id: input.parseJobId, requestFingerprint: { not: null } },
     })
     if (!existing) throw new ProductJobStoreError('PRODUCT_EVIDENCE_RESULT_NOT_FOUND')
+    const requestSnapshot = productEvidenceRequestSnapshotSchema.safeParse(existing.requestSnapshot)
+    if (!requestSnapshot.success
+      || existing.pipelineVersion !== 'v2'
+      || resultSnapshot.parseJobId !== input.parseJobId
+      || resultSnapshot.tenantId !== requestSnapshot.data.tenantId
+      || resultSnapshot.productId !== requestSnapshot.data.productId
+      || resultSnapshot.productFileId !== requestSnapshot.data.productFileId
+      || resultSnapshot.sourceFileSha256 !== requestSnapshot.data.sourceFileSha256
+      || resultSnapshot.profiles.length !== requestSnapshot.data.profiles.length
+      || resultSnapshot.profiles.some((profile, index) => profile !== requestSnapshot.data.profiles[index])) {
+      throw new ProductJobStoreError('PRODUCT_EVIDENCE_RESULT_CONFLICT')
+    }
+    const resultFingerprint = canonicalValueHash(resultSnapshot)
     if (existing.resultSnapshot !== null) {
       if (existing.resultFingerprint !== resultFingerprint || existing.businessOutcome !== outcome) {
         throw new ProductJobStoreError('PRODUCT_EVIDENCE_RESULT_CONFLICT')
@@ -262,6 +281,18 @@ export class ProductJobStore {
         businessOutcome: outcome,
       },
     })
+  }
+
+  /** Backward-compatible name used by the initial V2 processor integration. */
+  async recordEvidenceResult(
+    tx: Prisma.TransactionClient,
+    input: {
+      parseJobId: string
+      resultSnapshot: ProductPrepareEvidenceJobResult | ProductEvidenceResultSnapshot
+      businessOutcome: ProductEvidenceBusinessOutcome
+    },
+  ) {
+    return this.completeEvidenceJob(tx, input)
   }
 
   async listParseJobs(tx: Prisma.TransactionClient, input: {

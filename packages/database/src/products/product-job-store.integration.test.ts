@@ -246,14 +246,34 @@ describe('product parse job store', () => {
       maxAttempts: 5,
     }))
     const snapshot = {
+      schemaVersion: 'product-hard-evidence/1' as const,
+      tenantId: fixture.context.tenantId,
       productId: fixture.productId,
       productFileId: fixture.productFileId,
+      parseJobId: created.parseJob.id,
       sourceFileSha256: 'a'.repeat(64),
-      businessOutcome: 'PARTIAL' as const,
       profiles: ['TEXT'] as const,
-      blockCount: 2,
+      profileVersions: { TEXT: 'parser/1' },
+      blocks: [{
+        sourceBlockId: `source-block:${'a'.repeat(64)}`,
+        category: 'EXTRACTED_TEXT' as const,
+        sourceFileSha256: 'a'.repeat(64),
+        profile: 'TEXT' as const,
+        profileVersion: 'parser/1',
+        locator: { type: 'TEXT', lineStart: 1, lineEnd: 1 },
+        method: 'native-extractor',
+        quality: 'EXACT' as const,
+        text: 'Observed product text.',
+      }],
+      businessOutcome: 'PARTIAL' as const,
+      blockCount: 1,
+      fingerprint: 'b'.repeat(64),
+      semanticEvidence: [{
+        sourceBlockId: `source-block:${'a'.repeat(64)}`,
+        claim: 'Observed product text.',
+      }],
     }
-    const recorded = await withTenantTransaction(fixture.context, (tx) => store.recordEvidenceResult(tx, {
+    const recorded = await withTenantTransaction(fixture.context, (tx) => store.completeEvidenceJob(tx, {
       parseJobId: created.parseJob.id,
       resultSnapshot: snapshot,
       businessOutcome: snapshot.businessOutcome,
@@ -262,10 +282,48 @@ describe('product parse job store', () => {
     expect(recorded.resultFingerprint).toMatch(/^[a-f0-9]{64}$/u)
     expect(recorded.businessOutcome).toBe('PARTIAL')
 
+    await expect(withTenantTransaction(fixture.context, (tx) => store.completeEvidenceJob(tx, {
+      parseJobId: created.parseJob.id,
+      resultSnapshot: { ...snapshot, productId: randomUUID() },
+      businessOutcome: snapshot.businessOutcome,
+    }))).rejects.toMatchObject({ code: 'PRODUCT_EVIDENCE_RESULT_CONFLICT' })
+
     await expect(admin.parseJob.update({
       where: { id: created.parseJob.id },
       data: { resultSnapshot: { ...snapshot, blockCount: 3 } },
     })).rejects.toThrow(/append-only|immutable/i)
+  })
+
+  it('does not allow a legacy V1 parse row to be upgraded with V2 request provenance', async () => {
+    const fixture = await seedProductFile('evidence-v1-immutable')
+    const created = await withTenantTransaction(fixture.context, (tx) => store.createParseJob(tx, {
+      ...fixture.context,
+      jobId: randomUUID(),
+      parseJobId: randomUUID(),
+      productId: fixture.productId,
+      productFileId: fixture.productFileId,
+      pipelineVersion: 'v1',
+      correlationId: randomUUID(),
+      maxAttempts: 5,
+    }))
+
+    await expect(admin.parseJob.update({
+      where: { id: created.parseJob.id },
+      data: {
+        requestFingerprint: 'a'.repeat(64),
+        requestSnapshot: {
+          tenantId: fixture.context.tenantId,
+          productId: fixture.productId,
+          productFileId: fixture.productFileId,
+          sourceFileSha256: 'a'.repeat(64),
+          profiles: ['TEXT'],
+          parserVersion: 'parser/1',
+          preprocessVersion: 'preprocess/1',
+          modelVersion: 'model/1',
+          promptVersion: 'prompt/1',
+        },
+      },
+    })).rejects.toThrow(/immutable|V1|legacy/i)
   })
 
   async function seedProductFile(label: string) {

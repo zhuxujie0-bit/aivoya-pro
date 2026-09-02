@@ -119,5 +119,7 @@ describe('phase one Prisma schema', () => {
     expect(productEvidenceV2Migration).toMatch(/parse_jobs_v2_request_key/);
     expect(productEvidenceV2Migration).toMatch(/parse_jobs_v1_identity_key/);
     expect(productEvidenceV2Migration).toMatch(/parse job result snapshot is immutable/);
+    expect(productEvidenceV2Migration).toMatch(/legacy V1 parse job cannot be upgraded/);
+    expect(productEvidenceV2Migration).toMatch(/UPDATE OF pipeline_version/);
   });
 });
