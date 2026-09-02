@@ -47,4 +47,4 @@ Fix Round1 进一步将可见性检查扩展到任意祖先的 `hidden`、`aria-
 
 ## Commit
 
-Round3 待提交：`fix(linkedin-board): reject dialog and private contact sources`（基于 `f5ac180e`，未 push）。
+`9b0c1fce` — `fix(linkedin-board): reject dialog and private contact sources`（已提交，未 push；基于 `f5ac180e`）。
