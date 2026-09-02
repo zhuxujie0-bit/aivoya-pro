@@ -375,6 +375,7 @@ function validateCompanyOutput(value, context = {}) {
   const evidence = [...(value.evidence ?? []), ...(result.evidence ?? [])];
   const allowedPaths = ['name', 'linkedinUrl', 'industry', 'size', 'headquarters', 'websiteUrl', 'description', 'followersCount', 'observedAt', 'sourceUrl'];
   if (evidence.length !== allowedPaths.length || new Set(evidence.map((item) => item.fieldPath)).size !== evidence.length) fail('INVALID_OUTPUT', 'company evidence 必须逐字段且不可重复');
+  if (evidence.some((item) => item.observedAt !== result.observedAt)) fail('INVALID_OUTPUT', 'company evidence observedAt 必须等于结果 observedAt');
   for (const item of evidence) validateCompanyEvidence(item, target);
   const byPath = new Map(evidence.map((item) => [item.fieldPath, item]));
   if (allowedPaths.some((field) => !byPath.has(field))) fail('INVALID_OUTPUT', 'company evidence 缺少字段');

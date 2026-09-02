@@ -63,3 +63,11 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operators-company
 本轮 GREEN：公司 focused 14/14；native driver clock 场景通过；此前聚焦/全量 Node、renderer、typecheck/build/diff-check 基线保持通过。
 
 本轮修复提交：`b663acae` — `fix(linkedin-board): compare stable company content`（已提交，未 push；基于 `2f5ee9aa`）。
+
+## Fix Round 3/5
+
+基于 `95ef7cfb` 先补恶意 company output RED：单条 evidence 使用另一合法 ISO `observedAt` 时原 registry 未拒绝。修复后 registry 强制每条 company evidence 的 `observedAt` 与 `result.observedAt` 完全一致；缺失字段、BLOCKED output 与 parser 生成 evidence 语义保持不变。
+
+本轮 GREEN：公司 focused 14/14；company+profile+contract focused 52/52；local-board Node 全量 285/285；renderer Vitest 15/15；renderer typecheck/build 通过；`git diff --check` 通过。
+
+本轮修复提交：待提交（未 push）。

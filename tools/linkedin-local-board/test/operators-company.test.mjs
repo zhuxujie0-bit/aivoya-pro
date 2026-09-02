@@ -199,6 +199,7 @@ test('registry company output rejects duplicate or unknown evidence paths and mi
   assert.throws(() => definition.outputSchema.validate({ ...wrapper, evidence: wrapper.evidence.map((item) => item.fieldPath === 'industry' ? { ...item, fieldPath: 'company.unknown' } : item) }, schemaContext), /不允许|path|字段/iu);
   assert.throws(() => definition.outputSchema.validate({ ...wrapper, result: { ...wrapper.result, industry: 'Forged' } }, schemaContext), /evidence|值|OBSERVED/iu);
   assert.throws(() => definition.outputSchema.validate({ ...wrapper, evidence: wrapper.evidence.map((item) => item.fieldPath === 'industry' ? { ...item, value: 'Forged', contentHash: item.contentHash } : item) }, schemaContext), /evidence|值|OBSERVED/iu);
+  assert.throws(() => definition.outputSchema.validate({ ...wrapper, evidence: wrapper.evidence.map((item) => item.fieldPath === 'industry' ? { ...item, observedAt: '2026-09-02T06:00:00.000Z' } : item) }, schemaContext), /observedAt|时间|evidence/iu);
 });
 
 test('company parser requires the real document location, rejects encoded or extra target paths, and safely handles 2.5k followers', async (t) => {
