@@ -44,7 +44,7 @@ async function waitForSectionPostcondition(ctx, target, section) {
     if (ctx.document) {
       const mains = [...(ctx.document.querySelectorAll?.('main') ?? [])];
       if (mains.length !== 1) return false;
-      const nodes = [...mains[0].querySelectorAll(`[data-section="${section}"],#${section}`)].filter((node) => !node.closest('aside,[role="dialog"],[data-overlay]'));
+      const nodes = [...mains[0].querySelectorAll(`[data-section="${section}"],#${section}`)].filter((node) => !node.closest('aside,[role="dialog"],[data-overlay],[data-recommended],[data-promoted]'));
       if (nodes.length !== 1) return false;
       const buttons = [...nodes[0].querySelectorAll(SECTION_BUTTONS)];
       return buttons.length === 0 || buttons.every((button) => button.getAttribute('aria-expanded') === 'true');
@@ -110,7 +110,7 @@ export async function openProfileSection(ctx = {}, sectionArg) {
       try { await waitForSectionPostcondition(ctx, target, section); } catch (error) { return failResult(error.code ?? 'NO_PROGRESS'); }
       return operatorResult({ status: 'OK', page: pageForProfile(target), observations: [raw.clicked ? 'SECTION_EXPANDED' : 'SECTION_ALREADY_LOADED'], evidenceRefs: [], blockedReason: null, section });
     }
-    const sections = [...root.querySelectorAll(`[data-section="${section}"],#${section}`)].filter((node) => !node.closest('aside,[role="dialog"],[data-overlay]'));
+    const sections = [...root.querySelectorAll(`[data-section="${section}"],#${section}`)].filter((node) => !node.closest('aside,[role="dialog"],[data-overlay],[data-recommended],[data-promoted]'));
     if (sections.length !== 1) return failResult(sections.length === 0 ? 'SECTION_NOT_LOADED' : 'SECTION_NOT_UNIQUE');
     const buttons = [...sections[0].querySelectorAll(SECTION_BUTTONS)].filter((button) => !button.closest('aside,[role="dialog"],[data-overlay]'));
     if (buttons.length > 1) return failResult('SECTION_BUTTON_NOT_UNIQUE');

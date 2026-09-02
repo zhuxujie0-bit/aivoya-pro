@@ -337,3 +337,26 @@ test('profile section registry requires canonical entry provenance and OBSERVED 
   const foreignItem = { ...item, sourceUrl: 'https://www.linkedin.com/in/other-person/' };
   assert.throws(() => definition.outputSchema.validate({ ...base, result: { ...base.result, fields: { currentRoles: [foreignItem], experiences: [] } } }, context), /sourceUrl|provenance|profile/iu);
 });
+
+test('date ranges retain month-bearing start and end segments instead of splitting their internal hyphens', async (t) => {
+  const cases = [['2020 - 2023-12', '2020', '2023-12'], ['2020-01 - 2023-12', '2020-01', '2023-12']];
+  for (const [dates, startDate, endDate] of cases) {
+    const ctx = await fixtureContext(t);
+    ctx.document.querySelector('[data-role] [data-field="dates"]').textContent = dates;
+    const role = parseProfileSection(ctx.document, 'experience', PROFILE_URL, { observedAt: NOW }).fields.experiences[0];
+    assert.equal(role.startDate, startDate, dates);
+    assert.equal(role.endDate, endDate, dates);
+    assert.equal(role.isCurrent, false, dates);
+  }
+});
+
+test('DOM section opening excludes recommended/promoted ancestors and rejects a page containing only those sections', async (t) => {
+  const ctx = await fixtureContext(t, { task: { taskId: 'profile-task', currentContact: { profileUrl: PROFILE_URL }, plan: { scope: ['EXPERIENCE'] } }, input: { section: 'experience' } });
+  ctx.document.querySelector('main').insertAdjacentHTML('beforeend', '<section data-recommended><div id="experience"><h2>Experience</h2></div></section>');
+  const real = await openProfileSection(ctx);
+  assert.equal(real.status, 'OK');
+  ctx.document.querySelector('main > section[data-section="experience"]').remove();
+  const onlyRecommended = await openProfileSection({ ...ctx, timeoutMs: 5 });
+  assert.equal(onlyRecommended.status, 'BLOCKED');
+  assert.equal(onlyRecommended.blockedReason, 'SECTION_NOT_LOADED');
+});

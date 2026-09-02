@@ -97,3 +97,12 @@ Fix Round 3 focused：profile 24/24，profile + Task1/registry/native 66/66；wo
 - expand fixed script 统一 `clicked/expanded`，DOM/native 均排除 recommended/promoted，只有明确 expanded 后置条件成立才成功，超时/取消有界清理。
 
 最终 Fix Round 3/5 focused：profile 24/24，profile + Task1/registry/native 66/66；workspace renderer 15/15 + local-board Node 246/246；build、typecheck、node check、diff check 全通过。无网络调用，无 Node3+ 变更。
+
+## Fix Round 4/5
+
+基于 `87462b53` 先补日期 range 与 DOM recommended/promoted ancestor 回归；旧实现分别把 `2023-12` 粗拆成 `2023`，以及把真实区块和推荐区块判成歧义/仅推荐区块误放行，均在 RED 阶段稳定失败。
+
+- date parser 只按带空白的 range delimiter 或 en/em dash 切分，保留 `2020-01 - 2023-12` 等内部连字符年月；既有 current/unknown/英文/中文/12/2023 语义不变。
+- DOM open 与 postcondition polling 统一排除 `[data-recommended]`/`[data-promoted]` ancestors，真实 section 唯一时成功，仅剩推荐/推广时拒绝。
+
+Fix Round 4/5 focused：profile 26/26，profile + Task1/registry/native 68/68；workspace renderer 15/15 + local-board Node 248/248；build、typecheck、node check、diff check 全通过。无网络调用，无 Node3+ 变更。

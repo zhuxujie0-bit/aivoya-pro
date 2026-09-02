@@ -214,7 +214,7 @@ function sectionNodes(main, section) {
 function dateParts(value) {
   const text = compact(value, 200);
   if (!text) return { startDate: null, endDate: null };
-  const parts = text.split(/\s*(?:-|–|—)\s*/u).map((part) => compact(part, 100)).filter(Boolean);
+  const parts = text.split(/\s+-\s+|[–—]/u).map((part) => compact(part, 100)).filter(Boolean);
   const end = parts[1] ?? '';
   const isCurrent = CURRENT_MARKER.test(end);
   const hasRecognizedEnd = END_DATE_PATTERN.test(end);
