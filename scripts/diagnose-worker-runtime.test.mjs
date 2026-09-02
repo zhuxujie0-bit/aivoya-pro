@@ -576,6 +576,17 @@ test('shared-provider-config loads the fixed dotenv path through an injectable n
   const marker = join(fixtureDirectory, 'command-substitution-marker')
   const fixturePath = join(fixtureDirectory, '.env')
   writeFileSync(fixturePath, [
+    'APP_ENV="production"',
+    'PHASE_ONE_ENABLED="true"',
+    'DATABASE_URL="postgresql://app:opaque@db.invalid/aivoya"',
+    'REDIS_URL="redis://redis.invalid/0"',
+    'WEB_ORIGIN="https://web.invalid"',
+    'S3_ENDPOINT="https://storage.invalid"',
+    'S3_PUBLIC_ENDPOINT="https://media.invalid"',
+    'S3_REGION="fixture-region"',
+    'S3_ACCESS_KEY_ID="opaque-access"',
+    'S3_SECRET_ACCESS_KEY="opaque-secret"',
+    'S3_BUCKET="fixture-bucket"',
     'CONTENT_ASSET_REQUIRE_PROVIDER="YES"',
     `OPENAI_API_KEY='$(touch ${marker})'`,
     'PRODUCT_VISION_API_KEY="quoted-vision-key"',
@@ -583,8 +594,28 @@ test('shared-provider-config loads the fixed dotenv path through an injectable n
     'LLM_BASE_URL="https://llm.invalid/v1"',
     'LLM_API_KEY="quoted-llm-key"',
     "LLM_MODEL='gpt-5.6-luna'",
+    'DIGITAL_HUMAN_LLM_PROFILE_VERSION="digital-human-script/en-grounded/2"',
+    'HEYGEN_API_KEY="opaque-heygen"',
+    'HEYGEN_VOICE_ID="voice-id"',
+    'HEYGEN_AVATAR_IMAGE_URL="https://media.invalid/avatar.png"',
+    'HEYGEN_CDN_HOST_ALLOWLIST="cdn.invalid"',
+    'AIVO_API_BASE_URL="https://aivo.invalid"',
+    'AIVO_SERVICE_TOKEN="opaque-aivo"',
+    'AIVO_PUBLIC_MEDIA_INPUT_HOSTS="media.invalid"',
+    'AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS="cdn.invalid"',
   ].join('\n'))
   const providerEnvNames = [
+    'APP_ENV',
+    'PHASE_ONE_ENABLED',
+    'DATABASE_URL',
+    'REDIS_URL',
+    'WEB_ORIGIN',
+    'S3_ENDPOINT',
+    'S3_PUBLIC_ENDPOINT',
+    'S3_REGION',
+    'S3_ACCESS_KEY_ID',
+    'S3_SECRET_ACCESS_KEY',
+    'S3_BUCKET',
     'CONTENT_ASSET_REQUIRE_PROVIDER',
     'OPENAI_API_KEY',
     'PRODUCT_VISION_API_KEY',
@@ -592,6 +623,15 @@ test('shared-provider-config loads the fixed dotenv path through an injectable n
     'LLM_BASE_URL',
     'LLM_API_KEY',
     'LLM_MODEL',
+    'DIGITAL_HUMAN_LLM_PROFILE_VERSION',
+    'HEYGEN_API_KEY',
+    'HEYGEN_VOICE_ID',
+    'HEYGEN_AVATAR_IMAGE_URL',
+    'HEYGEN_CDN_HOST_ALLOWLIST',
+    'AIVO_API_BASE_URL',
+    'AIVO_SERVICE_TOKEN',
+    'AIVO_PUBLIC_MEDIA_INPUT_HOSTS',
+    'AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS',
   ]
   const originalProcessEnv = Object.fromEntries(
     providerEnvNames.map((name) => [name, process.env[name]]),
@@ -618,6 +658,11 @@ test('shared-provider-config loads the fixed dotenv path through an injectable n
   assert.equal(loadedPath, '/opt/aivoya/shared/.env')
   assert.deepEqual(diagnosis, {
     source: 'shared-provider-config',
+    appEnvProduction: true,
+    phaseOneEnabled: true,
+    coreRuntimeConfigured: true,
+    storageConfigured: true,
+    storagePublicEndpointConfigured: true,
     contentAssetRequireProvider: true,
     openAiKeyConfigured: true,
     productVisionKeyConfigured: true,
@@ -625,6 +670,8 @@ test('shared-provider-config loads the fixed dotenv path through an injectable n
     llmBaseUrlConfigured: true,
     llmKeyConfigured: true,
     llmModelIsLuna: true,
+    digitalHumanConfigured: true,
+    aivoMediaConfigured: true,
   })
   assert.equal(env.OPENAI_API_KEY, `$(touch ${marker})`)
   assert.equal(env.PRODUCT_VISION_API_KEY, 'quoted-vision-key')
@@ -632,6 +679,54 @@ test('shared-provider-config loads the fixed dotenv path through an injectable n
   assert.equal(env.LLM_API_KEY, 'quoted-llm-key')
   assert.equal(env.LLM_MODEL, 'gpt-5.6-luna')
   assert.equal(existsSync(marker), false)
+})
+
+test('shared provider readiness fails each production group closed without exposing source values', () => {
+  const diagnosis = buildSharedProviderConfigDiagnosis({
+    env: {},
+    loadEnvFile(_path, targetEnv) {
+      Object.assign(targetEnv, {
+        APP_ENV: 'development',
+        PHASE_ONE_ENABLED: 'false',
+        DATABASE_URL: 'postgresql://app:private@db.private.invalid/aivoya',
+        REDIS_URL: ' ',
+        WEB_ORIGIN: '',
+        S3_ENDPOINT: 'https://storage.private.invalid',
+        S3_REGION: 'private-region',
+        S3_ACCESS_KEY_ID: 'private-access',
+        S3_SECRET_ACCESS_KEY: '',
+        S3_BUCKET: 'private-bucket',
+        DIGITAL_HUMAN_LLM_PROFILE_VERSION: 'private-profile',
+        HEYGEN_API_KEY: 'private-heygen',
+        HEYGEN_VOICE_ID: 'private-voice',
+        HEYGEN_AVATAR_IMAGE_URL: ' ',
+        HEYGEN_CDN_HOST_ALLOWLIST: 'private-cdn.invalid',
+        AIVO_API_BASE_URL: 'https://aivo.private.invalid',
+        AIVO_SERVICE_TOKEN: 'private-aivo-token',
+        AIVO_PUBLIC_MEDIA_INPUT_HOSTS: '',
+        AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: 'private-output.invalid',
+      })
+    },
+  })
+
+  assert.deepEqual(diagnosis, {
+    source: 'shared-provider-config',
+    appEnvProduction: false,
+    phaseOneEnabled: false,
+    coreRuntimeConfigured: false,
+    storageConfigured: false,
+    storagePublicEndpointConfigured: false,
+    contentAssetRequireProvider: false,
+    openAiKeyConfigured: false,
+    productVisionKeyConfigured: false,
+    productVisionModelConfigured: false,
+    llmBaseUrlConfigured: false,
+    llmKeyConfigured: false,
+    llmModelIsLuna: false,
+    digitalHumanConfigured: false,
+    aivoMediaConfigured: false,
+  })
+  assert.doesNotMatch(JSON.stringify(diagnosis), /private|token|secret|voice|bucket|region/u)
 })
 
 test('shared-provider-config CLI fails closed on a missing fixed dotenv file without exposing errors or values', () => {
