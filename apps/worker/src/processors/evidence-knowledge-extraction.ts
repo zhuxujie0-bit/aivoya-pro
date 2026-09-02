@@ -9,6 +9,8 @@ import type {
 } from '@aivoya/database'
 import type { LlmProvider, ProviderExecutionContext } from '@aivoya/provider-sdk'
 
+import { randomUUID } from 'node:crypto'
+
 import type { ProductEvidenceBlock } from './product-evidence.processor.js'
 
 const KNOWLEDGE_DIMENSIONS = Object.freeze([
@@ -133,7 +135,9 @@ export async function extractKnowledgeFromEvidence(
           role: 'system',
           content: [
             'Extract only product knowledge grounded in currentEvidenceSegments.',
-            'Cite every entry with one or more current segment IDs.',
+            'dimension MUST be exactly one of: FACTS, ADVANTAGES, BENEFITS, ROLES, SCENARIOS, LIMITS, CREDIBILITY (uppercase English enum, never any other value).',
+            'title and body are written in Chinese for the end user.',
+            'Cite every entry with one or more current segment IDs as evidence.',
             'Do not infer values that are not present in the supplied evidence.',
           ].join(' '),
         },
@@ -157,7 +161,10 @@ export async function extractKnowledgeFromEvidence(
     const transactionContext = {
       tenantId: input.tenantId,
       actorId: input.actorId,
-      requestId: input.requestId,
+      // 审计与租户事务要求 requestId 为 UUID；调用方传来的 jobId 若非 UUID 则退化为随机 UUID。
+      requestId: /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(input.requestId)
+        ? input.requestId
+        : randomUUID(),
     } satisfies TenantTransactionContext
     const committed = await deps.runTransaction(transactionContext, (tx) => deps.committer.commitExtraction(
       tx,
@@ -231,21 +238,30 @@ function groundedEntries(
   modelEntries: readonly ModelEntry[],
   byId: ReadonlyMap<string, EvidenceKnowledgeExtractionInput['blocks'][number]>,
 ): readonly ExtractionKnowledgeInput[] {
-  return modelEntries.map((entry) => ({
-    dimension: entry.dimension,
-    title: entry.title,
-    body: entry.body,
-    confidence: entry.confidence,
-    evidence: entry.evidence.map(({ segmentId, confidence }) => {
+  // 模型偶尔会幻写引用 ID：无效引用剔除；一个条目至少要留下一条真实引用才可入库，
+  // 否则整条丢弃（宁缺毋假）。全部条目都无有效引用时按无产出处理。
+  const entries: ExtractionKnowledgeInput[] = []
+  for (const entry of modelEntries) {
+    const evidence = entry.evidence.flatMap(({ segmentId, confidence }) => {
       const block = byId.get(segmentId)
-      if (!block) throw new KnowledgeExtractionError('KNOWLEDGE_EXTRACTION_EVIDENCE_NOT_FOUND')
-      return {
+      if (!block) return []
+      return [{
         locator: knowledgeLocator(block.locator),
         excerpt: block.text.slice(0, 500),
         confidence,
-      }
-    }),
-  }))
+      }]
+    })
+    if (evidence.length === 0) continue
+    entries.push({
+      dimension: entry.dimension,
+      title: entry.title,
+      body: entry.body,
+      confidence: entry.confidence,
+      evidence,
+    })
+  }
+  if (entries.length === 0) throw new KnowledgeExtractionError('KNOWLEDGE_EXTRACTION_EVIDENCE_NOT_FOUND')
+  return entries
 }
 
 type EvidenceBlockLocator = ProductEvidenceBlock['locator']
