@@ -203,7 +203,7 @@ export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
     setQueue((q) => q.map((it) => (it.id === id ? { ...it, ...patch } : it)))
   }
 
-  const pollJob = (localId: string, jobId: string, fileName: string) => {
+  const pollJob = (localId: string, jobId: string, fileName: string, productId: string) => {
     const tick = async () => {
       let data: ProductJob
       try {
@@ -219,7 +219,7 @@ export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
         ...(data.errorCode ? { error: data.errorCode } : {}),
       })
       if (status === 'SUCCEEDED' && data.type === 'product.prepare-evidence.v2' && data.result) {
-        patchItem(localId, { evidence: productEvidenceFromJob(data, fileName) })
+        patchItem(localId, { evidence: productEvidenceFromJob(data, fileName, { productId, jobId }) })
         toast.success('析微硬证据已落盘', {
           description: JOB_STATUS_LABELS[status],
         })
@@ -254,7 +254,7 @@ export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
         window.dispatchEvent(new CustomEvent('aivoya:product-created', {
           detail: { productId: product.id },
         }))
-        pollJob(localId, accepted.jobId, file.name)
+        pollJob(localId, accepted.jobId, file.name, product.id)
       } catch (error) {
         patchItem(localId, { status: 'DEAD', progress: 0, error: error instanceof Error ? error.message : '上传失败' })
         toast.error('上传失败', { description: error instanceof Error ? error.message : `${file.name} 无法上传` })

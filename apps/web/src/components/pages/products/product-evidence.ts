@@ -46,6 +46,7 @@ export interface ProductEvidenceBlock {
   machineObservation?: ProductEvidenceObservation
   source: ProductEvidenceSource
   qualityFlags: readonly string[]
+  previewUrl?: string
 }
 
 export interface ProductEvidenceViewModel {
@@ -58,6 +59,11 @@ export interface ProductEvidenceViewModel {
 type ProductEvidenceJob = Readonly<{
   type: string
   result: unknown
+}>
+
+export type ProductEvidencePreviewContext = Readonly<{
+  productId: string
+  jobId: string
 }>
 
 export interface ProductEvidenceOutcomeCopy {
@@ -111,13 +117,22 @@ export const PRODUCT_EVIDENCE_TYPE_LABEL: Readonly<Record<ProductEvidenceType, s
 export function productEvidenceFromJob(
   job: ProductEvidenceJob,
   fileName?: string,
+  previewContext?: ProductEvidencePreviewContext,
 ): ProductEvidenceViewModel {
   const result = recordOrNull(job.result)
   const outcome = isProductEvidenceOutcome(result?.businessOutcome)
     ? result.businessOutcome
     : 'UNUSABLE'
   const rawBlocks = Array.isArray(result?.blocks) ? result.blocks : []
-  const blocks = rawBlocks.flatMap((value) => mapEvidenceBlock(value, fileName))
+  const previewUrls = new Set<string>()
+  const blocks = rawBlocks.flatMap((value) => mapEvidenceBlock(value, fileName, previewContext)).map((block) => {
+    if (!block.previewUrl || previewUrls.has(block.previewUrl)) {
+      if (!block.previewUrl) return block
+      return { ...block, previewUrl: undefined }
+    }
+    previewUrls.add(block.previewUrl)
+    return block
+  })
   const qualityFlags = blocks.flatMap(({ qualityFlags: flags }) => flags)
   return {
     outcome,
@@ -127,13 +142,18 @@ export function productEvidenceFromJob(
   }
 }
 
-function mapEvidenceBlock(value: unknown, fileName?: string): ProductEvidenceBlock[] {
+function mapEvidenceBlock(
+  value: unknown,
+  fileName?: string,
+  previewContext?: ProductEvidencePreviewContext,
+): ProductEvidenceBlock[] {
   const block = recordOrNull(value)
   if (!block || typeof block.sourceBlockId !== 'string' || typeof block.text !== 'string') return []
   const evidenceType = blockCategoryToType(block.category)
   if (evidenceType === undefined) return []
   const source = sourceFromLocator(block.locator, fileName ?? '来源文件')
   const qualityFlags = block.quality === 'PARTIAL' ? ['PARTIAL_EXTRACTION'] : []
+  const previewUrl = previewUrlForBlock(block.category, block.method, previewContext)
   if (evidenceType === 'OCR' || evidenceType === 'VISION') {
     return [{
       id: block.sourceBlockId,
@@ -141,6 +161,7 @@ function mapEvidenceBlock(value: unknown, fileName?: string): ProductEvidenceBlo
       machineObservation: { state: 'KNOWN', text: block.text },
       source,
       qualityFlags,
+      ...(previewUrl === undefined ? {} : { previewUrl }),
     }]
   }
   return [{
@@ -149,7 +170,20 @@ function mapEvidenceBlock(value: unknown, fileName?: string): ProductEvidenceBlo
     originalText: block.text,
     source,
     qualityFlags,
+    ...(previewUrl === undefined ? {} : { previewUrl }),
   }]
+}
+
+function previewUrlForBlock(
+  category: unknown,
+  method: unknown,
+  context: ProductEvidencePreviewContext | undefined,
+): string | undefined {
+  if (!context || !['ASSET_REFERENCE', 'OCR_TRANSCRIPT', 'MACHINE_VISUAL_OBSERVATION'].includes(String(category))) return undefined
+  if (typeof method !== 'string') return undefined
+  const assetSha256 = /(?:^|;)assetSha256=([a-f0-9]{64})(?:;|$)/u.exec(method)?.[1]
+  if (!assetSha256) return undefined
+  return `/api/v1/products/${encodeURIComponent(context.productId)}/parse-jobs/${encodeURIComponent(context.jobId)}/evidence-assets/${assetSha256}/content`
 }
 
 function blockCategoryToType(category: unknown): ProductEvidenceType | undefined {

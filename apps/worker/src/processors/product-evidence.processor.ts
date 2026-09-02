@@ -13,17 +13,33 @@ import {
   type Prisma,
   type TenantTransactionContext,
 } from '@aivoya/database'
-import type { ObjectStorageProvider } from '@aivoya/provider-sdk'
+import {
+  ensureProductEvidenceAsset,
+  type ObjectStorageProvider,
+  type ProductEvidenceAssetInput,
+  type ProductEvidenceAssetRef,
+  type ProviderExecutionContext,
+} from '@aivoya/provider-sdk'
 
 import type {
   ExtractedDocument,
   ExtractedSegment,
+  ExtractionLimits,
   SourceLocator,
 } from '../extractors/extractor.types.js'
-import { DocumentExtractionError } from '../extractors/extractor.types.js'
+import { DEFAULT_EXTRACTION_LIMITS, DocumentExtractionError } from '../extractors/extractor.types.js'
 import { DocumentExtractorRegistry } from '../extractors/extractor-registry.js'
+import {
+  extractMultimodalAssets,
+  type MultimodalAssetCandidate,
+  type MultimodalAssetLocator,
+} from '../extractors/multimodal-assets.js'
 import { JobExecutionError } from './job-errors.js'
 import type { ProcessorContext } from './job-processor.js'
+import type {
+  ProductEvidenceVisionReaderPort,
+  ProductEvidenceVisionReadResult,
+} from './product-evidence-vision-provider.js'
 
 const HARD_EVIDENCE_SCHEMA_VERSION = 'product-hard-evidence/1' as const
 const NATIVE_METHOD = 'native-extractor' as const
@@ -46,7 +62,7 @@ export type ProductEvidenceBlock = Readonly<{
   sourceFileSha256: string
   profile: ProductEvidenceProfile
   profileVersion: string
-  locator: SourceLocator
+  locator: EvidenceLocator
   method: string
   quality: ProductEvidenceBlockQuality
   text: string
@@ -76,15 +92,25 @@ export type BuildHardProductEvidenceInput = Readonly<{
   profiles: readonly ProductEvidenceProfile[]
   profileVersions?: Readonly<Partial<Record<ProductEvidenceProfile, string>>>
   failedProfiles?: readonly ProductEvidenceProfile[]
+  needsReview?: boolean
   supplementalSegments?: readonly ProductEvidenceSupplementalSegment[]
+  assetReferences?: readonly ProductEvidenceAssetReference[]
 }>
+
+type EvidenceLocator = SourceLocator | MultimodalAssetLocator
 
 export type ProductEvidenceSupplementalSegment = Readonly<{
   profile: 'OCR' | 'VISION'
   text: string
-  locator: SourceLocator
+  locator: EvidenceLocator
   method: string
   quality: ProductEvidenceBlockQuality
+}>
+
+export type ProductEvidenceAssetReference = Readonly<{
+  assetSha256: string
+  locator: EvidenceLocator
+  method: string
 }>
 
 /**
@@ -102,8 +128,16 @@ export function buildHardProductEvidence(input: BuildHardProductEvidenceInput): 
   })
   const supplementalBlocks = (input.supplementalSegments ?? []).map((segment) =>
     mapSupplementalSegment(segment, input.sourceFileSha256, profileVersions))
-  const allBlocks = [...blocks, ...supplementalBlocks]
-  const businessOutcome = baselineOutcome(input.document.mimeType, profiles, allBlocks, failedProfiles)
+  const assetReferenceBlocks = (input.assetReferences ?? []).map((reference) =>
+    mapAssetReference(reference, input.sourceFileSha256, profileVersions))
+  const allBlocks = [...blocks, ...assetReferenceBlocks, ...supplementalBlocks]
+  const businessOutcome = baselineOutcome(
+    input.document.mimeType,
+    profiles,
+    allBlocks,
+    failedProfiles,
+    input.needsReview ?? false,
+  )
   const withoutFingerprint = {
     schemaVersion: HARD_EVIDENCE_SCHEMA_VERSION,
     tenantId: input.tenantId,
@@ -165,6 +199,10 @@ export type ProductEvidenceProcessorDependencies = Readonly<{
   storage: ObjectStorageProvider
   extractors: EvidenceExtractor
   evidenceStore: ProductEvidenceResultStore
+  assetExtractor?: EvidenceAssetExtractor
+  assetStore?: ProductEvidenceAssetWriter
+  assetLimits?: ExtractionLimits
+  visionReader?: Pick<ProductEvidenceVisionReaderPort, 'read'>
   runTransaction?: EvidenceTransactionRunner
 }>
 
@@ -174,17 +212,37 @@ export type ProductEvidenceProcessorResult = Readonly<{
   evidence: HardProductEvidence
 }>
 
-/** Worker processor for the deterministic upload baseline. It never calls an LLM or paid provider. */
+type EvidenceAssetExtractor = (
+  mimeType: string,
+  bytes: Uint8Array,
+  limits: ExtractionLimits,
+  signal: AbortSignal,
+) => Promise<readonly MultimodalAssetCandidate[]>
+
+type ProductEvidenceAssetWriter = (
+  input: ProductEvidenceAssetInput,
+  context: ProviderExecutionContext,
+) => Promise<ProductEvidenceAssetRef>
+
+/** Worker processor for deterministic hard evidence plus the explicitly allowlisted visual stage. */
 export class ProductEvidenceProcessor {
   private readonly storage: ObjectStorageProvider
   private readonly extractors: EvidenceExtractor
   private readonly evidenceStore: ProductEvidenceResultStore
+  private readonly assetExtractor: EvidenceAssetExtractor
+  private readonly assetStore: ProductEvidenceAssetWriter | undefined
+  private readonly assetLimits: ExtractionLimits
+  private readonly visionReader: Pick<ProductEvidenceVisionReaderPort, 'read'> | undefined
   private readonly runTransaction: EvidenceTransactionRunner
 
   constructor(dependencies: ProductEvidenceProcessorDependencies) {
     this.storage = dependencies.storage
     this.extractors = dependencies.extractors
     this.evidenceStore = dependencies.evidenceStore
+    this.assetExtractor = dependencies.assetExtractor ?? extractMultimodalAssets
+    this.assetStore = dependencies.assetStore ?? defaultAssetStore(dependencies.storage)
+    this.assetLimits = dependencies.assetLimits ?? DEFAULT_EXTRACTION_LIMITS
+    this.visionReader = dependencies.visionReader
     this.runTransaction = dependencies.runTransaction ?? withTenantTransaction
   }
 
@@ -210,6 +268,7 @@ export class ProductEvidenceProcessor {
     context.signal.throwIfAborted()
     await context.reportProgress(5)
     let document: ExtractedDocument
+    let objectBytes: Uint8Array | undefined
     let failedProfiles: readonly ProductEvidenceProfile[] = []
     try {
       const stream = await this.storage.getObject({ key: source.productFile.objectKey }, {
@@ -217,15 +276,80 @@ export class ProductEvidenceProcessor {
         requestId: context.jobId,
         signal: context.signal,
       })
+      objectBytes = await readBoundedObject(stream, this.assetLimits.maxInputBytes, context.signal)
       await context.reportProgress(25)
       document = await this.extractors.extract({
         verifiedMimeType: source.productFile.mimeType,
-        stream,
+        stream: streamFromBytes(objectBytes),
       }, context.signal)
     } catch (caught) {
       if (!(caught instanceof DocumentExtractionError)) throw caught
       document = { mimeType: source.productFile.mimeType, segments: [] }
       failedProfiles = input.profiles.filter((profile) => isBaselineProfile(profile))
+    }
+
+    context.signal.throwIfAborted()
+    const supplementalSegments: ProductEvidenceSupplementalSegment[] = []
+    const assetReferences: ProductEvidenceAssetReference[] = []
+    let multimodalNeedsReview = false
+    if (objectBytes !== undefined && supportsMultimodalAssets(source.productFile.mimeType)
+      && (input.profiles.includes('OCR') || input.profiles.includes('VISION'))) {
+      let candidates: readonly MultimodalAssetCandidate[] = []
+      try {
+        candidates = await this.assetExtractor(
+          source.productFile.mimeType,
+          objectBytes,
+          this.assetLimits,
+          context.signal,
+        )
+      } catch (caught) {
+        context.signal.throwIfAborted()
+        if (!(caught instanceof DocumentExtractionError)) throw caught
+        multimodalNeedsReview = true
+      }
+      for (const candidate of candidates) {
+        context.signal.throwIfAborted()
+        if (this.assetStore) {
+          try {
+            await this.assetStore({
+              tenantId: source.tenantId,
+              parseJobId: source.id,
+              assetSha256: candidate.sha256,
+              bytes: candidate.bytes,
+              contentType: candidate.mimeType,
+            }, {
+              tenantId: context.tenantId,
+              requestId: context.jobId,
+              signal: context.signal,
+            })
+            assetReferences.push({
+              assetSha256: candidate.sha256,
+              locator: candidate.locator,
+              method: `derived-asset;assetSha256=${candidate.sha256}`,
+            })
+          } catch {
+            context.signal.throwIfAborted()
+            multimodalNeedsReview = true
+          }
+        }
+        if (!this.visionReader) {
+          multimodalNeedsReview = true
+          continue
+        }
+        try {
+          const read = await this.visionReader.read({
+            images: [{ mimeType: candidate.mimeType, bytes: candidate.bytes }],
+            // WHOLE_FILE is a valid extractor locator but the provider port predates that
+            // locator. It is still passed through unchanged at runtime and retained below.
+            sourceLocator: candidate.locator as SourceLocator,
+            signal: context.signal,
+          })
+          supplementalSegments.push(...visionSegments(candidate, read, input.profiles))
+        } catch {
+          context.signal.throwIfAborted()
+          multimodalNeedsReview = true
+        }
+      }
     }
 
     context.signal.throwIfAborted()
@@ -246,6 +370,9 @@ export class ProductEvidenceProcessor {
         VISION: input.modelVersion,
       },
       failedProfiles,
+      needsReview: multimodalNeedsReview,
+      supplementalSegments,
+      assetReferences,
     })
     const payload = publicResult(evidence)
     const snapshot: EvidenceResultSnapshot = { ...evidence, blockCount: evidence.blocks.length }
@@ -339,6 +466,82 @@ function mapSupplementalSegment(
   }
 }
 
+function mapAssetReference(
+  reference: ProductEvidenceAssetReference,
+  sourceFileSha256: string,
+  profileVersions: Readonly<Partial<Record<ProductEvidenceProfile, string>>>,
+): ProductEvidenceBlock {
+  const profile: ProductEvidenceProfile = 'METADATA'
+  const profileVersion = profileVersions[profile] ?? `${profile.toLowerCase()}/1`
+  const identity = {
+    sourceFileSha256,
+    profile,
+    profileVersion,
+    locator: reference.locator,
+    method: reference.method,
+    quality: 'EXACT' as const,
+    text: '图片资产',
+  }
+  return {
+    sourceBlockId: `${SOURCE_BLOCK_PREFIX}${sha256(canonicalJson(identity))}`,
+    category: 'ASSET_REFERENCE',
+    sourceFileSha256,
+    profile,
+    profileVersion,
+    locator: reference.locator,
+    method: reference.method,
+    quality: 'EXACT',
+    text: '图片资产',
+  }
+}
+
+function visionSegments(
+  candidate: MultimodalAssetCandidate,
+  read: ProductEvidenceVisionReadResult,
+  profiles: readonly ProductEvidenceProfile[],
+): readonly ProductEvidenceSupplementalSegment[] {
+  const segments: ProductEvidenceSupplementalSegment[] = []
+  if (profiles.includes('OCR') && read.ocrText.trim()) {
+    segments.push({
+      profile: 'OCR', text: read.ocrText, locator: candidate.locator,
+      method: visionMethod(candidate, read, 'ocrText'), quality: 'EXACT',
+    })
+  }
+  if (!profiles.includes('VISION')) return segments
+  const visualFields: readonly [
+    keyof Pick<ProductEvidenceVisionReadResult, 'visualObservations' | 'layoutRelations' | 'visualAnchors' | 'unknowns'>,
+    ProductEvidenceBlockQuality,
+  ][] = [
+    ['visualObservations', 'EXACT'],
+    ['layoutRelations', 'EXACT'],
+    ['visualAnchors', 'EXACT'],
+    ['unknowns', 'PARTIAL'],
+  ]
+  for (const [field, quality] of visualFields) {
+    for (const text of read[field]) {
+      if (!text.trim()) continue
+      segments.push({
+        profile: 'VISION', text, locator: candidate.locator,
+        method: visionMethod(candidate, read, field), quality,
+      })
+    }
+  }
+  return segments
+}
+
+function visionMethod(
+  candidate: MultimodalAssetCandidate,
+  read: ProductEvidenceVisionReadResult,
+  field: string,
+): string {
+  return `vision:${read.provider}/${read.model};durationMs=${read.durationMs};assetSha256=${candidate.sha256};field=${field}`
+}
+
+function defaultAssetStore(storage: ObjectStorageProvider): ProductEvidenceAssetWriter | undefined {
+  if (typeof storage.headObject !== 'function' || typeof storage.putObject !== 'function') return undefined
+  return (input, context) => ensureProductEvidenceAsset(storage, input, context)
+}
+
 function categoryForProfile(profile: ProductEvidenceProfile): ProductEvidenceBlockCategory {
   if (profile === 'METADATA') return 'ASSET_REFERENCE'
   if (profile === 'TABLE') return 'EXTRACTED_TABLE'
@@ -350,7 +553,9 @@ function baselineOutcome(
   profiles: readonly ProductEvidenceProfile[],
   blocks: readonly ProductEvidenceBlock[],
   failedProfiles: ReadonlySet<ProductEvidenceProfile>,
+  needsReview = false,
 ): ProductEvidenceBusinessOutcome {
+  if (needsReview) return 'NEEDS_REVIEW'
   if (failedProfiles.size > 0) return blocks.length > 0 ? 'PARTIAL' : 'UNUSABLE'
   if (blocks.length === 0) {
     if (mimeType.startsWith('image/') && needsTextOrTable(profiles)) return 'NEEDS_VISION'
@@ -358,7 +563,11 @@ function baselineOutcome(
     if (mimeType === 'application/pdf' && needsTextOrTable(profiles)) return 'NEEDS_OCR'
     return 'UNUSABLE'
   }
-  if (mimeType.startsWith('image/') && needsTextOrTable(profiles)) return 'NEEDS_VISION'
+  if (
+    mimeType.startsWith('image/')
+    && needsTextOrTable(profiles)
+    && !blocks.some((block) => block.profile === 'OCR' || block.profile === 'VISION')
+  ) return 'NEEDS_VISION'
   if (mimeType.startsWith('video/') && needsTextOrTable(profiles)) return 'NEEDS_VISION'
   return 'COMPLETE'
 }
@@ -412,6 +621,60 @@ function readPersistedEvidence(
     payload,
     evidence: value as unknown as HardProductEvidence,
   }
+}
+
+async function readBoundedObject(
+  stream: ReadableStream<Uint8Array>,
+  maximum: number,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let length = 0
+  const abort = () => { void reader.cancel(signal.reason) }
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    while (true) {
+      signal.throwIfAborted()
+      const result = await reader.read()
+      signal.throwIfAborted()
+      if (result.done) break
+      length += result.value.byteLength
+      if (length > maximum) {
+        await reader.cancel('INPUT_TOO_LARGE')
+        throw new DocumentExtractionError('INPUT_TOO_LARGE')
+      }
+      chunks.push(result.value)
+    }
+  } finally {
+    signal.removeEventListener('abort', abort)
+    reader.releaseLock()
+  }
+  const output = new Uint8Array(length)
+  let offset = 0
+  for (const chunk of chunks) {
+    output.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return output
+}
+
+function streamFromBytes(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes)
+      controller.close()
+    },
+  })
+}
+
+function supportsMultimodalAssets(mimeType: string): boolean {
+  const normalized = mimeType.toLowerCase().split(';', 1)[0]!.trim()
+  return normalized.startsWith('image/')
+    || normalized === 'application/pdf'
+    || normalized === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    || normalized === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    || normalized === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 }
 
 function validateSource(source: EvidenceSource | null, context: ProcessorContext): asserts source is EvidenceSource {

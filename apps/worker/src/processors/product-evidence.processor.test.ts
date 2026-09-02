@@ -257,4 +257,211 @@ describe('ProductEvidenceProcessor', () => {
     expect(extractors.extract).not.toHaveBeenCalled()
     expect(evidenceStore.recordEvidenceResult).not.toHaveBeenCalled()
   })
+
+  it('reads each visual candidate and maps OCR and visual observations with provider metadata', async () => {
+    const source = {
+      id: PARSE_JOB_ID, tenantId: TENANT_ID, productId: PRODUCT_ID, productFileId: FILE_ID,
+      backgroundJobId: JOB_ID, requestedById: ACTOR_ID, resultSnapshot: null,
+      productFile: { id: FILE_ID, productId: PRODUCT_ID, objectKey: 'file', mimeType: 'image/png', sha256: SOURCE_SHA },
+    }
+    const firstBytes = Uint8Array.of(1, 2, 3)
+    const secondBytes = Uint8Array.of(4, 5, 6)
+    const storage = {
+      getObject: vi.fn(async () => new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(Uint8Array.of(9, 8, 7)); controller.close() },
+      })),
+    }
+    const extractors = {
+      extract: vi.fn(async () => ({
+        mimeType: 'image/png',
+        segments: [{ id: 'segment-000001', text: 'Image metadata', locator: { type: 'METADATA', mediaType: 'IMAGE' } }],
+      })),
+    }
+    const assetExtractor = vi.fn(async () => [
+      { bytes: firstBytes, mimeType: 'image/png' as const, sha256: 'b'.repeat(64), locator: { type: 'WHOLE_FILE' as const }, width: 10, height: 10 },
+      { bytes: secondBytes, mimeType: 'image/png' as const, sha256: 'c'.repeat(64), locator: { type: 'PAGE' as const, pageNumber: 2 }, width: 20, height: 20 },
+    ])
+    const visionReader = {
+      read: vi.fn()
+        .mockResolvedValueOnce({
+          ocrText: '第一张铭牌', visualObservations: ['金属外壳'],
+          layoutRelations: ['铭牌位于右侧'], visualAnchors: ['右侧铭牌'], unknowns: ['无法确认内部结构'],
+          provider: 'dashscope' as const, model: 'qwen3.7-flash' as const, durationMs: 12,
+        })
+        .mockResolvedValueOnce({
+          ocrText: '第二张铭牌', visualObservations: ['黑色旋钮'],
+          layoutRelations: [], visualAnchors: ['顶部旋钮'], unknowns: [],
+          provider: 'openai' as const, model: 'gpt-5.6-luna' as const, durationMs: 34,
+        }),
+    }
+    const evidenceStore: ProductEvidenceResultStore = { recordEvidenceResult: vi.fn(async () => undefined) }
+    const processor = new ProductEvidenceProcessor({
+      storage: storage as never,
+      extractors,
+      evidenceStore,
+      assetExtractor,
+      visionReader,
+      runTransaction: async (_context, callback) => callback({
+        parseJob: { findUnique: vi.fn(async () => source) },
+      } as never),
+    })
+
+    const result = await processor.execute({
+      parseJobId: PARSE_JOB_ID, profiles: ['METADATA', 'OCR', 'TABLE', 'TEXT', 'VISION'], parserVersion: 'parser/1',
+      preprocessVersion: 'preprocess/1', modelVersion: 'model/1', promptVersion: 'prompt/1',
+    }, {
+      tenantId: TENANT_ID, jobId: JOB_ID, generation: 0, attemptNumber: 1, maxAttempts: 3,
+      signal: new AbortController().signal, reportProgress: vi.fn(async () => undefined),
+    })
+
+    expect(assetExtractor).toHaveBeenCalledOnce()
+    expect(visionReader.read).toHaveBeenCalledTimes(2)
+    expect(visionReader.read.mock.calls.map(([input]) => input.images[0]?.bytes)).toEqual([firstBytes, secondBytes])
+    expect(result.evidence.businessOutcome).toBe('COMPLETE')
+    expect(result.evidence.blocks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category: 'OCR_TRANSCRIPT', text: '第一张铭牌', locator: { type: 'WHOLE_FILE' } }),
+      expect.objectContaining({ category: 'MACHINE_VISUAL_OBSERVATION', text: '金属外壳', locator: { type: 'WHOLE_FILE' } }),
+      expect.objectContaining({ category: 'MACHINE_VISUAL_OBSERVATION', text: '铭牌位于右侧', locator: { type: 'WHOLE_FILE' } }),
+      expect.objectContaining({ category: 'MACHINE_VISUAL_OBSERVATION', text: '右侧铭牌', locator: { type: 'WHOLE_FILE' } }),
+      expect.objectContaining({ category: 'MACHINE_VISUAL_OBSERVATION', text: '无法确认内部结构', locator: { type: 'WHOLE_FILE' } }),
+      expect.objectContaining({ category: 'OCR_TRANSCRIPT', text: '第二张铭牌', locator: { type: 'PAGE', pageNumber: 2 } }),
+    ]))
+    expect(evidenceStore.recordEvidenceResult).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      resultSnapshot: expect.objectContaining({
+        blocks: expect.arrayContaining([
+          expect.objectContaining({ method: expect.stringContaining('vision:dashscope/qwen3.7-flash;durationMs=12;') }),
+          expect.objectContaining({ method: expect.stringContaining('vision:openai/gpt-5.6-luna;durationMs=34;') }),
+        ]),
+      }),
+    }))
+    const snapshot = evidenceStore.recordEvidenceResult.mock.calls[0]?.[1]?.resultSnapshot as Record<string, unknown>
+    expect(JSON.stringify(snapshot)).not.toContain('confidence')
+    expect(JSON.stringify(snapshot)).not.toContain('apiKey')
+  })
+
+  it('continues visual candidates but marks the evidence for review when one read fails', async () => {
+    const source = {
+      id: PARSE_JOB_ID, tenantId: TENANT_ID, productId: PRODUCT_ID, productFileId: FILE_ID,
+      backgroundJobId: JOB_ID, requestedById: ACTOR_ID, resultSnapshot: null,
+      productFile: { id: FILE_ID, productId: PRODUCT_ID, objectKey: 'file', mimeType: 'image/png', sha256: SOURCE_SHA },
+    }
+    const storage = { getObject: vi.fn(async () => new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(Uint8Array.of(9)); controller.close() },
+    })) }
+    const extractors = { extract: vi.fn(async () => ({
+      mimeType: 'image/png',
+      segments: [{ id: 'segment-000001', text: 'Image metadata', locator: { type: 'METADATA', mediaType: 'IMAGE' } }],
+    })) }
+    const assetExtractor = vi.fn(async () => [
+      { bytes: Uint8Array.of(1), mimeType: 'image/png' as const, sha256: 'b'.repeat(64), locator: { type: 'WHOLE_FILE' as const }, width: 1, height: 1 },
+      { bytes: Uint8Array.of(2), mimeType: 'image/png' as const, sha256: 'c'.repeat(64), locator: { type: 'WHOLE_FILE' as const }, width: 1, height: 1 },
+    ])
+    const visionReader = {
+      read: vi.fn()
+        .mockRejectedValueOnce(new Error('upstream failure'))
+        .mockResolvedValueOnce({
+          ocrText: '可读文字', visualObservations: ['可见部件'], layoutRelations: [], visualAnchors: [], unknowns: [],
+          provider: 'dashscope' as const, model: 'qwen3.7-flash' as const, durationMs: 8,
+        }),
+    }
+    const evidenceStore: ProductEvidenceResultStore = { recordEvidenceResult: vi.fn(async () => undefined) }
+    const processor = new ProductEvidenceProcessor({
+      storage: storage as never, extractors, evidenceStore, assetExtractor, visionReader,
+      runTransaction: async (_context, callback) => callback({ parseJob: { findUnique: vi.fn(async () => source) } } as never),
+    })
+
+    const result = await processor.execute({
+      parseJobId: PARSE_JOB_ID, profiles: ['METADATA', 'OCR', 'TABLE', 'TEXT', 'VISION'], parserVersion: 'parser/1',
+      preprocessVersion: 'preprocess/1', modelVersion: 'model/1', promptVersion: 'prompt/1',
+    }, {
+      tenantId: TENANT_ID, jobId: JOB_ID, generation: 0, attemptNumber: 1, maxAttempts: 3,
+      signal: new AbortController().signal, reportProgress: vi.fn(async () => undefined),
+    })
+
+    expect(visionReader.read).toHaveBeenCalledTimes(2)
+    expect(result.evidence.businessOutcome).toBe('NEEDS_REVIEW')
+    expect(result.evidence.blocks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category: 'OCR_TRANSCRIPT', text: '可读文字' }),
+      expect.objectContaining({ category: 'MACHINE_VISUAL_OBSERVATION', text: '可见部件' }),
+    ]))
+  })
+
+  it('does not invoke a vision reader when asset extraction returns no candidates', async () => {
+    const source = {
+      id: PARSE_JOB_ID, tenantId: TENANT_ID, productId: PRODUCT_ID, productFileId: FILE_ID,
+      backgroundJobId: JOB_ID, requestedById: ACTOR_ID, resultSnapshot: null,
+      productFile: { id: FILE_ID, productId: PRODUCT_ID, objectKey: 'file', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', sha256: SOURCE_SHA },
+    }
+    const storage = { getObject: vi.fn(async () => new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(Uint8Array.of(9)); controller.close() },
+    })) }
+    const extractors = { extract: vi.fn(async () => ({ mimeType: source.productFile.mimeType, segments: [] })) }
+    const assetExtractor = vi.fn(async () => [])
+    const visionReader = { read: vi.fn() }
+    const evidenceStore: ProductEvidenceResultStore = { recordEvidenceResult: vi.fn(async () => undefined) }
+    const processor = new ProductEvidenceProcessor({
+      storage: storage as never, extractors, evidenceStore, assetExtractor, visionReader,
+      runTransaction: async (_context, callback) => callback({ parseJob: { findUnique: vi.fn(async () => source) } } as never),
+    })
+
+    const result = await processor.execute({
+      parseJobId: PARSE_JOB_ID, profiles: ['METADATA', 'OCR', 'TABLE', 'TEXT', 'VISION'], parserVersion: 'parser/1',
+      preprocessVersion: 'preprocess/1', modelVersion: 'model/1', promptVersion: 'prompt/1',
+    }, {
+      tenantId: TENANT_ID, jobId: JOB_ID, generation: 0, attemptNumber: 1, maxAttempts: 3,
+      signal: new AbortController().signal, reportProgress: vi.fn(async () => undefined),
+    })
+
+    expect(visionReader.read).not.toHaveBeenCalled()
+    expect(result.evidence.businessOutcome).toBe('UNUSABLE')
+  })
+
+  it('persists each visual candidate and leaves only its asset SHA in the evidence snapshot', async () => {
+    const source = {
+      id: PARSE_JOB_ID, tenantId: TENANT_ID, productId: PRODUCT_ID, productFileId: FILE_ID,
+      backgroundJobId: JOB_ID, requestedById: ACTOR_ID, resultSnapshot: null,
+      productFile: { id: FILE_ID, productId: PRODUCT_ID, objectKey: 'file', mimeType: 'application/pdf', sha256: SOURCE_SHA },
+    }
+    const candidateSha = 'd'.repeat(64)
+    const candidateBytes = Uint8Array.of(5, 6, 7)
+    const storage = { getObject: vi.fn(async () => new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(Uint8Array.of(9)); controller.close() },
+    })) }
+    const extractors = { extract: vi.fn(async () => ({ mimeType: 'application/pdf', segments: [] })) }
+    const assetExtractor = vi.fn(async () => [{
+      bytes: candidateBytes, mimeType: 'image/jpeg' as const, sha256: candidateSha,
+      locator: { type: 'PAGE' as const, pageNumber: 1 }, width: 20, height: 10,
+    }])
+    const assetStore = vi.fn(async (input: {
+      tenantId: string; parseJobId: string; assetSha256: string; bytes: Uint8Array; contentType: string
+    }) => ({ assetSha256: input.assetSha256, contentType: input.contentType }))
+    const visionReader = { read: vi.fn(async () => ({
+      ocrText: '铭牌', visualObservations: ['黑色外壳'], layoutRelations: [], visualAnchors: [], unknowns: [],
+      provider: 'dashscope' as const, model: 'qwen3.7-flash' as const, durationMs: 2,
+    })) }
+    const evidenceStore: ProductEvidenceResultStore = { recordEvidenceResult: vi.fn(async () => undefined) }
+    const processor = new ProductEvidenceProcessor({
+      storage: storage as never, extractors, evidenceStore, assetExtractor, assetStore, visionReader,
+      runTransaction: async (_context, callback) => callback({ parseJob: { findUnique: vi.fn(async () => source) } } as never),
+    })
+
+    const result = await processor.execute({
+      parseJobId: PARSE_JOB_ID, profiles: ['METADATA', 'OCR', 'TABLE', 'TEXT', 'VISION'], parserVersion: 'parser/1',
+      preprocessVersion: 'preprocess/1', modelVersion: 'model/1', promptVersion: 'prompt/1',
+    }, {
+      tenantId: TENANT_ID, jobId: JOB_ID, generation: 0, attemptNumber: 1, maxAttempts: 3,
+      signal: new AbortController().signal, reportProgress: vi.fn(async () => undefined),
+    })
+
+    expect(assetStore).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: TENANT_ID, parseJobId: PARSE_JOB_ID, assetSha256: candidateSha,
+      bytes: candidateBytes, contentType: 'image/jpeg',
+    }), expect.anything())
+    expect(result.evidence.blocks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ category: 'ASSET_REFERENCE', locator: { type: 'PAGE', pageNumber: 1 }, method: `derived-asset;assetSha256=${candidateSha}` }),
+    ]))
+    const snapshot = evidenceStore.recordEvidenceResult.mock.calls[0]?.[1]?.resultSnapshot
+    expect(JSON.stringify(snapshot)).not.toContain('base64')
+    expect(JSON.stringify(snapshot)).not.toContain('5,6,7')
+  })
 })

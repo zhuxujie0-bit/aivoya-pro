@@ -85,6 +85,7 @@ import { FixedContentAssetProcessor } from './processors/fixed-content-asset.pro
 import { createFindCustomersRuntime } from './processors/find-customers-runtime.js'
 import { ProductParseProcessor } from './processors/product-parse.processor.js'
 import { ProductEvidenceProcessor } from './processors/product-evidence.processor.js'
+import { createProductEvidenceVisionProvider } from './processors/product-evidence-vision-provider.js'
 import { TextGenerationProcessor } from './processors/text-generation.processor.js'
 import { closeJobQueue, createJobQueue } from './queues/job-queue.js'
 import {
@@ -411,10 +412,13 @@ function createProductEvidenceRuntime(config: NodeConfig) {
     maxAgeMs: config.reliability.outboxMaxAgeHours * 60 * 60 * 1_000,
     maxDelayMs: config.reliability.outboxMaxDelayMs,
   })
+  const extractors = new DocumentExtractorRegistry()
   return {
     processor: new ProductEvidenceProcessor({
       storage: new S3ObjectStorageProvider({ client, bucket: storage.bucket }),
-      extractors: new DocumentExtractorRegistry(),
+      extractors,
+      assetLimits: extractors.limits,
+      visionReader: createProductEvidenceVisionProvider(),
       evidenceStore: new ProductJobStore(new JobStore(outbox, new EventStore())),
     }),
     start: async () => undefined,

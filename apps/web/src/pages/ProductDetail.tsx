@@ -237,7 +237,7 @@ function CanonicalProductDetail({
   onBack: () => void
 }) {
   const evidence = job?.type === 'product.prepare-evidence.v2' && job.result
-    ? productEvidenceFromJob(job, fileName)
+    ? productEvidenceFromJob(job, fileName, product ? { productId: product.id, jobId: job.id } : undefined)
     : undefined
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.4 }}>

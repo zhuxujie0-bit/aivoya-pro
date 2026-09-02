@@ -29,13 +29,34 @@ import {
   type TenantTransactionContext,
   withTenantTransaction,
 } from '@aivoya/database'
+import {
+  isProductEvidenceAssetContentType,
+  productEvidenceAssetObjectKey,
+  StorageProviderError,
+  type ObjectStorageProvider,
+} from '@aivoya/provider-sdk'
 
 import type { AuthContext } from '../auth/auth-context.js'
 import { rethrowProductError, ProductHttpError } from './products.errors.js'
+import { OBJECT_STORAGE_PROVIDER } from '../uploads/uploads.service.js'
 
 export const PRODUCTS_NODE_CONFIG = Symbol('PRODUCTS_NODE_CONFIG')
 export const PRODUCT_PARSE_COMMAND_HOOK = Symbol('PRODUCT_PARSE_COMMAND_HOOK')
+export const PRODUCTS_TRANSACTION_RUNNER = Symbol('PRODUCTS_TRANSACTION_RUNNER')
 export type ProductParseCommandHook = Readonly<{ afterQuotaReserve?: () => Promise<void> }>
+type ProductsTransactionRunner = <T>(
+  context: TenantTransactionContext,
+  callback: (tx: Prisma.TransactionClient) => Promise<T>,
+) => Promise<T>
+type EvidenceAssetParseJob = Readonly<{
+  id: string
+  tenantId: string
+  productId: string
+  resultSnapshot: unknown | null
+}>
+
+const ASSET_SHA256_PATTERN = /^[a-f0-9]{64}$/u
+const MAX_EVIDENCE_ASSET_BYTES = 64 * 1024 * 1024
 const PRODUCT_EVIDENCE_PIPELINE_VERSION = 'v2'
 const PRODUCT_EVIDENCE_PARSER_VERSION = 'native-extractor/1'
 const PRODUCT_EVIDENCE_PREPROCESS_VERSION = 'metadata/1'
@@ -74,6 +95,8 @@ export class ProductsService {
     @Inject(QuotaService) private readonly quota: QuotaService,
     @Inject(PRODUCTS_NODE_CONFIG) private readonly config: NodeConfig,
     @Inject(PRODUCT_PARSE_COMMAND_HOOK) private readonly parseHook: ProductParseCommandHook,
+    @Inject(OBJECT_STORAGE_PROVIDER) private readonly storage: ObjectStorageProvider = undefined as never,
+    @Inject(PRODUCTS_TRANSACTION_RUNNER) private readonly runTransaction: ProductsTransactionRunner = withTenantTransaction,
   ) {}
 
   async create(auth: AuthContext, requestId: string, key: string | undefined, body: { name: string; description?: string | undefined }) {
@@ -160,7 +183,10 @@ export class ProductsService {
   ) {
     const request = productEvidenceParseRequestSchema.parse(input)
     const supplementalProfiles = [...request.supplementalProfiles].sort()
-    const profiles = ['TEXT', 'TABLE', 'METADATA', ...supplementalProfiles].sort() as ProductEvidenceProfile[]
+    const automaticProfiles = request.reasonCode === 'INITIAL_UPLOAD' ? ['OCR', 'VISION'] : []
+    const profiles = ['TEXT', 'TABLE', 'METADATA', ...automaticProfiles, ...supplementalProfiles].sort() as ProductEvidenceProfile[]
+    const modelVersion = evidenceRequestVersion(PRODUCT_EVIDENCE_MODEL_VERSION, request.reasonCode)
+    const promptVersion = evidenceRequestVersion(PRODUCT_EVIDENCE_PROMPT_VERSION, request.reasonCode)
     return this.command(auth, requestId, key,
       `POST /api/v1/products/${productId}/files/${productFileId}/parse`,
       'POST', '/api/v1/products/:id/files/:fileId/parse', request,
@@ -172,8 +198,8 @@ export class ProductsService {
           profiles.join(','),
           PRODUCT_EVIDENCE_PARSER_VERSION,
           PRODUCT_EVIDENCE_PREPROCESS_VERSION,
-          PRODUCT_EVIDENCE_MODEL_VERSION,
-          PRODUCT_EVIDENCE_PROMPT_VERSION,
+          modelVersion,
+          promptVersion,
         ].join(':')
         const jobId = stableUuid(`${requestIdentity}:job`)
         const parseJobId = stableUuid(`${requestIdentity}:parse`)
@@ -186,8 +212,8 @@ export class ProductsService {
           profiles,
           parserVersion: PRODUCT_EVIDENCE_PARSER_VERSION,
           preprocessVersion: PRODUCT_EVIDENCE_PREPROCESS_VERSION,
-          modelVersion: PRODUCT_EVIDENCE_MODEL_VERSION,
-          promptVersion: PRODUCT_EVIDENCE_PROMPT_VERSION,
+          modelVersion,
+          promptVersion,
           correlationId: randomUUID(),
           maxAttempts: this.config.reliability.jobAttempts,
         }, async () => {
@@ -221,6 +247,44 @@ export class ProductsService {
           headers: { location: `/api/v1/jobs/${accepted.job.id}` },
         }
       })
+  }
+
+  async getEvidenceAsset(
+    auth: AuthContext,
+    requestId: string,
+    productId: string,
+    jobId: string,
+    assetSha256: string,
+    signal: AbortSignal,
+  ): Promise<{ bytes: Uint8Array; contentType: 'image/jpeg' | 'image/png' | 'image/webp' }> {
+    if (!ASSET_SHA256_PATTERN.test(assetSha256)) throw evidenceAssetNotFound()
+    const parseJob = await this.runTransaction(this.context(auth, requestId), async (tx) => tx.parseJob.findFirst({
+      where: { tenantId: auth.tenantId, productId, backgroundJobId: jobId },
+      select: { id: true, tenantId: true, productId: true, resultSnapshot: true },
+    }) as Promise<EvidenceAssetParseJob | null>)
+    if (!parseJob || !snapshotReferencesAsset(parseJob.resultSnapshot, parseJob, assetSha256)) {
+      throw evidenceAssetNotFound()
+    }
+    const key = productEvidenceAssetObjectKey(auth.tenantId, parseJob.id, assetSha256)
+    const providerContext = { tenantId: auth.tenantId, requestId, signal }
+    let stored: Awaited<ReturnType<ObjectStorageProvider['headObject']>>
+    try {
+      stored = await this.storage.headObject({ key }, providerContext)
+    } catch (error) {
+      if (isStorageNotFound(error)) throw evidenceAssetNotFound()
+      throw error
+    }
+    if (!isProductEvidenceAssetContentType(stored.contentType) || stored.size > BigInt(MAX_EVIDENCE_ASSET_BYTES)) {
+      throw evidenceAssetNotFound()
+    }
+    let stream: ReadableStream<Uint8Array>
+    try {
+      stream = await this.storage.getObject({ key }, providerContext)
+    } catch (error) {
+      if (isStorageNotFound(error)) throw evidenceAssetNotFound()
+      throw error
+    }
+    return { bytes: await readEvidenceAssetBytes(stream, Number(stored.size), signal), contentType: normalizeContentType(stored.contentType) }
   }
 
   async listParseJobs(auth: AuthContext, requestId: string, productId: string, query: {
@@ -302,6 +366,77 @@ export class ProductsService {
 function recordOrNull(value: unknown): Record<string, unknown> | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
   return value as Record<string, unknown>
+}
+
+function evidenceRequestVersion(base: string, reasonCode: string): string {
+  return reasonCode === 'INITIAL_UPLOAD' ? base : `${base}:${reasonCode.toLowerCase()}`
+}
+
+function snapshotReferencesAsset(
+  value: unknown,
+  parseJob: Pick<EvidenceAssetParseJob, 'id' | 'tenantId' | 'productId'>,
+  assetSha256: string,
+): boolean {
+  const snapshot = recordOrNull(value)
+  if (!snapshot
+    || snapshot.parseJobId !== parseJob.id
+    || snapshot.tenantId !== parseJob.tenantId
+    || snapshot.productId !== parseJob.productId
+    || !Array.isArray(snapshot.blocks)) return false
+  return snapshot.blocks.some((candidate) => {
+    const block = recordOrNull(candidate)
+    if (!block || !['ASSET_REFERENCE', 'OCR_TRANSCRIPT', 'MACHINE_VISUAL_OBSERVATION'].includes(String(block.category))) return false
+    return typeof block.method === 'string' && new RegExp(`(?:^|;)assetSha256=${assetSha256}(?:;|$)`, 'u').test(block.method)
+  })
+}
+
+function evidenceAssetNotFound(): ProductHttpError {
+  return new ProductHttpError('PRODUCT_EVIDENCE_ASSET_NOT_FOUND', 404)
+}
+
+function isStorageNotFound(error: unknown): boolean {
+  return error instanceof StorageProviderError && error.code === 'STORAGE_NOT_FOUND'
+}
+
+function normalizeContentType(value: string): 'image/jpeg' | 'image/png' | 'image/webp' {
+  return value.toLowerCase().split(';', 1)[0]!.trim() as 'image/jpeg' | 'image/png' | 'image/webp'
+}
+
+async function readEvidenceAssetBytes(
+  stream: ReadableStream<Uint8Array>,
+  expectedSize: number,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const reader = stream.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  const abort = () => { void reader.cancel(signal.reason) }
+  signal.addEventListener('abort', abort, { once: true })
+  try {
+    while (true) {
+      signal.throwIfAborted()
+      const result = await reader.read()
+      signal.throwIfAborted()
+      if (result.done) break
+      size += result.value.byteLength
+      if (size > expectedSize || size > MAX_EVIDENCE_ASSET_BYTES) {
+        await reader.cancel('EVIDENCE_ASSET_TOO_LARGE')
+        throw evidenceAssetNotFound()
+      }
+      chunks.push(result.value)
+    }
+  } finally {
+    signal.removeEventListener('abort', abort)
+    reader.releaseLock()
+  }
+  if (size !== expectedSize) throw evidenceAssetNotFound()
+  const output = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) {
+    output.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return output
 }
 
 function stableUuid(value: string): string {

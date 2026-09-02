@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { ProductEvidencePanel } from './ProductEvidencePanel'
@@ -185,5 +186,66 @@ describe('ProductEvidencePanel', () => {
     expect(screen.getByText('OCR 服务未完成提取')).toBeTruthy()
     expect(screen.getByText('NO_TEXT_FOUND')).toBeTruthy()
     expect(screen.getByText('OCR_FAILED')).toBeTruthy()
+  })
+
+  it('groups, numbers, summarizes, and expands long evidence without hiding its source', async () => {
+    const longText = `产品要求说明：${'需要保留的详细规格与限制。'.repeat(30)}`
+    const model: ProductEvidenceViewModel = {
+      outcome: 'COMPLETE',
+      fileName: '长文档.docx',
+      qualityFlags: [],
+      blocks: [
+        {
+          id: 'long-text', evidenceType: 'TEXT', originalText: longText,
+          source: { fileName: '长文档.docx', paragraphNumber: 18 }, qualityFlags: [],
+        },
+        {
+          id: 'vision', evidenceType: 'VISION', machineObservation: { state: 'KNOWN', text: '可见黑色主体与两个圆形风扇。' },
+          source: { fileName: '长文档.docx', archiveEntry: 'word/media/image2.png' }, qualityFlags: [],
+        },
+      ],
+    }
+
+    render(<ProductEvidencePanel evidence={model} />)
+
+    expect(screen.getByText('文本证据（1）')).toBeTruthy()
+    expect(screen.getByText('视觉证据（1）')).toBeTruthy()
+    expect(screen.getByText('#1')).toBeTruthy()
+    expect(screen.getByText('#2')).toBeTruthy()
+    expect(screen.queryByText(longText)).toBeNull()
+    expect(screen.getByText(/第 18 段/)).toBeTruthy()
+    expect(screen.getByText(/word\/media\/image2\.png/)).toBeTruthy()
+
+    await userEvent.click(screen.getByRole('button', { name: '展开全文' }))
+    expect(screen.getByText(longText)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '收起全文' })).toBeTruthy()
+  })
+
+  it('renders a derived visual asset when the job method carries an asset SHA, and no empty image otherwise', () => {
+    const assetSha256 = 'c'.repeat(64)
+    const model = productEvidenceFromJob({
+      type: 'product.prepare-evidence.v2',
+      result: {
+        businessOutcome: 'COMPLETE',
+        blocks: [{
+          sourceBlockId: 'asset-block', category: 'ASSET_REFERENCE', text: '图片资产', quality: 'EXACT',
+          locator: { type: 'PAGE', pageNumber: 2 }, method: `derived-asset;assetSha256=${assetSha256}`,
+        }],
+      },
+    }, '样本.pdf', { productId: '11111111-1111-4111-8111-111111111111', jobId: '22222222-2222-4222-8222-222222222222' })
+
+    expect(model.blocks[0]?.previewUrl).toBe(
+      `/api/v1/products/11111111-1111-4111-8111-111111111111/parse-jobs/22222222-2222-4222-8222-222222222222/evidence-assets/${assetSha256}/content`,
+    )
+    render(<ProductEvidencePanel evidence={model} />)
+    expect(screen.getByRole('img', { name: /样本.pdf/ }).getAttribute('src')).toBe(model.blocks[0]!.previewUrl)
+
+    const withoutPreview: ProductEvidenceViewModel = {
+      ...model,
+      blocks: [{ ...model.blocks[0]!, previewUrl: undefined }],
+    }
+    cleanup()
+    render(<ProductEvidencePanel evidence={withoutPreview} />)
+    expect(screen.queryByRole('img')).toBeNull()
   })
 })
