@@ -160,6 +160,7 @@ describe('LinkedIn collector App', () => {
     const accountState = {
       runtime: {
         ...emptyBoardState.runtime,
+        browser: { ...emptyBoardState.runtime.browser, status: '已登录' },
         account: {
           publicId: 'public-1', fullName: '真实登录者', headline: '采购负责人', title: '采购负责人',
           companyName: '真实公司', location: '宁波', profileUrl: 'https://www.linkedin.com/in/real',
