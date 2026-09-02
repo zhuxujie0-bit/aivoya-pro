@@ -99,7 +99,19 @@ scripts/use-node24 npm run build:panel --workspace @aivoya/linkedin-collector
 | `UNKNOWN` | 「登录状态待确认」，明示这不代表未登录 |
 
 采集控制器尚未接入，任务计数、字段与结果一律留空，不显示任何合成数字。
-账号头像不把 licdn 直连地址带进面板状态，与客户端隐私姿态一致。
+
+### 头像
+
+两个载体走不同路径，都不涉及凭据：
+
+| 载体 | 路径 | 原因 |
+|---|---|---|
+| 桌面客户端 | 本地进程下载字节 → `0600` 文件 → `/api/account/avatar` | Electron renderer 没有 linkedin.com 页面上下文，只能自己取 |
+| 浏览器扩展 | 直接复用页面 `<img>` 已加载的 licdn 地址 | 面板就在页面内，图已在浏览器缓存，零额外请求 |
+
+扩展侧的地址来源是页面 DOM，经 `https` + `*.licdn.com/cn` 白名单校验后才使用，其余一律丢弃。
+`loading` 固定为 `eager`：Chromium 对扩展注入的 lazy 图会错误套用页面 CSP。
+加载失败（会话过期导致 CDN 403 等）时退回占位图标，不留破图。
 
 ### 布局验证
 

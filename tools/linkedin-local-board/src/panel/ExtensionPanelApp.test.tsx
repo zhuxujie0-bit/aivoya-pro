@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -75,6 +75,31 @@ describe('扩展面板载体', () => {
 
     act(() => { window.dispatchEvent(new CustomEvent('aivoya:route-change')) })
     expect(screen.getByRole('form', { name: '采集条件' })).toBeTruthy()
+  })
+
+  it('直接渲染页面已加载的头像，不经本地接口', () => {
+    render(<ExtensionPanelApp observe={observed({
+      status: 'AUTHENTICATED', profileUrl: 'https://www.linkedin.com/in/real-user/',
+      account: { fullName: '真实登录者', avatarUrl: 'https://media.licdn.com/dms/image/real.jpg' },
+    })} />)
+
+    const avatar = screen.getByRole('img', { name: '当前登录账号头像' })
+    expect(avatar.getAttribute('src')).toBe('https://media.licdn.com/dms/image/real.jpg')
+    expect(avatar.getAttribute('src')).not.toMatch(/\/api\/account\/avatar/u)
+    // Chromium 会对扩展注入的 lazy 图错误套用页面 CSP
+    expect(avatar.getAttribute('loading')).toBe('eager')
+  })
+
+  it('头像加载失败时退回占位图标，不留破图', () => {
+    render(<ExtensionPanelApp observe={observed({
+      status: 'AUTHENTICATED', profileUrl: 'https://www.linkedin.com/in/real-user/',
+      account: { fullName: '真实登录者', avatarUrl: 'https://media.licdn.com/dms/image/gone.jpg' },
+    })} />)
+
+    const avatar = screen.getByRole('img', { name: '当前登录账号头像' })
+    act(() => { fireEvent.error(avatar) })
+    expect(screen.queryByRole('img', { name: '当前登录账号头像' })).toBeNull()
+    expect(document.querySelector('.account-avatar-fallback')).not.toBeNull()
   })
 
   it('图标栏与桌面客户端一致，只有领英可用', () => {

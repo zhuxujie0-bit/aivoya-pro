@@ -19,6 +19,12 @@ export interface AccountView {
   readonly location: string | null
   readonly observedAt: string | null
   readonly avatarAvailable: boolean
+  /**
+   * 页面上观察到的头像地址。仅浏览器扩展载体会有值——面板就在 linkedin.com 页面内，
+   * 这张图页面自己已经加载过，直接复用不产生额外请求。
+   * 桌面客户端的账号快照里没有这个字段（本地 server 下载字节后已剥离 CDN 地址）。
+   */
+  readonly avatarUrl: string | null
 }
 
 export interface FieldView {
@@ -176,6 +182,7 @@ export function buildAccountView(
       location: null,
       observedAt: null,
       avatarAvailable: false,
+      avatarUrl: null,
     }
   }
   return {
@@ -187,7 +194,19 @@ export function buildAccountView(
     location: stringValue(account.location),
     observedAt: stringValue(account.observedAt),
     avatarAvailable: account.avatarAvailable === true,
+    avatarUrl: linkedInAvatarUrl(account.avatarUrl),
   }
+}
+
+/** 只接受 LinkedIn 自家 CDN 的 https 地址，其余一律丢弃。 */
+function linkedInAvatarUrl(value: unknown): string | null {
+  const raw = stringValue(value)
+  if (!raw) return null
+  try {
+    const url = new URL(raw)
+    if (url.protocol !== 'https:') return null
+    return /^(?:[^.]+\.)*licdn\.(?:com|cn)$/u.test(url.hostname) ? url.href : null
+  } catch { return null }
 }
 
 export function buildFieldRows(currentRecord: Record<string, unknown> | null, currentEvidence: readonly unknown[] = []): FieldView[] {

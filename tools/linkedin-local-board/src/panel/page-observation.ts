@@ -57,7 +57,10 @@ export function observeCurrentPage(scope: typeof globalThis = globalThis): PageO
  *
  * 只搬运真实观察到的字段。任务计数、当前记录和最近结果一律留空——
  * 采集控制器尚未接入，任何非零数字都会是合成的。
- * 头像地址不进入面板状态：那是 licdn 直连资源，与桌面客户端的隐私姿态保持一致。
+ *
+ * 头像保留页面上观察到的 licdn 地址：面板就在 linkedin.com 页面内，
+ * 这张图页面自己已经加载并缓存，直接复用不产生额外网络请求，也不涉及任何凭据。
+ * 桌面客户端的路径不同（本地进程下载后剥离 CDN 地址），两者互不影响。
  */
 export function boardStateFromObservation(observation: PageObservation, observedAt: string): BoardState {
   const authenticated = observation.status === 'AUTHENTICATED'
@@ -82,7 +85,8 @@ export function boardStateFromObservation(observation: PageObservation, observed
           profileUrl: observation.profileUrl,
           sourceUrl: observation.profileUrl,
           observedAt,
-          avatarAvailable: false,
+          avatarUrl: text(account.avatarUrl),
+          avatarAvailable: text(account.avatarUrl) !== null,
           avatarContentType: null,
         }
         : null,

@@ -110,6 +110,8 @@ export function ExtensionPanelApp({
         onFocusLogin={() => setFocusLogin(true)}
         onExitFocus={() => setFocusLogin(false)}
         readonlyNote="采集控制器尚未接入；当前面板只读取本页公开信息，不执行任何操作。"
+        // 复用页面已加载的头像，走浏览器缓存，不额外发请求。
+        avatarSrc={(account) => account.avatarUrl}
       />
       : <LoginAssistantPanel
         bridge={view.bridge}

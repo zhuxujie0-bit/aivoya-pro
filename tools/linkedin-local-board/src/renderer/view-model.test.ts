@@ -25,6 +25,7 @@ describe('LinkedIn collector view model', () => {
       location: null,
       observedAt: null,
       avatarAvailable: false,
+      avatarUrl: null,
     })
   })
 

@@ -68,13 +68,36 @@ describe('页面观察结果映射为面板状态', () => {
     expect(state.runtime.controlAvailability).toEqual({ startTask: false, pauseAndTakeOver: false, rerunCurrent: false, endTask: false })
   })
 
-  it('不把头像直连地址带进面板状态', () => {
+  it('保留页面已加载的头像地址供扩展直接复用', () => {
     const state = boardStateFromObservation({
       status: 'AUTHENTICATED',
       profileUrl: 'https://www.linkedin.com/in/real-user/',
-      account: { fullName: '真实登录者', headline: null, title: null, companyName: null, location: null, avatarUrl: 'https://media.licdn.com/x.jpg' },
+      account: { fullName: '真实登录者', headline: null, title: null, companyName: null, location: null, avatarUrl: 'https://media.licdn.com/dms/image/x.jpg' },
     }, observedAt)
-    expect(JSON.stringify(state)).not.toMatch(/licdn/u)
-    expect((state.runtime.account as Record<string, unknown>).avatarAvailable).toBe(false)
+    const account = state.runtime.account as Record<string, unknown>
+    expect(account.avatarAvailable).toBe(true)
+    expect(buildAccountView(account, state.runtime.browser).avatarUrl).toBe('https://media.licdn.com/dms/image/x.jpg')
+  })
+
+  it('页面没有头像时不编造地址', () => {
+    const state = boardStateFromObservation({
+      status: 'AUTHENTICATED',
+      profileUrl: 'https://www.linkedin.com/in/real-user/',
+      account: { fullName: '真实登录者', avatarUrl: null },
+    }, observedAt)
+    const account = state.runtime.account as Record<string, unknown>
+    expect(account.avatarAvailable).toBe(false)
+    expect(buildAccountView(account, state.runtime.browser).avatarUrl).toBeNull()
+  })
+
+  it('非 LinkedIn CDN 或非 https 的头像地址一律丢弃', () => {
+    for (const avatarUrl of ['https://evil.example/x.jpg', 'http://media.licdn.com/x.jpg', 'javascript:alert(1)', 'https://licdn.com.evil.example/x.jpg']) {
+      const state = boardStateFromObservation({
+        status: 'AUTHENTICATED',
+        profileUrl: 'https://www.linkedin.com/in/real-user/',
+        account: { fullName: '真实登录者', avatarUrl },
+      }, observedAt)
+      expect(buildAccountView(state.runtime.account, state.runtime.browser).avatarUrl).toBeNull()
+    }
   })
 })

@@ -1,8 +1,8 @@
 import { Activity, ClipboardList, MonitorUp, ShieldAlert, UserRound } from 'lucide-react'
-import { FormEvent, ReactNode, useMemo, useState } from 'react'
+import { FormEvent, ReactNode, useEffect, useMemo, useState } from 'react'
 
 import type { BoardState } from '../renderer/board-state'
-import { bridgeStatusLabel, buildWorkbenchView, type WorkbenchView } from '../renderer/view-model'
+import { bridgeStatusLabel, buildWorkbenchView, type AccountView, type WorkbenchView } from '../renderer/view-model'
 
 const SCOPE_OPTIONS = [
   ['PERSON_BASIC', '基础资料'], ['ABOUT', '简介'], ['EXPERIENCE', '经历'], ['EDUCATION', '教育'],
@@ -28,9 +28,16 @@ export interface CollectorPanelProps {
   readonly eyebrow?: string
   /** 载体专属的头部控件，例如扩展的收起按钮。 */
   readonly headerSlot?: ReactNode
-  /** 头像来源；桌面客户端走本地接口，扩展载体自行提供。 */
-  readonly avatarSrc?: (observedAt: string) => string
+  /**
+   * 头像来源。桌面客户端走本地接口（CDN 地址已在服务端剥离），
+   * 浏览器扩展直接复用页面已加载的 licdn 图。返回 null 表示不渲染头像。
+   */
+  readonly avatarSrc?: (account: AccountView) => string | null
   readonly readonlyNote?: string
+}
+
+function localAvatarSrc(account: AccountView): string | null {
+  return account.observedAt ? `/api/account/avatar?v=${encodeURIComponent(account.observedAt)}` : null
 }
 
 /**
@@ -46,7 +53,7 @@ export function CollectorPanel({
   onExitFocus,
   eyebrow = '领英 · 本地采集',
   headerSlot,
-  avatarSrc = (observedAt) => `/api/account/avatar?v=${encodeURIComponent(observedAt)}`,
+  avatarSrc = localAvatarSrc,
   readonlyNote = '仅桌面应用可执行采集；当前为本机只读预览。',
 }: CollectorPanelProps) {
   const workbench = view ?? buildWorkbenchView(
@@ -121,9 +128,7 @@ export function CollectorPanel({
       </form>
 
       <section className="collection-card account-card" aria-labelledby="account-title">
-        {account.avatarAvailable && account.observedAt
-          ? <img className="account-avatar" src={avatarSrc(account.observedAt)} alt="当前登录账号头像" />
-          : <div className="account-avatar-fallback"><UserRound size={20} /></div>}
+        <AccountAvatar account={account} avatarSrc={avatarSrc} />
         <div className="account-copy">
           <div className="collection-card-heading"><UserRound size={15} /><span>当前登录账号</span></div>
           <h2 id="account-title">{account.name}</h2>
@@ -180,6 +185,26 @@ export function CollectorPanel({
       </section>
     </div>
   </aside>
+}
+
+/**
+ * 头像加载失败就退回占位图标，不留空白破图。
+ * 常见失败原因：登录会话过期导致 CDN 403，或页面 CSP 拦下注入的图片。
+ */
+function AccountAvatar({ account, avatarSrc }: { readonly account: AccountView; readonly avatarSrc: (account: AccountView) => string | null }) {
+  const src = account.avatarAvailable ? avatarSrc(account) : null
+  const [failed, setFailed] = useState(false)
+  useEffect(() => { setFailed(false) }, [src])
+
+  if (!src || failed) return <div className="account-avatar-fallback"><UserRound size={20} /></div>
+  return <img
+    className="account-avatar"
+    src={src}
+    alt="当前登录账号头像"
+    // 不用 loading="lazy"：Chromium 对扩展注入的 lazy 图会错误套用页面 CSP。
+    loading="eager"
+    onError={() => setFailed(true)}
+  />
 }
 
 export interface LoginAssistantCopy {
