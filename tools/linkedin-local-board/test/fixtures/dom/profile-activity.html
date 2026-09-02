@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+  <head><title>Alex Chen | LinkedIn</title></head>
+  <body>
+    <aside data-recommended><div data-activity-list><article data-activity><h3 data-field="title">Decoy activity</h3></article></div></aside>
+    <main data-profile-root>
+      <section data-top-card><h1>Alex Chen</h1><button data-activity-trigger aria-label="Activity">Activity</button></section>
+      <section id="activity" data-activity-panel aria-hidden="true">
+        <h2>Activity</h2>
+        <div data-activity-list>
+          <article data-activity data-activity-type="POST">
+            <h3 data-field="title">Automation trends in export manufacturing</h3>
+            <p data-field="excerpt">A synthetic visible activity excerpt.</p>
+            <time data-field="publishedAt">2026-08-30</time>
+            <span data-field="likeCount">12</span><span data-field="commentCount">3</span>
+          </article>
+          <article data-activity data-activity-type="ARTICLE">
+            <h3 data-field="title">Building a reliable sales process</h3>
+            <time data-field="publishedAt">2026-08-20</time>
+            <span data-field="likeCount">5</span>
+          </article>
+          <article data-activity data-activity-type="POST"><h3 data-field="title">Third synthetic update</h3><time data-field="publishedAt">2026-08-10</time></article>
+          <article data-activity data-activity-type="POST" data-promoted><h3 data-field="title">Promoted content excluded</h3></article>
+        </div>
+      </section>
+    </main>
+    <script>
+      document.querySelector('[data-activity-trigger]').addEventListener('click', () => document.querySelector('main [data-activity-panel]').setAttribute('aria-hidden', 'false'));
+    </script>
+  </body>
+</html>

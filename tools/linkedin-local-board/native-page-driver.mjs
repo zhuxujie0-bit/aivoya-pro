@@ -5,6 +5,7 @@ import { sessionAssert } from './operators/session-operators.mjs';
 import { snapshotPage, waitForStablePage, scrollNextViewport, restoreSearchResults, readPageData, recordOperatorEvent } from './operators/page-operators.mjs';
 import { readResults, nextResultsPage, selectNextResult } from './operators/results-operators.mjs';
 import { enterStandardProfile, openProfileSection, readProfileSection } from './operators/profile-operators.mjs';
+import { openContactInfo, readContactInfo, openActivity, readActivity } from './operators/contact-activity-operators.mjs';
 
 const INVOCATION_KEYS = new Set(['operatorId', 'taskId', 'epoch', 'planHash', 'pageType', 'anchorKey', 'input']);
 const TARGET = /^https:\/\/www\.linkedin\.com\/(?:in\/[^/]+|company\/[^/]+)\/$/u;
@@ -21,6 +22,10 @@ const NATIVE_EXECUTORS = Object.freeze({
   OPEN_PROFILE: (invocation, ctx) => enterStandardProfile({ ...ctx, input: invocation.input }),
   EXPAND_SECTION: (invocation, ctx) => openProfileSection({ ...ctx, input: invocation.input }),
   READ_SECTION: (invocation, ctx) => readProfileSection({ ...ctx, input: invocation.input }),
+  OPEN_CONTACT_INFO: (invocation, ctx) => openContactInfo({ ...ctx, input: invocation.input }),
+  READ_CONTACT_INFO: (invocation, ctx) => readContactInfo({ ...ctx, input: invocation.input }),
+  OPEN_ACTIVITY: (invocation, ctx) => openActivity({ ...ctx, input: invocation.input }),
+  READ_ACTIVITY: (invocation, ctx) => readActivity({ ...ctx, input: invocation.input }),
 });
 
 function failure(code, message) { const error = new TypeError(message); error.code = code; return error; }
@@ -68,7 +73,7 @@ function taskTargets(task) {
   return [...new Set(values)];
 }
 
-function pageStateFor(url, task, definition, searchForm) {
+function pageStateFor(url, task, definition, searchForm, detectedPageType = null) {
   let pageType = 'UNKNOWN';
   let pathname = '';
   try { pathname = new URL(url).pathname; } catch { return { pageType, anchorKey: definition?.anchor ?? 'SEARCH_FORM', currentUrl: url, allowedTargets: taskTargets(task) }; }
@@ -77,6 +82,7 @@ function pageStateFor(url, task, definition, searchForm) {
   else if (/^\/search\/results\/people\/?$/u.test(pathname)) pageType = 'SEARCH_RESULTS';
   else if (/^\/(?:feed|jobs|mynetwork|messaging|notifications)\/?$/u.test(pathname)) pageType = 'AUTHENTICATED';
   else if (/^\/(?:login|signup|authwall)|\/checkpoint\/|\/challenge\//u.test(pathname)) pageType = 'AUTHENTICATED';
+  if (['CONTACT_INFO', 'ACTIVITY'].includes(detectedPageType)) pageType = detectedPageType;
   const normalized = (() => { try { const parsed = new URL(url); return `https://www.linkedin.com${parsed.pathname || '/'}`.replace(/\/?$/u, '/'); } catch { return url; } })();
   return { pageType, anchorKey: definition?.anchor ?? 'SEARCH_FORM', currentUrl: normalized, allowedTargets: taskTargets(task), ...(searchForm ? { searchForm } : {}) };
 }
@@ -161,7 +167,7 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
         ]);
         if (initial.kind === 'timeout') return formatDriverOutput(validated.definition, invocation, initial.result, task, pageState, null, null);
         beforeData = initial.value;
-        pageState = pageStateFor(beforeData.url, task, validated.definition, beforeData.searchForm);
+        pageState = pageStateFor(beforeData.url, task, validated.definition, beforeData.searchForm, beforeData.pageType);
         if (pageState.pageType === 'UNKNOWN') throw failure('INVALID_PAGE_STATE', '当前页面路径未在白名单中');
         validateOperatorInvocation(invocation, pageState, task);
         const dispatch = Promise.resolve().then(async () => {
@@ -217,6 +223,8 @@ function formatDriverOutput(definition, invocation, raw, task, pageState, before
   };
   else if (invocation.operatorId === 'profile.open-section@1') result = { section: raw?.section ?? invocation.input.section, ...base };
   else if (invocation.operatorId === 'profile.read-section@1') result = { section: raw?.section ?? invocation.input.section, fields: raw?.fields ?? {}, ...(raw?.evidence ? { evidence: raw.evidence } : {}), ...base };
+  else if (invocation.operatorId === 'profile.read-contact-info@1') result = { contacts: raw?.fields?.contacts ?? raw?.contacts ?? [], ...base };
+  else if (invocation.operatorId === 'profile.read-activity@1') result = { activities: raw?.fields?.activities ?? raw?.activities ?? [], ...base };
   const before = { pageType: pageState.pageType, anchorKey: definition.anchor, currentUrl: beforeCurrent, targetUrl: null };
   const isNavigation = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(invocation.operatorId);
   const observedAfterType = afterData?.pageType ?? pageState.pageType;
@@ -236,7 +244,7 @@ function projectCandidates(candidates) {
 function projectDiscoveredCandidates(candidates) {
   return (Array.isArray(candidates) ? candidates : []).map((candidate) => ({ profileUrl: candidate.profileUrl, fullName: candidate.fullName, ...(candidate.headline ? { headline: candidate.headline } : {}), ...(candidate.location ? { location: candidate.location } : {}), rank: candidate.rank, page: candidate.page, sourceUrl: candidate.sourceUrl, evidenceRefs: candidate.evidenceRefs }));
 }
-function anchorForPage(data) { return data.pageType === 'SEARCH_RESULTS' ? 'RESULTS_LIST' : data.pageType === 'PROFILE' ? 'PROFILE_LINK' : data.pageType === 'COMPANY' ? 'COMPANY_LINK' : 'SEARCH_FORM'; }
+function anchorForPage(data) { return data.pageType === 'SEARCH_RESULTS' ? 'RESULTS_LIST' : data.pageType === 'PROFILE' ? 'PROFILE_LINK' : data.pageType === 'CONTACT_INFO' ? 'CONTACT_INFO_DIALOG' : data.pageType === 'ACTIVITY' ? 'ACTIVITY_LIST' : data.pageType === 'COMPANY' ? 'COMPANY_LINK' : 'SEARCH_FORM'; }
 function canonicalOutputUrl(value) {
   let parsed;
   try { parsed = new URL(value); } catch { throw failure('PAGE_URL_NOT_ALLOWED', '算子输出页面 URL 无效'); }

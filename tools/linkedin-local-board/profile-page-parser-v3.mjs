@@ -371,6 +371,184 @@ export function parseProfilePage(document, pageUrl, options = {}) {
   return { ...top, sections };
 }
 
-export { SECTIONS, SECTION_SCOPE, CURRENT_MARKER };
+const CONTACT_TYPES = Object.freeze(['email', 'phone', 'website']);
+const CONTACT_DIALOG_SELECTOR = '[role="dialog"][data-contact-info-dialog], [data-contact-info-dialog]';
+const ACTIVITY_LIST_SELECTOR = '[data-activity-list]';
+const CHALLENGE_SELECTOR = '[data-security-challenge], [data-checkpoint], [data-captcha], [data-account-warning]';
+const CONTACT_ACTIVITY_EXCLUDED = 'aside, [data-overlay], [data-recommended], [data-promoted], [data-sponsored]';
+const CONTACT_INFO_READ_SCRIPT = `(() => {
+  const clean = (value, max = 500) => String(value ?? '').replace(/\\s+/gu, ' ').trim().slice(0, max) || null;
+  const visible = (node) => node && !node.closest('aside,[data-overlay],[data-recommended],[data-promoted],[data-sponsored]') && !node.hidden && node.getAttribute('aria-hidden') !== 'true' && !(node.style && node.style.display === 'none');
+  const mains = [...document.querySelectorAll('main')];
+  const dialogs = mains.length === 1 ? [...mains[0].querySelectorAll('${CONTACT_DIALOG_SELECTOR}')].filter(visible) : [];
+  const dialog = dialogs.length === 1 ? dialogs[0] : null;
+  const contacts = dialog ? ['email', 'phone', 'website'].flatMap((type) => {
+    const nodes = [...dialog.querySelectorAll('[data-contact-type="' + type + '"]')].filter(visible);
+    if (nodes.length !== 1) return [];
+    const valueNode = nodes[0].querySelector('[data-contact-value]');
+    return valueNode ? [{ type, value: clean(valueNode.textContent, 500), label: clean(nodes[0].querySelector('[data-contact-label]')?.textContent, 100) }] : [];
+  }) : [];
+  const states = dialog ? Object.fromEntries(['email', 'phone', 'website'].map((type) => [type, dialog.getAttribute('data-contact-' + type + '-state') || dialog.querySelector('[data-contact-type="' + type + '"]')?.getAttribute('data-state') || null])) : {};
+  return { url: globalThis.location?.href ?? null, mainCount: mains.length, dialogCount: dialogs.length, profileUrl: dialog?.getAttribute('data-profile-url') ?? null, contacts, states };
+})()`;
+const ACTIVITY_READ_SCRIPT = `(() => {
+  const clean = (value, max = 500) => String(value ?? '').replace(/\\s+/gu, ' ').trim().slice(0, max) || null;
+  const visible = (node) => node && !node.closest('aside,[data-overlay],[data-recommended],[data-promoted],[data-sponsored]') && !node.hidden && node.getAttribute('aria-hidden') !== 'true' && !(node.style && node.style.display === 'none');
+  const mains = [...document.querySelectorAll('main')];
+  const lists = mains.length === 1 ? [...mains[0].querySelectorAll('${ACTIVITY_LIST_SELECTOR}')].filter(visible) : [];
+  const list = lists.length === 1 ? lists[0] : null;
+  const activities = list ? [...list.querySelectorAll('[data-activity]')].filter(visible).map((item) => ({
+    type: clean(item.getAttribute('data-activity-type'), 50), title: clean(item.querySelector('[data-field="title"]')?.textContent, 300), excerpt: clean(item.querySelector('[data-field="excerpt"]')?.textContent, 500), publishedAt: clean(item.querySelector('[data-field="publishedAt"]')?.textContent, 100), likeCount: clean(item.querySelector('[data-field="likeCount"]')?.textContent, 100), commentCount: clean(item.querySelector('[data-field="commentCount"]')?.textContent, 100), states: Object.fromEntries(['type', 'title', 'excerpt', 'publishedAt', 'likeCount', 'commentCount'].map((field) => [field, item.querySelector('[data-field="' + field + '"]')?.getAttribute('data-state') || null])),
+  })) : [];
+  return { url: globalThis.location?.href ?? null, mainCount: mains.length, activityListCount: lists.length, activities };
+})()`;
+
+function challengeReason(document) {
+  if (document?.querySelector?.(CHALLENGE_SELECTOR)) return 'CAPTCHA_REQUIRED';
+  const text = compact(document?.body?.textContent ?? '', 1_000);
+  return /captcha|security challenge|checkpoint|验证|安全挑战/iu.test(text) ? 'CAPTCHA_REQUIRED' : null;
+}
+function visibleContactDialog(document) {
+  const mains = [...(document?.querySelectorAll?.('main') ?? [])];
+  if (mains.length !== 1) return { main: null, dialog: null, count: 0 };
+  const dialogs = [...mains[0].querySelectorAll(CONTACT_DIALOG_SELECTOR)].filter((node) => !node.closest(CONTACT_ACTIVITY_EXCLUDED) && isVisibleNode(node));
+  return { main: mains[0], dialog: dialogs.length === 1 ? dialogs[0] : null, count: dialogs.length };
+}
+function visibleActivityList(document) {
+  const mains = [...(document?.querySelectorAll?.('main') ?? [])];
+  if (mains.length !== 1) return { main: null, list: null, count: 0 };
+  const lists = [...mains[0].querySelectorAll(ACTIVITY_LIST_SELECTOR)].filter((node) => !node.closest(CONTACT_ACTIVITY_EXCLUDED) && isVisibleNode(node));
+  return { main: mains[0], list: lists.length === 1 ? lists[0] : null, count: lists.length };
+}
+function isVisibleNode(node) {
+  return Boolean(node && !node.hidden && node.getAttribute?.('aria-hidden') !== 'true' && node.closest?.('[hidden], [aria-hidden="true"]') === null && !(node.style && node.style.display === 'none'));
+}
+function contactState(dialog, type, nodeCount) {
+  const raw = dialog?.getAttribute?.(`data-contact-${type}-state`) ?? dialog?.querySelector?.(`[data-contact-type="${type}"]`)?.getAttribute?.('data-state');
+  const state = String(raw ?? '').toLowerCase().replaceAll('-', '_');
+  if (state === 'not_public') return 'NOT_PUBLIC';
+  if (state === 'not_loaded') return 'NOT_LOADED';
+  return nodeCount === 0 ? 'UNKNOWN' : 'UNKNOWN';
+}
+function activityState(list) {
+  const raw = list?.getAttribute?.('data-activity-state');
+  const state = String(raw ?? '').toLowerCase().replaceAll('-', '_');
+  return state === 'not_public' ? 'NOT_PUBLIC' : state === 'not_loaded' ? 'NOT_LOADED' : 'UNKNOWN';
+}
+function missingState(value, fallback = 'UNKNOWN') {
+  const normalized = String(value ?? '').toLowerCase().replaceAll('-', '_');
+  return normalized === 'not_public' ? 'NOT_PUBLIC' : normalized === 'not_loaded' ? 'NOT_LOADED' : fallback;
+}
+function activityNumber(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const match = String(value).replaceAll(',', '').match(/\d+/u);
+  return match ? Number(match[0]) : null;
+}
+function contactEvidence(profileUrl, type, value, observedAt, status = 'OBSERVED', excerpt = value) {
+  return createEvidence({ subjectType: 'CONTACT', subjectKey: profileUrl, fieldPath: `contacts.${type}`, value: status === 'OBSERVED' ? value : null, sourceUrl: profileUrl, pageType: 'PERSON_PROFILE', section: 'CONTACT_INFO', observedAt, operatorVersion: 'profile.read-contact-info@1', excerpt: status === 'OBSERVED' ? excerptText(excerpt) : null, confidence: status === 'OBSERVED' ? 1 : 0, status });
+}
+function activityEvidence(profileUrl, index, field, value, observedAt, status = 'OBSERVED', excerpt = value) {
+  return createEvidence({ subjectType: 'ACTIVITY', subjectKey: profileUrl, fieldPath: `activities[${index}].${field}`, value: status === 'OBSERVED' ? value : null, sourceUrl: profileUrl, pageType: 'PERSON_PROFILE', section: 'ACTIVITY', observedAt, operatorVersion: 'profile.read-activity@1', excerpt: status === 'OBSERVED' ? excerptText(excerpt) : null, confidence: status === 'OBSERVED' ? 1 : 0, status });
+}
+function blockedContactInfo(profileUrl, reason, observedAt) {
+  return { status: 'BLOCKED', fields: { contacts: [] }, evidence: CONTACT_TYPES.map((type) => contactEvidence(profileUrl, type, null, observedAt, 'BLOCKED')), observations: [reason], evidenceRefs: [], blockedReason: reason };
+}
+function blockedActivity(profileUrl, reason, observedAt) {
+  return { status: 'BLOCKED', fields: { activities: [] }, evidence: [activityEvidence(profileUrl, 0, 'activities', null, observedAt, 'BLOCKED')], observations: [reason], evidenceRefs: [], blockedReason: reason };
+}
+export function parseProfileContactInfo(document, pageUrl, options = {}) {
+  const profileUrl = canonicalUrl(pageUrl);
+  if (!profileUrl) return blocked('TARGET_NOT_ALLOWED');
+  const observedAt = safeObservedAt(options.observedAt);
+  if (documentProfileUrl(document) && documentProfileUrl(document) !== profileUrl) return blockedContactInfo(profileUrl, 'IDENTITY_MISMATCH', observedAt);
+  const challenge = challengeReason(document);
+  if (challenge) return blockedContactInfo(profileUrl, challenge, observedAt);
+  const view = visibleContactDialog(document);
+  if (!view.dialog) return blockedContactInfo(profileUrl, view.count > 1 ? 'CONTACT_INFO_NOT_UNIQUE' : 'CONTACT_INFO_NOT_OPEN', observedAt);
+  const dialogProfile = canonicalUrl(view.dialog.getAttribute('data-profile-url'));
+  if (dialogProfile && dialogProfile !== profileUrl) return blockedContactInfo(profileUrl, 'IDENTITY_MISMATCH', observedAt);
+  const contacts = [];
+  const evidenceItems = [];
+  for (const type of CONTACT_TYPES) {
+    const nodes = [...view.dialog.querySelectorAll(`[data-contact-type="${type}"]`)].filter(isVisibleNode);
+    const valueNodes = nodes.flatMap((node) => { const valueNode = node.querySelector('[data-contact-value]'); return valueNode && visibleText(valueNode, 500) ? [{ node, valueNode }] : []; });
+    if (valueNodes.length === 1 && nodes.length === 1) {
+      const value = visibleText(valueNodes[0].valueNode, 500);
+      const label = visibleText(valueNodes[0].node.querySelector('[data-contact-label]'), 100);
+      contacts.push({ type, value, ...(label ? { label } : {}), observedAt, sourceUrl: profileUrl });
+      evidenceItems.push(contactEvidence(profileUrl, type, value, observedAt, 'OBSERVED', `${label ? `${label}: ` : ''}${value}`));
+    } else evidenceItems.push(contactEvidence(profileUrl, type, null, observedAt, contactState(view.dialog, type, nodes.length)));
+  }
+  return { status: 'OK', fields: { contacts }, evidence: evidenceItems, observations: ['CONTACT_INFO_READ'], evidenceRefs: [], blockedReason: null };
+}
+
+export function parseProfileContactInfoSnapshot(raw, pageUrl, options = {}) {
+  const profileUrl = canonicalUrl(pageUrl);
+  const observedAt = safeObservedAt(options.observedAt);
+  if (!profileUrl) return blocked('TARGET_NOT_ALLOWED');
+  if (!canonicalUrl(raw?.url) || canonicalUrl(raw.url) !== profileUrl || raw.mainCount !== 1 || raw.dialogCount !== 1 || (raw.profileUrl && canonicalUrl(raw.profileUrl) !== profileUrl)) return blockedContactInfo(profileUrl, 'IDENTITY_MISMATCH', observedAt);
+  const contacts = [];
+  const byType = new Map((Array.isArray(raw.contacts) ? raw.contacts : []).map((item) => [item?.type, item]));
+  const evidenceItems = CONTACT_TYPES.map((type) => {
+    const item = byType.get(type);
+    if (!item?.value) return contactEvidence(profileUrl, type, null, observedAt, missingState(raw?.states?.[type]));
+    const value = compact(item.value, 500);
+    const label = compact(item.label, 100);
+    contacts.push({ type, value, ...(label ? { label } : {}), observedAt, sourceUrl: profileUrl });
+    return contactEvidence(profileUrl, type, value, observedAt, 'OBSERVED', `${label ? `${label}: ` : ''}${value}`);
+  });
+  return { status: 'OK', fields: { contacts }, evidence: evidenceItems, observations: ['CONTACT_INFO_READ'], evidenceRefs: [], blockedReason: null };
+}
+
+function parseActivityEntries(list, profileUrl, observedAt, limit) {
+  const entries = [...list.querySelectorAll('[data-activity]')].filter((node) => isVisibleNode(node) && !node.closest('[data-promoted], [data-sponsored]')).slice(0, limit);
+  const activities = [];
+  const evidenceItems = [];
+  for (const [index, node] of entries.entries()) {
+    const value = { ...(node.getAttribute('data-activity-type') ? { type: compact(node.getAttribute('data-activity-type'), 50) } : {}) };
+    for (const [field, max] of [['title', 300], ['excerpt', 500], ['publishedAt', 100]]) { const item = visibleText(node.querySelector(`[data-field="${field}"]`), max); if (item) value[field] = item; }
+    for (const [field, max] of [['likeCount', 100], ['commentCount', 100]]) { const item = activityNumber(visibleText(node.querySelector(`[data-field="${field}"]`), max)); if (item !== null) value[field] = item; }
+    value.observedAt = observedAt; value.sourceUrl = profileUrl; activities.push(value);
+    const excerpt = [value.type, value.title, value.publishedAt].filter(Boolean).join(' · ');
+    for (const field of ['type', 'title', 'excerpt', 'publishedAt', 'likeCount', 'commentCount']) evidenceItems.push(value[field] === undefined ? activityEvidence(profileUrl, index, field, null, observedAt, missingState(node.querySelector(`[data-field="${field}"]`)?.getAttribute?.('data-state'))) : activityEvidence(profileUrl, index, field, value[field], observedAt, 'OBSERVED', excerpt || String(value[field])));
+  }
+  return { activities, evidence: evidenceItems };
+}
+export function parseProfileActivity(document, pageUrl, options = {}) {
+  const profileUrl = canonicalUrl(pageUrl);
+  if (!profileUrl) return blocked('TARGET_NOT_ALLOWED');
+  const observedAt = safeObservedAt(options.observedAt);
+  if (documentProfileUrl(document) && documentProfileUrl(document) !== profileUrl) return blockedActivity(profileUrl, 'IDENTITY_MISMATCH', observedAt);
+  const limit = options.limit ?? 3;
+  if (!Number.isSafeInteger(limit) || limit < 0 || limit > 5) throw new TypeError('activity limit 必须为 0–5');
+  const challenge = challengeReason(document);
+  if (challenge) return blockedActivity(profileUrl, challenge, observedAt);
+  if (limit === 0) return { status: 'OK', fields: { activities: [] }, evidence: [], observations: ['ACTIVITY_LIMIT_ZERO'], evidenceRefs: [], blockedReason: null };
+  const view = visibleActivityList(document);
+  if (!view.list) return { status: 'OK', fields: { activities: [] }, evidence: [activityEvidence(profileUrl, 0, 'activities', null, safeObservedAt(options.observedAt), view.count > 1 ? 'UNKNOWN' : 'NOT_LOADED')], observations: [view.count > 1 ? 'ACTIVITY_NOT_UNIQUE' : 'ACTIVITY_NOT_LOADED'], evidenceRefs: [], blockedReason: null };
+  const parsed = parseActivityEntries(view.list, profileUrl, observedAt, limit);
+  return { status: 'OK', fields: { activities: parsed.activities }, evidence: parsed.evidence.length ? parsed.evidence : [activityEvidence(profileUrl, 0, 'activities', null, observedAt, activityState(view.list))], observations: parsed.activities.length ? ['ACTIVITY_READ'] : ['ACTIVITY_UNKNOWN'], evidenceRefs: [], blockedReason: null };
+}
+export function parseProfileActivitySnapshot(raw, pageUrl, options = {}) {
+  const profileUrl = canonicalUrl(pageUrl);
+  const limit = options.limit ?? 3;
+  const observedAt = safeObservedAt(options.observedAt);
+  if (!profileUrl) return blocked('TARGET_NOT_ALLOWED');
+  if (!canonicalUrl(raw?.url) || canonicalUrl(raw.url) !== profileUrl || raw.mainCount !== 1 || raw.activityListCount !== 1) return blockedActivity(profileUrl, 'IDENTITY_MISMATCH', observedAt);
+  if (!Number.isSafeInteger(limit) || limit < 0 || limit > 5) throw new TypeError('activity limit 必须为 0–5');
+  if (limit === 0) return { status: 'OK', fields: { activities: [] }, evidence: [], observations: ['ACTIVITY_LIMIT_ZERO'], evidenceRefs: [], blockedReason: null };
+  const activities = [];
+  const evidenceItems = [];
+  for (const [index, item] of (Array.isArray(raw.activities) ? raw.activities : []).slice(0, limit).entries()) {
+    const value = { ...(item?.type ? { type: compact(item.type, 50) } : {}), ...(item?.title ? { title: compact(item.title, 300) } : {}), ...(item?.excerpt ? { excerpt: compact(item.excerpt, 500) } : {}), ...(item?.publishedAt ? { publishedAt: compact(item.publishedAt, 100) } : {}), ...(activityNumber(item?.likeCount) === null ? {} : { likeCount: activityNumber(item.likeCount) }), ...(activityNumber(item?.commentCount) === null ? {} : { commentCount: activityNumber(item.commentCount) }), observedAt, sourceUrl: profileUrl };
+    activities.push(value);
+    const excerpt = [value.type, value.title, value.publishedAt].filter(Boolean).join(' · ');
+    for (const field of ['type', 'title', 'excerpt', 'publishedAt', 'likeCount', 'commentCount']) evidenceItems.push(value[field] === undefined ? activityEvidence(profileUrl, index, field, null, observedAt, missingState(item?.states?.[field])) : activityEvidence(profileUrl, index, field, value[field], observedAt, 'OBSERVED', excerpt || String(value[field])));
+  }
+  return { status: 'OK', fields: { activities }, evidence: evidenceItems, observations: activities.length ? ['ACTIVITY_READ'] : ['ACTIVITY_UNKNOWN'], evidenceRefs: [], blockedReason: null };
+}
+
+export { SECTIONS, SECTION_SCOPE, CURRENT_MARKER, CONTACT_TYPES };
+export { CONTACT_INFO_READ_SCRIPT, ACTIVITY_READ_SCRIPT };
 export const extractProfileTop = parseProfileTop;
 export const extractProfileSection = parseProfileSection;

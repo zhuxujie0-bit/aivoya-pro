@@ -289,6 +289,64 @@ function validateProfileTopOutput(value, context = {}) {
   return value;
 }
 
+function validateContactOutput(value, context = {}) {
+  const target = profileTaskTarget(context);
+  const contacts = value.result.contacts;
+  if (!Array.isArray(contacts) || contacts.length > 3) fail('INVALID_OUTPUT', 'contacts 数组无效');
+  assertDenseArray(contacts, 'contacts', 'INVALID_OUTPUT');
+  const seen = new Set();
+  for (const [index, item] of contacts.entries()) {
+    const allowed = ['type', 'value', 'label', 'observedAt', 'sourceUrl'];
+    if (!isPlainObject(item) || Object.keys(item).some((key) => !allowed.includes(key)) || !['type', 'value', 'observedAt', 'sourceUrl'].every((key) => Object.hasOwn(item, key))) fail('INVALID_OUTPUT', `contacts[${index}] 键或证据来源无效`);
+    if (!['email', 'phone', 'website'].includes(item.type) || seen.has(item.type) || typeof item.value !== 'string' || !item.value.trim()) fail('INVALID_OUTPUT', `contacts[${index}] 类型或值无效`);
+    seen.add(item.type);
+    const parsed = new Date(item.observedAt);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString() !== item.observedAt) fail('INVALID_OUTPUT', `contacts[${index}].observedAt 无效`);
+    if (typeof item.sourceUrl !== 'string' || item.sourceUrl !== target) fail('INVALID_OUTPUT', `contacts[${index}].sourceUrl 必须绑定当前 profile`);
+    validateOutputUrl('profileUrl', item.sourceUrl, context);
+    if (item.label !== undefined && typeof item.label !== 'string') fail('INVALID_OUTPUT', `contacts[${index}].label 无效`);
+  }
+  const evidence = [...(value.evidence ?? []), ...(value.result.evidence ?? [])];
+  for (const item of evidence) {
+    validateEvidence(item);
+    if (target && (item.subjectKey !== target || item.sourceUrl !== target)) fail('INVALID_OUTPUT', 'contact evidence provenance 与当前 profile 不一致');
+    if (item.subjectType !== 'CONTACT' || item.pageType !== 'PERSON_PROFILE' || item.section !== 'CONTACT_INFO' || item.operatorVersion !== 'profile.read-contact-info@1') fail('INVALID_OUTPUT', 'contact evidence provenance 不一致');
+  }
+  const evidenceByPath = new Map(evidence.map((item) => [item.fieldPath, item]));
+  for (const type of ['email', 'phone', 'website']) {
+    const item = evidenceByPath.get(`contacts.${type}`);
+    if (!item) fail('INVALID_OUTPUT', `contacts.${type} 缺少 evidence`);
+    const contact = contacts.find((entry) => entry.type === type);
+    if (contact && item.status !== 'OBSERVED') fail('INVALID_OUTPUT', `contacts.${type} 必须由 OBSERVED evidence 支撑`);
+  }
+  return value;
+}
+
+function validateActivityOutput(value, context = {}) {
+  const target = profileTaskTarget(context);
+  const activities = value.result.activities;
+  if (!Array.isArray(activities) || activities.length > 5) fail('INVALID_OUTPUT', 'activities 数组无效');
+  assertDenseArray(activities, 'activities', 'INVALID_OUTPUT');
+  for (const [index, item] of activities.entries()) {
+    const allowed = ['type', 'title', 'excerpt', 'publishedAt', 'likeCount', 'commentCount', 'observedAt', 'sourceUrl'];
+    if (!isPlainObject(item) || Object.keys(item).some((key) => !allowed.includes(key)) || !Object.hasOwn(item, 'observedAt') || !Object.hasOwn(item, 'sourceUrl')) fail('INVALID_OUTPUT', `activities[${index}] 键或证据来源无效`);
+    for (const key of ['type', 'title', 'excerpt', 'publishedAt', 'observedAt', 'sourceUrl']) if (item[key] !== undefined && item[key] !== null && typeof item[key] !== 'string') fail('INVALID_OUTPUT', `activities[${index}].${key} 类型无效`);
+    for (const key of ['likeCount', 'commentCount']) if (item[key] !== undefined && (!Number.isSafeInteger(item[key]) || item[key] < 0)) fail('INVALID_OUTPUT', `activities[${index}].${key} 数值无效`);
+    const parsed = new Date(item.observedAt);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString() !== item.observedAt || item.sourceUrl !== target) fail('INVALID_OUTPUT', `activities[${index}] provenance 无效`);
+    validateOutputUrl('profileUrl', item.sourceUrl, context);
+  }
+  const evidence = [...(value.evidence ?? []), ...(value.result.evidence ?? [])];
+  for (const item of evidence) {
+    validateEvidence(item);
+    if (target && (item.subjectKey !== target || item.sourceUrl !== target)) fail('INVALID_OUTPUT', 'activity evidence provenance 与当前 profile 不一致');
+    if (item.subjectType !== 'ACTIVITY' || item.pageType !== 'PERSON_PROFILE' || item.section !== 'ACTIVITY' || item.operatorVersion !== 'profile.read-activity@1') fail('INVALID_OUTPUT', 'activity evidence provenance 不一致');
+  }
+  const evidenceByPath = new Map(evidence.map((item) => [item.fieldPath, item]));
+  for (const [index, item] of activities.entries()) for (const field of Object.keys(item).filter((key) => !['observedAt', 'sourceUrl'].includes(key))) if (!evidenceByPath.get(`activities[${index}].${field}`) || evidenceByPath.get(`activities[${index}].${field}`).status !== 'OBSERVED') fail('INVALID_OUTPUT', `activities[${index}].${field} 缺少 OBSERVED evidence`);
+  return value;
+}
+
 function emptyInput(name) {
   return createSchema(name, (value) => {
     assertPlainObject(value, `${name} input`);
@@ -435,9 +493,9 @@ const resultSpecs = {
   'profile.open-section@1': objectSpec({ section: stringSpec({ enum: [...SECTION_VALUES] }), ...commonResultProperties }, ['section']),
   'profile.read-section@1': objectSpec({ section: stringSpec({ enum: [...SECTION_VALUES] }), fields: anySpec(), evidence: arraySpec(anySpec()), ...commonResultProperties }, ['section']),
   'profile.open-contact-info@1': minimalResultSpec,
-  'profile.read-contact-info@1': objectSpec({ contacts: arraySpec(objectSpec({ type: stringSpec({ max: 32 }), value: stringSpec({ max: 500 }) }, ['type', 'value'])), ...commonResultProperties }, ['contacts']),
+  'profile.read-contact-info@1': objectSpec({ contacts: arraySpec(objectSpec({ type: stringSpec({ max: 32, enum: ['email', 'phone', 'website'] }), value: stringSpec({ max: 500 }), label: stringSpec({ max: 100 }), observedAt: stringSpec({ max: 100 }), sourceUrl: stringSpec({ format: 'linkedinTarget' }) }, ['type', 'value', 'observedAt', 'sourceUrl'])), ...commonResultProperties }, ['contacts']),
   'profile.open-activity@1': minimalResultSpec,
-  'profile.read-activity@1': objectSpec({ activities: arraySpec(objectSpec({ title: stringSpec({ max: 300 }), publishedAt: stringSpec({ max: 100 }) }, ['title'])), ...commonResultProperties }, ['activities']),
+  'profile.read-activity@1': objectSpec({ activities: arraySpec(objectSpec({ type: stringSpec({ max: 50 }), title: stringSpec({ max: 300 }), excerpt: stringSpec({ max: 500 }), publishedAt: stringSpec({ max: 100 }), likeCount: numberSpec({ integer: true, min: 0 }), commentCount: numberSpec({ integer: true, min: 0 }), observedAt: stringSpec({ max: 100 }), sourceUrl: stringSpec({ format: 'linkedinTarget' }) }, ['observedAt', 'sourceUrl'])), ...commonResultProperties }, ['activities']),
   'company.enter@1': objectSpec({ companyUrl: stringSpec({ format: 'companyTarget' }), ...commonResultProperties }, ['companyUrl']),
   'company.read-overview@1': objectSpec({ companyName: stringSpec({ max: 300 }), companyUrl: stringSpec({ format: 'companyTarget' }), ...commonResultProperties }, []),
   'navigation.restore-results@1': objectSpec({ page: numberSpec({ integer: true, min: 1, max: 10 }), ...commonResultProperties }, ['page']),
@@ -453,8 +511,9 @@ const evidenceResultSpec = objectSpec({
 
 function outputSchemaFor(id, anchor, allowedPageTypes) {
   const navigationTarget = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(id);
+  const snapshotPageTypes = id === 'profile.open-contact-info@1' ? ['PROFILE', 'CONTACT_INFO'] : id === 'profile.open-activity@1' ? ['PROFILE', 'ACTIVITY'] : allowedPageTypes;
   const snapshotSpec = objectSpec({
-    pageType: stringSpec({ enum: [...allowedPageTypes] }),
+    pageType: stringSpec({ enum: [...snapshotPageTypes] }),
     anchorKey: stringSpec({ enum: [anchor] }),
     currentUrl: stringSpec({ format: 'linkedinPage' }),
     targetUrl: nullableSpec(stringSpec({ format: navigationTarget ? 'linkedinPage' : 'authorizedTarget' })),
@@ -473,7 +532,7 @@ function outputSchemaFor(id, anchor, allowedPageTypes) {
   const postValidate = id === 'results.read@1' ? (value) => {
     if (value.before.pageType !== 'SEARCH_RESULTS' || value.after.pageType !== 'SEARCH_RESULTS' || value.before.currentUrl !== value.after.currentUrl) fail('INVALID_OUTPUT', 'discoveredCandidates 必须来自同一 SEARCH_RESULTS 页面');
     for (const candidate of value.result.discoveredCandidates) if (candidate.sourceUrl !== value.before.currentUrl) fail('INVALID_OUTPUT', '候选来源 URL 与前置搜索页面不一致');
-  } : id === 'profile.read-section@1' ? validateProfileSectionOutput : id === 'profile.enter-standard@1' ? validateProfileTopOutput : null;
+  } : id === 'profile.read-section@1' ? validateProfileSectionOutput : id === 'profile.enter-standard@1' ? validateProfileTopOutput : id === 'profile.read-contact-info@1' ? validateContactOutput : id === 'profile.read-activity@1' ? validateActivityOutput : null;
   return executableOutputSchema(`operator-output:${id}`, topSpec, postValidate);
 }
 

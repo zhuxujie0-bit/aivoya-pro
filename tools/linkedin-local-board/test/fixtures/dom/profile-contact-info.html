@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+  <head><title>Alex Chen | LinkedIn</title></head>
+  <body>
+    <aside data-recommended><div data-contact-info-dialog><a href="mailto:decoy@example.com">decoy@example.com</a></div></aside>
+    <main data-profile-root>
+      <section data-top-card><h1>Alex Chen</h1><button data-contact-info-trigger aria-label="Contact info">Contact info</button></section>
+      <div id="contact-info-dialog" role="dialog" data-contact-info-dialog data-profile-url="https://www.linkedin.com/in/alex-chen/" aria-hidden="true">
+        <h2>Contact info</h2>
+        <div data-contact-type="email"><span data-contact-label>Email</span><a data-contact-value href="mailto:alex.chen@example.com">alex.chen@example.com</a></div>
+        <div data-contact-type="phone"><span data-contact-label>Phone</span><span data-contact-value>+86 138 0000 0000</span></div>
+        <div data-contact-type="website"><span data-contact-label>Website</span><a data-contact-value href="https://example.com/about">https://example.com/about</a></div>
+      </div>
+    </main>
+    <script>
+      document.querySelector('[data-contact-info-trigger]').addEventListener('click', () => document.querySelector('main [data-contact-info-dialog]').setAttribute('aria-hidden', 'false'));
+    </script>
+  </body>
+</html>

@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import test from 'node:test';
+import { JSDOM } from 'jsdom';
+
+import { createTaskPlan } from '../collector-v3-contract.mjs';
+import { getOperatorDefinition, OPERATOR_REGISTRY } from '../operator-registry.mjs';
+import { createEvidence } from '../collector-v3-contract.mjs';
+import {
+  parseProfileContactInfo,
+  parseProfileContactInfoSnapshot,
+  parseProfileActivity,
+  parseProfileActivitySnapshot,
+  CONTACT_INFO_READ_SCRIPT,
+  ACTIVITY_READ_SCRIPT,
+} from '../profile-page-parser-v3.mjs';
+import {
+  openContactInfo,
+  readContactInfo,
+  openActivity,
+  readActivity,
+} from '../operators/contact-activity-operators.mjs';
+import { createNativePageDriver } from '../native-page-driver.mjs';
+
+const PROFILE_URL = 'https://www.linkedin.com/in/alex-chen/';
+const NOW = '2026-09-02T05:00:00.000Z';
+const CONTACT_FIXTURE = join(import.meta.dirname, 'fixtures/dom/profile-contact-info.html');
+const ACTIVITY_FIXTURE = join(import.meta.dirname, 'fixtures/dom/profile-activity.html');
+
+async function context(t, fixture, overrides = {}) {
+  const html = await readFile(fixture, 'utf8');
+  const dom = new JSDOM(html, { url: PROFILE_URL, runScripts: 'dangerously' });
+  t.after(() => dom.window.close());
+  return { document: dom.window.document, window: dom.window, url: PROFILE_URL, now: () => NOW, timeoutMs: 30, task: { taskId: 'contact-activity-task', currentContact: { profileUrl: PROFILE_URL }, plan: { scope: ['CONTACTS', 'ACTIVITIES'], activityLimit: 3 } }, ...overrides };
+}
+
+test('contact parser reads only visible unique contact view and emits typed evidence', async (t) => {
+  const ctx = await context(t, CONTACT_FIXTURE);
+  ctx.document.querySelector('main [data-contact-info-dialog]').setAttribute('aria-hidden', 'false');
+  const result = parseProfileContactInfo(ctx.document, PROFILE_URL, { observedAt: NOW });
+  assert.equal(result.status, 'OK');
+  assert.deepEqual(result.fields.contacts.map(({ type, value }) => ({ type, value })), [
+    { type: 'email', value: 'alex.chen@example.com' },
+    { type: 'phone', value: '+86 138 0000 0000' },
+    { type: 'website', value: 'https://example.com/about' },
+  ]);
+  assert.deepEqual(result.evidence.map(({ fieldPath, status, section, operatorVersion }) => ({ fieldPath, status, section, operatorVersion })), [
+    { fieldPath: 'contacts.email', status: 'OBSERVED', section: 'CONTACT_INFO', operatorVersion: 'profile.read-contact-info@1' },
+    { fieldPath: 'contacts.phone', status: 'OBSERVED', section: 'CONTACT_INFO', operatorVersion: 'profile.read-contact-info@1' },
+    { fieldPath: 'contacts.website', status: 'OBSERVED', section: 'CONTACT_INFO', operatorVersion: 'profile.read-contact-info@1' },
+  ]);
+  assert.ok(result.evidence.every((item) => item.subjectKey === PROFILE_URL && item.sourceUrl === PROFILE_URL && item.observedAt === NOW && item.excerpt.length <= 500));
+});
+
+test('contact parser distinguishes explicit not-public/not-loaded/unknown and never reads hidden or duplicate values', async (t) => {
+  const ctx = await context(t, CONTACT_FIXTURE);
+  const dialog = ctx.document.querySelector('main [data-contact-info-dialog]');
+  dialog.setAttribute('aria-hidden', 'false');
+  dialog.querySelector('[data-contact-type="phone"]').remove();
+  dialog.setAttribute('data-contact-phone-state', 'not-public');
+  dialog.querySelector('[data-contact-type="website"]').setAttribute('hidden', 'true');
+  dialog.insertAdjacentHTML('beforeend', '<div data-contact-type="email"><span data-contact-value>other@example.com</span></div>');
+  const result = parseProfileContactInfo(ctx.document, PROFILE_URL, { observedAt: NOW });
+  assert.deepEqual(result.fields.contacts.map((item) => item.type), []);
+  assert.equal(result.evidence.find((item) => item.fieldPath === 'contacts.phone').status, 'NOT_PUBLIC');
+  assert.equal(result.evidence.find((item) => item.fieldPath === 'contacts.website').status, 'UNKNOWN');
+  assert.equal(result.evidence.find((item) => item.fieldPath === 'contacts.email').status, 'UNKNOWN');
+});
+
+test('contact parser blocks identity mismatch and challenge pages', async (t) => {
+  const mismatch = await context(t, CONTACT_FIXTURE);
+  mismatch.document.querySelector('main [data-contact-info-dialog]').setAttribute('aria-hidden', 'false');
+  mismatch.document.querySelector('main [data-contact-info-dialog]').setAttribute('data-profile-url', 'https://www.linkedin.com/in/other-person/');
+  assert.equal(parseProfileContactInfo(mismatch.document, PROFILE_URL, { observedAt: NOW }).blockedReason, 'IDENTITY_MISMATCH');
+  const challenge = await context(t, CONTACT_FIXTURE);
+  challenge.document.body.insertAdjacentHTML('afterbegin', '<div data-security-challenge>checkpoint</div>');
+  const result = parseProfileContactInfo(challenge.document, PROFILE_URL, { observedAt: NOW });
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'CAPTCHA_REQUIRED');
+});
+
+test('activity parser reads visible activities with strict 0/3/5 limits and excludes promoted content', async (t) => {
+  const ctx = await context(t, ACTIVITY_FIXTURE);
+  ctx.document.querySelector('main [data-activity-panel]').setAttribute('aria-hidden', 'false');
+  const three = parseProfileActivity(ctx.document, PROFILE_URL, { limit: 3, observedAt: NOW });
+  assert.equal(three.status, 'OK');
+  assert.equal(three.fields.activities.length, 3);
+  assert.equal(three.fields.activities[0].type, 'POST');
+  assert.equal(three.fields.activities[0].likeCount, 12);
+  assert.ok(three.evidence.every((item) => item.subjectType === 'ACTIVITY' && item.sourceUrl === PROFILE_URL));
+  assert.equal(parseProfileActivity(ctx.document, PROFILE_URL, { limit: 0, observedAt: NOW }).fields.activities.length, 0);
+  assert.equal(parseProfileActivity(ctx.document, PROFILE_URL, { limit: 5, observedAt: NOW }).fields.activities.length, 3);
+  assert.throws(() => parseProfileActivity(ctx.document, PROFILE_URL, { limit: 6, observedAt: NOW }), /limit|上限/iu);
+});
+
+test('activity parser records unknown fields and blocks absent identity/challenge', async (t) => {
+  const ctx = await context(t, ACTIVITY_FIXTURE);
+  ctx.document.querySelector('main [data-activity-panel]').setAttribute('aria-hidden', 'false');
+  ctx.document.querySelector('main [data-activity]').querySelector('[data-field="publishedAt"]').remove();
+  const result = parseProfileActivity(ctx.document, PROFILE_URL, { limit: 1, observedAt: NOW });
+  assert.equal(result.evidence.find((item) => item.fieldPath === 'activities[0].publishedAt').status, 'UNKNOWN');
+  assert.equal(result.fields.activities[0].publishedAt, undefined);
+  const blocked = await context(t, ACTIVITY_FIXTURE);
+  blocked.document.body.insertAdjacentHTML('afterbegin', '<div data-checkpoint>checkpoint</div>');
+  assert.equal(parseProfileActivity(blocked.document, PROFILE_URL, { limit: 3, observedAt: NOW }).blockedReason, 'CAPTCHA_REQUIRED');
+});
+
+test('fixed native scripts execute in JSDOM and normalize deeply equal to DOM adapters', async (t) => {
+  const contact = await context(t, CONTACT_FIXTURE);
+  contact.document.querySelector('main [data-contact-info-dialog]').setAttribute('aria-hidden', 'false');
+  const contactRaw = contact.window.eval(CONTACT_INFO_READ_SCRIPT);
+  assert.equal(contactRaw.url, PROFILE_URL);
+  assert.equal(contactRaw.contacts[0].value, 'alex.chen@example.com');
+  assert.deepEqual(parseProfileContactInfoSnapshot(contactRaw, PROFILE_URL, { observedAt: NOW }).fields, parseProfileContactInfo(contact.document, PROFILE_URL, { observedAt: NOW }).fields);
+  const activity = await context(t, ACTIVITY_FIXTURE);
+  activity.document.querySelector('main [data-activity-panel]').setAttribute('aria-hidden', 'false');
+  const activityRaw = activity.window.eval(ACTIVITY_READ_SCRIPT);
+  assert.equal(activityRaw.activities.length, 3);
+  assert.deepEqual(parseProfileActivitySnapshot(activityRaw, PROFILE_URL, { limit: 3, observedAt: NOW }).fields, parseProfileActivity(activity.document, PROFILE_URL, { limit: 3, observedAt: NOW }).fields);
+  assert.equal(Object.hasOwn(activityRaw, 'html'), false);
+});
+
+test('open operators require a unique trigger and bounded postcondition, and cleanly abort', async (t) => {
+  const ctx = await context(t, CONTACT_FIXTURE, { input: {} });
+  const opened = await openContactInfo(ctx);
+  assert.equal(opened.status, 'OK');
+  assert.equal(ctx.document.querySelector('main [data-contact-info-dialog]').getAttribute('aria-hidden'), 'false');
+  const duplicate = await context(t, CONTACT_FIXTURE, { input: {} });
+  duplicate.document.querySelector('main').insertAdjacentHTML('beforeend', '<button data-contact-info-trigger>Duplicate</button>');
+  assert.equal((await openContactInfo(duplicate)).blockedReason, 'CONTACT_INFO_TRIGGER_NOT_UNIQUE');
+  const abort = await context(t, CONTACT_FIXTURE, { input: {}, signal: AbortSignal.abort() });
+  assert.equal((await openContactInfo(abort)).blockedReason, 'ABORT_ERR');
+  const timeout = await context(t, CONTACT_FIXTURE, { input: {}, timeoutMs: 5 });
+  const trigger = timeout.document.querySelector('main [data-contact-info-trigger]');
+  trigger.replaceWith(trigger.cloneNode(true));
+  assert.equal((await openContactInfo(timeout)).blockedReason, 'NO_PROGRESS');
+});
+
+test('activity open/read operator preserves evidence, rejects cross-profile and limits output', async (t) => {
+  const ctx = await context(t, ACTIVITY_FIXTURE, { input: { limit: 3 } });
+  assert.equal((await openActivity(ctx)).status, 'OK');
+  const result = await readActivity({ ...ctx, input: { limit: 3 } });
+  assert.equal(result.fields.activities.length, 3);
+  const foreign = await context(t, ACTIVITY_FIXTURE, { input: { limit: 3 }, expectedProfileUrl: 'https://www.linkedin.com/in/other-person/' });
+  assert.equal((await readActivity(foreign)).blockedReason, 'TARGET_NOT_ALLOWED');
+});
+
+test('contact/activity registry schemas reject missing evidence, cross-profile provenance, and unsupported payload keys', () => {
+  assert.equal(getOperatorDefinition('profile.read-contact-info@1').outputSchema.kind, 'object');
+  assert.equal(getOperatorDefinition('profile.read-activity@1').outputSchema.kind, 'object');
+  const task = createTaskPlan({ taskId: 'registry-contact-task', search: { keyword: 'x', title: '', location: '' }, scope: ['CONTACTS', 'ACTIVITIES'], targetCount: 1, activityLimit: 3 }, { now: NOW });
+  const snapshot = { pageType: 'CONTACT_INFO', anchorKey: 'CONTACT_INFO_DIALOG', currentUrl: PROFILE_URL, targetUrl: null };
+  const evidence = createEvidence({ subjectType: 'CONTACT', subjectKey: PROFILE_URL, fieldPath: 'contacts.email', value: 'alex.chen@example.com', sourceUrl: PROFILE_URL, pageType: 'PERSON_PROFILE', section: 'CONTACT_INFO', observedAt: NOW, operatorVersion: 'profile.read-contact-info@1', excerpt: 'alex.chen@example.com', confidence: 1, status: 'OBSERVED' });
+  const missingPhone = createEvidence({ subjectType: 'CONTACT', subjectKey: PROFILE_URL, fieldPath: 'contacts.phone', value: null, sourceUrl: PROFILE_URL, pageType: 'PERSON_PROFILE', section: 'CONTACT_INFO', observedAt: NOW, operatorVersion: 'profile.read-contact-info@1', excerpt: null, confidence: 0, status: 'UNKNOWN' });
+  const missingWebsite = createEvidence({ subjectType: 'CONTACT', subjectKey: PROFILE_URL, fieldPath: 'contacts.website', value: null, sourceUrl: PROFILE_URL, pageType: 'PERSON_PROFILE', section: 'CONTACT_INFO', observedAt: NOW, operatorVersion: 'profile.read-contact-info@1', excerpt: null, confidence: 0, status: 'UNKNOWN' });
+  const valid = { result: { contacts: [{ type: 'email', value: 'alex.chen@example.com', observedAt: NOW, sourceUrl: PROFILE_URL }], status: 'OK' }, errorCode: null, evidenceRefs: [], evidence: [evidence, missingPhone, missingWebsite], before: snapshot, after: snapshot };
+  assert.doesNotThrow(() => getOperatorDefinition('profile.read-contact-info@1').outputSchema.validate(valid, { task: { currentContact: { profileUrl: PROFILE_URL } }, pageState: { currentUrl: PROFILE_URL, allowedTargets: [PROFILE_URL] } }));
+  assert.throws(() => getOperatorDefinition('profile.read-contact-info@1').outputSchema.validate({ ...valid, result: { ...valid.result, contacts: [{ ...valid.result.contacts[0], script: 'x' }] } }, { task, pageState: { currentUrl: PROFILE_URL, allowedTargets: [PROFILE_URL] } }), /unknown|键|script/iu);
+});
+
+test('native driver executes fixed contact/activity scripts against fake webContents and returns matching evidence depth', async (t) => {
+  const html = await readFile(CONTACT_FIXTURE, 'utf8');
+  const dom = new JSDOM(html, { url: PROFILE_URL, runScripts: 'dangerously' });
+  t.after(() => dom.window.close());
+  const task = createTaskPlan({ taskId: 'native-contact-task', search: { keyword: 'x', title: '', location: '' }, scope: ['CONTACTS'], targetCount: 1, activityLimit: 3 }, { now: NOW });
+  const runningTask = { ...task, status: 'RUNNING', phase: 'PROFILE_SECTION', currentContact: { profileUrl: PROFILE_URL }, counts: { target: 1, discovered: 0, completed: 0, failed: 0, blocked: 0 }, safeNextStep: 'PROFILE' };
+  const session = {};
+  const calls = [];
+  const webContents = { session, getURL: () => PROFILE_URL, async executeJavaScript(script) { calls.push(script); return dom.window.eval(script); } };
+  const driver = createNativePageDriver({ webContents, viewId: 'contact-view', sessionPartition: 'persist:contact', expectedSession: session, registry: OPERATOR_REGISTRY, taskStore: { async readTask() { return runningTask; } }, eventStore: { async append(_taskId, event) { return { eventId: `native-${event.type}-${calls.length}` }; } } });
+  const open = await driver.execute({ operatorId: 'profile.open-contact-info@1', taskId: task.taskId, epoch: task.epoch, planHash: task.planHash, pageType: 'PROFILE', anchorKey: 'CONTACT_INFO_TRIGGER', input: {} });
+  assert.equal(open.result.status, 'OK');
+  const read = await driver.execute({ operatorId: 'profile.read-contact-info@1', taskId: task.taskId, epoch: task.epoch, planHash: task.planHash, pageType: 'CONTACT_INFO', anchorKey: 'CONTACT_INFO_DIALOG', input: {} });
+  assert.equal(read.result.contacts.length, 3);
+  assert.equal(read.evidence.filter((item) => item.subjectType === 'CONTACT').length, 3);
+  assert.ok(calls.some((script) => script.includes('CONTACT_INFO_READ_SCRIPT') === false && script.includes('data-contact-info-dialog')));
+  assert.equal(calls.some((script) => /outerHTML|fetch\s*\(/iu.test(script)), false);
+});
