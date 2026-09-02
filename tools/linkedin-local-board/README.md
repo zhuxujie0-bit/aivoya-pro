@@ -52,6 +52,69 @@ scripts/use-node24 npm run install:linkedin-board:mac
 需要删除本机登录状态时，使用应用菜单“会话 → 清除 LinkedIn 登录会话”；操作前会再次确认，且不会删除采集记录。
 应用菜单“编辑”保留 macOS 标准复制、粘贴、剪切、全选和撤销动作；可从系统“密码”应用复制后粘贴到登录框，但 Electron 不直接读取钥匙串。
 
+## 浏览器扩展面板（当前载体）
+
+2026-09-02 载体改为浏览器扩展：面板跑在用户日常浏览器里，不再启动专属浏览器数据目录。
+原因是专属目录对 LinkedIn 是全新设备，会触发安全验证；**设备信任优先于安装便利**。
+
+内容脚本在 LinkedIn 页面左侧注入 Aivoya 面板，页面整体右移，形成「左面板 + 右真实页面」。
+
+### 构建与安装
+
+```bash
+scripts/use-node24 npm run build:panel --workspace @aivoya/linkedin-collector
+```
+
+产物是 `edge-extension/panel.bundle.js`（单文件 IIFE，React 内联；MV3 内容脚本不支持 ES module）。
+在 Edge/Chrome 的扩展页开启开发者模式，「加载解压缩的扩展」选择 `tools/linkedin-local-board/edge-extension/`。
+装完后已经打开的 LinkedIn 标签页不会自动拿到新脚本，需要刷新一次，或由 service worker 主动注入。
+
+### 实现要点
+
+| 关注点 | 做法 |
+|---|---|
+| 样式隔离 | Shadow DOM。`:host` 上 `all: initial` 切断 LinkedIn 的继承属性；设计令牌与桌面客户端同一套值 |
+| 页面右移 | `documentElement` 的 `margin-left`。页面 sticky 顶栏跟随；贴右的 fixed 浮层位置不变 |
+| 界面复用 | `src/panel/` 下的 IconRail / CollectorPanel / LoginAssistantPanel 由客户端与扩展共用，载体差异只走 props |
+| SPA 重挂载 | patch `pushState`/`replaceState` + `popstate`/`hashchange`；另有 3 秒兜底复查接住页内登录 |
+| 宿主存活 | MutationObserver 观察到宿主被页面移除就接回去 |
+| 重复注入 | 按宿主 id 幂等复用，MV3 更新后再次注入不会叠出第二个面板 |
+| 收起 | 面板可收为 76px 图标栏，页面右移同步收缩 |
+
+宽度取 76px 图标栏 + 400px 面板 = 476px，与桌面客户端一致。
+
+### 边界
+
+面板只渲染界面和读取观察结果。不点击宿主页面、不提交表单、不读取 Cookie、密码或浏览器存储；
+登录、验证码和安全验证全部由用户本人在页面上完成。`test/edge-extension-contract.test.mjs`
+对 `src/panel/` 源码断言了这些约束。
+
+登录态三分，`UNKNOWN` 不并入「未登录」：
+
+| 观察结果 | 面板表现 |
+|---|---|
+| `AUTHENTICATED` | 采集工作台 |
+| `LOGIN_REQUIRED` | 「等待登录 LinkedIn」，只给指引不给代操作按钮 |
+| `SECURITY_CHECK` | 「请先完成安全验证」，无任何自动处理入口 |
+| `UNKNOWN` | 「登录状态待确认」，明示这不代表未登录 |
+
+采集控制器尚未接入，任务计数、字段与结果一律留空，不显示任何合成数字。
+账号头像不把 licdn 直连地址带进面板状态，与客户端隐私姿态一致。
+
+### 布局验证
+
+```bash
+scripts/use-node24 npm run build:panel --workspace @aivoya/linkedin-collector
+python3 -m http.server 3399 --bind 127.0.0.1   # 在 tools/linkedin-local-board 下执行
+```
+
+打开 `http://127.0.0.1:3399/test/fixtures/panel-preview.html?state=authenticated`，
+`state` 可取 `authenticated` / `reading` / `login` / `unknown` / `security`。
+
+该页面是**本地合成**的 LinkedIn 骨架，只复现会影响布局判断的结构特征（sticky 顶栏、三栏内容区、
+贴右 fixed 浮层），账号字段是合成值。**它不是真实 LinkedIn 抓取结果**，只用于检查面板布局与页面右移。
+真实页面上的表现仍需在日常浏览器里实机验证。
+
 ## JSON 存储与接口
 
 仓库中的 `data/runtime-snapshot.json` 只是空模板，不含模拟人物、真实账号或演示结果。运行状态与采集记录保存在个人目录：
@@ -114,6 +177,8 @@ GET /api/records?status=需要人工处理
 ## 测试
 
 ```bash
+scripts/use-node24 npm test --workspace @aivoya/linkedin-collector
+scripts/use-node24 npm run typecheck --workspace @aivoya/linkedin-collector
 scripts/use-node24 node --test tools/linkedin-local-board/test/*.test.mjs
 scripts/use-node24 node --check tools/linkedin-local-board/localhost.mjs
 scripts/use-node24 node --check tools/linkedin-local-board/server.mjs
