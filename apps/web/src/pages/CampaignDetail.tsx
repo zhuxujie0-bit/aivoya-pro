@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowRight, CalendarClock, ChevronRight, Loader2, MailOpen, Pause, Play, Reply, ShieldCheck } from 'lucide-react'
+import { ArrowRight, CalendarClock, ChevronRight, Loader2, MailOpen, Pause, Pencil, Play, Reply, ShieldCheck, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -20,13 +20,16 @@ import { cn } from '@/lib/utils'
 import type { ChannelKey } from '@/data/mock'
 import { CHANNEL_MAP } from '@/data/mock'
 import { CampaignStatusBadge } from '@/components/pages/campaigns/bits'
-import type { CampaignCardStatus } from '@/components/pages/campaigns/data'
+import { RhythmTimeline } from '@/components/pages/campaigns/RhythmTimeline'
+import type { CampaignCardStatus, RhythmStep } from '@/components/pages/campaigns/data'
 import {
   getCampaign,
+  normalizeCampaignsApiBaseUrl,
   updateCampaignStatus,
   type AudienceMemberDto,
   type CampaignDto,
   type CampaignMetricsDto,
+  type CampaignsApiResponse,
   type CampaignTrendPointDto,
   type CampaignStatus,
   type CampaignStepDto,
@@ -51,6 +54,55 @@ function formatCreatedAt(iso: string): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** PATCH :id/steps 的返回体（与 GET :id 同形，见 campaign-api handleUpdateSteps）。 */
+type UpdateStepsResponse = CampaignsApiResponse<{
+  campaign: CampaignDto
+  steps: CampaignStepDto[]
+  metrics: CampaignMetricsDto
+  trend: CampaignTrendPointDto[]
+}>
+
+/**
+ * 保存发送节奏（subject/body/dayOffset）。直接 fetch PATCH /steps，沿用
+ * campaigns/client 的 base-url 约定与错误信封（client.ts 尚无对应导出）。
+ */
+async function updateCampaignSteps(
+  id: string,
+  steps: readonly CampaignStepDto[],
+): Promise<UpdateStepsResponse> {
+  const base = normalizeCampaignsApiBaseUrl(import.meta.env.VITE_API_BASE_URL)
+  try {
+    const response = await fetch(`${base}/api/v1/campaigns/${encodeURIComponent(id)}/steps`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        steps: steps.map((s) => ({ id: s.id, dayOffset: s.dayOffset, subject: s.subject, body: s.body })),
+      }),
+    })
+    const body = await response.json().catch(() => ({
+      ok: false,
+      error: { category: 'malformed_provider_response', message: '活动接口返回了无法识别的响应。', retryable: false },
+    }))
+    return body as UpdateStepsResponse
+  } catch {
+    return {
+      ok: false,
+      error: { category: 'network_error', message: '无法连接活动服务，请确认服务正在运行后重试。', retryable: true },
+    } as UpdateStepsResponse
+  }
+}
+
+/** CampaignStepDto[] → RhythmTimeline 用的 RhythmStep[]（waitDays = 与上一节点的 dayOffset 差）。 */
+function toRhythmSteps(steps: readonly CampaignStepDto[], channel: ChannelKey): RhythmStep[] {
+  return steps.map((step, i) => ({
+    day: `D${step.dayOffset}`,
+    waitDays: i === 0 ? 0 : Math.max(1, step.dayOffset - (steps[i - 1]?.dayOffset ?? 0)),
+    channel,
+    label: step.subject || `节点 ${step.position + 1}`,
+    done: false,
+  }))
 }
 
 /** 将 '17.8%' 解析为 spark/StatCard 用的数值；无值返回 null */
@@ -88,6 +140,10 @@ export default function CampaignDetail() {
   const [metrics, setMetrics] = useState<CampaignMetricsDto | null>(null)
   const [trend, setTrend] = useState<CampaignTrendPointDto[]>([])
   const [statusPending, setStatusPending] = useState(false)
+  // 发送节奏编辑态：editingSteps 为草稿副本，保存/取消前不写回 steps。
+  const [editingRhythm, setEditingRhythm] = useState(false)
+  const [rhythmDraft, setRhythmDraft] = useState<CampaignStepDto[]>([])
+  const [rhythmSaving, setRhythmSaving] = useState(false)
 
   const notify = (msg: string) => toast.success(msg)
 
@@ -134,6 +190,45 @@ export default function CampaignDetail() {
     }
     setCampaign(res.campaign)
     notify(next === 'paused' ? '活动已暂停 · 恢复前不会继续外发' : '活动已恢复 · Agent 将继续按节奏外发')
+  }
+
+  function startEditRhythm() {
+    // 深拷贝当前 steps 为草稿，编辑不影响展示直到保存。
+    setRhythmDraft(steps.map((s) => ({ ...s })))
+    setEditingRhythm(true)
+  }
+
+  function cancelEditRhythm() {
+    setEditingRhythm(false)
+    setRhythmDraft([])
+  }
+
+  function patchDraft(index: number, patch: Partial<Pick<CampaignStepDto, 'subject' | 'body' | 'dayOffset'>>) {
+    setRhythmDraft((prev) => prev.map((s, i) => (i === index ? { ...s, ...patch } : s)))
+  }
+
+  async function saveRhythm() {
+    if (!id || rhythmSaving) return
+    // 正文不可为空（与后端校验一致）。
+    if (rhythmDraft.some((s) => !s.body.trim())) {
+      toast.error('每个节点的正文不能为空。')
+      return
+    }
+    setRhythmSaving(true)
+    const res = await updateCampaignSteps(id, rhythmDraft)
+    setRhythmSaving(false)
+    if (!res.ok) {
+      toast.error(res.error?.message ?? '发送节奏保存失败，请稍后重试。')
+      return
+    }
+    // 用后端回传的最新序列刷新展示。
+    if (res.steps) setSteps(res.steps)
+    if (res.campaign) setCampaign(res.campaign)
+    if (res.metrics) setMetrics(res.metrics)
+    if (res.trend) setTrend(res.trend)
+    setEditingRhythm(false)
+    setRhythmDraft([])
+    notify('发送节奏已更新 · 后续外发将按新内容与节奏执行')
   }
 
   if (loading) {
@@ -306,13 +401,97 @@ export default function CampaignDetail() {
         </div>
       </SectionCard>
 
-      {/* B3 — 发送节奏（CampaignStep 真实序列） */}
+      {/* B3 — 发送节奏（CampaignStep 真实序列，进行中亦可编辑） */}
       <SectionCard
         title="发送节奏"
-        description={`共 ${steps.length} 个节点 · 按 dayOffset 依次外发`}
+        description={
+          editingRhythm
+            ? '调整每个节点的主题 / 正文与间隔天数 · 保存后立即生效'
+            : `共 ${steps.length} 个节点 · 按 dayOffset 依次外发`
+        }
+        actions={
+          editingRhythm ? (
+            <>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="cursor-pointer"
+                disabled={rhythmSaving}
+                onClick={cancelEditRhythm}
+              >
+                <X size={13} className="mr-1" />
+                取消
+              </Button>
+              <Button
+                size="sm"
+                className="cursor-pointer"
+                disabled={rhythmSaving}
+                onClick={saveRhythm}
+              >
+                {rhythmSaving ? <Loader2 size={13} className="mr-1 animate-spin" /> : null}
+                保存
+              </Button>
+            </>
+          ) : steps.length > 0 ? (
+            <Button variant="outline" size="sm" className="cursor-pointer" onClick={startEditRhythm}>
+              <Pencil size={13} className="mr-1" />
+              编辑
+            </Button>
+          ) : null
+        }
       >
         {steps.length === 0 ? (
           <p className="px-2 py-6 text-center text-caption text-sand-500">该活动尚未配置发送节奏。</p>
+        ) : editingRhythm ? (
+          <div className="space-y-5">
+            {/* 时间线：编辑间隔天数（waitDays → 级联换算 dayOffset） */}
+            <div className="px-2 pt-2">
+              <RhythmTimeline
+                steps={toRhythmSteps(rhythmDraft, channelKey)}
+                editable
+                onWaitChange={(index, days) => {
+                  // 该节点与上一节点的间隔变为 days，之后所有节点级联位移。
+                  setRhythmDraft((prev) => {
+                    const next = prev.map((s) => ({ ...s }))
+                    for (let i = 1; i < next.length; i++) {
+                      const gap = i === index ? days : Math.max(1, next[i]!.dayOffset - (next[i - 1]?.dayOffset ?? 0))
+                      next[i]!.dayOffset = (next[i - 1]?.dayOffset ?? 0) + gap
+                    }
+                    return next
+                  })
+                }}
+              />
+            </div>
+            {/* 逐节点主题 / 正文编辑 */}
+            <div className="space-y-3">
+              {rhythmDraft.map((step, i) => (
+                <div key={step.id} className="rounded-lg border border-sand-200 bg-sand-50/60 p-4">
+                  <div className="mb-2 flex items-center gap-2">
+                    <span className="rounded-full bg-sand-100 px-2 py-0.5 font-mono text-caption font-semibold text-sand-700">
+                      D{step.dayOffset}
+                    </span>
+                    <span className="text-caption text-sand-500">节点 {i + 1}</span>
+                  </div>
+                  <label className="mb-1 block text-caption text-sand-600">主题</label>
+                  <input
+                    type="text"
+                    value={step.subject}
+                    onChange={(e) => patchDraft(i, { subject: e.target.value })}
+                    placeholder="邮件主题（可留空）"
+                    className="mb-3 w-full cursor-text rounded-md border border-sand-200 bg-white px-3 py-2 text-body-sm text-sand-900 outline-none focus:border-pine-400"
+                  />
+                  <label className="mb-1 block text-caption text-sand-600">正文</label>
+                  <textarea
+                    value={step.body}
+                    onChange={(e) => patchDraft(i, { body: e.target.value })}
+                    rows={4}
+                    placeholder="正文内容"
+                    className="w-full cursor-text resize-y rounded-md border border-sand-200 bg-white px-3 py-2 text-body-sm text-sand-900 outline-none focus:border-pine-400"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
         ) : (
           <div className="overflow-x-auto pb-1 px-2 pt-2">
             <div className="flex min-w-[640px] items-start">

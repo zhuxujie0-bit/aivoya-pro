@@ -52,6 +52,19 @@ export interface Task3DisplayResult {
   dataSources: string[]
 }
 
+/** Derive an ImportYeti-shaped slug (e.g. "exxpress-tire-delivery") from a domain or company
+ * name when the API doesn't supply one, so the trade-detail drawer still has something to fetch. */
+function deriveImportYetiSlug(value: string): string {
+  const base = value
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .replace(/\.[a-z.]+$/, "")
+  const slug = base.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")
+  return /^[a-z0-9][a-z0-9-]*$/.test(slug) && /[a-z]/.test(slug) ? slug : ""
+}
+
 export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayResult {
   const row = recordValue(value)
   const company = recordValue(row.company)
@@ -67,7 +80,10 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
   return {
     id: stringValue(row.id) || `task3-${companyName}`,
     company: companyName,
-    importYetiSlug: stringValue(company.importYetiSlug),
+    importYetiSlug:
+      stringValue(company.importYetiSlug) ||
+      deriveImportYetiSlug(stringValue(company.domain) || stringValue(company.website)) ||
+      deriveImportYetiSlug(companyName),
     website: stringValue(company.website),
     domain: stringValue(company.domain),
     socialLinks: socialLinksValue(company.socialLinks),
@@ -661,10 +677,72 @@ function countryLabel(value: string): string {
   return value || "待确认"
 }
 
+/**
+ * 常见国家名 → ISO-3166 alpha-2 映射（英文 + 部分中文别名）。
+ * 覆盖主要制造/出口市场，命中后才能被 result-map-geo 放置到点阵地图上。
+ * 未知国家回退到原始输入首两位大写（尽量不误伤），仍无法识别则返回 "--"。
+ */
+const COUNTRY_ISO_BY_NAME: Record<string, string> = {
+  // North America
+  "united states": "US", "united states of america": "US", "usa": "US", "us": "US", "u.s.": "US", "u.s.a.": "US", "america": "US", "美国": "US",
+  "canada": "CA", "加拿大": "CA",
+  "mexico": "MX", "墨西哥": "MX",
+  // Greater China / East Asia
+  "china": "CN", "people's republic of china": "CN", "prc": "CN", "mainland china": "CN", "中国": "CN", "中国大陆": "CN",
+  "hong kong": "HK", "香港": "HK",
+  "taiwan": "TW", "台湾": "TW", "chinese taipei": "TW",
+  "japan": "JP", "日本": "JP",
+  "south korea": "KR", "korea": "KR", "republic of korea": "KR", "韩国": "KR",
+  // Europe
+  "germany": "DE", "deutschland": "DE", "德国": "DE",
+  "united kingdom": "GB", "uk": "GB", "u.k.": "GB", "great britain": "GB", "britain": "GB", "england": "GB", "英国": "GB",
+  "france": "FR", "法国": "FR",
+  "italy": "IT", "意大利": "IT",
+  "spain": "ES", "西班牙": "ES",
+  "netherlands": "NL", "the netherlands": "NL", "holland": "NL", "荷兰": "NL",
+  "poland": "PL", "波兰": "PL",
+  "belgium": "BE", "比利时": "BE",
+  "switzerland": "CH", "瑞士": "CH",
+  "sweden": "SE", "瑞典": "SE",
+  "austria": "AT", "奥地利": "AT",
+  "czech republic": "CZ", "czechia": "CZ", "捷克": "CZ",
+  "portugal": "PT", "葡萄牙": "PT",
+  "greece": "GR", "希腊": "GR",
+  "russia": "RU", "russian federation": "RU", "俄罗斯": "RU",
+  "turkey": "TR", "türkiye": "TR", "turkiye": "TR", "土耳其": "TR",
+  // Middle East / Africa
+  "united arab emirates": "AE", "uae": "AE", "u.a.e.": "AE", "阿联酋": "AE",
+  "saudi arabia": "SA", "沙特": "SA", "沙特阿拉伯": "SA",
+  "egypt": "EG", "埃及": "EG",
+  "south africa": "ZA", "南非": "ZA",
+  "nigeria": "NG", "尼日利亚": "NG",
+  // South / Southeast Asia
+  "india": "IN", "印度": "IN",
+  "pakistan": "PK", "巴基斯坦": "PK",
+  "bangladesh": "BD", "孟加拉": "BD", "孟加拉国": "BD",
+  "vietnam": "VN", "viet nam": "VN", "越南": "VN",
+  "thailand": "TH", "泰国": "TH",
+  "indonesia": "ID", "印度尼西亚": "ID", "印尼": "ID",
+  "malaysia": "MY", "马来西亚": "MY",
+  "singapore": "SG", "新加坡": "SG",
+  "philippines": "PH", "the philippines": "PH", "菲律宾": "PH",
+  // Oceania
+  "australia": "AU", "澳大利亚": "AU", "澳洲": "AU",
+  "new zealand": "NZ", "新西兰": "NZ",
+  // South America
+  "brazil": "BR", "brasil": "BR", "巴西": "BR",
+  "argentina": "AR", "阿根廷": "AR",
+  "chile": "CL", "智利": "CL",
+  "colombia": "CO", "哥伦比亚": "CO",
+}
+
 function countryIso(value: string): string {
   const normalized = value.trim().toLowerCase()
-  if (normalized === "united states" || normalized === "usa" || normalized === "us") return "US"
-  if (normalized === "china") return "CN"
+  if (!normalized) return "--"
+  const mapped = COUNTRY_ISO_BY_NAME[normalized]
+  if (mapped) return mapped
+  // 输入本身已是 2 位 ISO 代码（如 "de"、"gb"）
+  if (/^[a-z]{2}$/.test(normalized)) return normalized.toUpperCase()
   return normalized.slice(0, 2).toUpperCase() || "--"
 }
 

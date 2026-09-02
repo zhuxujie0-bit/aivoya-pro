@@ -14,7 +14,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { cn } from '@/lib/utils'
 import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
-import type { CompanyTradeDetailDto, CompanySocialLinksDto } from '@/lib/search-leads/client'
+import { enrichTask3CompanySocials, type CompanyTradeDetailDto, type CompanySocialLinksDto } from '@/lib/search-leads/client'
 import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
 import {
   approveLinkedInOutreach, createLinkedInOutreach, enrichLinkedInContact, listLinkedInOutreach,
@@ -30,6 +30,14 @@ const SOCIAL_CHANNELS: ReadonlyArray<{ key: string; label: string; Icon: LucideI
   { key: 'youtube', label: 'YouTube', Icon: Youtube },
   { key: 'tiktok', label: 'TikTok', Icon: Music2 },
 ]
+
+/** 是否存在任意一个非空社媒链接（用于判断是否需要向 Outscraper 补全） */
+function hasSocialLink(links: CompanySocialLinksDto | undefined | null): boolean {
+  return !!links && SOCIAL_CHANNELS.some(({ key }) => {
+    const value = links[key as keyof CompanySocialLinksDto]
+    return typeof value === 'string' && value.trim().length > 0
+  })
+}
 
 /** 进口趋势的中文标签与图标 */
 const TREND_META: Record<'increasing' | 'declining' | 'steady', { label: string; Icon: LucideIcon; className: string }> = {
@@ -50,6 +58,16 @@ function formatRecency(months: number | undefined): string {
   if (months < 12) return `${months} 个月前`
   const years = Math.floor(months / 12)
   return `约 ${years} 年前`
+}
+
+/** Whether the ImportYeti trade detail carries anything worth rendering (vs. an empty shell). */
+function hasTradeDetailData(detail: CompanyTradeDetailDto | null): boolean {
+  if (!detail) return false
+  return Boolean(
+    detail.lastShipmentDate || detail.trend || detail.activeYears !== undefined
+    || detail.monthlyTeuRecent !== undefined || detail.totalShipments
+    || (detail.suppliers && detail.suppliers.length > 0),
+  )
 }
 
 const sectionVariants = {
@@ -116,18 +134,32 @@ export function CompanyDrawer({
     setEnrichedSocials(null)
   }, [customer?.id])
 
-  // Social icons reflect the database directly: read this company's stored social links by domain
-  // whenever the drawer opens. Present → highlighted/clickable; absent → dimmed (no 补全 needed).
+  // Social icons come from the database first: read this company's stored social links by domain
+  // whenever the drawer opens. If nothing is stored, auto-enrich once from Outscraper (1 credit)
+  // and persist the result, so the icons light up without a manual step.
   useEffect(() => {
     setDbSocials(null)
     if (!open || !socialDomain) return
     let cancelled = false
     fetch(`/api/v1/companies/social-links?domain=${encodeURIComponent(socialDomain)}`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (!cancelled && d?.socialLinks) setDbSocials(d.socialLinks as CompanySocialLinksDto) })
+      .then((d) => {
+        if (cancelled) return
+        const stored = d?.socialLinks as CompanySocialLinksDto | undefined
+        if (stored) setDbSocials(stored)
+        // Only spend an Outscraper credit when neither the DB nor the profile already has links.
+        if (hasSocialLink(stored) || hasSocialLink(profile?.socials)) return
+        enrichTask3CompanySocials({ domain: socialDomain, name: customer?.company })
+          .then((res) => {
+            if (!cancelled && res.ok && hasSocialLink(res.socials)) {
+              setEnrichedSocials(res.socials!)
+            }
+          })
+          .catch(() => undefined)
+      })
       .catch(() => undefined)
     return () => { cancelled = true }
-  }, [open, socialDomain, customer?.id])
+  }, [open, socialDomain, customer?.id, customer?.company, profile?.socials])
 
   // Lazy: only spend an ImportYeti credit when a buyer card is actually opened.
   useEffect(() => {
@@ -476,9 +508,12 @@ export function CompanyDrawer({
                     <p className="text-caption text-sand-500">正在拉取该买家的海关进口明细…</p>
                   )}
                   {tradeDetailState === 'error' && (
-                    <p className="text-caption text-sand-500">暂无更细粒度的海关进口明细。</p>
+                    <p className="text-caption text-sand-500">暂无 ImportYeti 数据：未能拉取到该买家的海关进口明细。</p>
                   )}
-                  {tradeDetailState === 'done' && tradeDetail && (
+                  {tradeDetailState === 'done' && !hasTradeDetailData(tradeDetail) && (
+                    <p className="text-caption text-sand-500">暂无 ImportYeti 数据：该买家暂无可展示的海关进口明细。</p>
+                  )}
+                  {tradeDetailState === 'done' && hasTradeDetailData(tradeDetail) && tradeDetail && (
                     <>
                       <div className="grid gap-3 sm:grid-cols-3">
                         <div className="rounded-lg border border-sand-200 bg-white p-3">
