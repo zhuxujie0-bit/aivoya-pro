@@ -142,22 +142,31 @@ run_as_application() {
   fi
 }
 
+BUILD_DATABASE_URL=postgresql://build:build@127.0.0.1:5432/aivoya_build_offline
+run_build() {
+  run_as_application env \
+    PUPPETEER_SKIP_DOWNLOAD=1 \
+    DATABASE_URL="$BUILD_DATABASE_URL" \
+    DATABASE_DIRECT_URL="$BUILD_DATABASE_URL" \
+    "$@"
+}
+
 STAGE=build
 (
   cd "$BACKEND_RELEASE"
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm ci --include=dev
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:runtime
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:web
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:memory-boundary
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/contracts
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/agent-portable-runtime
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/outreach-execution-core
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/buyer-qualification
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run db:validate
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:phase-one:production
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm --prefix website ci --include=dev
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm --prefix website run build
+  run_build npm ci --include=dev
+  run_build npm run verify:runtime
+  run_build npm run verify:web
+  run_build npm run verify:memory-boundary
+  run_build npm run build --workspace @aivoya/contracts
+  run_build npm run build --workspace @aivoya/agent-portable-runtime
+  run_build npm run build --workspace @aivoya/outreach-execution-core
+  run_build npm run build --workspace @aivoya/buyer-qualification
+  run_build npm run db:validate
+  run_build npm run build
+  run_build npm run verify:phase-one:production
+  run_build npm --prefix website ci --include=dev
+  run_build npm --prefix website run build
 )
 
 [[ -d "$BACKEND_RELEASE/apps/web/dist" ]] || fail 'application build output is missing'
