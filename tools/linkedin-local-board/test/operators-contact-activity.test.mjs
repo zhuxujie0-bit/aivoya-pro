@@ -288,6 +288,46 @@ test('self-excluded empty views retain the same aggregate missing evidence in DO
   assert.equal(blockedDom.evidence[0].status, 'BLOCKED');
 });
 
+test('role-dialog self and ancestor containers are excluded consistently for open and read paths', async (t) => {
+  const triggerAncestor = await context(t, CONTACT_FIXTURE, { input: {} });
+  triggerAncestor.document.querySelector('main [data-top-card]').setAttribute('role', 'dialog');
+  assert.equal((await openContactInfo(triggerAncestor)).blockedReason, 'CONTACT_INFO_TRIGGER_NOT_LOADED');
+
+  const contactViewAncestor = await context(t, CONTACT_FIXTURE);
+  contactViewAncestor.document.querySelector('main').setAttribute('role', 'dialog');
+  contactViewAncestor.document.querySelector('main [data-contact-info-dialog]').setAttribute('aria-hidden', 'false');
+  const contactDom = parseProfileContactInfo(contactViewAncestor.document, PROFILE_URL, { observedAt: NOW });
+  const contactNative = parseProfileContactInfoSnapshot(contactViewAncestor.window.eval(CONTACT_INFO_READ_SCRIPT), PROFILE_URL, { observedAt: NOW });
+  assert.equal(contactDom.blockedReason, 'CONTACT_INFO_NOT_OPEN');
+  assert.equal(contactNative.blockedReason, 'CONTACT_INFO_NOT_OPEN');
+
+  const activityViewAncestor = await context(t, ACTIVITY_FIXTURE, { input: { limit: 3 } });
+  activityViewAncestor.document.querySelector('main [data-activity-panel]').setAttribute('role', 'dialog');
+  activityViewAncestor.document.querySelector('main [data-activity-panel]').setAttribute('aria-hidden', 'false');
+  assert.equal((await openActivity(activityViewAncestor)).blockedReason, 'ACTIVITY_VIEW_NOT_OPEN');
+  const activityDom = parseProfileActivity(activityViewAncestor.document, PROFILE_URL, { limit: 3, observedAt: NOW });
+  const activityNative = parseProfileActivitySnapshot(activityViewAncestor.window.eval(ACTIVITY_READ_SCRIPT), PROFILE_URL, { limit: 3, observedAt: NOW });
+  assert.deepEqual(activityDom.fields, activityNative.fields);
+  assert.deepEqual(activityDom.evidence.map((item) => item.fieldPath), ['activities']);
+  assert.deepEqual(activityDom.evidence.map((item) => item.status), activityNative.evidence.map((item) => item.status));
+
+  const selfTrigger = await context(t, ACTIVITY_FIXTURE, { input: { limit: 3 } });
+  selfTrigger.document.querySelector('main [data-activity-trigger]').setAttribute('role', 'dialog');
+  assert.equal((await openActivity(selfTrigger)).blockedReason, 'ACTIVITY_TRIGGER_NOT_LOADED');
+});
+
+test('registry rejects complete project private/local website hostname set', () => {
+  const task = createTaskPlan({ taskId: 'private-host-output-task', search: { keyword: 'x', title: '', location: '' }, scope: ['CONTACTS'], targetCount: 1, activityLimit: 3 }, { now: NOW });
+  const snapshot = { pageType: 'CONTACT_INFO', anchorKey: 'CONTACT_INFO_DIALOG', currentUrl: PROFILE_URL, targetUrl: null };
+  const evidence = ['email', 'phone', 'website'].map((type) => createEvidence({ subjectType: 'CONTACT', subjectKey: PROFILE_URL, fieldPath: `contacts.${type}`, value: null, sourceUrl: PROFILE_URL, pageType: 'PERSON_PROFILE', section: 'CONTACT_INFO', observedAt: NOW, operatorVersion: 'profile.read-contact-info@1', excerpt: null, confidence: 0, status: 'UNKNOWN' }));
+  const base = { result: { contacts: [], status: 'OK' }, errorCode: null, evidenceRefs: [], evidence, before: snapshot, after: snapshot };
+  const outputContext = { task: { currentContact: { profileUrl: PROFILE_URL } }, pageState: { currentUrl: PROFILE_URL, allowedTargets: [PROFILE_URL] } };
+  for (const value of ['https://169.254.169.254/metadata', 'https://[fc00::1]/', 'https://[fe80::1]/', 'https://[::ffff:7f00:1]/', 'https://[::ffff:192.168.1.1]/', 'https://internal.example/']) {
+    const websiteEvidence = createEvidence({ subjectType: 'CONTACT', subjectKey: PROFILE_URL, fieldPath: 'contacts.website', value, sourceUrl: PROFILE_URL, pageType: 'PERSON_PROFILE', section: 'CONTACT_INFO', observedAt: NOW, operatorVersion: 'profile.read-contact-info@1', excerpt: value, confidence: 1, status: 'OBSERVED' });
+    assert.throws(() => getOperatorDefinition('profile.read-contact-info@1').outputSchema.validate({ ...base, evidence: [evidence[0], evidence[1], websiteEvidence], result: { ...base.result, contacts: [{ type: 'website', value, observedAt: NOW, sourceUrl: PROFILE_URL }] } }, outputContext), /格式|规范|private|local|无效/iu, value);
+  }
+});
+
 test('activity limit zero avoids open/read page execution and registry binds limit to immutable plan', async (t) => {
   let calls = 0;
   const zero = await context(t, ACTIVITY_FIXTURE, { input: { limit: 0 }, task: { taskId: 'zero-activity-task', currentContact: { profileUrl: PROFILE_URL }, plan: { scope: ['ACTIVITIES'], activityLimit: 0 } }, webContents: { getURL: () => PROFILE_URL, executeJavaScript: async () => { calls += 1; throw new Error('must not execute'); } } });

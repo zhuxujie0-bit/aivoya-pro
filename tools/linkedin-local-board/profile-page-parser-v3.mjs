@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { canonicalizeLinkedInProfileUrl } from './collection-contract.mjs';
 import { createEvidence } from './collector-v3-contract.mjs';
 
@@ -380,7 +381,7 @@ const CONTACT_INFO_READ_SCRIPT = `(() => {
   const clean = (value, max = 500) => String(value ?? '').replace(/\\s+/gu, ' ').trim().slice(0, max) || null;
   const visible = (node) => { for (let current = node; current; current = current.parentElement) { if (current.hidden || current.getAttribute('aria-hidden') === 'true' || current.style?.display === 'none' || current.style?.visibility === 'hidden') return false; } return Boolean(node); };
   const mains = [...document.querySelectorAll('main')];
-  const dialogs = mains.length === 1 ? [...mains[0].querySelectorAll('${CONTACT_DIALOG_SELECTOR}')].filter((node) => visible(node) && !node.closest('aside,[data-overlay],[data-recommended],[data-promoted],[data-sponsored]')) : [];
+  const dialogs = mains.length === 1 ? [...mains[0].querySelectorAll('${CONTACT_DIALOG_SELECTOR}')].filter((node) => visible(node) && !node.matches('aside,[data-overlay],[data-recommended],[data-promoted],[data-sponsored]') && !node.parentElement?.closest('aside,[role="dialog"],[data-overlay],[data-recommended],[data-promoted],[data-sponsored]')) : [];
   const dialog = dialogs.length === 1 ? dialogs[0] : null;
   const contacts = dialog ? ['email', 'phone', 'website'].flatMap((type) => {
     const nodes = [...dialog.querySelectorAll('[data-contact-type="' + type + '"]')].filter(visible);
@@ -400,7 +401,7 @@ const ACTIVITY_READ_SCRIPT = `(() => {
   const clean = (value, max = 500) => String(value ?? '').replace(/\\s+/gu, ' ').trim().slice(0, max) || null;
   const visible = (node) => { for (let current = node; current; current = current.parentElement) { if (current.hidden || current.getAttribute('aria-hidden') === 'true' || current.style?.display === 'none' || current.style?.visibility === 'hidden') return false; } return Boolean(node); };
   const mains = [...document.querySelectorAll('main')];
-  const lists = mains.length === 1 ? [...mains[0].querySelectorAll('${ACTIVITY_LIST_SELECTOR}')].filter((node) => visible(node) && !node.matches('[role="dialog"]') && !node.closest('aside,[data-overlay],[data-recommended],[data-promoted],[data-sponsored]')) : [];
+  const lists = mains.length === 1 ? [...mains[0].querySelectorAll('${ACTIVITY_LIST_SELECTOR}')].filter((node) => visible(node) && !node.matches('aside,[role="dialog"],[data-overlay],[data-recommended],[data-promoted],[data-sponsored]') && !node.parentElement?.closest('aside,[role="dialog"],[data-overlay],[data-recommended],[data-promoted],[data-sponsored]')) : [];
   const list = lists.length === 1 ? lists[0] : null;
   const activities = list ? [...list.querySelectorAll('[data-activity]')].filter((item) => visible(item) && !item.closest('[data-promoted],[data-sponsored]')).map((item) => ({
     type: clean(item.getAttribute('data-activity-type'), 50), title: clean(item.querySelector('[data-field="title"]')?.textContent, 300), excerpt: clean(item.querySelector('[data-field="excerpt"]')?.textContent, 500), publishedAt: clean(item.querySelector('[data-field="publishedAt"]')?.textContent, 100), likeCount: clean(item.querySelector('[data-field="likeCount"]')?.textContent, 100), commentCount: clean(item.querySelector('[data-field="commentCount"]')?.textContent, 100), states: Object.fromEntries(['type', 'title', 'excerpt', 'publishedAt', 'likeCount', 'commentCount'].map((field) => [field, item.querySelector('[data-field="' + field + '"]')?.getAttribute('data-state') || null])),
@@ -418,13 +419,13 @@ function challengeReason(document) {
 function visibleContactDialog(document) {
   const mains = [...(document?.querySelectorAll?.('main') ?? [])];
   if (mains.length !== 1) return { main: null, dialog: null, count: 0 };
-  const dialogs = [...mains[0].querySelectorAll(CONTACT_DIALOG_SELECTOR)].filter((node) => !node.closest(CONTACT_ACTIVITY_EXCLUDED) && isVisibleNode(node));
+  const dialogs = [...mains[0].querySelectorAll(CONTACT_DIALOG_SELECTOR)].filter((node) => !node.matches('aside,[data-overlay],[data-recommended],[data-promoted],[data-sponsored]') && !node.parentElement?.closest('aside,[role="dialog"],[data-overlay],[data-recommended],[data-promoted],[data-sponsored]') && isVisibleNode(node));
   return { main: mains[0], dialog: dialogs.length === 1 ? dialogs[0] : null, count: dialogs.length };
 }
 function visibleActivityList(document) {
   const mains = [...(document?.querySelectorAll?.('main') ?? [])];
   if (mains.length !== 1) return { main: null, list: null, count: 0 };
-  const lists = [...mains[0].querySelectorAll(ACTIVITY_LIST_SELECTOR)].filter((node) => !node.matches('[role="dialog"]') && !node.closest(CONTACT_ACTIVITY_EXCLUDED) && isVisibleNode(node));
+  const lists = [...mains[0].querySelectorAll(ACTIVITY_LIST_SELECTOR)].filter((node) => !node.matches('aside,[role="dialog"],[data-overlay],[data-recommended],[data-promoted],[data-sponsored]') && !node.parentElement?.closest('aside,[role="dialog"],[data-overlay],[data-recommended],[data-promoted],[data-sponsored]') && isVisibleNode(node));
   return { main: mains[0], list: lists.length === 1 ? lists[0] : null, count: lists.length };
 }
 function isVisibleNode(node) {
@@ -449,14 +450,54 @@ function missingState(value, fallback = 'UNKNOWN') {
   const normalized = String(value ?? '').toLowerCase().replaceAll('-', '_');
   return normalized === 'not_public' ? 'NOT_PUBLIC' : normalized === 'not_loaded' ? 'NOT_LOADED' : normalized === 'blocked' ? 'BLOCKED' : fallback;
 }
-function isPrivateWebsiteHost(hostname) {
-  const host = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.$/u, '');
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host === '::1') return true;
-  const octets = host.split('.').map((part) => Number(part));
-  if (octets.length === 4 && octets.every((part) => Number.isInteger(part) && part >= 0 && part <= 255)) {
-    return octets[0] === 10 || octets[0] === 127 || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) || (octets[0] === 192 && octets[1] === 168);
+function isPrivateOrLocalHostname(hostname) {
+  const normalized = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/gu, '');
+  if (!normalized || normalized === 'localhost' || normalized.endsWith('.localhost') || normalized.endsWith('.local')) return true;
+  if (normalized.endsWith('.example') || normalized.endsWith('.invalid') || normalized.endsWith('.test')) return true;
+  if (isIP(normalized) === 4) return isBlockedIPv4(normalized);
+  if (isIP(normalized) === 6) {
+    const groups = parseIPv6Groups(normalized);
+    if (!groups) return true;
+    if (groups.every((group) => group === 0n) || (groups.slice(0, 7).every((group) => group === 0n) && groups[7] === 1n)) return true;
+    if ((groups[0] & 0xfe00n) === 0xfc00n || (groups[0] & 0xffc0n) === 0xfe80n) return true;
+    if (groups.slice(0, 5).every((group) => group === 0n) && groups[5] === 0xffffn) return isBlockedIPv4(`${Number(groups[6] >> 8n)}.${Number(groups[6] & 255n)}.${Number(groups[7] >> 8n)}.${Number(groups[7] & 255n)}`);
   }
   return false;
+}
+function isBlockedIPv4(value) {
+  const parts = value.split('.').map(Number);
+  if (parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
+  const [first, second] = parts;
+  if (first === 0 || first === 10 || first === 127 || (first === 169 && second === 254) || (first === 192 && second === 168)) return true;
+  if (first === 172 && second >= 16 && second <= 31) return true;
+  if (first === 100 && second >= 64 && second <= 127) return true;
+  if (first === 192 && second === 0) return true;
+  if (first === 198 && second >= 18 && second <= 19) return true;
+  return false;
+}
+function parseIPv6Groups(value) {
+  const halves = value.split('::');
+  if (halves.length > 2) return null;
+  const expand = (part) => {
+    if (!part) return [];
+    const groups = [];
+    for (const token of part.split(':')) {
+      if (token.includes('.')) {
+        const octets = token.split('.').map(Number);
+        if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) return null;
+        groups.push(BigInt((octets[0] << 8) | octets[1]), BigInt((octets[2] << 8) | octets[3]));
+      } else if (/^[0-9a-f]{1,4}$/iu.test(token)) groups.push(BigInt(`0x${token}`));
+      else return null;
+    }
+    return groups;
+  };
+  const left = expand(halves[0]);
+  const right = halves.length === 2 ? expand(halves[1]) : [];
+  if (!left || !right || (halves.length === 1 && left.length !== 8) || (halves.length === 2 && left.length + right.length >= 8)) return null;
+  return halves.length === 2 ? [...left, ...Array.from({ length: 8 - left.length - right.length }, () => 0n), ...right] : left;
+}
+function isPrivateWebsiteHost(hostname) {
+  return isPrivateOrLocalHostname(hostname);
 }
 function normalizeEmail(value) {
   const normalized = compact(value, 320).toLowerCase();

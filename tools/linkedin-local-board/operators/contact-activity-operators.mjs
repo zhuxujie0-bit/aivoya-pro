@@ -35,8 +35,10 @@ function isVisible(node) {
   return Boolean(node);
 }
 function profileMain(document) { const mains = [...(document?.querySelectorAll?.('main') ?? [])]; return mains.length === 1 ? mains[0] : null; }
-function visibleContactDialog(document) { const main = profileMain(document); if (!main) return []; return [...main.querySelectorAll(CONTACT_DIALOG_SELECTOR)].filter((node) => !node.closest(EXCLUDED) && isVisible(node)); }
-function visibleActivityList(document) { const main = profileMain(document); if (!main) return []; return [...main.querySelectorAll(ACTIVITY_LIST_SELECTOR)].filter((node) => !node.closest(EXCLUDED) && isVisible(node)); }
+function visibleContactDialog(document) { const main = profileMain(document); if (!main) return []; return [...main.querySelectorAll(CONTACT_DIALOG_SELECTOR)].filter((node) => !node.parentElement?.closest(TRIGGER_EXCLUDED) && isVisible(node)); }
+function visibleActivityList(document) { const main = profileMain(document); if (!main) return []; return [...main.querySelectorAll(ACTIVITY_LIST_SELECTOR)].filter((node) => !node.matches('[role="dialog"]') && !node.parentElement?.closest(TRIGGER_EXCLUDED) && isVisible(node)); }
+function hasExcludedContactView(main) { return [...main.querySelectorAll(CONTACT_DIALOG_SELECTOR)].some((node) => node.matches(EXCLUDED) || node.parentElement?.closest(TRIGGER_EXCLUDED)); }
+function hasExcludedActivityView(main) { return [...main.querySelectorAll(ACTIVITY_LIST_SELECTOR)].some((node) => node.matches(TRIGGER_EXCLUDED) || node.parentElement?.closest(TRIGGER_EXCLUDED)); }
 async function waitUntil(ctx, check, reason) {
   const timeout = Math.max(1, Math.min(15_000, Number.isFinite(ctx.timeoutMs) ? ctx.timeoutMs : 1_000));
   if (ctx.signal?.aborted) throw Object.assign(new Error('操作已取消'), { code: 'ABORT_ERR' });
@@ -97,6 +99,7 @@ export async function openContactInfo(ctx = {}) {
       const triggers = [...main.querySelectorAll('[data-contact-info-trigger]')].filter((node) => isVisible(node) && !node.closest(TRIGGER_EXCLUDED));
       if (triggers.length !== 1) return failResult(triggers.length === 0 ? 'CONTACT_INFO_TRIGGER_NOT_LOADED' : 'CONTACT_INFO_TRIGGER_NOT_UNIQUE');
       triggers[0].click?.();
+      if (visibleContactDialog(ctx.document).length !== 1 && hasExcludedContactView(main)) return failResult('CONTACT_INFO_VIEW_NOT_OPEN');
     } else if (ctx.webContents?.executeJavaScript) {
       const raw = await ctx.webContents.executeJavaScript(CONTACT_OPEN_SCRIPT);
       if (raw?.ok !== true) return failResult(raw?.reason ?? 'CONTACT_INFO_TRIGGER_NOT_LOADED');
@@ -145,6 +148,7 @@ export async function openActivity(ctx = {}) {
       const triggers = [...main.querySelectorAll('[data-activity-trigger]')].filter((node) => isVisible(node) && !node.closest(TRIGGER_EXCLUDED));
       if (triggers.length !== 1) return failResult(triggers.length === 0 ? 'ACTIVITY_TRIGGER_NOT_LOADED' : 'ACTIVITY_TRIGGER_NOT_UNIQUE');
       triggers[0].click?.();
+      if (visibleActivityList(ctx.document).length !== 1 && hasExcludedActivityView(main)) return failResult('ACTIVITY_VIEW_NOT_OPEN');
     } else if (ctx.webContents?.executeJavaScript) {
       const raw = await ctx.webContents.executeJavaScript(ACTIVITY_OPEN_SCRIPT);
       if (raw?.ok !== true) return failResult(raw?.reason ?? 'ACTIVITY_TRIGGER_NOT_LOADED');
