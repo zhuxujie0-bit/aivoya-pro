@@ -89,3 +89,31 @@ DATABASE_URL=…/aivoya_web                  # web 窗口（legacy 层）
 COMPANY_DISCOVERY_PROVIDER=outscraper      # web 窗口（对齐生产）
 unset HEYGEN_API_KEY                       # 缺 4 个数字人变量时避免 fail-fast
 ```
+
+## 夜班战果（03:30–05:10，铭哥授权全权执行）
+
+### 生成四链验收
+
+| 链 | 结果 |
+|---|---|
+| **产品手册** | ✅ SUCCEEDED 100%：11 检查点全绿（证据视觉→gpt-image-2 真图 1.6MB→中英文案→中英 HTML→中英 PDF→清单），真实付费调用 |
+| **海报** | ✅ SUCCEEDED 100%，内容资产落库（累计 2 个资产） |
+| 工厂巡礼 | 入口通；业务校验要求工厂照片素材（`FACTORY_TOUR_IMAGES_REQUIRED`），非故障。另本地 `AIVO_MEDIA_PROVIDER=mock`，真实链需切 live |
+| 数字人 | 缺真实账号配置（HEYGEN_VOICE_ID 等为 replace-with 占位符），不猜值，待铭哥提供 HeyGen 账号配置 |
+
+### 为打通生成链落地的工程
+
+1. **知识提炼层**（新）：evidence v2 快照 → LLM 七维知识 → `commitExtraction`，双层失败隔离，Sol 审核后修 console 违规与外层兜底；实测 2 条 FACTS 知识落库、界面「2 条知识点」上墙。适配真实模型怪癖：prompt 硬声明枚举（qwen 无视 json-schema enum）、幻写引用剔除而非整批失败、requestId UUID 兜底。
+2. **LLM 通用大脑配置修复**：`.env` 的 LLM_* 从未配真值（llm.example 占位）→ 指向 DashScope qwen3.7-flash（国内直连，strict schema 实测 200）。
+3. **OpenAI 代理修复**（生产同样受益）：Node 内置 fetch 不读代理变量；node_modules undici 的 ProxyAgent 与内置 fetch 版本不互通（invalid onRequestStart）；全局 FormData 进 undici fetch 退化 text/plain。→ 代理路径整体用 undici 自带 fetch+FormData（`OPENAI_IMAGE_PROXY_URL`/HTTPS_PROXY 触发）。
+4. **僵尸 worker 连环案**：先后揪出 3 个残留 worker/API 进程（llm.example 时代、OpenAI 时代、8/30 旧 worktree）挂在同一 Redis 队列抢 job，导致"配置改了却复现旧错"。已清场；教训：每次重启必须确认唯一消费者。
+
+### UI/体验补充完成
+- 证据图片 lightbox 点击放大（自实现，Luna 单空转收回）
+- Web 交互全景盘点落盘 `09-web-ui-interaction-audit-20260903.md`（433 行，19 跨页问题、8 优化候选）
+- 详情页归档兜底/Knowledge 空隐藏/删除列表过滤（③②）
+
+### 未完与待铭哥
+- 上传同名产品检测（④）未实现（Luna 单空转被杀，未重派）
+- 图片生成走了代理=本机 7892，生产此值为生产侧代理（.env 语义已有）
+- 数字人 4 配置、工厂巡礼素材与 AIVO live 切换
