@@ -121,7 +121,7 @@ export default function Products() {
         data-testid="canonical-products-section"
       >
         <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 id="canonical-products-heading" className="text-h2 text-sand-900">真实产品（Canonical）</h2>
+          <h2 id="canonical-products-heading" className="text-h2 text-sand-900">真实产品</h2>
           <span className="text-caption text-sand-500">来自产品 API</span>
         </div>
         {canonical.loading && <p className="rounded-lg border border-dashed border-sand-300 p-6 text-body-sm text-sand-600">正在加载真实产品…</p>}
@@ -143,12 +143,12 @@ export default function Products() {
       {/* Section A3 — legacy local analysis and static demo cards, explicitly non-canonical */}
       <motion.section variants={section} className="mt-8" aria-labelledby="demo-products-heading">
         <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 id="demo-products-heading" className="text-h2 text-sand-900">演示产品（Mock）</h2>
+          <h2 id="demo-products-heading" className="text-h2 text-sand-900">演示产品</h2>
           <span className="text-caption text-sand-500">非真实产品数据</span>
         </div>
         {analyzed.length > 0 && (
           <div className="mb-6">
-            <h3 className="mb-3 text-body-sm font-medium text-sand-700">本地分析记录（非 Canonical）</h3>
+            <h3 className="mb-3 text-body-sm font-medium text-sand-700">本地分析记录</h3>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
               {analyzed.map((a, i) => (
                 <ProductCard
