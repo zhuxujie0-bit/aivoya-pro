@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
 import { ArrowLeft, Boxes, Download, LoaderCircle, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
@@ -35,6 +35,7 @@ export default function ProductDetail() {
   const [canonicalProduct, setCanonicalProduct] = useState<ProductView | null>(null)
   const [canonicalFiles, setCanonicalFiles] = useState<readonly ProductFileView[]>([])
   const [canonicalParseJobs, setCanonicalParseJobs] = useState<readonly ProductParseJobView[]>([])
+  const [canonicalParseJobsReady, setCanonicalParseJobsReady] = useState(false)
   const [canonicalLoading, setCanonicalLoading] = useState(Boolean(id && isCanonicalId(id)))
   const [canonicalRequestId, setCanonicalRequestId] = useState<string | undefined>()
   const [canonicalError, setCanonicalError] = useState('')
@@ -49,6 +50,7 @@ export default function ProductDetail() {
       setCanonicalProduct(null)
       setCanonicalFiles([])
       setCanonicalParseJobs([])
+      setCanonicalParseJobsReady(false)
       setCanonicalError('')
       setCanonicalRequestId(undefined)
       setCanonicalLoading(Boolean(canonicalId))
@@ -57,12 +59,20 @@ export default function ProductDetail() {
     }).then(async (result) => {
       if (!active || !result) return
       const [loadedProduct, files] = result
-      const parseJobs = await listProductParseJobs(canonicalId!).catch(() => ({ items: [], nextCursor: null }))
-      if (!active) return
       setCanonicalProduct(loadedProduct)
       setCanonicalFiles(files.items)
-      setCanonicalParseJobs(parseJobs.items)
       setCanonicalError('')
+      try {
+        const parseJobs = await retryParseJobListing(canonicalId!)
+        if (!active) return
+        setCanonicalParseJobs(parseJobs.items)
+        setCanonicalParseJobsReady(true)
+      } catch {
+        if (!active) return
+        setCanonicalParseJobs([])
+        setCanonicalParseJobsReady(false)
+        setCanonicalError('解析任务状态暂时无法读取，已暂停启动。')
+      }
     }).catch(() => {
       if (active) { setCanonicalProduct(null); setCanonicalError('产品详情加载失败') }
     }).finally(() => {
@@ -85,9 +95,11 @@ export default function ProductDetail() {
       product={canonicalProduct}
       files={canonicalFiles}
       parseJobs={canonicalParseJobs}
+      parseJobsReady={canonicalParseJobsReady}
       error={canonicalError}
       onFilesChange={setCanonicalFiles}
       onParseJobsChange={setCanonicalParseJobs}
+      onParseJobsReady={setCanonicalParseJobsReady}
       onBack={() => navigate('/products')}
     />
   }
@@ -331,53 +343,63 @@ function CanonicalProductDetail({
   product,
   files,
   parseJobs,
+  parseJobsReady,
   error,
   onFilesChange,
   onParseJobsChange,
+  onParseJobsReady,
   onBack,
 }: {
   product: ProductView
   files: readonly ProductFileView[]
   parseJobs: readonly ProductParseJobView[]
+  parseJobsReady: boolean
   error: string
   onFilesChange: (files: readonly ProductFileView[]) => void
   onParseJobsChange: (jobs: readonly ProductParseJobView[]) => void
+  onParseJobsReady: (ready: boolean) => void
   onBack: () => void
 }) {
   const [generationOpen, setGenerationOpen] = useState(false)
   const [fileError, setFileError] = useState(error)
   const [removeTarget, setRemoveTarget] = useState<ProductFileView | null>(null)
   const [removing, setRemoving] = useState(false)
+  const refreshSequence = useRef(0)
   const parsedCount = files.filter(({ status }) => status === 'PARSED').length
   const refreshFiles = useCallback(async () => {
+    const sequence = ++refreshSequence.current
     try {
       const [filePage, parseJobPage] = await Promise.all([
         listProductFiles(product.id),
         listProductParseJobs(product.id).catch(() => null),
       ])
+      if (sequence !== refreshSequence.current) return
       onFilesChange(filePage.items)
       if (parseJobPage) {
         const listedJobIds = new Set(parseJobPage.items.map(({ id }) => id))
         const stillAccepted = parseJobs.filter(({ id, status }) => ['ACCEPTED', 'QUEUED', 'RUNNING'].includes(status)
           && !listedJobIds.has(id))
         onParseJobsChange([...parseJobPage.items, ...stillAccepted])
+        onParseJobsReady(true)
         setFileError('')
       } else {
+        onParseJobsReady(false)
         setFileError('解析任务状态暂时无法读取，正在自动重试…')
       }
     } catch (loadError) {
+      if (sequence !== refreshSequence.current) return
       setFileError(loadError instanceof Error ? loadError.message : '资料状态刷新失败')
     }
-  }, [onFilesChange, onParseJobsChange, parseJobs, product.id])
+  }, [onFilesChange, onParseJobsChange, onParseJobsReady, parseJobs, product.id])
 
   useEffect(() => {
     const activeJob = parseJobs.some(({ status }) => ['ACCEPTED', 'QUEUED', 'RUNNING'].includes(status))
     const waitingForFileCommit = parseJobs.some(({ status, productFileId }) => status === 'SUCCEEDED'
       && files.some((file) => file.id === productFileId && file.status !== 'PARSED'))
-    if (!activeJob && !waitingForFileCommit && !files.some(({ status }) => status === 'PROCESSING')) return
+    if (parseJobsReady && !activeJob && !waitingForFileCommit && !files.some(({ status }) => status === 'PROCESSING')) return
     const timer = window.setTimeout(() => void refreshFiles(), 1_500)
     return () => window.clearTimeout(timer)
-  }, [files, parseJobs, refreshFiles])
+  }, [files, parseJobs, parseJobsReady, refreshFiles])
 
   const startParse = async (file: ProductFileView) => {
     try {
@@ -397,6 +419,7 @@ function CanonicalProductDetail({
         result: null,
       }
       onParseJobsChange([acceptedJob, ...parseJobs.filter((job) => job.productFileId !== file.id)])
+      onParseJobsReady(true)
       setFileError('')
       void refreshFiles()
     } catch (parseError) {
@@ -455,7 +478,7 @@ function CanonicalProductDetail({
               </span>
               <span className="flex items-center gap-2">
                 <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{productFileStatusLabel(file, parseJobs)}</span>
-                {file.status === 'READY' && !isParseActive(file, parseJobs) && (
+                {parseJobsReady && file.status === 'READY' && !isParseActive(file, parseJobs) && (
                   <Button size="sm" variant="outline" onClick={() => void startParse(file)}>开始解析</Button>
                 )}
                 {parseProgress(file, parseJobs) !== undefined && (
@@ -536,6 +559,21 @@ function friendlyParseError(code: string | null): string {
     PARSE_MIME_MISMATCH: '文件内容与声明格式不一致。',
   }
   return messages[code ?? ''] ?? code ?? '产品资料解析失败'
+}
+
+async function retryParseJobListing(productId: string, maxAttempts = 3): Promise<{ items: ProductParseJobView[]; nextCursor: null }> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      return await listProductParseJobs(productId)
+    } catch (error) {
+      lastError = error
+      if (attempt < maxAttempts - 1) {
+        await new Promise((resolve) => window.setTimeout(resolve, 250 * 2 ** attempt))
+      }
+    }
+  }
+  throw lastError
 }
 
 function isCanonicalId(value: string): boolean {

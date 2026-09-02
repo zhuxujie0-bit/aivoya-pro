@@ -66,7 +66,7 @@ export async function listProductParseJobs(
   productId: string,
   options: ProductsClientOptions = {},
 ): Promise<{ items: ProductParseJobView[]; nextCursor: null }> {
-  return listAllPages(`/products/${encodeURIComponent(productId)}/parse-jobs`, productParseJobPageSchema.parse, options)
+  return listAllPages(`/products/${encodeURIComponent(productId)}/parse-jobs`, productParseJobPageSchema.parse, options, { cache: 'no-store' })
 }
 
 export async function startProductFileParse(
@@ -92,7 +92,7 @@ export async function removeProductFile(
 }
 
 export async function getJob(jobId: string, options: ProductsClientOptions = {}) {
-  return request(`/jobs/${encodeURIComponent(jobId)}`, { method: 'GET' }, productParseJobViewSchema.parse, options)
+  return request(`/jobs/${encodeURIComponent(jobId)}`, { method: 'GET', cache: 'no-store' }, productParseJobViewSchema.parse, options)
 }
 
 /** Create a real product record. Requires the `product.manage` permission. */
@@ -245,13 +245,14 @@ async function listAllPages<T>(
   path: string,
   parse: (value: unknown) => { items: T[]; nextCursor: string | null },
   options: ProductsClientOptions,
+  requestInit: RequestInit = {},
 ): Promise<{ items: T[]; nextCursor: null }> {
   const items: T[] = []
   const seen = new Set<string>()
   let cursor: string | undefined
   while (true) {
     const query = new URLSearchParams({ limit: '100', ...(cursor ? { cursor } : {}) })
-    const page = await request(`${path}?${query}`, { method: 'GET' }, parse, options)
+    const page = await request(`${path}?${query}`, { method: 'GET', ...requestInit }, parse, options)
     items.push(...page.items)
     if (!page.nextCursor) return { items, nextCursor: null }
     if (seen.has(page.nextCursor)) throw new ProductsApiError(502, { code: 'REPEATED_CURSOR' })

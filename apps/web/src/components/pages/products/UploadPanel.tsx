@@ -21,13 +21,22 @@ const ACCEPTED_EXTENSIONS = ['doc', 'docx', 'xls', 'xlsx', 'pdf', 'png', 'jpg', 
 const FILE_ACCEPT = ACCEPTED_EXTENSIONS.map((extension) => `.${extension}`).join(',')
 const POLL_INTERVAL_MS = 1_500
 
+class ParseJobIntegrityError extends Error {
+  constructor() {
+    super('解析任务返回了不匹配的产品资料')
+    this.name = 'ParseJobIntegrityError'
+  }
+}
+
 type QueueStage = 'uploading' | 'creating' | 'attaching' | 'parsing' | 'done' | 'failed'
+type ParseJobStatus = 'ACCEPTED' | 'QUEUED' | 'RUNNING'
 
 interface QueueItem {
   readonly id: string
   readonly fileName: string
   readonly stage: QueueStage
   readonly progress: number
+  readonly parseStatus?: ParseJobStatus
   readonly uploadId?: string
   readonly productId?: string
   readonly productFileId?: string
@@ -66,8 +75,8 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
     try {
       const job = await getJob(jobId, clientOptions)
       if (job.status === 'SUCCEEDED') {
-        if (job.type !== 'product.parse.v1' || job.result?.productFileId !== productFileId) {
-          throw new Error('解析任务返回了不匹配的产品资料')
+        if (job.type !== 'product.parse.v1' || job.result?.productId !== productId || job.result?.productFileId !== productFileId) {
+          throw new ParseJobIntegrityError()
         }
         const files = await listProductFiles(productId, clientOptions)
         const committedFile = files.items.find((file) => file.id === productFileId)
@@ -85,10 +94,14 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
         patchItem(itemId, { stage: 'failed', progress: 0, error: friendlyError(job.errorCode) })
         return
       }
-      patchItem(itemId, { stage: 'parsing', progress: job.progress, error: undefined })
+      patchItem(itemId, {
+        stage: 'parsing', progress: job.progress,
+        parseStatus: isParseJobStatus(job.status) ? job.status : undefined,
+        error: undefined,
+      })
     } catch (error) {
       if (!mounted.current) return
-      if (isDeterministicClientError(error)) {
+      if (error instanceof ParseJobIntegrityError || isDeterministicClientError(error)) {
         patchItem(itemId, { stage: 'failed', progress: 0, error: friendlyError(error) })
         return
       }
@@ -126,6 +139,7 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
           )
           patchItem(id, {
             stage: 'parsing', progress: 0,
+            parseStatus: parseJob.status,
             jobId: parseJob.jobId,
           })
           onCanonicalProductChanged?.()
@@ -218,7 +232,7 @@ function QueueRow({ item }: { item: QueueItem }) {
       {item.error ? <p className="mt-2 text-caption text-danger">{item.error}</p> : (
         <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-caption text-sand-500">
           <span className="inline-flex items-center gap-1"><CloudUpload size={11} />{item.stage === 'uploading' ? '受控上传中' : '上传已校验'}</span>
-          <span className="inline-flex items-center gap-1"><FileSearch size={11} />{item.stage === 'parsing' ? '解析与证据绑定中' : terminal ? '解析已结束' : '等待解析'}</span>
+          <span className="inline-flex items-center gap-1"><FileSearch size={11} />{item.stage === 'parsing' ? parseStatusLabel(item.parseStatus) : terminal ? '解析已结束' : '等待解析'}</span>
           <span className="inline-flex items-center gap-1"><Link2 size={11} />{item.knowledgeVersionCount === undefined ? '等待 Knowledge' : `${item.knowledgeVersionCount} 条 Knowledge`}</span>
         </div>
       )}
@@ -235,6 +249,14 @@ function QueueRow({ item }: { item: QueueItem }) {
 
 function productName(fileName: string): string {
   return fileName.replace(/\.[^.]+$/u, '').trim().slice(0, 160) || '未命名产品'
+}
+
+function isParseJobStatus(value: string): value is ParseJobStatus {
+  return value === 'ACCEPTED' || value === 'QUEUED' || value === 'RUNNING'
+}
+
+function parseStatusLabel(status: ParseJobStatus | undefined): string {
+  return status === 'ACCEPTED' ? '排队中' : status === 'QUEUED' ? '已入队' : '解析中'
 }
 
 function friendlyError(value: unknown): string {

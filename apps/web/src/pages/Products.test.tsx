@@ -304,6 +304,62 @@ describe('canonical product library and generation entry', () => {
     expect(screen.getByText('文件为空、损坏或不是有效的 Office/PDF/图片资料。')).toBeTruthy()
   })
 
+  it('fails closed when the initial parse-job listing is unavailable and does not reopen parsing', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === `/api/v1/products/${productId}`) return json(product)
+      if (url === `/api/v1/products/${productId}/files?limit=100`) return json({ items: [{ ...files[0]!, status: 'READY' as const }], nextCursor: null })
+      if (url === `/api/v1/products/${productId}/parse-jobs?limit=100`) return new Response(JSON.stringify({ code: 'TEMPORARY_UNAVAILABLE' }), { status: 503 })
+      return json({ items: [], nextCursor: null })
+    }))
+    render(<MemoryRouter initialEntries={[`/products/${productId}`]}><Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes></MemoryRouter>)
+
+    expect(await screen.findByText('解析任务状态暂时无法读取，已暂停启动。')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '开始解析' })).toBeNull()
+  })
+
+  it('ignores an older refresh response when a newer product state has already arrived', async () => {
+    const processing = { ...files[0]!, status: 'PROCESSING' as const }
+    const parsed = { ...files[0]!, status: 'PARSED' as const }
+    const runningJob = {
+      id: '44444444-4444-4444-8444-444444444444', type: 'product.parse.v1', productFileId: processing.id,
+      status: 'RUNNING', generation: 0, attempts: 1, progress: 37, errorCode: null,
+      createdAt: now, updatedAt: now, result: null,
+    }
+    let fileReads = 0
+    let jobReads = 0
+    let releaseOldFiles!: (response: Response) => void
+    let releaseOldJobs!: (response: Response) => void
+    const oldFiles = new Promise<Response>((resolve) => { releaseOldFiles = resolve })
+    const oldJobs = new Promise<Response>((resolve) => { releaseOldJobs = resolve })
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === `/api/v1/products/${productId}`) return Promise.resolve(json(product))
+      if (url === `/api/v1/products/${productId}/files?limit=100`) {
+        fileReads += 1
+        return fileReads === 1 ? Promise.resolve(json({ items: [processing], nextCursor: null }))
+          : fileReads === 2 ? oldFiles : Promise.resolve(json({ items: [parsed], nextCursor: null }))
+      }
+      if (url === `/api/v1/products/${productId}/parse-jobs?limit=100`) {
+        jobReads += 1
+        return jobReads === 1 ? Promise.resolve(json({ items: [runningJob], nextCursor: null }))
+          : jobReads === 2 ? oldJobs : Promise.resolve(json({ items: [runningJob], nextCursor: null }))
+      }
+      return Promise.resolve(json({ items: [], nextCursor: null }))
+    }))
+    render(<MemoryRouter initialEntries={[`/products/${productId}`]}><Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes></MemoryRouter>)
+
+    expect(await screen.findByText('37%')).toBeTruthy()
+    const refresh = screen.getByRole('button', { name: '刷新状态' })
+    fireEvent.click(refresh)
+    fireEvent.click(refresh)
+    await waitFor(() => expect(screen.getByText('已解析')).toBeTruthy())
+    releaseOldFiles(json({ items: [processing], nextCursor: null }))
+    releaseOldJobs(json({ items: [runningJob], nextCursor: null }))
+    await waitFor(() => expect(screen.getByText('已解析')).toBeTruthy())
+    expect(fileReads).toBeGreaterThanOrEqual(3)
+  })
+
   it('confirms and removes only the selected canonical product association, updating generation eligibility', async () => {
     const parsed = files[0]!
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

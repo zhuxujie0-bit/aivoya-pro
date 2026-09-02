@@ -99,7 +99,7 @@ describe('canonical product client', () => {
     await expect(getJob(jobId, { apiBaseUrl: base, fetchImpl })).resolves.toMatchObject({
       status: 'SUCCEEDED', result: { productFileId: fileId, knowledgeVersionCount: 3 },
     })
-    expect(fetchImpl).toHaveBeenCalledWith(`${base}/jobs/${jobId}`, expect.objectContaining({ credentials: 'include' }))
+    expect(fetchImpl).toHaveBeenCalledWith(`${base}/jobs/${jobId}`, expect.objectContaining({ credentials: 'include', cache: 'no-store' }))
   })
 
   it('recovers a lost complete response without signing or uploading parts again or duplicating Product', async () => {
@@ -186,7 +186,7 @@ describe('canonical product client', () => {
     })
     expect(fetchImpl).toHaveBeenCalledWith(
       `${base}/products/${productId}/parse-jobs?limit=100`,
-      expect.objectContaining({ credentials: 'include' }),
+      expect.objectContaining({ credentials: 'include', cache: 'no-store' }),
     )
   })
 
