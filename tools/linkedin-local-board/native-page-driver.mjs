@@ -160,6 +160,14 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
       try {
         task = await taskRead;
         await startEventPromise;
+        if (['profile.open-activity@1', 'profile.read-activity@1'].includes(invocation.operatorId) && task.plan.activityLimit === 0) {
+          pageState = pageStateFor(currentUrl(webContents), task, validated.definition, null, invocation.pageType);
+          validateOperatorInvocation(invocation, pageState, task);
+          const raw = { status: 'OK', page: { pageType: invocation.pageType, currentUrl: pageState.currentUrl }, observations: ['ACTIVITY_LIMIT_ZERO'], evidenceRefs: [], blockedReason: null };
+          await recordOperatorEvent(eventCtx, invocation.operatorId, 'OK');
+          eventState.finished = true;
+          return formatDriverOutput(validated.definition, invocation, raw, task, pageState, null, null);
+        }
         const initial = await Promise.race([
           readPageData({ webContents }).then((data) => ({ kind: 'value', value: data })),
           abortPromise,

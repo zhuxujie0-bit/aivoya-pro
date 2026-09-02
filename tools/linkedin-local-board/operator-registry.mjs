@@ -309,6 +309,7 @@ function validateContactOutput(value, context = {}) {
   const evidence = [...(value.evidence ?? []), ...(value.result.evidence ?? [])];
   for (const item of evidence) {
     validateEvidence(item);
+    if (!['contacts.email', 'contacts.phone', 'contacts.website'].includes(item.fieldPath)) fail('INVALID_OUTPUT', 'contact evidence fieldPath 不允许');
     if (target && (item.subjectKey !== target || item.sourceUrl !== target)) fail('INVALID_OUTPUT', 'contact evidence provenance 与当前 profile 不一致');
     if (item.subjectType !== 'CONTACT' || item.pageType !== 'PERSON_PROFILE' || item.section !== 'CONTACT_INFO' || item.operatorVersion !== 'profile.read-contact-info@1') fail('INVALID_OUTPUT', 'contact evidence provenance 不一致');
   }
@@ -339,6 +340,9 @@ function validateActivityOutput(value, context = {}) {
   const evidence = [...(value.evidence ?? []), ...(value.result.evidence ?? [])];
   for (const item of evidence) {
     validateEvidence(item);
+    const activityPath = /^activities\[(\d+)\]\.(?:type|title|excerpt|publishedAt|likeCount|commentCount)$/u.exec(item.fieldPath);
+    const validPath = item.fieldPath === 'activities' ? activities.length === 0 : Boolean(activityPath) && Number(activityPath[1]) < activities.length;
+    if (!validPath) fail('INVALID_OUTPUT', 'activity evidence fieldPath 不允许');
     if (target && (item.subjectKey !== target || item.sourceUrl !== target)) fail('INVALID_OUTPUT', 'activity evidence provenance 与当前 profile 不一致');
     if (item.subjectType !== 'ACTIVITY' || item.pageType !== 'PERSON_PROFILE' || item.section !== 'ACTIVITY' || item.operatorVersion !== 'profile.read-activity@1') fail('INVALID_OUTPUT', 'activity evidence provenance 不一致');
   }
@@ -646,6 +650,7 @@ export function validateOperatorInvocation(invocation, pageState, task) {
   const taskTargets = taskTargetSet(task);
   for (const target of pageState.allowedTargets) if (!taskTargets.has(target)) fail('TARGET_NOT_ALLOWED', 'pageState.allowedTargets 不能扩展 task 目标');
   definition.inputSchema.validate(invocation.input);
+  if (['profile.open-activity@1', 'profile.read-activity@1'].includes(invocation.operatorId) && invocation.input.limit !== task.plan.activityLimit) fail('INVALID_INPUT', 'activity limit 必须绑定不可变任务计划');
   validateTargetBinding(invocation.input, pageState.allowedTargets);
   const result = deepClone(invocation);
   return deepFreeze(result);

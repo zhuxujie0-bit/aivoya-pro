@@ -18,8 +18,9 @@ export const PAGE_READ_SCRIPT = `(() => {
   const resultsListCount = mains.length === 1 ? lists.length : document.querySelectorAll('${SCOPED_RESULTS_LIST_SELECTOR}').length;
   const list = mains.length === 1 && lists.length === 1 ? lists[0] : null;
   const text = (main?.innerText || main?.textContent || '').slice(0, 12000);
-  const contactDialogs = main ? [...main.querySelectorAll('[role="dialog"][data-contact-info-dialog], [data-contact-info-dialog]')].filter((node) => !node.hidden && node.getAttribute('aria-hidden') !== 'true' && !node.closest('aside,[data-overlay],[data-recommended],[data-promoted]')) : [];
-  const activityLists = main ? [...main.querySelectorAll('[data-activity-list]')].filter((node) => !node.hidden && node.getAttribute('aria-hidden') !== 'true' && !node.closest('aside,[data-overlay],[data-recommended],[data-promoted]')) : [];
+  const visible = (node) => { for (let current = node; current; current = current.parentElement) { if (current.hidden || current.getAttribute('aria-hidden') === 'true' || current.style?.display === 'none' || current.style?.visibility === 'hidden') return false; } return Boolean(node); };
+  const contactDialogs = main ? [...main.querySelectorAll('[role="dialog"][data-contact-info-dialog], [data-contact-info-dialog]')].filter((node) => visible(node) && !node.closest('aside,[data-overlay],[data-recommended],[data-promoted],[data-sponsored]')) : [];
+  const activityLists = main ? [...main.querySelectorAll('[data-activity-list]')].filter((node) => visible(node) && !node.closest('aside,[data-overlay],[data-recommended],[data-promoted],[data-sponsored]')) : [];
   const cardNodes = [...(list?.querySelectorAll('${RESULT_CARD_SELECTOR}') || [])];
   const cardsOverflow = cardNodes.length > ${MAX_CARDS};
   const canonicalProfile = (href) => { try { const parsed = new URL(href, location.href); if (parsed.protocol !== 'https:' || parsed.hostname !== 'www.linkedin.com' || !/^\\/in\\/[^/]+\\/?$/u.test(parsed.pathname)) return null; return 'https://www.linkedin.com' + parsed.pathname.replace(/\\/?$/u, '/'); } catch { return null; } };
@@ -94,9 +95,10 @@ export function identifyPageType(url, document, text = '') {
   const main = document?.querySelectorAll?.('main');
   if (main?.length === 1) {
     const root = main[0];
-    const dialogs = [...root.querySelectorAll('[role="dialog"][data-contact-info-dialog], [data-contact-info-dialog]')].filter((node) => !node.hidden && node.getAttribute('aria-hidden') !== 'true' && !node.closest('aside,[data-overlay],[data-recommended],[data-promoted]'));
+    const visibleNode = (node) => { for (let current = node; current; current = current.parentElement) { if (current.hidden || current.getAttribute('aria-hidden') === 'true' || current.style?.display === 'none' || current.style?.visibility === 'hidden') return false; } return Boolean(node); };
+    const dialogs = [...root.querySelectorAll('[role="dialog"][data-contact-info-dialog], [data-contact-info-dialog]')].filter((node) => visibleNode(node) && !node.closest('aside,[data-overlay],[data-recommended],[data-promoted],[data-sponsored]'));
     if (dialogs.length === 1) return 'CONTACT_INFO';
-    const lists = [...root.querySelectorAll('[data-activity-list]')].filter((node) => !node.hidden && node.getAttribute('aria-hidden') !== 'true' && !node.closest('aside,[data-overlay],[data-recommended],[data-promoted]'));
+    const lists = [...root.querySelectorAll('[data-activity-list]')].filter((node) => visibleNode(node) && !node.closest('aside,[data-overlay],[data-recommended],[data-promoted],[data-sponsored]'));
     if (lists.length === 1) return 'ACTIVITY';
   }
   if (/^\/search\/results\/people\/?$/u.test(path)) return 'SEARCH_RESULTS';
