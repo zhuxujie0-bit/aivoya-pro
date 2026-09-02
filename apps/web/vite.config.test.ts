@@ -54,7 +54,8 @@ describe("production Web Runtime startup", () => {
     })).toBe("/opt/aivoya/shared/data/assets")
   })
 
-  it("routes canonical auth and content endpoints to the local auth API in dev and preview", () => {
+  it("routes canonical auth, content, and job endpoints to the local auth API in dev and preview", () => {
+    vi.stubEnv("VITE_API_BASE_URL", "")
     const buildConfig = createViteConfig as unknown as (environment: {
       command: "serve"
       mode: string

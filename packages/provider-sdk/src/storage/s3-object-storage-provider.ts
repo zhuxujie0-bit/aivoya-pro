@@ -5,6 +5,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  PutObjectCommand,
   UploadPartCommand,
   type S3Client,
 } from '@aws-sdk/client-s3'
@@ -19,6 +20,7 @@ import {
   type MultipartHandle,
   type ObjectRef,
   type ObjectStorageProvider,
+  type PutObjectInput,
   type SignDownloadInput,
   type SignedDownload,
   type SignedPart,
@@ -106,6 +108,17 @@ export class S3ObjectStorageProvider implements ObjectStorageProvider {
     if ('transformToWebStream' in body && body.transformToWebStream) return body.transformToWebStream()
     if (body instanceof ReadableStream) return body
     throw new StorageProviderError('STORAGE_INVALID_RESPONSE', false)
+  }
+
+  async putObject(input: PutObjectInput, context: ProviderExecutionContext): Promise<StoredObject> {
+    await this.execute(() => this.client.send(new PutObjectCommand({
+      Bucket: this.bucket,
+      Key: input.key,
+      Body: input.body,
+      ContentType: input.contentType,
+      Metadata: input.metadata,
+    }), { abortSignal: context.signal }), context)
+    return this.headObject(input, context)
   }
 
   async signDownload(input: SignDownloadInput, context: ProviderExecutionContext): Promise<SignedDownload> {

@@ -25,6 +25,8 @@ import { GrowthRunPanel } from '@/components/pages/products/GrowthRunPanel'
 import { useGrowthRunRef } from '@/lib/products/useGrowthRun'
 import { getProduct, listProductFiles, listProductParseJobs, removeProductFile, startProductFileParse } from '@/lib/products/client'
 import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
+import { ProductEvidencePanel } from '@/components/pages/products/ProductEvidencePanel'
+import { productEvidenceFromJob } from '@/components/pages/products/product-evidence'
 
 /** 知识档案详情（products.md 视图 B：档案头 + 七维价值结构 + 价值主张生成器） */
 export default function ProductDetail() {
@@ -407,7 +409,7 @@ function CanonicalProductDetail({
       const now = new Date().toISOString()
       const acceptedJob: ProductParseJobView = {
         id: accepted.jobId,
-        type: 'product.parse.v1',
+        type: 'product.prepare-evidence.v2',
         productFileId: file.id,
         status: accepted.status,
         generation: 0,
@@ -453,7 +455,7 @@ function CanonicalProductDetail({
           <div>
             <h1 className="text-h1 text-sand-900">{product.name}</h1>
             {product.description && <p className="mt-2 max-w-3xl text-body text-sand-600">{product.description}</p>}
-            <p className="mt-2 text-caption text-sand-500">{files.length} 份 canonical 资料 · {product.knowledgePointCount} 条知识点</p>
+            <p className="mt-2 text-caption text-sand-500">{files.length} 份资料 · {product.knowledgePointCount} 条知识点</p>
           </div>
           <Button
             className="bg-pine-800 text-white hover:bg-pine-700"
@@ -494,6 +496,14 @@ function CanonicalProductDetail({
         </ul>
         {parsedCount === 0 && <p className="mt-3 text-caption text-amber-700">资料尚未解析完成，完成后即可生成内容。</p>}
       </section>
+      {(() => {
+        const evidenceJob = parseJobs.find((job) => job.type === 'product.prepare-evidence.v2'
+          && job.status === 'SUCCEEDED' && job.result !== null)
+        if (!evidenceJob) return null
+        const sourceName = files.find(({ id }) => id === evidenceJob.productFileId)?.originalName
+        const evidence = productEvidenceFromJob(evidenceJob, sourceName, { productId: product.id, jobId: evidenceJob.id })
+        return <div className="mt-4"><ProductEvidencePanel evidence={evidence} /></div>
+      })()}
       <ContentAssetWorkflowDialog
         open={generationOpen}
         onOpenChange={setGenerationOpen}
@@ -558,7 +568,8 @@ function friendlyParseError(code: string | null): string {
     PARSE_INVALID_DOCUMENT: '文件为空、损坏或不是有效的 Office/PDF/图片资料。',
     PARSE_MIME_MISMATCH: '文件内容与声明格式不一致。',
   }
-  return messages[code ?? ''] ?? code ?? '产品资料解析失败'
+  // 未收录的内部码不透传到界面。
+  return messages[code ?? ''] ?? '产品资料解析失败'
 }
 
 async function retryParseJobListing(productId: string, maxAttempts = 3): Promise<{ items: ProductParseJobView[]; nextCursor: null }> {

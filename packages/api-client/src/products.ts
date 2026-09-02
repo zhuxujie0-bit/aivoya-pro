@@ -10,7 +10,7 @@ import {
   productViewSchema,
   updateProductRequestSchema,
 } from '@aivoya/contracts/products'
-import type { z } from 'zod'
+import { z } from 'zod'
 
 import type { ApiClient, CommandOptions, RequestControlOptions } from './client.js'
 import { appendQuery, requestWithBody } from './client.js'
@@ -23,6 +23,27 @@ export interface PageQuery {
 type CreateProductRequest = z.input<typeof createProductRequestSchema>
 type UpdateProductRequest = z.input<typeof updateProductRequestSchema>
 type AttachProductFileRequest = z.input<typeof attachProductFileRequestSchema>
+const productEvidenceSupplementalProfileSchema = z.enum(['OCR', 'VISION'])
+const productEvidenceReasonCodeSchema = z.enum([
+  'INITIAL_UPLOAD',
+  'BASELINE',
+  'USER_REQUESTED',
+  'MANUAL_RETRY',
+  'RETRY_AFTER_NEEDS_OCR',
+  'RETRY_AFTER_NEEDS_VISION',
+  'NEEDS_OCR',
+  'NEEDS_VISION',
+])
+export const productEvidenceParseRequestSchema = z.object({
+  supplementalProfiles: z.array(productEvidenceSupplementalProfileSchema).max(2).default([])
+    .superRefine((profiles, context) => {
+      if (new Set(profiles).size !== profiles.length) {
+        context.addIssue({ code: 'custom', message: 'supplementalProfiles must be unique' })
+      }
+    }),
+  reasonCode: productEvidenceReasonCodeSchema.default('INITIAL_UPLOAD'),
+}).strict()
+export type ProductEvidenceParseRequest = z.input<typeof productEvidenceParseRequestSchema>
 type ProductView = z.output<typeof productViewSchema>
 type ProductPage = z.output<typeof productPageSchema>
 type ProductFileView = z.output<typeof productFileViewSchema>
@@ -41,7 +62,12 @@ export interface ProductsClient {
   listFiles(id: string, query?: PageQuery, options?: RequestControlOptions): Promise<ProductFilePage>
   attachFile(id: string, body: AttachProductFileRequest, options: CommandOptions): Promise<ProductFileView>
   removeFile(id: string, fileId: string, options: CommandOptions): Promise<ProductFileView>
-  parseFile(id: string, fileId: string, options: CommandOptions): Promise<AcceptedJob>
+  parseFile(
+    id: string,
+    fileId: string,
+    bodyOrOptions: ProductEvidenceParseRequest | CommandOptions,
+    options?: CommandOptions,
+  ): Promise<AcceptedJob>
   listParseJobs(id: string, query?: PageQuery, options?: RequestControlOptions): Promise<JobPage>
 }
 
@@ -71,11 +97,16 @@ export function createProductsClient(client: ApiClient): ProductsClient {
       productFileViewSchema,
       options,
     ),
-    parseFile: (id, fileId, options) => client.post(
-      `/products/${segment(id)}/files/${segment(fileId)}/parse`,
-      acceptedJobSchema,
-      options,
-    ),
+    parseFile: (id, fileId, bodyOrOptions, options) => {
+      const hasBody = options !== undefined
+      const body = hasBody ? productEvidenceParseRequestSchema.parse(bodyOrOptions) : undefined
+      const commandOptions = (hasBody ? options : bodyOrOptions) as CommandOptions
+      return client.post(
+        `/products/${segment(id)}/files/${segment(fileId)}/parse`,
+        acceptedJobSchema,
+        hasBody ? requestWithBody(body, commandOptions) : commandOptions,
+      )
+    },
     listParseJobs: (id, query = {}, options) => client.get(
       appendQuery(`/products/${segment(id)}/parse-jobs`, query),
       jobPageSchema,

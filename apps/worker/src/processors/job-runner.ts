@@ -3,6 +3,7 @@ import {
   CONTENT_ASSET_GENERATION_RESPONSE_SCHEMA_VERSION,
   FACTORY_TOUR_AIVO_PROFILE_VERSION,
   FIXED_CONTENT_ASSET_JOB_TYPE,
+  PRODUCT_PREPARE_EVIDENCE_JOB_TYPE,
   contentAssetGenerationTruthLabelFromProviderIds,
   jobEnvelopeSchema,
   type JobEnvelope,
@@ -344,7 +345,7 @@ export class JobRunner {
         where: this.runningFence(envelope, token),
         data: {
           status: 'SUCCEEDED',
-          result: result.payload,
+          result: persistedResult(result),
           progress: 100,
           finishedAt: new Date(),
           heartbeatAt: new Date(),
@@ -1051,7 +1052,8 @@ export class JobRunner {
   /**
    * Every job type shares reliability.jobTimeoutMs except the three below, which each need a much
    * larger budget than a single 30s provider call allows:
-   *  - product.parse.v1's raster-brochure path (up to ~130 sequential-wave vision calls plus two
+   *  - product.parse.v1 and product.prepare-evidence.v2's bounded document paths (the former may
+   *    use ~130 sequential-wave vision calls plus two
    *    more LLM calls — see PRODUCT_PARSE_JOB_TIMEOUT_MS in packages/config/src/node-config.ts).
    *  - product.catalog-identify.v1, which runs the same page loop over the same document: it calls
    *    understandBrochurePages on every rendered page of an uploaded catalogue (136 on the measured
@@ -1068,7 +1070,9 @@ export class JobRunner {
    * job type instead of quietly raising it for all of them.
    */
   private timeoutMsFor(type: string): number {
-    if (type === 'product.parse.v1') return this.reliability.productParseJobTimeoutMs
+    if (type === 'product.parse.v1' || type === PRODUCT_PREPARE_EVIDENCE_JOB_TYPE) {
+      return this.reliability.productParseJobTimeoutMs
+    }
     if (type === 'content.asset.workflow.v1') return this.reliability.contentAssetWorkflowJobTimeoutMs
     // Fixed-generation gets its own budget rather than falling to jobTimeoutMs's 30s default.
     // DIGITAL_HUMAN is a real remote render (submit, poll, download), and the sibling factory-tour
@@ -1138,6 +1142,19 @@ export class JobRunner {
       ...(job.correlationId === null ? {} : { correlationId: job.correlationId }),
       occurredAt: new Date(),
     }
+  }
+}
+
+/**
+ * V2's processor result carries the immutable hard-evidence snapshot separately from the compact
+ * job payload. Persist both on the background job so GET /jobs and product parse-job listings can
+ * render the same truthful evidence without reaching into worker memory or inventing a stage.
+ */
+export function persistedResult(result: JobProcessorResult): Prisma.InputJsonObject {
+  if (result.type !== PRODUCT_PREPARE_EVIDENCE_JOB_TYPE) return result.payload as Prisma.InputJsonObject
+  return {
+    ...(result.payload as Prisma.InputJsonObject),
+    ...(result.evidence as unknown as Prisma.InputJsonObject),
   }
 }
 

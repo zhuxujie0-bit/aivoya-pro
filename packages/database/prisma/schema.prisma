@@ -116,6 +116,15 @@ enum ProductFileStatus {
   DELETED
 }
 
+enum ProductEvidenceBusinessOutcome {
+  COMPLETE
+  PARTIAL
+  NEEDS_REVIEW
+  NEEDS_OCR
+  NEEDS_VISION
+  UNUSABLE
+}
+
 enum KnowledgeDimension {
   FACTS
   ADVANTAGES
@@ -1361,6 +1370,11 @@ model ParseJob {
   backgroundJobId   String             @map("background_job_id") @db.Uuid
   pipelineVersion   String             @map("pipeline_version") @db.VarChar(64)
   requestedById     String             @map("requested_by_id") @db.Uuid
+  requestFingerprint String?           @map("request_fingerprint") @db.Char(64)
+  requestSnapshot   Json?              @map("request_snapshot")
+  resultSnapshot    Json?              @map("result_snapshot")
+  resultFingerprint String?            @map("result_fingerprint") @db.Char(64)
+  businessOutcome   ProductEvidenceBusinessOutcome? @map("business_outcome")
   createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
   product           Product            @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
   productFile       ProductFile        @relation(fields: [tenantId, productFileId], references: [tenantId, id], onDelete: Restrict)
@@ -1369,7 +1383,8 @@ model ParseJob {
 
   @@unique([tenantId, id])
   @@unique([tenantId, backgroundJobId])
-  @@unique([tenantId, productFileId, pipelineVersion])
+  @@index([tenantId, productFileId, pipelineVersion])
+  @@index([tenantId, productFileId, requestFingerprint])
   @@index([tenantId, productId, createdAt(sort: Desc)])
   @@map("parse_jobs")
 }

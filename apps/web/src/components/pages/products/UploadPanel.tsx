@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent, MutableRefObject } from 'react'
 import { motion } from 'framer-motion'
-import { Check, CloudUpload, FileSearch, FileText, Gem, Link2, Loader2, X } from 'lucide-react'
+import { Check, CloudUpload, FileSearch, FileText, Gem, Loader2, X } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { AgentAvatar, SectionCard } from '@/components/shared'
@@ -9,17 +9,23 @@ import { cn } from '@/lib/utils'
 import {
   attachProductFile,
   createProduct,
-  getJob,
-  listProductFiles,
+  getProductJob,
+  parseProductFile,
   ProductsApiError,
-  startProductFileParse,
   type ProductsClientOptions,
   uploadProductMaterial,
 } from '@/lib/products/client'
+import { ProductEvidencePanel } from './ProductEvidencePanel'
+import { productEvidenceFromJob, type ProductEvidenceViewModel } from './product-evidence'
 
 const ACCEPTED_EXTENSIONS = ['doc', 'docx', 'xls', 'xlsx', 'pdf', 'png', 'jpg', 'jpeg', 'webp', 'zip'] as const
 const FILE_ACCEPT = ACCEPTED_EXTENSIONS.map((extension) => `.${extension}`).join(',')
 const POLL_INTERVAL_MS = 1_500
+const EVIDENCE_JOB_TYPE = 'product.prepare-evidence.v2'
+/** Products 页监听此事件刷新真实产品列表。 */
+const PRODUCT_CREATED_EVENT = 'aivoya:product-created'
+/** 后端错误码只用于排查，不直接展示给用户。 */
+const UPLOAD_FAILURE_MESSAGE = '这份资料没有读取成功，换一份再试'
 
 class ParseJobIntegrityError extends Error {
   constructor() {
@@ -41,7 +47,7 @@ interface QueueItem {
   readonly productId?: string
   readonly productFileId?: string
   readonly jobId?: string
-  readonly knowledgeVersionCount?: number
+  readonly evidence?: ProductEvidenceViewModel
   readonly error?: string
 }
 
@@ -68,30 +74,33 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
     setQueue((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item))
   }
 
+  const notifyProductChanged = () => {
+    onCanonicalProductChanged?.()
+    window.dispatchEvent(new Event(PRODUCT_CREATED_EVENT))
+  }
+
   const poll = async (
-    itemId: string, productId: string, productFileId: string, jobId: string, transientFailures = 0,
+    itemId: string, productId: string, productFileId: string, jobId: string, fileName: string, transientFailures = 0,
   ): Promise<void> => {
     if (!mounted.current) return
     try {
-      const job = await getJob(jobId, clientOptions)
+      const job = await getProductJob(jobId, clientOptions)
       if (job.status === 'SUCCEEDED') {
-        if (job.type !== 'product.parse.v1' || job.result?.productId !== productId || job.result?.productFileId !== productFileId) {
+        const result = job.result as { productId?: unknown; productFileId?: unknown } | null
+        if (job.type !== EVIDENCE_JOB_TYPE || result?.productId !== productId || result?.productFileId !== productFileId) {
           throw new ParseJobIntegrityError()
         }
-        const files = await listProductFiles(productId, clientOptions)
-        const committedFile = files.items.find((file) => file.id === productFileId)
-        if (committedFile?.status !== 'PARSED') throw new Error('解析任务完成，但产品资料尚未进入 PARSED 状态')
         patchItem(itemId, {
           stage: 'done', progress: 100,
-          knowledgeVersionCount: job.result.knowledgeVersionCount,
+          evidence: productEvidenceFromJob(job, fileName, { productId, jobId }),
           error: undefined,
         })
-        onCanonicalProductChanged?.()
-        toast.success('析微解析完成', { description: `${committedFile.originalName} · ${job.result.knowledgeVersionCount} 条知识版本` })
+        notifyProductChanged()
+        toast.success('资料已读取', { description: fileName })
         return
       }
       if (job.status === 'DEAD' || job.status === 'CANCELLED' || job.status === 'BLOCKED') {
-        patchItem(itemId, { stage: 'failed', progress: 0, error: friendlyError(job.errorCode) })
+        patchItem(itemId, { stage: 'failed', progress: 0, error: UPLOAD_FAILURE_MESSAGE })
         return
       }
       patchItem(itemId, {
@@ -107,10 +116,10 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
       }
       patchItem(itemId, { stage: 'parsing', error: '状态读取暂时失败，正在自动重试…' })
       const delay = Math.min(POLL_INTERVAL_MS * 2 ** Math.min(transientFailures, 3), 12_000)
-      window.setTimeout(() => void poll(itemId, productId, productFileId, jobId, transientFailures + 1), delay)
+      window.setTimeout(() => void poll(itemId, productId, productFileId, jobId, fileName, transientFailures + 1), delay)
       return
     }
-    window.setTimeout(() => void poll(itemId, productId, productFileId, jobId), POLL_INTERVAL_MS)
+    window.setTimeout(() => void poll(itemId, productId, productFileId, jobId, fileName), POLL_INTERVAL_MS)
   }
 
   const onFiles = async (files: readonly File[]) => {
@@ -135,15 +144,15 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
           )
           patchItem(id, { productFileId: productFile.id, stage: 'parsing', progress: 58 })
           const parseJob = await retryTransientCommand(
-            () => startProductFileParse(product.id, productFile.id, clientOptions, `${operationKey}:parse`),
+            () => parseProductFile(product.id, productFile.id, {}, { ...clientOptions, idempotencyKey: `${operationKey}:parse` }),
           )
           patchItem(id, {
             stage: 'parsing', progress: 0,
             parseStatus: parseJob.status,
             jobId: parseJob.jobId,
           })
-          onCanonicalProductChanged?.()
-          void poll(id, product.id, productFile.id, parseJob.jobId)
+          notifyProductChanged()
+          void poll(id, product.id, productFile.id, parseJob.jobId, file.name)
         } catch (error) {
           patchItem(id, { stage: 'failed', progress: 0, error: friendlyError(error) })
         }
@@ -179,7 +188,7 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
   const doneCount = queue.filter((item) => item.stage === 'done').length
 
   return (
-    <SectionCard title="上传与解析" description="受控对象存储 → canonical ProductFile → 析微解析 → 可溯源 Knowledge" contentClassName="p-5">
+    <SectionCard title="上传与解析" description="上传产品资料后，析微 Agent 将自动读取内容并构建知识档案" contentClassName="p-5">
       <div className="grid gap-5 lg:grid-cols-2">
         <motion.div
           role="button" tabIndex={busy ? -1 : 0} aria-label="上传产品资料" aria-disabled={busy}
@@ -196,7 +205,6 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
           {busy ? <Loader2 size={30} className="animate-spin text-pine-600" /> : <CloudUpload size={30} className="text-sand-400" />}
           <p className="mt-3 text-body-sm font-semibold text-sand-800">拖拽或选择产品资料</p>
           <p className="mt-1 text-caption text-sand-500">DOC / DOCX / XLS / XLSX / PDF / PNG / JPEG / WebP / ZIP</p>
-          <p className="mt-2 text-caption text-pine-700">文件会直接进入 canonical 上传与解析链路，不经过浏览器 Base64 中转</p>
         </motion.div>
 
         <div>
@@ -205,12 +213,23 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
             <span><span className="font-mono text-info">{activeCount}</span> 处理中 · <span className="font-mono text-success">{doneCount}</span> 已完成</span>
           </div>
           {queue.length === 0 ? (
-            <div className="flex h-[180px] items-center justify-center rounded-md border border-dashed border-sand-200 text-caption text-sand-400">上传后将在此轮询真实服务端任务状态</div>
+            <div className="flex h-[180px] items-center justify-center rounded-md border border-dashed border-sand-200 text-caption text-sand-400">上传产品资料后，将在此实时展示读取进度</div>
           ) : (
             <ul className="flex max-h-[420px] flex-col gap-2 overflow-y-auto">{queue.map((item) => <QueueRow key={item.id} item={item} />)}</ul>
           )}
         </div>
       </div>
+
+      {queue.some((item) => item.evidence) && (
+        <div className="mt-5">
+          <p className="mb-2 text-caption font-medium text-sand-600">本次上传的读取结果</p>
+          <div className="flex flex-col gap-3">
+            {queue.map((item) => item.evidence && (
+              <ProductEvidencePanel key={item.id} evidence={item.evidence} />
+            ))}
+          </div>
+        </div>
+      )}
     </SectionCard>
   )
 }
@@ -231,17 +250,9 @@ function QueueRow({ item }: { item: QueueItem }) {
       </div>
       {item.error ? <p className="mt-2 text-caption text-danger">{item.error}</p> : (
         <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-caption text-sand-500">
-          <span className="inline-flex items-center gap-1"><CloudUpload size={11} />{item.stage === 'uploading' ? '受控上传中' : '上传已校验'}</span>
-          <span className="inline-flex items-center gap-1"><FileSearch size={11} />{item.stage === 'parsing' ? parseStatusLabel(item.parseStatus) : terminal ? '解析已结束' : '等待解析'}</span>
-          <span className="inline-flex items-center gap-1"><Link2 size={11} />{item.knowledgeVersionCount === undefined ? '等待 Knowledge' : `${item.knowledgeVersionCount} 条 Knowledge`}</span>
+          <span className="inline-flex items-center gap-1"><CloudUpload size={11} />{item.stage === 'uploading' ? '正在上传' : '上传完成'}</span>
+          <span className="inline-flex items-center gap-1"><FileSearch size={11} />{item.stage === 'parsing' ? parseStatusLabel(item.parseStatus) : terminal ? (item.stage === 'done' ? '已读取完成' : '读取失败') : '等待读取'}</span>
         </div>
-      )}
-      {(item.uploadId || item.productId || item.productFileId || item.jobId) && (
-        <p className="mt-2 break-all font-mono text-[10px] text-sand-400">
-          {[item.uploadId && `upload ${item.uploadId}`, item.productId && `product ${item.productId}`,
-            item.productFileId && `file ${item.productFileId}`, item.jobId && `job ${item.jobId}`]
-            .filter(Boolean).join(' · ')}
-        </p>
       )}
     </li>
   )
@@ -256,22 +267,23 @@ function isParseJobStatus(value: string): value is ParseJobStatus {
 }
 
 function parseStatusLabel(status: ParseJobStatus | undefined): string {
-  return status === 'ACCEPTED' ? '排队中' : status === 'QUEUED' ? '已入队' : '解析中'
+  return status === 'ACCEPTED' ? '排队中' : status === 'QUEUED' ? '已入队' : '正在读取内容'
 }
 
 function friendlyError(value: unknown): string {
   const responseCode = value instanceof ProductsApiError && isRecord(value.body) && typeof value.body.code === 'string'
     ? value.body.code
     : undefined
-  const code = responseCode ?? (typeof value === 'string' ? value : value instanceof Error ? value.message : '产品资料处理失败')
+  const code = responseCode ?? (value instanceof ParseJobIntegrityError ? value.message : undefined)
   const messages: Record<string, string> = {
     FILE_TYPE_UNSUPPORTED: '该文件格式不受支持，请上传 DOC / DOCX / XLS / XLSX / PDF / ZIP 或常见图片。',
-    FILE_TYPE_MISMATCH: '文件扩展名、MIME 与实际签名不一致。',
-    PARSE_DOCUMENT_ENCRYPTED: '文件已加密或受密码保护，无法安全解析。',
-    PARSE_INVALID_DOCUMENT: '文件为空、损坏或不是有效的 Office/PDF/图片资料。',
+    FILE_TYPE_MISMATCH: '文件扩展名与实际内容不一致。',
+    PARSE_DOCUMENT_ENCRYPTED: '文件已加密或受密码保护，无法读取。',
+    PARSE_INVALID_DOCUMENT: '文件为空、损坏或不是有效的 Office / PDF / 图片资料。',
     PARSE_MIME_MISMATCH: '文件内容与声明格式不一致。',
   }
-  return messages[code] ?? code
+  // 未收录的内部码不透传到界面，统一回落为通用文案。
+  return (code && messages[code]) ?? (value instanceof ParseJobIntegrityError ? value.message : UPLOAD_FAILURE_MESSAGE)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

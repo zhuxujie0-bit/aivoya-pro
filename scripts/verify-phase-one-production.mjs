@@ -143,11 +143,16 @@ export function assertProductionConfig(loadNodeConfig) {
 
 export function assertProductionRegistry(createProcessorRegistry, processors = {}) {
   const productParse = processors.productParse ?? Object.freeze({ kind: 'product-parse-sentinel' })
+  const productEvidence = processors.productEvidence ?? Object.freeze({ kind: 'product-evidence-sentinel' })
   const textGeneration = processors.textGeneration ?? Object.freeze({ kind: 'text-generation-sentinel' })
-  const registry = createProcessorRegistry('production', { productParse, textGeneration })
+  const registry = createProcessorRegistry('production', { productParse, productEvidence, textGeneration })
   invariant(registry instanceof Map, 'PRODUCTION_REGISTRY_INVALID')
-  invariant(registry.size === 2, 'PRODUCTION_REGISTRY_INVALID')
+  invariant(registry.size === 3, 'PRODUCTION_REGISTRY_INVALID')
   invariant(registry.get('product.parse.v1') === productParse, 'PRODUCTION_REGISTRY_INVALID')
+  invariant(
+    registry.get('product.prepare-evidence.v2') === productEvidence,
+    'PRODUCTION_REGISTRY_INVALID',
+  )
   invariant(
     registry.get('content.generate-text.v1') === textGeneration,
     'PRODUCTION_REGISTRY_INVALID',

@@ -507,7 +507,7 @@ export default function Content() {
                 </Select>
 
                 <Select value={product} onValueChange={setProduct}>
-                  <SelectTrigger size="sm" className="h-9 w-[190px]"><SelectValue placeholder="关联产品" /></SelectTrigger>
+                  <SelectTrigger size="sm" className="h-9 w-auto min-w-[150px] max-w-[240px] *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:truncate"><SelectValue placeholder="关联产品" /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">全部产品</SelectItem>
                     {canonicalProducts.map((p) => (

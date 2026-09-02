@@ -7,7 +7,7 @@ import { PermissionGuard } from '../auth/permission.guard.js'
 import { requirePermission } from '../auth/require-permission.js'
 import { SessionAuthGuard } from '../auth/session-auth.guard.js'
 import { TenantGuard } from '../auth/tenant.guard.js'
-import { ProductsService } from './products.service.js'
+import { productEvidenceParseRequestSchema, ProductsService } from './products.service.js'
 
 type AuthRequest = Request & { auth: AuthContext; requestId: string }
 
@@ -46,6 +46,29 @@ export class ProductsController {
   listParseJobs(@Req() req: AuthRequest, @Param('id') id: string, @Query() query: unknown) {
     return this.service.listParseJobs(req.auth, req.requestId, parseUuid(id), parse(listQuerySchema, query))
   }
+  @Get(':id/parse-jobs/:jobId/evidence-assets/:assetSha256/content')
+  async getEvidenceAsset(
+    @Req() req: AuthRequest,
+    @Res() res: Response,
+    @Param('id') id: string,
+    @Param('jobId') jobId: string,
+    @Param('assetSha256') assetSha256: string,
+  ): Promise<void> {
+    const file = await this.service.getEvidenceAsset(
+      req.auth,
+      req.requestId,
+      parseUuid(id),
+      parseUuid(jobId),
+      parseSha256(assetSha256),
+      requestSignal(req),
+    )
+    res.setHeader('Content-Type', file.contentType)
+    res.setHeader('Content-Length', String(file.bytes.byteLength))
+    res.setHeader('Content-Disposition', 'inline')
+    res.setHeader('Cache-Control', 'private, max-age=300, immutable')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.send(Buffer.from(file.bytes))
+  }
   @Post(':id/files') @requirePermission('product.manage')
   async attach(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,
     @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Body() body: unknown) {
@@ -61,8 +84,16 @@ export class ProductsController {
   @Post(':id/files/:fileId/parse') @requirePermission('product.manage')
   @HttpCode(202)
   async parseFile(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,
-    @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Param('fileId') fileId: string) {
-    const result = await this.service.parse(req.auth, req.requestId, key, parseUuid(id), parseUuid(fileId))
+    @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Param('fileId') fileId: string,
+    @Body() body: unknown = {}) {
+    const result = await this.service.parse(
+      req.auth,
+      req.requestId,
+      key,
+      parseUuid(id),
+      parseUuid(fileId),
+      parse(productEvidenceParseRequestSchema, body),
+    )
     headers(res, result); return result.body
   }
 }
@@ -82,4 +113,16 @@ function parseUuid(value: string): string {
     throw new BadRequestException({ code: 'VALIDATION_FAILED' })
   }
   return value
+}
+
+function parseSha256(value: string): string {
+  if (!/^[a-f0-9]{64}$/u.test(value)) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+  return value
+}
+
+function requestSignal(request: Request): AbortSignal {
+  const controller = new AbortController()
+  if (request.aborted) controller.abort()
+  else request.once('aborted', () => controller.abort())
+  return controller.signal
 }

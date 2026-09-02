@@ -148,6 +148,18 @@ test("binds the Zhibi manufacturing-export success fixture to canonical input", 
   })
 })
 
+test("requires exactly four declared Xiwei skills while keeping other agents at three", async () => {
+  for (const [agent, skill] of [["xiwei", "prepare-product-evidence"], ["guanlan", "research-target-market"]]) {
+    await withContractCopy(async (root) => {
+      await replace(root, `agents/${agent}/AGENT.md`, `  - ${skill}\n`, "")
+      await assert.rejects(
+        validateAgentContracts({ root }),
+        new RegExp(`INVALID_AGENT_SKILL_COUNT.*${agent}`),
+      )
+    })
+  }
+})
+
 test("requires a schema-valid paired normalized input for every Design and Monitor output fixture", async () => {
   await withContractCopy(async (root) => {
     await rm(path.join(root, "agents/guanlan/skills/design-buyer-search/fixtures/inputs/needs-review.json"), { force: true })

@@ -13,19 +13,61 @@ import {
   productViewSchema,
 } from "@aivoya/contracts/products"
 import type { ProductFileView, ProductView } from "@aivoya/contracts/products"
-import type { z } from "zod"
+import { z } from "zod"
 
 export type ProductPage = z.output<typeof productPageSchema>
 export type ProductFilePage = z.output<typeof productFilePageSchema>
 export type ProductParseJobView = z.output<typeof productParseJobListItemSchema>
 
 const productParseJobPageSchema = cursorPageSchema(productParseJobListItemSchema)
+// Evidence v2 侧的 job 视图（ProductDetail 轮询单个 job 时使用）。
+const productJobSchema = z.object({
+  id: z.string().uuid(),
+  type: z.string().min(1),
+  status: z.enum(['ACCEPTED', 'QUEUED', 'RUNNING', 'SUCCEEDED', 'DEAD', 'CANCELLED', 'BLOCKED']),
+  generation: z.number().int().nonnegative(),
+  attempts: z.number().int().nonnegative(),
+  progress: z.number().int().min(0).max(100),
+  result: z.unknown().nullable(),
+  errorCode: z.string().nullable(),
+  createdAt: z.string().datetime({ offset: true }),
+  updatedAt: z.string().datetime({ offset: true }),
+}).strict()
+export type ProductJob = z.output<typeof productJobSchema>
 export type { ProductFileView, ProductView }
 
 export interface ProductsClientOptions {
   readonly fetchImpl?: typeof fetch
   readonly apiBaseUrl?: string
 }
+
+export type ProductEvidenceParseRequest = {
+  readonly supplementalProfiles?: readonly ('OCR' | 'VISION')[]
+  readonly reasonCode?: ProductEvidenceReasonCode
+}
+
+export type ProductEvidenceReasonCode =
+  | 'INITIAL_UPLOAD'
+  | 'BASELINE'
+  | 'USER_REQUESTED'
+  | 'MANUAL_RETRY'
+  | 'RETRY_AFTER_NEEDS_OCR'
+  | 'RETRY_AFTER_NEEDS_VISION'
+  | 'NEEDS_OCR'
+  | 'NEEDS_VISION'
+
+const productEvidenceParseRequestSchema = z.object({
+  supplementalProfiles: z.array(z.enum(['OCR', 'VISION'])).max(2).default([])
+    .superRefine((profiles, context) => {
+      if (new Set(profiles).size !== profiles.length) {
+        context.addIssue({ code: 'custom', message: 'supplementalProfiles must be unique' })
+      }
+    }),
+  reasonCode: z.enum([
+    'INITIAL_UPLOAD', 'BASELINE', 'USER_REQUESTED', 'MANUAL_RETRY',
+    'RETRY_AFTER_NEEDS_OCR', 'RETRY_AFTER_NEEDS_VISION', 'NEEDS_OCR', 'NEEDS_VISION',
+  ]).default('INITIAL_UPLOAD'),
+}).strict()
 
 export class ProductsApiError extends Error {
   readonly status: number
@@ -95,6 +137,46 @@ export async function getJob(jobId: string, options: ProductsClientOptions = {})
   return request(`/jobs/${encodeURIComponent(jobId)}`, { method: 'GET', cache: 'no-store' }, productParseJobViewSchema.parse, options)
 }
 
+/** Read one canonical background job, including the V2 immutable evidence snapshot on completion. */
+export async function getProductJob(
+  jobId: string,
+  options: ProductsClientOptions = {},
+): Promise<ProductJob> {
+  return request<ProductJob>(
+    `/jobs/${encodeURIComponent(jobId)}`,
+    { method: "GET", cache: 'no-store' },
+    productJobSchema.parse,
+    options,
+  )
+}
+
+/** Submit the canonical product-file parse request. The server adds the TEXT/TABLE/METADATA baseline. */
+export async function parseProductFile(
+  productId: string,
+  productFileId: string,
+  input: ProductEvidenceParseRequest = {},
+  options: ProductsApiCommandOptions = {},
+): Promise<{ jobId: string; status: 'ACCEPTED' }> {
+  const body = productEvidenceParseRequestSchema.parse(input)
+  return request<{ jobId: string; status: 'ACCEPTED' }>(
+    `/products/${encodeURIComponent(productId)}/files/${encodeURIComponent(productFileId)}/parse`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": options.idempotencyKey ?? crypto.randomUUID(),
+      },
+      body: JSON.stringify(body),
+    },
+    acceptedJobSchema.parse,
+    options,
+  )
+}
+
+export interface ProductsApiCommandOptions extends ProductsClientOptions {
+  readonly idempotencyKey?: string
+}
+
 /** Create a real product record. Requires the `product.manage` permission. */
 export async function createProduct(
   input: { name: string; description?: string },
@@ -115,18 +197,17 @@ export async function createProduct(
 export async function createProductWithFile(
   input: { name: string; description?: string; file: File },
   options: ProductsClientOptions = {},
-): Promise<ProductView> {
+): Promise<{ product: ProductView; file: ProductFileView }> {
   const fetchImpl = options.fetchImpl ?? fetch
   const baseUrl = apiBaseUrl(options)
   const uploadId = await uploadGenericFile(input.file, fetchImpl, baseUrl)
   const product = await createProduct({ name: input.name, description: input.description }, options)
-  const response = await fetchImpl(`${baseUrl}/products/${encodeURIComponent(product.id)}/files`, {
+  const file = await request<ProductFileView>(`/products/${encodeURIComponent(product.id)}/files`, {
     method: 'POST', credentials: 'include',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
     body: JSON.stringify({ uploadId }),
-  })
-  if (!response.ok) throw new ProductsApiError(response.status, await response.json().catch(() => undefined))
-  return product
+  }, productFileViewSchema.parse, options)
+  return { product, file }
 }
 
 export async function createProductWithFileAndParse(

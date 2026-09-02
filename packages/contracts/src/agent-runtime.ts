@@ -18,6 +18,7 @@ export const AGENT_IDS = Object.freeze([
 export const AGENT_SKILL_IDS = Object.freeze([
   'xiwei/extract-product-evidence',
   'xiwei/build-product-profile',
+  'xiwei/prepare-product-evidence',
   'xiwei/refresh-product-profile',
   'guanlan/research-target-market',
   'guanlan/design-buyer-search',

@@ -185,6 +185,7 @@ describe('agent skill id contract', () => {
       'shouheng/validate-claims',
       'xiwei/build-product-profile',
       'xiwei/extract-product-evidence',
+      'xiwei/prepare-product-evidence',
       'xiwei/refresh-product-profile',
       'zhibi/draft-inbox-reply',
       'zhibi/draft-outreach-message',
