@@ -271,15 +271,35 @@ export class ProductJobStore {
       if (existing.resultFingerprint !== resultFingerprint || existing.businessOutcome !== outcome) {
         throw new ProductJobStoreError('PRODUCT_EVIDENCE_RESULT_CONFLICT')
       }
+      await this.markFileParsed(tx, existing.tenantId, existing.productFileId)
       return existing
     }
-    return tx.parseJob.update({
+    const updated = await tx.parseJob.update({
       where: { id: input.parseJobId },
       data: {
         resultSnapshot: resultSnapshot as Prisma.InputJsonObject,
         resultFingerprint,
         businessOutcome: outcome,
       },
+    })
+    await this.markFileParsed(tx, existing.tenantId, existing.productFileId)
+    return updated
+  }
+
+  /**
+   * Evidence v2 completion is the v2 pipeline's "parsed" moment: mirror the v1
+   * semantics by promoting the source ProductFile to PARSED so downstream gates
+   * (content-asset generation, detail-page state) see a finished file. Only
+   * READY/PROCESSING are promoted — a FAILED or already-PARSED file is left alone.
+   */
+  private async markFileParsed(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    productFileId: string,
+  ): Promise<void> {
+    await tx.productFile.updateMany({
+      where: { tenantId, id: productFileId, status: { in: ['READY', 'PROCESSING'] } },
+      data: { status: 'PARSED' },
     })
   }
 
