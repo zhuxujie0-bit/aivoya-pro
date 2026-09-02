@@ -17,6 +17,10 @@ const generationLifecycleMigration = readFileSync(
   ),
   'utf8',
 );
+const productEvidenceV2Migration = readFileSync(
+  new URL('../prisma/migrations/20260902100000_product_evidence_v2/migration.sql', import.meta.url),
+  'utf8',
+);
 
 const phaseOneModels = [
   'Product',
@@ -99,5 +103,21 @@ describe('phase one Prisma schema', () => {
       .toBeLessThan(
         generationLifecycleMigration.indexOf('CREATE TRIGGER generation_records_lifecycle'),
       );
+  });
+
+  it('defines the V2 request/result provenance and source-block boundary', () => {
+    const parseJob = modelBlock('ParseJob');
+    const evidence = modelBlock('KnowledgeEvidence');
+
+    expect(parseJob).toMatch(/requestFingerprint\s+String\?/);
+    expect(parseJob).toMatch(/requestSnapshot\s+Json\?/);
+    expect(parseJob).toMatch(/resultSnapshot\s+Json\?/);
+    expect(parseJob).toMatch(/resultFingerprint\s+String\?/);
+    expect(parseJob).toMatch(/businessOutcome\s+ProductEvidenceBusinessOutcome\?/);
+    expect(evidence).toMatch(/sourceBlockId\s+String\?/);
+    expect(productEvidenceV2Migration).toMatch(/CREATE TYPE "ProductEvidenceBusinessOutcome"/);
+    expect(productEvidenceV2Migration).toMatch(/parse_jobs_v2_request_key/);
+    expect(productEvidenceV2Migration).toMatch(/parse_jobs_v1_identity_key/);
+    expect(productEvidenceV2Migration).toMatch(/parse job result snapshot is immutable/);
   });
 });

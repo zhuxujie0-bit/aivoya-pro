@@ -13,10 +13,73 @@ import {
 } from './find-customers-job.js'
 
 export const FIXED_CONTENT_ASSET_JOB_TYPE = 'content.asset.fixed-generation.v1' as const
+export const PRODUCT_PREPARE_EVIDENCE_JOB_TYPE = 'product.prepare-evidence.v2' as const
+
+export const PRODUCT_EVIDENCE_PROFILES = Object.freeze([
+  'TEXT', 'TABLE', 'METADATA', 'OCR', 'VISION',
+] as const)
+export type ProductEvidenceProfile = (typeof PRODUCT_EVIDENCE_PROFILES)[number]
+export const productEvidenceProfileSchema = z.enum(PRODUCT_EVIDENCE_PROFILES)
+
+export const PRODUCT_EVIDENCE_BUSINESS_OUTCOMES = Object.freeze([
+  'COMPLETE', 'PARTIAL', 'NEEDS_REVIEW', 'NEEDS_OCR', 'NEEDS_VISION', 'UNUSABLE',
+] as const)
+export type ProductEvidenceBusinessOutcome = (typeof PRODUCT_EVIDENCE_BUSINESS_OUTCOMES)[number]
+export const productEvidenceBusinessOutcomeSchema = z.enum(PRODUCT_EVIDENCE_BUSINESS_OUTCOMES)
+
+const productEvidenceVersionSchema = z.string().trim().min(1).max(128)
+export const productEvidenceProfilesSchema = z.array(productEvidenceProfileSchema).min(1).max(PRODUCT_EVIDENCE_PROFILES.length)
+  .superRefine((profiles, context) => {
+    if (new Set(profiles).size !== profiles.length) {
+      context.addIssue({ code: 'custom', message: 'profiles must be unique' })
+    }
+  })
+
+export const productPrepareEvidenceJobInputSchema = z.object({
+  parseJobId: z.string().uuid(),
+  profiles: productEvidenceProfilesSchema,
+  parserVersion: productEvidenceVersionSchema,
+  preprocessVersion: productEvidenceVersionSchema,
+  modelVersion: productEvidenceVersionSchema,
+  promptVersion: productEvidenceVersionSchema,
+}).strict()
+export type ProductPrepareEvidenceJobInput = z.infer<typeof productPrepareEvidenceJobInputSchema>
+
+const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u)
+export const sortedProductEvidenceProfilesSchema = productEvidenceProfilesSchema.superRefine((profiles, context) => {
+  if (profiles.some((profile, index) => profile <= (profiles[index - 1] ?? ''))) {
+    context.addIssue({ code: 'custom', message: 'profiles must be sorted' })
+  }
+})
+
+/** The immutable request identity used for V2 idempotency. It excludes task IDs. */
+export const productEvidenceRequestSnapshotSchema = z.object({
+  tenantId: z.string().uuid(),
+  productId: z.string().uuid(),
+  productFileId: z.string().uuid(),
+  sourceFileSha256: sha256Schema,
+  profiles: sortedProductEvidenceProfilesSchema,
+  parserVersion: productEvidenceVersionSchema,
+  preprocessVersion: productEvidenceVersionSchema,
+  modelVersion: productEvidenceVersionSchema,
+  promptVersion: productEvidenceVersionSchema,
+}).strict()
+export type ProductEvidenceRequestSnapshot = z.infer<typeof productEvidenceRequestSnapshotSchema>
+
+export const productPrepareEvidenceJobResultSchema = z.object({
+  productId: z.string().uuid(),
+  productFileId: z.string().uuid(),
+  sourceFileSha256: sha256Schema,
+  businessOutcome: productEvidenceBusinessOutcomeSchema,
+  profiles: sortedProductEvidenceProfilesSchema.optional(),
+  blockCount: z.number().int().nonnegative().optional(),
+}).strict()
+export type ProductPrepareEvidenceJobResult = z.infer<typeof productPrepareEvidenceJobResultSchema>
 
 export const jobTypeSchema = z.enum([
   'system.test.echo.v1',
   'product.parse.v1',
+  PRODUCT_PREPARE_EVIDENCE_JOB_TYPE,
   'content.generate-text.v1',
   'buyer.discovery.v1',
   'agent.xiwei.v1',
@@ -153,6 +216,7 @@ const jobViewBase = {
 export const jobViewSchema = z.discriminatedUnion('type', [
   z.object({ ...jobViewBase, type: z.literal('system.test.echo.v1'), result: echoJobResultSchema.nullable() }).strict(),
   z.object({ ...jobViewBase, type: z.literal('product.parse.v1'), result: productParseJobResultSchema.nullable() }).strict(),
+  z.object({ ...jobViewBase, type: z.literal(PRODUCT_PREPARE_EVIDENCE_JOB_TYPE), result: productPrepareEvidenceJobResultSchema.nullable() }).strict(),
   z.object({ ...jobViewBase, type: z.literal('content.generate-text.v1'), result: generateTextJobResultSchema.nullable() }).strict(),
   z.object({ ...jobViewBase, type: z.literal('buyer.discovery.v1'), result: buyerDiscoveryJobResultSchema.nullable() }).strict(),
   z.object({ ...jobViewBase, type: z.literal('agent.xiwei.v1'), result: xiweiAgentJobResultSchema.nullable() }).strict(),
