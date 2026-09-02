@@ -6,6 +6,7 @@
   "main": "system-browser-desktop.mjs",
   "description": "Aivoya LinkedIn 个人本地采集监控台",
   "scripts": {
+    "dev:atlas": "node atlas/server.mjs",
     "build:renderer": "vite build",
     "build:panel": "vite build --config vite.panel.config.ts",
     "test:renderer": "vitest run",

@@ -32,6 +32,32 @@ scripts/use-node24 npm run dev:linkedin-board:web -- --no-open
 
 然后手动打开 `http://127.0.0.1:3377`。
 
+## 能力缺口图：localhost 3388
+
+一条命令启动，看「声称有的能力现在还差多少」：
+
+```bash
+scripts/use-node24 npm run dev:atlas --workspace @aivoya/linkedin-collector
+```
+
+然后打开 `http://127.0.0.1:3388`。端口与 3377 采集看板分开，两者互不影响。
+
+页面包含六段：缺口总览（三个进度数）、战役映射（攻略 §4）、算子清单、接续关系矩阵（`canFollow` 实算）、能力面（攻略 §3）、fixture 契约层实跑。
+
+关于数字来源，这是这个页面唯一的设计约束：
+
+- 算子契约迁移进度 = 扫描 `packages/agent-contracts/operators/` 目录，与 `operator-registry.mjs` 的算子集合求交
+- 待补算子进度 = 解析 `research/linkedin-collection-playbook.md` §6 的实现顺序表，逐条查注册表有没有同名算子
+- 差异化优势覆盖 = 解析 `research/linkedin-interface-map.md` §7 的四类优势，映射到攻略 §3 的能力面，再看能力面点名的算子是否全部存在
+
+三个数都不是常量。改文档、加契约目录或改注册表后刷新页面，数字跟着变（页面本身的代码改动仍需重启进程）。
+
+接续关系用三态：可接续 / 不能接续 / 未知。未迁移契约的算子会让 `canFollow` 抛 `OPERATOR_CONTRACT_INCOMPLETE`，界面按「未知」渲染而不是「不能接」——未声明是不知道，不是不能。
+
+fixture 实跑是**契约层**的：只调用算子自己的 `inputSchema`、`outputSchema` 和 `requires` 判定，不打开浏览器、不访问 LinkedIn。PASS 表示「声明的契约接受这份 fixture」，不表示算子在真实站点上能跑通。
+
+整页不触达 LinkedIn、不读登录态、不发起任何外部请求；样式令牌直接取自 `src/renderer/index.css` 的 `:root`。
+
 ## UI 验证主路径：Electron 桌面窗口
 
 需要验证同一窗口中的 Aivoya UI 与可人工操作 LinkedIn 页面时执行：
