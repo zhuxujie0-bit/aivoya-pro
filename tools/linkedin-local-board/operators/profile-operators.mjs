@@ -38,6 +38,41 @@ function sectionAllowed(ctx, section) {
   const scope = ctx.task?.plan?.scope ?? ctx.task?.scope;
   return Array.isArray(scope) ? scope.includes(SECTION_SCOPE[section]) : true;
 }
+async function waitForSectionPostcondition(ctx, target, section) {
+  const limit = Math.max(1, Math.min(15_000, Number.isFinite(ctx.timeoutMs) ? ctx.timeoutMs : 1_000));
+  const check = async () => {
+    if (ctx.document) {
+      const mains = [...(ctx.document.querySelectorAll?.('main') ?? [])];
+      if (mains.length !== 1) return false;
+      const nodes = [...mains[0].querySelectorAll(`[data-section="${section}"],#${section}`)].filter((node) => !node.closest('aside,[role="dialog"],[data-overlay]'));
+      if (nodes.length !== 1) return false;
+      const buttons = [...nodes[0].querySelectorAll(SECTION_BUTTONS)];
+      return buttons.length === 0 || buttons.every((button) => button.getAttribute('aria-expanded') === 'true') || Boolean(nodes[0].querySelector('[data-section-content]')?.textContent?.trim());
+    }
+    const raw = await readProfileRaw(ctx);
+    const actual = raw?.url ? canonicalPageUrl(raw.url) : null;
+    const source = raw?.sections?.[section];
+    return actual === target && source?.count === 1 && source.expanded === true;
+  };
+  let timer = null;
+  let onAbort = null;
+  let settled = false;
+  const cleanup = () => { if (timer) clearTimeout(timer); ctx.signal?.removeEventListener?.('abort', onAbort); };
+  return new Promise((resolve, reject) => {
+    const finish = (error) => { if (settled) return; settled = true; cleanup(); error ? reject(error) : resolve(); };
+    onAbort = () => finish(Object.assign(new Error('展开已取消'), { code: 'ABORT_ERR' }));
+    ctx.signal?.addEventListener?.('abort', onAbort, { once: true });
+    timer = setTimeout(() => finish(Object.assign(new Error('区块展开未完成'), { code: 'NO_PROGRESS' })), limit);
+    const poll = async () => {
+      while (!settled) {
+        if (ctx.signal?.aborted) return;
+        try { if (await check()) { finish(); return; } } catch { /* keep polling until the bounded deadline */ }
+        await new Promise((resolveTick) => setTimeout(resolveTick, 0));
+      }
+    };
+    void poll();
+  });
+}
 
 export async function enterStandardProfile(ctx = {}) {
   return withOperatorEvents(ctx, 'profile.enter-standard@1', async () => {
@@ -71,14 +106,16 @@ export async function openProfileSection(ctx = {}, sectionArg) {
     if (!root) {
       if (!ctx.webContents?.executeJavaScript) return failResult('PAGE_UNAVAILABLE');
       const raw = await ctx.webContents.executeJavaScript(`(${PROFILE_EXPAND_SCRIPT})(${JSON.stringify(section)})`);
-      if (!raw?.ok) return failResult(raw?.reason ?? 'SECTION_NOT_LOADED');
-      return operatorResult({ status: 'OK', page: pageForProfile(target), observations: [raw.expanded ? 'SECTION_EXPANDED' : 'SECTION_ALREADY_LOADED'], evidenceRefs: [], blockedReason: null, section });
+      if (raw?.clicked !== true && raw?.expanded !== true) return failResult('SECTION_NOT_LOADED');
+      try { await waitForSectionPostcondition(ctx, target, section); } catch (error) { return failResult(error.code ?? 'NO_PROGRESS'); }
+      return operatorResult({ status: 'OK', page: pageForProfile(target), observations: [raw.clicked ? 'SECTION_EXPANDED' : 'SECTION_ALREADY_LOADED'], evidenceRefs: [], blockedReason: null, section });
     }
     const sections = [...root.querySelectorAll(`[data-section="${section}"],#${section}`)].filter((node) => !node.closest('aside,[role="dialog"],[data-overlay]'));
     if (sections.length !== 1) return failResult(sections.length === 0 ? 'SECTION_NOT_LOADED' : 'SECTION_NOT_UNIQUE');
     const buttons = [...sections[0].querySelectorAll(SECTION_BUTTONS)].filter((button) => !button.closest('aside,[role="dialog"],[data-overlay]'));
     if (buttons.length > 1) return failResult('SECTION_BUTTON_NOT_UNIQUE');
     if (buttons.length === 1) buttons[0].click?.();
+    try { await waitForSectionPostcondition(ctx, target, section); } catch (error) { return failResult(error.code ?? 'NO_PROGRESS'); }
     return operatorResult({ status: 'OK', page: pageForProfile(target), observations: [buttons.length ? 'SECTION_EXPANDED' : 'SECTION_ALREADY_LOADED'], evidenceRefs: [], blockedReason: null, section });
   });
 }

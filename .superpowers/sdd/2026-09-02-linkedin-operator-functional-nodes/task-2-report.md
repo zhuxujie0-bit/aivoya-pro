@@ -64,3 +64,14 @@ git diff --check
 - evidence excerpt 统一 prefix 截断到 500 字；registry profile fields 按 section、entry key、字段类型、必填 provenance、dense array 与 evidence closure 校验。
 
 Fix Round 1 focused：profile 17/17，profile + Task1/registry/native 59/59；native fake webContents 在 JSDOM 执行固定 reader/expand expression。workspace renderer 15/15 + local-board Node 239/239；build、typecheck、node check、diff check 通过。
+
+## Fix Round 2
+
+基于 `39c774e9` 先补 DOM/native 深等价 raw/evidence、expand 异步后置条件、日期精确三态、avatar null/provenance 和 top duplicate parity 回归；当前 HEAD 首次运行新增 4 组均失败，随后完成实现。
+
+- 固定 reader 输出 bounded `rawText`、top rawText、sections/entries overflow；DOM/native 通过同一 snapshot normalization/evidence path 产出相同 fields 与 excerpts，skills 支持受控可见文本 fallback。
+- expand 改为单表达式返回 `clicked/expanded`，点击后用可取消、有界轮询验证 section state/aria-expanded/content；timeout/abort 返回 BLOCKED 并清理 timer/listener。
+- 日期只接受 end segment 精确匹配 `Present|至今|目前|当前`；明确结束年月才 false，Presenting/Not Present/unknown/空保持 UNKNOWN。
+- profile registry 支持 `avatarAvailable: null`，严格检查 typed entries、dense arrays、required provenance、task profile source/subject、PERSON_PROFILE section/operator 与 evidence closure。
+
+Fix Round 2 focused：profile 22/22，profile + Task1/registry/native 64/64；workspace renderer 15/15 + local-board Node 244/244；build、typecheck、node check、diff check 通过。无网络调用；未修改 Node3 字段。

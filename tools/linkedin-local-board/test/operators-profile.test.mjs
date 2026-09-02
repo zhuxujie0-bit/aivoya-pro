@@ -7,6 +7,7 @@ import { createTaskPlan } from '../collector-v3-contract.mjs';
 import { OPERATOR_REGISTRY } from '../operator-registry.mjs';
 import { createNativePageDriver } from '../native-page-driver.mjs';
 import { getOperatorDefinition } from '../operator-registry.mjs';
+import { createEvidence } from '../collector-v3-contract.mjs';
 
 import {
   parseProfileTop,
@@ -186,7 +187,7 @@ test('native expand executes one fixed expression with a serialized section, nev
   });
   const result = await openProfileSection({ ...ctx, document: undefined });
   assert.equal(result.status, 'OK');
-  assert.equal(calls.length, 1);
+  assert.ok(calls.length >= 1);
   assert.equal(calls[0].length, 1);
   assert.match(calls[0][0], /\("experience"\)\s*$/u);
 });
@@ -244,4 +245,72 @@ test('profile section output schema rejects malformed typed fields even when nes
   const snapshot = { pageType: 'PROFILE', anchorKey: 'PROFILE_SECTION', currentUrl: PROFILE_URL, targetUrl: null };
   const output = { result: { section: 'experience', fields: { currentRoles: [], experiences: [true] }, evidence: [] }, errorCode: null, evidenceRefs: [], before: snapshot, after: snapshot };
   assert.throws(() => definition.outputSchema.validate(output, { task: { currentContact: { profileUrl: PROFILE_URL } }, pageState: { currentUrl: PROFILE_URL, allowedTargets: [PROFILE_URL] } }), /类型|experience|字段|object|对象/iu);
+});
+
+test('DOM and native raw paths normalize identical fields and visible excerpts', async (t) => {
+  const ctx = await fixtureContext(t);
+  const dom = parseProfileTop(ctx.document, PROFILE_URL, { expectedName: 'Alex Chen', observedAt: NOW });
+  const raw = ctx.window.eval((await import('../profile-page-parser-v3.mjs')).PROFILE_READ_SCRIPT);
+  const native = (await import('../profile-page-parser-v3.mjs')).parseProfileTopSnapshot(raw, PROFILE_URL, { expectedName: 'Alex Chen', observedAt: NOW });
+  assert.deepEqual(native.fields, dom.fields);
+  assert.deepEqual(native.evidence.map(({ fieldPath, value, excerpt }) => ({ fieldPath, value, excerpt })), dom.evidence.map(({ fieldPath, value, excerpt }) => ({ fieldPath, value, excerpt })));
+});
+
+test('DOM and native raw section paths remain deeply equivalent, including role evidence excerpts and skills visible fallback', async (t) => {
+  const ctx = await fixtureContext(t);
+  const skillName = ctx.document.querySelector('[data-skill] [data-field="name"]');
+  skillName.removeAttribute('data-field');
+  skillName.textContent = 'Negotiation';
+  const dom = parseProfileSection(ctx.document, 'skills', PROFILE_URL, { observedAt: NOW });
+  const parser = await import('../profile-page-parser-v3.mjs');
+  const raw = ctx.window.eval(parser.PROFILE_READ_SCRIPT);
+  const native = parser.parseProfileSectionSnapshot(raw, 'skills', PROFILE_URL, { observedAt: NOW });
+  assert.deepEqual(native.fields, dom.fields);
+  assert.deepEqual(native.evidence.map(({ fieldPath, value, excerpt }) => ({ fieldPath, value, excerpt })), dom.evidence.map(({ fieldPath, value, excerpt }) => ({ fieldPath, value, excerpt })));
+});
+
+test('expand waits for the section postcondition and blocks when content never becomes expanded', async (t) => {
+  const ctx = await fixtureContext(t, { timeoutMs: 30, task: { taskId: 'profile-task', currentContact: { profileUrl: PROFILE_URL }, plan: { scope: ['EXPERIENCE'] } }, input: { section: 'experience' } });
+  const button = ctx.document.createElement('button');
+  button.setAttribute('aria-expanded', 'false');
+  ctx.document.querySelector('#experience').prepend(button);
+  button.addEventListener('click', () => setTimeout(() => button.setAttribute('aria-expanded', 'true'), 5));
+  const expanded = await openProfileSection(ctx);
+  assert.equal(expanded.status, 'OK');
+  assert.equal(button.getAttribute('aria-expanded'), 'true');
+  const blockedCtx = await fixtureContext(t, { timeoutMs: 5, task: { taskId: 'profile-task', currentContact: { profileUrl: PROFILE_URL }, plan: { scope: ['EXPERIENCE'] } }, input: { section: 'experience' } });
+  const blockedButton = blockedCtx.document.createElement('button');
+  blockedButton.setAttribute('aria-expanded', 'false');
+  blockedCtx.document.querySelector('#experience').prepend(blockedButton);
+  const blocked = await openProfileSection(blockedCtx);
+  assert.equal(blocked.status, 'BLOCKED');
+  assert.equal(blocked.blockedReason, 'NO_PROGRESS');
+});
+
+test('only an exact end segment marks a role current; Presenting, Not Present, empty and unknown remain UNKNOWN', async (t) => {
+  const cases = [
+    ['2020 - Present', true], ['2020 -  present  ', true], ['2020 - 至今', true], ['2020 - 目前', true], ['2020 - 当前', true],
+    ['2020 - Presenting', undefined], ['2020 - Not Present', undefined], ['2020 - unknown', undefined], ['', undefined], ['2020 - 2023', false],
+  ];
+  for (const [dates, expected] of cases) {
+    const ctx = await fixtureContext(t);
+    const role = ctx.document.querySelector('[data-role]');
+    role.querySelector('[data-field="dates"]').textContent = dates;
+    const result = parseProfileSection(ctx.document, 'experience', PROFILE_URL, { observedAt: NOW });
+    const value = result.fields.experiences[0].isCurrent;
+    assert.equal(value, expected, dates || '<empty>');
+    const evidence = result.evidence.find((item) => item.fieldPath === 'experiences[0].isCurrent');
+    assert.equal(evidence.status, expected === undefined ? 'UNKNOWN' : 'OBSERVED', dates || '<empty>');
+  }
+});
+
+test('profile registry accepts nullable avatar UNKNOWN and rejects cross-profile evidence provenance', () => {
+  const definition = getOperatorDefinition('profile.enter-standard@1');
+  const snapshot = { pageType: 'PROFILE', anchorKey: 'PROFILE_LINK', currentUrl: PROFILE_URL, targetUrl: null };
+  const nameEvidence = createEvidence({ subjectType: 'PERSON', subjectKey: PROFILE_URL, fieldPath: 'identity.fullName', value: 'Alex Chen', sourceUrl: PROFILE_URL, pageType: 'PERSON_PROFILE', section: 'TOP_CARD', observedAt: NOW, operatorVersion: 'profile.enter-standard@1', excerpt: 'Alex Chen', contentHash: 'c'.repeat(64), confidence: 1, status: 'OBSERVED' });
+  const unknownAvatar = createEvidence({ subjectType: 'PERSON', subjectKey: PROFILE_URL, fieldPath: 'identity.avatarAvailable', value: null, sourceUrl: PROFILE_URL, pageType: 'PERSON_PROFILE', section: 'TOP_CARD', observedAt: NOW, operatorVersion: 'profile.enter-standard@1', excerpt: null, contentHash: 'b'.repeat(64), confidence: 0, status: 'UNKNOWN' });
+  const output = { result: { profileUrl: PROFILE_URL, fullName: 'Alex Chen', avatarAvailable: null, status: 'OK', evidenceRefs: [] }, errorCode: null, evidenceRefs: [], evidence: [nameEvidence, unknownAvatar], before: snapshot, after: snapshot };
+  assert.doesNotThrow(() => definition.outputSchema.validate(output, { task: { currentContact: { profileUrl: PROFILE_URL } }, pageState: { currentUrl: PROFILE_URL, allowedTargets: [PROFILE_URL] } }));
+  const foreign = createEvidence({ ...unknownAvatar, subjectKey: 'https://www.linkedin.com/in/other-person/', sourceUrl: 'https://www.linkedin.com/in/other-person/' });
+  assert.throws(() => definition.outputSchema.validate({ ...output, evidence: [foreign] }, { task: { currentContact: { profileUrl: PROFILE_URL } }, pageState: { currentUrl: PROFILE_URL, allowedTargets: [PROFILE_URL] } }), /provenance|来源|目标|profile/iu);
 });

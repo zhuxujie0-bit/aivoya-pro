@@ -226,6 +226,15 @@ function validateProfileFieldPayload(value, path = 'fields', depth = 0) {
   }
 }
 
+function profileTaskTarget(context = {}) {
+  const target = context.task?.currentContact?.profileUrl ?? context.task?.candidateQueue?.find?.((item) => item?.profileUrl)?.profileUrl;
+  return typeof target === 'string' ? target : null;
+}
+function validateProfileEvidence(item, target, section, operatorVersion) {
+  validateEvidence(item);
+  if (target && (item.subjectKey !== target || item.sourceUrl !== target)) fail('INVALID_OUTPUT', 'evidence provenance 与当前 task profile 不一致');
+  if (item.pageType !== 'PERSON_PROFILE' || item.section !== section || item.operatorVersion !== operatorVersion) fail('INVALID_OUTPUT', 'evidence provenance 页面/区块/算子不一致');
+}
 function validateProfileSectionOutput(value, context = {}) {
   const section = value.result.section;
   const fields = value.result.fields;
@@ -252,7 +261,8 @@ function validateProfileSectionOutput(value, context = {}) {
   checkEntries('education', educationKeys, { schoolName: 'string', degree: 'string', fieldOfStudy: 'string', startDate: 'string', endDate: 'string', description: 'string', observedAt: 'string', sourceUrl: 'string' }, ['observedAt', 'sourceUrl']);
   checkEntries('skills', skillKeys, { name: 'string', endorsementsCount: 'number', observedAt: 'string', sourceUrl: 'string' }, ['observedAt', 'sourceUrl']);
   const evidence = [...(value.evidence ?? []), ...(value.result.evidence ?? [])];
-  for (const item of evidence) validateEvidence(item);
+  const target = profileTaskTarget(context);
+  for (const item of evidence) validateProfileEvidence(item, target, section.toUpperCase(), 'profile.read-section@1');
   for (const key of ['currentRoles', 'experiences', 'education', 'skills']) for (const item of fields[key] ?? []) if (item.sourceUrl) validateOutputUrl('profileUrl', item.sourceUrl, context);
   const observedPaths = [];
   if (fields.about) observedPaths.push('about');
@@ -262,11 +272,13 @@ function validateProfileSectionOutput(value, context = {}) {
   return value;
 }
 
-function validateProfileTopOutput(value) {
-  for (const item of value.evidence ?? []) validateEvidence(item);
+function validateProfileTopOutput(value, context = {}) {
+  const target = profileTaskTarget(context);
+  for (const item of value.evidence ?? []) validateProfileEvidence(item, target, 'TOP_CARD', 'profile.enter-standard@1');
   const present = ['fullName', 'headline', 'location', 'followersCount', 'connectionsCount', 'avatarAvailable'].filter((key) => value.result[key] !== undefined && value.result[key] !== null);
   const paths = new Set((value.evidence ?? []).map((item) => item.fieldPath));
   if (present.some((key) => !paths.has(`identity.${key}`))) fail('INVALID_OUTPUT', 'top observed 字段缺少对应 evidence');
+  if (value.result.avatarAvailable === null && ![...(value.evidence ?? [])].some((item) => item.fieldPath === 'identity.avatarAvailable' && item.status === 'UNKNOWN')) fail('INVALID_OUTPUT', 'avatarAvailable=null 必须有 UNKNOWN evidence');
   return value;
 }
 
@@ -412,7 +424,7 @@ const resultSpecs = {
   'results.read@1': objectSpec({ discoveredCandidates: arraySpec(discoveredCandidateResultSpec), ...commonResultProperties }, ['discoveredCandidates']),
   'results.next-page@1': objectSpec({ page: numberSpec({ integer: true, min: 1, max: 10 }), candidates: arraySpec(candidateResultSpec), ...commonResultProperties }, ['page']),
   'results.select-next@1': objectSpec({ selected: stringSpec({ format: 'linkedinTarget' }), ...commonResultProperties }, ['selected']),
-  'profile.enter-standard@1': objectSpec({ profileUrl: stringSpec({ format: 'linkedinTarget' }), fullName: stringSpec({ max: 200 }), headline: nullableSpec(stringSpec({ max: 500 })), location: nullableSpec(stringSpec({ max: 300 })), followersCount: nullableSpec(numberSpec({ integer: true, min: 0 })), connectionsCount: nullableSpec(numberSpec({ integer: true, min: 0 })), avatarAvailable: booleanSpec(), ...commonResultProperties }, ['profileUrl']),
+  'profile.enter-standard@1': objectSpec({ profileUrl: stringSpec({ format: 'linkedinTarget' }), fullName: stringSpec({ max: 200 }), headline: nullableSpec(stringSpec({ max: 500 })), location: nullableSpec(stringSpec({ max: 300 })), followersCount: nullableSpec(numberSpec({ integer: true, min: 0 })), connectionsCount: nullableSpec(numberSpec({ integer: true, min: 0 })), avatarAvailable: nullableSpec(booleanSpec()), ...commonResultProperties }, ['profileUrl']),
   'profile.open-section@1': objectSpec({ section: stringSpec({ enum: [...SECTION_VALUES] }), ...commonResultProperties }, ['section']),
   'profile.read-section@1': objectSpec({ section: stringSpec({ enum: [...SECTION_VALUES] }), fields: anySpec(), evidence: arraySpec(anySpec()), ...commonResultProperties }, ['section']),
   'profile.open-contact-info@1': minimalResultSpec,
