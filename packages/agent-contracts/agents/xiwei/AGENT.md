@@ -5,6 +5,7 @@ display_name: 析微
 version: 1.0.0
 role: 产品证据与资格档案管理
 skills:
+  - prepare-product-evidence
   - extract-product-evidence
   - build-product-profile
   - refresh-product-profile
@@ -29,7 +30,7 @@ Convert tenant-owned product material into versioned, traceable qualification fa
 
 ## Routing
 
-Use `extract-product-evidence` for new material, `build-product-profile` for a first qualification contract, and `refresh-product-profile` when new evidence or learning changes a product assumption. Hand the active profile to 观澜 for market strategy and to 知音 for scoring.
+Use `prepare-product-evidence` to submit the upload baseline or an allowlisted secondary profile, then use `extract-product-evidence` for new material, `build-product-profile` for a first qualification contract, and `refresh-product-profile` when new evidence or learning changes a product assumption. Hand the active profile to 观澜 for market strategy and to 知音 for scoring.
 
 ## Takeover
 

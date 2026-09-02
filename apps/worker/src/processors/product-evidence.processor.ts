@@ -1,0 +1,449 @@
+import { createHash } from 'node:crypto'
+
+import {
+  PRODUCT_PREPARE_EVIDENCE_JOB_TYPE,
+  productEvidenceBusinessOutcomeSchema,
+  productPrepareEvidenceJobInputSchema,
+  type ProductEvidenceBusinessOutcome,
+  type ProductEvidenceProfile,
+  type ProductPrepareEvidenceJobResult,
+} from '@aivoya/contracts'
+import {
+  withTenantTransaction,
+  type Prisma,
+  type TenantTransactionContext,
+} from '@aivoya/database'
+import type { ObjectStorageProvider } from '@aivoya/provider-sdk'
+
+import type {
+  ExtractedDocument,
+  ExtractedSegment,
+  SourceLocator,
+} from '../extractors/extractor.types.js'
+import { DocumentExtractionError } from '../extractors/extractor.types.js'
+import { DocumentExtractorRegistry } from '../extractors/extractor-registry.js'
+import { JobExecutionError } from './job-errors.js'
+import type { ProcessorContext } from './job-processor.js'
+
+const HARD_EVIDENCE_SCHEMA_VERSION = 'product-hard-evidence/1' as const
+const NATIVE_METHOD = 'native-extractor' as const
+const SOURCE_BLOCK_PREFIX = 'source-block:'
+
+export const PRODUCT_EVIDENCE_BLOCK_CATEGORIES = Object.freeze([
+  'EXTRACTED_TEXT',
+  'EXTRACTED_TABLE',
+  'OCR_TRANSCRIPT',
+  'MACHINE_VISUAL_OBSERVATION',
+  'ASSET_REFERENCE',
+] as const)
+export type ProductEvidenceBlockCategory = (typeof PRODUCT_EVIDENCE_BLOCK_CATEGORIES)[number]
+
+export type ProductEvidenceBlockQuality = 'EXACT' | 'PARTIAL'
+
+export type ProductEvidenceBlock = Readonly<{
+  sourceBlockId: string
+  category: ProductEvidenceBlockCategory
+  sourceFileSha256: string
+  profile: ProductEvidenceProfile
+  profileVersion: string
+  locator: SourceLocator
+  method: string
+  quality: ProductEvidenceBlockQuality
+  text: string
+}>
+
+export type HardProductEvidence = Readonly<{
+  schemaVersion: typeof HARD_EVIDENCE_SCHEMA_VERSION
+  tenantId: string
+  productId: string
+  productFileId: string
+  parseJobId: string
+  sourceFileSha256: string
+  profiles: readonly ProductEvidenceProfile[]
+  profileVersions: Readonly<Partial<Record<ProductEvidenceProfile, string>>>
+  blocks: readonly ProductEvidenceBlock[]
+  businessOutcome: ProductEvidenceBusinessOutcome
+  fingerprint: string
+}>
+
+export type BuildHardProductEvidenceInput = Readonly<{
+  tenantId: string
+  productId: string
+  productFileId: string
+  parseJobId: string
+  sourceFileSha256: string
+  document: ExtractedDocument
+  profiles: readonly ProductEvidenceProfile[]
+  profileVersions?: Readonly<Partial<Record<ProductEvidenceProfile, string>>>
+  failedProfiles?: readonly ProductEvidenceProfile[]
+  supplementalSegments?: readonly ProductEvidenceSupplementalSegment[]
+}>
+
+export type ProductEvidenceSupplementalSegment = Readonly<{
+  profile: 'OCR' | 'VISION'
+  text: string
+  locator: SourceLocator
+  method: string
+  quality: ProductEvidenceBlockQuality
+}>
+
+/**
+ * Converts only deterministic extractor output to hard evidence. This function deliberately has no
+ * provider or model dependency: OCR and visual observations can be appended by a separate,
+ * explicitly allowlisted secondary profile later in the workflow.
+ */
+export function buildHardProductEvidence(input: BuildHardProductEvidenceInput): HardProductEvidence {
+  const profiles = uniqueSortedProfiles(input.profiles)
+  const profileVersions = Object.freeze({ ...input.profileVersions })
+  const failedProfiles = new Set(input.failedProfiles ?? [])
+  const blocks = input.document.segments.flatMap((segment) => {
+    const mapped = mapNativeSegment(segment, input.sourceFileSha256, profiles, profileVersions)
+    return mapped === undefined ? [] : [mapped]
+  })
+  const supplementalBlocks = (input.supplementalSegments ?? []).map((segment) =>
+    mapSupplementalSegment(segment, input.sourceFileSha256, profileVersions))
+  const allBlocks = [...blocks, ...supplementalBlocks]
+  const businessOutcome = baselineOutcome(input.document.mimeType, profiles, allBlocks, failedProfiles)
+  const withoutFingerprint = {
+    schemaVersion: HARD_EVIDENCE_SCHEMA_VERSION,
+    tenantId: input.tenantId,
+    productId: input.productId,
+    productFileId: input.productFileId,
+    parseJobId: input.parseJobId,
+    sourceFileSha256: input.sourceFileSha256,
+    profiles,
+    profileVersions,
+    blocks: allBlocks,
+    businessOutcome,
+  }
+  return Object.freeze({
+    ...withoutFingerprint,
+    fingerprint: sha256(canonicalJson(withoutFingerprint)),
+  })
+}
+
+type EvidenceResultSnapshot = HardProductEvidence & Readonly<{ blockCount: number }>
+
+export type ProductEvidenceResultStore = Readonly<{
+  recordEvidenceResult(
+    tx: Prisma.TransactionClient,
+    input: Readonly<{
+      parseJobId: string
+      resultSnapshot: ProductPrepareEvidenceJobResult
+      businessOutcome: ProductEvidenceBusinessOutcome
+    }>,
+  ): Promise<unknown>
+}>
+
+type EvidenceTransactionRunner = <T>(
+  context: TenantTransactionContext,
+  callback: (tx: Prisma.TransactionClient) => Promise<T>,
+) => Promise<T>
+
+type EvidenceExtractor = Pick<DocumentExtractorRegistry, 'extract'>
+
+type EvidenceSource = Readonly<{
+  id: string
+  tenantId: string
+  productId: string
+  productFileId: string
+  backgroundJobId: string
+  requestedById: string
+  resultSnapshot: unknown | null
+  productFile: Readonly<{
+    id: string
+    productId: string
+    objectKey: string
+    mimeType: string
+    sha256: string
+    status?: string
+    deletedAt?: Date | null
+  }>
+}>
+
+export type ProductEvidenceProcessorDependencies = Readonly<{
+  storage: ObjectStorageProvider
+  extractors: EvidenceExtractor
+  evidenceStore: ProductEvidenceResultStore
+  runTransaction?: EvidenceTransactionRunner
+}>
+
+export type ProductEvidenceProcessorResult = Readonly<{
+  type: typeof PRODUCT_PREPARE_EVIDENCE_JOB_TYPE
+  payload: ProductPrepareEvidenceJobResult
+  evidence: HardProductEvidence
+}>
+
+/** Worker processor for the deterministic upload baseline. It never calls an LLM or paid provider. */
+export class ProductEvidenceProcessor {
+  private readonly storage: ObjectStorageProvider
+  private readonly extractors: EvidenceExtractor
+  private readonly evidenceStore: ProductEvidenceResultStore
+  private readonly runTransaction: EvidenceTransactionRunner
+
+  constructor(dependencies: ProductEvidenceProcessorDependencies) {
+    this.storage = dependencies.storage
+    this.extractors = dependencies.extractors
+    this.evidenceStore = dependencies.evidenceStore
+    this.runTransaction = dependencies.runTransaction ?? withTenantTransaction
+  }
+
+  async execute(rawInput: unknown, context: ProcessorContext): Promise<ProductEvidenceProcessorResult> {
+    const parsed = productPrepareEvidenceJobInputSchema.safeParse(rawInput)
+    if (!parsed.success) throw new JobExecutionError('JOB_INPUT_INVALID', 'JOB_INPUT_INVALID', false)
+    const input = parsed.data
+    const source = await this.runTransaction(
+      transactionContext(context, SYSTEM_ACTOR_ID),
+      async (tx) => {
+        const found = await tx.parseJob.findUnique({
+          where: { id: input.parseJobId },
+          include: { productFile: true },
+        }) as EvidenceSource | null
+        validateSource(found, context)
+        return found
+      },
+    )
+
+    const replay = readPersistedEvidence(source.resultSnapshot, source, input)
+    if (replay !== undefined) return replay
+
+    context.signal.throwIfAborted()
+    await context.reportProgress(5)
+    let document: ExtractedDocument
+    let failedProfiles: readonly ProductEvidenceProfile[] = []
+    try {
+      const stream = await this.storage.getObject({ key: source.productFile.objectKey }, {
+        tenantId: context.tenantId,
+        requestId: context.jobId,
+        signal: context.signal,
+      })
+      await context.reportProgress(25)
+      document = await this.extractors.extract({
+        verifiedMimeType: source.productFile.mimeType,
+        stream,
+      }, context.signal)
+    } catch (caught) {
+      if (!(caught instanceof DocumentExtractionError)) throw caught
+      document = { mimeType: source.productFile.mimeType, segments: [] }
+      failedProfiles = input.profiles.filter((profile) => isBaselineProfile(profile))
+    }
+
+    context.signal.throwIfAborted()
+    await context.reportProgress(75)
+    const evidence = buildHardProductEvidence({
+      tenantId: source.tenantId,
+      productId: source.productId,
+      productFileId: source.productFileId,
+      parseJobId: source.id,
+      sourceFileSha256: source.productFile.sha256,
+      document,
+      profiles: input.profiles,
+      profileVersions: {
+        TEXT: input.parserVersion,
+        TABLE: input.parserVersion,
+        METADATA: input.preprocessVersion,
+        OCR: input.modelVersion,
+        VISION: input.modelVersion,
+      },
+      failedProfiles,
+    })
+    const payload = publicResult(evidence)
+    const snapshot: EvidenceResultSnapshot = { ...evidence, blockCount: evidence.blocks.length }
+
+    await context.reportProgress(95)
+    await this.runTransaction(
+      transactionContext(context, source.requestedById),
+      async (tx) => {
+        context.signal.throwIfAborted()
+        await this.evidenceStore.recordEvidenceResult(tx, {
+          parseJobId: source.id,
+          // ProductJobStore intentionally accepts the public result contract and stores the
+          // immutable JSON snapshot. The concrete snapshot retains hard blocks for readback.
+          resultSnapshot: snapshot as unknown as ProductPrepareEvidenceJobResult,
+          businessOutcome: evidence.businessOutcome,
+        })
+      },
+    )
+    context.signal.throwIfAborted()
+    return { type: PRODUCT_PREPARE_EVIDENCE_JOB_TYPE, payload, evidence }
+  }
+}
+
+const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
+
+function mapNativeSegment(
+  segment: ExtractedSegment,
+  sourceFileSha256: string,
+  profiles: readonly ProductEvidenceProfile[],
+  profileVersions: Readonly<Partial<Record<ProductEvidenceProfile, string>>>,
+): ProductEvidenceBlock | undefined {
+  const profile = profileForLocator(segment.locator)
+  if (profile === undefined || !profiles.includes(profile)) return undefined
+  const category = categoryForProfile(profile)
+  const profileVersion = profileVersions[profile] ?? `${profile.toLowerCase()}/1`
+  const identity = {
+    sourceFileSha256,
+    profile,
+    profileVersion,
+    locator: segment.locator,
+    method: NATIVE_METHOD,
+    quality: 'EXACT' as const,
+    text: segment.text,
+  }
+  return {
+    sourceBlockId: `${SOURCE_BLOCK_PREFIX}${sha256(canonicalJson(identity))}`,
+    category,
+    sourceFileSha256,
+    profile,
+    profileVersion,
+    locator: segment.locator,
+    method: NATIVE_METHOD,
+    quality: 'EXACT',
+    text: segment.text,
+  }
+}
+
+function profileForLocator(locator: SourceLocator): ProductEvidenceProfile | undefined {
+  const direct = locator.type === 'ARCHIVE_ENTRY' ? locator.locator : locator
+  if (direct.type === 'METADATA') return 'METADATA'
+  if (direct.type === 'TABLE' || direct.type === 'ROW' || direct.type === 'CELL') return 'TABLE'
+  if (direct.type === 'TEXT' || direct.type === 'PAGE' || direct.type === 'PARAGRAPH' || direct.type === 'SLIDE') return 'TEXT'
+  return undefined
+}
+
+function mapSupplementalSegment(
+  segment: ProductEvidenceSupplementalSegment,
+  sourceFileSha256: string,
+  profileVersions: Readonly<Partial<Record<ProductEvidenceProfile, string>>>,
+): ProductEvidenceBlock {
+  const profileVersion = profileVersions[segment.profile] ?? `${segment.profile.toLowerCase()}/1`
+  const identity = {
+    sourceFileSha256,
+    profile: segment.profile,
+    profileVersion,
+    locator: segment.locator,
+    method: segment.method,
+    quality: segment.quality,
+    text: segment.text,
+  }
+  return {
+    sourceBlockId: `${SOURCE_BLOCK_PREFIX}${sha256(canonicalJson(identity))}`,
+    category: segment.profile === 'OCR' ? 'OCR_TRANSCRIPT' : 'MACHINE_VISUAL_OBSERVATION',
+    sourceFileSha256,
+    profile: segment.profile,
+    profileVersion,
+    locator: segment.locator,
+    method: segment.method,
+    quality: segment.quality,
+    text: segment.text,
+  }
+}
+
+function categoryForProfile(profile: ProductEvidenceProfile): ProductEvidenceBlockCategory {
+  if (profile === 'METADATA') return 'ASSET_REFERENCE'
+  if (profile === 'TABLE') return 'EXTRACTED_TABLE'
+  return 'EXTRACTED_TEXT'
+}
+
+function baselineOutcome(
+  mimeType: string,
+  profiles: readonly ProductEvidenceProfile[],
+  blocks: readonly ProductEvidenceBlock[],
+  failedProfiles: ReadonlySet<ProductEvidenceProfile>,
+): ProductEvidenceBusinessOutcome {
+  if (failedProfiles.size > 0) return blocks.length > 0 ? 'PARTIAL' : 'UNUSABLE'
+  if (blocks.length === 0) {
+    if (mimeType.startsWith('image/') && needsTextOrTable(profiles)) return 'NEEDS_VISION'
+    if (mimeType.startsWith('video/')) return 'NEEDS_VISION'
+    if (mimeType === 'application/pdf' && needsTextOrTable(profiles)) return 'NEEDS_OCR'
+    return 'UNUSABLE'
+  }
+  if (mimeType.startsWith('image/') && needsTextOrTable(profiles)) return 'NEEDS_VISION'
+  if (mimeType.startsWith('video/') && needsTextOrTable(profiles)) return 'NEEDS_VISION'
+  return 'COMPLETE'
+}
+
+function needsTextOrTable(profiles: readonly ProductEvidenceProfile[]): boolean {
+  return profiles.includes('TEXT') || profiles.includes('TABLE')
+}
+
+function isBaselineProfile(profile: ProductEvidenceProfile): boolean {
+  return profile === 'TEXT' || profile === 'TABLE' || profile === 'METADATA'
+}
+
+function uniqueSortedProfiles(profiles: readonly ProductEvidenceProfile[]): readonly ProductEvidenceProfile[] {
+  return Object.freeze([...new Set(profiles)].sort())
+}
+
+function publicResult(evidence: HardProductEvidence): ProductPrepareEvidenceJobResult {
+  return {
+    productId: evidence.productId,
+    productFileId: evidence.productFileId,
+    sourceFileSha256: evidence.sourceFileSha256,
+    businessOutcome: evidence.businessOutcome,
+    profiles: [...evidence.profiles],
+    blockCount: evidence.blocks.length,
+  }
+}
+
+function readPersistedEvidence(
+  value: unknown,
+  source: EvidenceSource,
+  input: { profiles: readonly ProductEvidenceProfile[] },
+): ProductEvidenceProcessorResult | undefined {
+  if (!isRecord(value)) return undefined
+  const outcome = value.businessOutcome
+  const sourceSha = value.sourceFileSha256
+  if (typeof outcome !== 'string' || typeof sourceSha !== 'string') return undefined
+  const parsedOutcome = productEvidenceBusinessOutcomeSchema.safeParse(outcome)
+  if (!parsedOutcome.success || sourceSha !== source.productFile.sha256) return undefined
+  const blocks = value.blocks
+  if (!Array.isArray(blocks)) return undefined
+  const payload: ProductPrepareEvidenceJobResult = {
+    productId: source.productId,
+    productFileId: source.productFileId,
+    sourceFileSha256: sourceSha,
+    businessOutcome: parsedOutcome.data,
+    profiles: [...uniqueSortedProfiles(input.profiles)],
+    blockCount: typeof value.blockCount === 'number' ? value.blockCount : blocks.length,
+  }
+  return {
+    type: PRODUCT_PREPARE_EVIDENCE_JOB_TYPE,
+    payload,
+    evidence: value as unknown as HardProductEvidence,
+  }
+}
+
+function validateSource(source: EvidenceSource | null, context: ProcessorContext): asserts source is EvidenceSource {
+  if (!source
+    || source.tenantId !== context.tenantId
+    || source.backgroundJobId !== context.jobId
+    || source.productFile.id !== source.productFileId
+    || source.productFile.productId !== source.productId
+    || source.productFile.status === 'DELETED'
+    || source.productFile.deletedAt !== undefined && source.productFile.deletedAt !== null) {
+    throw new JobExecutionError('PRODUCT_EVIDENCE_SOURCE_INVALID', 'PRODUCT_EVIDENCE_SOURCE_INVALID', false)
+  }
+  if (!/^[a-f0-9]{64}$/u.test(source.productFile.sha256)) {
+    throw new JobExecutionError('PRODUCT_EVIDENCE_SOURCE_INVALID', 'PRODUCT_EVIDENCE_SOURCE_INVALID', false)
+  }
+}
+
+function transactionContext(context: ProcessorContext, actorId: string): TenantTransactionContext {
+  return { tenantId: context.tenantId, actorId, requestId: context.jobId }
+}
+
+function sha256(value: string): string {
+  return createHash('sha256').update(value).digest('hex')
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  const record = value as Record<string, unknown>
+  return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
