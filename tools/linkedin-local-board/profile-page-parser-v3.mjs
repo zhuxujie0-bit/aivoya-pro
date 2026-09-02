@@ -4,6 +4,7 @@ import { createEvidence } from './collector-v3-contract.mjs';
 const SECTIONS = Object.freeze(['about', 'experience', 'education', 'skills']);
 const SECTION_SCOPE = Object.freeze({ about: 'ABOUT', experience: 'EXPERIENCE', education: 'EDUCATION', skills: 'SKILLS' });
 const CURRENT_MARKER = /^(?:present|至今|目前|当前)$/iu;
+const END_DATE_PATTERN = /^(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{4}|\d{4}(?:[./-]\d{1,2})?(?:年\d{1,2}月)?|\d{1,2}\/\d{4})$/iu;
 const EXCLUDED = 'aside, [role="dialog"], [data-overlay], [data-recommended], [data-promoted]';
 const EXPAND_SELECTOR = '[data-expand-section], button[aria-expanded="false"], [role="button"][aria-expanded="false"]';
 
@@ -59,7 +60,7 @@ export const PROFILE_READ_SCRIPT = `(() => {
   const avatar = unique('[data-avatar],img[alt]', topRoot);
   return {
     url: globalThis.location?.href ?? null, mainCount: mains.length,
-    fullName: clean(name.node?.textContent, 200), fullNameRawText: name.node?.textContent ? String(name.node.textContent).replace(/\\s+/gu, ' ').trim() : null, headline: headline.value, headlineRawText: headline.rawText, location: locationField.value, locationRawText: locationField.rawText,
+    fullName: clean(name.node?.textContent, 200), fullNameRawText: name.node?.textContent ? clean(name.node.textContent, 500) : null, headline: headline.value, headlineRawText: headline.rawText, location: locationField.value, locationRawText: locationField.rawText,
     followers: followers.value, followersRawText: followers.rawText, connections: connections.value, connectionsRawText: connections.rawText, avatarAvailable: avatar.node ? true : null,
     topAmbiguous: [name.ambiguous ? 'fullName' : null, headline.ambiguous ? 'headline' : null, locationField.ambiguous ? 'location' : null, followers.ambiguous ? 'followers' : null, connections.ambiguous ? 'connections' : null, avatar.ambiguous ? 'avatar' : null].filter(Boolean),
     sections: { about: section('about'), experience: section('experience'), education: section('education'), skills: section('skills') },
@@ -67,13 +68,13 @@ export const PROFILE_READ_SCRIPT = `(() => {
 })()`;
 export const PROFILE_EXPAND_SCRIPT = `(section) => {
   const allowed = new Set(${JSON.stringify(SECTIONS)});
-  if (!allowed.has(section)) return { ok: false, reason: 'INVALID_SECTION' };
+  if (!allowed.has(section)) return { clicked: false, expanded: false, reason: 'INVALID_SECTION' };
   const mains = [...document.querySelectorAll('main')];
-  if (mains.length !== 1) return { ok: false, reason: 'PROFILE_MAIN_NOT_UNIQUE' };
+  if (mains.length !== 1) return { clicked: false, expanded: false, reason: 'PROFILE_MAIN_NOT_UNIQUE' };
   const nodes = [...mains[0].querySelectorAll('[data-section="' + section + '"],#' + section)].filter((node) => !node.closest('${EXCLUDED}'));
-  if (nodes.length !== 1) return { ok: false, reason: nodes.length === 0 ? 'SECTION_NOT_LOADED' : 'SECTION_NOT_UNIQUE' };
+  if (nodes.length !== 1) return { clicked: false, expanded: false, reason: nodes.length === 0 ? 'SECTION_NOT_LOADED' : 'SECTION_NOT_UNIQUE' };
   const buttons = [...nodes[0].querySelectorAll('${EXPAND_SELECTOR}')].filter((button) => !button.closest('${EXCLUDED}'));
-  if (buttons.length > 1) return { ok: false, reason: 'SECTION_BUTTON_NOT_UNIQUE' };
+  if (buttons.length > 1) return { clicked: false, expanded: false, reason: 'SECTION_BUTTON_NOT_UNIQUE' };
   if (buttons.length === 1) buttons[0].click();
   return { clicked: buttons.length === 1, expanded: buttons.length === 0 || buttons.every((button) => button.getAttribute('aria-expanded') === 'true') };
 }`;
@@ -216,7 +217,7 @@ function dateParts(value) {
   const parts = text.split(/\s*(?:-|–|—)\s*/u).map((part) => compact(part, 100)).filter(Boolean);
   const end = parts[1] ?? '';
   const isCurrent = CURRENT_MARKER.test(end);
-  const hasRecognizedEnd = /^\d{4}(?:[./-]\d{1,2})?(?:\s+[A-Za-z]{3,9})?$/u.test(end);
+  const hasRecognizedEnd = END_DATE_PATTERN.test(end);
   return { startDate: parts[0] ?? null, endDate: isCurrent ? null : hasRecognizedEnd ? end : null, ...(isCurrent ? { isCurrent: true } : hasRecognizedEnd ? { isCurrent: false } : {}) };
 }
 function roleEntry(node, profileUrl, observedAt) {

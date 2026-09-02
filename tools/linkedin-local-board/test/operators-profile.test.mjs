@@ -290,7 +290,7 @@ test('expand waits for the section postcondition and blocks when content never b
 test('only an exact end segment marks a role current; Presenting, Not Present, empty and unknown remain UNKNOWN', async (t) => {
   const cases = [
     ['2020 - Present', true], ['2020 -  present  ', true], ['2020 - 至今', true], ['2020 - 目前', true], ['2020 - 当前', true],
-    ['2020 - Presenting', undefined], ['2020 - Not Present', undefined], ['2020 - unknown', undefined], ['', undefined], ['2020 - 2023', false],
+    ['2020 - Presenting', undefined], ['2020 - Not Present', undefined], ['2020 - unknown', undefined], ['', undefined], ['2020 - 2023', false], ['Jan 2020 - Dec 2023', false], ['2020 - 2023年12月', false], ['2020 - 12/2023', false],
   ];
   for (const [dates, expected] of cases) {
     const ctx = await fixtureContext(t);
@@ -304,6 +304,17 @@ test('only an exact end segment marks a role current; Presenting, Not Present, e
   }
 });
 
+test('native fullName raw text is safely bounded before evidence construction', async (t) => {
+  const ctx = await fixtureContext(t);
+  ctx.document.querySelector('main h1').textContent = 'A'.repeat(700);
+  const parser = await import('../profile-page-parser-v3.mjs');
+  const raw = ctx.window.eval(parser.PROFILE_READ_SCRIPT);
+  assert.ok(raw.fullNameRawText.length <= 500);
+  const result = parser.parseProfileTopSnapshot(raw, PROFILE_URL, { observedAt: NOW });
+  assert.equal(result.status, 'OK');
+  assert.ok(result.evidence.every((item) => item.excerpt === null || item.excerpt.length <= 500));
+});
+
 test('profile registry accepts nullable avatar UNKNOWN and rejects cross-profile evidence provenance', () => {
   const definition = getOperatorDefinition('profile.enter-standard@1');
   const snapshot = { pageType: 'PROFILE', anchorKey: 'PROFILE_LINK', currentUrl: PROFILE_URL, targetUrl: null };
@@ -313,4 +324,16 @@ test('profile registry accepts nullable avatar UNKNOWN and rejects cross-profile
   assert.doesNotThrow(() => definition.outputSchema.validate(output, { task: { currentContact: { profileUrl: PROFILE_URL } }, pageState: { currentUrl: PROFILE_URL, allowedTargets: [PROFILE_URL] } }));
   const foreign = createEvidence({ ...unknownAvatar, subjectKey: 'https://www.linkedin.com/in/other-person/', sourceUrl: 'https://www.linkedin.com/in/other-person/' });
   assert.throws(() => definition.outputSchema.validate({ ...output, evidence: [foreign] }, { task: { currentContact: { profileUrl: PROFILE_URL } }, pageState: { currentUrl: PROFILE_URL, allowedTargets: [PROFILE_URL] } }), /provenance|来源|目标|profile/iu);
+});
+
+test('profile section registry requires canonical entry provenance and OBSERVED evidence for visible entry fields', () => {
+  const definition = getOperatorDefinition('profile.read-section@1');
+  const snapshot = { pageType: 'PROFILE', anchorKey: 'PROFILE_SECTION', currentUrl: PROFILE_URL, targetUrl: null };
+  const item = { title: 'VP Sales', isCurrent: true, observedAt: NOW, sourceUrl: PROFILE_URL };
+  const unknown = createEvidence({ subjectType: 'PERSON', subjectKey: PROFILE_URL, fieldPath: 'currentRoles[0].title', value: null, sourceUrl: PROFILE_URL, pageType: 'PERSON_PROFILE', section: 'EXPERIENCE', observedAt: NOW, operatorVersion: 'profile.read-section@1', excerpt: null, contentHash: 'd'.repeat(64), confidence: 0, status: 'UNKNOWN' });
+  const base = { result: { section: 'experience', fields: { currentRoles: [item], experiences: [] }, evidence: [unknown] }, errorCode: null, evidenceRefs: [], evidence: [unknown], before: snapshot, after: snapshot };
+  const context = { task: { currentContact: { profileUrl: PROFILE_URL } }, pageState: { currentUrl: PROFILE_URL, allowedTargets: [PROFILE_URL] } };
+  assert.throws(() => definition.outputSchema.validate(base, context), /OBSERVED|支撑|evidence/iu);
+  const foreignItem = { ...item, sourceUrl: 'https://www.linkedin.com/in/other-person/' };
+  assert.throws(() => definition.outputSchema.validate({ ...base, result: { ...base.result, fields: { currentRoles: [foreignItem], experiences: [] } } }, context), /sourceUrl|provenance|profile/iu);
 });

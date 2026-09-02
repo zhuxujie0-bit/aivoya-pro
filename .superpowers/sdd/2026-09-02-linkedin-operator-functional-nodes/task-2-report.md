@@ -75,3 +75,25 @@ Fix Round 1 focused：profile 17/17，profile + Task1/registry/native 59/59；na
 - profile registry 支持 `avatarAvailable: null`，严格检查 typed entries、dense arrays、required provenance、task profile source/subject、PERSON_PROFILE section/operator 与 evidence closure。
 
 Fix Round 2 focused：profile 22/22，profile + Task1/registry/native 64/64；workspace renderer 15/15 + local-board Node 244/244；build、typecheck、node check、diff check 通过。无网络调用；未修改 Node3 字段。
+
+## Fix Round 3
+
+基于 `a6a4738b` 先补长 fullName、中文/英文结束年月、entry provenance/observed 状态、推荐区块排除和严格 expanded 后置条件回归；新增行为在修复前失败，修复后 focused 66/66 通过。
+
+- native fullName/rawText 与所有证据摘录统一安全截断；role/education `rawText` 仅作为 bounded 原始观察，normalized evidence excerpt 使用 DOM/native 相同字段组合语义。
+- 日期 end segment 仅精确 `Present|至今|目前|当前` 才 true；可识别英文/中文年月和数字月格式才 false，其他值保持 UNKNOWN。
+- registry 严格要求 entry observedAt/sourceUrl 非空合法且绑定当前 task profile，evidence subject/source/page/section/operator/path closure 精确，visible value 必须由 OBSERVED evidence 支撑；avatar null 绑定 UNKNOWN evidence。
+- expand 固定脚本返回 `clicked/expanded`，DOM/native 均排除推荐/推广并仅在明确 `expanded=true` 后成功，timeout/abort 有界清理。
+
+Fix Round 3 focused：profile 24/24，profile + Task1/registry/native 66/66；workspace renderer 15/15 + local-board Node 246/246；build、typecheck、node check、diff check 通过。无网络调用，无 Node3 变更。
+
+## Fix Round 3/5
+
+基于 `a6a4738b` 先补 raw fullName 长值、中文/英文年月结束日期、entry/evidence provenance 与 OBSERVED closure、推荐/推广 section、严格 `expanded=true` 回归；当前实现先经 RED 后完成最小修复。
+
+- fullName rawText/evidence 安全截断到 500；role/education rawText 只保留 bounded 原始观察，DOM/native normalized evidence excerpt 使用相同组合字段。
+- 日期精确区分 current/ended/unknown，支持 `Jan 2020 - Dec 2023`、`2020 - 2023年12月`、`2020 - 12/2023`；不再接受 Presenting/Not Present 等 substring。
+- registry 对 avatar null、entry observedAt/sourceUrl、task-bound profile、subject/source/page/section/operator/path closure 及 OBSERVED evidence 做严格校验。
+- expand fixed script 统一 `clicked/expanded`，DOM/native 均排除 recommended/promoted，只有明确 expanded 后置条件成立才成功，超时/取消有界清理。
+
+最终 Fix Round 3/5 focused：profile 24/24，profile + Task1/registry/native 66/66；workspace renderer 15/15 + local-board Node 246/246；build、typecheck、node check、diff check 全通过。无网络调用，无 Node3+ 变更。

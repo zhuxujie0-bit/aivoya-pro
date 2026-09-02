@@ -47,7 +47,7 @@ async function waitForSectionPostcondition(ctx, target, section) {
       const nodes = [...mains[0].querySelectorAll(`[data-section="${section}"],#${section}`)].filter((node) => !node.closest('aside,[role="dialog"],[data-overlay]'));
       if (nodes.length !== 1) return false;
       const buttons = [...nodes[0].querySelectorAll(SECTION_BUTTONS)];
-      return buttons.length === 0 || buttons.every((button) => button.getAttribute('aria-expanded') === 'true') || Boolean(nodes[0].querySelector('[data-section-content]')?.textContent?.trim());
+      return buttons.length === 0 || buttons.every((button) => button.getAttribute('aria-expanded') === 'true');
     }
     const raw = await readProfileRaw(ctx);
     const actual = raw?.url ? canonicalPageUrl(raw.url) : null;

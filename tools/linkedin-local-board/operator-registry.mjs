@@ -263,12 +263,19 @@ function validateProfileSectionOutput(value, context = {}) {
   const evidence = [...(value.evidence ?? []), ...(value.result.evidence ?? [])];
   const target = profileTaskTarget(context);
   for (const item of evidence) validateProfileEvidence(item, target, section.toUpperCase(), 'profile.read-section@1');
-  for (const key of ['currentRoles', 'experiences', 'education', 'skills']) for (const item of fields[key] ?? []) if (item.sourceUrl) validateOutputUrl('profileUrl', item.sourceUrl, context);
+  for (const key of ['currentRoles', 'experiences', 'education', 'skills']) for (const item of fields[key] ?? []) {
+    const itemDate = typeof item.observedAt === 'string' ? new Date(item.observedAt) : null;
+    if (!item.observedAt || typeof item.observedAt !== 'string' || !itemDate || Number.isNaN(itemDate.getTime()) || itemDate.toISOString() !== item.observedAt) fail('INVALID_OUTPUT', `${section}.${key}.observedAt 无效`);
+    if (typeof item.sourceUrl !== 'string' || !item.sourceUrl) fail('INVALID_OUTPUT', `${section}.${key}.sourceUrl 无效`);
+    if (target && item.sourceUrl !== target) fail('INVALID_OUTPUT', 'entry sourceUrl 必须等于当前 task profile');
+    validateOutputUrl('profileUrl', item.sourceUrl, context);
+  }
   const observedPaths = [];
   if (fields.about) observedPaths.push('about');
   for (const key of ['currentRoles', 'experiences', 'education', 'skills']) for (const [index, item] of (fields[key] ?? []).entries()) for (const name of Object.keys(item)) if (name !== 'observedAt' && name !== 'sourceUrl' && item[name] !== null && item[name] !== undefined) observedPaths.push(`${key}[${index}].${name}`);
   const evidencePaths = new Set(evidence.map((item) => item.fieldPath));
-  if (observedPaths.some((path) => !evidencePaths.has(path))) fail('INVALID_OUTPUT', 'observed 字段缺少对应 evidence');
+  const evidenceByPath = new Map(evidence.map((item) => [item.fieldPath, item]));
+  if (observedPaths.some((path) => !evidencePaths.has(path) || evidenceByPath.get(path)?.status !== 'OBSERVED')) fail('INVALID_OUTPUT', 'observed 字段必须由 OBSERVED evidence 支撑');
   return value;
 }
 
@@ -277,7 +284,7 @@ function validateProfileTopOutput(value, context = {}) {
   for (const item of value.evidence ?? []) validateProfileEvidence(item, target, 'TOP_CARD', 'profile.enter-standard@1');
   const present = ['fullName', 'headline', 'location', 'followersCount', 'connectionsCount', 'avatarAvailable'].filter((key) => value.result[key] !== undefined && value.result[key] !== null);
   const paths = new Set((value.evidence ?? []).map((item) => item.fieldPath));
-  if (present.some((key) => !paths.has(`identity.${key}`))) fail('INVALID_OUTPUT', 'top observed 字段缺少对应 evidence');
+  if (present.some((key) => !paths.has(`identity.${key}`) || (value.evidence ?? []).find((item) => item.fieldPath === `identity.${key}`)?.status !== 'OBSERVED')) fail('INVALID_OUTPUT', 'top observed 字段必须由 OBSERVED evidence 支撑');
   if (value.result.avatarAvailable === null && ![...(value.evidence ?? [])].some((item) => item.fieldPath === 'identity.avatarAvailable' && item.status === 'UNKNOWN')) fail('INVALID_OUTPUT', 'avatarAvailable=null 必须有 UNKNOWN evidence');
   return value;
 }
