@@ -9,11 +9,12 @@ import {
   parseProfileActivitySnapshot,
 } from '../profile-page-parser-v3.mjs';
 
-const CONTACT_OPEN_SCRIPT = `(() => { const mains = [...document.querySelectorAll('main')]; const nodes = mains.length === 1 ? [...mains[0].querySelectorAll('[data-contact-info-trigger]')].filter((node) => !node.closest('aside,[data-overlay],[data-recommended],[data-promoted]')) : []; if (nodes.length !== 1) return { ok: false, reason: nodes.length === 0 ? 'CONTACT_INFO_TRIGGER_NOT_LOADED' : 'CONTACT_INFO_TRIGGER_NOT_UNIQUE' }; nodes[0].click(); return { ok: true }; })()`;
-const ACTIVITY_OPEN_SCRIPT = `(() => { const mains = [...document.querySelectorAll('main')]; const nodes = mains.length === 1 ? [...mains[0].querySelectorAll('[data-activity-trigger]')].filter((node) => !node.closest('aside,[data-overlay],[data-recommended],[data-promoted]')) : []; if (nodes.length !== 1) return { ok: false, reason: nodes.length === 0 ? 'ACTIVITY_TRIGGER_NOT_LOADED' : 'ACTIVITY_TRIGGER_NOT_UNIQUE' }; nodes[0].click(); return { ok: true }; })()`;
+const CONTACT_OPEN_SCRIPT = `(() => { const bodyText = String(document.body?.textContent ?? '').slice(0, 1000); if (document.querySelector('[data-security-challenge],[data-checkpoint],[data-captcha],[data-account-warning]') || /captcha|security challenge|checkpoint|验证|安全挑战/iu.test(bodyText)) return { ok: false, reason: 'CAPTCHA_REQUIRED' }; const mains = [...document.querySelectorAll('main')]; const nodes = mains.length === 1 ? [...mains[0].querySelectorAll('[data-contact-info-trigger]')].filter((node) => !node.closest('aside,[data-overlay],[data-recommended],[data-promoted]')) : []; if (nodes.length !== 1) return { ok: false, reason: nodes.length === 0 ? 'CONTACT_INFO_TRIGGER_NOT_LOADED' : 'CONTACT_INFO_TRIGGER_NOT_UNIQUE' }; nodes[0].click(); return { ok: true }; })()`;
+const ACTIVITY_OPEN_SCRIPT = `(() => { const bodyText = String(document.body?.textContent ?? '').slice(0, 1000); if (document.querySelector('[data-security-challenge],[data-checkpoint],[data-captcha],[data-account-warning]') || /captcha|security challenge|checkpoint|验证|安全挑战/iu.test(bodyText)) return { ok: false, reason: 'CAPTCHA_REQUIRED' }; const mains = [...document.querySelectorAll('main')]; const nodes = mains.length === 1 ? [...mains[0].querySelectorAll('[data-activity-trigger]')].filter((node) => !node.closest('aside,[data-overlay],[data-recommended],[data-promoted]')) : []; if (nodes.length !== 1) return { ok: false, reason: nodes.length === 0 ? 'ACTIVITY_TRIGGER_NOT_LOADED' : 'ACTIVITY_TRIGGER_NOT_UNIQUE' }; nodes[0].click(); return { ok: true }; })()`;
 const CONTACT_DIALOG_SELECTOR = '[role="dialog"][data-contact-info-dialog], [data-contact-info-dialog]';
 const ACTIVITY_LIST_SELECTOR = '[data-activity-list]';
 const EXCLUDED = 'aside, [data-overlay], [data-recommended], [data-promoted], [data-sponsored]';
+const CHALLENGE_SELECTOR = '[data-security-challenge], [data-checkpoint], [data-captcha], [data-account-warning]';
 
 function failResult(reason) { return operatorResult({ status: 'BLOCKED', page: null, observations: [reason], evidenceRefs: [], blockedReason: reason }); }
 function profileTarget(ctx) {
@@ -57,12 +58,17 @@ async function readRaw(ctx, script) {
 function currentMatches(ctx, target) {
   try { return canonicalPageUrl(ctx.url ?? ctx.webContents?.getURL?.() ?? target) === target; } catch { return false; }
 }
+function hasChallenge(document) {
+  if (document?.querySelector?.(CHALLENGE_SELECTOR)) return true;
+  return /captcha|security challenge|checkpoint|验证|安全挑战/iu.test(String(document?.body?.textContent ?? '').slice(0, 1_000));
+}
 
 export async function openContactInfo(ctx = {}) {
   return withOperatorEvents(ctx, 'profile.open-contact-info@1', async () => {
     const target = profileTarget(ctx);
     if (!target || !targetAllowed(ctx, target) || !currentMatches(ctx, target)) return failResult(!target || !targetAllowed(ctx, target) ? 'TARGET_NOT_ALLOWED' : 'IDENTITY_MISMATCH');
     if (ctx.document) {
+      if (hasChallenge(ctx.document)) return failResult('CAPTCHA_REQUIRED');
       const main = profileMain(ctx.document); if (!main) return failResult('PROFILE_MAIN_NOT_UNIQUE');
       const triggers = [...main.querySelectorAll('[data-contact-info-trigger]')].filter((node) => !node.closest(EXCLUDED));
       if (triggers.length !== 1) return failResult(triggers.length === 0 ? 'CONTACT_INFO_TRIGGER_NOT_LOADED' : 'CONTACT_INFO_TRIGGER_NOT_UNIQUE');
@@ -91,6 +97,7 @@ export async function openActivity(ctx = {}) {
     const target = profileTarget(ctx);
     if (!target || !targetAllowed(ctx, target) || !currentMatches(ctx, target)) return failResult(!target || !targetAllowed(ctx, target) ? 'TARGET_NOT_ALLOWED' : 'IDENTITY_MISMATCH');
     if (ctx.document) {
+      if (hasChallenge(ctx.document)) return failResult('CAPTCHA_REQUIRED');
       const main = profileMain(ctx.document); if (!main) return failResult('PROFILE_MAIN_NOT_UNIQUE');
       const triggers = [...main.querySelectorAll('[data-activity-trigger]')].filter((node) => !node.closest(EXCLUDED));
       if (triggers.length !== 1) return failResult(triggers.length === 0 ? 'ACTIVITY_TRIGGER_NOT_LOADED' : 'ACTIVITY_TRIGGER_NOT_UNIQUE');

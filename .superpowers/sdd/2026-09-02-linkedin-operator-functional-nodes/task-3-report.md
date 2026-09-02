@@ -8,14 +8,14 @@
 scripts/use-node24 node --test tools/linkedin-local-board/test/operators-contact-activity.test.mjs
 ```
 
-首次结果为 0 pass / 1 fail（模块不存在，`ERR_MODULE_NOT_FOUND`）；随后补齐行为测试后，缺失实现阶段继续覆盖正常联系方式、动态、唯一入口、身份/挑战阻断、五态缺失、0/3/5/越限、摘录上限、DOM/native 深度一致、abort/超时和网络 spy。
+首次结果为 0 pass / 1 fail（模块不存在，`ERR_MODULE_NOT_FOUND`）；实现后补充 native snapshot 挑战/未加载/多入口语义、挑战页禁止点击、重复联系方式不静默覆盖，补充行为门初次为 10 pass / 3 fail，随后修正为 GREEN。覆盖正常联系方式、动态、唯一入口、身份/挑战阻断、五态缺失、0/3/5/越限、摘录上限、DOM/native 深度一致、abort/超时和网络 spy。
 
 ## GREEN
 
-- `operators-contact-activity.test.mjs`: 10/10
-- contact/activity + v3 contract: 22/22
+- `operators-contact-activity.test.mjs`: 13/13
+- contact/activity + v3 contract: 25/25
 - native driver + registry: 30/30
-- local-board Node 全量: 258/258
+- local-board Node 全量: 261/261
 - renderer Vitest: 15/15
 - renderer typecheck: 通过
 - `git diff --check`: 通过
@@ -44,4 +44,4 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operators-contact
 
 ## Commit
 
-`dc3c884e` — `feat(linkedin-board): add contact activity operators`（已提交，未 push）。
+待提交：在 `ed8806e7` 后补齐 native snapshot/挑战页边界与回归测试；提交后回填 SHA（未 push）。

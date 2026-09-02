@@ -106,6 +106,56 @@ test('activity parser records unknown fields and blocks absent identity/challeng
   assert.equal(parseProfileActivity(blocked.document, PROFILE_URL, { limit: 3, observedAt: NOW }).blockedReason, 'CAPTCHA_REQUIRED');
 });
 
+test('native snapshots preserve challenge and missing-or-ambiguous view states', () => {
+  const contactBlocked = parseProfileContactInfoSnapshot({
+    url: PROFILE_URL, mainCount: 1, dialogCount: 1, profileUrl: PROFILE_URL, contacts: [], states: {}, challenge: true,
+  }, PROFILE_URL, { observedAt: NOW });
+  assert.equal(contactBlocked.status, 'BLOCKED');
+  assert.equal(contactBlocked.blockedReason, 'CAPTCHA_REQUIRED');
+
+  const contactNotOpen = parseProfileContactInfoSnapshot({
+    url: PROFILE_URL, mainCount: 1, dialogCount: 0, profileUrl: null, contacts: [], states: {},
+  }, PROFILE_URL, { observedAt: NOW });
+  assert.equal(contactNotOpen.status, 'BLOCKED');
+  assert.equal(contactNotOpen.blockedReason, 'CONTACT_INFO_NOT_OPEN');
+
+  const activityNotLoaded = parseProfileActivitySnapshot({
+    url: PROFILE_URL, mainCount: 1, activityListCount: 0, activities: [],
+  }, PROFILE_URL, { limit: 3, observedAt: NOW });
+  assert.equal(activityNotLoaded.status, 'OK');
+  assert.equal(activityNotLoaded.evidence[0].status, 'NOT_LOADED');
+
+  const activityAmbiguous = parseProfileActivitySnapshot({
+    url: PROFILE_URL, mainCount: 1, activityListCount: 2, activities: [],
+  }, PROFILE_URL, { limit: 3, observedAt: NOW });
+  assert.equal(activityAmbiguous.status, 'OK');
+  assert.equal(activityAmbiguous.evidence[0].status, 'UNKNOWN');
+});
+
+test('open contact and activity refuse to act on a security challenge', async (t) => {
+  const contact = await context(t, CONTACT_FIXTURE, { input: {} });
+  contact.document.body.insertAdjacentHTML('afterbegin', '<div data-security-challenge>checkpoint</div>');
+  assert.equal((await openContactInfo(contact)).blockedReason, 'CAPTCHA_REQUIRED');
+  assert.equal(contact.document.querySelector('main [data-contact-info-dialog]').getAttribute('aria-hidden'), 'true');
+
+  const activity = await context(t, ACTIVITY_FIXTURE, { input: { limit: 3 } });
+  activity.document.body.insertAdjacentHTML('afterbegin', '<div data-security-challenge>checkpoint</div>');
+  assert.equal((await openActivity(activity)).blockedReason, 'CAPTCHA_REQUIRED');
+  assert.equal(activity.document.querySelector('main [data-activity-panel]').getAttribute('aria-hidden'), 'true');
+});
+
+test('native contact snapshot does not silently choose a duplicate type', () => {
+  const result = parseProfileContactInfoSnapshot({
+    url: PROFILE_URL, mainCount: 1, dialogCount: 1, profileUrl: PROFILE_URL,
+    contacts: [
+      { type: 'email', value: 'first@example.com' },
+      { type: 'email', value: 'second@example.com' },
+    ], states: {},
+  }, PROFILE_URL, { observedAt: NOW });
+  assert.deepEqual(result.fields.contacts, []);
+  assert.equal(result.evidence.find((item) => item.fieldPath === 'contacts.email').status, 'UNKNOWN');
+});
+
 test('fixed native scripts execute in JSDOM and normalize deeply equal to DOM adapters', async (t) => {
   const contact = await context(t, CONTACT_FIXTURE);
   contact.document.querySelector('main [data-contact-info-dialog]').setAttribute('aria-hidden', 'false');

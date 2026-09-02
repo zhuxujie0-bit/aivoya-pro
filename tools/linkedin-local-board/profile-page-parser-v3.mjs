@@ -389,7 +389,9 @@ const CONTACT_INFO_READ_SCRIPT = `(() => {
     return valueNode ? [{ type, value: clean(valueNode.textContent, 500), label: clean(nodes[0].querySelector('[data-contact-label]')?.textContent, 100) }] : [];
   }) : [];
   const states = dialog ? Object.fromEntries(['email', 'phone', 'website'].map((type) => [type, dialog.getAttribute('data-contact-' + type + '-state') || dialog.querySelector('[data-contact-type="' + type + '"]')?.getAttribute('data-state') || null])) : {};
-  return { url: globalThis.location?.href ?? null, mainCount: mains.length, dialogCount: dialogs.length, profileUrl: dialog?.getAttribute('data-profile-url') ?? null, contacts, states };
+  const bodyText = String(document.body?.textContent ?? '').slice(0, 1000);
+  const challenge = Boolean(document.querySelector('[data-security-challenge],[data-checkpoint],[data-captcha],[data-account-warning]')) || /captcha|security challenge|checkpoint|验证|安全挑战/iu.test(bodyText);
+  return { url: globalThis.location?.href ?? null, mainCount: mains.length, dialogCount: dialogs.length, profileUrl: dialog?.getAttribute('data-profile-url') ?? null, contacts, states, challenge };
 })()`;
 const ACTIVITY_READ_SCRIPT = `(() => {
   const clean = (value, max = 500) => String(value ?? '').replace(/\\s+/gu, ' ').trim().slice(0, max) || null;
@@ -400,7 +402,9 @@ const ACTIVITY_READ_SCRIPT = `(() => {
   const activities = list ? [...list.querySelectorAll('[data-activity]')].filter(visible).map((item) => ({
     type: clean(item.getAttribute('data-activity-type'), 50), title: clean(item.querySelector('[data-field="title"]')?.textContent, 300), excerpt: clean(item.querySelector('[data-field="excerpt"]')?.textContent, 500), publishedAt: clean(item.querySelector('[data-field="publishedAt"]')?.textContent, 100), likeCount: clean(item.querySelector('[data-field="likeCount"]')?.textContent, 100), commentCount: clean(item.querySelector('[data-field="commentCount"]')?.textContent, 100), states: Object.fromEntries(['type', 'title', 'excerpt', 'publishedAt', 'likeCount', 'commentCount'].map((field) => [field, item.querySelector('[data-field="' + field + '"]')?.getAttribute('data-state') || null])),
   })) : [];
-  return { url: globalThis.location?.href ?? null, mainCount: mains.length, activityListCount: lists.length, activities };
+  const bodyText = String(document.body?.textContent ?? '').slice(0, 1000);
+  const challenge = Boolean(document.querySelector('[data-security-challenge],[data-checkpoint],[data-captcha],[data-account-warning]')) || /captcha|security challenge|checkpoint|验证|安全挑战/iu.test(bodyText);
+  return { url: globalThis.location?.href ?? null, mainCount: mains.length, activityListCount: lists.length, activities, challenge };
 })()`;
 
 function challengeReason(document) {
@@ -486,12 +490,20 @@ export function parseProfileContactInfoSnapshot(raw, pageUrl, options = {}) {
   const profileUrl = canonicalUrl(pageUrl);
   const observedAt = safeObservedAt(options.observedAt);
   if (!profileUrl) return blocked('TARGET_NOT_ALLOWED');
-  if (!canonicalUrl(raw?.url) || canonicalUrl(raw.url) !== profileUrl || raw.mainCount !== 1 || raw.dialogCount !== 1 || (raw.profileUrl && canonicalUrl(raw.profileUrl) !== profileUrl)) return blockedContactInfo(profileUrl, 'IDENTITY_MISMATCH', observedAt);
+  if (raw?.challenge === true) return blockedContactInfo(profileUrl, 'CAPTCHA_REQUIRED', observedAt);
+  if (!canonicalUrl(raw?.url) || canonicalUrl(raw.url) !== profileUrl || raw.mainCount !== 1 || (raw.profileUrl && canonicalUrl(raw.profileUrl) !== profileUrl)) return blockedContactInfo(profileUrl, 'IDENTITY_MISMATCH', observedAt);
+  if (raw.dialogCount !== 1) return blockedContactInfo(profileUrl, raw.dialogCount > 1 ? 'CONTACT_INFO_NOT_UNIQUE' : 'CONTACT_INFO_NOT_OPEN', observedAt);
   const contacts = [];
-  const byType = new Map((Array.isArray(raw.contacts) ? raw.contacts : []).map((item) => [item?.type, item]));
+  const byType = new Map();
+  const typeCounts = new Map();
+  for (const item of Array.isArray(raw.contacts) ? raw.contacts : []) {
+    const type = item?.type;
+    typeCounts.set(type, (typeCounts.get(type) ?? 0) + 1);
+    byType.set(type, item);
+  }
   const evidenceItems = CONTACT_TYPES.map((type) => {
     const item = byType.get(type);
-    if (!item?.value) return contactEvidence(profileUrl, type, null, observedAt, missingState(raw?.states?.[type]));
+    if (typeCounts.get(type) !== 1 || !item?.value) return contactEvidence(profileUrl, type, null, observedAt, missingState(raw?.states?.[type]));
     const value = compact(item.value, 500);
     const label = compact(item.label, 100);
     contacts.push({ type, value, ...(label ? { label } : {}), observedAt, sourceUrl: profileUrl });
@@ -534,9 +546,11 @@ export function parseProfileActivitySnapshot(raw, pageUrl, options = {}) {
   const limit = options.limit ?? 3;
   const observedAt = safeObservedAt(options.observedAt);
   if (!profileUrl) return blocked('TARGET_NOT_ALLOWED');
-  if (!canonicalUrl(raw?.url) || canonicalUrl(raw.url) !== profileUrl || raw.mainCount !== 1 || raw.activityListCount !== 1) return blockedActivity(profileUrl, 'IDENTITY_MISMATCH', observedAt);
+  if (!canonicalUrl(raw?.url) || canonicalUrl(raw.url) !== profileUrl || raw.mainCount !== 1) return blockedActivity(profileUrl, 'IDENTITY_MISMATCH', observedAt);
+  if (raw?.challenge === true) return blockedActivity(profileUrl, 'CAPTCHA_REQUIRED', observedAt);
   if (!Number.isSafeInteger(limit) || limit < 0 || limit > 5) throw new TypeError('activity limit 必须为 0–5');
   if (limit === 0) return { status: 'OK', fields: { activities: [] }, evidence: [], observations: ['ACTIVITY_LIMIT_ZERO'], evidenceRefs: [], blockedReason: null };
+  if (raw.activityListCount !== 1) return { status: 'OK', fields: { activities: [] }, evidence: [activityEvidence(profileUrl, 0, 'activities', null, observedAt, raw.activityListCount > 1 ? 'UNKNOWN' : 'NOT_LOADED')], observations: [raw.activityListCount > 1 ? 'ACTIVITY_NOT_UNIQUE' : 'ACTIVITY_NOT_LOADED'], evidenceRefs: [], blockedReason: null };
   const activities = [];
   const evidenceItems = [];
   for (const [index, item] of (Array.isArray(raw.activities) ? raw.activities : []).slice(0, limit).entries()) {
