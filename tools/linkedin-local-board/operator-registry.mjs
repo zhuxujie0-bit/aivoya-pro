@@ -1,4 +1,4 @@
-import { validateTask } from './collector-v3-contract.mjs';
+import { validateEvidence, validateTask } from './collector-v3-contract.mjs';
 
 const PAGE_TYPES = new Set([
   'AUTHENTICATED', 'SEARCH_RESULTS', 'PROFILE', 'CONTACT_INFO',
@@ -135,6 +135,7 @@ const objectSpec = (properties, required = Object.keys(properties)) => schemaSpe
   properties, required, additionalProperties: false,
 });
 const nullableSpec = (spec) => schemaSpec('nullable', { value: spec });
+const anySpec = () => schemaSpec('any');
 
 function validateOutputArray(value, path, items, context) {
   if (!Array.isArray(value)) fail('INVALID_OUTPUT', `${path} 必须是数组`);
@@ -144,6 +145,7 @@ function validateOutputArray(value, path, items, context) {
 }
 
 function validateOutputNode(spec, value, path, context) {
+  if (spec.kind === 'any') return;
   if (spec.kind === 'nullable') {
     if (value === null) return;
     validateOutputNode(spec.value, value, path, context);
@@ -207,6 +209,31 @@ function executableOutputSchema(name, spec, postValidate = null) {
       return value;
     },
   });
+}
+
+function validateProfileFieldPayload(value, path = 'fields', depth = 0) {
+  if (depth > 6) fail('INVALID_OUTPUT', `${path} 嵌套过深`);
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    if (typeof value === 'string' && (value.length > 5_000 || /<!doctype|<html(?:\s|>)|<body(?:\s|>)/iu.test(value))) fail('INVALID_OUTPUT', `${path} 文本无效`);
+    return;
+  }
+  if (typeof value === 'number') { if (!Number.isFinite(value)) fail('INVALID_OUTPUT', `${path} 数值无效`); return; }
+  if (Array.isArray(value)) { assertDenseArray(value, path, 'INVALID_OUTPUT'); if (value.length > 200) fail('INVALID_OUTPUT', `${path} 数组过长`); value.forEach((item, index) => validateProfileFieldPayload(item, `${path}[${index}]`, depth + 1)); return; }
+  if (!isPlainObject(value)) fail('INVALID_OUTPUT', `${path} 对象无效`);
+  for (const [key, item] of Object.entries(value)) {
+    if (/password|cookie|token|secret|authorization|apikey|api_key|rawhtml|html/iu.test(key)) fail('INVALID_OUTPUT', `${path}.${key} 包含敏感字段`);
+    validateProfileFieldPayload(item, `${path}.${key}`, depth + 1);
+  }
+}
+
+function validateProfileSectionOutput(value) {
+  const section = value.result.section;
+  const fields = value.result.fields;
+  validateProfileFieldPayload(fields);
+  const allowed = section === 'about' ? new Set(['about']) : section === 'experience' ? new Set(['currentRoles', 'experiences']) : section === 'education' ? new Set(['education']) : new Set(['skills']);
+  if (!isPlainObject(fields) || Object.keys(fields).some((key) => !allowed.has(key))) fail('INVALID_OUTPUT', `${section} fields 键不受支持`);
+  for (const item of [...(value.evidence ?? []), ...(value.result.evidence ?? [])]) validateEvidence(item);
+  return value;
 }
 
 function emptyInput(name) {
@@ -351,9 +378,9 @@ const resultSpecs = {
   'results.read@1': objectSpec({ discoveredCandidates: arraySpec(discoveredCandidateResultSpec), ...commonResultProperties }, ['discoveredCandidates']),
   'results.next-page@1': objectSpec({ page: numberSpec({ integer: true, min: 1, max: 10 }), candidates: arraySpec(candidateResultSpec), ...commonResultProperties }, ['page']),
   'results.select-next@1': objectSpec({ selected: stringSpec({ format: 'linkedinTarget' }), ...commonResultProperties }, ['selected']),
-  'profile.enter-standard@1': objectSpec({ profileUrl: stringSpec({ format: 'linkedinTarget' }), fullName: stringSpec({ max: 200 }), ...commonResultProperties }, ['profileUrl']),
+  'profile.enter-standard@1': objectSpec({ profileUrl: stringSpec({ format: 'linkedinTarget' }), fullName: stringSpec({ max: 200 }), headline: nullableSpec(stringSpec({ max: 500 })), location: nullableSpec(stringSpec({ max: 300 })), followersCount: nullableSpec(numberSpec({ integer: true, min: 0 })), connectionsCount: nullableSpec(numberSpec({ integer: true, min: 0 })), avatarAvailable: booleanSpec(), ...commonResultProperties }, ['profileUrl']),
   'profile.open-section@1': objectSpec({ section: stringSpec({ enum: [...SECTION_VALUES] }), ...commonResultProperties }, ['section']),
-  'profile.read-section@1': objectSpec({ section: stringSpec({ enum: [...SECTION_VALUES] }), fields: objectSpec({}, []), ...commonResultProperties }, ['section']),
+  'profile.read-section@1': objectSpec({ section: stringSpec({ enum: [...SECTION_VALUES] }), fields: anySpec(), evidence: arraySpec(anySpec()), ...commonResultProperties }, ['section']),
   'profile.open-contact-info@1': minimalResultSpec,
   'profile.read-contact-info@1': objectSpec({ contacts: arraySpec(objectSpec({ type: stringSpec({ max: 32 }), value: stringSpec({ max: 500 }) }, ['type', 'value'])), ...commonResultProperties }, ['contacts']),
   'profile.open-activity@1': minimalResultSpec,
@@ -362,6 +389,14 @@ const resultSpecs = {
   'company.read-overview@1': objectSpec({ companyName: stringSpec({ max: 300 }), companyUrl: stringSpec({ format: 'companyTarget' }), ...commonResultProperties }, []),
   'navigation.restore-results@1': objectSpec({ page: numberSpec({ integer: true, min: 1, max: 10 }), ...commonResultProperties }, ['page']),
 };
+
+const evidenceResultSpec = objectSpec({
+  subjectType: stringSpec({ enum: ['PERSON', 'COMPANY', 'CONTACT', 'ACTIVITY'] }),
+  subjectKey: stringSpec({ max: 500 }), fieldPath: stringSpec({ max: 300 }), value: anySpec(),
+  sourceUrl: stringSpec({ format: 'linkedinPage' }), pageType: stringSpec({ max: 100 }), section: stringSpec({ max: 200 }),
+  observedAt: stringSpec({ max: 100 }), operatorVersion: stringSpec({ max: 100 }), excerpt: nullableSpec(stringSpec({ max: 500 })),
+  contentHash: stringSpec({ max: 64 }), confidence: numberSpec({ min: 0, max: 1 }), status: stringSpec({ enum: ['UNKNOWN', 'NOT_PUBLIC', 'NOT_LOADED', 'BLOCKED', 'OBSERVED'] }),
+}, ['subjectType', 'subjectKey', 'fieldPath', 'value', 'sourceUrl', 'pageType', 'section', 'observedAt', 'operatorVersion', 'excerpt', 'contentHash', 'confidence', 'status']);
 
 function outputSchemaFor(id, anchor, allowedPageTypes) {
   const navigationTarget = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(id);
@@ -378,13 +413,14 @@ function outputSchemaFor(id, anchor, allowedPageTypes) {
       : resultSpecs[id] ?? minimalResultSpec,
     errorCode: nullableSpec(stringSpec({ enum: [...OUTPUT_ERROR_CODES], max: 100 })),
     evidenceRefs: identifierResultArray,
+    evidence: arraySpec(evidenceResultSpec),
     before: snapshotSpec,
     after: snapshotSpec,
-  });
+  }, ['result', 'errorCode', 'evidenceRefs', 'before', 'after']);
   const postValidate = id === 'results.read@1' ? (value) => {
     if (value.before.pageType !== 'SEARCH_RESULTS' || value.after.pageType !== 'SEARCH_RESULTS' || value.before.currentUrl !== value.after.currentUrl) fail('INVALID_OUTPUT', 'discoveredCandidates 必须来自同一 SEARCH_RESULTS 页面');
     for (const candidate of value.result.discoveredCandidates) if (candidate.sourceUrl !== value.before.currentUrl) fail('INVALID_OUTPUT', '候选来源 URL 与前置搜索页面不一致');
-  } : null;
+  } : id === 'profile.read-section@1' ? validateProfileSectionOutput : null;
   return executableOutputSchema(`operator-output:${id}`, topSpec, postValidate);
 }
 

@@ -4,6 +4,7 @@ import { applySearch } from './operators/search-operators.mjs';
 import { sessionAssert } from './operators/session-operators.mjs';
 import { snapshotPage, waitForStablePage, scrollNextViewport, restoreSearchResults, readPageData, recordOperatorEvent } from './operators/page-operators.mjs';
 import { readResults, nextResultsPage, selectNextResult } from './operators/results-operators.mjs';
+import { enterStandardProfile, openProfileSection, readProfileSection } from './operators/profile-operators.mjs';
 
 const INVOCATION_KEYS = new Set(['operatorId', 'taskId', 'epoch', 'planHash', 'pageType', 'anchorKey', 'input']);
 const TARGET = /^https:\/\/www\.linkedin\.com\/(?:in\/[^/]+|company\/[^/]+)\/$/u;
@@ -17,6 +18,9 @@ const NATIVE_EXECUTORS = Object.freeze({
   OPEN_NEXT_PAGE: (invocation, ctx) => nextResultsPage({ ...ctx, input: invocation.input }),
   SELECT_CANDIDATE: (invocation, ctx) => selectNextResult({ ...ctx, input: invocation.input }),
   RESTORE_RESULTS: (invocation, ctx) => restoreSearchResults({ ...ctx, input: invocation.input }),
+  OPEN_PROFILE: (invocation, ctx) => enterStandardProfile({ ...ctx, input: invocation.input }),
+  EXPAND_SECTION: (invocation, ctx) => openProfileSection({ ...ctx, input: invocation.input }),
+  READ_SECTION: (invocation, ctx) => readProfileSection({ ...ctx, input: invocation.input }),
 });
 
 function failure(code, message) { const error = new TypeError(message); error.code = code; return error; }
@@ -163,7 +167,7 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
         const dispatch = Promise.resolve().then(async () => {
           if (controller.signal.aborted) throw failure('ABORT_ERR', '调用已取消');
           if (!NATIVE_EXECUTORS[validated.definition.action]) throw failure('OPERATOR_NOT_IMPLEMENTED', `未实现本地算子：${invocation.operatorId}`);
-          return NATIVE_EXECUTORS[validated.definition.action](invocation, { webContents, taskStore, eventStore, task, signal: controller.signal, clock, eventState, timeoutMs: validated.definition.timeoutMs });
+          return NATIVE_EXECUTORS[validated.definition.action](invocation, { webContents, taskStore, eventStore, task, signal: controller.signal, clock, eventState, timeoutMs: validated.definition.timeoutMs, expectedProfileUrl: invocation.input?.profileUrl });
         });
         const dispatched = await Promise.race([dispatch.then((result) => ({ kind: 'value', value: result })), abortPromise, deadline]);
         const result = dispatched.kind === 'timeout' ? dispatched.result : dispatched.value;
@@ -201,13 +205,25 @@ function formatDriverOutput(definition, invocation, raw, task, pageState, before
   else if (invocation.operatorId === 'results.next-page@1') result = { page: raw?.pageNumber ?? invocation.input.page, candidates: projectCandidates(raw?.candidates), ...base };
   else if (invocation.operatorId === 'results.select-next@1') result = { selected: raw?.selected ?? invocation.input.profileUrl, ...base };
   else if (invocation.operatorId === 'navigation.restore-results@1') result = { page: invocation.input.page, ...base };
+  else if (invocation.operatorId === 'profile.enter-standard@1') result = {
+    profileUrl: raw?.profile?.profileUrl ?? invocation.input.profileUrl,
+    ...(raw?.profile?.fullName !== undefined ? { fullName: raw.profile.fullName } : {}),
+    ...(raw?.profile?.headline !== undefined ? { headline: raw.profile.headline } : {}),
+    ...(raw?.profile?.location !== undefined ? { location: raw.profile.location } : {}),
+    ...(raw?.profile?.followersCount !== undefined ? { followersCount: raw.profile.followersCount } : {}),
+    ...(raw?.profile?.connectionsCount !== undefined ? { connectionsCount: raw.profile.connectionsCount } : {}),
+    ...(raw?.profile?.avatarAvailable !== undefined ? { avatarAvailable: raw.profile.avatarAvailable } : {}),
+    ...base,
+  };
+  else if (invocation.operatorId === 'profile.open-section@1') result = { section: raw?.section ?? invocation.input.section, ...base };
+  else if (invocation.operatorId === 'profile.read-section@1') result = { section: raw?.section ?? invocation.input.section, fields: raw?.fields ?? {}, ...(raw?.evidence ? { evidence: raw.evidence } : {}), ...base };
   const before = { pageType: pageState.pageType, anchorKey: definition.anchor, currentUrl: beforeCurrent, targetUrl: null };
   const isNavigation = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(invocation.operatorId);
   const observedAfterType = afterData?.pageType ?? pageState.pageType;
   const afterPageType = raw?.status === 'OK' || definition.allowedPageTypes?.includes(observedAfterType) ? observedAfterType : pageState.pageType;
   const after = { pageType: afterPageType, anchorKey: definition.anchor, currentUrl: afterCurrent, targetUrl: isNavigation && raw?.status === 'OK' && beforeCurrent !== afterCurrent ? afterCurrent : null };
   const errorCode = raw?.blockedReason ? normalizeErrorCode(raw.blockedReason) : null;
-  const output = { result, errorCode, evidenceRefs: Array.isArray(raw?.evidenceRefs) ? raw.evidenceRefs.slice(0, 20) : [], before, after };
+  const output = { result, errorCode, evidenceRefs: Array.isArray(raw?.evidenceRefs) ? raw.evidenceRefs.slice(0, 20) : [], ...(Array.isArray(raw?.evidence) ? { evidence: raw.evidence } : {}), before, after };
   const allowNavigation = ['search.apply@1', 'results.next-page@1', 'navigation.restore-results@1'].includes(invocation.operatorId);
   const validationPageState = raw?.status === 'OK' ? pageState : { ...pageState, allowedTargets: [...new Set([...(pageState.allowedTargets ?? []), ...(isProfileOrCompanyUrl(afterCurrent) ? [afterCurrent] : [])]) ] };
   try { definition.outputSchema.validate(output, { task, pageState: validationPageState, allowNavigation }); } catch (error) { throw failure(error.code ?? 'INVALID_OUTPUT', `算子输出未通过 registry schema：${error.message}`); }
