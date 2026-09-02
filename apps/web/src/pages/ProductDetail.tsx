@@ -115,6 +115,20 @@ export default function ProductDetail() {
     return <SectionCard noPadding><div className="p-8 text-body-sm text-sand-500">正在读取产品档案…</div></SectionCard>
   }
 
+  if (!product && canonicalProduct && canonicalRequestId === id && canonicalProduct.id === id && canonicalProduct.status !== 'ACTIVE') {
+    return (
+      <SectionCard noPadding>
+        <EmptyState
+          icon={Boxes}
+          title="该产品已删除"
+          description="这个产品已被删除，相关资料不再显示。"
+          actionLabel="返回产品资料库"
+          onAction={() => navigate('/products')}
+        />
+      </SectionCard>
+    )
+  }
+
   if (!product && canonicalProduct && canonicalRequestId === id && canonicalProduct.id === id) {
     return <CanonicalProductDetail
       product={canonicalProduct}
@@ -616,15 +630,17 @@ function CanonicalProductDetail({
         const evidence = productEvidenceFromJob(evidenceJob, sourceName, { productId: product.id, jobId: evidenceJob.id })
         return <div className="mt-4"><ProductEvidencePanel evidence={evidence} /></div>
       })()}
-      <div className="mt-4">
-        <CanonicalKnowledgePanel
-          entries={knowledge}
-          files={files}
-          loading={knowledgeLoading}
-          error={knowledgeError}
-          onRetry={() => void refreshKnowledge()}
-        />
-      </div>
+      {(knowledge.length > 0 || knowledgeLoading || knowledgeError) && (
+        <div className="mt-4">
+          <CanonicalKnowledgePanel
+            entries={knowledge}
+            files={files}
+            loading={knowledgeLoading}
+            error={knowledgeError}
+            onRetry={() => void refreshKnowledge()}
+          />
+        </div>
+      )}
       <ContentAssetWorkflowDialog
         open={generationOpen}
         onOpenChange={setGenerationOpen}

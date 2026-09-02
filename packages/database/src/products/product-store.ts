@@ -53,7 +53,8 @@ export class ProductStore {
       }
     }
     const rows = await tx.product.findMany({
-      where: {},
+      // 已删除（归档）的产品不进列表；单查 get 仍可读，供详情页展示"已删除"兜底。
+      where: { status: 'ACTIVE' },
       ...(cursor ? { cursor: { id: cursor.id }, skip: 1 } : {}),
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: input.limit + 1,

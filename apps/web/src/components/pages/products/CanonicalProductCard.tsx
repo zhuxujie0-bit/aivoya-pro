@@ -88,7 +88,6 @@ export function CanonicalProductCard({ product, index }: CanonicalProductCardPro
       </dl>
 
       <p className="mt-4 border-t border-sand-200 pt-3 text-caption text-sand-600">
-        <span className="font-mono font-medium text-sand-900">状态：{product.status === 'ACTIVE' ? '正常' : '不可见'}</span>
       </p>
     </Link>
   )
