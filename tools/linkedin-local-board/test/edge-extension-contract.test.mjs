@@ -98,7 +98,7 @@ test('注入的面板源码不点击页面、不提交表单、不触碰凭据�
 test('面板 bundle 与 manifest 内容脚本清单一致', async () => {
   const manifest = JSON.parse(await readFile(new URL('manifest.json', ROOT), 'utf8'));
   const linkedInScripts = manifest.content_scripts.find((entry) => entry.matches.includes('https://www.linkedin.com/*'));
-  assert.deepEqual(linkedInScripts.js, ['content-auth.js', 'linkedin-content.js', 'panel.bundle.js']);
+  assert.deepEqual(linkedInScripts.js, ['content-auth.js', 'collector-content.js', 'linkedin-content.js', 'panel.bundle.js']);
 
   // bundle 是 npm run build:panel 的产物，缺失会让扩展装上但没有面板。
   const bundle = await readFile(new URL('panel.bundle.js', ROOT), 'utf8');
