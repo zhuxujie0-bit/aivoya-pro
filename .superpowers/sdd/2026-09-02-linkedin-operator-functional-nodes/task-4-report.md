@@ -62,4 +62,4 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operators-company
 
 本轮 GREEN：公司 focused 14/14；native driver clock 场景通过；此前聚焦/全量 Node、renderer、typecheck/build/diff-check 基线保持通过。
 
-本轮修复提交：待提交（未 push）。
+本轮修复提交：`b663acae` — `fix(linkedin-board): compare stable company content`（已提交，未 push；基于 `2f5ee9aa`）。
