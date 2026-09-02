@@ -4,6 +4,7 @@
 
 - UI checkpoint：`29f48a55ffc538d34809c1fe3c05eaff9b9cf7bb`
 - 完整功能实现提交：`be0c8d80b4fec6693ad8fbea36201f82f27183b3`
+- 边界修正提交：`075dc7f8d68744ccac446a95bb415ff926443c63`（native driver 自带事件不重复写入；公司概览字段保留；恢复投影遇存储损坏进入阻断）。
   - 中文采集表单、目标数量/动态上限/范围选择、中文任务状态、字段与证据、账号投影和四个产品控制意图已可见。
   - 移除伪浏览器 tab/地址栏；native LinkedIn 槽位与 renderer 42px 状态栏及 62px 结果入口对齐，窄窗口不出现负尺寸。
   - localhost 预览无 preload 时所有控制禁用，并说明仅桌面应用可执行采集。
