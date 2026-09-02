@@ -360,6 +360,41 @@ test('nextResultsPage blocks no-results pages without a unique primary results l
   assert.equal(result.blockedReason, 'RESULTS_LIST_NOT_UNIQUE');
 });
 
+test('nextResultsPage validates a page-ten result-list gate before the limit shortcut', async (t) => {
+  const cases = [
+    ['missing-list', (ctx) => { ctx.document.querySelector('[data-result-list]').remove(); }, 'RESULTS_LIST_NOT_UNIQUE'],
+    ['ambiguous-list', (ctx) => { ctx.document.querySelector('main').insertAdjacentHTML('beforeend', '<section data-result-list><article data-result-card><a href="https://www.linkedin.com/in/second-list/"><h3>Second</h3></a></article></section>'); }, 'RESULTS_LIST_NOT_UNIQUE'],
+  ];
+  for (const [_name, mutate, reason] of cases) {
+    const ctx = await setup(t);
+    ctx.task = { ...ctx.task, checkpoint: { ...ctx.task.checkpoint, page: 10 } };
+    mutate(ctx);
+    const result = await nextResultsPage(ctx);
+    assert.equal(result.status, 'BLOCKED');
+    assert.equal(result.blockedReason, reason);
+  }
+});
+
+test('nextResultsPage validates a unique page-ten results page before returning PAGE_LIMIT_REACHED', async (t) => {
+  const ctx = await setup(t);
+  ctx.task = { ...ctx.task, checkpoint: { ...ctx.task.checkpoint, page: 10 } };
+  let reads = 0;
+  const originalRead = ctx.readPage;
+  ctx.readPage = async () => { reads += 1; return originalRead?.() ?? { url: SEARCH_URL, pageType: 'SEARCH_RESULTS', resultsListCount: 1, cards: [], resultKeys: [], noResults: true }; };
+  const result = await nextResultsPage(ctx);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'NO_PROGRESS');
+  assert.ok(reads > 0);
+});
+
+test('nextResultsPage reports checkpoint mismatch before rejecting an out-of-range input page', async (t) => {
+  const ctx = await setup(t);
+  ctx.task = { ...ctx.task, checkpoint: { ...ctx.task.checkpoint, page: 10 } };
+  const result = await nextResultsPage({ ...ctx, input: { page: 11 } });
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'TASK_MISMATCH');
+});
+
 test('nextResultsPage returns structured BLOCKED when click never emits navigation', async (t) => {
   let registered = 0;
   const webContents = navigationContents(`${SEARCH_URL}?page=1`, async (script) => script.includes('PAGINATION_NOT_UNIQUE') ? { ok: true } : rawPage(`${SEARCH_URL}?page=1`, {

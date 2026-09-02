@@ -42,15 +42,14 @@ export async function nextResultsPage(ctx = {}) {
 }
 async function nextResultsPageImpl(ctx = {}) {
   const current = ctx.task?.checkpoint?.page ?? 1;
-  if (ctx.input?.page !== undefined && (!Number.isSafeInteger(ctx.input.page) || ctx.input.page < 1 || ctx.input.page > 10)) return operatorResult({ status: 'BLOCKED', page: null, observations: ['PAGE_LIMIT_REACHED'], evidenceRefs: [], blockedReason: 'NO_PROGRESS', pageNumber: current, candidates: [] });
   if (ctx.input?.page !== undefined && ctx.input.page !== current) return operatorResult({ status: 'BLOCKED', page: null, observations: ['PAGE_CHECKPOINT_MISMATCH'], evidenceRefs: [], blockedReason: 'TASK_MISMATCH', pageNumber: current, candidates: [] });
-  const requested = current + 1;
-  if (requested > 10 || requested > (ctx.task?.plan?.maxPages ?? 10)) return operatorResult({ status: 'BLOCKED', page: null, observations: ['PAGE_LIMIT_REACHED'], evidenceRefs: [], blockedReason: 'NO_PROGRESS', pageNumber: current, candidates: [] });
   const beforeSnapshot = await readPageRaw(ctx);
   const before = beforeSnapshot.page;
   if (beforeSnapshot.status !== 'OK') return beforeSnapshot;
   const beforeGate = resultsPageGate(ctx, before);
   if (beforeGate) return operatorResult({ status: 'BLOCKED', page: before, observations: [beforeGate], evidenceRefs: [], blockedReason: beforeGate, pageNumber: current, candidates: [] });
+  const requested = current + 1;
+  if (requested > 10 || requested > (ctx.task?.plan?.maxPages ?? 10)) return operatorResult({ status: 'BLOCKED', page: null, observations: ['PAGE_LIMIT_REACHED'], evidenceRefs: [], blockedReason: 'NO_PROGRESS', pageNumber: current, candidates: [] });
   const beforeRawUrl = ctx.url ?? ctx.webContents?.getURL?.() ?? before.currentUrl;
   const root = ctx.document;
   const nextNodes = root ? [...(root.querySelectorAll?.('[data-next-page], [aria-label*="next page" i], nav[aria-label*="pagination" i] button') ?? [])] : Array.from({ length: before.nextPage?.count ?? 0 }, (_item, index) => ({ disabled: index >= (before.nextPage?.enabled ?? 0), getAttribute: () => index >= (before.nextPage?.enabled ?? 0) ? 'true' : 'false', click: () => undefined }));
