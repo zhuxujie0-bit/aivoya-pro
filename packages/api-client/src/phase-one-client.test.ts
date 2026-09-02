@@ -163,6 +163,24 @@ describe('createPhaseOneClient', () => {
     ])
   })
 
+  it('submits V2 evidence profiles and reason code as a strict parse request body', async () => {
+    const responses = [{ jobId: THIRD_ID, status: 'ACCEPTED' }]
+    const fetchImpl = vi.fn(async () => Response.json(responses.shift()))
+    const client = createPhaseOneClient(createApiClient({ baseUrl: 'https://api.test/api/v1', fetchImpl }))
+
+    await client.products.parseFile(ID, OTHER_ID, {
+      supplementalProfiles: ['OCR', 'VISION'],
+      reasonCode: 'USER_REQUESTED',
+    }, { idempotencyKey: 'parse-v2' })
+
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(`https://api.test/api/v1/products/${ID}/files/${OTHER_ID}/parse`)
+    expect(fetchImpl.mock.calls[0]?.[1]).toMatchObject({
+      method: 'POST',
+      body: JSON.stringify({ supplementalProfiles: ['OCR', 'VISION'], reasonCode: 'USER_REQUESTED' }),
+      headers: expect.objectContaining({ 'Idempotency-Key': 'parse-v2' }),
+    })
+  })
+
   it('sends knowledge optimistic bodies, boolean filters, and idempotency keys on command routes only', async () => {
     const responses = [
       { items: [], nextCursor: null },

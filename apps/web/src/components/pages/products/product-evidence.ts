@@ -20,7 +20,13 @@ export type ProductEvidenceValueState = 'KNOWN' | 'UNKNOWN' | 'FAILED'
 
 export interface ProductEvidenceSource {
   fileName: string
+  archiveEntry?: string
   pageNumber?: number
+  tableNumber?: number
+  rowNumber?: number
+  lineStart?: number
+  lineEnd?: number
+  paragraphNumber?: number
   sheetName?: string
   cellRange?: string
   slideNumber?: number
@@ -48,6 +54,11 @@ export interface ProductEvidenceViewModel {
   blocks: readonly ProductEvidenceBlock[]
   qualityFlags: readonly string[]
 }
+
+type ProductEvidenceJob = Readonly<{
+  type: string
+  result: unknown
+}>
 
 export interface ProductEvidenceOutcomeCopy {
   label: string
@@ -96,9 +107,100 @@ export const PRODUCT_EVIDENCE_TYPE_LABEL: Readonly<Record<ProductEvidenceType, s
   VISION: '视觉',
 }
 
+/** Convert the canonical V2 result into the existing evidence panel's display-only model. */
+export function productEvidenceFromJob(
+  job: ProductEvidenceJob,
+  fileName?: string,
+): ProductEvidenceViewModel {
+  const result = recordOrNull(job.result)
+  const outcome = isProductEvidenceOutcome(result?.businessOutcome)
+    ? result.businessOutcome
+    : 'UNUSABLE'
+  const rawBlocks = Array.isArray(result?.blocks) ? result.blocks : []
+  const blocks = rawBlocks.flatMap((value) => mapEvidenceBlock(value, fileName))
+  const qualityFlags = blocks.flatMap(({ qualityFlags: flags }) => flags)
+  return {
+    outcome,
+    ...(fileName === undefined ? {} : { fileName }),
+    blocks,
+    qualityFlags: [...new Set(qualityFlags)],
+  }
+}
+
+function mapEvidenceBlock(value: unknown, fileName?: string): ProductEvidenceBlock[] {
+  const block = recordOrNull(value)
+  if (!block || typeof block.sourceBlockId !== 'string' || typeof block.text !== 'string') return []
+  const evidenceType = blockCategoryToType(block.category)
+  if (evidenceType === undefined) return []
+  const source = sourceFromLocator(block.locator, fileName ?? '来源文件')
+  const qualityFlags = block.quality === 'PARTIAL' ? ['PARTIAL_EXTRACTION'] : []
+  if (evidenceType === 'OCR' || evidenceType === 'VISION') {
+    return [{
+      id: block.sourceBlockId,
+      evidenceType,
+      machineObservation: { state: 'KNOWN', text: block.text },
+      source,
+      qualityFlags,
+    }]
+  }
+  return [{
+    id: block.sourceBlockId,
+    evidenceType,
+    originalText: block.text,
+    source,
+    qualityFlags,
+  }]
+}
+
+function blockCategoryToType(category: unknown): ProductEvidenceType | undefined {
+  if (category === 'EXTRACTED_TEXT') return 'TEXT'
+  if (category === 'EXTRACTED_TABLE') return 'TABLE'
+  if (category === 'OCR_TRANSCRIPT') return 'OCR'
+  if (category === 'MACHINE_VISUAL_OBSERVATION') return 'VISION'
+  if (category === 'ASSET_REFERENCE') return 'METADATA'
+  return undefined
+}
+
+function sourceFromLocator(locator: unknown, fileName: string): ProductEvidenceSource {
+  const value = recordOrNull(locator)
+  if (!value) return { fileName }
+  const direct = value.type === 'ARCHIVE_ENTRY' ? recordOrNull(value.locator) : value
+  const archiveEntry = value.type === 'ARCHIVE_ENTRY' && typeof value.path === 'string' ? value.path : undefined
+  if (!direct) return { fileName, ...(archiveEntry === undefined ? {} : { archiveEntry }) }
+  return {
+    fileName,
+    ...(archiveEntry === undefined ? {} : { archiveEntry }),
+    ...(direct.type === 'PAGE' && typeof direct.pageNumber === 'number' ? { pageNumber: direct.pageNumber } : {}),
+    ...(direct.type === 'TABLE' && typeof direct.tableNumber === 'number' ? { tableNumber: direct.tableNumber } : {}),
+    ...(direct.type === 'ROW' && typeof direct.rowNumber === 'number' ? { rowNumber: direct.rowNumber } : {}),
+    ...(direct.type === 'TEXT' && typeof direct.lineStart === 'number' ? { lineStart: direct.lineStart } : {}),
+    ...(direct.type === 'TEXT' && typeof direct.lineEnd === 'number' ? { lineEnd: direct.lineEnd } : {}),
+    ...(direct.type === 'PARAGRAPH' && typeof direct.paragraphNumber === 'number' ? { paragraphNumber: direct.paragraphNumber } : {}),
+    ...(direct.type === 'CELL' && typeof direct.sheetName === 'string' ? { sheetName: direct.sheetName } : {}),
+    ...(direct.type === 'CELL' && typeof direct.cell === 'string' ? { cellRange: direct.cell } : {}),
+    ...(direct.type === 'SLIDE' && typeof direct.slideNumber === 'number' ? { slideNumber: direct.slideNumber } : {}),
+    ...(direct.type === 'TIME_RANGE' && typeof direct.startMs === 'number' ? { startMs: direct.startMs } : {}),
+    ...(direct.type === 'TIME_RANGE' && typeof direct.endMs === 'number' ? { endMs: direct.endMs } : {}),
+  }
+}
+
+function recordOrNull(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  return value as Record<string, unknown>
+}
+
+function isProductEvidenceOutcome(value: unknown): value is ProductEvidenceOutcome {
+  return typeof value === 'string' && (PRODUCT_EVIDENCE_OUTCOMES as readonly string[]).includes(value)
+}
+
 export function formatProductEvidenceSource(source: ProductEvidenceSource): string {
   const details = [
+    source.archiveEntry ? `压缩包内 ${source.archiveEntry}` : undefined,
     source.pageNumber === undefined ? undefined : `第 ${source.pageNumber} 页`,
+    source.tableNumber === undefined ? undefined : `第 ${source.tableNumber} 个表格`,
+    source.rowNumber === undefined ? undefined : `第 ${source.rowNumber} 行`,
+    source.lineStart === undefined ? undefined : `第 ${source.lineStart}${source.lineEnd === undefined || source.lineEnd === source.lineStart ? '' : `–${source.lineEnd}`} 行`,
+    source.paragraphNumber === undefined ? undefined : `第 ${source.paragraphNumber} 段`,
     source.slideNumber === undefined ? undefined : `第 ${source.slideNumber} 张幻灯片`,
     source.sheetName ? `工作表 ${source.sheetName}` : undefined,
     source.cellRange ? `单元格 ${source.cellRange}` : undefined,
@@ -115,4 +217,3 @@ function formatMilliseconds(milliseconds: number): string {
   const seconds = totalSeconds % 60
   return `${minutes}:${String(seconds).padStart(2, '0')}`
 }
-

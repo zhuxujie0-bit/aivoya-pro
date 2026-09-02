@@ -2,13 +2,16 @@ import { createHash, randomUUID } from 'node:crypto'
 
 import { Inject, Injectable } from '@nestjs/common'
 import type { NodeConfig } from '@aivoya/config'
+import { z } from 'zod'
 import {
   productFilePageSchema,
   productFileViewSchema,
   jobViewSchema,
+  PRODUCT_PREPARE_EVIDENCE_JOB_TYPE,
   productPageSchema,
   productViewSchema,
   type ProductFileView,
+  type ProductEvidenceProfile,
   type ProductView,
 } from '@aivoya/contracts'
 import {
@@ -33,7 +36,33 @@ import { rethrowProductError, ProductHttpError } from './products.errors.js'
 export const PRODUCTS_NODE_CONFIG = Symbol('PRODUCTS_NODE_CONFIG')
 export const PRODUCT_PARSE_COMMAND_HOOK = Symbol('PRODUCT_PARSE_COMMAND_HOOK')
 export type ProductParseCommandHook = Readonly<{ afterQuotaReserve?: () => Promise<void> }>
-const PRODUCT_PARSE_PIPELINE_VERSION = 'v1'
+const PRODUCT_EVIDENCE_PIPELINE_VERSION = 'v2'
+const PRODUCT_EVIDENCE_PARSER_VERSION = 'native-extractor/1'
+const PRODUCT_EVIDENCE_PREPROCESS_VERSION = 'metadata/1'
+const PRODUCT_EVIDENCE_MODEL_VERSION = 'not-requested/1'
+const PRODUCT_EVIDENCE_PROMPT_VERSION = 'not-requested/1'
+
+const productEvidenceSupplementalProfileSchema = z.enum(['OCR', 'VISION'])
+const productEvidenceReasonCodeSchema = z.enum([
+  'INITIAL_UPLOAD',
+  'BASELINE',
+  'USER_REQUESTED',
+  'MANUAL_RETRY',
+  'RETRY_AFTER_NEEDS_OCR',
+  'RETRY_AFTER_NEEDS_VISION',
+  'NEEDS_OCR',
+  'NEEDS_VISION',
+])
+export const productEvidenceParseRequestSchema = z.object({
+  supplementalProfiles: z.array(productEvidenceSupplementalProfileSchema).max(2).default([])
+    .superRefine((profiles, context) => {
+      if (new Set(profiles).size !== profiles.length) {
+        context.addIssue({ code: 'custom', message: 'supplementalProfiles must be unique' })
+      }
+    }),
+  reasonCode: productEvidenceReasonCodeSchema.default('INITIAL_UPLOAD'),
+}).strict()
+export type ProductEvidenceParseRequest = z.input<typeof productEvidenceParseRequestSchema>
 
 @Injectable()
 export class ProductsService {
@@ -121,20 +150,44 @@ export class ProductsService {
     } catch (error) { rethrowProductError(error) }
   }
 
-  async parse(auth: AuthContext, requestId: string, key: string | undefined, productId: string, productFileId: string) {
+  async parse(
+    auth: AuthContext,
+    requestId: string,
+    key: string | undefined,
+    productId: string,
+    productFileId: string,
+    input: ProductEvidenceParseRequest = {},
+  ) {
+    const request = productEvidenceParseRequestSchema.parse(input)
+    const supplementalProfiles = [...request.supplementalProfiles].sort()
+    const profiles = ['TEXT', 'TABLE', 'METADATA', ...supplementalProfiles].sort() as ProductEvidenceProfile[]
     return this.command(auth, requestId, key,
       `POST /api/v1/products/${productId}/files/${productFileId}/parse`,
-      'POST', '/api/v1/products/:id/files/:fileId/parse', null,
+      'POST', '/api/v1/products/:id/files/:fileId/parse', request,
       async (tx, context) => {
-        const jobId = stableUuid(`${auth.tenantId}:${productFileId}:${PRODUCT_PARSE_PIPELINE_VERSION}:job`)
-        const parseJobId = stableUuid(`${auth.tenantId}:${productFileId}:${PRODUCT_PARSE_PIPELINE_VERSION}:parse`)
-        const accepted = await this.productJobs.createParseJob(tx, {
+        const requestIdentity = [
+          auth.tenantId,
+          productFileId,
+          PRODUCT_EVIDENCE_PIPELINE_VERSION,
+          profiles.join(','),
+          PRODUCT_EVIDENCE_PARSER_VERSION,
+          PRODUCT_EVIDENCE_PREPROCESS_VERSION,
+          PRODUCT_EVIDENCE_MODEL_VERSION,
+          PRODUCT_EVIDENCE_PROMPT_VERSION,
+        ].join(':')
+        const jobId = stableUuid(`${requestIdentity}:job`)
+        const parseJobId = stableUuid(`${requestIdentity}:parse`)
+        const accepted = await this.productJobs.createEvidencePreparationJob(tx, {
           ...context,
           jobId,
           parseJobId,
           productId,
           productFileId,
-          pipelineVersion: PRODUCT_PARSE_PIPELINE_VERSION,
+          profiles,
+          parserVersion: PRODUCT_EVIDENCE_PARSER_VERSION,
+          preprocessVersion: PRODUCT_EVIDENCE_PREPROCESS_VERSION,
+          modelVersion: PRODUCT_EVIDENCE_MODEL_VERSION,
+          promptVersion: PRODUCT_EVIDENCE_PROMPT_VERSION,
           correlationId: randomUUID(),
           maxAttempts: this.config.reliability.jobAttempts,
         }, async () => {
@@ -148,7 +201,7 @@ export class ProductsService {
         })
         if (accepted.created) {
           await this.audit.append(tx, context, {
-            action: 'PRODUCT_PARSE_ACCEPTED',
+            action: 'PRODUCT_EVIDENCE_ACCEPTED',
             resourceType: 'parse_job',
             resourceId: accepted.parseJob.id,
             outcome: 'SUCCESS',
@@ -156,7 +209,9 @@ export class ProductsService {
               productId,
               productFileId,
               backgroundJobId: accepted.job.id,
-              pipelineVersion: PRODUCT_PARSE_PIPELINE_VERSION,
+              pipelineVersion: PRODUCT_EVIDENCE_PIPELINE_VERSION,
+              profiles,
+              reasonCode: request.reasonCode,
             },
           })
         }
@@ -178,18 +233,26 @@ export class ProductsService {
         ...query,
       }))
       return {
-        items: page.items.map(({ backgroundJob: job }) => jobViewSchema.parse({
-          id: job.id,
-          type: job.type,
-          status: job.status,
-          generation: job.generation,
-          attempts: job.attemptCount,
-          progress: job.progress,
-          result: job.result,
-          errorCode: job.errorCode,
-          createdAt: job.createdAt.toISOString(),
-          updatedAt: job.updatedAt.toISOString(),
-        })),
+        items: page.items.map((row) => {
+          const job = row.backgroundJob
+          const storedEvidence = job.type === PRODUCT_PREPARE_EVIDENCE_JOB_TYPE
+            ? recordOrNull(row.resultSnapshot)
+            : null
+          return jobViewSchema.parse({
+            id: job.id,
+            type: job.type,
+            status: job.status,
+            generation: job.generation,
+            attempts: job.attemptCount,
+            progress: job.progress,
+            result: storedEvidence === null
+              ? job.result
+              : { ...(recordOrNull(job.result) ?? {}), ...storedEvidence },
+            errorCode: job.errorCode,
+            createdAt: job.createdAt.toISOString(),
+            updatedAt: job.updatedAt.toISOString(),
+          })
+        }),
         nextCursor: page.nextCursor,
       }
     } catch (error) { rethrowProductError(error) }
@@ -234,6 +297,11 @@ export class ProductsService {
       createdAt: row.createdAt.toISOString(),
     })
   }
+}
+
+function recordOrNull(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  return value as Record<string, unknown>
 }
 
 function stableUuid(value: string): string {

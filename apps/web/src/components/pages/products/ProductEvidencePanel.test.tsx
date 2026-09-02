@@ -4,6 +4,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { ProductEvidencePanel } from './ProductEvidencePanel'
+import { productEvidenceFromJob } from './product-evidence'
 import type { ProductEvidenceViewModel } from './product-evidence'
 
 afterEach(cleanup)
@@ -47,6 +48,64 @@ function evidence(outcome: ProductEvidenceViewModel['outcome']): ProductEvidence
 }
 
 describe('ProductEvidencePanel', () => {
+  it('maps a canonical V2 job result into evidence blocks without confidence percentages', () => {
+    const model = productEvidenceFromJob({
+      id: '11111111-1111-4111-8111-111111111111',
+      type: 'product.prepare-evidence.v2',
+      status: 'SUCCEEDED',
+      generation: 0,
+      attempts: 1,
+      progress: 100,
+      errorCode: null,
+      createdAt: '2026-09-02T08:00:00.000Z',
+      updatedAt: '2026-09-02T08:00:00.000Z',
+      result: {
+        productId: '22222222-2222-4222-8222-222222222222',
+        productFileId: '33333333-3333-4333-8333-333333333333',
+        sourceFileSha256: 'a'.repeat(64),
+        businessOutcome: 'COMPLETE',
+        profiles: ['METADATA', 'TABLE', 'TEXT'],
+        blockCount: 2,
+        schemaVersion: 'product-hard-evidence/1',
+        tenantId: '44444444-4444-4444-8444-444444444444',
+        parseJobId: '55555555-5555-4555-8555-555555555555',
+        profileVersions: { TEXT: 'native-extractor/1' },
+        blocks: [
+          {
+            sourceBlockId: 'source-block:text',
+            category: 'EXTRACTED_TEXT',
+            sourceFileSha256: 'a'.repeat(64),
+            profile: 'TEXT',
+            profileVersion: 'native-extractor/1',
+            locator: { type: 'PAGE', pageNumber: 3 },
+            method: 'native-extractor',
+            quality: 'EXACT',
+            text: '交付周期 15 天',
+          },
+          {
+            sourceBlockId: 'source-block:table',
+            category: 'EXTRACTED_TABLE',
+            sourceFileSha256: 'a'.repeat(64),
+            profile: 'TABLE',
+            profileVersion: 'native-extractor/1',
+            locator: { type: 'CELL', sheetName: '参数表', cell: 'B4' },
+            method: 'native-extractor',
+            quality: 'PARTIAL',
+            text: '15 天',
+          },
+        ],
+        fingerprint: 'b'.repeat(64),
+      },
+    }, '手册.pdf')
+
+    expect(model).toMatchObject({ outcome: 'COMPLETE', fileName: '手册.pdf' })
+    expect(model.blocks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'source-block:text', evidenceType: 'TEXT', originalText: '交付周期 15 天' }),
+      expect.objectContaining({ id: 'source-block:table', evidenceType: 'TABLE', originalText: '15 天', qualityFlags: ['PARTIAL_EXTRACTION'] }),
+    ]))
+    expect(JSON.stringify(model)).not.toMatch(/confidence|\d+%/iu)
+  })
+
   it.each([
     ['COMPLETE', '资料证据完整'],
     ['PARTIAL', '资料证据部分完整'],

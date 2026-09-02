@@ -7,7 +7,7 @@ import { PermissionGuard } from '../auth/permission.guard.js'
 import { requirePermission } from '../auth/require-permission.js'
 import { SessionAuthGuard } from '../auth/session-auth.guard.js'
 import { TenantGuard } from '../auth/tenant.guard.js'
-import { ProductsService } from './products.service.js'
+import { productEvidenceParseRequestSchema, ProductsService } from './products.service.js'
 
 type AuthRequest = Request & { auth: AuthContext; requestId: string }
 
@@ -54,8 +54,16 @@ export class ProductsController {
   @Post(':id/files/:fileId/parse') @requirePermission('product.manage')
   @HttpCode(202)
   async parseFile(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,
-    @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Param('fileId') fileId: string) {
-    const result = await this.service.parse(req.auth, req.requestId, key, parseUuid(id), parseUuid(fileId))
+    @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Param('fileId') fileId: string,
+    @Body() body: unknown = {}) {
+    const result = await this.service.parse(
+      req.auth,
+      req.requestId,
+      key,
+      parseUuid(id),
+      parseUuid(fileId),
+      parse(productEvidenceParseRequestSchema, body),
+    )
     headers(res, result); return result.body
   }
 }
