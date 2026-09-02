@@ -4,6 +4,7 @@ import {
   ContentAssetClientError,
   createBrowserContentAssetWorkflowPort,
   mapContentAssetJobPresentation,
+  userFacingError,
   type ContentAssetGenerationSubmission,
 } from './client'
 
@@ -21,6 +22,11 @@ const submission: ContentAssetGenerationSubmission = {
 }
 
 describe('browser content asset workflow port', () => {
+  it('explains that a product needs usable product imagery', () => {
+    expect(userFacingError(new ContentAssetClientError('CONTENT_ASSET_REFERENCE_IMAGE_REQUIRED')))
+      .toBe('该产品还没有可用的产品图片，请先上传含图片的资料')
+  })
+
   it.each([
     { productId, generationType: 'PRODUCT_MANUAL' as const },
     { productId, sourceFileIds: [], generationType: 'PRODUCT_MANUAL' as const },

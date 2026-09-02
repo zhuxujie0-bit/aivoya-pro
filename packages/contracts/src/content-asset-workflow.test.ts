@@ -84,6 +84,16 @@ describe('content asset workflow request', () => {
     expect(contentAssetWorkflowRequestSchema.parse({ sourceUploadIds })).toEqual({ sourceUploadIds })
   })
 
+  it('accepts up to eight derived evidence images when no image upload exists', () => {
+    const evidenceAssetSha256s = Array.from({ length: 8 }, (_, index) => sha(String(index)))
+    expect(contentAssetWorkflowRequestSchema.parse({ sourceUploadIds: [], evidenceAssetSha256s }))
+      .toEqual({ sourceUploadIds: [], evidenceAssetSha256s })
+    expect(contentAssetWorkflowRequestSchema.safeParse({ sourceUploadIds: [] }).success).toBe(false)
+    expect(contentAssetWorkflowRequestSchema.safeParse({
+      sourceUploadIds: [], evidenceAssetSha256s: [...evidenceAssetSha256s, sha('a')],
+    }).success).toBe(false)
+  })
+
   it('bounds every optional public parameter and rejects arbitrary parameters', () => {
     const invalidParameters = [
       { locale: 'x' },

@@ -28,6 +28,8 @@ const jobId = '88888888-8888-4888-8888-888888888888'
 const knowledgeVersionId = '99999999-9999-4999-8999-999999999999'
 const evidenceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const inputFingerprint = 'b'.repeat(64)
+const parseJobId = 'abababab-abab-4bab-8bab-abababababab'
+const evidenceAssetSha256 = '1'.repeat(64)
 
 function config(): NodeConfig {
   return {
@@ -92,12 +94,14 @@ const manyEvidenceRows = manyProductFileRows.map((file, index) => ({
 function tx(overrides: Readonly<{
   evidence?: readonly unknown[]
   files?: typeof productFileRows
+  parseJobs?: readonly unknown[]
 }> = {}) {
   const files = overrides.files ?? productFileRows
   return {
     product: { findFirst: vi.fn(async () => ({ id: productId })) },
     productFile: { findMany: vi.fn(async ({ where }: { where: { id?: { in: readonly string[] } } }) =>
       where.id ? files.filter((file) => where.id!.in.includes(file.id)) : files) },
+    parseJob: { findMany: vi.fn(async () => overrides.parseJobs ?? []) },
     knowledgeEvidence: { findMany: vi.fn(async () => overrides.evidence ?? [{
       id: evidenceId,
       knowledgeVersion: {
@@ -133,10 +137,18 @@ function tx(overrides: Readonly<{
 
 type Tx = ReturnType<typeof tx>
 
-function subject() {
+function subject(headObject = vi.fn(async () => ({ ContentType: 'image/jpeg', ContentLength: 3 }))) {
   const workflow = new ProductionContentAssetWorkflow(config())
-  const createOrReplay = vi.fn(async (_tx: unknown, input: { sourceUploadIds: readonly string[] }) => {
-    contentAssetWorkflowRequestSchema.parse({ sourceUploadIds: input.sourceUploadIds })
+  const createOrReplay = vi.fn(async (_tx: unknown, input: {
+    sourceUploadIds: readonly string[]
+    evidenceAssets?: readonly { assetSha256: string }[]
+  }) => {
+    contentAssetWorkflowRequestSchema.parse({
+      sourceUploadIds: input.sourceUploadIds,
+      ...(input.evidenceAssets?.length
+        ? { evidenceAssetSha256s: input.evidenceAssets.map(({ assetSha256 }) => assetSha256) }
+        : {}),
+    })
     return { replayed: false, jobId, inputFingerprint }
   })
   const getView = vi.fn(async () => ({
@@ -179,8 +191,9 @@ function subject() {
     quota: { reserve },
     outbox: { enqueue },
     events: { append },
+    s3: { send: headObject },
   })
-  return { workflow, createOrReplay, reserve, enqueue, append }
+  return { workflow, createOrReplay, reserve, enqueue, append, headObject }
 }
 
 describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER) is unaffected', () => {
@@ -246,6 +259,89 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
     })
   })
 
+  it('falls back to unique derived images from each source file latest succeeded parse job', async () => {
+    const olderSha = '2'.repeat(64)
+    state.tx = tx({
+      files: [productFileRows[0]!],
+      parseJobs: [
+        {
+          id: parseJobId,
+          productFileId: pdfFileId,
+          resultSnapshot: { blocks: [
+            { category: 'ASSET_REFERENCE', method: `derived-asset;assetSha256=${evidenceAssetSha256}` },
+            { category: 'ASSET_REFERENCE', method: `derived-asset;assetSha256=${evidenceAssetSha256}` },
+          ] },
+        },
+        {
+          id: 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd',
+          productFileId: pdfFileId,
+          resultSnapshot: { blocks: [
+            { category: 'ASSET_REFERENCE', method: `derived-asset;assetSha256=${olderSha}` },
+          ] },
+        },
+      ],
+    })
+    const { workflow, createOrReplay, headObject } = subject()
+
+    await workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      sourceFileIds: [pdfFileId],
+      generationType: 'POSTER',
+    }, {
+      idempotencyKey: 'derived-evidence-image',
+      signal: new AbortController().signal,
+    })
+
+    expect((state.tx as Tx).parseJob.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        tenantId,
+        productId,
+        productFileId: { in: [pdfFileId] },
+        backgroundJob: { status: 'SUCCEEDED' },
+      }),
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }))
+    expect(headObject).toHaveBeenCalledTimes(1)
+    expect(createOrReplay).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      sourceUploadIds: [],
+      evidenceAssets: [expect.objectContaining({
+        parseJobId,
+        assetSha256: evidenceAssetSha256,
+        mimeType: 'image/jpeg',
+        byteSize: 3n,
+        objectKey: `tenants/${tenantId}/product-evidence/${parseJobId}/assets/${evidenceAssetSha256}`,
+      })],
+      generationRequest: {
+        productId,
+        sourceFileIds: [pdfFileId],
+        generationType: 'POSTER',
+        evidenceAssetSha256s: [evidenceAssetSha256],
+      },
+    }))
+    expect((state.tx as Tx).generationRecord.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        requestSnapshot: expect.objectContaining({
+          request: expect.objectContaining({ evidenceAssetSha256s: [evidenceAssetSha256] }),
+        }),
+      }),
+    })
+  })
+
+  it('keeps the reference-image 400 when neither uploads nor derived evidence images are available', async () => {
+    state.tx = tx({ files: [productFileRows[0]!], parseJobs: [] })
+    const { workflow, createOrReplay } = subject()
+
+    await expect(workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      sourceFileIds: [pdfFileId],
+      generationType: 'POSTER',
+    }, {
+      idempotencyKey: 'no-reference-image',
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: 'CONTENT_ASSET_REFERENCE_IMAGE_REQUIRED', status: 400 })
+    expect(createOrReplay).not.toHaveBeenCalled()
+  })
+
   it('replays an automatic request from its frozen snapshot without rebinding later product-file changes', async () => {
     const currentTx = tx({ files: manyProductFileRows })
     currentTx.contentAssetWorkflowRun.findUnique = vi.fn(async () => ({
@@ -263,6 +359,7 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
           productId,
           sourceFileIds: [pdfFileId, imageFileId],
           generationType: 'PRODUCT_MANUAL',
+          evidenceAssetSha256s: [evidenceAssetSha256],
         },
         sourceFiles: productFileRows
           .filter(({ id }) => id === pdfFileId || id === imageFileId)

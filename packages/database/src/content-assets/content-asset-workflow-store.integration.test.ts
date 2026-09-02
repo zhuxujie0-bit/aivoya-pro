@@ -161,6 +161,46 @@ describe('content asset workflow PostgreSQL persistence', () => {
     expect(await admin.systemEvent.count({ where: { aggregateId: firstJobId, name: 'job.accepted' } })).toBe(1)
   })
 
+  it('freezes a derived evidence image as an upload-independent INPUT_IMAGE artifact', async () => {
+    const owner = await seedTenant('workflow-derived-evidence')
+    const jobId = randomUUID()
+    const parseJobId = randomUUID()
+    const assetSha256 = sha('a')
+    const objectKey = `tenants/${owner.tenantId}/product-evidence/${parseJobId}/assets/${assetSha256}`
+
+    await withTenantTransaction(owner, (tx) => store.createOrReplay(tx, {
+      ...owner,
+      jobId,
+      correlationId: randomUUID(),
+      idempotencyKey: 'asset-workflow-derived-evidence',
+      sourceUploadIds: [],
+      evidenceAssets: [{
+        parseJobId,
+        assetSha256,
+        mimeType: 'image/png',
+        byteSize: 128n,
+        objectKey,
+      }],
+      generationRequest: { evidenceAssetSha256s: [assetSha256] },
+      workflowVersion: CONTENT_ASSET_WORKFLOW_VERSION,
+      maxAttempts: 3,
+    }))
+
+    const view = await withTenantTransaction(owner, (tx) => store.getView(tx, jobId))
+    expect(view.artifacts).toEqual([
+      expect.objectContaining({
+        kind: 'INPUT_IMAGE',
+        artifactKey: `input-evidence-image:${assetSha256}`,
+        uploadId: null,
+        sha256: assetSha256,
+        mimeType: 'image/png',
+        byteSize: '128',
+        storageProvider: 's3',
+        objectKey,
+      }),
+    ])
+  })
+
   it('recovers durable checkpoints and blocks direct retry of an uncertain paid submission', async () => {
     const owner = await seedTenant('workflow-recovery')
     const [upload] = await seedUploads(owner, 1)
