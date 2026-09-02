@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto'
+// eslint-disable-next-line import/no-extraneous-dependencies -- undici ships with Node's fetch stack
+import { fetch as proxiedFetch, FormData as ProxiedFormData, ProxyAgent, type Dispatcher } from 'undici'
 import { deflateSync } from 'node:zlib'
 
 import {
@@ -74,6 +76,18 @@ type OpenAiTextConfig = Readonly<{ apiKey: string; baseUrl: string; model: strin
 type OpenAiImageConfig = Readonly<{ apiKey: string; baseUrl: string; model: string }>
 const PRODUCT_MANUAL_IMAGE_MODEL = 'gpt-image-2' as const
 
+/**
+ * OpenAI 出网在部分部署环境需要经代理（OPENAI_IMAGE_PROXY_URL / HTTPS_PROXY）。
+ * Node 原生 fetch 不读代理环境变量，这里显式构建 undici ProxyAgent。
+ */
+const openAiProxyUrl = process.env.OPENAI_IMAGE_PROXY_URL || process.env.HTTPS_PROXY || process.env.https_proxy
+const openAiDispatcher: Dispatcher | undefined = openAiProxyUrl ? new ProxyAgent(openAiProxyUrl) : undefined
+// node_modules 的 undici 与 Node 内置 fetch 可能版本不一致（dispatcher 接口不互通），
+// 因此代理路径整体换用 undici 自带的 fetch，保证 ProxyAgent 与传输层同版本。
+const openAiFetch: typeof fetch = openAiDispatcher
+  ? ((input, init) => proxiedFetch(input as never, { ...(init as never as Record<string, unknown>), dispatcher: openAiDispatcher } as never) as unknown as Promise<Response>)
+  : fetch
+
 function resolveOpenAiTextConfig(): OpenAiTextConfig | null {
   const apiKey = process.env.OPENAI_API_KEY
   if (!apiKey) return null
@@ -119,7 +133,7 @@ async function requestOpenAiChatJson(
   }
   let response: Response
   try {
-    response = await fetch(`${config.baseUrl}/v1/chat/completions`, {
+    response = await openAiFetch(`${config.baseUrl}/v1/chat/completions`, ({
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
       body: JSON.stringify({
@@ -128,9 +142,9 @@ async function requestOpenAiChatJson(
         response_format: { type: 'json_object' },
       }),
       signal: AbortSignal.timeout(30_000),
-    })
+    }))
   } catch (error) {
-    console.error('[ca-ai] chat', config.model, 'NETWORK ERROR', (error as Error)?.message)
+    console.error('[ca-ai] chat', config.model, 'NETWORK ERROR', (error as Error)?.message, '| cause:', String(((error as Error)?.cause as Error)?.message ?? (error as Error)?.cause).slice(0, 200))
     throw new Error(failureCode)
   }
   if (!response.ok) {
@@ -188,7 +202,8 @@ async function requestOpenAiImageEditPng(
     console.error('[ca-ai] image', config.model, 'no reference images supplied')
     throw new Error('OPENAI_IMAGE_CALL_FAILED')
   }
-  const form = new FormData()
+  // 与 openAiFetch 同源的 FormData：跨 undici 实例的 multipart 序列化不互认。
+  const form = (openAiDispatcher ? new ProxiedFormData() : new FormData()) as FormData
   form.append('model', config.model)
   form.append('prompt', prompt)
   form.append('n', '1')
@@ -212,12 +227,12 @@ async function requestOpenAiImageEditPng(
   }
   let response: Response
   try {
-    response = await fetch(`${config.baseUrl}/v1/images/edits`, {
+    response = await openAiFetch(`${config.baseUrl}/v1/images/edits`, ({
       method: 'POST',
       headers: { Authorization: `Bearer ${config.apiKey}` },
       body: form,
       signal: AbortSignal.timeout(90_000),
-    })
+    }))
   } catch (error) {
     console.error('[ca-ai] image', config.model, 'NETWORK ERROR', (error as Error)?.message)
     throw new Error('OPENAI_IMAGE_CALL_FAILED')
@@ -251,7 +266,7 @@ async function parseOpenAiImageResponse(config: OpenAiImageConfig, response: Res
   if (url) {
     let imageResponse: Response
     try {
-      imageResponse = await fetch(url, { signal: AbortSignal.timeout(30_000) })
+      imageResponse = await openAiFetch(url, { signal: AbortSignal.timeout(30_000) })
     } catch (error) {
       console.error('[ca-ai] image', config.model, 'URL FETCH ERROR', (error as Error)?.message)
       throw new Error('OPENAI_IMAGE_CALL_FAILED')
