@@ -56,7 +56,8 @@ type MultimodalAssetArchiveInnerLocator =
 /**
  * Extracts image bytes for a later vision/OCR stage. It deliberately does not persist a data URL
  * or base64 representation: callers receive bounded binary bytes plus deterministic provenance.
- * PPTX/XLSX are reserved for a later phase and return no candidates in this slice.
+ * XLSX embedded images are enumerated through the shared OOXML media operator.
+ * PPTX remains reserved for a later phase and returns no candidates in this slice.
  */
 export async function extractMultimodalAssets(
   mimeType: string,
@@ -78,7 +79,9 @@ export async function extractMultimodalAssets(
   if (bytes.byteLength === 0)
     throw new DocumentExtractionError('INVALID_DOCUMENT')
 
-  if (normalizedMimeType === PPTX || normalizedMimeType === XLSX) return []
+  if (normalizedMimeType === PPTX) return []
+  if (normalizedMimeType === XLSX)
+    return extractXlsxAssets(bytes, limits, signal)
   if (normalizedMimeType === 'application/pdf')
     return extractPdfAssets(bytes, limits, signal)
   if (normalizedMimeType === DOCX)
@@ -251,16 +254,81 @@ async function extractDocxAssets(
     throw new DocumentExtractionError('MIME_MISMATCH')
   }
   const documentXml = requiredXml(entries, 'word/document.xml')
-  const bindings = imageParagraphBindings(
-    documentXml,
-    entries.get('word/_rels/document.xml.rels'),
-  )
+  const relationships = entries.get('word/_rels/document.xml.rels')
+  const bindings = imageParagraphBindings(documentXml, relationships)
+  return collectPackageMedia(entries, {
+    prefix: 'word/media/',
+    limits,
+    signal,
+    excluded: effectBackupLayerPaths('word', documentXml, relationships),
+    innerLocator: (path) => {
+      const paragraphNumber = bindings.get(path)
+      return paragraphNumber
+        ? { type: 'PARAGRAPH', paragraphNumber }
+        : { type: 'WHOLE_FILE' }
+    },
+  })
+}
+
+async function extractXlsxAssets(
+  bytes: Uint8Array,
+  limits: ExtractionLimits,
+  signal: AbortSignal,
+): Promise<readonly MultimodalAssetCandidate[]> {
+  const entries = await unzipPackage(bytes, limits, signal)
+  const contentTypes = requiredXml(entries, '[Content_Types].xml')
+  if (!contentTypes.includes('spreadsheetml.sheet.main+xml')) {
+    throw new DocumentExtractionError('MIME_MISMATCH')
+  }
+  const excluded = new Set<string>()
+  for (const [name, value] of entries.entries()) {
+    if (!name.startsWith('xl/drawings/') || !name.endsWith('.xml')) continue
+    const directory = name.slice(0, name.lastIndexOf('/'))
+    const drawingXml = safeXml(value)
+    const drawingRelationships = entries.get(
+      `${directory}/_rels/${name.slice(directory.length + 1)}.rels`,
+    )
+    for (const path of effectBackupLayerPaths(
+      directory,
+      drawingXml,
+      drawingRelationships,
+    )) {
+      excluded.add(path)
+    }
+  }
+  return collectPackageMedia(entries, {
+    prefix: 'xl/media/',
+    limits,
+    signal,
+    excluded,
+    innerLocator: () => ({ type: 'WHOLE_FILE' }),
+  })
+}
+
+/**
+ * Shared OOXML media operator. DOCX and XLSX only differ by package prefix and inner locator,
+ * so enumeration, ordering, size guards and unsupported-encoding handling live in one place.
+ */
+async function collectPackageMedia(
+  entries: ReadonlyMap<string, Uint8Array>,
+  options: {
+    readonly prefix: string
+    readonly limits: ExtractionLimits
+    readonly signal: AbortSignal
+    readonly excluded: ReadonlySet<string>
+    readonly innerLocator: (path: string) => MultimodalAssetArchiveInnerLocator
+  },
+): Promise<readonly MultimodalAssetCandidate[]> {
+  const { prefix, limits, signal, excluded, innerLocator } = options
   const media = [...entries.entries()]
-    .filter(([name]) => name.startsWith('word/media/') && !name.endsWith('/'))
+    .filter(([name]) => name.startsWith(prefix) && !name.endsWith('/'))
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
   const assets: MultimodalAssetCandidate[] = []
   for (const [path, imageBytes] of media) {
     signal.throwIfAborted()
+    // Editor-generated effect backup layers duplicate a sibling visible image, so they are not
+    // independent assets and must never count toward parse coverage.
+    if (excluded.has(path)) continue
     if (imageBytes.byteLength > limits.maxInputBytes)
       throw new DocumentExtractionError('INPUT_TOO_LARGE')
     const detectedMimeType = detectContentMime(imageBytes)
@@ -269,24 +337,51 @@ async function extractDocxAssets(
       // transport cannot send. Preserve useful sibling images instead of failing the whole file.
       continue
     }
-    const innerLocator: MultimodalAssetArchiveInnerLocator = bindings.get(path)
-      ? { type: 'PARAGRAPH', paragraphNumber: bindings.get(path)! }
-      : { type: 'WHOLE_FILE' }
     assets.push(
       await imageAsset(
         detectedMimeType,
         imageBytes,
-        {
-          type: 'ARCHIVE_ENTRY',
-          path,
-          locator: innerLocator,
-        },
+        { type: 'ARCHIVE_ENTRY', path, locator: innerLocator(path) },
         signal,
       ),
     )
     await cooperativeCheckpoint(signal)
   }
   return assets
+}
+
+/**
+ * Resolves package paths that are only referenced as `a14:imgLayer` effect backups. Word and Excel
+ * store a pre-effect copy (typically WDP/JXR) beside the rendered image whenever a picture effect
+ * is applied; that copy carries no independent product information.
+ */
+function effectBackupLayerPaths(
+  baseDirectory: string,
+  xml: string,
+  relationshipsBytes: Uint8Array | undefined,
+): ReadonlySet<string> {
+  const paths = new Set<string>()
+  if (!relationshipsBytes) return paths
+  const relationships = safeXml(relationshipsBytes)
+  const targets = new Map<string, string>()
+  for (const match of relationships.matchAll(/<Relationship\b[^>]*>/gu)) {
+    const id = attribute(match[0]!, 'Id')
+    const target = attribute(match[0]!, 'Target')
+    if (id && target) targets.set(id, resolvePackagePath(baseDirectory, target))
+  }
+  const visible = new Set<string>()
+  for (const blip of xml.matchAll(/<a:blip\b[^>]*>/gu)) {
+    const relationshipId = attribute(blip[0]!, 'r:embed')
+    const path = relationshipId ? targets.get(relationshipId) : undefined
+    if (path) visible.add(path)
+  }
+  for (const layer of xml.matchAll(/<a14:imgLayer\b[^>]*>/gu)) {
+    const relationshipId = attribute(layer[0]!, 'r:embed')
+    const path = relationshipId ? targets.get(relationshipId) : undefined
+    // A backup layer never doubles as a visible image; keep it only when it is exclusively a layer.
+    if (path && !visible.has(path)) paths.add(path)
+  }
+  return paths
 }
 
 function imageParagraphBindings(

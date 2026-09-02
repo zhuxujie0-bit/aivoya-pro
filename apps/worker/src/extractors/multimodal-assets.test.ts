@@ -237,7 +237,7 @@ describe('extractMultimodalAssets', () => {
     expect(assets[0]).toMatchObject({ mimeType: 'image/png', sha256: sha256(supported) })
   })
 
-  it('returns no candidates for an image-free DOCX and leaves PPTX/XLSX extensible for a later phase', async () => {
+  it('returns no candidates for an image-free DOCX and leaves PPTX extensible for a later phase', async () => {
     const emptyDocx = zipSync({
       '[Content_Types].xml': encoder.encode(
         '<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
@@ -264,14 +264,67 @@ describe('extractMultimodalAssets', () => {
         controller.signal,
       ),
     ).resolves.toEqual([])
-    await expect(
-      extractMultimodalAssets(
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        Uint8Array.of(1),
-        limits(),
-        controller.signal,
+  })
+
+  it('enumerates embedded XLSX images through the shared package media operator', async () => {
+    const first = png(11, 6, '#2196f3')
+    const second = png(7, 9, '#ff9800')
+    const xlsx = zipSync({
+      '[Content_Types].xml': encoder.encode(
+        '<Types><Default Extension="png" ContentType="image/png"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>',
       ),
-    ).resolves.toEqual([])
+      'xl/workbook.xml': encoder.encode('<workbook><sheets><sheet name="SOP" sheetId="1"/></sheets></workbook>'),
+      'xl/media/image1.png': first,
+      'xl/media/image2.png': second,
+    })
+
+    const assets = await extractMultimodalAssets(
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      xlsx,
+      limits(),
+      new AbortController().signal,
+    )
+
+    expect(assets.map((asset) => asset.locator)).toEqual([
+      { type: 'ARCHIVE_ENTRY', path: 'xl/media/image1.png', locator: { type: 'WHOLE_FILE' } },
+      { type: 'ARCHIVE_ENTRY', path: 'xl/media/image2.png', locator: { type: 'WHOLE_FILE' } },
+    ])
+    expect(assets.map(({ width, height }) => ({ width, height }))).toEqual([
+      { width: 11, height: 6 },
+      { width: 7, height: 9 },
+    ])
+  })
+
+  it('excludes DOCX effect backup layers so they never count as independent assets', async () => {
+    const visible = png(9, 7, '#4caf50')
+    const docx = zipSync({
+      '[Content_Types].xml': encoder.encode(
+        '<Types><Default Extension="png" ContentType="image/png"/><Default Extension="wdp" ContentType="image/vnd.ms-photo"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+      ),
+      'word/document.xml': encoder.encode(
+        '<w:document><w:body><w:p><w:r><w:drawing><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rId1"><a:extLst><a:ext><a14:imgProps><a14:imgLayer r:embed="rId2"><a14:imgEffect><a14:sharpenSoften/></a14:imgEffect></a14:imgLayer></a14:imgProps></a:ext></a:extLst></a:blip></pic:blipFill></pic:pic></a:graphicData></a:graphic></w:drawing></w:r></w:p></w:body></w:document>',
+      ),
+      'word/_rels/document.xml.rels': encoder.encode(
+        '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/visible.png"/><Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2007/relationships/hdphoto" Target="media/hdphoto1.png"/></Relationships>',
+      ),
+      'word/media/visible.png': visible,
+      // A real package stores this as WDP; using PNG bytes proves exclusion is driven by the
+      // imgLayer reference rather than by the unsupported-encoding fallback.
+      'word/media/hdphoto1.png': png(9, 7, '#00bcd4'),
+    })
+
+    const assets = await extractMultimodalAssets(
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      docx,
+      limits(),
+      new AbortController().signal,
+    )
+
+    expect(assets).toHaveLength(1)
+    expect(assets[0]).toMatchObject({
+      locator: { type: 'ARCHIVE_ENTRY', path: 'word/media/visible.png' },
+      sha256: sha256(visible),
+    })
   })
 
   it('rejects corrupt, unknown, and oversized inputs without persisting encoded bytes', async () => {
