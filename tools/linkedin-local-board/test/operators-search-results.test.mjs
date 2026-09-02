@@ -375,6 +375,21 @@ test('nextResultsPage validates a page-ten result-list gate before the limit sho
   }
 });
 
+test('nextResultsPage validates page-ten card identity before returning PAGE_LIMIT_REACHED', async (t) => {
+  const cases = [
+    ['missing-profile-link', (ctx) => { ctx.document.querySelector('[data-result-card] a').removeAttribute('href'); }, 'PROFILE_URL_MISSING'],
+    ['multiple-profile-links', (ctx) => { ctx.document.querySelector('[data-result-card]').insertAdjacentHTML('beforeend', '<a href="https://www.linkedin.com/in/different-person/"><h3>Different</h3></a>'); }, 'IDENTITY_MISMATCH'],
+  ];
+  for (const [_name, mutate, reason] of cases) {
+    const ctx = await setup(t);
+    ctx.task = { ...ctx.task, checkpoint: { ...ctx.task.checkpoint, page: 10 } };
+    mutate(ctx);
+    const result = await nextResultsPage(ctx);
+    assert.equal(result.status, 'BLOCKED');
+    assert.equal(result.blockedReason, reason);
+  }
+});
+
 test('nextResultsPage validates a unique page-ten results page before returning PAGE_LIMIT_REACHED', async (t) => {
   const ctx = await setup(t);
   ctx.task = { ...ctx.task, checkpoint: { ...ctx.task.checkpoint, page: 10 } };

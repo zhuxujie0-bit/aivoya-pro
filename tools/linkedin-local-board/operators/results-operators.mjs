@@ -48,6 +48,8 @@ async function nextResultsPageImpl(ctx = {}) {
   if (beforeSnapshot.status !== 'OK') return beforeSnapshot;
   const beforeGate = resultsPageGate(ctx, before);
   if (beforeGate) return operatorResult({ status: 'BLOCKED', page: before, observations: [beforeGate], evidenceRefs: [], blockedReason: beforeGate, pageNumber: current, candidates: [] });
+  const beforeResults = await readResultsRaw(ctx);
+  if (beforeResults.status !== 'OK') return operatorResult({ status: beforeResults.status, page: beforeResults.page ?? before, observations: beforeResults.observations, evidenceRefs: beforeResults.evidenceRefs, blockedReason: beforeResults.blockedReason, pageNumber: current, candidates: beforeResults.candidates ?? [] });
   const requested = current + 1;
   if (requested > 10 || requested > (ctx.task?.plan?.maxPages ?? 10)) return operatorResult({ status: 'BLOCKED', page: null, observations: ['PAGE_LIMIT_REACHED'], evidenceRefs: [], blockedReason: 'NO_PROGRESS', pageNumber: current, candidates: [] });
   const beforeRawUrl = ctx.url ?? ctx.webContents?.getURL?.() ?? before.currentUrl;
