@@ -103,7 +103,7 @@ function evidenceTypeSummary(blocks: readonly ProductEvidenceBlock[]): string {
     .join(' · ')
 }
 
-function EvidenceItem({ block }: { block: ProductEvidenceBlock }) {
+function EvidenceItem({ block, onZoom }: { block: ProductEvidenceBlock; onZoom?: (src: string) => void }) {
   const Icon = evidenceIcons[block.evidenceType]
   const text = blockText(block)
   const qualityLabels = block.qualityFlags
@@ -128,6 +128,7 @@ function EvidenceItem({ block }: { block: ProductEvidenceBlock }) {
         <EvidenceAssetPreview
           src={block.previewUrl}
           alt={`资料图片：${formatProductEvidenceSource(block.source)}`}
+          onZoom={onZoom}
         />
       )}
 
@@ -139,7 +140,7 @@ function EvidenceItem({ block }: { block: ProductEvidenceBlock }) {
   )
 }
 
-function EvidenceOverviewItem({ block }: { block: ProductEvidenceBlock }) {
+function EvidenceOverviewItem({ block, onZoom }: { block: ProductEvidenceBlock; onZoom?: (src: string) => void }) {
   const Icon = evidenceIcons[block.evidenceType]
   const text = blockText(block)
   const qualityLabels = block.qualityFlags
@@ -167,6 +168,7 @@ function EvidenceOverviewItem({ block }: { block: ProductEvidenceBlock }) {
             src={block.previewUrl}
             alt={`资料图片：${formatProductEvidenceSource(block.source)}`}
             className="mt-0 h-full w-full rounded-md border border-sand-200 bg-sand-50 object-cover"
+            onZoom={onZoom}
           />
         ) : text ? (
           <p className="line-clamp-4 whitespace-pre-wrap text-body-sm leading-6 text-sand-800">{text}</p>
@@ -177,7 +179,7 @@ function EvidenceOverviewItem({ block }: { block: ProductEvidenceBlock }) {
 }
 
 /** 图片组合卡：上半是图片本体，下半是它的图中文字与视觉解读——信息与载体不再分离。 */
-function EvidenceAssetGroupCard({ blocks }: { blocks: readonly ProductEvidenceBlock[] }) {
+function EvidenceAssetGroupCard({ blocks, onZoom }: { blocks: readonly ProductEvidenceBlock[]; onZoom?: (src: string) => void }) {
   const previewUrl = blocks.find((block) => block.previewUrl)?.previewUrl
   const source = blocks.find((block) => block.source.pageNumber !== undefined)?.source ?? blocks[0]!.source
   const ocrText = blocks.filter((b) => b.evidenceType === 'OCR').map(blockText).find((t) => t)
@@ -200,6 +202,7 @@ function EvidenceAssetGroupCard({ blocks }: { blocks: readonly ProductEvidenceBl
             src={previewUrl}
             alt={`资料图片：${formatProductEvidenceSource(source)}`}
             className="mt-0 h-full w-full rounded-md border border-sand-200 bg-sand-50 object-cover"
+            onZoom={onZoom}
           />
         </div>
       )}
@@ -211,7 +214,7 @@ function EvidenceAssetGroupCard({ blocks }: { blocks: readonly ProductEvidenceBl
   )
 }
 
-function EvidenceAssetPreview({ src, alt, className }: { src: string; alt: string; className?: string }) {
+function EvidenceAssetPreview({ src, alt, className, onZoom }: { src: string; alt: string; className?: string; onZoom?: (src: string) => void }) {
   const [visible, setVisible] = useState(true)
   if (!visible) return null
   return (
@@ -220,8 +223,9 @@ function EvidenceAssetPreview({ src, alt, className }: { src: string; alt: strin
       alt={alt}
       loading="lazy"
       referrerPolicy="no-referrer"
+      onClick={onZoom ? () => onZoom(src) : undefined}
       onError={() => setVisible(false)}
-      className={cn('mt-3 max-h-72 w-full rounded-md border border-sand-200 bg-sand-50 object-contain', className)}
+      className={cn('mt-3 max-h-72 w-full cursor-zoom-in rounded-md border border-sand-200 bg-sand-50 object-contain', className)}
     />
   )
 }
@@ -232,6 +236,7 @@ export function ProductEvidencePanel({ evidence, className }: ProductEvidencePan
   const overview = overviewEntries(blocks)
   const typeSummary = evidenceTypeSummary(blocks)
   const [expanded, setExpanded] = useState(false)
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
 
   return (
     <section
@@ -270,10 +275,10 @@ export function ProductEvidencePanel({ evidence, className }: ProductEvidencePan
         <div className="mt-4">
           <ul aria-label="资料内容" className={cn(expanded ? 'flex flex-col gap-3' : 'grid grid-cols-2 xl:grid-cols-3 gap-3')}>
             {expanded
-              ? blocks.map((block) => <EvidenceItem key={block.id} block={block} />)
+              ? blocks.map((block) => <EvidenceItem key={block.id} block={block} onZoom={setLightboxSrc} />)
               : overview.map((entry) => entry.kind === 'assetGroup'
-                ? <EvidenceAssetGroupCard key={entry.key} blocks={entry.blocks} />
-                : <EvidenceOverviewItem key={entry.block.id} block={entry.block} />)}
+                ? <EvidenceAssetGroupCard key={entry.key} blocks={entry.blocks} onZoom={setLightboxSrc} />
+                : <EvidenceOverviewItem key={entry.block.id} block={entry.block} onZoom={setLightboxSrc} />)}
           </ul>
           {(overview.length < blocks.length || expanded) && (
             <button
@@ -289,6 +294,18 @@ export function ProductEvidencePanel({ evidence, className }: ProductEvidencePan
       ) : (
         <div className="mt-4 rounded-lg border border-dashed border-sand-300 px-4 py-8 text-center text-caption text-sand-500">
           这份资料暂时没有可展示的内容。
+        </div>
+      )}
+      {lightboxSrc && (
+        <div
+          role="dialog"
+          aria-label="图片预览"
+          className="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/70"
+          onClick={() => setLightboxSrc(null)}
+          onKeyDown={(event) => event.key === 'Escape' && setLightboxSrc(null)}
+          tabIndex={-1}
+        >
+          <img src={lightboxSrc} alt="图片预览" className="max-h-[85vh] max-w-[90vw] rounded-md object-contain" />
         </div>
       )}
     </section>
