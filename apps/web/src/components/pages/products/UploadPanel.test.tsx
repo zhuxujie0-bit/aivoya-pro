@@ -76,13 +76,14 @@ describe('UploadPanel canonical material ingestion', () => {
     expect(await screen.findByText('文件扩展名与实际内容不一致。')).toBeTruthy()
   })
 
-  it('shows a completed upload id when later product creation fails without duplicating Product', async () => {
+  it('fails the row without leaking internal ids when later product creation fails', async () => {
     mocks.createProduct.mockRejectedValueOnce(new mocks.ProductsApiError(400, { code: 'VALIDATION_FAILED' }))
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
     fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
 
-    expect(await screen.findByText(/upload aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/u)).toBeTruthy()
+    expect(await screen.findByText('这份资料没有读取成功，换一份再试')).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa|VALIDATION_FAILED/u)
     expect(mocks.createProduct).toHaveBeenCalledTimes(1)
     expect(mocks.attachProductFile).not.toHaveBeenCalled()
   })
