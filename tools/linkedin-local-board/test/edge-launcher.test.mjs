@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 
 import { createEdgeLauncher } from '../edge-launcher.mjs';
@@ -20,4 +21,16 @@ test('Edge launcher uses argument-safe macOS open calls and accepts only loopbac
   ]);
   assert.ok(calls.every(({ options }) => options.shell === false && options.stdio === 'ignore'));
   await assert.rejects(() => launcher.openPairing('https://www.linkedin.com/'), /pairing|loopback|配对/iu);
+});
+
+test('Edge launcher falls back once to Microsoft Edge Dev when stable Edge is unavailable', async () => {
+  const apps = [];
+  const launcher = createEdgeLauncher({ spawn(_command, args) {
+    apps.push(args[1]);
+    const child = new EventEmitter(); child.unref = () => undefined;
+    queueMicrotask(() => apps.length === 1 ? child.emit('error', new Error('missing stable Edge')) : child.emit('spawn'));
+    return child;
+  } });
+  await launcher.focus();
+  assert.deepEqual(apps, ['Microsoft Edge', 'Microsoft Edge Dev']);
 });
