@@ -3,6 +3,18 @@ set -Eeuo pipefail
 
 SERVICES=(aivoya-web-runtime.service aivoya-api.service aivoya-worker.service)
 TEST_MODE="${AIVOYA_DEPLOY_TEST_MODE:-0}"
+INTEGRATION_WORKER_HEALTH_BYPASS="${AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS:-false}"
+case "$INTEGRATION_WORKER_HEALTH_BYPASS" in
+  true)
+    printf '%s\n' 'integration worker health bypass active'
+    ;;
+  false)
+    ;;
+  *)
+    printf '%s\n' 'invalid integration worker health bypass flag' >&2
+    exit 1
+    ;;
+esac
 if [[ "$TEST_MODE" == 1 ]]; then
   DEPLOY_ROOT="${AIVOYA_DEPLOY_ROOT:?AIVOYA_DEPLOY_ROOT is required in test mode}"
   WEBSITE_ROOT="${AIVOYA_WEBSITE_ROOT:?AIVOYA_WEBSITE_ROOT is required in test mode}"
@@ -214,7 +226,7 @@ health_check() {
   curl --fail --silent --show-error http://127.0.0.1:3355/health/ready >/dev/null || status=$?
   curl --fail --silent --show-error https://aivoya.szyqai.com/system/ >/dev/null || status=$?
   curl --fail --silent --show-error https://aivoya.szyqai.com/ >/dev/null || status=$?
-  if [[ "$TEST_MODE" != 1 && "$status" == 0 ]]; then
+  if [[ "$TEST_MODE" != 1 && "$status" == 0 && "$INTEGRATION_WORKER_HEALTH_BYPASS" == false ]]; then
     worker_runtime_health_check || status=$?
   fi
   return "$status"
