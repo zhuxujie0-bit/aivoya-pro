@@ -44,8 +44,7 @@ describe('LinkedIn collector App', () => {
     expect(screen.getByRole('status').textContent).toContain('0/0 位')
     expect(screen.getByRole('contentinfo').textContent).toContain('位候选联系人')
     expect(screen.getByRole('contentinfo').textContent).not.toMatch(/候选企业|家/u)
-    expect(screen.getAllByRole('tab')).toHaveLength(1)
-    expect(screen.queryByRole('tab', { name: '公开页面' })).toBeNull()
+    expect(screen.queryByRole('tablist', { name: '浏览器标签' })).toBeNull()
 
     await user.click(screen.getByRole('button', { name: '采集结果' }))
     expect(screen.getByRole('heading', { name: '领英获客' })).toBeTruthy()
@@ -112,6 +111,23 @@ describe('LinkedIn collector App', () => {
     expect(screen.queryByRole('button', { name: '汇入线索池' })).toBeNull()
     expect(screen.getByText('输入关键词，搜索领英上的潜在客户')).toBeTruthy()
     expect(screen.getByText('AI 控制器接入后，采集到的联系人会显示在这里，并可继续汇入线索池。')).toBeTruthy()
+  })
+
+  it('工作台显示真实采集表单和控制意图，右侧不渲染伪浏览器地址栏', () => {
+    render(<App initialState={emptyBoardState} />)
+
+    expect(screen.getByRole('heading', { name: '领英采集工作台' })).toBeTruthy()
+    expect(screen.getByLabelText('关键词')).toBeTruthy()
+    expect(screen.getByLabelText('职位')).toBeTruthy()
+    expect(screen.getByLabelText('地区')).toBeTruthy()
+    expect((screen.getByLabelText('目标数量') as HTMLSelectElement).value).toBe('5')
+    expect(screen.getByRole('button', { name: '开始采集' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '暂停并接管' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '从当前人物重新执行' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '结束任务' })).toBeTruthy()
+    expect(screen.queryByRole('tablist', { name: '浏览器标签' })).toBeNull()
+    expect(screen.queryByLabelText('地址栏')).toBeNull()
+    expect(screen.getByText(/仅 Electron 应用可执行采集/u)).toBeTruthy()
   })
 
   it('结果页只映射真实记录，缺失字段显示破折号且操作始终禁用', async () => {

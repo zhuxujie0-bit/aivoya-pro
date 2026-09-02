@@ -17,7 +17,7 @@ test('collector 让本地看板铺满窗口并把 LinkedIn 放入右侧原生槽
   assert.deepEqual(calculateDesktopLayout({ width: 1280, height: 768, view: 'collector' }), {
     shell: { x: 0, y: 0, width: 1280, height: 768 },
     board: { x: 0, y: 0, width: 1280, height: 768 },
-    linkedin: { x: 476, y: 124, width: 804, height: 582 },
+    linkedin: { x: 476, y: 42, width: 804, height: 664 },
   });
 });
 
@@ -25,7 +25,7 @@ test('results 收起 LinkedIn 但保留本地看板完整窗口', () => {
   assert.deepEqual(calculateDesktopLayout({ width: 1280, height: 768, view: 'results' }), {
     shell: { x: 0, y: 0, width: 1280, height: 768 },
     board: { x: 0, y: 0, width: 1280, height: 768 },
-    linkedin: { x: 476, y: 124, width: 0, height: 0 },
+    linkedin: { x: 476, y: 42, width: 0, height: 0 },
   });
 });
 
@@ -33,7 +33,7 @@ test('较窄窗口保持固定槽位且没有负尺寸', () => {
   assert.deepEqual(calculateDesktopLayout({ width: 1100, height: 700, view: 'collector' }), {
     shell: { x: 0, y: 0, width: 1100, height: 700 },
     board: { x: 0, y: 0, width: 1100, height: 700 },
-    linkedin: { x: 476, y: 124, width: 624, height: 514 },
+    linkedin: { x: 476, y: 42, width: 624, height: 596 },
   });
 });
 
@@ -42,7 +42,7 @@ test('异常尺寸会被归一化为安全整数', () => {
   assert.deepEqual(layout, {
     shell: { x: 0, y: 0, width: 1401, height: 1 },
     board: { x: 0, y: 0, width: 1401, height: 1 },
-    linkedin: { x: 476, y: 124, width: 925, height: 0 },
+    linkedin: { x: 476, y: 42, width: 925, height: 0 },
   });
 });
 
@@ -72,18 +72,18 @@ test('layout controller 通过真实事件更新 bounds 并复用同一 LinkedIn
   const controller = createDesktopLayoutController({ window, boardView, linkedinView });
 
   assert.deepEqual(boardView.bounds, { x: 0, y: 0, width: 1280, height: 768 });
-  assert.deepEqual(linkedinView.bounds, { x: 476, y: 124, width: 804, height: 582 });
+  assert.deepEqual(linkedinView.bounds, { x: 476, y: 42, width: 804, height: 664 });
   assert.equal(linkedinView.visible, true);
 
   boardView.url = 'http://127.0.0.1:3377/#results';
   boardView.webContents.emit('did-navigate-in-page', {}, boardView.url);
-  assert.deepEqual(linkedinView.bounds, { x: 476, y: 124, width: 0, height: 0 });
+  assert.deepEqual(linkedinView.bounds, { x: 476, y: 42, width: 0, height: 0 });
   assert.equal(linkedinView.visible, false);
 
   boardView.url = 'http://127.0.0.1:3377/#collector';
   boardView.webContents.emit('did-navigate-in-page', {}, boardView.url);
   assert.equal(linkedinView.visible, true);
-  assert.deepEqual(linkedinView.bounds, { x: 476, y: 124, width: 804, height: 582 });
+  assert.deepEqual(linkedinView.bounds, { x: 476, y: 42, width: 804, height: 664 });
 
   boardView.url = 'http://127.0.0.1:3377/#results';
   boardView.webContents.emit('did-finish-load');
@@ -91,7 +91,7 @@ test('layout controller 通过真实事件更新 bounds 并复用同一 LinkedIn
   window.getContentSize = () => [1100.6, 700.4];
   window.emit('resize');
   assert.deepEqual(boardView.bounds, { x: 0, y: 0, width: 1101, height: 700 });
-  assert.deepEqual(linkedinView.bounds, { x: 476, y: 124, width: 0, height: 0 });
+  assert.deepEqual(linkedinView.bounds, { x: 476, y: 42, width: 0, height: 0 });
   assert.ok(Object.values(linkedinView.bounds).every((value) => Number.isInteger(value) && value >= 0));
 
   controller.dispose();

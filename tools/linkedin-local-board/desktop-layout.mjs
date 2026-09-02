@@ -1,5 +1,5 @@
 const NATIVE_SLOT_X = 476;
-const NATIVE_SLOT_Y = 124;
+const NATIVE_SLOT_Y = 42;
 const RESULT_TRAY_HEIGHT = 62;
 
 export function calculateDesktopLayout(size) {

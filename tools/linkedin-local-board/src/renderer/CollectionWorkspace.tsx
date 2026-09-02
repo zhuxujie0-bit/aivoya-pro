@@ -1,134 +1,75 @@
-import {
-  Activity,
-  ClipboardList,
-  Linkedin,
-  LockKeyhole,
-  ShieldAlert,
-  UserRound,
-} from 'lucide-react'
+import { Activity, ClipboardList, ShieldAlert, UserRound } from 'lucide-react'
+import { FormEvent, useMemo, useState } from 'react'
 
 import type { BoardState } from './board-state'
 import { buildAccountView, buildFieldRows, buildProgress, buildRecentRows } from './view-model'
 
-export function CollectionWorkspace({
-  state,
-  onOpenResults,
-}: {
-  readonly state: BoardState
-  readonly onOpenResults: () => void
-}) {
-  const runtime = state.runtime
-  const job = runtime.job as Record<string, unknown>
-  const browser = runtime.browser as Record<string, unknown>
+const SCOPE_OPTIONS = [
+  ['PERSON_BASIC', '基础资料'], ['ABOUT', '简介'], ['EXPERIENCE', '经历'], ['EDUCATION', '教育'],
+  ['SKILLS', '技能'], ['CONTACTS', '联系方式'], ['ACTIVITIES', '近期动态'], ['COMPANY_OVERVIEW', '公司概览'],
+] as const
+
+const STATUS_LABELS: Record<string, string> = {
+  IDLE: '等待开始', RUNNING: '正在采集', PAUSED: '已暂停', BLOCKED: '需要人工处理', COMPLETED: '已完成', CANCELLED: '已取消',
+}
+const PHASE_LABELS: Record<string, string> = {
+  SEARCH: '搜索条件', RESULTS: '读取候选', PROFILE_ENTRY: '进入人物资料', PROFILE_SECTION: '读取人物资料', COMPANY: '读取公司资料', COMMIT: '保存联系人', ADVANCE: '准备下一位',
+}
+const OPERATOR_LABELS: Record<string, string> = {
+  'session.assert@1': '确认登录会话', 'page.snapshot@1': '读取当前页面', 'page.wait-stable@1': '等待页面稳定', 'search.apply@1': '应用搜索条件', 'results.read@1': '读取候选联系人', 'results.next-page@1': '读取下一页', 'results.select-next@1': '选择下一位联系人', 'profile.enter-standard@1': '进入人物资料', 'profile.open-section@1': '展开资料区块', 'profile.read-section@1': '读取资料区块', 'profile.open-contact-info@1': '打开联系方式', 'profile.read-contact-info@1': '读取联系方式', 'profile.open-activity@1': '打开近期动态', 'profile.read-activity@1': '读取近期动态', 'company.enter@1': '进入公司资料', 'company.read-overview@1': '读取公司概览', 'evidence.commit@1': '保存联系人记录', 'contact.advance@1': '推进下一位联系人',
+}
+
+type CollectorApi = {
+  startTask: (input: { requestNonce: string; search: { keyword: string; title: string; location: string }; scope: string[]; targetCount: number; activityLimit: number }) => Promise<unknown>
+  pauseAndTakeOver: (input: { taskId: string; expectedEpoch: number }) => Promise<unknown>
+  rerunCurrent: (input: { taskId: string; expectedEpoch: number }) => Promise<unknown>
+  endTask: (input: { taskId: string; expectedEpoch: number }) => Promise<unknown>
+}
+function collectorApi(): CollectorApi | null { const value = (window as Window & { aivoyaLinkedInCollector?: CollectorApi }).aivoyaLinkedInCollector; return value && typeof value.startTask === 'function' ? value : null }
+
+export function CollectionWorkspace({ state, onOpenResults }: { readonly state: BoardState; readonly onOpenResults: () => void }) {
+  const runtime = state.runtime as BoardState['runtime'] & Record<string, unknown>
+  const task = isRecord(runtime.task) ? runtime.task : runtime.job
+  const browser = runtime.browser
   const account = buildAccountView(runtime.account, browser)
-  const progress = buildProgress({
-    total: numberValue(job.total),
-    completed: numberValue(job.completed),
-    failed: numberValue(job.failed),
-    needsHuman: numberValue(job.needsHuman),
-  })
+  const counts = isRecord(runtime.counts) ? runtime.counts : task
+  const total = numberValue(counts.target ?? counts.total)
+  const progress = buildProgress({ total, completed: numberValue(counts.completed), failed: numberValue(counts.failed), needsHuman: numberValue(counts.blocked ?? counts.needsHuman) })
   const fields = buildFieldRows(runtime.currentRecord)
   const recent = buildRecentRows(runtime.recentResults)
-  const needsHuman = browser.needsHuman === true || numberValue(job.needsHuman) > 0
+  const status = stringValue(runtime.status ?? task.status) ?? 'IDLE'
+  const statusLabel = STATUS_LABELS[status] ?? status
+  const phaseLabel = PHASE_LABELS[stringValue(runtime.phase ?? task.phase) ?? ''] ?? '等待开始'
+  const operator = stringValue(runtime.currentOperatorLabel) ?? OPERATOR_LABELS[stringValue(runtime.currentOperator ?? task.currentOperator) ?? ''] ?? '等待下一步'
+  const executionMode = stringValue(runtime.executionMode) ?? 'PREVIEW_READONLY'
+  const controlled = executionMode === 'ELECTRON_CONTROLLED' && collectorApi() !== null
+  const availability = isRecord(runtime.controlAvailability) ? runtime.controlAvailability : {}
+  const currentTaskId = stringValue(runtime.taskId ?? task.taskId)
+  const epoch = numberValue(runtime.epoch ?? task.epoch)
+  const needsHuman = status === 'BLOCKED' || browser.needsHuman === true || progress.needsHuman > 0
+  const [keyword, setKeyword] = useState(''); const [title, setTitle] = useState(''); const [location, setLocation] = useState(''); const [targetCount, setTargetCount] = useState('5'); const [activityLimit, setActivityLimit] = useState('3'); const [scope, setScope] = useState<string[]>(['PERSON_BASIC', 'EXPERIENCE']); const [pending, setPending] = useState(false)
+  const api = collectorApi()
+  const controls = useMemo(() => ({ start: controlled && availability.startTask !== false && status === 'IDLE' && keyword.trim().length > 0, pause: controlled && availability.pauseAndTakeOver !== false && status === 'RUNNING' && currentTaskId !== null, rerun: controlled && availability.rerunCurrent !== false && status === 'PAUSED' && currentTaskId !== null, end: controlled && availability.endTask !== false && status === 'RUNNING' && currentTaskId !== null }), [availability, controlled, currentTaskId, keyword, status])
+  async function submit(event: FormEvent) { event.preventDefault(); if (!controls.start || !api) return; setPending(true); try { await api.startTask({ requestNonce: `renderer-${Date.now()}-${Math.random().toString(36).slice(2)}`, search: { keyword: keyword.trim(), title: title.trim(), location: location.trim() }, scope: [...scope].sort(), targetCount: Number(targetCount), activityLimit: Number(activityLimit) }) } finally { setPending(false) } }
+  async function command(kind: 'pauseAndTakeOver' | 'rerunCurrent' | 'endTask') { if (!api || !currentTaskId || pending) return; setPending(true); try { await api[kind]({ taskId: currentTaskId, expectedEpoch: epoch }) } finally { setPending(false) } }
 
   return <>
     <aside className="guided-panel" aria-label="采集任务面板">
-      <header className="panel-header collection-header">
-        <div>
-          <span className="eyebrow">智能采集</span>
-          <h1>AI 实时采集</h1>
-        </div>
-        <span className="collection-status">{stringValue(job.status) ?? '等待任务'}</span>
-      </header>
+      <header className="panel-header collection-header"><div><span className="eyebrow">AIVOYA / LINKEDIN</span><h1>领英采集工作台</h1><h2 className="sr-only">AI 实时采集</h2></div><span className="collection-status">{statusLabel}</span></header>
       <div className="collection-panel-body">
-        <section className="collection-card task-card" aria-labelledby="task-title">
-          <div className="collection-card-heading"><ClipboardList size={16} /><span>当前任务</span></div>
-          <h2 id="task-title">{stringValue(job.currentName) ?? '等待采集任务'}</h2>
-          <p>{stringValue(job.currentAction) ?? '等待开始'}</p>
-          <progress max={100} value={progress.percent} aria-label="采集进度" />
-          <div className="progress-meta"><span>{progress.processed} / {numberValue(job.total)}</span><span>{progress.percent}%</span></div>
-          <div className="summary-grid" aria-label="采集统计">
-            <div><strong>{numberValue(job.completed)}</strong><span>成功</span></div>
-            <div><strong>{numberValue(job.failed)}</strong><span>失败</span></div>
-            <div><strong>{progress.needsHuman}</strong><span>需人工处理</span></div>
-          </div>
-        </section>
-
-        <section className="collection-card account-card" aria-labelledby="account-title">
-          {account.avatarAvailable && account.observedAt
-            ? <img className="account-avatar" src={`/api/account/avatar?v=${encodeURIComponent(account.observedAt)}`} alt="当前登录账号头像" />
-            : <div className="account-avatar-fallback"><UserRound size={20} /></div>}
-          <div className="account-copy">
-            <div className="collection-card-heading"><UserRound size={15} /><span>当前登录账号</span></div>
-            <h2 id="account-title">{account.name}</h2>
-            <p>{account.role}</p>
-            {account.company && <p>{account.company}</p>}
-            {account.location && <p>{account.location}</p>}
-            {account.observedAt && <time className="account-observed" dateTime={account.observedAt}>观察于 {formatObservedAt(account.observedAt)}</time>}
-          </div>
-          <span className="browser-state">{stringValue(browser.status) ?? '等待登录'}</span>
-          {needsHuman && <span className="human-alert"><ShieldAlert size={13} />请人工处理</span>}
-        </section>
-
-        <section className="collection-card fields-card" aria-labelledby="field-title">
-          <div className="section-heading compact">
-            <div><div className="collection-card-heading"><Activity size={15} /><span>当前联系人</span></div><h2 id="field-title">可入库字段</h2></div>
-            <span className="field-note">只显示真实字段</span>
-          </div>
-          <div className="field-list" aria-live="polite">
-            {fields.map((field) => <article className="field-row" key={field.key}>
-              <div className="field-content"><span className="field-name">{field.name}</span><strong className={field.value ? undefined : 'muted'}>{field.valueLabel}</strong></div>
-              <div className="field-meta"><span className="field-status">{field.status}</span>{field.evidence && <small>{field.evidence}</small>}</div>
-            </article>)}
-          </div>
-        </section>
-
-        <section className="collection-card recent-card" aria-labelledby="recent-title">
-          <div className="collection-card-heading"><Activity size={15} /><span>本次任务</span></div>
-          <h2 id="recent-title">最近结果</h2>
-          <div className="recent-results" aria-live="polite">
-            {recent.length === 0
-              ? <p className="empty-state">完成采集后，结果会显示在这里。</p>
-              : recent.slice(0, 8).map((result) => <article className="result-row" key={result.recordId}><div><strong>{result.name}</strong><span>{result.company}</span></div><span className="result-status">{result.status}</span></article>)}
-          </div>
-        </section>
+        <form className="collection-card task-card collection-form" onSubmit={submit} aria-label="采集条件"><div className="collection-card-heading"><ClipboardList size={16} /><span>采集条件</span></div><label className="collection-field">关键词 *<input aria-label="关键词" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="例如：工业自动化" /></label><div className="collection-field-row"><label className="collection-field">职位<input aria-label="职位" value={title} onChange={(event) => setTitle(event.target.value)} /></label><label className="collection-field">地区<input aria-label="地区" value={location} onChange={(event) => setLocation(event.target.value)} /></label></div><label className="collection-field">目标数量<select aria-label="目标数量" value={targetCount} onChange={(event) => setTargetCount(event.target.value)}><option value="5">5 位</option><option value="10">10 位</option><option value="20">20 位</option></select></label><label className="collection-field">动态读取上限<select aria-label="动态读取上限" value={activityLimit} onChange={(event) => setActivityLimit(event.target.value)}><option value="0">0 条</option><option value="3">3 条</option><option value="5">5 条</option></select></label><fieldset className="scope-fieldset"><legend>采集内容</legend>{SCOPE_OPTIONS.map(([value, label]) => <label key={value}><input type="checkbox" checked={scope.includes(value)} onChange={(event) => setScope((current) => event.target.checked ? [...current, value] : current.filter((item) => item !== value))} />{label}</label>)}</fieldset><button className="start-collection-button" type="submit" disabled={!controls.start || pending}>开始采集</button>{!controlled && <p className="readonly-note">仅 Electron 应用可执行采集；当前页面为 localhost 只读预览。</p>}</form>
+        <section className="collection-card account-card" aria-labelledby="account-title">{account.avatarAvailable && account.observedAt ? <img className="account-avatar" src={`/api/account/avatar?v=${encodeURIComponent(account.observedAt)}`} alt="当前登录账号头像" /> : <div className="account-avatar-fallback"><UserRound size={20} /></div>}<div className="account-copy"><div className="collection-card-heading"><UserRound size={15} /><span>当前登录账号</span></div><h2 id="account-title">{account.name}</h2><p>{account.role}</p>{account.company && <p>{account.company}</p>}{account.location && <p>{account.location}</p>}{account.observedAt && <time className="account-observed" dateTime={account.observedAt}>观察于 {formatObservedAt(account.observedAt)}</time>}</div><span className="browser-state">{stringValue(browser.status) ?? '等待登录'}</span>{needsHuman && <span className="human-alert"><ShieldAlert size={13} />请人工处理</span>}</section>
+        <section className="collection-card task-status-card" aria-labelledby="status-title"><div className="collection-card-heading"><Activity size={15} /><span>任务状态</span></div><h2 id="status-title">{currentTaskId ? (isRecord(runtime.currentContact) && stringValue(runtime.currentContact.fullName)) ?? '当前联系人' : '等待开始'}</h2><p className="current-action">{operator} · {phaseLabel}</p><progress max={100} value={progress.percent} aria-label="采集进度" /><div className="progress-meta"><span>{progress.processed} / {total} 位</span><span>{progress.percent}%</span></div><div className="summary-grid" aria-label="采集统计"><div><strong>{numberValue(counts.completed)}</strong><span>已完成</span></div><div><strong>{numberValue(counts.failed)}</strong><span>失败</span></div><div><strong>{progress.needsHuman}</strong><span>人工处理</span></div></div>{stringValue(runtime.blockedReason ?? task.blockedReason) && <p className="blocked-reason">{stringValue(runtime.blockedReason ?? task.blockedReason)}</p>}</section>
+        <section className="collection-card fields-card" aria-labelledby="field-title"><div className="section-heading compact"><div><div className="collection-card-heading"><Activity size={15} /><span>当前联系人</span></div><h2 id="field-title">字段与证据</h2></div><span className="field-note">UNKNOWN 不代表否定</span></div><div className="field-list" aria-live="polite">{fields.map((field) => <article className="field-row" key={field.key}><div className="field-content"><span className="field-name">{field.name}</span><strong className={field.value ? undefined : 'muted'}>{field.valueLabel}</strong></div><div className="field-meta"><span className="field-status">{field.status}</span>{field.evidence && <small>{field.evidence}</small>}</div></article>)}</div></section>
+        <section className="collection-card controls-card" aria-label="任务控制"><div className="control-row"><button type="button" onClick={() => void command('pauseAndTakeOver')} disabled={!controls.pause || pending}>暂停并接管</button><button type="button" onClick={() => void command('rerunCurrent')} disabled={!controls.rerun || pending}>从当前人物重新执行</button><button type="button" className="danger-control" onClick={() => void command('endTask')} disabled={!controls.end || pending}>结束任务</button></div>{status === 'PAUSED' && <p className="control-hint">右侧页面已交给你；重新执行会从当前人物的规范主页开始。</p>}</section>
+        <section className="collection-card recent-card" aria-labelledby="recent-title"><div className="collection-card-heading"><Activity size={15} /><span>本次任务</span></div><h2 id="recent-title">最近结果</h2><div className="recent-results" aria-live="polite">{recent.length === 0 ? <p className="empty-state">完成采集后，结果会显示在这里。</p> : recent.slice(0, 8).map((result) => <article className="result-row" key={result.recordId}><div><strong>{result.name}</strong><span>{result.company}</span></div><span className="result-status">{result.status}</span></article>)}</div></section>
       </div>
     </aside>
-
-    <section className="workspace" aria-label="LinkedIn 可见浏览器">
-      <header className="browser-chrome">
-        <div className="chrome-tabs" role="tablist" aria-label="浏览器标签">
-          <span className="chrome-tab active" role="tab" aria-selected="true"><Linkedin size={13} /> LinkedIn</span>
-        </div>
-        <div className="chrome-address"><LockKeyhole size={12} /><span className="address-dot idle" />{stringValue(browser.currentUrl) ?? '等待 AI 任务'}</div>
-      </header>
-      <div className={`automation-bar ${needsHuman ? 'needs-human' : ''}`} role="status" aria-live="polite">
-        <span className={`auto-pulse ${needsHuman ? 'paused' : 'waiting'}`} />
-        <span>{needsHuman ? '等待人工处理' : stringValue(job.status) === '等待任务' ? '等待 AI 任务' : 'AI 正在采集，浏览过程完全可见'}</span>
-        <div className="auto-progress"><div className="auto-progress-track"><i style={{ width: `${progress.percent}%` }} /></div><small>{progress.processed}/{numberValue(job.total)} 位</small></div>
-      </div>
-      <div className="workspace-body">
-        <div className="browser-native-slot" aria-label="可见 LinkedIn 浏览器" />
-      </div>
-      <footer className="result-tray">
-        <span>采集结果</span><strong>{recent.length}</strong><small>位候选联系人</small>
-        <button type="button" onClick={onOpenResults}>采集结果</button>
-      </footer>
-    </section>
+    <section className="workspace" aria-label="LinkedIn 可见浏览器"><div className={`automation-bar ${needsHuman ? 'needs-human' : ''}`} role="status" aria-live="polite"><span className={`auto-pulse ${needsHuman ? 'paused' : 'waiting'}`} /><span>{needsHuman ? '需要人工处理' : statusLabel} · {operator}</span><div className="auto-progress"><div className="auto-progress-track"><i style={{ width: `${progress.percent}%` }} /></div><small>{progress.processed}/{total} 位</small></div></div><div className="workspace-body"><div className="browser-native-slot" aria-label="可见 LinkedIn 浏览器" /></div><footer className="result-tray"><span>采集结果</span><strong>{recent.length}</strong><small>位候选联系人</small><button type="button" aria-label="采集结果" onClick={onOpenResults}>查看采集结果</button></footer></section>
   </>
 }
 
-function stringValue(value: unknown): string | null {
-  return typeof value === 'string' && value.trim() !== '' ? value : null
-}
-
-function numberValue(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
-}
-
-function formatObservedAt(value: string): string {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '时间未知'
-  const pad = (part: number) => String(part).padStart(2, '0')
-  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
+function stringValue(value: unknown): string | null { return typeof value === 'string' && value.trim() !== '' ? value : null }
+function numberValue(value: unknown): number { return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0 }
+function isRecord(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value) }
+function formatObservedAt(value: string): string { const date = new Date(value); if (Number.isNaN(date.getTime())) return '时间未知'; const pad = (part: number) => String(part).padStart(2, '0'); return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}` }
