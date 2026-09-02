@@ -112,10 +112,22 @@ function resignArtifact(artifact, prefix) {
   return { ...artifact, artifactId: `${prefix}:${value}`, fingerprint: value, contentFingerprint: value }
 }
 
-test("validates the complete eight-agent, twenty-four-skill library", async () => {
+test("validates the complete eight-agent, twenty-five-skill library", async () => {
   const result = await validateAgentContracts({ root: packageRoot })
 
-  assert.deepEqual(result, { agentCount: 8, skillCount: 24, fixtureCount: 52, sharedSchemaCount: 20 })
+  assert.deepEqual(result, { agentCount: 8, skillCount: 25, fixtureCount: 54, sharedSchemaCount: 20 })
+})
+
+test("requires exactly four declared Xiwei skills while keeping other agents at three", async () => {
+  for (const [agent, skill] of [["xiwei", "prepare-product-evidence"], ["guanlan", "research-target-market"]]) {
+    await withContractCopy(async (root) => {
+      await replace(root, `agents/${agent}/AGENT.md`, `  - ${skill}\n`, "")
+      await assert.rejects(
+        validateAgentContracts({ root }),
+        new RegExp(`INVALID_AGENT_SKILL_COUNT.*${agent}`),
+      )
+    })
+  }
 })
 
 test("requires a schema-valid paired normalized input for every Design and Monitor output fixture", async () => {

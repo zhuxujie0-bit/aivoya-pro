@@ -26,6 +26,7 @@ import {
   toTrustedActionPreflightReceiptManifest,
 } from "../../contracts/dist/index.js"
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+const EXPECTED_AGENT_SKILL_COUNTS = Object.freeze({ xiwei: 4 })
 const expectedStages = new Set([1, 2, 3, 4, 5, 6, 7])
 const LIEYING_MODEL_VERSION = "qualification-v2.1/2.1.0"
 const LIEYING_MODEL_FINGERPRINT = "83a8e56d3168bd2067486ff22a71e98b246b63daa2d1508bad03c2a382556be7"
@@ -2533,7 +2534,8 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
     requireStringList(metadata, "skills", agentFile)
     requireStringList(metadata, "allowed_tool_families", agentFile)
     if (metadata.schema_version !== 1 || metadata.id !== agentId) fail("INVALID_AGENT_ID", agentFile)
-    if (metadata.skills.length !== 3) fail("INVALID_AGENT_SKILL_COUNT", agentId)
+    const expectedSkillCount = EXPECTED_AGENT_SKILL_COUNTS[agentId] ?? 3
+    if (metadata.skills.length !== expectedSkillCount) fail("INVALID_AGENT_SKILL_COUNT", agentId)
     agents.set(agentId, metadata)
 
     const skillRoot = path.join(agentsRoot, agentId, "skills")
