@@ -318,3 +318,50 @@ describe('ProductEvidencePanel', () => {
     expect(screen.queryByRole('img')).toBeNull()
   })
 })
+
+describe('image group cards', () => {
+  const assetKey = 'd'.repeat(64)
+  const grouped: ProductEvidenceViewModel = {
+    outcome: 'COMPLETE',
+    fileName: '手册.docx',
+    unreadableItems: [],
+    blocks: [
+      {
+        id: 'meta-1', evidenceType: 'METADATA', originalText: '图片资产',
+        source: { fileName: '手册.docx', pageNumber: 2 }, qualityFlags: [],
+        previewUrl: '/api/v1/products/p/parse-jobs/j/evidence-assets/x/content', assetKey,
+      },
+      {
+        id: 'ocr-1', evidenceType: 'OCR', machineObservation: { state: 'KNOWN', text: 'CORSAIR' },
+        source: { fileName: '手册.docx', pageNumber: 2 }, qualityFlags: [], assetKey,
+      },
+      {
+        id: 'vision-1', evidenceType: 'VISION', machineObservation: { state: 'KNOWN', text: '品牌标志' },
+        source: { fileName: '手册.docx', pageNumber: 2 }, qualityFlags: [], assetKey,
+      },
+      {
+        id: 'text-1', evidenceType: 'TEXT', originalText: '产品需求文件',
+        source: { fileName: '手册.docx', pageNumber: 1 }, qualityFlags: [],
+      },
+    ],
+  }
+
+  it('merges same-asset blocks into one card with the image above its reading', () => {
+    render(<ProductEvidencePanel evidence={grouped} />)
+
+    const items = document.querySelectorAll('[data-evidence-item]')
+    expect(items).toHaveLength(2)
+    expect(screen.getByText(/图中文字：CORSAIR/)).toBeTruthy()
+    expect(screen.getByText('品牌标志')).toBeTruthy()
+    expect(screen.getByRole('img').getAttribute('src')).toContain('/evidence-assets/')
+    expect(screen.getByText('产品需求文件')).toBeTruthy()
+  })
+
+  it('expands back to the full per-block list', async () => {
+    render(<ProductEvidencePanel evidence={grouped} />)
+
+    await userEvent.click(screen.getByRole('button', { name: '查看全部 4 条' }))
+    expect(document.querySelectorAll('[data-evidence-item]')).toHaveLength(4)
+    expect(screen.getByRole('button', { name: '收起' })).toBeTruthy()
+  })
+})

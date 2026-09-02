@@ -47,6 +47,8 @@ export interface ProductEvidenceBlock {
   source: ProductEvidenceSource
   qualityFlags: readonly string[]
   previewUrl?: string
+  /** 同一图片资产派生的各类块共享的分组键（assetSha256），供展示层把图与解读合成一张卡。 */
+  assetKey?: string
 }
 
 /** 后端逐条给出的未能读取项；数量超过阈值时后端不再给明细，界面也不做汇总。 */
@@ -196,6 +198,9 @@ function mapEvidenceBlock(
   const source = sourceFromLocator(block.locator, fileName ?? '来源文件')
   const qualityFlags = block.quality === 'PARTIAL' ? ['PARTIAL_EXTRACTION'] : []
   const previewUrl = previewUrlForBlock(block.category, block.method, previewContext)
+  const assetKey = ['ASSET_REFERENCE', 'OCR_TRANSCRIPT', 'MACHINE_VISUAL_OBSERVATION'].includes(String(block.category))
+    ? assetKeyFromMethod(block.method)
+    : undefined
   if (evidenceType === 'OCR' || evidenceType === 'VISION') {
     return [{
       id: block.sourceBlockId,
@@ -204,6 +209,7 @@ function mapEvidenceBlock(
       source,
       qualityFlags,
       ...(previewUrl === undefined ? {} : { previewUrl }),
+      ...(assetKey === undefined ? {} : { assetKey }),
     }]
   }
   return [{
@@ -213,7 +219,13 @@ function mapEvidenceBlock(
     source,
     qualityFlags,
     ...(previewUrl === undefined ? {} : { previewUrl }),
+    ...(assetKey === undefined ? {} : { assetKey }),
   }]
+}
+
+function assetKeyFromMethod(method: unknown): string | undefined {
+  if (typeof method !== 'string') return undefined
+  return /(?:^|;)assetSha256=([a-f0-9]{64})(?:;|$)/u.exec(method)?.[1]
 }
 
 function previewUrlForBlock(
@@ -223,7 +235,7 @@ function previewUrlForBlock(
 ): string | undefined {
   if (!context || !['ASSET_REFERENCE', 'OCR_TRANSCRIPT', 'MACHINE_VISUAL_OBSERVATION'].includes(String(category))) return undefined
   if (typeof method !== 'string') return undefined
-  const assetSha256 = /(?:^|;)assetSha256=([a-f0-9]{64})(?:;|$)/u.exec(method)?.[1]
+  const assetSha256 = assetKeyFromMethod(method)
   if (!assetSha256) return undefined
   return `/api/v1/products/${encodeURIComponent(context.productId)}/parse-jobs/${encodeURIComponent(context.jobId)}/evidence-assets/${assetSha256}/content`
 }

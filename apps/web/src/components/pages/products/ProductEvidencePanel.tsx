@@ -58,14 +58,35 @@ function orderedBlocks(blocks: readonly ProductEvidenceBlock[]): readonly Produc
     .map(({ block }) => block)
 }
 
-function overviewBlocks(blocks: readonly ProductEvidenceBlock[]): readonly ProductEvidenceBlock[] {
+type OverviewEntry =
+  | { kind: 'block'; order: number; block: ProductEvidenceBlock }
+  | { kind: 'assetGroup'; order: number; key: string; blocks: readonly ProductEvidenceBlock[] }
+
+/**
+ * 概览条目：同一图片资产（assetKey 相同）的缩略图/图中文字/视觉观察合成一张组合卡，
+ * 其余 TEXT/TABLE 保持每类型最多 2 条；组合卡最多 3 张。整体沿用页序。
+ */
+function overviewEntries(blocks: readonly ProductEvidenceBlock[]): readonly OverviewEntry[] {
+  const groups = new Map<string, { order: number; blocks: ProductEvidenceBlock[] }>()
+  const singles: OverviewEntry[] = []
   const counts: Partial<Record<ProductEvidenceBlock['evidenceType'], number>> = {}
-  return blocks.filter((block) => {
+  blocks.forEach((block, order) => {
+    if (block.assetKey) {
+      const group = groups.get(block.assetKey)
+      if (group) group.blocks.push(block)
+      else groups.set(block.assetKey, { order, blocks: [block] })
+      return
+    }
     const count = counts[block.evidenceType] ?? 0
-    if (count >= 2) return false
+    if (count >= 2) return
     counts[block.evidenceType] = count + 1
-    return true
+    singles.push({ kind: 'block', order, block })
   })
+  const assetEntries: OverviewEntry[] = [...groups.entries()]
+    .filter(([, group]) => group.blocks.some((block) => block.previewUrl || blockText(block)))
+    .slice(0, 3)
+    .map(([key, group]) => ({ kind: 'assetGroup', order: group.order, key, blocks: group.blocks }))
+  return [...assetEntries, ...singles].sort((left, right) => left.order - right.order)
 }
 
 function evidenceTypeSummary(blocks: readonly ProductEvidenceBlock[]): string {
@@ -155,6 +176,41 @@ function EvidenceOverviewItem({ block }: { block: ProductEvidenceBlock }) {
   )
 }
 
+/** 图片组合卡：上半是图片本体，下半是它的图中文字与视觉解读——信息与载体不再分离。 */
+function EvidenceAssetGroupCard({ blocks }: { blocks: readonly ProductEvidenceBlock[] }) {
+  const previewUrl = blocks.find((block) => block.previewUrl)?.previewUrl
+  const source = blocks.find((block) => block.source.pageNumber !== undefined)?.source ?? blocks[0]!.source
+  const ocrText = blocks.filter((b) => b.evidenceType === 'OCR').map(blockText).find((t) => t)
+  const visionText = blocks.filter((b) => b.evidenceType === 'VISION').map(blockText).find((t) => t)
+
+  return (
+    <li data-evidence-item className="flex h-48 min-h-0 flex-col overflow-hidden rounded-lg border border-sand-200 bg-white p-4 shadow-card">
+      <div className="flex shrink-0 items-center gap-2">
+        <span className="flex h-7 w-7 items-center justify-center rounded-md bg-pine-50 text-pine-700">
+          <ImageIcon size={15} />
+        </span>
+        <span className="text-body-sm font-semibold text-sand-900">图片</span>
+        {source.pageNumber !== undefined && (
+          <span className="ml-auto text-caption text-sand-500">第 {source.pageNumber} 页</span>
+        )}
+      </div>
+      {previewUrl && (
+        <div className="mt-2 h-20 shrink-0 overflow-hidden">
+          <EvidenceAssetPreview
+            src={previewUrl}
+            alt={`资料图片：${formatProductEvidenceSource(source)}`}
+            className="mt-0 h-full w-full rounded-md border border-sand-200 bg-sand-50 object-cover"
+          />
+        </div>
+      )}
+      <div className="mt-2 min-h-0 flex-1 overflow-hidden text-body-sm leading-5 text-sand-800">
+        {ocrText && <p className="line-clamp-2">图中文字：{ocrText}</p>}
+        {visionText && <p className="line-clamp-2 text-sand-600">{visionText}</p>}
+      </div>
+    </li>
+  )
+}
+
 function EvidenceAssetPreview({ src, alt, className }: { src: string; alt: string; className?: string }) {
   const [visible, setVisible] = useState(true)
   if (!visible) return null
@@ -173,7 +229,7 @@ function EvidenceAssetPreview({ src, alt, className }: { src: string; alt: strin
 export function ProductEvidencePanel({ evidence, className }: ProductEvidencePanelProps) {
   const outcome = PRODUCT_EVIDENCE_OUTCOME_COPY[evidence.outcome]
   const blocks = orderedBlocks(evidence.blocks)
-  const overview = overviewBlocks(blocks)
+  const overview = overviewEntries(blocks)
   const typeSummary = evidenceTypeSummary(blocks)
   const [expanded, setExpanded] = useState(false)
 
@@ -213,9 +269,11 @@ export function ProductEvidencePanel({ evidence, className }: ProductEvidencePan
       {blocks.length > 0 ? (
         <div className="mt-4">
           <ul aria-label="资料内容" className={cn(expanded ? 'flex flex-col gap-3' : 'grid grid-cols-2 xl:grid-cols-3 gap-3')}>
-            {(expanded ? blocks : overview).map((block) => (
-              expanded ? <EvidenceItem key={block.id} block={block} /> : <EvidenceOverviewItem key={block.id} block={block} />
-            ))}
+            {expanded
+              ? blocks.map((block) => <EvidenceItem key={block.id} block={block} />)
+              : overview.map((entry) => entry.kind === 'assetGroup'
+                ? <EvidenceAssetGroupCard key={entry.key} blocks={entry.blocks} />
+                : <EvidenceOverviewItem key={entry.block.id} block={entry.block} />)}
           </ul>
           {(overview.length < blocks.length || expanded) && (
             <button
