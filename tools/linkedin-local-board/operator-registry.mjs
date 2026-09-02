@@ -373,10 +373,21 @@ function validateCompanyOutput(value, context = {}) {
   if (result.websiteUrl !== undefined && result.websiteUrl !== null && (!normalizeContactValue('website', result.websiteUrl) || normalizeContactValue('website', result.websiteUrl) !== result.websiteUrl)) fail('INVALID_OUTPUT', 'company websiteUrl 未规范化');
   if (result.sourceUrl !== undefined && result.sourceUrl !== target) fail('INVALID_OUTPUT', 'company sourceUrl 必须绑定当前 task company');
   const evidence = [...(value.evidence ?? []), ...(result.evidence ?? [])];
+  const allowedPaths = ['name', 'linkedinUrl', 'industry', 'size', 'headquarters', 'websiteUrl', 'description', 'followersCount', 'observedAt', 'sourceUrl'];
+  if (evidence.length !== allowedPaths.length || new Set(evidence.map((item) => item.fieldPath)).size !== evidence.length) fail('INVALID_OUTPUT', 'company evidence 必须逐字段且不可重复');
   for (const item of evidence) validateCompanyEvidence(item, target);
   const byPath = new Map(evidence.map((item) => [item.fieldPath, item]));
-  for (const field of ['name', 'linkedinUrl', 'observedAt', 'sourceUrl']) if (!byPath.has(field) || byPath.get(field).status !== 'OBSERVED') fail('INVALID_OUTPUT', `company identity 字段 ${field} 缺少 OBSERVED evidence`);
-  for (const field of ['industry', 'size', 'headquarters', 'websiteUrl', 'description', 'followersCount']) if (Object.hasOwn(result, field) && result[field] !== null && result[field] !== undefined && (!byPath.has(field) || byPath.get(field).status !== 'OBSERVED')) fail('INVALID_OUTPUT', `company 字段 ${field} 缺少 OBSERVED evidence`);
+  if (allowedPaths.some((field) => !byPath.has(field))) fail('INVALID_OUTPUT', 'company evidence 缺少字段');
+  for (const field of allowedPaths) {
+    const item = byPath.get(field);
+    const expected = Object.hasOwn(result, field) ? result[field] : null;
+    if (JSON.stringify(item.value) !== JSON.stringify(expected)) fail('INVALID_OUTPUT', `company evidence ${field} 值与结果不一致`);
+    if (expected !== null && expected !== undefined) {
+      if (item.status !== 'OBSERVED') fail('INVALID_OUTPUT', `company 字段 ${field} 必须由 OBSERVED evidence 支撑`);
+    } else if (!['UNKNOWN', 'NOT_PUBLIC', 'NOT_LOADED'].includes(item.status)) fail('INVALID_OUTPUT', `company 缺失字段 ${field} 状态无效`);
+  }
+  const observedAt = new Date(result.observedAt);
+  if (Number.isNaN(observedAt.getTime()) || observedAt.toISOString() !== result.observedAt) fail('INVALID_OUTPUT', 'company observedAt 无效');
   return value;
 }
 

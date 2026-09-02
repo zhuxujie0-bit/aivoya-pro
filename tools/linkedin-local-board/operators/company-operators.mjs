@@ -19,11 +19,12 @@ function targetFromTask(ctx) {
 function authorized(ctx, target) {
   if (!target) return false;
   const allowed = ctx.task?.allowedTargets ?? ctx.allowedTargets ?? [];
-  return allowed.length === 0 || allowed.some((item) => canonicalCompanyUrl(item) === target);
+  return Array.isArray(allowed) && allowed.length > 0 && allowed.some((item) => canonicalCompanyUrl(item) === target);
 }
 function requestedTarget(ctx) {
   const taskTarget = targetFromTask(ctx);
   if (!taskTarget) return { target: null, reason: 'TASK_INPUT_UNAVAILABLE' };
+  if (!Array.isArray(ctx.task?.plan?.scope) || !ctx.task.plan.scope.includes('COMPANY_OVERVIEW')) return { target: null, reason: 'SCOPE_NOT_ALLOWED' };
   if (ctx.expectedCompanyUrl !== undefined) {
     let expected;
     try { expected = canonicalCompanyUrl(ctx.expectedCompanyUrl); } catch { expected = null; }
@@ -36,6 +37,14 @@ function requestedTarget(ctx) {
   }
   if (!authorized(ctx, taskTarget)) return { target: null, reason: 'TARGET_NOT_ALLOWED' };
   return { target: taskTarget, reason: null };
+}
+async function readStable(ctx, target) {
+  const first = parseRaw(await boundedRead(ctx), target, ctx);
+  if (first.status !== 'OK') return first;
+  const second = parseRaw(await boundedRead(ctx), target, ctx);
+  if (second.status !== 'OK') return second;
+  if (JSON.stringify(first.fields) !== JSON.stringify(second.fields)) return fail('NO_PROGRESS', target);
+  return first;
 }
 function currentMatches(ctx, target) {
   try { return canonicalPageUrl(ctx.url ?? ctx.webContents?.getURL?.() ?? target) === target; } catch { return false; }
@@ -78,7 +87,7 @@ export async function enterCompany(ctx = {}) {
       } catch (error) { return fail(error.code ?? 'NO_PROGRESS', target); }
     }
     let parsed;
-    try { parsed = parseRaw(await boundedRead(ctx), target, ctx); } catch (error) { return fail(error.code ?? 'NO_PROGRESS', target); }
+    try { parsed = await readStable(ctx, target); } catch (error) { return fail(error.code ?? 'NO_PROGRESS', target); }
     if (parsed.status !== 'OK') return operatorResult({ ...parsed, page: pageFor(target) });
     return operatorResult({ status: 'OK', page: pageFor(target), company: parsed.company, observations: [...parsed.observations, 'COMPANY_OPENED'], evidenceRefs: [], blockedReason: null });
   });

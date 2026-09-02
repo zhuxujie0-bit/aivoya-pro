@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
+import { EventEmitter } from 'node:events';
 import { JSDOM } from 'jsdom';
 
 import { createTaskPlan } from '../collector-v3-contract.mjs';
@@ -156,4 +157,87 @@ test('company registry requires exact company scope/evidence and driver dispatch
   const output = await driver.execute(invocation);
   assert.equal(output.result.name, 'Acme Industrial');
   assert.ok(calls.some((script) => script.includes('data-company-overview')));
+});
+
+test('company parser blocks an explicit blocked field and rate-limit page before producing observations', async (t) => {
+  const fieldBlocked = await context(t);
+  fieldBlocked.document.querySelector('[data-field="industry"]').setAttribute('data-state', 'blocked');
+  const blocked = parseCompanyOverview(fieldBlocked.document, COMPANY_URL, { observedAt: NOW });
+  assert.equal(blocked.status, 'BLOCKED');
+  assert.equal(blocked.blockedReason, 'FIELD_BLOCKED');
+  const rateLimited = await context(t);
+  rateLimited.document.body.insertAdjacentHTML('afterbegin', '<div data-rate-limit>Too many requests</div>');
+  assert.equal(parseCompanyOverview(rateLimited.document, COMPANY_URL, { observedAt: NOW }).blockedReason, 'RATE_LIMITED');
+  const chinese = await context(t);
+  chinese.document.body.insertAdjacentHTML('afterbegin', '<div>请求过于频繁，限流</div>');
+  assert.equal(parseCompanyOverview(chinese.document, COMPANY_URL, { observedAt: NOW }).blockedReason, 'RATE_LIMITED');
+});
+
+test('company operators require company scope and a non-empty allowed target list', async (t) => {
+  const noScope = await context(t, { task: { ...(await context(t)).task, plan: { ...(await context(t)).task.plan, scope: ['PERSON_BASIC'] } } });
+  assert.equal((await enterCompany(noScope)).blockedReason, 'SCOPE_NOT_ALLOWED');
+  assert.equal((await readCompanyOverview(noScope)).blockedReason, 'SCOPE_NOT_ALLOWED');
+  const noTargets = await context(t, { task: { ...(await context(t)).task, allowedTargets: [] } });
+  assert.equal((await enterCompany(noTargets)).blockedReason, 'TARGET_NOT_ALLOWED');
+  assert.equal((await readCompanyOverview(noTargets)).blockedReason, 'TARGET_NOT_ALLOWED');
+});
+
+test('registry company output rejects duplicate or unknown evidence paths and mismatched values', async (t) => {
+  const ctx = await context(t);
+  const parsed = parseCompanyOverview(ctx.document, COMPANY_URL, { observedAt: NOW });
+  const wrapper = {
+    result: { ...parsed.fields, status: 'OK' }, errorCode: null, evidenceRefs: [], evidence: parsed.evidence,
+    before: { pageType: 'COMPANY', anchorKey: 'COMPANY_OVERVIEW', currentUrl: COMPANY_URL, targetUrl: null },
+    after: { pageType: 'COMPANY', anchorKey: 'COMPANY_OVERVIEW', currentUrl: COMPANY_URL, targetUrl: null },
+  };
+  const definition = OPERATOR_REGISTRY['company.read-overview@1'];
+  const schemaContext = { task: ctx.task, pageState: { pageType: 'COMPANY', anchorKey: 'COMPANY_OVERVIEW', currentUrl: COMPANY_URL, allowedTargets: [COMPANY_URL] } };
+  assert.doesNotThrow(() => definition.outputSchema.validate(wrapper, schemaContext));
+  assert.throws(() => definition.outputSchema.validate({ ...wrapper, evidence: [...wrapper.evidence, { ...wrapper.evidence[0] }] }, schemaContext), /重复|evidence|path|字段/iu);
+  assert.throws(() => definition.outputSchema.validate({ ...wrapper, evidence: wrapper.evidence.map((item) => item.fieldPath === 'industry' ? { ...item, fieldPath: 'company.unknown' } : item) }, schemaContext), /不允许|path|字段/iu);
+  assert.throws(() => definition.outputSchema.validate({ ...wrapper, result: { ...wrapper.result, industry: 'Forged' } }, schemaContext), /evidence|值|OBSERVED/iu);
+  assert.throws(() => definition.outputSchema.validate({ ...wrapper, evidence: wrapper.evidence.map((item) => item.fieldPath === 'industry' ? { ...item, value: 'Forged', contentHash: item.contentHash } : item) }, schemaContext), /evidence|值|OBSERVED/iu);
+});
+
+test('company parser requires the real document location, rejects encoded or extra target paths, and safely handles 2.5k followers', async (t) => {
+  const blank = new JSDOM((await readFile(FIXTURE, 'utf8')), { url: 'about:blank' });
+  assert.equal(parseCompanyOverview(blank.window.document, COMPANY_URL, { observedAt: NOW }).blockedReason, 'IDENTITY_MISMATCH');
+  blank.window.close();
+  for (const value of [
+    'https://www.linkedin.com/company/acme%2Findustrial/',
+    'https://www.linkedin.com/company/acme%5Cindustrial/',
+    'https://www.linkedin.com/company/acme-industrial/extra/',
+  ]) assert.equal(parseCompanyOverviewSnapshot({ url: value, mainCount: 1, overviewCount: 1, companyUrl: value, fields: {} }, value, { observedAt: NOW }).blockedReason, 'TARGET_NOT_ALLOWED');
+  const ctx = await context(t);
+  ctx.document.querySelector('[data-field="followersCount"]').textContent = '2.5k followers';
+  const result = parseCompanyOverview(ctx.document, COMPANY_URL, { observedAt: NOW });
+  assert.ok(result.fields.followersCount === 2500 || result.fields.followersCount === undefined);
+  assert.notEqual(result.fields.followersCount, 25);
+});
+
+test('company enter validates a stable post-navigation snapshot and cleans timeout/abort listeners', async (t) => {
+  const page = await context(t);
+  const raw = page.window.eval(COMPANY_READ_SCRIPT);
+  const unstable = { ...raw, fields: { ...raw.fields, industry: { ...raw.fields.industry, value: 'Changed', rawValue: 'Changed' } } };
+  let reads = 0;
+  const stableCtx = await context(t, {
+    document: undefined, url: 'https://www.linkedin.com/in/alex-chen/', timeoutMs: 40,
+    webContents: Object.assign(new EventEmitter(), { session: {}, getURL: () => COMPANY_URL, executeJavaScript: async () => (reads++ === 0 ? raw : unstable) }),
+    readCompany: undefined,
+  });
+  assert.equal((await enterCompany(stableCtx)).blockedReason, 'NO_PROGRESS');
+  assert.equal(reads, 2);
+
+  const timeoutEvents = new EventEmitter();
+  const timeoutContents = { getURL: () => 'https://www.linkedin.com/in/alex-chen/', loadURL: () => undefined, once: timeoutEvents.once.bind(timeoutEvents), removeListener: timeoutEvents.removeListener.bind(timeoutEvents), listenerCount: timeoutEvents.listenerCount.bind(timeoutEvents) };
+  const timeout = await enterCompany(await context(t, { document: undefined, webContents: timeoutContents, timeoutMs: 5 }));
+  assert.equal(timeout.blockedReason, 'NO_PROGRESS');
+  assert.equal(timeoutEvents.listenerCount('did-navigate'), 0);
+  const abortEvents = new EventEmitter();
+  const abortController = new AbortController();
+  const abortContents = { getURL: () => 'https://www.linkedin.com/in/alex-chen/', loadURL: () => undefined, once: abortEvents.once.bind(abortEvents), removeListener: abortEvents.removeListener.bind(abortEvents), listenerCount: abortEvents.listenerCount.bind(abortEvents) };
+  const pending = enterCompany(await context(t, { document: undefined, webContents: abortContents, signal: abortController.signal, timeoutMs: 100 }));
+  abortController.abort();
+  assert.equal((await pending).blockedReason, 'ABORT_ERR');
+  assert.equal(abortEvents.listenerCount('did-navigate'), 0);
 });

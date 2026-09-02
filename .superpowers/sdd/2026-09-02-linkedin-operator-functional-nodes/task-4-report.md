@@ -39,3 +39,19 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operators-company
 ## Commit
 
 实现提交：`7bd8f096` — `feat(linkedin-board): add evidence backed company operators`（已提交，未 push；基于 HEAD `8d03f1e9`）。
+
+## Fix Round 1/5
+
+基于 `d5af212f` 先补阻断行为测试，首次结果为公司 focused 9 pass / 4 fail，失败分别覆盖 blocked 字段/限流、scope/allowedTargets、恶意 evidence output、真实 document.location/编码 URL/2.5k followers。
+
+修复内容：
+
+- registry company output 对 10 个闭合 fieldPath 强制一一对应、禁止重复/未知 path，逐项深相等校验 evidence.value、缺失状态、OBSERVED 状态及严格 observedAt/provenance。
+- parser 识别字段/概览 `data-state=blocked` 并整体阻断；识别 `Too many requests`、限流文案和固定限流标记；要求真实 `document.location` 规范后等于目标；拒绝 `%2F`、`%5C`、额外路径；安全解析 `2.5k followers` 为 2500。
+- 两个 company operator 强制 `plan.scope` 含 `COMPANY_OVERVIEW`，并强制 non-empty allowedTargets 含当前联系人 companyUrl；native driver 将 pageState 目标传入 executor。
+- company enter 在导航后执行两次有界固定读取并比较稳定字段快照；导航与读取均支持 timeout/abort，并验证监听器清理。
+- 增加恶意 output、限流、blocked field、scope/target、URL、followers、stable snapshot 和 navigation cleanup 测试；network spy 仍断言 0。
+
+本轮 GREEN：公司 focused 14/14；company + profile + contract focused 52/52；local-board Node 全量 285/285；renderer Vitest 15/15；renderer typecheck/build 通过；`git diff --check` 通过。
+
+本轮修复提交：待提交（未 push）。

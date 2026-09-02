@@ -184,7 +184,7 @@ export function createNativePageDriver({ webContents, viewId, sessionPartition, 
         const dispatch = Promise.resolve().then(async () => {
           if (controller.signal.aborted) throw failure('ABORT_ERR', '调用已取消');
           if (!NATIVE_EXECUTORS[validated.definition.action]) throw failure('OPERATOR_NOT_IMPLEMENTED', `未实现本地算子：${invocation.operatorId}`);
-          return NATIVE_EXECUTORS[validated.definition.action](invocation, { webContents, taskStore, eventStore, task, signal: controller.signal, clock, eventState, timeoutMs: validated.definition.timeoutMs, expectedProfileUrl: invocation.input?.profileUrl, expectedCompanyUrl: invocation.input?.companyUrl });
+          return NATIVE_EXECUTORS[validated.definition.action](invocation, { webContents, taskStore, eventStore, task, allowedTargets: pageState.allowedTargets, signal: controller.signal, clock, eventState, timeoutMs: validated.definition.timeoutMs, expectedProfileUrl: invocation.input?.profileUrl, expectedCompanyUrl: invocation.input?.companyUrl });
         });
         const dispatched = await Promise.race([dispatch.then((result) => ({ kind: 'value', value: result })), abortPromise, deadline]);
         const result = dispatched.kind === 'timeout' ? dispatched.result : dispatched.value;
