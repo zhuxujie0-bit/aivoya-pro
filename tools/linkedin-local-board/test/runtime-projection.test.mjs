@@ -32,3 +32,11 @@ test('切换到下一位联系人时，当前 draft 不复用上一位已提交�
   assert.equal(result.currentRecord, null);
   assert.deepEqual(result.currentEvidence, []);
 });
+
+test('系统浏览器模式投影配对状态并保持采集控制关闭', () => {
+  const browserBridge = { status: 'WAITING_FOR_LOGIN', paired: true, profileUrl: null, observedAt: '2026-09-02T09:20:00.000Z', pairingExpiresAt: null };
+  const result = projectRuntimeState({ task: null, browser: { status: '等待登录', currentUrl: null, needsHuman: false }, account: null, executionMode: 'BROWSER_BRIDGE', browserBridge });
+  assert.deepEqual(result.browserBridge, browserBridge);
+  assert.deepEqual(result.controlAvailability, { startTask: false, pauseAndTakeOver: false, rerunCurrent: false, endTask: false });
+  assert.equal(result.taskId, null);
+});

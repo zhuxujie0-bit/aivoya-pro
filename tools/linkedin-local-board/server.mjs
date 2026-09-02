@@ -208,8 +208,8 @@ export function validateRuntimeSnapshot(runtime) {
 }
 
 function validateV3RuntimeSnapshot(runtime) {
-  assertOnlyKeys(runtime, new Set(['schemaVersion', 'taskId', 'storageStatus', 'status', 'controlOwner', 'epoch', 'phase', 'checkpoint', 'currentOperator', 'currentOperatorLabel', 'counts', 'currentContact', 'currentRecord', 'currentEvidence', 'recentResults', 'blockedReason', 'safeNextStep', 'browser', 'account', 'executionMode', 'controlAvailability', 'warnings', 'updatedAt']), '运行快照');
-  assertString(runtime.taskId, 'taskId'); if (runtime.storageStatus !== undefined) assertString(runtime.storageStatus, 'storageStatus');
+  assertOnlyKeys(runtime, new Set(['schemaVersion', 'taskId', 'storageStatus', 'status', 'controlOwner', 'epoch', 'phase', 'checkpoint', 'currentOperator', 'currentOperatorLabel', 'counts', 'currentContact', 'currentRecord', 'currentEvidence', 'recentResults', 'blockedReason', 'safeNextStep', 'browser', 'account', 'executionMode', 'controlAvailability', 'browserBridge', 'warnings', 'updatedAt']), '运行快照');
+  assertNullableString(runtime.taskId, 'taskId'); if (runtime.storageStatus !== undefined) assertString(runtime.storageStatus, 'storageStatus');
   assertString(runtime.status, 'status'); assertString(runtime.controlOwner, 'controlOwner'); assertCount(runtime.epoch, 'epoch');
   assertString(runtime.phase, 'phase'); assertNullableString(runtime.currentOperator, 'currentOperator'); assertString(runtime.currentOperatorLabel, 'currentOperatorLabel');
   if (runtime.updatedAt !== undefined) assertString(runtime.updatedAt, 'updatedAt');
@@ -224,6 +224,13 @@ function validateV3RuntimeSnapshot(runtime) {
   if (runtime.account !== null) assertObject(runtime.account, 'account');
   assertString(runtime.executionMode, 'executionMode'); assertObject(runtime.controlAvailability, 'controlAvailability');
   for (const key of ['startTask', 'pauseAndTakeOver', 'rerunCurrent', 'endTask']) if (typeof runtime.controlAvailability[key] !== 'boolean') throw new TypeError(`controlAvailability.${key} must be boolean`);
+  if (runtime.browserBridge !== undefined) {
+    assertObject(runtime.browserBridge, 'browserBridge');
+    assertOnlyKeys(runtime.browserBridge, new Set(['status', 'paired', 'profileUrl', 'observedAt', 'pairingExpiresAt']), '浏览器桥接');
+    if (!['UNPAIRED', 'PAIRING', 'WAITING_FOR_LOGIN', 'SECURITY_CHECK', 'AUTHENTICATED', 'UNKNOWN'].includes(runtime.browserBridge.status)) throw new TypeError('browserBridge.status 无效');
+    if (typeof runtime.browserBridge.paired !== 'boolean') throw new TypeError('browserBridge.paired 必须为 boolean');
+    for (const key of ['profileUrl', 'observedAt', 'pairingExpiresAt']) assertNullableString(runtime.browserBridge[key], `browserBridge.${key}`);
+  }
   return runtime;
 }
 

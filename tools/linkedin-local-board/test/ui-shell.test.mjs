@@ -28,7 +28,7 @@ test('React production renderer 提供中文 root', async (t) => {
   const rootPackage = JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8'));
   const workspacePackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(rootPackage.scripts['dev:linkedin-board:web'], 'npm run build:renderer --workspace @aivoya/linkedin-collector && node tools/linkedin-local-board/localhost.mjs');
-  assert.equal(rootPackage.scripts['dev:linkedin-board'], 'npm run build:renderer --workspace @aivoya/linkedin-collector && npm exec --workspace @aivoya/desktop -- electron ../../tools/linkedin-local-board/desktop.mjs');
+  assert.equal(rootPackage.scripts['dev:linkedin-board'], 'npm run build:renderer --workspace @aivoya/linkedin-collector && npm exec --workspace @aivoya/desktop -- electron ../../tools/linkedin-local-board/system-browser-desktop.mjs');
   assert.deepEqual(workspacePackage.scripts.test.split(' && '), [
     'npm run build:renderer',
     'npm run test:renderer',

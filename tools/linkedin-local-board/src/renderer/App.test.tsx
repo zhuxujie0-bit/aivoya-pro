@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { BoardState } from './board-state'
 import { App } from './App'
@@ -200,5 +200,45 @@ describe('LinkedIn collector App', () => {
     } as unknown as BoardState
     render(<App initialState={stateWithoutObservation} />)
     expect(screen.queryByRole('img', { name: '当前登录账号头像' })).toBeNull()
+  })
+
+  it('系统浏览器未登录时保持左侧尺寸并切换为登录助手', async () => {
+    const user = userEvent.setup()
+    const beginLogin = vi.fn().mockResolvedValue({ status: 'PAIRING' })
+    Object.assign(window, { aivoyaLinkedInBrowserBridge: { beginLogin, focusBrowser: vi.fn() } })
+    const bridgeState = {
+      runtime: {
+        schemaVersion: 3, updatedAt: '2026-09-02T09:00:00.000Z', executionMode: 'BROWSER_BRIDGE',
+        browser: { status: '等待登录', currentUrl: null, needsHuman: false }, account: null,
+        browserBridge: { status: 'UNPAIRED', paired: false, profileUrl: null, observedAt: null, pairingExpiresAt: null },
+        taskId: null, status: 'IDLE', controlOwner: 'HUMAN', epoch: 0, phase: 'SEARCH', currentOperatorLabel: '等待下一步',
+        counts: { target: 0, discovered: 0, completed: 0, failed: 0, blocked: 0 }, currentContact: null, currentRecord: null, currentEvidence: [], recentResults: [], blockedReason: null, safeNextStep: 'START', controlAvailability: { startTask: false, pauseAndTakeOver: false, rerunCurrent: false, endTask: false }, warnings: [],
+      },
+    } as unknown as BoardState
+    const { rerender } = render(<App initialState={bridgeState} />)
+    expect(screen.getByRole('heading', { name: '连接系统浏览器' })).toBeTruthy()
+    expect(screen.queryByRole('form', { name: '采集条件' })).toBeNull()
+    expect(screen.getByLabelText('采集任务面板').className).toContain('guided-panel')
+    await user.click(screen.getByRole('button', { name: '在 Edge 登录 LinkedIn' }))
+    expect(beginLogin).toHaveBeenCalledTimes(1)
+    rerender(<App initialState={{ runtime: { ...bridgeState.runtime, browser: { status: '已登录', currentUrl: 'https://www.linkedin.com/in/real-user/', needsHuman: false }, browserBridge: { status: 'AUTHENTICATED', paired: true, profileUrl: 'https://www.linkedin.com/in/real-user/', observedAt: '2026-09-02T09:00:00.000Z', pairingExpiresAt: null } } } as unknown as BoardState} />)
+    expect(screen.getByRole('form', { name: '采集条件' })).toBeTruthy()
+    delete (window as Window & { aivoyaLinkedInBrowserBridge?: unknown }).aivoyaLinkedInBrowserBridge
+  })
+
+  it('系统浏览器登录成功后恢复现有采集工作台', () => {
+    const authenticated = {
+      runtime: {
+        schemaVersion: 3, updatedAt: '2026-09-02T09:00:00.000Z', executionMode: 'BROWSER_BRIDGE',
+        browser: { status: '已登录', currentUrl: 'https://www.linkedin.com/in/real-user/', needsHuman: false }, account: null,
+        browserBridge: { status: 'AUTHENTICATED', paired: true, profileUrl: 'https://www.linkedin.com/in/real-user/', observedAt: '2026-09-02T09:00:00.000Z', pairingExpiresAt: null },
+        taskId: null, status: 'IDLE', controlOwner: 'HUMAN', epoch: 0, phase: 'SEARCH', currentOperatorLabel: '等待下一步',
+        counts: { target: 0, discovered: 0, completed: 0, failed: 0, blocked: 0 }, currentContact: null, currentRecord: null, currentEvidence: [], recentResults: [], blockedReason: null, safeNextStep: 'START', controlAvailability: { startTask: false, pauseAndTakeOver: false, rerunCurrent: false, endTask: false }, warnings: [],
+      },
+    } as unknown as BoardState
+    render(<App initialState={authenticated} />)
+    expect(screen.getByRole('form', { name: '采集条件' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: '连接系统浏览器' })).toBeNull()
+    expect(screen.getByText('正在读取账号资料')).toBeTruthy()
   })
 })

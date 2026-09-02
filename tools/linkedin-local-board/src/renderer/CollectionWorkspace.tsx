@@ -1,4 +1,4 @@
-import { Activity, ClipboardList, ShieldAlert, UserRound } from 'lucide-react'
+import { Activity, ClipboardList, ExternalLink, MonitorUp, ShieldAlert, UserRound } from 'lucide-react'
 import { FormEvent, useMemo, useState } from 'react'
 
 import type { BoardState } from './board-state'
@@ -25,10 +25,20 @@ type CollectorApi = {
 }
 function collectorApi(): CollectorApi | null { const value = (window as Window & { aivoyaLinkedInCollector?: CollectorApi }).aivoyaLinkedInCollector; return value && typeof value.startTask === 'function' ? value : null }
 
+type BrowserBridgeApi = { beginLogin: () => Promise<unknown>; focusBrowser: () => Promise<unknown> }
+function browserBridgeApi(): BrowserBridgeApi | null {
+  const value = (window as Window & { aivoyaLinkedInBrowserBridge?: BrowserBridgeApi }).aivoyaLinkedInBrowserBridge
+  return value && typeof value.beginLogin === 'function' && typeof value.focusBrowser === 'function' ? value : null
+}
+
 export function CollectionWorkspace({ state, onOpenResults, focusLogin = false, onFocusLogin, onExitFocus }: { readonly state: BoardState; readonly onOpenResults: () => void; readonly focusLogin?: boolean; readonly onFocusLogin?: () => void; readonly onExitFocus?: () => void }) {
   const runtime = state.runtime as BoardState['runtime'] & Record<string, unknown>
   const task = isRecord(runtime.task) ? runtime.task : (isRecord(runtime.job) ? runtime.job : {})
   const browser = runtime.browser
+  const executionMode = stringValue(runtime.executionMode) ?? 'PREVIEW_READONLY'
+  const bridge = isRecord(runtime.browserBridge) ? runtime.browserBridge : {}
+  const bridgeMode = executionMode === 'BROWSER_BRIDGE'
+  const bridgeAuthenticated = stringValue(bridge.status) === 'AUTHENTICATED'
   const account = buildAccountView(runtime.account, browser)
   const counts = isRecord(runtime.counts) ? runtime.counts : task
   const total = numberValue(counts.target ?? counts.total)
@@ -39,7 +49,6 @@ export function CollectionWorkspace({ state, onOpenResults, focusLogin = false, 
   const statusLabel = STATUS_LABELS[status] ?? status
   const phaseLabel = PHASE_LABELS[stringValue(runtime.phase ?? task.phase) ?? ''] ?? '等待开始'
   const operator = stringValue(runtime.currentOperatorLabel) ?? '等待下一步'
-  const executionMode = stringValue(runtime.executionMode) ?? 'PREVIEW_READONLY'
   const controlled = executionMode === 'ELECTRON_CONTROLLED' && collectorApi() !== null
   const availability = isRecord(runtime.controlAvailability) ? runtime.controlAvailability : {}
   const currentTaskId = stringValue(runtime.taskId ?? task.taskId)
@@ -50,6 +59,8 @@ export function CollectionWorkspace({ state, onOpenResults, focusLogin = false, 
   const controls = useMemo(() => ({ start: controlled && availability.startTask !== false && status === 'IDLE' && keyword.trim().length > 0, pause: controlled && availability.pauseAndTakeOver !== false && status === 'RUNNING' && currentTaskId !== null, rerun: controlled && availability.rerunCurrent !== false && status === 'PAUSED' && currentTaskId !== null, end: controlled && availability.endTask !== false && status === 'RUNNING' && currentTaskId !== null }), [availability, controlled, currentTaskId, keyword, status])
   async function submit(event: FormEvent) { event.preventDefault(); if (!controls.start || !api) return; setPending(true); try { await api.startTask({ requestNonce: `renderer-${Date.now()}-${Math.random().toString(36).slice(2)}`, search: { keyword: keyword.trim(), title: title.trim(), location: location.trim() }, scope: [...scope].sort(), targetCount: Number(targetCount), activityLimit: Number(activityLimit) }) } finally { setPending(false) } }
   async function command(kind: 'pauseAndTakeOver' | 'rerunCurrent' | 'endTask') { if (!api || !currentTaskId || pending) return; if (kind === 'endTask' && typeof window.confirm === 'function' && !window.confirm('确认结束当前采集任务？已保存的联系人会保留。')) return; setPending(true); try { await api[kind]({ taskId: currentTaskId, expectedEpoch: epoch }) } finally { setPending(false) } }
+
+  if (bridgeMode && !bridgeAuthenticated) return <BrowserLoginWorkspace bridge={bridge} />
 
   return <>
     <aside className="guided-panel" aria-label="采集任务面板">
@@ -63,8 +74,40 @@ export function CollectionWorkspace({ state, onOpenResults, focusLogin = false, 
         <section className="collection-card recent-card" aria-labelledby="recent-title"><div className="collection-card-heading"><Activity size={15} /><span>本次任务</span></div><h2 id="recent-title">最近结果</h2><div className="recent-results" aria-live="polite">{recent.length === 0 ? <p className="empty-state">完成采集后，结果会显示在这里。</p> : recent.slice(0, 8).map((result) => <article className="result-row" key={result.recordId}><div><strong>{result.name}</strong><span>{result.company}</span></div><span className="result-status">{result.status}</span></article>)}</div></section>
       </div>
     </aside>
-    <section className="workspace" aria-label="LinkedIn 可见浏览器"><div className={`automation-bar ${needsHuman ? 'needs-human' : ''}`} role="status" aria-live="polite"><span className={`auto-pulse ${needsHuman ? 'paused' : 'waiting'}`} />{focusLogin ? <><span>请在右侧完成登录或验证</span><small className="focus-operator">{operator}</small></> : <span>{needsHuman ? '需要人工处理' : statusLabel} · {operator}</span>}<div className="auto-progress"><div className="auto-progress-track"><i style={{ width: `${progress.percent}%` }} /></div><small>{progress.processed}/{total} 位</small></div></div><div className="workspace-body"><div className="browser-native-slot" aria-label="可见 LinkedIn 浏览器" /></div><footer className="result-tray"><span>采集结果</span><strong>{recent.length}</strong><small>位候选联系人</small><button type="button" aria-label="采集结果" onClick={onOpenResults}>查看采集结果</button></footer></section>
+    <section className="workspace" aria-label="LinkedIn 可见浏览器"><div className={`automation-bar ${needsHuman ? 'needs-human' : ''}`} role="status" aria-live="polite"><span className={`auto-pulse ${needsHuman ? 'paused' : 'waiting'}`} />{focusLogin ? <><span>请在右侧完成登录或验证</span><small className="focus-operator">{operator}</small></> : <span>{needsHuman ? '需要人工处理' : statusLabel} · {operator}</span>}<div className="auto-progress"><div className="auto-progress-track"><i style={{ width: `${progress.percent}%` }} /></div><small>{progress.processed}/{total} 位</small></div></div><div className="workspace-body">{bridgeMode ? <ExternalBrowserStage bridge={bridge} /> : <div className="browser-native-slot" aria-label="可见 LinkedIn 浏览器" />}</div><footer className="result-tray"><span>采集结果</span><strong>{recent.length}</strong><small>位候选联系人</small><button type="button" aria-label="采集结果" onClick={onOpenResults}>查看采集结果</button></footer></section>
   </>
+}
+
+function BrowserLoginWorkspace({ bridge }: { readonly bridge: Record<string, unknown> }) {
+  const api = browserBridgeApi()
+  const [pending, setPending] = useState(false)
+  const status = stringValue(bridge.status) ?? 'UNPAIRED'
+  const statusLabel = bridgeStatusLabel(status)
+  const begin = async () => { if (!api || pending) return; setPending(true); try { await api.beginLogin() } finally { setPending(false) } }
+  const focus = async () => { if (!api || pending) return; setPending(true); try { await api.focusBrowser() } finally { setPending(false) } }
+  return <>
+    <aside className="guided-panel" aria-label="采集任务面板">
+      <header className="panel-header collection-header"><div><span className="eyebrow">领英 · 系统浏览器</span><h1>领英采集工作台</h1></div><span className="collection-status">{statusLabel}</span></header>
+      <div className="collection-panel-body login-assistant-body"><section className="collection-card task-card login-assistant-card" aria-labelledby="browser-login-title">
+        <div className="collection-card-heading"><MonitorUp size={16} /><span>登录助手</span></div><h2 id="browser-login-title">连接系统浏览器</h2>
+        <p>在 Microsoft Edge 中使用现有 Google、Passkey 或 LinkedIn 登录。密码、Cookie 和验证码不会传给 Aivoya。</p>
+        <ol className="login-steps"><li>安装并启用 Aivoya Edge 扩展</li><li>在 Edge 中人工完成 LinkedIn 登录</li><li>登录成功后自动恢复采集面板</li></ol>
+        <button type="button" className="start-collection-button" onClick={() => void begin()} disabled={!api || pending}>{status === 'UNPAIRED' ? '在 Edge 登录 LinkedIn' : '重新打开 Edge'}</button>
+        <button type="button" className="secondary-browser-button" onClick={() => void focus()} disabled={!api || pending}>聚焦 Edge</button>
+        {!api && <p className="readonly-note">仅签名桌面应用可发起浏览器配对。</p>}
+      </section></div>
+    </aside>
+    <section className="workspace" aria-label="系统浏览器运行区"><div className="automation-bar" role="status" aria-live="polite"><span className="auto-pulse waiting" /><span>{statusLabel}</span></div><div className="workspace-body"><div className="external-browser-stage"><MonitorUp size={38} /><h2>LinkedIn 已在 Edge 中打开</h2><p>登录和安全验证全部在系统浏览器中完成。</p><button type="button" onClick={() => void focus()} disabled={!api || pending}><ExternalLink size={15} />打开或聚焦 Edge</button></div></div></section>
+  </>
+}
+
+function ExternalBrowserStage({ bridge }: { readonly bridge: Record<string, unknown> }) {
+  const api = browserBridgeApi()
+  return <div className="external-browser-stage"><MonitorUp size={38} /><h2>系统浏览器已连接</h2><p>{stringValue(bridge.profileUrl) ?? '已验证 LinkedIn 登录状态'}</p><button type="button" onClick={() => void api?.focusBrowser()} disabled={!api}><ExternalLink size={15} />聚焦当前 LinkedIn</button></div>
+}
+
+function bridgeStatusLabel(status: string): string {
+  return ({ UNPAIRED: '尚未连接', PAIRING: '正在配对', WAITING_FOR_LOGIN: '等待你登录', SECURITY_CHECK: '等待你完成安全验证', UNKNOWN: '页面状态待确认' } as Record<string, string>)[status] ?? '等待连接'
 }
 
 function stringValue(value: unknown): string | null { return typeof value === 'string' && value.trim() !== '' ? value : null }

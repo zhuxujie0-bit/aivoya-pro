@@ -8,6 +8,11 @@ afterPack: tools/linkedin-local-board/after-pack.mjs
 directories:
   output: release
 files:
+  - system-browser-desktop.mjs
+  - browser-bridge-server.mjs
+  - browser-bridge-ipc.mjs
+  - edge-launcher.mjs
+  - edge-extension/**
   - desktop.mjs
   - desktop-layout.mjs
   - desktop-menu.mjs

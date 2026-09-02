@@ -6,6 +6,10 @@ const channels = Object.freeze({
   rerunCurrent: 'aivoya:linkedin-collector:rerun-current',
   endTask: 'aivoya:linkedin-collector:end-task',
 });
+const browserBridgeChannels = Object.freeze({
+  beginLogin: 'aivoya:linkedin-browser-bridge:begin-login',
+  focusBrowser: 'aivoya:linkedin-browser-bridge:focus-browser',
+});
 const scopes = new Set(['PERSON_BASIC', 'ABOUT', 'EXPERIENCE', 'EDUCATION', 'SKILLS', 'CONTACTS', 'ACTIVITIES', 'COMPANY_OVERVIEW']);
 const NONCE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
@@ -45,4 +49,9 @@ contextBridge.exposeInMainWorld('aivoyaLinkedInCollector', Object.freeze({
   pauseAndTakeOver(input) { return ipcRenderer.invoke(channels.pauseAndTakeOver, validateCommand(input)); },
   rerunCurrent(input) { return ipcRenderer.invoke(channels.rerunCurrent, validateCommand(input)); },
   endTask(input) { return ipcRenderer.invoke(channels.endTask, validateCommand(input)); },
+}));
+
+contextBridge.exposeInMainWorld('aivoyaLinkedInBrowserBridge', Object.freeze({
+  beginLogin() { return ipcRenderer.invoke(browserBridgeChannels.beginLogin); },
+  focusBrowser() { return ipcRenderer.invoke(browserBridgeChannels.focusBrowser); },
 }));

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "main": "desktop.mjs",
+  "main": "system-browser-desktop.mjs",
   "description": "Aivoya LinkedIn 个人本地采集监控台",
   "scripts": {
     "build:renderer": "vite build",
