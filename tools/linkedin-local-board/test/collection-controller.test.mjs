@@ -126,7 +126,7 @@ test('rerunCurrent increments epoch and starts with session, page, then standard
   await waitForCall(driver, 'profile.enter-standard@1');
   assert.deepEqual(driver.calls.slice(0, 3), ['assertSession', 'snapshot', 'profile.enter-standard@1']);
   driver.release();
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await controller.pauseForShutdown();
 });
 
 test('natural minimal queue ends PAUSED/HUMAN with an explicit continuation step', async (t) => {

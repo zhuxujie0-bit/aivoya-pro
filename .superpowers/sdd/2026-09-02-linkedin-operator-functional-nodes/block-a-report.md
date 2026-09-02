@@ -29,3 +29,19 @@
 
 - 当前自动测试没有替代发布前真实 Electron 像素/登录会话检查；该项属于大功能块 D。
 - runtime projection 在启动阶段的 browser/account 通过 desktop observer 合并，若桌面进程异常退出，重启后仍不自动运行，需用户显式重跑。
+
+## Fix Round 1
+
+- `9a22c1070cd3481980eb2c4a8dcc98a0d710efbc`：逐联系人 commit 后强制 restore-results + wait-stable；所有导航后补 wait-stable；read operator evidence 写入 `evidence/*.json`（0600）并由 `currentEvidence` 重建；epoch signal 接通并 abort fail-closed；启动时 RUNNING task 原子暂停为 HUMAN；current draft 与上一条已提交 record 分离；experience 仅从匹配 role 提取 canonical companyUrl。
+- `b8836ee0968db95231cbaf1a98e147321832f7b2`：新增登录/验证专注视图；LinkedIn native slot 在 y=42 仍占满剩余窗口；WebAuthn Touch ID 配置固定 app keychain group；zero/multiple account 均安全取消（唯一 account 才选择）；Google/Apple/LinkedIn popup 精确 allowlist、同 session、nested depth 上限；登录容器无自动点击、输入或凭据 API。
+- UI 仅读取 `currentOperatorLabel`，安全下一步显示中文；结束任务增加二次确认；signed-out 页面与 stale account 防线保持。
+
+Fix Round 1 verification：Node 全量 300/300、renderer 18/18、focused workflow/evidence/recovery/login suites GREEN；typecheck/build、desktop/server node check 与 `git diff --check` GREEN。未操作真实登录/MFA/验证码，未启动真实采集。
+
+## Fix Round 1 follow-up
+
+- `9a22c1070cd3481980eb2c4a8dcc98a0d710efbc`：连续任务在第二位前强制恢复搜索上下文并等待稳定；证据对象及 operator event refs 写入正式 0600 文件并可回读；epoch abort、重启暂停、当前联系人草稿隔离和 current-role companyUrl 已收口。
+- `b8836ee0968db95231cbaf1a98e147321832f7b2`：增加登录/验证专注视图、精确 Apple/Google/LinkedIn popup 域名与 nested depth/session 约束、应用级 Touch ID WebAuthn 配置；容器无自动点击/输入/MFA/凭据调用。
+- `068384e18113903cf3e68163ea9ffc391374598a`、`ce5e1efc02e5a4f0fac96a63ca4d2b7a0a2af02e`：signed-out stale-account 防线与安全 QA 测试。
+
+Round 1 follow-up verification：Node 全量 `300/300`，renderer `18/18`，typecheck/build、desktop/server node check、`git diff --check` 全绿；期间无真实登录或采集动作。剩余官方平台限制：Electron 容器无法强制 Google/Apple/LinkedIn 页面提供 TOTP 或改变“Try another way”行为；用户必须使用页面实际提供的登录/验证方式。
