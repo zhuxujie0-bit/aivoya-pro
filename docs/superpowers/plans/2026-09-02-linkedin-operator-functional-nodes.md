@@ -24,7 +24,7 @@
 
 ---
 
-### 节点 1：搜索发现算子收口（当前 partial）
+### Task 1: 节点 1 — 搜索发现算子收口（当前 partial）
 
 **目标：** 在一次功能节点内收口 `page/session/search/results/navigation/events` 全部边界，让页面快照、会话门、搜索提交、候选发现、翻页、恢复和 native driver 的事件/超时/取消语义一致；当前未提交 partial 只能作为待审查输入，不能直接视为完成。
 
@@ -51,7 +51,7 @@ git diff --check
 
 **commit 建议：** review 后 `fix(linkedin-board): close native operator boundaries`，再 push；未通过 review/commit/push 不得进入节点 2。
 
-### 节点 2：人员资料算子
+### Task 2: 节点 2 — 人员资料算子
 
 **目标：** 实现从规范主页进入并校验身份，读取顶部资料及 `about | experience | education | skills`，为姓名、标题、地区、关注者/联系人、当前任职、多值经历、教育和技能生成逐字段证据。
 
@@ -70,7 +70,7 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operator-registry
 
 **commit 建议：** `feat(linkedin-board): add evidence backed profile operators`，review、commit、push 后进入节点 3。
 
-### 节点 3：联系方式与动态算子
+### Task 3: 节点 3 — 联系方式与动态算子
 
 **目标：** 在同一资料会话中实现只读联系方式视图和任务限额内动态读取；明确可见的邮箱、电话、网站和动态观察逐字段保存，未公开、未加载、歧义和阻断不被压成空字符串。
 
@@ -89,7 +89,7 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/native-page-drive
 
 **commit 建议：** `feat(linkedin-board): add readonly contact and activity operators`，review、commit、push 后进入节点 4。
 
-### 节点 4：公司资料算子
+### Task 4: 节点 4 — 公司资料算子
 
 **目标：** 仅从明确的当前任职证据进入匹配公司页，读取公司名称、LinkedIn URL、行业、规模、总部、官网、简介和关注者数量，并为每个字段保存证据。
 
@@ -108,7 +108,7 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/native-page-drive
 
 **commit 建议：** `feat(linkedin-board): add readonly company operator`，review、commit、push 后进入节点 5。
 
-### 节点 5：连续任务编排
+### Task 5: 节点 5 — 连续任务编排
 
 **目标：** 将搜索、候选持久化、逐人资料/公司/动态采集、逐人 commit、推进、暂停接管、规范主页重跑和崩溃恢复串成一个确定性 workflow；任务达到目标、结果耗尽、取消或阻断时形成明确终态。
 
@@ -127,7 +127,7 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/operator-registry
 
 **commit 建议：** `feat(linkedin-board): run continuous readonly collection workflow`，review、commit、push 后进入节点 6。
 
-### 节点 6：采集工作台 UI 与 runtime projection
+### Task 6: 节点 6 — 采集工作台 UI 与 runtime projection
 
 **目标：** 把 renderer 从旧“等待 AI 任务”改为用户可发起的采集工作台：输入条件、一次开始、当前联系人、中文当前算子、字段证据、暂停并接管、规范主页重跑、结束任务；runtime projection 从事件/记录恢复并在 localhost 无 preload 时禁用控制。
 
@@ -148,7 +148,7 @@ scripts/use-node24 node --test tools/linkedin-local-board/test/runtime-projectio
 
 **commit 建议：** `feat(linkedin-board): add user triggered collector workspace`，review、commit、push 后进入节点 7。
 
-### 节点 7：结果列表投影与导入预览
+### Task 7: 节点 7 — 结果列表投影与导入预览
 
 **目标：** 将 v2 legacy 与 v3 本地观察统一投影为既有“领英获客”列表，并提供可审阅的字段/证据/警告预览；正式导入或 canonical 提交在专用适配器完成前保持禁用。
 
@@ -167,7 +167,7 @@ scripts/use-node24 npm run test:renderer --workspace @aivoya/linkedin-collector
 
 **commit 建议：** `feat(linkedin-board): project local observations to results`，review、commit、push 后进入节点 8。
 
-### 节点 8：Electron lifecycle、package、install 与 upgrade
+### Task 8: 节点 8 — Electron lifecycle、package、install 与 upgrade
 
 **目标：** 完成 graceful close、任务暂停持久化、重启不自动控制、单实例、动态可信 origin，以及可签名 Electron 构建、安装、备份迁移和升级兼容，确保登录 session、tasks、records、events、avatars 不丢失。
 
@@ -188,7 +188,7 @@ scripts/use-node24 npm run build:linkedin-board:mac
 
 **commit 建议：** `build(linkedin-board): package recoverable signed collector`，review、commit、push 后进入节点 9。
 
-### 节点 9：全量 fixture 行为、安装、视觉 QA 与最终审查
+### Task 9: 节点 9 — 全量 fixture 行为、安装、视觉 QA 与最终审查
 
 **目标：** 用非生产 fixture、全量自动测试、安装验证和同尺寸视觉证据完成最终审查；记录源码 SHA、包版本、行为结果、安装回滚路径和残余风险，不替用户启动真实批量任务。
 
