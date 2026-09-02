@@ -2,25 +2,13 @@
 
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import { ProductEvidencePanel } from './ProductEvidencePanel'
 import { productEvidenceFromJob } from './product-evidence'
 import type { ProductEvidenceViewModel } from './product-evidence'
 
 afterEach(cleanup)
-
-/** jsdom 不做排版，给每条证据一个固定高度，才能验证按容器高度的整条裁剪。 */
-const ITEM_HEIGHT = 100
-
-beforeAll(() => {
-  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
-    configurable: true,
-    get(this: HTMLElement) {
-      return this.hasAttribute('data-evidence-item') ? ITEM_HEIGHT : 0
-    },
-  })
-})
 
 const source = {
   fileName: '产品参数手册.pdf',
@@ -210,7 +198,7 @@ describe('ProductEvidencePanel', () => {
     expect(screen.getByText('来源文件：混合资料.pdf · 共 3 条内容 · 文本 1 · 图片文字 1 · 图片内容 1')).toBeTruthy()
   })
 
-  it('never surfaces review prompts, internal codes, provider names or Office media paths', () => {
+  it('never surfaces review prompts, internal codes, provider names or Office media paths', async () => {
     const model: ProductEvidenceViewModel = {
       ...evidence('NEEDS_REVIEW'),
       blocks: [
@@ -221,15 +209,31 @@ describe('ProductEvidencePanel', () => {
           source: { fileName: '长文档.docx', archiveEntry: 'word/media/image2.png' },
           qualityFlags: ['PARTIAL_EXTRACTION', 'VISION_MACHINE_EXTRACTED'],
         },
+        {
+          id: 'vision-2',
+          evidenceType: 'VISION',
+          machineObservation: { state: 'KNOWN', text: '可见白色背景。' },
+          source: { fileName: '长文档.docx', archiveEntry: 'word/media/image3.png' },
+          qualityFlags: [],
+        },
+        {
+          id: 'vision-3',
+          evidenceType: 'VISION',
+          machineObservation: { state: 'KNOWN', text: '可见产品侧面。' },
+          source: { fileName: '长文档.docx', archiveEntry: 'word/media/image4.png' },
+          qualityFlags: [],
+        },
       ],
     }
 
     const { container } = render(<ProductEvidencePanel evidence={model} />)
 
     expect(container.textContent).not.toMatch(/人工|复核|核验|PARTIAL_EXTRACTION|NEEDS_REVIEW|VISION_MACHINE_EXTRACTED|imgLayer|a14|wdp|locator|word\/media/u)
-    expect(screen.getByText('图片内容')).toBeTruthy()
+    expect(screen.getAllByText('图片内容')).toHaveLength(2)
     expect(screen.getByText('内容可能不完整')).toBeTruthy()
-    expect(screen.getByText(/文档内图片/)).toBeTruthy()
+
+    await userEvent.click(screen.getByRole('button', { name: '查看全部 3 条' }))
+    expect(screen.getAllByText(/文档内图片/)).toHaveLength(3)
   })
 
   it('shows unreadable items when the backend lists them, and nothing at all when it does not', () => {
@@ -244,30 +248,45 @@ describe('ProductEvidencePanel', () => {
     expect(container.textContent).not.toMatch(/未能读取|未解析|失败/u)
   })
 
-  it('renders whole evidence items only, hiding overflow behind a +N control', async () => {
+  it('shows at most two evidence items per type in the overview and all items after expanding', async () => {
     const model: ProductEvidenceViewModel = {
       outcome: 'COMPLETE',
       fileName: '长文档.docx',
       unreadableItems: [],
-      blocks: Array.from({ length: 6 }, (_, index) => ({
-        id: `text-${index}`,
-        evidenceType: 'TEXT' as const,
-        originalText: `第 ${index + 1} 条内容`,
-        source: { fileName: '长文档.docx', paragraphNumber: index + 1 },
-        qualityFlags: [],
-      })),
+      blocks: [
+        ...Array.from({ length: 3 }, (_, index) => ({
+          id: `text-${index}`,
+          evidenceType: 'TEXT' as const,
+          originalText: `文本第 ${index + 1} 条`,
+          source: { fileName: '长文档.docx', pageNumber: index + 1 },
+          qualityFlags: [],
+        })),
+        ...Array.from({ length: 3 }, (_, index) => ({
+          id: `vision-${index}`,
+          evidenceType: 'VISION' as const,
+          machineObservation: { state: 'KNOWN' as const, text: `图片第 ${index + 1} 条` },
+          source: { fileName: '长文档.docx', pageNumber: index + 4 },
+          qualityFlags: [],
+        })),
+      ],
     }
 
-    // 可用高度 336px：100 + 12 + 100 + 12 + 100 = 324 放得下 3 条，第 4 条会超出。
-    render(<ProductEvidencePanel evidence={model} maxContentHeight={336} />)
+    render(<ProductEvidencePanel evidence={model} />)
 
-    const items = [...document.querySelectorAll<HTMLLIElement>('[data-evidence-item]')]
-    expect(items).toHaveLength(6)
-    expect(items.filter((item) => item.style.display !== 'none')).toHaveLength(3)
-    expect(screen.getByText('第 3 条内容')).toBeTruthy()
+    const overviewItems = [...document.querySelectorAll<HTMLLIElement>('[data-evidence-item]')]
+    expect(overviewItems).toHaveLength(4)
+    expect(screen.getByText('文本第 1 条')).toBeTruthy()
+    expect(screen.getByText('文本第 2 条')).toBeTruthy()
+    expect(screen.queryByText('文本第 3 条')).toBeNull()
+    expect(screen.getByText('图片第 1 条')).toBeTruthy()
+    expect(screen.getByText('图片第 2 条')).toBeTruthy()
+    expect(screen.queryByText('图片第 3 条')).toBeNull()
+    expect(screen.getByRole('button', { name: '查看全部 6 条' })).toBeTruthy()
 
-    await userEvent.click(screen.getByRole('button', { name: '+3' }))
-    expect(items.every((item) => item.style.display !== 'none')).toBe(true)
+    await userEvent.click(screen.getByRole('button', { name: '查看全部 6 条' }))
+    expect(document.querySelectorAll('[data-evidence-item]')).toHaveLength(6)
+    expect(screen.getByText('文本第 3 条')).toBeTruthy()
+    expect(screen.getByText('图片第 3 条')).toBeTruthy()
     expect(screen.getByRole('button', { name: '收起' })).toBeTruthy()
   })
 
