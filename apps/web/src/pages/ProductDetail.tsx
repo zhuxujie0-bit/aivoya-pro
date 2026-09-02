@@ -404,7 +404,7 @@ function CanonicalProductDetail({
   const [removeTarget, setRemoveTarget] = useState<ProductFileView | null>(null)
   const [removing, setRemoving] = useState(false)
   const refreshSequence = useRef(0)
-  const parsedCount = files.filter(({ status }) => status === 'PARSED').length
+  const parsedCount = files.filter((file) => file.status === 'PARSED' || hasSucceededParseJob(file, parseJobs)).length
   const refreshKnowledge = useCallback(async () => {
     onKnowledgeLoadingChange(true)
     try {
@@ -530,7 +530,7 @@ function CanonicalProductDetail({
               </span>
               <span className="flex items-center gap-2">
                 <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{productFileStatusLabel(file, parseJobs)}</span>
-                {parseJobsReady && file.status === 'READY' && !isParseActive(file, parseJobs) && (
+                {parseJobsReady && file.status === 'READY' && !isParseActive(file, parseJobs) && !hasSucceededParseJob(file, parseJobs) && (
                   <Button size="sm" variant="outline" onClick={() => void startParse(file)}>开始解析</Button>
                 )}
                 {parseProgress(file, parseJobs) !== undefined && (
@@ -591,14 +591,19 @@ function CanonicalProductDetail({
   )
 }
 
+function hasSucceededParseJob(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): boolean {
+  return parseJobs.some(({ productFileId, status }) => productFileId === file.id && status === 'SUCCEEDED')
+}
+
 function productFileStatusLabel(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): string {
   if (file.status === 'PARSED') return '已解析'
   if (file.status === 'FAILED') return '解析失败'
+  if (hasSucceededParseJob(file, parseJobs)) return '已解析'
   const job = parseJobs.find(({ productFileId }) => productFileId === file.id)
   if (job?.status === 'DEAD' || job?.status === 'CANCELLED' || job?.status === 'BLOCKED') return '解析失败'
   if (job?.status === 'ACCEPTED') return '排队中'
   if (job?.status === 'QUEUED') return '已入队'
-  if (job?.status === 'RUNNING' || job?.status === 'SUCCEEDED' || file.status === 'PROCESSING') return '解析中'
+  if (job?.status === 'RUNNING' || file.status === 'PROCESSING') return '解析中'
   return '待解析'
 }
 
@@ -608,6 +613,7 @@ function isParseActive(file: ProductFileView, parseJobs: readonly ProductParseJo
 }
 
 function parseProgress(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): number | undefined {
+  if (hasSucceededParseJob(file, parseJobs)) return undefined
   const job = parseJobs.find(({ productFileId }) => productFileId === file.id)
   if (!job || job.status === 'DEAD' || job.status === 'CANCELLED' || job.status === 'BLOCKED') return undefined
   if (file.status === 'PARSED') return undefined
