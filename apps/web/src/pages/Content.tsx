@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Archive, ChevronDown, FolderInput, FolderPlus, Pencil, SearchX, Sparkles, X } from 'lucide-react'
+import { Archive, ChevronDown, FolderInput, FolderPlus, Pencil, SearchX, Sparkles, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
@@ -257,6 +257,17 @@ export default function Content() {
       void loadAssets()
     }).catch((error: unknown) => toast.error('恢复失败', { description: assetErrorMessage(error, '恢复') }))
   }, [assetClient, loadAssets])
+
+  const deleteAsset = useCallback((asset: ContentAsset) => {
+    if (asset.assetVersion === undefined) return
+    if (!window.confirm(`确定删除「${asset.title}」吗？删除后资产将移入已归档。`)) return
+    void assetClient.deleteAsset(asset.id, asset.assetVersion, crypto.randomUUID()).then(() => {
+      setAssets((previous) => previous.filter(({ id }) => id !== asset.id))
+      setSelectedIds((previous) => previous.filter((id) => id !== asset.id))
+      if (preview?.id === asset.id) setPreview(null)
+      toast.success(`已删除「${asset.title}」`)
+    }).catch((error: unknown) => toast.error('删除失败', { description: assetErrorMessage(error, '归档') }))
+  }, [assetClient, preview])
 
   /** 批量归档(真实):移出主列表,4 秒内可撤销恢复 */
   const archiveSelected = useCallback(() => {
@@ -610,15 +621,25 @@ export default function Content() {
         {filtered.length > 0 ? (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {filtered.map((a, i) => (
-              <AssetCard
-                key={a.id}
-                asset={a}
-                index={i}
-                selected={selectedIds.includes(a.id)}
-                onToggleSelect={toggleSelect}
-                onPreview={setPreview}
-                onArchive={archiveAsset}
-              />
+              <div key={a.id} className="group/delete relative">
+                <AssetCard
+                  asset={a}
+                  index={i}
+                  selected={selectedIds.includes(a.id)}
+                  onToggleSelect={toggleSelect}
+                  onPreview={setPreview}
+                  onArchive={archiveAsset}
+                />
+                <button
+                  type="button"
+                  aria-label={`删除「${a.title}」`}
+                  title="删除"
+                  onClick={(event) => { event.stopPropagation(); deleteAsset(a) }}
+                  className="absolute right-2 top-2 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-white/95 text-sand-500 opacity-0 shadow-card transition-colors hover:bg-danger/10 hover:text-danger focus:opacity-100 group-hover/delete:opacity-100"
+                >
+                  <Trash2 size={14} />
+                </button>
+              </div>
             ))}
           </div>
         ) : !assetsLoaded && !assetsError ? (

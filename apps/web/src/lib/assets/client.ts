@@ -59,6 +59,13 @@ export interface AssetClient {
   ): Promise<z.output<typeof assetVersionPageSchema>>
   /** 经过服务端鉴权后签发的短时限下载地址（600 秒）；浏览器不直接拼接对象存储原始 URL。 */
   getAssetDownload(assetId: string, signal?: AbortSignal): Promise<SignedAssetDownload>
+  /** DELETE /api/v1/assets/:id：将资产软删除（归档）。 */
+  deleteAsset(
+    assetId: string,
+    version: number,
+    idempotencyKey: string,
+    signal?: AbortSignal,
+  ): Promise<AssetView>
   /** DELETE /api/v1/assets/:id：归档。 */
   archiveAsset(
     assetId: string,
@@ -108,6 +115,23 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}
 export function createAssetClient(options: AssetClientOptions = {}): AssetClient {
   const fetchImpl = options.fetchImpl ?? fetch
   const baseUrl = normalizeApiBaseUrl(options.apiBaseUrl ?? import.meta.env.VITE_API_BASE_URL) || '/api/v1'
+  const deleteAsset = (assetId: string, version: number, idempotencyKey: string, signal?: AbortSignal) => {
+    if (!uuidPattern.test(assetId)) return Promise.reject(new AssetClientError('ASSET_ID_INVALID'))
+    const key = idempotencyKey.trim()
+    if (!key) return Promise.reject(new AssetClientError('IDEMPOTENCY_KEY_REQUIRED'))
+    return requestJson(
+      fetchImpl,
+      `${baseUrl}/assets/${encodeURIComponent(assetId)}`,
+      {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: jsonHeaders(key),
+        body: JSON.stringify({ version }),
+        signal,
+      },
+      assetViewSchema.parse,
+    )
+  }
 
   return {
     listAssets(query = {}, signal) {
@@ -161,22 +185,10 @@ export function createAssetClient(options: AssetClientOptions = {}): AssetClient
       )
     },
 
+    deleteAsset,
+
     archiveAsset(assetId, version, idempotencyKey, signal) {
-      if (!uuidPattern.test(assetId)) return Promise.reject(new AssetClientError('ASSET_ID_INVALID'))
-      const key = idempotencyKey.trim()
-      if (!key) return Promise.reject(new AssetClientError('IDEMPOTENCY_KEY_REQUIRED'))
-      return requestJson(
-        fetchImpl,
-        `${baseUrl}/assets/${encodeURIComponent(assetId)}`,
-        {
-          method: 'DELETE',
-          credentials: 'include',
-          headers: jsonHeaders(key),
-          body: JSON.stringify({ version }),
-          signal,
-        },
-        assetViewSchema.parse,
-      )
+      return deleteAsset(assetId, version, idempotencyKey, signal)
     },
 
     restoreAsset(assetId, version, idempotencyKey, signal) {

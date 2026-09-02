@@ -202,11 +202,11 @@ describe('Content canonical asset library', () => {
     expect(screen.getAllByRole('button').filter((button) => ['全部', '海报', '手册', '视频'].some((label) => button.textContent?.startsWith(label))).map((button) => button.textContent?.replace(/\d+$/u, '')))
       .toEqual(expect.arrayContaining(['全部', '海报', '手册', '视频']))
 
-    fireEvent.click(screen.getByRole('button', { name: /手册/u }))
+    fireEvent.click(screen.getByRole('button', { name: /^手册\d+$/u }))
     expect(screen.getByText('手册资产')).toBeTruthy()
     expect(screen.queryByText('海报资产')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: /视频/u }))
+    fireEvent.click(screen.getByRole('button', { name: /^视频\d+$/u }))
     expect(screen.getByText('工厂视频')).toBeTruthy()
     expect(screen.getByText('数字人视频')).toBeTruthy()
   })
@@ -240,6 +240,36 @@ describe('Content canonical asset library', () => {
       expect.objectContaining({ path: expect.stringContaining('status=ARCHIVED'), method: 'GET' }),
       expect.objectContaining({ path: `/api/v1/assets/${assetIds.poster}/restore`, method: 'POST', body: { version: 2 } }),
     ]))
+  })
+
+  it('confirms and deletes an asset from the visible list through the canonical API', async () => {
+    const api = createCanonicalFetch()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await renderContent(api.fetchImpl)
+
+    fireEvent.click(screen.getByRole('button', { name: '删除「海报资产」' }))
+
+    await waitFor(() => expect(screen.queryByText('海报资产')).toBeNull())
+    expect(confirm).toHaveBeenCalledWith('确定删除「海报资产」吗？删除后资产将移入已归档。')
+    expect(api.calls).toContainEqual(expect.objectContaining({
+      path: `/api/v1/assets/${assetIds.poster}`, method: 'DELETE', body: { version: 1 },
+    }))
+    expect(toast.success).toHaveBeenCalledWith('已删除「海报资产」')
+    confirm.mockRestore()
+  })
+
+  it('keeps an asset when deletion confirmation is cancelled', async () => {
+    const api = createCanonicalFetch()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await renderContent(api.fetchImpl)
+
+    fireEvent.click(screen.getByRole('button', { name: '删除「海报资产」' }))
+
+    expect(screen.getByText('海报资产')).toBeTruthy()
+    expect(api.calls).not.toContainEqual(expect.objectContaining({
+      path: `/api/v1/assets/${assetIds.poster}`, method: 'DELETE',
+    }))
+    confirm.mockRestore()
   })
 
   it('creates and renames a canonical folder with returned optimistic versions', async () => {

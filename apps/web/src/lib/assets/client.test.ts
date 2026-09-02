@@ -72,7 +72,7 @@ describe('canonical content asset library client', () => {
     })
     const client = createAssetClient({ apiBaseUrl, fetchImpl })
 
-    const archived = await client.archiveAsset(assetId, 1, 'archive-attempt-1')
+    const archived = await client.deleteAsset(assetId, 1, 'archive-attempt-1')
     expect(archived).toMatchObject({ status: 'ARCHIVED' })
     expect(requests[0]!.init.method).toBe('DELETE')
     expect(new Headers(requests[0]!.init.headers).get('Idempotency-Key')).toBe('archive-attempt-1')
@@ -81,6 +81,17 @@ describe('canonical content asset library client', () => {
     await expect(client.archiveAsset(assetId, 999, 'stale-attempt')).rejects.toEqual(
       expect.objectContaining({ code: 'ASSET_VERSION_CONFLICT', status: 409 }),
     )
+  })
+
+  it('keeps archiveAsset as a compatibility alias for deleteAsset', async () => {
+    const fetchImpl = vi.fn(async () => json(asset(assetId, 'ARCHIVED')))
+    const client = createAssetClient({ apiBaseUrl, fetchImpl })
+
+    await client.archiveAsset(assetId, 1, 'archive-alias')
+
+    expect(fetchImpl).toHaveBeenCalledWith(`${apiBaseUrl}/assets/${assetId}`, expect.objectContaining({
+      method: 'DELETE', body: JSON.stringify({ version: 1 }),
+    }))
   })
 
   it('requires a non-empty idempotency key before issuing an archive request', async () => {
