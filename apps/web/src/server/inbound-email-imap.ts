@@ -2,6 +2,7 @@ import { ImapFlow, type ImapFlowOptions } from "imapflow"
 
 import type { RawInboundEmail } from "./inbound-email-message"
 import type { ImapTransport } from "./inbound-email-sync"
+import { validateEmailServerEndpoint, type EmailHostResolver } from "./email-service"
 
 interface ImapFetchMessage {
   uid: number
@@ -26,15 +27,20 @@ export type ImapClientFactory = (options: ImapFlowOptions) => ImapClientLike
 
 export function createImapTransport(options: {
   createClient?: ImapClientFactory
+  resolveHost?: EmailHostResolver
 } = {}): ImapTransport {
   const createClient = options.createClient ?? ((config) => new ImapFlow(config) as unknown as ImapClientLike)
   return {
     async connect(account, secret) {
       if (!account.imapHost || !account.imapPort) throw new Error("IMAP server is not configured")
+      const imapPort = account.imapPort
+      const endpoint = await validateEmailServerEndpoint(account.imapHost, imapPort, "imap", options.resolveHost)
       const client = createClient({
-        host: account.imapHost,
-        port: account.imapPort,
-        secure: account.security === "ssl" || account.imapPort === 993,
+        host: endpoint.host,
+        port: imapPort,
+        secure: imapPort === 993,
+        doSTARTTLS: imapPort === 143,
+        ...(endpoint.servername ? { tls: { servername: endpoint.servername } } : {}),
         auth: {
           user: account.username || account.email,
           pass: secret,

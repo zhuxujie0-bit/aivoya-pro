@@ -9,6 +9,7 @@ import createViteConfig, {
 describe("production Web Runtime startup", () => {
   beforeEach(() => {
     vi.stubEnv("DATABASE_URL", "postgresql://aivoya:aivoya@127.0.0.1:5432/aivoya")
+    vi.stubEnv("EMAIL_CREDENTIAL_KEY", "test-email-credential-key")
   })
   afterEach(() => vi.unstubAllEnvs())
 
@@ -28,6 +29,23 @@ describe("production Web Runtime startup", () => {
       isSsrBuild: false,
       isPreview: true,
     })).not.toThrow()
+  })
+
+  it("fails production startup when EMAIL_CREDENTIAL_KEY is absent", () => {
+    vi.stubEnv("EMAIL_CREDENTIAL_KEY", "")
+    const buildConfig = createViteConfig as unknown as (environment: {
+      command: "serve"
+      mode: string
+      isSsrBuild: boolean
+      isPreview: boolean
+    }) => unknown
+
+    expect(() => buildConfig({
+      command: "serve",
+      mode: "production",
+      isSsrBuild: false,
+      isPreview: true,
+    })).toThrow("EMAIL_CREDENTIAL_KEY must be configured in production")
   })
 
   it("accepts the production hostname when serving the preview runtime", () => {

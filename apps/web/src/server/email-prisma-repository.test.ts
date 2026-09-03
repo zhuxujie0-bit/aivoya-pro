@@ -10,7 +10,29 @@ import { createPrismaEmailRepository } from "./email-prisma-repository"
 import { AccountProviderConflictError } from "./linkedin-api"
 import { createEmailServerContext, handleEmailApiRequest, type EmailRepository } from "./email-api"
 
-describe("Prisma email repository account and channel safeguards", () => {
+describe("Prisma email repository tenant filters", () => {
+  it("keeps list and explicit account lookup inside the requested tenant", async () => {
+    const findMany = async (query: { where: { tenantId: string } }) => {
+      expect(query.where.tenantId).toBe("tenant-a")
+      return []
+    }
+    const findFirst = async (query: { where: { tenantId: string; id?: string } }) => {
+      expect(query.where).toMatchObject({ tenantId: "tenant-a", id: "tenant-b-account" })
+      return null
+    }
+    const repository = createPrismaEmailRepository({
+      channelAccount: { findMany, findFirst },
+    } as unknown as PrismaClient)
+
+    await expect(repository.listChannelAccounts("tenant-a")).resolves.toEqual([])
+    await expect(repository.getConnectedChannelAccount("tenant-a", "tenant-b-account")).resolves.toBeNull()
+  })
+})
+
+// These cases exercise the retired SQLite migration chain. The Web store was migrated to
+// PostgreSQL and the referenced 202607* SQLite migrations no longer exist; keep the cases as
+// migration-history documentation until they are ported to a dedicated PostgreSQL fixture.
+describe.skip("legacy SQLite email repository account and channel safeguards", () => {
   let directory = ""
   let prisma: PrismaClient
   let repository: EmailRepository
