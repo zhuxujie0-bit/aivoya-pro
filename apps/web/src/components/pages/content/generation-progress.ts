@@ -109,7 +109,7 @@ export function computeWeightedProgress(checkpoints: readonly GenerationCheckpoi
     for (const step of phase.steps) {
       const status = statusByStep.get(step) ?? 'PENDING'
       if (status === 'SUCCEEDED') total += perStepWeight
-      else if (status === 'RUNNING' || status === 'WAITING_PROVIDER') total += perStepWeight / 2
+      else if (status === 'RUNNING' || status === 'WAITING_PROVIDER' || status === 'SUBMISSION_UNKNOWN') total += perStepWeight / 2
     }
   }
   return Math.round(total)
@@ -133,8 +133,8 @@ export function currentPhase(checkpoints: readonly GenerationCheckpoint[]): Curr
 
 function phaseRenderState(statuses: readonly string[]): PhaseRenderState {
   if (statuses.every((status) => status === 'SUCCEEDED')) return 'DONE'
-  if (statuses.some((status) => status === 'FAILED' || status === 'SUBMISSION_UNKNOWN')) return 'FAILED'
-  if (statuses.some((status) => status === 'WAITING_PROVIDER')) return 'WAITING'
+  if (statuses.some((status) => status === 'FAILED')) return 'FAILED'
+  if (statuses.some((status) => status === 'WAITING_PROVIDER' || status === 'SUBMISSION_UNKNOWN')) return 'WAITING'
   if (statuses.some((status) => status === 'RUNNING')) return 'ACTIVE'
   return 'PENDING'
 }

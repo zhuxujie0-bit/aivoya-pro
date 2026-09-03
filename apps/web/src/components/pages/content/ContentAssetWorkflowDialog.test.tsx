@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
 
-import { ContentAssetClientError } from '@/lib/content-assets/client'
+import { type ContentAssetGenerationType, ContentAssetClientError } from '@/lib/content-assets/client'
 import type {
   ContentAssetGenerationSubmission,
   ContentAssetJob,
@@ -465,6 +465,10 @@ class WorkflowFake implements ContentAssetWorkflowPort {
     return this.pending !== null
   }
 
+  pendingGenerationType(): ContentAssetGenerationType | null {
+    return null
+  }
+
   artifactContentUrl(artifactId: string): string {
     return `https://api.test/api/v1/content-assets/artifacts/${encodeURIComponent(artifactId)}/content`
   }
@@ -496,6 +500,10 @@ class ReopeningWorkflowFake implements ContentAssetWorkflowPort {
 
   hasPendingIntent(): boolean {
     return true
+  }
+
+  pendingGenerationType(): ContentAssetGenerationType | null {
+    return null
   }
 
   clearPendingIntent(): void {}
@@ -534,6 +542,10 @@ class HangingWorkflowFake implements ContentAssetWorkflowPort {
     return true
   }
 
+  pendingGenerationType(): ContentAssetGenerationType | null {
+    return null
+  }
+
   clearPendingIntent(): void {}
 
   async getJob(_jobId: string, signal?: AbortSignal): Promise<ContentAssetJob> {
@@ -568,6 +580,10 @@ class ProductIsolatedWorkflowFake extends WorkflowFake {
 
   override hasPendingIntent(requestProductId: string): boolean {
     return requestProductId === this.pendingProductId
+  }
+
+  override pendingGenerationType(): ContentAssetGenerationType | null {
+    return null
   }
 }
 

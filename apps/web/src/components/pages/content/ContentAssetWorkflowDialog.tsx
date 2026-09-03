@@ -200,6 +200,8 @@ export function ContentAssetWorkflowDialog({
     restoringRef.current = true
     const controller = new AbortController()
     if (storedJobId) {
+      const storedType = window.localStorage.getItem(activeGenerationTypeStorageKey(productId))
+      if (storedType && isEnabledGenerationType(storedType)) setGenerationType(storedType)
       void loadJob(storedJobId, true, controller.signal)
       return () => {
         controller.abort()
@@ -213,6 +215,11 @@ export function ContentAssetWorkflowDialog({
         return
       }
       window.localStorage.setItem(activeJobStorageKey(productId), recovered.jobId)
+      const pendingType = port.pendingGenerationType(productId)
+      if (pendingType && isEnabledGenerationType(pendingType)) {
+        setGenerationType(pendingType)
+        window.localStorage.setItem(activeGenerationTypeStorageKey(productId), pendingType)
+      }
       setJob(recovered)
       setRestored(true)
       setErrorMessage('')
@@ -273,6 +280,7 @@ export function ContentAssetWorkflowDialog({
         idempotencyKey,
       )
       window.localStorage.setItem(activeJobStorageKey(productId), created.jobId)
+      window.localStorage.setItem(activeGenerationTypeStorageKey(productId), generationType)
       setJob(created)
     } catch (error) {
       setErrorMessage(userFacingError(error))
@@ -285,6 +293,7 @@ export function ContentAssetWorkflowDialog({
   const reset = () => {
     if (productId) {
       window.localStorage.removeItem(activeJobStorageKey(productId))
+      window.localStorage.removeItem(activeGenerationTypeStorageKey(productId))
       window.localStorage.removeItem(activeOperationStorageKey(productId))
       port.clearPendingIntent(productId)
     }
@@ -641,6 +650,17 @@ function missingPosterLabel(
 
 function activeJobStorageKey(productId: string): string {
   return `${activeJobStorageKeyPrefix}${productId}`
+}
+
+// A restored job view carries no generation type, so the type is persisted alongside the
+// active job id — without it a restored POSTER run renders as a manual (missing poster
+// preview/downloads).
+function isEnabledGenerationType(value: string): value is ContentAssetGenerationType {
+  return enabledGenerationTypes.some(({ value: enabled }) => enabled === value)
+}
+
+function activeGenerationTypeStorageKey(productId: string): string {
+  return `${activeJobStorageKeyPrefix}${productId}:generation-type`
 }
 
 function activeOperationStorageKey(productId: string): string {

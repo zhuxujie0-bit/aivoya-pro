@@ -87,6 +87,8 @@ export interface ContentAssetWorkflowPort {
   ): Promise<ContentAssetJob>
   resumePending(productId: string, signal?: AbortSignal): Promise<ContentAssetJob | null>
   hasPendingIntent(productId: string): boolean
+  /** Generation type recorded with the pending submission, for restoring dialog state. */
+  pendingGenerationType(productId: string): ContentAssetGenerationType | null
   clearPendingIntent(productId: string): void
   getJob(jobId: string, signal?: AbortSignal): Promise<ContentAssetJob>
   artifactContentUrl(artifactId: string): string
@@ -217,6 +219,11 @@ export function createBrowserContentAssetWorkflowPort(
       return uuidPattern.test(productId) && readPendingSubmission(storage, productId) !== null
     },
 
+    pendingGenerationType(productId) {
+      if (!uuidPattern.test(productId)) return null
+      return readPendingSubmission(storage, productId)?.generationType ?? null
+    },
+
     clearPendingIntent(productId) {
       if (!uuidPattern.test(productId)) return
       migrateLegacyPendingSubmission(storage)
@@ -336,7 +343,7 @@ function parsePendingSubmission(raw: string): PendingSubmission {
       ? { sourceFileIds: value.sourceFileIds as string[] }
       : {}),
     generationType: value.generationType,
-    locale: value.locale,
+    locale: customerFacingLocale,
   }
 }
 

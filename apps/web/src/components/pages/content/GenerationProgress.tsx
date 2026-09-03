@@ -30,7 +30,7 @@ export function GenerationProgress({ checkpoints, startedAt, className }: Genera
   const percent = useMemo(() => computeWeightedProgress(normalized), [normalized])
   const phaseStates = useMemo(() => computePhaseStates(normalized), [normalized])
   const current = useMemo(() => currentPhase(normalized), [normalized])
-  const elapsedLabel = useElapsedLabel(startedAt)
+  const elapsedLabel = useElapsedLabel(startedAt, percent >= 100)
 
   const headlineLabel = current.phase ? current.phase.label : '已完成'
   const detailLine = current.phase ? phaseDetailLine(current.phase.description, current.state) : ''
@@ -109,26 +109,26 @@ function phaseBarClassName(state: PhaseRenderState): string {
   }
 }
 
-function useElapsedLabel(startedAt: string | Date | undefined): string {
+function useElapsedLabel(startedAt: string | Date | undefined, frozen = false): string {
   const startedAtMs = useMemo(() => {
     if (!startedAt) return undefined
     const parsed = startedAt instanceof Date ? startedAt.getTime() : new Date(startedAt).getTime()
     return Number.isFinite(parsed) ? parsed : undefined
   }, [startedAt])
 
-  const [elapsedSeconds, setElapsedSeconds] = useState(() => computeElapsedSeconds(startedAtMs))
+  const [, setTick] = useState(0)
 
   useEffect(() => {
-    if (startedAtMs === undefined) return
-    setElapsedSeconds(computeElapsedSeconds(startedAtMs))
+    // A finished run keeps its final elapsed value; ticking on would grow a meaningless number.
+    if (startedAtMs === undefined || frozen) return
     const timer = window.setInterval(() => {
-      setElapsedSeconds(computeElapsedSeconds(startedAtMs))
+      setTick((tick) => tick + 1)
     }, 1_000)
     return () => window.clearInterval(timer)
-  }, [startedAtMs])
+  }, [startedAtMs, frozen])
 
   if (startedAtMs === undefined) return ''
-  return formatElapsed(elapsedSeconds)
+  return formatElapsed(computeElapsedSeconds(startedAtMs))
 }
 
 function computeElapsedSeconds(startedAtMs: number | undefined): number {

@@ -320,7 +320,7 @@ export default function Content() {
     if (search) list = list.filter((a) => a.title.toLowerCase().includes(search.toLowerCase()))
     if (channels.length > 0) list = list.filter((a) => a.channel !== 'general' && channels.includes(a.channel))
     if (market !== 'all') list = list.filter((a) => a.market === market)
-    if (language !== 'all') list = list.filter((a) => a.language.includes(language.replace('语', '')) || a.language === language)
+    if (language !== 'all') list = list.filter((a) => (language === '英语' && a.language === 'en-US') || a.language.includes(language.replace('语', '')) || a.language === language)
     if (product === UNCLASSIFIED_PRODUCT) list = list.filter((a) => !a.productId)
     else if (product !== 'all') list = list.filter((a) => a.productId === product)
     const sorted = [...list]
