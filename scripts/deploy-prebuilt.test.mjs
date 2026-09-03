@@ -25,7 +25,20 @@ function executable(path, content) {
   chmodSync(path, 0o755)
 }
 
-function createFixture({ healthExit = 0, workerRuntimeHealthExit = 0, bypass = 'false', symlinkDropIn = false, symlinkArchivePath = '', rollbackRestartExit = 0, resetFailedExit = 0 } = {}) {
+function createFixture({
+  healthExit = 0,
+  workerRuntimeHealthExit = 0,
+  bypass = 'false',
+  symlinkDropIn = false,
+  symlinkArchivePath = '',
+  rollbackRestartExit = 0,
+  resetFailedExit = 0,
+  inactiveUnit = '',
+  curlFailureUrl = '',
+  testWorkerHealth = false,
+  workerRuntimeHealthPayload,
+  workerRuntimeHealthStderr = '',
+} = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'aivoya-prebuilt-'))
   const backendRoot = join(directory, 'opt', 'aivoya')
   const websiteRoot = join(directory, 'opt', 'aivoya-website')
@@ -82,9 +95,15 @@ function createFixture({ healthExit = 0, workerRuntimeHealthExit = 0, bypass = '
   mkdirSync(join(source, 'node_modules'))
   writeFileSync(join(source, 'apps', 'web', 'dist', 'index.html'), '<!doctype html>\n')
   writeFileSync(join(source, 'apps', 'worker', 'dist', 'main.js'), 'process.exit(0)\n')
-  writeFileSync(join(source, 'scripts', 'worker-runtime-health.mjs'), workerRuntimeHealthExit === 0
-    ? "process.stdout.write('{\"ready\":true,\"failedChecks\":[]}')\n"
-    : "process.stdout.write('{\"ready\":false,\"failedChecks\":[\"integration\"]}')\n")
+  const workerHealthPayload = workerRuntimeHealthPayload ?? (workerRuntimeHealthExit === 0
+    ? '{"ready":true,"failedChecks":[],"systemd":{"nRestarts":1,"result":"success","execMainStatus":0}}'
+    : '{"ready":false,"failedChecks":["integration"],"systemd":{"nRestarts":2,"result":"exit-code","execMainStatus":1}}')
+  writeFileSync(join(source, 'scripts', 'worker-runtime-health.mjs'), [
+    ...(workerRuntimeHealthStderr ? [`process.stderr.write(${JSON.stringify(workerRuntimeHealthStderr)})`] : []),
+    `process.stdout.write(${JSON.stringify(workerHealthPayload)})`,
+    ...(workerRuntimeHealthExit === 0 ? [] : ['process.exitCode = 1']),
+    '',
+  ].join('\n'))
   writeFileSync(join(source, 'website', 'dist', 'index.html'), '<!doctype html>\n')
   writeFileSync(join(source, 'scripts', 'aivoya-worker-launcher.sh'), '#!/usr/bin/env bash\n')
   writeFileSync(join(source, 'scripts', 'systemd', 'aivoya-worker.service.d', '10-runtime-contract.conf'), [
@@ -123,7 +142,8 @@ exec "${process.execPath}" "$@"
 `)
   executable(join(bin, 'systemctl'), [
     "printf 'systemctl %s\\\\n' \"$*\" >>\"$AIVOYA_CALL_LOG\"",
-    `if [[ "\${1:-}" == is-active ]]; then exit ${healthExit === 1 ? '1' : '0'}; fi`,
+    `if [[ "\${1:-}" == is-active && (${healthExit} == 1 || "\${3:-}" == "${inactiveUnit}") ]]; then printf 'raw-unit-secret\\n' >&2; exit 1; fi`,
+    `if [[ "\${1:-}" == show ]]; then printf 'ActiveState=inactive\\nSubState=failed\\nNRestarts=2\\n'; exit 0; fi`,
     `if [[ "\${1:-}" == reset-failed && ${resetFailedExit} == 1 ]]; then exit 1; fi`,
     `if [[ "\${1:-}" == restart && ${rollbackRestartExit} == 1 ]]; then exit 1; fi`,
   ].join('\n'))
@@ -131,7 +151,9 @@ exec "${process.execPath}" "$@"
 ${healthExit === 1 ? 'exit 1' : ''}
 `)
   executable(join(bin, 'curl'), `printf 'curl %s\\\\n' "$*" >>"$AIVOYA_CALL_LOG"
-if [[ "\${AIVOYA_HEALTH_EXIT:-0}" == 1 ]]; then exit 1; fi
+url="\${!#}"
+if [[ "\${AIVOYA_HEALTH_EXIT:-0}" == 1 || "$url" == "\${AIVOYA_CURL_FAILURE_URL:-}" ]]; then printf 'raw-secret-error\\n' >&2; printf '503'; exit 22; fi
+printf '200'
 `)
   for (const command of ['npm', 'diff', 'sudo', 'pg_dump', 'pg_restore']) {
     executable(join(bin, command), `printf '%s %s\\n' '${command}' "$*" >>"$AIVOYA_CALL_LOG"\n`)
@@ -150,6 +172,8 @@ if [[ "\${AIVOYA_HEALTH_EXIT:-0}" == 1 ]]; then exit 1; fi
     AIVOYA_ROLLBACK_RESTART_EXIT: String(rollbackRestartExit),
     AIVOYA_RESET_FAILED_EXIT: String(resetFailedExit),
     AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS: bypass,
+    AIVOYA_CURL_FAILURE_URL: curlFailureUrl,
+    AIVOYA_DEPLOY_TEST_WORKER_HEALTH: testWorkerHealth ? '1' : '0',
   }
 
   const oldDropInContents = readFileSync(oldDropInTarget, 'utf8')
@@ -191,11 +215,13 @@ test('integration worker health bypass skips only worker runtime health and logs
   assert.doesNotMatch(result.stdout, /worker healthy/u)
   const calls = fixture.calls()
   assert.match(calls, /nginx -t/u)
-  assert.match(calls, /systemctl is-active --quiet aivoya-web-runtime\.service aivoya-api\.service aivoya-worker\.service/u)
-  assert.match(calls, /curl --fail --silent --show-error http:\/\/127\.0\.0\.1:3355\/health\/live/u)
-  assert.match(calls, /curl --fail --silent --show-error http:\/\/127\.0\.0\.1:3355\/health\/ready/u)
-  assert.match(calls, /curl --fail --silent --show-error https:\/\/aivoya\.szyqai\.com\/system\//u)
-  assert.match(calls, /curl --fail --silent --show-error https:\/\/aivoya\.szyqai\.com\//u)
+  assert.match(calls, /systemctl is-active --quiet aivoya-web-runtime\.service/u)
+  assert.match(calls, /systemctl is-active --quiet aivoya-api\.service/u)
+  assert.match(calls, /systemctl is-active --quiet aivoya-worker\.service/u)
+  assert.match(calls, /curl .*http:\/\/127\.0\.0\.1:3355\/health\/live/u)
+  assert.match(calls, /curl .*http:\/\/127\.0\.0\.1:3355\/health\/ready/u)
+  assert.match(calls, /curl .*https:\/\/aivoya\.szyqai\.com\/system\//u)
+  assert.match(calls, /curl .*https:\/\/aivoya\.szyqai\.com\//u)
   assert.doesNotMatch(calls, /worker-runtime-health\.mjs/u)
 })
 
@@ -208,6 +234,75 @@ test('integration worker health bypass does not skip external health failure or 
   assert.equal(realpathSync(fixture.websiteCurrent), realpathSync(fixture.oldWebsite))
   assert.match(fixture.calls(), /nginx -t/u)
   assert.match(fixture.calls(), /systemctl restart aivoya-web-runtime\.service aivoya-api\.service aivoya-worker\.service/u)
+})
+
+test('inactive unit failure reports fixed systemd state fields', () => {
+  const fixture = createFixture({ inactiveUnit: 'aivoya-worker.service' })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /health check failed unit=aivoya-worker\.service ActiveState=inactive SubState=failed NRestarts=2/u)
+  assert.doesNotMatch(result.stderr, /raw-unit-secret/u)
+})
+
+test('HTTP health failure reports URL, curl exit code, and status without a response body', () => {
+  const url = 'http://127.0.0.1:3355/health/ready'
+  const fixture = createFixture({ curlFailureUrl: url })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /health check failed url=http:\/\/127\.0\.0\.1:3355\/health\/ready curlExit=22 httpStatus=503/u)
+  assert.doesNotMatch(result.stderr, /response-body-secret|raw-secret-error/u)
+})
+
+test('worker runtime health failure reports only the sanitized JSON contract', () => {
+  const fixture = createFixture({
+    workerRuntimeHealthExit: 1,
+    testWorkerHealth: true,
+    workerRuntimeHealthStderr: 'raw-worker-secret\n',
+    workerRuntimeHealthPayload: '{"ready":false,"failedChecks":["integration","invalid secret"],"systemd":{"nRestarts":2,"result":"exit-code","execMainStatus":1},"token":"opaque-secret"}',
+  })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /worker health check failed result=\{"ready":false,"failedChecks":\["integration","workerHealthOutputInvalid"\],"systemd":\{"nRestarts":2,"result":"exit-code","execMainStatus":1\}\}/u)
+  assert.doesNotMatch(result.stderr, /opaque-secret|invalid secret|raw-worker-secret/u)
+  assert.equal((result.stderr.match(/deployment rollback stage=health/gu) ?? []).length, 1)
+})
+
+test('worker runtime health fails closed when ready output omits systemd evidence', () => {
+  const fixture = createFixture({
+    testWorkerHealth: true,
+    workerRuntimeHealthPayload: '{"ready":true,"failedChecks":[]}',
+  })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /worker health check failed result=\{"ready":true,"failedChecks":\[\],"systemd":\{"nRestarts":null,"result":"UNKNOWN","execMainStatus":null\}\}/u)
+})
+
+test('worker runtime health fails closed when an exit-zero result has malformed failed checks', () => {
+  const fixture = createFixture({
+    testWorkerHealth: true,
+    workerRuntimeHealthPayload: '{"ready":true,"failedChecks":["invalid secret"],"systemd":{"nRestarts":2,"result":"success","execMainStatus":0}}',
+  })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /"failedChecks":\["workerHealthOutputInvalid"\]/u)
+  assert.doesNotMatch(result.stderr, /invalid secret/u)
+})
+
+test('worker runtime health converts null output to fixed diagnostics without a raw stack', () => {
+  const fixture = createFixture({
+    testWorkerHealth: true,
+    workerRuntimeHealthPayload: 'null',
+  })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /"failedChecks":\["workerHealthOutputInvalid"\]/u)
+  assert.doesNotMatch(result.stderr, /TypeError|SyntaxError|at process\./u)
 })
 
 test('false worker health bypass preserves the normal test-mode health path without a bypass marker', () => {

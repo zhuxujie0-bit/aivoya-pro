@@ -60,5 +60,10 @@ test('pull request smoke checks the exact base before focused verification', () 
     'npm run typecheck',
     'npm test --workspace @aivoya/desktop -- src/renderer/features/planner/DirectSearch.test.tsx',
     'npm test --workspace @aivoya/provider-sdk -- src/llm/llm-provider.test.ts',
+    'npm run verify:web',
+    'npm run build --workspace @aivoya/api',
+    'npm run build --workspace @aivoya/worker',
+    'npm run verify:phase-one:production',
+    'npm run build --workspace @aivoya/web',
   ])
 })

@@ -45,6 +45,34 @@ describe("email runtime scheduler", () => {
     expect(syncAccount).toHaveBeenCalledTimes(2)
   })
 
+  it("catches scheduled sync failures and logs only a fixed safe event", async () => {
+    vi.useFakeTimers()
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined)
+    try {
+      const runtime = createEmailRuntime({
+        inboundRepository: {
+          async listSyncableAccounts() { return [] },
+        } as unknown as ConversationDraftRepository,
+        listSyncTenantIds: async () => { throw new Error("postgresql://user:secret@internal") },
+        env: { IMAP_SYNC_INTERVAL_SECONDS: "60" },
+        actorResolver: { async resolve() { return { tenantId: "default", userId: "development-user", role: "sales" } } },
+      })
+
+      runtime.start()
+      await vi.advanceTimersByTimeAsync(60_000)
+      await Promise.resolve()
+
+      expect(error).toHaveBeenCalledWith(JSON.stringify({
+        event: "email.sync.failed",
+        safeCode: "EMAIL_SYNC_FAILED",
+      }))
+      expect(error.mock.calls.flat().join(" ")).not.toContain("secret")
+      await runtime.stop()
+    } finally {
+      error.mockRestore()
+    }
+  })
+
   it("resolves the actor once and forwards it to the browser-facing conversation query", async () => {
     const actor: RequestActor = { tenantId: "tenant-a", userId: "sales-a", role: "sales" }
     const resolve = vi.fn(async () => actor)

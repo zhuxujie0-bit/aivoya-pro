@@ -86,7 +86,11 @@ test('runtime health requires two stable samples across the restart window', asy
     },
     wait: async (milliseconds) => { waits.push(milliseconds) },
   })
-  assert.deepEqual(result, { ready: true, failedChecks: [] })
+  assert.deepEqual(result, {
+    ready: true,
+    failedChecks: [],
+    systemd: { nRestarts: 0, result: 'success', execMainStatus: 0 },
+  })
   assert.equal(calls, 2)
   assert.deepEqual(waits, [6000])
 })
@@ -99,9 +103,9 @@ test('runtime health rejects restart-count growth, start-limit, nonzero exit, an
       failed: 'systemdRestartCountStable',
     },
     {
-      name: 'nonzero stable restart count',
-      first: { systemd: { ...readyDiagnosis().systemd, nRestarts: 1 } },
-      second: { systemd: { ...readyDiagnosis().systemd, nRestarts: 1 } },
+      name: 'invalid restart count',
+      first: { systemd: { ...readyDiagnosis().systemd, nRestarts: -1 } },
+      second: { systemd: { ...readyDiagnosis().systemd, nRestarts: -1 } },
       failed: 'systemdRestartCountStable',
     },
     {
@@ -138,6 +142,21 @@ test('runtime health rejects restart-count growth, start-limit, nonzero exit, an
     assert.ok(result.failedChecks.includes(failed), name)
     assert.equal(calls, 2, name)
   }
+})
+
+test('runtime health accepts a nonzero restart count that stays stable and exposes latest systemd evidence', async () => {
+  const diagnosis = readyDiagnosis()
+  diagnosis.systemd.nRestarts = 3
+  const result = await checkStableWorkerRuntime({
+    collectDiagnosis: async () => diagnosis,
+    wait: async () => {},
+  })
+
+  assert.deepEqual(result, {
+    ready: true,
+    failedChecks: [],
+    systemd: { nRestarts: 3, result: 'success', execMainStatus: 0 },
+  })
 })
 
 test('launcher derives a worker-role DATABASE_URL without putting credentials in argv', () => {

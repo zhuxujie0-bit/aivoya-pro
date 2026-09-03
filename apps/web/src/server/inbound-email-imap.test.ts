@@ -80,6 +80,56 @@ describe("production IMAP transport", () => {
     expect(() => emitter.emit("error", Object.assign(new Error("Socket timeout"), { code: "ETIMEOUT" }))).not.toThrow()
   })
 
+  it("closes the client when acquiring the INBOX lock fails after connect", async () => {
+    const close = vi.fn()
+    const transport = createImapTransport({
+      createClient: () => ({
+        mailbox: false,
+        connect: vi.fn(async () => undefined),
+        logout: vi.fn(async () => undefined),
+        getMailboxLock: vi.fn(async () => { throw new Error("lock failed") }),
+        search: vi.fn(),
+        fetch: vi.fn(),
+        close,
+      }),
+      resolveHost: async () => [{ address: "93.184.216.34", family: 4 }],
+    })
+
+    await expect(transport.connect(account(), "secret")).rejects.toThrow("lock failed")
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it("keeps a fetch socket timeout from becoming an uncaught exception", async () => {
+    const emitter = new EventEmitter()
+    const release = vi.fn()
+    const logout = vi.fn(async () => undefined)
+    const transport = createImapTransport({
+      createClient: () => ({
+        mailbox: { uidValidity: 9001n },
+        connect: vi.fn(async () => undefined),
+        logout,
+        getMailboxLock: vi.fn(async () => ({ release })),
+        search: vi.fn(async () => []),
+        async *fetch() {
+          yield* []
+          emitter.emit("error", Object.assign(new Error("Socket timeout"), { code: "ETIMEOUT" }))
+          throw new Error("fetch aborted")
+        },
+        on: emitter.on.bind(emitter),
+      }),
+      resolveHost: async () => [{ address: "93.184.216.34", family: 4 }],
+    })
+    const session = await transport.connect(account(), "secret")
+
+    const consume = async () => {
+      for await (const message of session.fetch({ uids: ["1"] })) void message
+    }
+    await expect(consume()).rejects.toThrow("fetch aborted")
+    await expect(session.close()).resolves.toBeUndefined()
+    expect(release).toHaveBeenCalledOnce()
+    expect(logout).toHaveBeenCalledOnce()
+  })
+
   it("fetches retry UIDs separately from the incremental UID range", async () => {
     const ranges: unknown[] = []
     const factory: ImapClientFactory = () => ({

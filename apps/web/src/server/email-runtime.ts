@@ -429,7 +429,12 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
         if (rolloutCleanup) void runtime.rolloutMaintenanceNow().catch(() => undefined)
         else void runtime.maintenanceNow().catch(() => undefined)
         if (backfill) void runtime.backfillNow().catch(() => undefined)
-        void runtime.syncNow()
+        void runtime.syncNow().catch(() => {
+          console.error(JSON.stringify({
+            event: "email.sync.failed",
+            safeCode: "EMAIL_SYNC_FAILED",
+          }))
+        })
       }, intervalMs)
       timer.unref?.()
     },

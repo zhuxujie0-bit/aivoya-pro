@@ -22,15 +22,17 @@ if [[ "$TEST_MODE" == 1 ]]; then
   PATH="${AIVOYA_DEPLOY_TEST_BIN:?AIVOYA_DEPLOY_TEST_BIN is required in test mode}:$PATH"
   HEALTH_ATTEMPTS="${AIVOYA_HEALTH_ATTEMPTS:-1}"
   HEALTH_INTERVAL="${AIVOYA_HEALTH_INTERVAL:-0}"
+  TEST_WORKER_HEALTH="${AIVOYA_DEPLOY_TEST_WORKER_HEALTH:-0}"
 else
   [[ $EUID == 0 ]] || { printf '%s\n' 'deployment must run as root' >&2; exit 1; }
-  [[ -z "${AIVOYA_DEPLOY_ROOT:-}${AIVOYA_WEBSITE_ROOT:-}${AIVOYA_SYSTEMD_DIR:-}${AIVOYA_DEPLOY_TEST_BIN:-}" ]] \
+  [[ -z "${AIVOYA_DEPLOY_ROOT:-}${AIVOYA_WEBSITE_ROOT:-}${AIVOYA_SYSTEMD_DIR:-}${AIVOYA_DEPLOY_TEST_BIN:-}${AIVOYA_DEPLOY_TEST_WORKER_HEALTH:-}" ]] \
     || { printf '%s\n' 'deployment path overrides are forbidden in production' >&2; exit 1; }
   DEPLOY_ROOT=/opt/aivoya
   WEBSITE_ROOT=/opt/aivoya-website
   SYSTEMD_DIR=/etc/systemd/system
   HEALTH_ATTEMPTS=12
   HEALTH_INTERVAL=5
+  TEST_WORKER_HEALTH=0
 fi
 BACKEND_CURRENT="$DEPLOY_ROOT/current"
 WEBSITE_CURRENT="$WEBSITE_ROOT/current"
@@ -109,6 +111,7 @@ fi
 
 [[ "$HEALTH_ATTEMPTS" =~ ^[1-9][0-9]*$ ]] || fail 'invalid health attempt count'
 [[ "$HEALTH_INTERVAL" =~ ^[0-9]+$ ]] || fail 'invalid health interval'
+[[ "$TEST_WORKER_HEALTH" =~ ^[01]$ ]] || fail 'invalid test worker health flag'
 
 ARCHIVE="$(realpath "$ARCHIVE_INPUT")"
 ARCHIVE_ROOT="$(realpath "$DEPLOY_ROOT/incoming")"
@@ -213,20 +216,115 @@ systemctl restart aivoya-web-runtime.service aivoya-api.service
 systemctl start aivoya-worker.service
 
 worker_runtime_health_check() {
-  local result
-  result="$(node "$BACKEND_CURRENT/scripts/worker-runtime-health.mjs")"
-  [[ "$result" == '{"ready":true,"failedChecks":[]}' ]] || return 1
+  local result exit_code=0 safe_result
+  if result="$(trap - ERR; node "$BACKEND_CURRENT/scripts/worker-runtime-health.mjs" 2>/dev/null)"; then
+    :
+  else
+    exit_code=$?
+  fi
+  if safe_result="$(trap - ERR; printf '%s' "$result" | node -e '
+    let source = ""
+    process.stdin.setEncoding("utf8")
+    process.stdin.on("data", (chunk) => { source += chunk })
+    process.stdin.on("end", () => {
+      let value = {}
+      let validObject = false
+      try {
+        const parsed = JSON.parse(source)
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+          value = parsed
+          validObject = true
+        }
+      } catch {}
+      const rawFailedChecks = Array.isArray(value.failedChecks) ? value.failedChecks : null
+      const safeFailedChecks = rawFailedChecks?.filter(
+        (item) => typeof item === "string" && /^[A-Za-z][A-Za-z0-9.]{0,63}$/.test(item),
+      ) ?? []
+      const invalidOutput = !validObject
+        || rawFailedChecks === null
+        || rawFailedChecks.length > 32
+        || safeFailedChecks.length !== rawFailedChecks.length
+      const failedChecks = [...new Set([
+        ...safeFailedChecks.slice(0, 32),
+        ...(invalidOutput ? ["workerHealthOutputInvalid"] : []),
+      ])]
+      const systemd = value.systemd !== null
+        && typeof value.systemd === "object"
+        && !Array.isArray(value.systemd) ? value.systemd : {}
+      const resultValues = new Set(["success", "protocol", "timeout", "watchdog", "exit-code", "signal", "core-dump", "start-limit-hit", "resources", "oom-kill", "UNKNOWN"])
+      process.stdout.write(JSON.stringify({
+        ready: value.ready === true,
+        failedChecks,
+        systemd: {
+          nRestarts: Number.isSafeInteger(systemd.nRestarts) && systemd.nRestarts >= 0 ? systemd.nRestarts : null,
+          result: resultValues.has(systemd.result) ? systemd.result : "UNKNOWN",
+          execMainStatus: Number.isSafeInteger(systemd.execMainStatus) ? systemd.execMainStatus : null,
+        },
+      }))
+    })
+  ' 2>/dev/null)"; then
+    :
+  else
+    exit_code=1
+    safe_result='{"ready":false,"failedChecks":["workerHealthOutputInvalid"],"systemd":{"nRestarts":null,"result":"UNKNOWN","execMainStatus":null}}'
+  fi
+  if [[ "$exit_code" == 0 ]] && node -e '
+    const value = JSON.parse(process.argv[1])
+    const systemd = value.systemd ?? {}
+    process.exit(value.ready === true
+      && value.failedChecks.length === 0
+      && Number.isSafeInteger(systemd.nRestarts)
+      && systemd.nRestarts >= 0
+      && systemd.result === "success"
+      && systemd.execMainStatus === 0 ? 0 : 1)
+  ' "$safe_result" 2>/dev/null; then
+    return 0
+  fi
+  printf 'worker health check failed result=%s\n' "$safe_result" >&2
+  return 1
+}
+
+systemd_unit_health_check() {
+  local unit="$1" details active=UNKNOWN sub=UNKNOWN restarts=UNKNOWN name value
+  if systemctl is-active --quiet "$unit" 2>/dev/null; then return 0; fi
+  details="$(systemctl show --property=ActiveState,SubState,NRestarts "$unit" 2>/dev/null || true)"
+  while IFS='=' read -r name value; do
+    case "$name" in
+      ActiveState) [[ "$value" =~ ^[a-z-]+$ ]] && active="$value" ;;
+      SubState) [[ "$value" =~ ^[a-z-]+$ ]] && sub="$value" ;;
+      NRestarts) [[ "$value" =~ ^[0-9]+$ ]] && restarts="$value" ;;
+    esac
+  done <<<"$details"
+  printf 'health check failed unit=%s ActiveState=%s SubState=%s NRestarts=%s\n' \
+    "$unit" "$active" "$sub" "$restarts" >&2
+  return 1
+}
+
+http_health_check() {
+  local url="$1" http_status curl_exit=0
+  if http_status="$(trap - ERR; curl --fail --silent --output /dev/null --write-out '%{http_code}' "$url" 2>/dev/null)"; then
+    return 0
+  else
+    curl_exit=$?
+  fi
+  [[ "$http_status" =~ ^[0-9]{3}$ ]] || http_status=000
+  printf 'health check failed url=%s curlExit=%s httpStatus=%s\n' \
+    "$url" "$curl_exit" "$http_status" >&2
+  return "$curl_exit"
 }
 
 health_check() {
   local status=0
   nginx -t >/dev/null || status=$?
-  systemctl is-active --quiet "${SERVICES[@]}" || status=$?
-  curl --fail --silent --show-error http://127.0.0.1:3355/health/live >/dev/null || status=$?
-  curl --fail --silent --show-error http://127.0.0.1:3355/health/ready >/dev/null || status=$?
-  curl --fail --silent --show-error https://aivoya.szyqai.com/system/ >/dev/null || status=$?
-  curl --fail --silent --show-error https://aivoya.szyqai.com/ >/dev/null || status=$?
-  if [[ "$TEST_MODE" != 1 && "$status" == 0 && "$INTEGRATION_WORKER_HEALTH_BYPASS" == false ]]; then
+  for unit in "${SERVICES[@]}"; do
+    systemd_unit_health_check "$unit" || status=$?
+  done
+  http_health_check http://127.0.0.1:3355/health/live || status=$?
+  http_health_check http://127.0.0.1:3355/health/ready || status=$?
+  http_health_check https://aivoya.szyqai.com/system/ || status=$?
+  http_health_check https://aivoya.szyqai.com/ || status=$?
+  if { [[ "$TEST_MODE" != 1 ]] || [[ "$TEST_WORKER_HEALTH" == 1 ]]; } \
+    && [[ "$status" == 0 && "$INTEGRATION_WORKER_HEALTH_BYPASS" == false ]]; then
     worker_runtime_health_check || status=$?
   fi
   return "$status"
