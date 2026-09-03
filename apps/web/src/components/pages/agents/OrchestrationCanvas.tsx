@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { motion } from 'framer-motion'
 import { RotateCcw } from 'lucide-react'
 import { AGENT_MAP, type AgentKey } from '@/data/mock'
+import { DemoBadge } from '@/components/shared'
 import { AGENT_RUNTIME_MAP } from './data'
 import { cn } from '@/lib/utils'
 
@@ -59,7 +60,6 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<{ startX: number; startY: number; panX: number; panY: number; moved: boolean } | null>(null)
   const suppressClickRef = useRef(false)
-  const [activeStep, setActiveStep] = useState(0)
   const [tooltip, setTooltip] = useState<TooltipState | null>(null)
 
   /* 容器尺寸测量 + 初始适配缩放 */
@@ -79,20 +79,6 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-
-  /* 活动边轮换：8 条边中仅 3 条同时流动（design.md §6 动画预算） */
-  useEffect(() => {
-    const t = window.setInterval(() => setActiveStep((s) => s + 1), 2200)
-    return () => window.clearInterval(t)
-  }, [])
-  const activeEdges = useMemo(
-    () => new Set([activeStep % 8, (activeStep + 3) % 8, (activeStep + 6) % 8].map((i) => EDGES[i].id)),
-    [activeStep],
-  )
-  const activeSources = useMemo(
-    () => new Set(EDGES.filter((e) => activeEdges.has(e.id)).map((e) => e.from)),
-    [activeEdges],
-  )
 
   /* 滚轮缩放（非 passive 监听以便 preventDefault） */
   useEffect(() => {
@@ -165,13 +151,7 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-sand-200 px-5 py-3.5">
         <div className="flex items-center gap-2.5">
           <h3 className="text-h3 text-sand-900">增长闭环编排</h3>
-          <span className="flex items-center gap-1.5 rounded-full bg-success-bg px-2 py-0.5 text-caption text-success">
-            <span className="relative flex h-1.5 w-1.5">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75" />
-              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-success" />
-            </span>
-            实时运行中
-          </span>
+          <DemoBadge title="该编排图为静态示意图，尚未接入真实工作流引擎，展示的是设计态数据流向" />
         </div>
         <div className="flex items-center gap-4">
           <span className="hidden items-center gap-4 text-caption text-sand-500 md:flex">
@@ -208,29 +188,21 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
           className="absolute left-0 top-0"
           style={{ width: STAGE_W, height: STAGE_H, transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transformOrigin: '0 0' }}
         >
-          {/* 连线层 */}
+          {/* 连线层（静态示意：不再轮换高亮、不再播放流动任务包动画） */}
           <svg width={STAGE_W} height={STAGE_H} className="absolute inset-0" aria-hidden>
             {EDGES.map((e, i) => {
-              const active = activeEdges.has(e.id)
               const color = e.dashed ? '#7AAE97' : AGENT_MAP[e.from].color
               return (
                 <motion.g key={e.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.15 + i * 0.08, duration: 0.4 }}>
                   <path
                     d={e.d}
                     fill="none"
-                    stroke={active ? color : '#D6CFC0'}
-                    strokeWidth={active ? 2 : 1.5}
-                    strokeDasharray={e.dashed || active ? '6 6' : undefined}
-                    className={e.dashed || active ? 'animate-dash' : undefined}
+                    stroke={color}
+                    strokeWidth={1.5}
+                    strokeDasharray={e.dashed ? '6 6' : undefined}
                     strokeLinecap="round"
                   />
-                  <polygon points={e.arrow} fill={active ? color : '#D6CFC0'} />
-                  {/* 任务包：活动边上流动的小方块（2-4s 循环） */}
-                  {active && (
-                    <rect key={`${e.id}-${activeStep}`} width="7" height="7" x="-3.5" y="-3.5" rx="1.5" fill={color} opacity="0.9">
-                      <animateMotion dur={`${2.4 + (i % 3) * 0.7}s`} repeatCount="indefinite" path={e.d} />
-                    </rect>
-                  )}
+                  <polygon points={e.arrow} fill={color} />
                 </motion.g>
               )
             })}
@@ -304,7 +276,7 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
                   className="relative flex h-16 w-[88px] cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 bg-white shadow-card transition-transform duration-fast hover:scale-105"
                   style={{
                     borderColor: def.color,
-                    backgroundColor: activeSources.has(n.key) ? `${def.color}1A` : '#ffffff',
+                    backgroundColor: '#ffffff',
                   }}
                 >
                   <span

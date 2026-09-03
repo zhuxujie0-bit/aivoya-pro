@@ -2,7 +2,7 @@ import { memo } from 'react'
 import { motion } from 'framer-motion'
 import type { LucideIcon } from 'lucide-react'
 import { Handshake, MessageCircle, Radar, RefreshCw, Send, ShieldCheck } from 'lucide-react'
-import { useCountUp } from '@/components/shared'
+import { DemoBadge, useCountUp } from '@/components/shared'
 import { fmtNum } from '@/data/mock'
 
 /* ============================== 环形循环图 ============================== */
@@ -142,7 +142,10 @@ export function LoopCard() {
       <div className="relative grid grid-cols-1 items-center gap-10 lg:grid-cols-11">
         {/* 左：文案 + 数据 */}
         <div className="lg:col-span-5">
-          <p className="text-micro-upper text-amber-400">Self-Improving Loop</p>
+          <div className="flex items-center gap-2">
+            <p className="text-micro-upper text-amber-400">Self-Improving Loop</p>
+            <DemoBadge />
+          </div>
           <h2 className="mt-2 text-h2 text-[#F2F7F4]">越用越准的增长飞轮</h2>
           <p className="mt-3 max-w-[440px] text-body-sm leading-relaxed text-[#9DB3A6]">
             每一次打开、点击、回复、询盘、成交都会反向归因到客户、渠道、内容与价值点，驱动 8 类 Agent 持续优化策略。

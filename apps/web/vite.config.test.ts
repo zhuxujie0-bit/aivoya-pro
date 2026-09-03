@@ -48,6 +48,23 @@ describe("production Web Runtime startup", () => {
     })).toThrow("EMAIL_CREDENTIAL_KEY must be configured in production")
   })
 
+  it("builds static assets without EMAIL_CREDENTIAL_KEY (CI runner has no runtime secrets)", () => {
+    vi.stubEnv("EMAIL_CREDENTIAL_KEY", "")
+    const buildConfig = createViteConfig as unknown as (environment: {
+      command: "build"
+      mode: string
+      isSsrBuild: boolean
+      isPreview: boolean
+    }) => unknown
+
+    expect(() => buildConfig({
+      command: "build",
+      mode: "production",
+      isSsrBuild: false,
+      isPreview: false,
+    })).not.toThrow()
+  })
+
   it("accepts the production hostname when serving the preview runtime", () => {
     const buildConfig = createViteConfig as unknown as (environment: {
       command: "serve"
