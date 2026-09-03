@@ -13,6 +13,9 @@ export const CONTENT_ASSET_BROCHURE_SPEC_SCHEMA_VERSION = 'content-asset-brochur
 export const CONTENT_ASSET_BROCHURE_PAIR_SCHEMA_VERSION = 'content-asset-brochure-pair/1' as const
 export const CONTENT_ASSET_BROCHURE_MANIFEST_SCHEMA_VERSION = 'content-asset-brochure-manifest/1' as const
 export const CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION = 'content-asset-brochure-template-light/1' as const
+// "Tolerance field" design system ported from data/产品手册's approved brochure build
+// (three fixed mm-grid templates, absolute positioning, overflow-clipped A4 sheets).
+export const CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION = 'content-asset-brochure-template-tolerance-field/1' as const
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u)
 const evidenceBlockIdSchema = z.string().regex(/^visual:[a-f0-9]{64}$/u)
