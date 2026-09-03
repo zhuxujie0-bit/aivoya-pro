@@ -71,21 +71,61 @@ describe('扩展面板载体', () => {
     expect(screen.queryByRole('button', { name: /验证|继续|跳过/u })).toBeNull()
   })
 
-  it('收起后隐藏面板正文并通知宿主收缩页面右移宽度', async () => {
+  it('折叠详情面板后正文从可访问树里消失，但窄条一直在，再次点击可展开', async () => {
     const user = userEvent.setup()
-    const onCollapseChange = vi.fn()
-    render(<ExtensionPanelApp onCollapseChange={onCollapseChange} observe={observed({
+    const onDetailCollapsedChange = vi.fn()
+    render(<ExtensionPanelApp onDetailCollapsedChange={onDetailCollapsedChange} observe={observed({
       status: 'AUTHENTICATED', profileUrl: 'https://www.linkedin.com/in/real-user/',
       account: { fullName: '真实登录者' },
     })} />)
 
-    await user.click(screen.getByRole('button', { name: '收起采集面板' }))
-    expect(onCollapseChange).toHaveBeenCalledWith(true)
-    expect(document.querySelector('.panel-shell')?.className).toContain('collapsed')
+    expect(screen.getByRole('complementary', { name: '快捷导航' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '折叠详情面板' }))
+    expect(onDetailCollapsedChange).toHaveBeenCalledWith(true)
+    expect(document.querySelector('.panel-detail')?.className).toContain('is-collapsed')
+    expect(screen.queryByRole('form', { name: '采集条件' })).toBeNull()
+    // 窄条永不消失——它本身就是旧版「收起成浮标」的替代品。
+    expect(screen.getByRole('complementary', { name: '快捷导航' })).toBeTruthy()
 
-    await user.click(screen.getByRole('button', { name: '展开采集面板' }))
-    expect(onCollapseChange).toHaveBeenCalledWith(false)
-    expect(document.querySelector('.panel-shell')?.className).not.toContain('collapsed')
+    await user.click(screen.getByRole('button', { name: '展开详情面板' }))
+    expect(onDetailCollapsedChange).toHaveBeenCalledWith(false)
+    expect(document.querySelector('.panel-detail')?.className).not.toContain('is-collapsed')
+    expect(screen.getByRole('form', { name: '采集条件' })).toBeTruthy()
+  })
+
+  it('详情面板折叠偏好受控时不读写内部状态，完全由外部驱动', async () => {
+    const user = userEvent.setup()
+    const onDetailCollapsedChange = vi.fn()
+    render(<ExtensionPanelApp
+      detailCollapsed={false}
+      onDetailCollapsedChange={onDetailCollapsedChange}
+      observe={observed(AUTHENTICATED)}
+    />)
+
+    await user.click(screen.getByRole('button', { name: '折叠详情面板' }))
+    expect(onDetailCollapsedChange).toHaveBeenCalledWith(true)
+    // 受控模式下，不传入新的 detailCollapsed 之前视觉上不会自己变——上面已经证明回调触发即可。
+  })
+
+  it('forceDetailCollapsed 为 true 时详情面板强制隐藏，不覆盖用户偏好', () => {
+    const onDetailCollapsedChange = vi.fn()
+    const { rerender } = render(<ExtensionPanelApp
+      detailCollapsed={false}
+      forceDetailCollapsed
+      onDetailCollapsedChange={onDetailCollapsedChange}
+      observe={observed(AUTHENTICATED)}
+    />)
+    expect(screen.queryByRole('form', { name: '采集条件' })).toBeNull()
+    expect(document.querySelector('.panel-detail')?.className).toContain('is-collapsed')
+
+    // 空隙恢复：forceDetailCollapsed 撤销后，回到用户本来存的偏好（false=展开）。
+    rerender(<ExtensionPanelApp
+      detailCollapsed={false}
+      forceDetailCollapsed={false}
+      onDetailCollapsedChange={onDetailCollapsedChange}
+      observe={observed(AUTHENTICATED)}
+    />)
+    expect(screen.getByRole('form', { name: '采集条件' })).toBeTruthy()
   })
 
   it('路由变化事件会重新读取登录态', () => {
@@ -211,8 +251,8 @@ describe('扩展面板载体', () => {
     render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector()} />)
 
     expect(screen.queryByRole('button', { name: /专注登录|退出专注/u })).toBeNull()
-    await user.click(screen.getByRole('button', { name: '收起采集面板' }))
-    await user.click(screen.getByRole('button', { name: '展开采集面板' }))
+    await user.click(screen.getByRole('button', { name: '折叠详情面板' }))
+    await user.click(screen.getByRole('button', { name: '展开详情面板' }))
     expect(screen.queryByRole('button', { name: /专注登录|退出专注/u })).toBeNull()
   })
 
@@ -334,5 +374,89 @@ describe('扩展面板载体', () => {
     await user.click(screen.getByRole('button', { name: '查看全部（9）' }))
     expect(within(recentCard as HTMLElement).getAllByText(/^某公司\d$/u)).toHaveLength(9)
     expect(screen.getByRole('button', { name: '收起' })).toBeTruthy()
+  })
+
+  describe('窄条：状态圆点、进度数字与开始暂停停止', () => {
+    it('空闲态是灰色圆点，进度显示 0/目标数量', () => {
+      render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector()} />)
+      const rail = screen.getByRole('complementary', { name: '快捷导航' })
+      expect(within(rail).getByRole('status', { name: '空闲' })).toBeTruthy()
+      expect(within(rail).getByLabelText('采集进度 0 / 0')).toBeTruthy()
+    })
+
+    it('运行中是蓝色圆点（正在采集），进度回显已完成 / 目标', async () => {
+      render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector({
+        status: 'RUNNING', counts: { target: 5, completed: 2, failed: 0, blocked: 0 },
+      })} />)
+      const rail = screen.getByRole('complementary', { name: '快捷导航' })
+      // 轮询状态是异步落地的（IDLE_COLLECTOR_STATE 先渲染一帧），用 findBy 等它稳定下来。
+      expect(await within(rail).findByRole('status', { name: '正在采集' })).toBeTruthy()
+      expect(within(rail).getByLabelText('采集进度 2 / 5')).toBeTruthy()
+    })
+
+    it('被阻断时是红色圆点，文案说明需要人工处理', async () => {
+      render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector({
+        status: 'BLOCKED', blockedReason: 'SECURITY_CHECK', counts: { target: 5, completed: 0, failed: 0, blocked: 1 },
+      })} />)
+      const rail = screen.getByRole('complementary', { name: '快捷导航' })
+      expect(await within(rail).findByRole('status', { name: '已阻断，需要人工处理' })).toBeTruthy()
+    })
+
+    it('窄条的开始/暂停/停止按钮可用性跟随 canStart/canPause/canStop', async () => {
+      const user = userEvent.setup()
+      const running = fakeCollector({ status: 'RUNNING', counts: { target: 5, completed: 0, failed: 0, blocked: 0 } })
+      render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={running} />)
+      const rail = screen.getByRole('complementary', { name: '快捷导航' })
+
+      // 进度数字从初始 0/0 变成真实值，标志着轮询状态已经落地，此时再判断按钮可用性才准。
+      await within(rail).findByLabelText('采集进度 0 / 5')
+      expect(within(rail).getByRole('button', { name: '快捷开始采集' })).toHaveProperty('disabled', true)
+      expect(within(rail).getByRole('button', { name: '快捷暂停采集' })).toHaveProperty('disabled', false)
+      expect(within(rail).getByRole('button', { name: '快捷停止采集' })).toHaveProperty('disabled', false)
+
+      await user.click(within(rail).getByRole('button', { name: '快捷停止采集' }))
+      expect(running.calls).toContain('stop')
+    })
+
+    it('已暂停时窄条的「开始」按钮其实是继续，点击调用 onResume', async () => {
+      const user = userEvent.setup()
+      const paused = fakeCollector({ status: 'PAUSED', counts: { target: 5, completed: 1, failed: 0, blocked: 0 } })
+      render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={paused} />)
+      const rail = screen.getByRole('complementary', { name: '快捷导航' })
+
+      await within(rail).findByLabelText('采集进度 1 / 5')
+      const play = within(rail).getByRole('button', { name: '快捷继续采集' })
+      expect(play).toHaveProperty('disabled', false)
+      await user.click(play)
+      expect(paused.calls).toContain('resume')
+    })
+
+    it('空闲态点窄条的「开始」按钮，用默认数量、不带关键词下发任务', async () => {
+      const user = userEvent.setup()
+      const collector = fakeCollector()
+      render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={collector} />)
+      const rail = screen.getByRole('complementary', { name: '快捷导航' })
+
+      await user.click(within(rail).getByRole('button', { name: '快捷开始采集' }))
+      expect(collector.calls).toContain('start:5:')
+    })
+
+    it('未登录时窄条的任务控制按钮全部禁用，即便调度器已接入', () => {
+      render(<ExtensionPanelApp observe={observed({ status: 'LOGIN_REQUIRED', profileUrl: null })} collector={fakeCollector()} />)
+      const rail = screen.getByRole('complementary', { name: '快捷导航' })
+
+      expect(within(rail).getByRole('button', { name: '快捷开始采集' })).toHaveProperty('disabled', true)
+      expect(within(rail).getByRole('button', { name: '快捷暂停采集' })).toHaveProperty('disabled', true)
+      expect(within(rail).getByRole('button', { name: '快捷停止采集' })).toHaveProperty('disabled', true)
+    })
+
+    it('未接入调度器时窄条的任务控制按钮全部禁用', () => {
+      render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={null} />)
+      const rail = screen.getByRole('complementary', { name: '快捷导航' })
+
+      expect(within(rail).getByRole('button', { name: '快捷开始采集' })).toHaveProperty('disabled', true)
+      expect(within(rail).getByRole('button', { name: '快捷暂停采集' })).toHaveProperty('disabled', true)
+      expect(within(rail).getByRole('button', { name: '快捷停止采集' })).toHaveProperty('disabled', true)
+    })
   })
 })

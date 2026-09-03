@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { attachPanelHost, observeRouteChanges, PANEL_HOST_ID, startForceLayoutFix, watchHostAttachment } from './panel-mount'
+import {
+  ANCHOR_DETAIL_MIN_GAP_PX, attachPanelHost, computeAnchoredLayout, findContentContainer,
+  observeRouteChanges, PANEL_HOST_ID, PANEL_WIDTH, RAIL_WIDTH, startAnchoredOverlay, startForceLayoutFix,
+  watchHostAttachment,
+} from './panel-mount'
 
 afterEach(() => {
   document.querySelectorAll(`#${PANEL_HOST_ID}`).forEach((node) => node.remove())
@@ -63,7 +67,153 @@ describe('方向二：悬浮层模式', () => {
     expect(document.documentElement.style.marginLeft).toBe('')
     expect(document.documentElement.classList.contains('aivoya-panel-open')).toBe(true)
     expect(host.host.style.width).toBe('400px')
-    expect(host.host.style.boxShadow).not.toBe('')
+    // 「原生质感」：不再用阴影把面板标成浮层，融合度靠背景色差与卡片边框。
+    expect(host.host.style.boxShadow).toBe('')
+    host.detach()
+  })
+
+  it('setLayout 同时设定 left 与 width，PUSH 模式仍用新 width 推挤页面', () => {
+    const host = attachPanelHost({ width: 400, mode: 'PUSH' })
+    host.setLayout({ left: 40, width: 300 })
+    expect(host.host.style.left).toBe('40px')
+    expect(host.host.style.width).toBe('300px')
+    expect(document.documentElement.style.marginLeft).toBe('300px')
+    host.detach()
+  })
+})
+
+describe('相对框头定位：锚定内容容器', () => {
+  function stubMain(rects: ReadonlyArray<{ width: number; left: number }>, viewportWidth = 1874) {
+    Object.defineProperty(document.documentElement, 'clientWidth', { value: viewportWidth, configurable: true })
+    const main = document.createElement('main')
+    rects.forEach(({ width, left }) => {
+      const el = document.createElement('div')
+      el.getBoundingClientRect = () => ({
+        width, left, top: 0, right: left + width, bottom: 10, height: 10, x: left, y: 0, toJSON: () => ({}),
+      })
+      main.appendChild(el)
+    })
+    document.body.appendChild(main)
+    return main
+  }
+
+  afterEach(() => {
+    document.querySelectorAll('main').forEach((node) => node.remove())
+    Reflect.deleteProperty(document.documentElement, 'clientWidth')
+  })
+
+  it('找到第一个定宽且水平居中的内容容器', () => {
+    // 视口 1874，容器 1128 宽、左空隙 373（右空隙同样是 1874-373-1128=373）——实测数据。
+    const main = stubMain([{ width: 1128, left: 373 }], 1874)
+    const found = findContentContainer(document)
+    expect(found).toBe(main.firstElementChild)
+  })
+
+  it('跳过太窄、贴视口左缘或左右空隙不对称的候选，找不到时返回 null', () => {
+    stubMain([
+      { width: 300, left: 373 }, // 太窄
+      { width: 1128, left: 10 }, // 贴视口左缘
+      { width: 1128, left: 100 }, // 右空隙 = 1874-100-1128=646，和左空隙差太多，不居中
+    ], 1874)
+    expect(findContentContainer(document)).toBeNull()
+  })
+
+  it('没有 main 元素时返回 null，调用方据此回退到贴视口左缘', () => {
+    expect(findContentContainer(document)).toBeNull()
+  })
+
+  it('空隙充足时面板紧贴内容容器左侧，不贴视口左缘', () => {
+    // 视口 1874 的实测数据：容器左空隙 373。
+    const layout = computeAnchoredLayout(373)
+    expect(layout.collapsed).toBe(false)
+    expect(layout.width).toBe(Math.min(PANEL_WIDTH, 373 - 16))
+    expect(layout.left).toBe(373 - layout.width - 8)
+  })
+
+  it('空隙不足 240 时强制收起到只剩窄条，且仍不遮住内容', () => {
+    // 视口 1100 的实测数据：容器左空隙 70。
+    const layout = computeAnchoredLayout(70)
+    expect(layout.collapsed).toBe(true)
+    expect(layout.width).toBe(RAIL_WIDTH)
+    expect(layout.left + layout.width).toBeLessThanOrEqual(70)
+  })
+
+  it('反常极窄空隙（找参照物是启发式，不能保证空隙一定够宽）仍不遮住内容，哪怕要把宽度压到比窄条还窄', () => {
+    // 在 test/fixtures/linkedin-sim 的仿真页面上实测过这个数字：main 到达响应式断点
+    // 后整体铺满视口，heuristic 命中的候选左边缘只有 41px，比窄条 56 + 间隙 8 都窄。
+    const layout = computeAnchoredLayout(41)
+    expect(layout.collapsed).toBe(true)
+    expect(layout.left + layout.width).toBeLessThanOrEqual(41)
+    expect(layout.width).toBeLessThan(RAIL_WIDTH)
+  })
+
+  it('用户手动收起时，即使空隙充足也保持窄条宽度', () => {
+    const layout = computeAnchoredLayout(373, { forceCollapsed: true })
+    expect(layout.collapsed).toBe(true)
+    expect(layout.width).toBe(RAIL_WIDTH)
+  })
+
+  it('空隙恰好等于阈值时不强制收起（边界值）', () => {
+    const layout = computeAnchoredLayout(ANCHOR_DETAIL_MIN_GAP_PX)
+    expect(layout.collapsed).toBe(false)
+  })
+
+  it('startAnchoredOverlay：找到容器时按空隙算出的 left/width 设到宿主上', () => {
+    stubMain([{ width: 1128, left: 373 }], 1874)
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const onLayoutChange = vi.fn()
+    const controller = startAnchoredOverlay(document, host, { onLayoutChange })
+
+    expect(host.host.style.width).toBe(`${Math.min(PANEL_WIDTH, 373 - 16)}px`)
+    expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({ containerFound: true, collapsed: false }))
+
+    controller.stop()
+    host.detach()
+  })
+
+  it('startAnchoredOverlay：找不到容器时回退贴视口左缘', () => {
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const onLayoutChange = vi.fn()
+    const controller = startAnchoredOverlay(document, host, { onLayoutChange })
+
+    expect(host.host.style.left).toBe('0px')
+    expect(host.host.style.width).toBe('400px')
+    expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({ containerFound: false }))
+
+    controller.stop()
+    host.detach()
+  })
+
+  it('refresh() 立即按最新的用户收起偏好重算，不用等 resize', () => {
+    stubMain([{ width: 1128, left: 373 }], 1874)
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    let userCollapsed = false
+    const controller = startAnchoredOverlay(document, host, { getUserCollapsed: () => userCollapsed })
+
+    expect(host.host.style.width).not.toBe(`${RAIL_WIDTH}px`)
+    userCollapsed = true
+    controller.refresh()
+    expect(host.host.style.width).toBe(`${RAIL_WIDTH}px`)
+
+    controller.stop()
+    host.detach()
+  })
+
+  it('window resize 事件在合并延迟后触发重算', async () => {
+    const main = stubMain([{ width: 1128, left: 373 }], 1874)
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const controller = startAnchoredOverlay(document, host, { debounceMs: 10 })
+
+    // 视口变窄、容器跟着降档——模拟一次 resize。
+    Object.defineProperty(document.documentElement, 'clientWidth', { value: 1100, configurable: true })
+    const el = main.firstElementChild as HTMLElement
+    el.getBoundingClientRect = () => ({ width: 960, left: 70, top: 0, right: 1030, bottom: 10, height: 10, x: 70, y: 0, toJSON: () => ({}) })
+    window.dispatchEvent(new Event('resize'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    expect(host.host.style.width).toBe(`${RAIL_WIDTH}px`)
+
+    controller.stop()
     host.detach()
   })
 })

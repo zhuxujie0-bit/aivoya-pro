@@ -1,38 +1,45 @@
 /*
  * 浏览器扩展面板样式。作用域是 Shadow Root，不会泄漏到 LinkedIn 页面，
- * 也不会被 LinkedIn 的样式覆盖。设计令牌与桌面客户端 src/renderer/index.css 保持同一套值。
+ * 也不会被 LinkedIn 的样式覆盖。
+ *
+ * 配色改造（指令一）：从桌面客户端共用的松绿色板换成 LinkedIn 自己的蓝
+ * （#0a66c2），背景改用 LinkedIn 页面底色，卡片改白底 + 细边框、去阴影，
+ * 字体改系统字体栈——目标是让面板看起来像 LinkedIn 自己的一块模块，不是
+ * 浮在页面上的外来面板。CSS 变量名保留（--pine-、--sand- 系列前缀），只换值，
+ * 改动集中在 :host 块，回滚容易。桌面客户端的品牌绿（src/renderer/index.css）
+ * 不受影响，两份样式表完全独立。
  */
 
 :host {
-  --background: 43 41% 97%;
-  --foreground: 38 14% 16%;
-  --primary: 164 48% 14%;
-  --secondary: 44 31% 93%;
-  --muted-foreground: 40 12% 38%;
-  --border: 43 28% 87%;
-  --ring: 159 40% 25%;
-  --radius: 0.75rem;
-  --sand-50: #faf8f3;
-  --sand-100: #f3f0e8;
-  --sand-200: #e8e3d6;
-  --sand-300: #d6cfc0;
-  --sand-600: #6e6656;
-  --sand-700: #544d42;
-  --sand-800: #2e2a23;
-  --pine-950: #071a15;
-  --pine-900: #0c2620;
-  --pine-800: #12332a;
-  --pine-700: #164334;
-  --pine-600: #265947;
-  --pine-100: #edf4f0;
-  --pine-50: #f0f6f2;
+  --background: 40 23% 94%;
+  --foreground: 0 0% 9%;
+  --primary: 205 90% 40%;
+  --secondary: 40 23% 94%;
+  --muted-foreground: 0 0% 40%;
+  --border: 0 0% 0%;
+  --ring: 205 90% 40%;
+  --radius: 0.5rem;
+  --sand-50: #f4f2ee;
+  --sand-100: rgba(0, 0, 0, .06);
+  --sand-200: rgba(0, 0, 0, .08);
+  --sand-300: rgba(0, 0, 0, .15);
+  --sand-600: rgba(0, 0, 0, .6);
+  --sand-700: rgba(0, 0, 0, .75);
+  --sand-800: rgba(0, 0, 0, .9);
+  --pine-950: #004182;
+  --pine-900: #004182;
+  --pine-800: rgba(0, 0, 0, .9);
+  --pine-700: #0a66c2;
+  --pine-600: #0a66c2;
+  --pine-100: #e5f0fb;
+  --pine-50: #f0f7fd;
   --amber-500: #d98e2b;
   --amber-100: #fff4df;
   --amber-700: #79500f;
   --red-100: #fbefed;
   --red-700: #8b2f28;
-  --font-display: 'Sora', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-sans: 'Noto Sans SC', 'Sora', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: -apple-system, system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-sans: -apple-system, system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
 
   /* LinkedIn 页面的继承属性到此为止，面板自定基线 */
@@ -54,16 +61,37 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 h1, h2, p, ol, ul { margin: 0; }
 img { max-width: 100%; }
 
-/* 扩展外框：图标栏已移除（品牌标识挪进了面板头部），整体贴左满高 */
-.panel-shell { display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden; background: var(--sand-50); border-right: 1px solid var(--sand-300); }
-.panel-shell.collapsed { width: 100%; height: 100%; }
+/* 扩展外框：左右两栏——窄条常驻 + 详情面板可折叠（任务三）。
+   背景用 LinkedIn 页面底色，不再用阴影或右描边把自己标成浮层——
+   融合度靠卡片本身的白底细边框，不是靠面板整体的浮层视觉语言。 */
+.panel-shell { display: flex; flex-direction: row; width: 100%; height: 100%; overflow: hidden; background: var(--sand-50); }
 
-/* 收起态：整块面板换成一个贴边的小浮标，点击展开 */
-.collapsed-tab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 100%; border: 0; color: #cdd9d2; background: var(--pine-950); }
-.collapsed-tab:hover { color: #f0f6f2; background: var(--pine-900); }
-.collapsed-tab-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 9px; color: var(--pine-950); background: var(--amber-500); font: 800 13px var(--font-display); }
+/* 窄条（56px，常驻不折叠）：品牌标识兼收起/展开入口、开始暂停停止、状态圆点、竖排进度数字。
+   取代旧版「收起成 44px 浮标」——窄条本身就是收起态，不需要整块面板消失再点出来。 */
+.panel-rail { flex: 0 0 56px; display: flex; flex-direction: column; align-items: center; gap: 14px; width: 56px; height: 100%; padding: 14px 0; border-right: 1px solid var(--sand-200); background: #fff; }
+.rail-brand { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px; border: 0; border-radius: 10px; color: var(--pine-700); background: transparent; }
+.rail-brand:hover { background: var(--pine-50); }
+.rail-brand-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; color: var(--pine-950); background: var(--amber-500); font: 800 13px var(--font-display); }
+.rail-controls { display: grid; gap: 6px; }
+.rail-button { display: grid; place-items: center; width: 36px; height: 32px; border: 1px solid var(--sand-300); border-radius: 8px; color: var(--pine-700); background: #fff; }
+.rail-button:hover:not(:disabled) { background: var(--pine-50); }
+.rail-button:disabled { opacity: .4; }
+.rail-button.rail-button-danger { color: var(--red-700); }
+.rail-status-dot { display: block; width: 9px; height: 9px; border-radius: 999px; background: var(--sand-300); }
+.rail-status-dot.is-idle { background: #9aa0a6; }
+.rail-status-dot.is-running { background: var(--pine-600); animation: rail-pulse 1.6s ease-in-out infinite; }
+.rail-status-dot.is-needs-human { background: var(--amber-500); }
+.rail-status-dot.is-blocked { background: var(--red-700); }
+@keyframes rail-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(10, 102, 194, .45); } 50% { box-shadow: 0 0 0 5px rgba(10, 102, 194, 0); } }
+.rail-progress { display: flex; flex-direction: column; align-items: center; gap: 1px; margin-top: auto; color: var(--sand-700); font: 600 11px var(--font-mono); line-height: 1.1; }
+.rail-progress em { color: var(--sand-600); font-size: 9px; font-style: normal; }
 
-.guided-panel { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; height: 100%; background: rgba(255, 255, 255, .62); }
+/* 详情面板：原来的全部卡片都在这，可折叠。折叠时宽度收到 0，保留在 DOM 里
+   做过渡动画，同时从可访问树里摘掉（aria-hidden + inert），不是简单地视觉隐藏。 */
+.panel-detail { flex: 1 1 auto; min-width: 0; overflow: hidden; transition: flex-basis .15s ease, opacity .15s ease; }
+.panel-detail.is-collapsed { flex: 0 0 0; width: 0; opacity: 0; pointer-events: none; }
+
+.guided-panel { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; height: 100%; background: transparent; }
 /* 400px 面板放不下「标题 + 品牌 + 布局选择 + 收起」一整行，改两行：
    第一行是品牌区（越占地方的东西都在这），第二行才是标题和状态徽标。
    之前把它们硬塞一行，标题在挤压下逐字换行竖排，是真实布局故障，不是空间富余时才出现。 */
@@ -71,23 +99,25 @@ img { max-width: 100%; }
 .panel-header-title-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; min-width: 0; }
 .panel-header-title-row > div { min-width: 0; overflow: hidden; }
 .eyebrow { display: block; overflow: hidden; color: var(--sand-600); font: 600 10px var(--font-mono); letter-spacing: .12em; text-overflow: ellipsis; white-space: nowrap; }
-.panel-header h1 { margin-top: 5px; overflow: hidden; color: var(--sand-800); font: 700 20px var(--font-display); letter-spacing: -.02em; text-overflow: ellipsis; white-space: nowrap; }
+.panel-header h1 { margin-top: 5px; overflow: hidden; color: var(--sand-800); font: 700 20px var(--font-display); letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
 .collection-status { flex: 0 0 auto; padding: 4px 10px; border: 1px solid var(--sand-200); border-radius: 999px; color: var(--pine-700); background: var(--pine-50); font-size: 11px; white-space: nowrap; cursor: default; }
 /* 「已完成」这类终态徽标：换个色但仍是纯状态展示，不带按钮的可点击暗示（没有 hover/阴影变化）。 */
 .collection-status.is-done { color: var(--pine-950); background: var(--pine-100); border-color: var(--pine-600); font-weight: 650; }
 .header-actions { display: flex; align-items: center; gap: 7px; }
-.focus-login, .focus-exit, .panel-collapse { padding: 5px 8px; border: 1px solid var(--sand-300); border-radius: 8px; color: var(--pine-700); background: #fff; font-size: 10px; font-weight: 650; white-space: nowrap; }
-.focus-exit { color: var(--red-700); }
-.panel-collapse { display: grid; place-items: center; padding: 6px; }
+.focus-login, .focus-exit { padding: 5px 8px; border: 1px solid var(--pine-700); border-radius: 999px; color: var(--pine-700); background: #fff; font-size: 10px; font-weight: 650; white-space: nowrap; }
+.focus-login:hover, .focus-exit:hover { background: rgba(10, 102, 194, .08); }
+.focus-exit { color: var(--red-700); border-color: var(--red-700); }
+.focus-exit:hover { background: var(--red-100); }
 
-/* 面板头部品牌区：图标栏移除后单独占一行——品牌标识、布局方案切换、收起入口都在这。 */
+/* 面板头部品牌区：图标栏移除后单独占一行——品牌标识、布局方案切换都在这。
+   收起/展开入口挪到窄条（.rail-brand），这里不再重复一份。 */
 .panel-brand { display: flex; align-items: center; gap: 8px; width: 100%; }
-.panel-brand-mark { flex: 0 0 auto; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 9px; color: var(--pine-950); background: var(--amber-500); font: 800 13px var(--font-display); }
-.panel-brand-name { flex: 0 0 auto; color: var(--sand-800); font: 700 12px var(--font-display); letter-spacing: .02em; }
+.panel-brand-mark { flex: 0 0 auto; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; color: var(--pine-950); background: var(--amber-500); font: 800 13px var(--font-display); }
+.panel-brand-name { flex: 0 0 auto; color: var(--pine-700); font: 700 12px var(--font-display); letter-spacing: .02em; }
 .layout-mode-picker { flex: 1 1 auto; min-width: 0; margin-left: auto; }
 .layout-mode-picker select { width: 100%; height: 26px; padding: 0 6px; border: 1px solid var(--sand-300); border-radius: 7px; color: var(--sand-700); background: var(--sand-50); font-size: 10px; }
 .collection-panel-body { min-height: 0; overflow: auto; padding: 22px 24px 24px; }
-.collection-card { margin-bottom: 14px; border: 1px solid var(--sand-200); border-radius: 14px; background: #fff; box-shadow: 0 3px 14px rgba(46, 42, 35, .04); }
+.collection-card { margin-bottom: 8px; border: 1px solid var(--sand-200); border-radius: 8px; background: #fff; }
 .collection-card:last-child { margin-bottom: 0; }
 .collection-card-heading { display: flex; align-items: center; gap: 7px; color: var(--pine-700); font-size: 11px; font-weight: 650; letter-spacing: .02em; }
 .task-card { padding: 16px; }
@@ -105,12 +135,12 @@ progress::-webkit-progress-value { border-radius: 99px; background: var(--pine-6
 .summary-grid strong { color: var(--pine-800); font: 700 18px var(--font-display); }
 .summary-grid span { color: var(--sand-600); font-size: 10px; }
 .account-card { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 11px; align-items: start; padding: 14px 15px; }
-.account-avatar-fallback { display: grid; place-items: center; width: 42px; height: 42px; border: 1px solid var(--pine-100); border-radius: 13px; color: var(--pine-600); background: var(--pine-50); }
-.account-avatar { display: block; width: 42px; height: 42px; border: 1px solid var(--sand-200); border-radius: 13px; object-fit: cover; background: var(--sand-100); }
+.account-avatar-fallback { display: grid; place-items: center; width: 42px; height: 42px; border: 1px solid var(--pine-100); border-radius: 10px; color: var(--pine-600); background: var(--pine-50); }
+.account-avatar { display: block; width: 42px; height: 42px; border: 1px solid var(--sand-200); border-radius: 10px; object-fit: cover; background: var(--sand-100); }
 .account-copy { min-width: 0; padding-right: 50px; }
 .account-copy h2 { margin-top: 5px; font-size: 14px; }
 .account-copy p { margin-top: 3px; overflow: hidden; color: var(--sand-600); font-size: 11px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
-.account-observed { display: block; margin-top: 5px; color: #8f8778; font-size: 10px; }
+.account-observed { display: block; margin-top: 5px; color: rgba(0, 0, 0, .45); font-size: 10px; }
 .browser-state { position: absolute; top: 13px; right: 13px; padding: 3px 8px; border: 1px solid var(--sand-200); border-radius: 999px; color: var(--sand-600); background: var(--sand-100); font-size: 10px; white-space: nowrap; }
 .human-alert { position: absolute; right: 13px; bottom: 11px; display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border: 1px solid #ecd3a8; border-radius: 999px; color: var(--amber-700); background: var(--amber-100); font-size: 10px; }
 .fields-card { overflow: hidden; }
@@ -123,12 +153,13 @@ progress::-webkit-progress-value { border-radius: 99px; background: var(--pine-6
 .field-content { min-width: 0; }
 .field-name { display: block; margin-bottom: 3px; color: var(--sand-600); font-size: 10px; }
 .field-content strong { display: block; overflow: hidden; color: var(--sand-800); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.field-content strong.muted { color: #a9a190; font-weight: 500; }
+.field-content strong.muted { color: rgba(0, 0, 0, .35); font-weight: 500; }
 .field-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .field-meta small { max-width: 110px; overflow: hidden; color: var(--sand-600); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .field-status, .result-status { display: inline-flex; align-items: center; min-height: 21px; padding: 3px 7px; border: 1px solid var(--sand-200); border-radius: 999px; color: var(--sand-600); background: var(--sand-50); font-size: 10px; white-space: nowrap; }
 .recent-card { overflow: hidden; }
-.view-all-button { padding: 4px 9px; border: 1px solid var(--sand-300); border-radius: 999px; color: var(--pine-700); background: #fff; font-size: 10px; font-weight: 650; white-space: nowrap; }
+.view-all-button { padding: 4px 9px; border: 1px solid var(--pine-700); border-radius: 999px; color: var(--pine-700); background: #fff; font-size: 10px; font-weight: 650; white-space: nowrap; }
+.view-all-button:hover { background: rgba(10, 102, 194, .08); }
 .empty-state { padding: 18px 15px; color: var(--sand-600); font-size: 11px; line-height: 1.65; }
 .result-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 15px; border-bottom: 1px solid var(--sand-100); }
 .result-row:last-child { border-bottom: 0; }
@@ -140,9 +171,9 @@ progress::-webkit-progress-value { border-radius: 99px; background: var(--pine-6
 .collection-form { display: grid; gap: 11px; }
 .collection-field { display: grid; gap: 6px; color: var(--sand-700); font-size: 11px; font-weight: 650; }
 .collection-field input, .collection-field select { width: 100%; height: 34px; padding: 0 9px; border: 1px solid var(--sand-300); border-radius: 8px; color: var(--sand-800); background: var(--sand-50); font-size: 12px; font-weight: 400; }
-.collection-field input:focus, .collection-field select:focus { border-color: var(--pine-600); outline: 2px solid rgba(38, 89, 71, .15); }
+.collection-field input:focus, .collection-field select:focus { border-color: var(--pine-600); outline: 2px solid rgba(10, 102, 194, .15); }
 .collection-field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
-.scope-fieldset { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 0; padding: 9px; border: 1px solid var(--sand-200); border-radius: 9px; color: var(--sand-700); font-size: 11px; }
+.scope-fieldset { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 0; padding: 9px; border: 1px solid var(--sand-200); border-radius: 8px; color: var(--sand-700); font-size: 11px; }
 .scope-fieldset legend { padding: 0 4px; color: var(--sand-600); font-size: 10px; }
 .scope-fieldset label { display: flex; align-items: center; gap: 5px; }
 .scope-fieldset input { accent-color: var(--pine-600); }
@@ -150,10 +181,11 @@ progress::-webkit-progress-value { border-radius: 99px; background: var(--pine-6
 .scope-full-note { grid-column: 1 / -1; margin: 0; color: var(--sand-700); font-size: 11px; font-weight: 400; line-height: 1.6; }
 .scope-option-badge { padding: 1px 5px; border-radius: 999px; color: var(--amber-700); background: var(--amber-100); font-size: 9px; font-weight: 650; white-space: nowrap; }
 .round-search-label { margin-top: 6px; color: var(--sand-600); font-size: 10px; line-height: 1.5; }
-.start-collection-button { min-height: 36px; border: 0; border-radius: 9px; color: #fff; background: var(--pine-600); font-size: 12px; font-weight: 700; }
+.start-collection-button { min-height: 36px; border: 0; border-radius: 999px; color: #fff; background: var(--pine-600); font-size: 13px; font-weight: 600; }
+.start-collection-button:hover:not(:disabled) { background: #004182; }
 .start-collection-button:disabled { opacity: .45; }
 .readonly-note, .control-hint { color: var(--sand-600); font-size: 10px; line-height: 1.5; }
-.focus-note { margin-bottom: 12px; padding: 10px 11px; border: 1px solid var(--sand-200); border-radius: 9px; color: var(--sand-600); background: var(--amber-100); font-size: 10px; line-height: 1.55; }
+.focus-note { margin-bottom: 12px; padding: 10px 11px; border: 1px solid var(--sand-200); border-radius: 8px; color: var(--sand-600); background: var(--amber-100); font-size: 10px; line-height: 1.55; }
 .task-status-card { padding: 15px; }
 .task-status-card h2 { margin-top: 7px; color: var(--sand-800); font: 650 16px var(--font-display); }
 .current-action { margin-top: 5px; color: var(--pine-700); font-size: 11px; }
@@ -161,9 +193,11 @@ progress::-webkit-progress-value { border-radius: 99px; background: var(--pine-6
 .blocked-reason { margin-top: 10px; padding: 8px 9px; border-radius: 8px; color: var(--red-700); background: var(--red-100); font-size: 11px; line-height: 1.5; }
 .controls-card { padding: 12px 15px; }
 .control-row { display: grid; gap: 7px; }
-.control-row button { min-height: 31px; padding: 5px 9px; border: 1px solid var(--sand-300); border-radius: 8px; color: var(--pine-700); background: #fff; font-size: 11px; font-weight: 650; }
+.control-row button { min-height: 31px; padding: 5px 9px; border: 1px solid var(--pine-700); border-radius: 999px; color: var(--pine-700); background: #fff; font-size: 11px; font-weight: 650; }
+.control-row button:hover:not(:disabled) { background: rgba(10, 102, 194, .08); }
 .control-row button:disabled { opacity: .42; }
-.control-row .danger-control { color: var(--red-700); }
+.control-row .danger-control { color: var(--red-700); border-color: var(--red-700); }
+.control-row .danger-control:hover:not(:disabled) { background: var(--red-100); }
 .control-hint { margin-top: 8px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 
@@ -172,10 +206,11 @@ progress::-webkit-progress-value { border-radius: 99px; background: var(--pine-6
 .login-assistant-card h2 { margin-top: 14px; color: var(--sand-800); font: 650 20px var(--font-display); }
 .login-assistant-card > p { margin-top: 9px; color: var(--sand-600); font-size: 12px; line-height: 1.65; }
 .login-steps { display: grid; gap: 10px; margin: 22px 0; padding-left: 22px; color: var(--sand-700); font-size: 12px; line-height: 1.55; }
-.secondary-browser-button { width: 100%; margin-top: 9px; padding: 10px 12px; border: 1px solid var(--sand-300); border-radius: 10px; color: var(--pine-700); background: #fff; font-size: 12px; font-weight: 650; }
+.secondary-browser-button { width: 100%; margin-top: 9px; padding: 10px 12px; border: 1px solid var(--pine-700); border-radius: 999px; color: var(--pine-700); background: #fff; font-size: 12px; font-weight: 650; }
+.secondary-browser-button:hover:not(:disabled) { background: rgba(10, 102, 194, .08); }
 .secondary-browser-button:disabled { opacity: .45; }
 
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; } .rail-status-dot.is-running { animation: none; } }
 
 /* 执行日志：让用户看得见采集正在一步步推进 */
 .execution-log { border-top: 1px solid var(--sand-200); max-height: 208px; overflow-y: auto; }

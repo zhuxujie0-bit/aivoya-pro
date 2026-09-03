@@ -1,12 +1,13 @@
-import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { Pause, PanelLeftClose, PanelLeftOpen, Play, Square } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { buildWorkbenchView } from '../renderer/view-model'
-import { CollectorPanel, LoginAssistantPanel, type LoginAssistantCopy } from './CollectorPanel'
+import { CollectorPanel, LoginAssistantPanel, type LiveCollectorControls, type LoginAssistantCopy } from './CollectorPanel'
 import {
   chromeTransport, collectorRuntimePatch, collectorStatusLabel, createCollectorClient, useCollectorState,
-  type CollectorClient,
+  type CollectorClient, type CollectorStatus,
 } from './collector-client'
+import { readDetailPanelCollapsed, writeDetailPanelCollapsed } from './detail-panel-state'
 import {
   DEFAULT_LAYOUT_MODE, LAYOUT_MODE_LABELS, readLayoutMode, writeLayoutMode, type LayoutMode,
 } from './layout-mode'
@@ -14,6 +15,9 @@ import { boardStateFromObservation, observeCurrentPage, type AuthStatus, type Pa
 
 /** 登录态没有路由信号时的兜底复查间隔。用户在页面内完成登录后靠它接上。 */
 const RECHECK_INTERVAL_MS = 3_000
+
+/** 窄条上「开始/继续」按钮没有表单可填时使用的默认目标数量，与 CollectorPanel 表单的初始值一致。 */
+const RAIL_DEFAULT_TARGET_COUNT = 5
 
 /**
  * 扩展载体的助手文案。用户已经在浏览器里，所以不提 Edge、不提供代打开入口。
@@ -64,8 +68,12 @@ function captureRoundSearchLabel(win: typeof window = window): string | null {
 }
 
 export interface ExtensionPanelAppProps {
-  /** 面板收起或展开时通知宿主同步页面右移宽度。 */
-  readonly onCollapseChange?: (collapsed: boolean) => void
+  /**
+   * 详情面板（窄条右侧、可折叠的那部分）折叠状态变化时通知宿主。
+   * 载体据此决定要不要重新计算面板宽度/定位（PUSH 模式直接改宽度；
+   * OVERLAY 模式要连同锚定定位一起重算，见 extension-entry.tsx）。
+   */
+  readonly onDetailCollapsedChange?: (collapsed: boolean) => void
   /** 注入观察实现，便于测试与后续接入后台控制器。 */
   readonly observe?: () => PageObservation
   /**
@@ -81,17 +89,30 @@ export interface ExtensionPanelAppProps {
   /** 注入布局方案存取，便于测试；不传则读写 chrome.storage.local。 */
   readonly layoutMode?: LayoutMode
   readonly onLayoutModeChange?: (mode: LayoutMode) => void
+  /** 注入详情面板折叠偏好，便于测试；不传则读写 chrome.storage.local。 */
+  readonly detailCollapsed?: boolean
+  /**
+   * 空隙不足以放下展开的详情面板时（见 panel-mount.ts 的锚定定位），
+   * 载体传 true 强制视觉上收起——不会覆盖、也不会读取用户存的偏好，
+   * 空隙恢复后自动回到用户上次的选择。
+   */
+  readonly forceDetailCollapsed?: boolean
 }
 
 /**
  * 浏览器扩展载体的面板根组件。
  *
  * 图标栏（找客户/线索池/任务/Facebook/WhatsApp）是桌面客户端的导航概念，
- * 扩展里只有领英一个模块，纯占宽度，已经移除（见任务二）。品牌标识和收起入口
- * 挪进了面板头部；收起后不再落回图标栏，而是留一个贴边的小浮标。
+ * 扩展里只有领英一个模块，纯占宽度，已经移除（见任务二）。
+ *
+ * 面板拆成左右两栏（见任务三）：
+ * - 窄条（.panel-rail）56px 常驻，装品牌标识/收起入口、开始暂停停止、状态圆点、进度数字；
+ *   永不隐藏——这就是旧版「收起成 44px 浮标」的替代品，浮标代码已删除。
+ * - 详情面板（.panel-detail）装原来的全部卡片，可折叠；折叠偏好记在 chrome.storage.local，
+ *   跨页面记住，空隙不足时会被强制收起（但不覆盖这份偏好）。
  */
 export function ExtensionPanelApp({
-  onCollapseChange,
+  onDetailCollapsedChange,
   observe = observeCurrentPage,
   observeAsync,
   recheckIntervalMs = RECHECK_INTERVAL_MS,
@@ -99,13 +120,18 @@ export function ExtensionPanelApp({
   pollIntervalMs = 1_000,
   layoutMode: layoutModeProp,
   onLayoutModeChange,
+  detailCollapsed: detailCollapsedProp,
+  forceDetailCollapsed = false,
 }: ExtensionPanelAppProps) {
   const [observation, setObservation] = useState<PageObservation>(() => (observeAsync ? { status: 'UNKNOWN', profileUrl: null } : observe()))
   const [observedAt, setObservedAt] = useState(() => new Date().toISOString())
-  const [collapsed, setCollapsed] = useState(false)
   const [roundSearchLabel, setRoundSearchLabel] = useState<string | null>(null)
   const [internalLayoutMode, setInternalLayoutMode] = useState<LayoutMode>(DEFAULT_LAYOUT_MODE)
   const layoutMode = layoutModeProp ?? internalLayoutMode
+  const [internalDetailCollapsed, setInternalDetailCollapsed] = useState(false)
+  // 用户的「真实偏好」，不含空隙不足时的强制收起——空隙恢复后要能回到这个值。
+  const userDetailCollapsed = detailCollapsedProp ?? internalDetailCollapsed
+  const detailCollapsed = forceDetailCollapsed || userDetailCollapsed
 
   useEffect(() => {
     if (layoutModeProp !== undefined) return
@@ -114,11 +140,29 @@ export function ExtensionPanelApp({
     return () => { alive = false }
   }, [layoutModeProp])
 
+  useEffect(() => {
+    if (detailCollapsedProp !== undefined) return
+    let alive = true
+    void readDetailPanelCollapsed().then((next) => { if (alive) setInternalDetailCollapsed(next) })
+    return () => { alive = false }
+  }, [detailCollapsedProp])
+
   const changeLayoutMode = useCallback((mode: LayoutMode) => {
     if (onLayoutModeChange) { onLayoutModeChange(mode); return }
     setInternalLayoutMode(mode)
     void writeLayoutMode(mode)
   }, [onLayoutModeChange])
+
+  const toggleDetailCollapsed = useCallback(() => {
+    const next = !userDetailCollapsed
+    // 通知是无条件的（载体要据此重算面板宽度/定位）；只有真正受控（传了 detailCollapsed）
+    // 时才把状态托管出去，否则内部状态和存储照常更新——这和 onCollapseChange 的旧语义一致，
+    // 不能因为传了回调就把「非受控」悄悄变成「受控但没人接」。
+    onDetailCollapsedChange?.(next)
+    if (detailCollapsedProp !== undefined) return
+    setInternalDetailCollapsed(next)
+    void writeDetailPanelCollapsed(next)
+  }, [userDetailCollapsed, onDetailCollapsedChange, detailCollapsedProp])
 
   const refresh = useCallback(() => {
     if (observeAsync) {
@@ -144,12 +188,6 @@ export function ExtensionPanelApp({
     window.addEventListener('aivoya:route-change', onRouteChange)
     return () => window.removeEventListener('aivoya:route-change', onRouteChange)
   }, [refresh])
-
-  const toggleCollapsed = () => setCollapsed((current) => {
-    const next = !current
-    onCollapseChange?.(next)
-    return next
-  })
 
   // 未显式注入时从扩展运行时取；不在扩展环境（单测、桌面壳）就是 null，面板保持只读。
   const client = useMemo(() => {
@@ -197,55 +235,114 @@ export function ExtensionPanelApp({
         {(Object.entries(LAYOUT_MODE_LABELS) as Array<[LayoutMode, string]>).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
       </select>
     </label>
-    <button
-      type="button"
-      className="panel-collapse"
-      onClick={toggleCollapsed}
-      title="收起采集面板"
-      aria-label="收起采集面板"
-    ><PanelLeftClose size={16} /></button>
   </div>
 
-  if (collapsed) {
-    return <div className="panel-shell collapsed">
-      <button
-        type="button"
-        className="collapsed-tab"
-        onClick={toggleCollapsed}
-        title="展开采集面板"
-        aria-label="展开采集面板"
-        aria-expanded={false}
-      >
-        <span className="collapsed-tab-mark" aria-hidden="true">A</span>
-        <PanelLeftOpen size={16} />
-      </button>
-    </div>
-  }
+  // 任务控制只在已登录、真正接入调度器时才可用——未登录时详情面板本来就不渲染
+  // 采集条件表单，窄条的开始/暂停/停止也不该在这个状态下变成可点的假入口。
+  const canOperate = observation.status === 'AUTHENTICATED'
+  const railControls: LiveCollectorControls | null = canOperate ? liveControls : null
 
   return <div className="panel-shell">
-    {observation.status === 'AUTHENTICATED'
-      ? <CollectorPanel
-        state={state}
-        view={view}
-        controller={null}
-        liveControls={liveControls}
-        liveLog={collectorState.log}
-        statusLabelOverride={client ? collectorStatusLabel(collectorState.status) : null}
-        eyebrow="领英 · 浏览器扩展"
-        headerSlot={header}
-        showFocusControls={false}
-        roundSearchLabel={roundSearchLabel}
-        readonlyNote="采集控制器尚未接入；当前面板只读取本页公开信息，不执行任何操作。"
-        // 复用页面已加载的头像，走浏览器缓存，不额外发请求。
-        avatarSrc={(account) => account.avatarUrl}
-      />
-      : <LoginAssistantPanel
-        bridge={view.bridge}
-        copy={ASSISTANT_COPY[observation.status] ?? ASSISTANT_COPY.UNKNOWN!}
-        statusLabel={ASSISTANT_STATUS_LABEL[observation.status]}
-        eyebrow="领英 · 浏览器扩展"
-        headerSlot={header}
-        unavailableNote="扩展不会代替你输入账号、点击登录或处理验证码。"
-      />}
+    <PanelRail
+      detailCollapsed={detailCollapsed}
+      onToggleDetail={toggleDetailCollapsed}
+      status={collectorState.status}
+      needsHuman={view.needsHuman}
+      completed={collectorState.counts.completed}
+      target={collectorState.counts.target}
+      controls={railControls}
+    />
+    <div className={`panel-detail${detailCollapsed ? ' is-collapsed' : ''}`} aria-hidden={detailCollapsed} inert={detailCollapsed}>
+      {observation.status === 'AUTHENTICATED'
+        ? <CollectorPanel
+          state={state}
+          view={view}
+          controller={null}
+          liveControls={liveControls}
+          liveLog={collectorState.log}
+          statusLabelOverride={client ? collectorStatusLabel(collectorState.status) : null}
+          eyebrow="领英 · 浏览器扩展"
+          headerSlot={header}
+          showFocusControls={false}
+          roundSearchLabel={roundSearchLabel}
+          readonlyNote="采集控制器尚未接入；当前面板只读取本页公开信息，不执行任何操作。"
+          // 复用页面已加载的头像，走浏览器缓存，不额外发请求。
+          avatarSrc={(account) => account.avatarUrl}
+        />
+        : <LoginAssistantPanel
+          bridge={view.bridge}
+          copy={ASSISTANT_COPY[observation.status] ?? ASSISTANT_COPY.UNKNOWN!}
+          statusLabel={ASSISTANT_STATUS_LABEL[observation.status]}
+          eyebrow="领英 · 浏览器扩展"
+          headerSlot={header}
+          unavailableNote="扩展不会代替你输入账号、点击登录或处理验证码。"
+        />}
+    </div>
   </div>
+}
+
+interface PanelRailProps {
+  readonly detailCollapsed: boolean
+  readonly onToggleDetail: () => void
+  readonly status: CollectorStatus
+  readonly needsHuman: boolean
+  readonly completed: number
+  readonly target: number
+  /** 传 null 表示不可操作（未登录，或调度器没接入）；三个按钮全部禁用。 */
+  readonly controls: LiveCollectorControls | null
+}
+
+/**
+ * 常驻窄条（56px）：品牌标识兼收起/展开入口、开始暂停停止、状态圆点、竖排进度数字。
+ * 取代旧版「收起成 44px 浮标」——它本身就是收起态，不需要再整体消失。
+ */
+function PanelRail({ detailCollapsed, onToggleDetail, status, needsHuman, completed, target, controls }: PanelRailProps) {
+  const dot = railStatusDot(status, needsHuman)
+  const isPaused = status === 'PAUSED'
+  const canPlay = controls !== null && (isPaused ? controls.canResume : controls.canStart)
+  // 「快捷」前缀不是审美选择：详情面板里已经有语义相同但可访问名称完全相同的
+  // 「开始采集」提交按钮和「暂停/继续/停止」按钮，两组控件会同时出现在无障碍树里，
+  // 不加区分 screen.getByRole 会因为「找到多个匹配」直接报错。
+  const playLabel = isPaused ? '快捷继续采集' : '快捷开始采集'
+  const handlePlay = () => {
+    if (!controls) return
+    if (isPaused) { void controls.onResume(); return }
+    void controls.onStart(RAIL_DEFAULT_TARGET_COUNT, '')
+  }
+
+  return <aside className="panel-rail" aria-label="快捷导航">
+    <button
+      type="button"
+      className="rail-brand"
+      onClick={onToggleDetail}
+      title={detailCollapsed ? '展开详情面板' : '折叠详情面板'}
+      aria-label={detailCollapsed ? '展开详情面板' : '折叠详情面板'}
+      aria-expanded={!detailCollapsed}
+    >
+      <span className="rail-brand-mark" aria-hidden="true">A</span>
+      {detailCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
+    </button>
+    <div className="rail-controls">
+      <button type="button" className="rail-button" onClick={handlePlay} disabled={!canPlay} title={playLabel} aria-label={playLabel}><Play size={15} /></button>
+      <button type="button" className="rail-button" onClick={() => void controls?.onPause()} disabled={!controls?.canPause} title="快捷暂停采集" aria-label="快捷暂停采集"><Pause size={15} /></button>
+      <button type="button" className="rail-button rail-button-danger" onClick={() => void controls?.onStop()} disabled={!controls?.canStop} title="快捷停止采集" aria-label="快捷停止采集"><Square size={15} /></button>
+    </div>
+    <span className={`rail-status-dot ${dot.className}`} role="status" aria-label={dot.label} title={dot.label} />
+    <span className="rail-progress" aria-label={`采集进度 ${completed} / ${target}`}>
+      <strong>{completed}</strong>
+      <em aria-hidden="true">/</em>
+      <em>{target}</em>
+    </span>
+  </aside>
+}
+
+/**
+ * 蓝=运行中（带脉动）、灰=空闲、琥珀=需人工、红=阻断。
+ * BLOCKED 优先于 needsHuman：两者常常同时成立，阻断是更明确的终止态。
+ */
+function railStatusDot(status: CollectorStatus, needsHuman: boolean): { className: string; label: string } {
+  if (status === 'BLOCKED') return { className: 'is-blocked', label: '已阻断，需要人工处理' }
+  if (needsHuman) return { className: 'is-needs-human', label: '需要人工处理' }
+  if (status === 'RUNNING') return { className: 'is-running', label: '正在采集' }
+  return { className: 'is-idle', label: '空闲' }
 }

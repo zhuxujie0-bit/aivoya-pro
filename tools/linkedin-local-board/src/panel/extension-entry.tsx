@@ -3,8 +3,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { ExtensionPanelApp } from './ExtensionPanelApp'
 import { readLayoutMode, writeLayoutMode, type LayoutMode } from './layout-mode'
 import {
-  attachPanelHost, COLLAPSED_WIDTH, observeRouteChanges, PANEL_WIDTH, startForceLayoutFix,
-  watchHostAttachment, type PanelHost,
+  attachPanelHost, observeRouteChanges, PANEL_WIDTH, RAIL_WIDTH, startAnchoredOverlay, startForceLayoutFix,
+  watchHostAttachment, type AnchoredOverlayController, type PanelHost,
 } from './panel-mount'
 
 declare global {
@@ -35,15 +35,39 @@ export async function bootPanel(): Promise<{ readonly panel: PanelHost; readonly
 
   const stopForceFix = mode === 'FORCE_CSS' ? startForceLayoutFix(document, panel.host) : null
 
-  root.render(<ExtensionPanelApp
-    onCollapseChange={(collapsed) => panel.setWidth(collapsed ? COLLAPSED_WIDTH : PANEL_WIDTH)}
-    layoutMode={mode}
-    onLayoutModeChange={(next: LayoutMode) => { void writeLayoutMode(next).then(() => window.location.reload()) }}
-  />)
+  // 详情面板折叠偏好（用户在窄条上手动切换的那个），OVERLAY 模式下锚定重算要用它
+  // 判断「空隙充足时该不该展开」；非 OVERLAY 模式下直接决定推挤宽度。
+  let userDetailCollapsed = false
+
+  const renderApp = (forceDetailCollapsed: boolean) => {
+    root.render(<ExtensionPanelApp
+      onDetailCollapsedChange={(collapsed) => {
+        userDetailCollapsed = collapsed
+        if (mode === 'OVERLAY') anchor?.refresh()
+        else panel.setWidth(collapsed ? RAIL_WIDTH : PANEL_WIDTH)
+      }}
+      forceDetailCollapsed={forceDetailCollapsed}
+      layoutMode={mode}
+      onLayoutModeChange={(next: LayoutMode) => { void writeLayoutMode(next).then(() => window.location.reload()) }}
+    />)
+  }
+
+  // 「相对框头」锚定定位（见任务二）：只升级 OVERLAY，PUSH/FORCE_CSS 本来就把
+  // 页面整体推开，面板天然贴在视口左缘，不需要跟着内容容器走。
+  let anchor: AnchoredOverlayController | null = null
+  renderApp(false)
+  if (mode === 'OVERLAY') {
+    anchor = startAnchoredOverlay(document, panel, {
+      getUserCollapsed: () => userDetailCollapsed,
+      onLayoutChange: (layout) => renderApp(layout.collapsed && !userDetailCollapsed),
+    })
+  }
 
   // SPA 换页后重新读取登录态；LinkedIn 不刷新页面，没有这一步面板会停在旧状态。
   const stopRouteObserver = observeRouteChanges(window, () => {
     window.dispatchEvent(new CustomEvent('aivoya:route-change'))
+    // 换页后内容容器可能整个换掉（比如从资料页跳到搜索结果页），重新找一次参照物。
+    anchor?.refresh()
   }, { dedupe: true })
 
   // LinkedIn 偶尔会重写 body 子树并连带移走宿主，观察到就接回去。
@@ -56,6 +80,7 @@ export async function bootPanel(): Promise<{ readonly panel: PanelHost; readonly
       stopRouteObserver()
       stopHostWatch()
       stopForceFix?.()
+      anchor?.stop()
       root.unmount()
       panel.detach()
       window.__aivoyaPanelBooted = false

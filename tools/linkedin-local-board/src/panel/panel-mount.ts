@@ -2,21 +2,30 @@ import panelStyles from './panel.css?inline'
 
 export const PANEL_HOST_ID = 'aivoya-linkedin-panel-host'
 export const PANEL_OPEN_CLASS = 'aivoya-panel-open'
-/** 图标栏已移除（见任务二），面板独立宽度收窄到 400。 */
+/** 图标栏已移除（见任务二），面板独立宽度收窄到 400。这也是锚定展开态的宽度上限。 */
 export const PANEL_WIDTH = 400
-/** 收起态只留一个小浮标，不再是 76px 的图标栏。 */
-export const COLLAPSED_WIDTH = 44
+/** 窄条常驻宽度：详情面板折叠后，面板仍保留这一条（见任务三），不再是旧的 44px 浮标。 */
+export const RAIL_WIDTH = 56
+/** @deprecated 旧的「收起成浮标」宽度，浮标已被常驻窄条取代。仅为兼容旧引用保留，值等于 RAIL_WIDTH。 */
+export const COLLAPSED_WIDTH = RAIL_WIDTH
 
 /** 高于 LinkedIn 自身所有浮层，但仍低于浏览器 UI 上限，避免遮挡扩展弹窗。 */
 const PANEL_Z_INDEX = '2147483000'
 
 export type PanelHostMode = 'PUSH' | 'OVERLAY'
 
+export interface PanelLayout {
+  readonly left: number
+  readonly width: number
+}
+
 export interface PanelHost {
   readonly host: HTMLElement
   readonly shadowRoot: ShadowRoot
   readonly mountPoint: HTMLElement
   setWidth(width: number): void
+  /** OVERLAY 模式下的锚定定位用这个：一次性设定 left 与 width。 */
+  setLayout(layout: PanelLayout): void
   reattach(): void
   detach(): void
 }
@@ -58,7 +67,7 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
   host.id = PANEL_HOST_ID
   host.setAttribute('data-aivoya', 'panel-host')
   host.setAttribute('data-aivoya-mode', mode)
-  applyHostLayout(host, width, mode)
+  applyHostLayout(host, 0, width, mode)
 
   const shadowRoot = host.attachShadow({ mode: 'open' })
   const style = doc.createElement('style')
@@ -75,13 +84,20 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
   }
 
   let currentWidth = width
+  let currentLeft = 0
   const panel: PanelHost = {
     host,
     shadowRoot,
     mountPoint,
     setWidth(next) {
       currentWidth = next
-      applyHostLayout(host, next, mode)
+      applyHostLayout(host, currentLeft, next, mode)
+      if (mode === 'PUSH') root.style.setProperty('margin-left', `${next}px`, 'important')
+    },
+    setLayout({ left, width: next }) {
+      currentLeft = left
+      currentWidth = next
+      applyHostLayout(host, left, next, mode)
       if (mode === 'PUSH') root.style.setProperty('margin-left', `${next}px`, 'important')
     },
     reattach: place,
@@ -100,14 +116,15 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
   return panel
 }
 
-function applyHostLayout(host: HTMLElement, width: number, mode: PanelHostMode) {
+function applyHostLayout(host: HTMLElement, left: number, width: number, mode: PanelHostMode) {
+  // 「原生质感」的一部分：面板不再用阴影/描边把自己标成浮层，纯靠背景色差与卡片边框融入页面。
+  void mode
   host.style.cssText = [
-    'position: fixed', 'top: 0', 'left: 0',
+    'position: fixed', 'top: 0', `left: ${left}px`,
     `width: ${width}px`, 'height: 100vh',
     `z-index: ${PANEL_Z_INDEX}`,
     'margin: 0', 'padding: 0', 'border: 0',
     'contain: layout style',
-    ...(mode === 'OVERLAY' ? ['box-shadow: 6px 0 24px rgba(7, 26, 21, .22)'] : []),
   ].join('; ')
 }
 
@@ -229,4 +246,188 @@ export function watchHostAttachment(panel: PanelHost, onDetached: () => void): (
   })
   observer.observe(target, { childList: true, subtree: false })
   return () => observer.disconnect()
+}
+
+/* ------------------------------------------------------------------ *
+ * 「相对框头」定位：锚定 LinkedIn 内容容器的左边缘，不锚定视口。
+ *
+ * 实测事实（铭哥 F12 级分析，直接采用，不复测）：LinkedIn 内容区是
+ * 「定宽容器 + margin auto 居中」。视口 1874 时容器 1128 宽、左空隙 373px；
+ * 视口 1400 时仍 1128 宽、左空隙 136px；视口 1100 时容器降档到 960 宽、
+ * 左空隙 70px。空隙 = (视口宽 − 容器宽) ÷ 2，因此左右空隙近似相等。
+ *
+ * 只用于 OVERLAY 模式；PUSH 模式把页面整体推开，面板本来就贴在视口左缘，
+ * 不需要锚定。不新增第五条布局路线。
+ * ------------------------------------------------------------------ */
+
+/** 内容容器至少要有这么宽，太窄的候选（导航条里的小方块之类）不算。 */
+export const CONTENT_CONTAINER_MIN_WIDTH_PX = 600
+/** 内容容器左边缘至少要离视口这么远，贴在 0 附近的元素（比如页头整条）不算。 */
+export const CONTENT_CONTAINER_MIN_LEFT_PX = 40
+/** 判定「水平居中」的左右空隙允许误差。 */
+export const CONTENT_CONTAINER_CENTER_TOLERANCE_PX = 20
+/** 面板右边缘与内容容器左边缘之间留的呼吸空隙。 */
+export const ANCHOR_EDGE_GAP_PX = 8
+/** 面板左边缘贴视口时的最小内边距，避免完全贴 0 显得突兀。 */
+export const ANCHOR_MIN_LEFT_PX = 8
+/** 空隙小于这个值时，展开详情面板会盖住内容，强制收起到只剩窄条。 */
+export const ANCHOR_DETAIL_MIN_GAP_PX = 240
+
+/**
+ * 在 `main` 的后代里，按几何特征找第一个「定宽且水平居中」的内容容器：
+ * 宽度达标、左边缘不贴视口、左右空隙近似相等。绝不用 LinkedIn 的哈希 class——
+ * 那些随时会因改版失配。找不到就返回 null，调用方回退到旧的贴视口左缘行为。
+ */
+export function findContentContainer(doc: Document): HTMLElement | null {
+  const main = doc.querySelector('main')
+  if (!main) return null
+  const viewportWidth = doc.documentElement.clientWidth
+  if (viewportWidth <= 0) return null
+
+  const candidates = main.querySelectorAll<HTMLElement>('*')
+  for (const element of candidates) {
+    const rect = element.getBoundingClientRect()
+    if (rect.width < CONTENT_CONTAINER_MIN_WIDTH_PX) continue
+    if (rect.left <= CONTENT_CONTAINER_MIN_LEFT_PX) continue
+    const rightGap = viewportWidth - rect.right
+    if (Math.abs(rect.left - rightGap) >= CONTENT_CONTAINER_CENTER_TOLERANCE_PX) continue
+    return element
+  }
+  return null
+}
+
+export interface AnchoredLayout extends PanelLayout {
+  /** 空隙不足以放下展开的详情面板，被迫收起到只剩窄条。 */
+  readonly collapsed: boolean
+}
+
+export interface AnchoredLayoutOptions {
+  /** 展开态的面板宽度上限，默认等于 PANEL_WIDTH（400）。 */
+  readonly panelMaxWidth?: number
+  /** 收起态（窄条）的宽度，默认等于 RAIL_WIDTH（56）。 */
+  readonly railWidth?: number
+  /** 空隙小于这个值就强制收起，默认 ANCHOR_DETAIL_MIN_GAP_PX（240）。 */
+  readonly minDetailGap?: number
+  /** 用户自己选择的收起偏好；空隙充足时按这个来，不充足时无论如何都收起。 */
+  readonly forceCollapsed?: boolean
+}
+
+/**
+ * 纯函数：给定内容容器左边缘到视口左缘的距离（空隙），算出面板应该在的 left/width，
+ * 以及空隙是否已经不足以放下展开的详情面板。
+ *
+ * width = collapsed ? railWidth : min(panelMaxWidth, containerLeft - 16)
+ * left  = max(ANCHOR_MIN_LEFT_PX, containerLeft - width - ANCHOR_EDGE_GAP_PX)
+ *
+ * 空隙越宽，面板越贴近内容容器（而不是贴视口左缘）——这正是「像原生一样」的关键：
+ * LinkedIn 自己的左侧栏在超宽屏上也不会贴死浏览器边缘，而是跟着居中内容走。
+ */
+export function computeAnchoredLayout(containerLeft: number, options: AnchoredLayoutOptions = {}): AnchoredLayout {
+  const {
+    panelMaxWidth = PANEL_WIDTH,
+    railWidth = RAIL_WIDTH,
+    minDetailGap = ANCHOR_DETAIL_MIN_GAP_PX,
+    forceCollapsed = false,
+  } = options
+  const collapsed = forceCollapsed || containerLeft < minDetailGap
+  let width = collapsed ? railWidth : Math.max(railWidth, Math.min(panelMaxWidth, containerLeft - 16))
+  const left = Math.max(ANCHOR_MIN_LEFT_PX, containerLeft - width - ANCHOR_EDGE_GAP_PX)
+  // 防御：真实 LinkedIn 实测的最窄空隙是 70px，窄条 56 + 间隙 8 稳稳放得下；
+  // 但找参照物是启发式的，遇到反常窄空隙时也不能让「永不遮挡」破功——
+  // 宁可把面板压得比窄条还窄，也不越过内容容器的左边缘。
+  if (left + width > containerLeft) width = Math.max(0, containerLeft - left)
+  return { left, width, collapsed }
+}
+
+export interface AnchoredOverlayLayoutEvent extends AnchoredLayout {
+  /** 这一轮有没有找到内容容器；找不到时退回贴视口左缘的旧行为（left:0, width:panelMaxWidth）。 */
+  readonly containerFound: boolean
+}
+
+export interface AnchoredOverlayOptions {
+  /** 读取用户当前的收起偏好；不传则视为始终未收起（即完全交给空隙判断）。 */
+  readonly getUserCollapsed?: () => boolean
+  /** 每次重算后回调，供调用方同步 React 层的强制收起态。 */
+  readonly onLayoutChange?: (event: AnchoredOverlayLayoutEvent) => void
+  /** ResizeObserver/resize 事件的合并延迟。 */
+  readonly debounceMs?: number
+  readonly panelMaxWidth?: number
+  readonly railWidth?: number
+  readonly minDetailGap?: number
+}
+
+export interface AnchoredOverlayController {
+  /** 立即重算一次（例如用户在窄条上手动切换了详情面板收起状态）。 */
+  refresh(): void
+  stop(): void
+}
+
+/**
+ * 启动锚定定位：立即算一次并挂到面板宿主上，此后 ResizeObserver 观察内容容器、
+ * window resize 兜底，两者都用短延迟合并重算，避免同一帧内重算多次。
+ * jsdom 测试环境没有 ResizeObserver，做了特性探测，缺失时只靠 resize 事件和
+ * 手动 refresh() 驱动，不影响真实浏览器里的行为。
+ */
+export function startAnchoredOverlay(doc: Document, panel: PanelHost, options: AnchoredOverlayOptions = {}): AnchoredOverlayController {
+  const {
+    getUserCollapsed = () => false,
+    onLayoutChange,
+    debounceMs = 100,
+    panelMaxWidth = PANEL_WIDTH,
+    railWidth = RAIL_WIDTH,
+    minDetailGap = ANCHOR_DETAIL_MIN_GAP_PX,
+  } = options
+  const view = doc.defaultView ?? window
+  const ResizeObserverCtor = (view as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver
+  let resizeObserver: ResizeObserver | null = null
+  let observedContainer: HTMLElement | null = null
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let stopped = false
+
+  const observe = (container: HTMLElement | null) => {
+    if (container === observedContainer) return
+    if (resizeObserver && observedContainer) resizeObserver.unobserve(observedContainer)
+    observedContainer = container
+    if (container && ResizeObserverCtor) {
+      if (!resizeObserver) resizeObserver = new ResizeObserverCtor(schedule)
+      resizeObserver.observe(container)
+    }
+  }
+
+  function applyLayout() {
+    if (stopped) return
+    const container = findContentContainer(doc)
+    if (!container) {
+      panel.setLayout({ left: 0, width: panelMaxWidth })
+      onLayoutChange?.({ left: 0, width: panelMaxWidth, collapsed: false, containerFound: false })
+      observe(null)
+      return
+    }
+    const rect = container.getBoundingClientRect()
+    const layout = computeAnchoredLayout(rect.left, {
+      panelMaxWidth, railWidth, minDetailGap, forceCollapsed: getUserCollapsed(),
+    })
+    panel.setLayout(layout)
+    onLayoutChange?.({ ...layout, containerFound: true })
+    observe(container)
+  }
+
+  function schedule() {
+    if (timer !== null) return
+    timer = view.setTimeout(() => { timer = null; applyLayout() }, debounceMs)
+  }
+
+  applyLayout()
+  view.addEventListener('resize', schedule)
+
+  return {
+    refresh: applyLayout,
+    stop() {
+      stopped = true
+      view.removeEventListener('resize', schedule)
+      if (resizeObserver && observedContainer) resizeObserver.unobserve(observedContainer)
+      resizeObserver?.disconnect()
+      if (timer !== null) view.clearTimeout(timer)
+    },
+  }
 }
