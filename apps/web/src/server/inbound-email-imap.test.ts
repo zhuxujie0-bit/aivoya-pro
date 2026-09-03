@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events"
 import { describe, expect, it, vi } from "vitest"
 
 import { createImapTransport, type ImapClientFactory } from "./inbound-email-imap"
@@ -54,6 +55,29 @@ describe("production IMAP transport", () => {
     expect(messages.map((message) => message.uid)).toEqual(["41", "42"])
     expect(release).toHaveBeenCalledOnce()
     expect(logout).toHaveBeenCalledOnce()
+  })
+
+  it("keeps a late socket error after a failed login from becoming an uncaught exception", async () => {
+    const emitter = new EventEmitter()
+    const close = vi.fn()
+    const transport = createImapTransport({
+      createClient: () => ({
+        mailbox: false,
+        connect: vi.fn(async () => { throw new Error("AUTHENTICATIONFAILED") }),
+        logout: vi.fn(async () => undefined),
+        getMailboxLock: vi.fn(),
+        search: vi.fn(),
+        fetch: vi.fn(),
+        close,
+        on: emitter.on.bind(emitter),
+      }),
+      resolveHost: async () => [{ address: "93.184.216.34", family: 4 }],
+    })
+
+    await expect(transport.connect(account(), "wrong-secret")).rejects.toThrow("AUTHENTICATIONFAILED")
+    expect(close).toHaveBeenCalledOnce()
+    // Without a listener this `emit` would throw (Node: unhandled 'error' event).
+    expect(() => emitter.emit("error", Object.assign(new Error("Socket timeout"), { code: "ETIMEOUT" }))).not.toThrow()
   })
 
   it("fetches retry UIDs separately from the incremental UID range", async () => {

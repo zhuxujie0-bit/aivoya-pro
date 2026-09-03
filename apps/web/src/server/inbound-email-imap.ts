@@ -14,6 +14,8 @@ interface ImapClientLike {
   mailbox: false | { uidValidity: bigint; uidNext?: bigint }
   connect(): Promise<void>
   logout(): Promise<void>
+  close?(): void
+  on?(event: "error", listener: (error: unknown) => void): unknown
   getMailboxLock(path: string): Promise<{ release(): void }>
   search(query: { since: Date }, options: { uid: true }): Promise<number[] | false>
   fetch(
@@ -51,7 +53,16 @@ export function createImapTransport(options: {
         greetingTimeout: 12_000,
         socketTimeout: 20_000,
       })
-      await client.connect()
+      // ImapFlow is an EventEmitter: after a failed login the socket can still time out and emit
+      // 'error' with no listener, which is an uncaught exception that takes the whole Web runtime
+      // down. Swallow post-connect socket errors (the sync loop reports failures per account).
+      client.on?.("error", () => undefined)
+      try {
+        await client.connect()
+      } catch (error) {
+        client.close?.()
+        throw error
+      }
       const lock = await client.getMailboxLock("INBOX")
       if (!client.mailbox) {
         lock.release()
