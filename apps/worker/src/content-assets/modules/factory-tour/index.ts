@@ -101,6 +101,7 @@ export function createAivoFactoryTourModule(
           return signed.url
         }))
         const submitted = await dependencies.provider.submit({
+          workspaceId: input.tenantId,
           prompt: factoryTourPrompt(),
           imageUrls,
           aspectRatio: ASPECT_RATIO,
@@ -119,7 +120,11 @@ export function createAivoFactoryTourModule(
         assertMatchingCheckpoint(checkpoint, requestFingerprint, requestKeyHash)
       }
 
-      const result = await dependencies.provider.poll({ operationId: checkpoint.operationId, signal: input.signal })
+      const result = await dependencies.provider.poll({
+        workspaceId: input.tenantId,
+        operationId: checkpoint.operationId,
+        signal: input.signal,
+      })
       if (result.generationParameters.aspectRatio !== ASPECT_RATIO
         || result.generationParameters.duration !== DURATION) {
         throw new AivoStoryboardVideoProviderError('AIVO_FACTORY_TOUR_PROVIDER_PARAMETERS_MISMATCH', false)
