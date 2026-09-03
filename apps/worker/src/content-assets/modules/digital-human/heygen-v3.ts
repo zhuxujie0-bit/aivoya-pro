@@ -149,7 +149,17 @@ export class HeyGenV3Client implements DigitalHumanVideoProvider {
         },
         signal: controller.signal,
       })
-      if (!response.ok) throw this.httpError(response.status, stage, videoId)
+      if (!response.ok) {
+        // Every non-2xx at video_submit collapses into SUBMISSION_UNKNOWN by design (the provider
+        // may have accepted the job). Never consume or log the provider body: it can echo request
+        // prompts, credentials, or signed URLs.
+        const providerError = this.httpError(response.status, stage, videoId)
+        await response.body?.cancel().catch(() => undefined)
+        process.stdout.write(`${JSON.stringify({
+          event: 'heygen_http_error', stage, status: response.status, reason: providerError.code,
+        })}\n`)
+        throw providerError
+      }
       try {
         return await response.json()
       } catch {
@@ -160,6 +170,12 @@ export class HeyGenV3Client implements DigitalHumanVideoProvider {
       }
     } catch (error) {
       if (error instanceof HeyGenV3ProviderError) throw error
+      process.stdout.write(`${JSON.stringify({
+        event: 'heygen_transport_error',
+        stage,
+        reason: transportTelemetryReason(stage, abortCause),
+        ...(abortCause === undefined ? {} : { abortCause }),
+      })}\n`)
       if (stage === 'video_submit') {
         throw this.error('HEYGEN_SUBMISSION_UNKNOWN', stage, false)
       }
@@ -227,6 +243,18 @@ function isSafeHttpsUrl(value: string): boolean {
 
 function isProviderOperationId(value: string): boolean {
   return /^[A-Za-z0-9_-]{1,256}$/u.test(value)
+}
+
+function transportTelemetryReason(
+  stage: HeyGenV3Stage,
+  abortCause: 'caller' | 'timeout' | undefined,
+): HeyGenV3ProviderErrorCode | 'UNKNOWN_SPEECH' | 'UNKNOWN_VIDEO_SUBMIT' | 'UNKNOWN_VIDEO_STATUS' {
+  if (stage === 'video_submit' && abortCause !== undefined) return 'HEYGEN_SUBMISSION_UNKNOWN'
+  if (abortCause === 'caller') return 'HEYGEN_ABORTED'
+  if (abortCause === 'timeout') return 'HEYGEN_TIMEOUT'
+  if (stage === 'speech') return 'UNKNOWN_SPEECH'
+  if (stage === 'video_submit') return 'UNKNOWN_VIDEO_SUBMIT'
+  return 'UNKNOWN_VIDEO_STATUS'
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

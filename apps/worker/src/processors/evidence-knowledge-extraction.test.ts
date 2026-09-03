@@ -49,6 +49,8 @@ describe('extractKnowledgeFromEvidence', () => {
     expect(llm.completeStructured).toHaveBeenCalledOnce()
     expect(JSON.parse(String(llm.completeStructured.mock.calls[0]![0].messages[1].content)))
       .toMatchObject({ currentEvidenceSegments: [{ id: 'source-block:one', text: '产品采用耐腐蚀金属外壳。' }] })
+    expect(String(llm.completeStructured.mock.calls[0]![0].messages[0].content))
+      .toContain('the literal marker "[EN] "')
     expect(committer.commitExtraction).toHaveBeenCalledWith(
       expect.anything(),
       { tenantId: TENANT_ID, actorId: ACTOR_ID, requestId: PARSE_JOB_ID },

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ContentAsset } from './data'
 import { AssetCard } from './AssetCard'
@@ -16,6 +16,8 @@ vi.mock('framer-motion', async () => {
     }),
   }
 })
+
+afterEach(cleanup)
 
 const asset: ContentAsset = {
   id: 'asset-1', type: 'copy', title: '英文资产', channel: 'general', market: '全球', language: '英语',
@@ -42,5 +44,98 @@ describe('AssetCard', () => {
     expect(screen.getByText('暂无预览图')).toBeTruthy()
     expect(screen.getByText('en-US')).toBeTruthy()
     expect(screen.getByRole('article').className).toContain('h-full')
+  })
+
+  it('点击图片打开 lightbox，Esc 关闭且不打开资产抽屉', () => {
+    const onPreview = vi.fn()
+    const imageAsset = { ...asset, type: 'image' as const, cover: '/api/v1/content-assets/artifacts/image-1/content' }
+    render(
+      <AssetCard
+        asset={imageAsset}
+        index={0}
+        selected={false}
+        onToggleSelect={() => {}}
+        onPreview={onPreview}
+        onArchive={() => {}}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('img', { name: imageAsset.title }))
+
+    expect(screen.getByRole('dialog', { name: '图片预览' })).toBeTruthy()
+    expect(onPreview).not.toHaveBeenCalled()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: '图片预览' })).toBeNull()
+  })
+
+  it('回归：手册卡有生成封面图时，点击封面仍走 onPreview 打开抽屉，不进 lightbox', () => {
+    // 根因：旧逻辑只看「有没有 cover」决定要不要开 lightbox，document 类资产也可能带
+    // generatedImageArtifactId 生成的封面缩略图，于是点手册卡封面被误判成打开图片 lightbox
+    // 而不是内嵌 PDF 的抽屉。
+    const onPreview = vi.fn()
+    const manualAsset = {
+      ...asset, type: 'document' as const, mimeType: 'application/pdf',
+      cover: '/api/v1/content-assets/artifacts/manual-cover/content',
+    }
+    render(
+      <AssetCard
+        asset={manualAsset}
+        index={0}
+        selected={false}
+        onToggleSelect={() => {}}
+        onPreview={onPreview}
+        onArchive={() => {}}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('img', { name: manualAsset.title }))
+
+    expect(screen.queryByRole('dialog', { name: '图片预览' })).toBeNull()
+    expect(onPreview).toHaveBeenCalledWith(manualAsset)
+  })
+
+  it('数字人/视频卡没有生成封面时，用 mp4 首帧兜底渲染 <video> 封面（inline 签名 URL）', async () => {
+    const getAssetDownload = vi.fn().mockResolvedValue({ url: 'https://signed.test/dh-video', expiresAt: '2026-09-03T00:00:00Z' })
+    const dhAsset = { ...asset, id: 'dh-1', type: 'dh' as const, mimeType: 'video/mp4' }
+    render(
+      <AssetCard
+        asset={dhAsset}
+        index={0}
+        selected={false}
+        onToggleSelect={() => {}}
+        onPreview={() => {}}
+        onArchive={() => {}}
+        assetClient={{ getAssetDownload }}
+      />,
+    )
+
+    const video = await screen.findByLabelText(`${dhAsset.title} 封面`) as HTMLVideoElement
+    expect(video.getAttribute('src')).toBe('https://signed.test/dh-video')
+    expect(video.getAttribute('preload')).toBe('metadata')
+    expect(video.muted).toBe(true)
+    expect(video.hasAttribute('autoplay')).toBe(false)
+    expect(getAssetDownload).toHaveBeenCalledWith(dhAsset.id, expect.anything(), 'inline')
+    expect(screen.queryByText('暂无预览图')).toBeNull()
+  })
+
+  it('已归档资产不请求 mp4 首帧签名 URL，维持占位', () => {
+    const getAssetDownload = vi.fn()
+    const archivedAsset = {
+      ...asset, id: 'dh-2', type: 'dh' as const, mimeType: 'video/mp4', assetStatus: 'ARCHIVED' as const,
+    }
+    render(
+      <AssetCard
+        asset={archivedAsset}
+        index={0}
+        selected={false}
+        onToggleSelect={() => {}}
+        onPreview={() => {}}
+        onArchive={() => {}}
+        assetClient={{ getAssetDownload }}
+      />,
+    )
+
+    expect(getAssetDownload).not.toHaveBeenCalled()
+    expect(screen.getByText('暂无预览图')).toBeTruthy()
   })
 })

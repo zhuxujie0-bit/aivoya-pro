@@ -51,6 +51,19 @@ describe('S3ObjectStorageProvider with real MinIO', () => {
     const signedDownload = await provider.signDownload({ key, expiresInSeconds: 60, filename: 'manual.bin' }, context)
     expect((await (await fetch(signedDownload.url)).arrayBuffer()).byteLength).toBe(first.length + second.length)
 
+    // 回归：disposition 省略时必须仍是 attachment（向后兼容既有下载调用方），显式 inline
+    // 必须真的让 MinIO 返回 Content-Disposition: inline——这是「预览用签名 URL 不能触发浏览器下载」
+    // 这条产品要求在对象存储层面的唯一保证点，前端/网关都只是转发这个响应头。
+    const defaultDisposition = await provider.signDownload({ key, expiresInSeconds: 60, filename: 'manual.bin' }, context)
+    const defaultResponse = await fetch(defaultDisposition.url)
+    expect(defaultResponse.headers.get('content-disposition')).toMatch(/^attachment;/)
+
+    const inlineDisposition = await provider.signDownload(
+      { key, expiresInSeconds: 60, filename: 'manual.bin', disposition: 'inline' }, context,
+    )
+    const inlineResponse = await fetch(inlineDisposition.url)
+    expect(inlineResponse.headers.get('content-disposition')).toMatch(/^inline;/)
+
     const abandoned = await provider.createMultipart({
       key: `${key}.abandoned`, contentType: 'application/octet-stream',
     }, context)

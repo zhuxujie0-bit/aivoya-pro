@@ -1,7 +1,7 @@
 import { deflateSync } from 'node:zlib'
 
 import type { ContentAssetRegionalCopy } from '@aivoya/contracts'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { createPosterCompositor } from './poster-compositor.js'
 
@@ -128,7 +128,10 @@ describe('createPosterCompositor (real Python/Pillow subprocess)', () => {
   })
 
   it('fails closed (throws, never a placeholder) when the Python interpreter cannot be found', async () => {
-    const compositor = createPosterCompositor({ pythonBin: '/nonexistent/path/to/python3-does-not-exist' })
+    const sensitiveKey = 'sk-test-SHOULD-NOT-LEAK'
+    const sensitivePath = `/nonexistent/${sensitiveKey}-假正文-python3`
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const compositor = createPosterCompositor({ pythonBin: sensitivePath })
 
     await expect(compositor.compose({
       locale: 'zh-CN',
@@ -136,6 +139,11 @@ describe('createPosterCompositor (real Python/Pillow subprocess)', () => {
       copy: fakeCopy(),
       signal: new AbortController().signal,
     })).rejects.toThrow('CONTENT_ASSET_POSTER_COMPOSE_FAILED')
+    const logged = consoleError.mock.calls.flat().map(String).join(' ')
+    expect(logged).toContain('"reason":"UNKNOWN_POSTER_COMPOSE"')
+    expect(logged).not.toContain(sensitiveKey)
+    expect(logged).not.toContain('假正文')
+    consoleError.mockRestore()
   })
 
   it('fails closed when the source image is not a decodable image (script exits non-zero)', async () => {

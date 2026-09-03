@@ -49,6 +49,9 @@ export interface SignedAssetDownload {
   readonly expiresAt: string
 }
 
+/** `inline`：浏览器内预览（img/video/iframe src）；`attachment`：显式下载按钮，强制另存为。省略时服务端按 `attachment` 处理。 */
+export type AssetDownloadDisposition = 'inline' | 'attachment'
+
 export interface AssetClient {
   listAssets(query?: AssetListQueryInput, signal?: AbortSignal): Promise<z.output<typeof assetPageSchema>>
   getAsset(assetId: string, signal?: AbortSignal): Promise<AssetView>
@@ -57,8 +60,16 @@ export interface AssetClient {
     query?: AssetVersionListQueryInput,
     signal?: AbortSignal,
   ): Promise<z.output<typeof assetVersionPageSchema>>
-  /** 经过服务端鉴权后签发的短时限下载地址（600 秒）；浏览器不直接拼接对象存储原始 URL。 */
-  getAssetDownload(assetId: string, signal?: AbortSignal): Promise<SignedAssetDownload>
+  /**
+   * 经过服务端鉴权后签发的短时限地址（600 秒）；浏览器不直接拼接对象存储原始 URL。
+   * `disposition` 默认 `attachment`（真下载）；预览渲染（img/video/iframe src）必须显式传 `inline`，
+   * 否则响应头 Content-Disposition: attachment 会让浏览器把 iframe 导航当成下载而不是内联展示。
+   */
+  getAssetDownload(
+    assetId: string,
+    signal?: AbortSignal,
+    disposition?: AssetDownloadDisposition,
+  ): Promise<SignedAssetDownload>
   /** DELETE /api/v1/assets/:id：将资产软删除（归档）。 */
   deleteAsset(
     assetId: string,
@@ -175,11 +186,12 @@ export function createAssetClient(options: AssetClientOptions = {}): AssetClient
       )
     },
 
-    getAssetDownload(assetId, signal) {
+    getAssetDownload(assetId, signal, disposition) {
       if (!uuidPattern.test(assetId)) return Promise.reject(new AssetClientError('ASSET_ID_INVALID'))
+      const query = disposition ? `?disposition=${disposition}` : ''
       return requestJson(
         fetchImpl,
-        `${baseUrl}/assets/${encodeURIComponent(assetId)}/download`,
+        `${baseUrl}/assets/${encodeURIComponent(assetId)}/download${query}`,
         { method: 'GET', credentials: 'include', headers: { Accept: 'application/json' }, signal },
         signedDownloadResponseSchema.parse,
       )

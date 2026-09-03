@@ -200,6 +200,22 @@ Sol×2（弹窗域四件、数字人链路）+ Luna×2（缩略图/埋点、工�
 | 4 | .env.shared 历史真实 key 轮换（HeyGen/fal/aivo_live 曾明文入库） | 安全项 | 生产部署前必做 |
 | 5 | 错误码从「现象级」升级「原因级」 | 先攒数据 | 错误样本积累后 |
 | 6 | 额度/计费监控接通 | 未接正式收费服务 | 接收费前 |
-| 7 | 线索池公海实现（设计已定：搜索进公海+个人池，见 06 文档） | 内容管线优先 | 内容线 P0 收尾后的下一战役 |
-| 8 | 工厂巡礼/数字人入口（若本轮数字人验证不通） | 功能不可用就不上 UI | 打通即开（Dialog 入口开关已做成配置） |
+| 7 | 线索池公海实现（06 文档旧方案已被 12 号文件取代：搜索自动进"我的线索"并同步"线索广场"，他人可浏览认领） | 内容管线优先 | 12 号设计文档出来后开战役 |
+| 8 | 工厂巡礼/数字人入口 | 见下方"视频双模块 14:00 更新" | 效果满意后再开（Dialog 入口开关已做成配置） |
 | 9 | 上传同名产品检测 | 前批遗留 | 随下批上传域改动 |
+
+---
+
+## 2026-09-03 中午更新：视频双模块 + Winston 反馈接入（12:00–14:10）
+
+### 视频双模块 14:00 更新（覆盖上文"现状"）
+
+- **数字人：后端已真实打通，UI 按铭哥决定隐藏。** 链路 OpenAI `gpt-5.6-luna`（正式 API key，经 undici 代理）→ HeyGen v3 语音+视频 → MP4 11.58 MB 落对象存储，DB/下载字节/SHA-256 一致（ContentAsset `9f5ff1d8-…c384e`）。途中修了 8 层：代理 fetch、strict schema 去 `uniqueItems`、输出上限 512→4096、160 词按句截断、知识 body 中英双语、HeyGen 超时 15s→90s、头像换真人像（Aivo 的 preset 是狐狸 logo，`No face detected`）、recovery 表 `provider_operation_id` CHECK 正则（migration `20260903114000`）。**铭哥拍板：效果不满意，先跑通、UI 不开放，存档**。PR #143 安全审查 BLOCK（三处 stdout 泄露知识正文/上游响应/DB 错误），Sol 修复中。
+- **工厂巡礼：后端仍不通，缺口在 Aivo 侧，Aivoya 单方面做不完。** Sol 实测（隔离 PG `55433` + Aivo 服务分支 `1614e83` 于 `3102`）：service token 鉴权可过（`404 JOB_NOT_FOUND` 证明），但 `POST /api/v1/media/video-jobs` 在该分支不存在（HTML 404），generic `/jobs` 不支持 `storyboard`（`400 VALIDATION_ERROR`）；对照 Aivo HEAD 旧 public API 则 `401`。Aivoya 侧 provider 还没发 `X-AIVO-Workspace`。剩余动作全在 Aivo/运维：把 service auth 接入含 public video API 的发布线、补 `storyboard` 合同与 `/video-jobs`、跑 `sql/0032`、线上配 `AIVO_INTERNAL_SERVICE_TOKEN` / allowlist、人工同步 token 到 Aivoya。Aivoya 侧唯一改动：dev/test 允许回环 HTTP base URL（生产仍强制 HTTPS），已随 `be23780c` 入库。**UI 保持隐藏**。
+- 本地 `.env` 被 Sol 写入了本地 Aivo token/host/端口（仅本机，token 已轮换、未回显）；Aivo `.env.local` 同。生产部署前需清理这些本地值。
+
+### Winston 反馈接入（`~/Desktop/Bugs with aivoya.pdf`，13 项）
+
+- 13 项已由 13 个 Luna 只读诊断（`/tmp/aivoya-p01…p13-*.log`），Sol 汇总中 → `project_context/11-winston-feedback-diagnosis-20260903.md`。
+- 已确认的共性（5 份已读）：Unibox 的 `customerId` 实为 conversationId、`live-data.ts` 丢 `leadId`/`translated`；Web legacy runtime（`apps/web/src/server`）与 canonical `apps/api` 双轨并存（CSV 导入两套协议，前端谁都没接）；星标/翻译是 demo 残留的本地 state。
+- 额度：Winston 修复 20 个 Codex（已用 1：汇总），主线 8 个（已用 3：#143 安全修复 Sol、预览浏览器实测 Sonnet、线索广场设计 Sol）。

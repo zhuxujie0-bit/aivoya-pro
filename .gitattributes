@@ -1,0 +1,2 @@
+# Third-party license texts are kept verbatim; exempt them from whitespace checks.
+apps/worker/assets/fonts/*-OFL.txt -whitespace

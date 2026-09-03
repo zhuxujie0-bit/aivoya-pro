@@ -122,6 +122,31 @@ describe('ContentAssetWorkflowDialog', () => {
     expect(screen.queryByText('PDF 下载')).toBeNull()
   })
 
+  it('does not let a disabled digital-human preselection fetch or preview its materialized asset', async () => {
+    localStorage.setItem(activeJobKey, jobId)
+    const contentAssetId = '88888888-8888-4888-8888-888888888888'
+    const getAssetDownload = vi.fn().mockResolvedValue({
+      url: 'https://signed.test/content-asset.mp4?signature=opaque',
+      expiresAt: now,
+    })
+
+    render(
+      <ContentAssetWorkflowDialog
+        open
+        onOpenChange={() => {}}
+        port={new WorkflowFake([completedFixedJob(contentAssetId)])}
+        assetClient={{ getAssetDownload }}
+        initialGenerationType="DIGITAL_HUMAN"
+        initialProductId={productId}
+      />,
+    )
+
+    expect(await screen.findByText('已生成并存入内容资产库，关闭本窗口后在内容页查看')).toBeTruthy()
+    expect(screen.queryByLabelText('数字人讲解视频')).toBeNull()
+    expect(screen.queryByRole('link', { name: '下载 MP4' })).toBeNull()
+    expect(getAssetDownload).not.toHaveBeenCalled()
+  })
+
   it('locks body scrolling while open and restores the prior overflow value on close', () => {
     document.body.style.overflow = 'scroll'
     const { rerender } = render(
@@ -152,20 +177,21 @@ describe('ContentAssetWorkflowDialog', () => {
     expect(port.startCalls).toBe(0)
   })
 
-  it('renders only enabled generation types and falls back from a hidden direct entry', async () => {
+  it('renders only enabled generation types and keeps factory tour and digital human hidden', async () => {
     const port = new WorkflowFake([])
     render(
       <ContentAssetWorkflowDialog
         open
         onOpenChange={() => {}}
         port={port}
-        initialGenerationType="FACTORY_TOUR"
+        initialGenerationType="DIGITAL_HUMAN"
       />,
     )
 
     const manualRadio = await screen.findByRole('radio', { name: /产品手册/ })
     expect((manualRadio as HTMLInputElement).checked).toBe(true)
     expect(screen.getByRole('radio', { name: /英文海报/ })).toBeTruthy()
+    expect(screen.getAllByRole('radio')).toHaveLength(2)
     expect(screen.queryByRole('radio', { name: /工厂巡礼/ })).toBeNull()
     expect(screen.queryByRole('radio', { name: /数字人讲解/ })).toBeNull()
   })
@@ -597,6 +623,7 @@ function job(
     progress: 0,
     statusMessage: '任务已接收',
     errorCode: null,
+    contentAssetId: null,
     checkpoints: [],
     artifacts: [],
     posterArtifacts: [],
@@ -604,6 +631,14 @@ function job(
     updatedAt: now,
     ...overrides,
   }
+}
+
+function completedFixedJob(contentAssetId: string): ContentAssetJob {
+  return job('SUCCEEDED', {
+    progress: 100,
+    statusMessage: '内容资产已生成',
+    contentAssetId,
+  })
 }
 
 function completedJob(): ContentAssetJob {

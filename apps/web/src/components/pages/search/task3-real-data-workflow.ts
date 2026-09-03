@@ -146,12 +146,18 @@ export function task3DisplayResultToLeadInput(row: Task3DisplayResult): Task3Lea
   }
 }
 
-export function task3DisplayResultsToCustomers(rows: readonly Task3DisplayResult[]): Customer[] {
-  return rows.map((row) => ({
+export function task3DisplayResultsToCustomers(
+  rows: readonly Task3DisplayResult[],
+  fallbackCountry?: string,
+): Customer[] {
+  const fallbackIso = fallbackCountry ? countryIso(fallbackCountry) : ""
+  return rows.map((row) => {
+    const iso = inferCustomerIso(row, fallbackIso)
+    return {
     id: row.id,
     company: row.company,
-    country: countryLabel(row.country),
-    countryIso: countryIso(row.country),
+    country: labelForInferredIso(iso, row.country),
+    countryIso: iso,
     role: row.title || "采购联系人",
     contact: {
       name: row.contact,
@@ -168,7 +174,8 @@ export function task3DisplayResultsToCustomers(rows: readonly Task3DisplayResult
       priority: row.priority || row.credibility,
     },
     stage: "新发现",
-  }))
+    }
+  })
 }
 
 export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[]): Record<string, ResultProfile> {
@@ -744,6 +751,74 @@ function countryIso(value: string): string {
   // 输入本身已是 2 位 ISO 代码（如 "de"、"gb"）
   if (/^[a-z]{2}$/.test(normalized)) return normalized.toUpperCase()
   return normalized.slice(0, 2).toUpperCase() || "--"
+}
+
+/** ISO → 中文国家名（取 COUNTRY_ISO_BY_NAME 中的中文别名），用于推断出国家后回填展示标签。 */
+const ISO_ZH_LABEL: Record<string, string> = (() => {
+  const out: Record<string, string> = {}
+  for (const [name, iso] of Object.entries(COUNTRY_ISO_BY_NAME)) {
+    if (!out[iso] && /[一-龥]/.test(name)) out[iso] = name
+  }
+  return out
+})()
+
+/** 明确的国家 ccTLD → ISO（仅收录无歧义的国家顶级域，跳过 .com/.net/.org/.io/.co/.ai 等通用域）。 */
+const TLD_ISO: Record<string, string> = {
+  us: "US", ca: "CA", mx: "MX", de: "DE", uk: "GB", fr: "FR", it: "IT", es: "ES",
+  nl: "NL", pl: "PL", be: "BE", ch: "CH", se: "SE", at: "AT", cz: "CZ", pt: "PT",
+  gr: "GR", ru: "RU", tr: "TR", ae: "AE", sa: "SA", eg: "EG", za: "ZA", cn: "CN",
+  hk: "HK", tw: "TW", jp: "JP", kr: "KR", in: "IN", pk: "PK", bd: "BD", vn: "VN",
+  th: "TH", id: "ID", my: "MY", sg: "SG", ph: "PH", au: "AU", nz: "NZ", br: "BR",
+  ar: "AR", cl: "CL",
+}
+
+function isoFromDomain(value: string): string {
+  const host = value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0]
+  const tld = host.includes(".") ? host.slice(host.lastIndexOf(".") + 1) : ""
+  return TLD_ISO[tld] ?? ""
+}
+
+/** E.164 国家区号 → ISO，按前缀长度降序匹配；+1 归为 US。 */
+const PHONE_CC_ISO: ReadonlyArray<readonly [string, string]> = [
+  ["971", "AE"], ["966", "SA"], ["880", "BD"], ["852", "HK"], ["886", "TW"], ["420", "CZ"], ["351", "PT"], ["234", "NG"],
+  ["44", "GB"], ["49", "DE"], ["48", "PL"], ["52", "MX"], ["86", "CN"], ["84", "VN"], ["91", "IN"], ["81", "JP"],
+  ["82", "KR"], ["61", "AU"], ["55", "BR"], ["65", "SG"], ["60", "MY"], ["66", "TH"], ["62", "ID"], ["63", "PH"],
+  ["64", "NZ"], ["90", "TR"], ["39", "IT"], ["34", "ES"], ["33", "FR"], ["31", "NL"], ["32", "BE"], ["41", "CH"],
+  ["46", "SE"], ["43", "AT"], ["30", "GR"], ["20", "EG"], ["27", "ZA"], ["54", "AR"], ["56", "CL"], ["57", "CO"],
+  ["92", "PK"], ["7", "RU"], ["1", "US"],
+]
+
+function isoFromPhone(value: string): string {
+  const digits = value.replace(/[^\d+]/g, "")
+  if (!digits.startsWith("+")) return ""
+  const cc = digits.slice(1)
+  for (const [code, iso] of PHONE_CC_ISO) {
+    if (cc.startsWith(code)) return iso
+  }
+  return ""
+}
+
+/**
+ * 推断线索所属国家 ISO，让缺失地理位置（"位置待确认"）的公司也能落到结果分布地图上。
+ * 优先级：明确国家字段 → 官网 ccTLD → 电话区号 → ImportYeti 美国入境口岸 → 本次搜索国家兜底。
+ */
+function inferCustomerIso(row: Task3DisplayResult, fallbackIso: string): string {
+  const explicitNorm = row.country.trim().toLowerCase()
+  const explicit = COUNTRY_ISO_BY_NAME[explicitNorm] ?? (/^[a-z]{2}$/.test(explicitNorm) ? explicitNorm.toUpperCase() : "")
+  if (explicit) return explicit
+  const fromDomain = isoFromDomain(row.domain || row.website)
+  if (fromDomain) return fromDomain
+  const fromPhone = isoFromPhone(row.phone)
+  if (fromPhone) return fromPhone
+  // ImportYeti 的入境口岸均为美国海关口岸，有记录即说明该买家在美国清关
+  if ((row.tradeStats.entryPorts?.length ?? 0) > 0) return "US"
+  if (fallbackIso && fallbackIso !== "--") return fallbackIso
+  return "--"
+}
+
+function labelForInferredIso(iso: string, rawCountry: string): string {
+  if (iso !== "--" && ISO_ZH_LABEL[iso]) return ISO_ZH_LABEL[iso]
+  return countryLabel(rawCountry)
 }
 
 function buyingLikelihoodScore(value: string, fallback: number): number {
