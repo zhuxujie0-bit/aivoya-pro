@@ -370,7 +370,7 @@ contact.advance@1
 
 | # | 算子 | 能力面 | 页面类型 | 理由 |
 |---|---|---|---|---|
-| 1 | `search.apply-filters@1` | A | SEARCH_RESULTS | ✅ 步骤 1–7 Edge 执行层已实现；步骤 8–11 仍待实现。候选池质量天花板。不补这个后面全是无用功 |
+| 1 | `search.apply-filters@1` | A | SEARCH_RESULTS | ✅ 步骤 1–11 Edge 执行层已实现，并按 2026-09-03 真机 DOM 适配。候选池质量天花板。不补这个后面全是无用功 |
 | 2 | `company.enter-people@1` | B | COMPANY → **COMPANY_PEOPLE**（新） | 主推战役的入口 |
 | 3 | `company.read-people-aggregate@1` | B | COMPANY_PEOPLE | 一次读取完成公司级筛选 |
 | 4 | `company.search-employees@1` | B | COMPANY_PEOPLE | 直接定位采购职能 |

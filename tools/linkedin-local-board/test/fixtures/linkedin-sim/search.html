@@ -1,20 +1,17 @@
 <!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<title>anna becker | Search | LinkedIn</title>
-<style>body{margin:0;font:14px -apple-system,sans-serif;background:#f4f2ee;color:#000000e6}
+<title>Search results | LinkedIn</title>
+<style>
+body{margin:0;font:14px -apple-system,sans-serif;background:#f4f2ee;color:#000000e6}
 .global-nav{position:sticky;top:0;z-index:100;display:flex;gap:16px;align-items:center;height:52px;padding:0 24px;background:#fff;box-shadow:0 0 0 1px #0000001a}
-.global-nav a{color:#00000099;font-size:13px;text-decoration:none}
+.global-nav a{color:#00000099;font-size:13px;text-decoration:none}.global-nav input{width:220px;padding:7px 10px;border:1px solid #00000040;border-radius:4px}
 .shell{max-width:1128px;margin:20px auto;padding:0 16px;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:24px}
 .card{background:#fff;border:1px solid #00000014;border-radius:8px;margin-bottom:12px;padding:16px}
-li{list-style:none}
-.entity-result{display:grid;grid-template-columns:56px minmax(0,1fr);gap:12px;padding:16px;border-bottom:1px solid #0000001a}
-.avatar{width:56px;height:56px;border-radius:50%;background:#e9e5df}
-.name-line{font-size:16px;font-weight:600;color:#0a66c2;text-decoration:none}
-.degree{color:#00000099;font-size:12px;font-weight:400;margin-left:4px}
-.subline{color:#000000e6;font-size:14px;margin-top:2px}
-.loc{color:#00000099;font-size:14px;margin-top:2px}
-.synthetic{max-width:1128px;margin:12px auto;padding:8px 16px;background:#fff4df;border:1px solid #ecd3a8;border-radius:6px;color:#79500f;font-size:12px}
-.pagination{display:flex;justify-content:center;padding:16px}
-.pagination button{padding:8px 16px;border:1px solid #00000060;border-radius:16px;background:#fff;cursor:pointer}
+[role=radio],[role=button]{display:inline-block;padding:8px 12px;cursor:pointer}.filter-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+[role=dialog]{background:#fff;border:1px solid #00000020;border-radius:8px;padding:16px;margin-top:8px}.typeahead{position:relative}
+[role=listbox]{border:1px solid #00000030;background:#fff}.suggestion{padding:8px}.chip{display:inline-block;margin:4px;padding:4px 8px;border-radius:12px;background:#e8f3ff}
+li{list-style:none}.entity-result{display:grid;grid-template-columns:56px minmax(0,1fr);gap:12px;padding:16px;border-bottom:1px solid #0000001a}
+.avatar{width:56px;height:56px;border-radius:50%;background:#e9e5df}.name-line{font-size:16px;font-weight:600;color:#0a66c2;text-decoration:none}.degree{color:#00000099;font-size:12px;margin-left:4px}
+.subline{color:#000000e6;font-size:14px;margin-top:2px}.loc{color:#00000099;font-size:14px;margin-top:2px}.synthetic{max-width:1128px;margin:12px auto;padding:8px 16px;background:#fff4df;border:1px solid #ecd3a8;border-radius:6px;color:#79500f;font-size:12px}
 </style></head><body>
 <nav class="global-nav">
   <a href="https://www.linkedin.com/feed/">Home</a>
@@ -23,108 +20,86 @@ li{list-style:none}
   <a href="https://www.linkedin.com/messaging/">Messaging</a>
   <a data-test-global-nav-link="me" href="https://www.linkedin.com/in/ming-sir/">Me</a>
 </nav>
-<p class="synthetic">本地合成页面，用于验证采集链路。不是真实 LinkedIn，页面上所有人物均为虚构。</p>
-<div class="shell">
-<main>
-  <section aria-label="Search filters" class="card synthetic-search-controls">
-    <div role="radiogroup" aria-label="Search type">
-      <button type="button" role="radio" aria-checked="false">People</button>
-      <button type="button" role="radio" aria-checked="false">Jobs</button>
-      <button type="button" role="radio" aria-checked="false">Posts</button>
+<p class="synthetic">本地合成页面，用于验证搜索算子链。不是真实 LinkedIn，页面上所有人物均为虚构。</p>
+<div class="shell"><main>
+  <section data-testid="filter-bar" aria-label="Search filters" class="card synthetic-search-controls">
+    <div class="filter-row">
+      <div role="radio" aria-label="Filter by People" aria-checked="true">People</div>
+      <div role="radio" aria-label="Filter by Jobs" aria-checked="false">Jobs</div>
+      <div role="radio" aria-label="Filter by Posts" aria-checked="false">Posts</div>
+      <div role="radio" aria-label="Filter by 1st" aria-checked="false">1st</div>
+      <div role="button" aria-label="Locations" aria-expanded="false">Locations</div>
+      <div role="button" aria-label="Current companies" aria-expanded="false">Current companies</div>
+      <div role="button" aria-label="Connections" aria-expanded="false">Connections</div>
+      <button type="button">All filters</button>
     </div>
-    <button type="button" aria-label="Locations filter" aria-expanded="false">Locations</button>
-    <div role="dialog" aria-label="Locations filter" hidden>
-      <label><span>Add a location</span><input placeholder="Add a location" aria-label="Add a location"></label>
-      <div role="listbox" aria-label="Location suggestions"></div>
+    <div id="selected-filters" data-testid="selected-filters"></div>
+    <div role="dialog" aria-label="Locations" hidden>
+      <div class="typeahead">
+        <input data-testid="typeahead-input" placeholder="Add a location" aria-label="Add a location" aria-autocomplete="list" aria-owns="typeahead-results-location-r1h">
+        <div id="typeahead-results-location-r1h" role="listbox"><div data-testid="lazy-column"></div></div>
+        <div aria-live="polite"></div>
+      </div>
+      <button type="button"><span>Reset</span></button><button type="button"><span>Show results</span></button>
+    </div>
+    <div role="dialog" aria-label="All filters" hidden>
+      <h2>All filters</h2>
+      <section><h3>Industry</h3><div class="typeahead">
+        <input data-testid="typeahead-input" placeholder="Add an industry" aria-label="Add an industry" aria-autocomplete="list" aria-owns="typeahead-results-industry-r1h">
+        <div id="typeahead-results-industry-r1h" role="listbox"><div data-testid="lazy-column"></div></div><div aria-live="polite"></div>
+      </div></section>
+      <section><h3>Current company</h3><div class="typeahead">
+        <input data-testid="typeahead-input" placeholder="Add a company" aria-label="Add a company" aria-autocomplete="list" aria-owns="typeahead-results-company-r1h">
+        <div id="typeahead-results-company-r1h" role="listbox"><div data-testid="lazy-column"></div></div><div aria-live="polite"></div>
+      </div></section>
+      <button type="button"><span>Show results</span></button>
     </div>
   </section>
-  <div class="card" style="padding:0">
-    <ul>
-      <li class="entity-result">
-        <div class="avatar"></div>
-        <div>
-          <a class="name-line" href="https://www.linkedin.com/in/anna-becker/">Anna Becker<span class="degree">· 2nd</span></a>
-          <p class="subline">Head of Procurement at Nordwerk Industrie</p>
-          <p class="loc">Hamburg, Germany</p>
-        </div>
-      </li>
-      <li class="entity-result">
-        <div class="avatar"></div>
-        <div>
-          <a class="name-line" href="https://www.linkedin.com/in/marco-ricci/">Marco Ricci<span class="degree">· 3rd+</span></a>
-          <p class="subline">Supply Chain Manager | Automotive Components</p>
-          <p class="loc">Milan, Italy</p>
-        </div>
-      </li>
-      <li class="entity-result">
-        <div class="avatar"></div>
-        <div>
-          <a class="name-line" href="https://www.linkedin.com/in/priya-nair/">Priya Nair<span class="degree">· 2nd</span></a>
-          <p class="subline">Sourcing Lead, Electronics</p>
-          <p class="loc">Singapore</p>
-        </div>
-      </li>
-    </ul>
-    <div class="pagination"><button aria-label="Next">Next</button></div>
-  </div>
-  <!-- 合成元素：本仿真页原有的 <aside> 是 main 的兄弟节点（由 .shell 的 grid 布局撑开 300px），
-       不满足 panel-mount.ts findRightRailContainer() 「main 的后代」这条查找路径——真实
-       LinkedIn 页面右栏是否总是嵌在 main 内部未经逐页核实，这里只补一个明确标注为合成、
-       宽度写死 312px（镜像宽度回退值）的 aside，用于本地自查镜像逻辑在有/无候选时的分支行为，
-       不代表已确认的真实页面结构。 -->
-  <aside class="synthetic-right-rail" style="width:312px" data-synthetic="true">
-    <div class="card">
-      <p class="synthetic" style="margin:0 0 8px">合成右栏（312px，仅用于自查镜像宽度逻辑，非真实还原）</p>
-    </div>
-  </aside>
-</main>
-<aside>
-  <div class="card">
-    <h2 style="font-size:16px;margin:0 0 8px">People you may know</h2>
-    <ul>
-      <li style="padding:8px 0"><a href="https://www.linkedin.com/in/decoy-one/">Decoy One</a><p class="loc">不应被采集：右栏推荐</p></li>
-      <li style="padding:8px 0"><a href="https://www.linkedin.com/in/decoy-two/">Decoy Two</a><p class="loc">不应被采集：右栏推荐</p></li>
-    </ul>
-  </div>
-</aside>
-</div>
+  <div class="card" style="padding:0"><ul data-testid="result-list">
+    <li class="entity-result"><div class="avatar"></div><div><a class="name-line" href="https://www.linkedin.com/in/anna-becker/">Anna Becker<span class="degree">· 2nd</span></a><p class="subline">Head of Procurement at Nordwerk Industrie</p><p class="loc">Hamburg, Germany</p></div></li>
+    <li class="entity-result"><div class="avatar"></div><div><a class="name-line" href="https://www.linkedin.com/in/marco-ricci/">Marco Ricci<span class="degree">· 3rd+</span></a><p class="subline">Supply Chain Manager | Automotive Components</p><p class="loc">Milan, Italy</p></div></li>
+    <li class="entity-result"><div class="avatar"></div><div><a class="name-line" href="https://www.linkedin.com/in/priya-nair/">Priya Nair<span class="degree">· 2nd</span></a><p class="subline">Sourcing Lead, Electronics</p><p class="loc">Singapore</p></div></li>
+  </ul></div>
+</main><aside><div class="card"><h2>People you may know</h2></div></aside></div>
 <script>
-  const people = [...document.querySelectorAll('[role="radio"]')].find((node) => node.textContent.trim() === 'People');
-  for (const radio of document.querySelectorAll('[role="radio"]')) {
-    radio.addEventListener('click', () => {
-      for (const item of document.querySelectorAll('[role="radio"]')) item.setAttribute('aria-checked', item === radio ? 'true' : 'false');
-    });
-  }
-  const locationsButton = document.querySelector('button[aria-label="Locations filter"]');
-  const locationDialog = document.querySelector('[role="dialog"][aria-label="Locations filter"]');
-  const locationInput = locationDialog.querySelector('input[placeholder="Add a location"]');
-  const suggestionList = locationDialog.querySelector('[role="listbox"]');
-  locationsButton.addEventListener('click', () => {
-    locationsButton.setAttribute('aria-expanded', 'true');
-    locationDialog.hidden = false;
+  const clean = value => value.replace(/\s+/gu, ' ').trim();
+  const locationsButton = document.querySelector('[role="button"][aria-label="Locations"]');
+  const locationsDialog = document.querySelector('[role="dialog"][aria-label="Locations"]');
+  const allFiltersButton = [...document.querySelectorAll('button')].find(node => clean(node.textContent) === 'All filters');
+  const allFiltersDialog = document.querySelector('[role="dialog"][aria-label="All filters"]');
+  const selectedValues = { location: '', industry: '', company: '' };
+  locationsButton.addEventListener('click', () => { locationsButton.setAttribute('aria-expanded', 'true'); locationsDialog.hidden = false; });
+  allFiltersButton.addEventListener('click', () => { allFiltersDialog.hidden = false; });
+  for (const radio of document.querySelectorAll('[role="radio"]')) radio.addEventListener('click', () => {
+    for (const item of document.querySelectorAll('[role="radio"]')) item.setAttribute('aria-checked', item === radio ? 'true' : 'false');
   });
-  locationInput.addEventListener('input', () => {
-    suggestionList.replaceChildren();
-    const query = locationInput.value.trim().toLocaleLowerCase();
-    const values = query === 'chicago'
-      ? ['Chicago, Illinois, United States', 'Chicago Metropolitan Area']
-      : query === 'hamburg' ? ['Hamburg, Germany'] : [];
+  const valuesFor = (placeholder, query) => {
+    const lower = query.toLocaleLowerCase();
+    if (placeholder === 'Add a location') return lower === 'chicago' ? ['Chicago, Illinois, United States', 'Chicago Metropolitan Area'] : lower === 'hamburg' ? ['Hamburg, Germany'] : [];
+    if (placeholder === 'Add an industry') return lower === 'automotive' ? ['Automotive'] : lower === 'auto' ? ['Automotive', 'Automotive Equipment'] : [];
+    return lower === 'nordwerk' || lower === 'nordwerk industrie' ? ['Nordwerk Industrie'] : [];
+  };
+  for (const input of document.querySelectorAll('input[data-testid="typeahead-input"]')) input.addEventListener('input', () => {
+    const listbox = document.getElementById(input.getAttribute('aria-owns'));
+    const column = listbox.querySelector('[data-testid="lazy-column"]'); column.replaceChildren();
+    const values = valuesFor(input.placeholder, input.value);
     for (const value of values) {
-      const option = document.createElement('div');
-      option.setAttribute('role', 'option');
-      option.setAttribute('aria-selected', 'false');
-      option.textContent = value;
+      const option = document.createElement('div'); option.className = 'suggestion'; option.id = 'option-' + value.toLocaleLowerCase().replace(/[^a-z0-9]+/gu, '-'); option.setAttribute('role', 'option'); option.setAttribute('aria-selected', 'false');
+      option.innerHTML = '<div role="button" tabindex="-1"><div><p>' + value + '</p></div></div>';
       option.addEventListener('click', () => {
-        for (const item of suggestionList.querySelectorAll('[role="option"]')) item.setAttribute('aria-selected', item === option ? 'true' : 'false');
-        const selected = document.createElement('div');
-        selected.setAttribute('role', 'status');
-        selected.setAttribute('aria-label', `Selected location: ${value}`);
-        selected.textContent = value;
-        suggestionList.append(selected);
-      });
-      suggestionList.append(option);
+        option.setAttribute('aria-selected', 'true'); input.value = '';
+        selectedValues[input.placeholder === 'Add a location' ? 'location' : input.placeholder === 'Add an industry' ? 'industry' : 'company'] = value;
+      }); column.append(option);
     }
+    const live = input.closest('[role="dialog"]').querySelector('[aria-live]'); live.textContent = values.length ? values.length + ' suggestions available, use up and down arrow keys to navigate' : 'No results';
   });
-</script>
-<script src="./_shared.js"></script>
+  allFiltersDialog.querySelector('button:last-of-type').addEventListener('click', () => {
+    const selected = document.querySelector('[data-testid="selected-filters"]'); selected.replaceChildren();
+    const addChip = (key, value) => { if (!value) return; const chip = document.createElement('span'); chip.className = 'chip'; chip.dataset.filterKey = key; chip.textContent = value; selected.append(chip); };
+    addChip('location', selectedValues.location); addChip('industry', selectedValues.industry); addChip('company', selectedValues.company);
+    document.querySelector('[data-testid="result-list"]').firstElementChild.textContent = 'refreshed result'; allFiltersDialog.hidden = true;
+    const nextUrl = '?keywords=buyer&geoUrn=urn%3Ali%3Ageo%3A101165590&industry=automotive&currentCompany=123';
+    if (navigator.userAgent.includes('jsdom')) history.pushState({}, '', nextUrl); else location.assign(nextUrl);
+  });
+</script><script src="./_shared.js"></script>
 </body></html>

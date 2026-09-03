@@ -242,6 +242,55 @@ test('READ_PROFILE 展开 About 的 see more 后提取简介与 Top skills', asy
   assert.deepEqual(structuredClone(result.data.topSkills), ['Strategic Sourcing', 'Supplier Negotiation', 'Category Management']);
 });
 
+test('新版 SDUI 资料页恢复顶部卡、About、Experience、Skills 与 Activity', async () => {
+  const api = await loadCollectorApi();
+  const html = await readFile(new URL('./fixtures/linkedin-sim/in/sdui-sample/index.html', import.meta.url), 'utf8');
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/luna-sample/', runScripts: 'dangerously' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const data = result.data;
+
+  assert.equal(data.followers, 114713);
+  assert.equal(data.connections.lowerBound, 500);
+  assert.equal(data.experience.length, 5);
+  assert.deepEqual(structuredClone(data.experience[0]), {
+    title: 'Talent Acquisition Specialist', company: 'Unison Pharmaceuticals Pvt. Ltd.', dateLine: 'Aug 2026 - Present', present: true
+  });
+  assert.match(data.aboutText, /humane hiring systems/);
+  assert.match(data.aboutText, /durable operating advantage/);
+  assert.equal(data.aboutText.includes('…'), false);
+  assert.deepEqual(structuredClone(data.skills.slice(0, 3).map((item) => item.name)), ['Talent Acquisition', 'Inclusive Hiring', 'People Operations']);
+  assert.equal(data.activity[0].body, 'Hiring works best when candidates can see the humans behind the process.');
+  assert.deepEqual(structuredClone(data.activity[0].interactionCounts), ['12 reactions', '3 comments', '1 reposts']);
+});
+
+test('新版 SDUI Contact info 行异步出现后才解析 rawLines', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Async Contact | LinkedIn</title>${NAV}<main><section><h2>Async Contact</h2><a id="contact" href="/in/async-contact/overlay/contact-info/">Contact info</a></section></main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/async-contact/' });
+  const document = dom.window.document;
+  document.getElementById('contact').addEventListener('click', (event) => {
+    event.preventDefault();
+    const dialog = document.createElement('dialog');
+    dialog.open = true;
+    dialog.innerHTML = '<h2>Contact Info</h2><button aria-label="Dismiss">Dismiss</button>';
+    document.body.append(dialog);
+  });
+  const { env, state } = fakeEnv(dom, {
+    sleep: (ms) => {
+      state.now += ms;
+      state.sleeps.push(ms);
+      const dialog = document.querySelector('dialog[open]');
+      if (dialog && !dialog.querySelector('p') && state.sleeps.length > 1) {
+        dialog.insertAdjacentHTML('afterbegin', '<div><p>Async Contact’s profile</p><p>linkedin.com/in/async-contact</p></div>');
+      }
+      return Promise.resolve();
+    }
+  });
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  assert.deepEqual(structuredClone(result.data.contact.rawLines), [{ label: 'Async Contact’s profile', values: ['linkedin.com/in/async-contact'] }]);
+});
+
 test('READ_PROFILE 提取 Education 条目', async () => {
   const api = await loadCollectorApi();
   const html = `<!doctype html><title>Marco Ricci | LinkedIn</title>${NAV}<main>
@@ -509,6 +558,32 @@ test('READ_RESULT_CARDS 读出结果卡并排除推荐卡与侧栏', async () =>
   ]);
   assert.equal(JSON.stringify(result).includes('carol-promo'), false);
   assert.equal(JSON.stringify(result).includes('dave-sidebar'), false);
+});
+
+test('READ_RESULT_CARDS 解析新版 SDUI 卡片的 headline/location/current 字段', async () => {
+  const api = await loadCollectorApi();
+  const html = await readFile(new URL('./fixtures/linkedin-sim/search-sdui.html', import.meta.url), 'utf8');
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/search/results/people/?keywords=partnerships' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+  assert.deepEqual(structuredClone(result.data.cards), [{
+    profileUrl: 'https://www.linkedin.com/in/iris-example/', fullName: 'Iris Example', headline: 'Strategic Partnerships Lead', location: 'Singapore', connectionDegree: '3rd+',
+    currentTitle: 'Partnerships Director', currentCompany: 'Fictional Labs'
+  }]);
+});
+
+test('新版 SDUI 滚动使用可滚动容器而不是 window', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Scroll Sample | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto"><h2>Scroll Sample</h2></main>`, { url: 'https://www.linkedin.com/in/scroll-sample/' });
+  const document = dom.window.document;
+  const workspace = document.getElementById('workspace');
+  Object.defineProperties(workspace, { clientHeight: { value: 500 }, scrollHeight: { value: 1200 }, scrollTop: { value: 0, writable: true } });
+  let windowScrollCalls = 0;
+  dom.window.scrollTo = () => { windowScrollCalls += 1; };
+  const { env } = fakeEnv(dom);
+  await api.createCollector(env).exec('READ_PROFILE', {});
+  assert.ok(workspace.scrollTop > 0);
+  assert.equal(windowScrollCalls, 0);
 });
 
 test('READ_RESULT_CARDS 滚动预加载：卡片数连续两次不再增长就提前停，读完滚回顶部', async () => {

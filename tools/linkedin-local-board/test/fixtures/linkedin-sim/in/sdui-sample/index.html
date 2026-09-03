@@ -1,0 +1,72 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>Luna Sample | LinkedIn</title>
+<style>
+body{margin:0;overflow:hidden;font:14px -apple-system,sans-serif;background:#f4f2ee;color:#000000e6}
+.global-nav{display:flex;gap:16px;align-items:center;height:52px;padding:0 24px;background:#fff}
+main{height:900px;overflow-y:auto;max-width:1128px;margin:20px auto;padding:0 16px}
+section{background:#fff;border:1px solid #00000014;border-radius:8px;margin-bottom:12px;padding:24px}
+h2{font-size:20px;margin:0 0 16px}.profile-copy{display:grid;gap:6px}.sdui-logo{width:48px;height:48px}
+</style></head><body>
+<nav class="global-nav"><a href="https://www.linkedin.com/feed/">Home</a><a href="https://www.linkedin.com/mynetwork/">My Network</a></nav>
+<main id="workspace">
+  <section id="sdui-profile-card" componentkey="com.linkedin.sdui.profile.card.header">
+    <div class="profile-copy">
+      <h2>Luna Sample</h2>
+      <p>Talent Acquisition Specialist</p>
+      <p>Unison Pharmaceuticals Pvt. Ltd. · Talent Acquisition</p>
+      <p>Ahmedabad, Gujarat, India</p><p>·</p>
+      <a href="/in/luna-sample/overlay/contact-info/">Contact info</a>
+      <span>Unison Pharmaceuticals Pvt. Ltd.</span><span>Gujarat University</span>
+      <p>114,713 followers</p><p>·</p><p>500+</p><p>connections</p>
+      <span>Follow</span><span>Message</span>
+    </div>
+  </section>
+
+  <section id="about" componentkey="com.linkedin.sdui.profile.card.about"><h2>About</h2>
+    Luna is a people and operations leader focused on building humane hiring systems.
+    <span>She partners with ambitious teams to make recruiting measurable and kind.</span>
+    <button id="about-more">… more</button>
+    <div>Top skills</div><div><span>Talent Acquisition</span><span>Inclusive Hiring</span><span>People Operations</span></div>
+  </section>
+
+  <section id="experience" componentkey="com.linkedin.sdui.profile.card.experience"><h2>Experience</h2>
+    <div class="experience-entry"><img class="sdui-logo" alt="Unison Pharmaceuticals Pvt. Ltd. logo" src="https://media.licdn.com/sdui-unison.png">
+      <p>Talent Acquisition Specialist</p><p><a href="/company/unison-pharmaceuticals/">Unison Pharmaceuticals Pvt. Ltd.</a> · Full-time</p><p>Aug 2026 - Present</p><p>Ahmedabad, Gujarat, India · On-site</p>
+      <a href="/company/unison-pharmaceuticals/">Unison Pharmaceuticals Pvt. Ltd.</a><a href="/overlay/123">Details</a><span>Hiring</span>
+    </div>
+    <div class="experience-entry"><img class="sdui-logo" alt="Morrow Labs logo" src="https://media.licdn.com/sdui-morrow.png">
+      <p>People Programs Lead</p><p><a href="/company/morrow-labs/">Morrow Labs</a> · Contract</p><p>Jan 2024 - Jul 2026</p><p>Remote</p>
+    </div>
+    <div class="experience-entry"><img class="sdui-logo" alt="Northstar Health logo" src="https://media.licdn.com/sdui-northstar.png">
+      <p>Recruiting Partner</p><p><a href="/company/northstar-health/">Northstar Health</a> · Full-time</p><p>May 2022 - Dec 2023</p><p>Ahmedabad, Gujarat, India</p>
+    </div>
+    <div class="experience-entry"><img class="sdui-logo" alt="Cedar Works logo" src="https://media.licdn.com/sdui-cedar.png">
+      <p>People Operations Manager</p><p><a href="/company/cedar-works/">Cedar Works</a> · Full-time</p><p>Jun 2020 - Apr 2022</p><p>Gujarat, India</p>
+    </div>
+    <div class="experience-entry"><img class="sdui-logo" alt="Bright Path logo" src="https://media.licdn.com/sdui-bright.png">
+      <p>HR Generalist</p><p><a href="/company/bright-path/">Bright Path</a> · Internship</p><p>Jun 2018 - May 2020</p><p>Gujarat, India</p>
+    </div>
+  </section>
+
+  <section id="skills" componentkey="com.linkedin.sdui.profile.card.skills"><h2>Skills</h2>
+    <div><span>Talent Acquisition</span><span>Endorsed by 1 person in the last 6 months</span></div>
+    <div><span>Inclusive Hiring</span><span>1 endorsement</span></div>
+    <div><span>People Operations</span></div>
+  </section>
+
+  <section id="activity" componentkey="com.linkedin.sdui.profile.card.activity"><h2>Activity</h2>
+    <div class="activity-card"><a href="/in/luna-sample/">Luna Sample</a><p>Talent Acquisition Specialist</p>
+      <a href="/feed/update/urn:li:activity:999001">View post</a>
+      <div class="activity-body">Hiring works best when candidates can see the humans behind the process.</div>
+      <time datetime="2026-08-30T08:00:00Z">1w</time><span>12 reactions</span><span>3 comments</span><span>1 reposts</span>
+    </div>
+  </section>
+</main>
+<script>
+document.getElementById('about-more').addEventListener('click', () => {
+  const extra = document.createElement('span');
+  extra.textContent = ' Her work turns thoughtful hiring into a durable operating advantage for growing companies.';
+  document.getElementById('about-more').replaceWith(extra);
+});
+</script>
+</body></html>

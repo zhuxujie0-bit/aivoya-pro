@@ -7,10 +7,12 @@
  * NAVIGATION_TIMEOUT | RATE_LIMITED | SECURITY_CHECK |
  * PEOPLE_FILTER_NOT_FOUND | PAGE_TYPE_MISMATCH |
  * LOCATIONS_FILTER_NOT_FOUND | LOCATION_INPUT_NOT_FOUND |
- * TYPEAHEAD_EMPTY | TYPEAHEAD_AMBIGUOUS | SELECTION_NOT_REFLECTED
+ * TYPEAHEAD_EMPTY | TYPEAHEAD_AMBIGUOUS | SELECTION_NOT_REFLECTED |
+ * ALL_FILTERS_NOT_FOUND | INDUSTRY_FILTER_NOT_FOUND |
+ * COMPANY_FILTER_NOT_FOUND | FILTER_NOT_APPLIED
  *
  * This file intentionally does not import collector-content.js.  It owns only
- * the seven search steps and answers only AIVOYA_SEARCH_STEP messages.
+ * the eleven search steps and answers only AIVOYA_SEARCH_STEP messages.
  */
 (function installSearchOperator(root) {
   if (root.__aivoyaSearchOperatorInstalled) return;
@@ -20,6 +22,7 @@
   const PACE_MAX_MS = 4000;
   const TYPEAHEAD_MIN_MS = 800;
   const TYPEAHEAD_MAX_MS = 1500;
+  const TYPEAHEAD_TIMEOUT_MS = 3000;
   const NAVIGATION_TIMEOUT_MS = 15000;
   const POLL_INTERVAL_MS = 120;
 
@@ -30,7 +33,11 @@
     'SEARCH_SELECT_PEOPLE',
     'SEARCH_OPEN_LOCATIONS',
     'SEARCH_TYPE_LOCATION',
-    'SEARCH_SELECT_LOCATION'
+    'SEARCH_SELECT_LOCATION',
+    'SEARCH_OPEN_ALL_FILTERS',
+    'SEARCH_SET_INDUSTRY',
+    'SEARCH_SET_CURRENT_COMPANY',
+    'SEARCH_APPLY_FILTERS'
   ]);
 
   const BLOCKED_REASONS = Object.freeze([
@@ -49,15 +56,21 @@
     'LOCATION_INPUT_NOT_FOUND',
     'TYPEAHEAD_EMPTY',
     'TYPEAHEAD_AMBIGUOUS',
-    'SELECTION_NOT_REFLECTED'
+    'SELECTION_NOT_REFLECTED',
+    'ALL_FILTERS_NOT_FOUND',
+    'INDUSTRY_FILTER_NOT_FOUND',
+    'COMPANY_FILTER_NOT_FOUND',
+    'FILTER_NOT_APPLIED'
   ]);
 
   const RATE_LIMIT_RE = /(commercial\s+use\s+limit|you'?ve\s+reached\s+(?:the\s+)?(?:monthly|weekly|daily)?\s*limit|too\s+many\s+requests|try\s+again\s+later|访问过于频繁|操作过于频繁|请稍后再试)/iu;
   const CAPTCHA_RE = /(captcha|verify\s+(?:you'?re|that\s+you\s+are)\s+human|security\s+check|challenge)/iu;
   const SEARCH_NAME_RE = /search|搜索|搜尋|検索|검색/iu;
   const LOCATION_INPUT_RE = /^(?:add\s+(?:a\s+)?location|add\s+a\s+country\/?region|filter\s+by\s+location|添加地点|新增地點)/iu;
+  const INDUSTRY_INPUT_RE = /^(?:add\s+an\s+industry|添加行业|新增行業)/iu;
+  const COMPANY_INPUT_RE = /^(?:add\s+(?:a\s+)?company|search\s+for\s+current\s+company|添加公司|新增公司)/iu;
   const SEE_ALL_RE = /^(?:see\s+all|view\s+all|查看全部|查看全部结果|顯示全部)$/iu;
-  const NO_RESULTS_RE = /^(?:no\s+results?|没有结果|沒有結果|无结果)$/iu;
+  const NO_RESULTS_RE = /no\s+results?|没有结果|沒有結果|无结果/iu;
 
   function clean(value) {
     if (typeof value !== 'string') return null;
@@ -121,7 +134,12 @@
 
   function hasPeopleRadio(document) {
     return [...(document?.querySelectorAll?.('[role="radio"]') ?? [])]
-      .some((node) => nodeVisible(node) && normalize(accessibleName(node, document)) === 'people');
+      .some((node) => nodeVisible(node) && isPeopleRadio(node, document));
+  }
+
+  function isPeopleRadio(node, document) {
+    const name = normalize(accessibleName(node, document));
+    return name === 'people' || name === 'filter by people' || name === '人脉' || name === '人员';
   }
 
   function detectPageType(document, href) {
@@ -162,17 +180,81 @@
     ]);
   }
 
-  function locationInputs(document) {
-    const dialogs = locationDialogs(document);
-    const scopes = dialogs.length ? dialogs : [];
-    const found = [];
-    for (const scope of scopes) {
-      for (const input of scope.querySelectorAll('input[placeholder]')) {
+  function allFiltersDialogs(document) {
+    return locationDialogs(document).filter((dialog) => {
+      const title = normalize(dialog.getAttribute?.('aria-label'));
+      const headings = [...(dialog.querySelectorAll?.('h1, h2, h3, h4, h5, h6, [role="heading"]') ?? [])]
+        .map((node) => normalize(node.textContent));
+      return /all\s+filters|所有筛选条件|所有篩選條件/iu.test(title)
+        || headings.some((heading) => /all\s+filters|所有筛选条件|所有篩選條件/iu.test(heading))
+        || /all\s+filters|所有筛选条件|所有篩選條件/iu.test(normalize(dialog.textContent));
+    });
+  }
+
+  function typeaheadInputs(scope, placeholderRe, allowTestId = false) {
+    if (!scope) return [];
+    return uniqueVisible([...scope.querySelectorAll('input[data-testid="typeahead-input"], input[placeholder]')]
+      .filter((input) => {
         const placeholder = clean(input.getAttribute('placeholder')) ?? '';
-        if (LOCATION_INPUT_RE.test(placeholder)) found.push(input);
-      }
+        return (allowTestId && input.getAttribute('data-testid') === 'typeahead-input') || placeholderRe.test(placeholder);
+      }));
+  }
+
+  function locationInputs(document) {
+    const found = [];
+    for (const dialog of locationDialogs(document)) {
+      if (allFiltersDialogs(document).includes(dialog)) continue;
+      found.push(...typeaheadInputs(dialog, LOCATION_INPUT_RE, true));
     }
     return uniqueVisible(found);
+  }
+
+  function typeaheadListbox(input, document) {
+    const owns = clean(input?.getAttribute?.('aria-owns'));
+    if (!owns || !document?.getElementById) return null;
+    const listbox = document.getElementById(owns);
+    return listbox?.getAttribute?.('role') === 'listbox' && nodeVisible(listbox) ? listbox : null;
+  }
+
+  function optionText(option) {
+    const paragraphs = [...(option?.querySelectorAll?.('p') ?? [])]
+      .map((node) => clean(node.textContent))
+      .filter(Boolean);
+    return clean(paragraphs.join(' ')) ?? clean(option?.textContent);
+  }
+
+  function typeaheadOptions(input, document) {
+    const listbox = typeaheadListbox(input, document);
+    if (!listbox) return [];
+    return uniqueVisible([
+      ...listbox.querySelectorAll('div[role="option"][aria-selected="false"][id]')
+    ]);
+  }
+
+  function typeaheadSuggestions(input, document) {
+    const output = [];
+    const seen = new Set();
+    for (const option of typeaheadOptions(input, document)) {
+      const text = optionText(option);
+      const key = normalize(text);
+      if (!text || !key || seen.has(key)) continue;
+      seen.add(key);
+      output.push(text);
+    }
+    return output;
+  }
+
+  function typeaheadStatus(input, document) {
+    const scope = input?.closest?.('[role="dialog"], [aria-modal="true"]') ?? document?.body;
+    return [...(scope?.querySelectorAll?.('[aria-live]') ?? []), ...(document?.querySelectorAll?.('[aria-live]') ?? [])]
+      .filter(nodeVisible)
+      .map((node) => clean(node.textContent))
+      .filter(Boolean)
+      .join(' ');
+  }
+
+  function typeaheadReady(input, document) {
+    return typeaheadOptions(input, document).length > 0 || NO_RESULTS_RE.test(typeaheadStatus(input, document));
   }
 
   function resultBodyLoaded(document) {
@@ -182,63 +264,32 @@
   }
 
   function suggestionsFrom(document) {
-    const dialogs = locationDialogs(document);
-    const scopes = dialogs.length ? dialogs : [];
-    const entries = [];
-    for (const scope of scopes) {
-      entries.push(...scope.querySelectorAll('[role="option"], [role="checkbox"], input[type="checkbox"], label'));
-    }
-    const output = [];
-    const seen = new Set();
-    for (const node of uniqueVisible(entries)) {
-      if (node.matches?.('label') && node.querySelector?.('input:not([type="checkbox"])')) continue;
-      let text = accessibleName(node, document);
-      if (node.matches?.('input[type="checkbox"]')) {
-        const label = node.labels?.[0] ?? node.closest?.('label');
-        text = accessibleName(label, document);
-      }
-      text = clean(text);
-      if (!text || SEE_ALL_RE.test(text) || NO_RESULTS_RE.test(text)) continue;
-      const key = normalize(text);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      output.push(text);
-    }
-    return output;
+    const input = locationInputs(document)[0];
+    return input ? typeaheadSuggestions(input, document) : [];
   }
 
-  function suggestionTargets(document, wanted) {
-    const dialogs = locationDialogs(document);
-    const scopes = dialogs.length ? dialogs : [];
-    const found = [];
-    for (const scope of scopes) {
-      for (const node of scope.querySelectorAll('[role="option"], [role="checkbox"], input[type="checkbox"], label')) {
-        if (!nodeVisible(node)) continue;
-        let text = accessibleName(node, document);
-        let target = node;
-        if (node.matches?.('input[type="checkbox"]')) {
-          const label = node.labels?.[0] ?? node.closest?.('label');
-          text = accessibleName(label, document);
-          target = label ?? node;
-        }
-        if (normalize(text) === normalize(wanted)) found.push(target);
-      }
-    }
-    return [...new Set(found)];
+  function suggestionTargets(input, document, wanted) {
+    return typeaheadOptions(input, document)
+      .filter((option) => normalize(optionText(option)) === normalize(wanted))
+      .map((option) => option.querySelector('[role="button"][tabindex="-1"]') ?? option);
   }
 
-  function selectionReflected(document, selected) {
+  function selectionReflected(input, document, selected) {
     const wanted = normalize(selected);
-    for (const node of uniqueVisible([
-      ...(document?.querySelectorAll?.('[role="dialog"] [role="option"], [role="dialog"] [role="checkbox"], [role="dialog"] input[type="checkbox"], [role="dialog"] [aria-label]') ?? [])
-    ])) {
-      const name = normalize(accessibleName(node, document));
+    const listbox = typeaheadListbox(input, document);
+    for (const node of uniqueVisible([...(listbox?.querySelectorAll?.('[role="option"], [role="checkbox"]') ?? [])])) {
+      const name = normalize(optionText(node) ?? accessibleName(node, document));
       const selectedState = node.getAttribute?.('aria-selected') === 'true'
         || node.getAttribute?.('aria-checked') === 'true'
         || node.checked === true;
       if (selectedState && name.includes(wanted)) return true;
-      if (name.includes(wanted) && /(selected|remove|included|已选择|已選取)/iu.test(name)) return true;
     }
+    const scope = input?.closest?.('[role="dialog"], [aria-modal="true"]') ?? document?.body;
+    const reflectedNodes = uniqueVisible([
+      ...(scope?.querySelectorAll?.('[data-testid="selected-filter"], [data-testid="filter-chip"], [role="checkbox"], [role="status"], [aria-label]') ?? [])
+    ]);
+    if (reflectedNodes.some((node) => normalize(node.textContent ?? accessibleName(node, document)).includes(wanted))) return true;
+    if (!clean(input?.value) && normalize(scope?.textContent).includes(wanted)) return true;
     return false;
   }
 
@@ -335,6 +386,11 @@
       return candidates[0];
     }
 
+    function ensureSearchResults(step) {
+      if (detectPageType(document, href()) !== 'SEARCH_RESULTS') return blocked(step, 'PAGE_TYPE_MISMATCH');
+      return null;
+    }
+
     async function focusGlobal() {
       const stop = safetyStop('SEARCH_FOCUS_GLOBAL');
       if (stop) return stop;
@@ -402,15 +458,18 @@
     async function selectPeople() {
       const stop = safetyStop('SEARCH_SELECT_PEOPLE');
       if (stop) return stop;
-      if (detectPageType(document, href()) !== 'SEARCH_RESULTS') return blocked('SEARCH_SELECT_PEOPLE', 'PAGE_TYPE_MISMATCH');
+      const pageStop = ensureSearchResults('SEARCH_SELECT_PEOPLE');
+      if (pageStop) return pageStop;
       const candidates = uniqueVisible([...(document?.querySelectorAll?.('[role="radio"]') ?? [])])
-        .filter((node) => normalize(accessibleName(node, document)) === 'people');
+        .filter((node) => isPeopleRadio(node, document));
       if (!candidates.length) return blocked('SEARCH_SELECT_PEOPLE', 'PEOPLE_FILTER_NOT_FOUND');
       if (candidates.length !== 1) return blocked('SEARCH_SELECT_PEOPLE', 'ANCHOR_NOT_UNIQUE', { candidateCount: candidates.length });
+      const alreadySelected = candidates[0].getAttribute('aria-checked') === 'true'
+        || (() => { try { return new URL(href()).pathname.includes('/search/results/people/'); } catch { return false; } })();
+      if (alreadySelected) return envelope('SEARCH_SELECT_PEOPLE', 'OK', null, { selected: 'People' });
       await pace();
       candidates[0].click();
       const selected = await waitFor(() => candidates[0].getAttribute('aria-checked') === 'true'
-        || candidates[0].getAttribute('aria-pressed') === 'true'
         || (() => { try { return new URL(href()).pathname.includes('/search/results/people/'); } catch { return false; } })(), 3000);
       if (!selected) return blocked('SEARCH_SELECT_PEOPLE', 'PEOPLE_FILTER_NOT_FOUND');
       return envelope('SEARCH_SELECT_PEOPLE', 'OK', null, { selected: 'People' });
@@ -419,45 +478,42 @@
     async function openLocations() {
       const stop = safetyStop('SEARCH_OPEN_LOCATIONS');
       if (stop) return stop;
-      if (detectPageType(document, href()) !== 'SEARCH_RESULTS') return blocked('SEARCH_OPEN_LOCATIONS', 'LOCATIONS_FILTER_NOT_FOUND');
+      const pageStop = ensureSearchResults('SEARCH_OPEN_LOCATIONS');
+      if (pageStop) return pageStop;
       const candidates = uniqueVisible([
-        ...(document?.querySelectorAll?.('button[aria-label], button') ?? [])
+        ...(document?.querySelectorAll?.('[role="button"], button') ?? [])
       ]).filter((node) => {
-        const name = normalize(accessibleName(node, document));
-        return /^locations(?:\s+filter)?$/iu.test(name) || /locations\s+filter/iu.test(name);
+        const name = accessibleName(node, document);
+        return /^(?:locations|地点)$/iu.test(name);
       });
       if (!candidates.length) return blocked('SEARCH_OPEN_LOCATIONS', 'LOCATIONS_FILTER_NOT_FOUND');
       if (candidates.length !== 1) return blocked('SEARCH_OPEN_LOCATIONS', 'ANCHOR_NOT_UNIQUE', { candidateCount: candidates.length });
-      await pace();
-      candidates[0].click();
-      const opened = await waitFor(() => locationInputs(document).length > 0, 3000);
+      if (candidates[0].getAttribute('aria-expanded') !== 'true') {
+        await pace();
+        candidates[0].click();
+      }
+      const opened = await waitFor(() => candidates[0].getAttribute('aria-expanded') === 'true', 3000);
       if (!opened) return blocked('SEARCH_OPEN_LOCATIONS', 'LOCATIONS_FILTER_NOT_FOUND');
       return envelope('SEARCH_OPEN_LOCATIONS', 'OK', null, { filter: 'Locations', opened: true });
     }
 
-    async function typeLocation(input) {
-      const locationQuery = clean(input?.location);
-      const stop = safetyStop('SEARCH_TYPE_LOCATION');
-      if (stop) return stop;
-      if (detectPageType(document, href()) !== 'SEARCH_RESULTS') return blocked('SEARCH_TYPE_LOCATION', 'LOCATION_INPUT_NOT_FOUND');
-      const candidates = locationInputs(document);
-      if (!candidates.length) return blocked('SEARCH_TYPE_LOCATION', 'LOCATION_INPUT_NOT_FOUND');
-      if (candidates.length !== 1) return blocked('SEARCH_TYPE_LOCATION', 'LOCATION_INPUT_NOT_FOUND', { candidateCount: candidates.length });
-      if (!locationQuery || !typeWithRealEvents(candidates[0], locationQuery, document)) return blocked('SEARCH_TYPE_LOCATION', 'TYPEAHEAD_EMPTY', { locationQuery: locationQuery ?? '', suggestions: [] });
+    async function runTypeahead(step, input, query, missingReason) {
+      if (!query || !typeWithRealEvents(input, query, document)) {
+        return blocked(step, 'TYPEAHEAD_EMPTY', { suggestions: [] });
+      }
       await pace(TYPEAHEAD_MIN_MS, TYPEAHEAD_MAX_MS);
-      if (candidates[0].value !== locationQuery) return blocked('SEARCH_TYPE_LOCATION', 'TYPEAHEAD_EMPTY', { locationQuery, suggestions: suggestionsFrom(document) });
-      const suggestions = suggestionsFrom(document);
-      if (!suggestions.length) return blocked('SEARCH_TYPE_LOCATION', 'TYPEAHEAD_EMPTY', { locationQuery, suggestions });
-      return envelope('SEARCH_TYPE_LOCATION', 'OK', null, { locationQuery, suggestions });
+      const ready = await waitFor(() => typeaheadReady(input, document), TYPEAHEAD_TIMEOUT_MS);
+      const suggestions = typeaheadSuggestions(input, document);
+      if (input.value !== query || !ready || !suggestions.length) {
+        return blocked(step, 'TYPEAHEAD_EMPTY', { suggestions });
+      }
+      return { input, query, suggestions, missingReason };
     }
 
-    async function selectLocation(input) {
-      const locationQuery = clean(input?.location);
-      const provided = Array.isArray(input?.suggestions) ? input.suggestions.map(clean).filter(Boolean) : [];
-      const suggestions = provided.length ? provided : suggestionsFrom(document);
-      const uniqueSuggestions = [...new Set(suggestions)];
-      if (!uniqueSuggestions.length) return blocked('SEARCH_SELECT_LOCATION', 'TYPEAHEAD_EMPTY', { suggestions: uniqueSuggestions });
-      const exact = uniqueSuggestions.filter((suggestion) => normalize(suggestion) === normalize(locationQuery));
+    async function chooseTypeahead(step, query, typeahead) {
+      const uniqueSuggestions = [...new Set(typeahead.suggestions)];
+      if (!uniqueSuggestions.length) return blocked(step, 'TYPEAHEAD_EMPTY', { suggestions: uniqueSuggestions });
+      const exact = uniqueSuggestions.filter((suggestion) => normalize(suggestion) === normalize(query));
       let selected = null;
       let selectionBasis = null;
       if (exact.length === 1) {
@@ -467,15 +523,193 @@
         selected = uniqueSuggestions[0];
         selectionBasis = 'ONE_CANDIDATE';
       } else {
-        return blocked('SEARCH_SELECT_LOCATION', 'TYPEAHEAD_AMBIGUOUS', { suggestions: uniqueSuggestions });
+        return blocked(step, 'TYPEAHEAD_AMBIGUOUS', { suggestions: uniqueSuggestions });
       }
-      const targets = suggestionTargets(document, selected);
-      if (targets.length !== 1) return blocked('SEARCH_SELECT_LOCATION', 'SELECTION_NOT_REFLECTED', { suggestions: uniqueSuggestions });
+      const targets = suggestionTargets(typeahead.input, document, selected);
+      if (targets.length !== 1) return blocked(step, 'SELECTION_NOT_REFLECTED', { suggestions: uniqueSuggestions });
+      if (selectionReflected(typeahead.input, document, selected)) {
+        return { selected, selectionBasis };
+      }
       await pace();
       targets[0].click();
-      const reflected = await waitFor(() => selectionReflected(document, selected), 3000);
-      if (!reflected) return blocked('SEARCH_SELECT_LOCATION', 'SELECTION_NOT_REFLECTED', { suggestions: uniqueSuggestions });
-      return envelope('SEARCH_SELECT_LOCATION', 'OK', null, { selectedLocation: selected, selectionBasis });
+      const reflected = await waitFor(() => selectionReflected(typeahead.input, document, selected), TYPEAHEAD_TIMEOUT_MS);
+      if (!reflected) return blocked(step, 'SELECTION_NOT_REFLECTED', { suggestions: uniqueSuggestions });
+      return { selected, selectionBasis };
+    }
+
+    async function typeLocation(input) {
+      const locationQuery = clean(input?.location);
+      const stop = safetyStop('SEARCH_TYPE_LOCATION');
+      if (stop) return stop;
+      const pageStop = ensureSearchResults('SEARCH_TYPE_LOCATION');
+      if (pageStop) return pageStop;
+      const candidates = locationInputs(document);
+      if (!candidates.length) return blocked('SEARCH_TYPE_LOCATION', 'LOCATION_INPUT_NOT_FOUND');
+      if (candidates.length !== 1) return blocked('SEARCH_TYPE_LOCATION', 'LOCATION_INPUT_NOT_FOUND', { candidateCount: candidates.length });
+      const result = await runTypeahead('SEARCH_TYPE_LOCATION', candidates[0], locationQuery);
+      if (result.ok === false) {
+        return envelope('SEARCH_TYPE_LOCATION', 'BLOCKED', result.blockedReason, {
+          locationQuery: locationQuery ?? '',
+          ...result.data
+        });
+      }
+      return envelope('SEARCH_TYPE_LOCATION', 'OK', null, {
+        locationQuery,
+        suggestions: result.suggestions
+      });
+    }
+
+    async function selectLocation(input) {
+      const locationQuery = clean(input?.location);
+      const stop = safetyStop('SEARCH_SELECT_LOCATION');
+      if (stop) return stop;
+      const pageStop = ensureSearchResults('SEARCH_SELECT_LOCATION');
+      if (pageStop) return pageStop;
+      const locationInput = locationInputs(document);
+      if (locationInput.length !== 1) return blocked('SEARCH_SELECT_LOCATION', 'TYPEAHEAD_EMPTY', { suggestions: [] });
+      const suggestions = typeaheadSuggestions(locationInput[0], document);
+      const result = await chooseTypeahead('SEARCH_SELECT_LOCATION', locationQuery, {
+        input: locationInput[0],
+        suggestions: suggestions.length ? suggestions : (Array.isArray(input?.suggestions) ? input.suggestions.map(clean).filter(Boolean) : [])
+      });
+      if (result.ok === false) return result;
+      return envelope('SEARCH_SELECT_LOCATION', 'OK', null, {
+        selectedLocation: result.selected,
+        selectionBasis: result.selectionBasis
+      });
+    }
+
+    async function openAllFilters() {
+      const step = 'SEARCH_OPEN_ALL_FILTERS';
+      const stop = safetyStop(step);
+      if (stop) return stop;
+      const pageStop = ensureSearchResults(step);
+      if (pageStop) return pageStop;
+      const existing = allFiltersDialogs(document);
+      if (existing.length === 1) return envelope(step, 'OK', null, { opened: true });
+      const candidates = uniqueVisible([...(document?.querySelectorAll?.('[role="button"], button') ?? [])])
+        .filter((node) => /^(?:all\s+filters|所有筛选条件|所有篩選條件)$/iu.test(accessibleName(node, document)));
+      if (!candidates.length) return blocked(step, 'ALL_FILTERS_NOT_FOUND');
+      if (candidates.length !== 1) return blocked(step, 'ANCHOR_NOT_UNIQUE', { candidateCount: candidates.length });
+      await pace();
+      candidates[0].click();
+      const opened = await waitFor(() => allFiltersDialogs(document).length === 1, 3000);
+      if (!opened) return blocked(step, 'ALL_FILTERS_NOT_FOUND');
+      return envelope(step, 'OK', null, { opened: true });
+    }
+
+    function filterSectionInputs(panel, label, placeholderRe) {
+      const inputs = typeaheadInputs(panel, placeholderRe);
+      return inputs.filter((input) => {
+        let scope = input.parentElement;
+        while (scope && scope !== panel) {
+          const labels = [...scope.querySelectorAll('h1, h2, h3, h4, h5, h6, legend, [role="heading"], label, [aria-label], [data-testid*="label"], p, span, div')]
+            .map((node) => normalize(node.getAttribute?.('aria-label') ?? node.textContent));
+          if (labels.includes(normalize(label))) return true;
+          scope = scope.parentElement;
+        }
+        return false;
+      });
+    }
+
+    function findAdvancedInput(panel, label, placeholderRe) {
+      const candidates = filterSectionInputs(panel, label, placeholderRe);
+      if (candidates.length !== 1) return candidates;
+      return candidates;
+    }
+
+    async function setAdvancedFilter(step, inputValue, label, placeholderRe, blockedReason, dataKey) {
+      const stop = safetyStop(step);
+      if (stop) return stop;
+      const pageStop = ensureSearchResults(step);
+      if (pageStop) return pageStop;
+      const panel = allFiltersDialogs(document)[0];
+      if (!panel) return blocked(step, blockedReason);
+      const candidates = findAdvancedInput(panel, label, placeholderRe);
+      if (!candidates.length) return blocked(step, blockedReason);
+      if (candidates.length !== 1) return blocked(step, 'ANCHOR_NOT_UNIQUE', { candidateCount: candidates.length });
+      const query = clean(inputValue);
+      const typeahead = await runTypeahead(step, candidates[0], query);
+      if (typeahead.ok === false) return typeahead;
+      const selected = await chooseTypeahead(step, query, typeahead);
+      if (selected.ok === false) return selected;
+      return envelope(step, 'OK', null, {
+        [dataKey]: selected.selected,
+        selectionBasis: selected.selectionBasis,
+        skippedOptional: []
+      });
+    }
+
+    function resultSnapshot() {
+      return [...(document?.querySelectorAll?.('main [data-testid="result-list"], main ul, main [role="list"], main article') ?? [])]
+        .filter(nodeVisible)
+        .map((node) => clean(node.textContent) ?? '')
+        .join('|');
+    }
+
+    function filterChipTexts(key) {
+      const keyed = [...(document?.querySelectorAll?.(`[data-filter-key="${key}"]`) ?? [])]
+        .filter(nodeVisible)
+        .map((node) => clean(node.textContent))
+        .filter(Boolean);
+      if (keyed.length) return [...new Set(keyed)];
+      const selectedContainer = document?.querySelector?.('[data-testid="selected-filters"], [aria-label*="selected filters" i]');
+      const candidates = selectedContainer
+        ? [...selectedContainer.querySelectorAll('[role="listitem"], [role="button"], button, [data-testid="selected-filter"], [data-testid="filter-chip"], span')]
+        : [...(document?.querySelectorAll?.('[data-testid="selected-filter"], [data-testid="filter-chip"], [role="listitem"], button[aria-label*="remove" i]') ?? [])];
+      return candidates
+        .filter(nodeVisible)
+        .map((node) => clean(node.textContent))
+        .filter(Boolean);
+    }
+
+    function appliedState() {
+      let url;
+      try { url = new URL(href()); } catch { url = null; }
+      const value = (key, parameter) => ({
+        chips: filterChipTexts(key),
+        urlParam: url?.searchParams.get(parameter) ?? null
+      });
+      return {
+        location: value('location', 'geoUrn'),
+        industry: value('industry', 'industry'),
+        company: value('company', 'currentCompany')
+      };
+    }
+
+    function appliedMatches(actual, expected) {
+      return Object.entries(expected ?? {}).every(([key, wanted]) => {
+        const value = actual[key];
+        const normalizedWanted = normalize(wanted);
+        return Boolean(value?.urlParam)
+          && value.chips.some((chip) => normalize(chip) === normalizedWanted || normalize(chip).includes(normalizedWanted));
+      });
+    }
+
+    async function applyFilters(input) {
+      const step = 'SEARCH_APPLY_FILTERS';
+      const stop = safetyStop(step);
+      if (stop) return stop;
+      const pageStop = ensureSearchResults(step);
+      if (pageStop) return pageStop;
+      const panel = allFiltersDialogs(document)[0];
+      if (!panel) return blocked(step, 'ALL_FILTERS_NOT_FOUND');
+      const buttons = uniqueVisible([...(panel.querySelectorAll?.('[role="button"], button') ?? [])])
+        .filter((node) => /^show(?:\s+[\d,]+)?\s+results|^显示结果|^顯示結果/iu.test(accessibleName(node, document)));
+      if (!buttons.length) return blocked(step, 'ALL_FILTERS_NOT_FOUND');
+      if (buttons.length !== 1) return blocked(step, 'ANCHOR_NOT_UNIQUE', { candidateCount: buttons.length });
+      const beforeUrl = href();
+      const beforeResults = resultSnapshot();
+      await pace();
+      buttons[0].click();
+      const changed = await waitFor(() => href() !== beforeUrl || resultSnapshot() !== beforeResults, navigationTimeoutMs);
+      const afterStop = safetyStop(step);
+      if (afterStop) return afterStop;
+      if (!changed) return blocked(step, 'NAVIGATION_TIMEOUT', { applied: appliedState() });
+      if (allFiltersDialogs(document).length) return blocked(step, 'FILTER_NOT_APPLIED', { applied: appliedState() });
+      const applied = appliedState();
+      if (!appliedMatches(applied, input?.expect)) return blocked(step, 'FILTER_NOT_APPLIED', { applied });
+      return envelope(step, 'OK', null, { applied });
     }
 
     async function exec(step, input = {}) {
@@ -487,6 +721,10 @@
         case 'SEARCH_OPEN_LOCATIONS': return openLocations();
         case 'SEARCH_TYPE_LOCATION': return typeLocation(input);
         case 'SEARCH_SELECT_LOCATION': return selectLocation(input);
+        case 'SEARCH_OPEN_ALL_FILTERS': return openAllFilters();
+        case 'SEARCH_SET_INDUSTRY': return setAdvancedFilter('SEARCH_SET_INDUSTRY', input?.industry, 'Industry', INDUSTRY_INPUT_RE, 'INDUSTRY_FILTER_NOT_FOUND', 'industry');
+        case 'SEARCH_SET_CURRENT_COMPANY': return setAdvancedFilter('SEARCH_SET_CURRENT_COMPANY', input?.company, 'Current company', COMPANY_INPUT_RE, 'COMPANY_FILTER_NOT_FOUND', 'company');
+        case 'SEARCH_APPLY_FILTERS': return applyFilters(input);
         default: return undefined;
       }
     }

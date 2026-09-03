@@ -20,6 +20,7 @@
   const MAX_ACTIVITY_POSTS = 5;
   const MAX_SEE_MORE_PER_ACTIVITY_POST = 1;
   const ABOUT_TEXT_MAX_CHARS = 600;
+  const CONTACT_ROWS_TIMEOUT_MS = 3000;
 
   const STEPS = Object.freeze(['DETECT_PAGE', 'READ_RESULT_CARDS', 'OPEN_PROFILE', 'READ_PROFILE', 'NEXT_RESULTS_PAGE', 'GO_BACK']);
 
@@ -43,14 +44,14 @@
   const IM_LABEL_RE = /^(?:instant\s+messenger|im|即时通讯|即時通訊|即时通讯工具|即時通訊工具)$/iu;
   const SOCIAL_LABEL_RE = /^(?:twitter|x|facebook|instagram|github|youtube|tiktok)$/iu;
   const CONTACT_ROW_LABEL_RE = new RegExp(`^(?:${WEBSITE_LABEL_RE.source.slice(1, -1)}|${EMAIL_LABEL_RE.source.slice(1, -1)}|${PHONE_LABEL_RE.source.slice(1, -1)}|${PROFILE_LABEL_RE.source.slice(1, -1)}|${BIRTHDAY_LABEL_RE.source.slice(1, -1)}|${CONNECTED_LABEL_RE.source.slice(1, -1)}|${IM_LABEL_RE.source.slice(1, -1)}|${SOCIAL_LABEL_RE.source.slice(1, -1)})$`, 'iu');
-  const SEE_MORE_RE = /^(?:…\s*)?(?:see more|show more|查看更多|展开|更多|もっと見る|더\s*보기)$/iu;
+  const SEE_MORE_RE = /^(?:…\s*)?(?:more|see more|show more|查看更多|展开|更多|もっと見る|더\s*보기)$/iu;
   const CLOSE_LABEL_RE = /^(?:dismiss|close|关闭|關閉)/iu;
   const PRESENT_RE = /(?:\bpresent\b|至今|现在|現在|目前|재직\s*중)/iu;
   const DEGREE_RE = /(?:^|[^\p{L}\p{N}])(1st|2nd|3rd\+|3rd)(?![\p{L}\p{N}])/iu;
   const DEGREE_CJK_RE = /(?:^|[^0-9])([123])\s*度(?:人脉|人脈)?/u;
   const DEGREE_ONLY_RE = /^[·•\s]*(?:•\s*)?(?:1st|2nd|3rd\+?|[123]\s*度(?:人脉|人脈)?)[·•\s]*$/iu;
   const DEGREE_SUFFIX_RE = /[\s·•,，]*(?:1st|2nd|3rd\+?|[123]\s*度(?:人脉|人脈)?)(?:\s*(?:degree|connections?|人脉|人脈))*[\s·•]*$/iu;
-  const NOISE_LINE_RE = /^(?:view\s+.*profile|status is (?:offline|online|reachable)|connect|follow|following|message|invite|save|saved|apply|more|…see more|see more|关注|已关注|发消息|建立联系|保存|申请|更多)$/iu;
+  const NOISE_LINE_RE = /^(?:view\s+.*profile|status is (?:offline|online|reachable)|connect|follow|following|message|invite|save|saved|apply|more|…\s*more|…see more|see more|关注|已关注|发消息|建立联系|保存|申请|更多)$/iu;
   const COUNT_LINE_RE = /^(?:\d[\d,.]*\+?\s*(?:mutual\s+)?(?:connections?|followers?|位共同|个共同)|.*\bmutual connections?\b.*|共\s*\d+.*|.*位共同(?:关注|好友).*)$/iu;
   const RATE_LIMIT_RE = /(commercial use limit|you'?ve reached the (?:monthly|weekly|daily) limit|too many requests|try again later|请稍后再试|访问过于频繁|操作过于频繁)/iu;
   const DATE_LINE_RE = /(?:\d{4}|\d+\s*年)/u;
@@ -60,12 +61,30 @@
   const VERIFIED_LABEL_RE = /verified|已验证|已認證/iu;
   const OPEN_TO_WORK_RE = /#?\s*open[_\s]*to[_\s]*work|寻找新机会/iu;
   const RELATIVE_TIME_RE = /^(?:\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)|just now|刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)(?:前)?)$/iu;
+  const RELATIVE_TIME_LINE_RE = /^(?:\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)|just now|刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)(?:前)?)(?:\s*[·•].*)?$/iu;
   const INTERACTION_COUNT_RE = /^\d[\d,.]*\+?\s*(?:likes?|comments?|reactions?|reposts?|次赞|条评论|次转发|人点赞)$/iu;
 
   function clean(value) {
     if (typeof value !== 'string') return null;
     const text = value.replaceAll(/[​-‍﻿]/gu, '').replaceAll(/\s+/gu, ' ').trim();
     return text || null;
+  }
+
+  /** 新版 LinkedIn 把 body 锁住，资料页/结果页各自把滚动交给内部容器。 */
+  function findScrollContainer(document) {
+    if (!document) return null;
+    const view = document.defaultView;
+    const isScrollable = (node) => {
+      if (!node || node === document.body) return false;
+      const style = view?.getComputedStyle?.(node);
+      const overflowY = style?.overflowY ?? node.style?.overflowY ?? '';
+      return /^(?:auto|scroll)$/iu.test(overflowY)
+        && Number(node.scrollHeight) > Number(node.clientHeight) + 50;
+    };
+    const main = document.querySelector('main');
+    if (isScrollable(main)) return main;
+    const nested = [...document.querySelectorAll('*')].find(isScrollable);
+    return nested ?? document.scrollingElement ?? document.documentElement ?? document.body;
   }
 
   function canonicalProfile(value) {
@@ -267,13 +286,24 @@
       const fullName = nameFromAnchor(nameAnchor);
       const rawLines = textLines(entry.container);
       const lines = meaningfulLines(textLines(entry.container, nameAnchor), fullName);
-      cards.push({
+      const currentLine = lines.find((line) => /^current\s*:/iu.test(line)) ?? null;
+      const currentMatch = currentLine?.match(/^current\s*:\s*(.*?)\s+at\s+(.+)$/iu) ?? null;
+      const contentLines = lines.filter((line) => line !== currentLine);
+      const card = {
         profileUrl: entry.profileUrl,
         fullName,
-        headline: lines[0] ?? null,
-        location: lines[1] ?? null,
+        headline: contentLines[0] ?? null,
+        location: contentLines[1] ?? null,
         connectionDegree: connectionDegree(rawLines)
-      });
+      };
+      // 保持旧结果卡的可序列化形状；SDUI 卡片显式返回新增字段，缺失时为 null。
+      const isSdui = entry.container.matches?.('[componentkey], [id*="com.linkedin.sdui.profile.card" i]')
+        || Boolean(entry.container.querySelector?.('[componentkey], [id*="com.linkedin.sdui.profile.card" i]'));
+      if (isSdui) {
+        card.currentTitle = currentMatch?.[1] ? clean(currentMatch[1]) : null;
+        card.currentCompany = currentMatch?.[2] ? clean(currentMatch[2]) : null;
+      }
+      cards.push(card);
     }
     return cards;
   }
@@ -293,14 +323,14 @@
   function experienceSection(main) {
     const detail = main.querySelector('a[href*="/details/experience"]');
     const fromDetail = detail?.closest('section, [data-view-name], div[id]') ?? null;
-    if (fromDetail && fromDetail.querySelector('li')) return fromDetail;
+    if (fromDetail && topLevelEntryBlocks(fromDetail).length) return fromDetail;
     for (const heading of main.querySelectorAll('h2, h3, [role="heading"], #experience')) {
       const text = clean(heading.textContent) ?? clean(heading.getAttribute?.('aria-label'));
       if (!text || !EXPERIENCE_HEADING_RE.test(text)) continue;
       let node = heading;
       let hops = 0;
       while (node && hops < 6) {
-        if (node.querySelector?.('li')) return node;
+        if (topLevelEntryBlocks(node).length) return node;
         node = node.parentElement;
         hops += 1;
       }
@@ -310,7 +340,7 @@
       let node = anchor;
       let hops = 0;
       while (node && hops < 6) {
-        if (node.querySelector?.('li')) return node;
+        if (topLevelEntryBlocks(node).length) return node;
         node = node.parentElement;
         hops += 1;
       }
@@ -363,7 +393,7 @@
   }
 
   function splitCompanyLine(line) {
-    return line ? clean(line.split(/\s+[·•]\s+/u)[0]) : null;
+    return line ? clean(line.split(/\s*[·•]\s*/u)[0]) : null;
   }
 
   /**
@@ -378,6 +408,13 @@
     const nestedList = entry.querySelector('ul');
     const nestedItems = nestedList ? [...nestedList.querySelectorAll(':scope > li')] : [];
     if (!nestedItems.length) {
+      const paragraphLines = [...entry.querySelectorAll('p')].map((node) => clean(node.textContent)).filter(Boolean);
+      if (paragraphLines.length >= 3) {
+        const title = paragraphLines[0];
+        const companyLine = paragraphLines[1];
+        const dateLine = paragraphLines.find((line) => DATE_LINE_RE.test(line)) ?? null;
+        return [{ title, company: splitCompanyLine(companyLine), companyLine, dateLine, present: dateLine ? PRESENT_RE.test(dateLine) : false }];
+      }
       const lines = meaningfulLines(textLines(entry), fullName);
       const title = lines[0] ?? null;
       const companyLine = lines[1] ?? null;
@@ -439,9 +476,10 @@
     const section = findSectionByHeading(main, SKILLS_HEADING_RE);
     if (!section) return [];
     const items = topLevelListItems(section);
+    const SKILL_NOISE_RE = /endorse|endorsement|背书/iu;
     if (items.length) {
       return items.slice(0, MAX_SKILLS).map((item) => {
-        const lines = meaningfulLines(textLines(item), fullName);
+        const lines = meaningfulLines(textLines(item), fullName).filter((line) => !SKILL_NOISE_RE.test(line));
         return { name: lines[0] ?? null, category: null };
       }).filter((entry) => entry.name);
     }
@@ -449,10 +487,10 @@
     // 不与具体技能强绑定，保持 category = null，避免臆造关联（对应地图 skillCategory 为 E2）。
     // 真机结构（2026-09-03）：每个技能名下面挂一行「职位 at 公司」的关联来源，
     // 末尾还有 "Show all" 入口——都不是技能名，过滤掉。
-    const SKILL_NOISE_RE = /^(show all|see all|查看全部|显示全部)/iu;
+    const SKILL_ACTION_RE = /^(show all|see all|查看全部|显示全部)/iu;
     const SKILL_ASSOC_RE = /\s(?:at|@|于|在)\s\S/u;
     const lines = meaningfulLines(textLines(section), fullName)
-      .filter((line) => !SKILLS_HEADING_RE.test(line) && !TOPSKILLS_LABEL_RE.test(line) && !SKILL_NOISE_RE.test(line) && !SKILL_ASSOC_RE.test(line));
+      .filter((line) => !SKILLS_HEADING_RE.test(line) && !TOPSKILLS_LABEL_RE.test(line) && !SKILL_ACTION_RE.test(line) && !SKILL_NOISE_RE.test(line) && !SKILL_ASSOC_RE.test(line));
     return lines.slice(0, MAX_SKILLS).map((name) => ({ name, category: null }));
   }
 
@@ -462,7 +500,29 @@
     const lines = meaningfulLines(textLines(section), fullName).filter((line) => !ABOUT_HEADING_RE.test(line));
     const topSkillsIndex = lines.findIndex((line) => TOPSKILLS_LABEL_RE.test(line));
     const bodyLines = topSkillsIndex >= 0 ? lines.slice(0, topSkillsIndex) : lines;
-    const aboutText = bodyLines.length ? bodyLines.join(' ').slice(0, ABOUT_TEXT_MAX_CHARS) : null;
+    const directBodyParts = [];
+    let afterTopSkills = false;
+    const collectTextNodes = (node) => {
+      for (const child of node.childNodes ?? []) {
+        if (child.nodeType === 3) {
+          const text = clean(child.textContent);
+          if (!text) continue;
+          if (TOPSKILLS_LABEL_RE.test(text)) { afterTopSkills = true; continue; }
+          if (!afterTopSkills) directBodyParts.push(text);
+          continue;
+        }
+        if (child.nodeType !== 1 || child.matches('h1, h2, h3, button') || afterTopSkills) continue;
+        const text = clean(child.textContent);
+        if (TOPSKILLS_LABEL_RE.test(text ?? '')) { afterTopSkills = true; continue; }
+        if (child.matches('ul')) continue;
+        collectTextNodes(child);
+      }
+    };
+    collectTextNodes(section);
+    const aboutText = [...directBodyParts, ...bodyLines]
+      .filter((line, index, all) => all.indexOf(line) === index)
+      .filter((line) => !SEE_MORE_RE.test(line) && !TOPSKILLS_LABEL_RE.test(line))
+      .join(' ').slice(0, ABOUT_TEXT_MAX_CHARS) || null;
     let topSkills = [];
     if (topSkillsIndex >= 0) {
       topSkills = lines.slice(topSkillsIndex + 1).filter((line) => !DATE_LINE_RE.test(line)).slice(0, MAX_TOP_SKILLS);
@@ -472,19 +532,61 @@
 
   function activityCards(section) {
     if (!section) return [];
+    const permalinks = [...section.querySelectorAll('a[href*="/feed/update/urn:li:"]')];
+    if (permalinks.length) {
+      const cards = [];
+      const permalinkCount = (node) => new Set([
+        ...(node.matches?.('a[href*="/feed/update/urn:li:"]') ? [node.href] : []),
+        ...[...node.querySelectorAll('a[href*="/feed/update/urn:li:"]')].map((link) => link.href)
+      ]).size;
+      for (const permalink of permalinks) {
+        let node = permalink;
+        let candidate = permalink.parentElement;
+        while (node.parentElement && node.parentElement !== section) {
+          const parent = node.parentElement;
+          if (permalinkCount(parent) > 1) break;
+          candidate = parent;
+          node = parent;
+        }
+        if (candidate && !cards.includes(candidate)) cards.push(candidate);
+      }
+      return cards;
+    }
     return [...section.querySelectorAll('li, article, [data-urn]')].filter((node) => !node.parentElement?.closest('li, article, [data-urn]'));
   }
 
-  function readActivity(main, fullName) {
+  function readActivity(main, fullName, headline = null) {
     const section = findSectionByHeading(main, ACTIVITY_HEADING_RE);
     if (!section) return [];
     const cards = activityCards(section).slice(0, MAX_ACTIVITY_POSTS);
     return cards.map((card) => {
-      const lines = meaningfulLines(textLines(card), fullName);
-      const time = lines.find((line) => RELATIVE_TIME_RE.test(line.trim())) ?? null;
-      const interactionCounts = lines.filter((line) => INTERACTION_COUNT_RE.test(line.trim()));
-      const body = lines.find((line) => line !== time && !INTERACTION_COUNT_RE.test(line) && !ACTIVITY_HEADING_RE.test(line)) ?? null;
-      return { body: body ? body.slice(0, 300) : null, time, interactionCounts };
+      const expandableLines = [...card.querySelectorAll('[data-testid="expandable-text-box"]')]
+        .map((node) => clean(node.textContent)).filter(Boolean);
+      const lines = [...new Set([...meaningfulLines(textLines(card), fullName), ...expandableLines])];
+      const permalinkBodyLines = [...card.querySelectorAll('a[href*="/feed/update/urn:li:"]')]
+        .map((node) => clean(node.textContent))
+        .filter((line) => line && !/^(?:view|open|see)\s+(?:post|activity|more)/iu.test(line) && !/^\d[\d,.]*\+?$/u.test(line));
+      const timeNode = card.querySelector('time[datetime]');
+      const time = clean(timeNode?.textContent) ?? clean(timeNode?.getAttribute('datetime')) ?? lines.find((line) => RELATIVE_TIME_RE.test(line.trim()) || RELATIVE_TIME_LINE_RE.test(line.trim())) ?? null;
+      const interactionCounts = lines.filter((line) => INTERACTION_COUNT_RE.test(line.trim()) || /(?:reactions?|comments?|reposts?)/iu.test(line));
+      const ariaCounts = [];
+      for (const node of card.querySelectorAll('button, a')) {
+        const label = clean(node.getAttribute('aria-label')) ?? '';
+        const value = clean(node.textContent);
+        if (!value || !/^\d[\d,.]*\+?$/u.test(value)) continue;
+        const type = /reaction/iu.test(label) ? 'reactions' : /comment/iu.test(label) ? 'comments' : /repost/iu.test(label) ? 'reposts' : null;
+        if (type) ariaCounts.push(`${value} ${type}`);
+      }
+      const countValues = [...new Set([...interactionCounts, ...ariaCounts])];
+      const profileLinkTexts = [...card.querySelectorAll('a[href*="/in/"]')].map((link) => clean(link.textContent)).filter(Boolean);
+      const authorLines = new Set(profileLinkTexts.flatMap((line) => [line, stripDegreeSuffix(line)]).filter(Boolean));
+      const headerLines = new Set();
+      const timeIndex = lines.findIndex((line) => line === time || RELATIVE_TIME_LINE_RE.test(line.trim()));
+      const hasExternalAuthor = profileLinkTexts.some((line) => stripDegreeSuffix(line) !== fullName && line !== fullName);
+      if (hasExternalAuthor && timeIndex >= 0) lines.slice(0, timeIndex + 1).forEach((line) => headerLines.add(line));
+      const bodyCandidates = lines.filter((line) => line !== time && line !== headline && !authorLines.has(line) && !headerLines.has(line) && !INTERACTION_COUNT_RE.test(line) && !/(?:reactions?|comments?|reposts?)/iu.test(line) && !RELATIVE_TIME_RE.test(line.trim()) && !RELATIVE_TIME_LINE_RE.test(line.trim()) && !ACTIVITY_HEADING_RE.test(line));
+      const body = permalinkBodyLines.sort((a, b) => b.length - a.length)[0] ?? bodyCandidates.sort((a, b) => b.length - a.length)[0] ?? null;
+      return { body: body ? body.slice(0, 300) : null, time, interactionCounts: countValues };
     }).filter((post) => post.body || post.time || post.interactionCounts.length);
   }
 
@@ -512,35 +614,21 @@
     return rawValue ? { rawValue, lowerBound, isCapped: /\+/u.test(match[1]) } : null;
   }
 
-  /**
-   * 顶部卡边界按新版资料页真实 DOM 定义：从姓名标题向上最多 8 层，
-   * 找到同时包含 Contact info 触发器与 followers/connections 叶子或动作按钮的祖先。
-   * 若 8 层内没有完整卡，退回最小的「姓名 + Contact info」祖先；计数保持 UNKNOWN。
-   */
+  /** 顶部卡是姓名标题最近的、只含这一张卡标题的 section。 */
   function profileTopCard(main, heading, targetProfileUrl) {
     if (!main || !heading) return null;
-    const hasContactTrigger = (container) => [...container.querySelectorAll('a')]
-      .some((node) => isOwnContactInfoLink(node, targetProfileUrl));
-    const hasTopCardSignal = (container) => {
-      const leafText = textLines(container).join(' ');
-      if (FOLLOWERS_RE.test(leafText) || CONNECTIONS_RE.test(leafText)) return true;
-      return [...container.querySelectorAll('button, [role="button"]')].some((button) => {
-        const labels = [clean(button.getAttribute('aria-label')), clean(button.textContent)].filter(Boolean);
-        return labels.some((label) => /^(?:follow|message|connect|关注|发消息|建立联系)$/iu.test(label));
-      });
-    };
-    let fallback = null;
-    let node = heading;
-    let hops = 0;
-    while (node && node !== main && node !== main.parentElement && hops < 8) {
-      if (node !== heading && hasContactTrigger(node)) {
-        fallback ??= node;
-        if (hasTopCardSignal(node)) return node;
-      }
-      node = node.parentElement;
-      hops += 1;
+    const section = heading.closest('section');
+    if (section && section.querySelectorAll('h2').length === 1) return section;
+
+    // 无 section 的旧变体：向上走到即将混入第二个 h2 的边界，返回此前一层。
+    let candidate = heading.parentElement;
+    while (candidate && candidate !== main && candidate !== main.ownerDocument?.body) {
+      const headings = candidate.querySelectorAll('h2');
+      if (headings.length > 1) return candidate.parentElement ?? candidate;
+      if (candidate.parentElement === main) return candidate;
+      candidate = candidate.parentElement;
     }
-    return fallback;
+    return null;
   }
 
   function accessibleAndLeafTexts(scope) {
@@ -687,7 +775,7 @@
     const { aboutText, topSkills } = readAbout(main, fullName);
     const education = readEducation(main, fullName);
     const skills = readSkills(main, fullName);
-    const activity = readActivity(main, fullName);
+    const activity = readActivity(main, fullName, headline);
     const sections = readGenericSections(main, document, fullName);
 
     record('fullName', fullName);
@@ -1054,18 +1142,19 @@
 
     function defaultScrollStep() {
       const view = document.defaultView ?? root;
-      const scrollTarget = document.scrollingElement ?? document.documentElement ?? document.body;
-      try { view.scrollTo?.(0, scrollTarget?.scrollHeight ?? 999999); } catch { /* 部分环境不支持，忽略 */ }
-      const main = document.querySelector('main') ?? document.body;
-      const last = main?.lastElementChild;
-      try { last?.scrollIntoView?.({ block: 'end' }); } catch { /* 忽略 */ }
+      const scrollTarget = findScrollContainer(document);
+      if (scrollTarget) {
+        const amount = Math.max(1, Number(scrollTarget.clientHeight) * 0.8 || 1);
+        try { scrollTarget.scrollTop += amount; } catch { /* 部分环境不支持，忽略 */ }
+        try { scrollTarget.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
+      }
       try { view.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
     }
 
     /** 读完结果卡滚回顶部：后续 OPEN_PROFILE 靠「在结果卡上真实点击」，卡片要在可见区域内才点得到。 */
     function defaultScrollToTop() {
-      const view = document.defaultView ?? root;
-      try { view.scrollTo?.(0, 0); } catch { /* 部分环境不支持，忽略 */ }
+      const scrollTarget = findScrollContainer(document);
+      try { if (scrollTarget) scrollTarget.scrollTop = 0; } catch { /* 部分环境不支持，忽略 */ }
     }
 
     function envelope(step, status, blockedReason, data) {
@@ -1109,6 +1198,25 @@
         if (clock() - started >= timeoutMs) return false;
         await sleep(POLL_INTERVAL_MS);
       }
+    }
+
+    async function waitForScrollHeightStable(container) {
+      if (!container) return;
+      let previous = Number(container.scrollHeight) || 0;
+      await waitFor(() => {
+        const current = Number(container.scrollHeight) || 0;
+        if (current !== previous) { previous = current; return false; }
+        return true;
+      }, Math.min(navigationTimeoutMs, 1000));
+    }
+
+    function scrollWithinContainer() {
+      const view = document.defaultView ?? root;
+      const scrollTarget = findScrollContainer(document);
+      if (!scrollTarget) return;
+      const amount = Math.max(1, Number(scrollTarget.clientHeight) * 0.8 || 1);
+      try { scrollTarget.scrollTop += amount; } catch { /* 部分环境不支持，忽略 */ }
+      try { scrollTarget.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
     }
 
     /* 唯一的真实点击入口：所有写 DOM 状态的点击都经过这里，调用方各自提供只读展开动作的白名单判定。 */
@@ -1186,6 +1294,7 @@
       for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
         if (isCheckpointNow()) return snapshots;
         scrollStep(document);
+        await waitForScrollHeightStable(findScrollContainer(document));
         await pace();
         take();
         const current = signal();
@@ -1213,6 +1322,7 @@
       for (let step = 0; step < MAX_SEARCH_SCROLL_STEPS; step += 1) {
         if (isCheckpointNow()) break;
         scrollStep(document);
+        await waitForScrollHeightStable(findScrollContainer(document));
         await pace();
         const current = signal();
         if (current <= previous) {
@@ -1253,7 +1363,15 @@
       const appeared = await waitFor(() => Boolean(findContactOverlay(document)), overlayTimeoutMs);
       if (isCheckpointNow()) return empty;
       const overlay = appeared ? findContactOverlay(document) : null;
-      const result = overlay ? parseContactOverlay(overlay, targetProfileUrl) : empty;
+      let result = empty;
+      if (overlay) {
+        const rowsReady = await waitFor(() => overlay.querySelectorAll('p').length >= 2, Math.min(overlayTimeoutMs, CONTACT_ROWS_TIMEOUT_MS));
+        result = parseContactOverlay(overlay, targetProfileUrl);
+        if (rowsReady && result.contact.rawLines.length === 0) {
+          await sleep(500);
+          result = parseContactOverlay(overlay, targetProfileUrl);
+        }
+      }
       await closeContactOverlay(overlay, targetProfileUrl);
       return result;
     }
@@ -1325,7 +1443,7 @@
       if (containers.length > 1) return blocked('OPEN_PROFILE', 'ANCHOR_NOT_UNIQUE', { profileUrl: target });
       const anchor = matches.find((node) => clean(node.textContent)) ?? matches[0];
 
-      if (typeof anchor.scrollIntoView === 'function') anchor.scrollIntoView({ block: 'center' });
+      scrollWithinContainer();
       await pace();
       clickProfileAnchor(anchor);
 
@@ -1448,7 +1566,7 @@
     return { exec, envelope, clickProfileAnchor, clickPagerButton, clickExpandButton, clickContactInfoLink, clickOverlayClose };
   }
 
-  root.AivoyaCollector = Object.freeze({ STEPS, createCollector, canonicalProfile, detectPageType, readResultCards, readProfile });
+  root.AivoyaCollector = Object.freeze({ STEPS, createCollector, canonicalProfile, detectPageType, findScrollContainer, readResultCards, readProfile });
 
   const runtime = typeof chrome === 'undefined' ? null : chrome?.runtime;
   if (runtime?.onMessage?.addListener && root.document) {
