@@ -120,6 +120,31 @@ describe('PanelHost.setVisible：整体显隐', () => {
     host.detach()
   })
 
+  it('隐藏后布局刷新仍保持 display:none', () => {
+    const host = attachPanelHost({ width: 400 })
+
+    host.setVisible(false)
+    host.setLayout({ left: 40, width: 300 })
+
+    expect(host.host.style.display).toBe('none')
+
+    host.detach()
+  })
+
+  it('隐藏后宽度刷新仍不可见，重新显示后布局刷新恢复可见', () => {
+    const host = attachPanelHost({ width: 400 })
+
+    host.setVisible(false)
+    host.setWidth(300)
+    expect(host.host.style.display).toBe('none')
+
+    host.setVisible(true)
+    host.setLayout({ left: 40, width: 300 })
+    expect(host.host.style.display).toBe('')
+
+    host.detach()
+  })
+
   it('隐藏不等于 detach：host 元素与 __aivoyaPanel 引用仍在，只是不可见', () => {
     const host = attachPanelHost({ width: 400 })
     host.setVisible(false)

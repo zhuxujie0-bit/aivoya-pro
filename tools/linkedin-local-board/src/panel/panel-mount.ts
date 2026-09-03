@@ -62,7 +62,10 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
   const host = doc.createElement('div') as HTMLElement & { __aivoyaPanel?: PanelHost }
   host.id = PANEL_HOST_ID
   host.setAttribute('data-aivoya', 'panel-host')
-  applyHostLayout(host, 0, width)
+  let currentWidth = width
+  let currentLeft = 0
+  let currentVisible = true
+  applyHostLayout(host, currentLeft, currentWidth, currentVisible)
 
   const shadowRoot = host.attachShadow({ mode: 'open' })
   const style = doc.createElement('style')
@@ -77,8 +80,6 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
     root.classList.add(PANEL_OPEN_CLASS)
   }
 
-  let currentWidth = width
-  let currentLeft = 0
   let currentTopbarHeight = measureLinkedInTopbarHeight(doc)
   host.style.setProperty(PANEL_TOPBAR_HEIGHT_VAR, `${currentTopbarHeight}px`)
   const panel: PanelHost = {
@@ -87,13 +88,13 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
     mountPoint,
     setWidth(next) {
       currentWidth = next
-      applyHostLayout(host, currentLeft, next)
+      applyHostLayout(host, currentLeft, next, currentVisible)
       host.style.setProperty(PANEL_TOPBAR_HEIGHT_VAR, `${currentTopbarHeight}px`)
     },
     setLayout({ left, width: next }) {
       currentLeft = left
       currentWidth = next
-      applyHostLayout(host, left, next)
+      applyHostLayout(host, left, next, currentVisible)
       host.style.setProperty(PANEL_TOPBAR_HEIGHT_VAR, `${currentTopbarHeight}px`)
     },
     setTopbarHeight(height) {
@@ -102,8 +103,9 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
       host.style.setProperty(PANEL_TOPBAR_HEIGHT_VAR, `${currentTopbarHeight}px`)
     },
     setVisible(visible) {
-      if (visible) { host.style.removeProperty('display'); return }
-      host.style.setProperty('display', 'none')
+      currentVisible = visible
+      applyHostLayout(host, currentLeft, currentWidth, currentVisible)
+      host.style.setProperty(PANEL_TOPBAR_HEIGHT_VAR, `${currentTopbarHeight}px`)
     },
     reattach: place,
     detach() {
@@ -145,7 +147,7 @@ export function measureLinkedInTopbarHeight(doc: Document): number {
   return Number.isFinite(height) && height > 0 ? Math.round(height) : LINKEDIN_TOPBAR_FALLBACK_HEIGHT_PX
 }
 
-function applyHostLayout(host: HTMLElement, left: number, width: number) {
+function applyHostLayout(host: HTMLElement, left: number, width: number, visible: boolean) {
   // 「原生质感」的一部分：面板不再用阴影/描边把自己标成浮层，纯靠背景色差与卡片边框融入页面。
   host.style.cssText = [
     'position: fixed', 'top: 0', `left: ${left}px`,
@@ -153,6 +155,7 @@ function applyHostLayout(host: HTMLElement, left: number, width: number) {
     `z-index: ${PANEL_Z_INDEX}`,
     'margin: 0', 'padding: 0', 'border: 0',
     'contain: layout style',
+    ...(visible ? [] : ['display: none']),
   ].join('; ')
 }
 
