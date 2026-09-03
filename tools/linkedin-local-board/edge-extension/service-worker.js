@@ -695,7 +695,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void observeTab(sender.tab.id);
   } else if (message?.type === 'AIVOYA_PANEL_POPOUT') {
     void trace('PANEL_POPOUT_MESSAGE_RECEIVED', { tabId: sender?.tab?.id });
-    void handlePanelPopout().catch((error) => trace('PANEL_POPOUT_FAILED', { errorCode: error?.name ?? 'Error' }));
+    void handlePanelPopout(sender?.tab?.windowId).catch((error) => trace('PANEL_POPOUT_FAILED', { errorCode: error?.name ?? 'Error' }));
   } else if (message?.type === 'AIVOYA_PANEL_RETRACT') {
     void trace('PANEL_RETRACT_MESSAGE_RECEIVED');
     void handlePanelRetract().catch((error) => trace('PANEL_RETRACT_FAILED', { errorCode: error?.name ?? 'Error' }));
@@ -758,31 +758,38 @@ const POPUP_DOCK_TOP_OFFSET_PX = 80;
 
 /**
  * 算新建弹窗的位置：有用户拖拽记忆时优先沿用记忆；首次打开才取当前浏览器窗口的
- * 几何信息现算（left = 当前窗口 left + width − 弹窗宽 − 24，top = 当前窗口 top + 80）。
- * chrome.windows.getCurrent() 拿不到且没有位置记忆时不传 left/top，交给浏览器自己决定——
+ * 几何信息现算（left = 锚定窗口 left + width − 弹窗宽 − 24，top = 锚定窗口 top + 80）。
+ * 锚定窗口来自发消息的标签页；拿不到且没有位置记忆时不传 left/top，交给浏览器自己决定——
  * 不能因为这个非核心的视觉细节让弹窗打不开。
  */
-async function computePopupWindowBounds() {
+async function computePopupWindowBounds(anchorWindowId) {
   const { width, height } = await readPopupWindowSize();
   const remembered = await readPopupWindowPosition();
   if (typeof remembered.left === 'number' && typeof remembered.top === 'number') {
     return { width, height, left: remembered.left, top: remembered.top };
   }
-  const current = await chrome.windows.getCurrent().catch(() => null);
-  if (current && typeof current.left === 'number' && typeof current.top === 'number' && typeof current.width === 'number') {
+
+  let anchor = null;
+  if (typeof anchorWindowId === 'number') {
+    anchor = await chrome.windows.get(anchorWindowId).catch(() => null);
+  }
+  if (!anchor) {
+    anchor = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
+  }
+  if (anchor && typeof anchor.left === 'number' && typeof anchor.top === 'number' && typeof anchor.width === 'number') {
     return {
       width, height,
-      left: Math.round(current.left + current.width - width - POPUP_DOCK_RIGHT_MARGIN_PX),
-      top: Math.round(current.top + POPUP_DOCK_TOP_OFFSET_PX),
+      left: Math.round(anchor.left + anchor.width - width - POPUP_DOCK_RIGHT_MARGIN_PX),
+      top: Math.round(anchor.top + POPUP_DOCK_TOP_OFFSET_PX),
     };
   }
-  return { width, height, ...remembered };
+  return { width, height };
 }
 
 let popupOpenPromise = null;
 
 /** 打开弹窗；已经开着的就聚焦它，不叠出第二个。用记住的尺寸，没记过就用默认值。 */
-function openOrFocusPopupWindow() {
+function openOrFocusPopupWindow(anchorWindowId) {
   if (popupOpenPromise) return popupOpenPromise;
   popupOpenPromise = (async () => {
     await trace('POPUP_WINDOW_OPEN_STARTED');
@@ -799,13 +806,15 @@ function openOrFocusPopupWindow() {
       await chrome.storage.session.set({ [POPUP_WINDOW_ID_KEY]: null }).catch(() => undefined);
     }
 
-    const bounds = await computePopupWindowBounds();
+    const bounds = await computePopupWindowBounds(anchorWindowId);
     const created = await chrome.windows.create({
       url: chrome.runtime.getURL('sidepanel.html'),
       type: 'popup',
       ...bounds,
     }).catch(() => null);
     if (typeof created?.id === 'number') {
+      await chrome.windows.update(created.id, bounds).catch(() => undefined);
+      await trace('POPUP_WINDOW_BOUNDS_APPLIED', { windowId: created.id, bounds });
       await chrome.storage.session.set({ [POPUP_WINDOW_ID_KEY]: created.id }).catch(() => undefined);
       await trace('POPUP_WINDOW_CREATED', { windowId: created.id });
       await trace('POPUP_WINDOW_OPEN_FINISHED', { windowId: created.id });
@@ -836,9 +845,9 @@ async function writePanelHostState(host, visible, reason) {
  * 「弹出了窗口但状态没写」这类问题时不用再猜是哪一段——铭哥反馈过这个真机 bug，
  * 有 trace 才能定位是消息没送达、openOrFocusPopupWindow 卡住，还是写 storage 那步出的问题。
  */
-async function handlePanelPopout() {
+async function handlePanelPopout(anchorWindowId) {
   await trace('PANEL_POPOUT_REQUESTED');
-  const windowId = await openOrFocusPopupWindow();
+  const windowId = await openOrFocusPopupWindow(anchorWindowId);
   await trace('PANEL_POPOUT_WINDOW_RESOLVED', { windowId: windowId ?? null });
   if (typeof windowId !== 'number') {
     await trace('PANEL_POPOUT_STATE_SKIPPED');
@@ -884,7 +893,7 @@ async function retractToPage() {
 async function handleActionClick(tab) {
   const stored = await chrome.storage.local.get(PANEL_HOST_KEY).catch(() => ({}));
   if (stored?.[PANEL_HOST_KEY] === 'popup') {
-    await openOrFocusPopupWindow();
+    await openOrFocusPopupWindow(tab?.windowId);
     return;
   }
   if (isLinkedInUrl(tab?.url) && typeof tab?.id === 'number') {
@@ -1021,7 +1030,7 @@ let traceChain = Promise.resolve();
 
 function trace(stage, details = {}) {
   const allowed = {};
-  for (const key of ['tabId', 'statusCode', 'authStatus', 'accountPresent', 'errorCode', 'windowId', 'host', 'visible', 'reason']) if (Object.hasOwn(details, key)) allowed[key] = details[key];
+  for (const key of ['tabId', 'statusCode', 'authStatus', 'accountPresent', 'errorCode', 'windowId', 'bounds', 'host', 'visible', 'reason']) if (Object.hasOwn(details, key)) allowed[key] = details[key];
   const entry = { stage, observedAt: new Date().toISOString(), ...allowed };
   const run = traceChain.then(async () => {
     const stored = await chrome.storage.session.get('aivoyaDiagnostics').catch(() => ({}));

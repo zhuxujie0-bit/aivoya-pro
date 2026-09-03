@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const SOURCE_URL = new URL('../edge-extension/service-worker.js', import.meta.url);
 
 /** 内存版 chrome.storage.local；storage.session 单独存，用来证明任务状态没写进去。 */
-function createChromeStub({ steps = {}, tabId = 7 } = {}) {
+function createChromeStub({ steps = {}, tabId = 7, windows = [], lastFocusedWindow = { left: 100, top: 50, width: 1400, height: 900 } } = {}) {
   const local = new Map();
   const session = new Map();
   const sent = [];
@@ -20,7 +20,12 @@ function createChromeStub({ steps = {}, tabId = 7 } = {}) {
   const actionListeners = [];
   const windowListeners = { onRemoved: [], onBoundsChanged: [] };
   const windowsMap = new Map();
+  const windowGetCalls = [];
+  const lastFocusedCalls = [];
+  const windowCreateCalls = [];
+  const windowUpdateCalls = [];
   let nextWindowId = 100;
+  for (const win of windows) windowsMap.set(win.id, structuredClone(win));
   const chrome = {
     runtime: {
       onMessage: { addListener: (fn) => listeners.push(fn) },
@@ -49,18 +54,29 @@ function createChromeStub({ steps = {}, tabId = 7 } = {}) {
     scripting: { executeScript: async ({ files }) => { injections.push(files); } },
     action: { onClicked: { addListener: (fn) => actionListeners.push(fn) } },
     windows: {
-      // 默认给一个确定的「当前浏览器窗口」几何信息，好让弹窗定位公式（贴当前窗口内右侧）
-      // 的断言可以手算验证；测试按需用 stub.chrome.windows.getCurrent = ... 覆盖，
-      // 覆盖成 reject/null 就是在测「拿不到当前窗口」的退回分支。
-      getCurrent: async () => ({ left: 100, top: 50, width: 1400, height: 900 }),
-      create: async ({ url, type, width, height, left, top }) => {
-        const win = { id: nextWindowId, url, type, width, height, left, top, focused: true };
+      get: async (id) => {
+        windowGetCalls.push(id);
+        return windowsMap.has(id) ? windowsMap.get(id) : Promise.reject(new Error('no such window'));
+      },
+      getLastFocused: async (options) => {
+        lastFocusedCalls.push(structuredClone(options));
+        if (!lastFocusedWindow) throw new Error('no focused window');
+        return structuredClone(lastFocusedWindow);
+      },
+      // 模拟真机 Edge：windows.create 忽略传入的 bounds，创建后由 windows.update 应用。
+      create: async ({ url, type, width: _width, height: _height, left: _left, top: _top }) => {
+        const win = { id: nextWindowId, url, type, width: 1874, height: 1000, left: 0, top: 80, focused: true };
+        windowCreateCalls.push({ url, type, width: _width, height: _height, left: _left, top: _top });
         nextWindowId += 1;
         windowsMap.set(win.id, win);
         return win;
       },
-      get: async (id) => (windowsMap.has(id) ? windowsMap.get(id) : Promise.reject(new Error('no such window'))),
-      update: async (id, patch) => { const win = windowsMap.get(id); if (win) Object.assign(win, patch); return win; },
+      update: async (id, patch) => {
+        windowUpdateCalls.push({ id, patch: structuredClone(patch) });
+        const win = windowsMap.get(id);
+        if (win) Object.assign(win, patch);
+        return win;
+      },
       // 真实 Chrome 里 chrome.windows.remove() 会触发 onRemoved；这里手动模拟同样的因果关系，
       // 好让「收回到页面」按钮走的 windows.remove() 路径和用户直接点窗口 × 关闭共用同一套断言。
       remove: async (id) => {
@@ -71,7 +87,7 @@ function createChromeStub({ steps = {}, tabId = 7 } = {}) {
       onBoundsChanged: { addListener: (fn) => windowListeners.onBoundsChanged.push(fn) },
     },
   };
-  return { chrome, local, session, sent, listeners, injections, storageChangeListeners, actionListeners, windowListeners, windowsMap };
+  return { chrome, local, session, sent, listeners, injections, storageChangeListeners, actionListeners, windowListeners, windowsMap, windowGetCalls, lastFocusedCalls, windowCreateCalls, windowUpdateCalls };
 }
 
 async function loadScheduler(stub) {
@@ -613,6 +629,15 @@ test('打开/聚焦弹窗：已经开着的就聚焦，不叠出第二个', asyn
   assert.equal(stub.windowsMap.get(first).height, scheduler.DEFAULT_POPUP_HEIGHT);
   assert.equal(stub.windowsMap.get(first).left, 100 + 1400 - scheduler.DEFAULT_POPUP_WIDTH - scheduler.POPUP_DOCK_RIGHT_MARGIN_PX);
   assert.equal(stub.windowsMap.get(first).top, 50 + scheduler.POPUP_DOCK_TOP_OFFSET_PX);
+  assert.deepEqual(stub.windowUpdateCalls, [{
+    id: first,
+    patch: {
+      width: scheduler.DEFAULT_POPUP_WIDTH,
+      height: scheduler.DEFAULT_POPUP_HEIGHT,
+      left: 100 + 1400 - scheduler.DEFAULT_POPUP_WIDTH - scheduler.POPUP_DOCK_RIGHT_MARGIN_PX,
+      top: 50 + scheduler.POPUP_DOCK_TOP_OFFSET_PX,
+    },
+  }], 'Edge 忽略 create bounds，必须由 create 后的 update 应用最终 bounds');
 
   const second = await scheduler.openOrFocusPopupWindow();
   assert.equal(second, first, '已经开着的弹窗要被聚焦，不能叠出第二个');
@@ -668,6 +693,44 @@ test('有记忆的位置时重新打开沿用用户拖拽位置；没有记忆�
     { width: stub.windowsMap.get(opened).width, height: stub.windowsMap.get(opened).height, left: stub.windowsMap.get(opened).left, top: stub.windowsMap.get(opened).top },
     { width: 500, height: 800, left: 777, top: 222 },
   );
+  assert.deepEqual(stub.windowGetCalls, []);
+  assert.deepEqual(stub.lastFocusedCalls, []);
+});
+
+test('没有 sender 窗口时用 getLastFocused 的 normal 窗口计算，并由 update 应用 bounds', async () => {
+  const stub = createChromeStub({ steps: {}, lastFocusedWindow: { left: -1920, top: 30, width: 1920, height: 1050 } });
+  await loadScheduler(stub);
+
+  stub.listeners.at(-1)({ type: 'AIVOYA_PANEL_POPOUT' }, { tab: { id: 7 } });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const opened = [...stub.windowsMap.keys()][0];
+
+  assert.deepEqual(stub.lastFocusedCalls, [{ windowTypes: ['normal'] }]);
+  assert.deepEqual(stub.windowUpdateCalls.at(-1), {
+    id: opened,
+    patch: { width: 440, height: 900, left: -464, top: 110 },
+  });
+  assert.deepEqual(
+    { left: stub.windowsMap.get(opened).left, top: stub.windowsMap.get(opened).top, width: stub.windowsMap.get(opened).width, height: stub.windowsMap.get(opened).height },
+    { left: -464, top: 110, width: 440, height: 900 },
+  );
+});
+
+test('锚定窗口和 getLastFocused 都拿不到时不传 left/top，但仍由 update 应用尺寸', async () => {
+  const stub = createChromeStub({ steps: {}, lastFocusedWindow: null });
+  const scheduler = await loadScheduler(stub);
+
+  const opened = await scheduler.openOrFocusPopupWindow(404);
+  const update = stub.windowUpdateCalls.at(-1);
+
+  assert.deepEqual(stub.windowGetCalls, [404]);
+  assert.deepEqual(stub.lastFocusedCalls, [{ windowTypes: ['normal'] }]);
+  assert.equal(update.id, opened);
+  assert.deepEqual(update.patch, { width: 440, height: 900 });
+  assert.equal(Object.hasOwn(update.patch, 'left'), false);
+  assert.equal(Object.hasOwn(update.patch, 'top'), false);
+  assert.equal(stub.windowsMap.get(opened).width, 440);
+  assert.equal(stub.windowsMap.get(opened).height, 900);
 });
 
 /* ------------------------------------------------------------------ *
@@ -678,15 +741,30 @@ test('有记忆的位置时重新打开沿用用户拖拽位置；没有记忆�
  * ------------------------------------------------------------------ */
 
 test('handleActionClick：面板挂在 popup 时点图标，聚焦/重开独立弹窗，不切换页面面板', async () => {
-  const stub = createChromeStub({ steps: {} });
+  const stub = createChromeStub({
+    steps: {},
+    windows: [{ id: 42, left: -1920, top: 30, width: 1920, height: 1050 }],
+  });
   const scheduler = await loadScheduler(stub);
   await stub.chrome.storage.local.set({ [scheduler.PANEL_HOST_KEY]: 'popup' });
   const sentMessages = [];
   stub.chrome.tabs.sendMessage = async (id, message) => { sentMessages.push({ id, message }); };
 
-  await scheduler.handleActionClick({ id: 7, url: 'https://www.linkedin.com/feed/' });
+  await scheduler.handleActionClick({ id: 7, windowId: 42, url: 'https://www.linkedin.com/feed/' });
 
-  assert.equal(stub.windowsMap.size, 1);
+  assert.equal(stub.windowsMap.size, 2);
+  const popupId = [...stub.windowsMap.keys()].find((id) => id !== 42);
+  assert.deepEqual(stub.windowGetCalls, [42], 'popup 分支要把当前标签页的 windowId 作为锚点');
+  assert.deepEqual(stub.windowsMap.get(popupId), {
+    id: popupId,
+    url: 'chrome-extension://ext-id/sidepanel.html',
+    type: 'popup',
+    width: 440,
+    height: 900,
+    left: -464,
+    top: 110,
+    focused: true,
+  });
   assert.deepEqual(structuredClone(sentMessages), []);
 });
 
@@ -760,17 +838,23 @@ test('handlePanelPopout：开/聚焦弹窗，并把面板状态写成挂在 popu
 });
 
 test('runtime 消息路由：AIVOYA_PANEL_POPOUT 进入专用分支，并完整留下弹出与 storage trace', async () => {
-  const stub = createChromeStub({ steps: {} });
+  const stub = createChromeStub({
+    steps: {},
+    windows: [{ id: 42, left: -1920, top: 30, width: 1920, height: 1050 }],
+  });
   const scheduler = await loadScheduler(stub);
   const listener = stub.listeners.at(-1);
 
-  listener({ type: 'AIVOYA_PANEL_POPOUT' }, { tab: { id: 7 } });
+  listener({ type: 'AIVOYA_PANEL_POPOUT' }, { tab: { id: 7, windowId: 42 } });
   await new Promise((resolve) => setTimeout(resolve, 30));
 
   const stages = (stub.session.get('aivoyaDiagnostics') ?? []).map((entry) => entry.stage);
   assert.ok(stages.includes('PANEL_POPOUT_MESSAGE_RECEIVED'));
   assert.ok(stages.includes('POPUP_WINDOW_OPEN_STARTED'));
   assert.ok(stages.includes('POPUP_WINDOW_OPEN_FINISHED'));
+  const boundsTrace = (stub.session.get('aivoyaDiagnostics') ?? []).find((entry) => entry.stage === 'POPUP_WINDOW_BOUNDS_APPLIED');
+  assert.deepEqual(boundsTrace.bounds, { width: 440, height: 900, left: -464, top: 110 });
+  assert.deepEqual(stub.windowGetCalls, [42]);
   assert.ok(stages.includes('PANEL_STATE_WRITE_STARTED'));
   assert.ok(stages.includes('PANEL_STATE_WRITE_FINISHED'));
   assert.equal(stub.local.get(scheduler.PANEL_HOST_KEY), 'popup');
