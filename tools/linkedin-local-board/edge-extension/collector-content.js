@@ -494,6 +494,13 @@
     return lines.slice(0, MAX_SKILLS).map((name) => ({ name, category: null }));
   }
 
+  function readSkillsTotal(main) {
+    const section = findSectionByHeading(main, SKILLS_HEADING_RE);
+    const heading = section?.querySelector('h1, h2, h3, [role="heading"]');
+    const match = /\((\d+)\)/u.exec(clean(heading?.textContent) ?? '');
+    return match ? Number.parseInt(match[1], 10) : null;
+  }
+
   function readAbout(main, fullName) {
     const section = findSectionByHeading(main, ABOUT_HEADING_RE);
     if (!section) return { aboutText: null, topSkills: [] };
@@ -555,6 +562,84 @@
     return [...section.querySelectorAll('li, article, [data-urn]')].filter((node) => !node.parentElement?.closest('li, article, [data-urn]'));
   }
 
+  const ACTIVITY_BLOCK_TAGS = new Set(['ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DIV', 'DL', 'FIELDSET', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'HR', 'LI', 'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION', 'TABLE', 'UL']);
+  const ACTIVITY_REPOSTED_RE = /^reposted\s+this$/iu;
+  const ACTIVITY_BARE_COUNT_RE = /^\d[\d,.]*\+?$/u;
+
+  function activityNoiseLine(value) {
+    const line = clean(value);
+    return !line
+      || ACTIVITY_REPOSTED_RE.test(line)
+      || DEGREE_ONLY_RE.test(line)
+      || SEE_MORE_RE.test(line)
+      || ACTIVITY_BARE_COUNT_RE.test(line)
+      || INTERACTION_COUNT_RE.test(line)
+      || RELATIVE_TIME_RE.test(line)
+      || RELATIVE_TIME_LINE_RE.test(line)
+      || ACTIVITY_HEADING_RE.test(line);
+  }
+
+  function activityTextFromNode(node, excludedLines = new Set()) {
+    if (!node) return '';
+    const visit = (current) => {
+      let output = '';
+      for (const child of current.childNodes ?? []) {
+        if (child.nodeType === 3) {
+          const raw = child.textContent?.replaceAll(/[​-‍﻿]/gu, '') ?? '';
+          const line = clean(raw);
+          if (!raw || (line && (excludedLines.has(line) || activityNoiseLine(line)))) continue;
+          output += raw;
+          continue;
+        }
+        if (child.nodeType !== 1) continue;
+        if (child.matches('button, time, a[href*="/in/"]')) continue;
+        if (child.matches('a[href*="/feed/update/urn:li:"]') && activityNoiseLine(child.textContent)) continue;
+        if (child.matches('br')) {
+          output += '\n';
+          continue;
+        }
+        const childText = visit(child);
+        if (!childText) continue;
+        if (ACTIVITY_BLOCK_TAGS.has(child.tagName)) output += `\n${childText}\n`;
+        else output += childText;
+      }
+      return output;
+    };
+    return visit(node)
+      .replaceAll(/\r\n?/gu, '\n')
+      .replaceAll(/[^\S\n]+/gu, ' ')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  function isAfterActivityNode(anchor, node) {
+    return anchor === node || Boolean(anchor?.compareDocumentPosition?.(node) & 4);
+  }
+
+  function activityBodyBlock(card, permalink, excludedLines) {
+    if (!card) return null;
+    const explicit = [...card.querySelectorAll('[data-testid="expandable-text-box"], [class*="activity-body" i], [class*="feed-shared-text" i]')]
+      .filter((node) => !permalink || isAfterActivityNode(permalink, node))
+      .filter((node) => (clean(node.textContent)?.length ?? 0) > 20 || node.querySelector('p, div, br'))
+      .map((node) => ({ node, text: activityTextFromNode(node, excludedLines), score: 100 }));
+    const candidates = [...card.querySelectorAll('p, div')]
+      .filter((node) => !permalink || isAfterActivityNode(permalink, node))
+      .filter((node) => !node.matches('button, time'))
+      .filter((node) => ![...node.querySelectorAll('a[href*="/feed/update/urn:li:"]')].some((link) => activityNoiseLine(link.textContent)))
+      .map((node) => {
+        const text = activityTextFromNode(node, excludedLines);
+        const blockChildren = [...node.children].filter((child) => ACTIVITY_BLOCK_TAGS.has(child.tagName));
+        const hasDirectText = [...node.childNodes].some((child) => child.nodeType === 3 && !activityNoiseLine(child.textContent));
+        const score = (node.tagName === 'P' ? 40 : 0) + (hasDirectText ? 30 : 0) + (blockChildren.length > 1 ? 20 : 0);
+        return { node, text, score };
+      })
+      .filter(({ text, score }) => text && score > 0);
+    return [...explicit, ...candidates]
+      .sort((left, right) => right.score - left.score)[0]?.node ?? null;
+  }
+
   function readActivity(main, fullName, headline = null) {
     const section = findSectionByHeading(main, ACTIVITY_HEADING_RE);
     if (!section) return [];
@@ -563,12 +648,16 @@
       const expandableLines = [...card.querySelectorAll('[data-testid="expandable-text-box"]')]
         .map((node) => clean(node.textContent)).filter(Boolean);
       const lines = [...new Set([...meaningfulLines(textLines(card), fullName), ...expandableLines])];
-      const permalinkBodyLines = [...card.querySelectorAll('a[href*="/feed/update/urn:li:"]')]
-        .map((node) => clean(node.textContent))
-        .filter((line) => line && !/^(?:view|open|see)\s+(?:post|activity|more)/iu.test(line) && !/^\d[\d,.]*\+?$/u.test(line));
+      const permalinkLinks = [...card.querySelectorAll('a[href*="/feed/update/urn:li:"]')];
+      const permalink = permalinkLinks[0] ?? null;
       const timeNode = card.querySelector('time[datetime]');
       const time = clean(timeNode?.textContent) ?? clean(timeNode?.getAttribute('datetime')) ?? lines.find((line) => RELATIVE_TIME_RE.test(line.trim()) || RELATIVE_TIME_LINE_RE.test(line.trim())) ?? null;
-      const interactionCounts = lines.filter((line) => INTERACTION_COUNT_RE.test(line.trim()) || /(?:reactions?|comments?|reposts?)/iu.test(line));
+      const profileLinkTexts = [...card.querySelectorAll('a[href*="/in/"]')].map((link) => clean(link.textContent)).filter(Boolean);
+      const authorLines = new Set(profileLinkTexts.flatMap((line) => [line, stripDegreeSuffix(line)]).filter(Boolean));
+      [fullName, headline].filter(Boolean).forEach((line) => authorLines.add(line));
+      const bodyBlock = activityBodyBlock(card, permalink, authorLines);
+      const bodyFromBlock = bodyBlock ? activityTextFromNode(bodyBlock, authorLines) : '';
+      const labeledCounts = lines.filter((line) => INTERACTION_COUNT_RE.test(line.trim()) || /^(?:\d[\d,.]*\+?)\s*(?:likes?|comments?|reactions?|reposts?)/iu.test(line.trim()));
       const ariaCounts = [];
       for (const node of card.querySelectorAll('button, a')) {
         const label = clean(node.getAttribute('aria-label')) ?? '';
@@ -577,16 +666,27 @@
         const type = /reaction/iu.test(label) ? 'reactions' : /comment/iu.test(label) ? 'comments' : /repost/iu.test(label) ? 'reposts' : null;
         if (type) ariaCounts.push(`${value} ${type}`);
       }
-      const countValues = [...new Set([...interactionCounts, ...ariaCounts])];
-      const profileLinkTexts = [...card.querySelectorAll('a[href*="/in/"]')].map((link) => clean(link.textContent)).filter(Boolean);
-      const authorLines = new Set(profileLinkTexts.flatMap((line) => [line, stripDegreeSuffix(line)]).filter(Boolean));
+      const labeledCountValues = [...new Set([...labeledCounts, ...ariaCounts])];
+      const bareCountValues = lines.filter((line) => ACTIVITY_BARE_COUNT_RE.test(line.trim())).slice(0, 3);
+      const positionalLabels = ['reactions', 'comments', 'reposts'];
+      const countValues = labeledCountValues.length
+        ? labeledCountValues
+        : bareCountValues.map((value, index) => `${value} ${positionalLabels[index]}`);
+      const countsSource = labeledCountValues.length || !bareCountValues.length ? 'LABELED' : 'POSITIONAL';
       const headerLines = new Set();
       const timeIndex = lines.findIndex((line) => line === time || RELATIVE_TIME_LINE_RE.test(line.trim()));
       const hasExternalAuthor = profileLinkTexts.some((line) => stripDegreeSuffix(line) !== fullName && line !== fullName);
       if (hasExternalAuthor && timeIndex >= 0) lines.slice(0, timeIndex + 1).forEach((line) => headerLines.add(line));
-      const bodyCandidates = lines.filter((line) => line !== time && line !== headline && !authorLines.has(line) && !headerLines.has(line) && !INTERACTION_COUNT_RE.test(line) && !/(?:reactions?|comments?|reposts?)/iu.test(line) && !RELATIVE_TIME_RE.test(line.trim()) && !RELATIVE_TIME_LINE_RE.test(line.trim()) && !ACTIVITY_HEADING_RE.test(line));
-      const body = permalinkBodyLines.sort((a, b) => b.length - a.length)[0] ?? bodyCandidates.sort((a, b) => b.length - a.length)[0] ?? null;
-      return { body: body ? body.slice(0, 300) : null, time, interactionCounts: countValues };
+      const bodyCandidates = lines.filter((line) => line !== time && line !== headline && !authorLines.has(line) && !headerLines.has(line) && !activityNoiseLine(line));
+      const body = bodyFromBlock || bodyCandidates.sort((a, b) => b.length - a.length)[0] || null;
+      const truncated = Boolean(body && body.length > 2000);
+      return {
+        body: body ? body.slice(0, 2000) : null,
+        time,
+        interactionCounts: countValues,
+        countsSource,
+        ...(truncated ? { bodyTruncated: true } : {})
+      };
     }).filter((post) => post.body || post.time || post.interactionCounts.length);
   }
 
@@ -775,6 +875,7 @@
     const { aboutText, topSkills } = readAbout(main, fullName);
     const education = readEducation(main, fullName);
     const skills = readSkills(main, fullName);
+    const skillsTotal = readSkillsTotal(main);
     const activity = readActivity(main, fullName, headline);
     const sections = readGenericSections(main, document, fullName);
 
@@ -817,6 +918,8 @@
       experience,
       education,
       skills,
+      skillsTotal,
+      skillsShownCount: skills.length,
       activity,
       website: null,
       email: null,

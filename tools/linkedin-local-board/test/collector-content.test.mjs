@@ -130,6 +130,8 @@ test('读不到的字段返回 null 而不是空串', async () => {
   assert.deepEqual(structuredClone(result.data.experience), []);
   assert.deepEqual(structuredClone(result.data.education), []);
   assert.deepEqual(structuredClone(result.data.skills), []);
+  assert.equal(result.data.skillsTotal, null);
+  assert.equal(result.data.skillsShownCount, 0);
   assert.deepEqual(structuredClone(result.data.activity), []);
   assert.equal(result.data.website, null);
   assert.equal(result.data.email, null);
@@ -259,9 +261,12 @@ test('新版 SDUI 资料页恢复顶部卡、About、Experience、Skills 与 Act
   assert.match(data.aboutText, /humane hiring systems/);
   assert.match(data.aboutText, /durable operating advantage/);
   assert.equal(data.aboutText.includes('…'), false);
-  assert.deepEqual(structuredClone(data.skills.slice(0, 3).map((item) => item.name)), ['Talent Acquisition', 'Inclusive Hiring', 'People Operations']);
+  assert.deepEqual(structuredClone(data.skills.map((item) => item.name)), ['Talent Acquisition', 'Inclusive Hiring']);
+  assert.equal(data.skillsTotal, 34);
+  assert.equal(data.skillsShownCount, 2);
   assert.equal(data.activity[0].body, 'Hiring works best when candidates can see the humans behind the process.');
   assert.deepEqual(structuredClone(data.activity[0].interactionCounts), ['12 reactions', '3 comments', '1 reposts']);
+  assert.equal(data.activity[0].countsSource, 'LABELED');
 });
 
 test('新版 SDUI Contact info 行异步出现后才解析 rawLines', async () => {
@@ -355,8 +360,61 @@ test('READ_PROFILE 展开动态的 see more 后提取正文/时间/互动计数'
   const result = await api.createCollector(env).exec('READ_PROFILE', {});
 
   assert.deepEqual(structuredClone(result.data.activity), [
-    { body: 'Excited to share our new supplier onboarding playbook, now covering three new plants.', time: '2w', interactionCounts: ['128 likes', '14 comments'] }
+    { body: 'Excited to share our new supplier onboarding playbook, now covering three new plants.', time: '2w', interactionCounts: ['128 likes', '14 comments'], countsSource: 'LABELED' }
   ]);
+});
+
+test('READ_PROFILE 拼接 Activity 混排兄弟节点并排除卡片头部/计数噪声', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Mixed Activity | LinkedIn</title>${NAV}<main>
+    <section><div><div><div><h1>Mixed Activity</h1></div></div></div></section>
+    <section id="activity"><h2>Activity</h2><ul><li>
+      <div class="post-shell">
+        <div><a href="/in/reposter-example/">Reposter Example</a><span> reposted this</span><a href="/in/author-example/">Author Example</a><span>• 3rd+</span><p>Hiring leader</p></div>
+        <a href="/feed/update/urn:li:activity:123456">View post</a>
+        <p id="mixed-body">We at <strong>Example Corp</strong> are hiring - Executive / Sr. Executive – Regulatory Affairs<br>
+          <span>Market: Emerging Markets</span><br><span>Experience: 2–5 Years</span><br>
+          We are looking for an experienced regulatory affairs professional to join our growing team and help build reliable processes across regions.<br>
+          Interested candidates should review the role details and share their relevant experience with the hiring team.<br>
+          <strong>#Hiring</strong> <strong>#RegulatoryAffairs</strong> <strong>Tagged Candidate</strong>
+        </p>
+        <span>184 reactions</span><span>11 comments</span><span>9 reposts</span>
+      </div>
+    </li></ul></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/mixed-activity/' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const post = result.data.activity[0];
+
+  assert.match(post.body, /^We at Example Corp are hiring/u);
+  assert.ok(post.body.length > 100);
+  assert.doesNotMatch(post.body, /Reposter Example|Author Example|reposted this|3rd\+/u);
+  assert.equal(post.bodyTruncated, undefined);
+  assert.deepEqual(structuredClone(post.interactionCounts), ['184 reactions', '11 comments', '9 reposts']);
+  assert.equal(post.countsSource, 'LABELED');
+});
+
+test('READ_PROFILE Activity 正文上限 2000 字符，裸数字计数按位置回退', async () => {
+  const api = await loadCollectorApi();
+  const longBody = `${'A'.repeat(2100)}<br><span>Keep this out of the returned body</span>`;
+  const html = `<!doctype html><title>Long Activity | LinkedIn</title>${NAV}<main>
+    <section><h1>Long Activity</h1></section>
+    <section id="activity"><h2>Activity</h2><ul><li>
+      <a href="/feed/update/urn:li:activity:654321">View post</a>
+      <p class="activity-body">${longBody}</p>
+      <span>184</span><span>11</span><span>9</span>
+    </li></ul></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/long-activity/' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const post = result.data.activity[0];
+
+  assert.equal(post.body.length, 2000);
+  assert.equal(post.bodyTruncated, true);
+  assert.deepEqual(structuredClone(post.interactionCounts), ['184 reactions', '11 comments', '9 reposts']);
+  assert.equal(post.countsSource, 'POSITIONAL');
 });
 
 test('READ_PROFILE 点开 Contact info 浮层读取网站/邮箱后关闭浮层，电话未展示保持 null', async () => {
