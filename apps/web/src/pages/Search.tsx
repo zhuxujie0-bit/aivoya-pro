@@ -36,10 +36,10 @@ export function autoSavedSearchResultIds(rawResults: readonly unknown[], rows: r
   }).map((row) => row.id))
 }
 type Task3SearchState =
-  | { status: 'idle'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string }
-  | { status: 'running'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string }
-  | { status: 'done'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string }
-  | { status: 'error'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message: string; jobId?: string }
+  | { status: 'idle'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; searchedCountry?: string }
+  | { status: 'running'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; searchedCountry?: string }
+  | { status: 'done'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; searchedCountry?: string }
+  | { status: 'error'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message: string; jobId?: string; searchedCountry?: string }
 
 /** 客户搜索（search.md：自然语言 → 策略 → 进度 → 可解释结果 → 详情抽屉） */
 export default function Search() {
@@ -75,9 +75,9 @@ export default function Search() {
   }, [task3ApiConfig])
 
   const results = useMemo(() => {
-    if (task3Primary) return task3DisplayResultsToCustomers(task3Search.results)
+    if (task3Primary) return task3DisplayResultsToCustomers(task3Search.results, task3Search.searchedCountry)
     return []
-  }, [task3Primary, task3Search.results])
+  }, [task3Primary, task3Search.results, task3Search.searchedCountry])
 
   const resultProfiles = useMemo(
     () => {
@@ -150,9 +150,10 @@ export default function Search() {
     const runId = task3RunRef.current + 1
     task3RunRef.current = runId
     setTask3Search((current) => ({ ...current, status: 'running', message: '正在查找真实买家 → 核验公司资料 → 去重评分（联系人可在客户详情中补全）' }))
+    const searchInput = buildTask3SearchInput(cleanQuery)
     try {
       const result = await createSearchLeadJob({
-        ...buildTask3SearchInput(cleanQuery),
+        ...searchInput,
       }, task3ApiConfig)
       if (!result.ok) {
         throw new Error(result.error?.message || '真实数据搜索未完成')
@@ -170,6 +171,7 @@ export default function Search() {
         results: rows,
         savedIds: new Set([...current.savedIds, ...autoSavedIds]),
         jobId: job.id,
+        searchedCountry: searchInput.country,
         message: `${rows.length} 条结果 · ${job.cacheState === 'search_cache_hit' ? '命中缓存，未重复消耗外部调用' : '已完成数据检索与去重'}`,
       }))
       if (options.makePrimary && rows.length > 0) {
