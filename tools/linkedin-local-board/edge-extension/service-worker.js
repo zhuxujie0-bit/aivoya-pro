@@ -192,7 +192,8 @@ function sanitizeRecord(data) {
     education: boundedList(data?.education, (item) => item && typeof item === 'object' ? {
       school: boundedLine(item.school, 200), degree: boundedLine(item.degree, 200), dateLine: boundedLine(item.dateLine, 120),
     } : null),
-    skills: boundedList(data?.skills, (item) => boundedLine(item, 120)),
+    // 执行层给的是 {name, category} 对象（实机排查：按字符串清洗会把整个列表清空），兼容两种形状。
+    skills: boundedList(data?.skills, (item) => boundedLine(item && typeof item === 'object' ? item.name : item, 120)),
     activity: boundedList(data?.activity, (item) => item && typeof item === 'object' ? {
       body: boundedLine(item.body, 300), time: boundedLine(item.time, 40),
       interactionCounts: boundedList(item.interactionCounts, (line) => boundedLine(line, 60)),

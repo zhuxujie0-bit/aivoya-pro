@@ -441,7 +441,12 @@
     }
     // 没有 <li> 结构时退化为纯文本行；技能分类标签（All／Industry Knowledge…）只是筛选 tab，
     // 不与具体技能强绑定，保持 category = null，避免臆造关联（对应地图 skillCategory 为 E2）。
-    const lines = meaningfulLines(textLines(section), fullName).filter((line) => !SKILLS_HEADING_RE.test(line) && !TOPSKILLS_LABEL_RE.test(line));
+    // 真机结构（2026-09-03）：每个技能名下面挂一行「职位 at 公司」的关联来源，
+    // 末尾还有 "Show all" 入口——都不是技能名，过滤掉。
+    const SKILL_NOISE_RE = /^(show all|see all|查看全部|显示全部)/iu;
+    const SKILL_ASSOC_RE = /\s(?:at|@|于|在)\s\S/u;
+    const lines = meaningfulLines(textLines(section), fullName)
+      .filter((line) => !SKILLS_HEADING_RE.test(line) && !TOPSKILLS_LABEL_RE.test(line) && !SKILL_NOISE_RE.test(line) && !SKILL_ASSOC_RE.test(line));
     return lines.slice(0, MAX_SKILLS).map((name) => ({ name, category: null }));
   }
 
@@ -841,14 +846,24 @@
     }
 
     /** Experience/Education/Skills 等区块在真实页面上懒加载：滚动触发渲染，内容不再增长或到达步数上限就停止。 */
-    async function scrollToLoadLazyContent() {
-      const signal = () => (document.querySelector('main') ?? document.body)?.querySelectorAll('li, [role="listitem"]').length ?? 0;
+    /**
+     * 实机结论（2026-09-03）：新版资料页是虚拟滚动——滚过去的区块会被从 DOM 卸载。
+     * 滚到底再读，About/Skills 早就不在了（只剩 Experience 和顶部卡）。
+     * 所以必须边滚边读：每一步都对当前 DOM 快照一次，最后按区块合并。
+     * 返回快照数组，由 readProfileStep 与最终读取合并。
+     */
+    async function scrollToLoadLazyContent(snapshot = null) {
+      const signal = () => (document.querySelector('main') ?? document.body)?.querySelectorAll('li, [role="listitem"], section').length ?? 0;
+      const snapshots = [];
+      const take = () => { if (snapshot) { try { snapshots.push(snapshot()); } catch { /* 单次快照失败不影响滚动 */ } } };
+      take();
       let previous = signal();
       let stable = 0;
       for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
-        if (isCheckpointNow()) return;
+        if (isCheckpointNow()) return snapshots;
         scrollStep(document);
         await pace();
+        take();
         const current = signal();
         if (current <= previous) {
           stable += 1;
@@ -858,6 +873,7 @@
         }
         previous = current;
       }
+      return snapshots;
     }
 
     /**
@@ -936,14 +952,14 @@
     }
 
     async function enrichProfilePage(targetProfileUrl) {
-      await scrollToLoadLazyContent();
-      if (isCheckpointNow()) return { website: null, email: null, phone: null, contactEvidence: [] };
+      const snapshots = await scrollToLoadLazyContent(() => readProfile(document, href()));
+      if (isCheckpointNow()) return { website: null, email: null, phone: null, contactEvidence: [], snapshots };
       const main = document.querySelector('main') ?? document.body;
       await expandSeeMoreIn(findSectionByHeading(main, ABOUT_HEADING_RE), 1);
-      if (isCheckpointNow()) return { website: null, email: null, phone: null, contactEvidence: [] };
+      if (isCheckpointNow()) return { website: null, email: null, phone: null, contactEvidence: [], snapshots };
       await expandActivitySeeMore();
-      if (isCheckpointNow()) return { website: null, email: null, phone: null, contactEvidence: [] };
-      return readContactInfo(targetProfileUrl);
+      if (isCheckpointNow()) return { website: null, email: null, phone: null, contactEvidence: [], snapshots };
+      return { ...(await readContactInfo(targetProfileUrl)), snapshots };
     }
 
     async function detectPage() {
@@ -993,13 +1009,42 @@
       return envelope('OPEN_PROFILE', 'OK', null, { profileUrl: target });
     }
 
+    /** 多份快照按字段合并：列表取最长的，文本取非空且最长的，布尔取或，证据去重合并。 */
+    function mergeProfileSnapshots(snapshots) {
+      const valid = snapshots.filter((item) => item && typeof item === 'object');
+      if (!valid.length) return readProfile(document, href());
+      const base = { ...valid[valid.length - 1] };
+      const listKeys = ['experience', 'education', 'skills', 'activity', 'topSkills', 'sections'];
+      const textKeys = ['aboutText', 'headline', 'location', 'currentTitle', 'currentCompany', 'avatar', 'connections'];
+      // 列表取条数最多的；条数相同时以内容体量（序列化长度）大者胜，
+      // 这样最终读取（在 see more 展开之后）不会输给展开前的快照。
+      const weight = (list) => list.length * 1e6 + JSON.stringify(list).length;
+      for (const key of listKeys) {
+        const candidates = valid.map((item) => item[key]).filter(Array.isArray);
+        base[key] = candidates.sort((a, b) => weight(b) - weight(a))[0] ?? base[key] ?? [];
+      }
+      for (const key of textKeys) {
+        const best = valid.map((item) => item[key]).filter((value) => typeof value === 'string' && value).sort((a, b) => b.length - a.length)[0];
+        if (best) base[key] = best;
+      }
+      const numeric = valid.map((item) => item.followers).filter((value) => typeof value === 'number');
+      if (numeric.length) base.followers = Math.max(...numeric);
+      base.presentConfirmed = valid.some((item) => item.presentConfirmed === true);
+      base.verifiedBadge = valid.some((item) => item.verifiedBadge === true);
+      base.openToWorkVisible = valid.some((item) => item.openToWorkVisible === true);
+      const seen = new Set();
+      base.evidence = valid.flatMap((item) => Array.isArray(item.evidence) ? item.evidence : []).filter((ev) => { const k = ev.field + '|' + ev.excerpt; if (seen.has(k)) return false; seen.add(k); return true; });
+      return base;
+    }
+
     async function readProfileStep() {
       const stop = guard('READ_PROFILE', ['PROFILE']);
       if (stop) return stop;
       const targetProfileUrl = canonicalProfile(href());
       const contact = await enrichProfilePage(targetProfileUrl);
       if (detectPageType(document, href()) === 'CHECKPOINT') return blocked('READ_PROFILE', 'SECURITY_CHECK', {});
-      const data = readProfile(document, href());
+      const finalRead = readProfile(document, href());
+      const data = mergeProfileSnapshots([...(contact.snapshots ?? []), finalRead]);
       const merged = {
         ...data,
         // 身份锁定在进入时的规范主页：Contact info 浮层会把 href 变成
