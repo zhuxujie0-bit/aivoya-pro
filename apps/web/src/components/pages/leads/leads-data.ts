@@ -49,6 +49,7 @@ export interface Lead {
   scores: { credibility: number; maturity: number; priority: number }
   stage: LeadStageEx
   source: LeadSource
+  relationTypes?: readonly ('SEARCHED' | 'CLAIMED' | 'IMPORTED')[]
   lastActivity: string
   phone: PhoneCheck | null
   email: EmailCheck | null

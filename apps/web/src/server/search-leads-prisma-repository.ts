@@ -4,8 +4,12 @@ import { Prisma, type PrismaClient } from "@prisma/client"
 import { createPrismaClient, databaseUrlFromEnvironment } from "./db"
 import { ownershipPrismaWhere, ownershipSql } from "./lead-ownership"
 import {
+  LeadAlreadyClaimedError,
+  LeadNotFoundError,
+  LeadNotListedError,
   ManualCustomerConflictError,
   ManualCustomerIdentityAmbiguityError,
+  rankContacts,
   scoreLeadCandidate,
 } from "./search-leads-api"
 import type {
@@ -30,6 +34,9 @@ import type {
   SearchSource,
   VerificationResult,
   VerificationStatus,
+  UserLeadRelationType,
+  MyLeadRelation,
+  LeadClaimState,
 } from "./search-leads-api"
 
 export type { SearchLeadsRepositoryFactory } from "./search-leads-api"
@@ -190,6 +197,7 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
           where: { tenantId, id: existing.id },
           data: {
             ...leadData(input),
+            createdByUserId: existing.createdByUserId,
             // Ownership only backfills a NULL, never overwrites: desktop sync re-upserts every 30s,
             // and a manual reassignment must not be flipped back to the original importer.
             ...(existing.ownerMemberId == null && input.ownerMemberId
@@ -214,9 +222,34 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return { lead: toLeadRecord(row), duplicate: false }
     },
 
-    async getLead(id) {
+    async upsertLeadWithRelation(input, relation) {
+      return client.$transaction(async (transaction) => {
+        const result = await upsertLeadRow(transaction, tenantId, input)
+        await activateRelationRow(transaction, tenantId, result.lead.id, relation.userId, relation.relationType, relation.now)
+        return result
+      })
+    },
+
+    async activateLeadRelation(leadId, userId, relationType, now) {
+      const lead = await client.lead.findFirst({ where: { tenantId, id: leadId }, select: { id: true } })
+      if (!lead) return null
+      const row = await activateRelationRow(client, tenantId, leadId, userId, relationType, now)
+      return toMyLeadRelation(row)
+    },
+
+    async getLead(id, userId) {
       const row = await client.lead.findFirst({ where: { tenantId, id } })
-      return row ? expandLead(client, tenantId, row) : null
+      if (!row) return null
+      const [lead, contacts, relationState] = await Promise.all([
+        expandLead(client, tenantId, row),
+        client.contact.findMany({ where: { tenantId, companyId: row.companyId } }),
+        userId ? readLeadRelationState(client, tenantId, id, userId) : Promise.resolve(null),
+      ])
+      return {
+        ...lead,
+        contacts: rankContacts(contacts.map(toContactRecord)).slice(0, 3),
+        ...(relationState ? relationState : {}),
+      }
     },
 
     async getLeadsForVerification(ids, scope) {
@@ -258,9 +291,8 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return expandLeadsBatch(client, tenantId, rows)
     },
 
-    async listLeadPage(input, scope) {
-      const ownership = await ownershipSql(client, tenantId, scope, "l")
-      const where = leadPageWhere(tenantId, input, ownership)
+    async listLeadPage(input, userId) {
+      const where = leadPageWhere(tenantId, input, userId)
       const priority = Prisma.sql`COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0)`
       const order = input.sort === "company"
         ? input.dir === "asc"
@@ -309,10 +341,24 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
         ? await client.lead.findMany({ where: { tenantId, id: { in: finalIdRows.map((row) => row.id) } } })
         : []
       const expanded = await expandLeadsBatch(client, tenantId, rows)
+      const relationRows = finalIdRows.length
+        ? await client.userLeadRelation.findMany({
+            where: { tenantId, leadId: { in: finalIdRows.map((row) => row.id) }, status: "ACTIVE" },
+            orderBy: { updatedAt: "desc" },
+          })
+        : []
       const byId = new Map(expanded.map((lead) => [lead.id, lead]))
       const leads = finalIdRows.flatMap(({ id }) => {
         const lead = byId.get(id)
-        return lead ? [{ ...lead, sourceCategory: persistedLeadSourceCategory(lead.sourceIds) }] : []
+        if (!lead) return []
+        const mine = relationRows.filter((relation) => relation.leadId === id && relation.userId === userId).map(toMyLeadRelation)
+        const claimedByOther = relationRows.some((relation) => relation.leadId === id && relation.userId !== userId && relation.relationType === "CLAIMED")
+        return [{
+          ...lead,
+          sourceCategory: persistedLeadSourceCategory(lead.sourceIds),
+          myRelations: mine,
+          claimState: (mine.length > 0 ? "ALREADY_IN_MY_LEADS" : claimedByOther ? "CLAIMED_BY_OTHER" : "AVAILABLE") as LeadClaimState,
+        }]
       })
       const start = (page - 1) * input.pageSize
       return {
@@ -462,9 +508,171 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       }
       return retryManualCustomerUniqueConflict(
         client,
-        (transaction) => saveManualCustomerTransaction(transaction, tenantId, input),
+        async (transaction) => {
+          const result = await saveManualCustomerTransaction(transaction, tenantId, input)
+          await activateRelationRow(transaction, tenantId, result.lead.id, input.actor.userId, "IMPORTED", input.createdAt)
+          return result
+        },
       )
     },
+
+    async claimLead(leadId, userId, now) {
+      try {
+        return await client.$transaction(async (transaction) => {
+          const locked = await transaction.$queryRaw<Array<{ id: string; squareStatus: string }>>(Prisma.sql`
+            SELECT id, "squareStatus"::text AS "squareStatus"
+            FROM "Lead"
+            WHERE "tenantId"=${tenantId} AND id=${leadId}
+            FOR UPDATE`)
+          const lead = locked[0]
+          if (!lead) throw new LeadNotFoundError()
+          if (lead.squareStatus !== "LISTED") throw new LeadNotListedError()
+          const mine = await transaction.userLeadRelation.findMany({ where: { tenantId, leadId, userId, status: "ACTIVE" } })
+          if (mine.length > 0) return { outcome: "ALREADY_IN_MY_LEADS" as const, relation: null, claimState: "ALREADY_IN_MY_LEADS" as const }
+          const claimed = await transaction.userLeadRelation.findFirst({ where: { tenantId, leadId, relationType: "CLAIMED", status: "ACTIVE" } })
+          if (claimed && claimed.userId !== userId) throw new LeadAlreadyClaimedError()
+          const previous = await transaction.userLeadRelation.findUnique({
+            where: { tenantId_userId_leadId_relationType: { tenantId, userId, leadId, relationType: "CLAIMED" } },
+          })
+          const relation = await activateRelationRow(transaction, tenantId, leadId, userId, "CLAIMED", now)
+          return {
+            outcome: previous ? "REACTIVATED" as const : "CLAIMED" as const,
+            relation: toMyLeadRelation(relation),
+            claimState: "ALREADY_IN_MY_LEADS" as const,
+          }
+        })
+      } catch (error) {
+        if (isPrismaUniqueConflict(error)) throw new LeadAlreadyClaimedError()
+        throw error
+      }
+    },
+
+    async releaseLead(leadId, userId, now) {
+      return client.$transaction(async (transaction) => {
+        const locked = await transaction.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          SELECT id FROM "Lead" WHERE "tenantId"=${tenantId} AND id=${leadId} FOR UPDATE`)
+        if (!locked[0]) throw new LeadNotFoundError()
+        const active = await transaction.userLeadRelation.findMany({ where: { tenantId, leadId, userId, status: "ACTIVE" } })
+        if (active.length > 0) {
+          await transaction.userLeadRelation.updateMany({
+            where: { tenantId, leadId, userId, status: "ACTIVE" },
+            data: { status: "RELEASED", releasedAt: new Date(now), version: { increment: 1 }, updatedAt: new Date(now) },
+          })
+        }
+        await transaction.lead.updateMany({ where: { tenantId, id: leadId }, data: { squareStatus: "LISTED", updatedAt: new Date(now) } })
+        return active.length > 0
+          ? { outcome: "RELEASED" as const, releasedRelationTypes: [...new Set(active.map((relation) => relation.relationType as UserLeadRelationType))], releasedAt: now }
+          : { outcome: "ALREADY_RELEASED" as const, releasedRelationTypes: [] }
+      })
+    },
+
+    async listCompanyContacts(companyId) {
+      const rows = await client.contact.findMany({ where: { tenantId, companyId } })
+      return rankContacts(rows.map(toContactRecord))
+    },
+
+    async setLeadPrimaryContact(leadId, contactId, now) {
+      await client.lead.updateMany({ where: { tenantId, id: leadId }, data: { contactId, updatedAt: new Date(now) } })
+    },
+  }
+}
+
+type LeadWriteClient = PrismaClient | Prisma.TransactionClient
+
+async function upsertLeadRow(
+  client: LeadWriteClient,
+  tenantId: string,
+  input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">,
+): Promise<{ lead: LeadRecord; duplicate: boolean }> {
+  const dedupKey = leadDedupKey(input)
+  const existing = await client.lead.findUnique({ where: { tenantId_dedupKey: { tenantId, dedupKey } } })
+  if (existing) {
+    await client.lead.updateMany({
+      where: { tenantId, id: existing.id },
+      data: {
+        ...leadData(input),
+        createdByUserId: existing.createdByUserId,
+        squareStatus: "LISTED",
+        ...(existing.ownerMemberId == null && input.ownerMemberId ? { ownerMemberId: input.ownerMemberId } : {}),
+        sourceIds: json(uniqueStrings([...stringArray(existing.sourceIds), ...input.sourceIds])),
+        evidenceIds: json(uniqueStrings([...stringArray(existing.evidenceIds), ...input.evidenceIds])),
+      },
+    })
+    const updated = await client.lead.findFirstOrThrow({ where: { tenantId, id: existing.id } })
+    return { lead: toLeadRecord(updated), duplicate: true }
+  }
+  const row = await client.lead.create({
+    data: {
+      id: `lead-${randomUUID()}`,
+      tenantId,
+      dedupKey,
+      ...leadData(input),
+      squareStatus: "LISTED",
+      ownerMemberId: input.ownerMemberId ?? null,
+    },
+  })
+  return { lead: toLeadRecord(row), duplicate: false }
+}
+
+async function activateRelationRow(
+  client: LeadWriteClient,
+  tenantId: string,
+  leadId: string,
+  userId: string,
+  relationType: UserLeadRelationType,
+  now: string,
+) {
+  const at = new Date(now)
+  return client.userLeadRelation.upsert({
+    where: { tenantId_userId_leadId_relationType: { tenantId, userId, leadId, relationType } },
+    create: {
+      tenantId,
+      userId,
+      leadId,
+      relationType,
+      status: "ACTIVE",
+      claimedAt: relationType === "CLAIMED" ? at : null,
+      releasedAt: null,
+      updatedAt: at,
+    },
+    update: {
+      status: "ACTIVE",
+      claimedAt: relationType === "CLAIMED" ? at : null,
+      releasedAt: null,
+      version: { increment: 1 },
+      updatedAt: at,
+    },
+  })
+}
+
+async function readLeadRelationState(client: PrismaClient, tenantId: string, leadId: string, userId: string): Promise<{
+  myRelations: MyLeadRelation[]
+  claimState: LeadClaimState
+}> {
+  const active = await client.userLeadRelation.findMany({ where: { tenantId, leadId, status: "ACTIVE" }, orderBy: { updatedAt: "desc" } })
+  const mine = active.filter((relation) => relation.userId === userId).map(toMyLeadRelation)
+  const claimedByOther = active.some((relation) => relation.userId !== userId && relation.relationType === "CLAIMED")
+  return {
+    myRelations: mine,
+    claimState: mine.length > 0 ? "ALREADY_IN_MY_LEADS" : claimedByOther ? "CLAIMED_BY_OTHER" : "AVAILABLE",
+  }
+}
+
+function toMyLeadRelation(row: {
+  relationType: string
+  status: string
+  claimedAt: Date | null
+  releasedAt: Date | null
+  updatedAt: Date
+  version: number
+}): MyLeadRelation {
+  return {
+    relationType: row.relationType as UserLeadRelationType,
+    status: row.status as MyLeadRelation["status"],
+    claimedAt: row.claimedAt?.toISOString(),
+    releasedAt: row.releasedAt?.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    version: row.version,
   }
 }
 
@@ -942,6 +1150,7 @@ function contactData(input: Omit<ContactRecord, "id" | "createdAt" | "updatedAt"
     phone: input.phone ?? null,
     linkedinUrl: input.linkedinUrl ?? null,
     verificationStatus: input.verificationStatus,
+    enrichedAt: input.enrichedAt ? new Date(input.enrichedAt) : undefined,
     sourceIds: json(input.sourceIds),
   }
 }
@@ -956,6 +1165,7 @@ function leadData(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">) {
     evidenceIds: json(input.evidenceIds),
     scores: json(input.scores),
     verificationStatus: input.verificationStatus,
+    squareStatus: input.squareStatus ?? "LISTED",
   }
 }
 
@@ -1114,6 +1324,7 @@ function toContactRecord(row: Awaited<ReturnType<PrismaClient["contact"]["findFi
     linkedinUrl: row.linkedinUrl ?? undefined,
     verificationStatus: parseVerificationStatus(row.verificationStatus),
     sourceIds: stringArray(row.sourceIds),
+    enrichedAt: row.enrichedAt?.toISOString(),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
@@ -1129,6 +1340,7 @@ function toLeadRecord(row: NonNullable<LeadRow>): LeadRecord {
     evidenceIds: stringArray(row.evidenceIds),
     scores: parseLeadScores(row.scores),
     verificationStatus: parseVerificationStatus(row.verificationStatus),
+    squareStatus: row.squareStatus,
     createdByUserId: row.createdByUserId ?? undefined,
     ownerMemberId: row.ownerMemberId ?? undefined,
     createdAt: row.createdAt.toISOString(),
@@ -1231,11 +1443,20 @@ function persistedLeadSourceCategory(sourceIds: readonly string[]): LeadPageResu
   return "搜索"
 }
 
-function leadPageWhere(tenantId: string, input: LeadPageQuery, ownership?: Prisma.Sql | null): Prisma.Sql {
+function leadPageWhere(tenantId: string, input: LeadPageQuery, userId: string): Prisma.Sql {
   const conditions: Prisma.Sql[] = [
     Prisma.sql`l."tenantId"=${tenantId}`,
   ]
-  if (ownership) conditions.push(ownership)
+  if (input.view === "square") {
+    conditions.push(Prisma.sql`l."squareStatus"='LISTED'`)
+  } else {
+    conditions.push(Prisma.sql`EXISTS (
+      SELECT 1 FROM "UserLeadRelation" ulr
+      WHERE ulr."tenantId"=l."tenantId" AND ulr."leadId"=l.id
+        AND ulr."userId"=${userId} AND ulr.status='ACTIVE'
+        ${input.relation ? Prisma.sql`AND ulr."relationType"=${input.relation}::"UserLeadRelationType"` : Prisma.empty}
+    )`)
+  }
   if (input.tab === "pending") conditions.push(Prisma.sql`l."verificationStatus" <> 'verified'`)
   if (input.tab === "risk") conditions.push(Prisma.sql`(l."verificationStatus"='undeliverable' OR l.stage='disqualified')`)
   if (input.q) {

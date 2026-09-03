@@ -14,7 +14,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { cn } from '@/lib/utils'
 import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
-import type { CompanyTradeDetailDto, CompanySocialLinksDto } from '@/lib/search-leads/client'
+import type { CompanyTradeDetailDto, CompanySocialLinksDto, PersistedContactDto } from '@/lib/search-leads/client'
 import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
 import {
   approveLinkedInOutreach, createLinkedInOutreach, enrichLinkedInContact, listLinkedInOutreach,
@@ -94,6 +94,8 @@ interface CompanyDrawerProps {
   onCreateCampaignDraft?: (id: string) => void | Promise<void>
   loadTradeDetail?: (slug: string) => Promise<CompanyTradeDetailDto | null>
   onEnrichSocials?: (input: { domain: string; name?: string }) => Promise<CompanySocialLinksDto | null>
+  onRefreshContacts?: (leadId: string) => Promise<{ contacts: PersistedContactDto[]; totalContacts: number }>
+  loadContacts?: (leadId: string) => Promise<{ contacts: PersistedContactDto[]; totalContacts: number }>
   /** Optional footer override (receives the customer id); used by the Lead Pool. */
   footer?: (id: string) => ReactNode
 }
@@ -109,6 +111,8 @@ export function CompanyDrawer({
   onCreateCampaignDraft,
   loadTradeDetail,
   onEnrichSocials,
+  onRefreshContacts,
+  loadContacts,
   footer,
 }: CompanyDrawerProps) {
   const navigate = useNavigate()
@@ -125,6 +129,9 @@ export function CompanyDrawer({
   const [tradeDetailState, setTradeDetailState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
   const [enrichedSocials, setEnrichedSocials] = useState<CompanySocialLinksDto | null>(null)
   const [dbSocials, setDbSocials] = useState<CompanySocialLinksDto | null>(null)
+  const [refreshedContacts, setRefreshedContacts] = useState<ContactInfo[] | null>(null)
+  const [totalContacts, setTotalContacts] = useState(0)
+  const [refreshingContacts, setRefreshingContacts] = useState(false)
   const profile = customer ? profiles[customer.id] : null
   const dossier = customer ? dossiers?.[customer.id] : undefined
   const websiteUrl = profile ? normalizeExternalUrl(profile.website) : null
@@ -135,11 +142,54 @@ export function CompanyDrawer({
   // Newly-enriched links override the profile's; DB socials (authoritative) sit in between.
   const mergedSocials = { ...profile?.socials, ...(dbSocials ?? {}), ...(enrichedSocials ?? {}) } as CompanySocialLinksDto
   const socialDomain = profile ? (normalizeExternalUrl(profile.website) ? new URL(normalizeExternalUrl(profile.website)!).hostname.replace(/^www\./, '') : '') : ''
+  const visibleContacts = (refreshedContacts ?? profile?.contacts ?? []).slice(0, 3)
+  const hiddenContactCount = Math.max(0, (refreshedContacts ? totalContacts : profile?.contacts.length ?? 0) - visibleContacts.length)
 
   // Reset per-open enrichment state when switching companies.
   useEffect(() => {
     setEnrichedSocials(null)
+    setRefreshedContacts(null)
+    setTotalContacts(0)
   }, [customer?.id])
+
+  useEffect(() => {
+    if (!open || !profile?.leadId || !loadContacts) return
+    let cancelled = false
+    void loadContacts(profile.leadId).then((result) => {
+      if (cancelled) return
+      setRefreshedContacts(result.contacts.map((contact) => ({
+        name: contact.fullName,
+        title: contact.title || '采购 / 负责人',
+        channel: contact.email ? 'email' : 'linkedin',
+        value: contact.email || contact.linkedinUrl || '',
+        verified: contact.verificationStatus === 'verified',
+      })))
+      setTotalContacts(result.totalContacts)
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [open, profile?.leadId, loadContacts])
+
+  const refreshContacts = async () => {
+    if (!profile?.leadId || !onRefreshContacts || refreshingContacts) return
+    setRefreshingContacts(true)
+    try {
+      const result = await onRefreshContacts(profile.leadId)
+      setRefreshedContacts(result.contacts.map((contact) => ({
+        name: contact.fullName,
+        title: contact.title || '采购 / 负责人',
+        channel: contact.email ? 'email' : 'linkedin',
+        value: contact.email || contact.linkedinUrl || '',
+        verified: contact.verificationStatus === 'verified',
+      })))
+      setTotalContacts(result.totalContacts)
+      if (result.contacts.length > 0) toast.success('联系人数据已更新')
+      else toast.info('暂未找到可用联系人')
+    } catch (error) {
+      toast.error('联系人数据刷新失败', { description: error instanceof Error ? error.message : '请稍后重试' })
+    } finally {
+      setRefreshingContacts(false)
+    }
+  }
 
   // Social icons come from the database first: read this company's stored social links by domain
   // whenever the drawer opens. If nothing is stored, auto-enrich once from Outscraper (1 credit)
@@ -348,9 +398,29 @@ export function CompanyDrawer({
 
             {/* 1. 关键联系人 */}
             <motion.div custom={0} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
-              <SectionCard title="关键联系人" contentClassName="p-4">
+              <SectionCard
+                title="关键联系人"
+                actions={profile.leadId && onRefreshContacts ? (
+                  <Button type="button" size="sm" variant="outline" disabled={refreshingContacts} onClick={() => void refreshContacts()}>
+                    <RefreshCw size={13} className={refreshingContacts ? 'animate-spin' : undefined} />
+                    {refreshingContacts ? '刷新中…' : '刷新联系人'}
+                  </Button>
+                ) : undefined}
+                contentClassName="p-4"
+              >
+                {visibleContacts.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-sand-300 bg-sand-50 px-4 py-6 text-center">
+                    <p className="text-body-sm text-sand-700">暂无联系人，点击刷新联系人数据</p>
+                    {profile.leadId && onRefreshContacts && (
+                      <Button type="button" size="sm" className="mt-3 bg-pine-800 text-white hover:bg-pine-700" disabled={refreshingContacts} onClick={() => void refreshContacts()}>
+                        <RefreshCw size={13} className={refreshingContacts ? 'animate-spin' : undefined} />
+                        {refreshingContacts ? '刷新中…' : '刷新联系人数据'}
+                      </Button>
+                    )}
+                  </div>
+                ) : (
                 <div className="grid gap-3 sm:grid-cols-2">
-                  {profile.contacts.map((ct) => (
+                  {visibleContacts.map((ct) => (
                     <div key={ct.name} className="rounded-lg border border-sand-200 p-3">
                       <p className="text-body-sm font-semibold text-sand-900">{ct.name}</p>
                       <p className="mt-0.5 text-caption text-sand-500">{ct.title}</p>
@@ -440,6 +510,8 @@ export function CompanyDrawer({
                     </div>
                   ))}
                 </div>
+                )}
+                {hiddenContactCount > 0 && <p className="mt-3 text-caption text-sand-500">其余 {hiddenContactCount} 位联系人已折叠</p>}
               </SectionCard>
             </motion.div>
 
@@ -914,7 +986,7 @@ export function CompanyDrawer({
             <motion.div custom={dossier ? 5 : 4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4 flex gap-2">
               <Button
                 className="flex-1 cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
-                disabled={busyAction !== null}
+                disabled={busyAction !== null || Boolean(profile.leadId)}
                 onClick={async () => {
                   setBusyAction('lead')
                   try {
@@ -933,7 +1005,7 @@ export function CompanyDrawer({
                 }}
               >
                 <ShieldCheck size={15} />
-                {busyAction === 'lead' ? '处理中...' : '加入线索池并验证'}
+                {profile.leadId ? '已在我的线索' : busyAction === 'lead' ? '处理中...' : '加入我的线索并验证'}
               </Button>
               <Button
                 variant="outline"

@@ -9,7 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { cn } from '@/lib/utils'
 import { RESULT_PROFILES, type ResultProfile } from './data'
 import { resolveResultListNextAction } from './result-list-actions'
-import { paginateSearchResults, searchResultPageWindow, unsavedSearchResultIds } from './result-list-pagination'
+import { paginateSearchResults, searchResultPageWindow } from './result-list-pagination'
 
 /* ============================== 结果行 ============================== */
 
@@ -155,7 +155,7 @@ function ResultRow({
               </>
             ) : added ? (
               <>
-                <Check size={13} /> 已入池
+                <Check size={13} /> 已在我的线索
               </>
             ) : (
               <>
@@ -238,7 +238,6 @@ export function ResultList({
   const [draftedIds, setDraftedIds] = useState<Record<string, boolean>>({})
   const [busyActions, setBusyActions] = useState<Record<string, 'lead' | 'campaign' | undefined>>({})
   const [page, setPage] = useState(1)
-  const [bulkAdding, setBulkAdding] = useState(false)
 
   const countries = useMemo(() => [...new Set(results.map((c) => c.country))], [results])
   const roles = useMemo(() => [...new Set(results.map((c) => c.role))], [results])
@@ -259,10 +258,6 @@ export function ResultList({
   const pageNumbers = useMemo(
     () => searchResultPageWindow(paginated.currentPage, paginated.totalPages),
     [paginated.currentPage, paginated.totalPages],
-  )
-  const addAllIds = useMemo(
-    () => unsavedSearchResultIds(filtered, savedBuyerIds, addedIds),
-    [addedIds, filtered, savedBuyerIds],
   )
 
   useEffect(() => {
@@ -312,30 +307,6 @@ export function ResultList({
     } finally {
       setBusyAction(id, undefined)
     }
-  }
-
-  const onAddAll = async () => {
-    if (addAllIds.length === 0 || bulkAdding) {
-      toast.info('没有新的线索需要入池')
-      return
-    }
-    setBulkAdding(true)
-    let successCount = 0
-    let failureCount = 0
-    for (const id of addAllIds) {
-      try {
-        await onAdd(id, { showToast: false })
-        successCount += 1
-      } catch {
-        failureCount += 1
-      }
-    }
-    setBulkAdding(false)
-    if (failureCount > 0) {
-      toast.warning('部分线索加入失败', { description: `成功 ${successCount} 条，失败 ${failureCount} 条。` })
-      return
-    }
-    toast.success('已全部加入线索池', { description: `本次筛选的 ${successCount} 条线索已保存。` })
   }
 
   const onCampaignDraft = async (id: string) => {
@@ -413,15 +384,7 @@ export function ResultList({
         <span>
           每页最多 10 条 · 当前 {paginated.startItem}-{paginated.endItem} / 共 {paginated.totalItems} 条
         </span>
-        <Button
-          size="sm"
-          disabled={!onAddLead || bulkAdding || addAllIds.length === 0}
-          onClick={() => void onAddAll()}
-          className="h-8 bg-pine-800 text-white hover:bg-pine-700 disabled:bg-sand-200 disabled:text-sand-500"
-        >
-          {bulkAdding ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
-          {bulkAdding ? '批量入池中...' : `全部加入线索池（${addAllIds.length}）`}
-        </Button>
+        <span>搜索命中已自动加入「我的线索」</span>
       </div>
 
       <ul className="mt-3 flex flex-col gap-3">

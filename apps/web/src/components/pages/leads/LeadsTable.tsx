@@ -183,6 +183,15 @@ export function LeadsTable({
                           <span className="truncate text-caption text-sand-500">
                             {lead.contact.name} · {lead.contact.title} · {lead.email?.address ?? '邮箱待补全'}
                           </span>
+                          {lead.relationTypes && lead.relationTypes.length > 0 && (
+                            <span className="mt-1 flex flex-wrap gap-1">
+                              {lead.relationTypes.map((relationType) => (
+                                <span key={relationType} className="rounded-full bg-pine-50 px-1.5 py-px text-[10px] text-pine-700">
+                                  {{ SEARCHED: '搜索', CLAIMED: '认领', IMPORTED: '导入' }[relationType]}
+                                </span>
+                              ))}
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="px-3 py-2">
@@ -299,7 +308,7 @@ export function LeadsTable({
                                 className="cursor-pointer text-danger focus:text-danger"
                                 onSelect={() => onRowAction('remove', lead)}
                               >
-                                移出线索池
+                                移出我的线索
                               </DropdownMenuItem>
                             </DropdownMenuContent>
                           </DropdownMenu>
