@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
 import type { ContentAsset } from './data'
@@ -33,6 +33,17 @@ describe('AssetPreviewDrawer canonical preview', () => {
     expect(screen.getByText('通用')).toBeTruthy()
     expect(screen.getByText('齿轮产品')).toBeTruthy()
     expect(screen.queryByText('执笔')).toBeNull()
+  })
+
+  it('点击抽屉图片打开 lightbox，点击蒙版关闭', async () => {
+    const getAssetDownload = vi.fn().mockResolvedValue({ url: 'https://signed.test/image', expiresAt: '2026-09-01T09:00:00Z' })
+    render(<MemoryRouter><AssetPreviewDrawer asset={base} onClose={() => {}} onToast={() => {}} assetClient={{ getAssetDownload }} /></MemoryRouter>)
+
+    fireEvent.click(await screen.findByRole('img', { name: '海报' }))
+    const dialog = screen.getByRole('dialog', { name: '图片预览' })
+    expect(within(dialog).getByRole('img', { name: '海报' }).className).toContain('max-w-[90vw]')
+    fireEvent.click(dialog)
+    expect(screen.queryByRole('dialog', { name: '图片预览' })).toBeNull()
   })
 
   it('shows a useful signed-url error', async () => {

@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dialog'
 import { Progress } from '@/components/ui/progress'
 import { GenerationProgress } from './GenerationProgress'
+import { createAssetClient, type AssetClient, type SignedAssetDownload } from '@/lib/assets/client'
 import {
   ContentAssetClientError,
   createBrowserContentAssetWorkflowPort,
@@ -43,7 +44,7 @@ export const CONTENT_ASSET_GENERATION_TYPES = [
   { value: 'PRODUCT_MANUAL', title: '产品手册', description: '英文网页与 PDF', enabled: true },
   { value: 'POSTER', title: '英文海报', description: '英文宣传海报图', enabled: true },
   { value: 'FACTORY_TOUR', title: '工厂巡礼', description: '工厂参观视频', enabled: false },
-  { value: 'DIGITAL_HUMAN', title: '数字人讲解', description: '数字人产品讲解视频', enabled: false },
+  { value: 'DIGITAL_HUMAN', title: '数字人讲解', description: '数字人产品讲解视频', enabled: true },
 ] as const satisfies readonly GenerationTypeOption[]
 
 const enabledGenerationTypes = CONTENT_ASSET_GENERATION_TYPES.filter(({ enabled }) => enabled)
@@ -54,6 +55,7 @@ interface ContentAssetWorkflowDialogProps {
   readonly onOpenChange: (open: boolean) => void
   readonly port?: ContentAssetWorkflowPort
   readonly pollIntervalMs?: number
+  readonly assetClient?: Pick<AssetClient, 'getAssetDownload'>
   /** Preselects a generation type when the dialog opens (e.g. a direct "工厂巡礼" menu entry). */
   readonly initialGenerationType?: ContentAssetGenerationType
   /** Preselects the canonical product when opened from a product detail page. */
@@ -65,6 +67,7 @@ export function ContentAssetWorkflowDialog({
   onOpenChange,
   port = defaultPort,
   pollIntervalMs = 2_000,
+  assetClient,
   initialGenerationType,
   initialProductId,
 }: ContentAssetWorkflowDialogProps) {
@@ -79,9 +82,12 @@ export function ContentAssetWorkflowDialog({
   const [loading, setLoading] = useState(false)
   const [pendingRecoveryFailed, setPendingRecoveryFailed] = useState(false)
   const [copiedFailureJobId, setCopiedFailureJobId] = useState<string | null>(null)
+  const [fixedVideoDownload, setFixedVideoDownload] = useState<FixedVideoDownloadState>({ status: 'idle' })
   const restoringRef = useRef(false)
   const mountedRef = useRef(true)
   const copyResetTimerRef = useRef<number | undefined>(undefined)
+  const ownAssetClient = useMemo(() => createAssetClient(), [])
+  const resolvedAssetClient = assetClient ?? ownAssetClient
   const presentation = job ? mapContentAssetJobPresentation(job.status) : undefined
   const activeJobId = job?.jobId
   const failureMessage = presentation === 'FAILED'
@@ -315,6 +321,8 @@ export function ContentAssetWorkflowDialog({
   // both empty — their output is a ContentAsset, not job artifacts — so no PDF is "missing".
   const isBrochureJob = (job?.checkpoints.length ?? 0) > 0
     || outputs.png.length > 0 || outputs.html.length > 0 || outputs.pdf.length > 0
+  const isFixedGeneration = generationType === 'FACTORY_TOUR' || generationType === 'DIGITAL_HUMAN'
+  const fixedContentAssetId = job?.contentAssetId ?? null
   const missingPdf = presentation === 'COMPLETED' && generationType === 'PRODUCT_MANUAL' && isBrochureJob
     ? missingPdfLabel(outputs.pdf)
     : ''
@@ -324,6 +332,31 @@ export function ContentAssetWorkflowDialog({
   const englishPoster = job?.posterArtifacts.find(({ locale }) => locale === englishLocale)
   const englishHtml = outputs.html.find(({ locale }) => locale === englishLocale)
   const englishPdf = outputs.pdf.find(({ locale }) => locale === englishLocale)
+
+  useEffect(() => {
+    if (presentation !== 'COMPLETED' || !isFixedGeneration || !fixedContentAssetId) {
+      setFixedVideoDownload({ status: 'idle' })
+      return
+    }
+    const controller = new AbortController()
+    setFixedVideoDownload({ status: 'loading', assetId: fixedContentAssetId })
+    void resolvedAssetClient.getAssetDownload(fixedContentAssetId, controller.signal)
+      .then((signed) => {
+        if (!controller.signal.aborted && mountedRef.current) {
+          setFixedVideoDownload({ status: 'ready', assetId: fixedContentAssetId, signed })
+        }
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted && mountedRef.current) {
+          setFixedVideoDownload({
+            status: 'error',
+            assetId: fixedContentAssetId,
+            message: fixedVideoDownloadError(error),
+          })
+        }
+      })
+    return () => controller.abort()
+  }, [fixedContentAssetId, isFixedGeneration, presentation, resolvedAssetClient])
 
   const copyFailureDetails = async () => {
     if (!job || presentation !== 'FAILED') return
@@ -500,12 +533,50 @@ export function ContentAssetWorkflowDialog({
               )}
             </div>
 
-            {presentation === 'COMPLETED' && generationType !== 'POSTER' && !isBrochureJob && (
+            {presentation === 'COMPLETED' && generationType !== 'POSTER' && !isBrochureJob
+              && (!isFixedGeneration || !fixedContentAssetId) && (
               /* FACTORY_TOUR / DIGITAL_HUMAN: the produced video is materialized as a
                  ContentAsset (no downloadable artifacts on the job), so point at the library. */
               <p className="rounded-md border border-pine-200 bg-pine-50 px-3 py-2 text-body-sm text-pine-800">
                 已生成并存入内容资产库，关闭本窗口后在内容页查看
               </p>
+            )}
+
+            {presentation === 'COMPLETED' && isFixedGeneration && fixedContentAssetId && (
+              <div className="space-y-5">
+                {fixedVideoDownload.status === 'loading' && (
+                  <p className="rounded-md border border-sand-200 bg-sand-50 px-3 py-2 text-body-sm text-sand-600">
+                    正在获取视频预览地址…
+                  </p>
+                )}
+                {fixedVideoDownload.status === 'error' && (
+                  <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-body-sm text-red-700">
+                    {fixedVideoDownload.message}
+                  </p>
+                )}
+                {fixedVideoDownload.status === 'ready' && (
+                  <>
+                    <OutputSection title="视频预览">
+                      <video
+                        controls
+                        src={fixedVideoDownload.signed.url}
+                        aria-label={generationType === 'DIGITAL_HUMAN' ? '数字人讲解视频' : '工厂巡礼视频'}
+                        className="max-h-[60vh] w-full rounded-lg border border-sand-200 bg-black"
+                      />
+                    </OutputSection>
+                    <OutputSection title="MP4 下载">
+                      <a
+                        href={fixedVideoDownload.signed.url}
+                        download="content-asset.mp4"
+                        className="inline-flex w-full items-center justify-center rounded-md border border-pine-700 bg-white px-4 py-3 text-body-sm font-medium text-pine-800 transition-colors hover:bg-pine-50"
+                      >
+                        <FileDown size={16} className="mr-2" />
+                        下载 MP4
+                      </a>
+                    </OutputSection>
+                  </>
+                )}
+              </div>
             )}
 
             {presentation === 'COMPLETED' && generationType === 'POSTER' && (
@@ -624,6 +695,17 @@ function OutputSection({ title, children }: { readonly title: string; readonly c
       {children}
     </section>
   )
+}
+
+type FixedVideoDownloadState =
+  | { readonly status: 'idle' }
+  | { readonly status: 'loading'; readonly assetId: string }
+  | { readonly status: 'ready'; readonly assetId: string; readonly signed: SignedAssetDownload }
+  | { readonly status: 'error'; readonly assetId: string; readonly message: string }
+
+function fixedVideoDownloadError(error: unknown): string {
+  if (error instanceof Error) return error.message
+  return '视频预览地址获取失败'
 }
 
 function groupOutputs(artifacts: readonly ContentAssetArtifact[]): {

@@ -11,6 +11,7 @@ import { ChannelIcon } from '@/components/shared'
 import { Checkbox } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
 import { AiTraceBadge } from './EvidenceBits'
+import { ContentImageLightbox } from './ContentImageLightbox'
 import { TYPE_LABEL, type AssetType, type ContentAsset } from './data'
 
 const TYPE_ICON: Record<AssetType, LucideIcon> = {
@@ -49,6 +50,7 @@ interface AssetCardProps {
 export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, onArchive, onRestore, onImageError }: AssetCardProps) {
   const TypeIcon = TYPE_ICON[asset.type]
   const [failedCover, setFailedCover] = useState<string | undefined>()
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const imageFailed = Boolean(asset.cover && failedCover === asset.cover)
 
   const handleImageError = (event: SyntheticEvent<HTMLImageElement>) => {
@@ -75,13 +77,20 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
       {/* ================= 封面区 ================= */}
       <div className="relative h-[180px] shrink-0 overflow-hidden">
         {asset.cover && !imageFailed ? (
-          <img
-            src={asset.cover}
-            alt={asset.title}
-            className="h-full w-full object-cover transition-transform duration-slow group-hover:scale-[1.04]"
-            loading="lazy"
-            onError={handleImageError}
-          />
+          <button
+            type="button"
+            aria-label={`放大预览 ${asset.title}`}
+            className="h-full w-full cursor-zoom-in"
+            onClick={(event) => { event.stopPropagation(); setLightboxSrc(asset.cover!) }}
+          >
+            <img
+              src={asset.cover}
+              alt={asset.title}
+              className="h-full w-full cursor-zoom-in object-cover transition-transform duration-slow group-hover:scale-[1.04]"
+              loading="lazy"
+              onError={handleImageError}
+            />
+          </button>
         ) : asset.cover ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-sand-100 text-sand-500">
             <ImageIcon size={24} aria-hidden="true" />
@@ -193,6 +202,7 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
         <p className="mt-auto border-t border-sand-200 pt-2 font-mono text-[11px] text-sand-600">{asset.perf}</p>
       </div>
     </motion.article>
+    {lightboxSrc && <ContentImageLightbox src={lightboxSrc} alt={asset.title} onClose={() => setLightboxSrc(null)} />}
     </div>
   )
 }

@@ -36,7 +36,7 @@ interface FolderEntry {
   id: string
   label: string
   count: number
-  /** mock PRODUCTS 的封面图；动态产品无封面走图标 */
+  /** 该产品第一份图片/海报资产的同源预览端点；没有则走默认图标 */
   cover?: string
 }
 
@@ -61,8 +61,9 @@ export function ProductFolders({ assets, product, onSelect, onAssetDrop, product
         id,
         label: productNames[id] ?? mock?.name ?? analyzed?.productName ?? '未知产品',
         count: counts[id] ?? 0,
-        // 析微产品的封面 = 上传原图缩略图
-        cover: mock?.cover ?? analyzed?.thumbnailDataUrl,
+        cover: assets.find((asset) => asset.productId === id
+          && (asset.type === 'image' || asset.type === 'poster')
+          && asset.cover)?.cover,
       }
     })
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh-Hans-CN'))

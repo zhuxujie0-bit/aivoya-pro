@@ -5,6 +5,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { ChannelIcon } from '@/components/shared'
 import { CHANNEL_MAP } from '@/data/mock'
 import { AssetClientError, createAssetClient, type SignedAssetDownload } from '@/lib/assets/client'
+import { ContentImageLightbox } from './ContentImageLightbox'
 import { TYPE_LABEL, type ContentAsset } from './data'
 
 function displayLanguage(language: string): string {
@@ -40,6 +41,7 @@ export function AssetPreviewDrawer({
   const ownClient = useMemo(() => createAssetClient(), [])
   const assetClient = injectedClient ?? ownClient
   const [download, setDownload] = useState<DownloadState>({ status: 'idle' })
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const canonicalBinary = Boolean(asset?.assetKind && asset.assetKind !== 'COPY' && asset.mimeType)
   const archived = asset?.assetStatus === 'ARCHIVED'
 
@@ -84,7 +86,7 @@ export function AssetPreviewDrawer({
                 ) : visibleDownload.status === 'error' ? (
                   <div role="alert"><PreviewMessage icon={AlertCircle} text={visibleDownload.message} /></div>
                 ) : visibleDownload.status === 'ready' ? (
-                  <CanonicalPreview asset={asset} signed={visibleDownload.signed} />
+                  <CanonicalPreview asset={asset} signed={visibleDownload.signed} onImageZoom={setLightboxSrc} />
                 ) : (
                   <PreviewMessage icon={FileText} text="该资产暂无可预览文件" />
                 )}
@@ -127,15 +129,28 @@ export function AssetPreviewDrawer({
           </div>
         )}
       </SheetContent>
+      {asset && lightboxSrc && <ContentImageLightbox src={lightboxSrc} alt={asset.title} onClose={() => setLightboxSrc(null)} />}
     </Sheet>
   )
 }
-function CanonicalPreview({ asset, signed }: { asset: ContentAsset; signed: SignedAssetDownload }) {
-  if (asset.mimeType?.startsWith('image/')) return <img src={signed.url} alt={asset.title} className="max-h-[480px] w-full object-contain" />
-  if (asset.mimeType?.startsWith('video/')) {
-    return <video controls src={signed.url} aria-label={asset.title} className="max-h-[480px] w-full" />
+function CanonicalPreview({ asset, signed, onImageZoom }: { asset: ContentAsset; signed: SignedAssetDownload; onImageZoom: (src: string) => void }) {
+  if (asset.mimeType?.startsWith('image/')) {
+    const src = asset.cover ?? signed.url
+    return (
+      <button
+        type="button"
+        aria-label={`放大预览 ${asset.title}`}
+        className="block w-full cursor-zoom-in"
+        onClick={() => onImageZoom(src)}
+      >
+        <img src={src} alt={asset.title} className="max-h-[90vh] w-full cursor-zoom-in object-contain" />
+      </button>
+    )
   }
-  if (asset.mimeType === 'application/pdf') return <iframe src={signed.url} title={asset.title} className="h-[560px] w-full" />
+  if (asset.mimeType?.startsWith('video/')) {
+    return <video controls src={signed.url} aria-label={asset.title} className="block max-h-[min(70vh,720px)] w-full bg-pine-950 object-contain" />
+  }
+  if (asset.mimeType === 'application/pdf') return <iframe src={signed.url} title={asset.title} className="h-[min(70vh,720px)] w-full border-0" />
   return <PreviewMessage icon={FileText} text="该文件无法内联预览，请使用下载文件" />
 }
 

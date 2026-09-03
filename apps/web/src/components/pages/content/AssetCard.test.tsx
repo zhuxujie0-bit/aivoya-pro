@@ -43,4 +43,26 @@ describe('AssetCard', () => {
     expect(screen.getByText('en-US')).toBeTruthy()
     expect(screen.getByRole('article').className).toContain('h-full')
   })
+
+  it('点击图片打开 lightbox，Esc 关闭且不打开资产抽屉', () => {
+    const onPreview = vi.fn()
+    const imageAsset = { ...asset, type: 'image' as const, cover: '/api/v1/content-assets/artifacts/image-1/content' }
+    render(
+      <AssetCard
+        asset={imageAsset}
+        index={0}
+        selected={false}
+        onToggleSelect={() => {}}
+        onPreview={onPreview}
+        onArchive={() => {}}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('img', { name: imageAsset.title }))
+
+    expect(screen.getByRole('dialog', { name: '图片预览' })).toBeTruthy()
+    expect(onPreview).not.toHaveBeenCalled()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: '图片预览' })).toBeNull()
+  })
 })
