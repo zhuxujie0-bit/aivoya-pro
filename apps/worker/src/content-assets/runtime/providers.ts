@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-// eslint-disable-next-line import/no-extraneous-dependencies -- undici ships with Node's fetch stack
 import { fetch as proxiedFetch, FormData as ProxiedFormData, ProxyAgent, type Dispatcher } from 'undici'
 import { deflateSync } from 'node:zlib'
 
@@ -86,7 +85,7 @@ const openAiDispatcher: Dispatcher | undefined = openAiProxyUrl ? new ProxyAgent
 // 因此代理路径整体换用 undici 自带的 fetch，保证 ProxyAgent 与传输层同版本。
 const openAiFetch: typeof fetch = openAiDispatcher
   ? ((input, init) => proxiedFetch(input as never, { ...(init as never as Record<string, unknown>), dispatcher: openAiDispatcher } as never) as unknown as Promise<Response>)
-  : fetch
+  : ((input, init) => globalThis.fetch(input, init))
 
 /**
  * Proxy-aware outbound fetch for other worker modules that call OpenAI/HeyGen-class hosts
@@ -150,24 +149,25 @@ async function requestOpenAiChatJson(
       }),
       signal: AbortSignal.timeout(30_000),
     }))
-  } catch (error) {
-    console.error('[ca-ai] chat', config.model, 'NETWORK ERROR', (error as Error)?.message, '| cause:', String(((error as Error)?.cause as Error)?.message ?? (error as Error)?.cause).slice(0, 200))
+  } catch {
+    logContentAssetRuntime('CHAT_TRANSPORT', 'UNKNOWN_CHAT_TRANSPORT')
     throw new Error(failureCode)
   }
   if (!response.ok) {
-    console.error('[ca-ai] chat', config.model, 'HTTP', response.status, (await response.text().catch(() => '')).slice(0, 200))
+    await response.body?.cancel().catch(() => undefined)
+    logContentAssetRuntime('CHAT_HTTP', 'CHAT_HTTP_ERROR', { status: response.status })
     throw new Error(failureCode)
   }
   let payload: { choices?: { message?: { content?: string } }[] }
   try {
     payload = await response.json() as { choices?: { message?: { content?: string } }[] }
-  } catch (error) {
-    console.error('[ca-ai] chat', config.model, 'RESPONSE PARSE ERROR', (error as Error)?.message)
+  } catch {
+    logContentAssetRuntime('CHAT_RESPONSE_PARSE', 'INVALID_CHAT_RESPONSE')
     throw new Error(failureCode)
   }
   const text = payload.choices?.[0]?.message?.content
   if (!text) {
-    console.error('[ca-ai] chat', config.model, 'empty content')
+    logContentAssetRuntime('CHAT_CONTENT', 'EMPTY_CHAT_CONTENT')
     throw new Error(failureCode)
   }
   try {
@@ -175,8 +175,8 @@ async function requestOpenAiChatJson(
     // for the vision provider, title/summary/disclaimer/cta for the copy provider) and nothing in
     // this codebase should be writing model output to logs by default.
     return JSON.parse(text) as Record<string, unknown>
-  } catch (error) {
-    console.error('[ca-ai] chat', config.model, 'JSON PARSE ERROR', (error as Error)?.message)
+  } catch {
+    logContentAssetRuntime('CHAT_JSON_PARSE', 'INVALID_CHAT_CONTENT')
     throw new Error(failureCode)
   }
 }
@@ -206,7 +206,7 @@ async function requestOpenAiImageEditPng(
   // block comment above). An empty array here would silently produce a text-only edit call, which
   // is exactly the "lie the fingerprint tells" this task exists to remove — fail closed instead.
   if (references.length < 1) {
-    console.error('[ca-ai] image', config.model, 'no reference images supplied')
+    logContentAssetRuntime('IMAGE_INPUT', 'MISSING_IMAGE_REFERENCES')
     throw new Error('OPENAI_IMAGE_CALL_FAILED')
   }
   // 与 openAiFetch 同源的 FormData：跨 undici 实例的 multipart 序列化不互认。
@@ -221,7 +221,7 @@ async function requestOpenAiImageEditPng(
     // than being coerced or silently mislabelled.
     const extension = IMAGE_EDIT_EXTENSION_BY_MIME_TYPE[reference.mimeType]
     if (!extension) {
-      console.error('[ca-ai] image', config.model, 'unsupported reference mime type', reference.mimeType)
+      logContentAssetRuntime('IMAGE_INPUT', 'UNSUPPORTED_IMAGE_REFERENCE_TYPE')
       throw new Error('OPENAI_IMAGE_CALL_FAILED')
     }
     // "image[]" (not "image") is the multi-image field name for this endpoint — a bare "image"
@@ -240,33 +240,34 @@ async function requestOpenAiImageEditPng(
       body: form,
       signal: AbortSignal.timeout(90_000),
     }))
-  } catch (error) {
-    console.error('[ca-ai] image', config.model, 'NETWORK ERROR', (error as Error)?.message)
+  } catch {
+    logContentAssetRuntime('IMAGE_TRANSPORT', 'UNKNOWN_IMAGE_TRANSPORT')
     throw new Error('OPENAI_IMAGE_CALL_FAILED')
   }
-  return await parseOpenAiImageResponse(config, response)
+  return await parseOpenAiImageResponse(response)
 }
 
-async function parseOpenAiImageResponse(config: OpenAiImageConfig, response: Response): Promise<Uint8Array> {
+async function parseOpenAiImageResponse(response: Response): Promise<Uint8Array> {
   if (!response.ok) {
-    console.error('[ca-ai] image', config.model, 'HTTP', response.status, (await response.text().catch(() => '')).slice(0, 200))
+    await response.body?.cancel().catch(() => undefined)
+    logContentAssetRuntime('IMAGE_HTTP', 'IMAGE_HTTP_ERROR', { status: response.status })
     throw new Error('OPENAI_IMAGE_CALL_FAILED')
   }
   let payload: { data?: { b64_json?: string; url?: string }[] }
   try {
     payload = await response.json() as { data?: { b64_json?: string; url?: string }[] }
-  } catch (error) {
-    console.error('[ca-ai] image', config.model, 'RESPONSE PARSE ERROR', (error as Error)?.message)
+  } catch {
+    logContentAssetRuntime('IMAGE_RESPONSE_PARSE', 'INVALID_IMAGE_RESPONSE')
     throw new Error('OPENAI_IMAGE_CALL_FAILED')
   }
   const b64 = payload.data?.[0]?.b64_json
   if (b64) {
     const bytes = Uint8Array.from(Buffer.from(b64, 'base64'))
     if (!isPng(bytes)) {
-      console.error('[ca-ai] image', config.model, 'b64 payload is not PNG')
+      logContentAssetRuntime('IMAGE_PAYLOAD', 'INVALID_IMAGE_BYTES', { byteLength: bytes.length })
       throw new Error('OPENAI_IMAGE_CALL_FAILED')
     }
-    console.error('[ca-ai] image', config.model, 'OK b64 bytes', bytes.length)
+    logContentAssetRuntime('IMAGE_PAYLOAD', 'IMAGE_GENERATED', { byteLength: bytes.length })
     return bytes
   }
   const url = payload.data?.[0]?.url
@@ -274,23 +275,24 @@ async function parseOpenAiImageResponse(config: OpenAiImageConfig, response: Res
     let imageResponse: Response
     try {
       imageResponse = await openAiFetch(url, { signal: AbortSignal.timeout(30_000) })
-    } catch (error) {
-      console.error('[ca-ai] image', config.model, 'URL FETCH ERROR', (error as Error)?.message)
+    } catch {
+      logContentAssetRuntime('IMAGE_URL_TRANSPORT', 'UNKNOWN_IMAGE_URL_TRANSPORT')
       throw new Error('OPENAI_IMAGE_CALL_FAILED')
     }
     if (!imageResponse.ok) {
-      console.error('[ca-ai] image', config.model, 'url HTTP', imageResponse.status)
+      await imageResponse.body?.cancel().catch(() => undefined)
+      logContentAssetRuntime('IMAGE_URL_HTTP', 'IMAGE_URL_HTTP_ERROR', { status: imageResponse.status })
       throw new Error('OPENAI_IMAGE_CALL_FAILED')
     }
     const bytes = new Uint8Array(await imageResponse.arrayBuffer())
     if (!isPng(bytes)) {
-      console.error('[ca-ai] image', config.model, 'url payload is not PNG')
+      logContentAssetRuntime('IMAGE_PAYLOAD', 'INVALID_IMAGE_BYTES', { byteLength: bytes.length })
       throw new Error('OPENAI_IMAGE_CALL_FAILED')
     }
-    console.error('[ca-ai] image', config.model, 'OK url')
+    logContentAssetRuntime('IMAGE_PAYLOAD', 'IMAGE_GENERATED', { byteLength: bytes.length })
     return bytes
   }
-  console.error('[ca-ai] image', config.model, 'no data in response')
+  logContentAssetRuntime('IMAGE_RESPONSE_PARSE', 'EMPTY_IMAGE_RESPONSE')
   throw new Error('OPENAI_IMAGE_CALL_FAILED')
 }
 
@@ -511,13 +513,13 @@ export function createContentAssetImageGenerationPort(
         for (const angle of input.angles ?? []) {
           try {
             extra.push({ angleKey: angle.key, bytes: await requestOpenAiImageEditPng(imageConfig, angle.prompt, input.references) })
-          } catch (error) {
-            console.error('[ca-ai] image angle', angle.key, 'SKIPPED', (error as Error)?.message)
+          } catch {
+            logContentAssetRuntime('IMAGE_ANGLE', 'UNKNOWN_IMAGE_ANGLE')
           }
         }
         return { status: 'SUCCEEDED', output: { bytes, extra } }
-      } catch (error) {
-        console.error('[ca-ai] image', imageConfig.model, 'FAILED', (error as Error)?.message)
+      } catch {
+        logContentAssetRuntime('IMAGE_SUBMIT', 'UNKNOWN_IMAGE_SUBMIT')
         // A failed live call must fail the stage, never substitute a reference image or a blank
         // placeholder. AivoInternalTerminalError is rethrown as-is by the adapter (not folded into
         // the ambiguous "submission unknown" recovery path), so the job fails closed with a
@@ -651,13 +653,19 @@ export function createContentAssetRegionalCopyPort(
     identity: base.identity,
     submit: async (input) => {
       try { return await base.submit(input) }
-      catch (e) { console.error('[ca-copy] submit ERROR', (e as Error)?.message); throw e }
+      catch (error) {
+        logContentAssetRuntime('COPY_SUBMIT', 'UNKNOWN_COPY_SUBMIT')
+        throw error
+      }
     },
     recover: (input) => base.recover(input),
     poll: (input) => base.poll(input),
     persist: async (input) => {
       try { return await base.persist(input) }
-      catch (e) { console.error('[ca-copy] persist ERROR', (e as Error)?.message, (e as Error)?.stack?.slice(0, 400)); throw e }
+      catch (error) {
+        logContentAssetRuntime('COPY_PERSIST', 'UNKNOWN_COPY_PERSIST')
+        throw error
+      }
     },
   }
 }
@@ -743,15 +751,69 @@ function createLiveRegionalCopyModelPort(textConfig: OpenAiTextConfig): Regional
     async generate(request) {
       try {
         // No success-path log here: the generated copy is model output, and nothing in this
-        // codebase should be writing model output to logs by default. On failure, log the failure
-        // itself (error message/stack) — never the payload, which does not exist on this path anyway.
+        // codebase should be writing model output to logs by default. Failures emit only a fixed
+        // stage code; provider/adapter messages and stacks can contain payload or transport detail.
         return await port.generate(request)
       } catch (error) {
-        console.error('[ca-copy] generate ERROR', request.locale, (error as Error)?.message, (error as Error)?.stack?.slice(0, 300))
+        logContentAssetRuntime('COPY_GENERATE', 'UNKNOWN_COPY_GENERATE')
         throw error
       }
     },
   }
+}
+
+type ContentAssetRuntimeTelemetryMetrics = Readonly<{
+  status?: number
+  byteLength?: number
+}>
+
+type ContentAssetRuntimeTelemetryStage =
+  | 'CHAT_TRANSPORT'
+  | 'CHAT_HTTP'
+  | 'CHAT_RESPONSE_PARSE'
+  | 'CHAT_CONTENT'
+  | 'CHAT_JSON_PARSE'
+  | 'IMAGE_INPUT'
+  | 'IMAGE_TRANSPORT'
+  | 'IMAGE_HTTP'
+  | 'IMAGE_RESPONSE_PARSE'
+  | 'IMAGE_PAYLOAD'
+  | 'IMAGE_URL_TRANSPORT'
+  | 'IMAGE_URL_HTTP'
+  | 'IMAGE_ANGLE'
+  | 'IMAGE_SUBMIT'
+  | 'COPY_SUBMIT'
+  | 'COPY_PERSIST'
+  | 'COPY_GENERATE'
+
+type ContentAssetRuntimeTelemetryReason =
+  | 'UNKNOWN_CHAT_TRANSPORT'
+  | 'CHAT_HTTP_ERROR'
+  | 'INVALID_CHAT_RESPONSE'
+  | 'EMPTY_CHAT_CONTENT'
+  | 'INVALID_CHAT_CONTENT'
+  | 'MISSING_IMAGE_REFERENCES'
+  | 'UNSUPPORTED_IMAGE_REFERENCE_TYPE'
+  | 'UNKNOWN_IMAGE_TRANSPORT'
+  | 'IMAGE_HTTP_ERROR'
+  | 'INVALID_IMAGE_RESPONSE'
+  | 'INVALID_IMAGE_BYTES'
+  | 'IMAGE_GENERATED'
+  | 'UNKNOWN_IMAGE_URL_TRANSPORT'
+  | 'IMAGE_URL_HTTP_ERROR'
+  | 'EMPTY_IMAGE_RESPONSE'
+  | 'UNKNOWN_IMAGE_ANGLE'
+  | 'UNKNOWN_IMAGE_SUBMIT'
+  | 'UNKNOWN_COPY_SUBMIT'
+  | 'UNKNOWN_COPY_PERSIST'
+  | 'UNKNOWN_COPY_GENERATE'
+
+function logContentAssetRuntime(
+  stage: ContentAssetRuntimeTelemetryStage,
+  reason: ContentAssetRuntimeTelemetryReason,
+  metrics: ContentAssetRuntimeTelemetryMetrics = {},
+): void {
+  console.error(JSON.stringify({ event: 'content_asset_runtime', stage, reason, ...metrics }))
 }
 
 /**

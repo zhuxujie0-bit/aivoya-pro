@@ -33,8 +33,17 @@ const inputFingerprint = 'b'.repeat(64)
 const parseJobId = 'abababab-abab-4bab-8bab-abababababab'
 const evidenceAssetSha256 = '1'.repeat(64)
 
-function config(aivoProvider: 'mock' | 'live' = 'live'): NodeConfig {
+function config(
+  aivoProvider: 'mock' | 'live' = 'live',
+  overrides: Readonly<{
+    nodeEnv?: 'development' | 'test' | 'production'
+    appEnv?: 'development' | 'test' | 'production'
+    aivoBaseUrl?: string
+  }> = {},
+): NodeConfig {
   return {
+    nodeEnv: overrides.nodeEnv ?? 'test',
+    appEnv: overrides.appEnv ?? 'test',
     reliability: {
       outboxBatchSize: 10,
       outboxLeaseMs: 30_000,
@@ -53,7 +62,7 @@ function config(aivoProvider: 'mock' | 'live' = 'live'): NodeConfig {
     },
     aivoMedia: {
       provider: aivoProvider,
-      baseUrl: 'https://aivo.example.com',
+      baseUrl: overrides.aivoBaseUrl ?? 'https://aivo.example.com',
       serviceToken: 'test-aivo-token',
       publicInputHosts: ['media.example.com'],
       publicOutputHosts: ['videos.example.com'],
@@ -154,8 +163,9 @@ type Tx = ReturnType<typeof tx>
 function subject(
   headObject = vi.fn(async () => ({ ContentType: 'image/jpeg', ContentLength: 3 })),
   aivoProvider: 'mock' | 'live' = 'live',
+  configOverrides: Parameters<typeof config>[1] = {},
 ) {
-  const workflow = new ProductionContentAssetWorkflow(config(aivoProvider))
+  const workflow = new ProductionContentAssetWorkflow(config(aivoProvider, configOverrides))
   const createOrReplay = vi.fn(async (_tx: unknown, input: {
     sourceUploadIds: readonly string[]
     evidenceAssets?: readonly { assetSha256: string }[]
@@ -786,6 +796,39 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
       signal: new AbortController().signal,
     })).rejects.toMatchObject({ code: 'FACTORY_TOUR_PROVIDER_NOT_CONFIGURED', status: 503 })
     expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('allows an HTTP loopback Aivo endpoint only outside production', async () => {
+    const development = subject(undefined, 'live', {
+      nodeEnv: 'development',
+      appEnv: 'development',
+      aivoBaseUrl: 'http://127.0.0.1:3101',
+    })
+
+    await expect(development.workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      sourceFileIds: [imageFileId, secondImageFileId],
+      generationType: 'FACTORY_TOUR',
+    }, {
+      idempotencyKey: 'factory-tour-loopback-development',
+      signal: new AbortController().signal,
+    })).resolves.toMatchObject({ replayed: false })
+    expect(development.enqueue).toHaveBeenCalledOnce()
+
+    const production = subject(undefined, 'live', {
+      nodeEnv: 'production',
+      appEnv: 'production',
+      aivoBaseUrl: 'http://127.0.0.1:3101',
+    })
+    await expect(production.workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      sourceFileIds: [imageFileId, secondImageFileId],
+      generationType: 'FACTORY_TOUR',
+    }, {
+      idempotencyKey: 'factory-tour-loopback-production',
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: 'FACTORY_TOUR_PROVIDER_NOT_CONFIGURED', status: 503 })
+    expect(production.enqueue).not.toHaveBeenCalled()
   })
 
   it('still requires at least one grounded KnowledgeVersion for FACTORY_TOUR', async () => {

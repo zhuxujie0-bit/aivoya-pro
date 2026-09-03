@@ -156,8 +156,13 @@ export const restoreAssetRequestSchema = z.object({
 }).strict()
 
 export const signedDownloadResponseSchema = z.object({
-  url: z.string().url(),
+  url: z.string().url().refine((value) => ['http:', 'https:'].includes(new URL(value).protocol)),
   expiresAt: dateTimeSchema,
+}).strict()
+
+/** GET /assets/:id/download?disposition=…：`inline`（默认）供浏览器内预览用，`attachment` 供显式下载按钮强制另存为。 */
+export const assetDownloadQuerySchema = z.object({
+  disposition: z.enum(['inline', 'attachment']).optional(),
 }).strict()
 
 export const generateTextRequestSchema = z.object({

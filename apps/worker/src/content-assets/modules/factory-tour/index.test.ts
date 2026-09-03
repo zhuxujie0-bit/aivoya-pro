@@ -78,7 +78,7 @@ describe('Aivo FACTORY_TOUR module', () => {
     expect(signSource).toHaveBeenCalledTimes(2)
     expect(aivo.submit).toHaveBeenCalledTimes(1)
     expect(input.persistProviderOperation).toHaveBeenCalledTimes(1)
-    expect(aivo.poll).toHaveBeenCalledWith({ operationId: 'aivo-operation-1', signal })
+    expect(aivo.poll).toHaveBeenCalledWith({ workspaceId: tenantId, operationId: 'aivo-operation-1', signal })
     expect(output).toMatchObject({
       mimeType: 'video/mp4',
       filename: 'factory-tour-aivo.mp4',
@@ -96,6 +96,7 @@ describe('Aivo FACTORY_TOUR module', () => {
       media: { durationMs: 8_040, width: 160, height: 90, codec: 'h264' },
     })
     expect(aivo.submit).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceId: tenantId,
       imageUrls: [
         'https://media.example.com/products/front.png?signed=1',
         'https://media.example.com/products/line.jpg?signed=1',
@@ -134,7 +135,9 @@ describe('Aivo FACTORY_TOUR module', () => {
     }))
 
     expect(recoveredProvider.submit).not.toHaveBeenCalled()
-    expect(recoveredProvider.poll).toHaveBeenCalledWith({ operationId: 'aivo-operation-1', signal })
+    expect(recoveredProvider.poll).toHaveBeenCalledWith({
+      workspaceId: tenantId, operationId: 'aivo-operation-1', signal,
+    })
     expect(output.provenance?.operationId).toBe('aivo-operation-1')
     expect(signSource).toHaveBeenCalledTimes(2)
   })

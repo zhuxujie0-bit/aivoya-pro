@@ -301,8 +301,11 @@ describe('generateDigitalHumanLiveVideo', () => {
   })
 
   it('stops after a durable-record failure and exposes the submitted video_id', async () => {
+    const sensitiveKey = 'sk-test-SHOULD-NOT-LEAK'
+    const sensitiveMessage = `${sensitiveKey} 假正文 database://user:password@host/db?token=secret`
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
     const harness = dependencies(['completed'])
-    harness.recordSubmitted.mockRejectedValueOnce(new Error('database detail must be redacted'))
+    harness.recordSubmitted.mockRejectedValueOnce(new Error(sensitiveMessage))
 
     let thrown: unknown
     try {
@@ -317,9 +320,18 @@ describe('generateDigitalHumanLiveVideo', () => {
         requestId: 'request-one', videoId,
       },
     })
-    expect(String(thrown)).not.toContain('database detail')
+    const logged = stdout.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(logged).toContain('"stage":"recovery_record"')
+    expect(logged).toContain('"reason":"UNKNOWN_RECOVERY_RECORD"')
+    expect(logged).toMatch(/"videoIdSha256":"[a-f0-9]{12}"/u)
+    expect(logged).not.toContain(sensitiveKey)
+    expect(logged).not.toContain('假正文')
+    expect(logged).not.toContain('password')
+    expect(logged).not.toContain('?token=secret')
+    expect(logged).not.toContain(videoId)
     expect(harness.submitVideo).toHaveBeenCalledOnce()
     expect(harness.getVideoStatus).not.toHaveBeenCalled()
+    stdout.mockRestore()
   })
 
   it('stops at the poll limit with a reusable video_id instead of resubmitting', async () => {

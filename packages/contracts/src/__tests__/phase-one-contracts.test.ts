@@ -316,5 +316,6 @@ describe('phase one public contracts', () => {
       expiresAt: NOW,
     })).toEqual({ url: 'https://storage.example/download?signature=opaque', expiresAt: NOW })
     expect(() => signedDownloadResponseSchema.parse({ url: 'not-a-url', expiresAt: NOW })).toThrow()
+    expect(() => signedDownloadResponseSchema.parse({ url: 'javascript:alert(1)', expiresAt: NOW })).toThrow()
   })
 })

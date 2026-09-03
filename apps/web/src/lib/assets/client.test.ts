@@ -63,6 +63,20 @@ describe('canonical content asset library client', () => {
     expect((init as RequestInit).credentials).toBe('include')
   })
 
+  it('回归：显式传 disposition 时才拼接查询参数，省略时保持旧路径（服务端按 attachment 默认处理）', async () => {
+    const fetchImpl = vi.fn(async () => json({ url: 'https://storage.test/signed', expiresAt: now }))
+    const client = createAssetClient({ apiBaseUrl, fetchImpl })
+
+    await client.getAssetDownload(assetId, undefined, 'inline')
+    expect(String(fetchImpl.mock.calls[0]![0])).toBe(`${apiBaseUrl}/assets/${assetId}/download?disposition=inline`)
+
+    await client.getAssetDownload(assetId, undefined, 'attachment')
+    expect(String(fetchImpl.mock.calls[1]![0])).toBe(`${apiBaseUrl}/assets/${assetId}/download?disposition=attachment`)
+
+    await client.getAssetDownload(assetId)
+    expect(String(fetchImpl.mock.calls[2]![0])).toBe(`${apiBaseUrl}/assets/${assetId}/download`)
+  })
+
   it('archives an asset with an idempotency key and its current version, and surfaces a version conflict', async () => {
     const requests: Array<{ url: string; init: RequestInit }> = []
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {

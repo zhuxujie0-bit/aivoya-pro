@@ -52,6 +52,7 @@ export interface ContentAssetJob {
   readonly progress: number
   readonly statusMessage: string
   readonly errorCode: string | null
+  readonly contentAssetId: string | null
   readonly checkpoints: readonly Readonly<{
     step: ContentAssetCheckpointStep
     status: ContentAssetCheckpointStatus
@@ -423,6 +424,9 @@ function parseContentAssetJob(value: unknown): ContentAssetJob {
     progress: boundedProgress(record.progress),
     statusMessage: requiredString(record.statusMessage),
     errorCode: record.errorCode === null ? null : requiredString(record.errorCode),
+    contentAssetId: record.contentAssetId === null || record.contentAssetId === undefined
+      ? null
+      : requiredString(record.contentAssetId),
     checkpoints: parseCheckpoints(record.checkpoints),
     artifacts: record.artifacts.map(parseArtifact),
     posterArtifacts: Array.isArray(record.posterArtifacts)

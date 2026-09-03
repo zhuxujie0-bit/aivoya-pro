@@ -2,6 +2,7 @@ export type AivoStoryboardAspectRatio = '16:9' | '9:16'
 export type AivoStoryboardDuration = 4 | 6 | 8
 
 export type AivoStoryboardSubmission = Readonly<{
+  workspaceId: string
   prompt: string
   imageUrls: readonly string[]
   aspectRatio: AivoStoryboardAspectRatio
@@ -24,7 +25,11 @@ export type AivoStoryboardResult = Readonly<{
 
 export interface AivoStoryboardVideoProvider {
   submit(input: AivoStoryboardSubmission): Promise<Readonly<{ operationId: string }>>
-  poll(input: Readonly<{ operationId: string; signal: AbortSignal }>): Promise<AivoStoryboardResult>
+  poll(input: Readonly<{
+    workspaceId: string
+    operationId: string
+    signal: AbortSignal
+  }>): Promise<AivoStoryboardResult>
   download(input: Readonly<{ outputUrl: string; signal: AbortSignal }>): Promise<Readonly<{
     bytes: Uint8Array
     mimeType: 'video/mp4'
@@ -111,6 +116,7 @@ export function createAivoStoryboardVideoProvider(
             authorization: `Bearer ${configured.serviceToken}`,
             'content-type': 'application/json',
             'idempotency-key': input.idempotencyKey,
+            'x-aivo-workspace': input.workspaceId,
           },
           body: JSON.stringify({
             operation: 'storyboard',
@@ -138,9 +144,10 @@ export function createAivoStoryboardVideoProvider(
       return { operationId }
     },
 
-    async poll({ operationId, signal }) {
+    async poll({ workspaceId, operationId, signal }) {
       const configured = configuredClient(options, fetchImpl)
-      if (!operationId.trim() || operationId.length > 512) {
+      if (!WORKSPACE_ID.test(workspaceId)
+        || !operationId.trim() || operationId.length > 512) {
         throw new AivoStoryboardVideoProviderError('AIVO_FACTORY_TOUR_POLL_FAILED', false)
       }
       for (let attempt = 0; attempt < options.maxPollAttempts; attempt += 1) {
@@ -151,7 +158,10 @@ export function createAivoStoryboardVideoProvider(
             `${configured.baseUrl}/api/v1/media/jobs/${encodeURIComponent(operationId)}`,
             {
               method: 'GET',
-              headers: { authorization: `Bearer ${configured.serviceToken}` },
+              headers: {
+                authorization: `Bearer ${configured.serviceToken}`,
+                'x-aivo-workspace': workspaceId,
+              },
               signal,
             },
           )
@@ -302,7 +312,8 @@ function configuredClient(options: AivoStoryboardVideoProviderOptions, fetchImpl
 }
 
 function validateSubmission(input: AivoStoryboardSubmission, inputHosts: readonly string[]): void {
-  if (!input.prompt.trim() || input.prompt.length > 4_000
+  if (!WORKSPACE_ID.test(input.workspaceId)
+    || !input.prompt.trim() || input.prompt.length > 4_000
     || input.imageUrls.length < 2 || input.imageUrls.length > 8
     || (input.aspectRatio !== '16:9' && input.aspectRatio !== '9:16')
     || ![4, 6, 8].includes(input.duration)
@@ -349,10 +360,11 @@ Promise<AivoStoryboardVideoProviderError> {
   const payload = await safeJson(response)
   const providerCode = stringField(payload.code)
   if (response.status === 401 || response.status === 403 || providerCode === 'AIVO_API_KEY_INVALID'
-    || providerCode === 'AIVO_API_SCOPE_DENIED') {
+    || providerCode === 'AIVO_API_SCOPE_DENIED' || providerCode === 'AIVO_SERVICE_AUTH_INVALID') {
     return new AivoStoryboardVideoProviderError('AIVO_FACTORY_TOUR_AUTH_INVALID', false)
   }
-  if (response.status === 409 || providerCode === 'AIVO_IDEMPOTENCY_CONFLICT') {
+  if (response.status === 409 || providerCode === 'AIVO_IDEMPOTENCY_CONFLICT'
+    || providerCode === 'IDEMPOTENCY_CONFLICT') {
     return new AivoStoryboardVideoProviderError('AIVO_FACTORY_TOUR_IDEMPOTENCY_CONFLICT', false)
   }
   return new AivoStoryboardVideoProviderError(
@@ -447,6 +459,8 @@ function recordField(value: unknown): Record<string, unknown> {
 function stringField(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
+
+const WORKSPACE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/u
 
 async function defaultResolveDns(hostname: string): Promise<readonly AivoResolvedAddress[]> {
   const addresses = await dnsLookup(hostname, { all: true, verbatim: true })

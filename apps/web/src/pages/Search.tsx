@@ -1,9 +1,24 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { History, Plus, Radar } from 'lucide-react'
+import { History, Plus, Radar, Trash2 } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import { EmptyState, PageHeader, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import {
+  clearSearchHistory as clearStoredSearchHistory,
+  formatRelativeTime,
+  getSearchHistory,
+  recordSearch,
+  type SearchHistoryEntry,
+} from '@/lib/search-history'
 import { DEFAULT_QUERY, buildStrategy, buildTask3SearchInput, type SearchStrategy } from '@/components/pages/search/data'
 import { SearchHero } from '@/components/pages/search/SearchHero'
 import { StrategyCard } from '@/components/pages/search/StrategyCard'
@@ -36,10 +51,10 @@ export function autoSavedSearchResultIds(rawResults: readonly unknown[], rows: r
   }).map((row) => row.id))
 }
 type Task3SearchState =
-  | { status: 'idle'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string }
-  | { status: 'running'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string }
-  | { status: 'done'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string }
-  | { status: 'error'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message: string; jobId?: string }
+  | { status: 'idle'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; searchedCountry?: string }
+  | { status: 'running'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; searchedCountry?: string }
+  | { status: 'done'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; searchedCountry?: string }
+  | { status: 'error'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message: string; jobId?: string; searchedCountry?: string }
 
 /** 客户搜索（search.md：自然语言 → 策略 → 进度 → 可解释结果 → 详情抽屉） */
 export default function Search() {
@@ -51,6 +66,7 @@ export default function Search() {
   const [isGenerating, setIsGenerating] = useState(false)
   const [task3Search, setTask3Search] = useState<Task3SearchState>({ status: 'idle', results: [], savedIds: new Set() })
   const [task3SavingIds, setTask3SavingIds] = useState<ReadonlySet<string>>(new Set())
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>(() => getSearchHistory())
   const inputRef = useRef<HTMLInputElement>(null)
   const task3RunRef = useRef(0)
   const task3ApiConfig = useMemo(() => ({
@@ -75,9 +91,9 @@ export default function Search() {
   }, [task3ApiConfig])
 
   const results = useMemo(() => {
-    if (task3Primary) return task3DisplayResultsToCustomers(task3Search.results)
+    if (task3Primary) return task3DisplayResultsToCustomers(task3Search.results, task3Search.searchedCountry)
     return []
-  }, [task3Primary, task3Search.results])
+  }, [task3Primary, task3Search.results, task3Search.searchedCountry])
 
   const resultProfiles = useMemo(
     () => {
@@ -115,6 +131,28 @@ export default function Search() {
     }, 120)
   }
 
+  // Re-run a past search: drop it back into the input and rebuild the strategy locally.
+  // Stops at the strategy screen (free) so the user still opts into the paid real search.
+  const applyHistory = (pastQuery: string) => {
+    const clean = pastQuery.trim()
+    if (!clean || isGenerating) return
+    setQuery(clean)
+    setIsGenerating(true)
+    task3RunRef.current += 1
+    setTask3Search((current) => ({ ...current, status: 'idle', results: [], message: undefined }))
+    window.setTimeout(() => {
+      setStrategy(buildStrategy(clean))
+      setCampaignDraftBuyerIds(new Set())
+      setPhase('strategy')
+      setIsGenerating(false)
+    }, 120)
+  }
+
+  const clearHistory = () => {
+    setSearchHistory(clearStoredSearchHistory())
+    toast.info('已清空搜索记录')
+  }
+
   const startSearch = () => {
     if (task3Search.status === 'running') return
     setPhase('searching')
@@ -150,9 +188,10 @@ export default function Search() {
     const runId = task3RunRef.current + 1
     task3RunRef.current = runId
     setTask3Search((current) => ({ ...current, status: 'running', message: '正在查找真实买家 → 核验公司资料 → 去重评分（联系人可在客户详情中补全）' }))
+    const searchInput = buildTask3SearchInput(cleanQuery)
     try {
       const result = await createSearchLeadJob({
-        ...buildTask3SearchInput(cleanQuery),
+        ...searchInput,
       }, task3ApiConfig)
       if (!result.ok) {
         throw new Error(result.error?.message || '真实数据搜索未完成')
@@ -170,8 +209,10 @@ export default function Search() {
         results: rows,
         savedIds: new Set([...current.savedIds, ...autoSavedIds]),
         jobId: job.id,
+        searchedCountry: searchInput.country,
         message: `${rows.length} 条结果 · ${job.cacheState === 'search_cache_hit' ? '命中缓存，未重复消耗外部调用' : '已完成数据检索与去重'}`,
       }))
+      setSearchHistory(recordSearch({ query: cleanQuery, count: rows.length }))
       if (options.makePrimary && rows.length > 0) {
         setStrategy(task3DisplayResultsToSearchStrategy({ query: cleanQuery, results: rows }))
         setCampaignDraftBuyerIds(new Set())
@@ -251,14 +292,46 @@ export default function Search() {
         description="猎影 Agent 调度买家信号、企业核验、联系人补全与触达建议 · 累计发现 12,847 家"
         actions={
           <>
-            <Button
-              variant="outline"
-              className="border-sand-300 text-sand-700 hover:bg-sand-100"
-              onClick={() => toast.info('历史搜索', { description: '共 28 次搜索记录，最近：德国座椅系统 Q1（3 天前）' })}
-            >
-              <History size={15} />
-              历史搜索（28）
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" className="border-sand-300 text-sand-700 hover:bg-sand-100">
+                  <History size={15} />
+                  历史搜索（{searchHistory.length}）
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-80">
+                <DropdownMenuLabel>历史搜索</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {searchHistory.length === 0 ? (
+                  <div className="px-2 py-6 text-center text-sm text-sand-500">
+                    暂无搜索记录，完成一次搜索后会出现在这里。
+                  </div>
+                ) : (
+                  <>
+                    {searchHistory.map((entry) => (
+                      <DropdownMenuItem
+                        key={entry.query}
+                        className="flex cursor-pointer flex-col items-start gap-0.5"
+                        onClick={() => applyHistory(entry.query)}
+                      >
+                        <span className="w-full truncate font-medium text-sand-800">{entry.query}</span>
+                        <span className="text-xs text-sand-500">
+                          {entry.count} 条结果 · {formatRelativeTime(entry.at)}
+                        </span>
+                      </DropdownMenuItem>
+                    ))}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      className="cursor-pointer text-danger focus:text-danger"
+                      onClick={clearHistory}
+                    >
+                      <Trash2 size={14} />
+                      清空搜索记录
+                    </DropdownMenuItem>
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button className="bg-pine-800 text-white hover:bg-pine-700" onClick={newSearch}>
               <Plus size={15} />
               新建搜索

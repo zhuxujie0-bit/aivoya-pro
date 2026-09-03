@@ -860,11 +860,12 @@ function assertFactoryTourProviderConfigured(config: NodeConfig): void {
   const publicStorageEndpoint = config.storage.publicEndpoint
   const baseUrl = aivo?.baseUrl
   const serviceToken = aivo?.serviceToken
+  const allowLoopbackHttp = config.nodeEnv !== 'production' && config.appEnv !== 'production'
   const hasSafePublicStorageEndpoint = typeof publicStorageEndpoint === 'string'
     && isHttpsUrl(publicStorageEndpoint)
   const configured = aivo?.provider === 'live'
     && typeof baseUrl === 'string'
-    && isHttpsUrl(baseUrl)
+    && (isHttpsUrl(baseUrl) || (allowLoopbackHttp && isLoopbackHttpUrl(baseUrl)))
     && typeof serviceToken === 'string'
     && !isPlaceholderSecret(serviceToken)
     && aivo.publicInputHosts.length > 0
@@ -878,6 +879,16 @@ function assertFactoryTourProviderConfigured(config: NodeConfig): void {
 function isHttpsUrl(value: string): boolean {
   try {
     return new URL(value).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function isLoopbackHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:'
+      && (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]')
   } catch {
     return false
   }

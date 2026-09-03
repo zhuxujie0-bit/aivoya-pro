@@ -81,6 +81,26 @@ export type GroundedDigitalHumanSentence = DigitalHumanScriptSentenceCandidate &
   supportingSpanSha256: string
 }>
 
+type InvalidScriptReason =
+  | 'candidate-count'
+  | 'text-span-mismatch'
+  | 'span-not-in-knowledge'
+  | 'sentence-shape'
+  | 'quantitative-context'
+  | 'duplicate-span'
+  | 'word-count'
+  | 'banned-or-non-latin'
+
+type InvalidScriptDetail = Readonly<{
+  count?: number
+  text?: string
+  supportingSpan?: string
+  known?: boolean
+  spanWords?: number
+  endings?: number
+  words?: number
+}>
+
 export async function generateGroundedDigitalHumanScript(input: Readonly<{
   tenantId: string
   requestId: string
@@ -105,7 +125,7 @@ export async function generateGroundedDigitalHumanScript(input: Readonly<{
     { tenantId: input.tenantId, requestId: input.requestId, signal: input.signal },
   )
   const validated = validateGroundedDigitalHumanScript(
-    completion.value.sentences,
+    trimToWordBudget(completion.value.sentences),
     input.knowledge,
   )
   return {
@@ -121,12 +141,35 @@ export async function generateGroundedDigitalHumanScript(input: Readonly<{
   }
 }
 
+const SCRIPT_MAX_WORDS = 160
+
+/**
+ * Models count "words" loosely (numbers, hyphenated tokens, punctuation) and routinely land a
+ * few words over the spoken budget even when every sentence is individually valid. Sentences are
+ * independent grounded facts, so dropping trailing whole sentences is a deterministic, meaning-
+ * preserving way to fit the budget instead of failing the whole script. Never trims below the
+ * minimum sentence count — that case still fails closed in validation.
+ */
+export function trimToWordBudget(
+  candidates: readonly DigitalHumanScriptSentenceCandidate[],
+): readonly DigitalHumanScriptSentenceCandidate[] {
+  const kept: DigitalHumanScriptSentenceCandidate[] = []
+  let words = 0
+  for (const candidate of candidates) {
+    const count = (candidate.text.match(/[A-Za-z]+(?:[-'’][A-Za-z]+)*/gu) ?? []).length
+    if (words + count > SCRIPT_MAX_WORDS && kept.length >= 6) break
+    kept.push(candidate)
+    words += count
+  }
+  return kept
+}
+
 export function validateGroundedDigitalHumanScript(
   candidates: readonly DigitalHumanScriptSentenceCandidate[],
   knowledge: readonly DigitalHumanKnowledgePoint[],
 ): Pick<GroundedDigitalHumanScript,
   'text' | 'wordCount' | 'scriptSha256' | 'knowledgeVersionIds' | 'sentences'> {
-  if (candidates.length < 6 || candidates.length > 32) invalidScript()
+  if (candidates.length < 6 || candidates.length > 32) invalidScript('candidate-count', { count: candidates.length })
   const availableById = new Map(knowledge.map((point) => [point.versionId, point]))
   const usedSpanHashes = new Set<string>()
   const sentences = candidates.map((candidate): GroundedDigitalHumanSentence => {
@@ -135,19 +178,21 @@ export function validateGroundedDigitalHumanScript(
     if (!text || text !== supportingSpan
       || candidate.knowledgeVersionIds.length !== 1
       || new Set(candidate.knowledgeVersionIds).size !== 1) {
-      invalidScript()
+      invalidScript('text-span-mismatch', { text, supportingSpan })
     }
     const knowledgeVersionId = candidate.knowledgeVersionIds[0]!
     const source = availableById.get(knowledgeVersionId)
-    if (!source || !containsNormalizedSpan(source.body, supportingSpan)) invalidScript()
+    if (!source || !containsNormalizedSpan(source.body, supportingSpan)) {
+      invalidScript('span-not-in-knowledge', { supportingSpan, known: Boolean(source) })
+    }
     const spanWords = supportingSpan.match(/[A-Za-z]+(?:[-'’][A-Za-z]+)*/gu) ?? []
     const sentenceEndings = text.match(/[!?]|\.(?=(?:["'’])?(?:\s|$))/gu) ?? []
     if (spanWords.length < 6 || sentenceEndings.length !== 1 || !/[.!?]["'’]?$/u.test(text)) {
-      invalidScript()
+      invalidScript('sentence-shape', { text, spanWords: spanWords.length, endings: sentenceEndings.length })
     }
     assertQuantitativeContextIsUnchanged(text, supportingSpan)
     const supportingSpanSha256 = createHash('sha256').update(supportingSpan).digest('hex')
-    if (usedSpanHashes.has(supportingSpanSha256)) invalidScript()
+    if (usedSpanHashes.has(supportingSpanSha256)) invalidScript('duplicate-span', { supportingSpan })
     usedSpanHashes.add(supportingSpanSha256)
     return {
       text,
@@ -158,10 +203,10 @@ export function validateGroundedDigitalHumanScript(
   })
   const text = sentences.map((sentence) => sentence.text).join(' ')
   const words = text.match(/[A-Za-z]+(?:[-'’][A-Za-z]+)*/gu) ?? []
-  if (words.length < 120 || words.length > 160) invalidScript()
+  if (words.length < 120 || words.length > 160) invalidScript('word-count', { words: words.length })
   if (/\b(?:guarantee(?:d|s|ing)?|certif(?:ied|y|ies|ication|ications)|best|leading)\b/iu.test(text)
     || [...text.matchAll(/\p{L}/gu)].some(([letter]) => !/[A-Za-z]/u.test(letter))) {
-    invalidScript()
+    invalidScript('banned-or-non-latin', { text })
   }
 
   const knowledgeVersionIds = [...new Set(
@@ -224,12 +269,40 @@ function containsNormalizedSpan(body: string, span: string): boolean {
 function assertQuantitativeContextIsUnchanged(text: string, supportingSpan: string): void {
   const claims = text.match(/\b\d+(?:[.,]\d+)*(?:\s*[A-Za-z%][A-Za-z0-9%/.-]*)?/gu) ?? []
   for (const claim of claims) {
-    if (!supportingSpan.includes(claim)) invalidScript()
+    if (!supportingSpan.includes(claim)) invalidScript('quantitative-context', { text, supportingSpan })
   }
 }
 
-function invalidScript(): never {
+function invalidScript(reason: InvalidScriptReason, detail: InvalidScriptDetail = {}): never {
+  // Only fixed codes, counts, and irreversible 12-character hashes are emitted. Model text and
+  // Knowledge spans must never cross the telemetry boundary.
+  process.stdout.write(`${JSON.stringify({
+    event: 'digital_human_script_invalid',
+    reason,
+    ...optionalNumber('count', detail.count),
+    ...sensitiveTextSummary('text', detail.text),
+    ...sensitiveTextSummary('supportingSpan', detail.supportingSpan),
+    ...(detail.known === undefined ? {} : { known: detail.known }),
+    ...optionalNumber('spanWords', detail.spanWords),
+    ...optionalNumber('endings', detail.endings),
+    ...optionalNumber('words', detail.words),
+  })}\n`)
   throw new ContentAssetModuleOutputError('CONTENT_ASSET_OUTPUT_INVALID')
+}
+
+function sensitiveTextSummary(
+  label: 'text' | 'supportingSpan',
+  value: string | undefined,
+): Record<string, string | number> {
+  if (value === undefined) return {}
+  return {
+    [`${label}Length`]: value.length,
+    [`${label}Sha256`]: createHash('sha256').update(value).digest('hex').slice(0, 12),
+  }
+}
+
+function optionalNumber(label: string, value: number | undefined): Record<string, number> {
+  return value === undefined ? {} : { [label]: value }
 }
 
 function hashJson(value: unknown): string {
