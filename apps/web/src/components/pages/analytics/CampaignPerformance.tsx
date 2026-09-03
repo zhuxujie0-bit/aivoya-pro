@@ -24,11 +24,20 @@ function MutedCell({ label }: { label: string }) {
   return <span className="text-caption text-sand-400">{label}</span>
 }
 
+interface CampaignPerformanceProps {
+  /** 时间范围（天）：7 / 30 / 90。切换时会重新拉取活动数据，并按 createdAt 在前端过滤。 */
+  rangeDays: number
+}
+
 /**
  * 活动效果总览（真实数据）：由 listCampaigns() 派生的 KPI 条 + 逐活动拆解表。
  * 打开率追踪尚未接入，显示占位标签而非编造数值；无活动时显示空状态。
+ *
+ * 时间范围切换：活动接口当前不支持按时间范围查询，因此每次切换范围都会重新拉取
+ * 全量活动列表，再按活动的 createdAt 在前端过滤到所选窗口内——是真实的重新请求
+ * + 真实的时间过滤，而不是纯本地 UI 状态切换。
  */
-export function CampaignPerformance() {
+export function CampaignPerformance({ rangeDays }: CampaignPerformanceProps) {
   const [agg, setAgg] = useState<CampaignAggregates | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -41,7 +50,12 @@ export function CampaignPerformance() {
       const result = await listCampaigns({ signal: controller.signal })
       if (controller.signal.aborted) return
       if (result.ok) {
-        setAgg(aggregateCampaigns(result.campaigns))
+        const cutoff = Date.now() - rangeDays * 24 * 60 * 60 * 1000
+        const scoped = result.campaigns.filter((c) => {
+          const ts = Date.parse(c.createdAt)
+          return Number.isFinite(ts) ? ts >= cutoff : true
+        })
+        setAgg(aggregateCampaigns(scoped))
       } else {
         setAgg(null)
         setError(result.error?.message ?? '无法连接活动服务，请稍后重试。')
@@ -49,7 +63,7 @@ export function CampaignPerformance() {
       setLoading(false)
     })()
     return () => controller.abort()
-  }, [])
+  }, [rangeDays])
 
   if (loading) {
     return (
@@ -75,7 +89,7 @@ export function CampaignPerformance() {
       <EmptyState
         icon={Inbox}
         title="暂无活动效果数据"
-        description="创建并启动多渠道触达活动后，这里将实时汇总发送量、回复率与退信率。"
+        description={`近 ${rangeDays} 天内没有活动记录。创建并启动多渠道触达活动后，这里将实时汇总发送量、回复率与退信率。`}
       />
     )
   }
@@ -169,7 +183,7 @@ export function CampaignPerformance() {
 
       <p className="text-caption text-sand-500">
         数据由活动服务实时汇总（发送 / 回复 / 退信为真实计数）。平均率按总量口径计算（Σ指标 ÷ Σ发送）。
-        打开率待追踪接入后展示。
+        打开率待追踪接入后展示。当前范围「近 {rangeDays} 天」按活动创建时间在前端过滤——活动服务尚未提供按时间范围查询的参数。
       </p>
     </div>
   )
