@@ -157,3 +157,33 @@ unset HEYGEN_API_KEY                       # 缺 4 个数字人变量时避免 f
 - 产品名从内容蒸馏（挂到知识提炼层，蒸馏时同产建议名）
 - 生产开通体验租户：生产机跑 `provision-trial-tenants.mts`（步骤在清单文档）
 - `.env.shared` key 轮换（数字人分支明文泄露 + 此前已记录项）
+
+---
+
+## 2026-09-03 上午战役三：设计系统 + 协同批次（08:00–09:20）
+
+### 已合并 PR
+
+| PR | 内容 |
+|---|---|
+| #138 | 「公差场」设计系统移植（旧模板引擎直接复用，字体入库 base64 内嵌，模板版本 tolerance-field/1） |
+| #139 | 协同批次：海报/手册分离、多角度生图、空白页合并、视频预检、缩略图+埋点 |
+
+### 协同模式实录（4 线并行）
+
+Sol×2（弹窗域四件、数字人链路）+ Luna×2（缩略图/埋点、工厂巡礼）+ 主控（多角度架构、空白合并、全部真实验收）。工人绿灯≠可用依然成立：本批主控真实调用又逼出 brochure 契约交叉校验 bug 与 database dist 陈旧两个工人测不出的问题。
+
+### 关键工程事实（避免重复踩坑）
+
+1. **worker 对 workspace 包一律走 dist**：packages/contracts、packages/database 的 src 修改必须 `npm run build` 才对 worker/API 生效；错误栈经 sourcemap 显示 src 路径但行号是编译时刻的旧行号（1340 vs 1344 之差就是这么来的）——判断"代码是否生效"看行号对不对得上当前文件。
+2. **改 worker 代码前确认无 in-flight 任务**：tsx watch 重启会把跑到一半的任务杀成 BullMQ 死区（hash 存在但不在任何调度集合，DB reconciler 因 hash 存在而跳过）。处置：删 BullMQ hash，reconciler 下周期按 heartbeatStale 重新入队；provider-request 幂等保证已付费调用不重复扣费。
+3. providers.test 的 live-mode 套件自代理改造起 fetch 按值捕获导致 mock 失效（12 个既有失败），修法是 lazy 引用，独立小修待办。
+
+### 多角度生图落点
+
+生图阶段 1 主图+≤3 视角（side/detail/context），伴生 artifact `generated-image:<angle>`，topology/manifest/store 钉主图放行伴生；概览页客户实拍优先、AI 视角补足并标注；单视角失败跳过。单图产品实测概览页 3 视角上墙、手册 4 页并为 3 页、页脚产品名来自内容识别（Anker Prime 便携式充电宝）。
+
+### 视频双模块现状
+
+- **工厂巡礼**：env 开关就位（首帧 openai + Ark），预检返回类型化 `FACTORY_TOUR_IMAGES_REQUIRED`（设计要求恰好 2 张图片文件）。有 2 图产品即可端到端验证。
+- **数字人**：配置链全通（HEYGEN key/voice_id 真实抓取/头像/CDN 白名单 resource2.heygen.ai——官方文档确认），任务可入队执行，**最终卡在 LLM 供应**：脚本模型白名单锁 `gpt-5.6-luna`（Aivo 设计），该模型只在 Codex 订阅侧存在，本地回退 DashScope 无此模型 → `LLM_INVALID_RESPONSE`。**待铭哥决策**：a) 放宽白名单换可用模型（改一行+验证脚本质量）b) 走 Aivo 服务间 API（需 Aivo 侧部署+token 双边同步）c) OpenAI API 直连等价模型。
