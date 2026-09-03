@@ -1,0 +1,79 @@
+{
+  "context": {
+    "tenant_id": "11111111-1111-4111-8111-111111111111",
+    "actor_id": "22222222-2222-4222-8222-222222222222",
+    "agent_id": "zhibi",
+    "workflow_run_id": "33333333-3333-4333-8333-333333333333",
+    "skill_run_id": "66666666-6666-4666-8666-666666666666",
+    "product_profile_version": "profile/1",
+    "product_profile_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "idempotency_key": "export-human-cold-0001",
+    "as_of": "2026-09-01T18:00:00+08:00"
+  },
+  "data": {
+    "schema_version": "manufacturing-export-sales-message-input/v1",
+    "trigger_type": "human_request",
+    "trigger_ref": "human-request-1",
+    "trigger_binding": {
+      "kind": "human_request",
+      "request_ref": "human-request-1",
+      "actor_id": "22222222-2222-4222-8222-222222222222"
+    },
+    "intent": "cold",
+    "conversation_state": "COLD",
+    "channel_format": "email",
+    "language": "en",
+    "objective": "Ask for one non-confidential drawing.",
+    "seller_context": {
+      "sector": "manufacturing_export",
+      "product_profile_ref": "product-profile-1",
+      "approved_claim_refs": ["ev-zhibi-export-cert"],
+      "protected_tokens": ["IATF 16949"],
+      "approved_commercial_term_refs": []
+    },
+    "target_context": {
+      "company_id": "company-1",
+      "contact_id": "contact-1",
+      "verified_role": "procurement_manager",
+      "adaptation_evidence": [
+        {
+          "dimension": "formality",
+          "value": "formal",
+          "evidence_layer": "company",
+          "evidence_ref": "ev-zhibi-export-site",
+          "confidence": 0.7
+        }
+      ]
+    },
+    "conversation_context": {
+      "buyer_message": null,
+      "buyer_question_ids": [],
+      "previous_message_refs": [],
+      "previous_message_bodies": [],
+      "followup_value_delta": null,
+      "followup_value_delta_ref": null,
+      "contact_state": "ACTIVE"
+    },
+    "commercial_context": { "terms": [] }
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-zhibi-export-site",
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "source_type": "public_web",
+      "source_id": "company-site-ev-line",
+      "claim": "The buyer added an EV thermal-management product line.",
+      "captured_at": "2026-09-01T10:00:00Z",
+      "confidence": 0.9
+    },
+    {
+      "id": "ev-zhibi-export-cert",
+      "tenant_id": "11111111-1111-4111-8111-111111111111",
+      "source_type": "tenant_document",
+      "source_id": "seller-cert-iatf-16949",
+      "claim": "The seller holds IATF 16949 certification.",
+      "captured_at": "2026-09-01T10:00:00Z",
+      "confidence": 0.98
+    }
+  ]
+}

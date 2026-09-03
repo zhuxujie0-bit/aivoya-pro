@@ -9,6 +9,18 @@ const base = {
   WEB_ORIGIN: 'http://127.0.0.1:3344',
 }
 
+const digitalHumanEnv = {
+  LLM_BASE_URL: 'https://luna.example/v1',
+  LLM_API_KEY: 'luna-worker-secret',
+  LLM_MODEL: 'gpt-5.6-luna',
+  DIGITAL_HUMAN_LLM_PROFILE_VERSION: 'digital-human-script/en-grounded/2',
+  HEYGEN_BASE_URL: 'https://api.heygen.test',
+  HEYGEN_API_KEY: 'heygen-worker-secret',
+  HEYGEN_VOICE_ID: 'voice-01',
+  HEYGEN_AVATAR_IMAGE_URL: 'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-01.png',
+  HEYGEN_CDN_HOST_ALLOWLIST: 'files.heygen.test,cdn.heygen.test',
+} as const
+
 describe('loadNodeConfig', () => {
   it('selects fixed service ports', () => {
     expect(loadNodeConfig(base, 'api').port).toBe(3355)
@@ -172,6 +184,72 @@ describe('loadNodeConfig', () => {
     }, 'api')).toThrow(/S3_/)
   })
 
+  it('loads a dedicated bounded Luna product-vision provider without reusing the text model', () => {
+    const config = loadNodeConfig({
+      ...base,
+      PRODUCT_VISION_BASE_URL: 'https://api.openai.com/v1',
+      PRODUCT_VISION_API_KEY: 'vision-secret',
+      PRODUCT_VISION_MODEL: 'gpt-5.6-luna',
+      PRODUCT_VISION_PROFILE_VERSION: 'product-image-evidence/2',
+      PRODUCT_VISION_MAX_TRANSPORT_BYTES: '4096',
+      PRODUCT_VISION_MAX_DIMENSION: '512',
+      PRODUCT_VISION_JPEG_QUALITY: '75',
+    }, 'worker').productVision
+
+    expect(config).toEqual({
+      enabled: true, baseUrl: 'https://api.openai.com/v1', apiKey: 'vision-secret', model: 'gpt-5.6-luna',
+      profileVersion: 'product-image-evidence/2', maxTransportBytes: 4096,
+      maxDimension: 512, jpegQuality: 75, timeoutMs: 60_000, maxOutputTokens: 4_096,
+    })
+    expect(() => loadNodeConfig({ ...base, PRODUCT_VISION_MODEL: 'arbitrary-text-model' }, 'worker'))
+      .toThrow(/PRODUCT_VISION/)
+  })
+
+  it('reuses a complete Luna LLM configuration for product vision when no dedicated settings exist', () => {
+    const config = loadNodeConfig({
+      ...base,
+      LLM_BASE_URL: 'https://luna.example/v1',
+      LLM_API_KEY: 'luna-secret',
+      LLM_MODEL: 'gpt-5.6-LUNA',
+      PRODUCT_VISION_PROFILE_VERSION: 'product-image-evidence/3',
+      PRODUCT_VISION_MAX_TRANSPORT_BYTES: '8192',
+      PRODUCT_VISION_MAX_DIMENSION: '768',
+      PRODUCT_VISION_JPEG_QUALITY: '78',
+    }, 'worker').productVision
+
+    expect(config).toEqual({
+      enabled: true, baseUrl: 'https://luna.example/v1', apiKey: 'luna-secret', model: 'gpt-5.6-LUNA',
+      profileVersion: 'product-image-evidence/3', maxTransportBytes: 8192,
+      maxDimension: 768, jpegQuality: 78, timeoutMs: 60_000, maxOutputTokens: 4_096,
+    })
+  })
+
+  it('keeps dedicated product vision settings preferred over the Luna LLM fallback', () => {
+    const config = loadNodeConfig({
+      ...base,
+      LLM_BASE_URL: 'https://luna.example/v1',
+      LLM_API_KEY: 'llm-secret',
+      LLM_MODEL: 'gpt-5.6-luna',
+      PRODUCT_VISION_BASE_URL: 'https://vision.example/v1',
+      PRODUCT_VISION_API_KEY: 'vision-secret',
+      PRODUCT_VISION_MODEL: 'vision-luna',
+    }, 'worker').productVision
+
+    expect(config).toMatchObject({
+      enabled: true, baseUrl: 'https://vision.example/v1', apiKey: 'vision-secret', model: 'vision-luna',
+    })
+  })
+
+  it('rejects partial dedicated product vision settings instead of mixing them with Luna LLM settings', () => {
+    expect(() => loadNodeConfig({
+      ...base,
+      LLM_BASE_URL: 'https://luna.example/v1',
+      LLM_API_KEY: 'llm-secret',
+      LLM_MODEL: 'gpt-5.6-luna',
+      PRODUCT_VISION_API_KEY: 'partial-vision-secret',
+    }, 'worker')).toThrow(/PRODUCT_VISION_BASE_URL, PRODUCT_VISION_MODEL required for PRODUCT_VISION configuration/)
+  })
+
   it('loads bounded phase-one storage settings without exposing them in health URLs', () => {
     const config = loadNodeConfig({
       ...base,
@@ -266,6 +344,180 @@ describe('loadNodeConfig', () => {
     })
   })
 
+  it('keeps Aivo FACTORY_TOUR unconfigured by default so the live module fails closed', () => {
+    expect(loadNodeConfig(base, 'worker').aivoMedia).toEqual({
+      provider: 'mock',
+      baseUrl: undefined,
+      serviceToken: undefined,
+      publicInputHosts: [],
+      publicOutputHosts: [],
+      pollIntervalMs: 3_000,
+      maxPollAttempts: 600,
+      maxDownloadBytes: 262_144_000,
+    })
+  })
+
+  it('loads bounded server-only Aivo video configuration and normalizes the input allowlist', () => {
+    expect(loadNodeConfig({
+      ...base,
+      AIVO_API_BASE_URL: 'https://aivo.example.com/',
+      AIVO_SERVICE_TOKEN: 'aivo-secret',
+      AIVO_PUBLIC_MEDIA_INPUT_HOSTS: ' media.example.com, CDN.EXAMPLE.COM,media.example.com ',
+      AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: ' fal.media ',
+      AIVO_MEDIA_POLL_INTERVAL_MS: '2500',
+      AIVO_MEDIA_MAX_POLL_ATTEMPTS: '500',
+      AIVO_MEDIA_MAX_DOWNLOAD_BYTES: '104857600',
+    }, 'worker').aivoMedia).toEqual({
+      provider: 'mock',
+      baseUrl: 'https://aivo.example.com/',
+      serviceToken: 'aivo-secret',
+      publicInputHosts: ['media.example.com', 'cdn.example.com'],
+      publicOutputHosts: ['fal.media'],
+      pollIntervalMs: 2_500,
+      maxPollAttempts: 500,
+      maxDownloadBytes: 104_857_600,
+    })
+  })
+
+  it.each([
+    ['AIVO_PUBLIC_MEDIA_INPUT_HOSTS', 'https://media.example.com'],
+    ['AIVO_PUBLIC_MEDIA_INPUT_HOSTS', 'media.example.com/path'],
+    ['AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS', '*.fal.media'],
+    ['AIVO_MEDIA_POLL_INTERVAL_MS', '-1'],
+    ['AIVO_MEDIA_MAX_POLL_ATTEMPTS', '0'],
+    ['AIVO_MEDIA_MAX_DOWNLOAD_BYTES', '23'],
+  ])('rejects unsafe Aivo media configuration %s=%s', (name, value) => {
+    expect(() => loadNodeConfig({ ...base, [name]: value }, 'worker')).toThrow()
+  })
+
+  it('keeps digital-human live generation disabled without complete worker-only configuration', () => {
+    expect(loadNodeConfig(base, 'worker').digitalHuman).toEqual({ enabled: false })
+  })
+
+  it('loads the exact Luna + HeyGen profile and bounded worker budgets', () => {
+    const config = loadNodeConfig({
+      ...base,
+      ...digitalHumanEnv,
+      DIGITAL_HUMAN_LLM_TIMEOUT_MS: '45000',
+      HEYGEN_REQUEST_TIMEOUT_MS: '12000',
+      DIGITAL_HUMAN_DOWNLOAD_TIMEOUT_MS: '25000',
+      DIGITAL_HUMAN_DOWNLOAD_MAX_BYTES: '104857600',
+      DIGITAL_HUMAN_DOWNLOAD_MAX_REDIRECTS: '2',
+      DIGITAL_HUMAN_MAX_POLL_ATTEMPTS: '40',
+      DIGITAL_HUMAN_POLL_INTERVAL_MS: '12000',
+    }, 'worker')
+
+    expect(config.digitalHuman).toEqual({
+      enabled: true,
+      llm: {
+        baseUrl: 'https://luna.example/v1', apiKey: 'luna-worker-secret',
+        model: 'gpt-5.6-luna', profileVersion: 'digital-human-script/en-grounded/2',
+      },
+      heyGen: {
+        baseUrl: 'https://api.heygen.test', apiKey: 'heygen-worker-secret', voiceId: 'voice-01',
+        avatarImageUrl: 'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-01.png',
+        cdnAllowedHosts: ['files.heygen.test', 'cdn.heygen.test'],
+      },
+      budgets: {
+        llmTimeoutMs: 45_000, requestTimeoutMs: 12_000, downloadTimeoutMs: 25_000,
+        downloadMaxBytes: 104_857_600, downloadMaxRedirects: 2,
+        maxPollAttempts: 40, pollIntervalMs: 12_000,
+      },
+    })
+  })
+
+  it('uses module-specific Luna settings while the global worker LLM remains Qwen', () => {
+    const config = loadNodeConfig({
+      ...base,
+      ...digitalHumanEnv,
+      LLM_BASE_URL: 'https://qwen.example/v1',
+      LLM_API_KEY: 'global-qwen-secret',
+      LLM_MODEL: 'qwen-plus',
+      DIGITAL_HUMAN_LLM_BASE_URL: 'https://luna.example/v1',
+      DIGITAL_HUMAN_LLM_API_KEY: 'digital-human-luna-secret',
+      DIGITAL_HUMAN_LLM_MODEL: 'gpt-5.6-luna',
+    }, 'worker')
+
+    expect(config.llm).toMatchObject({ model: 'qwen-plus', apiKey: 'global-qwen-secret' })
+    expect(config.digitalHuman).toMatchObject({
+      enabled: true,
+      llm: {
+        baseUrl: 'https://luna.example/v1',
+        apiKey: 'digital-human-luna-secret',
+        model: 'gpt-5.6-luna',
+        profileVersion: 'digital-human-script/en-grounded/2',
+      },
+    })
+    expect(config.digitalHumanAvailability).toEqual({ ready: true })
+  })
+
+  it('never exposes digital-human provider keys through the API NodeConfig', () => {
+    const api = loadNodeConfig({ ...base, ...digitalHumanEnv }, 'api')
+    expect(api.digitalHuman).toEqual({ enabled: false })
+    expect(api.digitalHumanAvailability).toEqual({ ready: true })
+    expect(JSON.stringify(api)).not.toContain('heygen-worker-secret')
+  })
+
+  it.each([
+    ['HEYGEN_VOICE_ID', 'DIGITAL_HUMAN_VOICE_NOT_CONFIGURED'],
+    ['HEYGEN_CDN_HOST_ALLOWLIST', 'DIGITAL_HUMAN_CDN_HOST_ALLOWLIST_NOT_CONFIGURED'],
+  ] as const)('exposes a safe API preflight code when %s is missing', (field, errorCode) => {
+    const api = loadNodeConfig({ ...base, ...digitalHumanEnv, [field]: undefined }, 'api')
+
+    expect(api.digitalHuman).toEqual({ enabled: false })
+    expect(api.digitalHumanAvailability).toEqual({ ready: false, errorCode })
+    expect(JSON.stringify(api)).not.toContain('heygen-worker-secret')
+  })
+
+  it('rejects partial or unauthorized digital-human worker configuration', () => {
+    expect(() => loadNodeConfig({ ...base, HEYGEN_API_KEY: 'partial' }, 'worker'))
+      .toThrow(/DIGITAL_HUMAN_LLM_NOT_CONFIGURED/)
+    expect(() => loadNodeConfig({ ...base, ...digitalHumanEnv, LLM_MODEL: 'gpt-4o' }, 'worker'))
+      .toThrow(/gpt-5\.6-luna/)
+    expect(() => loadNodeConfig({
+      ...base, ...digitalHumanEnv, HEYGEN_CDN_HOST_ALLOWLIST: '*.heygen.test',
+    }, 'worker')).toThrow(/HEYGEN_CDN_HOST_ALLOWLIST/)
+    expect(() => loadNodeConfig({
+      ...base, ...digitalHumanEnv, HEYGEN_VOICE_ID: 'voice-01\nheader',
+    }, 'worker')).toThrow(/HEYGEN_VOICE_ID/)
+  })
+
+  it('keeps production parsing available when optional video providers are wholly unconfigured', () => {
+    const config = loadNodeConfig({
+      ...base,
+      NODE_ENV: 'production', APP_ENV: 'production', AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      PHASE_ONE_ENABLED: 'true', S3_ENDPOINT: 'https://storage.example', S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key', S3_SECRET_ACCESS_KEY: 'secret-key', S3_BUCKET: 'aivoya-prod',
+      LLM_BASE_URL: digitalHumanEnv.LLM_BASE_URL, LLM_API_KEY: digitalHumanEnv.LLM_API_KEY,
+      LLM_MODEL: digitalHumanEnv.LLM_MODEL,
+      OPENAI_API_KEY: 'openai-provider-key',
+    }, 'worker')
+
+    expect(config.digitalHuman).toEqual({ enabled: false })
+    expect(config.aivoMedia).toMatchObject({
+      baseUrl: undefined,
+      serviceToken: undefined,
+      publicInputHosts: [],
+      publicOutputHosts: [],
+    })
+    expect(config.contentAssets.requireProvider).toBe(true)
+    expect(config.productVision.enabled).toBe(true)
+  })
+
+  it('does not require or expose provider keys on an outbox-only worker', () => {
+    const config = loadNodeConfig({
+      ...base,
+      NODE_ENV: 'production', APP_ENV: 'production', AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      WORKER_ROLES: 'outbox', PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'https://storage.example', S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key', S3_SECRET_ACCESS_KEY: 'secret-key', S3_BUCKET: 'aivoya-prod',
+      LLM_BASE_URL: 'https://llm.example/v1', LLM_API_KEY: 'generic-server-secret',
+      LLM_MODEL: 'generic-model',
+    }, 'worker')
+
+    expect(config.digitalHuman).toEqual({ enabled: false })
+  })
+
   it('keeps agent memory disabled without any Hindsight dependency by default', () => {
     expect(loadNodeConfig(base, 'worker').memory).toEqual({
       enabled: false,
@@ -328,5 +580,120 @@ describe('loadNodeConfig', () => {
       S3_SECRET_ACCESS_KEY: 'secret-key',
       S3_BUCKET: 'aivoya-prod',
     }, 'worker')).toThrow(/LLM_BASE_URL.*LLM_API_KEY.*LLM_MODEL/)
+  })
+
+  it('forces real content providers for production Phase 1 processor workers regardless of the flag', () => {
+    const productionProcessor = {
+      ...base,
+      NODE_ENV: 'production',
+      APP_ENV: 'production',
+      AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'https://storage.example',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya-prod',
+      LLM_BASE_URL: 'https://llm.example/v1',
+      LLM_API_KEY: 'llm-secret',
+      LLM_MODEL: 'structured-model',
+      ...digitalHumanEnv,
+      AIVO_API_BASE_URL: 'https://aivo.example',
+      AIVO_SERVICE_TOKEN: 'aivo-token',
+      S3_PUBLIC_ENDPOINT: 'https://media.example',
+      AIVO_PUBLIC_MEDIA_INPUT_HOSTS: 'media.example',
+      AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: 'videos.example',
+      OPENAI_API_KEY: 'openai-provider-key',
+    }
+
+    expect(loadNodeConfig({ ...productionProcessor }, 'worker').contentAssets.requireProvider).toBe(true)
+    expect(loadNodeConfig({ ...productionProcessor, CONTENT_ASSET_REQUIRE_PROVIDER: 'false' }, 'worker').contentAssets.requireProvider).toBe(true)
+    expect(loadNodeConfig({ ...productionProcessor, CONTENT_ASSET_REQUIRE_PROVIDER: 'true' }, 'worker').contentAssets.requireProvider).toBe(true)
+  })
+
+  it('still requires an OpenAI key for production Phase 1 processor workers', () => {
+    const productionProcessor = {
+      ...base,
+      NODE_ENV: 'production',
+      APP_ENV: 'production',
+      AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'https://storage.example',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya-prod',
+      LLM_BASE_URL: 'https://llm.example/v1',
+      LLM_API_KEY: 'llm-secret',
+      LLM_MODEL: 'structured-model',
+      ...digitalHumanEnv,
+      AIVO_API_BASE_URL: 'https://aivo.example',
+      AIVO_SERVICE_TOKEN: 'aivo-token',
+      S3_PUBLIC_ENDPOINT: 'https://media.example',
+      AIVO_PUBLIC_MEDIA_INPUT_HOSTS: 'media.example',
+      AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: 'videos.example',
+    }
+
+    expect(() => loadNodeConfig({ ...productionProcessor }, 'worker')).toThrow(/OPENAI_API_KEY/)
+  })
+
+  it('fails closed for production processor workers without dedicated vision or a Luna LLM fallback', () => {
+    const productionProcessor = {
+      ...base,
+      NODE_ENV: 'production',
+      APP_ENV: 'production',
+      AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'https://storage.example',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya-prod',
+      ...digitalHumanEnv,
+      LLM_BASE_URL: 'https://llm.example/v1',
+      LLM_API_KEY: 'llm-secret',
+      LLM_MODEL: 'structured-model',
+      AIVO_API_BASE_URL: 'https://aivo.example',
+      AIVO_SERVICE_TOKEN: 'aivo-token',
+      S3_PUBLIC_ENDPOINT: 'https://media.example',
+      AIVO_PUBLIC_MEDIA_INPUT_HOSTS: 'media.example',
+      AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: 'videos.example',
+      OPENAI_API_KEY: 'openai-provider-key',
+    }
+
+    expect(() => loadNodeConfig(productionProcessor, 'worker'))
+      .toThrow('PRODUCT_VISION configuration requires a complete dedicated provider or a Luna LLM fallback')
+  })
+
+  it('does not apply the content provider production gate to API, outbox-only, development, or test runtimes', () => {
+    const storage = {
+      PHASE_ONE_ENABLED: 'true',
+      S3_ENDPOINT: 'https://storage.example',
+      S3_REGION: 'us-east-1',
+      S3_ACCESS_KEY_ID: 'access-key',
+      S3_SECRET_ACCESS_KEY: 'secret-key',
+      S3_BUCKET: 'aivoya-prod',
+    }
+    const api = loadNodeConfig({
+      ...base,
+      ...storage,
+      NODE_ENV: 'production', APP_ENV: 'production', AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      LLM_BASE_URL: 'https://llm.example/v1', LLM_API_KEY: 'llm-secret', LLM_MODEL: 'structured-model',
+      CONTENT_ASSET_REQUIRE_PROVIDER: 'true',
+    }, 'api')
+    expect(api.contentAssets.requireProvider).toBe(true)
+    const outbox = loadNodeConfig({
+      ...base,
+      ...storage,
+      NODE_ENV: 'production', APP_ENV: 'production', AUTH_LOGIN_HMAC_SECRET: 'a'.repeat(32),
+      WORKER_ROLES: 'outbox',
+      LLM_BASE_URL: 'https://llm.example/v1', LLM_API_KEY: 'llm-secret', LLM_MODEL: 'structured-model',
+      CONTENT_ASSET_REQUIRE_PROVIDER: 'true',
+    }, 'worker')
+    expect(outbox.contentAssets.requireProvider).toBe(true)
+    const development = loadNodeConfig({ ...base, ...storage, NODE_ENV: 'development', APP_ENV: 'development' }, 'worker')
+    expect(development.contentAssets.requireProvider).toBe(false)
+    const test = loadNodeConfig({ ...base, ...storage, NODE_ENV: 'test', APP_ENV: 'test' }, 'worker')
+    expect(test.contentAssets.requireProvider).toBe(false)
   })
 })

@@ -1,0 +1,173 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MemoryRouter, Route, Routes } from 'react-router'
+
+import {
+  archiveProduct, getProduct, listProductFiles, listProductParseJobs, updateProductName,
+} from '@/lib/products/client'
+import ProductDetail from './ProductDetail'
+
+vi.mock('@/lib/products/client', () => ({
+  archiveProduct: vi.fn(),
+  getProduct: vi.fn(),
+  listProductFiles: vi.fn(),
+  listProductParseJobs: vi.fn(),
+  updateProductName: vi.fn(),
+}))
+
+const PRODUCT_ID = '11111111-1111-4111-8111-111111111111'
+const FILE_ID = '22222222-2222-4222-8222-222222222222'
+const JOB_ID = '33333333-3333-4333-8333-333333333333'
+const NOW = '2026-09-02T08:00:00.000Z'
+
+beforeEach(() => {
+  vi.mocked(getProduct).mockResolvedValue({
+    id: PRODUCT_ID,
+    name: '精密齿板',
+    description: '产品说明',
+    status: 'ACTIVE',
+    knowledgePointCount: 0,
+    sourceFileCount: 1,
+    version: 1,
+    createdAt: NOW,
+    updatedAt: NOW,
+  })
+  vi.mocked(listProductFiles).mockResolvedValue({
+    items: [{ id: FILE_ID, productId: PRODUCT_ID, originalName: 'manual.pdf' } as never],
+    nextCursor: null,
+  })
+  vi.mocked(listProductParseJobs).mockResolvedValue({
+    items: [{
+      id: JOB_ID,
+      type: 'product.prepare-evidence.v2',
+      status: 'SUCCEEDED',
+      generation: 0,
+      attempts: 1,
+      progress: 100,
+      errorCode: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      result: {
+        productId: PRODUCT_ID,
+        productFileId: FILE_ID,
+        sourceFileSha256: 'a'.repeat(64),
+        businessOutcome: 'NEEDS_VISION',
+        profiles: ['METADATA', 'TABLE', 'TEXT'],
+        blockCount: 0,
+      },
+    } as never],
+    nextCursor: null,
+  })
+  vi.mocked(updateProductName).mockResolvedValue({
+    id: PRODUCT_ID,
+    name: '新产品名',
+    description: '产品说明',
+    status: 'ACTIVE',
+    knowledgePointCount: 0,
+    sourceFileCount: 1,
+    version: 2,
+    createdAt: NOW,
+    updatedAt: NOW,
+  })
+  vi.mocked(archiveProduct).mockResolvedValue({
+    id: PRODUCT_ID,
+    name: '精密齿板',
+    description: '产品说明',
+    status: 'ARCHIVED',
+    knowledgePointCount: 0,
+    sourceFileCount: 1,
+    version: 2,
+    createdAt: NOW,
+    updatedAt: NOW,
+  })
+})
+
+afterEach(() => {
+  cleanup()
+  vi.resetAllMocks()
+})
+
+describe('ProductDetail canonical product evidence', () => {
+  it('loads the real product, parse job outcome, and evidence panel for a canonical product id', async () => {
+    render(
+      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+        <Routes>
+          <Route path="/products/:id" element={<ProductDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('精密齿板')).toBeTruthy()
+    expect(screen.getByText('正在读取图片内容')).toBeTruthy()
+    expect(screen.getByText('资料读取结果')).toBeTruthy()
+    expect(screen.getByText(/manual\.pdf/)).toBeTruthy()
+  })
+
+  it('renames the canonical product and updates the displayed name', async () => {
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+        <Routes>
+          <Route path="/products/:id" element={<ProductDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await user.click(await screen.findByRole('button', { name: '重命名' }))
+    const dialog = await screen.findByRole('alertdialog')
+    const input = within(dialog).getByRole('textbox', { name: '产品名称' })
+    await user.clear(input)
+    await user.type(input, '新产品名')
+    await user.click(within(dialog).getByRole('button', { name: '确认重命名' }))
+
+    await waitFor(() => expect(updateProductName).toHaveBeenCalledWith(PRODUCT_ID, '新产品名'))
+    expect(await screen.findByRole('heading', { name: '新产品名' })).toBeTruthy()
+  })
+
+  it('disables refresh and spins while the file status request is pending', async () => {
+    const user = userEvent.setup()
+    let resolveRefresh: (() => void) | undefined
+
+    render(
+      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+        <Routes>
+          <Route path="/products/:id" element={<ProductDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const refreshButton = await screen.findByRole('button', { name: '刷新状态' })
+    vi.mocked(listProductFiles).mockImplementationOnce(() => new Promise((resolve) => {
+      resolveRefresh = () => resolve({ items: [], nextCursor: null })
+    }))
+    await user.click(refreshButton)
+    expect(refreshButton.disabled).toBe(true)
+    expect(refreshButton.querySelector('svg')?.classList.contains('animate-spin')).toBe(true)
+
+    resolveRefresh?.()
+    await waitFor(() => expect(refreshButton.disabled).toBe(false))
+    expect(refreshButton.querySelector('svg')?.classList.contains('animate-spin')).toBe(false)
+  })
+
+  it('archives the canonical product and returns to the product list', async () => {
+    const user = userEvent.setup()
+    render(
+      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+        <Routes>
+          <Route path="/products/:id" element={<ProductDetail />} />
+          <Route path="/products" element={<p>产品列表</p>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await user.click(await screen.findByRole('button', { name: '删除产品' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('删除后该产品及其资料将不再显示。')).toBeTruthy()
+    await user.click(within(dialog).getByRole('button', { name: '确认删除' }))
+
+    await waitFor(() => expect(archiveProduct).toHaveBeenCalledWith(PRODUCT_ID))
+    expect(await screen.findByText('产品列表')).toBeTruthy()
+  })
+})

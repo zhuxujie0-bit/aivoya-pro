@@ -31,6 +31,7 @@ import type { OutboxStore } from '../outbox/outbox-store.js'
 const MAX_IMAGE_BYTES = 15n * 1024n * 1024n
 const allowedImageMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp'])
 const sha256Pattern = /^[a-f0-9]{64}$/u
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 
 // Statuses BackgroundJob.status can settle into where apps/worker/src/processors/job-runner.ts's own
 // isTerminal() agrees the job-runner will never claim another attempt on its own — see fail() (DEAD
@@ -71,6 +72,13 @@ export type CreateContentAssetWorkflowInput = Readonly<{
   correlationId: string
   idempotencyKey: string
   sourceUploadIds: readonly string[]
+  evidenceAssets?: readonly Readonly<{
+    parseJobId: string
+    assetSha256: string
+    mimeType: 'image/jpeg' | 'image/png' | 'image/webp'
+    byteSize: bigint
+    objectKey: string
+  }>[]
   generationRequest?: unknown
   workflowVersion: string
   maxAttempts: number
@@ -206,7 +214,11 @@ export class ContentAssetWorkflowStore {
     input: CreateContentAssetWorkflowInput,
   ): Promise<{ replayed: boolean, jobId: string, inputFingerprint: string }> {
     validateCreateInput(input)
-    const request = contentAssetWorkflowRequestSchema.parse({ sourceUploadIds: input.sourceUploadIds })
+    const evidenceAssets = input.evidenceAssets ?? []
+    const request = contentAssetWorkflowRequestSchema.parse({
+      sourceUploadIds: input.sourceUploadIds,
+      ...(evidenceAssets.length === 0 ? {} : { evidenceAssetSha256s: evidenceAssets.map(({ assetSha256 }) => assetSha256) }),
+    })
     const idempotencyKeyHash = sha256(idempotencyKeySchema.parse(input.idempotencyKey))
     const lockKey = `${input.tenantId}:${CONTENT_ASSET_WORKFLOW_JOB_TYPE}:${idempotencyKeyHash}`
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, ${0n}))`
@@ -217,16 +229,22 @@ export class ContentAssetWorkflowStore {
       request.sourceUploadIds,
       input.generationRequest !== undefined,
     )
+    const derivedAssets = evidenceAssets.map((asset) => normalizeEvidenceAsset(input.tenantId, asset))
     const inputFingerprint = canonicalValueHash({
       schemaVersion: 'content-asset-workflow-input/1',
       workflowVersion: input.workflowVersion,
       ...(input.generationRequest === undefined ? {} : { generationRequest: input.generationRequest }),
-      sources: uploads.map((upload) => ({
+      sources: [...uploads.map((upload) => ({
         uploadId: upload.id,
         sha256: upload.sha256,
         mimeType: upload.detectedMimeType,
         byteSize: upload.verifiedSize.toString(),
-      })),
+      })), ...derivedAssets.map((asset) => ({
+        evidenceAssetSha256: asset.sha256,
+        sha256: asset.sha256,
+        mimeType: asset.detectedMimeType,
+        byteSize: asset.verifiedSize.toString(),
+      }))],
     })
     const existing = await tx.contentAssetWorkflowRun.findUnique({
       where: { tenantId_idempotencyKeyHash: { tenantId: input.tenantId, idempotencyKeyHash } },
@@ -267,7 +285,7 @@ export class ContentAssetWorkflowStore {
         step,
       })),
     })
-    await tx.contentAssetWorkflowArtifact.createMany({ data: uploads.map((upload) => ({
+    await tx.contentAssetWorkflowArtifact.createMany({ data: [...uploads.map((upload) => ({
       id: randomUUID(),
       tenantId: input.tenantId,
       workflowRunId: job.id,
@@ -286,7 +304,26 @@ export class ContentAssetWorkflowStore {
       objectKey: upload.objectKey,
       uploadId: upload.id,
       sourcesSealedAt: new Date(),
-    })) })
+    })), ...derivedAssets.map((asset) => ({
+      id: randomUUID(),
+      tenantId: input.tenantId,
+      workflowRunId: job.id,
+      artifactKey: `input-evidence-image:${asset.sha256}`,
+      kind: 'INPUT_IMAGE' as const,
+      locale: null,
+      checkpointStep: null,
+      schemaVersion: 'content-asset-input-image/1',
+      artifactVersion: '1',
+      contentFingerprint: asset.sha256,
+      sha256: asset.sha256,
+      filename: asset.originalName,
+      mimeType: asset.detectedMimeType,
+      byteSize: asset.verifiedSize,
+      storageProvider: 's3',
+      objectKey: asset.objectKey,
+      uploadId: null,
+      sourcesSealedAt: new Date(),
+    }))] })
     await this.outbox.enqueue(tx, {
       tenantId: input.tenantId,
       backgroundJobId: job.id,
@@ -1023,6 +1060,29 @@ export class ContentAssetWorkflowStore {
   }
 }
 
+function normalizeEvidenceAsset(
+  tenantId: string,
+  asset: NonNullable<CreateContentAssetWorkflowInput['evidenceAssets']>[number],
+) {
+  validateHash(asset.assetSha256)
+  if (!uuidPattern.test(asset.parseJobId)
+    || !allowedImageMimeTypes.has(asset.mimeType)
+    || asset.byteSize <= 0n
+    || asset.byteSize > MAX_IMAGE_BYTES
+    || asset.objectKey !== `tenants/${tenantId}/product-evidence/${asset.parseJobId}/assets/${asset.assetSha256}`
+    || !contentAssetWorkflowObjectKeySchema.safeParse(asset.objectKey).success) {
+    fail('CONTENT_ASSET_INPUT_INVALID')
+  }
+  const extension = asset.mimeType === 'image/jpeg' ? 'jpg' : asset.mimeType.split('/')[1]!
+  return {
+    sha256: asset.assetSha256,
+    detectedMimeType: asset.mimeType,
+    verifiedSize: asset.byteSize,
+    objectKey: asset.objectKey,
+    originalName: `evidence-${asset.assetSha256}.${extension}`,
+  }
+}
+
 function hydrateCheckpoint(jobId: string, row: CheckpointRow): ContentAssetWorkflowCheckpoint {
   return contentAssetWorkflowCheckpointSchema.parse({
     checkpointId: row.id,
@@ -1276,7 +1336,10 @@ function requiredArtifact(
   kind: ContentAssetWorkflowArtifactKind,
   locale: 'zh-CN' | 'en-US' | null,
 ): ContentAssetWorkflowArtifact {
-  const matches = artifacts.filter((artifact) => artifact.kind === kind && artifact.locale === locale)
+  // GENERATED_IMAGE may legitimately have optional angle companions (generated-image:<angle>);
+  // the canonical slot is always the primary 'generated-image' artifact.
+  const matches = artifacts.filter((artifact) => artifact.kind === kind && artifact.locale === locale
+    && (kind !== 'GENERATED_IMAGE' || artifact.artifactKey === 'generated-image'))
   if (matches.length !== 1) fail('CONTENT_ASSET_WORKFLOW_INCOMPLETE')
   return matches[0]!
 }

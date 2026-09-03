@@ -4,6 +4,7 @@ import {
   type ContentAssetWorkflowJobResult,
   type FixedContentAssetJobResult,
 } from '@aivoya/contracts'
+import type { ProductEvidenceProcessorResult } from './product-evidence.processor.js'
 
 export type ProcessorContext = Readonly<{
   tenantId: string
@@ -36,6 +37,17 @@ export type ProductParseJobProcessorResult = Readonly<{
     productId: string
     productFileId: string
     knowledgeVersionCount: number
+    providerProvenance?: Readonly<{
+      providerKey: string
+      model: string
+      adapterVersion: string
+    }>
+    visionProvenance?: Readonly<{
+      providerKey: string
+      model: string
+      profileVersion: string
+      adapterVersion: string
+    }>
   }>
   decisionTrace?: readonly Readonly<{
     kind: 'TOLERANCE_EVIDENCE_CONFIRMATION'
@@ -73,7 +85,7 @@ export type FixedContentAssetJobProcessorResult = Readonly<{
   payload: FixedContentAssetJobResult
 }>
 
-export type JobProcessorResult = EchoJobProcessorResult | ProductParseJobProcessorResult | TextGenerationJobProcessorResult | BuyerDiscoveryJobProcessorResult | ContentAssetWorkflowJobProcessorResult | FixedContentAssetJobProcessorResult
+export type JobProcessorResult = EchoJobProcessorResult | ProductParseJobProcessorResult | ProductEvidenceProcessorResult | TextGenerationJobProcessorResult | BuyerDiscoveryJobProcessorResult | ContentAssetWorkflowJobProcessorResult | FixedContentAssetJobProcessorResult
 
 export interface JobProcessor {
   execute(input: unknown, context: ProcessorContext): Promise<JobProcessorResult>

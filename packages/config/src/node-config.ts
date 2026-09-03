@@ -42,6 +42,48 @@ export interface AuthLoginAbuseConfig {
   readonly globalArgon2LeaseSeconds: number
 }
 
+export type DigitalHumanNodeConfig = Readonly<{ enabled: false }> | Readonly<{
+  enabled: true
+  llm: Readonly<{
+    baseUrl: string
+    apiKey: string
+    model: 'gpt-5.6-luna'
+    profileVersion: 'digital-human-script/en-grounded/2'
+  }>
+  heyGen: Readonly<{
+    baseUrl: string
+    apiKey: string
+    voiceId: string
+    avatarImageUrl: string
+    cdnAllowedHosts: readonly string[]
+  }>
+  budgets: Readonly<{
+    llmTimeoutMs: number
+    requestTimeoutMs: number
+    downloadTimeoutMs: number
+    downloadMaxBytes: number
+    downloadMaxRedirects: number
+    maxPollAttempts: number
+    pollIntervalMs: number
+  }>
+}>
+
+export type DigitalHumanAvailabilityErrorCode =
+  | 'DIGITAL_HUMAN_LLM_NOT_CONFIGURED'
+  | 'DIGITAL_HUMAN_LLM_PROFILE_NOT_CONFIGURED'
+  | 'DIGITAL_HUMAN_HEYGEN_NOT_CONFIGURED'
+  | 'DIGITAL_HUMAN_VOICE_NOT_CONFIGURED'
+  | 'DIGITAL_HUMAN_AVATAR_NOT_CONFIGURED'
+  | 'DIGITAL_HUMAN_CDN_HOST_ALLOWLIST_NOT_CONFIGURED'
+  | 'DIGITAL_HUMAN_CONFIG_INVALID'
+  | 'DIGITAL_HUMAN_AVATAR_NOT_ALLOWED'
+  | 'DIGITAL_HUMAN_LUNA_NOT_ALLOWED'
+
+export type DigitalHumanAvailability = Readonly<{ ready: true }> | Readonly<{
+  ready: false
+  errorCode: DigitalHumanAvailabilityErrorCode
+}>
+
 export function loadSmtpSettings(env: NodeJS.ProcessEnv): SmtpSettings {
   const parsed = SmtpInputSchema.parse(env)
   return { host: parsed.SMTP_HOST, port: parsed.SMTP_PORT, secure: parsed.SMTP_SECURE }
@@ -80,6 +122,16 @@ export interface NodeConfig {
     maintenanceIntervalMs: number
     maintenanceBatchSize: number
   }>
+  readonly aivoMedia: Readonly<{
+    provider: 'mock' | 'live'
+    baseUrl: string | undefined
+    serviceToken: string | undefined
+    publicInputHosts: readonly string[]
+    publicOutputHosts: readonly string[]
+    pollIntervalMs: number
+    maxPollAttempts: number
+    maxDownloadBytes: number
+  }>
   readonly llm: Readonly<{
     enabled: boolean
     baseUrl: string | undefined
@@ -87,6 +139,18 @@ export interface NodeConfig {
     model: string | undefined
     timeoutMs: number
     maxInputCharacters: number
+    maxOutputTokens: number
+  }>
+  readonly productVision: Readonly<{
+    enabled: boolean
+    baseUrl: string | undefined
+    apiKey: string | undefined
+    model: string | undefined
+    profileVersion: string
+    maxTransportBytes: number
+    maxDimension: number
+    jpegQuality: number
+    timeoutMs: number
     maxOutputTokens: number
   }>
   readonly memory: Readonly<{
@@ -102,12 +166,13 @@ export interface NodeConfig {
     /**
      * When true, the content-asset vision/image/copy ports must refuse to run instead of
      * falling back to the local placeholder output whenever no real provider key is configured.
-     * Defaults to false so unpaid/offline flows and existing tests keep working unchanged;
-     * flip this on only for a real, paid end-to-end run where a silent placeholder would be
-     * mistaken for genuine model output.
+     * Production Phase 1 processor workers always force this on; other runtimes respect the
+     * CONTENT_ASSET_REQUIRE_PROVIDER setting, which defaults to false for unpaid/offline flows.
      */
     requireProvider: boolean
   }>
+  readonly digitalHuman: DigitalHumanNodeConfig
+  readonly digitalHumanAvailability: DigitalHumanAvailability
   readonly sentry: Readonly<{
     dsn: string | undefined
     environment: string
@@ -186,9 +251,21 @@ const EnvironmentInputSchema = z.object({
   UPLOAD_PART_SIZE_BYTES: z.coerce.number().int().min(5_242_880).max(5_368_709_120).default(8_388_608),
   UPLOAD_MAINTENANCE_INTERVAL_MS: z.coerce.number().int().min(1_000).max(86_400_000).default(60_000),
   UPLOAD_MAINTENANCE_BATCH_SIZE: z.coerce.number().int().positive().max(1_000).default(100),
+  AIVO_API_BASE_URL: z.string().url().optional(),
+  AIVO_MEDIA_PROVIDER: z.enum(['mock', 'live']).default('mock'),
+  AIVO_SERVICE_TOKEN: z.string().trim().min(1).optional(),
+  AIVO_PUBLIC_MEDIA_INPUT_HOSTS: z.string().trim().max(4_096).optional(),
+  AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: z.string().trim().max(4_096).optional(),
+  AIVO_MEDIA_POLL_INTERVAL_MS: z.coerce.number().int().min(100).max(60_000).default(3_000),
+  AIVO_MEDIA_MAX_POLL_ATTEMPTS: z.coerce.number().int().min(1).max(1_200).default(600),
+  AIVO_MEDIA_MAX_DOWNLOAD_BYTES: z.coerce.number().int().min(24).max(1_073_741_824).default(262_144_000),
   LLM_BASE_URL: z.string().url().optional(),
   LLM_API_KEY: z.string().min(1).optional(),
   LLM_MODEL: z.string().min(1).optional(),
+  // Content-asset providers resolve this server-only key directly at worker runtime. Keep it out
+  // of NodeConfig's returned shape; parsing it here only lets the production startup gate verify
+  // that a real provider credential is present without ever exposing its value to API consumers.
+  OPENAI_API_KEY: z.string().trim().min(1).optional(),
   // Shared by every OpenAiCompatibleLlmProvider caller (apps/api's lead-search-plans module and
   // apps/worker's single worker-wide provider — see createLlmProvider in apps/worker/src/main.ts
   // — which covers every worker LLM call: understandBrochurePages's per-page vision calls,
@@ -212,6 +289,30 @@ const EnvironmentInputSchema = z.object({
   LLM_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).default(60_000),
   LLM_MAX_INPUT_CHARACTERS: z.coerce.number().int().positive().max(1_000_000).default(200_000),
   LLM_MAX_OUTPUT_TOKENS: z.coerce.number().int().positive().max(32_768).default(4_096),
+  PRODUCT_VISION_BASE_URL: z.string().url().optional(),
+  PRODUCT_VISION_API_KEY: z.string().min(1).optional(),
+  PRODUCT_VISION_MODEL: z.string().min(1).regex(/luna/iu).optional(),
+  PRODUCT_VISION_PROFILE_VERSION: z.string().min(1).max(160).default('product-image-evidence/1'),
+  PRODUCT_VISION_MAX_TRANSPORT_BYTES: z.coerce.number().int().min(4_096).max(4_194_304).default(1_048_576),
+  PRODUCT_VISION_MAX_DIMENSION: z.coerce.number().int().min(256).max(4_096).default(1_600),
+  PRODUCT_VISION_JPEG_QUALITY: z.coerce.number().int().min(40).max(90).default(82),
+  DIGITAL_HUMAN_LLM_BASE_URL: z.string().url().optional(),
+  DIGITAL_HUMAN_LLM_API_KEY: z.string().min(1).max(4_096).optional(),
+  DIGITAL_HUMAN_LLM_MODEL: z.string().min(1).max(256).optional(),
+  DIGITAL_HUMAN_LLM_PROFILE_VERSION: z.string().min(1).max(128).optional(),
+  DIGITAL_HUMAN_LLM_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(60_000),
+  HEYGEN_BASE_URL: z.string().url().default('https://api.heygen.com'),
+  HEYGEN_API_KEY: z.string().min(1).max(4_096).optional(),
+  HEYGEN_VOICE_ID: z.string().min(1).max(256).optional(),
+  HEYGEN_AVATAR_IMAGE_URL: z.string().url().max(2_048).optional(),
+  HEYGEN_CDN_HOST_ALLOWLIST: z.string().max(4_096).optional(),
+  HEYGEN_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(15_000),
+  DIGITAL_HUMAN_DOWNLOAD_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
+  DIGITAL_HUMAN_DOWNLOAD_MAX_BYTES: z.coerce.number().int().min(102_401).max(1_073_741_824).default(536_870_912),
+  DIGITAL_HUMAN_DOWNLOAD_MAX_REDIRECTS: z.coerce.number().int().min(0).max(8).default(3),
+  DIGITAL_HUMAN_MAX_POLL_ATTEMPTS: z.coerce.number().int().min(1).max(1_000).default(60),
+  DIGITAL_HUMAN_POLL_INTERVAL_MS: z.coerce.number().int().min(0).max(120_000).default(15_000),
+  DIGITAL_HUMAN_ALLOW_LOOPBACK_HTTP: z.stringbool().default(false),
   MEMORY_ENABLED: z.stringbool().default(false),
   HINDSIGHT_BASE_URL: z.string().url().optional(),
   HINDSIGHT_API_TOKEN: z.string().min(1).optional(),
@@ -221,8 +322,8 @@ const EnvironmentInputSchema = z.object({
   MEMORY_GLOBAL_BANK_SEED: z.string().min(8).max(160).default('aivoya-platform-global-v1'),
   MAILPIT_HEALTH_URL: z.string().url().optional(),
   // Fails content-asset generation closed instead of silently producing local-placeholder output
-  // when no real provider key is configured. Default false: unpaid/offline flows and tests must
-  // keep working unchanged; turn on only for a real paid end-to-end run.
+  // when no real provider key is configured. Production Phase 1 processor workers force this on;
+  // other runtimes default to false so unpaid/offline flows and tests keep working unchanged.
   CONTENT_ASSET_REQUIRE_PROVIDER: z.stringbool().default(false),
   ...SmtpInputShape,
   BULLMQ_PREFIX: z.string().min(1).optional(),
@@ -294,9 +395,8 @@ const EnvironmentInputSchema = z.object({
   CONTENT_ASSET_WORKFLOW_JOB_TIMEOUT_MS: z.coerce.number().int().positive().default(480_000),
   // content.asset.fixed-generation.v1 (FACTORY_TOUR / DIGITAL_HUMAN — see apps/worker/src/
   // content-assets/modules/) needs its own budget rather than sharing either of the two above.
-  // Today's two modules return a committed fixture in milliseconds, but both are being replaced with
-  // real remote video generation, whose shape is an order of magnitude longer than the brochure
-  // pipeline's:
+  // DIGITAL_HUMAN now performs real remote video generation and FACTORY_TOUR may do so in its own
+  // module slice. Both need a budget an order of magnitude longer than the brochure pipeline's:
   //   factory tour, measured end-to-end on a real paid 720p 5-shot run   22min 46s
   //     first frame per shot   ~2min x 5      (image model)
   //     clip render per shot   ~2.5-3min x 5  (video model)
@@ -336,6 +436,26 @@ const EnvironmentInputSchema = z.object({
   AIVOYA_FAULT_POINT: z.string().min(1).optional(),
 }).passthrough()
 
+function parsePublicInputHosts(value: string | undefined): readonly string[] {
+  if (!value) return []
+  const hosts = value.split(',').map((host) => host.trim().toLowerCase()).filter(Boolean)
+  const unique = [...new Set(hosts)]
+  for (const host of unique) {
+    let parsed: URL
+    try {
+      parsed = new URL(`https://${host}`)
+    } catch {
+      throw new Error('AIVO_PUBLIC_MEDIA_INPUT_HOSTS contains an invalid hostname')
+    }
+    if (parsed.hostname !== host || parsed.port || parsed.pathname !== '/'
+      || host === 'localhost' || !host.includes('.') || /\s/u.test(host)
+      || host.split('.').some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))) {
+      throw new Error('AIVO_PUBLIC_MEDIA_INPUT_HOSTS contains an invalid hostname')
+    }
+  }
+  return unique
+}
+
 export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName): NodeConfig {
   const parsed = EnvironmentInputSchema.parse(env)
   const port = serviceName === 'api' ? (parsed.PORT ?? 3355) : undefined
@@ -371,6 +491,30 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
     && missingLlmSettings.length > 0) {
     throw new Error(`${missingLlmSettings.join(', ')} required for LLM configuration`)
   }
+  const requiredVisionSettings = [
+    ['PRODUCT_VISION_BASE_URL', parsed.PRODUCT_VISION_BASE_URL],
+    ['PRODUCT_VISION_API_KEY', parsed.PRODUCT_VISION_API_KEY],
+    ['PRODUCT_VISION_MODEL', parsed.PRODUCT_VISION_MODEL],
+  ] as const
+  const hasAnyVisionSetting = requiredVisionSettings.some(([, value]) => Boolean(value))
+  const missingVisionSettings = requiredVisionSettings.filter(([, value]) => !value).map(([name]) => name)
+  if (hasAnyVisionSetting && missingVisionSettings.length > 0) {
+    throw new Error(`${missingVisionSettings.join(', ')} required for PRODUCT_VISION configuration`)
+  }
+  const productionProcessorRequiresProvider = serviceName === 'worker'
+    && parsed.APP_ENV === 'production'
+    && parsed.PHASE_ONE_ENABLED
+    && workerRoles.includes('processors')
+  const reusesLunaLlmForProductVision = !hasAnyVisionSetting
+    && missingLlmSettings.length === 0
+    && serviceName === 'worker'
+    && workerRoles.includes('processors')
+    && /luna/iu.test(parsed.LLM_MODEL!)
+  const productVisionEnabled = (hasAnyVisionSetting && missingVisionSettings.length === 0)
+    || reusesLunaLlmForProductVision
+  if (productionProcessorRequiresProvider && !productVisionEnabled) {
+    throw new Error('PRODUCT_VISION configuration requires a complete dedicated provider or a Luna LLM fallback')
+  }
   if (Math.ceil(parsed.UPLOAD_MAX_BYTES / parsed.UPLOAD_PART_SIZE_BYTES) > 10_000) {
     throw new Error('UPLOAD_MAX_BYTES requires more than 10,000 multipart parts')
   }
@@ -385,6 +529,13 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
   }
   if (parsed.NODE_ENV === 'production' && parsed.APP_ENV === 'production' && !parsed.AUTH_LOGIN_HMAC_SECRET) {
     throw new Error('AUTH_LOGIN_HMAC_SECRET required in production')
+  }
+  const digitalHumanAvailability = loadDigitalHumanAvailability(parsed)
+  const digitalHuman = loadDigitalHumanConfig(parsed, serviceName, digitalHumanAvailability)
+  if (productionProcessorRequiresProvider) {
+    if (!parsed.OPENAI_API_KEY) {
+      throw new Error('OPENAI_API_KEY required for production content-asset providers')
+    }
   }
 
   const reliability: NodeConfig['reliability'] = {
@@ -476,6 +627,16 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       maintenanceIntervalMs: parsed.UPLOAD_MAINTENANCE_INTERVAL_MS,
       maintenanceBatchSize: parsed.UPLOAD_MAINTENANCE_BATCH_SIZE,
     },
+    aivoMedia: {
+      provider: parsed.AIVO_MEDIA_PROVIDER,
+      baseUrl: parsed.AIVO_API_BASE_URL,
+      serviceToken: parsed.AIVO_SERVICE_TOKEN,
+      publicInputHosts: parsePublicInputHosts(parsed.AIVO_PUBLIC_MEDIA_INPUT_HOSTS),
+      publicOutputHosts: parsePublicInputHosts(parsed.AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS),
+      pollIntervalMs: parsed.AIVO_MEDIA_POLL_INTERVAL_MS,
+      maxPollAttempts: parsed.AIVO_MEDIA_MAX_POLL_ATTEMPTS,
+      maxDownloadBytes: parsed.AIVO_MEDIA_MAX_DOWNLOAD_BYTES,
+    },
     llm: {
       enabled: missingLlmSettings.length === 0,
       baseUrl: parsed.LLM_BASE_URL,
@@ -483,6 +644,18 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       model: parsed.LLM_MODEL,
       timeoutMs: parsed.LLM_TIMEOUT_MS,
       maxInputCharacters: parsed.LLM_MAX_INPUT_CHARACTERS,
+      maxOutputTokens: parsed.LLM_MAX_OUTPUT_TOKENS,
+    },
+    productVision: {
+      enabled: productVisionEnabled,
+      baseUrl: hasAnyVisionSetting ? parsed.PRODUCT_VISION_BASE_URL : (reusesLunaLlmForProductVision ? parsed.LLM_BASE_URL : undefined),
+      apiKey: hasAnyVisionSetting ? parsed.PRODUCT_VISION_API_KEY : (reusesLunaLlmForProductVision ? parsed.LLM_API_KEY : undefined),
+      model: hasAnyVisionSetting ? parsed.PRODUCT_VISION_MODEL : (reusesLunaLlmForProductVision ? parsed.LLM_MODEL : undefined),
+      profileVersion: parsed.PRODUCT_VISION_PROFILE_VERSION,
+      maxTransportBytes: parsed.PRODUCT_VISION_MAX_TRANSPORT_BYTES,
+      maxDimension: parsed.PRODUCT_VISION_MAX_DIMENSION,
+      jpegQuality: parsed.PRODUCT_VISION_JPEG_QUALITY,
+      timeoutMs: parsed.LLM_TIMEOUT_MS,
       maxOutputTokens: parsed.LLM_MAX_OUTPUT_TOKENS,
     },
     memory: {
@@ -495,8 +668,10 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       globalBankSeed: parsed.MEMORY_GLOBAL_BANK_SEED,
     },
     contentAssets: {
-      requireProvider: parsed.CONTENT_ASSET_REQUIRE_PROVIDER,
+      requireProvider: productionProcessorRequiresProvider || parsed.CONTENT_ASSET_REQUIRE_PROVIDER,
     },
+    digitalHuman,
+    digitalHumanAvailability,
     sentry: {
       dsn: parsed.SENTRY_DSN,
       environment: parsed.SENTRY_ENVIRONMENT ?? parsed.APP_ENV,
@@ -505,4 +680,175 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
     },
     reliability,
   }
+}
+
+const DIGITAL_HUMAN_AVATAR_ALLOWLIST = new Set([
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-01.png',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-02.png',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-03.png',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-04.png',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-05.png',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-06.png',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-07.png',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-08.png',
+  // Frontal presenter portraits (the preset-*.png set are faceless mascots HeyGen rejects).
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-1.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-2.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-3.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-4.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-5.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-6.jpg',
+])
+
+function loadDigitalHumanConfig(
+  parsed: z.infer<typeof EnvironmentInputSchema>,
+  serviceName: ServiceName,
+  availability: DigitalHumanAvailability,
+): DigitalHumanNodeConfig {
+  if (serviceName !== 'worker') return { enabled: false }
+  const processorsEnabled = parsed.WORKER_ROLES.split(',')
+    .map((role) => role.trim())
+    .includes('processors')
+  if (!processorsEnabled) return { enabled: false }
+  const explicitlyConfigured = [
+    parsed.DIGITAL_HUMAN_LLM_BASE_URL,
+    parsed.DIGITAL_HUMAN_LLM_API_KEY,
+    parsed.DIGITAL_HUMAN_LLM_MODEL,
+    parsed.DIGITAL_HUMAN_LLM_PROFILE_VERSION,
+    parsed.HEYGEN_API_KEY,
+    parsed.HEYGEN_VOICE_ID,
+    parsed.HEYGEN_AVATAR_IMAGE_URL,
+    parsed.HEYGEN_CDN_HOST_ALLOWLIST,
+  ].some(Boolean)
+  if (!explicitlyConfigured) return { enabled: false }
+  const llmBaseUrl = parsed.DIGITAL_HUMAN_LLM_BASE_URL ?? parsed.LLM_BASE_URL!
+  const llmApiKey = parsed.DIGITAL_HUMAN_LLM_API_KEY ?? parsed.LLM_API_KEY!
+  const llmModel = parsed.DIGITAL_HUMAN_LLM_MODEL ?? parsed.LLM_MODEL!
+  if (!availability.ready) {
+    if (availability.errorCode === 'DIGITAL_HUMAN_LUNA_NOT_ALLOWED') {
+      throw new Error('DIGITAL_HUMAN requires DIGITAL_HUMAN_LLM_MODEL=gpt-5.6-luna and the reviewed script profile')
+    }
+    if (availability.errorCode === 'DIGITAL_HUMAN_AVATAR_NOT_ALLOWED') {
+      throw new Error('HEYGEN_AVATAR_IMAGE_URL is not in the reviewed preset allowlist')
+    }
+    if (availability.errorCode === 'DIGITAL_HUMAN_CONFIG_INVALID') {
+      if (parsed.HEYGEN_VOICE_ID && !isDigitalHumanIdentifier(parsed.HEYGEN_VOICE_ID)) {
+        throw new Error('HEYGEN_VOICE_ID contains unsupported characters')
+      }
+      const allowLoopbackHttp = parsed.NODE_ENV !== 'production' && parsed.APP_ENV !== 'production'
+        && parsed.DIGITAL_HUMAN_ALLOW_LOOPBACK_HTTP
+      validateDigitalHumanBaseUrl(llmBaseUrl, 'DIGITAL_HUMAN_LLM_BASE_URL', allowLoopbackHttp)
+      validateDigitalHumanBaseUrl(parsed.HEYGEN_BASE_URL, 'HEYGEN_BASE_URL', allowLoopbackHttp)
+      parseDigitalHumanCdnHosts(parsed.HEYGEN_CDN_HOST_ALLOWLIST!)
+    }
+    throw new Error(availability.errorCode)
+  }
+  if (llmModel !== 'gpt-5.6-luna'
+    || parsed.DIGITAL_HUMAN_LLM_PROFILE_VERSION !== 'digital-human-script/en-grounded/2') {
+    throw new Error('DIGITAL_HUMAN_LUNA_NOT_ALLOWED')
+  }
+  const allowLoopbackHttp = parsed.NODE_ENV !== 'production' && parsed.APP_ENV !== 'production'
+    && parsed.DIGITAL_HUMAN_ALLOW_LOOPBACK_HTTP
+  validateDigitalHumanBaseUrl(llmBaseUrl, 'DIGITAL_HUMAN_LLM_BASE_URL', allowLoopbackHttp)
+  validateDigitalHumanBaseUrl(parsed.HEYGEN_BASE_URL, 'HEYGEN_BASE_URL', allowLoopbackHttp)
+  const cdnAllowedHosts = parseDigitalHumanCdnHosts(parsed.HEYGEN_CDN_HOST_ALLOWLIST!)
+
+  return {
+    enabled: true,
+    llm: {
+      baseUrl: llmBaseUrl, apiKey: llmApiKey, model: llmModel,
+      profileVersion: parsed.DIGITAL_HUMAN_LLM_PROFILE_VERSION,
+    },
+    heyGen: {
+      baseUrl: parsed.HEYGEN_BASE_URL.replace(/\/+$/u, ''), apiKey: parsed.HEYGEN_API_KEY!,
+      voiceId: parsed.HEYGEN_VOICE_ID!, avatarImageUrl: parsed.HEYGEN_AVATAR_IMAGE_URL!,
+      cdnAllowedHosts,
+    },
+    budgets: {
+      llmTimeoutMs: parsed.DIGITAL_HUMAN_LLM_TIMEOUT_MS,
+      requestTimeoutMs: parsed.HEYGEN_REQUEST_TIMEOUT_MS,
+      downloadTimeoutMs: parsed.DIGITAL_HUMAN_DOWNLOAD_TIMEOUT_MS,
+      downloadMaxBytes: parsed.DIGITAL_HUMAN_DOWNLOAD_MAX_BYTES,
+      downloadMaxRedirects: parsed.DIGITAL_HUMAN_DOWNLOAD_MAX_REDIRECTS,
+      maxPollAttempts: parsed.DIGITAL_HUMAN_MAX_POLL_ATTEMPTS,
+      pollIntervalMs: parsed.DIGITAL_HUMAN_POLL_INTERVAL_MS,
+    },
+  }
+}
+
+function loadDigitalHumanAvailability(
+  parsed: z.infer<typeof EnvironmentInputSchema>,
+): DigitalHumanAvailability {
+  const llmBaseUrl = parsed.DIGITAL_HUMAN_LLM_BASE_URL ?? parsed.LLM_BASE_URL
+  const llmApiKey = parsed.DIGITAL_HUMAN_LLM_API_KEY ?? parsed.LLM_API_KEY
+  const llmModel = parsed.DIGITAL_HUMAN_LLM_MODEL ?? parsed.LLM_MODEL
+  if (!llmBaseUrl || !llmApiKey || !llmModel) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_LLM_NOT_CONFIGURED' }
+  }
+  if (!parsed.DIGITAL_HUMAN_LLM_PROFILE_VERSION) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_LLM_PROFILE_NOT_CONFIGURED' }
+  }
+  if (!parsed.HEYGEN_API_KEY) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_HEYGEN_NOT_CONFIGURED' }
+  }
+  if (!parsed.HEYGEN_VOICE_ID) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_VOICE_NOT_CONFIGURED' }
+  }
+  if (!parsed.HEYGEN_AVATAR_IMAGE_URL) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_AVATAR_NOT_CONFIGURED' }
+  }
+  if (!parsed.HEYGEN_CDN_HOST_ALLOWLIST?.trim()) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_CDN_HOST_ALLOWLIST_NOT_CONFIGURED' }
+  }
+  if (llmModel !== 'gpt-5.6-luna'
+    || parsed.DIGITAL_HUMAN_LLM_PROFILE_VERSION !== 'digital-human-script/en-grounded/2') {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_LUNA_NOT_ALLOWED' }
+  }
+  if (!DIGITAL_HUMAN_AVATAR_ALLOWLIST.has(parsed.HEYGEN_AVATAR_IMAGE_URL)) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_AVATAR_NOT_ALLOWED' }
+  }
+  if (!isDigitalHumanIdentifier(parsed.HEYGEN_VOICE_ID)) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_CONFIG_INVALID' }
+  }
+  const allowLoopbackHttp = parsed.NODE_ENV !== 'production' && parsed.APP_ENV !== 'production'
+    && parsed.DIGITAL_HUMAN_ALLOW_LOOPBACK_HTTP
+  try {
+    validateDigitalHumanBaseUrl(llmBaseUrl, 'DIGITAL_HUMAN_LLM_BASE_URL', allowLoopbackHttp)
+    validateDigitalHumanBaseUrl(parsed.HEYGEN_BASE_URL, 'HEYGEN_BASE_URL', allowLoopbackHttp)
+    parseDigitalHumanCdnHosts(parsed.HEYGEN_CDN_HOST_ALLOWLIST)
+  } catch {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_CONFIG_INVALID' }
+  }
+  return { ready: true }
+}
+
+function validateDigitalHumanBaseUrl(value: string, field: string, allowLoopbackHttp: boolean): void {
+  const url = new URL(value)
+  const loopback = url.hostname === 'localhost' || url.hostname === '[::1]' || url.hostname === '::1'
+    || url.hostname.startsWith('127.')
+  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && allowLoopbackHttp && loopback))
+    || url.username || url.password || url.search || url.hash) {
+    throw new Error(`${field} must be a safe HTTPS URL`)
+  }
+}
+
+function parseDigitalHumanCdnHosts(value: string): readonly string[] {
+  const hosts = [...new Set(value.split(',').map((host) => host.trim().toLowerCase()).filter(Boolean))]
+  if (hosts.length === 0 || hosts.length > 32 || hosts.some((host) => {
+    try {
+      const parsed = new URL(`https://${host}`)
+      return parsed.hostname !== host || parsed.port !== '' || parsed.pathname !== '/'
+        || parsed.search !== '' || parsed.hash !== '' || host.includes('*')
+    } catch {
+      return true
+    }
+  })) throw new Error('HEYGEN_CDN_HOST_ALLOWLIST must contain exact reviewed hostnames')
+  return hosts
+}
+
+function isDigitalHumanIdentifier(value: string): boolean {
+  return value.length <= 256 && ![...value].some((character) => {
+    const codePoint = character.codePointAt(0) ?? 0
+    return codePoint <= 0x1f || codePoint === 0x7f
+  })
 }

@@ -74,12 +74,13 @@ export type AivoInternalSubmitInput = Readonly<{
   operation: 'product-image'
   requestKeyHash: string
   prompt: string
-  model: 'gpt-image-2'
+  model: ContentAssetProviderIdentity['modelId']
   quality: 'high'
   size: 'auto'
   n: 1
   outputFormat: 'png'
   references: ContentAssetImageGenerationRequest['references']
+  angles?: ContentAssetImageGenerationRequest['angles']
 }>
 
 export interface AivoInternalImageClient {
@@ -111,7 +112,6 @@ export function createAivoInternalImageGenerationPort(options: Readonly<{
     identity: Object.freeze({ ...options.identity }),
     async submit(input) {
       if (input.request.references.length < 1
-        || input.request.references.length > 5
         || input.request.promptProfileVersion !== options.identity.profileVersion) {
         throw new AivoInternalTerminalError('AIVO_INTERNAL_R9_REQUEST_INVALID')
       }
@@ -120,12 +120,13 @@ export function createAivoInternalImageGenerationPort(options: Readonly<{
           operation: 'product-image',
           requestKeyHash: input.requestKeyHash,
           prompt: input.request.prompt,
-          model: 'gpt-image-2',
+          model: options.identity.modelId,
           quality: 'high',
           size: 'auto',
           n: 1,
           outputFormat: 'png',
           references: input.request.references,
+          ...(input.request.angles?.length ? { angles: input.request.angles } : {}),
         })
       } catch (error) {
         if (error instanceof AivoInternalTerminalError) throw error

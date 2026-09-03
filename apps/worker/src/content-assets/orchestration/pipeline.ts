@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import {
-  CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION,
+  CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION,
   contentAssetRegionalCopyInputSchema,
   contentAssetRegionalCopySchema,
   contentAssetStageOneReviewSchema,
@@ -92,6 +92,14 @@ export function createContentAssetPipeline(dependencies: ContentAssetPipelineDep
         ))
         if (imageResult.status === 'FAILED') return { ...imageResult, failedStage: 'IMAGE_GENERATION' }
         const generatedImage = imageResult.value
+        // Angle images are optional companions of the hero image (a skipped angle is not a
+        // failure); the fixed key set makes this a deterministic lookup on both fresh and
+        // replayed runs.
+        const angleImageArtifacts: ContentAssetWorkflowArtifact[] = []
+        for (const { key } of GENERATED_ANGLE_SPECS) {
+          const found = await findArtifact(dependencies, execution, generatedAngleArtifactKey(key))
+          if (found) angleImageArtifacts.push(found)
+        }
 
         const copies = {} as Record<ContentAssetRegionalCopyLocale, ContentAssetRegionalCopy>
         for (const locale of LOCALES) {
@@ -114,6 +122,7 @@ export function createContentAssetPipeline(dependencies: ContentAssetPipelineDep
             generatedImage,
             uploadedFallback: admitted.accepted[0]!.artifact,
             additionalImages: additionalImageArtifacts,
+            angleImages: angleImageArtifacts,
           })
         } catch {
           return failure('BROCHURE_SPEC_ZH_CN', 'CONTENT_ASSET_BROCHURE_FACT_DRIFT', false)
@@ -124,7 +133,7 @@ export function createContentAssetPipeline(dependencies: ContentAssetPipelineDep
           const spec = required(pair.specs.find((candidate) => candidate.locale === locale), `${locale} spec`)
           const result = await stageBoundary(specStep(locale), async () => await runSpecStage(
             dependencies, input, execution, locale, spec, copies[locale], generatedImage,
-            additionalImageArtifacts, signal,
+            additionalImageArtifacts, angleImageArtifacts, signal,
           ))
           if (result.status === 'FAILED') return { ...result, failedStage: specStep(locale) }
           specs[locale] = result.value
@@ -150,6 +159,17 @@ export function createContentAssetPipeline(dependencies: ContentAssetPipelineDep
         // and eagerly resolving it would turn a customer's unreadable raw upload into a fatal error
         // for a photo the brochure was never going to show.
         const imageDataUris = new Map<string, string>([[generatedImage.artifactId, generatedBytes]])
+        for (const angleArtifact of angleImageArtifacts) {
+          try {
+            imageDataUris.set(angleArtifact.artifactId, await controlledImageDataUri(dependencies, angleArtifact, signal))
+          } catch (error) {
+            return failure(
+              'HTML_ZH_CN',
+              safeError(error, 'CONTENT_ASSET_IMAGE_LOAD_FAILED'),
+              error instanceof ContentAssetPipelineExecutionError ? error.retryable : false,
+            )
+          }
+        }
 
         // Poster synthesis: the same GENERATED_IMAGE + REGIONAL_COPY this run already produced,
         // composited into a single-page poster PNG per locale. Deliberately not gated on the
@@ -225,7 +245,7 @@ export function createContentAssetPipeline(dependencies: ContentAssetPipelineDep
         for (const locale of LOCALES) {
           const result = await stageBoundary(htmlStep(locale), async () => await runHtmlStage(
             dependencies, input, execution, locale, pair, specs[locale], generatedImage,
-            imageDataUris, additionalImageArtifacts, signal,
+            imageDataUris, additionalImageArtifacts, angleImageArtifacts, signal,
           ))
           if (result.status === 'FAILED') return { ...result, failedStage: htmlStep(locale) }
           htmlArtifacts[locale] = result.value
@@ -325,6 +345,47 @@ async function runEvidenceStage(
   })
 }
 
+// Fixed viewing-angle library for the extra generated images (ported from the old
+// brochure-slots.mts practice: one deterministic prompt per slot, anchored to the reference
+// images, with the same text-discipline hard constraint as the hero prompt). The product's
+// observed name/category are injected as grounding so a sparse single-photo upload still
+// yields angle images that stay on-subject instead of drifting.
+const GENERATED_ANGLE_SPECS: readonly Readonly<{ key: string, prompt: string }>[] = [
+  {
+    key: 'side-profile',
+    prompt: 'Side-profile studio photograph of the same product as the reference images, '
+      + 'three-quarter rear angle showing the body silhouette and ports, clean neutral background, '
+      + 'soft even lighting, realistic materials and proportions.',
+  },
+  {
+    key: 'detail-macro',
+    prompt: 'Macro close-up of the most distinctive functional detail of the same product as the '
+      + 'reference images (connector, control, surface texture), shallow depth of field, '
+      + 'clean neutral background, realistic materials.',
+  },
+  {
+    key: 'context-scene',
+    prompt: 'The same product as the reference images photographed in a realistic usage scene on a '
+      + 'desk or workbench, softly lit environment, product remains the clear subject.',
+  },
+]
+const ANGLE_TEXT_DISCIPLINE = ' No added text, no logos, no invented branding, no people.'
+
+function generatedAngleRequests(review: ContentAssetStageOneReview): readonly Readonly<{ key: string, prompt: string }>[] {
+  // The pipeline gates on both fields being OBSERVED before IMAGE_GENERATION runs; the narrowing
+  // here is for the type system, with a neutral fallback that never invents specifics.
+  const name = review.productProfile.productName
+  const category = review.productProfile.category
+  const grounding = name.state === 'OBSERVED' && category.state === 'OBSERVED'
+    ? `The product is: ${name.value} (${category.value}). `
+    : 'The product is the one shown in the reference images. '
+  return GENERATED_ANGLE_SPECS.map(({ key, prompt }) => ({ key, prompt: grounding + prompt + ANGLE_TEXT_DISCIPLINE }))
+}
+
+export function generatedAngleArtifactKey(angleKey: string): string {
+  return `generated-image:${angleKey}`
+}
+
 async function runImageStage(
   dependencies: ContentAssetPipelineDependencies,
   input: ContentAssetPipelineInput,
@@ -336,18 +397,20 @@ async function runImageStage(
   if (input.imageGeneration.providerProfileVersion !== dependencies.imageGeneration.identity.profileVersion) {
     return { status: 'FAILED' as const, errorCode: 'CONTENT_ASSET_IMAGE_PROFILE_MISMATCH', retryable: false }
   }
-  const selected = uploads.slice(0, 5)
+  const selected = uploads
   const references = await Promise.all(selected.map(async ({ source, artifact }) => ({
     artifactId: artifact.artifactId,
     mimeType: source.mimeType,
     sha256: source.sha256,
     bytes: await readObject(dependencies, artifact, signal),
   })))
+  const angles = generatedAngleRequests(review)
   const request = {
     sourceProfileFingerprint: review.semanticOutputFingerprint,
     prompt: input.imageGeneration.prompt,
     promptProfileVersion: input.imageGeneration.promptProfileVersion,
     references,
+    angles,
   }
   const imageIdentity = {
     ...dependencies.imageGeneration.identity,
@@ -358,6 +421,7 @@ async function runImageStage(
     promptFingerprint: sha256Hex(input.imageGeneration.prompt),
     promptProfileVersion: input.imageGeneration.promptProfileVersion,
     references: references.map(({ artifactId, mimeType, sha256 }) => ({ artifactId, mimeType, sha256 })),
+    angles,
     provider: imageIdentity,
   })
   const requestKeyHash = hashCanonical({ stageInputFingerprint, provider: imageIdentity })
@@ -384,6 +448,10 @@ async function runImageStage(
         await findArtifact(dependencies, execution, 'product-profile'),
         'product profile',
       )
+      const generatedSources = [
+        ...selected.map(({ artifact }) => sourceLink(artifact, 'INPUT')),
+        sourceLink(profile, 'EVIDENCE'),
+      ]
       const artifact = await writeBinaryArtifact(dependencies, execution, {
         artifactKey: 'generated-image',
         kind: 'GENERATED_IMAGE',
@@ -394,11 +462,22 @@ async function runImageStage(
         mimeType: image.mimeType,
         content: image.bytes,
         provenance: provenanceFrom(imageIdentity),
-        sources: [
-          ...selected.map(({ artifact }) => sourceLink(artifact, 'INPUT')),
-          sourceLink(profile, 'EVIDENCE'),
-        ],
+        sources: generatedSources,
       })
+      for (const extra of image.extraImages ?? []) {
+        await writeBinaryArtifact(dependencies, execution, {
+          artifactKey: generatedAngleArtifactKey(extra.angleKey),
+          kind: 'GENERATED_IMAGE',
+          locale: null,
+          checkpointStep: 'IMAGE_GENERATION',
+          schemaVersion: 'content-asset-generated-image/1',
+          filename: `generated-image-${extra.angleKey}.png`,
+          mimeType: extra.mimeType,
+          content: extra.bytes,
+          provenance: provenanceFrom(imageIdentity),
+          sources: generatedSources,
+        })
+      }
       return { value: artifact, outputFingerprint: artifact.contentFingerprint }
     },
   })
@@ -472,11 +551,12 @@ async function runSpecStage(
   copy: ContentAssetRegionalCopy,
   image: ContentAssetWorkflowArtifact,
   additionalImages: readonly ContentAssetWorkflowArtifact[],
+  angleImages: readonly ContentAssetWorkflowArtifact[],
   signal: AbortSignal,
 ) {
   return await runDeterministicArtifactStage(dependencies, execution, {
     step: specStep(locale),
-    inputFingerprint: hashCanonical({ spec, templateVersion: CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION }),
+    inputFingerprint: hashCanonical({ spec, templateVersion: CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION }),
     artifactKey: specArtifactKey(locale),
     signal,
     retryableOnFailure: false,
@@ -497,7 +577,7 @@ async function runSpecStage(
         sources: [
           sourceLink(copyArtifact, 'DERIVED_FROM'),
           sourceLink(image, 'DERIVED_FROM'),
-          ...additionalImages
+          ...[...additionalImages, ...angleImages]
             .filter((artifact) => spec.pages.some((page) =>
               page.imageSlots.some((slot) => slot.candidates.some((candidate) => candidate.assetId === artifact.artifactId))))
             .map((artifact) => sourceLink(artifact, 'DERIVED_FROM')),
@@ -517,6 +597,7 @@ async function runHtmlStage(
   image: ContentAssetWorkflowArtifact,
   imageDataUris: ReadonlyMap<string, string>,
   additionalImages: readonly ContentAssetWorkflowArtifact[],
+  angleImages: readonly ContentAssetWorkflowArtifact[],
   signal: AbortSignal,
 ) {
   const spec = required(pair.specs.find((candidate) => candidate.locale === locale), `${locale} spec`)
@@ -536,12 +617,13 @@ async function runHtmlStage(
           .filter((slot) => slot.candidates.some((candidate) => candidate.role === 'GENERATED'))
           .map((slot) => slot.slotId),
       )
+      const generatedAssetIds = new Set([image.artifactId, ...angleImages.map(({ artifactId }) => artifactId)])
       if (rendered.imageDecisions.some(({ slotId, selectedRole, assetId, fallbackUsed }) =>
         generatedCandidateSlotIds.has(slotId)
-        && (selectedRole !== 'GENERATED' || assetId !== image.artifactId || fallbackUsed))) {
+        && (selectedRole !== 'GENERATED' || !generatedAssetIds.has(assetId) || fallbackUsed))) {
         throw new Error('CONTENT_ASSET_GENERATED_IMAGE_CLOSURE_FAILED')
       }
-      const usedAdditionalImages = additionalImages.filter((artifact) =>
+      const usedAdditionalImages = [...additionalImages, ...angleImages].filter((artifact) =>
         rendered.imageDecisions.some((decision) => decision.assetId === artifact.artifactId))
       return await writeTextArtifact(dependencies, execution, {
         artifactKey: htmlArtifactKey(locale),
@@ -574,7 +656,7 @@ async function runPdfStage(
 ) {
   return await runDeterministicArtifactStage(dependencies, execution, {
     step: pdfStep(locale),
-    inputFingerprint: hashCanonical({ html: htmlArtifact.contentFingerprint, template: CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION }),
+    inputFingerprint: hashCanonical({ html: htmlArtifact.contentFingerprint, template: CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION }),
     artifactKey: pdfArtifactKey(locale),
     signal,
     retryableOnFailure: true,
@@ -1014,7 +1096,7 @@ function provenanceFrom(identity: ContentAssetProviderIdentity): ContentAssetWor
 }
 
 function templateProvenance(): ContentAssetWorkflowArtifactProvenance {
-  return { ...emptyProvenance(), templateVersion: CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION }
+  return { ...emptyProvenance(), templateVersion: CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION }
 }
 
 function emptyProvenance(): ContentAssetWorkflowArtifactProvenance {
@@ -1112,7 +1194,7 @@ function deterministicUuid(value: string): string {
 function validateInput(input: ContentAssetPipelineInput): void {
   if (input.schemaVersion !== 'content-asset-workflow-runtime-input/1'
     || input.workflowRunId !== input.jobId
-    || input.uploads.length < 1 || input.uploads.length > 8
+    || input.uploads.length < 1
     || !hashPattern.test(input.inputFingerprint)
     || !input.imageGeneration.prompt.trim()
     || input.uploads.some(({ inputArtifact }) =>

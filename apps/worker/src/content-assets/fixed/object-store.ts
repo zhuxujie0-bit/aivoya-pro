@@ -8,7 +8,7 @@ export type FixedContentAssetObjectStorePort = Readonly<{
     artifactKey: string
     content: Uint8Array
     mimeType: string
-  }>): Promise<Readonly<{ objectKey: string }>>
+  }>): Promise<Readonly<{ objectKey: string; storageProvider: 's3-compatible' }>>
   get(input: Readonly<{ objectKey: string; signal: AbortSignal }>): Promise<Uint8Array>
 }>
 
@@ -44,7 +44,7 @@ export function createFixedContentAssetObjectStore(config: NodeConfig): FixedCon
         Body: content,
         ContentType: mimeType,
       }))
-      return { objectKey }
+      return { objectKey, storageProvider: 's3-compatible' }
     },
     async get({ objectKey, signal }) {
       const response = await client.send(

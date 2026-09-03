@@ -51,3 +51,15 @@ test('rejects an empty batch or a batch larger than eight before per-file admiss
     sha256: index.toString(16).padStart(64, '0'),
   })))).toThrowError('CONTENT_ASSET_IMAGE_BATCH_INVALID')
 })
+
+test('accepts an image at 60 MiB and rejects one byte above the limit', async () => {
+  const { admitContentAssetImageBatch } = await import('./content-asset-image-batch.js')
+
+  const result = admitContentAssetImageBatch([
+    upload({ id: sourceA, verifiedSize: String(60 * 1024 * 1024), sha256: shaA }),
+    upload({ id: sourceB, verifiedSize: String(60 * 1024 * 1024 + 1), sha256: 'c'.repeat(64) }),
+  ])
+
+  expect(result.accepted.map(({ sourceId }) => sourceId)).toEqual([sourceA])
+  expect(result.rejected).toEqual([{ sourceId: sourceB, code: 'IMAGE_TOO_LARGE' }])
+})

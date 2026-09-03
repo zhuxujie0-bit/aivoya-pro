@@ -11,6 +11,7 @@ import {
   JobStore,
   KnowledgeStore,
   OutboxStore,
+  ProductJobStore,
   QuotaService,
 } from '@aivoya/database'
 import {
@@ -28,11 +29,19 @@ import {
   type ErrorReporter,
   type ProcessErrorBoundary,
 } from '@aivoya/observability'
-import { OpenAiCompatibleLlmProvider, S3ObjectStorageProvider } from '@aivoya/provider-sdk'
+import {
+  OPENAI_COMPATIBLE_ADAPTER_VERSION,
+  OpenAiCompatibleLlmProvider,
+  S3ObjectStorageProvider,
+} from '@aivoya/provider-sdk'
 import { randomUUID } from 'node:crypto'
 import { Redis } from 'ioredis'
 import { createWorkerBootstrapRuntime } from './bootstrap.js'
 import { DocumentExtractorRegistry } from './extractors/extractor-registry.js'
+import {
+  visionAdapterMaxInputCharacters,
+  type ImageEvidenceProvider,
+} from './processors/image-evidence.js'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
 import { AgentMemoryRuntime } from './agents/agent-memory-runtime.js'
 import { AgentMemoryEventProjector } from './agents/agent-memory-event-projector.js'
@@ -80,9 +89,20 @@ import { JobRunner } from './processors/job-runner.js'
 import { createProcessorRegistry } from './processors/processor-registry.js'
 import { createContentAssetWorkflowProcessor } from './content-assets/runtime/index.js'
 import { createFixedContentAssetObjectStore } from './content-assets/fixed/index.js'
+import {
+  createAivoFactoryTourModule,
+  createAivoStoryboardVideoProvider,
+} from './content-assets/modules/factory-tour/index.js'
+import { createFactoryTourSourceSigner } from './content-assets/modules/factory-tour/source-signer.js'
 import { FixedContentAssetProcessor } from './processors/fixed-content-asset.processor.js'
+import { openAiOutboundFetch } from './content-assets/runtime/providers.js'
+import { createDigitalHumanModule } from './content-assets/modules/digital-human/index.js'
+import { createDigitalHumanLiveRuntime } from './content-assets/modules/digital-human/live-runtime.js'
+import { createDigitalHumanRecoveryPersistence } from './content-assets/modules/digital-human/recovery.js'
 import { createFindCustomersRuntime } from './processors/find-customers-runtime.js'
 import { ProductParseProcessor } from './processors/product-parse.processor.js'
+import { ProductEvidenceProcessor } from './processors/product-evidence.processor.js'
+import { createProductEvidenceVisionProvider } from './processors/product-evidence-vision-provider.js'
 import { TextGenerationProcessor } from './processors/text-generation.processor.js'
 import { closeJobQueue, createJobQueue } from './queues/job-queue.js'
 import {
@@ -215,6 +235,9 @@ await runWorkerStartupBoundary(async () => {
       config, llm, agentMemory, runPipeline,
     )
     : undefined
+  const productEvidenceRuntime = config.reliability.workerRoles.includes('processors')
+    ? createProductEvidenceRuntime(config, llm)
+    : undefined
   // find-customers 工作流（观澜→猎影→知音）需要三个专属的 AgentRunPipeline，各自绑定
   // 自己 agent 的 persistence + reflection generator（与 additionalRunAgents 里的实例是
   // 兄弟：设计允许「为 processor 单独构造三个 pipeline」，不必与 recovery 循环共享同一实例）。
@@ -258,10 +281,50 @@ await runWorkerStartupBoundary(async () => {
   const contentAssetWorkflow = config.storage.enabled
     ? createContentAssetWorkflowProcessor(config)
     : undefined
-  // FACTORY_TOUR/DIGITAL_HUMAN never call a paid provider or need the LLM — only object storage,
-  // wired the same way contentAssetWorkflow is above.
-  const fixedContentAsset = config.storage.enabled
-    ? new FixedContentAssetProcessor({ objects: createFixedContentAssetObjectStore(config) })
+  const digitalHumanRecovery = createDigitalHumanRecoveryPersistence()
+  const digitalHumanRuntime = config.digitalHuman.enabled
+    ? createDigitalHumanLiveRuntime({
+      config: {
+        llm: config.digitalHuman.llm,
+        heyGen: config.digitalHuman.heyGen,
+      },
+      // OpenAI/HeyGen egress must honour the local proxy — built-in fetch ignores proxy env vars.
+      fetch: openAiOutboundFetch,
+      recordSubmitted: digitalHumanRecovery.recordSubmitted,
+      llmTimeoutMs: config.digitalHuman.budgets.llmTimeoutMs,
+      requestTimeoutMs: config.digitalHuman.budgets.requestTimeoutMs,
+      downloadTimeoutMs: config.digitalHuman.budgets.downloadTimeoutMs,
+      downloadMaxBytes: config.digitalHuman.budgets.downloadMaxBytes,
+      downloadMaxRedirects: config.digitalHuman.budgets.downloadMaxRedirects,
+      maxPollAttempts: config.digitalHuman.budgets.maxPollAttempts,
+      pollIntervalMs: config.digitalHuman.budgets.pollIntervalMs,
+    })
+    : undefined
+  const fixedContentAsset = config.storage.enabled && config.reliability.workerRoles.includes('processors')
+    ? (() => {
+        const factoryTour = createAivoFactoryTourModule({
+          provider: createAivoStoryboardVideoProvider({
+            baseUrl: config.aivoMedia.baseUrl,
+            serviceToken: config.aivoMedia.serviceToken,
+            inputHosts: config.aivoMedia.publicInputHosts,
+            outputHosts: config.aivoMedia.publicOutputHosts,
+            pollIntervalMs: config.aivoMedia.pollIntervalMs,
+            maxPollAttempts: config.aivoMedia.maxPollAttempts,
+            maxDownloadBytes: config.aivoMedia.maxDownloadBytes,
+          }),
+          signSource: createFactoryTourSourceSigner(config.storage),
+        })
+        return new FixedContentAssetProcessor({
+          objects: createFixedContentAssetObjectStore(config),
+          moduleFor: () => factoryTour,
+          ...(digitalHumanRuntime ? {
+            digitalHuman: {
+              module: createDigitalHumanModule(digitalHumanRuntime),
+              recovery: digitalHumanRecovery,
+            },
+          } : {}),
+        })
+      })()
     : undefined
   // Shared by JobRunner below for the content-asset job types' outer GenerationRecord RUNNING
   // transition; wired unconditionally because contentAssetWorkflow/fixedContentAsset only depend
@@ -276,6 +339,7 @@ await runWorkerStartupBoundary(async () => {
   const runner = new JobRunner(
     createProcessorRegistry(config.appEnv, {
       ...(productParseRuntime ? { productParse: productParseRuntime.processor } : {}),
+      ...(productEvidenceRuntime ? { productEvidence: productEvidenceRuntime.processor } : {}),
       ...(textGeneration ? { textGeneration } : {}),
       ...(contentAssetWorkflow ? { contentAssetWorkflow: contentAssetWorkflow.processor } : {}),
       ...(fixedContentAsset ? { fixedContentAsset } : {}),
@@ -319,6 +383,7 @@ await runWorkerStartupBoundary(async () => {
     health: dependencies,
     workloads: [
       productParseRuntime, findCustomersRuntime, runRecovery, runSignalReflection, memoryRuntime, memoryEventProjector,
+      productEvidenceRuntime,
       ...additionalRunAgents.flatMap(({ recovery, signalReflection }) => [recovery, signalReflection]),
     ].filter(
       (workload): workload is DependencyProbe => workload !== undefined,
@@ -368,14 +433,85 @@ function createProductParseRuntime(
       secretAccessKey: storage.secretAccessKey,
     },
   })
+  const visionProvider = createProductVisionProvider(config)
   return {
     processor: new ProductParseProcessor({
       storage: new S3ObjectStorageProvider({ client, bucket: storage.bucket }),
       extractors: new DocumentExtractorRegistry(),
       llm,
+      ...(visionProvider ? { visionProvider } : {}),
+      providerProvenance: {
+        providerKey: 'openai-compatible',
+        model: config.llm.model!,
+        adapterVersion: OPENAI_COMPATIBLE_ADAPTER_VERSION,
+      },
       knowledgeStore: new KnowledgeStore(),
       runPipeline,
       ...(memoryRuntime ? { memoryRuntime } : {}),
+    }),
+    start: async () => undefined,
+    stop: async () => { client.destroy() },
+  }
+}
+
+function createProductVisionProvider(config: NodeConfig): ImageEvidenceProvider | undefined {
+  const vision = config.productVision
+  if (!vision.enabled || !vision.baseUrl || !vision.apiKey || !vision.model) return undefined
+  return {
+    llm: new OpenAiCompatibleLlmProvider({
+      baseUrl: vision.baseUrl,
+      apiKey: vision.apiKey,
+      model: vision.model,
+      timeoutMs: vision.timeoutMs,
+      maxInputCharacters: visionAdapterMaxInputCharacters(vision.maxTransportBytes),
+      maxOutputTokens: vision.maxOutputTokens,
+    }),
+    identity: {
+      providerKey: 'openai-compatible-vision',
+      model: vision.model,
+      profileVersion: vision.profileVersion,
+      adapterVersion: OPENAI_COMPATIBLE_ADAPTER_VERSION,
+    },
+    budget: {
+      maxTransportBytes: vision.maxTransportBytes,
+      maxDimension: vision.maxDimension,
+      jpegQuality: vision.jpegQuality,
+    },
+  }
+}
+
+function createProductEvidenceRuntime(config: NodeConfig, llm: ReturnType<typeof createLlmProvider>) {
+  if (!config.storage.enabled) return undefined
+  const storage = config.storage
+  if (!storage.endpoint || !storage.region || !storage.accessKeyId || !storage.secretAccessKey || !storage.bucket) {
+    throw new Error('Phase one worker storage is not fully configured')
+  }
+  const client = new S3Client({
+    endpoint: storage.endpoint,
+    region: storage.region,
+    forcePathStyle: storage.forcePathStyle,
+    credentials: {
+      accessKeyId: storage.accessKeyId,
+      secretAccessKey: storage.secretAccessKey,
+    },
+  })
+  const outbox = new OutboxStore({
+    batchSize: config.reliability.outboxBatchSize,
+    leaseMs: config.reliability.outboxLeaseMs,
+    maxAttempts: config.reliability.outboxMaxAttempts,
+    maxAgeMs: config.reliability.outboxMaxAgeHours * 60 * 60 * 1_000,
+    maxDelayMs: config.reliability.outboxMaxDelayMs,
+  })
+  const extractors = new DocumentExtractorRegistry()
+  return {
+    processor: new ProductEvidenceProcessor({
+      storage: new S3ObjectStorageProvider({ client, bucket: storage.bucket }),
+      extractors,
+      assetLimits: extractors.limits,
+      visionReader: createProductEvidenceVisionProvider(),
+      evidenceStore: new ProductJobStore(new JobStore(outbox, new EventStore())),
+      ...(llm === undefined ? {} : { llm }),
+      knowledgeStore: new KnowledgeStore(),
     }),
     start: async () => undefined,
     stop: async () => { client.destroy() },
@@ -557,6 +693,14 @@ function createLlmProvider(config: NodeConfig) {
     model: llm.model,
     timeoutMs: llm.timeoutMs,
     maxInputCharacters: llm.maxInputCharacters,
+    // Direct OpenAI egress must honour the local proxy (built-in fetch ignores proxy env vars).
+    ...(new URL(llm.baseUrl).hostname === 'api.openai.com' ? { fetch: openAiOutboundFetch } : {}),
+    // DashScope 兼容模式不认 max_completion_tokens，会静默回落到默认输出上限，
+    // 大文档的结构化输出因此被截成非法 JSON——显式补 max_tokens。
+    ...(llm.baseUrl.includes('dashscope') ? {
+      // qwen 推理模型的思考会吃光输出预算（finish_reason=length、正文为空），提炼任务不需要 CoT。
+      vendorRequestFields: { max_tokens: llm.maxOutputTokens, enable_thinking: false },
+    } : {}),
     maxOutputTokens: llm.maxOutputTokens,
   })
 }

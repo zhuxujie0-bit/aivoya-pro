@@ -16,6 +16,21 @@ import {
 
 const scriptPath = fileURLToPath(new URL('./verify-phase-one-production.mjs', import.meta.url))
 const tempRoots = new Set()
+const SHARED_CONFIG_KEYS = [
+  'S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_BUCKET',
+  'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL', 'OPENAI_API_KEY',
+]
+const DIGITAL_HUMAN_CONFIG_KEYS = [
+  'DIGITAL_HUMAN_LLM_PROFILE_VERSION', 'HEYGEN_API_KEY', 'HEYGEN_VOICE_ID',
+  'HEYGEN_AVATAR_IMAGE_URL', 'HEYGEN_CDN_HOST_ALLOWLIST',
+]
+const FACTORY_TOUR_CONFIG_KEYS = [
+  'AIVO_API_BASE_URL', 'AIVO_SERVICE_TOKEN', 'S3_PUBLIC_ENDPOINT',
+  'AIVO_PUBLIC_MEDIA_INPUT_HOSTS', 'AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS',
+]
+const WORKER_CONFIG_KEYS = [
+  ...SHARED_CONFIG_KEYS,
+]
 
 test.afterEach(async () => {
   await Promise.all([...tempRoots].map((root) => rm(root, { recursive: true, force: true })))
@@ -46,8 +61,14 @@ async function makeCompiledTree({
   await put(root, 'packages/config/dist/index.js', configSource ?? `
     const requiredStorage = ['S3_ENDPOINT','S3_REGION','S3_ACCESS_KEY_ID','S3_SECRET_ACCESS_KEY','S3_BUCKET']
     const requiredLlm = ['LLM_BASE_URL','LLM_API_KEY','LLM_MODEL']
+    const requiredContentProvider = ['OPENAI_API_KEY']
+    const requiredDigitalHuman = ['DIGITAL_HUMAN_LLM_PROFILE_VERSION','HEYGEN_API_KEY','HEYGEN_VOICE_ID','HEYGEN_AVATAR_IMAGE_URL','HEYGEN_CDN_HOST_ALLOWLIST']
+    const requiredFactoryTour = ['AIVO_API_BASE_URL','AIVO_SERVICE_TOKEN','S3_PUBLIC_ENDPOINT','AIVO_PUBLIC_MEDIA_INPUT_HOSTS','AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS']
     export function loadNodeConfig(env, serviceName) {
-      for (const key of [...requiredStorage, ...requiredLlm]) {
+      const required = serviceName === 'worker'
+        ? [...requiredStorage, ...requiredLlm, ...requiredContentProvider]
+        : [...requiredStorage, ...requiredLlm]
+      for (const key of required) {
         if (!env[key]) throw new Error(key + ' missing')
       }
       return {
@@ -56,6 +77,14 @@ async function makeCompiledTree({
         port: serviceName === 'api' ? Number(env.PORT ?? 3355) : undefined,
         storage: { enabled: env.PHASE_ONE_ENABLED === 'true' },
         llm: { enabled: Boolean(env.LLM_BASE_URL && env.LLM_API_KEY && env.LLM_MODEL) },
+        contentAssets: { requireProvider: true },
+        digitalHuman: { enabled: serviceName === 'worker' && requiredDigitalHuman.every((key) => Boolean(env[key])) },
+        aivoMedia: serviceName === 'worker' && requiredFactoryTour.every((key) => Boolean(env[key])) ? {
+          baseUrl: env.AIVO_API_BASE_URL,
+          serviceToken: env.AIVO_SERVICE_TOKEN,
+          publicInputHosts: [env.AIVO_PUBLIC_MEDIA_INPUT_HOSTS],
+          publicOutputHosts: [env.AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS],
+        } : { baseUrl: undefined, serviceToken: undefined, publicInputHosts: [], publicOutputHosts: [] },
       }
     }
   `)
@@ -64,6 +93,7 @@ async function makeCompiledTree({
       const result = new Map()
       if (appEnv !== 'production') result.set('system.test.echo.v1', {})
       result.set('product.parse.v1', processors.productParse)
+      result.set('product.prepare-evidence.v2', processors.productEvidence)
       result.set('content.generate-text.v1', processors.textGeneration)
       return result
     }
@@ -127,11 +157,13 @@ test('missing compiled subject fails closed with its repository-relative path', 
 })
 
 test('production config must reject every missing storage key', async (t) => {
-  const required = ['S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_BUCKET', 'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL']
   for (const key of ['S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_BUCKET']) {
     await t.test(key, () => {
       assert.throws(
         () => assertProductionConfig((env, service) => {
+          const required = service === 'worker'
+            ? WORKER_CONFIG_KEYS
+            : SHARED_CONFIG_KEYS
           const missing = required.find((requiredKey) => env[requiredKey] === undefined)
           if (missing !== key) throw new Error(`${missing} missing`)
           return {
@@ -140,6 +172,12 @@ test('production config must reject every missing storage key', async (t) => {
             port: service === 'api' ? 3355 : undefined,
             storage: { enabled: true },
             llm: { enabled: true },
+            digitalHuman: { enabled: service === 'worker' },
+            aivoMedia: service === 'worker' ? {
+              baseUrl: env.AIVO_API_BASE_URL, serviceToken: env.AIVO_SERVICE_TOKEN,
+              publicInputHosts: [env.AIVO_PUBLIC_MEDIA_INPUT_HOSTS],
+              publicOutputHosts: [env.AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS],
+            } : {},
           }
         }),
         new RegExp(`PRODUCTION_CONFIG_ACCEPTED_MISSING_${key}`, 'u'),
@@ -149,11 +187,13 @@ test('production config must reject every missing storage key', async (t) => {
 })
 
 test('production config must reject every missing LLM key', async (t) => {
-  const required = ['S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_BUCKET', 'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL']
   for (const key of ['LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL']) {
     await t.test(key, () => {
       assert.throws(
         () => assertProductionConfig((env, service) => {
+          const required = service === 'worker'
+            ? WORKER_CONFIG_KEYS
+            : SHARED_CONFIG_KEYS
           const missing = required.find((requiredKey) => env[requiredKey] === undefined)
           if (missing !== key) throw new Error(`${missing} missing`)
           return {
@@ -162,6 +202,41 @@ test('production config must reject every missing LLM key', async (t) => {
             port: service === 'api' ? 3355 : undefined,
             storage: { enabled: true },
             llm: { enabled: true },
+            digitalHuman: { enabled: service === 'worker' },
+            aivoMedia: service === 'worker' ? {
+              baseUrl: env.AIVO_API_BASE_URL, serviceToken: env.AIVO_SERVICE_TOKEN,
+              publicInputHosts: [env.AIVO_PUBLIC_MEDIA_INPUT_HOSTS],
+              publicOutputHosts: [env.AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS],
+            } : {},
+          }
+        }),
+        new RegExp(`PRODUCTION_CONFIG_ACCEPTED_MISSING_${key}`, 'u'),
+      )
+    })
+  }
+})
+
+// This synthetic loader verifies the verifier's static required-key checklist only. Runtime gate
+// behavior is exercised against the real loadNodeConfig in packages/config/src/node-config.test.ts.
+test('production verifier requires an OpenAI key but not the content provider gate', async (t) => {
+  for (const key of ['OPENAI_API_KEY']) {
+    await t.test(key, () => {
+      assert.throws(
+        () => assertProductionConfig((env, service) => {
+          const required = service === 'worker' ? WORKER_CONFIG_KEYS : SHARED_CONFIG_KEYS
+          const missing = required.find((requiredKey) => env[requiredKey] === undefined)
+          if (missing !== key) throw new Error(`${missing} missing`)
+          return {
+            appEnv: 'production', serviceName: service,
+            port: service === 'api' ? 3355 : undefined,
+            storage: { enabled: true }, llm: { enabled: true },
+            contentAssets: { requireProvider: true },
+            digitalHuman: { enabled: service === 'worker' },
+            aivoMedia: service === 'worker' ? {
+              baseUrl: env.AIVO_API_BASE_URL, serviceToken: env.AIVO_SERVICE_TOKEN,
+              publicInputHosts: [env.AIVO_PUBLIC_MEDIA_INPUT_HOSTS],
+              publicOutputHosts: [env.AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS],
+            } : {},
           }
         }),
         new RegExp(`PRODUCTION_CONFIG_ACCEPTED_MISSING_${key}`, 'u'),
@@ -171,8 +246,10 @@ test('production config must reject every missing LLM key', async (t) => {
 })
 
 test('complete API and Worker config reports production providers enabled', () => {
-  const required = ['S3_ENDPOINT', 'S3_REGION', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_BUCKET', 'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL']
   const load = (env, serviceName) => {
+    const required = serviceName === 'worker'
+      ? WORKER_CONFIG_KEYS
+      : SHARED_CONFIG_KEYS
     const missing = required.find((key) => env[key] === undefined)
     if (missing) throw new Error(`${missing} missing`)
     return {
@@ -181,11 +258,23 @@ test('complete API and Worker config reports production providers enabled', () =
       port: serviceName === 'api' ? 3355 : undefined,
       storage: { enabled: true },
       llm: { enabled: true },
+      contentAssets: { requireProvider: true },
+      digitalHuman: {
+        enabled: serviceName === 'worker' && DIGITAL_HUMAN_CONFIG_KEYS.every((key) => Boolean(env[key])),
+      },
+      aivoMedia: serviceName === 'worker' && FACTORY_TOUR_CONFIG_KEYS.every((key) => Boolean(env[key])) ? {
+        baseUrl: env.AIVO_API_BASE_URL, serviceToken: env.AIVO_SERVICE_TOKEN,
+        publicInputHosts: [env.AIVO_PUBLIC_MEDIA_INPUT_HOSTS],
+        publicOutputHosts: [env.AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS],
+      } : { baseUrl: undefined, serviceToken: undefined, publicInputHosts: [], publicOutputHosts: [] },
     }
   }
   const result = assertProductionConfig(load)
   assert.equal(result.api.storage.enabled, true)
   assert.equal(result.worker.llm.enabled, true)
+  assert.equal(result.worker.digitalHuman.enabled, true)
+  assert.equal(result.coreWorker.digitalHuman.enabled, false)
+  assert.equal(result.coreWorker.aivoMedia.baseUrl, undefined)
 })
 
 test('canonical environment is fresh and contains no ambient secrets or optional egress switches', () => {
@@ -204,11 +293,13 @@ test('canonical environment is fresh and contains no ambient secrets or optional
 
 test('production registry rejects Echo, missing real processors, and extra job types', async (t) => {
   const productParse = {}
+  const productEvidence = {}
   const textGeneration = {}
   await t.test('Echo', () => {
     assert.throws(
       () => assertProductionRegistry((_env, processors) => new Map([
         ['product.parse.v1', processors.productParse],
+        ['product.prepare-evidence.v2', processors.productEvidence],
         ['content.generate-text.v1', processors.textGeneration],
         ['system.test.echo.v1', {}],
       ])),
@@ -218,14 +309,29 @@ test('production registry rejects Echo, missing real processors, and extra job t
   await t.test('missing product parse', () => {
     assert.throws(
       () => assertProductionRegistry((_env, processors) =>
-        new Map([['content.generate-text.v1', processors.textGeneration]])),
+        new Map([
+          ['product.prepare-evidence.v2', processors.productEvidence],
+          ['content.generate-text.v1', processors.textGeneration],
+        ])),
       /PRODUCTION_REGISTRY_INVALID/u,
     )
   })
   await t.test('missing text generation', () => {
     assert.throws(
       () => assertProductionRegistry((_env, processors) =>
-        new Map([['product.parse.v1', processors.productParse]])),
+        new Map([
+          ['product.parse.v1', processors.productParse],
+          ['product.prepare-evidence.v2', processors.productEvidence],
+        ])),
+      /PRODUCTION_REGISTRY_INVALID/u,
+    )
+  })
+  await t.test('missing product evidence', () => {
+    assert.throws(
+      () => assertProductionRegistry((_env, processors) => new Map([
+        ['product.parse.v1', processors.productParse],
+        ['content.generate-text.v1', processors.textGeneration],
+      ])),
       /PRODUCTION_REGISTRY_INVALID/u,
     )
   })
@@ -233,9 +339,20 @@ test('production registry rejects Echo, missing real processors, and extra job t
     assert.throws(
       () => assertProductionRegistry((_env) => new Map([
         ['product.parse.v1', productParse],
+        ['product.prepare-evidence.v2', productEvidence],
         ['content.generate-text.v1', textGeneration],
         ['another.job.v1', {}],
-      ]), { productParse, textGeneration }),
+      ]), { productParse, productEvidence, textGeneration }),
+      /PRODUCTION_REGISTRY_INVALID/u,
+    )
+  })
+  await t.test('identity mismatch', () => {
+    assert.throws(
+      () => assertProductionRegistry((_env) => new Map([
+        ['product.parse.v1', productParse],
+        ['product.prepare-evidence.v2', {}],
+        ['content.generate-text.v1', textGeneration],
+      ]), { productParse, productEvidence, textGeneration }),
       /PRODUCTION_REGISTRY_INVALID/u,
     )
   })

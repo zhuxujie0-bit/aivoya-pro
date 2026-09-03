@@ -4,7 +4,7 @@ export const eventCursorSchema = z.string().regex(/^\d+$/).transform((value) => 
 
 export const systemEventNameSchema = z.enum([
   'job.accepted', 'job.queued', 'job.running',
-  'job.progress', 'job.succeeded', 'job.failed',
+  'job.progress', 'job.succeeded', 'job.failed', 'job.blocked',
   'product.created', 'product.updated', 'product.archived',
   'upload.completed', 'product_file.attached',
   'knowledge.updated', 'knowledge.review_required',

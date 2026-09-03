@@ -299,6 +299,22 @@ describe('ProductFolders 渲染与交互', () => {
     expect(folderCount('全部资产')).toBe(0)
   })
 
+  it('回归：产品文件夹缩略图取该产品第一份「带 cover」的资产，不限 image/poster 类型', () => {
+    // 视频/手册资产同样可能带生成的封面图（mapCanonicalAsset 的 cover 来自 generatedImageArtifactId，
+    // 与 type 无关）；此前 ProductFolders 把 cover 挑选限定在 type==='image'||'poster'，
+    // 会导致视频/手册产品的文件夹图标永远回退成默认 Layers 图标。
+    const videoWithCover: ContentAsset = { ...makeAsset('v1', 'gear'), type: 'video', cover: 'https://cdn.test/video-cover.png' }
+    render(<ProductFolders assets={[videoWithCover, ...KNOWN]} product="all" onSelect={() => {}} />)
+    const gearBtn = screen.getByTitle(PRODUCTS.find((p) => p.id === 'gear')!.name)
+    expect(within(gearBtn).getByRole('img').getAttribute('src')).toBe('https://cdn.test/video-cover.png')
+  })
+
+  it('产品下所有资产都没有 cover -> 文件夹回退默认图标，不渲染 img', () => {
+    render(<ProductFolders assets={KNOWN} product="all" onSelect={() => {}} />)
+    const gearBtn = screen.getByTitle(PRODUCTS.find((p) => p.id === 'gear')!.name)
+    expect(within(gearBtn).queryByRole('img')).toBeNull()
+  })
+
   it('快速连续点击不同文件夹 -> 每次 onSelect 携带对应 productId，最后一次为最后点的', () => {
     const onSelect = vi.fn()
     render(<ProductFolders assets={KNOWN} product="all" onSelect={onSelect} />)

@@ -32,7 +32,7 @@ import { UploadsService } from '../uploads/uploads.service.js'
 
 type AuthenticatedRequest = Request & { auth: AuthContext; requestId: string }
 const contentAssetImageMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp'])
-const maxContentAssetImageBytes = 15n * 1024n * 1024n
+const maxContentAssetImageBytes = 60n * 1024n * 1024n
 
 @Controller('content-assets/uploads')
 @UseGuards(SessionAuthGuard, AuthenticatedRequestContextGuard, TenantGuard, PermissionGuard)

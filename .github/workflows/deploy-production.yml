@@ -4,6 +4,52 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      diagnose_worker_runtime:
+        description: Run redacted worker runtime diagnostics on the exact integration branch
+        required: true
+        type: boolean
+        default: false
+      diagnose_tenant_id:
+        description: Tenant UUID for exact production job diagnostics
+        required: false
+        type: string
+        default: ''
+      diagnose_job_id:
+        description: Background job UUID for exact production job diagnostics
+        required: false
+        type: string
+        default: ''
+      provision_integration_content_quota:
+        description: Provision the integration content quota on the exact integration branch
+        required: true
+        type: boolean
+        default: false
+      content_quota_tenant_id:
+        description: Tenant UUID for integration content quota provisioning
+        required: false
+        type: string
+        default: ''
+      content_quota_tenant_slug:
+        description: Tenant slug for integration content quota provisioning
+        required: false
+        type: string
+        default: ''
+      content_quota_request_id:
+        description: Request UUID for integration content quota provisioning
+        required: false
+        type: string
+        default: ''
+      bypass_integration_worker_health:
+        description: Bypass only the worker runtime health check on the exact integration branch
+        required: true
+        type: boolean
+        default: false
+      use_integration_source_deploy:
+        description: Upload a small source archive and build on the VPS for the exact integration branch
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,6 +60,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.event_name == 'push' || inputs.diagnose_worker_runtime != true
     environment: VPS_HOST
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -81,11 +128,22 @@ jobs:
       - name: Build website
         run: npm --prefix website run build
 
+      - name: Verify deployment contract tests
+        run: npm run test:deploy
+
       - name: Deploy exact commit
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          PROVISION_INTEGRATION_CONTENT_QUOTA: ${{ inputs.provision_integration_content_quota }}
+          CONTENT_QUOTA_TENANT_ID: ${{ inputs.content_quota_tenant_id }}
+          CONTENT_QUOTA_TENANT_SLUG: ${{ inputs.content_quota_tenant_slug }}
+          CONTENT_QUOTA_REQUEST_ID: ${{ inputs.content_quota_request_id }}
+          DIAGNOSE_TENANT_ID: ${{ inputs.diagnose_tenant_id }}
+          DIAGNOSE_JOB_ID: ${{ inputs.diagnose_job_id }}
+          AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS: ${{ inputs.bypass_integration_worker_health }}
+          AIVOYA_INTEGRATION_SOURCE_DEPLOY: ${{ inputs.use_integration_source_deploy }}
         run: |
           set -euo pipefail
 
@@ -96,29 +154,211 @@ jobs:
           [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid GITHUB_SHA" >&2; exit 1; }
 
+          PROVISION_REQUESTED="${PROVISION_INTEGRATION_CONTENT_QUOTA:-false}"
+          TENANT_ID="${CONTENT_QUOTA_TENANT_ID:-}"
+          TENANT_SLUG="${CONTENT_QUOTA_TENANT_SLUG:-}"
+          REQUEST_ID="${CONTENT_QUOTA_REQUEST_ID:-}"
+          DIAGNOSE_TENANT_ID="${DIAGNOSE_TENANT_ID:-}"
+          DIAGNOSE_JOB_ID="${DIAGNOSE_JOB_ID:-}"
+          WORKER_HEALTH_BYPASS="${AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS:-false}"
+          SOURCE_DEPLOY="${AIVOYA_INTEGRATION_SOURCE_DEPLOY:-false}"
+          UUID_RE='^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
+          SLUG_RE='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+
+          [[ -z "$DIAGNOSE_TENANT_ID" && -z "$DIAGNOSE_JOB_ID" ]] || { echo "diagnostic IDs require the diagnostic job" >&2; exit 1; }
+
+          case "$WORKER_HEALTH_BYPASS" in
+            true)
+              [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || { echo "worker health bypass is disabled for push" >&2; exit 1; }
+              [[ "$GITHUB_REF" == refs/heads/integration/content-pipeline-test-20260901 ]] || { echo "worker health bypass requires the integration branch" >&2; exit 1; }
+              ;;
+            false)
+              ;;
+            *)
+              echo "invalid integration worker health bypass flag" >&2
+              exit 1
+              ;;
+          esac
+
+          case "$SOURCE_DEPLOY" in
+            true)
+              [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || { echo "source deploy is disabled for push" >&2; exit 1; }
+              [[ "$GITHUB_REF" == refs/heads/integration/content-pipeline-test-20260901 ]] || { echo "source deploy requires the integration branch" >&2; exit 1; }
+              ;;
+            false)
+              ;;
+            *)
+              echo "invalid integration source deploy flag" >&2
+              exit 1
+              ;;
+          esac
+
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            if [[ "$PROVISION_REQUESTED" == true ]]; then
+              [[ "$GITHUB_REF" == refs/heads/integration/content-pipeline-test-20260901 ]] || { echo "quota provisioning requires the integration branch" >&2; exit 1; }
+              [[ "$TENANT_ID" =~ $UUID_RE ]] || { echo "quota provisioning requires a tenant UUID" >&2; exit 1; }
+              [[ "$TENANT_SLUG" =~ $SLUG_RE ]] || { echo "quota provisioning requires a valid tenant slug" >&2; exit 1; }
+              [[ "$REQUEST_ID" =~ $UUID_RE ]] || { echo "quota provisioning requires a request UUID" >&2; exit 1; }
+            elif [[ "$PROVISION_REQUESTED" == false ]]; then
+              [[ -z "$TENANT_ID" && -z "$TENANT_SLUG" && -z "$REQUEST_ID" ]] || { echo "quota inputs require provisioning to be enabled" >&2; exit 1; }
+            else
+              echo "invalid quota provisioning flag" >&2
+              exit 1
+            fi
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$PROVISION_REQUESTED" == false ]] || { echo "quota provisioning is disabled for push" >&2; exit 1; }
+            [[ -z "$TENANT_ID" && -z "$TENANT_SLUG" && -z "$REQUEST_ID" ]] || { echo "quota inputs are disabled for push" >&2; exit 1; }
+          else
+            echo "unsupported deployment event" >&2
+            exit 1
+          fi
+
           TEMP_DIR="$(mktemp -d)"
-          trap 'rm -f "$TEMP_DIR/deploy-key" "$TEMP_DIR/${GITHUB_SHA}-prebuilt.tar.gz"; rmdir "$TEMP_DIR" 2>/dev/null || true' EXIT
           KEY_FILE="$TEMP_DIR/deploy-key"
-          ARCHIVE="$TEMP_DIR/${GITHUB_SHA}-prebuilt.tar.gz"
+          KNOWN_HOSTS="$TEMP_DIR/known-hosts"
+          ARCHIVE="$TEMP_DIR/${GITHUB_SHA}.tar.gz"
+          if [[ "$SOURCE_DEPLOY" == false ]]; then ARCHIVE="$TEMP_DIR/${GITHUB_SHA}-prebuilt.tar.gz"; fi
           TARGET="${VPS_USER}@${VPS_HOST}"
           REMOTE_DIR="/opt/aivoya/incoming"
-          SSH_OPTIONS=(-i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes)
+          SSH_OPTIONS=(-q -i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS")
+          cleanup() {
+            rm -f "$KEY_FILE" "$KNOWN_HOSTS" "$ARCHIVE"
+            rmdir "$TEMP_DIR" 2>/dev/null || true
+          }
+          trap cleanup EXIT
 
           printf '%s\n' "$VPS_SSH_KEY" >"$KEY_FILE"
           chmod 600 "$KEY_FILE"
-          install -d -m 700 "$HOME/.ssh"
-          ssh-keyscan -H "$VPS_HOST" >>"$HOME/.ssh/known_hosts"
-          chmod 600 "$HOME/.ssh/known_hosts"
+          ssh-keyscan -H "$VPS_HOST" >"$KNOWN_HOSTS" 2>/dev/null
+          chmod 600 "$KNOWN_HOSTS"
 
-          printf '%s\n' "$GITHUB_SHA" >.release-commit
-          tar --create --gzip --file="$ARCHIVE" \
-            --exclude='./.git' \
-            --exclude='./.worktrees' \
-            --exclude='./apps/desktop' \
-            --exclude='./website/node_modules' \
-            .
           ssh "${SSH_OPTIONS[@]}" "$TARGET" "install -d -m 700 '$REMOTE_DIR'"
-          scp "${SSH_OPTIONS[@]}" "$ARCHIVE" "$TARGET:$REMOTE_DIR/${GITHUB_SHA}-prebuilt.tar.gz"
-          scp "${SSH_OPTIONS[@]}" scripts/deploy-prebuilt.sh "$TARGET:$REMOTE_DIR/deploy-prebuilt.sh"
-          ssh "${SSH_OPTIONS[@]}" "$TARGET" \
-            "bash '$REMOTE_DIR/deploy-prebuilt.sh' '$GITHUB_SHA' '$REMOTE_DIR/${GITHUB_SHA}-prebuilt.tar.gz'"
+          if [[ "$SOURCE_DEPLOY" == true ]]; then
+            tar --create --gzip --file="$ARCHIVE" \
+              --exclude='./.git' \
+              --exclude='./.worktrees' \
+              --exclude='./.env' \
+              --exclude='./.env.*' \
+              --exclude='./node_modules' \
+              --exclude='./website/node_modules' \
+              --exclude='./apps/desktop' \
+              .
+            scp "${SSH_OPTIONS[@]}" "$ARCHIVE" "$TARGET:$REMOTE_DIR/${GITHUB_SHA}.tar.gz"
+            scp "${SSH_OPTIONS[@]}" scripts/deploy-production.sh "$TARGET:$REMOTE_DIR/deploy-production.sh"
+            ssh "${SSH_OPTIONS[@]}" "$TARGET" \
+              "env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash '$REMOTE_DIR/deploy-production.sh' '$GITHUB_SHA' '$REMOTE_DIR/${GITHUB_SHA}.tar.gz'"
+          else
+            printf '%s\n' "$GITHUB_SHA" >.release-commit
+            tar --create --gzip --file="$ARCHIVE" \
+              --exclude='./.git' \
+              --exclude='./.worktrees' \
+              --exclude='./.env' \
+              --exclude='./.env.*' \
+              --exclude='./apps/desktop' \
+              --exclude='./website/node_modules' \
+              .
+            scp "${SSH_OPTIONS[@]}" "$ARCHIVE" "$TARGET:$REMOTE_DIR/${GITHUB_SHA}-prebuilt.tar.gz"
+            scp "${SSH_OPTIONS[@]}" scripts/deploy-prebuilt.sh "$TARGET:$REMOTE_DIR/deploy-prebuilt.sh"
+            ssh "${SSH_OPTIONS[@]}" "$TARGET" \
+              "env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS='$WORKER_HEALTH_BYPASS' bash '$REMOTE_DIR/deploy-prebuilt.sh' '$GITHUB_SHA' '$REMOTE_DIR/${GITHUB_SHA}-prebuilt.tar.gz'"
+          fi
+
+          if [[ "$PROVISION_REQUESTED" == true ]]; then
+            NOW_UTC="$(date -u +'%Y-%m-%dT%H:%M:%S.000Z')"
+            PAYLOAD="$(printf '{"tenantId":"%s","tenantSlug":"%s","requestId":"%s","productParseLimit":1000,"contentAssetLimit":1000,"now":"%s"}' "$TENANT_ID" "$TENANT_SLUG" "$REQUEST_ID" "$NOW_UTC")"
+            printf '%s' "$PAYLOAD" | ssh "${SSH_OPTIONS[@]}" "$TARGET" \
+              "bash -c 'set -euo pipefail; source /opt/aivoya/shared/.env; : \"\${DATABASE_DIRECT_URL:?DATABASE_DIRECT_URL is required}\"; export DATABASE_DIRECT_URL; cd /opt/aivoya/current; exec sudo -n -u aivoya --preserve-env=DATABASE_DIRECT_URL -- npm run db:provision-integration-content-quota'"
+          fi
+
+  diagnose_worker_runtime:
+    if: github.event_name == 'workflow_dispatch' && inputs.diagnose_worker_runtime == true
+    environment: VPS_HOST
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out triggering commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Validate diagnostic request
+        env:
+          DIAGNOSE_WORKER_RUNTIME: ${{ inputs.diagnose_worker_runtime }}
+          PROVISION_INTEGRATION_CONTENT_QUOTA: ${{ inputs.provision_integration_content_quota }}
+          CONTENT_QUOTA_TENANT_ID: ${{ inputs.content_quota_tenant_id }}
+          CONTENT_QUOTA_TENANT_SLUG: ${{ inputs.content_quota_tenant_slug }}
+          CONTENT_QUOTA_REQUEST_ID: ${{ inputs.content_quota_request_id }}
+          DIAGNOSE_TENANT_ID: ${{ inputs.diagnose_tenant_id }}
+          DIAGNOSE_JOB_ID: ${{ inputs.diagnose_job_id }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || { echo "diagnostics require workflow_dispatch" >&2; exit 1; }
+          [[ "$DIAGNOSE_WORKER_RUNTIME" == true ]] || { echo "diagnostics flag is required" >&2; exit 1; }
+          [[ "$GITHUB_REF" == refs/heads/integration/content-pipeline-test-20260901 ]] || { echo "diagnostics require the integration branch" >&2; exit 1; }
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]] || { echo "invalid workflow run id" >&2; exit 1; }
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
+          [[ -n "$VPS_SSH_KEY" && "$VPS_SSH_KEY" == *"PRIVATE KEY"* ]] || { echo "invalid VPS_SSH_KEY" >&2; exit 1; }
+          [[ "$PROVISION_INTEGRATION_CONTENT_QUOTA" == false ]] || { echo "diagnostics cannot provision quota" >&2; exit 1; }
+          [[ -z "$CONTENT_QUOTA_TENANT_ID" ]] || { echo "quota tenant id must be empty for diagnostics" >&2; exit 1; }
+          [[ -z "$CONTENT_QUOTA_TENANT_SLUG" ]] || { echo "quota tenant slug must be empty for diagnostics" >&2; exit 1; }
+          [[ -z "$CONTENT_QUOTA_REQUEST_ID" ]] || { echo "quota request id must be empty for diagnostics" >&2; exit 1; }
+          UUID_RE='^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$'
+          if [[ -z "$DIAGNOSE_TENANT_ID" && -z "$DIAGNOSE_JOB_ID" ]]; then
+            :
+          else
+            [[ "$DIAGNOSE_TENANT_ID" =~ $UUID_RE && "$DIAGNOSE_JOB_ID" =~ $UUID_RE ]] || { echo "diagnostics require both UUIDs or neither" >&2; exit 1; }
+          fi
+
+      - name: Upload and run redacted diagnostic script
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          DIAGNOSE_TENANT_ID: ${{ inputs.diagnose_tenant_id }}
+          DIAGNOSE_JOB_ID: ${{ inputs.diagnose_job_id }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]] || { echo "invalid workflow run id" >&2; exit 1; }
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
+          [[ -n "$VPS_SSH_KEY" && "$VPS_SSH_KEY" == *"PRIVATE KEY"* ]] || { echo "invalid VPS_SSH_KEY" >&2; exit 1; }
+          TEMP_DIR="$(mktemp -d)"
+          KEY_FILE="$TEMP_DIR/deploy-key"
+          KNOWN_HOSTS="$TEMP_DIR/known-hosts"
+          REMOTE_RUNTIME_PATH="/tmp/aivoya-worker-runtime-diagnose-${GITHUB_RUN_ID}.mjs"
+          REMOTE_JOB_PATH="/tmp/aivoya-production-job-diagnose-${GITHUB_RUN_ID}.mjs"
+          TARGET="$VPS_USER@$VPS_HOST"
+          SSH_OPTIONS=(-q -i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS")
+          cleanup() {
+            ssh "${SSH_OPTIONS[@]}" "$TARGET" "rm -f '$REMOTE_RUNTIME_PATH' '$REMOTE_JOB_PATH'" >/dev/null 2>&1 || true
+            rm -f "$KEY_FILE" "$KNOWN_HOSTS"
+            rmdir "$TEMP_DIR" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          printf '%s\n' "$VPS_SSH_KEY" >"$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          ssh-keyscan -H "$VPS_HOST" >"$KNOWN_HOSTS" 2>/dev/null
+          chmod 600 "$KNOWN_HOSTS"
+          scp "${SSH_OPTIONS[@]}" scripts/diagnose-worker-runtime.mjs "$VPS_USER@$VPS_HOST:$REMOTE_RUNTIME_PATH"
+          scp "${SSH_OPTIONS[@]}" scripts/diagnose-production-job.mjs "$VPS_USER@$VPS_HOST:$REMOTE_JOB_PATH"
+          # The remote trap covers normal completion and SSH-side failures; this
+          # local trap is a best-effort fallback when the SSH session disappears.
+          if [[ -n "$DIAGNOSE_TENANT_ID" ]]; then
+            printf '{"tenantId":"%s","jobId":"%s"}\n' "$DIAGNOSE_TENANT_ID" "$DIAGNOSE_JOB_ID" | \
+              ssh "${SSH_OPTIONS[@]}" "$TARGET" \
+                "set -euo pipefail; trap \"rm -f '$REMOTE_RUNTIME_PATH' '$REMOTE_JOB_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_RUNTIME_PATH'; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin node '$REMOTE_RUNTIME_PATH' --shared-provider-config; source /opt/aivoya/shared/.env; : \"\${DATABASE_URL:?DATABASE_URL is required}\"; export DATABASE_URL; cd /opt/aivoya/current; sudo -n -u aivoya --preserve-env=DATABASE_URL -- node '$REMOTE_JOB_PATH'"
+          else
+            ssh "${SSH_OPTIONS[@]}" "$TARGET" \
+              "set -euo pipefail; trap \"rm -f '$REMOTE_RUNTIME_PATH' '$REMOTE_JOB_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_RUNTIME_PATH'; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin node '$REMOTE_RUNTIME_PATH' --shared-provider-config"
+          fi

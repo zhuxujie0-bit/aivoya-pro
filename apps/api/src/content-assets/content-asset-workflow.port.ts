@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { Readable } from 'node:stream'
 import type {
   ContentAssetWorkflowArtifactKind,
   ContentAssetWorkflowCheckpointStatus,
@@ -40,6 +41,7 @@ export interface ContentAssetJobView {
     status: ContentAssetWorkflowCheckpointStatus
   }>[]
   readonly artifacts: readonly ContentAssetArtifactView[]
+  readonly posterArtifacts: readonly ContentAssetPosterArtifactView[]
   readonly createdAt: string
   readonly updatedAt: string
 }
@@ -50,6 +52,17 @@ export interface ContentAssetArtifactFile {
   readonly filename: string
   readonly mimeType: string
   readonly bytes: Uint8Array
+}
+
+export interface ContentAssetPosterArtifactView {
+  readonly locale: ContentAssetLocale
+  readonly filename: string
+  readonly byteSize: string
+}
+
+export interface ContentAssetPosterFile extends ContentAssetPosterArtifactView {
+  readonly mimeType: 'image/png'
+  readonly stream: Readable
 }
 
 export interface ContentAssetWorkflowBackendJob {
@@ -63,6 +76,7 @@ export interface ContentAssetWorkflowBackendJob {
     status: ContentAssetWorkflowCheckpointStatus
   }>[]
   readonly artifacts: readonly ContentAssetWorkflowBackendArtifact[]
+  readonly posterArtifacts: readonly ContentAssetPosterArtifactView[]
   readonly createdAt: string
   readonly updatedAt: string
 }
@@ -92,6 +106,12 @@ export interface ContentAssetWorkflowPort {
     artifactId: string,
     signal: AbortSignal,
   ): Promise<ContentAssetArtifactFile>
+  getPoster(
+    context: ContentAssetWorkflowContext,
+    jobId: string,
+    locale: ContentAssetLocale,
+    signal: AbortSignal,
+  ): Promise<ContentAssetPosterFile>
 }
 
 export class ContentAssetWorkflowError extends Error {
@@ -116,6 +136,10 @@ export class UnavailableContentAssetWorkflow implements ContentAssetWorkflowPort
   async getArtifact(): Promise<never> {
     throw new ContentAssetWorkflowError('CONTENT_ASSET_WORKFLOW_UNAVAILABLE', 503)
   }
+
+  async getPoster(): Promise<never> {
+    throw new ContentAssetWorkflowError('CONTENT_ASSET_WORKFLOW_UNAVAILABLE', 503)
+  }
 }
 
 interface InMemoryArtifact extends ContentAssetWorkflowBackendArtifact {
@@ -127,6 +151,11 @@ interface InMemoryJob {
   readonly request: ContentAssetGenerationRequest
   view: ContentAssetWorkflowBackendJob
   artifacts: readonly InMemoryArtifact[]
+  posters: readonly InMemoryPosterArtifact[]
+}
+
+interface InMemoryPosterArtifact extends ContentAssetPosterArtifactView {
+  readonly bytes: Uint8Array
 }
 
 /** Test/development adapter only. Production orchestration must replace this injected port. */
@@ -171,6 +200,7 @@ export class InMemoryContentAssetWorkflow implements ContentAssetWorkflowPort {
       contentAssetId: null,
       checkpoints: [],
       artifacts: [],
+      posterArtifacts: [],
       createdAt: timestamp,
       updatedAt: timestamp,
     }
@@ -178,11 +208,12 @@ export class InMemoryContentAssetWorkflow implements ContentAssetWorkflowPort {
       tenantId: context.tenantId,
       request: {
         ...input,
-        sourceFileIds: [...input.sourceFileIds],
+        ...(input.sourceFileIds ? { sourceFileIds: [...input.sourceFileIds] } : {}),
         ...(input.parameters ? { parameters: { ...input.parameters } } : {}),
       },
       view,
       artifacts: [],
+      posters: [],
     })
     this.operationJobs.set(operationKey, { fingerprint, jobId })
     this.onCreate?.(context)
@@ -220,7 +251,29 @@ export class InMemoryContentAssetWorkflow implements ContentAssetWorkflowPort {
     throw new ContentAssetWorkflowError('CONTENT_ASSET_ARTIFACT_NOT_FOUND', 404)
   }
 
-  complete(jobId: string, input: Readonly<{ artifacts: readonly InMemoryArtifact[] }>): void {
+  async getPoster(
+    context: ContentAssetWorkflowContext,
+    jobId: string,
+    locale: ContentAssetLocale,
+    signal: AbortSignal,
+  ): Promise<ContentAssetPosterFile> {
+    abortIfNeeded(signal)
+    const poster = this.ownedJob(context.tenantId, jobId).posters
+      .find((candidate) => candidate.locale === locale)
+    if (!poster) throw new ContentAssetWorkflowError('CONTENT_ASSET_POSTER_NOT_FOUND', 404)
+    return {
+      locale: poster.locale,
+      filename: poster.filename,
+      byteSize: poster.byteSize,
+      mimeType: 'image/png',
+      stream: Readable.from([Buffer.from(poster.bytes)]),
+    }
+  }
+
+  complete(jobId: string, input: Readonly<{
+    artifacts: readonly InMemoryArtifact[]
+    posterArtifacts?: readonly InMemoryPosterArtifact[]
+  }>): void {
     const job = this.jobs.get(jobId)
     if (!job) throw new ContentAssetWorkflowError('CONTENT_ASSET_JOB_NOT_FOUND', 404)
     const pdfLocales = new Set(input.artifacts.filter(({ kind }) => kind === 'PDF').map(({ locale }) => locale))
@@ -229,6 +282,7 @@ export class InMemoryContentAssetWorkflow implements ContentAssetWorkflowPort {
     }
     const updatedAt = new Date().toISOString()
     job.artifacts = [...input.artifacts]
+    job.posters = [...(input.posterArtifacts ?? [])]
     job.view = {
       ...job.view,
       status: 'SUCCEEDED',
@@ -241,6 +295,11 @@ export class InMemoryContentAssetWorkflow implements ContentAssetWorkflowPort {
         filename: artifact.filename,
         mimeType: artifact.mimeType,
         byteSize: artifact.byteSize,
+      })),
+      posterArtifacts: (input.posterArtifacts ?? []).map(({ locale, filename, byteSize }) => ({
+        locale,
+        filename,
+        byteSize,
       })),
       updatedAt,
     }
@@ -256,6 +315,7 @@ export class InMemoryContentAssetWorkflow implements ContentAssetWorkflowPort {
       progress: job.view.progress,
       errorCode: failure.code,
       artifacts: [],
+      posterArtifacts: [],
       updatedAt: new Date().toISOString(),
     }
   }

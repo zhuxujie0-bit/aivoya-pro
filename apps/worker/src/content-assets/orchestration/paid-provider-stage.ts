@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 import type {
   ContentAssetWorkflowCheckpoint,
   ContentAssetWorkflowCheckpointStep,
@@ -114,7 +116,10 @@ export async function runPaidProviderStage<Request, Persisted, Value>(input: Rea
 }>): Promise<PaidProviderStageResult<Value>> {
   input.signal.throwIfAborted()
   const before = await readCheckpoint(input)
-  if (before.status === 'SUCCEEDED') return await succeededFromArtifact(input)
+  if (before.status === 'SUCCEEDED') {
+    assertCheckpointIdentity(input, before)
+    return await succeededFromArtifact(input)
+  }
   if (before.status === 'FAILED') return failed(before.failureCode ?? 'PROVIDER_FAILED')
   if (before.status === 'SUBMISSION_UNKNOWN') {
     return await recoverUnknownSubmission(input, before)
@@ -131,7 +136,10 @@ export async function runPaidProviderStage<Request, Persisted, Value>(input: Rea
   } catch (error) {
     throw checkpointWriteFailed(error)
   }
-  if (started.disposition === 'SUCCEEDED') return await succeededFromArtifact(input)
+  if (started.disposition === 'SUCCEEDED') {
+    assertCheckpointIdentity(input, started.checkpoint)
+    return await succeededFromArtifact(input)
+  }
   if (started.disposition !== 'STARTED') {
     const persisted = await input.loadPersisted()
     if (persisted !== undefined) return await completePersisted(input, started.checkpoint, persisted)
@@ -146,6 +154,34 @@ export async function runPaidProviderStage<Request, Persisted, Value>(input: Rea
     return await recoverRunningSubmission(input, started.checkpoint)
   }
   return await submitFresh(input, started.checkpoint)
+}
+
+function assertCheckpointIdentity<Request, Persisted, Value>(
+  input: Parameters<typeof runPaidProviderStage<Request, Persisted, Value>>[0],
+  checkpoint: ContentAssetWorkflowCheckpoint,
+): void {
+  const provider = input.providerIdentity
+  const requestKeyHashMatches = checkpoint.providerRequestKeyHash === provider.providerRequestKeyHash
+    || checkpoint.providerRequestKeyHash === deriveReuseRequestKeyHash(
+      checkpoint.checkpointId,
+      provider.providerRequestKeyHash,
+    )
+  if (checkpoint.inputFingerprint !== input.inputFingerprint
+    || checkpoint.providerId !== provider.providerId
+    || checkpoint.modelId !== provider.modelId
+    || checkpoint.modelVersion !== provider.modelVersion
+    || checkpoint.profileVersion !== provider.profileVersion
+    || checkpoint.templateVersion !== provider.templateVersion
+    || checkpoint.promptFingerprint !== provider.promptFingerprint
+    || !requestKeyHashMatches) {
+    throw new ContentAssetPipelineExecutionError('CONTENT_ASSET_CHECKPOINT_CONFLICT', false)
+  }
+}
+
+function deriveReuseRequestKeyHash(checkpointId: string, realProviderRequestKeyHash: string): string {
+  return createHash('sha256')
+    .update(`content-asset-workflow-reuse/1:${checkpointId}:${realProviderRequestKeyHash}`, 'utf8')
+    .digest('hex')
 }
 
 /**

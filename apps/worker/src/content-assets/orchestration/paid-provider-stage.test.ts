@@ -199,6 +199,83 @@ describe('runPaidProviderStage', () => {
     expect(provider.recover).not.toHaveBeenCalled()
   })
 
+  test('rejects a succeeded placeholder checkpoint before replaying its artifact for a real provider', async () => {
+    const persistence = new MemoryPaidPersistence()
+    persistence.checkpoint = checkpoint('SUCCEEDED', {
+      providerId: 'local-placeholder-image',
+      modelId: 'offline-placeholder-v1',
+      modelVersion: 'offline',
+      profileVersion: 'r10/1',
+      promptFingerprint: '5'.repeat(64),
+      providerRequestKeyHash: '6'.repeat(64),
+    })
+    const provider = asyncProvider()
+    const persisted = { value: 'historical-placeholder-output' }
+    const stage = request(persistence, provider, persisted)
+    const loadPersisted = vi.fn(stage.loadPersisted)
+    stage.loadPersisted = loadPersisted
+    const before = structuredClone(persistence.checkpoint)
+
+    await expect(runPaidProviderStage(stage))
+      .rejects.toMatchObject({ code: 'CONTENT_ASSET_CHECKPOINT_CONFLICT', retryable: false })
+    expect(loadPersisted).not.toHaveBeenCalled()
+    expect(provider.submit).not.toHaveBeenCalled()
+    expect(provider.recover).not.toHaveBeenCalled()
+    expect(persistence.checkpoint).toEqual(before)
+  })
+
+  test('allows a succeeded checkpoint replay when the current provider is the same placeholder identity', async () => {
+    const persistence = new MemoryPaidPersistence()
+    persistence.checkpoint = checkpoint('SUCCEEDED', {
+      providerId: 'local-placeholder-image',
+      modelId: 'offline-placeholder-v1',
+      modelVersion: 'offline',
+      profileVersion: 'r10/1',
+      promptFingerprint: '5'.repeat(64),
+      providerRequestKeyHash: requestKeyHash,
+    })
+    const provider = asyncProvider()
+    const persisted = { value: 'historical-placeholder-output' }
+    const stage = request(persistence, provider, persisted)
+    stage.providerIdentity = {
+      ...stage.providerIdentity,
+      providerId: 'local-placeholder-image',
+      modelId: 'offline-placeholder-v1',
+      modelVersion: 'offline',
+      profileVersion: 'r10/1',
+      promptFingerprint: '5'.repeat(64),
+    }
+
+    await expect(runPaidProviderStage(stage))
+      .resolves.toEqual({ status: 'SUCCEEDED', value: persisted.value })
+    expect(provider.submit).not.toHaveBeenCalled()
+  })
+
+  test('validates a succeeded checkpoint returned by startCheckpoint before replaying its artifact', async () => {
+    const persistence = new MemoryPaidPersistence()
+    const startedCheckpoint = checkpoint('SUCCEEDED', {
+      providerId: 'local-placeholder-image',
+      modelId: 'offline-placeholder-v1',
+      modelVersion: 'offline',
+      profileVersion: 'r10/1',
+      promptFingerprint: '5'.repeat(64),
+      providerRequestKeyHash: '6'.repeat(64),
+    })
+    vi.spyOn(persistence, 'startCheckpoint').mockResolvedValue({
+      disposition: 'SUCCEEDED', checkpoint: startedCheckpoint,
+    })
+    const provider = asyncProvider()
+    const persisted = { value: 'historical-placeholder-output' }
+    const stage = request(persistence, provider, persisted)
+    const loadPersisted = vi.fn(stage.loadPersisted)
+    stage.loadPersisted = loadPersisted
+
+    await expect(runPaidProviderStage(stage))
+      .rejects.toMatchObject({ code: 'CONTENT_ASSET_CHECKPOINT_CONFLICT', retryable: false })
+    expect(loadPersisted).not.toHaveBeenCalled()
+    expect(provider.submit).not.toHaveBeenCalled()
+  })
+
   test('recovers by request identity after submit succeeds but operation-id CAS fails', async () => {
     const persistence = new MemoryPaidPersistence()
     persistence.failRecordOperationOnce = true

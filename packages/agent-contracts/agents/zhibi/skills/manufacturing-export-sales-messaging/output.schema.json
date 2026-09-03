@@ -1,0 +1,282 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "zhibi/manufacturing-export-sales-messaging output",
+  "allOf": [
+    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "skill_id": { "const": "zhibi/manufacturing-export-sales-messaging" },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "allOf": [
+              { "$ref": "https://aivoya.local/agent-contracts/evidence.schema.json#/$defs/evidence_ref" },
+              { "type": "object", "required": ["tenant_id"] }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "properties": { "status": { "enum": ["completed", "needs_review"] } },
+        "required": ["status"]
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "data": { "$ref": "#/$defs/draftData" },
+          "next_handoffs": { "const": ["shouheng/validate-claims"] }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "status": { "const": "stopped" } }, "required": ["status"] },
+      "then": {
+        "type": "object",
+        "properties": {
+          "data": { "$ref": "#/$defs/stoppedData" },
+          "next_handoffs": { "const": [] }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "status": { "const": "failed" } }, "required": ["status"] },
+      "then": {
+        "type": "object",
+        "properties": {
+          "data": { "$ref": "#/$defs/stoppedData" },
+          "next_handoffs": { "const": [] }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "stringId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "stringIdList": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/stringId" } },
+    "negotiationTrade": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["give_term_ref", "get_term_ref"],
+          "properties": {
+            "give_term_ref": { "$ref": "#/$defs/stringId" },
+            "get_term_ref": { "$ref": "#/$defs/stringId" }
+          }
+        }
+      ]
+    },
+    "triggerBinding": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "artifact_ref", "schema_version", "fingerprint"],
+          "properties": {
+            "kind": { "const": "value_hypothesis" },
+            "artifact_ref": { "$ref": "#/$defs/stringId" },
+            "schema_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "interaction_event_ref", "conversation_ref", "message_version"],
+          "properties": {
+            "kind": { "const": "interaction_event" },
+            "interaction_event_ref": { "$ref": "#/$defs/stringId" },
+            "conversation_ref": { "$ref": "#/$defs/stringId" },
+            "message_version": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "request_ref", "actor_id"],
+          "properties": {
+            "kind": { "const": "human_request" },
+            "request_ref": { "$ref": "#/$defs/stringId" },
+            "actor_id": { "$ref": "#/$defs/stringId" }
+          }
+        }
+      ]
+    },
+    "adaptation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dimension", "value", "evidence_layer", "evidence_ref", "confidence", "human_review_required"],
+      "properties": {
+        "dimension": { "$ref": "#/$defs/stringId" },
+        "value": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "evidence_layer": { "enum": ["person_preference", "person_signal", "conversation", "company", "country_prior"] },
+        "evidence_ref": { "$ref": "#/$defs/stringId" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+        "human_review_required": { "type": "boolean" }
+      }
+    },
+    "draftData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version", "artifact_type", "tenant_id", "draft_id", "draft_version", "content_fingerprint",
+        "trigger_type", "trigger_ref", "trigger_binding", "intent", "conversation_state", "channel_format", "language",
+        "input_fingerprint", "product_profile_version", "product_profile_fingerprint", "as_of",
+        "strategy", "message", "adaptations", "quality", "answered_question_ids", "claim_refs",
+        "unresolved_unknowns", "risk_flags", "assertions", "commercial_term_refs_used",
+        "followup_delta_ref", "followup_delta_span", "outbound_asks", "answers", "language_review", "information_units"
+      ],
+      "properties": {
+        "schema_version": { "const": "manufacturing-export-sales-message-draft/v1" },
+        "artifact_type": { "const": "manufacturing_export_sales_message_draft" },
+        "tenant_id": { "$ref": "#/$defs/stringId" },
+        "draft_id": { "$ref": "#/$defs/stringId" },
+        "draft_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "content_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "trigger_type": { "enum": ["value_hypothesis", "interaction_event", "human_request"] },
+        "trigger_ref": { "$ref": "#/$defs/stringId" },
+        "trigger_binding": { "$ref": "#/$defs/triggerBinding" },
+        "input_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "product_profile_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "product_profile_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "as_of": { "type": "string", "format": "date-time" },
+        "intent": { "enum": ["cold", "followup", "reply", "discovery", "objection", "proposal", "negotiation"] },
+        "conversation_state": { "enum": ["COLD", "SILENT_FOLLOWUP", "ENGAGED", "DISCOVERY", "PROPOSAL", "NEGOTIATION"] },
+        "channel_format": { "enum": ["email", "linkedin", "whatsapp"] },
+        "language": { "type": "string", "minLength": 2, "maxLength": 35 },
+        "strategy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["objective", "method_components", "premise", "relevance_bridge", "answer_plan", "proof_claim_refs", "cta", "negotiation_trade"],
+          "properties": {
+            "objective": { "type": "string", "minLength": 1, "maxLength": 500 },
+            "method_components": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "enum": ["premise_relevance", "gong_seed_rule", "spin", "gap_selling", "positioning", "tactical_empathy"] }
+            },
+            "premise": { "type": ["string", "null"], "maxLength": 2000 },
+            "relevance_bridge": { "type": ["string", "null"], "maxLength": 2000 },
+            "answer_plan": { "type": ["string", "null"], "maxLength": 2000 },
+            "proof_claim_refs": { "$ref": "#/$defs/stringIdList" },
+            "cta": { "type": "string", "minLength": 1, "maxLength": 1000 },
+            "negotiation_trade": { "$ref": "#/$defs/negotiationTrade" }
+          }
+        },
+        "message": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["subject", "body", "signature", "cta", "protected_tokens_used"],
+          "properties": {
+            "subject": { "type": ["string", "null"], "maxLength": 300 },
+            "body": { "type": "string", "minLength": 1, "maxLength": 20000 },
+            "signature": { "type": "string", "maxLength": 2000 },
+            "cta": { "type": "string", "minLength": 1, "maxLength": 1000 },
+            "protected_tokens_used": {
+              "type": "array", "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+            }
+          }
+        },
+        "adaptations": { "type": "array", "items": { "$ref": "#/$defs/adaptation" } },
+        "quality": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["word_count", "latin_word_count", "cjk_character_count", "content_unit_count", "sentence_count", "paragraph_count", "cta_count", "information_unit_count", "max_sentence_words", "estimated_visual_lines", "viewport_fill_ratio", "quality_source"],
+          "properties": {
+            "word_count": { "type": "integer", "minimum": 1 },
+            "latin_word_count": { "type": "integer", "minimum": 0 },
+            "cjk_character_count": { "type": "integer", "minimum": 0 },
+            "content_unit_count": { "type": "integer", "minimum": 1 },
+            "sentence_count": { "type": "integer", "minimum": 1 },
+            "paragraph_count": { "type": "integer", "minimum": 1 },
+            "cta_count": { "const": 1 },
+            "information_unit_count": { "type": "integer", "minimum": 1 },
+            "max_sentence_words": { "type": "integer", "minimum": 0 },
+            "estimated_visual_lines": { "type": "integer", "minimum": 1 },
+            "viewport_fill_ratio": { "type": "number", "minimum": 0 },
+            "quality_source": { "const": "mobile_text_estimate" }
+          }
+        },
+        "answered_question_ids": { "$ref": "#/$defs/stringIdList" },
+        "claim_refs": { "$ref": "#/$defs/stringIdList" },
+        "assertions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["text_span", "kind", "evidence_ref", "commercial_term_ref", "unresolved_unknown_id"],
+            "properties": {
+              "text_span": { "type": "string", "minLength": 1, "maxLength": 2000 },
+              "kind": { "enum": ["product_claim", "buyer_fact", "commercial_term", "commercial_unknown", "hypothesis", "courtesy"] },
+              "evidence_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 },
+              "commercial_term_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 },
+              "unresolved_unknown_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 }
+            }
+          }
+        },
+        "commercial_term_refs_used": { "$ref": "#/$defs/stringIdList" },
+        "followup_delta_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 },
+        "followup_delta_span": { "type": ["string", "null"], "minLength": 1, "maxLength": 2000 },
+        "outbound_asks": {
+          "type": "array", "minItems": 1, "maxItems": 1,
+          "contains": { "type": "object", "properties": { "kind": { "const": "primary_cta" } }, "required": ["kind"] },
+          "minContains": 1, "maxContains": 1,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["text_span", "kind", "related_buyer_question_id"],
+            "properties": {
+              "text_span": { "type": "string", "minLength": 1, "maxLength": 1000 },
+              "kind": { "enum": ["primary_cta", "clarification"] },
+              "related_buyer_question_id": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 }
+            }
+          }
+        },
+        "answers": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["buyer_question_id", "answer_span"],
+            "properties": {
+              "buyer_question_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "answer_span": { "type": "string", "minLength": 1, "maxLength": 2000 }
+            }
+          }
+        },
+        "unresolved_unknowns": {
+          "type": "array", "uniqueItems": true,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["id", "kind", "description", "review_required"],
+            "properties": {
+              "id": { "$ref": "#/$defs/stringId" },
+              "kind": { "enum": ["commercial", "technical", "buyer", "language", "other"] },
+              "description": { "type": "string", "minLength": 1, "maxLength": 2000 },
+              "review_required": { "const": true }
+            }
+          }
+        },
+        "language_review": {
+          "type": "object", "additionalProperties": false,
+          "required": ["mode", "reviewer_ref"],
+          "properties": {
+            "mode": { "enum": ["deterministic_en_rules", "qualified_human_review"] },
+            "reviewer_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 }
+          }
+        },
+        "risk_flags": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/stringId" } },
+        "information_units": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/stringId" } }
+      }
+    },
+    "stoppedData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason_code", "summary"],
+      "properties": {
+        "reason_code": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 2000 }
+      }
+    }
+  }
+}

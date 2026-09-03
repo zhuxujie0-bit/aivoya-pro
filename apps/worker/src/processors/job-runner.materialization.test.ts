@@ -1,4 +1,4 @@
-import type { JobEnvelope } from '@aivoya/contracts'
+import type { FixedContentAssetJobResult, JobEnvelope } from '@aivoya/contracts'
 import type { NodeConfig } from '@aivoya/config'
 import type { Prisma } from '@aivoya/database'
 import { describe, expect, it, vi } from 'vitest'
@@ -27,12 +27,16 @@ const payload = {
 const fixedPayload = {
   generationRecordId,
   generationType: 'DIGITAL_HUMAN' as const,
-  truthLabel: 'OFFLINE_FIXTURE' as const,
-  objectKey: `content-assets/${tenantId}/${jobId}/fixed/digital-human/spokesperson-360-argb-aio-v2.mp4`,
+  truthLabel: 'PROVIDER_GENERATED' as const,
+  objectKey: `content-assets/${tenantId}/${jobId}/live/digital-human/video-123.mp4`,
+  storageProvider: 's3-compatible' as const,
   mimeType: 'video/mp4',
   sha256: 'e'.repeat(64),
   byteSize: '13092116',
-  filename: 'spokesperson-360-argb-aio-v2.mp4',
+  filename: 'digital-human.mp4',
+  videoId: 'video-123',
+  executionBinding: { jobId, generationRecordId, generation: 0 },
+  provenance: liveProvenance(),
 }
 
 function subject() {
@@ -45,7 +49,7 @@ function subject() {
     materializeFixedContentAsset(
       tx: Prisma.TransactionClient,
       envelope: JobEnvelope,
-      value: typeof fixedPayload,
+      value: FixedContentAssetJobResult,
     ): Promise<void>
   }
 }
@@ -56,15 +60,7 @@ function fixedTransaction() {
       findUnique: vi.fn(async () => ({
         id: generationRecordId,
         status: 'RUNNING',
-        requestSnapshot: {
-          schemaVersion: 'content-asset-generation-request/1',
-          request: {
-            productId,
-            sourceFileIds: ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'],
-            generationType: 'DIGITAL_HUMAN',
-          },
-          truthLabel: 'OFFLINE_FIXTURE',
-        },
+        requestSnapshot: frozenSnapshot('DIGITAL_HUMAN', 'UNVERIFIED'),
         createdById: actorId,
         _count: { inputs: 1 },
       })),
@@ -312,7 +308,7 @@ describe('JobRunner fixed content asset materialization (FACTORY_TOUR/DIGITAL_HU
     schemaVersion: 1,
   }
 
-  it('materializes DIGITAL_HUMAN with kind DIGITAL_HUMAN and truthLabel OFFLINE_FIXTURE, trusting the already-verified payload descriptor', async () => {
+  it('materializes provider DIGITAL_HUMAN and preserves storage/video/script/Knowledge/provider provenance', async () => {
     const tx = fixedTransaction()
 
     await subject().materializeFixedContentAsset(tx as unknown as Prisma.TransactionClient, fixedEnvelope, fixedPayload)
@@ -337,38 +333,60 @@ describe('JobRunner fixed content asset materialization (FACTORY_TOUR/DIGITAL_HU
       data: expect.objectContaining({
         status: 'SUCCEEDED',
         responseHash: fixedPayload.sha256,
-        responseSnapshot: expect.objectContaining({ truthLabel: 'OFFLINE_FIXTURE', generationType: 'DIGITAL_HUMAN' }),
+        inputTokens: 10,
+        outputTokens: 5,
+        responseSnapshot: expect.objectContaining({
+          truthLabel: 'PROVIDER_GENERATED',
+          generationType: 'DIGITAL_HUMAN',
+          videoId: 'video-123',
+          executionBinding: { jobId, generationRecordId, generation: 0 },
+          provenance: liveProvenance(),
+          objectStorage: {
+            providerId: 's3-compatible', objectKey: fixedPayload.objectKey,
+            mimeType: 'video/mp4', sha256: fixedPayload.sha256, byteSize: fixedPayload.byteSize,
+          },
+        }),
       }),
     }))
     expect(tx.backgroundJob.update).toHaveBeenCalledWith(expect.objectContaining({
       data: { result: expect.objectContaining({
-        truthLabel: 'OFFLINE_FIXTURE',
+        truthLabel: 'PROVIDER_GENERATED',
+        videoId: 'video-123',
         contentAssetId: expect.any(String),
         contentAssetVersionId: expect.any(String),
       }) },
     }))
   })
 
-  it('materializes FACTORY_TOUR with kind VIDEO and truthLabel OFFLINE_FIXTURE', async () => {
+  it('materializes provider-generated FACTORY_TOUR with normalized Aivo provenance', async () => {
     const tx = fixedTransaction()
     tx.generationRecord.findUnique = vi.fn(async () => ({
       id: generationRecordId,
       status: 'RUNNING',
-      requestSnapshot: {
-        schemaVersion: 'content-asset-generation-request/1',
-        request: { productId, generationType: 'FACTORY_TOUR' },
-        truthLabel: 'OFFLINE_FIXTURE',
-      },
+      requestSnapshot: frozenSnapshot('FACTORY_TOUR', 'PROVIDER_GENERATED'),
       createdById: actorId,
       _count: { inputs: 1 },
     }))
-    const factoryTourPayload = {
-      ...fixedPayload,
+    const factoryTourPayload: FixedContentAssetJobResult = {
+      generationRecordId,
       generationType: 'FACTORY_TOUR' as const,
-      truthLabel: 'OFFLINE_FIXTURE' as const,
+      truthLabel: 'PROVIDER_GENERATED' as const,
       objectKey: `content-assets/${tenantId}/${jobId}/factory-tour.mp4`,
-      filename: 'factory-tour-offline-fixture.mp4',
-      byteSize: '7030',
+      mimeType: 'video/mp4',
+      sha256: fixedPayload.sha256,
+      filename: 'factory-tour-aivo.mp4',
+      byteSize: '24000',
+      provenance: {
+        providerId: 'aivo-public-api' as const,
+        operation: 'storyboard' as const,
+        operationId: 'aivo-operation-1',
+        modelId: 'fal-ai/kling-video/v2.1/master/image-to-video',
+        profileVersion: 'factory-tour-aivo-storyboard/1' as const,
+        requestFingerprint: 'f'.repeat(64),
+        requestKeyHash: '1'.repeat(64),
+        generationParameters: { aspectRatio: '16:9' as const, duration: 8 as const },
+      },
+      media: { durationMs: 8_040, width: 160, height: 90, codec: 'h264' },
     }
 
     await subject().materializeFixedContentAsset(tx as unknown as Prisma.TransactionClient, fixedEnvelope, factoryTourPayload)
@@ -376,8 +394,21 @@ describe('JobRunner fixed content asset materialization (FACTORY_TOUR/DIGITAL_HU
     expect(tx.contentAsset.create).toHaveBeenCalledWith({ data: expect.objectContaining({ kind: 'VIDEO' }) })
     expect(tx.contentAssetVersion.create).toHaveBeenCalledWith({ data: expect.objectContaining({
       title: '工厂巡礼',
-      size: 7030n,
+      size: 24000n,
+      durationMs: 8_040,
+      width: 160,
+      height: 90,
+      changeNote: 'Provider-generated Aivo storyboard factory tour',
     }) })
+    expect(tx.generationRecord.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        responseSnapshot: expect.objectContaining({
+          truthLabel: 'PROVIDER_GENERATED',
+          generationType: 'FACTORY_TOUR',
+          provenance: factoryTourPayload.provenance,
+        }),
+      }),
+    }))
   })
 
   it('never materializes a ContentAsset when a second attempt finds a version already recorded (fail closed, no overwrite)', async () => {
@@ -395,11 +426,7 @@ describe('JobRunner fixed content asset materialization (FACTORY_TOUR/DIGITAL_HU
     tx.generationRecord.findUnique = vi.fn(async () => ({
       id: generationRecordId,
       status: 'RUNNING',
-      requestSnapshot: {
-        schemaVersion: 'content-asset-generation-request/1',
-        request: { productId, generationType: 'FACTORY_TOUR' },
-        truthLabel: 'OFFLINE_FIXTURE',
-      },
+      requestSnapshot: frozenSnapshot('FACTORY_TOUR', 'PROVIDER_GENERATED'),
       createdById: actorId,
       _count: { inputs: 1 },
     }))
@@ -409,3 +436,58 @@ describe('JobRunner fixed content asset materialization (FACTORY_TOUR/DIGITAL_HU
     expect(tx.contentAsset.create).not.toHaveBeenCalled()
   })
 })
+
+function frozenSnapshot(
+  generationType: 'FACTORY_TOUR' | 'DIGITAL_HUMAN',
+  truthLabel: 'PROVIDER_GENERATED' | 'UNVERIFIED',
+) {
+  const sourceFileIds = generationType === 'FACTORY_TOUR'
+    ? ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']
+    : ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']
+  return {
+    schemaVersion: 'content-asset-generation-request/1',
+    request: { productId, sourceFileIds, generationType },
+    sourceFiles: sourceFileIds.map((id, index) => ({
+      id,
+      uploadId: `cccccccc-cccc-4ccc-8ccc-ccccccccccc${index}`,
+      objectKey: `products/source-${index}.png`, originalName: `source-${index}.png`,
+      mimeType: 'image/png', size: '1024', sha256: String(index + 1).repeat(64), kind: 'IMAGE',
+    })),
+    knowledgeVersionIds: ['cccccccc-cccc-4ccc-8ccc-cccccccccccc'],
+    evidenceIds: ['dddddddd-dddd-4ddd-8ddd-dddddddddddd'],
+    truthLabel,
+  }
+}
+
+function liveProvenance() {
+  const knowledgeVersionId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const evidenceId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  return {
+    schemaVersion: 'digital-human-live-provenance/1' as const,
+    knowledge: [{
+      entryId: 'entry-one', versionId: knowledgeVersionId, versionNumber: 1,
+      confidence: 90, origin: 'AI_EXTRACTED', evidenceIds: [evidenceId], contentSha256: '1'.repeat(64),
+    }],
+    script: {
+      text: 'Grounded script.', wordCount: 127, scriptSha256: '2'.repeat(64),
+      knowledgeVersionIds: [knowledgeVersionId],
+      model: { providerId: 'openai-compatible', modelId: 'gpt-5.6-luna' },
+      profileVersion: 'digital-human-script/en-grounded/2' as const,
+      promptFingerprint: '3'.repeat(64), tokenUsage: { inputTokens: 10, outputTokens: 5 },
+      sentences: [{
+        text: 'Grounded script.', knowledgeVersionIds: [knowledgeVersionId],
+        supportingSpan: 'Grounded script.', supportingSpanSha256: '4'.repeat(64),
+      }],
+    },
+    speech: {
+      providerId: 'heygen', apiVersion: 'v3', modelId: null,
+      profileVersion: 'heygen-voice-speech/1', voiceId: 'voice-01', audioUrlSha256: '5'.repeat(64),
+    },
+    render: {
+      providerId: 'heygen', apiVersion: 'v3', modelId: null,
+      profileVersion: 'heygen-image-avatar/1', videoId: 'video-123',
+      avatarImageUrl: 'https://assets.example/avatar.png', aspectRatio: '16:9' as const,
+      resolution: '720p' as const,
+    },
+  }
+}

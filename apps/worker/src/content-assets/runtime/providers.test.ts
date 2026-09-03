@@ -15,6 +15,8 @@ import {
 // signature, so a fixture only needs the signature plus a distinguishing marker byte to be treated
 // as a valid-but-fake PNG throughout the ports under test.
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+const SENSITIVE_KEY = 'sk-test-SHOULD-NOT-LEAK'
+const SENSITIVE_BODY = `${SENSITIVE_KEY} 假正文 https://user:password@example.test/private?token=secret`
 function fakePng(marker: number): Uint8Array {
   return Uint8Array.from([...PNG_SIGNATURE, marker, marker, marker])
 }
@@ -53,37 +55,37 @@ function chatResponse(body: Record<string, unknown>): Response {
   })
 }
 
-function visionRequest(): ContentAssetVisionRequest {
+function visionRequest(sourceCount = 1): ContentAssetVisionRequest {
   return {
-    sources: [{
-      sourceId: 'src-1',
+    sources: Array.from({ length: sourceCount }, (_, index) => ({
+      sourceId: `src-${index + 1}`,
       mimeType: 'image/png',
-      sha256: 'a'.repeat(64),
+      sha256: (index + 1).toString(16).repeat(64),
       sizeBytes: 1024,
       width: 800,
       height: 600,
       privacyFlags: [],
-    }],
-    imageBytes: [{
-      artifactId: 'artifact-1',
+    })),
+    imageBytes: Array.from({ length: sourceCount }, (_, index) => ({
+      artifactId: `artifact-${index + 1}`,
       mimeType: 'image/png',
-      sha256: 'a'.repeat(64),
-      bytes: Uint8Array.of(1, 2, 3),
-    }],
+      sha256: (index + 1).toString(16).repeat(64),
+      bytes: Uint8Array.of(index + 1),
+    })),
   }
 }
 
-function imageRequest(referenceBytes: Uint8Array): ContentAssetImageGenerationRequest {
+function imageRequest(referenceBytes: Uint8Array, referenceCount = 1): ContentAssetImageGenerationRequest {
   return {
     sourceProfileFingerprint: 'b'.repeat(64),
     prompt: 'a studio product photo',
     promptProfileVersion: 'r10/1',
-    references: [{
-      artifactId: 'artifact-ref-1',
+    references: Array.from({ length: referenceCount }, (_, index) => ({
+      artifactId: `artifact-ref-${index + 1}`,
       mimeType: 'image/png',
-      sha256: 'c'.repeat(64),
+      sha256: (index + 1).toString(16).repeat(64),
       bytes: referenceBytes,
-    }],
+    })),
   }
 }
 
@@ -184,9 +186,28 @@ describe('createContentAssetVisionProvider', () => {
     expect(result.status).toBe('SUCCEEDED')
   })
 
-  it('live mode (key configured) fails the job when the call fails, without substituting filler', async () => {
+  it('live mode sends every image when more than eight sources are supplied', async () => {
     process.env.OPENAI_API_KEY = 'test-key'
-    const fetchMock = vi.fn(async () => new Response('server error', { status: 500 }))
+    const fetchMock = vi.fn(async () =>
+      chatResponse({ productName: 'Widget Z', category: 'Gadgets', features: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const provider = createContentAssetVisionProvider()
+    expect(provider.identity.profileVersion).toBe('vision/2')
+    await provider.submit({
+      request: visionRequest(9), requestKeyHash: 'k'.repeat(10), idempotencyKey: 'k'.repeat(10), signal: abortSignal(),
+    })
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as {
+      messages: Array<{ content: Array<{ type: string }> }>
+    }
+    expect(body.messages[1]!.content.filter(({ type }) => type === 'image_url')).toHaveLength(9)
+  })
+
+  it('live mode (key configured) fails the job when the call fails, without substituting filler', async () => {
+    process.env.OPENAI_API_KEY = SENSITIVE_KEY
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const fetchMock = vi.fn(async () => new Response(SENSITIVE_BODY, { status: 500 }))
     vi.stubGlobal('fetch', fetchMock)
 
     const provider = createContentAssetVisionProvider()
@@ -196,6 +217,34 @@ describe('createContentAssetVisionProvider', () => {
       request: visionRequest(), requestKeyHash: 'k'.repeat(10), idempotencyKey: 'k'.repeat(10), signal: abortSignal(),
     })).rejects.toMatchObject({ message: 'CONTENT_ASSET_VISION_CALL_FAILED' })
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    const logged = consoleError.mock.calls.flat().map(String).join(' ')
+    expect(logged).toContain('"stage":"CHAT_HTTP"')
+    expect(logged).toContain('"status":500')
+    expect(logged).not.toContain(SENSITIVE_KEY)
+    expect(logged).not.toContain('假正文')
+    expect(logged).not.toContain('password')
+    expect(logged).not.toContain('?token=secret')
+    consoleError.mockRestore()
+  })
+
+  it('does not log transport Error.message, credentials, prompt text, or URL details', async () => {
+    process.env.OPENAI_API_KEY = SENSITIVE_KEY
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error(SENSITIVE_BODY) }))
+
+    const provider = createContentAssetVisionProvider()
+    await expect(provider.submit({
+      request: visionRequest(), requestKeyHash: 'k'.repeat(10),
+      idempotencyKey: 'k'.repeat(10), signal: abortSignal(),
+    })).rejects.toMatchObject({ message: 'CONTENT_ASSET_VISION_CALL_FAILED' })
+
+    const logged = consoleError.mock.calls.flat().map(String).join(' ')
+    expect(logged).toContain('"reason":"UNKNOWN_CHAT_TRANSPORT"')
+    expect(logged).not.toContain(SENSITIVE_KEY)
+    expect(logged).not.toContain('假正文')
+    expect(logged).not.toContain('password')
+    expect(logged).not.toContain('?token=secret')
+    consoleError.mockRestore()
   })
 
   it('live mode succeeds with a real response (regression smoke test)', async () => {
@@ -217,6 +266,17 @@ describe('createContentAssetVisionProvider', () => {
 })
 
 describe('createContentAssetImageGenerationPort', () => {
+  it('offline mode accepts more than eight references without truncation', async () => {
+    const port = createContentAssetImageGenerationPort()
+
+    await expect(port.submit({
+      request: imageRequest(fakePng(0xaa), 9),
+      requestKeyHash: 'k'.repeat(10),
+      idempotencyKey: 'k'.repeat(10),
+      signal: abortSignal(),
+    })).resolves.toMatchObject({ status: 'SUCCEEDED' })
+  })
+
   it('offline (no key): honest local-placeholder identity, deterministic placeholder bytes, never the reference image', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
@@ -268,8 +328,9 @@ describe('createContentAssetImageGenerationPort', () => {
   })
 
   it('live mode (key configured) fails the job when the call fails — no reference-image or blank fallback', async () => {
-    process.env.OPENAI_API_KEY = 'test-key'
-    const fetchMock = vi.fn(async () => new Response('server error', { status: 500 }))
+    process.env.OPENAI_API_KEY = SENSITIVE_KEY
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const fetchMock = vi.fn(async () => new Response(SENSITIVE_BODY, { status: 500 }))
     vi.stubGlobal('fetch', fetchMock)
     const reference = fakePng(0xbb)
 
@@ -282,6 +343,14 @@ describe('createContentAssetImageGenerationPort', () => {
     await expect(rejection).rejects.toBeInstanceOf(PaidProviderTerminalPersistError)
     await expect(rejection).rejects.toMatchObject({ code: 'CONTENT_ASSET_IMAGE_GENERATION_CALL_FAILED' })
     expect(fetchMock).toHaveBeenCalledTimes(1)
+    const logged = consoleError.mock.calls.flat().map(String).join(' ')
+    expect(logged).toContain('"stage":"IMAGE_HTTP"')
+    expect(logged).toContain('"status":500')
+    expect(logged).not.toContain(SENSITIVE_KEY)
+    expect(logged).not.toContain('假正文')
+    expect(logged).not.toContain('password')
+    expect(logged).not.toContain('?token=secret')
+    consoleError.mockRestore()
   })
 
   it('live mode succeeds with generated bytes, distinct from the reference image (regression smoke test)', async () => {
@@ -301,6 +370,34 @@ describe('createContentAssetImageGenerationPort', () => {
     const persisted = await port.persist({ output: submitted.output, signal: abortSignal() })
     expect(persisted.bytes).toEqual(generated)
     expect(persisted.bytes).not.toEqual(reference)
+  })
+
+  it('live default model binds the OpenAI FormData model to the recorded provider identity', async () => {
+    process.env.OPENAI_API_KEY = 'test-key'
+    delete process.env.OPENAI_IMAGE_MODEL
+    const generated = fakePng(0x55)
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      data: [{ b64_json: toBase64(generated) }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const port = createContentAssetImageGenerationPort()
+    const submitted = await port.submit({
+      request: imageRequest(fakePng(0x66)), requestKeyHash: 'k'.repeat(10), idempotencyKey: 'k'.repeat(10), signal: abortSignal(),
+    })
+    expect(submitted.status).toBe('SUCCEEDED')
+
+    const form = fetchMock.mock.calls[0]?.[1]?.body
+    expect(form).toBeInstanceOf(FormData)
+    expect((form as FormData).get('model')).toBe('gpt-image-2')
+    expect(port.identity.modelId).toBe('gpt-image-2')
+    expect((form as FormData).get('model')).toBe(port.identity.modelId)
+  })
+
+  it('rejects an explicitly configured image model other than gpt-image-2 before creating a port', () => {
+    process.env.OPENAI_IMAGE_MODEL = 'gpt-image-1'
+
+    expect(() => createContentAssetImageGenerationPort()).toThrow('OPENAI_IMAGE_MODEL_UNSUPPORTED')
   })
 })
 

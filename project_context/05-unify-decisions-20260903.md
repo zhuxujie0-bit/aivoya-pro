@@ -1,0 +1,221 @@
+# 版本统一决策日志（2026-09-03）
+
+落点：`integration/content-pipeline-test-20260901`。缩写：INT = 整合分支侧，COD = 解析链 #128–#131 侧。
+
+## 路线修正（推翻计划预定路线 1）
+
+计划原定"产品解析域取解析链为主体"。只读对照实证后推翻：INT 侧不是 #127 小修，而是一整套 canonical 文件管理生产化（removeFile 全链路、多文件管理 UI、按文件重解析、内容资产生成入口、分页/重试/幂等加固），COD 的 UploadPanel/ProductDetail 是其功能子集。机械取 COD 会造成功能倒退。
+
+**实际路线：取 INT 为骨架，把 COD 的 evidence v2 语义移植进去；两侧正交部分做并集。**
+
+## M1：main 3 提交（ef432591 + #132 + #133）
+
+零冲突 merge。注意：首次 merge 时本地 `personal/main` 落后（#132/#133 是 fetch 后才推的），已二次 fetch 补合，三提交均验证在链上。
+
+## M2：解析链 merge 逐文件决策
+
+| 文件 | 决策 |
+|---|---|
+| `contracts/src/jobs.ts` | 两侧纯增量（INT 数字人常量 / COD evidence v2 契约），全保留 |
+| `api-client/src/products.ts` | 并集：INT `removeFile` + COD `parseFile` evidence 重载 |
+| `api/products/products.service.ts` | 并集：`listParseJobs` 同时带 INT 的 `productFileId` 和 COD 的 `resultSnapshot` 合并，schema 用 `productParseJobListItemSchema`；`parse()`/`getEvidenceAsset()`/`removeFile()` 全保留 |
+| `web/lib/products/client.ts` | INT 骨架（`apiBaseUrl`/`listAllPages` 全分页/complete 重放/`declaredMimeType`）+ 移植 COD `getProductJob`/`parseProductFile`（修正其 `/api/v1` 双重前缀 bug）；删除 COD 重复的 `getProduct`/`listProductParseJobs`（INT 版更强：no-store + 分页 + productFileId） |
+| `web/UploadPanel.tsx` | INT 骨架（四步幂等命令、retryTransientCommand、轮询退避+完整性校验）+ COD evidence v2：parse 步走 `parseProductFile`，SUCCEEDED 校验 v2 类型与 result 归属，渲染 ProductEvidencePanel；文案用 #131 用户语言口径；同时发 `aivoya:product-created` 事件 + `onCanonicalProductChanged` 回调（两种通知机制并存）；**删除失败行的裸 UUID 诊断显示**（零术语口径），对应测试断言已同步改写 |
+| `web/ProductDetail.tsx` | INT 骨架（文件列表/删除/按文件重解析/生成内容资产入口/竞态保护）+ 嵌入 COD ProductEvidencePanel（最新 SUCCEEDED evidence job）；`startParse` 本地占位 job 类型改 v2；`friendlyParseError` 未收录码不再透传原始码；"canonical 资料"→"资料" |
+| `web/Products.tsx` | 取 COD 版整体（真实/演示分区 + CanonicalProductCard + 事件总线刷新） |
+| `web/vite.config.ts` | 注释级冲突，`loadEnv(mode, REPO_ROOT)` 行为两侧一致未动 |
+| `worker/src/main.ts` | 两函数都保留：INT `createProductVisionProvider`（v1 parse 管线视觉）与 COD `createProductEvidenceRuntime`（v2 evidence 管线），服务不同 job 类型，无替代关系；数字人/factory-tour 装配（INT）原样保留 |
+| `agent-contracts` validate + test | 表结构取 COD（`EXPECTED_AGENT_SKILL_COUNTS`），实测目录后补 `zhibi: 4`；两侧新增测试都保留 |
+| 测试 add/add ×4 | 跟随各自骨架侧；client.test 追加 COD 3 用例（响应顺序适配为先上传后建产品） |
+
+## 已知管线断裂（不修，进问题清单）
+
+**v2 evidence 完成时不写 Knowledge、不置 ProductFile=PARSED**（只有 v1 `ProductParseProcessor` 走 `KnowledgeStore.commitExtraction`）。API 解析入口现已只发 v2 job，因此：
+
+- 上传的文件停留在 READY，`ProductDetail` 的「生成内容资产」按钮（`parsedCount === 0` 禁用）**将始终禁用**；
+- 产品的 `knowledgePointCount` 不会增长。
+
+依据已锁定决策（v2 真实解析闭环是唯一方向）与本轮边界（不做额外修复），保留现状并如实记录。候选修复方向（未实施）：evidence v2 成功后回写 ProductFile 状态，或让内容资产生成改以「存在成功 evidence 快照」为门槛。**需要铭哥手测后拍板。**
+
+## M3–M5 决策
+
+- **M3** `8da9d2b9`（canonical parsed knowledge 可见性）：cherry-pick 成功。ProductDetail 同时渲染证据面板 + 知识面板（并集）；`import { z }` 保持运行时导入（8da9d2b9 想改成 type-only，但本地 `productJobSchema` 需要运行时 z）；其 `Products.test.tsx` 改动针对旧页面结构，丢弃。
+- **M4 盘点结论：6 个孤儿提交中 5 个已被现有链完全超越，跳过**——
+  - `ae7350b1`（图片格式）/`79148ea5`（ZIP）：当前链已有 `archive.extractor` / `raster-image.validator` / `legacy-office.extractor`（连 .doc/.xls 都支持了），file-inspection 全类型覆盖。cherry-pick 会把 86cb 旧线的 1GB 上限/mp4/svg 旧实现倒灌进 UploadPanel。
+  - `ccb35cbf`（自动绑定）：`production-content-asset-workflow.ts` 已实现"缺省自动选全部文件"且**无 8 份上限**（比旧实现更符合"默认全部"要求）。
+  - `036846dd`（数字人 live）：现有 digital-human 模块已是 18 文件的演化版（heygen-v3/live-runtime/recovery），旧单文件实现叠上去会两套并存。
+  - `ab24a0c3`（truthLabel LIVE）：truth 架构已演化为 `PROVIDER_GENERATED / LOCAL_PLACEHOLDER / OFFLINE_FIXTURE / MOCK` 四值 + NON_REAL 二分法，'LIVE' 概念已被 `PROVIDER_GENERATED` 吸收。
+- **M4 摘取** `0929d9ca`（60MB）：其主体（内容资产图片直传扩容）针对的通道已被移除（现走产品资料自动绑定）。摘取仍有效的两处：contracts `sizeBytes` 上限 15→60MB（产品资料本身可超 15MB，否则会卡 evidence bundle）；vite `MAX_PRODUCT_ANALYSIS_BODY_BYTES` 84MB。`product-analysis-api.ts` 保持 main 的"无上限、nginx 兜底"决定。
+- **M5**：质量映射补 `TABLE_HEADER_INFERRED`/`NO_TEXT_FOUND` 两个中性码；`SOURCE_TEXT_NORMALIZED`（用户无感）与机器提取类标记（与"无人工复核"口径冲突）有意不加。
+
+## 环境发现（localhost + 部署提醒）
+
+1. **根 `.env` 的 `DATABASE_URL` 指向不存在的 `127.0.0.1:55432`**，`DATABASE_DIRECT_URL`（5432/aivoya）才是可用的。本地以会话内 `export DATABASE_URL="$DATABASE_DIRECT_URL"` 覆盖，未改 `.env` 文件。旧 session 大概率也是这么覆盖的。**建议后续修正 .env 本体**（待铭哥确认 55432 是否还有用途）。
+2. **`HEYGEN_API_KEY` 存在即触发数字人 live 全量配置校验**（config 层 fail-fast），缺 `DIGITAL_HUMAN_LLM_PROFILE_VERSION`/`HEYGEN_VOICE_ID`/`HEYGEN_AVATAR_IMAGE_URL`/`HEYGEN_CDN_HOST_ALLOWLIST` 任一则 worker/api 拒绝启动。本地以 `unset HEYGEN_API_KEY` 绕过。**部署提醒：生产 `/opt/aivoya/shared/.env` 若同样只有 key 没有那 4 个变量，worker 启动会失败**（不过 #120–#127 已成功部署过整合分支，生产 env 大概率已适配——部署后看 worker health 即可确认）。
+3. localhost tmux `aivoya-local-6970` 三窗口（api/worker/web）已切到统一 worktree，`.env` 软链就绪，api ready 全绿。
+4. `CampaignDetail.tsx:152` 有一个 setState-in-effect lint 错误——**#132 从 main 带来的预存在问题**，非合并引入，不修，记录。
+
+5. **线索池/campaigns 在 localhost 打不开的真根因**：web 内嵌 legacy 层（`apps/web/prisma`，PascalCase 表）需要连 **`aivoya_web` 库**，该库一直存在于 5432 canonical PG 里，但 web 进程从 `.env` 读到的 `DATABASE_URL` 指向 55432（一个停了 6 天的 login-trial 容器，里面也没有 legacy 表）。与代码/合并无关，是环境从未接对。本地已在 web 窗口以 `DATABASE_URL=…/aivoya_web` 覆盖，campaigns/leads/conversations 全部 200。**生产不受影响**（生产 env 独立维护）。
+
+## 门禁结果
+
+- 三 workspace `tsc --noEmit`：0 错误（需先重建 provider-sdk/database 包 + `db:generate`，旧 dist 与旧 Prisma client 是干扰项）
+- products 域 vitest：51/51
+- `packages/database/prisma/schema.prisma` 含 evidence v2 新增字段 → **有新增 migration，部署时 DB 不自动回滚，需留意**
+
+## 手测问题清单（2026-09-03 01:20–01:55，铭哥实测 + DB 把关）
+
+| # | 现象 | 定性 | 状态 |
+|---|---|---|---|
+| 1 | 详情页反复「状态暂时无法读取」 | 合并引入：parse-jobs schema 拒绝 v2 | ✅ 已修（d87f2a7c），DB 真数据验证 |
+| 2 | PDF「没有图片内容」 | **UI 问题，不是内容问题**：98 块含 OCR/VISION 全在，类型排序把视觉沉底 | ✅ 已修（25a1161f），页序混排+类型计数 |
+| 3 | 「解析中」+100%+「开始解析」并存矛盾 | 后端断裂投影：v2 不回写 PARSED，文件永停 READY | Luna 修回写中；UI 显示矛盾另派单修 |
+| 4 | localhost 搜索 0 结果 | 环境/运行时差异（代码与云端一致） | Sol 诊断修复中 |
+| 5 | 上传全败「没有读取成功」 | 环境：.env PHASE_ONE_ENABLED=false | ✅ 已修（会话注入），上传链恢复 |
+| 6 | JPG 解析卡 25% + 重试 | API 热重启窗口的轮询失败，进度粒度粗非假进度 | 记录，暂不动 |
+
+**验收纪律修正（铭哥拍板）**：tsc/单测绿只是前置条件，一律以界面可见内容与 DB 真实数据为验收；worker 报告的绿同样要主控用真实调用复核。
+
+## 搜索 0 结果：已关闭（2026-09-03 02:29 铭哥界面验收）
+
+根因：生产配置 `COMPANY_DISCOVERY_PROVIDER=outscraper`（Google 地图商户库），localhost 未配置 → 默认走 Apollo B2B 库 → 本地商户类查询（避孕套厂商/袋鼠肉）命中 0。Apollo 每次都被真实调用（计数 21→26），只是查错了库。修复=会话注入该变量。验收：「澳大利亚袋鼠肉」命中 3 家真实澳洲商户。
+
+### localhost 必需环境覆盖（4 项，当前仅存于 tmux 会话，重启即丢——待铭哥决策是否固化进 .env）
+
+```
+PHASE_ONE_ENABLED=true
+DATABASE_URL=$DATABASE_DIRECT_URL          # api/worker（.env 本值指向已死的 55432）
+DATABASE_URL=…/aivoya_web                  # web 窗口（legacy 层）
+COMPANY_DISCOVERY_PROVIDER=outscraper      # web 窗口（对齐生产）
+unset HEYGEN_API_KEY                       # 缺 4 个数字人变量时避免 fail-fast
+```
+
+## 夜班战果（03:30–05:10，铭哥授权全权执行）
+
+### 生成四链验收
+
+| 链 | 结果 |
+|---|---|
+| **产品手册** | ✅ SUCCEEDED 100%：11 检查点全绿（证据视觉→gpt-image-2 真图 1.6MB→中英文案→中英 HTML→中英 PDF→清单），真实付费调用 |
+| **海报** | ✅ SUCCEEDED 100%，内容资产落库（累计 2 个资产） |
+| 工厂巡礼 | 入口通；业务校验要求工厂照片素材（`FACTORY_TOUR_IMAGES_REQUIRED`），非故障。另本地 `AIVO_MEDIA_PROVIDER=mock`，真实链需切 live |
+| 数字人 | 缺真实账号配置（HEYGEN_VOICE_ID 等为 replace-with 占位符），不猜值，待铭哥提供 HeyGen 账号配置 |
+
+### 为打通生成链落地的工程
+
+1. **知识提炼层**（新）：evidence v2 快照 → LLM 七维知识 → `commitExtraction`，双层失败隔离，Sol 审核后修 console 违规与外层兜底；实测 2 条 FACTS 知识落库、界面「2 条知识点」上墙。适配真实模型怪癖：prompt 硬声明枚举（qwen 无视 json-schema enum）、幻写引用剔除而非整批失败、requestId UUID 兜底。
+2. **LLM 通用大脑配置修复**：`.env` 的 LLM_* 从未配真值（llm.example 占位）→ 指向 DashScope qwen3.7-flash（国内直连，strict schema 实测 200）。
+3. **OpenAI 代理修复**（生产同样受益）：Node 内置 fetch 不读代理变量；node_modules undici 的 ProxyAgent 与内置 fetch 版本不互通（invalid onRequestStart）；全局 FormData 进 undici fetch 退化 text/plain。→ 代理路径整体用 undici 自带 fetch+FormData（`OPENAI_IMAGE_PROXY_URL`/HTTPS_PROXY 触发）。
+4. **僵尸 worker 连环案**：先后揪出 3 个残留 worker/API 进程（llm.example 时代、OpenAI 时代、8/30 旧 worktree）挂在同一 Redis 队列抢 job，导致"配置改了却复现旧错"。已清场；教训：每次重启必须确认唯一消费者。
+
+### UI/体验补充完成
+- 证据图片 lightbox 点击放大（自实现，Luna 单空转收回）
+- Web 交互全景盘点落盘 `09-web-ui-interaction-audit-20260903.md`（433 行，19 跨页问题、8 优化候选）
+- 详情页归档兜底/Knowledge 空隐藏/删除列表过滤（③②）
+
+### 未完与待铭哥
+- 上传同名产品检测（④）未实现（Luna 单空转被杀，未重派）
+- 图片生成走了代理=本机 7892，生产此值为生产侧代理（.env 语义已有）
+- 数字人 4 配置、工厂巡礼素材与 AIVO live 切换
+
+---
+
+## 2026-09-03 上午战役二：参考图闸门 + 租户批次 + Aivo 侦察（07:00–07:50）
+
+### 已合并 PR（整合分支，均经真实验证）
+
+| PR | 内容 | 验收证据 |
+|---|---|---|
+| #134 | 证据九宫格均衡（water-fill）+ 预览 h-56/flex-[3] + 刷新旋转 | 19 测试 + tsc 零输出 |
+| #135 | 纯文档产品用证据图作生成参考图（修「产品不可用」假报错） | CORSAIR 纯 DOCX → POSTER 11 步全 SUCCEEDED，真实 gpt-image-2×5，zh/en PDF 可下载，封面标题来自内容蒸馏 |
+| #136 | 10 个体验租户 trial-c01…c10（独立 tenant_admin，密码 Aivoya2026-c<nn>） | c01/02/05/10 登录 204，RLS 隔离实证（产品列表空）；清单在 `10-trial-tenant-accounts-20260903.md` |
+| #137 | gitignore 凭据文件补丁 | — |
+
+### #135 的深层修复链（Sol 初版绿灯≠可用，真实调用逼出 4 层）
+
+1. DB `upload_check` 约束拒绝 uploadId=null 的 INPUT_IMAGE → migration 仅对 `input-evidence-image:` 前缀放行
+2. contracts hydrate refinement 同样拒绝 → 与 DB 约束对齐
+3. **contracts topology 既有缺陷**：pipeline 的 additionalImages 特性会把 spec 实际排版用到的输入图 cite 进 sources，topology 的 exact 断言没建模——单图时代恰好不触发，多图必然 `CONTENT_ASSET_PROVENANCE_INVALID`（11 步全绿却收尾 DEAD）
+4. 未知任务异常被脱敏成 "Job execution failed" 无法定位 → job-errors 脱敏前打 stdout 遥测
+
+### 基础设施根因（永久修复进 dev 脚本）
+
+- **worker 必须用 `aivoya_worker` 角色**：`aivoya_app` 无 `app_private.list_active_tenant_ids()` EXECUTE 权限 → outbox dispatcher 第一步抛错被 loop 静默吞掉 → 所有任务永远 ACCEPTED。生产部署核查项：确认生产 worker 的 DSN 角色。
+- tsx watch 不监听 workspace 包 dist 之外的变化；contracts 改动要 `npm run build` 后 API/worker 才生效（worker 会自动重启，API 需手动）。
+
+### Aivo 资产侦察结论（Explore，完整报告见当次会话）
+
+- **Aivo 项目 = `00_Engintel`**（aivo.szyqai.com）。手册旧管线完整：`data/产品手册/`（21 份范例 PDF + 三套毫米级模板 + 7 层提示词包 + 16→5 页压缩方案）+ `.worktrees/upload-formats-20260901/scripts/brochure-*.mts` 7 脚本；升级清单 `04-升级清单.md` 是铭哥亲审四条不足
+- **数字人**：HEYGEN_API_KEY 有真值（.env:215 被注释）；`HEYGEN_VOICE_ID` 与 CDN 白名单**真值不存在**，需跑一次真实 HeyGen 调用抓取；8 张预置头像源文件在 Aivo `public/avatars/`；LLM_MODEL 白名单强制 gpt-5.6-luna
+- **Aivoya 专用 Provider**：在 Aivo 仓库 remote 分支 `codex/aivoya-media-service-api-pr`（服务间 API + AIVO_INTERNAL_SERVICE_TOKEN），需 Aivo 侧合并部署 + 双边同步 token
+- **人物授权文件**：全盘搜索**实体不存在**——只有 Aivo `avatar-library.ts` 的 "licensed portraits" 待办注释与 Aivoya 前端上传 UI 壳。需向铭哥确认原始出处
+- ⚠️ **安全**：`codex/digital-human-live-activation-20260901` 分支 `.env.shared` 明文提交了真实 HeyGen/fal/aivo_live key（文件头却写"全为占位值"）——搬运前先轮换
+
+### 待办移交
+
+- 手册质量对齐（大项）：按侦察结论把 7 脚本提主干 + `04-升级清单.md` 四条改法，另行规划
+- 产品名从内容蒸馏（挂到知识提炼层，蒸馏时同产建议名）
+- 生产开通体验租户：生产机跑 `provision-trial-tenants.mts`（步骤在清单文档）
+- `.env.shared` key 轮换（数字人分支明文泄露 + 此前已记录项）
+
+---
+
+## 2026-09-03 上午战役三：设计系统 + 协同批次（08:00–09:20）
+
+### 已合并 PR
+
+| PR | 内容 |
+|---|---|
+| #138 | 「公差场」设计系统移植（旧模板引擎直接复用，字体入库 base64 内嵌，模板版本 tolerance-field/1） |
+| #139 | 协同批次：海报/手册分离、多角度生图、空白页合并、视频预检、缩略图+埋点 |
+
+### 协同模式实录（4 线并行）
+
+Sol×2（弹窗域四件、数字人链路）+ Luna×2（缩略图/埋点、工厂巡礼）+ 主控（多角度架构、空白合并、全部真实验收）。工人绿灯≠可用依然成立：本批主控真实调用又逼出 brochure 契约交叉校验 bug 与 database dist 陈旧两个工人测不出的问题。
+
+### 关键工程事实（避免重复踩坑）
+
+1. **worker 对 workspace 包一律走 dist**：packages/contracts、packages/database 的 src 修改必须 `npm run build` 才对 worker/API 生效；错误栈经 sourcemap 显示 src 路径但行号是编译时刻的旧行号（1340 vs 1344 之差就是这么来的）——判断"代码是否生效"看行号对不对得上当前文件。
+2. **改 worker 代码前确认无 in-flight 任务**：tsx watch 重启会把跑到一半的任务杀成 BullMQ 死区（hash 存在但不在任何调度集合，DB reconciler 因 hash 存在而跳过）。处置：删 BullMQ hash，reconciler 下周期按 heartbeatStale 重新入队；provider-request 幂等保证已付费调用不重复扣费。
+3. providers.test 的 live-mode 套件自代理改造起 fetch 按值捕获导致 mock 失效（12 个既有失败），修法是 lazy 引用，独立小修待办。
+
+### 多角度生图落点
+
+生图阶段 1 主图+≤3 视角（side/detail/context），伴生 artifact `generated-image:<angle>`，topology/manifest/store 钉主图放行伴生；概览页客户实拍优先、AI 视角补足并标注；单视角失败跳过。单图产品实测概览页 3 视角上墙、手册 4 页并为 3 页、页脚产品名来自内容识别（Anker Prime 便携式充电宝）。
+
+### 视频双模块现状
+
+- **工厂巡礼**：env 开关就位（首帧 openai + Ark），预检返回类型化 `FACTORY_TOUR_IMAGES_REQUIRED`（设计要求恰好 2 张图片文件）。有 2 图产品即可端到端验证。
+- **数字人**：配置链全通（HEYGEN key/voice_id 真实抓取/头像/CDN 白名单 resource2.heygen.ai——官方文档确认），任务可入队执行，**最终卡在 LLM 供应**：脚本模型白名单锁 `gpt-5.6-luna`（Aivo 设计），该模型只在 Codex 订阅侧存在，本地回退 DashScope 无此模型 → `LLM_INVALID_RESPONSE`。**待铭哥决策**：a) 放宽白名单换可用模型（改一行+验证脚本质量）b) 走 Aivo 服务间 API（需 Aivo 侧部署+token 双边同步）c) OpenAI API 直连等价模型。
+
+---
+
+## 暂缓池（2026-09-03 铭哥拍板，后续有机会再做）
+
+| # | 事项 | 暂缓原因 | 重启条件 |
+|---|---|---|---|
+| 1 | 中文海报（LLM 生成中文文案 + 按字符宽度调位 + 重叠/撞框/超框检测机制） | 面向海外客户英文优先；机器翻译长度不可控 | 英文海报跑顺、有中文市场需求时 |
+| 2 | 手册视觉衔接自然度（图片重叠观感） | 需视觉识别回路 | 有视觉审查链路后 |
+| 3 | providers.test 12 个 live-mode 既有失败（fetch 按值捕获致 mock 失效） | 不影响运行时 | 独立小修随手做 |
+| 4 | .env.shared 历史真实 key 轮换（HeyGen/fal/aivo_live 曾明文入库） | 安全项 | 生产部署前必做 |
+| 5 | 错误码从「现象级」升级「原因级」 | 先攒数据 | 错误样本积累后 |
+| 6 | 额度/计费监控接通 | 未接正式收费服务 | 接收费前 |
+| 7 | 线索池公海实现（06 文档旧方案已被 12 号文件取代：搜索自动进"我的线索"并同步"线索广场"，他人可浏览认领） | 内容管线优先 | 12 号设计文档出来后开战役 |
+| 8 | 工厂巡礼/数字人入口 | 见下方"视频双模块 14:00 更新" | 效果满意后再开（Dialog 入口开关已做成配置） |
+| 9 | 上传同名产品检测 | 前批遗留 | 随下批上传域改动 |
+
+---
+
+## 2026-09-03 中午更新：视频双模块 + Winston 反馈接入（12:00–14:10）
+
+### 视频双模块 14:00 更新（覆盖上文"现状"）
+
+- **数字人：后端已真实打通，UI 按铭哥决定隐藏。** 链路 OpenAI `gpt-5.6-luna`（正式 API key，经 undici 代理）→ HeyGen v3 语音+视频 → MP4 11.58 MB 落对象存储，DB/下载字节/SHA-256 一致（ContentAsset `9f5ff1d8-…c384e`）。途中修了 8 层：代理 fetch、strict schema 去 `uniqueItems`、输出上限 512→4096、160 词按句截断、知识 body 中英双语、HeyGen 超时 15s→90s、头像换真人像（Aivo 的 preset 是狐狸 logo，`No face detected`）、recovery 表 `provider_operation_id` CHECK 正则（migration `20260903114000`）。**铭哥拍板：效果不满意，先跑通、UI 不开放，存档**。PR #143 安全审查 BLOCK（三处 stdout 泄露知识正文/上游响应/DB 错误），Sol 修复中。
+- **工厂巡礼：后端仍不通，缺口在 Aivo 侧，Aivoya 单方面做不完。** Sol 实测（隔离 PG `55433` + Aivo 服务分支 `1614e83` 于 `3102`）：service token 鉴权可过（`404 JOB_NOT_FOUND` 证明），但 `POST /api/v1/media/video-jobs` 在该分支不存在（HTML 404），generic `/jobs` 不支持 `storyboard`（`400 VALIDATION_ERROR`）；对照 Aivo HEAD 旧 public API 则 `401`。Aivoya 侧 provider 还没发 `X-AIVO-Workspace`。剩余动作全在 Aivo/运维：把 service auth 接入含 public video API 的发布线、补 `storyboard` 合同与 `/video-jobs`、跑 `sql/0032`、线上配 `AIVO_INTERNAL_SERVICE_TOKEN` / allowlist、人工同步 token 到 Aivoya。Aivoya 侧唯一改动：dev/test 允许回环 HTTP base URL（生产仍强制 HTTPS），已随 `be23780c` 入库。**UI 保持隐藏**。
+- 本地 `.env` 被 Sol 写入了本地 Aivo token/host/端口（仅本机，token 已轮换、未回显）；Aivo `.env.local` 同。生产部署前需清理这些本地值。
+
+### Winston 反馈接入（`~/Desktop/Bugs with aivoya.pdf`，13 项）
+
+- 13 项已由 13 个 Luna 只读诊断（`/tmp/aivoya-p01…p13-*.log`），Sol 汇总中 → `project_context/11-winston-feedback-diagnosis-20260903.md`。
+- 已确认的共性（5 份已读）：Unibox 的 `customerId` 实为 conversationId、`live-data.ts` 丢 `leadId`/`translated`；Web legacy runtime（`apps/web/src/server`）与 canonical `apps/api` 双轨并存（CSV 导入两套协议，前端谁都没接）；星标/翻译是 demo 残留的本地 state。
+- 额度：Winston 修复 20 个 Codex（已用 1：汇总），主线 8 个（已用 3：#143 安全修复 Sol、预览浏览器实测 Sonnet、线索广场设计 Sol）。

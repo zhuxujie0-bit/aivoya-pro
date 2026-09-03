@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 const script = fileURLToPath(new URL('./deploy-production.sh', import.meta.url))
+const scriptSource = readFileSync(script, 'utf8')
 
 function executable(path, content) {
   writeFileSync(path, `#!/usr/bin/env bash\nset -euo pipefail\n${content}`)
@@ -157,6 +158,14 @@ test('rejects non-SHA release identifiers before touching production', () => {
   const result = runDeploy(['main', '/tmp/archive.tar.gz'])
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /invalid commit SHA/u)
+})
+
+test('offline build commands receive fixed dummy database URLs without loading production env', () => {
+  assert.match(scriptSource, /BUILD_DATABASE_URL=postgresql:\/\/build:build@127\.0\.0\.1:5432\/aivoya_build_offline/u)
+  assert.match(scriptSource, /run_build npm run db:validate/u)
+  assert.match(scriptSource, /run_build npm run build/u)
+  const buildStage = scriptSource.slice(scriptSource.indexOf('STAGE=build'), scriptSource.indexOf('STAGE=backup'))
+  assert.doesNotMatch(buildStage, /source "\$ENV_FILE"/u)
 })
 
 test('migration failure leaves both current links and services untouched', () => {

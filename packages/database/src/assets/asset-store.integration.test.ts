@@ -204,7 +204,7 @@ describe('brand profile and asset stores', () => {
     })
   })
 
-  it('enforces optimistic edits, approval preconditions, and archive lifecycle', async () => {
+  it('enforces optimistic edits, approval preconditions, and exact archive restore lifecycle', async () => {
     const asset = await transaction((tx) => assets.createAsset(tx, {
       tenantId, actorId, kind: 'COPY', title: 'Review me', body: 'Substantive copy',
     }))
@@ -227,10 +227,41 @@ describe('brand profile and asset stores', () => {
     const archived = await transaction((tx) => assets.archiveAsset(tx, {
       id: asset.id, version: revised.version, actorId,
     }))
-    expect(archived).toMatchObject({ status: 'ARCHIVED', version: 4 })
+    expect(archived).toMatchObject({
+      status: 'ARCHIVED', version: 4, archivedFromStatus: 'PENDING_REVIEW', archivedById: actorId,
+    })
+    expect(archived.archivedAt).toBeInstanceOf(Date)
     await expect(transaction((tx) => assets.approveAsset(tx, {
       id: asset.id, version: archived.version, actorId,
     }))).rejects.toMatchObject({ code: 'ASSET_NOT_APPROVABLE' })
+
+    const defaultPage = await transaction((tx) => assets.listAssets(tx, { limit: 100 }))
+    expect(defaultPage.items.map(({ id }) => id)).not.toContain(asset.id)
+    const archivePage = await transaction((tx) => assets.listAssets(tx, { limit: 100, status: 'ARCHIVED' }))
+    expect(archivePage.items.map(({ id }) => id)).toContain(asset.id)
+
+    await expect(transaction((tx) => assets.restoreAsset(tx, {
+      id: asset.id, version: archived.version - 1, actorId,
+    }))).rejects.toMatchObject({ code: 'ASSET_VERSION_CONFLICT' })
+    const restored = await transaction((tx) => assets.restoreAsset(tx, {
+      id: asset.id, version: archived.version, actorId,
+    }))
+    expect(restored).toMatchObject({
+      status: 'PENDING_REVIEW', version: 5,
+      archivedAt: null, archivedById: null, archivedFromStatus: null,
+    })
+    await expect(transaction((tx) => assets.restoreAsset(tx, {
+      id: asset.id, version: restored.version, actorId,
+    }))).rejects.toMatchObject({ code: 'ASSET_NOT_ARCHIVED' })
+
+    const legacy = await createTextAsset('Legacy archive with unknown prior status')
+    await admin.contentAsset.update({
+      where: { id: legacy.id },
+      data: { status: 'ARCHIVED', archivedAt: new Date(), archivedById: actorId, archivedFromStatus: null },
+    })
+    await expect(transaction((tx) => assets.restoreAsset(tx, {
+      id: legacy.id, version: legacy.version, actorId,
+    }))).rejects.toMatchObject({ code: 'ASSET_RESTORE_STATUS_UNKNOWN' })
   })
 
   it('rejects wrong-tenant folder, product, and upload links without leaking rows', async () => {

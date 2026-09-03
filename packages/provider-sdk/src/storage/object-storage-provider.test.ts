@@ -49,11 +49,15 @@ describe('S3ObjectStorageProvider', () => {
     await expect(provider.completeMultipart({ ...handle, parts: [{ partNumber: 1, etag: 'part-etag' }] }, context))
       .resolves.toMatchObject({ key, size: 42n })
     await expect(provider.getObject({ key }, context)).resolves.toBe(stream)
+    await expect(provider.putObject?.({
+      key: 'derived-asset', body: Uint8Array.of(1, 2, 3), contentType: 'image/jpeg', metadata: { assetSha256: 'a'.repeat(64) },
+    }, context)).resolves.toMatchObject({ key: 'derived-asset', size: 42n })
     await provider.abortMultipart(handle, context)
     await provider.deleteObject({ key }, context)
 
     expect(commands.every(({ signal }) => signal === controller.signal)).toBe(true)
     expect(JSON.stringify([...commands, ...signed])).toContain(key)
+    expect(commands.find(({ name, input }) => name === 'PutObjectCommand' && JSON.stringify(input).includes('derived-asset'))).toBeTruthy()
     expect(signed).toMatchObject([{ name: 'UploadPartCommand', options: { expiresIn: 600 } }])
   })
 

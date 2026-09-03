@@ -62,9 +62,13 @@ export function createContentAssetInputSource(
       const inputArtifacts = view.artifacts.filter((artifact) => artifact.kind === 'INPUT_IMAGE')
       if (inputArtifacts.length < 1) throw new Error('CONTENT_ASSET_NO_INPUT_IMAGES')
 
-      const uploadRows = await run(tenantId, (tx) =>
+      const uploadIds = inputArtifacts.flatMap(({ uploadId }) => uploadId ? [uploadId] : [])
+      // Derived evidence images are frozen as INPUT_IMAGE artifacts with uploadId=null and their
+      // deterministic product-evidence object key. They need no FileUpload row: objects.get reads
+      // their bytes through the same artifact boundary used by uploaded images.
+      const uploadRows = uploadIds.length === 0 ? [] : await run(tenantId, (tx) =>
         tx.fileUpload.findMany({
-          where: { tenantId, purpose: 'CONTENT_ASSET_WORKFLOW', id: { in: inputArtifacts.map((a) => a.uploadId!).filter(Boolean) } },
+          where: { tenantId, purpose: 'CONTENT_ASSET_WORKFLOW', id: { in: uploadIds } },
         }),
       )
       const uploadById = new Map(uploadRows.map((row) => [row.id, row]))

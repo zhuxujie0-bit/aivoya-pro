@@ -34,6 +34,7 @@ function mapStoreError(code: AssetStoreError['code']): { code: string; status: n
   if (code === 'ASSET_INVALID' || code === 'FOLDER_INVALID') return { code, status: 400 }
   if (code === 'ASSET_UPLOAD_STATE_CONFLICT') return { code: 'UPLOAD_STATE_CONFLICT', status: 409 }
   if (code === 'ASSET_UPLOAD_ALREADY_CONSUMED') return { code, status: 409 }
+  if (code === 'ASSET_NOT_ARCHIVED' || code === 'ASSET_RESTORE_STATUS_UNKNOWN') return { code, status: 409 }
   return { code, status: 409 }
 }
 

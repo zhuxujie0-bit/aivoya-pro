@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "zhibi/manufacturing-export-sales-messaging input",
+  "allOf": [
+    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "context": {
+          "type": "object",
+          "required": ["agent_id", "product_profile_fingerprint", "as_of"],
+          "properties": {
+            "agent_id": { "const": "zhibi" },
+            "product_profile_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "as_of": { "type": "string", "format": "date-time" }
+          }
+        },
+        "data": { "$ref": "#/$defs/data" },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "allOf": [
+              { "$ref": "https://aivoya.local/agent-contracts/evidence.schema.json#/$defs/evidence_ref" },
+              { "type": "object", "required": ["tenant_id"] }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "stringId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "stringIdList": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/stringId" }
+    },
+    "adaptationEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dimension", "value", "evidence_layer", "evidence_ref", "confidence"],
+      "properties": {
+        "dimension": { "$ref": "#/$defs/stringId" },
+        "value": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "evidence_layer": { "enum": ["person_preference", "person_signal", "conversation", "company", "country_prior"] },
+        "evidence_ref": { "$ref": "#/$defs/stringId" },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "commercialTerm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "value", "approved", "used"],
+      "properties": {
+        "id": { "$ref": "#/$defs/stringId" },
+        "kind": { "enum": ["price", "moq", "lead_time", "payment", "delivery", "sample", "concession", "reciprocal_condition"] },
+        "value": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "approved": { "type": "boolean" },
+        "used": { "type": "boolean" },
+        "evidence_refs": { "$ref": "#/$defs/stringIdList" }
+      }
+    },
+    "triggerBinding": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "artifact_ref", "schema_version", "fingerprint"],
+          "properties": {
+            "kind": { "const": "value_hypothesis" },
+            "artifact_ref": { "$ref": "#/$defs/stringId" },
+            "schema_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "interaction_event_ref", "conversation_ref", "message_version"],
+          "properties": {
+            "kind": { "const": "interaction_event" },
+            "interaction_event_ref": { "$ref": "#/$defs/stringId" },
+            "conversation_ref": { "$ref": "#/$defs/stringId" },
+            "message_version": { "type": "string", "minLength": 1, "maxLength": 128 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "request_ref", "actor_id"],
+          "properties": {
+            "kind": { "const": "human_request" },
+            "request_ref": { "$ref": "#/$defs/stringId" },
+            "actor_id": { "$ref": "#/$defs/stringId" }
+          }
+        }
+      ]
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "trigger_type",
+        "trigger_ref",
+        "trigger_binding",
+        "intent",
+        "conversation_state",
+        "channel_format",
+        "language",
+        "objective",
+        "seller_context",
+        "target_context",
+        "conversation_context",
+        "commercial_context"
+      ],
+      "properties": {
+        "schema_version": { "const": "manufacturing-export-sales-message-input/v1" },
+        "trigger_type": { "enum": ["value_hypothesis", "interaction_event", "human_request"] },
+        "trigger_ref": { "$ref": "#/$defs/stringId" },
+        "trigger_binding": { "$ref": "#/$defs/triggerBinding" },
+        "intent": { "enum": ["cold", "followup", "reply", "discovery", "objection", "proposal", "negotiation"] },
+        "conversation_state": { "enum": ["COLD", "SILENT_FOLLOWUP", "ENGAGED", "DISCOVERY", "PROPOSAL", "NEGOTIATION", "CLOSED", "OPT_OUT"] },
+        "channel_format": { "enum": ["email", "linkedin", "whatsapp"] },
+        "language": { "type": "string", "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$" },
+        "objective": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "seller_context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sector", "product_profile_ref", "approved_claim_refs", "protected_tokens", "approved_commercial_term_refs"],
+          "properties": {
+            "sector": { "enum": ["manufacturing", "manufacturing_export", "oem_odm", "industrial_supply", "export_distribution"] },
+            "product_profile_ref": { "$ref": "#/$defs/stringId" },
+            "approved_claim_refs": { "$ref": "#/$defs/stringIdList" },
+            "protected_tokens": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1, "maxLength": 500 }
+            },
+            "approved_commercial_term_refs": { "$ref": "#/$defs/stringIdList" }
+          }
+        },
+        "target_context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["company_id", "contact_id", "verified_role", "adaptation_evidence"],
+          "properties": {
+            "company_id": { "$ref": "#/$defs/stringId" },
+            "contact_id": { "$ref": "#/$defs/stringId" },
+            "verified_role": { "$ref": "#/$defs/stringId" },
+            "adaptation_evidence": { "type": "array", "items": { "$ref": "#/$defs/adaptationEvidence" } }
+          }
+        },
+        "conversation_context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["buyer_message", "buyer_question_ids", "previous_message_refs", "previous_message_bodies", "followup_value_delta", "followup_value_delta_ref", "contact_state"],
+          "properties": {
+            "buyer_message": { "type": ["string", "null"], "maxLength": 20000 },
+            "buyer_question_ids": { "$ref": "#/$defs/stringIdList" },
+            "previous_message_refs": { "$ref": "#/$defs/stringIdList" },
+            "previous_message_bodies": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 20000 }
+            },
+            "followup_value_delta": { "type": ["string", "null"], "maxLength": 2000 },
+            "followup_value_delta_ref": { "type": ["string", "null"], "minLength": 1, "maxLength": 256 },
+            "contact_state": { "enum": ["ACTIVE", "UNKNOWN", "OPT_OUT", "CLOSED"] }
+          }
+        },
+        "commercial_context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["terms"],
+          "properties": {
+            "terms": { "type": "array", "items": { "$ref": "#/$defs/commercialTerm" } }
+          }
+        }
+      }
+    }
+  }
+}

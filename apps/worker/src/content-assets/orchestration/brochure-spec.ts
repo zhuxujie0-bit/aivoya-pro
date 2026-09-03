@@ -1,5 +1,5 @@
 import {
-  CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION,
+  CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION,
   computeContentAssetBrochureSpecFingerprint,
   validateContentAssetBrochurePair,
   type ContentAssetBrochureBlock,
@@ -36,12 +36,19 @@ export function composeContentAssetBrochurePair(input: Readonly<{
    * than MAX_OVERVIEW_IMAGES fits (the excess is reported in pageCoverage, not dropped silently).
    */
   additionalImages: readonly ContentAssetWorkflowArtifact[]
+  /**
+   * Extra generated viewing-angle images (side/detail/context) from the IMAGE_GENERATION stage.
+   * Real customer photos always come first on the overview page; angle images only top the page
+   * up to its slot ceiling, and they carry the GENERATED role so the rendering stays honest.
+   */
+  angleImages?: readonly ContentAssetWorkflowArtifact[]
 }>): ContentAssetBrochurePair {
   const specs = input.copies.map((copy) => composeContentAssetBrochureSpec({
     copy,
     generatedImage: input.generatedImage,
     uploadedFallback: input.uploadedFallback,
     additionalImages: input.additionalImages,
+    angleImages: input.angleImages ?? [],
   })) as [
     ContentAssetBrochureSpec,
     ContentAssetBrochureSpec,
@@ -54,9 +61,16 @@ export function composeContentAssetBrochureSpec(input: Readonly<{
   generatedImage: ContentAssetWorkflowArtifact
   uploadedFallback: ContentAssetWorkflowArtifact
   additionalImages: readonly ContentAssetWorkflowArtifact[]
+  angleImages?: readonly ContentAssetWorkflowArtifact[]
 }>): ContentAssetBrochureSpec {
   const { copy, generatedImage, uploadedFallback, additionalImages } = input
-  const overviewImages = additionalImages.slice(0, MAX_OVERVIEW_IMAGES)
+  const angleImages = input.angleImages ?? []
+  const uploadedOverviewImages = additionalImages.slice(0, MAX_OVERVIEW_IMAGES)
+  const angleOverviewImages = angleImages.slice(0, Math.max(0, MAX_OVERVIEW_IMAGES - uploadedOverviewImages.length))
+  const overviewImages = [
+    ...uploadedOverviewImages.map((artifact) => ({ artifact, role: 'UPLOADED' as const })),
+    ...angleOverviewImages.map((artifact) => ({ artifact, role: 'GENERATED' as const })),
+  ]
   const shownFeatures = copy.visibleFeatures.slice(0, MAX_FEATURES_TOTAL)
   const firstPageFeatures = shownFeatures.slice(0, MAX_FEATURES_PER_PAGE)
   const secondPageFeatures = shownFeatures.slice(MAX_FEATURES_PER_PAGE)
@@ -64,7 +78,7 @@ export function composeContentAssetBrochureSpec(input: Readonly<{
   const imageFingerprints = [...new Set([
     generatedImage.sha256,
     uploadedFallback.sha256,
-    ...overviewImages.map((image) => image.sha256),
+    ...overviewImages.map(({ artifact }) => artifact.sha256),
   ])]
   const candidates = [
     {
@@ -104,10 +118,10 @@ export function composeContentAssetBrochureSpec(input: Readonly<{
         text: copy.locale === 'zh-CN' ? '以下为产品各角度视图。' : 'The product is shown from multiple angles.',
         evidenceBlockIds: [],
       }],
-      imageSlots: overviewImages.map((image, index) => ({
+      imageSlots: overviewImages.map(({ artifact, role }, index) => ({
         slotId: `slot-overview-${index + 1}`,
         altText: copy.title.text,
-        candidates: [{ role: 'UPLOADED' as const, assetId: image.artifactId, sha256: image.sha256 }],
+        candidates: [{ role, assetId: artifact.artifactId, sha256: artifact.sha256 }],
       })),
     })
   }
@@ -136,7 +150,7 @@ export function composeContentAssetBrochureSpec(input: Readonly<{
 
   const pageCoverage = {
     additionalImagesObserved: additionalImages.length,
-    additionalImagesShown: overviewImages.length,
+    additionalImagesShown: uploadedOverviewImages.length,
     visibleFeaturesObserved: copy.visibleFeatures.length,
     visibleFeaturesShown: firstPageFeatures.length + secondPageFeatures.length,
   }
@@ -162,7 +176,7 @@ export function composeContentAssetBrochureSpec(input: Readonly<{
 
   const unstamped = {
     schemaVersion: 'content-asset-brochure-spec/1' as const,
-    templateVersion: CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION,
+    templateVersion: CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION,
     level: 'LIGHT' as const,
     locale: copy.locale,
     sourceProfileFingerprint: copy.sourceProfileFingerprint,

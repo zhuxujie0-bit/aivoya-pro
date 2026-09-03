@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { AuthContext } from '../auth/auth-context.js'
 import {
+  ContentAssetWorkflowError,
   InMemoryContentAssetWorkflow,
   UnavailableContentAssetWorkflow,
   type ContentAssetWorkflowContext,
@@ -38,6 +39,21 @@ const generationRequest = (sourceFileIds: string[]) => ({
 })
 
 describe('ContentAssetsService', () => {
+  it.each([
+    { productId, generationType: 'PRODUCT_MANUAL' as const },
+    { productId, sourceFileIds: [], generationType: 'PRODUCT_MANUAL' as const },
+  ])('accepts automatic source selection at the service boundary', async (request) => {
+    const service = new ContentAssetsService(new InMemoryContentAssetWorkflow())
+
+    await expect(service.createJob(
+      authA,
+      'request-auto',
+      `automatic-${'sourceFileIds' in request ? 'empty' : 'omitted'}`,
+      request,
+      new AbortController().signal,
+    )).resolves.toMatchObject({ body: { status: 'ACCEPTED' }, replayed: false })
+  })
+
   it('derives actor and tenant only from authenticated context and replays the same idempotent create', async () => {
     const observed: ContentAssetWorkflowContext[] = []
     const workflow = new InMemoryContentAssetWorkflow({
@@ -148,5 +164,24 @@ describe('ContentAssetsService', () => {
     const service = new ContentAssetsService(new UnavailableContentAssetWorkflow())
 
     await expect(service.createJob(authA, 'request-1', 'unavailable', generationRequest([sourceA]), new AbortController().signal)).rejects.toBeInstanceOf(ServiceUnavailableException)
+  })
+
+  it('maps a specific DIGITAL_HUMAN configuration failure to a user-visible 400 body', async () => {
+    const workflow = new InMemoryContentAssetWorkflow()
+    workflow.createJob = async () => {
+      throw new ContentAssetWorkflowError('DIGITAL_HUMAN_VOICE_NOT_CONFIGURED', 400)
+    }
+    const service = new ContentAssetsService(workflow)
+    const error = await service.createJob(authA, 'request-1', 'digital-human-voice', {
+      productId,
+      sourceFileIds: [sourceA],
+      generationType: 'DIGITAL_HUMAN',
+    }, new AbortController().signal).catch((thrown: unknown) => thrown)
+
+    expect(error).toBeInstanceOf(BadRequestException)
+    expect((error as BadRequestException).getStatus()).toBe(400)
+    expect((error as BadRequestException).getResponse()).toEqual({
+      code: 'DIGITAL_HUMAN_VOICE_NOT_CONFIGURED',
+    })
   })
 })

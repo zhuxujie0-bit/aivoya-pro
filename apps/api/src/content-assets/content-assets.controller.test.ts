@@ -29,6 +29,11 @@ const auth: AuthContext = {
   sessionId: '33333333-3333-4333-8333-333333333333',
   permissions: ['content.manage'],
 }
+const otherTenantAuth: AuthContext = {
+  ...auth,
+  actorId: '99999999-9999-4999-8999-999999999999',
+  tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+}
 
 describe('content assets HTTP contract', () => {
   let app: INestApplication
@@ -46,7 +51,9 @@ describe('content assets HTTP contract', () => {
       .useValue({ canActivate: (context: { switchToHttp(): { getRequest(): Record<string, unknown> } }) => {
         const req = context.switchToHttp().getRequest()
         if ((req.headers as Record<string, string | undefined>)['x-test-auth'] !== 'yes') return false
-        req.auth = auth
+        req.auth = (req.headers as Record<string, string | undefined>)['x-test-tenant'] === 'other'
+          ? otherTenantAuth
+          : auth
         req.requestId = 'http-request'
         return true
       } })
@@ -164,5 +171,69 @@ describe('content assets HTTP contract', () => {
       .expect('Content-Disposition', 'attachment; filename="brochure-en-US.pdf"')
       .expect(200)
       .expect(Buffer.from('%PDF en'))
+  })
+
+  it('streams only a tenant-owned poster for an allowed locale', async () => {
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/content-assets/generations')
+      .set('x-test-auth', 'yes')
+      .set('Idempotency-Key', 'poster-downloadable')
+      .send({ ...generationRequest, generationType: 'POSTER' })
+      .expect(202)
+    workflow.complete(created.body.jobId, {
+      artifacts: [
+        {
+          artifactId: '80000000-0000-4000-8000-000000000001', kind: 'PDF', locale: 'zh-CN',
+          filename: 'brochure-zh-CN.pdf', mimeType: 'application/pdf', byteSize: '7',
+          bytes: new TextEncoder().encode('%PDF zh'),
+        },
+        {
+          artifactId: '80000000-0000-4000-8000-000000000002', kind: 'PDF', locale: 'en-US',
+          filename: 'brochure-en-US.pdf', mimeType: 'application/pdf', byteSize: '7',
+          bytes: new TextEncoder().encode('%PDF en'),
+        },
+      ],
+      posterArtifacts: [
+        {
+          locale: 'zh-CN', filename: 'poster-zh-CN.png', byteSize: '4',
+          bytes: new Uint8Array([137, 80, 78, 71]),
+        },
+        {
+          locale: 'en-US', filename: 'poster-en-US.png', byteSize: '4',
+          bytes: new Uint8Array([137, 80, 78, 71]),
+        },
+      ],
+    })
+
+    const status = await request(app.getHttpServer())
+      .get(`/api/v1/content-assets/jobs/${created.body.jobId}`)
+      .set('x-test-auth', 'yes')
+      .expect(200)
+    expect(status.body.posterArtifacts).toEqual([
+      { locale: 'zh-CN', filename: 'poster-zh-CN.png', byteSize: '4' },
+      { locale: 'en-US', filename: 'poster-en-US.png', byteSize: '4' },
+    ])
+    expect(JSON.stringify(status.body.posterArtifacts)).not.toMatch(/objectKey|sha256/iu)
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/content-assets/jobs/${created.body.jobId}/poster/zh-CN`)
+      .set('x-test-auth', 'yes')
+      .expect('Content-Type', /image\/png/iu)
+      .expect('Content-Disposition', 'inline; filename="poster-zh-CN.png"')
+      .expect(200)
+      .expect(Buffer.from([137, 80, 78, 71]))
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/content-assets/jobs/${created.body.jobId}/poster/fr-FR`)
+      .set('x-test-auth', 'yes')
+      .expect(400)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'VALIDATION_FAILED' }))
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/content-assets/jobs/${created.body.jobId}/poster/zh-CN`)
+      .set('x-test-auth', 'yes')
+      .set('x-test-tenant', 'other')
+      .expect(404)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'CONTENT_ASSET_JOB_NOT_FOUND' }))
   })
 })

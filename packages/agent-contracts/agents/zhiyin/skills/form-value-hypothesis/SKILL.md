@@ -13,7 +13,8 @@ allowed_tools:
   - lead.read
 input_schema: input.schema.json
 output_schema: output.schema.json
-handoffs: []
+handoffs:
+  - zhibi/manufacturing-export-sales-messaging
 ---
 
 # Form Value Hypothesis
@@ -32,4 +33,4 @@ Stop when the qualification is rejected. Return an independent review artifact w
 
 ## Output
 
-Return a cited value hypothesis, offer, proof, CTA, language recommendation, and invalidation conditions. This Skill records no handoff intent.
+Return a cited value hypothesis, offer, proof, CTA, language recommendation, and invalidation conditions. Manufacturing/export sales-message work may continue through `zhibi/manufacturing-export-sales-messaging`; the handoff remains recorded intent only.

@@ -29,17 +29,18 @@ interface ProductFoldersProps {
   onSelect: (productId: string) => void
   /** 资产被拖入文件夹时回调（assetId, 目标 productId；'__unclassified__' 表示未归类）。不传则禁用拖放。 */
   onAssetDrop?: (assetId: string, targetProductId: string) => void
+  productNames?: Readonly<Record<string, string>>
 }
 
 interface FolderEntry {
   id: string
   label: string
   count: number
-  /** mock PRODUCTS 的封面图；动态产品无封面走图标 */
+  /** 该产品第一份图片/海报资产的预览地址；没有则走默认图标 */
   cover?: string
 }
 
-export function ProductFolders({ assets, product, onSelect, onAssetDrop }: ProductFoldersProps) {
+export function ProductFolders({ assets, product, onSelect, onAssetDrop, productNames = {} }: ProductFoldersProps) {
   const analyzedProducts = useAnalyzedProducts()
   const { counts, unclassified } = countByProduct(assets)
   const total = assets.length
@@ -49,6 +50,7 @@ export function ProductFolders({ assets, product, onSelect, onAssetDrop }: Produ
   const folderIds = new Set<string>([
     ...PRODUCTS.map((p) => p.id),
     ...analyzedProducts.map((p) => p.id),
+    ...Object.keys(productNames),
     ...Object.keys(counts),
   ])
   const folders: FolderEntry[] = [...folderIds]
@@ -57,10 +59,11 @@ export function ProductFolders({ assets, product, onSelect, onAssetDrop }: Produ
       const analyzed = analyzedProducts.find((p) => p.id === id)
       return {
         id,
-        label: mock?.name ?? analyzed?.productName ?? id,
+        label: productNames[id] ?? mock?.name ?? analyzed?.productName ?? '未知产品',
         count: counts[id] ?? 0,
-        // 析微产品的封面 = 上传原图缩略图
-        cover: mock?.cover ?? analyzed?.thumbnailDataUrl,
+        // 该产品第一份「带缩略图」的生成资产（不限类型——视频/手册/数字人资产同样可能有生成的封面图），
+        // 没有资产或都没有缩略图时 cover 为 undefined，FolderCard 回退到默认 Layers 图标。
+        cover: assets.find((asset) => asset.productId === id && asset.cover)?.cover,
       }
     })
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh-Hans-CN'))

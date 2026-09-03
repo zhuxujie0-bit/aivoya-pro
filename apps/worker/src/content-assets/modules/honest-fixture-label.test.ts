@@ -8,12 +8,11 @@ import { factoryTourModule } from './factory-tour/index.js'
 import type { ContentAssetFixedModule } from './types.js'
 
 /**
- * Guards the transition both fixture-backed modules are about to make.
+ * Guards the live declaration for both modular video routes.
  *
- * FACTORY_TOUR and DIGITAL_HUMAN each declare `isFixedFixture`, and each returns a committed
- * placeholder video today. Real generation for both is being built in other sessions, and landing it
- * means editing this directory: replace `generate()`'s body, flip `isFixedFixture` to false. Those
- * are two separate edits to two separate lines, and nothing but attention connects them.
+ * FACTORY_TOUR uses Aivo and DIGITAL_HUMAN uses HeyGen. Neither route may reference a committed
+ * local cut or fallback truth label. Source inspection is deliberate: invoking either live module
+ * would spend provider quota.
  *
  * The failure that matters is not "the flag is wrong". It is that a run which quietly falls back to
  * the placeholder still succeeds: the job completes, an asset materializes, and the asset is
@@ -38,7 +37,7 @@ const MODULES: readonly Readonly<{ label: string; module: ContentAssetFixedModul
   { label: 'DIGITAL_HUMAN', module: digitalHumanModule, source: new URL('./digital-human/index.ts', import.meta.url) },
 ]
 
-describe.each(MODULES)('$label module keeps its fixture declaration and its code in agreement', ({ module, source }) => {
+describe.each(MODULES)('$label module keeps its live declaration and its code in agreement', ({ module, source }) => {
   it('declares isFixedFixture exactly when its code still produces the committed placeholder', async () => {
     const code = await readFile(fileURLToPath(source), 'utf8')
     const referencesFixture = FIXTURE_EVIDENCE.some((marker) => code.includes(marker))

@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common'
 import { contentAssetGenerationRequestSchema } from '@aivoya/contracts'
 import type { Request, Response } from 'express'
+import { pipeline } from 'node:stream/promises'
 
 import type { AuthContext } from '../auth/auth-context.js'
 import { AuthenticatedRequestContextGuard } from '../auth/authenticated-request-context.guard.js'
@@ -77,6 +78,27 @@ export class ContentAssetsController {
     response.setHeader('Content-Length', String(file.bytes.byteLength))
     response.setHeader('Content-Disposition', contentDisposition(file.filename, file.mimeType === 'application/pdf'))
     response.send(Buffer.from(file.bytes))
+  }
+
+  @Get('jobs/:jobId/poster/:locale')
+  @Header('Cache-Control', 'private, max-age=3600')
+  async getPoster(
+    @Req() request: AuthenticatedRequest,
+    @Res() response: Response,
+    @Param('jobId') jobId: string,
+    @Param('locale') locale: string,
+  ): Promise<void> {
+    const file = await this.service.getPoster(
+      request.auth,
+      request.requestId,
+      jobId,
+      locale,
+      requestSignal(request),
+    )
+    response.setHeader('Content-Type', file.mimeType)
+    response.setHeader('Content-Length', file.byteSize)
+    response.setHeader('Content-Disposition', contentDisposition(file.filename, false))
+    await pipeline(file.stream, response)
   }
 }
 

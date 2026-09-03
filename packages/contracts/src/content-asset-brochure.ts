@@ -13,6 +13,9 @@ export const CONTENT_ASSET_BROCHURE_SPEC_SCHEMA_VERSION = 'content-asset-brochur
 export const CONTENT_ASSET_BROCHURE_PAIR_SCHEMA_VERSION = 'content-asset-brochure-pair/1' as const
 export const CONTENT_ASSET_BROCHURE_MANIFEST_SCHEMA_VERSION = 'content-asset-brochure-manifest/1' as const
 export const CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION = 'content-asset-brochure-template-light/1' as const
+// "Tolerance field" design system ported from data/产品手册's approved brochure build
+// (three fixed mm-grid templates, absolute positioning, overflow-clipped A4 sheets).
+export const CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION = 'content-asset-brochure-template-tolerance-field/2' as const
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u)
 const evidenceBlockIdSchema = z.string().regex(/^visual:[a-f0-9]{64}$/u)
@@ -162,7 +165,10 @@ export const contentAssetBrochureSpecSchema = z.object({
   // drift from the real content — the same defensive cross-check style as the imageFingerprints
   // check below.
   const overviewPage = spec.pages.find(({ kind }) => kind === 'PRODUCT_OVERVIEW')
-  const shownImages = overviewPage?.imageSlots.length ?? 0
+  // Only UPLOADED slots count: additionalImagesShown describes real customer photos, while
+  // GENERATED slots on the overview page are AI viewing angles topping the gallery up.
+  const shownImages = overviewPage?.imageSlots
+    .filter((slot) => slot.candidates.some(({ role }) => role === 'UPLOADED')).length ?? 0
   if (shownImages !== spec.pageCoverage.additionalImagesShown) {
     context.addIssue({ code: 'custom', path: ['pageCoverage', 'additionalImagesShown'], message: 'does not match PRODUCT_OVERVIEW image slot count' })
   }

@@ -1,8 +1,19 @@
 import { LlmProviderError, StorageProviderError } from '@aivoya/provider-sdk'
 import { describe, expect, it } from 'vitest'
-import { classifyJobError } from './job-errors.js'
+import { classifyJobError, JobBlockedError } from './job-errors.js'
 
 describe('classifyJobError', () => {
+  it('preserves explicit manual-reconciliation disposition and safe identity', () => {
+    expect(classifyJobError(new JobBlockedError(
+      'HEYGEN_SUBMISSION_UNKNOWN',
+      'HEYGEN_SUBMISSION_UNKNOWN job_id=11111111-1111-4111-8111-111111111111',
+    ))).toEqual({
+      retryable: false,
+      blocked: true,
+      code: 'HEYGEN_SUBMISSION_UNKNOWN',
+      safeMessage: 'HEYGEN_SUBMISSION_UNKNOWN job_id=11111111-1111-4111-8111-111111111111',
+    })
+  })
   it.each([
     ['LLM_TIMEOUT', true, 'LLM_TIMEOUT'],
     ['LLM_INVALID_RESPONSE', false, 'LLM_INVALID_RESPONSE'],

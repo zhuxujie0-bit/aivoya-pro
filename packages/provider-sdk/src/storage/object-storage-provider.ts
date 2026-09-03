@@ -13,6 +13,11 @@ export interface CompletedPart { readonly partNumber: number; readonly etag: str
 export interface CompleteMultipartInput extends MultipartHandle { readonly parts: readonly CompletedPart[] }
 export type AbortMultipartInput = MultipartHandle
 export interface ObjectRef { readonly key: string }
+export interface PutObjectInput extends ObjectRef {
+  readonly body: Uint8Array
+  readonly contentType: string
+  readonly metadata?: Readonly<Record<string, string>>
+}
 export interface StoredObject {
   readonly key: string
   readonly size: bigint
@@ -24,6 +29,8 @@ export interface StoredObject {
 export interface SignDownloadInput extends ObjectRef {
   readonly expiresInSeconds: number
   readonly filename?: string
+  /** `inline`（默认）用于浏览器内预览（img/video/iframe src）；`attachment` 用于显式下载按钮，强制浏览器另存为。 */
+  readonly disposition?: 'inline' | 'attachment'
 }
 export interface SignedDownload { readonly url: string; readonly expiresAt: Date }
 
@@ -55,6 +62,8 @@ export interface ObjectStorageProvider {
   abortMultipart(input: AbortMultipartInput, context: ProviderExecutionContext): Promise<void>
   headObject(input: ObjectRef, context: ProviderExecutionContext): Promise<StoredObject>
   getObject(input: ObjectRef, context: ProviderExecutionContext): Promise<ReadableStream<Uint8Array>>
+  /** Optional because legacy test/demonstration providers are read-only. */
+  putObject?(input: PutObjectInput, context: ProviderExecutionContext): Promise<StoredObject>
   signDownload(input: SignDownloadInput, context: ProviderExecutionContext): Promise<SignedDownload>
   deleteObject(input: ObjectRef, context: ProviderExecutionContext): Promise<void>
 }

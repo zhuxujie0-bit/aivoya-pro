@@ -1,4 +1,5 @@
 import { Unzip, UnzipInflate } from 'fflate'
+import { detectOleDoc } from '@mdgate/containers'
 
 import {
   cooperativeCheckpoint,
@@ -7,6 +8,7 @@ import {
   type ExtractionLimits,
   type ExtractionOutputBudget,
   type UnnumberedSegment,
+  type UnnumberedVisual,
 } from './extractor.types.js'
 import { decodeSafeUtf8, looksLikeForbiddenMarkup } from './text.extractor.js'
 
@@ -33,7 +35,31 @@ type EntryExtractor = (
   signal: AbortSignal,
   archiveBudget: ArchiveBudget,
   outputBudget: ExtractionOutputBudget,
-) => Promise<readonly UnnumberedSegment[]>
+) => Promise<Readonly<{
+  segments: readonly UnnumberedSegment[]
+  visuals?: readonly UnnumberedVisual[]
+}>>
+
+export interface ArchiveExtraction {
+  readonly segments: readonly UnnumberedSegment[]
+  readonly visuals?: readonly UnnumberedVisual[]
+}
+
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const DOC = 'application/msword'
+const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+const XLS = 'application/vnd.ms-excel'
+
+const supportedArchiveMemberMimeTypes = new Set([
+  'application/pdf',
+  DOC,
+  DOCX,
+  XLS,
+  XLSX,
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+])
 
 export function isZipSignature(bytes: Uint8Array): boolean {
   return bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b
@@ -48,6 +74,15 @@ export function detectContentMime(bytes: Uint8Array): string | undefined {
   if (bytes.byteLength >= 12 && ascii(bytes, 4, 4) === 'ftyp') {
     const brands = ascii(bytes, 8, Math.min(bytes.byteLength - 8, 32))
     return brands.includes('qt  ') ? 'video/quicktime' : 'video/mp4'
+  }
+  if (hasPrefix(bytes, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) {
+    try {
+      const kind = detectOleDoc(bytes)
+      if (kind === 'doc') return DOC
+      if (kind === 'xls') return XLS
+    } catch {
+      return undefined
+    }
   }
   if (isZipSignature(bytes)) {
     const names = listCentralDirectory(bytes).map((entry) => entry.name)
@@ -79,46 +114,42 @@ export async function extractArchive(
   signal: AbortSignal,
   extractEntry: EntryExtractor,
   outputBudget: ExtractionOutputBudget,
-): Promise<readonly UnnumberedSegment[]> {
+): Promise<ArchiveExtraction> {
   const budget: ArchiveBudget = { entries: 0, uncompressedBytes: 0, actualUncompressedBytes: 0 }
-  return extractArchiveAtDepth(bytes, limits, signal, extractEntry, budget, outputBudget, 0, '')
-}
-
-async function extractArchiveAtDepth(
-  bytes: Uint8Array,
-  limits: ExtractionLimits,
-  signal: AbortSignal,
-  extractEntry: EntryExtractor,
-  budget: ArchiveBudget,
-  outputBudget: ExtractionOutputBudget,
-  depth: number,
-  prefix: string,
-): Promise<readonly UnnumberedSegment[]> {
   signal.throwIfAborted()
   const entries = await validatedUnzip(bytes, limits, budget, signal)
   const segments: UnnumberedSegment[] = []
+  const visuals: UnnumberedVisual[] = []
+  let processableEntries = 0
   for (const [name, body] of [...entries.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
     signal.throwIfAborted()
-    if (outputBudget.remainingCharacters === 0) break
     if (name.endsWith('/')) continue
-    const path = prefix ? `${prefix}/${name}` : name
     const mimeType = detectContentMime(body)
     if (!mimeType) continue
-    if (mimeType === 'application/zip') {
-      if (depth >= limits.maxArchiveDepth) throw new DocumentExtractionError('ARCHIVE_NESTING_LIMIT')
-      segments.push(...await extractArchiveAtDepth(body, limits, signal, extractEntry, budget, outputBudget, depth + 1, path))
-      continue
-    }
+    if (mimeType === 'application/zip') throw new DocumentExtractionError('ARCHIVE_NESTING_LIMIT')
+    if (!supportedArchiveMemberMimeTypes.has(mimeType)) continue
+    processableEntries += 1
+    const raster = mimeType === 'image/png' || mimeType === 'image/jpeg' || mimeType === 'image/webp'
+    if (outputBudget.remainingCharacters === 0 && !raster) continue
     const extracted = await extractEntry(mimeType, body, signal, budget, outputBudget)
-    for (const segment of extracted) {
+    for (const segment of extracted.segments) {
       if (segment.locator.type === 'ARCHIVE_ENTRY') throw new DocumentExtractionError('ARCHIVE_INVALID')
       segments.push({
         text: segment.text,
-        locator: { type: 'ARCHIVE_ENTRY', path, locator: segment.locator as DirectSourceLocator },
+        locator: { type: 'ARCHIVE_ENTRY', path: name, locator: segment.locator as DirectSourceLocator },
+      })
+    }
+    for (const visual of extracted.visuals ?? []) {
+      if (visual.locator.type === 'ARCHIVE_ENTRY') throw new DocumentExtractionError('ARCHIVE_INVALID')
+      visuals.push({
+        mimeType: visual.mimeType,
+        bytes: visual.bytes,
+        locator: { type: 'ARCHIVE_ENTRY', path: name, locator: visual.locator as DirectSourceLocator },
       })
     }
   }
-  return segments
+  if (processableEntries === 0) throw new DocumentExtractionError('ARCHIVE_NO_PROCESSABLE_ENTRIES')
+  return { segments, ...(visuals.length === 0 ? {} : { visuals }) }
 }
 
 async function validatedUnzip(
@@ -328,13 +359,22 @@ function findEndOfCentralDirectory(view: DataView): number {
 }
 
 function validateEntryPath(name: string): void {
-  if (!name || name.includes('\0') || name.includes('\\') || name.startsWith('/') || /^[a-z]:/iu.test(name)) {
+  const path = name.endsWith('/') ? name.slice(0, -1) : name
+  if (!path || containsControlCharacter(name)
+    || name.includes('\\') || name.startsWith('/') || /^[a-z]:/iu.test(name)) {
     throw new DocumentExtractionError('ARCHIVE_PATH_TRAVERSAL')
   }
-  const parts = name.split('/').filter(Boolean)
-  if (parts.some((part) => part === '.' || part === '..')) {
+  const parts = path.split('/')
+  if (parts.some((part) => !part || part === '.' || part === '..')) {
     throw new DocumentExtractionError('ARCHIVE_PATH_TRAVERSAL')
   }
+}
+
+function containsControlCharacter(value: string): boolean {
+  return [...value].some((character) => {
+    const codePoint = character.codePointAt(0) ?? 0
+    return codePoint < 32 || (codePoint >= 127 && codePoint <= 159)
+  })
 }
 
 function hasPrefix(bytes: Uint8Array, prefix: readonly number[]): boolean {

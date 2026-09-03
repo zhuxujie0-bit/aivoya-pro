@@ -1,0 +1,25 @@
+{
+  "status": "stopped",
+  "skill_id": "xiwei/prepare-product-evidence",
+  "data": {
+    "reason_code": "unsupported_or_unowned_source",
+    "summary": "Stopped preparation because the source or requested profile was not eligible."
+  },
+  "evidence_refs": [
+    {
+      "id": "ev-stop-xiwei-prepare-product-evidence",
+      "source_type": "tenant_document",
+      "source_id": "product-file-prepare-product-evidence-stop",
+      "claim": "Preparation did not proceed without a stable, tenant-owned source.",
+      "captured_at": "2026-09-02T03:00:00Z",
+      "confidence": 1
+    }
+  ],
+  "telemetry": {
+    "duration_ms": 1,
+    "tool_calls": 0,
+    "model_version": "deterministic-or-configured",
+    "prompt_version": "prepare-product-evidence/1"
+  },
+  "next_handoffs": []
+}
