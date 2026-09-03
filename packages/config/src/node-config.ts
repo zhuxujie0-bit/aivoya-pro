@@ -121,6 +121,7 @@ export interface NodeConfig {
     partSizeBytes: number
     maintenanceIntervalMs: number
     maintenanceBatchSize: number
+    parseQueueStalledAfterMs: number
   }>
   readonly aivoMedia: Readonly<{
     provider: 'mock' | 'live'
@@ -251,6 +252,7 @@ const EnvironmentInputSchema = z.object({
   UPLOAD_PART_SIZE_BYTES: z.coerce.number().int().min(5_242_880).max(5_368_709_120).default(8_388_608),
   UPLOAD_MAINTENANCE_INTERVAL_MS: z.coerce.number().int().min(1_000).max(86_400_000).default(60_000),
   UPLOAD_MAINTENANCE_BATCH_SIZE: z.coerce.number().int().positive().max(1_000).default(100),
+  PRODUCT_PARSE_QUEUE_STALLED_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(90_000),
   AIVO_API_BASE_URL: z.string().url().optional(),
   AIVO_MEDIA_PROVIDER: z.enum(['mock', 'live']).default('mock'),
   AIVO_SERVICE_TOKEN: z.string().trim().min(1).optional(),
@@ -463,6 +465,12 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
   if (parsed.APP_ENV === 'production' && parsed.DEV_LOGIN_ENABLED) {
     throw new Error('DEV_LOGIN_ENABLED must be false in production')
   }
+  if (parsed.S3_PUBLIC_ENDPOINT) {
+    validateS3PublicEndpoint(
+      parsed.S3_PUBLIC_ENDPOINT,
+      parsed.NODE_ENV === 'production' || parsed.APP_ENV === 'production',
+    )
+  }
   const allowedRoles = new Set(['processors', 'outbox', 'reconciler'] as const)
   const workerRoles = parsed.WORKER_ROLES.split(',').map((role) => role.trim()).filter(Boolean)
   if (workerRoles.some((role) => !allowedRoles.has(role as never))) throw new Error('WORKER_ROLES contains an unsupported role')
@@ -626,6 +634,7 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       partSizeBytes: parsed.UPLOAD_PART_SIZE_BYTES,
       maintenanceIntervalMs: parsed.UPLOAD_MAINTENANCE_INTERVAL_MS,
       maintenanceBatchSize: parsed.UPLOAD_MAINTENANCE_BATCH_SIZE,
+      parseQueueStalledAfterMs: parsed.PRODUCT_PARSE_QUEUE_STALLED_MS,
     },
     aivoMedia: {
       provider: parsed.AIVO_MEDIA_PROVIDER,
@@ -680,6 +689,43 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
     },
     reliability,
   }
+}
+
+export type S3PublicEndpointCategory = 'configured-https' | 'configured-http-loopback' | 'not-configured'
+
+export function classifyS3PublicEndpoint(value: string | undefined): S3PublicEndpointCategory {
+  if (!value) return 'not-configured'
+  return new URL(value).protocol === 'https:' ? 'configured-https' : 'configured-http-loopback'
+}
+
+export function validateS3PublicEndpoint(value: string, production: boolean): void {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error('S3_PUBLIC_ENDPOINT must be a valid HTTP(S) URL')
+  }
+  const loopback = isLoopbackHostname(url.hostname)
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback && !production)) {
+    throw new Error(production
+      ? 'S3_PUBLIC_ENDPOINT must use HTTPS and a public hostname in production'
+      : 'S3_PUBLIC_ENDPOINT must use HTTPS or HTTP with a loopback hostname')
+  }
+  if (production && (loopback || isNonPublicHostname(url.hostname))) {
+    throw new Error('S3_PUBLIC_ENDPOINT must use HTTPS and a public hostname in production')
+  }
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/^\[|\]$/gu, '').replace(/\.$/u, '')
+  return normalized === 'localhost' || normalized === '::1' || normalized === '0:0:0:0:0:0:0:1'
+    || /^127(?:\.\d{1,3}){3}$/u.test(normalized)
+}
+
+function isNonPublicHostname(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/\.$/u, '')
+  return normalized.endsWith('.invalid') || normalized.endsWith('.local')
+    || normalized.endsWith('.localhost') || normalized === 'invalid' || normalized === 'local'
 }
 
 const DIGITAL_HUMAN_AVATAR_ALLOWLIST = new Set([

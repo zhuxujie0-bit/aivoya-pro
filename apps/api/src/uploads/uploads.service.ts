@@ -29,7 +29,7 @@ import {
   isSupportedUploadDeclaration,
   type FileInspectionErrorCode,
 } from './file-inspection.js'
-import { UploadHttpError, rethrowUploadError } from './uploads.errors.js'
+import { UploadHttpError, rethrowUploadCompleteError, rethrowUploadError } from './uploads.errors.js'
 
 export const OBJECT_STORAGE_PROVIDER = Symbol.for('aivoya.object-storage-provider')
 export const UPLOAD_NODE_CONFIG = Symbol('UPLOAD_NODE_CONFIG')
@@ -245,7 +245,7 @@ export class UploadsService {
       if ('error' in result.body) throw new UploadHttpError(result.body.code, result.statusCode)
       return result
     } catch (error) {
-      rethrowUploadError(error)
+      rethrowUploadCompleteError(error)
     }
   }
 

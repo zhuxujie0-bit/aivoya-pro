@@ -19,12 +19,25 @@ export interface PublicChannelAccount {
   smtpHost: string
   smtpPort: number
   imapHost: string
-  imapPort: number
+  imapPort: number | null
   security: string
   dailyLimit: number
   minDelayMinutes: number
   sentToday: number
   lastTestAt: string | null
+  replySyncEnabled: boolean
+}
+
+export interface EmailProviderPreset {
+  id: string
+  label: string
+  smtp: { host: string; port: number; security: "ssl" | "starttls" }
+  imap: { host: string; port: number | null }
+  authMode: "app-password"
+  status: "supported" | "unsupported"
+  instructions: string
+  dailyLimit: number
+  minDelayMinutes: number
 }
 
 export interface EmailConnectionInput {
@@ -40,6 +53,12 @@ export interface EmailConnectionInput {
   dailyLimit?: number
   minDelayMinutes?: number
   replySyncEnabled?: boolean
+}
+
+export async function listEmailProviderPresets(
+  config: EmailClientConfig = {},
+): Promise<EmailApiResponse<{ providers: EmailProviderPreset[] }>> {
+  return requestEmailApi("/api/v1/channel-accounts/providers", { method: "GET" }, config)
 }
 
 export interface EmailRecipientInput {

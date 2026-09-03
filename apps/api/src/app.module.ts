@@ -28,6 +28,7 @@ import { MembersModule } from './members/members.module.js'
 import { ContentAssetsModule } from './content-assets/content-assets.module.js'
 import { ProductionContentAssetWorkflow } from './content-assets/production-content-asset-workflow.js'
 import { AgentRunsModule } from './agent-runs/agent-runs.module.js'
+import { AgentRunReadsModule } from './agent-runs/agent-run-reads.module.js'
 
 export const ERROR_REPORTER = Symbol('ERROR_REPORTER')
 
@@ -68,6 +69,7 @@ export class AppModule implements NestModule {
       module: AppModule,
       imports: [
         ...buildAuthImports(config),
+        AgentRunReadsModule,
         EventsModule.register(config),
         SystemJobsModule.register(config),
         ...phaseOneImports,

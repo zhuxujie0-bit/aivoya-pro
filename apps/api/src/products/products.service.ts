@@ -55,6 +55,15 @@ type EvidenceAssetParseJob = Readonly<{
   resultSnapshot: unknown | null
 }>
 
+export type ProductParseFailureReason =
+  | 'TIMEOUT'
+  | 'INPUT_INVALID'
+  | 'PROVIDER_UNAVAILABLE'
+  | 'OUTPUT_INVALID'
+  | 'WORKER_UNAVAILABLE'
+  | 'CANCELLED'
+  | 'UNKNOWN'
+
 const ASSET_SHA256_PATTERN = /^[a-f0-9]{64}$/u
 const MAX_EVIDENCE_ASSET_BYTES = 64 * 1024 * 1024
 const PRODUCT_EVIDENCE_PIPELINE_VERSION = 'v2'
@@ -312,7 +321,7 @@ export class ProductsService {
     cursor?: string | undefined
   }) {
     try {
-      const page = await withTenantTransaction(this.context(auth, requestId), (tx) => this.productJobs.listParseJobs(tx, {
+      const page = await this.runTransaction(this.context(auth, requestId), (tx) => this.productJobs.listParseJobs(tx, {
         productId,
         ...query,
       }))
@@ -324,7 +333,24 @@ export class ProductsService {
           const storedEvidence = job.type === PRODUCT_PREPARE_EVIDENCE_JOB_TYPE
             ? recordOrNull(row.resultSnapshot)
             : null
-          return productParseJobListItemSchema.parse({
+          const stalled = (job.status === 'ACCEPTED' || job.status === 'QUEUED')
+            && Date.now() - job.updatedAt.getTime() >= this.config.storage.parseQueueStalledAfterMs
+          const terminalFailure = job.status === 'DEAD' || job.status === 'BLOCKED' || job.status === 'CANCELLED'
+          const failureReason = stalled
+            ? 'WORKER_UNAVAILABLE' as const
+            : terminalFailure ? classifyProductParseFailure(job.errorCode, job.status) : undefined
+          const storedResult = storedEvidence === null
+            ? job.result
+            : { ...(recordOrNull(job.result) ?? {}), ...storedEvidence }
+          const result = failureReason && job.type === PRODUCT_PREPARE_EVIDENCE_JOB_TYPE
+            ? {
+                ...(recordOrNull(storedResult) ?? {}),
+                productId,
+                productFileId: row.productFileId,
+                failureReason,
+              }
+            : storedResult
+          const item = productParseJobListItemSchema.parse({
             id: job.id,
             type: job.type,
             productFileId: row.productFileId,
@@ -332,13 +358,14 @@ export class ProductsService {
             generation: job.generation,
             attempts: job.attemptCount,
             progress: job.progress,
-            result: storedEvidence === null
-              ? job.result
-              : { ...(recordOrNull(job.result) ?? {}), ...storedEvidence },
-            errorCode: job.errorCode,
+            result,
+            errorCode: stalled
+              ? 'PRODUCT_PARSE_QUEUE_STALLED'
+              : terminalFailure ? 'PRODUCT_PARSE_FAILED' : job.errorCode,
             createdAt: job.createdAt.toISOString(),
             updatedAt: job.updatedAt.toISOString(),
           })
+          return item
         }),
         nextCursor: page.nextCursor,
       }
@@ -384,6 +411,24 @@ export class ProductsService {
       createdAt: row.createdAt.toISOString(),
     })
   }
+}
+
+function classifyProductParseFailure(
+  errorCode: string | null,
+  status: string,
+): ProductParseFailureReason {
+  if (status === 'CANCELLED') return 'CANCELLED'
+  const code = errorCode?.toUpperCase() ?? ''
+  if (code.includes('TIMEOUT')) return 'TIMEOUT'
+  if (code.includes('HEARTBEAT') || code.includes('WORKER') || code.includes('QUEUE')) return 'WORKER_UNAVAILABLE'
+  if (code.includes('SOURCE') || code.includes('INPUT') || code.includes('FILE')) return 'INPUT_INVALID'
+  if (code.includes('OUTPUT') || code.includes('RESULT') || code.includes('SCHEMA') || code.includes('EVIDENCE')) {
+    return 'OUTPUT_INVALID'
+  }
+  if (code.includes('PROVIDER') || code.includes('LLM') || code.includes('STORAGE') || code.includes('RATE_LIMIT')) {
+    return 'PROVIDER_UNAVAILABLE'
+  }
+  return 'UNKNOWN'
 }
 
 function recordOrNull(value: unknown): Record<string, unknown> | null {

@@ -189,7 +189,7 @@ export function createEmailRuntimeEnv(
   const heartbeat = parseWhatsAppHeartbeatConfiguration(env)
   return {
     EMAIL_CREDENTIAL_KEY: env.EMAIL_CREDENTIAL_KEY,
-    EMAIL_TENANT_ID: env.EMAIL_TENANT_ID,
+    APP_ENV: env.APP_ENV,
     OPENAI_API_KEY: env.OPENAI_API_KEY,
     OPENAI_MODEL: env.OPENAI_MODEL,
     OPENAI_BASE_URL: env.OPENAI_BASE_URL,
@@ -295,7 +295,11 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
   // (shared prisma email repository + nodemailer transport + idempotency/logging).
   // No SMTP is re-implemented here — sendCampaignEmail wraps email-api's executeSend.
   const campaignEmailContext = createEmailServerContext({
-    env: { EMAIL_CREDENTIAL_KEY: emailEnv.EMAIL_CREDENTIAL_KEY },
+    env: {
+      EMAIL_CREDENTIAL_KEY: emailEnv.EMAIL_CREDENTIAL_KEY,
+      NODE_ENV: emailEnv.NODE_ENV,
+      APP_ENV: emailEnv.APP_ENV,
+    },
     repository: createPrismaEmailRepository(webPrismaClient),
   })
   const campaignRuntime = createCampaignRuntime({

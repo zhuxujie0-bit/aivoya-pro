@@ -1654,6 +1654,7 @@ async function upsertWhatsAppConversation(
 ) {
   const externalThreadId = requiredOpaqueValue(input.externalChatId, "externalChatId")
   const preview = input.preview.replace(/\s+/g, " ").trim().slice(0, 160)
+  const customerName = input.customerName.trim()
   return transaction.conversation.upsert({
     where: {
       tenantId_channel_channelAccountId_externalThreadId: {
@@ -1669,7 +1670,7 @@ async function upsertWhatsAppConversation(
       channelAccountId: account.id,
       ownerUserId: account.ownerUserId,
       externalThreadId,
-      customerName: input.customerName.trim(),
+      customerName,
       customerHandle: input.customerHandle,
       preview,
       status: input.status,
@@ -1677,7 +1678,7 @@ async function upsertWhatsAppConversation(
     },
     update: {
       ownerUserId: account.ownerUserId,
-      customerName: input.customerName.trim(),
+      ...(customerName ? { customerName } : {}),
       customerHandle: input.customerHandle,
       preview,
       status: input.status,

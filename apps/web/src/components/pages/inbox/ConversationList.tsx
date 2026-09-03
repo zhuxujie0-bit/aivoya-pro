@@ -62,18 +62,18 @@ export const ConversationList = forwardRef<HTMLInputElement, ConversationListPro
         )}
         {conversations.map((conv, i) => {
           const customer = customerOf(conv)
-          const unread = readIds.has(conv.customerId) ? 0 : conv.unread
-          const active = selectedId === conv.customerId
+          const unread = readIds.has(conv.conversationId) ? 0 : conv.unread
+          const active = selectedId === conv.conversationId
           return (
             <motion.button
-              key={conv.customerId}
+              key={conv.conversationId}
               type="button"
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.3, delay: Math.min(i, 9) * 0.04, ease: EASE }}
               onClick={() => onSelect(conv)}
               className={cn(
-                'relative flex h-[76px] w-full cursor-pointer items-center gap-2.5 border-b border-sand-200 px-3 py-3 text-left transition-colors duration-fast',
+                'relative flex h-[88px] w-full cursor-pointer items-center gap-2.5 border-b border-sand-200 px-3 py-3 text-left transition-colors duration-fast',
                 active ? 'bg-pine-50' : 'hover:bg-sand-100',
               )}
             >
@@ -81,8 +81,9 @@ export const ConversationList = forwardRef<HTMLInputElement, ConversationListPro
               <CompanyAvatar company={customer.company} channel={conv.channel} />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className={cn('truncate text-body-sm', unread > 0 ? 'font-semibold text-sand-900' : 'font-medium text-sand-800')}>
-                  {customer.contact.name} · {customer.company}
+                  {conv.displayName} · {conv.companyName ?? '未知公司'}
                 </span>
+                <span className="truncate font-mono text-[10px] text-sand-400">{conv.customerHandle}</span>
                 <span className={cn('truncate text-caption', unread > 0 ? 'text-sand-700' : 'text-sand-500')}>
                   {conv.preview}
                 </span>

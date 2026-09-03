@@ -18,6 +18,14 @@ import { z } from "zod"
 
 export type ProductPage = z.output<typeof productPageSchema>
 export type ProductFilePage = z.output<typeof productFilePageSchema>
+export type ProductParseFailureReason =
+  | 'TIMEOUT'
+  | 'INPUT_INVALID'
+  | 'PROVIDER_UNAVAILABLE'
+  | 'OUTPUT_INVALID'
+  | 'WORKER_UNAVAILABLE'
+  | 'CANCELLED'
+  | 'UNKNOWN'
 export type ProductParseJobView = z.output<typeof productParseJobListItemSchema>
 
 const productParseJobPageSchema = cursorPageSchema(productParseJobListItemSchema)
@@ -34,7 +42,9 @@ const productJobSchema = z.object({
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
 }).strict()
-export type ProductJob = z.output<typeof productJobSchema>
+export type ProductJob = z.output<typeof productJobSchema> & {
+  readonly productFileId?: string
+}
 export type { ProductFileView, ProductView }
 
 export interface ProductsClientOptions {
@@ -79,6 +89,18 @@ export class ProductsApiError extends Error {
     this.name = "ProductsApiError"
     this.status = status
     this.body = body
+  }
+}
+
+export type ProductUploadErrorCode = 'UPLOAD_STORAGE_UNREACHABLE' | 'UPLOAD_COMPLETE_FAILED'
+
+export class ProductUploadError extends Error {
+  readonly code: ProductUploadErrorCode
+
+  constructor(code: ProductUploadErrorCode, options?: ErrorOptions) {
+    super(code, options)
+    this.name = 'ProductUploadError'
+    this.code = code
   }
 }
 
@@ -188,7 +210,14 @@ export async function getJob(jobId: string, options: ProductsClientOptions = {})
 export async function getProductJob(
   jobId: string,
   options: ProductsClientOptions = {},
+  productId?: string,
 ): Promise<ProductJob> {
+  if (productId) {
+    const page = await listProductParseJobs(productId, options)
+    const job = page.items.find((item) => item.id === jobId)
+    if (!job) throw new ProductsApiError(404, { code: 'PRODUCT_PARSE_JOB_NOT_FOUND' })
+    return job
+  }
   return request<ProductJob>(
     `/jobs/${encodeURIComponent(jobId)}`,
     { method: "GET", cache: 'no-store' },
@@ -318,9 +347,15 @@ async function uploadGenericFile(
   const parts: Array<{ partNumber: number; etag: string }> = []
   for (const part of rawParts) {
     const number = Number(part.partNumber); const url = String(part.url ?? '')
-    const response = await fetchImpl(url, { method: 'PUT', credentials: 'omit', headers: { 'Content-Type': mimeType }, body: file.slice((number - 1) * partSize, Math.min(number * partSize, file.size)) })
+    let response: Response
+    try {
+      response = await fetchImpl(url, { method: 'PUT', credentials: 'omit', headers: { 'Content-Type': mimeType }, body: file.slice((number - 1) * partSize, Math.min(number * partSize, file.size)) })
+    } catch (error) {
+      throw new ProductUploadError('UPLOAD_STORAGE_UNREACHABLE', { cause: error })
+    }
     const etag = response.headers.get('etag')
-    if (!response.ok || !etag) throw new Error('文件分片上传失败')
+    if (!response.ok) throw new ProductUploadError('UPLOAD_STORAGE_UNREACHABLE')
+    if (!etag) throw new ProductUploadError('UPLOAD_COMPLETE_FAILED')
     parts.push({ partNumber: number, etag })
   }
   const completeUrl = `${baseUrl}/uploads/${encodeURIComponent(id)}/complete`
@@ -334,8 +369,15 @@ async function uploadGenericFile(
     try {
       await json(completeUrl, completeRequest)
     } catch (replayError) {
-      const state = uploadViewSchema.parse(await json(`${baseUrl}/uploads/${encodeURIComponent(id)}`, { method: 'GET' }))
-      if (state.status !== 'COMPLETED') throw replayError
+      let state: z.output<typeof uploadViewSchema>
+      try {
+        state = uploadViewSchema.parse(await json(`${baseUrl}/uploads/${encodeURIComponent(id)}`, { method: 'GET' }))
+      } catch (stateError) {
+        throw new ProductUploadError('UPLOAD_COMPLETE_FAILED', { cause: stateError })
+      }
+      if (state.status !== 'COMPLETED') {
+        throw new ProductUploadError('UPLOAD_COMPLETE_FAILED', { cause: replayError })
+      }
     }
   }
   return id

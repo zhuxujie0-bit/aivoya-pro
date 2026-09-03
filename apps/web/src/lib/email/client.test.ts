@@ -1,11 +1,34 @@
 import { describe, expect, it, vi } from "vitest"
 import {
+  listEmailProviderPresets,
   sendConversationEmailReply,
   sendConversationReply,
   testChannelAccount,
 } from "./client"
 
 describe("email client", () => {
+  it("loads the server-owned email provider capability matrix", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      providers: [{
+        id: "outlook",
+        label: "Outlook / Microsoft 365",
+        smtp: { host: "smtp.office365.com", port: 587, security: "starttls" },
+        imap: { host: "outlook.office365.com", port: 993 },
+        authMode: "app-password",
+        status: "unsupported",
+        instructions: "暂不支持，需 OAuth。",
+        dailyLimit: 40,
+        minDelayMinutes: 6,
+      }],
+    })))
+
+    const result = await listEmailProviderPresets({ fetch })
+
+    expect(fetch).toHaveBeenCalledWith("/api/v1/channel-accounts/providers", expect.objectContaining({ method: "GET" }))
+    expect(result.providers?.[0]).toMatchObject({ id: "outlook", status: "unsupported" })
+  })
+
   it("returns a usable error when the email API request is interrupted", async () => {
     const result = await testChannelAccount({
       providerId: "alibaba-mail",

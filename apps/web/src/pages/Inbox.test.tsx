@@ -3,7 +3,7 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -225,6 +225,92 @@ describe('Unibox AI suggestion disclosure', () => {
   })
 })
 describe('Unibox accurate live data', () => {
+  it('shows the channel handle consistently in the list, header, and customer panel', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({
+      ok: true,
+      conversations: [
+        conversation({ customerHandle: 'buyer@example.com' }),
+        conversation({
+          id: 'conversation-whatsapp',
+          channel: 'whatsapp',
+          customerName: 'WhatsApp Buyer',
+          customerCompany: 'WhatsApp Co',
+          customerHandle: '+447700900123',
+          leadId: 'lead-whatsapp',
+          customer: { company: 'WhatsApp Co', country: 'United Kingdom', city: 'London', contactName: 'WhatsApp Buyer', contactTitle: 'Buyer', stage: 'qualified', scores: {} },
+        }),
+        conversation({
+          id: 'conversation-linkedin',
+          channel: 'linkedin',
+          customerName: 'LinkedIn Buyer',
+          customerCompany: 'LinkedIn Co',
+          customerHandle: 'linkedin.com/in/linkedin-buyer',
+          leadId: 'lead-linkedin',
+          customer: { company: 'LinkedIn Co', country: 'United States', city: 'Detroit', contactName: 'LinkedIn Buyer', contactTitle: 'Buyer', stage: 'qualified', scores: {} },
+        }),
+      ],
+    })
+    const user = userEvent.setup()
+    renderInbox()
+
+    await screen.findByText('来自 Email · buyer@example.com')
+    expect(screen.getAllByText('buyer@example.com')).toHaveLength(2)
+
+    await user.click(screen.getByRole('button', { name: /WhatsApp Buyer · WhatsApp Co/ }))
+    await screen.findByText('来自 WhatsApp · +447700900123')
+    expect(screen.getAllByText('+447700900123')).toHaveLength(2)
+
+    await user.click(screen.getByRole('button', { name: /LinkedIn Buyer · LinkedIn Co/ }))
+    await screen.findByText('来自 LinkedIn · linkedin.com/in/linkedin-buyer')
+    expect(screen.getAllByText('linkedin.com/in/linkedin-buyer')).toHaveLength(2)
+  })
+
+  it('uses the real lead id for both customer-360 entries and the send payload', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      channel: 'email',
+      status: 'sent',
+      summary: { sent: 1, skipped: 0, failed: 0, duplicate: false },
+    }), { headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchSpy)
+    const user = userEvent.setup()
+    renderInbox()
+
+    await screen.findByText('来自 Email · postmaster@szyqai.com')
+    await user.click(screen.getByRole('button', { name: '查看客户 360' }))
+    expect(screen.getByTestId('location').textContent).toBe('/leads?leadId=lead-1')
+
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByRole('menuitem', { name: '查看客户 360' }))
+    expect(screen.getByTestId('location').textContent).toBe('/leads?leadId=lead-1')
+
+    await user.click(screen.getByRole('button', { name: /AI 辅助模式/ }))
+    await user.type(screen.getByPlaceholderText(/输入回复/), 'Reply with the real lead')
+    await user.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce())
+    const [path, init] = fetchSpy.mock.calls[0]
+    expect(path).toBe('/api/v1/conversations/conversation-1/reply')
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      recipients: [{ leadId: 'lead-1', email: 'postmaster@szyqai.com' }],
+    })
+  })
+
+  it('disables both customer-360 entries when the conversation has no linked lead', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation({ leadId: null })] })
+    const user = userEvent.setup()
+    renderInbox()
+
+    const panelEntry = await screen.findByRole<HTMLButtonElement>('button', { name: '查看客户 360' })
+    expect(panelEntry.disabled).toBe(true)
+    expect(panelEntry.title).toBe('尚未关联线索')
+
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    const menuEntry = await screen.findByRole('menuitem', { name: '查看客户 360' })
+    expect(menuEntry.getAttribute('aria-disabled')).toBe('true')
+    expect(menuEntry.getAttribute('title')).toBe('尚未关联线索')
+  })
+
   it('shows pending score data and uncalibrated conversion without numeric zero', async () => {
     emailApi.listLiveConversations.mockResolvedValue({
       ok: true,
@@ -267,10 +353,16 @@ describe('Unibox accurate live data', () => {
   })
 })
 
-function renderInbox() {
+function LocationProbe() {
+  const location = useLocation()
+  return <span data-testid="location">{location.pathname}{location.search}</span>
+}
+
+function renderInbox(initialEntry = '/inbox') {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Inbox />
+      <LocationProbe />
     </MemoryRouter>,
   )
 }

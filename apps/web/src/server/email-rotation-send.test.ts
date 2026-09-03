@@ -3,12 +3,18 @@ import { describe, expect, it } from "vitest"
 import {
   createEmailServerContext,
   createInMemoryEmailRepository,
-  handleEmailApiRequest,
+  handleEmailApiRequest as handleEmailApiRequestRaw,
   type EmailRepository,
   type EmailTransportFactory,
 } from "./email-api"
+import type { RequestActor } from "./request-actor"
 
 const TENANT = "default"
+const ACTOR: RequestActor = { tenantId: TENANT, userId: "admin-default", role: "admin" }
+
+function handleEmailApiRequest(request: Request, context: Parameters<typeof handleEmailApiRequestRaw>[1]) {
+  return handleEmailApiRequestRaw(request, context, ACTOR)
+}
 
 function recordingTransportFactory(sent: Array<{ from?: string; to?: string }>): EmailTransportFactory {
   return () => ({

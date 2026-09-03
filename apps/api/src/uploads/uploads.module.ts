@@ -1,7 +1,7 @@
 import { S3Client, UploadPartCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { type DynamicModule, Module } from '@nestjs/common'
-import type { NodeConfig } from '@aivoya/config'
+import { type NodeConfig, validateS3PublicEndpoint } from '@aivoya/config'
 import {
   AuditService,
   IdempotentCommandService,
@@ -17,6 +17,12 @@ import {
   UPLOAD_NODE_CONFIG,
   UploadsService,
 } from './uploads.service.js'
+import {
+  S3StorageHealthIndicator,
+  STORAGE_HEALTH_INDICATOR,
+} from './storage-health.js'
+
+const INTERNAL_S3_CLIENT = Symbol('INTERNAL_S3_CLIENT')
 
 @Module({})
 export class UploadsModule {
@@ -26,6 +32,12 @@ export class UploadsModule {
       || !storage.secretAccessKey || !storage.bucket) {
       throw new Error('Phase one upload storage is not fully configured')
     }
+    if (storage.publicEndpoint) {
+      validateS3PublicEndpoint(
+        storage.publicEndpoint,
+        config.nodeEnv === 'production' || config.appEnv === 'production',
+      )
+    }
     const endpoint = storage.endpoint
     const region = storage.region
     const accessKeyId = storage.accessKeyId
@@ -33,6 +45,7 @@ export class UploadsModule {
     const bucket = storage.bucket
     return {
       module: UploadsModule,
+      global: true,
       imports: [AuthModule],
       controllers: [UploadsController],
       providers: [
@@ -40,6 +53,24 @@ export class UploadsModule {
         AuditService,
         UploadsService,
         { provide: UPLOAD_NODE_CONFIG, useValue: config },
+        {
+          provide: INTERNAL_S3_CLIENT,
+          useFactory: () => new S3Client({
+            region,
+            forcePathStyle: storage.forcePathStyle,
+            credentials: { accessKeyId, secretAccessKey },
+            endpoint,
+          }),
+        },
+        {
+          provide: STORAGE_HEALTH_INDICATOR,
+          useFactory: (client: S3Client) => new S3StorageHealthIndicator(
+            client,
+            bucket,
+            storage.publicEndpoint,
+          ),
+          inject: [INTERNAL_S3_CLIENT],
+        },
         {
           provide: IdempotentCommandService,
           useFactory: () => new IdempotentCommandService(withTenantTransaction, {
@@ -50,14 +81,13 @@ export class UploadsModule {
         },
         {
           provide: OBJECT_STORAGE_PROVIDER,
-          useFactory: () => {
+          useFactory: (client: S3Client) => {
             const s3ClientConfig = {
               region,
               forcePathStyle: storage.forcePathStyle,
               credentials: { accessKeyId, secretAccessKey },
             }
             // Server-side ops (create/complete/head/get) use the internal endpoint.
-            const client = new S3Client({ ...s3ClientConfig, endpoint })
             // Presigned URLs are consumed by the BROWSER (upload PUT / download GET), so they must
             // carry a public, https-reachable host. When S3_PUBLIC_ENDPOINT is set, sign with a
             // separate client bound to it; otherwise fall back to the internal client (dev/local).
@@ -72,9 +102,10 @@ export class UploadsModule {
                 : getSignedUrl(signerClient, command, options),
             })
           },
+          inject: [INTERNAL_S3_CLIENT],
         },
       ],
-      exports: [OBJECT_STORAGE_PROVIDER, UploadStore, UploadsService],
+      exports: [OBJECT_STORAGE_PROVIDER, STORAGE_HEALTH_INDICATOR, UploadStore, UploadsService],
     }
   }
 }
