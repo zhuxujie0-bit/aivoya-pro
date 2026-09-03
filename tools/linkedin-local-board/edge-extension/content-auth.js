@@ -46,9 +46,16 @@
     return stripped || null;
   }
   /**
-   * 从顶栏 Me 控件读取部分账号信息：只有头像与姓名，headline/公司/地点没有就是 null——
+   * 从顶栏 Me 控件读取部分账号信息：只要求头像可信，headline/公司/地点没有就是 null——
    * 这些字段只有本人主页才读得到，兜底路径不猜测。状态仍是 AUTHENTICATED，
    * 因为登录信号（authenticated）已经成立，只是身份链接找不到而已。
+   *
+   * 真机验证过（2026-09）：img.alt 常常是空字符串（licdn 头像图不保证带 alt），
+   * 控件自身的 aria-label 也可能没有——姓名读不到不代表账号信息整体不可用，
+   * 只要头像可信就该先把账号亮出来（姓名 null，由载体决定怎么措辞），
+   * 不能因为一个字段拿不到就把整条兜底路径判定为失败。
+   * 姓名来源按顺序尽力而为：img alt → 控件自身 aria-label/title/文本 →
+   * 父级容器的 aria-label/title（Me 按钮外面常包一层带无障碍标签的容器）。
    */
   function accountFromMeMenu(document) {
     const clean = (value) => typeof value === 'string' && value.replaceAll(/\s+/gu, ' ').trim() || null;
@@ -62,8 +69,13 @@
       if (url.protocol === 'https:' && /(^|\.)licdn\.(?:com|cn)$/u.test(url.hostname)) avatarUrl = url.href;
     } catch { /* 不是可信 CDN 地址，视为没有头像 */ }
     if (!avatarUrl) return null;
-    const fullName = meLabelToName(clean, img.alt) ?? meLabelToName(clean, control.getAttribute('aria-label')) ?? meLabelToName(clean, control.textContent);
-    if (!fullName) return null;
+    const parent = control.parentElement;
+    const fullName = meLabelToName(clean, img.alt)
+      ?? meLabelToName(clean, control.getAttribute('aria-label'))
+      ?? meLabelToName(clean, control.getAttribute('title'))
+      ?? meLabelToName(clean, control.textContent)
+      ?? meLabelToName(clean, parent?.getAttribute('aria-label'))
+      ?? meLabelToName(clean, parent?.getAttribute('title'));
     return { fullName, headline: null, title: null, companyName: null, location: null, avatarUrl };
   }
   function accountFromOwnProfile(document, profileUrl) {

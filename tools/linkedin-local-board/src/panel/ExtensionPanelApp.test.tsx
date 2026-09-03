@@ -147,6 +147,38 @@ describe('扩展面板载体', () => {
     expect(screen.getByRole('form', { name: '采集条件' })).toBeTruthy()
   })
 
+  it('真机回归：强制折叠时点击展开把手，翻转的必须是「用户实际看到的状态」而不是「原始偏好」', async () => {
+    // 真机实测数据：chrome.storage.local 里 aivoyaDetailPanelCollapsed 是 false（用户原始偏好=未折叠），
+    // 但空间判定把它强制盖成折叠态（forceDetailCollapsed=true）。此时点击把手，
+    // 旧逻辑翻的是 userDetailCollapsed（false），算出 next=true，回调收到 true——偏好被写反，
+    // 而且因为 detailCollapsed = force(true) || true 还是 true，视觉上纹丝不动，把手变成死按钮。
+    // 新逻辑翻的是 detailCollapsed（当前实际就是 true），算出 next=false，回调正确收到 false。
+    const user = userEvent.setup()
+    const onDetailCollapsedChange = vi.fn()
+    render(<ExtensionPanelApp
+      detailCollapsed={false}
+      forceDetailCollapsed
+      onDetailCollapsedChange={onDetailCollapsedChange}
+      observe={observed(AUTHENTICATED)}
+    />)
+
+    // 前置：确实是折叠态（强制态生效），把手已渲染。
+    expect(screen.getByRole('button', { name: '展开详情面板' })).toBeTruthy()
+    expect(document.querySelector('.panel-detail')?.className).toContain('is-collapsed')
+
+    await user.click(screen.getByRole('button', { name: '展开详情面板' }))
+
+    // 核心断言：修复前这里实际调用的是 onDetailCollapsedChange(true)（!userDetailCollapsed 在
+    // userDetailCollapsed=false 时算出 true）；修复后正确调用 onDetailCollapsedChange(false)。
+    expect(onDetailCollapsedChange).toHaveBeenCalledWith(false)
+    expect(onDetailCollapsedChange).not.toHaveBeenCalledWith(true)
+
+    // 对照：非强制态下，展开态点击折叠按钮应正常调用 true——行为未被本次修复破坏。
+    // 该对照场景已由上面「详情面板折叠偏好受控时不读写内部状态，完全由外部驱动」一条覆盖
+    // （detailCollapsed={false}、无 forceDetailCollapsed，点击「折叠详情面板」后断言
+    // onDetailCollapsedChange 被调用为 true），此处不重复。
+  })
+
   it('路由变化事件会重新读取登录态', () => {
     // 挂载时 observe() 会被调用两次（useState 惰性初始值一次、挂载副作用 refresh() 一次），
     // 真实同步实现幂等所以无所谓，但这里用 mock 区分前后状态就要覆盖两次调用。

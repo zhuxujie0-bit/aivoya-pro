@@ -388,10 +388,14 @@ export interface AnchoredOverlayController {
 }
 
 /**
- * 启动锚定定位：立即算一次并挂到面板宿主上，此后 ResizeObserver 观察内容容器、
- * window resize 兜底，两者都用短延迟合并重算，避免同一帧内重算多次。
- * jsdom 测试环境没有 ResizeObserver，做了特性探测，缺失时只靠 resize 事件和
- * 手动 refresh() 驱动，不影响真实浏览器里的行为。
+ * 启动锚定定位：立即算一次并挂到面板宿主上，此后 ResizeObserver 观察内容容器/右栏、
+ * window resize 兜底、MutationObserver 观察 body 子树变化，三者都用短延迟合并重算，
+ * 避免同一帧内重算多次。MutationObserver 这一路是真机验证补的（见下方注释）：
+ * ResizeObserver 只在同一个元素改尺寸时触发，LinkedIn 这类持续水合的 SPA 常常是把
+ * 元素整个卸载重挂成新节点，旧节点从此不再触发任何事件，首轮如果读到偏窄的几何
+ * （容器还没定型、右栏还没渲染出来），不靠 MutationObserver 兜底就会一直卡在错误判定上。
+ * jsdom 测试环境没有 ResizeObserver，做了特性探测，缺失时靠 resize 事件、
+ * MutationObserver 和手动 refresh() 驱动，不影响真实浏览器里的行为。
  */
 export function startAnchoredOverlay(doc: Document, panel: PanelHost, options: AnchoredOverlayOptions = {}): AnchoredOverlayController {
   const {
@@ -466,11 +470,23 @@ export function startAnchoredOverlay(doc: Document, panel: PanelHost, options: A
   applyLayout()
   view.addEventListener('resize', schedule)
 
+  // 真机实锤过的 bug：内容脚本在 document_idle 就注入，但 LinkedIn 是持续水合/重渲染的
+  // SPA——首轮 applyLayout() 量到的内容容器（甚至镜像用的右栏 aside）完全可能还没定型
+  // （宽度偏窄、或压根还没渲染出来）。ResizeObserver 只在“同一个元素改变尺寸”时触发；
+  // 如果 React 把那个元素整个卸载重挂成一个新节点（常见），旧节点的 ResizeObserver
+  // 从此不会再响，而没有任何东西会去重新 observe 新节点——面板就会卡在首轮的错误判定上，
+  // 空隙明明够也不会自动恢复，必须等用户手动触发（resize 或 refresh()）。
+  // 用一个和 startForceLayoutFix 同款的 MutationObserver 兜底：内容脚本注入后页面
+  // 只要还在变（新增/替换节点），就用同一套合并延迟重算一次，不依赖任何具体节点的存活。
+  const mutationObserver = new MutationObserver(schedule)
+  mutationObserver.observe(doc.body ?? doc.documentElement, { childList: true, subtree: true })
+
   return {
     refresh: applyLayout,
     stop() {
       stopped = true
       view.removeEventListener('resize', schedule)
+      mutationObserver.disconnect()
       if (resizeObserver && observedContainer) resizeObserver.unobserve(observedContainer)
       resizeObserver?.disconnect()
       if (railResizeObserver && observedRail) railResizeObserver.unobserve(observedRail)

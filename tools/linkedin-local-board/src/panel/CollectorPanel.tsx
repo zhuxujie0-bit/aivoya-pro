@@ -18,6 +18,12 @@ const DESKTOP_TARGET_OPTIONS = ['5', '10', '20'] as const
 
 /** 已知的「读不到账号资料」兜底文案，来自 view-model.ts 的 buildAccountView。 */
 const ACCOUNT_UNRESOLVED_NAME = '正在读取账号资料'
+/**
+ * account 对象存在但 fullName 是 null 时 buildAccountView 落地的措辞——真机验证过：
+ * Me 控件兜底常常只读到头像、img.alt 是空的，姓名确实拿不到。这句原本是给「资料确实
+ * 没返回」设计的，读起来仍是「读不到」的口吻，在扩展载体里应该换成更平实的「已登录」。
+ */
+const ACCOUNT_NAME_MISSING = '账号资料未返回'
 
 export interface CollectorController {
   startTask: (input: { requestNonce: string; search: { keyword: string; title: string; location: string }; scope: string[]; targetCount: number; activityLimit: number }) => Promise<unknown>
@@ -148,6 +154,10 @@ export function CollectorPanel({
   // 职位"设计的措辞，用在"我们压根没读到这个字段"上会显得像编造。只在扩展载体里把这句
   // 换成更诚实的「——」，桌面客户端不受影响（那边走的是另一条数据管道）。
   const roleDisplay = isLive && account.role === '职位尚未声明' ? '——' : account.role
+  // 真机验证过：Me 控件常常只读得到头像，姓名（img.alt/aria-label/title 全试过）确实
+  // 拿不到。有头像就该显示账号已登录，不能因为姓名缺一个字段就整体退回「读不到」的旁路——
+  // 那个旁路是给「连头像都没有」的更差情形设计的（accountUnresolved）。
+  const nameDisplay = isLive && account.name === ACCOUNT_NAME_MISSING ? '已登录' : account.name
 
   const controls = useMemo(() => (liveControls
     ? { start: liveControls.canStart, pause: false, rerun: false, end: false }
@@ -242,7 +252,7 @@ export function CollectorPanel({
               <p>打开你自己的 LinkedIn 主页可以让这里补上资料。</p>
             </>
             : <>
-              <h2 id="account-title">{account.name}</h2>
+              <h2 id="account-title">{nameDisplay}</h2>
               <p>{roleDisplay}</p>
               {account.company && <p>{account.company}</p>}
               {account.location && <p>{account.location}</p>}

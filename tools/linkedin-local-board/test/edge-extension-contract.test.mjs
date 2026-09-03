@@ -97,6 +97,72 @@ test('新版导航没有本人主页链接时，从顶栏 Me 控件兜底读取�
   assert.deepEqual(structuredClone(observe(untrustedAvatar.window.document, untrustedAvatar.window.location.href)), { status: 'AUTHENTICATED', profileUrl: null });
 });
 
+test('真机复现：img.alt 为空且控件自身没有 aria-label 时，从父级元素的 aria-label 兜底读取姓名', async () => {
+  const source = await readFile(new URL('content-auth.js', ROOT), 'utf8');
+  const context = vm.createContext({ globalThis: {}, URL });
+  vm.runInContext(source, context);
+  const observe = context.globalThis.AivoyaAuthState.observe;
+
+  const dom = new JSDOM(`<!doctype html><nav class="global-nav"><a href="/feed/">Home</a><div aria-label="View Andreas Feng's profile"><button data-test-global-nav-link="me"><img alt="" src="https://media.licdn.com/dms/image/v2/D4D03AQH4Bz7b-avatar.jpg" /></button></div></nav>`, { url: 'https://www.linkedin.com/feed/' });
+  const observed = observe(dom.window.document, dom.window.location.href);
+  assert.deepEqual(structuredClone(observed), {
+    status: 'AUTHENTICATED',
+    profileUrl: null,
+    account: {
+      fullName: 'Andreas Feng',
+      headline: null,
+      title: null,
+      companyName: null,
+      location: null,
+      avatarUrl: 'https://media.licdn.com/dms/image/v2/D4D03AQH4Bz7b-avatar.jpg',
+    },
+  });
+});
+
+test('所有姓名来源均拿不到但头像可信时，返回 fullName: null 的部分账号而不是整体丢弃', async () => {
+  const source = await readFile(new URL('content-auth.js', ROOT), 'utf8');
+  const context = vm.createContext({ globalThis: {}, URL });
+  vm.runInContext(source, context);
+  const observe = context.globalThis.AivoyaAuthState.observe;
+
+  const dom = new JSDOM('<nav class="global-nav"><a href="/feed/">Home</a><button data-test-global-nav-link="me"><img src="https://media.licdn.com/dms/image/v2/D4D03AQH4Bz7b-avatar.jpg" /></button></nav>', { url: 'https://www.linkedin.com/feed/' });
+  const observed = observe(dom.window.document, dom.window.location.href);
+  assert.deepEqual(structuredClone(observed), {
+    status: 'AUTHENTICATED',
+    profileUrl: null,
+    account: {
+      fullName: null,
+      headline: null,
+      title: null,
+      companyName: null,
+      location: null,
+      avatarUrl: 'https://media.licdn.com/dms/image/v2/D4D03AQH4Bz7b-avatar.jpg',
+    },
+  });
+});
+
+test('控件自身有 title 属性、没有 aria-label 时，从控件自身 title 读取姓名', async () => {
+  const source = await readFile(new URL('content-auth.js', ROOT), 'utf8');
+  const context = vm.createContext({ globalThis: {}, URL });
+  vm.runInContext(source, context);
+  const observe = context.globalThis.AivoyaAuthState.observe;
+
+  const dom = new JSDOM(`<!doctype html><nav class="global-nav"><a href="/feed/">Home</a><button data-test-global-nav-link="me" title="View Priya Nair's profile"><img alt="" src="https://media.licdn.com/dms/image/v2/priya-avatar.jpg" /></button></nav>`, { url: 'https://www.linkedin.com/feed/' });
+  const observed = observe(dom.window.document, dom.window.location.href);
+  assert.deepEqual(structuredClone(observed), {
+    status: 'AUTHENTICATED',
+    profileUrl: null,
+    account: {
+      fullName: 'Priya Nair',
+      headline: null,
+      title: null,
+      companyName: null,
+      location: null,
+      avatarUrl: 'https://media.licdn.com/dms/image/v2/priya-avatar.jpg',
+    },
+  });
+});
+
 test('content scripts contain no automatic login clicks, form submissions, credential or cookie access', async () => {
   const sources = await Promise.all(['content-auth.js', 'linkedin-content.js', 'pair-content.js'].map((name) => readFile(new URL(name, ROOT), 'utf8')));
   const source = sources.join('\n');

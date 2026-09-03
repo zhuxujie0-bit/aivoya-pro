@@ -68,9 +68,17 @@ img { max-width: 100%; }
 
 /* 折叠后贴内容区左缘的小把手（不超过 32px，与 panel-mount.ts 的 RAIL_WIDTH 常量一致）。
    取代旧版常驻 56px 窄条——折叠态现在只是一个纯展开入口，不再兼放控制按钮/状态圆点，
-   那些能力都在详情面板自己的卡片里，折叠时跟着详情面板一起隐藏，不重复一份。 */
-.panel-handle { flex: 0 0 32px; display: flex; align-items: center; justify-content: center; width: 32px; height: 100%; padding: 0; border: 0; border-right: 1px solid var(--sand-200); color: var(--pine-700); background: #fff; }
-.panel-handle:hover { background: var(--pine-50); }
+   那些能力都在详情面板自己的卡片里，折叠时跟着详情面板一起隐藏，不重复一份。
+   真机验证反馈：白底衬 14px 浅色箭头在真实页面上几乎不可见，且原来贴满 100vh 只有
+   正中间才好点。改成纵向居中、固定高度的圆角小胶囊：有边框+背景色差+轻阴影才能在
+   页面留白上被看见，这是全局「扁平不叠阴影」设计语言里唯一的例外，因为它必须被看见。
+   父级 .panel-shell 是 flex row 且未设 align-items（默认 stretch），这里用
+   align-self: center 覆盖，让按钮不再撑满整条高度；宽度上不锁 flex-basis 到 32px，
+   改用 auto 宽度 + margin: 0 auto 水平居中在 32px 容器里，让边框和阴影有呼吸空间。 */
+.panel-handle { flex: 0 0 auto; align-self: center; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; width: 26px; height: 68px; min-height: 64px; margin: 0 auto; padding: 0; border: 1px solid var(--sand-200); border-radius: 10px; color: var(--pine-700); background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .12); }
+.panel-handle:hover { color: var(--pine-950); background: var(--pine-50); box-shadow: 0 2px 7px rgba(0, 0, 0, .18); }
+.panel-handle-label { margin-top: 1px; color: var(--pine-700); font: 600 9px/1.25 var(--font-mono); letter-spacing: .01em; text-align: center; }
+.panel-handle:hover .panel-handle-label { color: var(--pine-950); }
 
 /* 详情面板：原来的全部卡片都在这，可折叠。折叠时宽度收到 0，保留在 DOM 里
    做过渡动画，同时从可访问树里摘掉（aria-hidden + inert），不是简单地视觉隐藏。 */

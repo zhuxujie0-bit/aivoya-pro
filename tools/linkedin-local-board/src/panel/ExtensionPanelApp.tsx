@@ -154,15 +154,22 @@ export function ExtensionPanelApp({
   }, [onLayoutModeChange])
 
   const toggleDetailCollapsed = useCallback(() => {
-    const next = !userDetailCollapsed
-    // 通知是无条件的（载体要据此重算面板宽度/定位）；只有真正受控（传了 detailCollapsed）
-    // 时才把状态托管出去，否则内部状态和存储照常更新——这和 onCollapseChange 的旧语义一致，
-    // 不能因为传了回调就把「非受控」悄悄变成「受控但没人接」。
+    // 真机实锤过的 bug：这里原来翻的是 userDetailCollapsed（不含强制态的原始偏好）。
+    // 空隙不足强制折叠时，原始偏好其实还是「未折叠」（false），点击把手时
+    // `!userDetailCollapsed` 算出来是 true——把偏好写反成「折叠」，而 detailCollapsed
+    // 本来就已经是 true（强制态 || true 还是 true），视觉上纹丝不动，把手变成死按钮，
+    // 还顺带把用户偏好污染成错的。翻的必须是「用户现在实际看到的状态」（detailCollapsed，
+    // 含强制态）——点击展开永远意味着「我现在就要看」，用户显式动作优先于自动判定。
+    const next = !detailCollapsed
+    // 通知是无条件的（载体据此重算面板宽度/定位，并会用最新的偏好立即重新测一次真实几何——
+    // 空隙如果真的够，强制折叠会在这次重算里同步解除，不用等 resize）。只有真正受控
+    // （传了 detailCollapsed）时才把状态托管出去，否则内部状态和存储照常更新——这和
+    // onCollapseChange 的旧语义一致，不能因为传了回调就把「非受控」悄悄变成「受控但没人接」。
     onDetailCollapsedChange?.(next)
     if (detailCollapsedProp !== undefined) return
     setInternalDetailCollapsed(next)
     void writeDetailPanelCollapsed(next)
-  }, [userDetailCollapsed, onDetailCollapsedChange, detailCollapsedProp])
+  }, [detailCollapsed, onDetailCollapsedChange, detailCollapsedProp])
 
   const refresh = useCallback(() => {
     if (observeAsync) {
@@ -252,6 +259,9 @@ export function ExtensionPanelApp({
   </div>
 
   return <div className="panel-shell">
+    {/* 真机截图确认过：14px 图标贴在把手正中，白底衬托下视觉存在感约等于零，
+        用户会以为面板整个消失了。放大图标 + 加一行竖排小字，两者都是可点区域
+        的一部分（父按钮本身就是点击目标，不需要分别绑事件）。 */}
     {detailCollapsed && <button
       type="button"
       className="panel-handle"
@@ -259,7 +269,8 @@ export function ExtensionPanelApp({
       title="展开详情面板"
       aria-label="展开详情面板"
     >
-      <PanelLeftOpen size={14} />
+      <PanelLeftOpen size={18} />
+      <span className="panel-handle-label" aria-hidden="true">展<br />开</span>
     </button>}
     <div className={`panel-detail${detailCollapsed ? ' is-collapsed' : ''}`} aria-hidden={detailCollapsed} inert={detailCollapsed}>
       {observation.status === 'AUTHENTICATED'

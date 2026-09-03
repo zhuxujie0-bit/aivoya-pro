@@ -372,6 +372,78 @@ describe('相对框头定位：锚定内容容器', () => {
     controller.stop()
     host.detach()
   })
+
+  it('真机回归：首轮几何偏窄误判强制折叠，仅靠 DOM 结构变化（不触发 resize、不改旧节点尺寸）也能自动恢复', async () => {
+    // 视口 1874：节点 A 的 left=100 < ANCHOR_DETAIL_MIN_GAP_PX(240)，首轮判定折叠——
+    // 这一步符合预期，不是 bug（居中校验：rightGap=1874-100-1674=100=left）。
+    const main = stubMain([{ width: 1674, left: 100 }], 1874)
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const onLayoutChange = vi.fn()
+    // getUserCollapsed 明确传 () => false：模拟真机确认过的前提——用户没手动折叠过，
+    // storage 里的偏好本来就是未折叠；bug 出在空间判定本身，不是用户偏好。
+    const controller = startAnchoredOverlay(document, host, {
+      getUserCollapsed: () => false,
+      onLayoutChange,
+      debounceMs: 10,
+    })
+
+    expect(onLayoutChange).toHaveBeenLastCalledWith(expect.objectContaining({ collapsed: true, containerFound: true }))
+    expect(host.host.style.width).toBe(`${RAIL_WIDTH}px`)
+
+    onLayoutChange.mockClear()
+
+    // 不改节点 A 的 getBoundingClientRect（那是在测 ResizeObserver，不是这条要验证的路径）。
+    // 真正做 DOM 结构变化：移除节点 A，插入几何已就绪的新节点 B——模拟 LinkedIn 把内容
+    // 容器整个卸载重挂成新节点这一真实行为。视口仍是 1874：节点 B 的 left=373、
+    // width=1128，这组数字在文件里其它用例已经验证过是合法的居中容器
+    // （rightGap=1874-373-1128=373=left，空隙 373 >= 240，不再需要折叠）。
+    const nodeA = main.firstElementChild as HTMLElement
+    nodeA.remove()
+    const nodeB = document.createElement('div')
+    nodeB.getBoundingClientRect = () => ({
+      width: 1128, left: 373, top: 0, right: 373 + 1128, bottom: 10, height: 10, x: 373, y: 0, toJSON: () => ({}),
+    })
+    main.appendChild(nodeB)
+
+    // 关键：不 dispatch resize 事件，只等 MutationObserver 触发的 schedule() 合并延迟。
+    await new Promise((resolve) => setTimeout(resolve, 40))
+
+    expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({ collapsed: false, containerFound: true }))
+    expect(host.host.style.width).not.toBe(`${RAIL_WIDTH}px`)
+
+    controller.stop()
+    host.detach()
+  })
+
+  it('真机回归：右栏 aside 首轮还没渲染时，回退宽度不等于强制折叠；随后 aside 靠 DOM 新增（不是 resize）追上镜像宽度', async () => {
+    const main = stubMain([{ width: 1128, left: 373 }], 1874)
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const onLayoutChange = vi.fn()
+    const controller = startAnchoredOverlay(document, host, { onLayoutChange, debounceMs: 10 })
+
+    // 没有 aside 时 findRightRailContainer 返回 null，回退到固定 PANEL_WIDTH——
+    // 但这条回退和「是否强制折叠」是两件独立的事：空隙本身够（373 >= 240），
+    // collapsed 不该因为「镜像源还没找到」就跟着变成 true。
+    expect(host.host.style.width).toBe(`${PANEL_WIDTH}px`)
+    expect(onLayoutChange).toHaveBeenLastCalledWith(expect.objectContaining({ collapsed: false, containerFound: true }))
+
+    onLayoutChange.mockClear()
+
+    // 真正的 DOM 新增（触发 childList mutation），不 dispatch resize。
+    const aside = document.createElement('aside')
+    aside.getBoundingClientRect = () => ({
+      width: 280, left: 1520, top: 0, right: 1800, bottom: 10, height: 10, x: 1520, y: 0, toJSON: () => ({}),
+    })
+    main.appendChild(aside)
+
+    await new Promise((resolve) => setTimeout(resolve, 40))
+
+    expect(host.host.style.width).toBe('280px')
+    expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({ collapsed: false }))
+
+    controller.stop()
+    host.detach()
+  })
 })
 
 describe('方向三：强改全屏宽度元素', () => {
