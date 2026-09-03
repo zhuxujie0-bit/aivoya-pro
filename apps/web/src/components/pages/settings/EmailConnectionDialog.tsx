@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Loader2, MailCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -10,8 +10,10 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
   saveChannelAccount,
+  listEmailProviderPresets,
   testChannelAccount,
   type EmailConnectionInput,
+  type EmailProviderPreset,
   type PublicChannelAccount,
 } from '@/lib/email/client'
 
@@ -22,23 +24,13 @@ interface EmailConnectionDialogProps {
   onSaved: (connection: PublicChannelAccount) => void
 }
 
-const PROVIDERS = [
-  { id: 'alibaba-mail', label: '阿里企业邮箱', smtpHost: 'smtp.qiye.aliyun.com', smtpPort: 465, imapHost: 'imap.qiye.aliyun.com', imapPort: 993, security: 'ssl' },
-  { id: 'tencent-exmail', label: '腾讯企业邮', smtpHost: 'smtp.exmail.qq.com', smtpPort: 465, imapHost: 'imap.exmail.qq.com', imapPort: 993, security: 'ssl' },
-  { id: 'netease-mail', label: '网易企业邮箱', smtpHost: 'smtp.qiye.163.com', smtpPort: 465, imapHost: 'imap.qiye.163.com', imapPort: 993, security: 'ssl' },
-  { id: 'gmail', label: 'Gmail SMTP', smtpHost: 'smtp.gmail.com', smtpPort: 465, imapHost: 'imap.gmail.com', imapPort: 993, security: 'ssl' },
-  { id: 'outlook', label: 'Outlook / Microsoft 365', smtpHost: 'smtp.office365.com', smtpPort: 587, imapHost: 'outlook.office365.com', imapPort: 993, security: 'starttls' },
-  { id: 'custom-smtp', label: '自定义 SMTP', smtpHost: '', smtpPort: 465, imapHost: '', imapPort: 993, security: 'ssl' },
-] as const
-
 const DEFAULT_DRAFT: EmailConnectionInput = {
   providerId: 'alibaba-mail',
   email: '',
   authSecret: '',
-  smtpHost: 'smtp.qiye.aliyun.com',
+  smtpHost: '',
   smtpPort: 465,
-  imapHost: 'imap.qiye.aliyun.com',
-  imapPort: 993,
+  imapHost: '',
   security: 'ssl',
   dailyLimit: 40,
   minDelayMinutes: 6,
@@ -54,11 +46,11 @@ function draftFromConnection(connection: PublicChannelAccount | null): EmailConn
     smtpHost: connection.smtpHost,
     smtpPort: connection.smtpPort,
     imapHost: connection.imapHost,
-    imapPort: connection.imapPort,
+    imapPort: connection.imapPort ?? undefined,
     security: connection.security === 'starttls' ? 'starttls' : 'ssl',
     dailyLimit: connection.dailyLimit,
     minDelayMinutes: connection.minDelayMinutes,
-    replySyncEnabled: true,
+    replySyncEnabled: connection.replySyncEnabled,
   }
 }
 
@@ -67,32 +59,28 @@ interface EmailConnectionFormProps {
   connection: PublicChannelAccount | null
   onOpenChange: (open: boolean) => void
   onSaved: (connection: PublicChannelAccount) => void
+  providers: EmailProviderPreset[]
 }
 
-function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved }: EmailConnectionFormProps) {
+function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved, providers }: EmailConnectionFormProps) {
   const [draft, setDraft] = useState<EmailConnectionInput>(initialDraft)
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
-  const provider = useMemo(() => PROVIDERS.find((item) => item.id === draft.providerId) ?? PROVIDERS[0], [draft.providerId])
+  const provider = useMemo(() => providers.find((item) => item.id === draft.providerId), [draft.providerId, providers])
+  const custom = provider?.id === 'custom-smtp'
+  const unsupported = provider?.status === 'unsupported'
 
   const update = <Key extends keyof EmailConnectionInput>(key: Key, value: EmailConnectionInput[Key]) => {
     setDraft((current) => ({ ...current, [key]: value }))
   }
 
   const updateProvider = (providerId: string) => {
-    const next = PROVIDERS.find((item) => item.id === providerId) ?? PROVIDERS[0]
-    setDraft((current) => ({
-      ...current,
-      providerId: next.id,
-      smtpHost: next.smtpHost,
-      smtpPort: next.smtpPort,
-      imapHost: next.imapHost,
-      imapPort: next.imapPort,
-      security: next.security,
-    }))
+    const next = providers.find((item) => item.id === providerId)
+    if (next) setDraft((current) => applyProvider(current, next))
   }
 
   const test = async () => {
+    if (!provider || unsupported) return
     setTesting(true)
     const result = await testChannelAccount(draft)
     setTesting(false)
@@ -104,6 +92,7 @@ function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved }
   }
 
   const save = async () => {
+    if (!provider || unsupported) return
     setSaving(true)
     const result = await saveChannelAccount(draft)
     setSaving(false)
@@ -136,12 +125,17 @@ function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved }
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {PROVIDERS.map((item) => (
+              {providers.map((item) => (
                 <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>
               ))}
             </SelectContent>
           </Select>
         </div>
+        {provider && (
+          <p className={unsupported ? 'text-sm text-amber-700' : 'text-sm text-sand-600'}>
+            {provider.instructions}
+          </p>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="grid gap-2">
             <Label htmlFor="email-address">发信邮箱</Label>
@@ -152,16 +146,42 @@ function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved }
             <Input id="email-secret" type="password" value={draft.authSecret} onChange={(event) => update('authSecret', event.target.value)} placeholder={connection ? '重新输入后更新' : '邮箱客户端授权码'} />
           </div>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="grid gap-2">
-            <Label htmlFor="smtp-host">SMTP 服务器</Label>
-            <Input id="smtp-host" value={draft.smtpHost ?? ''} onChange={(event) => update('smtpHost', event.target.value)} />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="smtp-port">SMTP 端口</Label>
-            <Input id="smtp-port" type="number" value={draft.smtpPort ?? 465} onChange={(event) => update('smtpPort', Number(event.target.value))} />
-          </div>
-        </div>
+        {custom && (
+          <>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-2">
+                <Label htmlFor="smtp-host">SMTP 服务器</Label>
+                <Input id="smtp-host" value={draft.smtpHost ?? ''} onChange={(event) => update('smtpHost', event.target.value)} />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="smtp-security">SMTP 安全模式</Label>
+                <select
+                  id="smtp-security"
+                  aria-label="SMTP 安全模式"
+                  className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+                  value={draft.security ?? 'ssl'}
+                  onChange={(event) => {
+                    const security = event.target.value === 'starttls' ? 'starttls' : 'ssl'
+                    setDraft((current) => ({ ...current, security, smtpPort: security === 'starttls' ? 587 : 465 }))
+                  }}
+                >
+                  <option value="ssl">SSL / TLS（465）</option>
+                  <option value="starttls">STARTTLS（587）</option>
+                </select>
+              </div>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid gap-2">
+                <Label htmlFor="imap-host">IMAP 服务器（可选）</Label>
+                <Input id="imap-host" value={draft.imapHost ?? ''} onChange={(event) => update('imapHost', event.target.value)} placeholder="留空则关闭收信同步" />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="imap-port">IMAP 端口（可选）</Label>
+                <Input id="imap-port" type="number" value={draft.imapPort ?? ''} onChange={(event) => update('imapPort', event.target.value ? Number(event.target.value) : undefined)} placeholder="993" />
+              </div>
+            </div>
+          </>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="grid gap-2">
             <Label htmlFor="daily-limit">每日发信上限</Label>
@@ -176,11 +196,11 @@ function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved }
 
       <DialogFooter>
         <Button variant="ghost" className="text-sand-600" onClick={() => onOpenChange(false)}>取消</Button>
-        <Button variant="outline" disabled={testing || saving} onClick={test}>
+        <Button variant="outline" disabled={!provider || unsupported || testing || saving} onClick={test}>
           {testing && <Loader2 size={14} className="animate-spin" />}
           测试连接
         </Button>
-        <Button className="bg-pine-800 text-white hover:bg-pine-700" disabled={testing || saving} onClick={save}>
+        <Button className="bg-pine-800 text-white hover:bg-pine-700" disabled={!provider || unsupported || testing || saving} onClick={save}>
           {saving && <Loader2 size={14} className="animate-spin" />}
           保存并启用
         </Button>
@@ -190,21 +210,52 @@ function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved }
 }
 
 export function EmailConnectionDialog({ open, onOpenChange, connection, onSaved }: EmailConnectionDialogProps) {
-  const initialDraft = useMemo(() => draftFromConnection(connection), [connection])
+  const [providers, setProviders] = useState<EmailProviderPreset[]>([])
+  const initialDraft = useMemo(() => {
+    const current = draftFromConnection(connection)
+    if (connection) return current
+    const provider = providers.find((item) => item.id === current.providerId) ?? providers[0]
+    return provider ? applyProvider(current, provider) : current
+  }, [connection, providers])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    void listEmailProviderPresets().then((result) => {
+      if (cancelled) return
+      if (result.ok && result.providers) setProviders(result.providers)
+      else toast.error('邮箱能力列表加载失败', { description: result.error?.message ?? '请稍后重试。' })
+    })
+    return () => { cancelled = true }
+  }, [open])
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="rounded-xl sm:max-w-[560px]">
-        {open && (
+        {open && providers.length > 0 && (
           <EmailConnectionForm
             key={`${connection?.id ?? 'new'}-${open ? 'open' : 'closed'}`}
             initialDraft={initialDraft}
             connection={connection}
             onOpenChange={onOpenChange}
             onSaved={onSaved}
+            providers={providers}
           />
         )}
       </DialogContent>
     </Dialog>
   )
+}
+
+function applyProvider(current: EmailConnectionInput, provider: EmailProviderPreset): EmailConnectionInput {
+  return {
+    ...current,
+    providerId: provider.id,
+    smtpHost: provider.smtp.host,
+    smtpPort: provider.smtp.port,
+    imapHost: provider.imap.host,
+    imapPort: provider.imap.port ?? undefined,
+    security: provider.smtp.security,
+    replySyncEnabled: Boolean(provider.imap.host && provider.imap.port),
+  }
 }

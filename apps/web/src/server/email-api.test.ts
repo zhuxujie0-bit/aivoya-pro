@@ -1,15 +1,18 @@
 import { describe, expect, it, vi } from "vitest"
 import type { IncomingMessage } from "node:http"
 import { Readable } from "node:stream"
+import nodemailer from "nodemailer"
 
 import {
   createEmailServerContext,
   createInMemoryEmailRepository,
-  handleEmailApiRequest,
+  createNodemailerTransport,
+  handleEmailApiRequest as handleEmailApiRequestRaw,
   isEmailApiPath,
   type EmailSendMailInput,
   type EmailTransportFactory,
 } from "./email-api"
+import { encryptEmailSecret, type ChannelAccountRecord } from "./email-service"
 import type { RequestActor } from "./request-actor"
 import { WhatsAppSendConflictError } from "./whatsapp-prisma-repository"
 import {
@@ -21,6 +24,14 @@ function apiRequest(path: string, init: RequestInit = {}) {
   return new Request(`https://aivoya.test${path}`, init)
 }
 
+function handleEmailApiRequest(
+  request: Request,
+  context: Parameters<typeof handleEmailApiRequestRaw>[1],
+  actor: RequestActor = adminActor(),
+) {
+  return handleEmailApiRequestRaw(request, context, actor)
+}
+
 describe("email API runtime", () => {
   it("matches only email account, campaign send, and conversation reply paths", () => {
     expect(isEmailApiPath("/api/v1/channel-accounts")).toBe(true)
@@ -29,6 +40,145 @@ describe("email API runtime", () => {
     expect(isEmailApiPath("/api/v1/conversations/conversation-1/reply")).toBe(true)
     expect(isEmailApiPath("/api/v1/search-jobs")).toBe(false)
     expect(isEmailApiPath("/api/v1/channel-accounting")).toBe(false)
+  })
+
+  it("returns the server-owned provider matrix", async () => {
+    const response = await handleEmailApiRequest(
+      apiRequest("/api/v1/channel-accounts/providers"),
+      createEmailServerContext(),
+    )
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      providers: [
+        { id: "alibaba-mail", status: "supported", authMode: "app-password" },
+        { id: "tencent-exmail", status: "supported", authMode: "app-password" },
+        { id: "netease-mail", status: "supported", authMode: "app-password" },
+        { id: "gmail", status: "supported", authMode: "app-password" },
+        { id: "outlook", status: "unsupported", authMode: "app-password" },
+        { id: "custom-smtp", status: "supported", authMode: "app-password" },
+      ],
+    })
+  })
+
+  it("binds account list, save, and send to the actor tenant", async () => {
+    const repository = createInMemoryEmailRepository()
+    const sent: Array<{ to?: string }> = []
+    const context = createEmailServerContext({
+      repository,
+      transportFactory: successTransportFactory(sent),
+      env: { EMAIL_CREDENTIAL_KEY: "test-key" },
+    })
+    const tenantBAccount = await repository.upsertChannelAccount("tenant-b", {
+      provider: "custom-smtp",
+      email: "tenant-b@example.com",
+      displayName: "Tenant B",
+      authMode: "app-password",
+      smtpHost: "smtp.example.com",
+      smtpPort: 465,
+      imapHost: "",
+      imapPort: null,
+      security: "ssl",
+      username: "tenant-b@example.com",
+      encryptedSecret: encryptEmailSecret("secret", "test-key"),
+      dailyLimit: 40,
+      minDelayMinutes: 6,
+      replySyncEnabled: false,
+      lastTestAt: new Date("2026-09-03T00:00:00Z"),
+    })
+
+    const list = await handleEmailApiRequest(
+      apiRequest("/api/v1/channel-accounts"),
+      context,
+      adminActor("tenant-a"),
+    )
+    expect(await list.json()).toMatchObject({ ok: true, connections: [] })
+
+    const send = await handleEmailApiRequest(apiRequest("/api/v1/campaigns/campaign-a/send-now", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "tenant-bound-send" },
+      body: JSON.stringify({
+        channelAccountId: tenantBAccount.id,
+        subject: "Hello",
+        body: "Tenant isolation",
+        recipients: [{ email: "buyer@example.com", fullName: "Buyer", company: "Buyer Co" }],
+      }),
+    }), context, adminActor("tenant-a"))
+    expect(send.status).toBe(400)
+    expect(sent).toHaveLength(0)
+
+    await handleEmailApiRequest(apiRequest("/api/v1/channel-accounts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        providerId: "custom-smtp",
+        email: "tenant-a@example.com",
+        authSecret: "smtp-secret",
+        smtpHost: "smtp.example.com",
+        smtpPort: 465,
+      }),
+    }), context, adminActor("tenant-a"))
+    expect(await repository.listChannelAccounts("tenant-a")).toHaveLength(1)
+    expect(await repository.listChannelAccounts("tenant-b")).toHaveLength(1)
+  })
+
+  it("returns stable safe codes for unsupported providers and forbidden endpoints", async () => {
+    const unsupported = await handleEmailApiRequest(apiRequest("/api/v1/channel-accounts/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ providerId: "outlook", email: "sales@example.com", authSecret: "secret" }),
+    }), createEmailServerContext({ transportFactory: successTransportFactory() }))
+    expect(await unsupported.json()).toMatchObject({
+      ok: false,
+      error: { code: "email_provider_unsupported", message: expect.stringContaining("OAuth") },
+    })
+
+    const forbidden = await handleEmailApiRequest(apiRequest("/api/v1/channel-accounts/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        providerId: "custom-smtp",
+        email: "sales@example.com",
+        authSecret: "secret",
+        smtpHost: "localhost",
+        smtpPort: 587,
+        security: "starttls",
+      }),
+    }), createEmailServerContext({ env: { EMAIL_CREDENTIAL_KEY: "test-key" } }))
+    expect(await forbidden.json()).toEqual({
+      ok: false,
+      error: {
+        code: "email_endpoint_not_allowed",
+        message: "邮件服务器地址不允许连接本机、内网或保留网络。",
+      },
+    })
+  })
+
+  it("pins validated DNS and requires TLS for STARTTLS transports", async () => {
+    const verify = vi.fn(async () => undefined)
+    const createTransport = vi.spyOn(nodemailer, "createTransport").mockReturnValue({
+      verify,
+      sendMail: vi.fn(),
+    } as never)
+    const connection = smtpAccount({ security: "starttls", smtpPort: 587 })
+    try {
+      await createNodemailerTransport(
+        connection,
+        "test-key",
+        async () => [{ address: "93.184.216.34", family: 4 }],
+      ).verify()
+      expect(createTransport).toHaveBeenCalledWith(expect.objectContaining({
+        host: "93.184.216.34",
+        port: 587,
+        secure: false,
+        requireTLS: true,
+        tls: { servername: "smtp.example.com" },
+      }))
+      expect(verify).toHaveBeenCalledOnce()
+    } finally {
+      createTransport.mockRestore()
+    }
   })
 
   it("tests and saves an SMTP account without exposing credentials", async () => {
@@ -876,6 +1026,42 @@ function whatsAppConversation() {
 
 function salesActor(): RequestActor {
   return { tenantId: "default", userId: "sales-a", role: "sales" }
+}
+
+function adminActor(tenantId = "default"): RequestActor {
+  return { tenantId, userId: `admin-${tenantId}`, role: "admin" }
+}
+
+function smtpAccount(overrides: Partial<ChannelAccountRecord> = {}): ChannelAccountRecord {
+  const now = new Date("2026-09-03T00:00:00.000Z")
+  return {
+    id: "account-1",
+    tenantId: "tenant-a",
+    provider: "custom-smtp",
+    email: "sales@example.com",
+    displayName: "Sales",
+    status: "connected",
+    authMode: "app-password",
+    smtpHost: "smtp.example.com",
+    smtpPort: 465,
+    imapHost: null,
+    imapPort: null,
+    security: "ssl",
+    username: "sales@example.com",
+    encryptedSecret: encryptEmailSecret("secret", "test-key"),
+    dailyLimit: 40,
+    minDelayMinutes: 6,
+    replySyncEnabled: false,
+    sentToday: 0,
+    sentTodayDate: "",
+    lastSentAt: null,
+    timezone: "Asia/Shanghai",
+    lastError: null,
+    lastTestAt: now,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  }
 }
 
 function successTransportFactory(sent: Array<{ to?: string; subject?: string; text?: string }> = []): EmailTransportFactory {

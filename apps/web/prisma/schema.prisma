@@ -307,7 +307,7 @@ model ChannelAccount {
   email            String
   displayName      String    @default("")
   status           String    @default("connected") // connected | warming | paused | error
-  authMode         String    @default("smtp") // oauth | smtp
+  authMode         String    @default("smtp") // legacy default; email saves explicitly write app-password (OAuth unsupported)
   smtpHost         String?
   smtpPort         Int?
   imapHost         String?

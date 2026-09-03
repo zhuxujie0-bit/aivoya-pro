@@ -19,6 +19,7 @@ describe("email runtime scheduler", () => {
     } as unknown as ConversationDraftRepository
     const runtime = createEmailRuntime({
       inboundRepository,
+      listSyncTenantIds: async () => ["default"],
       syncAccount: async (mailbox) => {
         await syncAccount()
         return { accountId: mailbox.id, imported: 0, duplicates: 0, failed: 0, drafted: 0 }
@@ -61,6 +62,80 @@ describe("email runtime scheduler", () => {
     expect(response.status).toBe(200)
     expect(resolve).toHaveBeenCalledTimes(1)
     expect(listLiveConversations).toHaveBeenCalledWith(actor)
+  })
+
+  it("uses the resolved admin tenant for channel-account reads", async () => {
+    const actor: RequestActor = { tenantId: "tenant-a", userId: "admin-a", role: "admin" }
+    const resolve = vi.fn(async () => actor)
+    const listChannelAccounts = vi.fn(async (tenantId: string) => {
+      expect(tenantId).toBe("tenant-a")
+      return []
+    })
+    const runtime = createEmailRuntime({
+      actorResolver: { resolve },
+      repository: {
+        ...emailRepositoryStub(),
+        listChannelAccounts,
+      },
+    })
+
+    const response = await runtime.handle(new Request("http://aivoya.test/api/v1/channel-accounts"))
+
+    expect(response.status).toBe(200)
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect(listChannelAccounts).toHaveBeenCalledWith("tenant-a")
+  })
+
+  it("syncs every configured account under its owning tenant", async () => {
+    const tenantA = account({ id: "account-a", tenantId: "tenant-a" })
+    const tenantB = account({ id: "account-b", tenantId: "tenant-b" })
+    const listedTenants: string[] = []
+    const synced: string[] = []
+    const runtime = createEmailRuntime({
+      listSyncTenantIds: async () => ["tenant-b", "tenant-a", "tenant-b"],
+      inboundRepository: {
+        async listSyncableAccounts(tenantId: string) {
+          listedTenants.push(tenantId)
+          return tenantId === "tenant-a" ? [tenantA] : [tenantB]
+        },
+      } as unknown as ConversationDraftRepository,
+      syncAccount: async (mailbox) => {
+        synced.push(`${mailbox.tenantId}:${mailbox.id}`)
+        return { accountId: mailbox.id, imported: 0, duplicates: 0, failed: 0, drafted: 0 }
+      },
+      actorResolver: { async resolve() { return { tenantId: "tenant-a", userId: "admin-a", role: "admin" } } },
+    })
+
+    await runtime.syncNow()
+
+    expect(listedTenants).toEqual(["tenant-a", "tenant-b"])
+    expect(synced).toEqual(["tenant-a:account-a", "tenant-b:account-b"])
+  })
+
+  it("limits an actor-triggered IMAP sync to that actor's tenant", async () => {
+    const listedTenants: string[] = []
+    const runtime = createEmailRuntime({
+      listSyncTenantIds: async () => ["tenant-a", "tenant-b"],
+      inboundRepository: {
+        async listSyncableAccounts(tenantId: string) {
+          listedTenants.push(tenantId)
+          return []
+        },
+      } as unknown as ConversationDraftRepository,
+      actorResolver: { async resolve() { return { tenantId: "tenant-a", userId: "admin-a", role: "admin" } } },
+    })
+
+    const response = await runtime.handle(new Request("http://aivoya.test/api/v1/email-sync", { method: "POST" }))
+
+    expect(response.status).toBe(200)
+    expect(listedTenants).toEqual(["tenant-a"])
+  })
+
+  it("fails production construction when the email credential key is missing", () => {
+    expect(() => createEmailRuntime({
+      env: { NODE_ENV: "production" },
+      actorResolver: { async resolve() { return { tenantId: "tenant-a", userId: "admin-a", role: "admin" } } },
+    })).toThrow("EMAIL_CREDENTIAL_KEY must be configured in production")
   })
 
   it("resolves the actor once and routes a WhatsApp conversation reply through durable acceptance", async () => {
@@ -238,7 +313,7 @@ function liveConversation(channel: "email" | "linkedin") {
   }
 }
 
-function account(): ChannelAccountRecord {
+function account(overrides: Partial<ChannelAccountRecord> = {}): ChannelAccountRecord {
   const now = new Date("2026-07-29T09:00:00.000Z")
   return {
     id: "account-1", tenantId: "default", provider: "alibaba-mail",
@@ -247,5 +322,25 @@ function account(): ChannelAccountRecord {
     security: "ssl", username: "winston@szyqai.com", encryptedSecret: "encrypted",
     dailyLimit: 40, minDelayMinutes: 6, replySyncEnabled: true, sentToday: 0, sentTodayDate: "",
     lastSentAt: null, timezone: "Asia/Shanghai", lastError: null, lastTestAt: now, createdAt: now, updatedAt: now,
+    ...overrides,
+  }
+}
+
+function emailRepositoryStub() {
+  return {
+    async listChannelAccounts() { return [] },
+    async upsertChannelAccount() { throw new Error("not implemented") },
+    async getConnectedChannelAccount() { return null },
+    async updateChannelAccountTested() {},
+    async incrementSentToday() {},
+    async isSuppressed() { return false },
+    async isDuplicateSend() { return false },
+    async getSendIdempotencyState() { return null },
+    async reserveSendIdempotency() { throw new Error("not implemented") },
+    async saveSendIdempotency() {},
+    async markSendIdempotencyManualReview() { return false },
+    async recordSendAttempt() {},
+    async recordOutboundMessage() {},
+    async listMessages() { return [] },
   }
 }
