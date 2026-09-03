@@ -61,30 +61,16 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 h1, h2, p, ol, ul { margin: 0; }
 img { max-width: 100%; }
 
-/* 扩展外框：左右两栏——窄条常驻 + 详情面板可折叠（任务三）。
+/* 扩展外框：单块详情框，窄条已删除（铭哥反馈「窄条多余」后的修正）。
    背景用 LinkedIn 页面底色，不再用阴影或右描边把自己标成浮层——
    融合度靠卡片本身的白底细边框，不是靠面板整体的浮层视觉语言。 */
 .panel-shell { display: flex; flex-direction: row; width: 100%; height: 100%; overflow: hidden; background: var(--sand-50); }
 
-/* 窄条（56px，常驻不折叠）：品牌标识兼收起/展开入口、开始暂停停止、状态圆点、竖排进度数字。
-   取代旧版「收起成 44px 浮标」——窄条本身就是收起态，不需要整块面板消失再点出来。 */
-.panel-rail { flex: 0 0 56px; display: flex; flex-direction: column; align-items: center; gap: 14px; width: 56px; height: 100%; padding: 14px 0; border-right: 1px solid var(--sand-200); background: #fff; }
-.rail-brand { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px; border: 0; border-radius: 10px; color: var(--pine-700); background: transparent; }
-.rail-brand:hover { background: var(--pine-50); }
-.rail-brand-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; color: var(--pine-950); background: var(--amber-500); font: 800 13px var(--font-display); }
-.rail-controls { display: grid; gap: 6px; }
-.rail-button { display: grid; place-items: center; width: 36px; height: 32px; border: 1px solid var(--sand-300); border-radius: 8px; color: var(--pine-700); background: #fff; }
-.rail-button:hover:not(:disabled) { background: var(--pine-50); }
-.rail-button:disabled { opacity: .4; }
-.rail-button.rail-button-danger { color: var(--red-700); }
-.rail-status-dot { display: block; width: 9px; height: 9px; border-radius: 999px; background: var(--sand-300); }
-.rail-status-dot.is-idle { background: #9aa0a6; }
-.rail-status-dot.is-running { background: var(--pine-600); animation: rail-pulse 1.6s ease-in-out infinite; }
-.rail-status-dot.is-needs-human { background: var(--amber-500); }
-.rail-status-dot.is-blocked { background: var(--red-700); }
-@keyframes rail-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(10, 102, 194, .45); } 50% { box-shadow: 0 0 0 5px rgba(10, 102, 194, 0); } }
-.rail-progress { display: flex; flex-direction: column; align-items: center; gap: 1px; margin-top: auto; color: var(--sand-700); font: 600 11px var(--font-mono); line-height: 1.1; }
-.rail-progress em { color: var(--sand-600); font-size: 9px; font-style: normal; }
+/* 折叠后贴内容区左缘的小把手（不超过 32px，与 panel-mount.ts 的 RAIL_WIDTH 常量一致）。
+   取代旧版常驻 56px 窄条——折叠态现在只是一个纯展开入口，不再兼放控制按钮/状态圆点，
+   那些能力都在详情面板自己的卡片里，折叠时跟着详情面板一起隐藏，不重复一份。 */
+.panel-handle { flex: 0 0 32px; display: flex; align-items: center; justify-content: center; width: 32px; height: 100%; padding: 0; border: 0; border-right: 1px solid var(--sand-200); color: var(--pine-700); background: #fff; }
+.panel-handle:hover { background: var(--pine-50); }
 
 /* 详情面板：原来的全部卡片都在这，可折叠。折叠时宽度收到 0，保留在 DOM 里
    做过渡动画，同时从可访问树里摘掉（aria-hidden + inert），不是简单地视觉隐藏。 */
@@ -109,13 +95,15 @@ img { max-width: 100%; }
 .focus-exit { color: var(--red-700); border-color: var(--red-700); }
 .focus-exit:hover { background: var(--red-100); }
 
-/* 面板头部品牌区：图标栏移除后单独占一行——品牌标识、布局方案切换都在这。
-   收起/展开入口挪到窄条（.rail-brand），这里不再重复一份。 */
+/* 面板头部品牌区：图标栏移除后单独占一行——品牌标识、布局方案切换、折叠入口都在这。
+   窄条已删除，折叠按钮（.panel-collapse-button）唯一挂在这里；展开靠 .panel-handle。 */
 .panel-brand { display: flex; align-items: center; gap: 8px; width: 100%; }
 .panel-brand-mark { flex: 0 0 auto; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; color: var(--pine-950); background: var(--amber-500); font: 800 13px var(--font-display); }
 .panel-brand-name { flex: 0 0 auto; color: var(--pine-700); font: 700 12px var(--font-display); letter-spacing: .02em; }
 .layout-mode-picker { flex: 1 1 auto; min-width: 0; margin-left: auto; }
 .layout-mode-picker select { width: 100%; height: 26px; padding: 0 6px; border: 1px solid var(--sand-300); border-radius: 7px; color: var(--sand-700); background: var(--sand-50); font-size: 10px; }
+.panel-collapse-button { flex: 0 0 auto; display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--sand-300); border-radius: 7px; color: var(--pine-700); background: #fff; }
+.panel-collapse-button:hover { background: var(--pine-50); }
 .collection-panel-body { min-height: 0; overflow: auto; padding: 22px 24px 24px; }
 .collection-card { margin-bottom: 8px; border: 1px solid var(--sand-200); border-radius: 8px; background: #fff; }
 .collection-card:last-child { margin-bottom: 0; }
@@ -210,7 +198,7 @@ progress::-webkit-progress-value { border-radius: 99px; background: var(--pine-6
 .secondary-browser-button:hover:not(:disabled) { background: rgba(10, 102, 194, .08); }
 .secondary-browser-button:disabled { opacity: .45; }
 
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; } .rail-status-dot.is-running { animation: none; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; } }
 
 /* 执行日志：让用户看得见采集正在一步步推进 */
 .execution-log { border-top: 1px solid var(--sand-200); max-height: 208px; overflow-y: auto; }

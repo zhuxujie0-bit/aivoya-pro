@@ -15,6 +15,57 @@
       return `https://www.linkedin.com/in/${match[1]}/`;
     } catch { return null; }
   }
+  /**
+   * 顶栏「Me」控件的兜底定位（任务四）：新版领英导航常常不再包含本人 /in/ 链接，
+   * 这时唯一稳定可读的身份信号是顶栏右侧那颗带头像的按钮/链接本身。
+   * 语义特征识别（data-test-global-nav-link 属性、导航区域内含头像 img 的可点元素），
+   * 不用哈希 class——那些随时因改版失配。只读 DOM 现有内容，绝不点击展开菜单。
+   */
+  function findMeControl(document) {
+    const withDataAttr = [...document.querySelectorAll('nav [data-test-global-nav-link], header [data-test-global-nav-link]')]
+      .find((el) => /me/iu.test(el.getAttribute('data-test-global-nav-link') ?? ''));
+    if (withDataAttr) return withDataAttr;
+    const controls = [...document.querySelectorAll('nav button, nav a, header button, header a')];
+    return controls.find((control) => {
+      const img = control.querySelector('img');
+      if (!img) return false;
+      try {
+        const url = new URL(img.src, 'https://www.linkedin.com/');
+        return url.protocol === 'https:' && /(^|\.)licdn\.(?:com|cn)$/u.test(url.hostname);
+      } catch { return false; }
+    }) ?? null;
+  }
+  /** 顶栏 Me 控件的可访问名称常带「查看/View ... profile」词缀，剥离后才是姓名本身。 */
+  function meLabelToName(clean, rawLabel) {
+    const label = clean(rawLabel);
+    if (!label) return null;
+    const stripped = label
+      .replace(/^(view|查看)\s+/iu, '')
+      .replace(/(&#39;s|'s)?\s*(profile|个人资料|主页)\s*$/iu, '')
+      .trim();
+    return stripped || null;
+  }
+  /**
+   * 从顶栏 Me 控件读取部分账号信息：只有头像与姓名，headline/公司/地点没有就是 null——
+   * 这些字段只有本人主页才读得到，兜底路径不猜测。状态仍是 AUTHENTICATED，
+   * 因为登录信号（authenticated）已经成立，只是身份链接找不到而已。
+   */
+  function accountFromMeMenu(document) {
+    const clean = (value) => typeof value === 'string' && value.replaceAll(/\s+/gu, ' ').trim() || null;
+    const control = findMeControl(document);
+    if (!control) return null;
+    const img = control.querySelector('img');
+    if (!img) return null;
+    let avatarUrl = null;
+    try {
+      const url = new URL(img.src, 'https://www.linkedin.com/');
+      if (url.protocol === 'https:' && /(^|\.)licdn\.(?:com|cn)$/u.test(url.hostname)) avatarUrl = url.href;
+    } catch { /* 不是可信 CDN 地址，视为没有头像 */ }
+    if (!avatarUrl) return null;
+    const fullName = meLabelToName(clean, img.alt) ?? meLabelToName(clean, control.getAttribute('aria-label')) ?? meLabelToName(clean, control.textContent);
+    if (!fullName) return null;
+    return { fullName, headline: null, title: null, companyName: null, location: null, avatarUrl };
+  }
   function accountFromOwnProfile(document, profileUrl) {
     const clean = (value) => typeof value === 'string' && value.replaceAll(/\s+/gu, ' ').trim() || null;
     const titleName = clean(document.title.replace(/\s*\|\s*LinkedIn.*$/iu, ''));
@@ -56,6 +107,9 @@
     // 走到这里说明登录信号成立（上方 authenticated 已通过），只是找不到本人主页链接。
     // 2026-09 新版搜索页导航不再包含本人 /in/ 链接（实机确认），此时应报告
     // 「已登录、身份待读取」而不是整体 UNKNOWN——后者会让面板在登录状态下拒绝显示工作台。
+    // 兜底：顶栏「Me」控件本身带头像，能读到姓名+头像就先展示，不用死等本人主页链接（任务四）。
+    const meAccount = accountFromMeMenu(document);
+    if (meAccount) return { status: 'AUTHENTICATED', profileUrl: null, account: meAccount };
     return { status: 'AUTHENTICATED', profileUrl: null };
   }
   root.AivoyaAuthState = Object.freeze({ observe });

@@ -54,6 +54,16 @@ li{list-style:none}
     </ul>
     <div class="pagination"><button aria-label="Next">Next</button></div>
   </div>
+  <!-- 合成元素：本仿真页原有的 <aside> 是 main 的兄弟节点（由 .shell 的 grid 布局撑开 300px），
+       不满足 panel-mount.ts findRightRailContainer() 「main 的后代」这条查找路径——真实
+       LinkedIn 页面右栏是否总是嵌在 main 内部未经逐页核实，这里只补一个明确标注为合成、
+       宽度写死 312px（镜像宽度回退值）的 aside，用于本地自查镜像逻辑在有/无候选时的分支行为，
+       不代表已确认的真实页面结构。 -->
+  <aside class="synthetic-right-rail" style="width:312px" data-synthetic="true">
+    <div class="card">
+      <p class="synthetic" style="margin:0 0 8px">合成右栏（312px，仅用于自查镜像宽度逻辑，非真实还原）</p>
+    </div>
+  </aside>
 </main>
 <aside>
   <div class="card">

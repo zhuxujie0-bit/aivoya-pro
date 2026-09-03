@@ -21,7 +21,9 @@ export const LAYOUT_MODE_STORAGE_KEY = 'aivoyaLayoutMode'
 export const DEFAULT_LAYOUT_MODE: LayoutMode = 'OVERLAY'
 
 export const LAYOUT_MODE_LABELS: Record<LayoutMode, string> = {
-  SIDE_PANEL: '方向一 · 浏览器原生侧边栏',
+  // 点扩展图标不再默认打开这个方向（见 service-worker.js 的 handleActionClick），
+  // 保留选项供铭哥按需手动切换，但标注不推荐——需要时改用浏览器自己的侧边栏图标打开。
+  SIDE_PANEL: '方向一 · 浏览器原生侧边栏（不推荐）',
   OVERLAY: '方向二 · 悬浮层（不推页面）',
   FORCE_CSS: '方向三 · 推页面 + 强改 CSS（脆弱）',
   POPUP: '方向四 · 独立弹窗（可拖动缩放，不遮挡）',

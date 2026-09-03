@@ -68,6 +68,35 @@ test('auth observer extracts only the signed-in account public card from its own
   assert.doesNotMatch(JSON.stringify(observe(profile.window.document, profileUrl, profileUrl)), /never-return/u);
 });
 
+test('新版导航没有本人主页链接时，从顶栏 Me 控件兜底读取姓名与头像（不点击、不猜测其余字段）', async () => {
+  const source = await readFile(new URL('content-auth.js', ROOT), 'utf8');
+  const context = vm.createContext({ globalThis: {}, URL });
+  vm.runInContext(source, context);
+  const observe = context.globalThis.AivoyaAuthState.observe;
+
+  const dom = new JSDOM(`<!doctype html><nav class="global-nav"><a href="/feed/">Home</a><button data-test-global-nav-link="me" aria-label="View Ming Sir's profile"><img alt="Ming Sir" src="https://media.licdn.com/dms/image/me-avatar.jpg" /></button></nav><main><section><a href="/in/someone-else/">Recommendation</a></section></main>`, { url: 'https://www.linkedin.com/feed/' });
+  const observed = observe(dom.window.document, dom.window.location.href);
+  assert.deepEqual(structuredClone(observed), {
+    status: 'AUTHENTICATED',
+    profileUrl: null,
+    account: {
+      fullName: 'Ming Sir',
+      headline: null,
+      title: null,
+      companyName: null,
+      location: null,
+      avatarUrl: 'https://media.licdn.com/dms/image/me-avatar.jpg',
+    },
+  });
+
+  // 没有头像图片、或图片不是 licdn CDN 时，如实报告身份待读取，不编造账号信息。
+  const noAvatar = new JSDOM('<nav class="global-nav"><a href="/feed/">Home</a><button data-test-global-nav-link="me" aria-label="Me">Me</button></nav>', { url: 'https://www.linkedin.com/feed/' });
+  assert.deepEqual(structuredClone(observe(noAvatar.window.document, noAvatar.window.location.href)), { status: 'AUTHENTICATED', profileUrl: null });
+
+  const untrustedAvatar = new JSDOM('<nav class="global-nav"><a href="/feed/">Home</a><button data-test-global-nav-link="me" aria-label="Me"><img alt="Me" src="https://evil.example.com/avatar.jpg" /></button></nav>', { url: 'https://www.linkedin.com/feed/' });
+  assert.deepEqual(structuredClone(observe(untrustedAvatar.window.document, untrustedAvatar.window.location.href)), { status: 'AUTHENTICATED', profileUrl: null });
+});
+
 test('content scripts contain no automatic login clicks, form submissions, credential or cookie access', async () => {
   const sources = await Promise.all(['content-auth.js', 'linkedin-content.js', 'pair-content.js'].map((name) => readFile(new URL(name, ROOT), 'utf8')));
   const source = sources.join('\n');

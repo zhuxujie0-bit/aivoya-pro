@@ -28,7 +28,7 @@ const MAX_KEYWORD_LENGTH = 120;
 
 /* ---- 账号安全配额（改这三个常量即可，逻辑里不再出现裸数字） ---- */
 /** 单次任务上限。表单选更大也强制截断。 */
-const MAX_TASK_TARGET = 10;
+const MAX_TASK_TARGET = 20;
 /** 当日累计上限，按本地日期分桶。业界对个人账号的保守共识是 50–100 /天。 */
 const DAILY_PROFILE_QUOTA = 50;
 /** 连续多少个软节流信号就立即暂停。软节流是静默的，这是唯一的早期警告。 */
@@ -749,19 +749,41 @@ async function openOrFocusPopupWindow() {
 }
 
 /**
- * POPUP 模式下把工具栏图标的行为从「打开原生侧边栏」换成「打开/聚焦独立弹窗」；
- * 其余模式维持原有的 openPanelOnActionClick: true（点图标开原生侧边栏），
- * 这是方向一就有的既有行为，这里不改。
+ * 点扩展工具栏图标不再由浏览器直接接管去开原生侧边栏——所有布局模式下都关掉
+ * openPanelOnActionClick，改由下面的 chrome.action.onClicked 统一路由：
+ * POPUP 模式开/聚焦独立弹窗，其余模式把开关面板的消息发给当前 LinkedIn 页面
+ * 里注入的内容脚本面板（铭哥反馈「点击默认在右侧打开、无法持久化打开」后的修正）。
+ * 「方向一 · 原生侧边栏」仍保留在布局下拉里（标注不推荐），但不再是点击图标的默认入口，
+ * 需要时可通过浏览器自己的侧边栏图标手动打开。
  */
 async function syncActionBehavior(mode) {
-  await chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: mode !== 'POPUP' })?.catch?.(() => undefined);
+  void mode;
+  await chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false })?.catch?.(() => undefined);
+}
+
+/**
+ * 点击工具栏图标的统一入口。
+ * - POPUP 模式：打开/聚焦独立弹窗（方向四既有行为，不变）。
+ * - 其余模式：向当前标签页发 AIVOYA_PANEL_TOGGLE，由页面内容脚本切换面板显隐
+ *   （显隐状态由内容脚本自己持久化到 storage.local，刷新页面/重开浏览器都保持）。
+ * - 当前标签页不是 LinkedIn：直接打开一个新的 LinkedIn 标签页，而不是对着无关页面发消息。
+ */
+async function handleActionClick(tab) {
+  const stored = await chrome.storage.local.get(LAYOUT_MODE_KEY).catch(() => ({}));
+  const mode = stored?.[LAYOUT_MODE_KEY];
+  if (mode === 'POPUP') { await openOrFocusPopupWindow(); return; }
+  if (isLinkedInUrl(tab?.url) && typeof tab?.id === 'number') {
+    await chrome.tabs.sendMessage(tab.id, { type: 'AIVOYA_PANEL_TOGGLE' }).catch(() => undefined);
+    return;
+  }
+  await chrome.tabs.create({ url: 'https://www.linkedin.com/feed/' }).catch(() => undefined);
 }
 
 globalThis.AivoyaScheduler = {
   runLoop, handleTaskMessage, projectState, readTask, writeTask, readRecords, saveRecord, emptyTask, readQuota, localDateKey, settle,
   MAX_TASK_TARGET, DAILY_PROFILE_QUOTA, SOFT_THROTTLE_STREAK,
   resolveLinkedInTabId, sanitizeKeyword, buildSearchUrl, navigateToSearchThenRun,
-  openOrFocusPopupWindow, syncActionBehavior, readPopupWindowSize, rememberPopupWindowSize,
+  openOrFocusPopupWindow, syncActionBehavior, handleActionClick, readPopupWindowSize, rememberPopupWindowSize,
   POPUP_WINDOW_ID_KEY, POPUP_WINDOW_SIZE_KEY, DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT,
   LAYOUT_MODE_KEY, SEARCH_URL_PREFIX, MAX_KEYWORD_LENGTH,
 };
@@ -793,11 +815,10 @@ chrome.storage.onChanged?.addListener?.((changes, area) => {
 });
 
 /*
- * 弹窗的两个打开入口之二：点扩展工具栏图标。只有 POPUP 模式下才会真的收到这个
- * 事件——其它模式 openPanelOnActionClick 是 true，浏览器直接接管了点击，
- * onClicked 根本不会触发（Chrome 的既定行为，不是这里判断的）。
+ * 点击扩展工具栏图标的唯一入口：openPanelOnActionClick 现在所有模式下都是 false，
+ * 浏览器不再代为打开原生侧边栏，onClicked 每次点击都会触发，路由逻辑见 handleActionClick。
  */
-chrome.action?.onClicked?.addListener?.(() => { void openOrFocusPopupWindow(); });
+chrome.action?.onClicked?.addListener?.((tab) => { void handleActionClick(tab); });
 
 /*
  * 记住用户手动拖拽调整过的弹窗尺寸，下次打开用同样的尺寸。

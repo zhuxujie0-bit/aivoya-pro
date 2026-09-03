@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   ANCHOR_DETAIL_MIN_GAP_PX, attachPanelHost, computeAnchoredLayout, findContentContainer,
-  observeRouteChanges, PANEL_HOST_ID, PANEL_WIDTH, RAIL_WIDTH, startAnchoredOverlay, startForceLayoutFix,
-  watchHostAttachment,
+  findRightRailContainer, observeRouteChanges, PANEL_HOST_ID, PANEL_WIDTH, RAIL_WIDTH, startAnchoredOverlay,
+  startForceLayoutFix, watchHostAttachment,
 } from './panel-mount'
 
 afterEach(() => {
@@ -82,6 +82,66 @@ describe('方向二：悬浮层模式', () => {
   })
 })
 
+describe('PanelHost.setVisible：整体显隐', () => {
+  it('PUSH 模式：隐藏时 display:none 且 margin-left 清空，显示后两者都恢复', () => {
+    const host = attachPanelHost({ width: 400, mode: 'PUSH' })
+    expect(document.documentElement.style.marginLeft).toBe('400px')
+
+    host.setVisible(false)
+    expect(host.host.style.display).toBe('none')
+    expect(document.documentElement.style.marginLeft).toBe('')
+
+    host.setVisible(true)
+    expect(host.host.style.display).toBe('')
+    expect(document.documentElement.style.marginLeft).toBe('400px')
+
+    host.detach()
+  })
+
+  it('隐藏不等于 detach：host 元素与 __aivoyaPanel 引用仍在，只是不可见', () => {
+    const host = attachPanelHost({ width: 400, mode: 'PUSH' })
+    host.setVisible(false)
+
+    const hostElement = host.host as HTMLElement & { __aivoyaPanel?: unknown }
+    expect(document.getElementById(PANEL_HOST_ID)).not.toBeNull()
+    expect(hostElement.__aivoyaPanel).toBe(host)
+    expect(document.documentElement.classList.contains('aivoya-panel-open')).toBe(true)
+
+    host.detach()
+  })
+
+  it('OVERLAY 模式：隐藏/显示不动 margin-left（本来就没动过）', () => {
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    expect(document.documentElement.style.marginLeft).toBe('')
+
+    host.setVisible(false)
+    expect(host.host.style.display).toBe('none')
+    expect(document.documentElement.style.marginLeft).toBe('')
+
+    host.setVisible(true)
+    expect(host.host.style.display).toBe('')
+    expect(document.documentElement.style.marginLeft).toBe('')
+
+    host.detach()
+  })
+
+  it('幂等：连续两次 setVisible(false) 或 setVisible(true) 不出错、状态不变', () => {
+    const host = attachPanelHost({ width: 400, mode: 'PUSH' })
+
+    host.setVisible(false)
+    host.setVisible(false)
+    expect(host.host.style.display).toBe('none')
+    expect(document.documentElement.style.marginLeft).toBe('')
+
+    host.setVisible(true)
+    host.setVisible(true)
+    expect(host.host.style.display).toBe('')
+    expect(document.documentElement.style.marginLeft).toBe('400px')
+
+    host.detach()
+  })
+})
+
 describe('相对框头定位：锚定内容容器', () => {
   function stubMain(rects: ReadonlyArray<{ width: number; left: number }>, viewportWidth = 1874) {
     Object.defineProperty(document.documentElement, 'clientWidth', { value: viewportWidth, configurable: true })
@@ -138,12 +198,23 @@ describe('相对框头定位：锚定内容容器', () => {
     expect(layout.left + layout.width).toBeLessThanOrEqual(70)
   })
 
-  it('反常极窄空隙（找参照物是启发式，不能保证空隙一定够宽）仍不遮住内容，哪怕要把宽度压到比窄条还窄', () => {
+  it('反常极窄空隙（找参照物是启发式，不能保证空隙一定够宽）仍不遮住内容，哪怕要把宽度压到不比窄条宽', () => {
     // 在 test/fixtures/linkedin-sim 的仿真页面上实测过这个数字：main 到达响应式断点
-    // 后整体铺满视口，heuristic 命中的候选左边缘只有 41px，比窄条 56 + 间隙 8 都窄。
+    // 后整体铺满视口，heuristic 命中的候选左边缘只有 41px。把手宽度改小（RAIL_WIDTH
+    // 从常驻窄条的 56 变成小把手的 32）后，41px 恰好卡在把手 32 + 间隙 8 = 40 的边界上，
+    // 不再稳定触发防御性收缩，但核心不变量——面板绝不越过内容容器左边缘——仍然成立。
     const layout = computeAnchoredLayout(41)
     expect(layout.collapsed).toBe(true)
     expect(layout.left + layout.width).toBeLessThanOrEqual(41)
+    expect(layout.width).toBeLessThanOrEqual(RAIL_WIDTH)
+  })
+
+  it('比 41px 更窄的空隙才会真正触发防御性收缩，压到比小把手（32）还窄', () => {
+    // RAIL_WIDTH 变小后，原来 41px 的实测数字不再稳定触发收缩（见上一条用例），
+    // 用更极端的数字补一条真正命中收缩分支的用例，保持这条防线的测试覆盖。
+    const layout = computeAnchoredLayout(20)
+    expect(layout.collapsed).toBe(true)
+    expect(layout.left + layout.width).toBeLessThanOrEqual(20)
     expect(layout.width).toBeLessThan(RAIL_WIDTH)
   })
 
@@ -177,8 +248,93 @@ describe('相对框头定位：锚定内容容器', () => {
     const controller = startAnchoredOverlay(document, host, { onLayoutChange })
 
     expect(host.host.style.left).toBe('0px')
-    expect(host.host.style.width).toBe('400px')
+    // 找不到容器时用默认 panelMaxWidth 回退，即 PANEL_WIDTH（312）——不是本用例最初挂载时随手传的 400。
+    expect(host.host.style.width).toBe(`${PANEL_WIDTH}px`)
     expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({ containerFound: false }))
+    // 明确证明「找不到参照物时绝不强制收起」，后续改动会引用这条断言作为证据。
+    expect(onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({ collapsed: false }))
+
+    controller.stop()
+    host.detach()
+  })
+
+  it('findRightRailContainer：找到 main 下最后一个 aside，没有 aside 或没有 main 时返回 null', () => {
+    const main = stubMain([{ width: 1128, left: 373 }], 1874)
+    expect(findRightRailContainer(document)).toBeNull()
+
+    const firstAside = document.createElement('aside')
+    const secondAside = document.createElement('aside')
+    main.append(firstAside, secondAside)
+    expect(findRightRailContainer(document)).toBe(secondAside)
+
+    document.querySelectorAll('main').forEach((node) => node.remove())
+    expect(findRightRailContainer(document)).toBeNull()
+  })
+
+  function stubAside(width: number, left = 1520) {
+    const aside = document.createElement('aside')
+    aside.getBoundingClientRect = () => ({
+      width, left, top: 0, right: left + width, bottom: 10, height: 10, x: left, y: 0, toJSON: () => ({}),
+    })
+    return aside
+  }
+
+  it('startAnchoredOverlay：面板宽度镜像右栏 aside 的实测宽度，不是固定的 PANEL_WIDTH', () => {
+    const main = stubMain([{ width: 1128, left: 373 }], 1874)
+    main.appendChild(stubAside(312))
+
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const controller = startAnchoredOverlay(document, host)
+
+    expect(host.host.style.width).toBe('312px')
+
+    controller.stop()
+    host.detach()
+  })
+
+  it('startAnchoredOverlay：换一个 aside 宽度，面板宽度跟着变——证明是镜像而不是写死的', () => {
+    const main = stubMain([{ width: 1128, left: 373 }], 1874)
+    main.appendChild(stubAside(280))
+
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const controller = startAnchoredOverlay(document, host)
+
+    expect(host.host.style.width).toBe('280px')
+
+    controller.stop()
+    host.detach()
+  })
+
+  it('startAnchoredOverlay：resize 后重算，aside 实测宽度变了面板宽度也跟着实时同步', async () => {
+    const main = stubMain([{ width: 1128, left: 373 }], 1874)
+    const aside = stubAside(312)
+    main.appendChild(aside)
+
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const controller = startAnchoredOverlay(document, host, { debounceMs: 10 })
+    expect(host.host.style.width).toBe('312px')
+
+    aside.getBoundingClientRect = () => ({
+      width: 260, left: 1520, top: 0, right: 1780, bottom: 10, height: 10, x: 1520, y: 0, toJSON: () => ({}),
+    })
+    window.dispatchEvent(new Event('resize'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+
+    expect(host.host.style.width).toBe('260px')
+
+    controller.stop()
+    host.detach()
+  })
+
+  it('startAnchoredOverlay：没有 aside 时回退到固定 PANEL_WIDTH（312）', () => {
+    // 有内容容器，但 main 下没有 aside。
+    stubMain([{ width: 1128, left: 373 }], 1874)
+
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const controller = startAnchoredOverlay(document, host)
+
+    expect(PANEL_WIDTH).toBe(312)
+    expect(host.host.style.width).toBe(`${PANEL_WIDTH}px`)
 
     controller.stop()
     host.detach()

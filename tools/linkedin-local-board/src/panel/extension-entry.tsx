@@ -6,9 +6,30 @@ import {
   attachPanelHost, observeRouteChanges, PANEL_WIDTH, RAIL_WIDTH, startAnchoredOverlay, startForceLayoutFix,
   watchHostAttachment, type AnchoredOverlayController, type PanelHost,
 } from './panel-mount'
+import { readPanelVisible, writePanelVisible } from './panel-visibility'
 
 declare global {
   interface Window { __aivoyaPanelBooted?: boolean }
+}
+
+/** 点击扩展工具栏图标时 service worker 发来的整体显隐开关通知（见 edge-extension/service-worker.js 的 handleActionClick）。 */
+const PANEL_TOGGLE_MESSAGE_TYPE = 'AIVOYA_PANEL_TOGGLE'
+
+interface RuntimeMessage {
+  readonly type?: string
+}
+
+interface ChromeRuntimeLike {
+  readonly onMessage: {
+    addListener(callback: (message: RuntimeMessage) => void): void
+    removeListener(callback: (message: RuntimeMessage) => void): void
+  }
+}
+
+/** 沿用 layout-mode.ts / panel-visibility.ts 的写法：局部类型断言读 chrome 全局，不引入 @types/chrome。 */
+function chromeRuntime(scope: typeof globalThis = globalThis): ChromeRuntimeLike | null {
+  const runtime = (scope as { chrome?: { runtime?: ChromeRuntimeLike } }).chrome?.runtime
+  return runtime ?? null
 }
 
 /**
@@ -54,9 +75,13 @@ export async function bootPanel(): Promise<{ readonly panel: PanelHost; readonly
 
   // 「相对框头」锚定定位（见任务二）：只升级 OVERLAY，PUSH/FORCE_CSS 本来就把
   // 页面整体推开，面板天然贴在视口左缘，不需要跟着内容容器走。
+  //
+  // hostname 防御性判断：manifest 已经把这个内容脚本限定只注入 https://www.linkedin.com/*，
+  // 这里的判断只是不再默认信任这条隐式保证——真出现误注入到别的域名，或者单测直接 import
+  // 这个模块跑在 jsdom 默认地址下，都不该启动这套动态锚定重算（面板仍然正常挂载显示）。
   let anchor: AnchoredOverlayController | null = null
   renderApp(false)
-  if (mode === 'OVERLAY') {
+  if (mode === 'OVERLAY' && window.location.hostname === 'www.linkedin.com') {
     anchor = startAnchoredOverlay(document, panel, {
       getUserCollapsed: () => userDetailCollapsed,
       onLayoutChange: (layout) => renderApp(layout.collapsed && !userDetailCollapsed),
@@ -73,6 +98,21 @@ export async function bootPanel(): Promise<{ readonly panel: PanelHost; readonly
   // LinkedIn 偶尔会重写 body 子树并连带移走宿主，观察到就接回去。
   const stopHostWatch = watchHostAttachment(panel, () => panel.reattach())
 
+  // 面板整体显隐（点击扩展工具栏图标）：与上面的 userDetailCollapsed（详情面板折叠，
+  // 保留一个小把手）是两套正交的偏好，各自持久化在不同的 storage key 下，互不影响——
+  // 这里管的是「整个面板消失/出现」。
+  let panelVisible = await readPanelVisible()
+  panel.setVisible(panelVisible)
+  const handlePanelToggleMessage = (message: RuntimeMessage) => {
+    if (message?.type !== PANEL_TOGGLE_MESSAGE_TYPE) return
+    panelVisible = !panelVisible
+    panel.setVisible(panelVisible)
+    void writePanelVisible(panelVisible)
+    // 通知型消息，不需要异步响应：不调用 sendResponse，也不返回 true。
+  }
+  const runtime = chromeRuntime()
+  runtime?.onMessage.addListener(handlePanelToggleMessage)
+
   return {
     panel,
     root,
@@ -81,6 +121,7 @@ export async function bootPanel(): Promise<{ readonly panel: PanelHost; readonly
       stopHostWatch()
       stopForceFix?.()
       anchor?.stop()
+      runtime?.onMessage.removeListener(handlePanelToggleMessage)
       root.unmount()
       panel.detach()
       window.__aivoyaPanelBooted = false

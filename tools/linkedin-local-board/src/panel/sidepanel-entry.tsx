@@ -107,6 +107,12 @@ function mount(): void {
     observeAsync={() => observeActiveLinkedInTab()}
     layoutMode={initialLayoutModeState.mode}
     onLayoutModeChange={(next: LayoutMode) => { void writeLayoutMode(next) }}
+    // 这个独立页面里没有 LinkedIn 内容容器可供锚定，「空隙不足强制收起」那套逻辑
+    // 只在内容脚本注入的 OVERLAY 上下文里跑（见 extension-entry.tsx）。这里没有那个
+    // 概念，也不该套用「详情面板折叠」的共享偏好——那是给窄屏页面省空间用的，
+    // 独立弹窗/侧边栏本身就是一个专属窗口，收起等于让页面看起来空白一片，
+    // 因此这里始终传 detailCollapsed={false}，面板永远全宽显示。
+    detailCollapsed={false}
   />)
 }
 

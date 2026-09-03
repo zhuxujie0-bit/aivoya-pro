@@ -12,8 +12,8 @@ const SCOPE_OPTIONS = [
 // 扩展载体已改为全量采集（collector-content.js 的 READ_PROFILE 读取页面全部可见模块），
 // 不再按 scope 选择性解析，因此没有"已实现清单"这个概念；SCOPE_OPTIONS 仅桌面端使用。
 
-/** 浏览器扩展扩展单次任务的真实上限，与 service-worker.js 的 MAX_TASK_TARGET 对应。 */
-const LIVE_TARGET_OPTIONS = ['5', '10'] as const
+/** 浏览器扩展单次任务的真实上限，与 service-worker.js 的 MAX_TASK_TARGET 对应（任务五：10 → 20）。 */
+const LIVE_TARGET_OPTIONS = ['5', '10', '20'] as const
 const DESKTOP_TARGET_OPTIONS = ['5', '10', '20'] as const
 
 /** 已知的「读不到账号资料」兜底文案，来自 view-model.ts 的 buildAccountView。 */
@@ -143,6 +143,11 @@ export function CollectorPanel({
   // 这属于页面解析问题，只在浏览器扩展载体上出现（桌面客户端走另一条数据管道，
   // 同样的文案在那边就是「资料确实还没返回」的正常进行态，不能一并改写）。
   const accountUnresolved = isLive && account.name === ACCOUNT_UNRESOLVED_NAME
+  // 任务四的顶栏 Me 控件兜底只读得到姓名+头像，headline/公司都是 null，view-model 的
+  // buildAccountView 对此的落地文案是「职位尚未声明」——那是给"资料页解析完整但确实没填
+  // 职位"设计的措辞，用在"我们压根没读到这个字段"上会显得像编造。只在扩展载体里把这句
+  // 换成更诚实的「——」，桌面客户端不受影响（那边走的是另一条数据管道）。
+  const roleDisplay = isLive && account.role === '职位尚未声明' ? '——' : account.role
 
   const controls = useMemo(() => (liveControls
     ? { start: liveControls.canStart, pause: false, rerun: false, end: false }
@@ -238,7 +243,7 @@ export function CollectorPanel({
             </>
             : <>
               <h2 id="account-title">{account.name}</h2>
-              <p>{account.role}</p>
+              <p>{roleDisplay}</p>
               {account.company && <p>{account.company}</p>}
               {account.location && <p>{account.location}</p>}
               {account.observedAt && <time className="account-observed" dateTime={account.observedAt}>观察于 {formatObservedAt(account.observedAt)}</time>}

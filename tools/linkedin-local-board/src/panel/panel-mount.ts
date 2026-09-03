@@ -2,10 +2,10 @@ import panelStyles from './panel.css?inline'
 
 export const PANEL_HOST_ID = 'aivoya-linkedin-panel-host'
 export const PANEL_OPEN_CLASS = 'aivoya-panel-open'
-/** 图标栏已移除（见任务二），面板独立宽度收窄到 400。这也是锚定展开态的宽度上限。 */
-export const PANEL_WIDTH = 400
-/** 窄条常驻宽度：详情面板折叠后，面板仍保留这一条（见任务三），不再是旧的 44px 浮标。 */
-export const RAIL_WIDTH = 56
+/** 面板默认/回退宽度：镜像 LinkedIn 真实页面右栏（aside）实测宽度 312px；只在找不到右栏参照物时才用这个固定值。同时也是回退场景下锚定展开态的宽度上限。 */
+export const PANEL_WIDTH = 312
+/** 收起后贴内容区左缘的小把手宽度（不超过 32px）。常驻窄条 UI 已删除（另一个并行改动），这不再是常驻窄条的宽度。 */
+export const RAIL_WIDTH = 32
 /** @deprecated 旧的「收起成浮标」宽度，浮标已被常驻窄条取代。仅为兼容旧引用保留，值等于 RAIL_WIDTH。 */
 export const COLLAPSED_WIDTH = RAIL_WIDTH
 
@@ -26,6 +26,10 @@ export interface PanelHost {
   setWidth(width: number): void
   /** OVERLAY 模式下的锚定定位用这个：一次性设定 left 与 width。 */
   setLayout(layout: PanelLayout): void
+  /** 整体显隐（不同于详情面板折叠）：隐藏时面板完全不可见，PUSH 模式下也不再推挤页面；
+   *  React 挂载点、host 元素本身都保留在文档里（不等价于 detach()），
+   *  切回可见时状态原样恢复，不丢用户已经填在表单里的内容。 */
+  setVisible(visible: boolean): void
   reattach(): void
   detach(): void
 }
@@ -99,6 +103,18 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
       currentWidth = next
       applyHostLayout(host, left, next, mode)
       if (mode === 'PUSH') root.style.setProperty('margin-left', `${next}px`, 'important')
+    },
+    setVisible(visible) {
+      if (visible) {
+        host.style.removeProperty('display')
+        if (mode === 'PUSH') root.style.setProperty('margin-left', `${currentWidth}px`, 'important')
+        return
+      }
+      host.style.setProperty('display', 'none')
+      if (mode === 'PUSH') {
+        root.style.removeProperty('margin-left')
+        if (root.getAttribute('style') === '') root.removeAttribute('style')
+      }
     },
     reattach: place,
     detach() {
@@ -296,15 +312,24 @@ export function findContentContainer(doc: Document): HTMLElement | null {
   return null
 }
 
+/** 目前只认 main 下的 aside——LinkedIn 真实页面右栏就是这个语义元素，不用哈希 class。
+ *  多个 aside 时取最后一个（通常最贴近正文、最像“侧边栏”而不是导航容器）。找不到返回 null。 */
+export function findRightRailContainer(doc: Document): HTMLElement | null {
+  const main = doc.querySelector('main')
+  if (!main) return null
+  const asides = [...main.querySelectorAll<HTMLElement>('aside')]
+  return asides.length > 0 ? asides[asides.length - 1] : null
+}
+
 export interface AnchoredLayout extends PanelLayout {
   /** 空隙不足以放下展开的详情面板，被迫收起到只剩窄条。 */
   readonly collapsed: boolean
 }
 
 export interface AnchoredLayoutOptions {
-  /** 展开态的面板宽度上限，默认等于 PANEL_WIDTH（400）。 */
+  /** 展开态的面板宽度上限，默认等于 PANEL_WIDTH（312）。 */
   readonly panelMaxWidth?: number
-  /** 收起态（窄条）的宽度，默认等于 RAIL_WIDTH（56）。 */
+  /** 收起态（把手）的宽度，默认等于 RAIL_WIDTH（32）。 */
   readonly railWidth?: number
   /** 空隙小于这个值就强制收起，默认 ANCHOR_DETAIL_MIN_GAP_PX（240）。 */
   readonly minDetailGap?: number
@@ -381,6 +406,10 @@ export function startAnchoredOverlay(doc: Document, panel: PanelHost, options: A
   const ResizeObserverCtor = (view as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver
   let resizeObserver: ResizeObserver | null = null
   let observedContainer: HTMLElement | null = null
+  // 右栏（LinkedIn aside）的观察目标独立于内容容器：两者可能是不同的 DOM 节点，
+  // 用一套平行的 ResizeObserver 实例分别 observe/unobserve，互不影响。
+  let railResizeObserver: ResizeObserver | null = null
+  let observedRail: HTMLElement | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
   let stopped = false
 
@@ -394,6 +423,16 @@ export function startAnchoredOverlay(doc: Document, panel: PanelHost, options: A
     }
   }
 
+  const observeRail = (rail: HTMLElement | null) => {
+    if (rail === observedRail) return
+    if (railResizeObserver && observedRail) railResizeObserver.unobserve(observedRail)
+    observedRail = rail
+    if (rail && ResizeObserverCtor) {
+      if (!railResizeObserver) railResizeObserver = new ResizeObserverCtor(schedule)
+      railResizeObserver.observe(rail)
+    }
+  }
+
   function applyLayout() {
     if (stopped) return
     const container = findContentContainer(doc)
@@ -401,15 +440,22 @@ export function startAnchoredOverlay(doc: Document, panel: PanelHost, options: A
       panel.setLayout({ left: 0, width: panelMaxWidth })
       onLayoutChange?.({ left: 0, width: panelMaxWidth, collapsed: false, containerFound: false })
       observe(null)
+      observeRail(null)
       return
     }
     const rect = container.getBoundingClientRect()
+    // 面板宽度镜像 LinkedIn 真实右栏（aside）的实测宽度；找不到右栏或宽度为 0 时
+    // 回退到传入的 panelMaxWidth（默认 PANEL_WIDTH = 312）。
+    const rail = findRightRailContainer(doc)
+    const railWidthMeasured = rail?.getBoundingClientRect().width ?? 0
+    const effectivePanelMaxWidth = railWidthMeasured > 0 ? railWidthMeasured : panelMaxWidth
     const layout = computeAnchoredLayout(rect.left, {
-      panelMaxWidth, railWidth, minDetailGap, forceCollapsed: getUserCollapsed(),
+      panelMaxWidth: effectivePanelMaxWidth, railWidth, minDetailGap, forceCollapsed: getUserCollapsed(),
     })
     panel.setLayout(layout)
     onLayoutChange?.({ ...layout, containerFound: true })
     observe(container)
+    observeRail(rail)
   }
 
   function schedule() {
@@ -427,6 +473,8 @@ export function startAnchoredOverlay(doc: Document, panel: PanelHost, options: A
       view.removeEventListener('resize', schedule)
       if (resizeObserver && observedContainer) resizeObserver.unobserve(observedContainer)
       resizeObserver?.disconnect()
+      if (railResizeObserver && observedRail) railResizeObserver.unobserve(observedRail)
+      railResizeObserver?.disconnect()
       if (timer !== null) view.clearTimeout(timer)
     },
   }

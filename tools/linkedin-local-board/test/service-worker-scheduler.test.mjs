@@ -339,12 +339,13 @@ test('单次任务目标被截断到上限，并在看板说明被截断', async
   const stub = createChromeStub({ steps: { DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: true }), READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/a/', fullName: 'A' }) } });
   const scheduler = await loadScheduler(stub);
 
+  // 铭哥指令：单次上限从 10 放宽到 20（任务五），截断测试改用超过 20 的值验证。
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 40 } }, { tab: { id: 7 } });
   const state = await scheduler.projectState();
 
-  assert.equal(scheduler.MAX_TASK_TARGET, 10);
-  assert.equal(state.counts.target, 10);
-  assert.match(state.notice, /截断到 10 位/u);
+  assert.equal(scheduler.MAX_TASK_TARGET, 20);
+  assert.equal(state.counts.target, 20);
+  assert.match(state.notice, /截断到 20 位/u);
 });
 
 test('当日配额用完后拒绝启动新任务', async () => {
@@ -644,7 +645,7 @@ test('拖拽调整弹窗尺寸后 onBoundsChanged 记住新尺寸', async () => 
   assert.deepEqual(structuredClone(await scheduler.readPopupWindowSize()), { width: 500, height: 800 });
 });
 
-test('syncActionBehavior：POPUP 模式关掉原生侧边栏的点击行为，其余模式维持既有开关', async () => {
+test('syncActionBehavior：所有布局模式都关掉浏览器代为打开原生侧边栏的点击行为', async () => {
   const stub = createChromeStub({ steps: {} });
   const calls = [];
   const scheduler = await loadScheduler(stub);
@@ -655,21 +656,61 @@ test('syncActionBehavior：POPUP 模式关掉原生侧边栏的点击行为，�
   await scheduler.syncActionBehavior('SIDE_PANEL');
   await scheduler.syncActionBehavior(undefined);
 
+  // 铭哥反馈「点击默认在右侧打开、无法持久化打开」后的修正（任务二）：
+  // 不再由某个模式保留 openPanelOnActionClick:true，一律交给 handleActionClick 路由。
   assert.deepEqual(calls, [
     { openPanelOnActionClick: false },
-    { openPanelOnActionClick: true },
-    { openPanelOnActionClick: true },
-    { openPanelOnActionClick: true },
+    { openPanelOnActionClick: false },
+    { openPanelOnActionClick: false },
+    { openPanelOnActionClick: false },
   ]);
 });
 
-test('点击扩展工具栏图标时打开/聚焦弹窗', async () => {
+test('handleActionClick：POPUP 模式点图标打开/聚焦弹窗', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+  await stub.chrome.storage.local.set({ [scheduler.LAYOUT_MODE_KEY]: 'POPUP' });
+
+  await scheduler.handleActionClick({ id: 7, url: 'https://www.linkedin.com/feed/' });
+
+  assert.equal(stub.windowsMap.size, 1);
+});
+
+test('handleActionClick：其它模式在 LinkedIn 标签页上点图标，改为向页面发送面板开关消息', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+  await stub.chrome.storage.local.set({ [scheduler.LAYOUT_MODE_KEY]: 'OVERLAY' });
+  const sentMessages = [];
+  stub.chrome.tabs.sendMessage = async (id, message) => { sentMessages.push({ id, message }); };
+
+  await scheduler.handleActionClick({ id: 7, url: 'https://www.linkedin.com/in/someone/' });
+
+  assert.deepEqual(structuredClone(sentMessages), [{ id: 7, message: { type: 'AIVOYA_PANEL_TOGGLE' } }]);
+  assert.equal(stub.windowsMap.size, 0, '非 POPUP 模式不该开弹窗');
+});
+
+test('handleActionClick：当前标签页不是 LinkedIn 时打开一个新的 LinkedIn 标签页', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+  await stub.chrome.storage.local.set({ [scheduler.LAYOUT_MODE_KEY]: 'OVERLAY' });
+  const createCalls = [];
+  stub.chrome.tabs.create = async (opts) => { createCalls.push(opts); return { id: 999 }; };
+  const sentMessages = [];
+  stub.chrome.tabs.sendMessage = async (id, message) => { sentMessages.push({ id, message }); };
+
+  await scheduler.handleActionClick({ id: 3, url: 'https://example.com/' });
+
+  assert.deepEqual(structuredClone(createCalls), [{ url: 'https://www.linkedin.com/feed/' }]);
+  assert.equal(sentMessages.length, 0, '不是 LinkedIn 标签页时不该发消息');
+});
+
+test('点击扩展工具栏图标时把当前标签页交给 handleActionClick 路由', async () => {
   const stub = createChromeStub({ steps: {} });
   const scheduler = await loadScheduler(stub);
   assert.equal(stub.actionListeners.length, 1);
-  void scheduler;
+  await stub.chrome.storage.local.set({ [scheduler.LAYOUT_MODE_KEY]: 'POPUP' });
 
-  await stub.actionListeners[0]();
+  await stub.actionListeners[0]({ id: 7, url: 'https://www.linkedin.com/feed/' });
   await new Promise((resolve) => setTimeout(resolve, 10));
 
   assert.equal(stub.windowsMap.size, 1);

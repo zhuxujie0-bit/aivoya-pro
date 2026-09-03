@@ -1,11 +1,11 @@
-import { Pause, PanelLeftClose, PanelLeftOpen, Play, Square } from 'lucide-react'
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { buildWorkbenchView } from '../renderer/view-model'
-import { CollectorPanel, LoginAssistantPanel, type LiveCollectorControls, type LoginAssistantCopy } from './CollectorPanel'
+import { CollectorPanel, LoginAssistantPanel, type LoginAssistantCopy } from './CollectorPanel'
 import {
   chromeTransport, collectorRuntimePatch, collectorStatusLabel, createCollectorClient, useCollectorState,
-  type CollectorClient, type CollectorStatus,
+  type CollectorClient,
 } from './collector-client'
 import { readDetailPanelCollapsed, writeDetailPanelCollapsed } from './detail-panel-state'
 import {
@@ -15,9 +15,6 @@ import { boardStateFromObservation, observeCurrentPage, type AuthStatus, type Pa
 
 /** 登录态没有路由信号时的兜底复查间隔。用户在页面内完成登录后靠它接上。 */
 const RECHECK_INTERVAL_MS = 3_000
-
-/** 窄条上「开始/继续」按钮没有表单可填时使用的默认目标数量，与 CollectorPanel 表单的初始值一致。 */
-const RAIL_DEFAULT_TARGET_COUNT = 5
 
 /**
  * 扩展载体的助手文案。用户已经在浏览器里，所以不提 Edge、不提供代打开入口。
@@ -103,13 +100,16 @@ export interface ExtensionPanelAppProps {
  * 浏览器扩展载体的面板根组件。
  *
  * 图标栏（找客户/线索池/任务/Facebook/WhatsApp）是桌面客户端的导航概念，
- * 扩展里只有领英一个模块，纯占宽度，已经移除（见任务二）。
+ * 扩展里只有领英一个模块，纯占宽度，已经移除。
  *
- * 面板拆成左右两栏（见任务三）：
- * - 窄条（.panel-rail）56px 常驻，装品牌标识/收起入口、开始暂停停止、状态圆点、进度数字；
- *   永不隐藏——这就是旧版「收起成 44px 浮标」的替代品，浮标代码已删除。
- * - 详情面板（.panel-detail）装原来的全部卡片，可折叠；折叠偏好记在 chrome.storage.local，
- *   跨页面记住，空隙不足时会被强制收起（但不覆盖这份偏好）。
+ * 只保留一块详情框（铭哥反馈「窄条多余，只留右边那一条」后的修正）：常驻的
+ * 图标窄条（.panel-rail，曾经的开始/暂停/停止 + 状态圆点 + 竖排进度）已经整体删除——
+ * 那些能力本来就在详情面板自己的卡片里（采集条件表单的「开始采集」、任务控制卡的
+ * 「暂停/继续/停止」、任务状态卡的状态徽标与进度条），删掉窄条不丢任何控制能力。
+ * 折叠入口挪到面板头部（见 `header` 里的收起按钮）；折叠后不再是一条 56px 的常驻窄条，
+ * 而是贴内容区左缘的一个小把手（不超过 32px，见 panel.css 的 .panel-handle），
+ * 点它展开。折叠偏好记在 chrome.storage.local，跨页面记住，空隙不足时会被强制收起
+ * （但不覆盖这份偏好——空隙恢复后自动回到用户上次的选择）。
  */
 export function ExtensionPanelApp({
   onDetailCollapsedChange,
@@ -235,23 +235,32 @@ export function ExtensionPanelApp({
         {(Object.entries(LAYOUT_MODE_LABELS) as Array<[LayoutMode, string]>).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
       </select>
     </label>
+    {/* 折叠入口：窄条删除后唯一的收起按钮，挂在面板头部。折叠时这块整体连同
+        headerSlot 一起进 .panel-detail，会被 aria-hidden/inert 摘掉，
+        展开靠下面的小把手（.panel-handle）——两个按钮各管一个方向，
+        标签沿用旧版窄条的措辞，测试断言不用跟着改。 */}
+    <button
+      type="button"
+      className="panel-collapse-button"
+      onClick={toggleDetailCollapsed}
+      title="折叠详情面板"
+      aria-label="折叠详情面板"
+      aria-expanded={!detailCollapsed}
+    >
+      <PanelLeftClose size={14} />
+    </button>
   </div>
 
-  // 任务控制只在已登录、真正接入调度器时才可用——未登录时详情面板本来就不渲染
-  // 采集条件表单，窄条的开始/暂停/停止也不该在这个状态下变成可点的假入口。
-  const canOperate = observation.status === 'AUTHENTICATED'
-  const railControls: LiveCollectorControls | null = canOperate ? liveControls : null
-
   return <div className="panel-shell">
-    <PanelRail
-      detailCollapsed={detailCollapsed}
-      onToggleDetail={toggleDetailCollapsed}
-      status={collectorState.status}
-      needsHuman={view.needsHuman}
-      completed={collectorState.counts.completed}
-      target={collectorState.counts.target}
-      controls={railControls}
-    />
+    {detailCollapsed && <button
+      type="button"
+      className="panel-handle"
+      onClick={toggleDetailCollapsed}
+      title="展开详情面板"
+      aria-label="展开详情面板"
+    >
+      <PanelLeftOpen size={14} />
+    </button>}
     <div className={`panel-detail${detailCollapsed ? ' is-collapsed' : ''}`} aria-hidden={detailCollapsed} inert={detailCollapsed}>
       {observation.status === 'AUTHENTICATED'
         ? <CollectorPanel
@@ -279,70 +288,4 @@ export function ExtensionPanelApp({
         />}
     </div>
   </div>
-}
-
-interface PanelRailProps {
-  readonly detailCollapsed: boolean
-  readonly onToggleDetail: () => void
-  readonly status: CollectorStatus
-  readonly needsHuman: boolean
-  readonly completed: number
-  readonly target: number
-  /** 传 null 表示不可操作（未登录，或调度器没接入）；三个按钮全部禁用。 */
-  readonly controls: LiveCollectorControls | null
-}
-
-/**
- * 常驻窄条（56px）：品牌标识兼收起/展开入口、开始暂停停止、状态圆点、竖排进度数字。
- * 取代旧版「收起成 44px 浮标」——它本身就是收起态，不需要再整体消失。
- */
-function PanelRail({ detailCollapsed, onToggleDetail, status, needsHuman, completed, target, controls }: PanelRailProps) {
-  const dot = railStatusDot(status, needsHuman)
-  const isPaused = status === 'PAUSED'
-  const canPlay = controls !== null && (isPaused ? controls.canResume : controls.canStart)
-  // 「快捷」前缀不是审美选择：详情面板里已经有语义相同但可访问名称完全相同的
-  // 「开始采集」提交按钮和「暂停/继续/停止」按钮，两组控件会同时出现在无障碍树里，
-  // 不加区分 screen.getByRole 会因为「找到多个匹配」直接报错。
-  const playLabel = isPaused ? '快捷继续采集' : '快捷开始采集'
-  const handlePlay = () => {
-    if (!controls) return
-    if (isPaused) { void controls.onResume(); return }
-    void controls.onStart(RAIL_DEFAULT_TARGET_COUNT, '')
-  }
-
-  return <aside className="panel-rail" aria-label="快捷导航">
-    <button
-      type="button"
-      className="rail-brand"
-      onClick={onToggleDetail}
-      title={detailCollapsed ? '展开详情面板' : '折叠详情面板'}
-      aria-label={detailCollapsed ? '展开详情面板' : '折叠详情面板'}
-      aria-expanded={!detailCollapsed}
-    >
-      <span className="rail-brand-mark" aria-hidden="true">A</span>
-      {detailCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
-    </button>
-    <div className="rail-controls">
-      <button type="button" className="rail-button" onClick={handlePlay} disabled={!canPlay} title={playLabel} aria-label={playLabel}><Play size={15} /></button>
-      <button type="button" className="rail-button" onClick={() => void controls?.onPause()} disabled={!controls?.canPause} title="快捷暂停采集" aria-label="快捷暂停采集"><Pause size={15} /></button>
-      <button type="button" className="rail-button rail-button-danger" onClick={() => void controls?.onStop()} disabled={!controls?.canStop} title="快捷停止采集" aria-label="快捷停止采集"><Square size={15} /></button>
-    </div>
-    <span className={`rail-status-dot ${dot.className}`} role="status" aria-label={dot.label} title={dot.label} />
-    <span className="rail-progress" aria-label={`采集进度 ${completed} / ${target}`}>
-      <strong>{completed}</strong>
-      <em aria-hidden="true">/</em>
-      <em>{target}</em>
-    </span>
-  </aside>
-}
-
-/**
- * 蓝=运行中（带脉动）、灰=空闲、琥珀=需人工、红=阻断。
- * BLOCKED 优先于 needsHuman：两者常常同时成立，阻断是更明确的终止态。
- */
-function railStatusDot(status: CollectorStatus, needsHuman: boolean): { className: string; label: string } {
-  if (status === 'BLOCKED') return { className: 'is-blocked', label: '已阻断，需要人工处理' }
-  if (needsHuman) return { className: 'is-needs-human', label: '需要人工处理' }
-  if (status === 'RUNNING') return { className: 'is-running', label: '正在采集' }
-  return { className: 'is-idle', label: '空闲' }
 }
