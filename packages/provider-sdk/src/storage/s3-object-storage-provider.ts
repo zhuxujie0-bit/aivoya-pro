@@ -122,8 +122,9 @@ export class S3ObjectStorageProvider implements ObjectStorageProvider {
   }
 
   async signDownload(input: SignDownloadInput, context: ProviderExecutionContext): Promise<SignedDownload> {
+    const dispositionType = input.disposition ?? 'attachment'
     const disposition = input.filename
-      ? `attachment; filename*=UTF-8''${encodeURIComponent(input.filename)}`
+      ? `${dispositionType}; filename*=UTF-8''${encodeURIComponent(input.filename)}`
       : undefined
     return this.sign(new GetObjectCommand({
       Bucket: this.bucket, Key: input.key, ResponseContentDisposition: disposition,

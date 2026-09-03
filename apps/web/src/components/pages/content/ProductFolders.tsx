@@ -61,9 +61,9 @@ export function ProductFolders({ assets, product, onSelect, onAssetDrop, product
         id,
         label: productNames[id] ?? mock?.name ?? analyzed?.productName ?? '未知产品',
         count: counts[id] ?? 0,
-        cover: assets.find((asset) => asset.productId === id
-          && (asset.type === 'image' || asset.type === 'poster')
-          && asset.cover)?.cover,
+        // 该产品第一份「带缩略图」的生成资产（不限类型——视频/手册/数字人资产同样可能有生成的封面图），
+        // 没有资产或都没有缩略图时 cover 为 undefined，FolderCard 回退到默认 Layers 图标。
+        cover: assets.find((asset) => asset.productId === id && asset.cover)?.cover,
       }
     })
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'zh-Hans-CN'))

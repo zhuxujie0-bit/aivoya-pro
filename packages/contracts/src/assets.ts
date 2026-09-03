@@ -160,6 +160,11 @@ export const signedDownloadResponseSchema = z.object({
   expiresAt: dateTimeSchema,
 }).strict()
 
+/** GET /assets/:id/download?disposition=…：`inline`（默认）供浏览器内预览用，`attachment` 供显式下载按钮强制另存为。 */
+export const assetDownloadQuerySchema = z.object({
+  disposition: z.enum(['inline', 'attachment']).optional(),
+}).strict()
+
 export const generateTextRequestSchema = z.object({
   productId: z.string().uuid(),
   purpose: generateTextPurposeSchema,

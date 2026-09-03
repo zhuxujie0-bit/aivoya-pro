@@ -184,7 +184,13 @@ export class AssetsService {
       })
   }
 
-  async download(auth: AuthContext, requestId: string, id: string, signal: AbortSignal) {
+  async download(
+    auth: AuthContext,
+    requestId: string,
+    id: string,
+    signal: AbortSignal,
+    disposition: 'inline' | 'attachment' = 'attachment',
+  ) {
     try {
       const context = this.context(auth, requestId)
       const authorized = await withTenantTransaction(context, async (tx) => {
@@ -201,6 +207,7 @@ export class AssetsService {
         key: authorized.objectKey,
         filename: authorized.title,
         expiresInSeconds: 600,
+        disposition,
       }, this.providerContext(auth, requestId, signal))
       await withTenantTransaction(context, (tx) => this.audit.append(tx, context, {
         action: 'ASSET_DOWNLOAD_SIGNED', resourceType: 'content_asset', resourceId: id, outcome: 'SUCCESS',

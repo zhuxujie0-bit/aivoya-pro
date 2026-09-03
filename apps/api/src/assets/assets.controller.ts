@@ -1,6 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, Get, Headers, HttpCode, Inject, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common'
 import {
   approveAssetRequestSchema,
+  assetDownloadQuerySchema,
   assetListQuerySchema,
   createAssetRequestSchema,
   listQuerySchema,
@@ -78,8 +79,9 @@ export class AssetsController {
   }
 
   @Get(':id/download') @requirePermission('content.manage')
-  download(@Req() req: AuthRequest, @Param('id') id: string) {
-    return this.service.download(req.auth, req.requestId, parseUuid(id), requestSignal(req))
+  download(@Req() req: AuthRequest, @Param('id') id: string, @Query() query: unknown) {
+    const { disposition } = parse(assetDownloadQuerySchema, query)
+    return this.service.download(req.auth, req.requestId, parseUuid(id), requestSignal(req), disposition)
   }
 }
 

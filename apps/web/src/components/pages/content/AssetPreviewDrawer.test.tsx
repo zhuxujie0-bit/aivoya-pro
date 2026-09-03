@@ -62,6 +62,22 @@ describe('AssetPreviewDrawer canonical preview', () => {
     else expect((await screen.findByTitle('海报') as HTMLIFrameElement).getAttribute('src')).toBe('https://signed.test/pdf')
   })
 
+  it('回归：预览 src 用 disposition=inline 签名，下载按钮 href 用 disposition=attachment 签名（两者绝不共用同一个 URL）', async () => {
+    // 服务端签名时 disposition=attachment 会让浏览器把 iframe/video/img 的资源导航当成下载，
+    // 而不是内联渲染——这正是「点开 PDF 手册资产卡直接下载、没有内嵌预览」的根因。
+    const getAssetDownload = vi.fn(async (_assetId: string, _signal?: AbortSignal, disposition?: string) => (
+      disposition === 'inline'
+        ? { url: 'https://signed.test/pdf-inline', expiresAt: '2026-09-01T09:00:00Z' }
+        : { url: 'https://signed.test/pdf-attachment', expiresAt: '2026-09-01T09:00:00Z' }
+    ))
+    render(<MemoryRouter><AssetPreviewDrawer asset={{ ...base, type: 'document', assetKind: 'DOCUMENT', mimeType: 'application/pdf' }} onClose={() => {}} onToast={() => {}} assetClient={{ getAssetDownload }} /></MemoryRouter>)
+
+    expect((await screen.findByTitle('海报') as HTMLIFrameElement).getAttribute('src')).toBe('https://signed.test/pdf-inline')
+    expect(screen.getByRole('link', { name: '下载文件' }).getAttribute('href')).toBe('https://signed.test/pdf-attachment')
+    expect(getAssetDownload).toHaveBeenCalledWith(base.id, expect.anything(), 'inline')
+    expect(getAssetDownload).toHaveBeenCalledWith(base.id, expect.anything(), 'attachment')
+  })
+
   it('never requests download for archived assets and disables unknown restore', async () => {
     const getAssetDownload = vi.fn()
     render(<MemoryRouter><AssetPreviewDrawer asset={{ ...base, assetStatus: 'ARCHIVED', archiveRestoreKnown: false }} onClose={() => {}} onToast={() => {}} onRestore={() => {}} assetClient={{ getAssetDownload }} /></MemoryRouter>)

@@ -29,6 +29,8 @@ export interface StoredObject {
 export interface SignDownloadInput extends ObjectRef {
   readonly expiresInSeconds: number
   readonly filename?: string
+  /** `inline`（默认）用于浏览器内预览（img/video/iframe src）；`attachment` 用于显式下载按钮，强制浏览器另存为。 */
+  readonly disposition?: 'inline' | 'attachment'
 }
 export interface SignedDownload { readonly url: string; readonly expiresAt: Date }
 
