@@ -25,7 +25,7 @@ function fakeCollector(state: Partial<CollectorState> = {}): CollectorClient & {
   return {
     calls,
     getState: () => Promise.resolve(snapshot),
-    start: (targetCount: number) => record(`start:${targetCount}`),
+    start: (targetCount: number, keyword?: string) => record(`start:${targetCount}:${keyword ?? ''}`),
     pause: () => record('pause'),
     resume: () => record('resume'),
     stop: () => record('stop'),
@@ -139,7 +139,7 @@ describe('扩展面板载体', () => {
 
     await user.selectOptions(screen.getByLabelText('目标数量'), '10')
     await user.click(start)
-    expect(collector.calls).toContain('start:10')
+    expect(collector.calls).toContain('start:10:')
   })
 
   it('看板实时显示正在做什么、计数与执行日志', async () => {
@@ -230,17 +230,21 @@ describe('扩展面板载体', () => {
     expect(label.textContent).toContain('manager')
   })
 
-  it('布局方案选择器渲染三种方案，且可切换', async () => {
+  it('布局方案选择器渲染四种方案（含独立弹窗），且可切换', async () => {
     const user = userEvent.setup()
     const onLayoutModeChange = vi.fn()
     render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} layoutMode="OVERLAY" onLayoutModeChange={onLayoutModeChange} />)
 
     const select = screen.getByLabelText('布局方案') as HTMLSelectElement
     expect(select.value).toBe('OVERLAY')
-    expect(within(select).getAllByRole('option').length).toBe(3)
+    expect(within(select).getAllByRole('option').length).toBe(4)
+    expect(within(select).getByRole('option', { name: /独立弹窗/u })).toBeTruthy()
 
     await user.selectOptions(select, 'SIDE_PANEL')
     expect(onLayoutModeChange).toHaveBeenCalledWith('SIDE_PANEL')
+
+    await user.selectOptions(select, 'POPUP')
+    expect(onLayoutModeChange).toHaveBeenCalledWith('POPUP')
   })
 
   it('任务结束后不再显示"填写条件并开始"这类进行时文案', async () => {
@@ -270,13 +274,42 @@ describe('扩展面板载体', () => {
     expect(screen.queryByText('即将支持')).toBeNull()
   })
 
-  it('接入调度器后不再展示搜索条件文本输入，改为说明搜索条件来自当前页面', () => {
+  it('接入调度器后仍保留关键词输入用于自动搜索，但没有职位/地区', () => {
     render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector()} />)
 
-    expect(screen.queryByLabelText('关键词')).toBeNull()
+    expect(screen.getByLabelText('关键词')).toBeTruthy()
     expect(screen.queryByLabelText('职位')).toBeNull()
     expect(screen.queryByLabelText('地区')).toBeNull()
-    expect(screen.getByText(/已经在右侧页面搜过/u)).toBeTruthy()
+    expect(screen.getByText(/自动帮你跳转到领英搜索结果页/u)).toBeTruthy()
+    expect(screen.getByText(/留空则维持现状，采集你已经在右侧页面搜过的结果/u)).toBeTruthy()
+  })
+
+  it('填写关键词后点开始，会带上关键词下发任务并回显本轮搜索条件为「自动搜索」', async () => {
+    const user = userEvent.setup()
+    const collector = fakeCollector()
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={collector} />)
+
+    await user.type(screen.getByLabelText('关键词'), '工业自动化')
+    await user.click(screen.getByRole('button', { name: '开始采集' }))
+
+    expect(collector.calls).toContain('start:5:工业自动化')
+    const label = await screen.findByText(/本轮搜索条件/u)
+    expect(label.textContent).toContain('工业自动化')
+    expect(label.textContent).toContain('自动搜索')
+  })
+
+  it('不填关键词点开始，仍然维持采集当前页面的原行为', async () => {
+    const user = userEvent.setup()
+    window.history.pushState({}, '', '/search/results/people/?keywords=%E9%87%87%E8%B4%AD')
+    const collector = fakeCollector()
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={collector} />)
+
+    await user.click(screen.getByRole('button', { name: '开始采集' }))
+
+    expect(collector.calls).toContain('start:5:')
+    const label = await screen.findByText(/本轮搜索条件/u)
+    expect(label.textContent).toContain('采购')
+    expect(label.textContent).not.toContain('自动搜索')
   })
 
   it('结果超过 8 条时提供"查看全部"，点击后展开全部并可收起', async () => {

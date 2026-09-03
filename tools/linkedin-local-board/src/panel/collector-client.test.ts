@@ -25,6 +25,21 @@ describe('采集调度客户端', () => {
     ])
   })
 
+  it('start 带关键词时把关键词一并发给 service worker；关键词是空串时不带这个字段', async () => {
+    const transport = vi.fn().mockResolvedValue({ status: 'RUNNING' })
+    const client = createCollectorClient(transport)
+
+    await client.start(5, '工业自动化')
+    await client.start(5, '')
+    await client.start(5)
+
+    expect(transport.mock.calls.map(([message]) => message)).toEqual([
+      { type: 'AIVOYA_TASK_START', input: { targetCount: 5, keyword: '工业自动化' } },
+      { type: 'AIVOYA_TASK_START', input: { targetCount: 5 } },
+      { type: 'AIVOYA_TASK_START', input: { targetCount: 5 } },
+    ])
+  })
+
   it('service worker 不可达时退回空闲态，不抛错也不假装有数据', async () => {
     const client = createCollectorClient(() => Promise.reject(new Error('worker asleep')))
     await expect(client.getState()).resolves.toEqual(IDLE_COLLECTOR_STATE)

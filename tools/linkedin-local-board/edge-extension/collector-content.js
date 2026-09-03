@@ -10,6 +10,8 @@
   const POLL_INTERVAL_MS = 120;
   const MAX_SCROLL_STEPS = 6;
   const SCROLL_STABLE_LIMIT = 2;
+  /** 搜索结果页懒加载预滚：一页 10 人通常 2-3 步就够，8 步是硬上限，不是期望值。 */
+  const MAX_SEARCH_SCROLL_STEPS = 8;
   const MAX_EXPERIENCE_ENTRIES = 15;
   const MAX_EDUCATION_ENTRIES = 10;
   const MAX_SKILLS = 50;
@@ -675,6 +677,7 @@
     const navigationTimeoutMs = env.navigationTimeoutMs ?? NAVIGATION_TIMEOUT_MS;
     const overlayTimeoutMs = env.overlayTimeoutMs ?? OVERLAY_TIMEOUT_MS;
     const scrollStep = env.scrollStep ?? defaultScrollStep;
+    const scrollToTop = env.scrollToTop ?? defaultScrollToTop;
 
     const href = () => { try { return location.href; } catch { return ''; } };
 
@@ -686,6 +689,12 @@
       const last = main?.lastElementChild;
       try { last?.scrollIntoView?.({ block: 'end' }); } catch { /* 忽略 */ }
       try { view.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
+    }
+
+    /** 读完结果卡滚回顶部：后续 OPEN_PROFILE 靠「在结果卡上真实点击」，卡片要在可见区域内才点得到。 */
+    function defaultScrollToTop() {
+      const view = document.defaultView ?? root;
+      try { view.scrollTo?.(0, 0); } catch { /* 部分环境不支持，忽略 */ }
     }
 
     function envelope(step, status, blockedReason, data) {
@@ -809,6 +818,32 @@
       }
     }
 
+    /**
+     * 搜索结果页同样懒加载：首屏外的候选卡片没滚到就不会渲染，READ_RESULT_CARDS
+     * 执行前先滚到底把当前页卡片全部触发出来。信号用「读出的候选卡数量」而不是
+     * li 计数——推荐卡/侧栏会被 readResultCards 自己的排除逻辑滤掉，用它的输出
+     * 当信号才不会被无关元素的增长误导，继续白滚。
+     */
+    async function scrollToLoadResultCards() {
+      const signal = () => readResultCards(document).length;
+      let previous = signal();
+      let stable = 0;
+      for (let step = 0; step < MAX_SEARCH_SCROLL_STEPS; step += 1) {
+        if (isCheckpointNow()) break;
+        scrollStep(document);
+        await pace();
+        const current = signal();
+        if (current <= previous) {
+          stable += 1;
+          if (stable >= SCROLL_STABLE_LIMIT) break;
+        } else {
+          stable = 0;
+        }
+        previous = current;
+      }
+      scrollToTop();
+    }
+
     async function expandActivitySeeMore() {
       const main = document.querySelector('main') ?? document.body;
       const section = findSectionByHeading(main, ACTIVITY_HEADING_RE);
@@ -881,6 +916,8 @@
     async function readCards() {
       const stop = guard('READ_RESULT_CARDS', ['SEARCH_RESULTS']);
       if (stop) return stop;
+      await scrollToLoadResultCards();
+      if (isCheckpointNow()) return blocked('READ_RESULT_CARDS', 'SECURITY_CHECK', {});
       return envelope('READ_RESULT_CARDS', 'OK', null, { cards: readResultCards(document) });
     }
 

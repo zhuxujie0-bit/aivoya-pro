@@ -439,6 +439,77 @@ test('READ_RESULT_CARDS 读出结果卡并排除推荐卡与侧栏', async () =>
   assert.equal(JSON.stringify(result).includes('dave-sidebar'), false);
 });
 
+test('READ_RESULT_CARDS 滚动预加载：卡片数连续两次不再增长就提前停，读完滚回顶部', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>People | LinkedIn</title>${NAV}<main><ul id="results">
+    <li><a href="https://www.linkedin.com/in/seed-1/">Seed One</a><div><span>Engineer</span></div><div><span>Shenzhen, China</span></div></li>
+  </ul></main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/search/results/people/?keywords=quality' });
+  const document = dom.window.document;
+  let scrollCalls = 0;
+  let scrolledToTop = false;
+  const { env } = fakeEnv(dom, {
+    scrollStep: () => {
+      scrollCalls += 1;
+      if (scrollCalls <= 2) {
+        const li = document.createElement('li');
+        li.innerHTML = `<a href="https://www.linkedin.com/in/lazy-${scrollCalls}/">Lazy ${scrollCalls}</a><div><span>Engineer</span></div><div><span>Shenzhen, China</span></div>`;
+        document.getElementById('results').appendChild(li);
+      }
+    },
+    scrollToTop: () => { scrolledToTop = true; }
+  });
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+
+  assert.equal(scrollCalls, 4, '两次新增后连续两次没有增长就该停，不是滚到步数上限');
+  assert.equal(result.data.cards.length, 3);
+  assert.equal(scrolledToTop, true, '读完要滚回顶部，后面点第一个候选需要它在可见区域内');
+});
+
+test('READ_RESULT_CARDS 滚动预加载：一直增长也要在 MAX_SEARCH_SCROLL_STEPS 处硬停', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>People | LinkedIn</title>${NAV}<main><ul id="results">
+    <li><a href="https://www.linkedin.com/in/seed-0/">Seed Zero</a><div><span>Engineer</span></div><div><span>Shenzhen, China</span></div></li>
+  </ul></main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/search/results/people/?keywords=quality' });
+  const document = dom.window.document;
+  let scrollCalls = 0;
+  const { env } = fakeEnv(dom, {
+    scrollStep: () => {
+      scrollCalls += 1;
+      const li = document.createElement('li');
+      li.innerHTML = `<a href="https://www.linkedin.com/in/lazy-${scrollCalls}/">Lazy ${scrollCalls}</a><div><span>Engineer</span></div><div><span>Shenzhen, China</span></div>`;
+      document.getElementById('results').appendChild(li);
+    }
+  });
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+
+  assert.equal(scrollCalls, 8, '即使一直增长，也必须在 MAX_SEARCH_SCROLL_STEPS(8) 处硬停，不能无限滚');
+  assert.equal(result.data.cards.length, 9);
+});
+
+test('READ_RESULT_CARDS 滚动预加载期间弹出安全验证就立即停止并阻断，不继续读卡', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>People | LinkedIn</title>${NAV}<main><ul id="results">
+    <li><a href="https://www.linkedin.com/in/seed-0/">Seed Zero</a><div><span>Engineer</span></div><div><span>Shenzhen, China</span></div></li>
+  </ul></main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/search/results/people/?keywords=quality' });
+  const document = dom.window.document;
+  const { env } = fakeEnv(dom, {
+    scrollStep: () => {
+      const captcha = document.createElement('div');
+      captcha.setAttribute('data-captcha', '');
+      captcha.textContent = 'security challenge';
+      document.body.appendChild(captcha);
+    }
+  });
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'SECURITY_CHECK');
+});
+
 test('READ_RESULT_CARDS 姓名锚点内嵌连接度时不污染 fullName', async () => {
   const api = await loadCollectorApi();
   const html = `<!doctype html>${NAV}<main><ul>

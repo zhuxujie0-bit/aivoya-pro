@@ -13,6 +13,18 @@ const PROTOCOL_VERSION = 1;
 const TASK_KEY = 'aivoyaTask';
 const RECORDS_KEY = 'aivoyaRecords';
 const QUOTA_KEY = 'aivoyaDailyQuota';
+/** 与 src/panel/layout-mode.ts 的 LAYOUT_MODE_STORAGE_KEY 同一个键；这里是纯 JS，独立声明一份。 */
+const LAYOUT_MODE_KEY = 'aivoyaLayoutMode';
+
+/* ---- 布局方向四：独立弹窗窗口 ---- */
+const POPUP_WINDOW_ID_KEY = 'aivoyaPopupWindowId';
+const POPUP_WINDOW_SIZE_KEY = 'aivoyaPopupWindowSize';
+const DEFAULT_POPUP_WIDTH = 440;
+const DEFAULT_POPUP_HEIGHT = 900;
+
+/* ---- 任务二：自动搜索。只允许跳到人物搜索结果页，不允许直接跳资料页。 ---- */
+const SEARCH_URL_PREFIX = 'https://www.linkedin.com/search/results/people/';
+const MAX_KEYWORD_LENGTH = 120;
 
 /* ---- 账号安全配额（改这三个常量即可，逻辑里不再出现裸数字） ---- */
 /** 单次任务上限。表单选更大也强制截断。 */
@@ -273,6 +285,50 @@ async function settle(tabId) {
   return { ok: false, step: 'DETECT_PAGE', status: 'NO_MORE', blockedReason: null, pageType: null, currentUrl: null, data: {}, note: '导航后页面执行层未恢复' };
 }
 
+/**
+ * 自动搜索（任务二）的输入清洗：去控制字符、掐长度上限，空字符串按「未填写」处理。
+ * 逐字符过滤（含 NUL~US 与 DEL），不用正则字面量里嵌控制字节，避免源码里混进不可见字节。
+ */
+function sanitizeKeyword(value) {
+  if (typeof value !== 'string') return null;
+  let stripped = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0);
+    if (code === undefined || code <= 0x1f || code === 0x7f) continue;
+    stripped += ch;
+  }
+  stripped = stripped.trim();
+  return stripped ? stripped.slice(0, MAX_KEYWORD_LENGTH) : null;
+}
+
+/** 只允许拼到人物搜索结果页；资料页导航仍然只走点击，这里不提供任何越权入口。 */
+function buildSearchUrl(keyword) {
+  const clean = sanitizeKeyword(keyword);
+  return clean ? `${SEARCH_URL_PREFIX}?keywords=${encodeURIComponent(clean)}` : null;
+}
+
+/**
+ * 把目标标签页导航到搜索结果页，再进入既有的采集循环。
+ * 复用 settle()：等 content script 在新页面上重新就位、确认落点一次，
+ * 之后交还给 runLoop 的 DETECT 阶段——它会再问一次页面类型，
+ * 顺带处理登录失效/安全验证这些阻断（不在这里重复判断）。
+ * 用户在等待期间按了暂停/停止，runLoop 会在读到最新状态后自己收住，这里不用管。
+ */
+async function navigateToSearchThenRun(tabId, keyword) {
+  const url = buildSearchUrl(keyword);
+  if (!url) { void runLoop(); return; }
+  const clean = sanitizeKeyword(keyword);
+  const task = await readTask();
+  await writeTask(withLog({
+    ...task,
+    currentStep: null,
+    currentStepLabel: `正在搜索「${clean}」并打开结果页`,
+  }, null, 'SEARCHING', `正在跳转到搜索结果页：${clean}`));
+  await chrome.tabs.update(tabId, { url }).catch(() => undefined);
+  await settle(tabId);
+  void runLoop();
+}
+
 /** 把落点页型翻译成阻断原因；不是阻断就返回 null。 */
 function landingBlock(landed) {
   if (landed.status === 'BLOCKED') return landed.blockedReason;
@@ -523,12 +579,29 @@ async function projectState() {
   };
 }
 
+/**
+ * 找目标 LinkedIn 标签页。内容脚本发来的消息自带 sender.tab，直接用；
+ * 独立弹窗（方向四）没有宿主标签页，sender.tab 是 undefined，
+ * 这时要主动跨窗口找一个 LinkedIn 标签页，多个时取最近活跃的那个。
+ */
 async function resolveTabId(sender) {
   if (typeof sender?.tab?.id === 'number') return sender.tab.id;
-  const tabs = await chrome.tabs.query({ url: 'https://www.linkedin.com/*', active: true }).catch(() => []);
-  const fallback = tabs?.[0] ?? (await chrome.tabs.query({ url: 'https://www.linkedin.com/*' }).catch(() => []))?.[0];
-  return typeof fallback?.id === 'number' ? fallback.id : null;
+  return resolveLinkedInTabId();
 }
+
+async function resolveLinkedInTabId() {
+  const tabs = await chrome.tabs.query({ url: 'https://www.linkedin.com/*', lastFocusedWindow: false }).catch(() => []);
+  if (!Array.isArray(tabs) || tabs.length === 0) return null;
+  // 优先当前窗口里正激活的那个 LinkedIn 标签；这本身就是「最近活跃」。
+  const active = tabs.find((tab) => tab.active === true && typeof tab.id === 'number');
+  if (active) return active.id;
+  // 多个候选都不是当前激活标签（例如都在后台窗口里）时，按 lastAccessed 挑最近用过的那个。
+  const sorted = [...tabs].sort((a, b) => numberOrZero(b.lastAccessed) - numberOrZero(a.lastAccessed));
+  const top = sorted[0];
+  return typeof top?.id === 'number' ? top.id : null;
+}
+
+function numberOrZero(value) { return typeof value === 'number' && Number.isFinite(value) ? value : 0; }
 
 async function handleTaskMessage(message, sender) {
   if (message.type === 'AIVOYA_GET_STATE') {
@@ -562,6 +635,13 @@ async function handleTaskMessage(message, sender) {
     const notice = asked > target
       ? `目标数量已从 ${asked} 位截断到 ${target} 位（单次上限 ${MAX_TASK_TARGET} 位，今日剩余 ${remaining} 位）`
       : null;
+    // 填了关键词就先跳转搜索结果页再采集；留空维持原行为——采当前页面已经搜好的结果。
+    const keyword = sanitizeKeyword(message?.input?.keyword);
+    const startNote = tabId === null
+      ? '找不到 LinkedIn 标签页'
+      : keyword
+        ? `开始采集，目标 ${target} 位，先自动搜索「${keyword}」（今日已采 ${quota.used}/${DAILY_PROFILE_QUOTA}）`
+        : `开始采集，目标 ${target} 位（今日已采 ${quota.used}/${DAILY_PROFILE_QUOTA}）`;
     await writeTask(withLog(withLog({
       ...emptyTask(),
       status: tabId === null ? 'STOPPED' : 'RUNNING',
@@ -569,9 +649,12 @@ async function handleTaskMessage(message, sender) {
       tabId,
       notice,
       counts: { target, completed: 0, failed: 0, blocked: 0 },
-    }, null, tabId === null ? 'STOPPED' : 'RUNNING', tabId === null ? '找不到 LinkedIn 标签页' : `开始采集，目标 ${target} 位（今日已采 ${quota.used}/${DAILY_PROFILE_QUOTA}）`),
+    }, null, tabId === null ? 'STOPPED' : 'RUNNING', startNote),
     null, notice ? 'TRUNCATED' : null, notice));
-    if (tabId !== null) void runLoop();
+    if (tabId !== null) {
+      if (keyword) void navigateToSearchThenRun(tabId, keyword);
+      else void runLoop();
+    }
     return projectState();
   }
 
@@ -613,7 +696,75 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return undefined;
 });
 
-globalThis.AivoyaScheduler = { runLoop, handleTaskMessage, projectState, readTask, writeTask, readRecords, saveRecord, emptyTask, readQuota, localDateKey, settle, MAX_TASK_TARGET, DAILY_PROFILE_QUOTA, SOFT_THROTTLE_STREAK };
+/* ------------------------------------------------------------------ *
+ * 布局方向四：独立弹窗窗口（见 src/panel/layout-mode.ts）
+ *
+ * 与方向一共用同一个 sidepanel.html/panel bundle，只是承载方式换成
+ * chrome.windows.create 打开的独立弹窗——可拖动、可缩放，完全不注入
+ * LinkedIn 页面，不会遮挡任何内容。窗口 id 存 storage.session（弹窗生命周期
+ * 本来就跟浏览器会话绑定，不需要跨重启持久化）；尺寸存 storage.local，
+ * 跨会话记住用户调整过的大小。
+ * ------------------------------------------------------------------ */
+
+async function readPopupWindowSize() {
+  const stored = await chrome.storage.local.get(POPUP_WINDOW_SIZE_KEY).catch(() => ({}));
+  const size = stored?.[POPUP_WINDOW_SIZE_KEY];
+  const width = Number(size?.width);
+  const height = Number(size?.height);
+  return {
+    width: Number.isFinite(width) && width > 0 ? Math.round(width) : DEFAULT_POPUP_WIDTH,
+    height: Number.isFinite(height) && height > 0 ? Math.round(height) : DEFAULT_POPUP_HEIGHT,
+  };
+}
+
+async function rememberPopupWindowSize(win) {
+  if (!win || typeof win.width !== 'number' || typeof win.height !== 'number') return;
+  if (win.width <= 0 || win.height <= 0) return;
+  await chrome.storage.local.set({ [POPUP_WINDOW_SIZE_KEY]: { width: win.width, height: win.height } }).catch(() => undefined);
+}
+
+/** 打开弹窗；已经开着的就聚焦它，不叠出第二个。用记住的尺寸，没记过就用默认值。 */
+async function openOrFocusPopupWindow() {
+  const stored = await chrome.storage.session.get(POPUP_WINDOW_ID_KEY).catch(() => ({}));
+  const existingId = stored?.[POPUP_WINDOW_ID_KEY];
+  if (typeof existingId === 'number') {
+    const existing = await chrome.windows.get(existingId).catch(() => null);
+    if (existing) {
+      await chrome.windows.update(existingId, { focused: true }).catch(() => undefined);
+      return existingId;
+    }
+  }
+  const { width, height } = await readPopupWindowSize();
+  const created = await chrome.windows.create({
+    url: chrome.runtime.getURL('sidepanel.html'),
+    type: 'popup',
+    width,
+    height,
+  }).catch(() => null);
+  if (typeof created?.id === 'number') {
+    await chrome.storage.session.set({ [POPUP_WINDOW_ID_KEY]: created.id }).catch(() => undefined);
+    return created.id;
+  }
+  return null;
+}
+
+/**
+ * POPUP 模式下把工具栏图标的行为从「打开原生侧边栏」换成「打开/聚焦独立弹窗」；
+ * 其余模式维持原有的 openPanelOnActionClick: true（点图标开原生侧边栏），
+ * 这是方向一就有的既有行为，这里不改。
+ */
+async function syncActionBehavior(mode) {
+  await chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: mode !== 'POPUP' })?.catch?.(() => undefined);
+}
+
+globalThis.AivoyaScheduler = {
+  runLoop, handleTaskMessage, projectState, readTask, writeTask, readRecords, saveRecord, emptyTask, readQuota, localDateKey, settle,
+  MAX_TASK_TARGET, DAILY_PROFILE_QUOTA, SOFT_THROTTLE_STREAK,
+  resolveLinkedInTabId, sanitizeKeyword, buildSearchUrl, navigateToSearchThenRun,
+  openOrFocusPopupWindow, syncActionBehavior, readPopupWindowSize, rememberPopupWindowSize,
+  POPUP_WINDOW_ID_KEY, POPUP_WINDOW_SIZE_KEY, DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT,
+  LAYOUT_MODE_KEY, SEARCH_URL_PREFIX, MAX_KEYWORD_LENGTH,
+};
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === 'complete' && isLinkedInUrl(tab.url)) void ensureContentBridge(tabId);
@@ -625,8 +776,45 @@ chrome.tabs.onActivated.addListener(({ tabId }) => { void ensureContentBridge(ta
  * 点击扩展图标时打开 side_panel 里声明的 sidepanel.html，而不是弹出普通 popup。
  * chrome.sidePanel 只在 "sidePanel" 权限授予后才存在；用可选链保护，
  * 权限缺失或测试桩里没有这个 API 时安静跳过，不影响其余调度逻辑。
+ * 启动时先按当前存的布局方案同步一次，POPUP 模式下工具栏图标要留给方向四用。
  */
-chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })?.catch?.(() => undefined);
+void chrome.storage.local.get(LAYOUT_MODE_KEY).then((stored) => syncActionBehavior(stored?.[LAYOUT_MODE_KEY])).catch(() => undefined);
+
+/*
+ * 弹窗的两个打开入口之一：布局下拉切到「方向四」时自动开一次。
+ * 用 storage.onChanged 监听而不是在切换处直接调用，这样无论切换发生在
+ * 内容脚本注入的面板里还是弹窗自己的下拉里，都走同一条路径，行为一致。
+ */
+chrome.storage.onChanged?.addListener?.((changes, area) => {
+  if (area !== 'local' || !changes[LAYOUT_MODE_KEY]) return;
+  const mode = changes[LAYOUT_MODE_KEY].newValue;
+  void syncActionBehavior(mode);
+  if (mode === 'POPUP') void openOrFocusPopupWindow();
+});
+
+/*
+ * 弹窗的两个打开入口之二：点扩展工具栏图标。只有 POPUP 模式下才会真的收到这个
+ * 事件——其它模式 openPanelOnActionClick 是 true，浏览器直接接管了点击，
+ * onClicked 根本不会触发（Chrome 的既定行为，不是这里判断的）。
+ */
+chrome.action?.onClicked?.addListener?.(() => { void openOrFocusPopupWindow(); });
+
+/*
+ * 记住用户手动拖拽调整过的弹窗尺寸，下次打开用同样的尺寸。
+ * onBoundsChanged 不是所有 Chromium 版本/测试环境都有，可选链保护，
+ * 取不到就跳过记忆，不影响弹窗本身的开关。
+ */
+chrome.windows?.onBoundsChanged?.addListener?.((win) => {
+  void chrome.storage.session.get(POPUP_WINDOW_ID_KEY).then((stored) => {
+    if (stored?.[POPUP_WINDOW_ID_KEY] === win.id) void rememberPopupWindowSize(win);
+  });
+});
+/** 弹窗被用户关掉后清掉记的窗口 id，下次打开走新建而不是聚焦一个已经不存在的窗口。 */
+chrome.windows?.onRemoved?.addListener?.((windowId) => {
+  void chrome.storage.session.get(POPUP_WINDOW_ID_KEY).then((stored) => {
+    if (stored?.[POPUP_WINDOW_ID_KEY] === windowId) void chrome.storage.session.set({ [POPUP_WINDOW_ID_KEY]: null }).catch(() => undefined);
+  });
+});
 
 async function pair(message, sender) {
   await trace('PAIR_MESSAGE_RECEIVED');

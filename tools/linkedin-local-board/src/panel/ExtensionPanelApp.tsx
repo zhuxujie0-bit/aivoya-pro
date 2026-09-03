@@ -165,9 +165,11 @@ export function ExtensionPanelApp({
     canPause: collectorState.status === 'RUNNING',
     canResume: collectorState.status === 'PAUSED',
     canStop: collectorState.status === 'RUNNING' || collectorState.status === 'PAUSED',
-    onStart: (targetCount: number) => {
-      setRoundSearchLabel(captureRoundSearchLabel())
-      return client.start(targetCount).then(apply)
+    onStart: (targetCount: number, keyword: string) => {
+      const trimmed = keyword.trim()
+      // 填了关键词就是本轮真正要用的搜索条件；此时页面还没跳转，读当前 URL 只会拿到上一轮的旧结果。
+      setRoundSearchLabel(trimmed ? `关键词「${trimmed}」（自动搜索）` : captureRoundSearchLabel())
+      return client.start(targetCount, trimmed).then(apply)
     },
     onPause: () => client.pause().then(apply),
     onResume: () => client.resume().then(apply),

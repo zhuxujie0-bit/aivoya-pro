@@ -35,7 +35,11 @@ export interface LiveCollectorControls {
   readonly canPause: boolean
   readonly canResume: boolean
   readonly canStop: boolean
-  readonly onStart: (targetCount: number) => void | Promise<unknown>
+  /**
+   * keyword 非空时，service worker 会先把目标 LinkedIn 标签页导航到搜索结果页
+   * 再开始采集；留空则维持原有行为——采集用户已经在页面上搜好的结果。
+   */
+  readonly onStart: (targetCount: number, keyword: string) => void | Promise<unknown>
   readonly onPause: () => void | Promise<unknown>
   readonly onResume: () => void | Promise<unknown>
   readonly onStop: () => void | Promise<unknown>
@@ -154,7 +158,7 @@ export function CollectorPanel({
     if (!controls.start) return
     if (liveControls) {
       setPending(true)
-      try { await liveControls.onStart(Number(targetCount)) } finally { setPending(false) }
+      try { await liveControls.onStart(Number(targetCount), keyword.trim()) } finally { setPending(false) }
       return
     }
     if (!controller) return
@@ -200,7 +204,8 @@ export function CollectorPanel({
           <label className="collection-field">职位<input aria-label="职位" value={title} onChange={(event) => setTitle(event.target.value)} /></label>
           <label className="collection-field">地区<input aria-label="地区" value={location} onChange={(event) => setLocation(event.target.value)} /></label>
         </div>}
-        {isLive && <p className="readonly-note">采集条件用的是你已经在右侧页面搜过的结果，这里不用重复填关键词、职位或地区。</p>}
+        {isLive && <label className="collection-field">关键词（可选）<input aria-label="关键词" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="留空则采集当前页面已经搜好的结果" /></label>}
+        {isLive && <p className="readonly-note">填了关键词，点开始会自动帮你跳转到领英搜索结果页再采集；留空则维持现状，采集你已经在右侧页面搜过的结果。职位、地区暂不支持，可以写进关键词里。</p>}
         <label className="collection-field">目标数量<select aria-label="目标数量" value={targetCount} onChange={(event) => setTargetCount(event.target.value)}>{(isLive ? LIVE_TARGET_OPTIONS : DESKTOP_TARGET_OPTIONS).map((value) => <option key={value} value={value}>{value} 位</option>)}</select></label>
         {!isLive && <label className="collection-field">动态读取上限<select aria-label="动态读取上限" value={activityLimit} onChange={(event) => setActivityLimit(event.target.value)}><option value="0">0 条</option><option value="3">3 条</option><option value="5">5 条</option></select></label>}
         {/* 扩展载体按铭哥指令全量采集（「能获取的信息全部获取」），不提供选择性开关——

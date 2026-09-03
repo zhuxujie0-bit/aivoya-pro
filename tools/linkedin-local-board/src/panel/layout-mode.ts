@@ -1,5 +1,5 @@
 /**
- * 面板布局方案的存取。三条路线并存、可切换，供铭哥逐项判断：
+ * 面板布局方案的存取。四条路线并存、可切换，供铭哥逐项判断：
  *
  * - SIDE_PANEL：浏览器原生侧边栏（chrome.sidePanel）。不注入内容脚本面板，
  *   由 edge-extension/sidepanel.html 承载 UI；LinkedIn 页面视口被浏览器真正收窄。
@@ -7,12 +7,15 @@
  *   LinkedIn 保持完整（但被压在下面的）原始布局。
  * - FORCE_CSS：内容脚本注入面板并推挤页面（margin-left），同时用一个尽力而为的
  *   MutationObserver 扫描并修正卡死在视口宽度的元素。已知脆弱，仅作为末选对照。
+ * - POPUP：面板开成独立弹窗窗口（chrome.windows.create），完全不注入 LinkedIn 页面，
+ *   可拖动、可缩放、不遮挡页面任何部分——这是铭哥反馈「侧边栏遮挡」后要的形态。
+ *   窗口的打开/聚焦/记忆尺寸由 service-worker.js 负责，见其中的 openOrFocusPopupWindow。
  *
  * 存 chrome.storage.local，跨标签页/跨会话保持一致；不在扩展环境时（单测）
  * 内存兜底，不抛错。
  */
 
-export type LayoutMode = 'SIDE_PANEL' | 'OVERLAY' | 'FORCE_CSS'
+export type LayoutMode = 'SIDE_PANEL' | 'OVERLAY' | 'FORCE_CSS' | 'POPUP'
 
 export const LAYOUT_MODE_STORAGE_KEY = 'aivoyaLayoutMode'
 export const DEFAULT_LAYOUT_MODE: LayoutMode = 'OVERLAY'
@@ -21,9 +24,10 @@ export const LAYOUT_MODE_LABELS: Record<LayoutMode, string> = {
   SIDE_PANEL: '方向一 · 浏览器原生侧边栏',
   OVERLAY: '方向二 · 悬浮层（不推页面）',
   FORCE_CSS: '方向三 · 推页面 + 强改 CSS（脆弱）',
+  POPUP: '方向四 · 独立弹窗（可拖动缩放，不遮挡）',
 }
 
-const VALID_MODES: readonly LayoutMode[] = ['SIDE_PANEL', 'OVERLAY', 'FORCE_CSS']
+const VALID_MODES: readonly LayoutMode[] = ['SIDE_PANEL', 'OVERLAY', 'FORCE_CSS', 'POPUP']
 
 function isLayoutMode(value: unknown): value is LayoutMode {
   return typeof value === 'string' && (VALID_MODES as readonly string[]).includes(value)

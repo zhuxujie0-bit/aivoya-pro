@@ -16,9 +16,21 @@ function createChromeStub({ steps = {}, tabId = 7 } = {}) {
     set: async (entries) => { for (const [key, value] of Object.entries(entries)) map.set(key, structuredClone(value)); },
   });
   const listeners = [];
+  const storageChangeListeners = [];
+  const actionListeners = [];
+  const windowListeners = { onRemoved: [], onBoundsChanged: [] };
+  const windowsMap = new Map();
+  let nextWindowId = 100;
   const chrome = {
-    runtime: { onMessage: { addListener: (fn) => listeners.push(fn) } },
-    storage: { local: area(local), session: area(session) },
+    runtime: {
+      onMessage: { addListener: (fn) => listeners.push(fn) },
+      getURL: (path) => `chrome-extension://ext-id/${path}`,
+    },
+    storage: {
+      local: area(local),
+      session: area(session),
+      onChanged: { addListener: (fn) => storageChangeListeners.push(fn) },
+    },
     tabs: {
       onUpdated: { addListener() {} },
       onActivated: { addListener() {} },
@@ -35,8 +47,21 @@ function createChromeStub({ steps = {}, tabId = 7 } = {}) {
       },
     },
     scripting: { executeScript: async ({ files }) => { injections.push(files); } },
+    action: { onClicked: { addListener: (fn) => actionListeners.push(fn) } },
+    windows: {
+      create: async ({ url, type, width, height }) => {
+        const win = { id: nextWindowId, url, type, width, height, focused: true };
+        nextWindowId += 1;
+        windowsMap.set(win.id, win);
+        return win;
+      },
+      get: async (id) => (windowsMap.has(id) ? windowsMap.get(id) : Promise.reject(new Error('no such window'))),
+      update: async (id, patch) => { const win = windowsMap.get(id); if (win) Object.assign(win, patch); return win; },
+      onRemoved: { addListener: (fn) => windowListeners.onRemoved.push(fn) },
+      onBoundsChanged: { addListener: (fn) => windowListeners.onBoundsChanged.push(fn) },
+    },
   };
-  return { chrome, local, session, sent, listeners, injections };
+  return { chrome, local, session, sent, listeners, injections, storageChangeListeners, actionListeners, windowListeners, windowsMap };
 }
 
 async function loadScheduler(stub) {
@@ -442,4 +467,224 @@ test('调度器只编排契约内的六个 step，不发明新动作', async () 
   // 导航型 step 的落点必须由 DETECT_PAGE 判定，不能信 OPEN_PROFILE 的返回值。
   assert.match(source, /navigateStep\(tabId, 'OPEN_PROFILE'/u);
   assert.match(source, /navigateStep\(tabId, 'GO_BACK'/u);
+});
+
+/* ------------------------------------------------------------------ *
+ * 任务一：独立弹窗窗口的 tabId 接线（弹窗没有 sender.tab）
+ * ------------------------------------------------------------------ */
+
+test('从弹窗发起 AIVOYA_TASK_START 时没有 sender.tab，按多个 LinkedIn 标签页里最近活跃的那个下发任务', async () => {
+  const stub = createChromeStub({
+    steps: { DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: true }), READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/a/', fullName: 'A' }) },
+  });
+  stub.chrome.tabs.query = async () => [
+    { id: 11, active: false, url: 'https://www.linkedin.com/in/x/', lastAccessed: 1000 },
+    { id: 22, active: false, url: 'https://www.linkedin.com/in/y/', lastAccessed: 5000 },
+    { id: 33, active: false, url: 'https://www.linkedin.com/in/z/', lastAccessed: 2000 },
+  ];
+  const scheduler = await loadScheduler(stub);
+
+  // 弹窗页面不是内容脚本，sender 里没有 tab——第二个参数用 {} 模拟这个场景。
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, {});
+
+  const task = await scheduler.readTask();
+  assert.equal(task.tabId, 22, '都不是当前激活标签时，取 lastAccessed 最大的那个');
+});
+
+test('弹窗发起时若某个 LinkedIn 标签页正处于激活状态，优先用它而不是比较 lastAccessed', async () => {
+  const stub = createChromeStub({
+    steps: { DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: true }), READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/a/', fullName: 'A' }) },
+  });
+  stub.chrome.tabs.query = async () => [
+    { id: 11, active: false, url: 'https://www.linkedin.com/in/x/', lastAccessed: 9000 },
+    { id: 22, active: true, url: 'https://www.linkedin.com/in/y/', lastAccessed: 100 },
+  ];
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, {});
+
+  const task = await scheduler.readTask();
+  assert.equal(task.tabId, 22);
+});
+
+test('弹窗发起时一个 LinkedIn 标签页都找不到，任务如实标记为 STOPPED', async () => {
+  const stub = createChromeStub({ steps: {} });
+  stub.chrome.tabs.query = async () => [];
+  const scheduler = await loadScheduler(stub);
+
+  const state = await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, {});
+  assert.equal(state.status, 'STOPPED');
+  assert.equal(stub.sent.length, 0);
+});
+
+/* ------------------------------------------------------------------ *
+ * 任务二：自动搜索
+ * ------------------------------------------------------------------ */
+
+test('sanitizeKeyword 去控制字符、掐长度上限，空白视为未填写', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+
+  assert.equal(scheduler.sanitizeKeyword('  质量经理  '), '质量经理');
+  assert.equal(scheduler.sanitizeKeyword('   '), null);
+  assert.equal(scheduler.sanitizeKeyword(''), null);
+  assert.equal(scheduler.sanitizeKeyword(null), null);
+  assert.equal(scheduler.sanitizeKeyword(42), null);
+  assert.equal(scheduler.sanitizeKeyword(`a${String.fromCharCode(0)}b${String.fromCharCode(31)}c${String.fromCharCode(127)}d`), 'abcd');
+  assert.equal(scheduler.sanitizeKeyword('x'.repeat(200)).length, scheduler.MAX_KEYWORD_LENGTH);
+});
+
+test('buildSearchUrl 只拼人物搜索结果页前缀，关键词按 URL 编码进 keywords 参数', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+
+  const url = scheduler.buildSearchUrl('工业自动化');
+  assert.equal(url, `${scheduler.SEARCH_URL_PREFIX}?keywords=${encodeURIComponent('工业自动化')}`);
+  assert.ok(url.startsWith('https://www.linkedin.com/search/results/people/'));
+  assert.equal(scheduler.buildSearchUrl(''), null);
+  assert.equal(scheduler.buildSearchUrl(null), null);
+  // 即便传入形似 URL 或资料页地址的字符串，也只会被当作关键词编码进查询参数，
+  // 不会被当成导航目标——真正决定去哪的只有写死的 SEARCH_URL_PREFIX。
+  const withUrlLikeKeyword = scheduler.buildSearchUrl('https://www.linkedin.com/in/someone/');
+  assert.equal(withUrlLikeKeyword, `${scheduler.SEARCH_URL_PREFIX}?keywords=${encodeURIComponent('https://www.linkedin.com/in/someone/')}`);
+});
+
+test('AIVOYA_TASK_START 带关键词时，先把目标标签页导航到搜索结果页再进入既有采集循环', async () => {
+  const cards = [{ profileUrl: 'https://www.linkedin.com/in/one/', fullName: '一号' }];
+  const steps = listPageSteps(cards);
+  const stub = createChromeStub(steps);
+  const updateCalls = [];
+  stub.chrome.tabs.update = async (id, patch) => { updateCalls.push({ id, patch }); };
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1, keyword: '  质量经理  ' } }, { tab: { id: 7 } });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  assert.equal(updateCalls.length, 1);
+  assert.equal(updateCalls[0].id, 7);
+  assert.equal(updateCalls[0].patch.url, `${scheduler.SEARCH_URL_PREFIX}?keywords=${encodeURIComponent('质量经理')}`);
+
+  const state = await scheduler.projectState();
+  assert.equal(state.status, 'COMPLETED');
+  assert.equal(state.counts.completed, 1);
+  assert.ok(state.log.some((entry) => entry.note?.includes('先自动搜索「质量经理」')));
+});
+
+test('AIVOYA_TASK_START 不带关键词时维持原行为：不导航，直接采集当前页面', async () => {
+  const stub = createChromeStub({
+    steps: { DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: true }), READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/a/', fullName: 'A' }) },
+  });
+  const updateCalls = [];
+  stub.chrome.tabs.update = async (id, patch) => { updateCalls.push({ id, patch }); };
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, { tab: { id: 7 } });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  assert.equal(updateCalls.length, 0, '没填关键词不应该发生任何标签页导航');
+  const state = await scheduler.projectState();
+  assert.equal(state.status, 'COMPLETED');
+});
+
+/* ------------------------------------------------------------------ *
+ * 任务一：独立弹窗窗口的开关与生命周期
+ * ------------------------------------------------------------------ */
+
+test('打开/聚焦弹窗：已经开着的就聚焦，不叠出第二个', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+
+  const first = await scheduler.openOrFocusPopupWindow();
+  assert.equal(typeof first, 'number');
+  assert.equal(stub.windowsMap.get(first).url, 'chrome-extension://ext-id/sidepanel.html');
+  assert.equal(stub.windowsMap.get(first).type, 'popup');
+  assert.equal(stub.windowsMap.get(first).width, scheduler.DEFAULT_POPUP_WIDTH);
+  assert.equal(stub.windowsMap.get(first).height, scheduler.DEFAULT_POPUP_HEIGHT);
+
+  const second = await scheduler.openOrFocusPopupWindow();
+  assert.equal(second, first, '已经开着的弹窗要被聚焦，不能叠出第二个');
+  assert.equal(stub.windowsMap.size, 1);
+});
+
+test('弹窗尺寸被记住后，下次打开沿用同样的尺寸', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.rememberPopupWindowSize({ id: 999, width: 600, height: 1000 });
+  assert.deepEqual(structuredClone(await scheduler.readPopupWindowSize()), { width: 600, height: 1000 });
+
+  const opened = await scheduler.openOrFocusPopupWindow();
+  assert.equal(stub.windowsMap.get(opened).width, 600);
+  assert.equal(stub.windowsMap.get(opened).height, 1000);
+});
+
+test('弹窗被关闭后清掉记的窗口 id，下次打开会新建而不是聚焦一个不存在的窗口', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+
+  const first = await scheduler.openOrFocusPopupWindow();
+  assert.equal(stub.windowListeners.onRemoved.length, 1);
+  stub.windowsMap.delete(first);
+  stub.windowListeners.onRemoved[0](first);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const second = await scheduler.openOrFocusPopupWindow();
+  assert.notEqual(second, first);
+});
+
+test('拖拽调整弹窗尺寸后 onBoundsChanged 记住新尺寸', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+
+  const id = await scheduler.openOrFocusPopupWindow();
+  assert.equal(stub.windowListeners.onBoundsChanged.length, 1);
+  stub.windowListeners.onBoundsChanged[0]({ id, width: 500, height: 800 });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.deepEqual(structuredClone(await scheduler.readPopupWindowSize()), { width: 500, height: 800 });
+});
+
+test('syncActionBehavior：POPUP 模式关掉原生侧边栏的点击行为，其余模式维持既有开关', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const calls = [];
+  const scheduler = await loadScheduler(stub);
+  stub.chrome.sidePanel = { setPanelBehavior: async (opts) => { calls.push(structuredClone(opts)); } };
+
+  await scheduler.syncActionBehavior('POPUP');
+  await scheduler.syncActionBehavior('OVERLAY');
+  await scheduler.syncActionBehavior('SIDE_PANEL');
+  await scheduler.syncActionBehavior(undefined);
+
+  assert.deepEqual(calls, [
+    { openPanelOnActionClick: false },
+    { openPanelOnActionClick: true },
+    { openPanelOnActionClick: true },
+    { openPanelOnActionClick: true },
+  ]);
+});
+
+test('点击扩展工具栏图标时打开/聚焦弹窗', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+  assert.equal(stub.actionListeners.length, 1);
+  void scheduler;
+
+  await stub.actionListeners[0]();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(stub.windowsMap.size, 1);
+});
+
+test('布局方案切到 POPUP 时自动开一次弹窗，切到其它方案不触发', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+  assert.equal(stub.storageChangeListeners.length, 1);
+
+  stub.storageChangeListeners[0]({ [scheduler.LAYOUT_MODE_KEY]: { newValue: 'OVERLAY' } }, 'local');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(stub.windowsMap.size, 0, 'OVERLAY 不该自动开弹窗');
+
+  stub.storageChangeListeners[0]({ [scheduler.LAYOUT_MODE_KEY]: { newValue: 'POPUP' } }, 'local');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(stub.windowsMap.size, 1, '切到 POPUP 要自动开一次');
 });

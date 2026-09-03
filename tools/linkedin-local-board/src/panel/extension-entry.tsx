@@ -17,15 +17,18 @@ declare global {
  * 只做界面注入与状态读取。不点击页面、不提交表单、不触发登录，
  * 也不读取 Cookie、密码或浏览器存储（除了自己的布局方案设置）。
  *
- * 三条布局路线由 chrome.storage.local 里的一个开关决定（见 layout-mode.ts）：
+ * 四条布局路线由 chrome.storage.local 里的一个开关决定（见 layout-mode.ts）：
  * - SIDE_PANEL：交给浏览器原生侧边栏（sidepanel.html），这里完全不注入面板，
  *   避免和原生侧边栏出现两份重复 UI。
  * - OVERLAY：面板浮在页面之上，不推挤 LinkedIn 的布局。
  * - FORCE_CSS：面板推挤页面（margin-left），并额外跑一遍强改扫描。
+ * - POPUP：交给独立弹窗窗口（同样是 sidepanel.html，由 service worker 用
+ *   chrome.windows.create 打开），这里同样完全不注入面板，避免页面上叠出
+ *   一份和弹窗重复的 UI。
  */
 export async function bootPanel(): Promise<{ readonly panel: PanelHost; readonly root: Root; readonly dispose: () => void } | null> {
   const mode = await readLayoutMode()
-  if (mode === 'SIDE_PANEL') return null
+  if (mode === 'SIDE_PANEL' || mode === 'POPUP') return null
 
   const panel = attachPanelHost({ width: PANEL_WIDTH, mode: mode === 'OVERLAY' ? 'OVERLAY' : 'PUSH' })
   const root = createRoot(panel.mountPoint)

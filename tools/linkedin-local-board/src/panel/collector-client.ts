@@ -116,7 +116,12 @@ export function normalizeCollectorState(value: unknown): CollectorState {
 
 export interface CollectorClient {
   getState(): Promise<CollectorState>
-  start(targetCount: number): Promise<CollectorState>
+  /**
+   * keyword 非空时，service worker 会先把目标 LinkedIn 标签页导航到搜索结果页
+   * 再开始采集（见 service-worker.js 的 AIVOYA_TASK_START 处理）；留空则不带
+   * 这个字段，维持「采集当前页面」的原有行为。
+   */
+  start(targetCount: number, keyword?: string): Promise<CollectorState>
   pause(): Promise<CollectorState>
   resume(): Promise<CollectorState>
   stop(): Promise<CollectorState>
@@ -128,7 +133,7 @@ export function createCollectorClient(transport: CollectorTransport): CollectorC
   }
   return {
     getState: () => call({ type: 'AIVOYA_GET_STATE' }),
-    start: (targetCount) => call({ type: 'AIVOYA_TASK_START', input: { targetCount } }),
+    start: (targetCount, keyword) => call({ type: 'AIVOYA_TASK_START', input: { targetCount, ...(keyword ? { keyword } : {}) } }),
     pause: () => call({ type: 'AIVOYA_TASK_PAUSE' }),
     resume: () => call({ type: 'AIVOYA_TASK_RESUME' }),
     stop: () => call({ type: 'AIVOYA_TASK_STOP' }),
