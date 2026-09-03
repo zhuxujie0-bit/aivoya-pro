@@ -9,12 +9,8 @@ const SCOPE_OPTIONS = [
   ['SKILLS', '技能'], ['CONTACTS', '联系方式'], ['ACTIVITIES', '近期动态'], ['COMPANY_OVERVIEW', '公司概览'],
 ] as const
 
-/**
- * 浏览器扩展载体目前真正会解析出数据的采集内容。
- * 其余六项由另一路 agent 在 collector-content.js 里实现字段解析，
- * 解析落地后把对应 key 加进这个数组即可开放勾选，不用改这里的其它逻辑。
- */
-const LIVE_IMPLEMENTED_SCOPES: readonly string[] = ['PERSON_BASIC', 'EXPERIENCE']
+// 扩展载体已改为全量采集（collector-content.js 的 READ_PROFILE 读取页面全部可见模块），
+// 不再按 scope 选择性解析，因此没有"已实现清单"这个概念；SCOPE_OPTIONS 仅桌面端使用。
 
 /** 浏览器扩展扩展单次任务的真实上限，与 service-worker.js 的 MAX_TASK_TARGET 对应。 */
 const LIVE_TARGET_OPTIONS = ['5', '10'] as const
@@ -207,18 +203,20 @@ export function CollectorPanel({
         {isLive && <p className="readonly-note">采集条件用的是你已经在右侧页面搜过的结果，这里不用重复填关键词、职位或地区。</p>}
         <label className="collection-field">目标数量<select aria-label="目标数量" value={targetCount} onChange={(event) => setTargetCount(event.target.value)}>{(isLive ? LIVE_TARGET_OPTIONS : DESKTOP_TARGET_OPTIONS).map((value) => <option key={value} value={value}>{value} 位</option>)}</select></label>
         {!isLive && <label className="collection-field">动态读取上限<select aria-label="动态读取上限" value={activityLimit} onChange={(event) => setActivityLimit(event.target.value)}><option value="0">0 条</option><option value="3">3 条</option><option value="5">5 条</option></select></label>}
-        <fieldset className="scope-fieldset"><legend>采集内容</legend>{SCOPE_OPTIONS.map(([value, label]) => {
-          const disabled = isLive && !LIVE_IMPLEMENTED_SCOPES.includes(value)
-          return <label key={value} className={disabled ? 'scope-option-disabled' : undefined}>
+        {/* 扩展载体按铭哥指令全量采集（「能获取的信息全部获取」），不提供选择性开关——
+            提供勾不生效的开关比不提供更糟。桌面端仍保留原勾选。 */}
+        {isLive
+          ? <fieldset className="scope-fieldset"><legend>采集内容</legend>
+            <p className="scope-full-note">全量采集：基础资料、经历、简介、教育、技能、联系方式（仅页面明确展示的）、近期动态、关注者数、头像，以及页面上出现的其余全部公开模块。读不到的字段如实留空，不猜测。</p>
+          </fieldset>
+          : <fieldset className="scope-fieldset"><legend>采集内容</legend>{SCOPE_OPTIONS.map(([value, label]) => <label key={value}>
             <input
               type="checkbox"
-              checked={disabled ? false : scope.includes(value)}
-              disabled={disabled}
+              checked={scope.includes(value)}
               onChange={(event) => setScope((current) => event.target.checked ? [...current, value] : current.filter((item) => item !== value))}
             />
-            {label}{disabled && <span className="scope-option-badge">即将支持</span>}
-          </label>
-        })}</fieldset>
+            {label}
+          </label>)}</fieldset>}
         <button className="start-collection-button" type="submit" disabled={!controls.start || pending}>开始采集</button>
         {!controlled && !liveControls && <p className="readonly-note">{readonlyNote}</p>}
       </form>

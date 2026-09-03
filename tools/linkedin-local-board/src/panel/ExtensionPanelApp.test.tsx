@@ -260,19 +260,14 @@ describe('扩展面板载体', () => {
     expect(screen.getByRole('option', { name: '10 位' })).toBeTruthy()
   })
 
-  it('接入调度器后只有基础资料/经历可勾选，其余六项禁用并标注即将支持', () => {
+  it('接入调度器后不提供选择性勾选，如实说明全量采集且不猜测', () => {
     render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector()} />)
 
-    const basicInput = screen.getByText('基础资料').closest('label')?.querySelector('input')
-    const experienceInput = screen.getByText('经历').closest('label')?.querySelector('input')
-    expect(basicInput?.disabled).toBe(false)
-    expect(experienceInput?.disabled).toBe(false)
-
-    for (const label of ['简介', '教育', '技能', '联系方式', '近期动态', '公司概览']) {
-      const input = screen.getByText(label).closest('label')?.querySelector('input')
-      expect(input?.disabled).toBe(true)
-    }
-    expect(screen.getAllByText('即将支持')).toHaveLength(6)
+    // 全量采集指令下，勾不生效的开关比不提供更糟：不渲染任何采集内容复选框。
+    expect(document.querySelectorAll('.scope-fieldset input[type="checkbox"]')).toHaveLength(0)
+    expect(screen.getByText(/全量采集/u)).toBeTruthy()
+    expect(screen.getByText(/读不到的字段如实留空，不猜测/u)).toBeTruthy()
+    expect(screen.queryByText('即将支持')).toBeNull()
   })
 
   it('接入调度器后不再展示搜索条件文本输入，改为说明搜索条件来自当前页面', () => {

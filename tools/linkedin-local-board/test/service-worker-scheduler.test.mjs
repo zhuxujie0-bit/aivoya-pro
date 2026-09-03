@@ -384,10 +384,46 @@ test('存储里只有公开资料字段，没有凭据、Cookie 或 token', asyn
 
   const dump = JSON.stringify([...stub.local.entries()]);
   assert.doesNotMatch(dump, /never-store|li_at|sessionToken|password/u);
+  // 白名单守卫：扩展层新增可存字段时必须同步这里，防止未知键静默进库。
   assert.deepEqual(
     Object.keys((await scheduler.readRecords())[0]).sort(),
-    ['collectedAt', 'currentCompany', 'currentTitle', 'evidence', 'fullName', 'headline', 'location', 'presentConfirmed', 'profileUrl'],
+    [
+      'aboutText', 'activity', 'avatar', 'collectedAt', 'connections',
+      'currentCompany', 'currentTitle', 'education', 'email', 'evidence',
+      'experience', 'followers', 'fullName', 'headline', 'location',
+      'openToWorkVisible', 'phone', 'presentConfirmed', 'profileUrl',
+      'sections', 'skills', 'topSkills', 'verifiedBadge', 'website',
+    ],
   );
+});
+
+test('富字段有界入库：avatar 只收 licdn，列表被截断，长文本被裁剪', async () => {
+  const stub = createChromeStub({
+    steps: {
+      DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: true }),
+      READ_PROFILE: ok({
+        profileUrl: 'https://www.linkedin.com/in/a/', fullName: 'A',
+        avatar: 'https://evil.example/x.jpg',
+        followers: 1842, connections: '500+',
+        aboutText: 'x'.repeat(2000),
+        skills: Array.from({ length: 60 }, (_, i) => `skill-${i}`),
+        sections: [{ heading: 'Licenses & certifications', lines: ['PMP', 'CIPS'], truncated: false }],
+        website: 'https://example.com', email: null, phone: null,
+      }),
+    },
+  });
+  const scheduler = await loadScheduler(stub);
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, { tab: { id: 7 } });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  const record = (await scheduler.readRecords())[0];
+  assert.equal(record.avatar, null, '非 licdn 域名的头像地址必须被丢弃');
+  assert.equal(record.followers, 1842);
+  assert.equal(record.aboutText.length, 600, '长文本按上限裁剪');
+  assert.equal(record.skills.length, 20, '列表按上限截断');
+  assert.equal(record.sections[0].heading, 'Licenses & certifications');
+  assert.deepEqual(record.sections[0].lines, ['PMP', 'CIPS']);
+  assert.equal(record.email, null, '页面未展示的联系方式保持 null，不臆造');
 });
 
 test('调度器只编排契约内的六个 step，不发明新动作', async () => {

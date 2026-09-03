@@ -129,12 +129,28 @@ async function readRecords() {
 }
 
 /** 只保留公开资料字段。凭据、Cookie、token 一律不进存储。 */
+/* ---- 富字段的有界清洗：铭哥要求「能获取的全部获取」，白名单随执行层扩展 ---- */
+const MAX_EVIDENCE = 24;
+const MAX_LIST_ENTRIES = 20;
+const MAX_SECTIONS = 24;
+const MAX_SECTION_LINES = 30;
+const MAX_LINE_CHARS = 400;
+
+function boundedLine(value, max = MAX_LINE_CHARS) { const t = text(value); return t ? t.slice(0, max) : null; }
+function boundedList(value, map) { return (Array.isArray(value) ? value : []).slice(0, MAX_LIST_ENTRIES).map(map).filter(Boolean); }
+
+function licdnUrl(value) {
+  const raw = text(value);
+  if (!raw) return null;
+  try { const u = new URL(raw); return u.protocol === 'https:' && /(^|\.)licdn\.(com|cn)$/u.test(u.hostname) ? u.href : null; } catch { return null; }
+}
+
 function sanitizeRecord(data) {
   const profileUrl = canonicalProfile(data?.profileUrl) ?? text(data?.profileUrl);
   if (!profileUrl) return null;
   const evidence = (Array.isArray(data?.evidence) ? data.evidence : [])
-    .slice(0, 6)
-    .map((item) => ({ field: text(item?.field), excerpt: text(item?.excerpt)?.slice(0, 200) ?? null }))
+    .slice(0, MAX_EVIDENCE)
+    .map((item) => ({ field: text(item?.field), excerpt: boundedLine(item?.excerpt, 200) }))
     .filter((item) => item.field);
   return {
     profileUrl,
@@ -145,6 +161,38 @@ function sanitizeRecord(data) {
     location: text(data?.location),
     presentConfirmed: data?.presentConfirmed === true,
     evidence,
+    /* 顶部卡与徽标 */
+    avatar: licdnUrl(data?.avatar),
+    followers: typeof data?.followers === 'number' && Number.isFinite(data.followers) ? data.followers : null,
+    connections: boundedLine(data?.connections, 40),
+    verifiedBadge: data?.verifiedBadge === true,
+    openToWorkVisible: data?.openToWorkVisible === true,
+    /* About */
+    aboutText: boundedLine(data?.aboutText, 600),
+    topSkills: boundedList(data?.topSkills, (item) => boundedLine(item, 120)),
+    /* 结构化区块 */
+    experience: boundedList(data?.experience, (item) => item && typeof item === 'object' ? {
+      title: boundedLine(item.title, 200), company: boundedLine(item.company, 200),
+      dateLine: boundedLine(item.dateLine, 120), present: item.present === true,
+    } : null),
+    education: boundedList(data?.education, (item) => item && typeof item === 'object' ? {
+      school: boundedLine(item.school, 200), degree: boundedLine(item.degree, 200), dateLine: boundedLine(item.dateLine, 120),
+    } : null),
+    skills: boundedList(data?.skills, (item) => boundedLine(item, 120)),
+    activity: boundedList(data?.activity, (item) => item && typeof item === 'object' ? {
+      body: boundedLine(item.body, 300), time: boundedLine(item.time, 40),
+      interactionCounts: boundedList(item.interactionCounts, (line) => boundedLine(line, 60)),
+    } : null),
+    /* 联系方式：页面明确展示才有值；null 表示未显示，不代表没有 */
+    website: boundedLine(data?.website, 300),
+    email: boundedLine(data?.email, 200),
+    phone: boundedLine(data?.phone, 60),
+    /* 全模块兜底：页面上出现什么模块就收什么，不预设清单 */
+    sections: (Array.isArray(data?.sections) ? data.sections : []).slice(0, MAX_SECTIONS).map((item) => item && typeof item === 'object' ? {
+      heading: boundedLine(item.heading, 120),
+      lines: (Array.isArray(item.lines) ? item.lines : []).slice(0, MAX_SECTION_LINES).map((line) => boundedLine(line)).filter(Boolean),
+      truncated: item.truncated === true,
+    } : null).filter((item) => item && item.heading),
     collectedAt: new Date().toISOString(),
   };
 }
