@@ -889,6 +889,9 @@
       const data = readProfile(document, href());
       const merged = {
         ...data,
+        // 身份锁定在进入时的规范主页：Contact info 浮层会把 href 变成
+        // /in/<id>/overlay/contact-info/，用浮层后的 href 会让去重失效（实机踩过）。
+        profileUrl: targetProfileUrl ?? data.profileUrl,
         website: contact.website,
         email: contact.email,
         phone: contact.phone,

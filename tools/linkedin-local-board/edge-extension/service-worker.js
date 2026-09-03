@@ -146,7 +146,9 @@ function licdnUrl(value) {
 }
 
 function sanitizeRecord(data) {
-  const profileUrl = canonicalProfile(data?.profileUrl) ?? text(data?.profileUrl);
+  // 只收规范主页 URL。宽容回退曾让 /overlay/contact-info/ 尾巴混进主键，
+  // 去重失效、同一个人被追加成两条（实机踩过）。
+  const profileUrl = canonicalProfile(data?.profileUrl);
   if (!profileUrl) return null;
   const evidence = (Array.isArray(data?.evidence) ? data.evidence : [])
     .slice(0, MAX_EVIDENCE)
