@@ -219,3 +219,34 @@ Sol×2（弹窗域四件、数字人链路）+ Luna×2（缩略图/埋点、工�
 - 13 项已由 13 个 Luna 只读诊断（`/tmp/aivoya-p01…p13-*.log`），Sol 汇总中 → `project_context/11-winston-feedback-diagnosis-20260903.md`。
 - 已确认的共性（5 份已读）：Unibox 的 `customerId` 实为 conversationId、`live-data.ts` 丢 `leadId`/`translated`；Web legacy runtime（`apps/web/src/server`）与 canonical `apps/api` 双轨并存（CSV 导入两套协议，前端谁都没接）；星标/翻译是 demo 残留的本地 state。
 - 额度：Winston 修复 20 个 Codex（已用 1：汇总），主线 8 个（已用 3：#143 安全修复 Sol、预览浏览器实测 Sonnet、线索广场设计 Sol）。
+
+## 2026-09-03 下午：新基线发布 + Winston 第一波（15:30–18:00）
+
+### 发布
+- 整合分支合入坚鹏哥 #141/#142/#144 → PR #104 合入 `main`（`3dcaf30e`）成为**新基线**，生产自动部署成功（10 条迁移、`/health/ready` 全 ok）。此后坚鹏哥从 `main` 拉取；Web 端由铭哥负责。节奏固定：修复 PR → 整合分支 → `main` → 自动部署。
+- PR smoke CI 长期红的根因是两份 OFL 字体许可证原文的尾随空格，`.gitattributes` 豁免后全绿。
+- 线上验收：真实 API 链路上传 PDF 25 MB + JPG → 解析 SUCCEEDED（55s / 23s）；铭哥手动生成产品图并在内容资产页看到卡片与预览；测试产品已归档。
+- 生产开通体验租户 `trial-c01…c10`（默认密码见 10 号文档），`trial-c01` 登录实测通过。
+- 生产 `.env` 经 SSH 补入数字人 9 键 + `FACTORY_TOUR_FRAME_PROVIDER`（备份 `.env.bak-dh-20260903112841`），worker 重启后 active；UI 入口仍隐藏。FAL/Aivo 公钥属 Aivo 侧，未推（知识库 `AIVOYA-STATUS-20260903-PROD-ENV-HIDDEN-FEATURES-001`）。
+- 本地 `.env`：AIVO/S3 六键收进一个"工厂巡礼本地 e2e"注释块，`AIVO_MEDIA_PROVIDER=mock`。
+
+### 主线 A 关闭情况
+| 项 | 状态 |
+|---|---|
+| M5/M6/M7 预览与点击 | 关闭（#143） |
+| M7b 封面自适应（宽度优先 cover，竖版 contain + 模糊底） | 关闭（#149）。注意数字人样片本身是 16:9 烧白边，根治在生成侧 |
+| `.env` 整合 | 关闭 |
+| 工厂巡礼 e2e / UI | 未关闭（Aivo 侧 `d0e3dfd` 未部署；铭哥倾向删分支留 bundle） |
+
+### Winston 修复线
+| 包 | PR | 状态 |
+|---|---|---|
+| A 上传闭环 P-01 | #145 | 已合整合分支 |
+| C Unibox 身份 / 360 联动 P-07/08/09 | #146 | 已合 |
+| E 去 Mock 后端（SECURITY DEFINER 只读函数 + 端点） | #147 | 已合；前端替换 Sonnet 进行中 |
+| F 邮箱矩阵 + SSRF/TLS + actor 租户 + 生产 key fail-closed P-13 | #148 | 已合；**Outlook/M365 标不支持**（微软停用 Basic SMTP AUTH） |
+| D 发送/翻译/星标 P-06/10/11 | — | Sol 进行中 |
+| B 导入/网址/ImportYeti/CTA + 线索广场 P-02/03/05/12 | — | 待决策①（建议留 legacy 表加关系表，canonical 收敛另立项） |
+
+### 未关闭清单（同步在知识库 `AIVOYA-STATUS-20260903-DEFERRED-AFTER-RELEASE-001`）
+数字人封面生成侧修复、数字人/工厂巡礼入口开放、工厂巡礼 e2e（含约 $1.2 Fal 费用授权）、`.env.shared` 历史 key 轮换、既有测试/lint 债、线索广场实施、真实 SMTP 六类人工验收（需真实企业邮箱）、测试账号 `admin@szyqai.com` 与 root SSH 密码轮换、无生成图手册卡的占位文案、worker SIGTERM 不优雅退出（重启会打断在跑任务）。

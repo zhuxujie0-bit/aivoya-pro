@@ -118,6 +118,66 @@ describe('AssetCard', () => {
     expect(screen.queryByText('暂无预览图')).toBeNull()
   })
 
+  it('竖版图片封面：naturalWidth/Height 到达后从 cover 切到 contain-blur + 模糊铺底层', () => {
+    const onPreview = vi.fn()
+    const portraitAsset = { ...asset, type: 'image' as const, cover: '/api/v1/content-assets/artifacts/portrait-1/content' }
+    render(
+      <AssetCard
+        asset={portraitAsset}
+        index={0}
+        selected={false}
+        onToggleSelect={() => {}}
+        onPreview={onPreview}
+        onArchive={() => {}}
+      />,
+    )
+
+    const foreground = screen.getByRole('img', { name: portraitAsset.title }) as HTMLImageElement
+    // 元数据到达前维持现有 cover 表现，避免闪烁：此时页面上只有前景这一张 img。
+    expect(document.querySelectorAll('img').length).toBe(1)
+    expect(foreground.className).toContain('object-cover')
+
+    Object.defineProperty(foreground, 'naturalWidth', { value: 1080, configurable: true })
+    Object.defineProperty(foreground, 'naturalHeight', { value: 1920, configurable: true })
+    fireEvent.load(foreground)
+
+    const backdrop = document.querySelector('img[aria-hidden="true"]') as HTMLImageElement
+    expect(backdrop).toBeTruthy()
+    expect(backdrop.className).toContain('blur')
+    expect(backdrop.getAttribute('src')).toBe(portraitAsset.cover)
+    const updatedForeground = screen.getByRole('img', { name: portraitAsset.title })
+    expect(updatedForeground.className).toContain('object-contain')
+  })
+
+  it('竖版数字人视频封面：videoWidth/Height 到达后切到 contain-blur + 模糊铺底视频层', async () => {
+    const getAssetDownload = vi.fn().mockResolvedValue({ url: 'https://signed.test/dh-portrait', expiresAt: '2026-09-03T00:00:00Z' })
+    const dhAsset = { ...asset, id: 'dh-3', type: 'dh' as const, mimeType: 'video/mp4' }
+    render(
+      <AssetCard
+        asset={dhAsset}
+        index={0}
+        selected={false}
+        onToggleSelect={() => {}}
+        onPreview={() => {}}
+        onArchive={() => {}}
+        assetClient={{ getAssetDownload }}
+      />,
+    )
+
+    const foreground = await screen.findByLabelText(`${dhAsset.title} 封面`) as HTMLVideoElement
+    expect(foreground.className).toContain('object-cover')
+
+    Object.defineProperty(foreground, 'videoWidth', { value: 1080, configurable: true })
+    Object.defineProperty(foreground, 'videoHeight', { value: 1920, configurable: true })
+    fireEvent.loadedMetadata(foreground)
+
+    const backdrop = document.querySelector('video[aria-hidden="true"]') as HTMLVideoElement
+    expect(backdrop).toBeTruthy()
+    expect(backdrop.className).toContain('blur')
+    const updatedForeground = await screen.findByLabelText(`${dhAsset.title} 封面`)
+    expect(updatedForeground.className).toContain('object-contain')
+  })
+
   it('已归档资产不请求 mp4 首帧签名 URL，维持占位', () => {
     const getAssetDownload = vi.fn()
     const archivedAsset = {
