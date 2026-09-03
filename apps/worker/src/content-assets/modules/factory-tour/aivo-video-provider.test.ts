@@ -5,7 +5,8 @@ import {
   createAivoStoryboardVideoProvider,
 } from './aivo-video-provider.js'
 
-const token = 'aivo_live_test_secret'
+const token = 'internal-test-service-token'
+const workspaceId = '11111111-1111-4111-8111-111111111111'
 const operationId = 'aivo-operation-1'
 const signal = new AbortController().signal
 const imageUrls = [
@@ -45,7 +46,7 @@ function provider(fetchImpl: typeof fetch, overrides: Record<string, unknown> = 
 }
 
 describe('Aivo storyboard video provider', () => {
-  it('maps FACTORY_TOUR to the Aivo storyboard contract with bearer auth and one stable paid submit', async () => {
+  it('maps FACTORY_TOUR to the Aivo service storyboard contract with workspace auth and one stable submit', async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
       id: operationId,
       operation: 'storyboard',
@@ -55,6 +56,7 @@ describe('Aivo storyboard video provider', () => {
     const subject = provider(fetchImpl as typeof fetch)
 
     const submitted = await subject.submit({
+      workspaceId,
       prompt: 'Create a grounded product factory tour.',
       imageUrls,
       aspectRatio: '16:9',
@@ -73,6 +75,7 @@ describe('Aivo storyboard video provider', () => {
     const headers = new Headers(init?.headers)
     expect(headers.get('authorization')).toBe(`Bearer ${token}`)
     expect(headers.get('idempotency-key')).toBe(`aivoya-ft-${'a'.repeat(64)}`)
+    expect(headers.get('x-aivo-workspace')).toBe(workspaceId)
     expect(JSON.parse(String(init?.body))).toEqual({
       operation: 'storyboard',
       request: {
@@ -95,6 +98,7 @@ describe('Aivo storyboard video provider', () => {
     const subject = provider(fetchImpl as typeof fetch)
 
     await expect(subject.submit({
+      workspaceId,
       prompt: 'Factory tour', imageUrls: invalid, aspectRatio: '16:9', duration: 8,
       model: 'auto', idempotencyKey: 'stable-key', signal,
     })).rejects.toMatchObject({ code, retryable: false })
@@ -106,6 +110,7 @@ describe('Aivo storyboard video provider', () => {
     const subject = provider(fetchImpl as typeof fetch, { serviceToken: undefined, inputHosts: [] })
 
     await expect(subject.submit({
+      workspaceId,
       prompt: 'Factory tour', imageUrls, aspectRatio: '16:9', duration: 8,
       model: 'auto', idempotencyKey: 'stable-key', signal,
     })).rejects.toMatchObject({ code: 'AIVO_FACTORY_TOUR_NOT_CONFIGURED', retryable: false })
@@ -188,6 +193,7 @@ describe('Aivo storyboard video provider', () => {
     const subject = provider(fetchImpl as typeof fetch, { baseUrl: 'http://aivo.example.com' })
 
     await expect(subject.submit({
+      workspaceId,
       prompt: 'Factory tour', imageUrls, aspectRatio: '16:9', duration: 8,
       model: 'auto', idempotencyKey: 'stable-key', signal,
     })).rejects.toMatchObject({ code: 'AIVO_FACTORY_TOUR_NOT_CONFIGURED', retryable: false })
@@ -200,6 +206,7 @@ describe('Aivo storyboard video provider', () => {
     }), { status: 202 }))
 
     await expect(provider(fetchImpl as typeof fetch).submit({
+      workspaceId,
       prompt: 'Factory tour', imageUrls, aspectRatio: '16:9', duration: 8,
       model: 'auto', idempotencyKey: 'stable-key', signal,
     })).rejects.toMatchObject({ code: 'AIVO_FACTORY_TOUR_SUBMIT_FAILED', retryable: false })
@@ -207,11 +214,12 @@ describe('Aivo storyboard video provider', () => {
 
   it('never leaks the bearer token or provider response body through a safe error', async () => {
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
-      code: 'AIVO_API_KEY_INVALID',
+      code: 'AIVO_SERVICE_AUTH_INVALID',
       error: `rejected ${token}`,
     }), { status: 401, headers: { 'content-type': 'application/json' } }))
 
     const error = await provider(fetchImpl as typeof fetch).submit({
+      workspaceId,
       prompt: 'Factory tour', imageUrls, aspectRatio: '16:9', duration: 8,
       model: 'auto', idempotencyKey: 'stable-key', signal,
     }).catch((caught: unknown) => caught)
@@ -220,6 +228,22 @@ describe('Aivo storyboard video provider', () => {
     expect(error).toMatchObject({ code: 'AIVO_FACTORY_TOUR_AUTH_INVALID', retryable: false })
     expect(String(error)).not.toContain(token)
     expect((error as Error).message).not.toContain('rejected')
+  })
+
+  it('maps the service idempotency conflict without retrying', async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      code: 'IDEMPOTENCY_CONFLICT',
+    }), { status: 409, headers: { 'content-type': 'application/json' } }))
+
+    await expect(provider(fetchImpl as typeof fetch).submit({
+      workspaceId,
+      prompt: 'Factory tour', imageUrls, aspectRatio: '16:9', duration: 8,
+      model: 'auto', idempotencyKey: 'stable-key', signal,
+    })).rejects.toMatchObject({
+      code: 'AIVO_FACTORY_TOUR_IDEMPOTENCY_CONFLICT',
+      retryable: false,
+    })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
   it('polls queued/running to a normalized succeeded result', async () => {
@@ -238,7 +262,7 @@ describe('Aivo storyboard video provider', () => {
         },
       }), { status: 200 }))
 
-    await expect(provider(fetchImpl as typeof fetch).poll({ operationId, signal })).resolves.toEqual({
+    await expect(provider(fetchImpl as typeof fetch).poll({ workspaceId, operationId, signal })).resolves.toEqual({
       outputUrl: 'https://fal.media/output/factory-tour.mp4',
       mimeType: 'video/mp4',
       modelId: 'fal-ai/kling-video/v2.1/master/image-to-video',
@@ -246,6 +270,7 @@ describe('Aivo storyboard video provider', () => {
     })
     expect(fetchImpl).toHaveBeenCalledTimes(3)
     expect(fetchImpl.mock.calls.every(([url]) => url === `https://aivo.example.com/api/v1/media/jobs/${operationId}`)).toBe(true)
+    expect(fetchImpl.mock.calls.every(([, init]) => new Headers(init?.headers).get('x-aivo-workspace') === workspaceId)).toBe(true)
   })
 
   it('retries transient polling failures without resubmitting and preserves the operation id', async () => {
@@ -262,7 +287,7 @@ describe('Aivo storyboard video provider', () => {
         },
       }), { status: 200 }))
 
-    await expect(provider(fetchImpl as typeof fetch).poll({ operationId, signal })).resolves.toMatchObject({ modelId: 'model-1' })
+    await expect(provider(fetchImpl as typeof fetch).poll({ workspaceId, operationId, signal })).resolves.toMatchObject({ modelId: 'model-1' })
     expect(fetchImpl).toHaveBeenCalledTimes(3)
     expect(fetchImpl.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true)
   })
@@ -272,7 +297,7 @@ describe('Aivo storyboard video provider', () => {
       id: operationId, operation: 'storyboard', state, error: { code: 'PROVIDER_TASK_FAILED', message: token },
     }), { status: 200 }))
 
-    await expect(provider(fetchImpl as typeof fetch).poll({ operationId, signal }))
+    await expect(provider(fetchImpl as typeof fetch).poll({ workspaceId, operationId, signal }))
       .rejects.toMatchObject({ code: `AIVO_FACTORY_TOUR_${state.toUpperCase()}`, retryable: false })
   })
 
@@ -285,10 +310,25 @@ describe('Aivo storyboard video provider', () => {
       sleep: vi.fn(async () => controller.abort(new Error('worker shutdown'))),
     })
 
-    await expect(subject.poll({ operationId, signal: controller.signal })).rejects.toMatchObject({
+    await expect(subject.poll({ workspaceId, operationId, signal: controller.signal })).rejects.toMatchObject({
       code: 'AIVO_FACTORY_TOUR_ABORTED', retryable: true,
     })
     expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects an invalid workspace before submit or poll can call Aivo', async () => {
+    const fetchImpl = vi.fn()
+    const subject = provider(fetchImpl as typeof fetch)
+
+    await expect(subject.submit({
+      workspaceId: 'invalid workspace',
+      prompt: 'Factory tour', imageUrls, aspectRatio: '16:9', duration: 8,
+      model: 'auto', idempotencyKey: 'stable-key', signal,
+    })).rejects.toMatchObject({ code: 'AIVO_FACTORY_TOUR_INPUT_INVALID', retryable: false })
+    await expect(subject.poll({
+      workspaceId: 'invalid workspace', operationId, signal,
+    })).rejects.toMatchObject({ code: 'AIVO_FACTORY_TOUR_POLL_FAILED', retryable: false })
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('downloads only a bounded, structurally valid MP4 from a public HTTPS output URL', async () => {

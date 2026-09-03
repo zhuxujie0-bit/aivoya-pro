@@ -197,6 +197,15 @@ export async function generateDigitalHumanLiveVideo(
   try {
     await dependencies.recordSubmitted(recovery)
   } catch {
+    // The video is already submitted (paid), so the job blocks rather than resubmits. The database
+    // error is deliberately collapsed to a fixed stage code; arbitrary driver messages can contain
+    // SQL, connection strings, or tenant data.
+    process.stdout.write(`${JSON.stringify({
+      event: 'digital_human_recovery_record_failed',
+      stage: 'recovery_record',
+      reason: 'UNKNOWN_RECOVERY_RECORD',
+      videoIdSha256: createHash('sha256').update(submission.videoId).digest('hex').slice(0, 12),
+    })}\n`)
     throw new DigitalHumanLiveGenerationError(
       'DIGITAL_HUMAN_RECOVERY_RECORD_FAILED',
       false,

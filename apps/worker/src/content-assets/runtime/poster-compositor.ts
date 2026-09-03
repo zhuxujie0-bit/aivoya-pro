@@ -55,9 +55,13 @@ export function createPosterCompositor(
 
         try {
           await execFileAsync(pythonBin, [scriptPath, requestPath], { signal, timeout: timeoutMs })
-        } catch (error) {
-          const stderr = (error as { stderr?: string }).stderr
-          console.error('[content-asset-poster] compose FAILED', locale, stderr || (error as Error)?.message)
+        } catch {
+          // Subprocess stderr can echo the JSON request (including generated copy) or local paths.
+          console.error(JSON.stringify({
+            event: 'content_asset_runtime',
+            stage: 'POSTER_COMPOSE',
+            reason: 'UNKNOWN_POSTER_COMPOSE',
+          }))
           throw new Error('CONTENT_ASSET_POSTER_COMPOSE_FAILED')
         }
 

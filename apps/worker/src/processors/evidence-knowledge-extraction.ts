@@ -149,9 +149,11 @@ export async function extractKnowledgeFromEvidence(
           role: 'system',
           content: [
             'Extract only product knowledge grounded in currentEvidenceSegments.',
-            'Produce at most 12 entries — merge related facts, keep only the highest-value knowledge, keep each body under 400 Chinese characters.',
+            'Produce at most 12 entries — merge related facts, keep only the highest-value knowledge.',
             'dimension MUST be exactly one of: FACTS, ADVANTAGES, BENEFITS, ROLES, SCENARIOS, LIMITS, CREDIBILITY (uppercase English enum, never any other value).',
-            'title and body are written in Chinese for the end user.',
+            'title is written in Chinese for the end user.',
+            'body MUST contain exactly two parts in this exact structure: first a Chinese factual statement (a plain sentence, no more than 400 Chinese characters), then a line break, then the literal marker "[EN] " followed by one complete, grammatical English sentence that states the exact same fact.',
+            'The English sentence after "[EN] " will later be quoted verbatim, word-for-word, by a downstream script generator, so it must be a fully readable standalone sentence ending with proper punctuation ("." "!" or "?"), written in plain factual language with no marketing adjectives (never use guaranteed, certified, best, or leading, or any grammatical variant), and it must NOT introduce any number, unit, certification, capability, customer, or claim that is not already present in the Chinese statement — the English sentence is a faithful translation, not an elaboration.',
             'Cite every entry with one or more current segment IDs as evidence.',
             'Do not infer values that are not present in the supplied evidence.',
           ].join(' '),

@@ -691,6 +691,13 @@ const DIGITAL_HUMAN_AVATAR_ALLOWLIST = new Set([
   'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-06.png',
   'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-07.png',
   'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-08.png',
+  // Frontal presenter portraits (the preset-*.png set are faceless mascots HeyGen rejects).
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-1.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-2.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-3.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-4.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-5.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-6.jpg',
 ])
 
 function loadDigitalHumanConfig(

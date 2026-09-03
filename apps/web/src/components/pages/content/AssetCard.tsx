@@ -1,7 +1,7 @@
 /**
  * 资产卡片（content.md §2）：封面按类型区分比例，hover 遮罩操作，多选 checkbox，性能行 + AI 溯源徽章。
  */
-import { useState, type SyntheticEvent } from 'react'
+import { useEffect, useMemo, useState, type SyntheticEvent } from 'react'
 import { motion } from 'framer-motion'
 import {
   Archive, BadgeCheck, Clapperboard, Eye, FileText, Frame, Image as ImageIcon, Play, RotateCcw, ScanFace,
@@ -10,8 +10,17 @@ import type { LucideIcon } from 'lucide-react'
 import { ChannelIcon } from '@/components/shared'
 import { Checkbox } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
+import { createAssetClient } from '@/lib/assets/client'
 import { AiTraceBadge } from './EvidenceBits'
+import { ContentImageLightbox } from './ContentImageLightbox'
 import { TYPE_LABEL, type AssetType, type ContentAsset } from './data'
+
+/**
+ * 只有「图片/海报」类资产的封面点击才应该放大成 lightbox；手册（PDF）、视频、数字人卡的封面
+ * 点击一律要走外层 onPreview 打开抽屉内嵌预览——这两类资产都可能带 generatedImageArtifactId
+ * 生成的 cover 缩略图，不能靠“有没有 cover”来判断该不该开 lightbox。
+ */
+const LIGHTBOX_TYPES: ReadonlySet<AssetType> = new Set(['image', 'poster'])
 
 const TYPE_ICON: Record<AssetType, LucideIcon> = {
   copy: FileText,
@@ -44,17 +53,41 @@ interface AssetCardProps {
   onArchive: (asset: ContentAsset) => void
   onRestore?: (asset: ContentAsset) => void
   onImageError?: (asset: ContentAsset, error: unknown) => void
+  /** 测试注入；生产环境省略，内部按需 createAssetClient()。 */
+  assetClient?: Pick<ReturnType<typeof createAssetClient>, 'getAssetDownload'>
 }
 
-export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, onArchive, onRestore, onImageError }: AssetCardProps) {
+export function AssetCard({
+  asset, index, selected, onToggleSelect, onPreview, onArchive, onRestore, onImageError,
+  assetClient: injectedClient,
+}: AssetCardProps) {
   const TypeIcon = TYPE_ICON[asset.type]
   const [failedCover, setFailedCover] = useState<string | undefined>()
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
+  const [videoCoverUrl, setVideoCoverUrl] = useState<string | undefined>()
   const imageFailed = Boolean(asset.cover && failedCover === asset.cover)
+  const canLightbox = LIGHTBOX_TYPES.has(asset.type)
+  const ownClient = useMemo(() => createAssetClient(), [])
+  const assetClient = injectedClient ?? ownClient
+  // 已有生成封面/渐变占位时优先用它们；只有真的没有封面、且是 mp4 视频，才取 inline 签名 URL
+  // 让浏览器用首帧当封面——已归档资产不再签发下载地址，跳过请求。
+  const needsVideoCover = !asset.cover && !asset.gradientCover
+    && asset.mimeType === 'video/mp4' && asset.assetStatus !== 'ARCHIVED'
 
   const handleImageError = (event: SyntheticEvent<HTMLImageElement>) => {
     setFailedCover(asset.cover)
     onImageError?.(asset, event.nativeEvent)
   }
+
+  useEffect(() => {
+    if (!needsVideoCover) { setVideoCoverUrl(undefined); return }
+    const controller = new AbortController()
+    let cancelled = false
+    void assetClient.getAssetDownload(asset.id, controller.signal, 'inline')
+      .then((result) => { if (!cancelled) setVideoCoverUrl(result.url) })
+      .catch(() => { /* 取不到签名 URL 时维持现有占位，不打断卡片渲染 */ })
+    return () => { cancelled = true; controller.abort() }
+  }, [asset.id, assetClient, needsVideoCover])
 
   // 演示资产只在本地存在（服务端无记录），不可拖拽改归类。
   // 注意：HTML5 拖拽挂在普通 div 上——framer-motion 会拦截 motion 组件的 onDragStart。
@@ -75,13 +108,32 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
       {/* ================= 封面区 ================= */}
       <div className="relative h-[180px] shrink-0 overflow-hidden">
         {asset.cover && !imageFailed ? (
-          <img
-            src={asset.cover}
-            alt={asset.title}
-            className="h-full w-full object-cover transition-transform duration-slow group-hover:scale-[1.04]"
-            loading="lazy"
-            onError={handleImageError}
-          />
+          canLightbox ? (
+            <button
+              type="button"
+              aria-label={`放大预览 ${asset.title}`}
+              className="h-full w-full cursor-zoom-in"
+              onClick={(event) => { event.stopPropagation(); setLightboxSrc(asset.cover!) }}
+            >
+              <img
+                src={asset.cover}
+                alt={asset.title}
+                className="h-full w-full cursor-zoom-in object-cover transition-transform duration-slow group-hover:scale-[1.04]"
+                loading="lazy"
+                onError={handleImageError}
+              />
+            </button>
+          ) : (
+            // 手册/视频/数字人卡：封面点击要走外层 onPreview 打开抽屉，不进 lightbox——不包 button，
+            // 也不 stopPropagation，让点击冒泡到 motion.article 的 onClick。
+            <img
+              src={asset.cover}
+              alt={asset.title}
+              className="h-full w-full object-cover transition-transform duration-slow group-hover:scale-[1.04]"
+              loading="lazy"
+              onError={handleImageError}
+            />
+          )
         ) : asset.cover ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-sand-100 text-sand-500">
             <ImageIcon size={24} aria-hidden="true" />
@@ -95,6 +147,17 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
               <p className="mt-1 text-body-sm font-semibold leading-5 text-white">越南制造展<br />邀请函海报</p>
             </div>
           </div>
+        ) : videoCoverUrl ? (
+          // 没有生成封面时，用 mp4 首帧兜底当封面：preload=metadata 只拉元数据 + 首帧，不整段下载，
+          // 不加 autoPlay/hover 播放——纯当静态封面用。
+          <video
+            src={videoCoverUrl}
+            preload="metadata"
+            muted
+            playsInline
+            aria-label={`${asset.title} 封面`}
+            className="h-full w-full object-cover transition-transform duration-slow group-hover:scale-[1.04]"
+          />
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-sand-100 text-sand-500">
             <ImageIcon size={24} aria-hidden="true" />
@@ -193,6 +256,7 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
         <p className="mt-auto border-t border-sand-200 pt-2 font-mono text-[11px] text-sand-600">{asset.perf}</p>
       </div>
     </motion.article>
+    {lightboxSrc && <ContentImageLightbox src={lightboxSrc} alt={asset.title} onClose={() => setLightboxSrc(null)} />}
     </div>
   )
 }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
 import type { ContentAsset } from './data'
@@ -35,6 +35,17 @@ describe('AssetPreviewDrawer canonical preview', () => {
     expect(screen.queryByText('执笔')).toBeNull()
   })
 
+  it('点击抽屉图片打开 lightbox，点击蒙版关闭', async () => {
+    const getAssetDownload = vi.fn().mockResolvedValue({ url: 'https://signed.test/image', expiresAt: '2026-09-01T09:00:00Z' })
+    render(<MemoryRouter><AssetPreviewDrawer asset={base} onClose={() => {}} onToast={() => {}} assetClient={{ getAssetDownload }} /></MemoryRouter>)
+
+    fireEvent.click(await screen.findByRole('img', { name: '海报' }))
+    const dialog = screen.getByRole('dialog', { name: '图片预览' })
+    expect(within(dialog).getByRole('img', { name: '海报' }).className).toContain('max-w-[90vw]')
+    fireEvent.click(dialog)
+    expect(screen.queryByRole('dialog', { name: '图片预览' })).toBeNull()
+  })
+
   it('shows a useful signed-url error', async () => {
     const getAssetDownload = vi.fn().mockRejectedValue(new Error('签名服务不可用'))
     render(<MemoryRouter><AssetPreviewDrawer asset={base} onClose={() => {}} onToast={() => {}} assetClient={{ getAssetDownload }} /></MemoryRouter>)
@@ -49,6 +60,22 @@ describe('AssetPreviewDrawer canonical preview', () => {
     render(<MemoryRouter><AssetPreviewDrawer asset={{ ...base, type: assetKind === 'DOCUMENT' ? 'document' : 'video', assetKind, mimeType }} onClose={() => {}} onToast={() => {}} assetClient={{ getAssetDownload }} /></MemoryRouter>)
     if (kind === 'video') expect((await screen.findByLabelText('海报') as HTMLVideoElement).getAttribute('src')).toBe('https://signed.test/video')
     else expect((await screen.findByTitle('海报') as HTMLIFrameElement).getAttribute('src')).toBe('https://signed.test/pdf')
+  })
+
+  it('回归：预览 src 用 disposition=inline 签名，下载按钮 href 用 disposition=attachment 签名（两者绝不共用同一个 URL）', async () => {
+    // 服务端签名时 disposition=attachment 会让浏览器把 iframe/video/img 的资源导航当成下载，
+    // 而不是内联渲染——这正是「点开 PDF 手册资产卡直接下载、没有内嵌预览」的根因。
+    const getAssetDownload = vi.fn(async (_assetId: string, _signal?: AbortSignal, disposition?: string) => (
+      disposition === 'inline'
+        ? { url: 'https://signed.test/pdf-inline', expiresAt: '2026-09-01T09:00:00Z' }
+        : { url: 'https://signed.test/pdf-attachment', expiresAt: '2026-09-01T09:00:00Z' }
+    ))
+    render(<MemoryRouter><AssetPreviewDrawer asset={{ ...base, type: 'document', assetKind: 'DOCUMENT', mimeType: 'application/pdf' }} onClose={() => {}} onToast={() => {}} assetClient={{ getAssetDownload }} /></MemoryRouter>)
+
+    expect((await screen.findByTitle('海报') as HTMLIFrameElement).getAttribute('src')).toBe('https://signed.test/pdf-inline')
+    expect(screen.getByRole('link', { name: '下载文件' }).getAttribute('href')).toBe('https://signed.test/pdf-attachment')
+    expect(getAssetDownload).toHaveBeenCalledWith(base.id, expect.anything(), 'inline')
+    expect(getAssetDownload).toHaveBeenCalledWith(base.id, expect.anything(), 'attachment')
   })
 
   it('never requests download for archived assets and disables unknown restore', async () => {
