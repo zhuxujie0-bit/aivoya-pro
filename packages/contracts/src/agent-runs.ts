@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { agentIdSchema } from './agent-runtime.js'
+import { agentIdSchema } from './agent-ids.js'
 
 export const AGENT_RUN_READ_STATUSES = Object.freeze([
   'RUNNING',

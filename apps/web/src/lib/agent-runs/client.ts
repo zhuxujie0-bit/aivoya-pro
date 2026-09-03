@@ -1,8 +1,7 @@
-import {
-  createAgentRunsClient,
-  createApiClient,
-  type AgentRunsClient,
-} from '@aivoya/api-client'
+// Subpath imports on purpose: the api-client root re-exports the jobs client, whose
+// contracts pull `node:crypto` (content-asset-workflow) and break the browser bundle.
+import { createAgentRunsClient, type AgentRunsClient } from '@aivoya/api-client/agent-runs'
+import { createApiClient } from '@aivoya/api-client/client'
 
 export interface WebAgentRunsClientOptions {
   readonly apiBaseUrl?: string
