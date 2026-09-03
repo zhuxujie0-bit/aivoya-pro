@@ -31,6 +31,7 @@ export interface ChatMessage {
   original?: string
   /** 客户消息中文翻译 */
   translated?: string
+  translatedLanguage?: string
   /** 我方 / 系统消息文本 */
   text?: string
   attachment?: { name: string; size: string; mimeType?: string; url?: string }
@@ -68,6 +69,10 @@ export interface Conversation {
   channel: ChannelKey
   intent: Intent
   unread: number
+  /** 当前用户私有的会话状态。 */
+  starred?: boolean
+  read?: boolean
+  archived?: boolean
   /** 列表时间 */
   time: string
   /** 客户使用语言 */

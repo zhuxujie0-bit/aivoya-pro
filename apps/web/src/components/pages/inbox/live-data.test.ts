@@ -13,6 +13,9 @@ describe("live Unibox data adapter", () => {
       channel: "email",
       intent: "要资料",
       unread: 1,
+      starred: true,
+      read: false,
+      archived: false,
       language: "English",
       subject: "Catalog request",
       customerHandle: "postmaster@szyqai.com",
@@ -23,7 +26,13 @@ describe("live Unibox data adapter", () => {
         contact: { name: "Postmaster", title: "Administrator" },
       },
       messages: [
-        { id: "incoming-1", from: "customer", original: "Please send the catalog." },
+        {
+          id: "incoming-1",
+          from: "customer",
+          original: "Please send the catalog.",
+          translated: "请发送产品目录。",
+          translatedLanguage: "zh-CN",
+        },
         {
           id: "outgoing-1",
           from: "me",
@@ -178,6 +187,9 @@ function dto(overrides: Partial<LiveConversationDto> = {}): LiveConversationDto 
     language: "English",
     preview: "Please send the catalog.",
     unread: 1,
+    starred: true,
+    read: false,
+    archived: false,
     aiNote: "Catalog requested.",
     confidence: 0.9,
     salesCategory: "qualified_prospect",
@@ -195,7 +207,16 @@ function dto(overrides: Partial<LiveConversationDto> = {}): LiveConversationDto 
       evidence: [{ claim: "A catalog exists.", confidence: 0.9, providerId: "knowledge-base" }],
     },
     messages: [
-      { id: "incoming-1", direction: "incoming", text: "Please send the catalog.", createdAt: "2026-07-29T08:00:00.000Z", attachments: [] },
+      {
+        id: "incoming-1",
+        direction: "incoming",
+        text: "Please send the catalog.",
+        translatedText: "请发送产品目录。",
+        translatedLanguage: "zh-CN",
+        translatedAt: "2026-09-03T09:00:00.000Z",
+        createdAt: "2026-07-29T08:00:00.000Z",
+        attachments: [],
+      },
       {
         id: "outgoing-1",
         direction: "outgoing",

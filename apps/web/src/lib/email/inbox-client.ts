@@ -41,6 +41,9 @@ export interface LiveConversationDto {
   language: string
   preview: string
   unread: number
+  starred?: boolean
+  read?: boolean
+  archived?: boolean
   aiNote?: string
   confidence: number
   salesCategory?: VisibleSalesCategory
@@ -70,6 +73,9 @@ export interface LiveConversationDto {
     id: string
     direction: "incoming" | "outgoing"
     text: string
+    translatedText?: string | null
+    translatedLanguage?: string | null
+    translatedAt?: string | null
     status?: string
     createdAt: string
     attachment?: { name: string; size: number; mimeType?: string; url?: string }
@@ -129,6 +135,49 @@ export async function generateConversationDraft(
   config: EmailClientConfig = {},
 ): Promise<EmailApiResponse<{ draft: GeneratedConversationDraftDto }>> {
   return request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/draft`, { method: "POST" }, config)
+}
+
+export interface MessageTranslationDto {
+  messageId: string
+  translatedText: string
+  translatedLanguage: string
+  translatedAt: string
+  cached: boolean
+}
+
+export async function translateConversationMessage(
+  conversationId: string,
+  messageId: string,
+  targetLanguage: string,
+  config: EmailClientConfig = {},
+): Promise<EmailApiResponse<{ translation: MessageTranslationDto }>> {
+  return request(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/translate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targetLanguage }),
+    },
+    config,
+  )
+}
+
+export interface ConversationUserStateDto {
+  starred: boolean
+  read: boolean
+  archived: boolean
+}
+
+export async function setConversationState(
+  conversationId: string,
+  patch: Partial<ConversationUserStateDto>,
+  config: EmailClientConfig = {},
+): Promise<EmailApiResponse<{ state: ConversationUserStateDto }>> {
+  return request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/state`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  }, config)
 }
 
 export async function setConversationSalesCategory(

@@ -10,6 +10,7 @@ import {
   validateAttachmentSelection,
   type AttachmentValidationError,
 } from "../lib/email/attachment-rules"
+import { isValidEmailAddress } from "../lib/email/email-address"
 import { ConversationService, type ConversationReplyRepository } from "./conversation-service"
 import {
   ConversationTransportRegistry,
@@ -608,8 +609,8 @@ async function handleConversationReply(
     return json({ ok: false, error: { message: "未找到该会话。" } }, 404)
   }
   const idempotencyKey = request.headers.get("Idempotency-Key")
-    ?? `reply:${conversationId}:${body.recipients.map((recipient) => recipient.email).join(",")}:${stableHash(
-      `${body.body}\u0000${parsed.attachments.map((item) => `${item.filename}:${conversationReplyAttachmentSize(item)}`).join(",")}`,
+    ?? `reply:${conversationId}:${stableHash(
+      `${body.subject}\u0000${body.body}\u0000${parsed.attachments.map((item) => `${item.filename}:${conversationReplyAttachmentSize(item)}`).join(",")}`,
     )}`
   let result
   try {
@@ -680,7 +681,13 @@ async function handleConversationReply(
     return json({ ok: false, error: { message: "未找到该会话。" } }, 404)
   }
   if (result.status === "invalid") {
-    return json({ ok: false, error: { message: result.message } }, 400)
+    return json({
+      ok: false,
+      error: {
+        ...("code" in result ? { code: result.code } : {}),
+        message: result.message,
+      },
+    }, 400)
   }
   if (result.status === "unavailable") {
     return json({ ok: false, error: { message: result.message } }, 503)
@@ -729,7 +736,7 @@ async function executeSend(input: {
   }
 
   const connection = await input.context.repository.getConnectedChannelAccount(tenantId, input.channelAccountId)
-  const emailRecipients = input.recipients.filter((recipient) => isValidEmail(recipient.email))
+  const emailRecipients = input.recipients.filter((recipient) => isValidEmailAddress(recipient.email))
   const readiness = emailCampaignReadiness({
     selectedLeadCount: input.recipients.length,
     emailLeadCount: emailRecipients.length,
@@ -1208,10 +1215,6 @@ function safeEmailErrorMetadata(error: unknown) {
     errno: typeof smtpError.errno === "string" || typeof smtpError.errno === "number" ? smtpError.errno : null,
     syscall: typeof smtpError.syscall === "string" ? smtpError.syscall : null,
   }
-}
-
-function isValidEmail(value: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
 }
 
 function stringValue(value: unknown): string {
