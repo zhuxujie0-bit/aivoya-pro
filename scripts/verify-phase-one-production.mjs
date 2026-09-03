@@ -48,7 +48,9 @@ export function createProductionEnv(overrides = {}) {
     WEB_ORIGIN: 'https://web.example.invalid',
     PHASE_ONE_ENABLED: 'true',
     S3_ENDPOINT: 'https://storage.example.invalid',
-    S3_PUBLIC_ENDPOINT: 'https://media.example.invalid',
+    // `.invalid` hosts are rejected for S3_PUBLIC_ENDPOINT in production (browser-facing URL
+    // must be public); example.com is IANA-reserved and never resolves to a real service.
+    S3_PUBLIC_ENDPOINT: 'https://media.example.com',
     S3_REGION: 'fixture-region-1',
     S3_ACCESS_KEY_ID: 'fixture-access-key-not-a-credential',
     S3_SECRET_ACCESS_KEY: 'fixture-secret-key-not-a-credential',
@@ -65,7 +67,7 @@ export function createProductionEnv(overrides = {}) {
     HEYGEN_CDN_HOST_ALLOWLIST: 'videos.example.invalid',
     AIVO_API_BASE_URL: 'https://aivo.example.invalid',
     AIVO_SERVICE_TOKEN: 'fixture-aivo-token-not-a-credential',
-    AIVO_PUBLIC_MEDIA_INPUT_HOSTS: 'media.example.invalid',
+    AIVO_PUBLIC_MEDIA_INPUT_HOSTS: 'media.example.com',
     AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: 'videos.example.invalid',
     AUTH_LOGIN_HMAC_SECRET: 'fixture-auth-login-hmac-secret-not-a-credential-32',
     DEV_LOGIN_ENABLED: 'false',
