@@ -71,7 +71,7 @@ export default function Inbox() {
     if (!result.ok || !result.conversations) return
     const live = result.conversations.map(mapLiveConversation)
     setConversations(live)
-    setThreads(Object.fromEntries(live.map((conversation) => [conversation.customerId, [...conversation.messages]])))
+    setThreads(Object.fromEntries(live.map((conversation) => [conversation.conversationId, [...conversation.messages]])))
     setSelectedId((current) => preserveSelectedConversation(current, live))
   }, [])
 
@@ -84,19 +84,19 @@ export default function Inbox() {
   }, [refreshConversations])
 
   const selectedConv = useMemo(
-    () => conversations.find((c) => c.customerId === selectedId && !hiddenIds.has(c.customerId)) ?? null,
+    () => conversations.find((c) => c.conversationId === selectedId && !hiddenIds.has(c.conversationId)) ?? null,
     [conversations, selectedId, hiddenIds],
   )
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return conversations.filter((c) => {
-      if (hiddenIds.has(c.customerId)) return false
+      if (hiddenIds.has(c.conversationId)) return false
       const customer = customerOf(c)
       if (q && !`${customer.contact.name} ${customer.company} ${c.preview}`.toLowerCase().includes(q)) return false
       if (intent !== 'all' && c.intent !== intent) return false
       if (channelFilter !== 'all' && c.channel !== channelFilter) return false
-      if (unreadOnly && (c.unread === 0 || readIds.has(c.customerId))) return false
+      if (unreadOnly && (c.unread === 0 || readIds.has(c.conversationId))) return false
       return true
     })
   }, [conversations, search, intent, channelFilter, unreadOnly, readIds, hiddenIds])
@@ -115,9 +115,9 @@ export default function Inbox() {
   }, [])
 
   const selectConversation = (conv: Conversation) => {
-    if (conv.customerId !== selectedId) setPendingAttachments([])
-    setSelectedId(conv.customerId)
-    setReadIds((prev) => new Set(prev).add(conv.customerId))
+    if (conv.conversationId !== selectedId) setPendingAttachments([])
+    setSelectedId(conv.conversationId)
+    setReadIds((prev) => new Set(prev).add(conv.conversationId))
   }
 
   /* ---------------- 发送流（AI 辅助开启 → 先人工授权） ---------------- */
@@ -134,18 +134,18 @@ export default function Inbox() {
 
     setSendingReply(true)
     const result = await sendConversationReply({
-      conversationId: selectedConv.customerId,
+      conversationId: selectedConv.conversationId,
       subject: selectedConv.channel === 'email' ? replySubject(selectedConv.subject || customer.company) : selectedConv.subject ?? '',
       body: text,
       recipients: selectedConv.channel === 'email' ? [{
-        leadId: selectedConv.customerId,
+        ...(selectedConv.leadId ? { leadId: selectedConv.leadId } : {}),
         email: recipientEmail!,
         fullName: customer.contact.name,
         company: customer.company,
       }] : [],
       ...(attachments.length ? { attachments } : {}),
     }, {
-      idempotencyKey: `reply-${selectedConv.customerId}-${Date.now()}`,
+      idempotencyKey: `reply-${selectedConv.conversationId}-${Date.now()}`,
     })
     const directSendFailed = (selectedConv.channel === 'email' || selectedConv.channel === 'linkedin')
       && (!result.summary || result.summary.sent <= 0)
@@ -169,9 +169,9 @@ export default function Inbox() {
 
     setInput('')
     setPendingAttachments([])
-    setSugStates((s) => ({ ...s, [selectedConv.customerId]: 'sent' }))
-    setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.customerId]: false }))
-    setReadIds((prev) => new Set(prev).add(selectedConv.customerId))
+    setSugStates((s) => ({ ...s, [selectedConv.conversationId]: 'sent' }))
+    setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
+    setReadIds((prev) => new Set(prev).add(selectedConv.conversationId))
     setConfirmText(null)
     if (selectedConv.channel !== 'whatsapp') {
       const msg: ChatMessage = {
@@ -185,7 +185,7 @@ export default function Inbox() {
           mimeType: file.type || undefined,
         })) } : {}),
       }
-      setThreads((t) => ({ ...t, [selectedConv.customerId]: [...(t[selectedConv.customerId] ?? []), msg] }))
+      setThreads((t) => ({ ...t, [selectedConv.conversationId]: [...(t[selectedConv.conversationId] ?? []), msg] }))
     } else {
       await refreshConversations()
     }
@@ -217,22 +217,22 @@ export default function Inbox() {
     setPendingAttachments(result.files)
   }
 
-  const sugState: SugState = selectedConv ? (sugStates[selectedConv.customerId] ?? 'visible') : 'collapsed'
-  const suggestionExpanded = selectedConv ? (suggestionExpandedByConversation[selectedConv.customerId] ?? false) : false
-  const tone: Tone = selectedConv ? (tones[selectedConv.customerId] ?? '正式') : '正式'
-  const nonce = selectedConv ? (nonces[selectedConv.customerId] ?? 0) : 0
+  const sugState: SugState = selectedConv ? (sugStates[selectedConv.conversationId] ?? 'visible') : 'collapsed'
+  const suggestionExpanded = selectedConv ? (suggestionExpandedByConversation[selectedConv.conversationId] ?? false) : false
+  const tone: Tone = selectedConv ? (tones[selectedConv.conversationId] ?? '正式') : '正式'
+  const nonce = selectedConv ? (nonces[selectedConv.conversationId] ?? 0) : 0
 
   const generateSuggestion = async (force: boolean) => {
     if (!selectedConv || regenerating) return
     if (!force && selectedConv.draft.paragraphs.length > 0) {
-      setSugStates((states) => ({ ...states, [selectedConv.customerId]: 'visible' }))
-      setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.customerId]: false }))
-      setNonces((values) => ({ ...values, [selectedConv.customerId]: (values[selectedConv.customerId] ?? 0) + 1 }))
+      setSugStates((states) => ({ ...states, [selectedConv.conversationId]: 'visible' }))
+      setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
+      setNonces((values) => ({ ...values, [selectedConv.conversationId]: (values[selectedConv.conversationId] ?? 0) + 1 }))
       return
     }
 
     setRegenerating(true)
-    const result = await generateConversationDraft(selectedConv.customerId)
+    const result = await generateConversationDraft(selectedConv.conversationId)
     setRegenerating(false)
     if (!result.ok || !result.draft) {
       toast.info('暂时无法生成建议回复', {
@@ -242,7 +242,7 @@ export default function Inbox() {
     }
 
     const generated = result.draft
-    setConversations((items) => items.map((item) => item.customerId === selectedConv.customerId
+    setConversations((items) => items.map((item) => item.conversationId === selectedConv.conversationId
       ? {
           ...item,
           intent: generated.intent,
@@ -261,9 +261,9 @@ export default function Inbox() {
           },
         }
       : item))
-    setSugStates((states) => ({ ...states, [selectedConv.customerId]: 'visible' }))
-    setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.customerId]: false }))
-    setNonces((values) => ({ ...values, [selectedConv.customerId]: (values[selectedConv.customerId] ?? 0) + 1 }))
+    setSugStates((states) => ({ ...states, [selectedConv.conversationId]: 'visible' }))
+    setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
+    setNonces((values) => ({ ...values, [selectedConv.conversationId]: (values[selectedConv.conversationId] ?? 0) + 1 }))
     toast.success(force ? '已重新生成建议回复' : '已生成建议回复')
   }
 
@@ -347,8 +347,8 @@ export default function Inbox() {
               const next = !aiMode
               setAiMode(next)
               if (selectedConv) {
-                setSugStates((s) => ({ ...s, [selectedConv.customerId]: next ? 'visible' : 'collapsed' }))
-                setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.customerId]: false }))
+                setSugStates((s) => ({ ...s, [selectedConv.conversationId]: next ? 'visible' : 'collapsed' }))
+                setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
               }
               toast.info(next ? 'AI 辅助模式已开启' : 'AI 辅助模式已关闭', {
                 description: next ? 'AI 建议回复将自动显示（默认折叠）' : '发送前不再弹出人工授权确认',
@@ -393,15 +393,15 @@ export default function Inbox() {
           {selectedConv ? (
             <MessageThread
               conv={selectedConv}
-              messages={threads[selectedConv.customerId] ?? []}
+              messages={threads[selectedConv.conversationId] ?? []}
               showTranslated={showTranslated}
               onToggleTranslate={() => setShowTranslated((v) => !v)}
-              starred={starred.has(selectedConv.customerId)}
+              starred={starred.has(selectedConv.conversationId)}
               onToggleStar={() =>
                 setStarred((prev) => {
                   const next = new Set(prev)
-                  if (next.has(selectedConv.customerId)) next.delete(selectedConv.customerId)
-                  else next.add(selectedConv.customerId)
+                  if (next.has(selectedConv.conversationId)) next.delete(selectedConv.conversationId)
+                  else next.add(selectedConv.conversationId)
                   return next
                 })
               }
@@ -409,13 +409,13 @@ export default function Inbox() {
               onMarkUnread={() => {
                 setReadIds((prev) => {
                   const next = new Set(prev)
-                  next.delete(selectedConv.customerId)
+                  next.delete(selectedConv.conversationId)
                   return next
                 })
                 toast.info('已标为未读')
               }}
               onArchive={() => {
-                setHiddenIds((prev) => new Set(prev).add(selectedConv.customerId))
+                setHiddenIds((prev) => new Set(prev).add(selectedConv.conversationId))
                 setSelectedId(null)
                 setPendingAttachments([])
                 toast.success('会话已归档', {
@@ -424,34 +424,34 @@ export default function Inbox() {
                     onClick: () =>
                       setHiddenIds((prev) => {
                         const next = new Set(prev)
-                        next.delete(selectedConv.customerId)
+                        next.delete(selectedConv.conversationId)
                         return next
                       }),
                   },
                 })
               }}
-              onView360={() => navigate('/leads')}
+              onView360={() => selectedConv.leadId && navigate(`/leads?leadId=${encodeURIComponent(selectedConv.leadId)}`)}
               suggestionVisible={sugState === 'visible' && selectedConv.draft.paragraphs.length > 0}
               suggestionExpanded={suggestionExpanded}
               onToggleSuggestionExpanded={() => setSuggestionExpandedByConversation((states) => ({
                 ...states,
-                [selectedConv.customerId]: !suggestionExpanded,
+                [selectedConv.conversationId]: !suggestionExpanded,
               }))}
               tone={tone}
-              onToneChange={(t) => setTones((prev) => ({ ...prev, [selectedConv.customerId]: t }))}
+              onToneChange={(t) => setTones((prev) => ({ ...prev, [selectedConv.conversationId]: t }))}
               nonce={nonce}
               regenerating={regenerating}
               onRegenerate={() => void generateSuggestion(true)}
               onAdopt={(text) => requestSend(text)}
               onEditDraft={(text) => {
                 setInput(text)
-                setSugStates((s) => ({ ...s, [selectedConv.customerId]: 'collapsed' }))
-                setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.customerId]: false }))
+                setSugStates((s) => ({ ...s, [selectedConv.conversationId]: 'collapsed' }))
+                setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
                 toast.info('草稿已载入输入框', { description: '可编辑后发送（Ctrl+Enter）' })
               }}
               onDismissSuggestion={() => {
-                setSugStates((s) => ({ ...s, [selectedConv.customerId]: 'collapsed' }))
-                setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.customerId]: false }))
+                setSugStates((s) => ({ ...s, [selectedConv.conversationId]: 'collapsed' }))
+                setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
               }}
               onGenerateSuggestion={() => {
                 void generateSuggestion(false)
@@ -484,7 +484,7 @@ export default function Inbox() {
           >
             <CustomerPanel
               conv={selectedConv}
-              onView360={() => navigate('/leads')}
+              onView360={() => selectedConv.leadId && navigate(`/leads?leadId=${encodeURIComponent(selectedConv.leadId)}`)}
               onCreateQuote={leaveCrmMutationUnwired}
               onTransfer={leaveCrmMutationUnwired}
             />

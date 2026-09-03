@@ -203,7 +203,7 @@ export function MessageThread(props: MessageThreadProps) {
   useEffect(() => {
     const el = scrollRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [messages.length, conv.customerId])
+  }, [messages.length, conv.conversationId])
 
   return (
     <section className="flex min-w-0 flex-1 flex-col bg-sand-50">
@@ -212,11 +212,12 @@ export function MessageThread(props: MessageThreadProps) {
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h3 className="truncate text-h3 text-sand-900">{customer.contact.name}</h3>
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">
+              <h3 className="truncate text-h3 text-sand-900">{conv.displayName}</h3>
+              <span className="inline-flex min-w-0 max-w-[360px] items-center gap-1 rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">
                 <ChannelIcon channel={conv.channel} size={11} />
-                来自 {channel.label} · {conv.language}
+                <span className="truncate">来自 {channel.label} · {conv.customerHandle}</span>
               </span>
+              <span className="shrink-0 text-caption text-sand-400">{conv.language}</span>
             </div>
             <p className="truncate text-caption text-sand-500">
               {customer.company} · {customer.contact.title}
@@ -274,7 +275,12 @@ export function MessageThread(props: MessageThreadProps) {
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-44 rounded-lg">
-              <DropdownMenuItem className="cursor-pointer" onSelect={onView360}>查看客户 360</DropdownMenuItem>
+              <DropdownMenuItem
+                className="cursor-pointer"
+                disabled={!conv.leadId}
+                title={!conv.leadId ? '尚未关联线索' : undefined}
+                onSelect={onView360}
+              >查看客户 360</DropdownMenuItem>
               <DropdownMenuItem className="cursor-pointer" onSelect={onMarkUnread}>标为未读</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem className="cursor-pointer" onSelect={onArchive}>归档会话</DropdownMenuItem>
@@ -426,7 +432,7 @@ export function MessageThread(props: MessageThreadProps) {
         onPickLocal={() => assetPickerKind === 'IMAGE' ? imageInputRef.current?.click() : documentInputRef.current?.click()}
         onSelect={(file, asset) => {
           onAddAttachments([file], asset.kind === 'IMAGE' ? 'image' : asset.kind === 'VIDEO' ? 'video' : 'document')
-          if (asset.workflowRunId) void bindConversationAssetWorkflow(conv.customerId, asset.workflowRunId).catch(() => undefined)
+          if (asset.workflowRunId) void bindConversationAssetWorkflow(conv.conversationId, asset.workflowRunId).catch(() => undefined)
         }}
       />
     </section>

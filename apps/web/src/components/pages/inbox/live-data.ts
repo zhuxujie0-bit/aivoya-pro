@@ -4,16 +4,30 @@ import type { ChatMessage, Conversation, InboxCustomer } from './inbox-data'
 
 export function mapLiveConversation(dto: LiveConversationDto): Conversation {
   const uncertain = dto.salesCategory === 'uncertain'
-  const customer = mapCustomer(dto, uncertain)
+  const channel = dto.channel === 'linkedin' ? 'linkedin' : dto.channel === 'whatsapp' ? 'whatsapp' : 'email'
+  const contactName = uncertain
+    ? identityText(dto.customerName)
+    : identityText(dto.customer?.contactName) ?? identityText(dto.customerName)
+  const companyName = uncertain
+    ? (channel === 'email' ? emailDomain(dto.customerHandle) : null)
+    : identityText(dto.customer?.company)
+      ?? identityText(dto.customerCompany)
+      ?? (channel === 'email' ? emailDomain(dto.customerHandle) : null)
+  const displayName = contactName
+    ?? (companyName ? `未识别联系人 · ${companyName}` : dto.customerHandle)
+  const customer = mapCustomer(dto, uncertain, { displayName, companyName, channel })
   const draft = uncertain ? null : dto.draft
   return {
-    customerId: dto.id,
+    conversationId: dto.id,
+    leadId: uncertain ? null : dto.leadId ?? null,
+    customerHandle: dto.customerHandle,
+    displayName,
+    companyName,
     customer,
     subject: dto.subject,
-    customerHandle: dto.customerHandle,
     externalThreadId: dto.externalThreadId,
     canReply: dto.canReply !== false,
-    channel: dto.channel === 'linkedin' ? 'linkedin' : dto.channel === 'whatsapp' ? 'whatsapp' : 'email',
+    channel,
     intent: dto.intent,
     unread: dto.unread,
     time: timeLabel(dto.lastMessageAt),
@@ -49,8 +63,8 @@ export function preserveSelectedConversation(
   currentId: string | null,
   conversations: readonly Conversation[],
 ): string | null {
-  if (currentId && conversations.some((conversation) => conversation.customerId === currentId)) return currentId
-  return conversations[0]?.customerId ?? null
+  if (currentId && conversations.some((conversation) => conversation.conversationId === currentId)) return currentId
+  return conversations[0]?.conversationId ?? null
 }
 
 function mapMessage(message: LiveConversationDto['messages'][number]): ChatMessage {
@@ -89,23 +103,32 @@ function mapMessage(message: LiveConversationDto['messages'][number]): ChatMessa
       }
 }
 
-function mapCustomer(dto: LiveConversationDto, uncertain: boolean): InboxCustomer {
+function mapCustomer(
+  dto: LiveConversationDto,
+  uncertain: boolean,
+  identity: {
+    displayName: string
+    companyName: string | null
+    channel: Conversation['channel']
+  },
+): InboxCustomer {
+  const fallbackRole = identity.channel === 'whatsapp'
+    ? 'WhatsApp 联系人'
+    : identity.channel === 'linkedin' ? 'LinkedIn 联系人' : '邮箱联系人'
   if (uncertain) {
-    const sender = dto.customerName || dto.customerHandle
     return {
       id: dto.id,
-      company: sender,
+      company: identity.companyName ?? '未知公司',
       country: '未知',
       countryIso: '--',
-      role: '邮箱联系人',
-      contact: { name: sender, title: '邮箱联系人' },
+      role: fallbackRole,
+      contact: { name: identity.displayName, title: fallbackRole },
       verification: ['pending', 'pending', 'pending'],
       scores: { credibility: null, maturity: null, priority: null },
       stage: '已回复',
     }
   }
   const live = dto.customer
-  const fallbackRole = dto.channel === 'whatsapp' ? 'WhatsApp 联系人' : '邮箱联系人'
   const persistedScores = {
     credibility: numericScore(dto.credibilityScore),
     maturity: numericScore(dto.maturityScore),
@@ -118,18 +141,29 @@ function mapCustomer(dto: LiveConversationDto, uncertain: boolean): InboxCustome
     : scoreRecord(live?.scores)
   return {
     id: dto.id,
-    company: live?.company || dto.customerCompany || dto.customerHandle.split('@')[1] || '未知公司',
+    company: identity.companyName ?? '未知公司',
     country: live?.country || '未知',
     countryIso: '--',
     role: fallbackRole,
     contact: {
-      name: live?.contactName || dto.customerName || dto.customerHandle,
-      title: live?.contactTitle || fallbackRole,
+      name: identity.displayName,
+      title: identityText(live?.contactTitle) ?? fallbackRole,
     },
     verification: ['pending', 'pass', 'pending'],
     scores,
     stage: leadStage(live?.stage),
   }
+}
+
+function identityText(value: string | null | undefined): string | null {
+  const normalized = value?.trim() ?? ''
+  return normalized && normalized !== '待补全联系人' ? normalized : null
+}
+
+function emailDomain(handle: string): string | null {
+  const separator = handle.lastIndexOf('@')
+  if (separator <= 0 || separator === handle.length - 1) return null
+  return identityText(handle.slice(separator + 1).toLowerCase())
 }
 
 function numericScore(value: number | null | undefined): number | null {

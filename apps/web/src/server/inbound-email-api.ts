@@ -276,15 +276,34 @@ function contentDisposition(fileName: string): string {
   return `inline; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(fileName)}`
 }
 
-function publicLiveConversation(conversation: LiveConversationRecord): LiveConversationRecord {
-  if (conversation.salesCategory !== "uncertain") return conversation
-  const safe = { ...conversation } as Record<string, unknown>
+function publicLiveConversation(conversation: LiveConversationRecord): Record<string, unknown> {
+  const normalizedCustomerName = normalizedIdentityText(conversation.customerName)
+  const normalizedCustomerCompany = normalizedIdentityText(conversation.customerCompany)
+  if (conversation.salesCategory !== "uncertain") {
+    return {
+      ...conversation,
+      customerName: normalizedCustomerName,
+      customerCompany: normalizedCustomerCompany,
+      leadId: conversation.leadId ?? null,
+      ...(conversation.customer ? {
+        customer: {
+          ...conversation.customer,
+          company: normalizedIdentityText(conversation.customer.company),
+          contactName: normalizedIdentityText(conversation.customer.contactName),
+        },
+      } : {}),
+    }
+  }
+  const safe = {
+    ...conversation,
+    customerName: normalizedCustomerName,
+    customerCompany: null,
+    leadId: null,
+  } as Record<string, unknown>
   for (const key of [
-    "customerCompany",
     "customer",
     "aiNote",
     "draft",
-    "leadId",
     "credibilityScore",
     "maturityScore",
     "priorityScore",
@@ -294,7 +313,12 @@ function publicLiveConversation(conversation: LiveConversationRecord): LiveConve
   ]) {
     delete safe[key]
   }
-  return safe as unknown as LiveConversationRecord
+  return safe
+}
+
+function normalizedIdentityText(value: string | null | undefined): string | null {
+  const normalized = value?.trim() ?? ""
+  return normalized && normalized !== "待补全联系人" ? normalized : null
 }
 
 function publicFilteredEmailPage(result: FilteredEmailPage) {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import {
   ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Handshake, Loader2, MailCheck, Megaphone, Phone, RefreshCw, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus, UserRoundPlus,
 } from 'lucide-react'
@@ -118,6 +118,7 @@ function toggleInSet<T>(set: ReadonlySet<T>, v: T): Set<T> {
 
 export default function Leads() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   // Start empty and show only real persisted leads (loaded from the database
   // below); no seeded demo/mock leads.
   const [leads, setLeads] = useState<Lead[]>(() => [])
@@ -170,7 +171,42 @@ export default function Leads() {
     { key: 'risk', label: '高风险', count: summary.highRiskCount, danger: true },
   ]
   const rawLeadsRef = useRef<Map<string, unknown>>(new Map())
+  const handledDeepLinkRef = useRef<string | null>(null)
   const leadApiConfig = useMemo(() => ({ apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL) }), [])
+  const deepLinkedLeadId = searchParams.get('leadId')?.trim() ?? ''
+
+  useEffect(() => {
+    if (!deepLinkedLeadId || handledDeepLinkRef.current === deepLinkedLeadId) return
+    handledDeepLinkRef.current = deepLinkedLeadId
+    let cancelled = false
+    void listTask3Leads(leadApiConfig)
+      .then((response) => {
+        if (cancelled) return
+        const raw = response.ok
+          ? response.leads.find((candidate) => (
+              candidate !== null
+              && typeof candidate === 'object'
+              && (candidate as { id?: unknown }).id === deepLinkedLeadId
+            ))
+          : undefined
+        if (!raw) {
+          toast.error('该会话尚未关联线索或线索不可见')
+          return
+        }
+        const lead = task3LeadToLead(raw)
+        rawLeadsRef.current.set(lead.id, raw)
+        setDrawerLead(lead)
+        setDrawerOpen(true)
+        setSelected((current) => new Set(current).add(lead.id))
+        setSearch(lead.company)
+        setDebouncedSearch(lead.company)
+        setPage(1)
+      })
+      .catch(() => {
+        if (!cancelled) toast.error('该会话尚未关联线索或线索不可见')
+      })
+    return () => { cancelled = true }
+  }, [deepLinkedLeadId, leadApiConfig])
 
   useEffect(() => {
     const timeout = window.setTimeout(() => setDebouncedSearch(search), 300)
@@ -1083,4 +1119,3 @@ function AssignOwnerDialog({
     </div>
   )
 }
-

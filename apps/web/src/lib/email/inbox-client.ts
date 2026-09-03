@@ -34,8 +34,8 @@ export interface LiveConversationDto {
   ownerUserId?: string | null
   canReply?: boolean
   subject: string
-  customerName: string
-  customerCompany?: string
+  customerName: string | null
+  customerCompany?: string | null
   customerHandle: string
   intent: "询盘" | "要资料" | "约会议" | "砍价" | "一般沟通" | "投诉"
   language: string
@@ -76,10 +76,10 @@ export interface LiveConversationDto {
     attachments?: Array<{ name: string; mimeType: string; size: number; url?: string }>
   }>
   customer?: {
-    company: string
+    company: string | null
     country: string
     city: string
-    contactName: string
+    contactName: string | null
     contactTitle: string
     stage: string
     scores: unknown
